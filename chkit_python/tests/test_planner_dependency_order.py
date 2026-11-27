@@ -2476,6 +2476,40 @@ def test_changes_the_type_after_the_modify_whose_new_default_stops_reading_the_c
     ) == ["ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;", "ALTER TABLE app.t MODIFY COLUMN `a` UInt64;"]
 
 
+@pytest.mark.parametrize("type_change", [False, True], ids=["without_type_change", "with_type_change"])
+def test_keeps_type_change_order_in_t_when_u_closes_a_cycle(type_change: bool) -> None:
+    old_t = _t([{"name": "a", "type": "String"}, _u("b", "length(a)")])
+    new_t = _t([_u("a"), _u("b", "0")])
+    old_u = _t([
+        _u("a"),
+        _u("b", "c"),
+        _u("c", "a"),
+        *([_u("d", type="String"), _u("e", "length(d)")] if type_change else []),
+    ], name="u")
+    new_u = _t([
+        _u("a", "b"),
+        _u("b", "id"),
+        _u("c", "id"),
+        *([_u("d"), _u("e", "0")] if type_change else []),
+    ], name="u")
+    # The cycle repair moves b ahead of a. In the type-change case, d still runs before e.
+    repaired_u = [
+        "ALTER TABLE app.u MODIFY COLUMN `b` UInt64 DEFAULT id;",
+        "ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;",
+        "ALTER TABLE app.u MODIFY COLUMN `c` UInt64 DEFAULT id;",
+        *([
+            "ALTER TABLE app.u MODIFY COLUMN `d` UInt64;",
+            "ALTER TABLE app.u MODIFY COLUMN `e` UInt64 DEFAULT 0;",
+        ] if type_change else []),
+    ]
+    assert _sqls([old_u], [new_u]) == repaired_u
+    assert _sqls([old_t, old_u], [new_t, new_u]) == [
+        "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64;",
+        *repaired_u,
+    ]
+
+
 def test_changes_the_type_after_the_drop_of_a_column_whose_alias_reads_it() -> None:
     assert _sqls(
         [_t([

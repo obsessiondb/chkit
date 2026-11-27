@@ -1254,6 +1254,50 @@ describe('planDiff orders a column type change against the expressions that read
     ).toEqual(['ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;', 'ALTER TABLE app.t MODIFY COLUMN `a` UInt64;'])
   })
 
+  test.each([
+    { label: 'without its own type change', typeChange: false },
+    { label: 'with its own type change', typeChange: true },
+  ])('keeps type-change ordering in t when u closes a cycle $label (#878)', ({ typeChange }) => {
+    const oldT = t([{ name: 'a', type: 'String' }, { name: 'b', type: 'UInt64', default: { expression: 'length(a)' } }])
+    const newT = t([{ name: 'a', type: 'UInt64' }, { name: 'b', type: 'UInt64', default: { expression: '0' } }])
+    const oldU = appTable('u', [
+      { name: 'id', type: 'UInt64' },
+      { name: 'a', type: 'UInt64' },
+      { name: 'b', type: 'UInt64', default: { expression: 'c' } },
+      { name: 'c', type: 'UInt64', default: { expression: 'a' } },
+      ...(typeChange ? [
+        { name: 'd', type: 'String' },
+        { name: 'e', type: 'UInt64', default: { expression: 'length(d)' } },
+      ] : []),
+    ])
+    const newU = appTable('u', [
+      { name: 'id', type: 'UInt64' },
+      { name: 'a', type: 'UInt64', default: { expression: 'b' } },
+      { name: 'b', type: 'UInt64', default: { expression: 'id' } },
+      { name: 'c', type: 'UInt64', default: { expression: 'id' } },
+      ...(typeChange ? [
+        { name: 'd', type: 'UInt64' },
+        { name: 'e', type: 'UInt64', default: { expression: '0' } },
+      ] : []),
+    ])
+    // The cycle repair moves b ahead of a. In the type-change case, d still runs before e.
+    const repairedU = [
+      'ALTER TABLE app.u MODIFY COLUMN `b` UInt64 DEFAULT id;',
+      'ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;',
+      'ALTER TABLE app.u MODIFY COLUMN `c` UInt64 DEFAULT id;',
+      ...(typeChange ? [
+        'ALTER TABLE app.u MODIFY COLUMN `d` UInt64;',
+        'ALTER TABLE app.u MODIFY COLUMN `e` UInt64 DEFAULT 0;',
+      ] : []),
+    ]
+    expect(sqls([oldU], [newU])).toEqual(repairedU)
+    expect(sqls([oldT, oldU], [newT, newU])).toEqual([
+      'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;',
+      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64;',
+      ...repairedU,
+    ])
+  })
+
   test('changes the type after the DROP of a column whose ALIAS reads it', () => {
     expect(
       sqls(
