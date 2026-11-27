@@ -1274,7 +1274,7 @@ def _assert_cutover_supported(  # noqa: PLR0912, PLR0915
     unreadable_nested = dict.fromkeys(
         column.name
         for column in [*old_def.columns, *new_def.columns]
-        if _is_nested_type(column.type) and _nested_fields(column) is None
+        if _is_nested_type(column.type) and nested_fields(column) is None
     )
     problems.extend(
         f"column {name} is Nested, but chkit cannot read its fields, so the mirror "
@@ -1493,7 +1493,7 @@ def _column_checks(
     nested = [
         (column.name, fields, _is_stored(column))
         for column in old_columns
-        if (fields := _nested_fields(column)) is not None
+        if (fields := nested_fields(column)) is not None
     ]
     stored = [leaf for leaf in leaves if leaf[3]]
     leaf_name_match = f"has({literals([leaf[0] for leaf in leaves])}, name)"
@@ -1633,13 +1633,13 @@ def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:
     With the default flatten_nested = 1, ``n Nested(x T)`` is stored as
     ``n.x Array(T)``.
     """
-    fields = _nested_fields(column)
+    fields = nested_fields(column)
     if fields is None:
         return [(column.name, render_column_type(column))]
     return [(f"{column.name}.{name}", f"Array({type_})") for name, type_ in fields]
 
 
-def _nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
+def nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
     """The fields of a ``Nested(...)`` column, or None for another type or a
     field chkit cannot read."""
     tokens = _type_tokens(column.type)
@@ -1770,6 +1770,7 @@ __all__ = [
     "PlannedCutover",
     "cutover_names",
     "format_cutover_metadata",
+    "nested_fields",
     "parse_cutover_metadata",
     "parse_cutover_request",
     "plan_cutover",

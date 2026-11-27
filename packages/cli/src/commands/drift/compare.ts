@@ -25,6 +25,7 @@ import {
   kafkaSettingFingerprint,
   isIndexProjection,
   isSyntheticEphemeralDefault,
+  nestedFields,
   normalizeProjectionIndex,
   normalizeSQLFragment,
   renderDefault,
@@ -620,8 +621,16 @@ export function compareTableShape(
   /** `clickhouse.indexGranularity`, for a live table that does not show index_granularity. */
   indexGranularity: number = DEFAULT_INDEX_GRANULARITY
 ): TableDriftDetail | null {
+  const liveNames = new Set(actual.columns.map((column) => column.name))
+  // #867: Use the live names to tell whether ClickHouse stored Nested as leaves.
+  const expectedColumns = expected.columns.flatMap((column) => {
+    if (liveNames.has(column.name)) return [column]
+    const fields = nestedFields(column)
+    if (fields === undefined || !actual.columns.some((live) => live.name.startsWith(`${column.name}.`))) return [column]
+    return fields.map((field) => ({ ...column, name: `${column.name}.${field.name}`, type: `Array(${field.type})` }))
+  })
   const columnDiff = diffByName(
-    expected.columns,
+    expectedColumns,
     liveColumns(actual),
     (column: ColumnDefinition) => column.name,
     (column: ColumnDefinition) => normalizeColumnShape(column, canonicalizer)

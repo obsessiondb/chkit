@@ -42,6 +42,7 @@ from chkit.clickhouse.introspect import (
 from chkit.clickhouse.replicas import string_literal
 from chkit.core.column_default import literal_default_fingerprint, render_default
 from chkit.core.constraint import constraint_expression, constraint_kind
+from chkit.core.cutover import nested_fields
 from chkit.core.engine import replicated_engine_as_shared
 from chkit.core.jsnum import js_number_to_string
 from chkit.core.kafka import is_kafka_engine, kafka_setting_fingerprint, parse_kafka_settings
@@ -371,6 +372,26 @@ def _live_columns(actual: IntrospectedTable) -> list[ColumnDefinition]:
         else column
         for column in actual.columns
     ]
+
+
+def _expected_columns(
+    expected: TableDefinition, actual: IntrospectedTable
+) -> list[ColumnDefinition]:
+    live_names = {column.name for column in actual.columns}
+    columns: list[ColumnDefinition] = []
+    # #867: Use the live names to tell whether ClickHouse stored Nested as leaves.
+    for column in expected.columns:
+        fields = None if column.name in live_names else nested_fields(column)
+        if fields is None or not any(name.startswith(f"{column.name}.") for name in live_names):
+            columns.append(column)
+        else:
+            columns.extend(
+                column.model_copy(
+                    update={"name": f"{column.name}.{name}", "type": f"Array({type_})"}
+                )
+                for name, type_ in fields
+            )
+    return columns
 
 
 def _column_default_sql(column: ColumnDefinition) -> str | None:
@@ -773,7 +794,7 @@ def compare_table_shape(  # noqa: PLR0912, PLR0915
     ``index_granularity`` is ``clickhouse.indexGranularity``, for a live table
     that does not show index_granularity."""
     column_diff = diff_by_name(
-        expected.columns,
+        _expected_columns(expected, actual),
         _live_columns(actual),
         lambda c: c.name,
         lambda c: _normalize_column_shape(c, canonicalizer),
