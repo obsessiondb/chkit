@@ -172,7 +172,8 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
         time.sleep(ms / 1000)
         # Still not released when the wait ends.
         crashed_now = read_crashed()
-        events.append(f"released after sleep: {crashed_now is not None and crashed_now.released}")
+        released = None if crashed_now is None else crashed_now.released
+        events.append(f"released after sleep: {released}")
 
     started = time.monotonic()
     held = acquire_migrate_lock(
