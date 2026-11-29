@@ -99,6 +99,8 @@ describe('migrate lock on a live server (#716)', () => {
         sleep: async (ms) => {
           events.push(`sleep ${ms}`)
           await Bun.sleep(ms)
+          // Still not released when the wait ends.
+          events.push(`released after sleep: ${String((await readCrashed())?.released)}`)
         },
       })
       try {
@@ -108,7 +110,8 @@ describe('migrate lock on a live server (#716)', () => {
           new RegExp(`^Released the migrate lock of claim ${crashed.claimId}: .*which stopped without releasing it\\.$`).test(line),
         )
         expect(waited, events.join('\n')).toBeGreaterThanOrEqual(0)
-        expect(released, events.join('\n')).toBeGreaterThan(waited)
+        expect(events[waited + 1], events.join('\n')).toMatch(/^released after sleep: (false|0)$/)
+        expect(released, events.join('\n')).toBeGreaterThan(waited + 1)
         expect(String((await readCrashed())?.released)).toMatch(/^(true|1)$/)
       } finally {
         await next.release()

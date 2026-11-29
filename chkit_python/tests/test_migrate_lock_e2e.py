@@ -22,6 +22,7 @@ from chkit.cli.commands.migrate_errors import MigrateError
 from chkit.cli.commands.migrate_lock import (
     LOCK_ROW_PREFIX,
     LOCK_TIMINGS,
+    LockClaim,
     LockDeps,
     LockTarget,
     MigrateLock,
@@ -162,9 +163,16 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
     # then releases it: record the waits and log lines in their order.
     events: list[str] = []
 
+    def read_crashed() -> LockClaim | None:
+        # Read on the idle connection: the next holder heartbeats on db.
+        return next((row for row in _read_claims(live.other, live.target, name) if row.name == name), None)
+
     def sleep(ms: float) -> None:
         events.append(f"sleep {ms:g}")
         time.sleep(ms / 1000)
+        # Still not released when the wait ends.
+        crashed_now = read_crashed()
+        events.append(f"released after sleep: {crashed_now is not None and crashed_now.released}")
 
     started = time.monotonic()
     held = acquire_migrate_lock(
@@ -183,9 +191,9 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
             if line.startswith(f"Released the migrate lock of claim {crashed.claim_id}: ")
             and line.endswith("which stopped without releasing it.")
         )
-        assert released > waited, events
-        # Read on the idle connection: the next holder heartbeats on db.
-        after = next((row for row in _read_claims(live.other, live.target, name) if row.name == name), None)
+        assert events[waited + 1] == "released after sleep: False", events
+        assert released > waited + 1, events
+        after = read_crashed()
         assert after is not None
         assert after.released
     finally:
