@@ -624,6 +624,18 @@ def test_rewrites_only_the_curly_quoted_nested_field_name_in_create() -> None:
     )
 
 
+def test_keeps_a_backtick_type_apart_from_the_rewritten_curly_name_in_create() -> None:
+    nested = [*COLUMNS, {"name": "n", "type": "Nested(“x”`UInt8`)"}]
+    cutover = plan(
+        old_def=events(["id"], columns=nested),
+        new_def=events(["user_id", "id"], columns=nested),
+    )
+    shadow = next(op.sql for op in cutover.operations if op.key == f"table:app.{cutover.names.shadow}")
+    assert next(line.strip() for line in shadow.split("\n") if line.strip().startswith("`n` ")) == (
+        "`n` Nested(`x` `UInt8`)"
+    )
+
+
 @pytest.mark.parametrize(
     ("body", "type_"),
     [
@@ -717,6 +729,7 @@ def test_keeps_curly_quoted_nested_field_names_intact_when_cutover_migration_is_
         "Nested(“” UInt8)",
         "Nested(“x UInt8)",
         "Nested(“x”)",
+        "Nested(“x” \u2018UInt8\u2019)",
         "Nested(“x” /*c*/)",
         "Nested(x Tuple(“), q(” UInt8))",
         "Nested(x Tuple(“a/*x*/b” UInt8))",

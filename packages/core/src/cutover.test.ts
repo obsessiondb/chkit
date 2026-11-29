@@ -312,6 +312,17 @@ describe('planCutover', () => {
       .toBe('`n` Nested(`a;b` UInt8, `x y` UInt8)')
   })
 
+  test('keeps a backtick type apart from the rewritten curly name in CREATE', () => {
+    const nested = [...columns, { name: 'n', type: 'Nested(“x”`UInt8`)' }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    const shadow = cutover.operations.find((op) => op.key === `table:app.${cutover.names.shadow}`)?.sql
+    expect(shadow?.split('\n').map((line) => line.trim()).find((line) => line.startsWith('`n` ')))
+      .toBe('`n` Nested(`x` `UInt8`)')
+  })
+
   test.each([
     ['x “UInt8”', '“UInt8”'],
     ['x Tuple(“y” UInt8)', 'Tuple(“y” UInt8)'],
@@ -389,6 +400,7 @@ describe('planCutover', () => {
     'Nested(“” UInt8)',
     'Nested(“x UInt8)',
     'Nested(“x”)',
+    'Nested(“x” ‘UInt8’)',
     'Nested(“x” /*c*/)',
     'Nested(x Tuple(“), q(” UInt8))',
     'Nested(x Tuple(“a/*x*/b” UInt8))',

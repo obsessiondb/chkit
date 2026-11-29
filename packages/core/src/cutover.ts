@@ -443,7 +443,8 @@ function createCutoverTableSQL(def: TableDefinition): string {
     for (const { name, nameSpan } of fields) {
       if (!nameSpan) continue
       const [start, end] = nameSpan
-      type += column.type.slice(offset, start) + quoteColumn(name)
+      // `x``UInt8` would read as one name: keep a backtick type apart.
+      type += column.type.slice(offset, start) + quoteColumn(name) + (column.type[end] === '`' ? ' ' : '')
       offset = end
     }
     return offset === 0 ? column : { ...column, type: type + column.type.slice(offset) }
@@ -1133,6 +1134,8 @@ function nestedFields(column: ColumnDefinition): NestedField[] | undefined {
       continue
     }
 
+    // ClickHouse reads no type from a curly single-quoted string right after a curly name.
+    if (nameSpan && !hasType && punctuation === '‘') return undefined
     if (name !== undefined) hasType = true
     if (punctuation === '“' || punctuation === '‘') {
       // ClickHouse takes the first closing quote verbatim. Resume after it so

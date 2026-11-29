@@ -574,7 +574,9 @@ def _create_cutover_table_sql(definition: TableDefinition) -> str:
             if field.name_span is None:
                 continue
             start, end = field.name_span
-            parts.extend((column.type[offset:start], quote_identifier(field.name)))
+            # `x``UInt8` would read as one name: keep a backtick type apart.
+            gap = " " if column.type[end : end + 1] == "`" else ""
+            parts.extend((column.type[offset:start], quote_identifier(field.name), gap))
             offset = end
         if offset:
             parts.append(column.type[offset:])
@@ -1740,6 +1742,9 @@ def _nested_fields(  # noqa: PLR0911, PLR0912, PLR0915
             has_type = False
             continue
 
+        # ClickHouse reads no type from a curly single-quoted string right after a curly name.
+        if name_span is not None and not has_type and punctuation == "\u2018":
+            return None
         if name is not None:
             has_type = True
         if punctuation in ("“", "\u2018"):
