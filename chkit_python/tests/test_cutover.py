@@ -612,13 +612,26 @@ def test_preserves_curly_quoted_nested_field_names_in_cutover_sql() -> None:
     assert "'c Array(UInt8)'" in start
 
 
+def test_rewrites_only_the_curly_quoted_nested_field_name_in_create() -> None:
+    nested = [*COLUMNS, {"name": "n", "type": "Nested(“a;b” UInt8, `x y` UInt8)"}]
+    cutover = plan(
+        old_def=events(["id"], columns=nested),
+        new_def=events(["user_id", "id"], columns=nested),
+    )
+    shadow = next(op.sql for op in cutover.operations if op.key == f"table:app.{cutover.names.shadow}")
+    assert next(line.strip() for line in shadow.split("\n") if line.strip().startswith("`n` ")) == (
+        "`n` Nested(`a;b` UInt8, `x y` UInt8)"
+    )
+
+
 @pytest.mark.parametrize(
     ("body", "type_"),
     [
         ("x “UInt8”", "“UInt8”"),
         ("x Tuple(“y” UInt8)", "Tuple(“y” UInt8)"),
         ("“x” Tuple(“y” UInt8)", "Tuple(“y” UInt8)"),
-        ("“x”", ""),
+        ("x Enum8(\u2018a\u2019 = 1)", "Enum8(\u2018a\u2019 = 1)"),
+        ("x", ""),
     ],
 )
 def test_preserves_nested_field_type(body: str, type_: str) -> None:
@@ -703,6 +716,13 @@ def test_keeps_curly_quoted_nested_field_names_intact_when_cutover_migration_is_
         "Nested(\u2018x” UInt8)",
         "Nested(“” UInt8)",
         "Nested(“x UInt8)",
+        "Nested(“x”)",
+        "Nested(“x” /*c*/)",
+        "Nested(x Tuple(“), q(” UInt8))",
+        "Nested(x Tuple(“a/*x*/b” UInt8))",
+        "Nested(x Tuple(“a;b” UInt8))",
+        "Nested(x Tuple(“a\u2018b” UInt8))",
+        "Nested(x Enum8(\u2018(\u2019 = 1))",
         "Nested(ok UInt8, e Enum8(\u2018(\u2019 = 1), z UInt8)",
         "Nested(ok UInt8, e Enum8(\u2018), ghost\u2019 = 1), z UInt8)",
     ],

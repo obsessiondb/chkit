@@ -567,11 +567,18 @@ def _create_cutover_table_sql(definition: TableDefinition) -> str:
         return to_create_sql(definition)
     columns = []
     for column in definition.columns:
-        fields = _nested_fields(column)
-        if fields and any(field.curly_quoted for field in fields):
-            # Backticks protect delimiters and comments in these names in the migration splitter.
-            body = ", ".join(f"{quote_identifier(field.name)} {field.type}" for field in fields)
-            columns.append(column.model_copy(update={"type": f"Nested({body})"}))
+        parts: list[str] = []
+        offset = 0
+        # Backticks protect delimiters and comments in these names in the migration splitter.
+        for field in _nested_fields(column) or []:
+            if field.name_span is None:
+                continue
+            start, end = field.name_span
+            parts.extend((column.type[offset:start], quote_identifier(field.name)))
+            offset = end
+        if offset:
+            parts.append(column.type[offset:])
+            columns.append(column.model_copy(update={"type": "".join(parts)}))
         else:
             columns.append(column)
     return to_create_sql(
@@ -1679,7 +1686,7 @@ def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:
 class _NestedField:
     name: str
     type: str
-    curly_quoted: bool
+    name_span: tuple[int, int] | None
 
 
 def _nested_fields(  # noqa: PLR0911, PLR0912, PLR0915
@@ -1698,8 +1705,8 @@ def _nested_fields(  # noqa: PLR0911, PLR0912, PLR0915
     depth = 0
     name: str | None = None
     name_end = offset
-    curly_quoted = False
-    curly_string = False
+    name_span: tuple[int, int] | None = None
+    has_type = False
 
     while (token := next(tokens, None)) is not None:
         if not token.terminated:
@@ -1711,13 +1718,13 @@ def _nested_fields(  # noqa: PLR0911, PLR0912, PLR0915
         punctuation = token.text if token.kind == "punctuation" else None
 
         if depth == 0 and punctuation in (",", ")"):
-            if curly_string:
+            if name_span is not None and not has_type:
                 return None
             parts = split_top_level_comma(type_[field_start if name is None else name_end : start])
             if len(parts) > (0 if name is None else 1):
                 return None
             if name is not None:
-                fields.append(_NestedField(name, parts[0] if parts else "", curly_quoted))
+                fields.append(_NestedField(name, parts[0] if parts else "", name_span))
             if punctuation == ")":
                 for trailing in tokens:
                     if (
@@ -1729,27 +1736,27 @@ def _nested_fields(  # noqa: PLR0911, PLR0912, PLR0915
                 return fields or None
             field_start = end
             name = None
-            curly_quoted = False
+            name_span = None
+            has_type = False
             continue
 
-        curly_name = name is None and punctuation == "“"
-        if curly_name or punctuation == "\u2018":
+        if name is not None:
+            has_type = True
+        if punctuation in ("“", "\u2018"):
             # ClickHouse takes the first closing quote verbatim. Resume after it so
             # SQL punctuation, comments and quotes inside the span stay literal.
-            close = type_.find("”" if curly_name else "\u2019", end)
+            close = type_.find("”" if punctuation == "“" else "\u2019", end)
             if close == -1:
                 return None
-            if curly_name:
-                if close == end:
+            content = type_[end:close]
+            if name is None:
+                if punctuation == "\u2018" or not content:
                     return None
-                name = type_[end:close]
+                name = content
                 name_end = close + 1
-                curly_quoted = True
-            else:
-                if name is None:
-                    return None
-                # The shared type normalizer cannot preserve this string literal.
-                curly_string = True
+                name_span = (start, name_end)
+            elif not re.fullmatch(r"[A-Za-z0-9_ ]+", content):
+                return None
             offset = close + 1
             tokens = iter_sql_tokens(type_[offset:])
         elif name is None:

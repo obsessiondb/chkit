@@ -301,11 +301,23 @@ describe('planCutover', () => {
     expect(sqlOf('table:app.events:cutover:start')).toContain("'c Array(UInt8)'")
   })
 
+  test('rewrites only the curly-quoted Nested field name in CREATE', () => {
+    const nested = [...columns, { name: 'n', type: 'Nested(“a;b” UInt8, `x y` UInt8)' }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    const shadow = cutover.operations.find((op) => op.key === `table:app.${cutover.names.shadow}`)?.sql
+    expect(shadow?.split('\n').map((line) => line.trim()).find((line) => line.startsWith('`n` ')))
+      .toBe('`n` Nested(`a;b` UInt8, `x y` UInt8)')
+  })
+
   test.each([
     ['x “UInt8”', '“UInt8”'],
     ['x Tuple(“y” UInt8)', 'Tuple(“y” UInt8)'],
     ['“x” Tuple(“y” UInt8)', 'Tuple(“y” UInt8)'],
-    ['“x”', ''],
+    ['x Enum8(‘a’ = 1)', 'Enum8(‘a’ = 1)'],
+    ['x', ''],
   ])('preserves the Nested field type in %s', (body, type) => {
     const nested = [...columns, { name: 'n', type: `Nested(${body})` }]
     const cutover = plan({
@@ -376,6 +388,13 @@ describe('planCutover', () => {
     'Nested(‘x” UInt8)',
     'Nested(“” UInt8)',
     'Nested(“x UInt8)',
+    'Nested(“x”)',
+    'Nested(“x” /*c*/)',
+    'Nested(x Tuple(“), q(” UInt8))',
+    'Nested(x Tuple(“a/*x*/b” UInt8))',
+    'Nested(x Tuple(“a;b” UInt8))',
+    'Nested(x Tuple(“a‘b” UInt8))',
+    'Nested(x Enum8(‘(’ = 1))',
     'Nested(ok UInt8, e Enum8(‘(’ = 1), z UInt8)',
     'Nested(ok UInt8, e Enum8(‘), ghost’ = 1), z UInt8)',
   ])('refuses an unreadable column of type %s', (type) => {
