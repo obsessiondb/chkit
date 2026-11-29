@@ -1644,29 +1644,71 @@ def _nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
     field chkit cannot read."""
     tokens = _type_tokens(column.type)
     opening = _nested_open(tokens)
-    if opening is None or tokens[-1].kind != "punctuation" or tokens[-1].text != ")":
+    if opening is None:
         return None
-    close = tokens[-1]
-    if any(
+    masked_names = _mask_curly_nested_names(column.type, tokens, opening.end)
+    if masked_names is None:
+        return None
+    masked, spans, close = masked_names
+    if close.kind != "punctuation" or close.text != ")" or any(
         token.kind == "line_comment" or not token.terminated
         for token in tokenize_sql(column.type[close.end :])
     ):
         return None
     fields: list[tuple[str, str]] = []
-    for field in split_top_level_comma(column.type[opening.end : close.start]):
-        token = next(
-            (
-                t
-                for t in tokenize_sql(field)
-                if not is_trivia(t) and not _is_clickhouse_space(t.text)
-            ),
-            None,
-        )
+    span_index = 0
+    for field in split_top_level_comma(masked[opening.end : close.start]):
+        field_tokens = _type_tokens(field)
+        token = field_tokens[0] if field_tokens else None
+        if token is not None and token.kind == "punctuation" and token.text == "“":
+            closing_quote = field_tokens[1] if len(field_tokens) > 1 else None
+            # With no curly spans in the type, the suffix still has its original
+            # text apart from the splitter's usual comment and whitespace handling.
+            parts = (
+                split_top_level_comma(field[closing_quote.end :])
+                if closing_quote is not None
+                and closing_quote.kind == "punctuation"
+                and closing_quote.text == "”"
+                and field_tokens[2:]
+                else []
+            )
+            if len(parts) != 1 or span_index >= len(spans) or any(
+                t.kind == "punctuation" and t.text in {"\u2018", "\u2019", "“", "”"}
+                for t in field_tokens[2:]
+            ):
+                return None
+            start, end = spans[span_index]
+            span_index += 1
+            fields.append((column.type[start:end], parts[0]))
+            continue
         name = identifier_name(token) if token else None
         if token is None or name is None:
             return None
         fields.append((name, js_trim(field[token.end :])))
-    return fields or None
+    return fields if fields and span_index == len(spans) else None
+
+
+def _mask_curly_nested_names(
+    type_: str, tokens: list[SQLToken], offset: int
+) -> tuple[str, list[tuple[int, int]], SQLToken] | None:
+    # Inside a curly-quoted name, even SQL delimiters are literal text. Mask one
+    # name at a time so the lexer can see the next name and the closing paren.
+    masked = type_
+    spans: list[tuple[int, int]] = []
+    while True:
+        quote = next(
+            (t for t in tokens if t.start >= offset and t.kind == "punctuation" and t.text == "“"),
+            None,
+        )
+        if quote is None:
+            return masked, spans, tokens[-1]
+        end = type_.find("”", quote.end)
+        if end <= quote.end:
+            return None
+        spans.append((quote.end, end))
+        masked = masked[: quote.end] + " " * (end - quote.end) + masked[end:]
+        offset = end + 1
+        tokens = _type_tokens(masked)
 
 
 def _replicated_path(engine: str) -> str | None:

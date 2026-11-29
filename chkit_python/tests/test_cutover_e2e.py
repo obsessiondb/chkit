@@ -162,6 +162,17 @@ def test_cuts_over_a_table_whose_types_clickhouse_stores_in_another_spelling(
     )
 
 
+def test_cuts_over_a_table_with_curly_quoted_nested_field_names(
+    target: CutoverTarget, tmp_path: Path
+) -> None:
+    run_stored_spelling_scenario(
+        target,
+        "cutover_curly_nested",
+        tmp_path,
+        [*BASE, {"name": "n", "type": r"Nested(“a b” UInt8, “x\y” String)"}],
+    )
+
+
 # defaultValueOfTypeName fails for this type on ClickHouse 26.3 (ClickHouse#102403), and so
 # does the default of an omitted column: the DEFAULT expression lets the scenario insert
 # without it.

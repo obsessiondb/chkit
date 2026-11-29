@@ -254,7 +254,66 @@ describe('planCutover', () => {
     })
   }
 
-  test.each(['`Nested` /* comment */ (1 UInt8)', 'Nested(x UInt64) -- comment', 'Nested()'])('refuses an unreadable column of type %s', (type) => {
+  test.each<[string, string[]]>([
+    ['“x” UInt8', ['n.x']],
+    ['“a b” UInt8', ['n.a b']],
+    ['“x”UInt8', ['n.x']],
+    ['/* “ */ “x” UInt8', ['n.x']],
+    ['“a,b” UInt8, c UInt8', ['n.a,b', 'n.c']],
+    ['“a)” UInt8', ['n.a)']],
+    ['“a(” UInt8', ['n.a(']],
+    ["“a'b” UInt8, “c'd” UInt8", ["n.a'b", "n.c'd"]],
+    ['“a`b” UInt8', ['n.a`b']],
+    ['“a"b” UInt8', ['n.a"b']],
+    ['“a\\x41” UInt8', ['n.a\\x41']],
+    ['“a\\\\b” UInt8', ['n.a\\\\b']],
+    ['“a--b” UInt8', ['n.a--b']],
+    ['“a/*b” UInt8', ['n.a/*b']],
+    ['“a#b” UInt8', ['n.a#b']],
+    ['“a$$b” UInt8', ['n.a$$b']],
+    ['“a.b” UInt8', ['n.a.b']],
+    ['“a“b” UInt8', ['n.a“b']],
+    ['“a\nb” UInt8', ['n.a\nb']],
+    ['“😀” UInt8, “y” UInt8', ['n.😀', 'n.y']],
+    ["“x” Enum8('“' = 1), “y” UInt8", ['n.x', 'n.y']],
+  ])('reads curly-quoted Nested field names in %s', (body, leaves) => {
+    const nested = [...columns, { name: 'n', type: `Nested(${body})` }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(cutover.columns).toEqual(['id', 'user_id', 'payload', ...leaves])
+  })
+
+  test('preserves curly-quoted Nested field names in cutover SQL', () => {
+    const nested = [...columns, { name: 'n', type: "Nested(“a\\x41`'\nb” /* type */ UInt8)" }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    const sqlOf = (key: string) => cutover.operations.find((op) => op.key === key)?.sql ?? ''
+    const quoted = "`n.a\\\\x41\\`'\nb`"
+    expect(sqlOf(`materialized_view:app.${cutover.names.mirror}`)).toContain(quoted)
+    expect(sqlOf('table:app.events:cutover:copy')).toContain(quoted)
+    expect(sqlOf('table:app.events:cutover:start')).toContain("('n.a\\\\x41`\\'\nb', replaceRegexpAll")
+    expect(sqlOf('table:app.events:cutover:start')).toContain("'c Array(UInt8)'")
+  })
+
+  test.each([
+    '`Nested` /* comment */ (1 UInt8)',
+    'Nested(x UInt64) -- comment',
+    'Nested()',
+    'Nested(‘x’ UInt8)',
+    'Nested(“x’ UInt8)',
+    'Nested(‘x” UInt8)',
+    'Nested(“” UInt8)',
+    'Nested(“a”“b” UInt8)',
+    'Nested(“x UInt8)',
+    'Nested(“a\\”b” UInt8)',
+    'Nested(“x”)',
+    'Nested(“x”\u2060)',
+    'Nested(“x” Tuple(“y” UInt8))',
+  ])('refuses an unreadable column of type %s', (type) => {
     const nested = [...columns, { name: 'n', type }]
     expect(messages(() => plan({
       oldDef: events({ columns: nested }),

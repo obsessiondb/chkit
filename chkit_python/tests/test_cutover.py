@@ -561,7 +561,72 @@ def test_moves_flattened_nested_leaves(cluster: str | None) -> None:
 
 
 @pytest.mark.parametrize(
-    "type_", ["`Nested` /* comment */ (1 UInt8)", "Nested(x UInt64) -- comment", "Nested()"]
+    ("body", "leaves"),
+    [
+        ("“x” UInt8", ["n.x"]),
+        ("“a b” UInt8", ["n.a b"]),
+        ("“x”UInt8", ["n.x"]),
+        ("/* “ */ “x” UInt8", ["n.x"]),
+        ("“a,b” UInt8, c UInt8", ["n.a,b", "n.c"]),
+        ("“a)” UInt8", ["n.a)"]),
+        ("“a(” UInt8", ["n.a("]),
+        ("“a'b” UInt8, “c'd” UInt8", ["n.a'b", "n.c'd"]),
+        ("“a`b” UInt8", ["n.a`b"]),
+        ('“a"b” UInt8', ['n.a"b']),
+        (r"“a\x41” UInt8", [r"n.a\x41"]),
+        (r"“a\\b” UInt8", [r"n.a\\b"]),
+        ("“a--b” UInt8", ["n.a--b"]),
+        ("“a/*b” UInt8", ["n.a/*b"]),
+        ("“a#b” UInt8", ["n.a#b"]),
+        ("“a$$b” UInt8", ["n.a$$b"]),
+        ("“a.b” UInt8", ["n.a.b"]),
+        ("“a“b” UInt8", ["n.a“b"]),
+        ("“a\nb” UInt8", ["n.a\nb"]),
+        ("“😀” UInt8, “y” UInt8", ["n.😀", "n.y"]),
+        ("“x” Enum8('“' = 1), “y” UInt8", ["n.x", "n.y"]),
+    ],
+)
+def test_reads_curly_quoted_nested_field_names(body: str, leaves: list[str]) -> None:
+    nested = [*COLUMNS, {"name": "n", "type": f"Nested({body})"}]
+    cutover = plan(
+        old_def=events(["id"], columns=nested),
+        new_def=events(["user_id", "id"], columns=nested),
+    )
+    assert cutover.columns == ["id", "user_id", "payload", *leaves]
+
+
+def test_preserves_curly_quoted_nested_field_names_in_cutover_sql() -> None:
+    nested = [*COLUMNS, {"name": "n", "type": "Nested(“a\\x41`'\nb” /* type */ UInt8)"}]
+    cutover = plan(
+        old_def=events(["id"], columns=nested),
+        new_def=events(["user_id", "id"], columns=nested),
+    )
+    sql = {op.key: op.sql for op in cutover.operations if not op.type.startswith("drop_")}
+    quoted = "`n.a\\\\x41\\`'\nb`"
+    assert quoted in sql[f"materialized_view:app.{cutover.names.mirror}"]
+    assert quoted in sql["table:app.events:cutover:copy"]
+    start = sql["table:app.events:cutover:start"]
+    assert "('n.a\\\\x41`\\'\nb', replaceRegexpAll" in start
+    assert "'c Array(UInt8)'" in start
+
+
+@pytest.mark.parametrize(
+    "type_",
+    [
+        "`Nested` /* comment */ (1 UInt8)",
+        "Nested(x UInt64) -- comment",
+        "Nested()",
+        "Nested(\u2018x\u2019 UInt8)",
+        "Nested(“x\u2019 UInt8)",
+        "Nested(\u2018x” UInt8)",
+        "Nested(“” UInt8)",
+        "Nested(“a”“b” UInt8)",
+        "Nested(“x UInt8)",
+        r"Nested(“a\”b” UInt8)",
+        "Nested(“x”)",
+        "Nested(“x”\u2060)",
+        "Nested(“x” Tuple(“y” UInt8))",
+    ],
 )
 def test_refuses_a_nested_column_whose_fields_cannot_be_read(type_: str) -> None:
     nested = [*COLUMNS, {"name": "n", "type": type_}]

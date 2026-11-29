@@ -52,6 +52,13 @@ describe('generate --cutover e2e (#202)', () => {
     ])
   }, 300_000)
 
+  test('cuts over a table with curly-quoted Nested field names (#872)', async () => {
+    await runStoredSpellingScenario(liveCutoverTarget(), 'cutover_curly_nested', [
+      ...BASE,
+      { name: 'n', type: 'Nested(“a b” UInt8, “x\\y” String)' },
+    ])
+  }, 300_000)
+
   // defaultValueOfTypeName fails for this type on ClickHouse 26.3 (ClickHouse#102403), and so does
   // the default of an omitted column: the DEFAULT expression lets the scenario insert without it.
   test('cuts over a table with an AggregateFunction column over LowCardinality', async () => {

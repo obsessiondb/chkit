@@ -1060,18 +1060,50 @@ function hasNestedColumns(def: TableDefinition): boolean {
 function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string }> | undefined {
   const tokens = typeTokens(column.type)
   const open = nestedOpen(tokens)
-  const close = tokens.at(-1)
-  if (!open || close?.kind !== 'punctuation' || close.text !== ')') return undefined
+  if (!open) return undefined
+  const maskedNames = maskCurlyNestedNames(column.type, tokens, open.end)
+  if (!maskedNames) return undefined
+  const { masked, spans, close } = maskedNames
+  if (close?.kind !== 'punctuation' || close.text !== ')') return undefined
   if (tokenizeSQL(column.type.slice(close.end)).some((token) => token.kind === 'line_comment' || !token.terminated)) return undefined
-  const body = column.type.slice(open.end, close.start)
+  const body = masked.slice(open.end, close.start)
   const fields: Array<{ name: string; type: string }> = []
+  let spanIndex = 0
   for (const field of splitTopLevelComma(body)) {
-    const token = tokenizeSQL(field).find((candidate) => !isTrivia(candidate) && !CLICKHOUSE_SPACE.test(candidate.text))
+    const [token, closingQuote, ...type] = typeTokens(field)
+    if (token?.kind === 'punctuation' && token.text === '“') {
+      const span = spans[spanIndex++]
+      if (!span || closingQuote?.kind !== 'punctuation' || closingQuote.text !== '”' || type.length === 0) return undefined
+      // With no curly spans in the type, the suffix still has its original
+      // text apart from the splitter's usual comment and whitespace handling.
+      if (type.some((part) => part.kind === 'punctuation' && /^[‘’“”]$/.test(part.text))) return undefined
+      const [fieldType, ...extra] = splitTopLevelComma(field.slice(closingQuote.end))
+      if (fieldType === undefined || extra.length > 0) return undefined
+      fields.push({ name: column.type.slice(span.start, span.end), type: fieldType })
+      continue
+    }
     const name = token ? identifierName(token) : undefined
     if (!token || name === undefined) return undefined
     fields.push({ name, type: field.slice(token.end).trim() })
   }
-  return fields.length > 0 ? fields : undefined
+  return fields.length > 0 && spanIndex === spans.length ? fields : undefined
+}
+
+// Inside a curly-quoted name, even SQL delimiters are literal text. Mask one
+// name at a time so the lexer can see the next name and the closing paren.
+function maskCurlyNestedNames(type: string, tokens: SQLToken[], offset: number) {
+  let masked = type
+  const spans: Array<{ start: number; end: number }> = []
+  for (;;) {
+    const quote = tokens.find((token) => token.start >= offset && token.kind === 'punctuation' && token.text === '“')
+    if (!quote) return { masked, spans, close: tokens.at(-1) }
+    const end = type.indexOf('”', quote.end)
+    if (end <= quote.end) return undefined
+    spans.push({ start: quote.end, end })
+    masked = masked.slice(0, quote.end) + ' '.repeat(end - quote.end) + masked.slice(end)
+    offset = end + 1
+    tokens = typeTokens(masked)
+  }
 }
 
 function replicatedPath(engine: string): string | undefined {
