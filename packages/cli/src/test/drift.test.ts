@@ -1199,6 +1199,38 @@ describe('@chkit/cli drift comparer with Nested columns', () => {
     expect(compareNested({ ...nested, type }, [{ name, type: liveType }])).toBeNull()
   })
 
+  test('reports a changed leaf comment', () => {
+    expect(compareNested({ ...nested, comment: 'nested' }, [{ ...x, comment: 'other' }, { ...y, comment: 'nested' }])?.changedColumns).toEqual(['n.x'])
+  })
+
+  const claimed: Record<string, ColumnDefinition> = {
+    nested: { name: 'n', type: 'Nested(x UInt8)' },
+    plain: { name: 'n.x', type: 'String' },
+    tag: { name: 'n.tag', type: 'String' },
+    dotted: { name: 'n', type: 'Nested(`p.q` UInt8)' },
+    inner: { name: 'n.p', type: 'Nested(q UInt16)' },
+    innerLeaf: { name: 'n.p.q', type: 'Array(UInt16)' },
+  }
+  test.each([
+    // A declared column that holds a leaf's name: the live `n.x` is that column, not a leaf.
+    [['nested', 'plain'], ['plain'], ['n'], []],
+    [['plain', 'nested'], ['plain'], ['n'], []],
+    // A dotted column that is no leaf of `n`.
+    [['nested', 'tag'], ['tag'], ['n'], []],
+    // Two Nested columns whose leaves share the name `n.p.q`.
+    [['dotted', 'inner'], ['innerLeaf'], ['n', 'n.p'], ['n.p.q']],
+  ])('compares %p whole when a leaf name is claimed elsewhere (live %p)', (declared, live, missing, extra) => {
+    const id = { name: 'id', type: 'UInt64' }
+    const detail = compareTableShape(table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'],
+      columns: [id, ...declared.map((name) => claimed[name] as ColumnDefinition)],
+    }), {
+      engine: 'MergeTree()', orderBy: '(id)', columns: [id, ...live.map((name) => claimed[name] as ColumnDefinition)],
+      settings: {}, indexes: [], projections: [],
+    })
+    expect(detail).toMatchObject({ missingColumns: missing, extraColumns: extra, changedColumns: [] })
+  })
+
   test('keeps unreadable Nested types whole even if a dotted live column exists', () => {
     expect(compareNested({ ...nested, type: 'Nested()' }, [x])).toMatchObject({
       missingColumns: ['n'], extraColumns: ['n.x'], changedColumns: [],

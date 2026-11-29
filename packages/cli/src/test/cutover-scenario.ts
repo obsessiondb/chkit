@@ -311,9 +311,10 @@ function storedColumns(target: CutoverTarget, project: CutoverProject): Promise<
 function nestedDrift(project: CutoverProject, table: string): TableDriftDetail {
   const payload = JSON.parse(expectOk(cli(project, ['drift', '--table', table, '--json']), 'drift').stdout) as { tableDrift: TableDriftDetail[] }
   const detail = payload.tableDrift.find((item) => item.table === table)
-  // Drift reports the declared Nested name as missing and its stored leaves as extra.
-  if (!detail || JSON.stringify([detail.reasonCodes, detail.missingColumns, detail.extraColumns]) !==
-      JSON.stringify([['missing_column', 'extra_column'], ['n'], ['n.x', 'n.y z']])) {
+  // Drift compares the stored leaves (#867). ClickHouse stores the `y z` leaf's
+  // Decimal64(2) as Decimal(18, 2), which drift does not equate yet.
+  if (!detail || JSON.stringify([detail.reasonCodes, detail.missingColumns, detail.extraColumns, detail.changedColumns]) !==
+      JSON.stringify([['changed_column'], [], [], ['n.y z']])) {
     throw new Error(`unexpected Nested drift: ${JSON.stringify(payload)}`)
   }
   return detail

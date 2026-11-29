@@ -285,6 +285,46 @@ def test_nested_unreadable_type_stays_whole() -> None:
     assert detail.changed_columns == []
 
 
+def test_nested_leaf_metadata_change_is_reported() -> None:
+    detail = _compare_nested(
+        NESTED.model_copy(update={"comment": "nested"}),
+        [NESTED_X.model_copy(update={"comment": "other"}), NESTED_Y.model_copy(update={"comment": "nested"})],
+    )
+    assert detail is not None
+    assert detail.changed_columns == ["n.x"]
+
+
+@pytest.mark.parametrize(("declared", "live", "missing", "extra"), [
+    # A declared column that holds a leaf's name: the live `n.x` is that column, not a leaf.
+    (["nested", "plain"], ["plain"], ["n"], []),
+    (["plain", "nested"], ["plain"], ["n"], []),
+    # A dotted column that is no leaf of `n`.
+    (["nested", "tag"], ["tag"], ["n"], []),
+    # Two Nested columns whose leaves share the name `n.p.q`.
+    (["dotted", "inner"], ["inner_leaf"], ["n", "n.p"], ["n.p.q"]),
+])
+def test_nested_compares_whole_when_a_leaf_name_is_claimed_elsewhere(
+    declared: list[str], live: list[str], missing: list[str], extra: list[str]
+) -> None:
+    columns = {
+        "nested": ColumnDefinition(name="n", type="Nested(x UInt8)"),
+        "plain": ColumnDefinition(name="n.x", type="String"),
+        "tag": ColumnDefinition(name="n.tag", type="String"),
+        "dotted": ColumnDefinition(name="n", type="Nested(`p.q` UInt8)"),
+        "inner": ColumnDefinition(name="n.p", type="Nested(q UInt16)"),
+        "inner_leaf": ColumnDefinition(name="n.p.q", type="Array(UInt16)"),
+    }
+    id_column = ColumnDefinition(name="id", type="UInt64")
+    detail = compare_table_shape(
+        _t(columns=[id_column, *(columns[name] for name in declared)]),
+        _it(columns=[id_column, *(columns[name] for name in live)]),
+    )
+    assert detail is not None
+    assert detail.missing_columns == missing
+    assert detail.extra_columns == extra
+    assert detail.changed_columns == []
+
+
 def test_table_shape_detects_extra_column() -> None:
     actual = _it(
         columns=[

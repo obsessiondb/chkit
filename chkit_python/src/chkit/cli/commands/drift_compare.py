@@ -13,6 +13,7 @@ projections). Returns ``None`` when shapes are identical.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol, TypeAlias
@@ -374,23 +375,43 @@ def _live_columns(actual: IntrospectedTable) -> list[ColumnDefinition]:
     ]
 
 
-def _expected_columns(
-    expected: TableDefinition, actual: IntrospectedTable
+def _flattened_nested_columns(
+    expected: list[ColumnDefinition], live: list[ColumnDefinition]
 ) -> list[ColumnDefinition]:
-    live_names = {column.name for column in actual.columns}
-    columns: list[ColumnDefinition] = []
-    # #867: Use the live names to tell whether ClickHouse stored Nested as leaves.
-    for column in expected.columns:
+    """#867: with flatten_nested = 1 ClickHouse stores ``n Nested(x T)`` as
+    ``n.x Array(T)``, carrying the column's comment, codec and default to each
+    leaf. A Nested column compares as its leaves when the live table has no ``n``
+    but has one of its leaves, and no other declared column or leaf claims a
+    leaf's name; otherwise it compares whole, as a column stored with
+    flatten_nested = 0 or dropped does."""
+    live_names = {column.name for column in live}
+    leaves: list[list[ColumnDefinition] | None] = []
+    for column in expected:
         fields = None if column.name in live_names else nested_fields(column)
-        if fields is None or not any(name.startswith(f"{column.name}.") for name in live_names):
-            columns.append(column)
-        else:
-            columns.extend(
+        leaves.append(
+            None
+            if fields is None
+            else [
                 column.model_copy(
                     update={"name": f"{column.name}.{name}", "type": f"Array({type_})"}
                 )
                 for name, type_ in fields
-            )
+            ]
+        )
+    claims = Counter(
+        [column.name for column in expected]
+        + [leaf.name for items in leaves for leaf in items or []]
+    )
+    columns: list[ColumnDefinition] = []
+    for column, items in zip(expected, leaves, strict=True):
+        if (
+            items is None
+            or not any(leaf.name in live_names for leaf in items)
+            or any(claims[leaf.name] != 1 for leaf in items)
+        ):
+            columns.append(column)
+        else:
+            columns.extend(items)
     return columns
 
 
@@ -794,7 +815,7 @@ def compare_table_shape(  # noqa: PLR0912, PLR0915
     ``index_granularity`` is ``clickhouse.indexGranularity``, for a live table
     that does not show index_granularity."""
     column_diff = diff_by_name(
-        _expected_columns(expected, actual),
+        _flattened_nested_columns(expected.columns, actual.columns),
         _live_columns(actual),
         lambda c: c.name,
         lambda c: _normalize_column_shape(c, canonicalizer),
