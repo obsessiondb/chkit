@@ -153,12 +153,13 @@ function repairWithTypeChangeOrder(
   const fallback = repairedOrder(original, statements, definitions, renames)
   const fallbackWork = cycleRepairWork.units
   const candidate = repairedOrder(prerequisites, statements, definitions, renames)
+  // Both repairs count.
+  cycleRepairWork.units += fallbackWork
   const position = new Map(fallback.map((index, slot) => [index, slot]))
   if (!movesPastOtherOperations(candidate, position, operations)) return candidate
   prerequisites.forEach((before, index) => {
     before.length = lengths[index] ?? before.length
   })
-  cycleRepairWork.units = fallbackWork
   return fallback
 }
 

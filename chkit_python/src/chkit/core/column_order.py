@@ -195,12 +195,13 @@ def _repair_with_type_change_order(
     candidate = _repaired_order(
         prerequisites, statements, previous=previous, next_=next_, renames=renames
     )
+    # Both repairs count.
+    _cycle_repair_work.units += fallback_work
     position = {index: slot for slot, index in enumerate(fallback)}
     if not _moves_past_other_operations(candidate, position, operations):
         return candidate
     for index, length in enumerate(lengths):
         del prerequisites[index][length:]
-    _cycle_repair_work.units = fallback_work
     return fallback
 
 
