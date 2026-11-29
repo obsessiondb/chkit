@@ -80,8 +80,9 @@ describe('migrate lock on a live server (#716)', () => {
       await Bun.sleep(SHORT.leaseMs + 500)
       expect(() => crashed.assertHeld()).toThrow('lost the migrate lock')
       const name = LOCK_ROW_PREFIX + crashed.claimId
+      // Read on the idle connection: the next holder heartbeats on db.
       const readCrashed = async () => {
-        const rows = await db.query<{ name: string; released: unknown }>(
+        const rows = await other.query<{ name: string; released: unknown }>(
           claimsSelectSql(target, name),
           target.fanout ? undefined : { select_sequential_consistency: '1' },
         )
@@ -89,14 +90,25 @@ describe('migrate lock on a live server (#716)', () => {
       }
       expect(String((await readCrashed())?.released)).toMatch(/^(false|0)$/)
 
-      const lines: string[] = []
+      // The takeover first watches the stale claim for validMs + observeMarginMs,
+      // then releases it: record the waits and log lines in their order.
+      const events: string[] = []
       const started = performance.now()
-      const next = await acquireMigrateLock(db, target, { log: (line) => lines.push(line) }, { timings: SHORT })
+      const next = await acquireMigrateLock(db, target, { log: (line) => events.push(line) }, {
+        timings: SHORT,
+        sleep: async (ms) => {
+          events.push(`sleep ${ms}`)
+          await Bun.sleep(ms)
+        },
+      })
       try {
         expect(performance.now() - started).toBeGreaterThanOrEqual(SHORT.validMs + SHORT.observeMarginMs)
-        expect(lines).toContainEqual(
-          expect.stringMatching(new RegExp(`^Released the migrate lock of claim ${crashed.claimId}: .*which stopped without releasing it\\.$`)),
+        const waited = events.indexOf(`sleep ${SHORT.validMs + SHORT.observeMarginMs}`)
+        const released = events.findIndex((line) =>
+          new RegExp(`^Released the migrate lock of claim ${crashed.claimId}: .*which stopped without releasing it\\.$`).test(line),
         )
+        expect(waited, events.join('\n')).toBeGreaterThanOrEqual(0)
+        expect(released, events.join('\n')).toBeGreaterThan(waited)
         expect(String((await readCrashed())?.released)).toMatch(/^(true|1)$/)
       } finally {
         await next.release()

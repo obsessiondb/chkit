@@ -154,23 +154,38 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
     with pytest.raises(MigrateError, match="lost the migrate lock"):
         crashed.assert_held()
     name = LOCK_ROW_PREFIX + crashed.claim_id
-    before = next((row for row in _read_claims(live.db, live.target, name) if row.name == name), None)
+    before = next((row for row in _read_claims(live.other, live.target, name) if row.name == name), None)
     assert before is not None
     assert not before.released
 
-    lines: list[str] = []
+    # The takeover first watches the stale claim for valid_ms + observe_margin_ms,
+    # then releases it: record the waits and log lines in their order.
+    events: list[str] = []
+
+    def sleep(ms: float) -> None:
+        events.append(f"sleep {ms:g}")
+        time.sleep(ms / 1000)
+
     started = time.monotonic()
     held = acquire_migrate_lock(
-        live.db, live.target, break_lock=None, log=lines.append, deps=LockDeps(timings=SHORT)
+        live.db,
+        live.target,
+        break_lock=None,
+        log=events.append,
+        deps=LockDeps(timings=SHORT, sleep=sleep),
     )
     try:
         assert (time.monotonic() - started) * 1000 >= SHORT.valid_ms + SHORT.observe_margin_ms
-        assert any(
-            line.startswith(f"Released the migrate lock of claim {crashed.claim_id}: ")
+        waited = events.index(f"sleep {SHORT.valid_ms + SHORT.observe_margin_ms:g}")
+        released = next(
+            index
+            for index, line in enumerate(events)
+            if line.startswith(f"Released the migrate lock of claim {crashed.claim_id}: ")
             and line.endswith("which stopped without releasing it.")
-            for line in lines
-        ), lines
-        after = next((row for row in _read_claims(live.db, live.target, name) if row.name == name), None)
+        )
+        assert released > waited, events
+        # Read on the idle connection: the next holder heartbeats on db.
+        after = next((row for row in _read_claims(live.other, live.target, name) if row.name == name), None)
         assert after is not None
         assert after.released
     finally:

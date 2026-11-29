@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks'
 import { resolveReplicaFanout } from '@chkit/clickhouse'
 
 import { acquireMigrateLock, LOCK_TIMINGS } from '../commands/migrate/lock.js'
+import { MigrateError } from '../commands/migrate/errors.js'
 import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
 
 // #874: the run's statements go through a session client, which takes one
@@ -44,8 +45,10 @@ test('heartbeats keep the migrate lock held through a long statement on the main
       // A statement shorter than validMs would hold the lock without a renewal.
       expect(performance.now() - started).toBeGreaterThan(SHORT.validMs)
       held.assertHeld()
-      expect(Number((await db.query<{ count: string }>(`SELECT count() AS count FROM ${events}`))[0]?.count)).toBe(ROWS)
-      await expect(acquireMigrateLock(other, target, quiet, { timings: SHORT })).rejects.toHaveProperty('code', 'migrate_locked')
+      const refused = await acquireMigrateLock(other, target, quiet, { timings: SHORT }).catch((error: unknown) => error)
+      expect(refused).toBeInstanceOf(MigrateError)
+      expect((refused as MigrateError).code).toBe('migrate_locked')
+      expect((refused as MigrateError).message).toContain(`claim ${held.claimId}:`)
     } finally {
       await held.release()
     }

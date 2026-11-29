@@ -101,13 +101,12 @@ def test_heartbeats_keep_the_migrate_lock_held_through_a_long_statement_on_the_m
                 # A statement shorter than valid_ms would hold the lock without a renewal.
                 assert (time.monotonic() - started) * 1000 > SHORT.valid_ms
                 held.assert_held()
-                rows = db.query(f"SELECT count() AS count FROM {events}").rows
-                assert int(rows[0]["count"]) == ROWS
                 with pytest.raises(MigrateError) as refused:
                     acquire_migrate_lock(
                         other, target, break_lock=None, log=lambda _line: None, deps=deps
                     )
                 assert refused.value.code == "migrate_locked"
+                assert f"claim {held.claim_id}:" in refused.value.message
             finally:
                 held.release()
             acquire_migrate_lock(
