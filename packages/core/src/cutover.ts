@@ -11,7 +11,7 @@ import {
 } from './model.js'
 import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL } from './sql.js'
 import { splitTopLevelComma } from './key-clause.js'
-import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, sqlTokens, type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import {
   DEFAULT_INDEX_GRANULARITY,
   declaredReadonlySettings,
@@ -434,7 +434,14 @@ function buildOperations(input: {
 
 function createCutoverTableSQL(def: TableDefinition): string {
   if (!hasNestedColumns(def)) return toCreateSQL(def)
-  return toCreateSQL({ ...def, settings: { ...def.settings, flatten_nested: 1 } })
+  const columns = def.columns.map((column) => {
+    const fields = nestedFields(column)
+    if (!fields?.some((field) => field.curlyQuoted)) return column
+    // Backticks protect delimiters and comments in these names in the migration splitter.
+    const body = fields.map((field) => `${quoteColumn(field.name)} ${field.type}`).join(', ')
+    return { ...column, type: `Nested(${body})` }
+  })
+  return toCreateSQL({ ...def, columns, settings: { ...def.settings, flatten_nested: 1 } })
 }
 
 /**
@@ -965,7 +972,16 @@ function copiedColumns(oldDef: TableDefinition, newDef: TableDefinition, problem
     const newColumn = newColumns.get(oldColumn.name)
     if (!newColumn) continue
     if (!isStored(oldColumn) || !isInsertable(newColumn)) continue
-    if (columnTypeFingerprint(oldColumn) !== columnTypeFingerprint(newColumn)) {
+    const oldFields = nestedFields(oldColumn)
+    const newFields = nestedFields(newColumn)
+    // Delimiters inside curly names can hide a field from the whole-column fingerprint.
+    const nestedTypeChanged = oldFields && newFields && (
+      oldFields.length !== newFields.length || oldFields.some((field, index) => {
+        const next = newFields[index]
+        return !next || field.name !== next.name || columnTypeFingerprint(field) !== columnTypeFingerprint(next)
+      })
+    )
+    if (nestedTypeChanged || columnTypeFingerprint(oldColumn) !== columnTypeFingerprint(newColumn)) {
       problems.push(
         `column ${oldColumn.name} changes type (${renderColumnType(oldColumn)} to ${renderColumnType(newColumn)}). Change column types in a separate migration.`
       )
@@ -1036,14 +1052,20 @@ function columnLeaves(column: ColumnDefinition): Array<{ name: string; type: str
   return fields.map((field) => ({ name: `${column.name}.${field.name}`, type: `Array(${field.type})` }))
 }
 
-function nestedOpen(tokens: SQLToken[]): SQLToken | undefined {
+function nestedOpen(type: string): SQLToken | undefined {
+  const tokens: SQLToken[] = []
+  for (const token of sqlTokens(type)) {
+    if (isTrivia(token) || CLICKHOUSE_SPACE.test(token.text)) continue
+    tokens.push(token)
+    if (tokens.length === (tokens[0]?.text === '“' ? 4 : 2)) break
+  }
   const [name, next] = typeNameAt(tokens, 0)
   const open = tokens[next]
   return name === 'Nested' && open?.kind === 'punctuation' && open.text === '(' ? open : undefined
 }
 
 function isNestedType(type: string): boolean {
-  return nestedOpen(typeTokens(type)) !== undefined
+  return nestedOpen(type) !== undefined
 }
 
 // A quoted settings key (`flatten_nested`) names the same setting, and the
@@ -1057,52 +1079,73 @@ function hasNestedColumns(def: TableDefinition): boolean {
 }
 
 /** The fields of a `Nested(...)` column, or undefined for another type or a field chkit cannot read. */
-function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string }> | undefined {
-  const tokens = typeTokens(column.type)
-  const open = nestedOpen(tokens)
+function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string; curlyQuoted: boolean }> | undefined {
+  const { type } = column
+  const open = nestedOpen(type)
   if (!open) return undefined
-  const maskedNames = maskCurlyNestedNames(column.type, tokens, open.end)
-  if (!maskedNames) return undefined
-  const { masked, spans, close } = maskedNames
-  if (close?.kind !== 'punctuation' || close.text !== ')') return undefined
-  if (tokenizeSQL(column.type.slice(close.end)).some((token) => token.kind === 'line_comment' || !token.terminated)) return undefined
-  const body = masked.slice(open.end, close.start)
-  const fields: Array<{ name: string; type: string }> = []
-  let spanIndex = 0
-  for (const field of splitTopLevelComma(body)) {
-    const [token, closingQuote, ...type] = typeTokens(field)
-    if (token?.kind === 'punctuation' && token.text === '“') {
-      const span = spans[spanIndex++]
-      if (!span || closingQuote?.kind !== 'punctuation' || closingQuote.text !== '”' || type.length === 0) return undefined
-      // With no curly spans in the type, the suffix still has its original
-      // text apart from the splitter's usual comment and whitespace handling.
-      if (type.some((part) => part.kind === 'punctuation' && /^[‘’“”]$/.test(part.text))) return undefined
-      const [fieldType, ...extra] = splitTopLevelComma(field.slice(closingQuote.end))
-      if (fieldType === undefined || extra.length > 0) return undefined
-      fields.push({ name: column.type.slice(span.start, span.end), type: fieldType })
+  const fields: Array<{ name: string; type: string; curlyQuoted: boolean }> = []
+  let offset = open.end
+  let tokens = sqlTokens(type.slice(offset))
+  let fieldStart = offset
+  let depth = 0
+  let name: string | undefined
+  let nameEnd = offset
+  let curlyQuoted = false
+  let curlyString = false
+
+  for (;;) {
+    const { done, value: token } = tokens.next()
+    if (done || !token.terminated) return undefined
+    if (isTrivia(token) || CLICKHOUSE_SPACE.test(token.text)) continue
+    const start = offset + token.start
+    const end = offset + token.end
+    const punctuation = token.kind === 'punctuation' ? token.text : undefined
+
+    if (depth === 0 && (punctuation === ',' || punctuation === ')')) {
+      if (curlyString) return undefined
+      const parts = splitTopLevelComma(type.slice(name === undefined ? fieldStart : nameEnd, start))
+      if (parts.length > (name === undefined ? 0 : 1)) return undefined
+      if (name !== undefined) fields.push({ name, type: parts[0] ?? '', curlyQuoted })
+      if (punctuation === ')') {
+        for (const trailing of tokens) {
+          if (!trailing.terminated || trailing.kind === 'line_comment' ||
+            (!isTrivia(trailing) && !CLICKHOUSE_SPACE.test(trailing.text))) return undefined
+        }
+        return fields.length > 0 ? fields : undefined
+      }
+      fieldStart = end
+      name = undefined
+      curlyQuoted = false
       continue
     }
-    const name = token ? identifierName(token) : undefined
-    if (!token || name === undefined) return undefined
-    fields.push({ name, type: field.slice(token.end).trim() })
-  }
-  return fields.length > 0 && spanIndex === spans.length ? fields : undefined
-}
 
-// Inside a curly-quoted name, even SQL delimiters are literal text. Mask one
-// name at a time so the lexer can see the next name and the closing paren.
-function maskCurlyNestedNames(type: string, tokens: SQLToken[], offset: number) {
-  let masked = type
-  const spans: Array<{ start: number; end: number }> = []
-  for (;;) {
-    const quote = tokens.find((token) => token.start >= offset && token.kind === 'punctuation' && token.text === '“')
-    if (!quote) return { masked, spans, close: tokens.at(-1) }
-    const end = type.indexOf('”', quote.end)
-    if (end <= quote.end) return undefined
-    spans.push({ start: quote.end, end })
-    masked = masked.slice(0, quote.end) + ' '.repeat(end - quote.end) + masked.slice(end)
-    offset = end + 1
-    tokens = typeTokens(masked)
+    const curlyName = name === undefined && punctuation === '“'
+    if (curlyName || punctuation === '‘') {
+      // ClickHouse takes the first closing quote verbatim. Resume after it so
+      // SQL punctuation, comments and quotes inside the span stay literal.
+      const close = type.indexOf(curlyName ? '”' : '’', end)
+      if (close === -1) return undefined
+      if (curlyName) {
+        if (close === end) return undefined
+        name = type.slice(end, close)
+        nameEnd = close + 1
+        curlyQuoted = true
+      } else {
+        if (name === undefined) return undefined
+        // The shared type normalizer cannot preserve this string literal.
+        curlyString = true
+      }
+      offset = close + 1
+      tokens = sqlTokens(type.slice(offset))
+    } else if (name === undefined) {
+      name = identifierName(token)
+      if (name === undefined) return undefined
+      nameEnd = end
+    } else if (punctuation === '(') {
+      depth += 1
+    } else if (punctuation === ')') {
+      depth -= 1
+    }
   }
 }
 
