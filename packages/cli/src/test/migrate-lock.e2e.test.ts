@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto'
+import { performance } from 'node:perf_hooks'
+
 import { describe, expect, test } from 'bun:test'
 
 import { resolveReplicaFanout, type ClickHouseExecutor } from '@chkit/clickhouse'
 
-import { acquireMigrateLock, LOCK_TIMINGS, type LockTarget, type MigrateLock } from '../commands/migrate/lock.js'
+import { acquireMigrateLock, claimsSelectSql, LOCK_ROW_PREFIX, LOCK_TIMINGS, type LockTarget, type MigrateLock } from '../commands/migrate/lock.js'
 import { MigrateError } from '../commands/migrate/errors.js'
 import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
 
@@ -42,8 +45,8 @@ async function withTarget(
   }
 }
 
-async function tryAcquire(db: ClickHouseExecutor, target: LockTarget): Promise<MigrateLock | MigrateError> {
-  return await acquireMigrateLock(db, target, quiet, { timings: SHORT }).catch((error: unknown) => {
+async function tryAcquire(db: ClickHouseExecutor, target: LockTarget, newId: () => string = randomUUID): Promise<MigrateLock | MigrateError> {
+  return await acquireMigrateLock(db, target, quiet, { timings: SHORT, newId }).catch((error: unknown) => {
     if (error instanceof MigrateError) return error
     throw error
   })
@@ -76,8 +79,28 @@ describe('migrate lock on a live server (#716)', () => {
       expect(((await tryAcquire(other, target)) as MigrateError).code).toBe('migrate_locked')
       await Bun.sleep(SHORT.leaseMs + 500)
       expect(() => crashed.assertHeld()).toThrow('lost the migrate lock')
-      const next = await acquireMigrateLock(db, target, quiet, { timings: SHORT })
-      await next.release()
+      const name = LOCK_ROW_PREFIX + crashed.claimId
+      const readCrashed = async () => {
+        const rows = await db.query<{ name: string; released: unknown }>(
+          claimsSelectSql(target, name),
+          target.fanout ? undefined : { select_sequential_consistency: '1' },
+        )
+        return rows.find((row) => row.name === name)
+      }
+      expect(String((await readCrashed())?.released)).toMatch(/^(false|0)$/)
+
+      const lines: string[] = []
+      const started = performance.now()
+      const next = await acquireMigrateLock(db, target, { log: (line) => lines.push(line) }, { timings: SHORT })
+      try {
+        expect(performance.now() - started).toBeGreaterThanOrEqual(SHORT.validMs + SHORT.observeMarginMs)
+        expect(lines).toContainEqual(
+          expect.stringMatching(new RegExp(`^Released the migrate lock of claim ${crashed.claimId}: .*which stopped without releasing it\\.$`)),
+        )
+        expect(String((await readCrashed())?.released)).toMatch(/^(true|1)$/)
+      } finally {
+        await next.release()
+      }
     })
   }, TIMEOUT_MS)
 
@@ -86,10 +109,26 @@ describe('migrate lock on a live server (#716)', () => {
       const executors = Array.from({ length: 4 }, () => createLiveExecutor(getLiveEnv()))
       try {
         for (let round = 0; round < 10; round++) {
-          const results = await Promise.all(executors.map((executor) => tryAcquire(executor, target)))
+          const runs = executors.map((executor) => {
+            const minted: string[] = []
+            const result = tryAcquire(executor, target, () => {
+              const id = randomUUID()
+              minted.push(id)
+              return id
+            })
+            return { minted, result }
+          })
+          const results = await Promise.all(runs.map((run) => run.result))
           const holders = results.filter((result): result is MigrateLock => !(result instanceof MigrateError))
           expect(holders.length).toBeLessThanOrEqual(1)
           for (const holder of holders) await holder.release()
+          for (const [index, result] of results.entries()) {
+            if (result instanceof MigrateError) {
+              expect(result.code).toBe('migrate_locked')
+              const competingIds = runs.filter((_, owner) => owner !== index).flatMap((run) => run.minted)
+              expect(competingIds.some((id) => result.message.includes(`claim ${id}:`)), result.message).toBe(true)
+            }
+          }
         }
       } finally {
         await Promise.all(executors.map((executor) => executor.close()))

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import time
+import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -19,10 +20,12 @@ import pytest
 
 from chkit.cli.commands.migrate_errors import MigrateError
 from chkit.cli.commands.migrate_lock import (
+    LOCK_ROW_PREFIX,
     LOCK_TIMINGS,
     LockDeps,
     LockTarget,
     MigrateLock,
+    _read_claims,
     acquire_migrate_lock,
 )
 from chkit.clickhouse.client import ClickHouseClient
@@ -101,19 +104,23 @@ def live() -> Iterator[Live]:
         other.close()
 
 
-def _acquire(client: ClickHouseClient, target: LockTarget, **timings: float) -> MigrateLock:
+def _acquire(
+    client: ClickHouseClient, target: LockTarget, deps: LockDeps | None = None
+) -> MigrateLock:
     return acquire_migrate_lock(
         client,
         target,
         break_lock=None,
         log=lambda _line: None,
-        deps=LockDeps(timings=replace(SHORT, **timings)),  # type: ignore[arg-type]
+        deps=deps if deps is not None else LockDeps(timings=SHORT),
     )
 
 
-def _try_acquire(client: ClickHouseClient, target: LockTarget) -> MigrateLock | MigrateError:
+def _try_acquire(
+    client: ClickHouseClient, target: LockTarget, deps: LockDeps | None = None
+) -> MigrateLock | MigrateError:
     try:
-        return _acquire(client, target)
+        return _acquire(client, target, deps)
     except MigrateError as error:
         return error
 
@@ -141,24 +148,64 @@ def test_a_held_lock_stops_another_run_until_it_is_released(live: Live) -> None:
 
 def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
     # No heartbeat within the test: the run stopped.
-    crashed = _acquire(live.db, live.target, heartbeat_ms=600_000)
+    crashed = _acquire(live.db, live.target, LockDeps(timings=replace(SHORT, heartbeat_ms=600_000)))
     assert _refused(live.other, live.target).code == "migrate_locked"
     time.sleep((SHORT.lease_ms + 500) / 1000)
     with pytest.raises(MigrateError, match="lost the migrate lock"):
         crashed.assert_held()
-    _acquire(live.db, live.target).release()
+    name = LOCK_ROW_PREFIX + crashed.claim_id
+    before = next((row for row in _read_claims(live.db, live.target, name) if row.name == name), None)
+    assert before is not None
+    assert not before.released
+
+    lines: list[str] = []
+    started = time.monotonic()
+    held = acquire_migrate_lock(
+        live.db, live.target, break_lock=None, log=lines.append, deps=LockDeps(timings=SHORT)
+    )
+    try:
+        assert (time.monotonic() - started) * 1000 >= SHORT.valid_ms + SHORT.observe_margin_ms
+        assert any(
+            line.startswith(f"Released the migrate lock of claim {crashed.claim_id}: ")
+            and line.endswith("which stopped without releasing it.")
+            for line in lines
+        ), lines
+        after = next((row for row in _read_claims(live.db, live.target, name) if row.name == name), None)
+        assert after is not None
+        assert after.released
+    finally:
+        held.release()
 
 
 def test_of_runs_that_claim_at_once_at_most_one_takes_the_lock(live: Live) -> None:
+    def run(client: ClickHouseClient, minted: list[str]) -> MigrateLock | MigrateError:
+        def new_id() -> str:
+            claim_id = str(uuid.uuid4())
+            minted.append(claim_id)
+            return claim_id
+
+        return _try_acquire(client, live.target, LockDeps(timings=SHORT, new_id=new_id))
+
     clients = [_connect() for _ in range(4)]
     try:
         with ThreadPoolExecutor(max_workers=len(clients)) as pool:
             for _ in range(10):
-                results = list(pool.map(lambda c: _try_acquire(c, live.target), clients))
+                minted: list[list[str]] = [[] for _ in clients]
+                results = list(pool.map(run, clients, minted))
                 holders = [r for r in results if isinstance(r, MigrateLock)]
                 assert len(holders) <= 1
                 for holder in holders:
                     holder.release()
+                for index, result in enumerate(results):
+                    if isinstance(result, MigrateError):
+                        assert result.code == "migrate_locked"
+                        competing_ids = [
+                            claim_id
+                            for owner, ids in enumerate(minted)
+                            if owner != index
+                            for claim_id in ids
+                        ]
+                        assert any(f"claim {claim_id}:" in result.message for claim_id in competing_ids), result.message
     finally:
         for client in clients:
             client.close()
