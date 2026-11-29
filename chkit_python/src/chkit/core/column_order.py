@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 
-from chkit.core.column_cycle_repair import _cycle_releases, _repaired_order
+from chkit.core.column_cycle_repair import _cycle_releases, _cycle_repair_work, _repaired_order
 from chkit.core.column_reads import (
     _column_default_reads,
     _column_key,
@@ -145,7 +145,7 @@ def order_column_statements(
             found[before] = None
         found.pop(index, None)
         prerequisites.append(list(found))
-    _add_type_change_order(
+    type_change = _add_type_change_order(
         prerequisites,
         statements,
         ids,
@@ -159,15 +159,49 @@ def order_column_statements(
     )
 
     ordered = iter(
-        _repaired_order(
+        _repair_with_type_change_order(
             prerequisites,
             statements,
+            operations,
             previous=previous,
             next_=next_,
             renames=renames,
+            lengths=type_change[0] if type_change is not None and type_change[1] else None,
         )
     )
     return [statements[next(ordered)] if is_column_statement(op) else op for op in operations]
+
+
+def _repair_with_type_change_order(
+    prerequisites: list[list[int]],
+    statements: Sequence[MigrationOperation],
+    operations: Sequence[MigrationOperation],
+    *,
+    previous: Sequence[SchemaDefinition],
+    next_: Sequence[SchemaDefinition],
+    renames: Sequence[ColumnRenameSuggestion],
+    lengths: list[int] | None,
+) -> list[int]:
+    if lengths is None:
+        return _repaired_order(
+            prerequisites, statements, previous=previous, next_=next_, renames=renames
+        )
+    # Cycle repair can shift interleaved statements into different column slots (#878).
+    original = [before[:length] for before, length in zip(prerequisites, lengths, strict=True)]
+    fallback = _repaired_order(
+        original, statements, previous=previous, next_=next_, renames=renames
+    )
+    fallback_work = _cycle_repair_work.units
+    candidate = _repaired_order(
+        prerequisites, statements, previous=previous, next_=next_, renames=renames
+    )
+    position = {index: slot for slot, index in enumerate(fallback)}
+    if not _moves_past_other_operations(candidate, position, operations):
+        return candidate
+    for index, length in enumerate(lengths):
+        del prerequisites[index][length:]
+    _cycle_repair_work.units = fallback_work
+    return fallback
 
 
 def _statement_object_ids(
@@ -253,7 +287,7 @@ def _add_type_change_order(
     renames: Sequence[ColumnRenameSuggestion],
     graphs: tuple[_Reads, _Reads, _Reads, _Reads],
     cycle_graphs: tuple[_Reads, _Reads],
-) -> None:
+) -> tuple[list[int], bool] | None:
     """Add the prerequisites that order the MODIFY changing the type of a column X
     against the statements whose expressions read X (#814, TS ``addTypeChangeOrder``).
 
@@ -293,7 +327,7 @@ def _add_type_change_order(
                 changes[id_] = modifies[id_][-1]
                 tables[-1].append(changes[id_])
     if not changes or _has_unresolved_column_statement(statements, ids, previous, next_):
-        return
+        return None
     # [statement, prerequisite] pairs, and [statement, MODIFY] pairs that read X before and after.
     edges: list[tuple[int, int]] = []
     kept: list[tuple[int, int]] = []
@@ -326,7 +360,7 @@ def _add_type_change_order(
         return position[edge[1]] < position[edge[0]]
 
     if all(satisfied(edge) for edge in edges):
-        return
+        return None
     lengths = [len(before) for before in prerequisites]
     # The base order satisfies these, so they close no cycle. Sorted, like the
     # edges below, so the hash seed doesn't change the prerequisite lists.
@@ -344,10 +378,11 @@ def _add_type_change_order(
     _add_acyclic(prerequisites, chains, sort_all())
     order = sort_all()
     # ALTER's check for cyclic defaults also reads lambda parameters (#799).
-    if _revert_cycling_tables(
+    reverted, saw_cycle = _revert_cycling_tables(
         prerequisites, lengths, order, statements, ids, previous=previous, next_=next_,
         graphs=cycle_graphs,
-    ):
+    )
+    if reverted:
         order = sort_all()
     # An ADD COLUMN appends the column, a DROP can remove the column an ADD
     # replaces (the last physical one, or ``k.x`` before ``k``), and a third
@@ -363,6 +398,11 @@ def _add_type_change_order(
     if _moves_past_other_operations(order, position, operations) or fixed(order) != fixed(base):
         for index, length in enumerate(lengths):
             del prerequisites[index][length:]
+        return None
+    kept_edges = any(
+        len(before) > length for before, length in zip(prerequisites, lengths, strict=True)
+    )
+    return (lengths, saw_cycle) if kept_edges else None
 
 
 def _add_acyclic(
@@ -429,7 +469,7 @@ def _revert_cycling_tables(
     previous: Sequence[SchemaDefinition],
     next_: Sequence[SchemaDefinition],
     graphs: tuple[_Reads, _Reads],
-) -> bool:
+) -> tuple[bool, bool]:
     table_by_object: dict[str, str] = {}
     for definition in [*previous, *next_]:
         if not isinstance(definition, TableDefinition):
@@ -441,7 +481,7 @@ def _revert_cycling_tables(
             table_by_object[_column_object_id(database, name, column.name)] = table
     cycling = _cycle_closing_tables(order, statements, ids, graphs, table_by_object)
     if not cycling:
-        return False
+        return False, False
     # Kept and new read edges use table-scoped object IDs, and the type-change
     # chains are per table. Truncating a table's lists removes all its added edges.
     reverted = False
@@ -449,7 +489,7 @@ def _revert_cycling_tables(
         if table_by_object.get(ids[index]) in cycling and len(prerequisites[index]) > length:
             del prerequisites[index][length:]
             reverted = True
-    return reverted
+    return reverted, True
 
 
 def _has_unresolved_column_statement(
@@ -506,12 +546,14 @@ def _cycle_closing_tables(
         if last[id_] != index:
             continue
         current[id_] = reads.get(id_, set())
+        table = table_by_object.get(id_)
+        if table is not None and table in cycling:
+            continue
         seen: set[str] = set()
         pending = list(current[id_])
         while pending:
             column = pending.pop()
             if column == id_:
-                table = table_by_object.get(id_)
                 if table is not None:
                     cycling.add(table)
                 break

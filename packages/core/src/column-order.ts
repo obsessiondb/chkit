@@ -1,4 +1,4 @@
-import { type ColumnStatementDefinitions, cycleReleases, repairedOrder } from './column-cycle-repair.js'
+import { type ColumnStatementDefinitions, cycleReleases, cycleRepairWork, repairedOrder } from './column-cycle-repair.js'
 import {
   type ColumnRename,
   columnDefaultReads,
@@ -123,7 +123,7 @@ export function orderColumnStatements(
     found.delete(index)
     return [...found]
   })
-  addTypeChangeOrder(prerequisites, statements, ids, operations, modifies, definitions, renames, {
+  const typeChange = addTypeChangeOrder(prerequisites, statements, ids, operations, modifies, definitions, renames, {
     reads,
     oldReads,
     ttlReads,
@@ -132,9 +132,34 @@ export function orderColumnStatements(
     oldCycleReads,
   })
 
-  const ordered = repairedOrder(prerequisites, statements, definitions, renames)
+  const ordered = repairWithTypeChangeOrder(
+    prerequisites, statements, operations, definitions, renames, typeChange?.sawCycle ? typeChange.lengths : undefined
+  )
   let next = 0
   return operations.map((op) => (isColumnStatement(op) ? (statements[ordered[next++] ?? -1] ?? op) : op))
+}
+
+function repairWithTypeChangeOrder(
+  prerequisites: number[][],
+  statements: MigrationOperation[],
+  operations: MigrationOperation[],
+  definitions: ColumnStatementDefinitions,
+  renames: readonly ColumnRename[],
+  lengths: number[] | undefined
+): number[] {
+  if (lengths === undefined) return repairedOrder(prerequisites, statements, definitions, renames)
+  // Cycle repair can shift interleaved statements into different column slots (#878).
+  const original = prerequisites.map((before, index) => before.slice(0, lengths[index]))
+  const fallback = repairedOrder(original, statements, definitions, renames)
+  const fallbackWork = cycleRepairWork.units
+  const candidate = repairedOrder(prerequisites, statements, definitions, renames)
+  const position = new Map(fallback.map((index, slot) => [index, slot]))
+  if (!movesPastOtherOperations(candidate, position, operations)) return candidate
+  prerequisites.forEach((before, index) => {
+    before.length = lengths[index] ?? before.length
+  })
+  cycleRepairWork.units = fallbackWork
+  return fallback
 }
 
 /**
@@ -181,7 +206,7 @@ function addTypeChangeOrder(
     cycleReads: DependencyGraph
     oldCycleReads: DependencyGraph
   }
-): void {
+): { lengths: number[]; sawCycle: boolean } | undefined {
   const changes = new Map<string, number>()
   // The type changes of each table, in key order.
   const tables = typeChangedColumns(definitions, renames).map((columns) =>
@@ -266,7 +291,8 @@ function addTypeChangeOrder(
   let order = sortAll()
   // ALTER's check for cyclic defaults also reads lambda parameters (#799).
   const cycles = { reads: graphs.cycleReads, oldReads: graphs.oldCycleReads }
-  if (revertCyclingTables(prerequisites, lengths, order, statements, ids, definitions, cycles)) order = sortAll()
+  const { reverted, sawCycle } = revertCyclingTables(prerequisites, lengths, order, statements, ids, definitions, cycles)
+  if (reverted) order = sortAll()
   // An ADD COLUMN appends the column, a DROP can remove the column an ADD
   // replaces (the last physical one, or `k.x` before `k`), and a third
   // expression can read two changed columns: so the ADDs and DROPs, and the
@@ -276,6 +302,21 @@ function addTypeChangeOrder(
     statements[index]?.type === 'alter_table_add_column' || statements[index]?.type === 'alter_table_drop_column'
   const fixed = (list: number[]) =>
     [list.filter(addOrDrop).join(), list.filter((index) => types.has(index)).join()].join(';')
+  if (movesPastOtherOperations(order, position, operations) || fixed(order) !== fixed(base)) {
+    prerequisites.forEach((before, index) => {
+      before.length = lengths[index] ?? before.length
+    })
+    return
+  }
+  const keptEdges = prerequisites.some((before, index) => before.length > (lengths[index] ?? before.length))
+  return keptEdges ? { lengths, sawCycle } : undefined
+}
+
+function movesPastOtherOperations(
+  order: number[],
+  position: ReadonlyMap<number, number>,
+  operations: MigrationOperation[]
+): boolean {
   // The statements fill the column statement slots of `operations` in order:
   // each must stay in the run of slots between the same other operations.
   const runs: number[] = []
@@ -286,12 +327,7 @@ function addTypeChangeOrder(
     else if (previousIsColumn) run += 1
     previousIsColumn = isColumnStatement(op)
   }
-  const moved = order.some((index, slot) => runs[slot] !== runs[at(index)])
-  if (moved || fixed(order) !== fixed(base)) {
-    prerequisites.forEach((before, index) => {
-      before.length = lengths[index] ?? before.length
-    })
-  }
+  return order.some((index, slot) => runs[slot] !== runs[position.get(index) ?? 0])
 }
 
 function revertCyclingTables(
@@ -302,7 +338,7 @@ function revertCyclingTables(
   ids: readonly string[],
   definitions: ColumnStatementDefinitions,
   graphs: { reads: DependencyGraph; oldReads: DependencyGraph }
-): boolean {
+): { reverted: boolean; sawCycle: boolean } {
   const tableByObject = new Map<string, string>()
   for (const def of [...definitions.previous, ...definitions.next]) {
     if (def.kind !== 'table') continue
@@ -311,7 +347,7 @@ function revertCyclingTables(
     for (const column of def.columns) tableByObject.set(columnObjectId(def.database, def.name, column.name), table)
   }
   const cycling = cycleClosingTables(order, statements, ids, graphs, tableByObject)
-  if (cycling.size === 0) return false
+  if (cycling.size === 0) return { reverted: false, sawCycle: false }
   // Kept and new read edges use table-scoped object IDs, and the type-change
   // chains are per table. Truncating a table's lists removes all its added edges.
   let reverted = false
@@ -323,7 +359,7 @@ function revertCyclingTables(
       reverted = true
     }
   }
-  return reverted
+  return { reverted, sawCycle: true }
 }
 
 /**
@@ -374,11 +410,12 @@ function cycleClosingTables(
     // An object's new expression is set at its last statement.
     if (last.get(id) !== index) continue
     current.set(id, graphs.reads.get(id) ?? new Set<string>())
+    const table = tableByObject.get(id)
+    if (table !== undefined && cycling.has(table)) continue
     const seen = new Set<string>()
     const pending = [...(current.get(id) ?? [])]
     for (let column = pending.pop(); column !== undefined; column = pending.pop()) {
       if (column === id) {
-        const table = tableByObject.get(id)
         if (table !== undefined) cycling.add(table)
         break
       }

@@ -1298,6 +1298,34 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
+  test('keeps type-change statements on their side of an ADD INDEX after cycle repair (#878)', () => {
+    const u32 = (name: string, expression?: string): ColumnDefinition =>
+      expression === undefined ? { name, type: 'UInt32' } : { name, type: 'UInt32', default: { expression } }
+    const id = u32('id')
+    const oldT = appTable('t', [id, u32('a'), u32('z', 'zz'), u32('zz', 'a')])
+    const newT = appTable('t', [id, u32('a', 'z'), u32('z', 'id'), u32('zz', 'id')])
+    const oldM = appTable('t:column:m', [
+      id,
+      { name: 'x', type: 'String' },
+      { name: 'y', type: 'UInt64', default: { expression: 'length(x)' } },
+    ])
+    const newM = appTable('t:column:m', [
+      id,
+      { name: 'x', type: 'UInt64' },
+      { name: 'y', type: 'UInt64', default: { expression: '0' } },
+    ])
+    const oldD = appTable('t:column:d', [id])
+    const newD = { ...oldD, indexes: [{ name: 'i', expression: 'id', type: 'minmax', granularity: 1 }] }
+    expect(sqls([oldT, oldM, oldD], [newT, newM, newD])).toEqual([
+      'ALTER TABLE app.`t:column:m` MODIFY COLUMN `x` UInt64;',
+      'ALTER TABLE app.`t:column:d` ADD INDEX IF NOT EXISTS `i` (id) TYPE minmax GRANULARITY 1;',
+      'ALTER TABLE app.`t:column:m` MODIFY COLUMN `y` UInt64 DEFAULT 0;',
+      'ALTER TABLE app.t MODIFY COLUMN `z` UInt32 DEFAULT id;',
+      'ALTER TABLE app.t MODIFY COLUMN `a` UInt32 DEFAULT z;',
+      'ALTER TABLE app.t MODIFY COLUMN `zz` UInt32 DEFAULT id;',
+    ])
+  })
+
   test('changes the type after the DROP of a column whose ALIAS reads it', () => {
     expect(
       sqls(
