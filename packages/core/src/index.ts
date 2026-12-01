@@ -77,6 +77,7 @@ export {
   CUTOVER_OLD_TABLE_MODES,
   cutoverNames,
   formatCutoverMetadata,
+  nestedFields,
   parseCutoverMetadata,
   parseCutoverRequest,
   planCutover,

@@ -1057,7 +1057,7 @@ function hasNestedColumns(def: TableDefinition): boolean {
 }
 
 /** The fields of a `Nested(...)` column, or undefined for another type or a field chkit cannot read. */
-function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string }> | undefined {
+export function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string }> | undefined {
   const tokens = typeTokens(column.type)
   const open = nestedOpen(tokens)
   const close = tokens.at(-1)
