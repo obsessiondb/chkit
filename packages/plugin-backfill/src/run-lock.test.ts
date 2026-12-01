@@ -139,8 +139,8 @@ describe('acquireRunLock (#765)', () => {
 
 describe('withRunLock on SIGINT (#765)', () => {
   // The body stands in for a run: once aborted, it writes its last
-  // checkpoint 300 ms later, recording whether it still holds the lock.
-  function lingeringBody(lockPath: string, log: string): string {
+  // checkpoint checkpointAfterMs later, recording whether it still holds the lock.
+  function lingeringBody(lockPath: string, log: string, checkpointAfterMs = 300): string {
     return `
       const { appendFileSync, existsSync } = await import('node:fs')
       const { withRunLock } = await import(${JSON.stringify(RUN_LOCK_MODULE)})
@@ -148,7 +148,7 @@ describe('withRunLock on SIGINT (#765)', () => {
         console.log('ready')
         await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
         console.log('stopping')
-        await new Promise((resolve) => setTimeout(resolve, 300))
+        await new Promise((resolve) => setTimeout(resolve, ${checkpointAfterMs}))
         appendFileSync(${JSON.stringify(log)}, 'last checkpoint, lock held: ' + existsSync(${JSON.stringify(lockPath)}) + '\\n')
         throw new Error('interrupted')
       })
@@ -184,7 +184,7 @@ describe('withRunLock on SIGINT (#765)', () => {
     const runsDir = await tempRunsDir()
     const lockPath = runLockPath(runsDir, PLAN_ID)
     const log = join(runsDir, '..', 'writes.log')
-    const run = runScript(lingeringBody(lockPath, log))
+    const run = runScript(lingeringBody(lockPath, log, 30_000))
     await started(run)
 
     const stopping = printed(run, 'stopping')

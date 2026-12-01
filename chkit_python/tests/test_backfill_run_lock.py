@@ -207,17 +207,18 @@ else:
     assert list(runs_dir.iterdir()) == []
 
 
-def _lingering_body(lock_path: Path, log: Path) -> str:
+def _lingering_body(lock_path: Path, log: Path, checkpoint_after: float = 0.3) -> str:
     # The body stands in for a run: once stopped, it writes its last
-    # checkpoint 300 ms later, recording whether it still holds the lock.
+    # checkpoint checkpoint_after seconds later, recording whether it still
+    # holds the lock.
     return f"""
 import os, sys, time
 from chkit_plugin_backfill.run_lock import with_run_lock
 def body(stop):
     print("ready", flush=True)
-    stop.wait(30)
+    assert stop.wait(30)
     print("stopping", flush=True)
-    time.sleep(0.3)
+    time.sleep({checkpoint_after})
     with open({str(log)!r}, "a") as out:
         out.write("last checkpoint, lock held: " + str(os.path.exists({str(lock_path)!r})) + "\\n")
     raise RuntimeError("interrupted")
@@ -249,7 +250,7 @@ def test_with_run_lock_releases_after_the_body_and_exits_130(tmp_path: Path) -> 
 def test_a_second_sigint_exits_at_once_and_leaves_the_lock_in_place(tmp_path: Path) -> None:
     lock_path = run_lock_path(_runs_dir(tmp_path), PLAN_ID)
     log = tmp_path / "writes.log"
-    child = _python(_lingering_body(lock_path, log))
+    child = _python(_lingering_body(lock_path, log, checkpoint_after=30))
     assert child.stdout is not None
     assert child.stdout.readline().strip() == "ready"
 
@@ -452,7 +453,7 @@ import time
 from chkit_plugin_backfill.run_lock import with_run_lock
 def body(stop):
     print("ready", flush=True)
-    stop.wait(30)
+    assert stop.wait(30)
     print("stopping", flush=True)
     time.sleep(30)
 with_run_lock({str(lock_path)!r}, {PLAN_ID!r}, body, command="cancel")
