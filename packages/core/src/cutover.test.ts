@@ -12,6 +12,7 @@ import {
 } from './cutover.js'
 import { ChxValidationError, materializedView, table, type SchemaDefinition, type TableDefinition } from './model.js'
 import { applyOnClusterToPlan } from './on-cluster.js'
+import { splitSqlStatements } from './sql-splitter.js'
 
 const columns = [
   { name: 'id', type: 'UInt64' },
@@ -256,7 +257,161 @@ describe('planCutover', () => {
     })
   }
 
-  test.each(['`Nested` /* comment */ (1 UInt8)', 'Nested(x UInt64) -- comment', 'Nested()'])('refuses an unreadable column of type %s', (type) => {
+  test.each<[string, string[]]>([
+    ['“x” UInt8', ['n.x']],
+    ['“a b” UInt8', ['n.a b']],
+    ['“x”UInt8', ['n.x']],
+    ['/* “ */ “x” UInt8', ['n.x']],
+    ['“a,b” UInt8, c UInt8', ['n.a,b', 'n.c']],
+    ['“a)” UInt8', ['n.a)']],
+    ['“a(” UInt8', ['n.a(']],
+    ["“a'b” UInt8, “c'd” UInt8", ["n.a'b", "n.c'd"]],
+    ['“a`b” UInt8', ['n.a`b']],
+    ['“a"b” UInt8', ['n.a"b']],
+    ['“a\\x41” UInt8', ['n.a\\x41']],
+    ['“a\\\\b” UInt8', ['n.a\\\\b']],
+    ['“a--b” UInt8', ['n.a--b']],
+    ['“a/*b” UInt8', ['n.a/*b']],
+    ['“a#b” UInt8', ['n.a#b']],
+    ['“a$$b” UInt8', ['n.a$$b']],
+    ['“a.b” UInt8', ['n.a.b']],
+    ['“a“b” UInt8', ['n.a“b']],
+    ['“a\nb” UInt8', ['n.a\nb']],
+    ['“😀” UInt8, “y” UInt8', ['n.😀', 'n.y']],
+    ["“x” Enum8('“' = 1), “y” UInt8", ['n.x', 'n.y']],
+    ['"x" UInt8, "a b" UInt8', ['n.x', 'n.a b']],
+  ])('reads curly-quoted Nested field names in %s', (body, leaves) => {
+    const nested = [...columns, { name: 'n', type: `Nested(${body})` }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(cutover.columns).toEqual(['id', 'user_id', 'payload', ...leaves])
+  })
+
+  test('preserves curly-quoted Nested field names in cutover SQL', () => {
+    const nested = [...columns, { name: 'n', type: "Nested(“a\\x41`'\nb” /* type */ UInt8)" }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    const sqlOf = (key: string) => cutover.operations.find((op) => op.key === key)?.sql ?? ''
+    const quoted = "`n.a\\\\x41\\`'\nb`"
+    expect(sqlOf(`materialized_view:app.${cutover.names.mirror}`)).toContain(quoted)
+    expect(sqlOf('table:app.events:cutover:copy')).toContain(quoted)
+    expect(sqlOf('table:app.events:cutover:start')).toContain("('n.a\\\\x41`\\'\nb', replaceRegexpAll")
+    expect(sqlOf('table:app.events:cutover:start')).toContain("'c Array(UInt8)'")
+  })
+
+  test('rewrites only the curly-quoted Nested field name in CREATE', () => {
+    const nested = [...columns, { name: 'n', type: 'Nested(“a;b” UInt8, `x y` UInt8)' }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    const shadow = cutover.operations.find((op) => op.key === `table:app.${cutover.names.shadow}`)?.sql
+    expect(shadow?.split('\n').map((line) => line.trim()).find((line) => line.startsWith('`n` ')))
+      .toBe('`n` Nested(`a;b` UInt8, `x y` UInt8)')
+  })
+
+  test('keeps a backtick type apart from the rewritten curly name in CREATE', () => {
+    const nested = [...columns, { name: 'n', type: 'Nested(“x”`UInt8`)' }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    const shadow = cutover.operations.find((op) => op.key === `table:app.${cutover.names.shadow}`)?.sql
+    expect(shadow?.split('\n').map((line) => line.trim()).find((line) => line.startsWith('`n` ')))
+      .toBe('`n` Nested(`x` `UInt8`)')
+  })
+
+  test.each([
+    ['x “UInt8”', '“UInt8”'],
+    ['x Tuple(“y” UInt8)', 'Tuple(“y” UInt8)'],
+    ['“x” Tuple(“y” UInt8)', 'Tuple(“y” UInt8)'],
+    ['x Enum8(‘a’ = 1)', 'Enum8(‘a’ = 1)'],
+    ['x', ''],
+  ])('preserves the Nested field type in %s', (body, type) => {
+    const nested = [...columns, { name: 'n', type: `Nested(${body})` }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(cutover.columns).toEqual(['id', 'user_id', 'payload', 'n.x'])
+    expect(cutover.operations[0]?.sql).toContain(`'c Array(${type})'`)
+  })
+
+  test('reads 512 curly-quoted Nested fields', () => {
+    const body = Array.from({ length: 512 }, (_, i) => `“x,${i}” UInt8`).join(', ')
+    const nested = [...columns, { name: 'n', type: `Nested(${body})` }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(cutover.columns.filter((name) => name.startsWith('n.'))).toHaveLength(512)
+  })
+
+  test('refuses a Nested type change hidden by comment delimiters in field names', () => {
+    expect(messages(() => plan({
+      oldDef: events({ columns: [...columns, { name: 'n', type: 'Nested(“a/*x” UInt64, “y*/b” UInt8)' }] }),
+      newDef: events({
+        columns: [...columns, { name: 'n', type: 'Nested(“a/*x” UInt8, “y*/b” UInt8)' }],
+        primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'],
+      }),
+    }))).toEqual([expect.stringContaining('column n changes type')])
+  })
+
+  test('keeps curly-quoted Nested field names intact when the cutover migration is split', () => {
+    const plainType = 'Nested(x /* keep */ Tuple(“y” UInt8))'
+    const nested = [
+      ...columns,
+      { name: 'n', type: 'Nested(“a;b” UInt8, “c--d\ne” UInt8)' },
+      { name: 'plain', type: plainType },
+    ]
+    const engine = "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"
+    const cutover = plan({
+      oldDef: events({ columns: nested, engine }),
+      newDef: events({ columns: nested, engine, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+      options: { cluster: 'c2' },
+    })
+    const migration = cutover.operations.map((op) => `-- operation: ${op.type} key=${op.key} risk=${op.risk}\n${op.sql}`).join('\n\n')
+    const statements = splitSqlStatements(migration)
+    const ddl = 'Nested(`a;b` UInt8, `c--d\ne` UInt8)'
+    expect(statements).toHaveLength(cutover.operations.length)
+    for (const name of [cutover.names.shadow, cutover.names.snapshot, cutover.names.reconcile]) {
+      const index = cutover.operations.findIndex((op) => op.type === 'create_table' && op.key === `table:app.${name}`)
+      const sql = cutover.operations[index]?.sql ?? ''
+      expect(sql).toContain(ddl)
+      expect(sql).toContain(plainType)
+      const split = splitSqlStatements(sql)
+      expect(split).toHaveLength(1)
+      expect(split[0]).toContain(ddl)
+      expect(statements[index]).toContain(sql)
+    }
+  })
+
+  test.each([
+    '`Nested` /* comment */ (1 UInt8)',
+    'Nested(x UInt64) -- comment',
+    'Nested(x UInt64) /* unterminated',
+    'Nested(x UInt64) unexpected',
+    'Nested()',
+    'Nested(‘x’ UInt8)',
+    'Nested(“x’ UInt8)',
+    'Nested(‘x” UInt8)',
+    'Nested(“” UInt8)',
+    'Nested(“x UInt8)',
+    'Nested(“x”)',
+    'Nested(“x” ‘UInt8’)',
+    'Nested(“x” /*c*/)',
+    'Nested(x Tuple(“), q(” UInt8))',
+    'Nested(x Tuple(“a/*x*/b” UInt8))',
+    'Nested(x Tuple(“a;b” UInt8))',
+    'Nested(x Tuple(“a‘b” UInt8))',
+    'Nested(x Enum8(‘(’ = 1))',
+    'Nested(ok UInt8, e Enum8(‘(’ = 1), z UInt8)',
+    'Nested(ok UInt8, e Enum8(‘), ghost’ = 1), z UInt8)',
+  ])('refuses an unreadable column of type %s', (type) => {
     const nested = [...columns, { name: 'n', type }]
     expect(messages(() => plan({
       oldDef: events({ columns: nested }),

@@ -11,7 +11,7 @@ import {
 } from './model.js'
 import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL } from './sql.js'
 import { splitTopLevelComma } from './key-clause.js'
-import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, sqlTokens, type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import {
   DEFAULT_INDEX_GRANULARITY,
   declaredReadonlySettings,
@@ -434,7 +434,22 @@ function buildOperations(input: {
 
 function createCutoverTableSQL(def: TableDefinition): string {
   if (!hasNestedColumns(def)) return toCreateSQL(def)
-  return toCreateSQL({ ...def, settings: { ...def.settings, flatten_nested: 1 } })
+  const columns = def.columns.map((column) => {
+    const fields = nestedFields(column)
+    if (!fields) return column
+    // Backticks protect delimiters and comments in these names in the migration splitter.
+    let type = ''
+    let offset = 0
+    for (const { name, nameSpan } of fields) {
+      if (!nameSpan) continue
+      const [start, end] = nameSpan
+      // `x``UInt8` would read as one name: keep a backtick type apart.
+      type += column.type.slice(offset, start) + quoteColumn(name) + (column.type[end] === '`' ? ' ' : '')
+      offset = end
+    }
+    return offset === 0 ? column : { ...column, type: type + column.type.slice(offset) }
+  })
+  return toCreateSQL({ ...def, columns, settings: { ...def.settings, flatten_nested: 1 } })
 }
 
 /**
@@ -965,7 +980,16 @@ function copiedColumns(oldDef: TableDefinition, newDef: TableDefinition, problem
     const newColumn = newColumns.get(oldColumn.name)
     if (!newColumn) continue
     if (!isStored(oldColumn) || !isInsertable(newColumn)) continue
-    if (columnTypeFingerprint(oldColumn) !== columnTypeFingerprint(newColumn)) {
+    const oldFields = nestedFields(oldColumn)
+    const newFields = nestedFields(newColumn)
+    // Delimiters inside curly names can hide a field from the whole-column fingerprint.
+    const nestedTypeChanged = oldFields && newFields && (
+      oldFields.length !== newFields.length || oldFields.some((field, index) => {
+        const next = newFields[index]
+        return !next || field.name !== next.name || columnTypeFingerprint(field) !== columnTypeFingerprint(next)
+      })
+    )
+    if (nestedTypeChanged || columnTypeFingerprint(oldColumn) !== columnTypeFingerprint(newColumn)) {
       problems.push(
         `column ${oldColumn.name} changes type (${renderColumnType(oldColumn)} to ${renderColumnType(newColumn)}). Change column types in a separate migration.`
       )
@@ -1036,14 +1060,20 @@ function columnLeaves(column: ColumnDefinition): Array<{ name: string; type: str
   return fields.map((field) => ({ name: `${column.name}.${field.name}`, type: `Array(${field.type})` }))
 }
 
-function nestedOpen(tokens: SQLToken[]): SQLToken | undefined {
+function nestedOpen(type: string): SQLToken | undefined {
+  const tokens: SQLToken[] = []
+  for (const token of sqlTokens(type)) {
+    if (isTrivia(token) || CLICKHOUSE_SPACE.test(token.text)) continue
+    tokens.push(token)
+    if (tokens.length === (tokens[0]?.text === '“' ? 4 : 2)) break
+  }
   const [name, next] = typeNameAt(tokens, 0)
   const open = tokens[next]
   return name === 'Nested' && open?.kind === 'punctuation' && open.text === '(' ? open : undefined
 }
 
 function isNestedType(type: string): boolean {
-  return nestedOpen(typeTokens(type)) !== undefined
+  return nestedOpen(type) !== undefined
 }
 
 // A quoted settings key (`flatten_nested`) names the same setting, and the
@@ -1056,22 +1086,83 @@ function hasNestedColumns(def: TableDefinition): boolean {
   return def.columns.some((column) => isNestedType(column.type))
 }
 
+interface NestedField {
+  name: string
+  type: string
+  nameSpan: [start: number, end: number] | undefined
+}
+
 /** The fields of a `Nested(...)` column, or undefined for another type or a field chkit cannot read. */
-function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string }> | undefined {
-  const tokens = typeTokens(column.type)
-  const open = nestedOpen(tokens)
-  const close = tokens.at(-1)
-  if (!open || close?.kind !== 'punctuation' || close.text !== ')') return undefined
-  if (tokenizeSQL(column.type.slice(close.end)).some((token) => token.kind === 'line_comment' || !token.terminated)) return undefined
-  const body = column.type.slice(open.end, close.start)
-  const fields: Array<{ name: string; type: string }> = []
-  for (const field of splitTopLevelComma(body)) {
-    const token = tokenizeSQL(field).find((candidate) => !isTrivia(candidate) && !CLICKHOUSE_SPACE.test(candidate.text))
-    const name = token ? identifierName(token) : undefined
-    if (!token || name === undefined) return undefined
-    fields.push({ name, type: field.slice(token.end).trim() })
+function nestedFields(column: ColumnDefinition): NestedField[] | undefined {
+  const { type } = column
+  const open = nestedOpen(type)
+  if (!open) return undefined
+  const fields: NestedField[] = []
+  let offset = open.end
+  let tokens = sqlTokens(type.slice(offset))
+  let fieldStart = offset
+  let depth = 0
+  let name: string | undefined
+  let nameEnd = offset
+  let nameSpan: NestedField['nameSpan']
+  let hasType = false
+
+  for (;;) {
+    const { done, value: token } = tokens.next()
+    if (done || !token.terminated) return undefined
+    if (isTrivia(token) || CLICKHOUSE_SPACE.test(token.text)) continue
+    const start = offset + token.start
+    const end = offset + token.end
+    const punctuation = token.kind === 'punctuation' ? token.text : undefined
+
+    if (depth === 0 && (punctuation === ',' || punctuation === ')')) {
+      if (nameSpan && !hasType) return undefined
+      const parts = splitTopLevelComma(type.slice(name === undefined ? fieldStart : nameEnd, start))
+      if (parts.length > (name === undefined ? 0 : 1)) return undefined
+      if (name !== undefined) fields.push({ name, type: parts[0] ?? '', nameSpan })
+      if (punctuation === ')') {
+        for (const trailing of tokens) {
+          if (!trailing.terminated || trailing.kind === 'line_comment' ||
+            (!isTrivia(trailing) && !CLICKHOUSE_SPACE.test(trailing.text))) return undefined
+        }
+        return fields.length > 0 ? fields : undefined
+      }
+      fieldStart = end
+      name = undefined
+      nameSpan = undefined
+      hasType = false
+      continue
+    }
+
+    // ClickHouse reads no type from a curly single-quoted string right after a curly name.
+    if (nameSpan && !hasType && punctuation === '‘') return undefined
+    if (name !== undefined) hasType = true
+    if (punctuation === '“' || punctuation === '‘') {
+      // ClickHouse takes the first closing quote verbatim. Resume after it so
+      // SQL punctuation, comments and quotes inside the span stay literal.
+      const close = type.indexOf(punctuation === '“' ? '”' : '’', end)
+      if (close === -1) return undefined
+      const content = type.slice(end, close)
+      if (name === undefined) {
+        if (punctuation === '‘' || !content) return undefined
+        name = content
+        nameEnd = close + 1
+        nameSpan = [start, nameEnd]
+      } else if (!/^[A-Za-z0-9_ ]+$/.test(content)) {
+        return undefined
+      }
+      offset = close + 1
+      tokens = sqlTokens(type.slice(offset))
+    } else if (name === undefined) {
+      name = identifierName(token)
+      if (name === undefined) return undefined
+      nameEnd = end
+    } else if (punctuation === '(') {
+      depth += 1
+    } else if (punctuation === ')') {
+      depth -= 1
+    }
   }
-  return fields.length > 0 ? fields : undefined
 }
 
 function replicatedPath(engine: string): string | undefined {
