@@ -44,6 +44,16 @@ function runScript(script: string): Promise<{ code: number | null; stdout: strin
   return Object.assign(done, { child })
 }
 
+function printed(run: ReturnType<typeof runScript>, line: string): Promise<void> {
+  let seen = ''
+  return new Promise<void>((resolve) => {
+    run.child.stdout?.on('data', (chunk) => {
+      seen += String(chunk)
+      if (seen.includes(line)) resolve()
+    })
+  })
+}
+
 describe('acquireRunLock (#765)', () => {
   test('a second run or resume of the plan fails at once while the first holds the lock', async () => {
     const runsDir = await tempRunsDir()
@@ -137,6 +147,7 @@ describe('withRunLock on SIGINT (#765)', () => {
       await withRunLock(${JSON.stringify(lockPath)}, ${JSON.stringify(PLAN_ID)}, async (signal) => {
         console.log('ready')
         await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+        console.log('stopping')
         await new Promise((resolve) => setTimeout(resolve, 300))
         appendFileSync(${JSON.stringify(log)}, 'last checkpoint, lock held: ' + existsSync(${JSON.stringify(lockPath)}) + '\\n')
         throw new Error('interrupted')
@@ -176,8 +187,10 @@ describe('withRunLock on SIGINT (#765)', () => {
     const run = runScript(lingeringBody(lockPath, log))
     await started(run)
 
+    const stopping = printed(run, 'stopping')
     run.child.kill('SIGINT')
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    // Two signals that arrive before the first is handled count as one (#903).
+    await stopping
     run.child.kill('SIGINT')
     const result = await run
 
@@ -312,6 +325,7 @@ describe('run lock durability and ownership (#765, round 3)', () => {
       await withRunLock(${JSON.stringify(lockPath)}, ${JSON.stringify(PLAN_ID)}, async (signal) => {
         console.log('ready')
         await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+        console.log('stopping')
         await new Promise((resolve) => setTimeout(resolve, 30_000))
       }, { command: 'cancel' })
     `
@@ -320,8 +334,10 @@ describe('run lock durability and ownership (#765, round 3)', () => {
       run.child.stdout?.on('data', (chunk) => { if (String(chunk).includes('ready')) resolve() })
     })
 
+    const stopping = printed(run, 'stopping')
     run.child.kill('SIGINT')
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    // Two signals that arrive before the first is handled count as one (#903).
+    await stopping
     run.child.kill('SIGINT')
     const result = await run
 
