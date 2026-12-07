@@ -44,6 +44,7 @@ from chkit.core.model import (
     TableDefinition,
     ValidationIssue,
     ValidationIssueCode,
+    ViewDefinition,
 )
 from chkit.core.projection import is_index_projection, normalize_projection_index
 from chkit.core.sql_lexer import (
@@ -848,6 +849,22 @@ def _validate_identifiers(definition: SchemaDefinition, issues: list[ValidationI
             )
 
 
+def _validate_view_security(
+    definition: ViewDefinition | MaterializedViewDefinition, issues: list[ValidationIssue]
+) -> None:
+    subject = f"{definition.kind} {definition.database}.{definition.name}"
+    if isinstance(definition, MaterializedViewDefinition) and definition.sql_security == "INVOKER":
+        _push(
+            issues, definition, "invalid_view_security",
+            f"{subject} does not support SQL SECURITY INVOKER",
+        )
+    if definition.definer is not None and describe_invalid_identifier(definition.definer):
+        _push(
+            issues, definition, "invalid_view_security",
+            f"{subject} definer must be a non-empty ClickHouse user name or CURRENT_USER",
+        )
+
+
 def validate_definitions(definitions: Iterable[SchemaDefinition]) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
     object_keys: set[str] = set()
@@ -866,6 +883,8 @@ def validate_definitions(definitions: Iterable[SchemaDefinition]) -> list[Valida
         object_keys.add(key)
 
         _validate_identifiers(definition, issues)
+        if isinstance(definition, (ViewDefinition, MaterializedViewDefinition)):
+            _validate_view_security(definition, issues)
         if isinstance(definition, TableDefinition):
             _validate_table(definition, issues)
         elif isinstance(definition, MaterializedViewDefinition):

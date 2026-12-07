@@ -240,10 +240,21 @@ def _render_view_comment(comment: str | None) -> str:
     return f" COMMENT {_comment_literal(comment)}"
 
 
+def _render_view_security(definition: ViewDefinition | MaterializedViewDefinition) -> str:
+    clause = ""
+    if definition.definer is not None:
+        user = definition.definer
+        clause = f" DEFINER = {user if user == 'CURRENT_USER' else quote_identifier(user)}"
+    if definition.sql_security is not None:
+        clause += f" SQL SECURITY {definition.sql_security}"
+    return clause
+
+
 def _render_view_sql(definition: ViewDefinition) -> str:
     return (
         f"CREATE VIEW IF NOT EXISTS {render_qualified_name(definition.database, definition.name)}"
-        f"{_render_view_comment(definition.comment)} AS\n{definition.as_};"
+        f"{_render_view_security(definition)}{_render_view_comment(definition.comment)}"
+        f" AS\n{definition.as_};"
     )
 
 
@@ -295,7 +306,8 @@ def _render_materialized_view_sql(definition: MaterializedViewDefinition) -> str
     empty_clause = " EMPTY" if (definition.refresh is not None and definition.refresh.empty) else ""
     return (
         f"{header}{refresh_block}{to_clause}{empty_clause}"
-        f"{_render_view_comment(definition.comment)} AS\n{definition.as_};"
+        f"{_render_view_security(definition)}{_render_view_comment(definition.comment)}"
+        f" AS\n{definition.as_};"
     )
 
 

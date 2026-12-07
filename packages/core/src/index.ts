@@ -20,6 +20,7 @@ export {
   definitionKey,
   type CanonicalizeOptions,
 } from './canonical.js'
+export { effectiveViewSecurity } from './view-security.js'
 export { planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'
