@@ -1,5 +1,12 @@
 # @chkit/plugin-tinybird
 
+## 0.2.0-beta.20
+
+### Patch Changes
+
+- 98f70e3: `chkit plugin tinybird import` now resolves pipe node references inside queries that open with a nested paren, such as `((SELECT …) UNION SELECT …)`, and reports an endpoint as not translated instead of emitting SQL that reads a missing table.
+- Updated dependencies: `@chkit/clickhouse@0.2.0-beta.20`, `@chkit/plugin-pull@0.2.0-beta.20`, `@chkit/core@0.2.0-beta.20`
+
 ## 0.2.0-beta.19
 
 ### Patch Changes
