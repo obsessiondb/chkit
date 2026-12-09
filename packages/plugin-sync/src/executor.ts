@@ -11,7 +11,7 @@ import { ingestionColumns, moveUnknownFields, REST_COLUMN, toJsonRow } from './d
 import { BudgetExhausted, classifyFailure, describeError } from './errors.js'
 import { canonicalJson, digest, emptyCheckpoint } from './journal.js'
 import { simpleLoader } from './loader.js'
-import { createMessageLogger } from './logger.js'
+import { createMessageLogger, isolateLogger } from './logger.js'
 import { createBoundedQueue } from './queue.js'
 import type { SelectedStream } from './registry.js'
 import { createRequestQueue, type RequestQueue } from './request-queue.js'
@@ -132,7 +132,7 @@ type FactFields = Partial<Omit<JournalEvent, 'namespaceId' | 'eventSeq' | 'event
 export async function runIngestion(request: ExecutionRequest, input: ExecutionEnv): Promise<ExecutionResult> {
   const deadline = new AbortController()
   const runId = randomUUID()
-  const logger = input.logger && withLogFields(input.logger, {
+  const logger = input.logger && withLogFields(isolateLogger(input.logger), {
     runId,
     ...(request.backfill ? { backfillId: request.backfill.id } : {}),
   })
@@ -166,10 +166,15 @@ export async function runIngestion(request: ExecutionRequest, input: ExecutionEn
         outcomes: Object.fromEntries(streams.map((stream) => [stream.namespaceId, stream.outcome])),
       }), terminalSignal(env.signal))
       if (!ok) span.setStatus({ code: SpanStatusCode.ERROR })
+      logger?.[ok ? 'info' : 'warn']('Sync run finished', {
+        ok,
+        streams: streams.length,
+        rows: streams.reduce((sum, stream) => sum + stream.rows, 0),
+      })
       return { runId, cutoff: cutoff.toISOString(), streams, ok }
     } catch (error) {
       if (logger) {
-        const fields = { error: describeError(error) }
+        const fields = { ok: false, error: describeError(error) }
         if (env.signal.aborted && error === env.signal.reason) {
           logger.warn(env.hostSignal.aborted ? 'Sync run cancelled' : 'Sync run budget exhausted', fields)
         } else {

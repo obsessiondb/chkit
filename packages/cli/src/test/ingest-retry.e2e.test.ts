@@ -43,11 +43,26 @@ describe('Sync execution through the Node CLI', () => {
     const result = fixture.run(['sync', 'run'], { jsonMode: false })
     expect(result.exitCode, formatTestDiagnostic('Sync run text output', result)).toBe(1)
     expect(result.stdout.trim().split('\n')).toEqual([
-      'Reading retry source',
       'retry.rows: failed',
       expect.stringMatching(/^Sync run [\da-f-]+: incomplete \(1 streams, 0 rows\)$/),
       'retry.rows failed: source attempt 1',
     ])
+  }, 30_000)
+
+  test('keeps the Sync summary and diagnostics in text output with an injected logger', async () => {
+    const fixture = await createRetryFixture()
+    await fixture.configure('retries: 0,', { captureLogs: true })
+    const result = fixture.run(['sync', 'run'], { jsonMode: false })
+    expect(result.exitCode, formatTestDiagnostic('Sync run with logger', result)).toBe(1)
+    expect(result.stdout.trim().split('\n')).toEqual([
+      expect.stringMatching(/^Sync run [\da-f-]+: incomplete \(1 streams, 0 rows\)$/),
+      'retry.rows failed: source attempt 1',
+    ])
+    expect(await fixture.readLogs()).toContainEqual({
+      level: 'error',
+      message: 'retry.rows: failed',
+      fields: expect.objectContaining({ streamId: 'retry.rows', outcome: 'failed', error: 'source attempt 1' }),
+    })
   }, 30_000)
 
   test('delivers structured run and reader logs with a clean JSON result', async () => {
@@ -61,7 +76,7 @@ describe('Sync execution through the Node CLI', () => {
       streams: [{ outcome: 'failed', error: 'source attempt 1' }],
     })
 
-    const records = (await readFile(fixture.logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+    const records = await fixture.readLogs()
     const streamFields = { runId: payload.runId, pipelineId: 'retry', streamId: 'retry.rows', namespaceId: 'retry.rows' }
     expect(records).toEqual(expect.arrayContaining([
       {
@@ -72,6 +87,10 @@ describe('Sync execution through the Node CLI', () => {
       {
         level: 'error', message: 'retry.rows: failed',
         fields: expect.objectContaining({ ...streamFields, outcome: 'failed', error: 'source attempt 1' }),
+      },
+      {
+        level: 'warn', message: 'Sync run finished',
+        fields: expect.objectContaining({ ok: false, streams: 1, rows: 0, runId: payload.runId }),
       },
     ]))
   }, 30_000)
@@ -114,7 +133,7 @@ export const pipeline = definePipeline({ id: 'retry', streams: [stream] })
     const configPath = join(directory, 'clickhouse.config.ts')
     const logPath = join(directory, 'logs.jsonl')
     return {
-      logPath,
+      readLogs: async () => (await readFile(logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)),
       configure: (factory: string, { registration, captureLogs }: { registration?: string; captureLogs?: boolean } = {}) => writeFile(configPath, `import { ingest, createIngestPlugin } from '@chkit/plugin-ingest'
 ${captureLogs ? `import { appendFileSync } from 'node:fs'
 const record = (level) => (message, fields) => appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ level, message, fields }) + '\\n')

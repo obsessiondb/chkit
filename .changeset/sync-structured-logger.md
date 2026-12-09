@@ -1,5 +1,6 @@
 ---
 "@chkit/plugin-sync": patch
+"@chkit/core": patch
 ---
 
-Set `logger` in ChKit config or when calling `runIngestion` to receive structured Sync logs with run and stream context. Stream readers can write to the same logger through `context.logger`.
+Set `logger` in `clickhouse.config.ts` for `chkit sync run` or pass it to `runIngestion` to collect structured Sync records, including messages from `context.logger` in readers. `@chkit/core` exports the `Logger` interface and the `withLogFields` helper for attaching context.
