@@ -192,6 +192,7 @@
     "snapshot-rebuild",
     "sql-fragment-comments",
     "sql-splitter-heredoc",
+    "sync-structured-logger",
     "t64-before-general-codec",
     "text-index-keyword-spacing",
     "text-index-round-trips",
