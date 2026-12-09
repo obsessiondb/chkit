@@ -76,6 +76,7 @@ export function mergeUserConfig(
     migrationsDir: overlay.migrationsDir ?? base.migrationsDir,
     metaDir: overlay.metaDir ?? base.metaDir,
     plugins: mergePlugins(base.plugins, overlay.plugins),
+    logger: overlay.logger ?? base.logger,
     check: mergeShallow(base.check, overlay.check),
     safety: mergeShallow(base.safety, overlay.safety),
     clickhouse: mergeClickhouse(base.clickhouse, overlay.clickhouse),

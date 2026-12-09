@@ -1,5 +1,7 @@
 import type { z } from 'zod'
 
+import type { Logger } from './logger.js'
+
 export type PrimitiveColumnType =
   | 'String'
   | 'UInt8'
@@ -485,6 +487,7 @@ export interface ChxUserConfig {
   migrationsDir?: string
   metaDir?: string
   plugins?: ChxPluginRegistration[]
+  logger?: Logger
   check?: ChxCheckConfig
   safety?: ChxSafetyConfig
   clickhouse?: ChxUserClickHouseConfig
@@ -497,6 +500,7 @@ export interface ChxResolvedConfig {
   migrationsDir: string
   metaDir: string
   plugins: ChxPluginRegistration[]
+  logger?: Logger
   check: Required<ChxCheckConfig>
   safety: Required<ChxSafetyConfig>
   clickhouse?: ChxResolvedClickHouseConfig
