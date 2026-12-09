@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 
+import { withLogFields, type Logger } from '@chkit/core'
 import { SpanStatusCode, trace, type Span } from '@opentelemetry/api'
 import pLimit, { type LimitFunction } from 'p-limit'
 import pRetry, { AbortError } from 'p-retry'
@@ -10,6 +11,7 @@ import { ingestionColumns, moveUnknownFields, REST_COLUMN, toJsonRow } from './d
 import { BudgetExhausted, classifyFailure, describeError } from './errors.js'
 import { canonicalJson, digest, emptyCheckpoint } from './journal.js'
 import { simpleLoader } from './loader.js'
+import { createMessageLogger } from './logger.js'
 import { createBoundedQueue } from './queue.js'
 import type { SelectedStream } from './registry.js'
 import { createRequestQueue, type RequestQueue } from './request-queue.js'
@@ -70,13 +72,17 @@ export interface ExecutionEnv {
   /** Finite number of mapped batches buffered between fetch and load. */
   prefetchBatches?: number
   now?: () => Date
+  logger?: Logger
+  /** Legacy text progress callback, used when logger is absent. */
   log?: (message: string) => void
   fetch?: Fetch
   /** Request retries; defaults to 5 with exponential backoff from 1 second. */
   retry?: RetryOptions
 }
 
-interface ResolvedEnv extends Required<Omit<ExecutionEnv, 'signal'>> {
+interface ResolvedEnv extends Required<Omit<ExecutionEnv, 'signal' | 'logger' | 'log'>> {
+  logger?: Logger
+  progressLogger: Logger
   /** Host cancellation combined with the execution deadline. */
   signal: AbortSignal
   /** Host cancellation only: distinguishes a cancelled run from an exhausted budget. */
@@ -125,10 +131,14 @@ type FactFields = Partial<Omit<JournalEvent, 'namespaceId' | 'eventSeq' | 'event
  */
 export async function runIngestion(request: ExecutionRequest, input: ExecutionEnv): Promise<ExecutionResult> {
   const deadline = new AbortController()
-  const env = resolveEnv(input, deadline.signal)
+  const runId = randomUUID()
+  const logger = input.logger && withLogFields(input.logger, {
+    runId,
+    ...(request.backfill ? { backfillId: request.backfill.id } : {}),
+  })
+  const env = resolveEnv(input, deadline.signal, logger)
   // The budget is a real bound: it interrupts hung readers, retry timers and waits.
   const deadlineTimer = setTimeout(() => deadline.abort(new BudgetExhausted('execution budget exhausted')), env.maxDurationMs)
-  const runId = randomUUID()
   const cutoff = env.now()
   const streamIds = request.selected.map((entry) => entry.stream.id)
 
@@ -136,6 +146,7 @@ export async function runIngestion(request: ExecutionRequest, input: ExecutionEn
     span.setAttribute('chkit.ingest.run_id', runId)
     span.setAttribute('chkit.ingest.stream_ids', streamIds)
     try {
+      logger?.info('Sync run started', { streamIds, cutoff: cutoff.toISOString() })
       await abortable(() => env.journal.ensure(), env.signal)
       await appendRunEvent(env, runEvent(1, 'run_started', runId, '', {
         streamIds,
@@ -156,6 +167,16 @@ export async function runIngestion(request: ExecutionRequest, input: ExecutionEn
       }), terminalSignal(env.signal))
       if (!ok) span.setStatus({ code: SpanStatusCode.ERROR })
       return { runId, cutoff: cutoff.toISOString(), streams, ok }
+    } catch (error) {
+      if (logger) {
+        const fields = { error: describeError(error) }
+        if (env.signal.aborted && error === env.signal.reason) {
+          logger.warn(env.hostSignal.aborted ? 'Sync run cancelled' : 'Sync run budget exhausted', fields)
+        } else {
+          logger.error('Sync run failed', fields)
+        }
+      }
+      throw error
     } finally {
       clearTimeout(deadlineTimer)
       span.end()
@@ -175,6 +196,8 @@ async function executeSelectedStream(
 ): Promise<StreamResult> {
   const { stream, pipeline } = entry
   const namespaceId = backfill ? `${stream.id}#backfill:${backfill.id}` : stream.id
+  const scopedLogger = env.logger && withLogFields(env.logger, { pipelineId: pipeline.id, streamId: stream.id, namespaceId })
+  const logger = scopedLogger ?? env.progressLogger
   const progress: StreamProgress = { base: emptyCheckpoint(), startedAt: cutoff.toISOString(), seq: 0, appendChain: Promise.resolve(), version: 0, checkpointId: '', successId: '', envelope: undefined, rows: 0, batches: 0, chunks: 0, restFields: new Set() }
   const result = (outcome: StreamOutcome, error: string | undefined): StreamResult => ({
     streamId: stream.id,
@@ -190,27 +213,39 @@ async function executeSelectedStream(
 
   return permits.streams(async () => {
     if (env.signal.aborted) {
-      return result(env.hostSignal.aborted ? 'cancelled' : 'budget_exhausted', 'execution interrupted before start')
+      const interrupted = result(env.hostSignal.aborted ? 'cancelled' : 'budget_exhausted', 'execution interrupted before start')
+      if (scopedLogger) logStreamResult(scopedLogger, interrupted)
+      return interrupted
     }
 
     return tracer.startActiveSpan('chkit.ingest.stream', async (span) => {
       span.setAttribute('chkit.ingest.stream_id', stream.id)
       span.setAttribute('chkit.ingest.namespace_id', namespaceId)
+      let completed: StreamResult
       try {
-        const outcome = await executeStream({ stream, pipeline, namespaceId, backfill, runId, cutoff, permits, progress, env })
-        env.log?.(`${namespaceId}: ${outcome} (${progress.rows} rows, ${progress.batches} batches, checkpoint v${progress.version})`)
-        return result(outcome, undefined)
+        const outcome = await executeStream({ stream, pipeline, namespaceId, backfill, runId, cutoff, permits, progress, env, logger })
+        completed = result(outcome, undefined)
       } catch (error) {
-        const message = describeError(error)
         const outcome: StreamOutcome = env.hostSignal.aborted ? 'cancelled' : env.signal.aborted ? 'budget_exhausted' : 'failed'
         recordFailure(span, error)
-        env.log?.(`${namespaceId}: ${outcome}`)
-        return result(outcome, message)
+        completed = result(outcome, describeError(error))
       } finally {
         span.end()
       }
+      logStreamResult(logger, completed)
+      return completed
     })
   })
+}
+
+function logStreamResult(logger: Logger, result: StreamResult): void {
+  const { namespaceId, outcome, rows, batches, chunks, checkpointVersion, error } = result
+  const fields = { outcome, rows, batches, chunks, checkpointVersion, ...(error === undefined ? {} : { error }) }
+  const status = `${namespaceId}: ${outcome}`
+  const message = error === undefined ? `${status} (${rows} rows, ${batches} batches, checkpoint v${checkpointVersion})` : status
+  if (outcome === 'succeeded') logger.info(message, fields)
+  else if (outcome === 'failed') logger.error(message, fields)
+  else logger.warn(message, fields)
 }
 
 async function executeStream(input: {
@@ -223,8 +258,9 @@ async function executeStream(input: {
   permits: PipelinePermits
   progress: StreamProgress
   env: ResolvedEnv
+  logger: Logger
 }): Promise<StreamOutcome> {
-  const { stream, pipeline, namespaceId, progress, env } = input
+  const { stream, pipeline, namespaceId, progress, env, logger } = input
   const committed = await abortable(() => env.journal.readCheckpoint(namespaceId), env.signal)
   progress.base = committed
   progress.version = committed.version
@@ -264,7 +300,8 @@ async function executeStream(input: {
   }
 
   if (progress.restFields.size > 0) {
-    env.log?.(`${namespaceId}: kept fields without a column in ${REST_COLUMN}: ${[...progress.restFields].sort().join(', ')}`)
+    const restFields = [...progress.restFields].sort()
+    logger.warn(`${namespaceId}: kept fields without a column in ${REST_COLUMN}: ${restFields.join(', ')}`, { restFields })
   }
   await append(input, 'work_finished', {
     workId,
@@ -289,12 +326,13 @@ async function readAndLoad(input: {
   permits: PipelinePermits
   progress: StreamProgress
   env: ResolvedEnv
+  logger: Logger
   workId: string
   attemptNo: number
   state: unknown
   selection: unknown
 }): Promise<StreamOutcome> {
-  const { stream, namespaceId, progress, env } = input
+  const { stream, namespaceId, progress, env, logger } = input
   const maxChunks = stream.budget?.maxChunks ?? Infinity
   if (progress.chunks >= maxChunks) return 'budget_exhausted'
   const local = new AbortController()
@@ -310,6 +348,7 @@ async function readAndLoad(input: {
     let pending = emptyBatch()
     const reader = stream.read({
       streamId: stream.id,
+      logger,
       selection: input.selection,
       state: input.state,
       cutoff: input.cutoff,
@@ -434,7 +473,7 @@ async function readAndLoad(input: {
     if (rootCause) throw rootCause.error
     signal.throwIfAborted()
     if (budgetExhausted) {
-      env.log?.(`${namespaceId}: ${new BudgetExhausted('execution budget exhausted; committed progress is preserved').message}`)
+      logger.warn(`${namespaceId}: execution budget exhausted; committed progress is preserved`, { maxChunks })
       return 'budget_exhausted'
     }
     return 'succeeded'
@@ -668,7 +707,7 @@ function permitsFor(cache: Map<string, PipelinePermits>, pipeline: PipelineDefin
 
 const NEVER_ABORTED = new AbortController().signal
 
-function resolveEnv(input: ExecutionEnv, deadlineSignal: AbortSignal): ResolvedEnv {
+function resolveEnv(input: ExecutionEnv, deadlineSignal: AbortSignal, logger: Logger | undefined): ResolvedEnv {
   const now = input.now ?? (() => new Date())
   const maxDurationMs = input.maxDurationMs ?? DEFAULT_MAX_DURATION_MS
   // setTimeout clamps a delay outside the signed 32-bit range (Infinity included) to 1 ms,
@@ -688,7 +727,8 @@ function resolveEnv(input: ExecutionEnv, deadlineSignal: AbortSignal): ResolvedE
     maxDurationMs,
     prefetchBatches,
     now,
-    log: input.log ?? (() => undefined),
+    logger,
+    progressLogger: createMessageLogger(input.log),
     fetch: input.fetch ?? ((url, init) => fetch(url, init)),
     retry: input.retry ?? {},
   }

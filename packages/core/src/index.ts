@@ -1,5 +1,6 @@
 export * from './flags.js'
 export * from './model.js'
+export { withLogFields, type LogFields, type Logger } from './logger.js'
 export { isKafkaEngine, parseKafkaSettings, kafkaSettingFingerprint } from './kafka.js'
 export { engineName, isDistributedEngine, isMergeTreeEngine, replicatedEngineAsShared, supportsSortOrder } from './engine.js'
 export {
