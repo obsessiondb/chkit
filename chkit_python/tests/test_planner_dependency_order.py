@@ -2476,6 +2476,66 @@ def test_changes_the_type_after_the_modify_whose_new_default_stops_reading_the_c
     ) == ["ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;", "ALTER TABLE app.t MODIFY COLUMN `a` UInt64;"]
 
 
+@pytest.mark.parametrize("type_change", [False, True], ids=["without_type_change", "with_type_change"])
+def test_keeps_type_change_order_in_t_when_u_closes_a_cycle(type_change: bool) -> None:
+    old_t = _t([{"name": "a", "type": "String"}, _u("b", "length(a)")])
+    new_t = _t([_u("a"), _u("b", "0")])
+    old_u = _t([
+        _u("a"),
+        _u("b", "c"),
+        _u("c", "a"),
+        *([_u("d", type="String"), _u("e", "length(d)")] if type_change else []),
+    ], name="u")
+    new_u = _t([
+        _u("a", "b"),
+        _u("b", "id"),
+        _u("c", "id"),
+        *([_u("d"), _u("e", "0")] if type_change else []),
+    ], name="u")
+    # The cycle repair moves b ahead of a. In the type-change case, d still runs before e.
+    repaired_u = [
+        "ALTER TABLE app.u MODIFY COLUMN `b` UInt64 DEFAULT id;",
+        "ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;",
+        "ALTER TABLE app.u MODIFY COLUMN `c` UInt64 DEFAULT id;",
+        *([
+            "ALTER TABLE app.u MODIFY COLUMN `d` UInt64;",
+            "ALTER TABLE app.u MODIFY COLUMN `e` UInt64 DEFAULT 0;",
+        ] if type_change else []),
+    ]
+    assert _sqls([old_u], [new_u]) == repaired_u
+    assert _sqls([old_t, old_u], [new_t, new_u]) == [
+        "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64;",
+        *repaired_u,
+    ]
+
+
+def test_keeps_type_change_statements_on_their_side_of_an_add_index_after_cycle_repair() -> None:
+    id_column = _u("id", type="UInt32")
+    old_t = app_table("t", [
+        id_column, _u("a", type="UInt32"), _u("z", "zz", type="UInt32"), _u("zz", "a", type="UInt32"),
+    ])
+    new_t = app_table("t", [
+        id_column, _u("a", "z", type="UInt32"), _u("z", "id", type="UInt32"), _u("zz", "id", type="UInt32"),
+    ])
+    old_m = app_table("t:column:m", [id_column, _u("x", type="String"), _u("y", "length(x)")])
+    new_m = app_table("t:column:m", [id_column, _u("x"), _u("y", "0")])
+    old_d = app_table("t:column:d", [id_column])
+    new_d = table(
+        database="app", name="t:column:d", columns=[id_column], engine="MergeTree()",
+        primary_key=["id"], order_by=["id"],
+        indexes=[{"name": "i", "expression": "id", "type": "minmax", "granularity": 1}],
+    )
+    assert _sqls([old_t, old_m, old_d], [new_t, new_m, new_d]) == [
+        "ALTER TABLE app.`t:column:m` MODIFY COLUMN `x` UInt64;",
+        "ALTER TABLE app.`t:column:d` ADD INDEX IF NOT EXISTS `i` (id) TYPE minmax GRANULARITY 1;",
+        "ALTER TABLE app.`t:column:m` MODIFY COLUMN `y` UInt64 DEFAULT 0;",
+        "ALTER TABLE app.t MODIFY COLUMN `z` UInt32 DEFAULT id;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt32 DEFAULT z;",
+        "ALTER TABLE app.t MODIFY COLUMN `zz` UInt32 DEFAULT id;",
+    ]
+
+
 def test_changes_the_type_after_the_drop_of_a_column_whose_alias_reads_it() -> None:
     assert _sqls(
         [_t([
