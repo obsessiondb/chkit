@@ -731,14 +731,19 @@ def test_checks_every_replica_stores_uuid_in_the_path_when_the_snapshot_is_creat
     assert "FROM clusterAllReplicas('c2', view(" in start
 
 
-def _outer_settings(sql: str, closing: str) -> set[str]:
+def _settings(clause: str) -> dict[str, str]:
+    # A repeated setting keeps its last value, as ClickHouse does.
+    return {name: value for name, _, value in (setting.partition(" = ") for setting in clause.split(", "))}
+
+
+def _outer_settings(sql: str, closing: str) -> dict[str, str]:
     # Statement 1's last SETTINGS clause, after ``closing``: other settings may share it (#869).
     _, found, clause = sql.rpartition(f"{closing} SETTINGS ")
-    return set(clause.removesuffix(";").split(", ")) if found and sql.endswith(";") else set()
+    return _settings(clause.removesuffix(";")) if found and sql.endswith(";") else {}
 
 
 def test_statement_1_uses_strict_read_settings_without_a_cluster() -> None:
-    assert set(STRICT_READ_SETTINGS.split(", ")) <= _outer_settings(plan().operations[0].sql, ")")
+    assert _settings(STRICT_READ_SETTINGS).items() <= _outer_settings(plan().operations[0].sql, ")").items()
 
 
 def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() -> None:
@@ -748,7 +753,7 @@ def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() ->
         new_def=events(["user_id", "id"], engine=engine),
         cluster="c2",
     ).operations[0].sql
-    assert set(STRICT_READ_SETTINGS.split(", ")) <= _outer_settings(start, "))")
+    assert _settings(STRICT_READ_SETTINGS).items() <= _outer_settings(start, "))").items()
 
 
 def test_checks_the_table_stores_the_stored_columns_and_computes_the_alias_ones() -> None:
