@@ -219,6 +219,112 @@ def test_table_shape_no_drift_returns_none() -> None:
     assert compare_table_shape(_t(), _it()) is None
 
 
+NESTED = ColumnDefinition(name="n", type="Nested(x UInt32, y Nullable(String))")
+NESTED_X = ColumnDefinition(name="n.x", type="Array(UInt32)")
+NESTED_Y = ColumnDefinition(name="n.y", type="Array(Nullable(String))")
+
+
+def _compare_nested(
+    expected: ColumnDefinition, actual: list[ColumnDefinition]
+) -> TableDriftDetail | None:
+    id_column = ColumnDefinition(name="id", type="UInt64")
+    return compare_table_shape(
+        _t(columns=[id_column, expected]), _it(columns=[id_column, *actual])
+    )
+
+
+def test_nested_flattened_leaves_keep_comment_codec_and_default() -> None:
+    metadata = {"comment": "nested", "codec": parse_codec("ZSTD(3)"), "default_kind": "DEFAULT"}
+    assert _compare_nested(
+        NESTED.model_copy(update={**metadata, "default": "fn:[]"}),
+        [column.model_copy(update={**metadata, "default": "[]"}) for column in (NESTED_X, NESTED_Y)],
+    ) is None
+
+
+def test_nested_whole_column_compares_as_declared() -> None:
+    assert _compare_nested(NESTED, [NESTED]) is None
+    changed = NESTED.model_copy(update={"type": "Nested(x UInt64, y Nullable(String))"})
+    detail = _compare_nested(NESTED, [changed])
+    assert detail is not None
+    assert detail.changed_columns == ["n"]
+    detail = _compare_nested(NESTED, [NESTED, NESTED_X])
+    assert detail is not None
+    assert detail.extra_columns == ["n.x"]
+
+
+def test_nested_reports_leaf_changes_and_a_fully_missing_parent() -> None:
+    detail = _compare_nested(NESTED, [
+        NESTED_X.model_copy(update={"type": "Array(UInt64)"}),
+        ColumnDefinition(name="n.w", type="Array(String)"),
+    ])
+    assert detail is not None
+    assert detail.changed_columns == ["n.x"]
+    assert detail.extra_columns == ["n.w"]
+    assert detail.missing_columns == ["n.y"]
+    detail = _compare_nested(NESTED, [])
+    assert detail is not None
+    assert detail.missing_columns == ["n"]
+
+
+@pytest.mark.parametrize(("type_", "name", "live_type"), [
+    ("Nested(z Nested(a UInt8, b String))", "n.z", "Array(Nested(a UInt8, b String))"),
+    ("Nested(d Decimal(10,2))", "n.d", "Array(Decimal(10, 2))"),
+    ("Nested(`z z` String)", "n.z z", "Array(String)"),
+])
+def test_nested_leaf_types(type_: str, name: str, live_type: str) -> None:
+    assert _compare_nested(
+        ColumnDefinition(name="n", type=type_), [ColumnDefinition(name=name, type=live_type)]
+    ) is None
+
+
+def test_nested_unreadable_type_stays_whole() -> None:
+    detail = _compare_nested(ColumnDefinition(name="n", type="Nested()"), [NESTED_X])
+    assert detail is not None
+    assert detail.missing_columns == ["n"]
+    assert detail.extra_columns == ["n.x"]
+    assert detail.changed_columns == []
+
+
+def test_nested_leaf_metadata_change_is_reported() -> None:
+    detail = _compare_nested(
+        NESTED.model_copy(update={"comment": "nested"}),
+        [NESTED_X.model_copy(update={"comment": "other"}), NESTED_Y.model_copy(update={"comment": "nested"})],
+    )
+    assert detail is not None
+    assert detail.changed_columns == ["n.x"]
+
+
+@pytest.mark.parametrize(("declared", "live", "missing", "extra"), [
+    # A declared column that holds a leaf's name: the live `n.x` is that column, not a leaf.
+    (["nested", "plain"], ["plain"], ["n"], []),
+    (["plain", "nested"], ["plain"], ["n"], []),
+    # A dotted column that is no leaf of `n`.
+    (["nested", "tag"], ["tag"], ["n"], []),
+    # Two Nested columns whose leaves share the name `n.p.q`.
+    (["dotted", "inner"], ["inner_leaf"], ["n", "n.p"], ["n.p.q"]),
+])
+def test_nested_compares_whole_when_a_leaf_name_is_claimed_elsewhere(
+    declared: list[str], live: list[str], missing: list[str], extra: list[str]
+) -> None:
+    columns = {
+        "nested": ColumnDefinition(name="n", type="Nested(x UInt8)"),
+        "plain": ColumnDefinition(name="n.x", type="String"),
+        "tag": ColumnDefinition(name="n.tag", type="String"),
+        "dotted": ColumnDefinition(name="n", type="Nested(`p.q` UInt8)"),
+        "inner": ColumnDefinition(name="n.p", type="Nested(q UInt16)"),
+        "inner_leaf": ColumnDefinition(name="n.p.q", type="Array(UInt16)"),
+    }
+    id_column = ColumnDefinition(name="id", type="UInt64")
+    detail = compare_table_shape(
+        _t(columns=[id_column, *(columns[name] for name in declared)]),
+        _it(columns=[id_column, *(columns[name] for name in live)]),
+    )
+    assert detail is not None
+    assert detail.missing_columns == missing
+    assert detail.extra_columns == extra
+    assert detail.changed_columns == []
+
+
 def test_table_shape_detects_extra_column() -> None:
     actual = _it(
         columns=[
