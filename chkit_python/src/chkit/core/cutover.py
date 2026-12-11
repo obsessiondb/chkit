@@ -52,6 +52,7 @@ from chkit.core.model import (
     TableRetainedBy,
     ValidationIssue,
 )
+from chkit.core.read_settings import STRICT_READ_SETTINGS
 from chkit.core.sql import (
     column_type_fingerprint,
     key_fingerprint,
@@ -1097,7 +1098,9 @@ def _create_cutover_sql(
                 if settings_match
                 else []
             ),
-            f"FROM {every_replica(validate_start_query)};",
+            # Apply strict settings to the outer query so inherited settings cannot
+            # skip a replica, serve a cached pass, or return a partial result (#866).
+            f"FROM {every_replica(validate_start_query)} SETTINGS {STRICT_READ_SETTINGS};",
         ]
     )
     sync_replicas = (
