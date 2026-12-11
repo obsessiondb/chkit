@@ -369,14 +369,21 @@ describe('planCutover', () => {
     expect(start).toContain("FROM clusterAllReplicas('c2', view(")
   })
 
+  // Statement 1's last SETTINGS clause, after `closing`: other settings may share it (#869).
+  const outerSettings = (sql: string | undefined, closing: string) => {
+    const clause = `${closing} SETTINGS `
+    const at = sql?.lastIndexOf(clause) ?? -1
+    return sql !== undefined && at >= 0 && sql.endsWith(';') ? sql.slice(at + clause.length, -1).split(', ') : []
+  }
+
   test('statement 1 uses strict read settings without a cluster', () => {
-    expect(plan().operations[0]?.sql).toEndWith(`) SETTINGS ${STRICT_READ_SETTINGS};`)
+    expect(outerSettings(plan().operations[0]?.sql, ')')).toEqual(expect.arrayContaining(STRICT_READ_SETTINGS.split(', ')))
   })
 
   test('statement 1 uses strict read settings outside clusterAllReplicas', () => {
     const engine = 'ReplicatedMergeTree'
     const start = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } }).operations[0]?.sql
-    expect(start).toEndWith(`)) SETTINGS ${STRICT_READ_SETTINGS};`)
+    expect(outerSettings(start, '))')).toEqual(expect.arrayContaining(STRICT_READ_SETTINGS.split(', ')))
   })
 
   test('checks the table stores the columns the schema stores, and computes the ALIAS and EPHEMERAL ones', () => {

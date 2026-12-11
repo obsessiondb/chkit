@@ -731,8 +731,14 @@ def test_checks_every_replica_stores_uuid_in_the_path_when_the_snapshot_is_creat
     assert "FROM clusterAllReplicas('c2', view(" in start
 
 
+def _outer_settings(sql: str, closing: str) -> set[str]:
+    # Statement 1's last SETTINGS clause, after ``closing``: other settings may share it (#869).
+    _, found, clause = sql.rpartition(f"{closing} SETTINGS ")
+    return set(clause.removesuffix(";").split(", ")) if found and sql.endswith(";") else set()
+
+
 def test_statement_1_uses_strict_read_settings_without_a_cluster() -> None:
-    assert plan().operations[0].sql.endswith(f") SETTINGS {STRICT_READ_SETTINGS};")
+    assert set(STRICT_READ_SETTINGS.split(", ")) <= _outer_settings(plan().operations[0].sql, ")")
 
 
 def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() -> None:
@@ -742,7 +748,7 @@ def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() ->
         new_def=events(["user_id", "id"], engine=engine),
         cluster="c2",
     ).operations[0].sql
-    assert start.endswith(f")) SETTINGS {STRICT_READ_SETTINGS};")
+    assert set(STRICT_READ_SETTINGS.split(", ")) <= _outer_settings(start, "))")
 
 
 def test_checks_the_table_stores_the_stored_columns_and_computes_the_alias_ones() -> None:
