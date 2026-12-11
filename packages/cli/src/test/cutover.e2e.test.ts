@@ -1,4 +1,6 @@
-import { describe, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
+import assert from 'node:assert/strict'
+import { planCutover, table, toCreateSQL } from '@chkit/core'
 
 import {
   liveCutoverTarget,
@@ -8,6 +10,7 @@ import {
   runStoredSpellingScenario,
   runUndeclaredPrimaryKeyScenario,
 } from './cutover-scenario.js'
+import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForColumn, waitForTable } from './e2e-testkit.js'
 
 const MISTYPED = 'stores a column with another type than the schema declares'
 const BASE = [
@@ -22,6 +25,38 @@ const BASE = [
 // `bun test --parallel` runs them beside this one. The 2-shard cluster runs
 // the same scenarios in test/cluster-2shard-cutover.e2e.test.ts.
 describe('generate --cutover e2e (#202)', () => {
+  test('statement 1 detects a new undeclared column with the query cache enabled', async () => {
+    const env = getLiveEnv()
+    const database = env.clickhouseDatabase
+    const name = createPrefix('cutover_cache')
+    const qualified = `${quoteIdent(database)}.${quoteIdent(name)}`
+    const oldDef = table({ database, name, engine: 'MergeTree', columns: [{ name: 'id', type: 'UInt64' }], orderBy: ['id'] })
+    const newDef = { ...oldDef, settings: { index_granularity: 4096 } }
+    const cutover = planCutover({
+      oldDef, newDef, definitions: [newDef], request: { database, table: name, key: ['id'] },
+      options: { copy: 'migration', oldTable: 'keep', stamp: '20261024120000' },
+    })
+    const start = cutover.operations[0]?.sql
+    assert(start, 'expected statement 1 in the cutover plan')
+    const settings = {
+      use_query_cache: 1,
+      query_cache_system_table_handling: 'save',
+      query_cache_nondeterministic_function_handling: 'save',
+    } as const
+    const db = createLiveExecutor(env)
+    try {
+      await db.command(toCreateSQL(oldDef))
+      await waitForTable(db, database, name)
+      expect(await db.query(start, settings)).toHaveLength(1)
+      await db.command(`ALTER TABLE ${qualified} ADD COLUMN extra UInt8`)
+      await waitForColumn(db, database, name, 'extra')
+      await expect(db.query(start, settings)).rejects.toThrow('stores a column that the schema does not declare')
+    } finally {
+      await db.command(`DROP TABLE IF EXISTS ${qualified} SYNC`)
+      await db.close()
+    }
+  }, 60_000)
+
   test('keeps every row and the dependent views while writers insert during the cutover', async () => {
     await runKeepScenario(liveCutoverTarget(), 'cutover_keep')
   }, 900_000)

@@ -63,6 +63,7 @@ from chkit.core.model import (
 )
 from chkit.core.on_cluster import apply_on_cluster_to_plan
 from chkit.core.planner import plan_diff
+from chkit.core.read_settings import STRICT_READ_SETTINGS
 from chkit_plugin_backfill.chunking.sql import build_chunk_execution_sql
 from chkit_plugin_backfill.chunking.types import Chunk, TableProfile
 
@@ -730,15 +731,18 @@ def test_checks_every_replica_stores_uuid_in_the_path_when_the_snapshot_is_creat
     assert "FROM clusterAllReplicas('c2', view(" in start
 
 
-def test_forces_skip_unavailable_shards_off_on_statement_1_with_a_cluster() -> None:
+def test_statement_1_uses_strict_read_settings_without_a_cluster() -> None:
+    assert plan().operations[0].sql.endswith(f") SETTINGS {STRICT_READ_SETTINGS};")
+
+
+def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() -> None:
     engine = "ReplicatedMergeTree"
     start = plan(
         old_def=events(["id"], engine=engine),
         new_def=events(["user_id", "id"], engine=engine),
         cluster="c2",
     ).operations[0].sql
-    assert start.endswith(")) SETTINGS skip_unavailable_shards = 0, use_query_cache = 0;")
-    assert "skip_unavailable_shards" not in plan().operations[0].sql
+    assert start.endswith(f")) SETTINGS {STRICT_READ_SETTINGS};")
 
 
 def test_checks_the_table_stores_the_stored_columns_and_computes_the_alias_ones() -> None:

@@ -12,6 +12,7 @@ import {
 } from './cutover.js'
 import { ChxValidationError, materializedView, table, type SchemaDefinition, type TableDefinition } from './model.js'
 import { applyOnClusterToPlan } from './on-cluster.js'
+import { STRICT_READ_SETTINGS } from './read-settings.js'
 
 const columns = [
   { name: 'id', type: 'UInt64' },
@@ -368,11 +369,14 @@ describe('planCutover', () => {
     expect(start).toContain("FROM clusterAllReplicas('c2', view(")
   })
 
-  test('forces skip_unavailable_shards = 0 on statement 1 with a cluster, so a user setting cannot skip a replica (#866)', () => {
+  test('statement 1 uses strict read settings without a cluster', () => {
+    expect(plan().operations[0]?.sql).toEndWith(`) SETTINGS ${STRICT_READ_SETTINGS};`)
+  })
+
+  test('statement 1 uses strict read settings outside clusterAllReplicas', () => {
     const engine = 'ReplicatedMergeTree'
     const start = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } }).operations[0]?.sql
-    expect(start).toEndWith(')) SETTINGS skip_unavailable_shards = 0, use_query_cache = 0;')
-    expect(plan().operations[0]?.sql).not.toContain('skip_unavailable_shards')
+    expect(start).toEndWith(`)) SETTINGS ${STRICT_READ_SETTINGS};`)
   })
 
   test('checks the table stores the columns the schema stores, and computes the ALIAS and EPHEMERAL ones', () => {

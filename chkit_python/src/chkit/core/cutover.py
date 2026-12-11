@@ -52,6 +52,7 @@ from chkit.core.model import (
     TableRetainedBy,
     ValidationIssue,
 )
+from chkit.core.read_settings import STRICT_READ_SETTINGS
 from chkit.core.sql import (
     column_type_fingerprint,
     key_fingerprint,
@@ -1097,11 +1098,9 @@ def _create_cutover_sql(
                 if settings_match
                 else []
             ),
-            # Query-level SETTINGS override profile, URL and --setting values, so an
-            # unreachable replica fails this statement instead of being skipped, and no
-            # cached result stands in for asking every replica (#866).
-            f"FROM {every_replica(validate_start_query)}"
-            f"{' SETTINGS skip_unavailable_shards = 0, use_query_cache = 0' if cluster else ''};",
+            # Apply strict settings to the outer query so inherited settings cannot
+            # skip a replica, serve a cached pass, or return a partial result (#866).
+            f"FROM {every_replica(validate_start_query)} SETTINGS {STRICT_READ_SETTINGS};",
         ]
     )
     sync_replicas = (
