@@ -88,12 +88,15 @@ from chkit.core.text_index import (
     text_index_fingerprint,
 )
 from chkit.core.vector_index import render_vector_index_type
+from chkit.core.view_security import effective_view_security
 
 ObjectDriftReasonCode: TypeAlias = Literal[
     "missing_object",
     "extra_object",
     "kind_mismatch",
     "query_mismatch",
+    "sql_security_mismatch",
+    "definer_mismatch",
     "target_mismatch",
     "comment_mismatch",
     "source_mismatch",
@@ -932,6 +935,21 @@ def compare_view_shape(
     """
     obj = f"{expected.database}.{expected.name}"
     drift: list[ObjectDriftDetail] = []
+    mode, definer = effective_view_security(expected)
+    if mode is not None:
+        if mode != actual.sql_security:
+            drift.append(ObjectDriftDetail(
+                code="sql_security_mismatch", object=obj,
+                expected=mode, actual=actual.sql_security or "",
+            ))
+        definer_matches = (
+            actual.definer is not None if definer == "CURRENT_USER" else definer == actual.definer
+        )
+        if not definer_matches:
+            drift.append(ObjectDriftDetail(
+                code="definer_mismatch", object=obj,
+                expected=definer or "", actual=actual.definer or "",
+            ))
     if canonicalizer is not None and _HIDDEN_SECRET not in actual.query:
         expected_query = canonicalizer.query(normalize_sql_fragment(expected.as_))
         actual_query = canonicalizer.query(normalize_sql_fragment(actual.query))

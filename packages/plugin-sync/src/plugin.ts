@@ -127,6 +127,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
                   maxDurationMs: maxDurationSeconds * 1000,
                   prefetchBatches: context.options.prefetchBatches,
                   retry: { ...context.options.retry, ...(retries === undefined ? {} : { retries }) },
+                  logger: context.config.logger,
                   log: context.jsonMode ? undefined : (message) => context.print(message),
                 }
               )

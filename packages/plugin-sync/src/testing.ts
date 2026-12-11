@@ -1,5 +1,8 @@
+import type { Logger } from '@chkit/core'
+
 import { validateJournalHistory } from './journal-history.js'
 import { toJournalRow, type JournalRow } from './journal.js'
+import { createMessageLogger } from './logger.js'
 import { createRequestQueue } from './request-queue.js'
 import { createSourceServices } from './source-context.js'
 import type { CommittedCheckpoint, DestinationAdapter, Fetch, Journal, JournalEvent, ReadContext, RetryOptions, Row, SourceContext } from './types.js'
@@ -88,10 +91,12 @@ export function createReadContext<TSelection, TState>(options: TestSourceOptions
   state?: TState
   cutoff?: Date
   streamId?: string
+  logger?: Logger
 }): ReadContext<TSelection, TState> {
   return {
     ...createSourceContext(options),
     streamId: options.streamId ?? 'test.stream',
+    logger: options.logger ?? createMessageLogger(),
     selection: options.selection,
     state: options.state,
     cutoff: options.cutoff ?? new Date(),

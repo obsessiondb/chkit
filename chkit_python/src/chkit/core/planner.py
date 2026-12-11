@@ -70,6 +70,7 @@ from chkit.core.sql_normalizer import sql_expression_fingerprint
 from chkit.core.table_settings import readonly_settings_fingerprint
 from chkit.core.text_index import text_index_fingerprint
 from chkit.core.validate import assert_valid_definitions
+from chkit.core.view_security import effective_view_security
 
 
 def _map_by_key(definitions: list[SchemaDefinition]) -> dict[str, SchemaDefinition]:
@@ -344,6 +345,7 @@ def _diff_materialized_view(
         new.as_ != old.as_
         or new.to.database != old.to.database
         or new.to.name != old.to.name
+        or effective_view_security(old) != effective_view_security(new)
         or has_old_refresh != has_new_refresh
         or old_append != new_append
     )
@@ -914,7 +916,10 @@ def plan_diff(
             continue
 
         if isinstance(new_def, ViewDefinition) and isinstance(matched, ViewDefinition):
-            if new_def.as_ != matched.as_:
+            if (
+                new_def.as_ != matched.as_
+                or effective_view_security(new_def) != effective_view_security(matched)
+            ):
                 _push_drop(operations, matched, "caution")
                 _push_create(operations, new_def, "caution")
             else:
