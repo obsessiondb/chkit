@@ -63,6 +63,7 @@ from chkit.core.model import (
 )
 from chkit.core.on_cluster import apply_on_cluster_to_plan
 from chkit.core.planner import plan_diff
+from chkit.core.read_settings import STRICT_READ_SETTINGS
 from chkit_plugin_backfill.chunking.sql import build_chunk_execution_sql
 from chkit_plugin_backfill.chunking.types import Chunk, TableProfile
 
@@ -744,6 +745,31 @@ def test_checks_every_replica_stores_uuid_in_the_path_when_the_snapshot_is_creat
         "throwIf(min(uuid_path) = 0, 'The replication path that app.events stores has no {uuid}"
     ) in start
     assert "FROM clusterAllReplicas('c2', view(" in start
+
+
+def _settings(clause: str) -> dict[str, str]:
+    # A repeated setting keeps its last value, as ClickHouse does.
+    return {name: value for name, _, value in (setting.partition(" = ") for setting in clause.split(", "))}
+
+
+def _outer_settings(sql: str, closing: str) -> dict[str, str]:
+    # Statement 1's last SETTINGS clause, after ``closing``: other settings may share it (#869).
+    _, found, clause = sql.rpartition(f"{closing} SETTINGS ")
+    return _settings(clause.removesuffix(";")) if found and sql.endswith(";") else {}
+
+
+def test_statement_1_uses_strict_read_settings_without_a_cluster() -> None:
+    assert _settings(STRICT_READ_SETTINGS).items() <= _outer_settings(plan().operations[0].sql, ")").items()
+
+
+def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() -> None:
+    engine = "ReplicatedMergeTree"
+    start = plan(
+        old_def=events(["id"], engine=engine),
+        new_def=events(["user_id", "id"], engine=engine),
+        cluster="c2",
+    ).operations[0].sql
+    assert _settings(STRICT_READ_SETTINGS).items() <= _outer_settings(start, "))").items()
 
 
 def test_checks_the_table_stores_the_stored_columns_and_computes_the_alias_ones() -> None:

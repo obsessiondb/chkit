@@ -12,6 +12,7 @@ import {
 } from './cutover.js'
 import { ChxValidationError, materializedView, table, type SchemaDefinition, type TableDefinition } from './model.js'
 import { applyOnClusterToPlan } from './on-cluster.js'
+import { STRICT_READ_SETTINGS } from './read-settings.js'
 
 const columns = [
   { name: 'id', type: 'UInt64' },
@@ -381,6 +382,25 @@ describe('planCutover', () => {
     )
     expect(start).toContain("throwIf(min(uuid_path) = 0, 'The replication path that app.events stores has no {uuid}")
     expect(start).toContain("FROM clusterAllReplicas('c2', view(")
+  })
+
+  // Statement 1's last SETTINGS clause, after `closing`: other settings may share it (#869).
+  // A repeated setting keeps its last value, as ClickHouse does.
+  const settingsMap = (clause: string) => Object.fromEntries(clause.split(', ').map((setting) => setting.split(' = ')))
+  const outerSettings = (sql: string | undefined, closing: string) => {
+    const clause = `${closing} SETTINGS `
+    const at = sql?.lastIndexOf(clause) ?? -1
+    return sql !== undefined && at >= 0 && sql.endsWith(';') ? settingsMap(sql.slice(at + clause.length, -1)) : {}
+  }
+
+  test('statement 1 uses strict read settings without a cluster', () => {
+    expect(outerSettings(plan().operations[0]?.sql, ')')).toMatchObject(settingsMap(STRICT_READ_SETTINGS))
+  })
+
+  test('statement 1 uses strict read settings outside clusterAllReplicas', () => {
+    const engine = 'ReplicatedMergeTree'
+    const start = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } }).operations[0]?.sql
+    expect(outerSettings(start, '))')).toMatchObject(settingsMap(STRICT_READ_SETTINGS))
   })
 
   test('checks the table stores the columns the schema stores, and computes the ALIAS and EPHEMERAL ones', () => {
