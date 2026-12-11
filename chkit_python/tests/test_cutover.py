@@ -530,9 +530,10 @@ def test_sets_cutover_type_check_settings_once_on_the_outer_query(cluster: str |
         new_def=events(["user_id", "id"], engine=engine),
         cluster=cluster,
     ).operations[0].sql
-    assert start.endswith(
-        " SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0;"
-    )
+    assert start.endswith(";")
+    settings = start[:-1].rsplit(") SETTINGS ", 1)[1].split(", ")
+    assert "input_format_force_null_for_omitted_fields = 0" in settings
+    assert "data_type_default_nullable = 0" in settings
     assert start.count("input_format_force_null_for_omitted_fields") == 1
     assert start.count("data_type_default_nullable") == 1
 

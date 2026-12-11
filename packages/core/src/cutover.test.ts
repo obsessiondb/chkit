@@ -231,7 +231,9 @@ describe('planCutover', () => {
       newDef: events({ engine, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
       options: { cluster },
     }).operations[0]?.sql ?? ''
-    expect(start).toEndWith(' SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0;')
+    const settings = start.match(/^.*\) SETTINGS (.*);$/s)?.[1]?.split(', ')
+    expect(settings).toContain('input_format_force_null_for_omitted_fields = 0')
+    expect(settings).toContain('data_type_default_nullable = 0')
     expect(start.split('input_format_force_null_for_omitted_fields')).toHaveLength(2)
     expect(start.split('data_type_default_nullable')).toHaveLength(2)
   })

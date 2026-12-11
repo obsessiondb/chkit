@@ -578,7 +578,7 @@ function createCutoverSql(input: {
   // omits the column, which input_format_force_null_for_omitted_fields would
   // refuse for a type that is not Nullable, and data_type_default_nullable
   // would make the type Nullable. Both are set on the outer query: format()
-  // ignores them in its subquery on ClickHouse 24.9 to 25.8 (26.3 reads them).
+  // ignores them in its subquery on ClickHouse 24.9 to 26.1 (26.2 reads them).
   // toTypeName prints a named Tuple over several lines, and system.columns
   // on one: the line breaks go. A newline in an Enum label is escaped, so no
   // label changes.
