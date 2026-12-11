@@ -20,6 +20,7 @@ from chkit.core.model import (
     ChxValidationError,
     MaterializedViewDefinition,
     SchemaDefinition,
+    SnapshotV1,
     TableDefinition,
     collect_definitions_from_module,
     materialized_view,
@@ -28,6 +29,7 @@ from chkit.core.model import (
     view,
 )
 from chkit.core.planner import plan_diff
+from chkit.core.snapshot import create_snapshot
 from chkit.core.sql import to_create_sql
 from chkit.core.validate import collect_definition_warnings, validate_definitions
 
@@ -451,6 +453,20 @@ def test_plans_projection_add_replace_remove_operations() -> None:
         "alter_table_add_projection",
     ]
     assert plan.risk_summary.model_dump() == {"safe": 0, "caution": 4, "danger": 0}
+
+
+def test_preserves_view_security_in_snapshot_and_plans_definer_changes() -> None:
+    original = view(database="app", name="v", as_="SELECT 1")
+    secured = view(database="app", name="v", as_="SELECT 1", sql_security="DEFINER",
+                   definer="service account")
+    snapshot = create_snapshot([secured])
+    payload = snapshot.model_dump_json(by_alias=True, exclude_none=True)
+    assert '"sqlSecurity":"DEFINER"' in payload
+    restored = SnapshotV1.model_validate_json(payload).definitions
+    assert plan_diff(restored, [secured]).operations == []
+    operations = plan_diff([original], restored).operations
+    assert [op.type for op in operations] == ["drop_view", "create_view"]
+    assert "DEFINER = `service account` SQL SECURITY DEFINER" in operations[1].sql
 
 
 def test_recreates_changed_view_definitions_with_caution_risk() -> None:

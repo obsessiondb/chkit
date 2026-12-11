@@ -1,5 +1,17 @@
 # @chkit/plugin-backfill
 
+## 0.2.0-beta.21
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.21`, `@chkit/clickhouse@0.2.0-beta.21`
+
+## 0.2.0-beta.20
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/clickhouse@0.2.0-beta.20`, `@chkit/core@0.2.0-beta.20`
+
 ## 0.2.0-beta.19
 
 ### Minor Changes

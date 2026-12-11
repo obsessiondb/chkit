@@ -1,6 +1,6 @@
 import type { Options as PRetryOptions, RetryContext as PRetryContext } from 'p-retry'
 
-import type { TableDefinition } from '@chkit/core'
+import type { Logger, TableDefinition } from '@chkit/core'
 
 import type { FetchFailure } from './errors.js'
 
@@ -53,6 +53,7 @@ export interface SourceContext {
 
 export interface ReadContext<TSelection, TState> extends SourceContext {
   streamId: string
+  logger: Logger
   /** What to read this execution, planned by the incremental strategy. */
   selection: TSelection
   /** Last committed provider state, already validated by the strategy. */

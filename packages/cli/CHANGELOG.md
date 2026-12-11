@@ -1,5 +1,34 @@
 # chkit
 
+## 0.2.0-beta.21
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.21`, `@chkit/clickhouse@0.2.0-beta.21`, `@chkit/codegen@0.2.0-beta.21`
+
+## 0.2.0-beta.20
+
+### Patch Changes
+
+- f381b04: `chkit migrate --apply` records an async `ALTER ... UPDATE/DELETE`, `OPTIMIZE`, `TRUNCATE` or `ON CLUSTER` statement as completed only once its mutation or task has finished on every replica and host, instead of as soon as it was queued; a mutation that fails now stops the run with `async_outcome_unknown`.
+- e99d0eb: Every `chkit migrate --apply` statement, async ones included, now runs with `async_insert = 0` and `wait_for_async_insert = 1` by default, sent after any `--setting profile`, so an `INSERT … VALUES` is no longer recorded as applied while its rows are still buffered. `--setting async_insert` or `--setting wait_for_async_insert` overrides these defaults and prints a warning naming the guarantee that is off.
+- aec9aeb: `chkit migrate --apply` stops at once when an async statement's submit was refused or its host did not resolve, and leaves the attempt to run again on the next apply, instead of polling for about 2 minutes and stopping with `async_outcome_unknown`.
+- d40cbf7: `generate` orders the column statements of each table by its own columns' reads when another table or rename gives the same operation key (for example table `t:column:x` and column `x:column:a` of table `t`), so `migrate` no longer runs a statement before the one it depends on. Plans for other schemas are unchanged.
+- d4ad3d9: A newly generated cutover checks in its first statement that every replica runs ClickHouse 24.9 or later, which `ATTACH PARTITION ALL FROM` needs. On an older server, the cutover used to stop at that ATTACH, after creating the shadow table, its mirror and the snapshot.
+- 9834bab: The cutover's `PRIMARY KEY` check now points to the "When a cutover does not fit" section of the `chkit generate` reference instead of a guide that no longer exists.
+- 493c1b8: `chkit generate --cutover` now cuts over a table with flattened `Nested` columns (ClickHouse 25.1 or newer) instead of failing at the mirror, and refuses one stored with `flatten_nested = 0` before it creates anything.
+- 90dfdb3: `chkit generate --cutover` now cuts over a table created with only `ORDER BY`, without `PRIMARY KEY`.
+- 272069e: `generate` now also repairs the order of default-cycle changes in tables that call `left()`, `right()` or `format()`, or read columns named like query words such as `left`, `format` or `offset`.
+- 6e72484: `generate` repairs temporary default cycles that share one long chain of column defaults, or whose breakers wait for one long chain of other changes, instead of keeping the order that `migrate` rejects with `Cyclic alias detected`.
+- 0c18429: `chkit migrate` lists and asks about a destructive statement hand-appended to a generated migration, not only the planner-marked ones, in the prompt and in `destructiveOperations`.
+- 5111d2c: `generate` no longer treats keywords such as `end`, `is`, `from` or `null`, or the alias name in `x AS alias`, as reads of a column with that name, so `migrate` no longer fails on a `DROP COLUMN` ordered too early for such tables.
+- 4794589: Add `chkit migrate --mark-applied <migration>` and `--mark-not-applied <migration>` to record whether the statement that stopped with `async_outcome_unknown` ran, so the next apply continues from it without running the completed statements again, as `--abandon` does.
+- e6dbf93: `generate` runs a `MODIFY COLUMN` that would break a temporary default cycle before the `MODIFY COLUMN` that would close it, when more than one could break it, so `migrate` no longer fails with `Cyclic alias detected` for those changes. A table whose column expressions it cannot read with certainty, or whose cycles take too long to check, keeps the previous order.
+- 4c69ffe: `generate` also reorders the column statements of a table with a column rename in the same migration, so a temporary default cycle that a rename used to leave in place no longer fails `migrate` with `Cyclic alias detected`. A table with a rename from or to a keyword or literal name (such as `true` or `not`) or a dotted name keeps the previous order.
+- 8d6b0db: `generate` orders a column type change after the `MODIFY` or `DROP` of a column, or the TTL change, whose old expression reads the column and whose new one no longer does, and before the `ADD` or `MODIFY` whose new expression starts reading it, so `migrate` no longer fails with code 43 (#814).
+- c683626: Declare `sqlSecurity` and `definer` for views and materialized views so migrations preserve their execution privileges and `chkit drift` detects changes.
+- Updated dependencies: `@chkit/clickhouse@0.2.0-beta.20`, `@chkit/core@0.2.0-beta.20`, `@chkit/codegen@0.2.0-beta.20`
+
 ## 0.2.0-beta.19
 
 ### Patch Changes
