@@ -296,8 +296,6 @@ async function executeSelectedStream(
   })
 }
 
-export { namespaceFor } from './partitions.js'
-
 async function checkMigration(
   request: ExecutionRequest,
   backfill: BackfillRequest | undefined,
