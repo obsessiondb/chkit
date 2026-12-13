@@ -37,6 +37,11 @@
       "target": "src/integrations/linear/pipeline.ts"
     },
     {
+      "path": "pipeline-options.ts",
+      "type": "registry:file",
+      "target": "src/integrations/linear/pipeline-options.ts"
+    },
+    {
       "path": "effect-pipeline.ts",
       "type": "registry:file",
       "target": "src/integrations/linear/effect-pipeline.ts"

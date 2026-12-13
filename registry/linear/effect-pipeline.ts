@@ -4,7 +4,7 @@ import { Effect, Option, Stream } from 'effect'
 
 import { linearConnection, readLinearPage, type ConnectionRequest, type LinearNode } from './client.js'
 import { linearConfigSchema, type LinearConfig } from './config.js'
-import { fullResources, linearPipelineOptions, linearStreamOptions, linearTimestampWindow, windowedResources } from './pipeline.js'
+import { fullResources, linearPipelineOptions, linearStreamOptions, linearTimestampWindow, windowedResources } from './pipeline-options.js'
 import { linearRows, windowedConnection } from './sources/common.js'
 import { issueHistoryConnection } from './sources/issue-history.js'
 import { issueLabelsConnection, labelName } from './sources/issues.js'
