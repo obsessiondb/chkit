@@ -14,7 +14,7 @@ Start with the [Sync quickstart](/api-sync/quickstart/) for a complete first syn
 - Runs finite pulls from application APIs into chkit-managed tables.
 - Records independent run histories in an append-only ClickHouse journal, supporting overlapping executions.
 - Records progress after writes succeed. A retry can reread rows from the last committed checkpoint.
-- Retries source requests with backoff and failure classification; a rate-limited response pauses its pipeline's requests until `Retry-After`.
+- Retries source requests with backoff, failure classification and provider cooldowns.
 - Selects streams by exact tags so any external scheduler (cron, CI, Kubernetes) can drive it.
 
 Create and change destination tables through [chkit Schema migrations](/tutorials/first-schema/) before running ingestion. Schema management works independently; registering this plugin adds ingestion commands and stream validation to the project.
@@ -232,7 +232,7 @@ A checkpoint records its strategy id and version. Changing either makes the next
 
 ## Retry policy
 
-Requests use [`p-retry`](https://github.com/sindresorhus/p-retry) with exponential backoff and jitter. A provider's `Retry-After` pauses every request of the pipeline until then; when it is at least `minTimeout`, it does not consume the configured retry count. Retry waits release fetch and load capacity for other streams.
+Requests use [`p-retry`](https://github.com/sindresorhus/p-retry) with exponential backoff and jitter. See [Retries and provider errors](/api-sync/operations/#retries-and-provider-errors) for how Sync applies `Retry-After` and shares quota across partitions.
 
 Only transient failures are retried: network error codes, timeouts, and retryable HTTP statuses. Only requests made with `context.fetch`, `context.attempt`, or a `paginate` page are retried. Any other failure fails the stream, whatever its type, and the next run resumes from the latest committed checkpoint. See [retry boundaries](/api-sync/operations/#retry-boundaries).
 

@@ -1,7 +1,7 @@
 import type { Logger } from '@chkit/core'
 
 import { validateJournalHistory } from './journal-history.js'
-import { toJournalRow, type JournalRow } from './journal.js'
+import { canonicalJson, toJournalRow, type JournalRow } from './journal.js'
 import { createMessageLogger } from './logger.js'
 import { createRequestQueue } from './request-queue.js'
 import { createSourceServices } from './source-context.js'
@@ -34,6 +34,29 @@ export function createMemoryJournal(options: { now?: () => Date } = {}): MemoryJ
         events.push(event)
         rows.push(row)
       }
+    },
+    async hasFacts({ exact, prefix, exceptBackfill }) {
+      if (exceptBackfill !== undefined) {
+        const expected = canonicalJson(exceptBackfill)
+        return rows.some((row) => row.namespace_id.startsWith(prefix) && row.event_seq === '1' &&
+          canonicalJson(JSON.parse(row.detail_json).journal?.backfill) !== expected)
+      }
+      return events.some(({ namespaceId }) => namespaceId === exact || namespaceId.startsWith(prefix)) ||
+        rows.some(({ namespace_id }) => namespace_id === exact || namespace_id.startsWith(prefix))
+    },
+    async readPartitionHistory(namespaceIds, backfill) {
+      const wanted = new Set(namespaceIds)
+      const history = new Map<string, { namespaceId: string; lastAttemptAt: string; incompatibleBackfill: boolean }>()
+      for (const row of rows) {
+        if (row.event_seq !== '1' || !wanted.has(row.namespace_id)) continue
+        const activity = history.get(row.namespace_id) ?? { namespaceId: row.namespace_id, lastAttemptAt: '', incompatibleBackfill: false }
+        if (row.event_at > activity.lastAttemptAt) activity.lastAttemptAt = row.event_at
+        if (canonicalJson(JSON.parse(row.detail_json).journal?.backfill) !== canonicalJson(backfill)) {
+          activity.incompatibleBackfill = true
+        }
+        history.set(row.namespace_id, activity)
+      }
+      return [...history.values()]
     },
     async readCheckpoint(namespaceId): Promise<CommittedCheckpoint> {
       // Older test fixtures restore a journal by copying its public events.

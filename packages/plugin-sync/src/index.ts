@@ -25,6 +25,7 @@ export type {
   LoaderContext,
   LoaderFactory,
   PipelineDefinition,
+  PipelineRequestLimit,
   ReadContext,
   SourceContext,
   RetryOptions,

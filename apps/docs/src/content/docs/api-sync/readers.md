@@ -71,6 +71,78 @@ A native reader closes its Effect scope on exit. At normal EOF, scope cleanup mu
 
 Using a checkpoint on every page trades batching throughput for finer recovery. To keep normal batching, attach a candidate to `emit` or use the stream strategy's completion state. If an emitted interval needs an ID and a durable barrier, keep the same interval ID and account for the extra zero-row fact when switching reader styles.
 
+## Partitioned readers
+
+Use `Sync.definePartitionedStream` when a bounded inventory of accounts or resources shares one destination and each key needs its own checkpoint. This example receives one mailbox alias and resumes from that mailbox's committed offset.
+
+```ts
+import { rawTable } from '@chkit/core'
+import { definePipeline } from '@chkit/plugin-sync'
+import { Sync } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
+
+const messages = rawTable({ database: 'mail', name: 'messages' })
+const pageSchema = Schema.Struct({
+  messages: Schema.Array(Schema.Struct({ id: Schema.String })),
+  nextOffset: Schema.Number,
+  hasMore: Schema.Boolean,
+})
+
+export const mail = definePipeline({
+  id: 'mail',
+  maxStreams: 2,
+  maxFetches: 4,
+  requestLimits: { mail: { maxConcurrent: 2, minIntervalMs: 100 } },
+  streams: [Sync.definePartitionedStream({
+    id: 'mail.messages',
+    destination: messages,
+    partitions: {
+      keys: ['billing', 'support'],
+      maxKeys: 20,
+      requestGroup: 'mail',
+      cooldown: 'partition',
+    },
+    incremental: Sync.cursorState({
+      id: 'mail.offset',
+      version: 1,
+      schema: Schema.Struct({ offset: Schema.Number }),
+    }),
+    read: ({ partitionKey, state, commit }) => Effect.gen(function* () {
+      let offset = state?.offset ?? 0
+      while (true) {
+        const url = new URL(`https://mail.example/mailboxes/${partitionKey}/messages`)
+        url.searchParams.set('offset', String(offset))
+        const response = yield* Sync.fetch(url, undefined, { replay: 'safe' })
+        const page = yield* Effect.tryPromise(() => response.json())
+          .pipe(Effect.map(Schema.decodeUnknownSync(pageSchema)))
+        if (page.messages.length === 0 && !page.hasMore) return
+        if (page.nextOffset <= offset) return yield* Effect.fail(new Error('Offset did not advance'))
+        yield* commit(
+          page.messages.map((raw) => ({ id: `${partitionKey}:${raw.id}`, raw })),
+          { id: String(offset), state: { offset: page.nextOffset } },
+        )
+        if (!page.hasMore) return
+        offset = page.nextOffset
+      }
+    }),
+  })],
+})
+```
+
+- `partitions.keys` also accepts `(signal: AbortSignal) => readonly Key[] | Promise<readonly Key[]>`. Dynamic discovery runs once per selected stream for run and list. Use an inventory or configuration source and honor the signal. Provider data requests belong in the reader so they share [request limits](/api-sync/operations/#provider-quotas-and-pacing).
+- `maxKeys` is required and ranges from 1 to 10,000. A key is a stable non-secret alias, from 1 to 128 ASCII letters, digits, underscores, dots, colons or hyphens, starting with a letter or digit. Keys preserve their authored spelling and case. Discovery rejects duplicates and aliases that differ only by case. Canonicalize provider mailbox identifiers using the provider's own equivalence rules before mapping them to aliases. Keep credentials and email addresses out of aliases.
+- `commit(rows, { id, state })` submits one logical source interval and waits for a supported sink receipt and a confirmed journal append. Use the same interval ID for a replay of the same write. Keep each commit and subsequent page read sequential in the reader. A full-sync reader passes `state: undefined`. A cursor reader can commit an empty page with a new state.
+- `maxStreams` limits active readers across the pipeline. `budget.maxChunks` and `budget.maxChunkRows` apply to each key. The dispatcher prefers keys with the oldest recorded attempt, including failed attempts, so a run that hits its deadline does not keep starting with the same successful keys. Key failures preserve committed progress and allow siblings to continue. A staged loader can fence publication to its whole destination while an earlier publication remains uncertain.
+- Ordering and request limits apply within one execution. Schedule one writer per namespace. A process that loses an acknowledgement can replay from the last durable checkpoint. Destination deduplication depends on the configured loader and its retention window.
+
+A partitioned definition uses a fresh logical stream ID when converting an existing compound checkpoint. Keep the old reader and its compound state in the sequential stream until a reviewed cutover with stopped writers and an explicit replay or state transfer. Sync rejects switching between partitioned and unpartitioned definitions when either history already exists for that logical ID, including failed runs and backfills. Independently named streams can keep their current IDs and checkpoint namespaces.
+
+Use [partition selection and recovery](/cli/sync/#stream-selection) for operational commands and backfills.
+
+### Shared Effect services
+
+Use `Sync.definePipeline({ id, layer, streams })` to supply a typed Effect Layer to native readers. The `streams` callback receives `defineStream` and `definePartitionedStream` bound to that pipeline. For example, a `Layer.succeed(Sync.QueryClient, client)` supplies the client to all of its native readers. The pipeline acquires the layer on demand once per run. Reader scopes release their own resources first. A reader that keeps unwinding after the shutdown grace retains shared services until its scope closes.
+
 ## Generator readers
 
 A generator reader declared with `defineStream` uses its context to fetch provider data and yields bounded chunks shaped for its destination table. Treat yielded rows as immutable.

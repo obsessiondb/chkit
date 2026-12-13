@@ -33,6 +33,7 @@ export interface SourceServicesInput {
   fetch: Fetch
   retry: RetryOptions
   queue: RequestQueue
+  oneFetchPerAttempt?: boolean
   onRetry: (context: RetryContext, retryAfterMs: number | undefined, options: AttemptOptions | undefined) => Promise<void> | void
 }
 
@@ -79,7 +80,12 @@ export function createSourceServices(input: SourceServicesInput): SourceContext 
         return schedule(async (frame) => {
           const ended = new AbortController()
           const attemptSignal = AbortSignal.any([requestSignal, ended.signal])
+          let fetched = false
           const fetch: Fetch = (url, init) => delegate(frame, async () => {
+            if (input.oneFetchPerAttempt && fetched) {
+              throw new Error('A request in a named quota group may use its bound fetch only once per attempt.')
+            }
+            fetched = true
             const response = await fetchTransport(input.fetch, url, init, attemptSignal)
             await response.clone().arrayBuffer()
             return response

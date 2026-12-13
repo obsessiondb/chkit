@@ -1,9 +1,16 @@
 import { expect, test } from 'bun:test'
 import { setImmediate } from 'node:timers/promises'
 
+import { rawTable } from '@chkit/core'
+import { Effect } from 'effect'
+
+import { Sync } from './effect.js'
 import { classifyFailure, HttpError } from './errors.js'
+import { runIngestion } from './executor.js'
+import { definePipeline, selectStreams } from './registry.js'
 import { createRequestQueue } from './request-queue.js'
 import { createSourceServices, nativeRequests, RequestRejected, type SourceServicesInput } from './source-context.js'
+import { createMemoryDestination, createMemoryJournal } from './testing.js'
 
 const url = (path: string) => `https://api.example.test/${path}`
 const originalFailure = (cause: unknown) => ({ error: cause, classification: classifyFailure(cause) })
@@ -37,6 +44,116 @@ test.each(['legacy', 'native'] as const)('a terminal %s 429 pauses requests alre
   expect(error instanceof RequestRejected ? error.error : error).toBe(limited)
   expect((await waiting) - limitedAt).toBeGreaterThanOrEqual(cooldown)
   expect(retries).toEqual([])
+})
+
+test.each(['group', 'partition'] as const)('a mapped provider 429 publishes the %s cooldown without blocking other work', async (scope) => {
+  const scheduler = createRequestQueue(1, { gmail: {}, other: {} })
+  const cooldownKey = scope === 'partition' ? 'mailbox-a' : undefined
+  const source = context({ queue: scheduler.forGroup('gmail', cooldownKey) })
+  const limited = HttpError.withStatus(new Response(''), 429, { retryAfterMs: 60_000 })
+  const providerError = new Error('quota exceeded')
+  const classify = (cause: unknown) => ({
+    error: cause,
+    classification: classifyFailure(cause === providerError ? limited : cause),
+  })
+  await expect(source[nativeRequests].request('gmail.read', { replay: 'never', classify }, async () => {
+    throw providerError
+  })).rejects.toMatchObject({ error: providerError })
+
+  const waiting = scheduler.forGroup('gmail', 'mailbox-a')
+  const other = scope === 'partition' ? scheduler.forGroup('gmail', 'mailbox-b') : scheduler.forGroup('other')
+  const cancel = new AbortController()
+  const reason = new Error('cancelled')
+  let called = false
+  const blocked = waiting.run(async () => { called = true }, cancel.signal).catch((error: unknown) => error)
+  const healthy = await other.run(async () => 'admitted', cancel.signal, {
+    at: performance.now() + 500,
+    reason: new Error('unrelated request was held by cooldown'),
+  })
+  cancel.abort(reason)
+  expect(healthy).toBe('admitted')
+  expect(await blocked).toBe(reason)
+  expect(called).toBe(false)
+})
+
+test('a retry that cannot start within its provider pace preserves the original failure', async () => {
+  const scheduler = createRequestQueue(1, { gmail: { minIntervalMs: 60_000 } })
+  const source = context({
+    queue: scheduler.forGroup('gmail'),
+    retry: { retries: 2, maxRetryTime: 500, minTimeout: 0 },
+  })
+  const unavailable = HttpError.withStatus(new Response(''), 503)
+  let calls = 0
+  await expect(source.attempt(async () => { calls += 1; throw unavailable })).rejects.toBe(unavailable)
+  expect(calls).toBe(1)
+})
+
+test('native partition fibers share provider pacing while a mailbox-specific quota only fails its own reader', async () => {
+  const starts: Array<{ key: string; time: number }> = []
+  const firstSent = Promise.withResolvers<void>()
+  const minIntervalMs = 30
+  const stream = Sync.definePartitionedStream({
+    id: 'gmail.quota',
+    destination: rawTable({ database: 'test', name: 'mail' }),
+    partitions: { keys: ['first', 'second'], maxKeys: 2, requestGroup: 'gmail', cooldown: 'partition' },
+    read: ({ partitionKey, commit }) => Effect.gen(function* () {
+      if (partitionKey === 'second') yield* Effect.promise(() => firstSent.promise)
+      yield* Sync.request('gmail.read', { replay: 'never', classify: originalFailure }, async () => {
+        starts.push({ key: partitionKey, time: performance.now() })
+        if (partitionKey === 'first') {
+          firstSent.resolve()
+          throw HttpError.withStatus(new Response(''), 429, { retryAfterMs: 60_000 })
+        }
+      })
+      yield* commit([{ id: partitionKey, raw: {} }], { id: 'first-page', state: undefined })
+    }),
+  })
+  const selected = selectStreams([definePipeline({
+    id: 'mail', streams: [stream], maxStreams: 2, maxFetches: 2, requestLimits: { gmail: { maxConcurrent: 1, minIntervalMs } },
+  })], [])
+  const result = await runIngestion({ selected, backfill: undefined }, {
+    journal: createMemoryJournal(), destination: createMemoryDestination(), maxDurationMs: 1000,
+  })
+
+  expect(starts.map(({ key }) => key)).toEqual(['first', 'second'])
+  expect((starts[1]?.time ?? 0) - (starts[0]?.time ?? 0)).toBeGreaterThanOrEqual(minIntervalMs - 1)
+  expect(result).toMatchObject({ ok: false, streams: [
+    { partitionKey: 'first', outcome: 'failed', rows: 0, checkpointVersion: 0 },
+    { partitionKey: 'second', outcome: 'succeeded', rows: 1 },
+  ] })
+})
+
+test('a native quota group meters every call through the bound transport', async () => {
+  const queue = createRequestQueue(1, { gmail: { minIntervalMs: 1 } }).forGroup('gmail')
+  const sent: string[] = []
+  const source = context({
+    queue, oneFetchPerAttempt: true,
+    fetch: async (url) => { sent.push(String(url)); return new Response('ok') },
+  })
+  await expect(source[nativeRequests].request('gmail.read', { replay: 'safe', classify: originalFailure }, async (_signal, fetch) => {
+    await fetch(url('first'))
+    await fetch(url('second'))
+  })).rejects.toThrow('only once per attempt')
+  expect(sent).toEqual([url('first')])
+})
+
+test('two pipelines cannot independently schedule the same named quota group', async () => {
+  const pipelines = ['first', 'second'].map((id) => {
+    const stream = Sync.definePartitionedStream({
+      id: `mail.${id}`,
+      destination: rawTable({ database: 'test', name: 'mail' }),
+      partitions: { keys: [id], maxKeys: 1, requestGroup: 'gmail' },
+      read: () => Effect.die('invalid quota assignment must fail before reading'),
+    })
+    return definePipeline({ id, streams: [stream], requestLimits: { gmail: { minIntervalMs: 30 } } })
+  })
+  const error = 'Request group "gmail" occurs in pipelines "first" and "second".'
+  expect(() => selectStreams(pipelines, ['pipeline:first'])).toThrow(error)
+
+  const selected = pipelines.flatMap((pipeline) => selectStreams([pipeline], []))
+  const journal = createMemoryJournal()
+  await expect(runIngestion({ selected, backfill: undefined }, { journal, destination: createMemoryDestination() })).rejects.toThrow(error)
+  expect(journal.events).toEqual([])
 })
 
 test('a nested pagination wrapper cannot run two concurrent requests under one permit', async () => {

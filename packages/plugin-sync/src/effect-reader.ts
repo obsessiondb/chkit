@@ -15,6 +15,15 @@ export interface EffectReadContext<TRow extends Row, TSelection, TState>
   checkpoint(state: TState): Effect.Effect<void, unknown>
 }
 
+type Commit<A extends Row, S> = (rows: readonly A[], options: { id: string; state: S }) => Effect.Effect<void, unknown>
+
+export interface EffectPartitionReadContext<A extends Row, Q, S, K extends string>
+  extends Omit<EffectReadContext<A, Q, S>, 'emit' | 'checkpoint'> {
+  partitionKey: K
+  /** Publish one source interval and wait for its receipt and durable checkpoint acknowledgement. */
+  commit: Commit<A, S>
+}
+
 type ReaderContext<Q, S> = ReadContext<Q, S> & { [nativeRequests]?: NativeRequests }
 type Chunk<A extends Row, S> = SourceChunk<A, S> & { [readerCheckpoint]?: ReaderCheckpoint }
 
@@ -26,15 +35,15 @@ interface Delivery<A extends Row, S> {
 export function effectReader<A extends Row, S, Q, E, R>(
   context: ReaderContext<Q, S>,
   strategy: IncrementalStrategy<S, Q>,
-  read: (context: EffectReadContext<A, Q, S>) => Effect.Effect<void, E, R>,
-  provide: (effect: Effect.Effect<void, E, R>, requests: NativeRequests) => Effect.Effect<void, E, Scope.Scope>,
+  read: (context: EffectReadContext<A, Q, S>, commit: Commit<A, S>) => Effect.Effect<void, E, R>,
+  provide: (effect: Effect.Effect<void, E, R>, requests: NativeRequests) => Effect.Effect<void, unknown, Scope.Scope>,
 ): AsyncIterable<SourceChunk<A, S>> & { [shutdownReader]: () => Promise<Error | undefined> } {
   const requests = context[nativeRequests]
   if (!requests) throw new Error('Native Sync readers require the Sync runtime or createReadContext().')
 
   const closed = new AbortController()
   const signal = AbortSignal.any([context.signal, closed.signal])
-  const queue = Effect.runSync(Queue.bounded<Delivery<A, S> | { exit: Exit.Exit<void, E> }>(1))
+  const queue = Effect.runSync(Queue.bounded<Delivery<A, S> | { exit: Exit.Exit<void, unknown> }>(1))
   let emitting = false
   const publish = (makeChunk: () => Chunk<A, S>, committed?: Deferred.Deferred<void>) => Effect.acquireUseRelease(
     Effect.try({
@@ -55,6 +64,24 @@ export function effectReader<A extends Row, S, Q, E, R>(
     () => Effect.sync(() => { emitting = false }),
   )
   const { streamId, logger, selection, state, cutoff } = context
+  const commit: Commit<A, S> = (rows, { id, state }) => Effect.gen(function* () {
+    const committed = yield* Deferred.make<void>()
+    yield* publish(() => {
+      if (typeof id !== 'string' || id.length === 0 || id.length > 1024) {
+        throw new Error('A partition commit requires a stable source interval id of 1 to 1024 characters.')
+      }
+      const value = state === undefined ? undefined : snapshotState(strategy, state)
+      if (value !== undefined) strategy.parseState(structuredClone(value))
+      return {
+        id,
+        rows,
+        [readerCheckpoint]: {
+          value,
+          committed: () => { Effect.runSync(Deferred.succeed(committed, undefined)) },
+        },
+      }
+    }, committed)
+  })
   const program = Effect.suspend(() => provide(read({
     streamId, logger, selection, state, cutoff, signal,
     emit: (rows, options) => publish(() => ({
@@ -75,10 +102,10 @@ export function effectReader<A extends Row, S, Q, E, R>(
         },
       }), committed)
     }),
-  }), requests))
+  }, commit), requests))
   const scope = Scope.makeUnsafe()
-  let finished: Promise<Exit.Exit<void, E>> | undefined
-  let bodyExit: Exit.Exit<void, E> | undefined
+  let finished: Promise<Exit.Exit<void, unknown>> | undefined
+  let bodyExit: Exit.Exit<void, unknown> | undefined
   let cleanup: Promise<Error | undefined> | undefined
 
   function shutdown() {
