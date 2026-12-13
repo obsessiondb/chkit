@@ -12,7 +12,7 @@ import { loadDefinitionModules } from '@chkit/core/schema-loader'
 import { z } from 'zod'
 
 import { BATCH_ID_COLUMN, createClickHouseDestination, INGESTED_AT_COLUMN, RUN_ID_COLUMN } from './destination.js'
-import { MAX_DURATION_MS, runIngestion, type BackfillRequest } from './executor.js'
+import { MAX_DURATION_MS, namespaceFor, runIngestion, type BackfillRequest } from './executor.js'
 import { createClickHouseJournal, DEFAULT_JOURNAL_TABLE, emptyCheckpoint, isMissingJournalError } from './journal.js'
 import { assertRunnable, collectPipelines, selectStreams, type SelectedStream } from './registry.js'
 import { doctorJournal, repairJournal } from './recovery.js'
@@ -185,7 +185,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
             const target = openTarget(context)
             try {
               const streams = await Promise.all(selected.map(async (entry) => {
-                const namespaceId = backfill ? `${entry.stream.id}#backfill:${backfill.id}` : entry.stream.id
+                const namespaceId = namespaceFor(entry.stream.id, backfill?.id)
                 const report = await doctorJournal(namespaceId, {
                   executor: target.executor, database: target.database, targetId: target.targetId, table: context.options.journalTable,
                 })
@@ -226,7 +226,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
             try {
               const streams = []
               for (const entry of selected) {
-                const namespaceId = backfill ? `${entry.stream.id}#backfill:${backfill.id}` : entry.stream.id
+                const namespaceId = namespaceFor(entry.stream.id, backfill?.id)
                 const result = await repairJournal(namespaceId, typeof apply === 'string' ? apply : undefined, {
                   executor: target.executor, database: target.database, targetId: target.targetId, table: context.options.journalTable,
                 })
@@ -235,7 +235,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
               if (context.jsonMode) {
                 context.print({ ok: true, command: 'repair', targetId: target.targetId, streams })
               } else {
-                for (const { applied, plan } of streams) {
+                for (const { applied, plan, streamId } of streams) {
                   if (plan.healthy) {
                     context.print(`${plan.namespaceId}: healthy; ${plan.runs} runs, selected checkpoint v${plan.checkpoint.version}.`)
                     continue
@@ -245,7 +245,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
                   context.print(`Evidence: ${plan.evidenceRows} rows ${applied ? 'preserved in' : 'will be archived to'} ${applied ? plan.archiveTable : `${plan.archiveTable}_<copy id>`}; original table retained.`)
                   context.print(plan.replayWarning)
                   context.print(plan.activation)
-                  if (!applied && !plan.healthy && plan.repairable) context.print(`Review this plan, then run chkit sync repair --tag stream:${plan.namespaceId.split('#backfill:')[0]}${backfill ? ` --backfill ${backfill.id}` : ''} --apply ${plan.fingerprint}`)
+                  if (!applied && !plan.healthy && plan.repairable) context.print(`Review this plan, then run chkit sync repair --tag stream:${streamId}${backfill ? ` --backfill ${backfill.id}` : ''} --apply ${plan.fingerprint}`)
                 }
               }
               return 0
@@ -277,7 +277,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
               // Read-only: a missing journal means nothing has run yet (#414).
               const streams = await Promise.all(
                 selected.map(async (entry) => {
-                  const checkpoint = await journal.readCheckpoint(entry.stream.id).catch((error: unknown) => {
+                  const checkpoint = await journal.readCheckpoint(namespaceFor(entry.stream.id)).catch((error: unknown) => {
                     if (isMissingJournalError(error)) return emptyCheckpoint()
                     throw error
                   })

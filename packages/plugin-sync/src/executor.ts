@@ -14,6 +14,7 @@ import { simpleLoader } from './loader.js'
 import { createMessageLogger, isolateLogger } from './logger.js'
 import { createBoundedQueue } from './queue.js'
 import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader-checkpoint.js'
+import { READER_SHUTDOWN_GRACE_MS, shutdownReader } from './reader-lifecycle.js'
 import type { SelectedStream } from './registry.js'
 import { createRequestQueue, type RequestQueue } from './request-queue.js'
 import { createSourceServices } from './source-context.js'
@@ -48,8 +49,6 @@ const JOURNAL_APPEND_ATTEMPTS = 4
 // Terminal facts get a bounded chance to land even after the execution is interrupted.
 const TERMINAL_JOURNAL_TIMEOUT_MS = 5000
 const DEFAULT_MAX_CHUNK_ROWS = 100_000
-// How long a failed stream waits for an uncooperative reader before abandoning it.
-const READER_SHUTDOWN_GRACE_MS = 5000
 const tracer = trace.getTracer('@chkit/plugin-ingest')
 const StrategyIdentitySchema = z.object({ id: z.string().min(1), version: z.int().min(1) })
 
@@ -121,6 +120,7 @@ interface StreamProgress {
   chunks: number
   /** Unknown fields committed into `_chkit_rest` during this run. */
   restFields: Set<string>
+  finishReader?: () => Promise<unknown>
 }
 
 type AppendInput = { namespaceId: string; runId: string; progress: StreamProgress; env: ResolvedEnv }
@@ -202,7 +202,7 @@ async function executeSelectedStream(
   env: ResolvedEnv
 ): Promise<StreamResult> {
   const { stream, pipeline } = entry
-  const namespaceId = namespaceFor(stream.id, backfill)
+  const namespaceId = namespaceFor(stream.id, backfill?.id)
   const scopedLogger = env.logger && withLogFields(env.logger, { pipelineId: pipeline.id, streamId: stream.id, namespaceId })
   const logger = scopedLogger ?? env.progressLogger
   const progress: StreamProgress = { base: emptyCheckpoint(), startedAt: cutoff.toISOString(), seq: 0, appendChain: Promise.resolve(), version: 0, checkpointId: '', successId: '', envelope: undefined, rows: 0, batches: 0, chunks: 0, restFields: new Set() }
@@ -237,6 +237,7 @@ async function executeSelectedStream(
         recordFailure(span, error)
         completed = result(outcome, describeError(error))
       } finally {
+        await progress.finishReader?.()
         span.end()
       }
       logStreamResult(logger, completed)
@@ -245,8 +246,8 @@ async function executeSelectedStream(
   })
 }
 
-function namespaceFor(streamId: string, backfill: BackfillRequest | undefined): string {
-  return backfill ? `${streamId}#backfill:${backfill.id}` : streamId
+export function namespaceFor(streamId: string, backfillId?: string): string {
+  return backfillId === undefined ? streamId : `${streamId}#backfill:${backfillId}`
 }
 
 function logStreamResult(logger: Logger, result: StreamResult): void {
@@ -386,6 +387,9 @@ async function readAndLoad(input: {
 
     // Iterate by hand so a hung next() can be abandoned on abort; return() still
     // runs on every exit so the reader's finally blocks own cursor cleanup.
+    if (shutdownReader in reader && typeof reader[shutdownReader] === 'function') {
+      progress.finishReader = reader[shutdownReader] as () => Promise<unknown>
+    }
     const iterator = reader[Symbol.asyncIterator]()
     const maxChunkRows = stream.budget?.maxChunkRows ?? DEFAULT_MAX_CHUNK_ROWS
     try {
@@ -394,6 +398,7 @@ async function readAndLoad(input: {
         if (step.done) break
         const chunk: unknown = step.value
         assertValidChunk(stream.id, chunk, maxChunkRows)
+        const rows = progress.finishReader ? structuredClone(chunk.rows) : chunk.rows
         const submitted = (chunk as SourceChunk & { [readerCheckpoint]?: ReaderCheckpoint })[readerCheckpoint]
         const candidate = submitted ?? (chunk.state === undefined ? undefined : { value: snapshotState(stream.incremental, chunk.state) })
         progress.chunks += 1
@@ -404,7 +409,7 @@ async function readAndLoad(input: {
           await queue.push(pending, signal)
           pending = emptyBatch()
         }
-        for (const row of chunk.rows) pending.rows.push(row)
+        for (const row of rows) pending.rows.push(row)
         if (pending.intervalIds) {
           if (chunk.id === undefined) pending.intervalIds = undefined
           else pending.intervalIds.push(chunk.id)

@@ -114,6 +114,46 @@ test('native interruption aborts the injected transport and keeps in-flight IO c
   expect(calls).toEqual(['/active', '/waiting'])
 })
 
+test('a failed native attempt aborts its transport while the retry waits for it to settle', async () => {
+  const busy = new Error('provider busy')
+  const transportStarted = Promise.withResolvers<AbortSignal>()
+  const release = Promise.withResolvers<void>()
+  const source = context({
+    retry: { retries: 1, minTimeout: 0 },
+    fetch: async (_url, init) => {
+      if (!init?.signal) throw new Error('Missing transport signal')
+      transportStarted.resolve(init.signal)
+      await release.promise
+      return Response.json({})
+    },
+  })
+  let attempts = 0
+  const request = source[nativeRequests].request('fixture.read', {
+    replay: 'safe',
+    classify: (error) => ({ error, classification: { kind: 'transient' } }),
+  }, async (signal, fetch) => {
+    attempts += 1
+    if (attempts === 1) {
+      void fetch(url('detached'))
+      await transportStarted.promise
+      throw busy
+    }
+    expect(signal.aborted).toBe(false)
+    return 'retried'
+  })
+
+  const signal = await transportStarted.promise
+  await setImmediate()
+  const reasonBeforeRelease = signal.reason
+  const attemptsBeforeRelease = attempts
+  release.resolve()
+
+  expect(await request).toBe('retried')
+  expect(reasonBeforeRelease).toBe(busy)
+  expect(attemptsBeforeRelease).toBe(1)
+  expect(attempts).toBe(2)
+})
+
 test('a retry journal failure bypasses provider classification and stops before the next request', async () => {
   const unavailable = new Error('provider busy')
   const appendFailure = new Error('retry journal unavailable')

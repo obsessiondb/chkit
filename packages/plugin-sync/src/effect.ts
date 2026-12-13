@@ -9,7 +9,7 @@ import { defineStream as legacyDefineStream, type StreamInput } from './registry
 import { RequestRejected, type NativeRequests, type RequestOptions } from './source-context.js'
 import type { FailureClass, Fetch, Row, StreamDefinition } from './types.js'
 
-class Requests extends Context.Service<Requests, NativeRequests>()('@chkit/plugin-sync/Requests') {}
+export class Requests extends Context.Service<Requests, NativeRequests>()('@chkit/plugin-sync/Requests') {}
 
 export class QueryClient extends Context.Service<QueryClient, CoreQueryClient>()('@chkit/plugin-sync/QueryClient') {}
 

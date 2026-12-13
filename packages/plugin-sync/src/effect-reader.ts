@@ -1,6 +1,8 @@
-import { Cause, Deferred, Effect, Exit, Queue, type Scope } from 'effect'
+import { Cause, Deferred, Effect, Exit, Queue, Scope } from 'effect'
 
+import { isolateLogger } from './logger.js'
 import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader-checkpoint.js'
+import { READER_SHUTDOWN_GRACE_MS, shutdownReader } from './reader-lifecycle.js'
 import { nativeRequests, type NativeRequests } from './source-context.js'
 import type { IncrementalStrategy, ReadContext, Row, SourceChunk } from './types.js'
 
@@ -20,12 +22,12 @@ interface Delivery<A extends Row, S> {
   pulled: Deferred.Deferred<void>
 }
 
-export async function* effectReader<A extends Row, S, Q, E, R>(
+export function effectReader<A extends Row, S, Q, E, R>(
   context: ReaderContext<Q, S>,
   strategy: IncrementalStrategy<S, Q>,
   read: (context: EffectReadContext<A, Q, S>) => Effect.Effect<void, E, R>,
   provide: (effect: Effect.Effect<void, E, R>, requests: NativeRequests) => Effect.Effect<void, E, Scope.Scope>,
-): AsyncIterable<SourceChunk<A, S>> {
+): AsyncIterable<SourceChunk<A, S>> & { [shutdownReader]: () => Promise<Error | undefined> } {
   const requests = context[nativeRequests]
   if (!requests) throw new Error('Native Sync readers require the Sync runtime or createReadContext().')
 
@@ -73,22 +75,58 @@ export async function* effectReader<A extends Row, S, Q, E, R>(
       }), committed)
     }),
   }), requests))
-  const finished = Effect.runPromiseExit(Effect.scoped(program), { signal })
-  void finished.then((exit) => Effect.runPromise(Queue.offer(queue, { exit }), { signal })).catch(() => undefined)
+  const scope = Scope.makeUnsafe()
+  let bodyExit: Exit.Exit<void, E> | undefined
+  let cleanup: Promise<Error | undefined> | undefined
 
-  try {
-    while (true) {
-      const next = await Effect.runPromise(Queue.take(queue), { signal })
-      if ('exit' in next) {
-        if (Exit.isFailure(next.exit)) {
-          throw Cause.squash(next.exit.cause) ?? new Error('The native Sync reader failed without an error.')
-        }
-        return
-      }
-      yield next.chunk
-      Effect.runSync(Deferred.succeed(next.pulled, undefined))
-    }
-  } finally {
-    closed.abort()
+  function shutdown() {
+    if (!bodyExit) closed.abort()
+    cleanup ??= closeScope(scope, bodyExit ?? Exit.interrupt()).then((error) => {
+      closed.abort()
+      if (error) isolateLogger(logger).warn(error.message, { streamId })
+      return error
+    })
+    return cleanup
   }
+
+  async function* chunks() {
+    const finished = Effect.runPromiseExit(Effect.provideService(program, Scope.Scope, scope), { signal })
+    void finished.then((exit) => {
+      bodyExit = exit
+      return Effect.runPromise(Queue.offer(queue, { exit }), { signal })
+    }).catch(() => undefined)
+
+    try {
+      while (true) {
+        const next = await Effect.runPromise(Queue.take(queue), { signal })
+        if ('exit' in next) {
+          if (Exit.isFailure(next.exit)) {
+            throw Cause.squash(next.exit.cause) ?? new Error('The native Sync reader failed without an error.')
+          }
+          const error = await shutdown()
+          if (error) throw error
+          return
+        }
+        yield next.chunk
+        Effect.runSync(Deferred.succeed(next.pulled, undefined))
+      }
+    } finally {
+      void shutdown()
+    }
+  }
+
+  return Object.assign(chunks(), { [shutdownReader]: shutdown })
+}
+
+async function closeScope(scope: Scope.Closeable, exit: Exit.Exit<unknown, unknown>): Promise<Error | undefined> {
+  // A hung release cannot pin the stream permit. Keep the scope close running
+  // so Effect can finish releasing resources if the finalizer later settles.
+  const closing = Effect.runPromiseExit(Scope.close(scope, exit)).then((result) =>
+    Exit.isFailure(result) ? new Error('Native Sync reader cleanup failed.', { cause: Cause.squash(result.cause) }) : undefined,
+  )
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<Error>((resolve) => {
+    timer = setTimeout(() => resolve(new Error('Native Sync reader cleanup timed out.')), READER_SHUTDOWN_GRACE_MS)
+  })
+  return Promise.race([closing, timeout]).finally(() => clearTimeout(timer))
 }

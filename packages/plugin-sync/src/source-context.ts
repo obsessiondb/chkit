@@ -76,14 +76,20 @@ export function createSourceServices(input: SourceServicesInput): SourceContext 
       request(label, options, call, interrupt) {
         if (insideAttempt.getStore()) return Promise.reject(new Error('Cannot schedule a request from inside another request.'))
         const requestSignal = interrupt ? AbortSignal.any([signal, interrupt]) : signal
-        return schedule((frame) => {
-          const attemptSignal = AbortSignal.any([requestSignal])
+        return schedule(async (frame) => {
+          const ended = new AbortController()
+          const attemptSignal = AbortSignal.any([requestSignal, ended.signal])
           const fetch: Fetch = (url, init) => delegate(frame, async () => {
             const response = await fetchTransport(input.fetch, url, init, attemptSignal)
             await response.clone().arrayBuffer()
             return response
           })
-          return call(attemptSignal, fetch)
+          try {
+            return await call(attemptSignal, fetch)
+          } catch (cause) {
+            ended.abort(cause)
+            throw cause
+          }
         }, requestSignal, false, {
           label: safeRequestLabel(label), replay: options.replay, classify: (cause) => {
             const { error, classification } = options.classify(cause)
