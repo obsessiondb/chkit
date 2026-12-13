@@ -213,12 +213,6 @@ export function planCutover(input: {
   const copied = oldDef.columns.filter((column) => declaredColumns.includes(column.name))
   const columns = copied.flatMap((column) => columnLeaves(column).map((leaf) => leaf.name))
   const snapshotFromSchema = snapshotFromDefinition(oldDef)
-  let flattenNestedVersionReason: string | undefined
-  if (hasNestedColumns(newDef) || (snapshotFromSchema && hasNestedColumns(oldDef))) {
-    flattenNestedVersionReason = 'the cutover of a table with Nested columns creates its tables with flatten_nested = 1'
-  } else if (setsFlattenNested(newDef) || (snapshotFromSchema && setsFlattenNested(oldDef))) {
-    flattenNestedVersionReason = 'the schema sets flatten_nested, and the cutover creates its tables with that setting'
-  }
   const sql = createCutoverSql({
     database: request.database,
     table: request.table,
@@ -228,7 +222,7 @@ export function planCutover(input: {
     oldColumns: oldDef.columns,
     oldEngine: engineName(oldDef.engine),
     snapshotFromDefinition: snapshotFromSchema,
-    flattenNestedVersionReason,
+    flattenNestedVersionReason: flattenNestedVersionReasonFor(oldDef, newDef, snapshotFromSchema),
     key: request.key,
     cluster: options.cluster,
     readonlySettings: declaredReadonlySettings(oldDef.settings, newDef.settings),
@@ -509,7 +503,7 @@ function createCutoverSql(input: {
   oldEngine: string
   /** The snapshot is rendered from the old definition, not created AS the table. */
   snapshotFromDefinition: boolean
-  flattenNestedVersionReason?: string
+  flattenNestedVersionReason: string | undefined
   key: string[]
   cluster?: string
   /** Read-only settings the layout compares, besides engine and keys. */
@@ -1060,7 +1054,9 @@ function isNestedType(type: string): boolean {
 // server applies the last one, so it would override the cutover's own. The key
 // is trimmed of the whitespace ClickHouse skips around it.
 function setsFlattenNested(def: TableDefinition): boolean {
-  return Object.keys(def.settings ?? {}).some((key) => trimClickHouseSpace(key).replace(/^([`"])(.*)\1$/s, '$2') === 'flatten_nested')
+  return Object.keys(def.settings ?? {}).some((key) =>
+    ['flatten_nested', '`flatten_nested`', '"flatten_nested"', '“flatten_nested”'].includes(trimClickHouseSpace(key))
+  )
 }
 
 function trimClickHouseSpace(text: string): string {
@@ -1073,6 +1069,16 @@ function trimClickHouseSpace(text: string): string {
 
 function hasNestedColumns(def: TableDefinition): boolean {
   return def.columns.some((column) => isNestedType(column.type))
+}
+
+function flattenNestedVersionReasonFor(oldDef: TableDefinition, newDef: TableDefinition, snapshotFromSchema: boolean): string | undefined {
+  if (hasNestedColumns(newDef) || (snapshotFromSchema && hasNestedColumns(oldDef))) {
+    return 'the cutover of a table with Nested columns creates its tables with flatten_nested = 1'
+  }
+  if (setsFlattenNested(newDef) || (snapshotFromSchema && setsFlattenNested(oldDef))) {
+    return 'the schema sets flatten_nested, and the cutover creates its tables with that setting'
+  }
+  return undefined
 }
 
 /** The fields of a `Nested(...)` column, or undefined for another type or a field chkit cannot read. */

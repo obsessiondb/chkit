@@ -703,6 +703,7 @@ _EXPLICIT_FLATTEN_NESTED_GUARD = (
         "flatten_nested",
         "`flatten_nested`",
         '"flatten_nested"',
+        "“flatten_nested”",
         "\ufeffflatten_nested",
         "\u0085flatten_nested\u200b",
     ],
@@ -750,7 +751,7 @@ def test_uses_nested_message_when_snapshot_has_nested_and_new_definition_sets_se
 
 @pytest.mark.parametrize("value", [0, 1])
 # A quoted key names the same setting, and the server applies the last one.
-@pytest.mark.parametrize("key", ["flatten_nested", "`flatten_nested`", '"flatten_nested"'])
+@pytest.mark.parametrize("key", ["flatten_nested", "`flatten_nested`", '"flatten_nested"', "“flatten_nested”"])
 def test_refuses_explicit_flatten_nested_on_either_definition(key: str, value: int) -> None:
     nested = [*COLUMNS, {"name": "n", "type": "Nested(x UInt64)"}]
     settings = {key: value}

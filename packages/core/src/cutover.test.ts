@@ -346,7 +346,7 @@ describe('planCutover', () => {
   const explicitFlattenNestedGuard = "throwIf(min(flatten_nested_version) = 0, 'app.events: the schema sets flatten_nested, and the cutover creates its tables with that setting, which ClickHouse accepts in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut the table over by hand.')"
 
   // The key is trimmed of the whitespace ClickHouse skips, the same in both ports.
-  test.each(['flatten_nested', '`flatten_nested`', '"flatten_nested"', '\ufeffflatten_nested', '\u0085flatten_nested\u200b'].flatMap((key) => [0, 1].map((value) => [key, value] as const)))(
+  test.each(['flatten_nested', '`flatten_nested`', '"flatten_nested"', '“flatten_nested”', '\ufeffflatten_nested', '\u0085flatten_nested\u200b'].flatMap((key) => [0, 1].map((value) => [key, value] as const)))(
     'checks ClickHouse 25.1 when the new definition sets %s = %d',
     (key, value) => {
       const start = plan({ newDef: { ...NEW, settings: { [key]: value } } }).operations[0]?.sql
@@ -381,7 +381,7 @@ describe('planCutover', () => {
   test('refuses explicit flatten_nested on either definition with Nested', () => {
     const nested = [...columns, { name: 'n', type: 'Nested(x UInt64)' }]
     // A quoted key names the same setting, and the server applies the last one.
-    for (const [key, value] of ['flatten_nested', '`flatten_nested`', '"flatten_nested"'].flatMap((k) => [0, 1].map((v) => [k, v] as const))) {
+    for (const [key, value] of ['flatten_nested', '`flatten_nested`', '"flatten_nested"', '“flatten_nested”'].flatMap((k) => [0, 1].map((v) => [k, v] as const))) {
       const settings = { [key]: value }
       for (const input of [{ oldDef: { ...OLD, columns: nested, settings } }, { newDef: { ...NEW, columns: nested, settings } }]) {
         expect(messages(() => plan(input))).toEqual([

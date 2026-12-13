@@ -267,19 +267,6 @@ def plan_cutover(
     copied = [column for column in old_canonical.columns if column.name in declared_columns]
     columns = [name for column in copied for name, _ in _column_leaves(column)]
     snapshot_from_schema = _snapshot_from_definition(old_canonical)
-    flatten_nested_version_reason = None
-    if _has_nested_columns(new_canonical) or (
-        snapshot_from_schema and _has_nested_columns(old_canonical)
-    ):
-        flatten_nested_version_reason = (
-            "the cutover of a table with Nested columns creates its tables with flatten_nested = 1"
-        )
-    elif _sets_flatten_nested(new_canonical) or (
-        snapshot_from_schema and _sets_flatten_nested(old_canonical)
-    ):
-        flatten_nested_version_reason = (
-            "the schema sets flatten_nested, and the cutover creates its tables with that setting"
-        )
     sql = _create_cutover_sql(
         database=request.database,
         table=request.table,
@@ -289,7 +276,9 @@ def plan_cutover(
         old_columns=old_canonical.columns,
         old_engine=engine_name(old_canonical.engine),
         snapshot_from_definition=snapshot_from_schema,
-        flatten_nested_version_reason=flatten_nested_version_reason,
+        flatten_nested_version_reason=_flatten_nested_version_reason(
+            old_canonical, new_canonical, snapshot_from_schema
+        ),
         key=request.key,
         cluster=options.cluster,
         readonly_settings=declared_readonly_settings(
@@ -1644,14 +1633,28 @@ def _sets_flatten_nested(definition: TableDefinition) -> bool:
     server applies the last one, so it would override the cutover's own. The key
     is trimmed of the whitespace ClickHouse skips around it."""
     return any(
-        re.sub(r'^([`"])(.*)\1$', r"\2", _trim_clickhouse_space(key), flags=re.S)
-        == "flatten_nested"
+        _trim_clickhouse_space(key)
+        in {"flatten_nested", "`flatten_nested`", '"flatten_nested"', "“flatten_nested”"}
         for key in (definition.settings or {})
     )
 
 
 def _has_nested_columns(definition: TableDefinition) -> bool:
     return any(_is_nested_type(column.type) for column in definition.columns)
+
+
+def _flatten_nested_version_reason(
+    old: TableDefinition, new: TableDefinition, snapshot_from_schema: bool
+) -> str | None:
+    if _has_nested_columns(new) or (snapshot_from_schema and _has_nested_columns(old)):
+        return (
+            "the cutover of a table with Nested columns creates its tables with flatten_nested = 1"
+        )
+    if _sets_flatten_nested(new) or (snapshot_from_schema and _sets_flatten_nested(old)):
+        return (
+            "the schema sets flatten_nested, and the cutover creates its tables with that setting"
+        )
+    return None
 
 
 def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:
