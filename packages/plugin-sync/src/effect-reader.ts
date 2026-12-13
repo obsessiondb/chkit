@@ -1,5 +1,6 @@
 import { Cause, Deferred, Effect, Exit, Queue, Scope } from 'effect'
 
+import { describeError } from './errors.js'
 import { isolateLogger } from './logger.js'
 import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader-checkpoint.js'
 import { READER_SHUTDOWN_GRACE_MS, shutdownReader } from './reader-lifecycle.js'
@@ -76,21 +77,25 @@ export function effectReader<A extends Row, S, Q, E, R>(
     }),
   }), requests))
   const scope = Scope.makeUnsafe()
+  let finished: Promise<Exit.Exit<void, E>> | undefined
   let bodyExit: Exit.Exit<void, E> | undefined
   let cleanup: Promise<Error | undefined> | undefined
 
   function shutdown() {
-    if (!bodyExit) closed.abort()
-    cleanup ??= closeScope(scope, bodyExit ?? Exit.interrupt()).then((error) => {
-      closed.abort()
-      if (error) isolateLogger(logger).warn(error.message, { streamId })
-      return error
-    })
+    if (!cleanup) {
+      cleanup = closeAfterUnwind(scope, finished ?? Promise.resolve(Exit.interrupt())).then((error) => {
+        closed.abort()
+        if (error) isolateLogger(logger).warn(error.message, { streamId })
+        return error
+      })
+      if (!bodyExit) closed.abort()
+    }
     return cleanup
   }
 
   async function* chunks() {
-    const finished = Effect.runPromiseExit(Effect.provideService(program, Scope.Scope, scope), { signal })
+    signal.throwIfAborted()
+    finished = Effect.runPromiseExit(Effect.provideService(program, Scope.Scope, scope), { signal })
     void finished.then((exit) => {
       bodyExit = exit
       return Effect.runPromise(Queue.offer(queue, { exit }), { signal })
@@ -118,12 +123,19 @@ export function effectReader<A extends Row, S, Q, E, R>(
   return Object.assign(chunks(), { [shutdownReader]: shutdown })
 }
 
-async function closeScope(scope: Scope.Closeable, exit: Exit.Exit<unknown, unknown>): Promise<Error | undefined> {
-  // A hung release cannot pin the stream permit. Keep the scope close running
-  // so Effect can finish releasing resources if the finalizer later settles.
-  const closing = Effect.runPromiseExit(Scope.close(scope, exit)).then((result) =>
-    Exit.isFailure(result) ? new Error('Native Sync reader cleanup failed.', { cause: Cause.squash(result.cause) }) : undefined,
-  )
+async function closeAfterUnwind(
+  scope: Scope.Closeable,
+  finished: Promise<Exit.Exit<unknown, unknown>>,
+): Promise<Error | undefined> {
+  // Leave the ordered cleanup running after the grace so a body that finally
+  // unwinds still releases its scope, with its resources open until then.
+  const closing = finished
+    .then((exit) => Effect.runPromiseExit(Scope.close(scope, exit)))
+    .then((result) => {
+      if (Exit.isSuccess(result)) return undefined
+      const cause = Cause.squash(result.cause)
+      return new Error(`Native Sync reader cleanup failed: ${describeError(cause)}`, { cause })
+    })
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<Error>((resolve) => {
     timer = setTimeout(() => resolve(new Error('Native Sync reader cleanup timed out.')), READER_SHUTDOWN_GRACE_MS)

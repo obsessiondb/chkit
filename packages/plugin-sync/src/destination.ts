@@ -82,15 +82,19 @@ export function toJsonRow(row: Row): Row {
   return JSON.parse(JSON.stringify(row, encodeJsonValue)) as Row
 }
 
+export function assertJsonMapKey(key: unknown): asserts key is string | number | bigint {
+  if (typeof key !== 'string' && typeof key !== 'number' && typeof key !== 'bigint') {
+    throw new Error('Map keys must be strings, numbers or bigint for JSONEachRow.')
+  }
+}
+
 function encodeJsonValue(_key: string, value: unknown): unknown {
   if (typeof value === 'bigint') return value.toString()
   if (typeof value === 'number' && !Number.isFinite(value)) return Number.isNaN(value) ? 'nan' : value > 0 ? 'inf' : '-inf'
   if (value instanceof Map) {
     const entries = new Map<string, unknown>()
     for (const [key, entry] of value) {
-      if (typeof key !== 'string' && typeof key !== 'number' && typeof key !== 'bigint') {
-        throw new Error('Map keys must be strings, numbers or bigint for JSONEachRow.')
-      }
+      assertJsonMapKey(key)
       const encoded = String(key)
       if (entries.has(encoded)) throw new Error(`Map keys collide after JSON encoding: "${encoded}".`)
       entries.set(encoded, entry)

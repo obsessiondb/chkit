@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 
 import { rawTable } from '@chkit/core'
 import { Data, Effect, Exit, Option } from 'effect'
+import { AbortError } from 'p-retry'
 
 import { Sync } from './effect.js'
 import { runIngestion } from './executor.js'
@@ -12,14 +13,18 @@ import type { AnyStreamDefinition } from './types.js'
 const destination = rawTable({ database: 'test', name: 'native' })
 class ReaderFailed extends Data.TaggedError('ReaderFailed')<{ message: string }> {}
 
-function setup(streams: readonly AnyStreamDefinition[], maxDurationMs: number) {
-  const journal = createMemoryJournal()
+function setup(
+  streams: readonly AnyStreamDefinition[],
+  maxDurationMs: number,
+  signal?: AbortSignal,
+  journal = createMemoryJournal(),
+) {
   const sink = createMemoryDestination()
   const selected = selectStreams([definePipeline({ id: 'cleanup', streams, maxStreams: 1 })], [])
   return {
     journal,
     sink,
-    result: runIngestion({ selected, backfill: undefined }, { journal, destination: sink, maxDurationMs }),
+    result: runIngestion({ selected, backfill: undefined }, { journal, destination: sink, maxDurationMs, signal }),
   }
 }
 
@@ -101,3 +106,126 @@ test('a deadline during cleanup retains an already reported reader failure', asy
     blockFinalizer.resolve()
   }
 }, 15_000)
+
+test.each(['cancel', 'deadline', 'budget', 'load failure'] as const)('native %s unwinds the body before releasing its scope resources', async (mode) => {
+  const controller = new AbortController()
+  const active = Promise.withResolvers<void>()
+  const unwinding = Promise.withResolvers<void>()
+  const finishUnwind = Promise.withResolvers<void>()
+  const order: string[] = []
+  const openDuringUnwind: boolean[] = []
+  let open = false
+  const stream = Sync.defineStream({
+    id: 'interrupted', destination,
+    ...(mode === 'budget' ? { budget: { maxChunks: 1 } } : {}),
+    ...(mode === 'load failure' ? { loader: () => { throw new Error('fixture load failed') } } : {}),
+    read: ({ emit }) => Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => { open = true }),
+        () => Effect.sync(() => { open = false; order.push('scope release') }),
+      )
+      yield* Effect.gen(function* () {
+        active.resolve()
+        if (mode === 'budget' || mode === 'load failure') yield* emit([{ id: 'page', raw: {} }], { id: 'page' })
+        yield* Effect.never
+      }).pipe(Effect.ensuring(Effect.promise(async () => {
+        order.push('body cleanup starts')
+        openDuringUnwind.push(open)
+        unwinding.resolve()
+        await finishUnwind.promise
+        openDuringUnwind.push(open)
+        order.push('body cleanup ends')
+      })))
+    }),
+  })
+  const terminal = Promise.withResolvers<void>()
+  const journal = createMemoryJournal()
+  const append = journal.append.bind(journal)
+  journal.append = async (events) => {
+    await append(events)
+    if (events.some((event) => event.eventKind === 'work_finished')) terminal.resolve()
+  }
+  const { result } = setup([stream], mode === 'deadline' ? 750 : 8_000, controller.signal, journal)
+  const outcome = mode === 'cancel' ? 'cancelled' : mode === 'load failure' ? 'failed' : 'budget_exhausted'
+
+  await active.promise
+  if (mode === 'cancel') controller.abort(new DOMException('fixture cancellation', 'AbortError'))
+  await Promise.all([unwinding.promise, terminal.promise])
+  finishUnwind.resolve()
+
+  expect((await result).streams).toMatchObject([{
+    outcome,
+    rows: mode === 'budget' ? 1 : 0,
+    ...(mode === 'load failure' ? { error: 'fixture load failed' } : {}),
+  }])
+  expect(openDuringUnwind).toEqual([true, true])
+  expect(order).toEqual(['body cleanup starts', 'body cleanup ends', 'scope release'])
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')?.workState).toBe(outcome)
+}, 12_000)
+
+test('a stuck body releases its stream slot after the shutdown grace and keeps its scope open until unwind', async () => {
+  const bodyBlocked = Promise.withResolvers<void>()
+  const unblock = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const order: string[] = []
+  const stalled = Sync.defineStream({
+    id: 'stuck-body', destination,
+    loader: (ctx) => ({
+      ctx,
+      async write() {
+        await bodyBlocked.promise
+        throw new AbortError('fixture load failed')
+      },
+      async finalize() { throw new Error('unexpected finalize') },
+      async abort() {},
+    }),
+    read: ({ emit }) => Effect.gen(function* () {
+      yield* Effect.acquireRelease(Effect.void, () => Effect.sync(() => {
+        order.push('scope release')
+        released.resolve()
+      }))
+      yield* emit([{ id: 'page', raw: {} }], { id: 'page' })
+      yield* Effect.uninterruptible(Effect.promise(async () => {
+        bodyBlocked.resolve()
+        await unblock.promise
+        order.push('body finished')
+      }))
+    }),
+  })
+  const sibling = Sync.defineStream({
+    id: 'available-sibling', destination,
+    read: ({ emit }) => emit([{ id: 'sibling', raw: {} }]),
+  })
+  const { result } = setup([stalled, sibling], 8_000)
+  await bodyBlocked.promise
+  try {
+    expect((await result).streams).toMatchObject([
+      { outcome: 'failed', error: 'fixture load failed' },
+      { outcome: 'succeeded', rows: 1 },
+    ])
+    expect(order).toEqual([])
+  } finally {
+    unblock.resolve()
+  }
+
+  await released.promise
+  expect(order).toEqual(['body finished', 'scope release'])
+}, 12_000)
+
+test('EOF cleanup failure keeps its cause in the stream result and journal', async () => {
+  const stream = Sync.defineStream({
+    id: 'cleanup-defect', destination,
+    read: ({ emit }) => Effect.gen(function* () {
+      yield* Effect.acquireRelease(Effect.void, () => Effect.die(new Error('socket close failed: ECONNRESET')))
+      yield* emit([{ id: 'pending', raw: {} }])
+    }),
+  })
+  const { result, journal, sink } = setup([stream], 8_000)
+  const error = 'Native Sync reader cleanup failed: socket close failed: ECONNRESET'
+  expect((await result).streams).toMatchObject([{ outcome: 'failed', error, rows: 0 }])
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')).toMatchObject({
+    workState: 'failed',
+    detail: { error },
+  })
+  expect(sink.tables.size).toBe(0)
+})

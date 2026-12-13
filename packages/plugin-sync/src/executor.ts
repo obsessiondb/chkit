@@ -12,6 +12,7 @@ import { BudgetExhausted, classifyFailure, describeError } from './errors.js'
 import { canonicalJson, digest, emptyCheckpoint } from './journal.js'
 import { simpleLoader } from './loader.js'
 import { createMessageLogger, isolateLogger } from './logger.js'
+import { snapshotNativeRows } from './native-rows.js'
 import { createBoundedQueue } from './queue.js'
 import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader-checkpoint.js'
 import { READER_SHUTDOWN_GRACE_MS, shutdownReader } from './reader-lifecycle.js'
@@ -387,9 +388,9 @@ async function readAndLoad(input: {
 
     // Iterate by hand so a hung next() can be abandoned on abort; return() still
     // runs on every exit so the reader's finally blocks own cursor cleanup.
-    if (shutdownReader in reader && typeof reader[shutdownReader] === 'function') {
-      progress.finishReader = reader[shutdownReader] as () => Promise<unknown>
-    }
+    const shutdown = shutdownReader in reader ? reader[shutdownReader] : undefined
+    const native = typeof shutdown === 'function'
+    if (native) progress.finishReader = shutdown as () => Promise<unknown>
     const iterator = reader[Symbol.asyncIterator]()
     const maxChunkRows = stream.budget?.maxChunkRows ?? DEFAULT_MAX_CHUNK_ROWS
     try {
@@ -398,7 +399,7 @@ async function readAndLoad(input: {
         if (step.done) break
         const chunk: unknown = step.value
         assertValidChunk(stream.id, chunk, maxChunkRows)
-        const rows = progress.finishReader ? structuredClone(chunk.rows) : chunk.rows
+        const rows = native ? snapshotNativeRows(stream.id, chunk.rows) : chunk.rows
         const submitted = (chunk as SourceChunk & { [readerCheckpoint]?: ReaderCheckpoint })[readerCheckpoint]
         const candidate = submitted ?? (chunk.state === undefined ? undefined : { value: snapshotState(stream.incremental, chunk.state) })
         progress.chunks += 1
