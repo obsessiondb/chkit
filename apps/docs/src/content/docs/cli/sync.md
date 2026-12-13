@@ -81,7 +81,7 @@ Executes the selected streams from validated checkpoints in the ingestion journa
 
 The run ends when every selected stream finishes, the execution budget is exhausted, or the process receives `SIGINT` or `SIGTERM`. A budget-exhausted or interrupted run keeps committed progress and exits with code 1. Each stream reports one outcome: `succeeded`, `failed`, `budget_exhausted`, or `cancelled`. The summary prints each distinct error once, with the streams it affected, so a missing credential shared by six streams appears as one message. `--json` keeps the error on every stream.
 
-A partitioned stream reports one outcome per selected key. A failure in one partition allows its siblings to continue. With no explicit partition filter, a discovery error is reported on its stream and other selected streams can continue. The run exits with code 1 when any selected work is incomplete.
+A partitioned stream reports one outcome per selected key. A failure in one partition allows its siblings to continue. With no explicit partition filter, an error discovering or validating a dynamic inventory is reported on its stream and other selected streams can continue. The run exits with code 1 when any selected work is incomplete.
 
 Overlapping processes write independent run-scoped identities. A stale valid read can replay work without colliding with another run's event sequence. Snapshot validation diagnoses malformed tails and retains valid acknowledged progress. Destination delivery remains at-least-once. See [Scheduling and recovery](/api-sync/operations/).
 

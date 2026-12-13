@@ -25,21 +25,43 @@ test.each([
   [['a', 'A'], 2, 'case-colliding'],
   [['unsafe/key'], 2, 'non-secret alias'],
   [['a', 'b'], 1, 'at most 1'],
-] as const)('invalid dynamic partition inventory %j creates no journal or sink facts', async (keys, maxKeys, diagnostic) => {
+] as const)('invalid dynamic partition inventory %j fails only its logical stream', async (keys, maxKeys, diagnostic) => {
   const journal = createMemoryJournal()
   const sink = createMemoryDestination()
-  const stream = Sync.definePartitionedStream({
+  const partitioned = Sync.definePartitionedStream({
     id: 'gmail.mail',
     destination,
     partitions: { keys: () => keys, maxKeys },
     read: () => Effect.die('invalid inventory must never run a reader'),
   })
-  await expect(runIngestion({
-    selected: selectStreams([definePipeline({ id: 'gmail', streams: [stream] })], []),
-    backfill: undefined,
-  }, { journal, destination: sink })).rejects.toThrow(diagnostic)
+  const legacy = defineStream({
+    id: 'legacy', destination,
+    async *read() { yield { rows: [{ id: 'legacy', raw: {} }] } },
+  })
+  const selected = selectStreams([
+    definePipeline({ id: 'legacy-pipeline', streams: [legacy] }),
+    definePipeline({ id: 'gmail-pipeline', streams: [partitioned] }),
+  ], [])
+  const request = { selected, backfill: undefined }
+  const env = { journal, destination: sink }
+  await expect(runIngestion({ ...request, partitionKeys: ['a'] }, env)).rejects.toThrow(diagnostic)
   expect(journal.events).toEqual([])
   expect(sink.tokens).toEqual([])
+
+  const result = await runIngestion(request, env)
+  expect(result.ok).toBe(false)
+  expect(result.streams).toMatchObject([
+    { streamId: legacy.id, outcome: 'succeeded', rows: 1 },
+    { streamId: partitioned.id, namespaceId: partitioned.id, outcome: 'failed', rows: 0, error: expect.stringContaining(diagnostic) },
+  ])
+  expect(journal.events.every(({ namespaceId }) => namespaceId === legacy.id || namespaceId.startsWith('@run:'))).toBe(true)
+  expect([...sink.tables.values()].flat().map(({ id }) => id)).toEqual(['legacy'])
+})
+
+test('invalid static partition keys fail at definition time', () => {
+  expect(() => Sync.definePartitionedStream({
+    id: 'gmail.mail', destination, partitions: { keys: ['a', 'A'], maxKeys: 2 }, read: () => Effect.void,
+  })).toThrow('case-colliding')
 })
 
 test('least recently attempted keys get priority after a bounded run, including failed keys', async () => {

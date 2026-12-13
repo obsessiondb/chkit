@@ -93,18 +93,24 @@ export async function resolvePartitions(
     }
     const discover = source.keys
     let keys: readonly string[]
-    try {
-      keys = requested.size > 0 && options.addressOnly
-        ? [...requested]
-        : typeof discover === 'function' ? await abortable(async () => discover(signal), signal) : discover
-    } catch (cause) {
-      signal.throwIfAborted()
-      const error = new PartitionSelectionError(`Could not discover partitions for stream "${stream.id}".`, { cause })
-      if (!options.onDiscoveryError || requested.size > 0) throw error
-      options.onDiscoveryError(entry, error)
-      continue
+    if (requested.size > 0 && options.addressOnly) {
+      keys = [...requested]
+    } else if (typeof discover === 'function') {
+      try {
+        keys = validateKeys(await abortable(async () => discover(signal), signal), source.maxKeys, stream.id)
+      } catch (cause) {
+        signal.throwIfAborted()
+        const error = cause instanceof PartitionSelectionError
+          ? cause
+          : new PartitionSelectionError(`Could not discover partitions for stream "${stream.id}".`, { cause })
+        if (!options.onDiscoveryError || requested.size > 0) throw error
+        options.onDiscoveryError(entry, error)
+        continue
+      }
+    } else {
+      keys = discover
     }
-    for (const partitionKey of validateKeys(keys, options.addressOnly && requested.size > 0 ? MAX_KEYS : source.maxKeys, stream.id)) {
+    for (const partitionKey of keys) {
       if (requested.size > 0 && !requested.has(partitionKey)) continue
       matched.add(partitionKey)
       const namespaceId = namespaceForPartition(stream.id, partitionKey, options.backfill)
