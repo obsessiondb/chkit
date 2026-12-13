@@ -1,0 +1,94 @@
+import { Cause, Deferred, Effect, Exit, Queue, type Scope } from 'effect'
+
+import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader-checkpoint.js'
+import { nativeRequests, type NativeRequests } from './source-context.js'
+import type { IncrementalStrategy, ReadContext, Row, SourceChunk } from './types.js'
+
+export interface EffectReadContext<TRow extends Row, TSelection, TState>
+  extends Omit<ReadContext<TSelection, TState>, 'attempt' | 'fetch'> {
+  /** Submit rows to normal batching, optionally with a checkpoint candidate and stable interval id. */
+  emit(rows: readonly TRow[], options?: { state?: TState; id?: string }): Effect.Effect<void, unknown>
+  /** Flush preceding rows and await confirmed publication and checkpoint append. */
+  checkpoint(state: TState): Effect.Effect<void, unknown>
+}
+
+type ReaderContext<Q, S> = ReadContext<Q, S> & { [nativeRequests]?: NativeRequests }
+type Chunk<A extends Row, S> = SourceChunk<A, S> & { [readerCheckpoint]?: ReaderCheckpoint }
+
+interface Delivery<A extends Row, S> {
+  chunk: Chunk<A, S>
+  pulled: Deferred.Deferred<void>
+}
+
+export async function* effectReader<A extends Row, S, Q, E, R>(
+  context: ReaderContext<Q, S>,
+  strategy: IncrementalStrategy<S, Q>,
+  read: (context: EffectReadContext<A, Q, S>) => Effect.Effect<void, E, R>,
+  provide: (effect: Effect.Effect<void, E, R>, requests: NativeRequests) => Effect.Effect<void, E, Scope.Scope>,
+): AsyncIterable<SourceChunk<A, S>> {
+  const requests = context[nativeRequests]
+  if (!requests) throw new Error('Native Sync readers require the Sync runtime or createReadContext().')
+
+  const closed = new AbortController()
+  const signal = AbortSignal.any([context.signal, closed.signal])
+  const queue = Effect.runSync(Queue.bounded<Delivery<A, S> | { exit: Exit.Exit<void, E> }>(1))
+  let emitting = false
+  const publish = (makeChunk: () => Chunk<A, S>, committed?: Deferred.Deferred<void>) => Effect.acquireUseRelease(
+    Effect.try({
+      try: () => {
+        if (emitting) throw new Error('Concurrent emissions within a Sync reader are unsupported.')
+        const chunk = makeChunk()
+        emitting = true
+        return chunk
+      },
+      catch: (cause) => cause,
+    }),
+    (chunk) => Effect.gen(function* () {
+      const pulled = yield* Deferred.make<void>()
+      yield* Queue.offer(queue, { chunk, pulled })
+      yield* Deferred.await(pulled)
+      if (committed) yield* Deferred.await(committed)
+    }),
+    () => Effect.sync(() => { emitting = false }),
+  )
+  const { streamId, logger, selection, state, cutoff } = context
+  const program = Effect.suspend(() => provide(read({
+    streamId, logger, selection, state, cutoff, signal,
+    emit: (rows, options) => publish(() => ({
+      rows,
+      ...(options?.id === undefined ? {} : { id: options.id }),
+      ...(options?.state === undefined ? {} : {
+        [readerCheckpoint]: { value: snapshotState(strategy, options.state) },
+      }),
+    })),
+    checkpoint: (candidate) => Effect.gen(function* () {
+      if (candidate === undefined) return yield* Effect.fail(new Error('A checkpoint requires state.'))
+      const committed = yield* Deferred.make<void>()
+      yield* publish(() => ({
+        rows: [],
+        [readerCheckpoint]: {
+          value: snapshotState(strategy, candidate),
+          committed: () => { Effect.runSync(Deferred.succeed(committed, undefined)) },
+        },
+      }), committed)
+    }),
+  }), requests))
+  const finished = Effect.runPromiseExit(Effect.scoped(program), { signal })
+  void finished.then((exit) => Effect.runPromise(Queue.offer(queue, { exit }), { signal })).catch(() => undefined)
+
+  try {
+    while (true) {
+      const next = await Effect.runPromise(Queue.take(queue), { signal })
+      if ('exit' in next) {
+        if (Exit.isFailure(next.exit)) {
+          throw Cause.squash(next.exit.cause) ?? new Error('The native Sync reader failed without an error.')
+        }
+        return
+      }
+      yield next.chunk
+      Effect.runSync(Deferred.succeed(next.pulled, undefined))
+    }
+  } finally {
+    closed.abort()
+  }
+}

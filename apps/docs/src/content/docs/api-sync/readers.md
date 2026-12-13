@@ -3,11 +3,77 @@ title: Readers and pagination
 description: Fetch bounded pages, then add child collections and provider-specific behavior as needed.
 ---
 
-A reader is an async generator that fetches provider data and yields bounded chunks shaped for its destination table.
+A Sync reader fetches provider data and submits bounded chunks shaped for its destination table. Declare an Effect reader with `Sync.defineStream` or an async generator with `defineStream`.
+
+## Effect readers
+
+Install the optional Effect peer with `bun add effect@^4.2.1`. The Sync plugin configuration and CLI commands work with both reader styles. Import the native authoring API from `@chkit/plugin-sync/effect`.
+
+This reader syncs an append-only provider feed. Each page contains `items`, a durable `nextOffset` after its last item, and a `hasMore` flag.
+
+```ts
+import { rawTable } from '@chkit/core'
+import { definePipeline, HttpError } from '@chkit/plugin-sync'
+import { Sync } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
+
+export const tickets = rawTable({ database: 'helpdesk', name: 'tickets' })
+
+const pageSchema = Schema.Struct({
+  items: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String })),
+  nextOffset: Schema.Number,
+  hasMore: Schema.Boolean,
+})
+
+export const helpdesk = definePipeline({
+  id: 'helpdesk',
+  streams: [Sync.defineStream({
+    id: 'helpdesk.tickets',
+    destination: tickets,
+    incremental: Sync.cursorState({
+      id: 'helpdesk.offset',
+      version: 1,
+      schema: Schema.Struct({ offset: Schema.Number }),
+    }),
+    read: ({ state, emit, checkpoint }) => Effect.gen(function* () {
+      let offset = state?.offset ?? 0
+      while (true) {
+        const page = yield* Sync.request('GET /tickets', {
+          replay: 'safe',
+          classify: (cause) => ({ error: cause, classification: Sync.classifyFailure(cause) }),
+        }, async (signal, fetch) => {
+          const url = new URL('https://helpdesk.example/tickets')
+          url.searchParams.set('offset', String(offset))
+          const response = await fetch(url, { signal })
+          if (!response.ok) throw await HttpError.fromResponse(response)
+          return Schema.decodeUnknownSync(pageSchema)(await response.json())
+        })
+        if (page.items.length === 0 && !page.hasMore) return
+        if (page.nextOffset <= offset) return yield* Effect.fail(new Error('Offset did not advance'))
+        yield* emit(page.items.map((raw) => ({ id: raw.id, raw })))
+        yield* checkpoint({ offset: page.nextOffset })
+        if (!page.hasMore) return
+        offset = page.nextOffset
+      }
+    }),
+  })],
+})
+```
+
+- `emit(rows, { state, id })` submits rows and an optional candidate state. It waits for the consumer to pull again. Normal batching and read-ahead apply. Supply a stable `id` only for an interval whose replay denotes the same logical write.
+- `checkpoint(state)` flushes pending rows and waits for covering sink evidence and a confirmed journal append. When there are no pending rows, it submits a zero-row checkpoint fact behind earlier batches. Journal or sink failure and run cancellation interrupt the waiting reader. Checkpoint calls count toward the source chunk budget.
+- Emit sequentially in each reader and treat submitted rows as immutable. For an Effect `Stream` of bounded pages, use `yield* Stream.runForEach(pages, (page) => emit(page.rows))`. Concurrent emissions into one reader are rejected.
+- `Sync.cursorState` decodes committed state and encodes candidates with the supplied Schema. Its encoded representation must be JSON-compatible. Keep the strategy ID, version, and encoded shape stable when moving an existing reader to Effect.
+- `Sync.request` requires a non-secret label, an explicit replay policy and a failure classifier. Use `replay: 'safe'` for operations that can be repeated and `'never'` for operations that must only be attempted once. The callback receives an abort signal and the runtime's bound HTTP transport. `Sync.fetch(url, init, { replay })` applies the usual HTTP response checks for a single request.
+- To read ClickHouse, pass an existing core query to `Sync.query(definition, params)` and provide `Sync.QueryClient` with `Effect.provideService`. It uses the client's connection pool and the fiber's cancellation signal. Provider retry policy and cooldowns do not apply to ClickHouse queries.
+
+Using a checkpoint on every page trades batching throughput for finer recovery. To keep normal batching, attach a candidate to `emit` or use the stream strategy's completion state. If an emitted interval needs an ID and a durable barrier, keep the same interval ID and account for the extra zero-row fact when switching reader styles.
+
+## Generator readers
 
 ## Requests and provider clients
 
-Send requests with `context.fetch`. It goes through the pipeline's request queue, retries only transient failures with backoff and `Retry-After`, aborts when the run is cancelled or after 30 seconds, and throws `HttpError` for unsuccessful responses. For a paginated endpoint, use `paginate({ context, fetchPage })`; a `context.fetch` inside `fetchPage` shares that page's attempt, so it is retried once per page, never twice.
+Send requests with `context.fetch`. It goes through the pipeline's request queue, retries only transient failures with backoff and `Retry-After`, aborts when the run is cancelled or after 30 seconds, and throws `HttpError` for unsuccessful responses. For a paginated endpoint, use `paginate({ context, fetchPage })`. A `context.fetch` inside `fetchPage` shares the page's permit and retry policy. Each attempt accepts one nested request at a time and rejects concurrent nested calls.
 
 Keep everything that touches HTTP in one provider client: configuration, credentials, URLs, authentication headers, pagination, and response parsing. Build the client at the start of `read`. Schema commands such as `generate` and `migrate` import the same module, but never run a reader, so they need neither credentials nor valid sync settings. A missing credential or an invalid setting fails that stream before its first request and is not retried. Readers then only call client methods and turn provider objects into chunks.
 

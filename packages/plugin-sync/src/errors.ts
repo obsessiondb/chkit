@@ -92,8 +92,8 @@ export function describeError(error: unknown): string {
 }
 
 /** Cancellation is authoritative over whatever the failure looks like. */
-export function classifyFailure(cause: unknown, signal: AbortSignal): FailureClass {
-  if (signal.aborted) return { kind: 'cancelled' }
+export function classifyFailure(cause: unknown, signal?: AbortSignal): FailureClass {
+  if (signal?.aborted) return { kind: 'cancelled' }
   for (const error of causeChain(cause)) {
     if (error instanceof HttpError) return classifyStatus(error)
     if ('code' in error && typeof error.code === 'string' && TRANSIENT_NETWORK_CODES.has(error.code)) return { kind: 'transient' }

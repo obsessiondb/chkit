@@ -13,6 +13,7 @@ import { canonicalJson, digest, emptyCheckpoint } from './journal.js'
 import { simpleLoader } from './loader.js'
 import { createMessageLogger, isolateLogger } from './logger.js'
 import { createBoundedQueue } from './queue.js'
+import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader-checkpoint.js'
 import type { SelectedStream } from './registry.js'
 import { createRequestQueue, type RequestQueue } from './request-queue.js'
 import { createSourceServices } from './source-context.js'
@@ -29,6 +30,7 @@ import type {
   RetryOptions,
   Row,
   SinkReceipt,
+  SourceChunk,
   StreamOutcome,
   StreamResult,
 } from './types.js'
@@ -100,7 +102,7 @@ interface PendingBatch {
   /** Declared source-interval ids, or `undefined` once any chunk omitted its id. */
   intervalIds: string[] | undefined
   /** Candidate provider state that becomes safe once these rows have sink evidence. */
-  state: { value: unknown } | undefined
+  state: ReaderCheckpoint | undefined
 }
 
 interface StreamProgress {
@@ -200,7 +202,7 @@ async function executeSelectedStream(
   env: ResolvedEnv
 ): Promise<StreamResult> {
   const { stream, pipeline } = entry
-  const namespaceId = backfill ? `${stream.id}#backfill:${backfill.id}` : stream.id
+  const namespaceId = namespaceFor(stream.id, backfill)
   const scopedLogger = env.logger && withLogFields(env.logger, { pipelineId: pipeline.id, streamId: stream.id, namespaceId })
   const logger = scopedLogger ?? env.progressLogger
   const progress: StreamProgress = { base: emptyCheckpoint(), startedAt: cutoff.toISOString(), seq: 0, appendChain: Promise.resolve(), version: 0, checkpointId: '', successId: '', envelope: undefined, rows: 0, batches: 0, chunks: 0, restFields: new Set() }
@@ -241,6 +243,10 @@ async function executeSelectedStream(
       return completed
     })
   })
+}
+
+function namespaceFor(streamId: string, backfill: BackfillRequest | undefined): string {
+  return backfill ? `${streamId}#backfill:${backfill.id}` : streamId
 }
 
 function logStreamResult(logger: Logger, result: StreamResult): void {
@@ -288,10 +294,11 @@ async function executeStream(input: {
       cutoff: input.cutoff,
       range: input.backfill ? { from: input.backfill.from, to: input.backfill.to } : undefined,
     })
-    workId = digest([namespaceId, progress.successId, progress.checkpointId, canonicalJson(selection)]).slice(0, 24)
+    const selectionJson = canonicalJson(selection)
+    workId = digest([namespaceId, progress.successId, progress.checkpointId, selectionJson]).slice(0, 24)
     // A planned unit of work and its attempt share one insert.
     await appendFacts(input, [
-      { eventKind: 'work_planned', fields: { workId, workState: 'planned', detail: { selection, strategy: stream.incremental.id, strategyVersion: stream.incremental.version, pipelineId: pipeline.id } } },
+      { eventKind: 'work_planned', fields: { workId, workState: 'planned', detail: { selection: selection === undefined ? undefined : JSON.parse(selectionJson), strategy: stream.incremental.id, strategyVersion: stream.incremental.version, pipelineId: pipeline.id } } },
       { eventKind: 'attempt_started', fields: { workId, attemptNo: 1, workState: 'running' } },
     ])
     outcome = await readAndLoad({ ...input, workId, attemptNo: 1, state, selection })
@@ -387,6 +394,8 @@ async function readAndLoad(input: {
         if (step.done) break
         const chunk: unknown = step.value
         assertValidChunk(stream.id, chunk, maxChunkRows)
+        const submitted = (chunk as SourceChunk & { [readerCheckpoint]?: ReaderCheckpoint })[readerCheckpoint]
+        const candidate = submitted ?? (chunk.state === undefined ? undefined : { value: snapshotState(stream.incremental, chunk.state) })
         progress.chunks += 1
         // A chunk that declares its source interval is one logical write unit:
         // it is never merged with neighbours, so a replay regroups identically
@@ -400,8 +409,8 @@ async function readAndLoad(input: {
           if (chunk.id === undefined) pending.intervalIds = undefined
           else pending.intervalIds.push(chunk.id)
         }
-        if (chunk.state !== undefined) pending.state = { value: chunk.state }
-        if (chunk.id !== undefined || pending.rows.length >= batchSize) {
+        if (candidate) pending.state = candidate
+        if (candidate?.committed || chunk.id !== undefined || pending.rows.length >= batchSize) {
           await queue.push(pending, signal)
           pending = emptyBatch()
         }
@@ -415,7 +424,7 @@ async function readAndLoad(input: {
     // Only a fully consumed selection may claim the strategy's completion state.
     if (!budgetExhausted) {
       const completed: unknown = stream.incremental.complete?.({ state: input.state, selection: input.selection })
-      if (completed !== undefined) pending.state = { value: completed }
+      if (completed !== undefined) pending.state = { value: snapshotState(stream.incremental, completed) }
     }
     if (pending.rows.length > 0 || pending.state !== undefined) await queue.push(pending, signal)
     queue.close()
@@ -457,6 +466,7 @@ async function readAndLoad(input: {
       progress.rows += receipt.rows
       progress.batches += 1
       for (const field of shaped.fields) progress.restFields.add(field)
+      batch.state?.committed?.()
     }
   }
 
@@ -552,7 +562,7 @@ function restoreState(stream: AnyStreamDefinition, envelope: CheckpointEnvelope 
         'ChKit never silently reinterprets a checkpoint: migrate the state explicitly, use a new stream id, or run a separately namespaced backfill.'
     )
   }
-  return stream.incremental.parseState(envelope.state)
+  return stream.incremental.parseState(JSON.parse(canonicalJson(envelope.state)))
 }
 
 function append(input: AppendInput, eventKind: JournalEvent['eventKind'], fields: FactFields): Promise<void> {

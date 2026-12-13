@@ -5,8 +5,9 @@
   "title": "Linear",
   "description": "Editable Linear ingestion with nine independent raw resource streams, overlapping update windows, and complete issue history.",
   "dependencies": [
-    "@chkit/core@^0.2.0-beta.19",
-    "@chkit/plugin-sync@^0.2.0-beta.19",
+    "@chkit/core@^0.2.0-beta.22",
+    "@chkit/plugin-sync@^0.2.0-beta.22",
+    "effect@^4.2.1",
     "zod@^4.3.6"
   ],
   "files": [
@@ -34,6 +35,11 @@
       "path": "pipeline.ts",
       "type": "registry:file",
       "target": "src/integrations/linear/pipeline.ts"
+    },
+    {
+      "path": "effect-pipeline.ts",
+      "type": "registry:file",
+      "target": "src/integrations/linear/effect-pipeline.ts"
     },
     {
       "path": "sources/issues.ts",
@@ -95,8 +101,14 @@
   "meta": {
     "chkit": {
       "formatVersion": 1,
-      "version": "0.3.2",
+      "version": "0.3.3",
       "changelog": [
+        {
+          "version": "0.3.3",
+          "changes": [
+            "Opt into Effect readers for Linear with createLinearEffectPipeline and continue from the same raw tables and checkpoints."
+          ]
+        },
         {
           "version": "0.3.2",
           "changes": [
@@ -146,14 +158,15 @@
       "logo": "https://chkit.obsessiondb.com/logos/linear.svg",
       "language": "typescript",
       "license": "MIT",
-      "chkit": "^0.2.0-beta.19",
-      "ingest": "^0.2.0-beta.19",
+      "chkit": "^0.2.0-beta.22",
+      "ingest": "^0.2.0-beta.22",
       "clickhouse": ">=25.3.0",
       "root": "src/integrations/linear",
       "entry": "index.ts",
       "exports": [
         "linearPipeline",
         "createLinearPipeline",
+        "createLinearEffectPipeline",
         "linear_issuesRaw",
         "linear_commentsRaw",
         "linear_projectsRaw",

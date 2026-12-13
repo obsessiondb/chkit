@@ -71,6 +71,8 @@ export interface IncrementalStrategy<TState, TSelection> {
   readonly version: number
   /** Validate previously committed state. Throw when it cannot be trusted. */
   parseState(raw: unknown): TState
+  /** Encode typed state into its JSON checkpoint representation. Defaults to the state itself. */
+  encodeState?(state: TState): unknown
   plan(input: PlanInput<TState>): TSelection
   /**
    * Candidate state once the WHOLE selection has sink evidence. Return

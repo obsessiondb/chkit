@@ -13,3 +13,13 @@ test('a waiting request honours a pause extended while it waits', async () => {
   queue.pauseFor(120)
   expect(await waiting).toBeGreaterThanOrEqual(120)
 })
+
+test('an admission deadline does not interrupt an active attempt', async () => {
+  const queue = createRequestQueue(1)
+  const signal = new AbortController().signal
+  const request = queue.run(async () => {
+    await sleep(150)
+    return 'admitted'
+  }, signal, { at: performance.now() + 100, reason: new Error('retry deadline') })
+  expect(await request).toBe('admitted')
+})
