@@ -58,6 +58,45 @@ Every run records its starting checkpoint and local event sequence. Event identi
 
 See [Scheduling and recovery](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery) for execution and recovery behavior.
 
+## Logging
+
+Set `logger` in `clickhouse.config.ts` to receive structured records for run starts and finishes, stream outcomes, failures, budget exhaustion, and cancellations. The `Logger` interface exported by `@chkit/core` has `debug`, `info`, `warn`, and `error` methods. Each accepts a message and optional `LogFields` containing strings, numbers, booleans, or arrays of a single scalar type.
+
+This config writes JSON log records to stderr. Replace `emit` with an application log sink to export them elsewhere. Logger methods return `void`. Sync contains sink errors, including thrown exceptions and rejected return values. The application owns transport and flushing.
+
+```ts
+import { defineConfig, type LogFields, type Logger } from '@chkit/core'
+import { sync } from '@chkit/plugin-sync'
+
+function emit(severity: keyof Logger, body: string, attributes?: LogFields) {
+  process.stderr.write(`${JSON.stringify({ severity, body, attributes })}\n`)
+}
+
+const logger: Logger = {
+  debug: (body, attributes) => emit('debug', body, attributes),
+  info: (body, attributes) => emit('info', body, attributes),
+  warn: (body, attributes) => emit('warn', body, attributes),
+  error: (body, attributes) => emit('error', body, attributes),
+}
+
+export default defineConfig({
+  entry: './src/chkit.ts',
+  plugins: [sync()],
+  clickhouse: { url: process.env.CLICKHOUSE_URL ?? '' },
+  logger,
+})
+```
+
+Use `runId` to correlate records from one run. Run starts include `cutoff` and `streamIds`. When a run returns a result, the finish record includes `ok`, `streams`, and `rows`. Stream records also carry `pipelineId`, `streamId`, and `namespaceId`. Backfills add `backfillId`.
+
+Stream readers use the same logger through `context.logger`, for example `context.logger.debug('Fetched ticket page', { itemCount: page.items.length })`. Use `withLogFields(logger, fields)` from `@chkit/core` to bind extra context. Bound fields take precedence over fields supplied to an individual log call.
+
+In human mode, the default logger prints stream progress and reader messages at `info`, `warn`, and `error`. With a configured logger, stream progress and reader messages go to that logger, including reader `debug` records. The CLI still prints the run summary and grouped error diagnostics to stdout.
+
+With `--json`, the default logger is quiet and stdout carries the command result. Custom loggers also receive records in JSON mode, so direct them to stderr or another sink to keep stdout machine-readable.
+
+For in-process execution, pass the logger to `runIngestion(request, { ...env, logger })`. When both `logger` and the legacy `log` callback are supplied, `logger` takes precedence. In-process runs without either option are quiet. Reader tests can pass a logger to `createReadContext` from `@chkit/plugin-sync/testing`.
+
 ## Writing a stream
 
 A stream is a destination table plus a `read` generator. Fetching and mapping are ordinary code inside `read`; each yielded chunk carries rows already shaped for the table.

@@ -1,5 +1,18 @@
 # @chkit/plugin-obsessiondb
 
+## 0.2.0-beta.21
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.21`, `@chkit/clickhouse@0.2.0-beta.21`, `@chkit/plugin-backfill@0.2.0-beta.21`
+
+## 0.2.0-beta.20
+
+### Patch Changes
+
+- 6880b26: `chkit plugin backfill submit --plan-id` no longer sends a chunk again when it finished in an earlier job, so a plan re-submitted more than once writes each chunk only once; it refuses to re-submit when the job's task list comes back incomplete.
+- Updated dependencies: `@chkit/clickhouse@0.2.0-beta.20`, `@chkit/plugin-backfill@0.2.0-beta.20`, `@chkit/core@0.2.0-beta.20`
+
 ## 0.2.0-beta.19
 
 ### Minor Changes

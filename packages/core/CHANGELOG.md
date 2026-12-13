@@ -1,5 +1,13 @@
 # @chkit/core
 
+## 0.2.0-beta.21
+
+### Patch Changes
+
+- d39eaaf: Set `logger` in `clickhouse.config.ts` for `chkit sync run` or pass it to `runIngestion` to collect structured Sync records, including messages from `context.logger` in readers. `@chkit/core` exports the `Logger` interface and the `withLogFields` helper for attaching context.
+
+## 0.2.0-beta.20
+
 ## 0.2.0-beta.19
 
 ## 0.2.0-beta.18

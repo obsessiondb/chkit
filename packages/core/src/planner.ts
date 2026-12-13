@@ -1,4 +1,5 @@
 import { type CanonicalizeOptions, canonicalizeDefinitions, definitionKey } from './canonical.js'
+import { viewSecurityChanged } from './view-security.js'
 import { compareCodePoints } from './order.js'
 import { diffByName, diffClauses, diffSettings } from './diff-primitives.js'
 import type {
@@ -308,6 +309,7 @@ function diffMaterializedView(
     newDef.as !== oldDef.as ||
     newDef.to.database !== oldDef.to.database ||
     newDef.to.name !== oldDef.to.name ||
+    viewSecurityChanged(oldDef, newDef) ||
     hasOldRefresh !== hasNewRefresh ||
     oldAppend !== newAppend
 
@@ -687,7 +689,7 @@ export function planDiff(
     }
 
     if (newDef.kind === oldDef.kind && newDef.kind === 'view' && oldDef.kind === 'view') {
-      if (newDef.as !== oldDef.as) {
+      if (newDef.as !== oldDef.as || viewSecurityChanged(oldDef, newDef)) {
         pushDropOperation(operations, oldDef, 'caution')
         pushCreateOperation(operations, newDef, 'caution')
       } else {

@@ -703,6 +703,19 @@ function collectIdentifiers(def: SchemaDefinition): Array<{ label: string; name:
   return identifiers
 }
 
+function validateViewSecurity(def: Extract<SchemaDefinition, { kind: 'view' | 'materialized_view' }>, issues: ValidationIssue[]): void {
+  const { sqlSecurity, definer } = def
+  const subject = `${def.kind} ${def.database}.${def.name}`
+  if (sqlSecurity !== undefined && sqlSecurity !== 'DEFINER' && sqlSecurity !== 'INVOKER' && sqlSecurity !== 'NONE') {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} sqlSecurity must be DEFINER, INVOKER, or NONE`)
+  } else if (sqlSecurity === 'INVOKER' && def.kind === 'materialized_view') {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} does not support SQL SECURITY INVOKER`)
+  }
+  if (definer !== undefined && (typeof definer !== 'string' || describeInvalidIdentifier(definer))) {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} definer must be a non-empty ClickHouse user name or CURRENT_USER`)
+  }
+}
+
 // Names are quoted and escaped when rendered, so any character is safe except
 // those ClickHouse cannot store in a name. Catching them here gives a clear
 // error instead of a server-side failure (e.g. names from a CDC source catalog).
@@ -737,6 +750,9 @@ export function validateDefinitions(definitions: SchemaDefinition[]): Validation
     objectKeys.add(key)
 
     validateIdentifiers(def, issues)
+    if (def.kind === 'view' || def.kind === 'materialized_view') {
+      validateViewSecurity(def, issues)
+    }
     if (def.kind === 'table') {
       validateTableDefinition(def, issues)
     } else if (def.kind === 'materialized_view') {

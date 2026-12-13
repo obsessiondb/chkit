@@ -1,5 +1,7 @@
 import type { z } from 'zod'
 
+import type { Logger } from './logger.js'
+
 export type PrimitiveColumnType =
   | 'String'
   | 'UInt8'
@@ -331,7 +333,12 @@ export type KeylessTableInput<C extends ColumnInput = ColumnInput> = Omit<TableD
   partitionBy?: never
 }
 
-export interface ViewDefinition {
+export interface ViewSecurity {
+  sqlSecurity?: 'DEFINER' | 'INVOKER' | 'NONE'
+  definer?: string
+}
+
+export interface ViewDefinition extends ViewSecurity {
   kind: 'view'
   database: string
   name: string
@@ -350,7 +357,7 @@ export interface MaterializedViewRefresh {
   empty?: boolean
 }
 
-export interface MaterializedViewDefinition {
+export interface MaterializedViewDefinition extends ViewSecurity {
   kind: 'materialized_view'
   database: string
   name: string
@@ -480,6 +487,7 @@ export interface ChxUserConfig {
   migrationsDir?: string
   metaDir?: string
   plugins?: ChxPluginRegistration[]
+  logger?: Logger
   check?: ChxCheckConfig
   safety?: ChxSafetyConfig
   clickhouse?: ChxUserClickHouseConfig
@@ -492,6 +500,7 @@ export interface ChxResolvedConfig {
   migrationsDir: string
   metaDir: string
   plugins: ChxPluginRegistration[]
+  logger?: Logger
   check: Required<ChxCheckConfig>
   safety: Required<ChxSafetyConfig>
   clickhouse?: ChxResolvedClickHouseConfig
@@ -600,6 +609,7 @@ export interface MigrationPlan {
 }
 
 export type ValidationIssueCode =
+  | 'invalid_view_security'
   | 'kafka_unsupported_clause'
   | 'engine_unsupported_clause'
   | 'kafka_column_default'
