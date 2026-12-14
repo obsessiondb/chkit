@@ -276,8 +276,9 @@ def plan_cutover(
         old_columns=old_canonical.columns,
         old_engine=engine_name(old_canonical.engine),
         snapshot_from_definition=snapshot_from_schema,
-        pin_flatten_nested=_has_nested_columns(new_canonical)
-        or (snapshot_from_schema and _has_nested_columns(old_canonical)),
+        flatten_nested_version_reason=_flatten_nested_version_reason(
+            old_canonical, new_canonical, snapshot_from_schema
+        ),
         key=request.key,
         cluster=options.cluster,
         readonly_settings=declared_readonly_settings(
@@ -642,7 +643,7 @@ def _create_cutover_sql(
     old_columns: list[ColumnDefinition],
     old_engine: str,
     snapshot_from_definition: bool,
-    pin_flatten_nested: bool,
+    flatten_nested_version_reason: str | None,
     key: list[str],
     cluster: str | None,
     readonly_settings: list[str],
@@ -775,7 +776,9 @@ def _create_cutover_sql(
         else None
     )
     flatten_nested_version = (
-        f"({server_version} >= 2501) AS flatten_nested_version" if pin_flatten_nested else None
+        f"({server_version} >= 2501) AS flatten_nested_version"
+        if flatten_nested_version_reason
+        else None
     )
 
     # Per replica: 1 when the condition holds. A guard throws unless every replica reports 1.
@@ -982,10 +985,9 @@ def _create_cutover_sql(
                 [
                     "  throwIf(min(flatten_nested_version) = 0, "
                     + _string_literal(
-                        f"{target}: the cutover of a table with Nested columns creates its tables "
-                        "with flatten_nested = 1, which ClickHouse accepts in CREATE TABLE from "
-                        "version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut "
-                        "the table over by hand."
+                        f"{target}: {flatten_nested_version_reason}, which ClickHouse accepts in "
+                        "CREATE TABLE from version 25.1. Nothing was created or copied. "
+                        "Upgrade ClickHouse, or cut the table over by hand."
                     )
                     + "),"
                 ]
@@ -1618,16 +1620,33 @@ def _is_nested_type(type_: str) -> bool:
 
 
 def _sets_flatten_nested(definition: TableDefinition) -> bool:
-    """A quoted settings key (`flatten_nested`) names the same setting, and the
-    server applies the last one, so it would override the cutover's own."""
-    return any(
-        re.sub(r'^([`"])(.*)\1$', r"\2", key.strip(), flags=re.S) == "flatten_nested"
-        for key in (definition.settings or {})
-    )
+    """Settings keys are rendered verbatim. Read a single name as ClickHouse does,
+    including quoted escapes and ignoring surrounding whitespace and comments.
+    """
+    for key in definition.settings or {}:
+        tokens = _type_tokens(key)
+        name, after = _type_name_at(tokens, 0)
+        if name == "flatten_nested" and after == len(tokens):
+            return True
+    return False
 
 
 def _has_nested_columns(definition: TableDefinition) -> bool:
     return any(_is_nested_type(column.type) for column in definition.columns)
+
+
+def _flatten_nested_version_reason(
+    old: TableDefinition, new: TableDefinition, snapshot_from_schema: bool
+) -> str | None:
+    if _has_nested_columns(new) or (snapshot_from_schema and _has_nested_columns(old)):
+        return (
+            "the cutover of a table with Nested columns creates its tables with flatten_nested = 1"
+        )
+    if _sets_flatten_nested(new) or (snapshot_from_schema and _sets_flatten_nested(old)):
+        return (
+            "the schema sets flatten_nested, and the cutover creates its tables with that setting"
+        )
+    return None
 
 
 def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:

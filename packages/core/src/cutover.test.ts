@@ -343,16 +343,63 @@ describe('planCutover', () => {
     expect(sqlOf(names.reconcile)).not.toContain('flatten_nested')
   })
 
-  test('refuses explicit flatten_nested on either definition with Nested', () => {
+  const explicitFlattenNestedGuard = "throwIf(min(flatten_nested_version) = 0, 'app.events: the schema sets flatten_nested, and the cutover creates its tables with that setting, which ClickHouse accepts in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut the table over by hand.')"
+
+  const flattenNestedKeys = [
+    'flatten_nested',
+    '`flatten_nested`',
+    '"flatten_nested"',
+    '“flatten_nested”',
+    '`\\x66latten_nested`',
+    'flatten_nested /* c */',
+    '\ufeffflatten_nested',
+    '\u0085flatten_nested\u200b',
+  ].flatMap((key) => [0, 1].map((value) => [key, value] as const))
+
+  test.each(flattenNestedKeys)(
+    'checks ClickHouse 25.1 when the new definition sets %s = %d',
+    (key, value) => {
+      const start = plan({ newDef: { ...NEW, settings: { [key]: value } } }).operations[0]?.sql
+      expect(start).toContain("(toUInt32OrZero(splitByChar('.', version())[1]) * 100 + toUInt32OrZero(splitByChar('.', version())[2]) >= 2501) AS flatten_nested_version")
+      expect(start).toContain(explicitFlattenNestedGuard)
+    }
+  )
+
+  test('does not check ClickHouse 25.1 when the key has a second name', () => {
+    const start = plan({ newDef: { ...NEW, settings: { 'flatten_nested x': 1 } } }).operations[0]?.sql
+    expect(start).not.toContain('flatten_nested_version')
+  })
+
+  test('checks explicit flatten_nested on the old definition only for a snapshot from the schema', () => {
+    const settings = { flatten_nested: 0 }
+    const local = plan({ oldDef: { ...OLD, settings } })
+    expect(local.operations[0]?.sql).not.toContain('flatten_nested_version')
+
+    const engine = "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"
+    const { operations } = plan({ oldDef: { ...OLD, engine, settings }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } })
+    expect(operations[0]?.sql).toContain('AS flatten_nested_version')
+    expect(operations[0]?.sql).toContain(explicitFlattenNestedGuard)
+  })
+
+  test('uses the Nested message when the snapshot has Nested and the new definition sets flatten_nested', () => {
+    const engine = 'ReplicatedMergeTree'
     const nested = [...columns, { name: 'n', type: 'Nested(x UInt64)' }]
-    // A quoted key names the same setting, and the server applies the last one.
-    for (const [key, value] of ['flatten_nested', '`flatten_nested`', '"flatten_nested"'].flatMap((k) => [0, 1].map((v) => [k, v] as const))) {
-      const settings = { [key]: value }
-      for (const input of [{ oldDef: { ...OLD, columns: nested, settings } }, { newDef: { ...NEW, columns: nested, settings } }]) {
-        expect(messages(() => plan(input))).toEqual([
-          'Cannot cut over app.events: settings.flatten_nested is set on a table with Nested columns: the cutover creates its tables with flatten_nested = 1.',
-        ])
-      }
+    const { operations } = plan({
+      oldDef: { ...OLD, engine, columns: nested },
+      newDef: { ...NEW, engine, settings: { flatten_nested: 1 } },
+      options: { cluster: 'c2' },
+    })
+    expect(operations[0]?.sql).toContain("throwIf(min(flatten_nested_version) = 0, 'app.events: the cutover of a table with Nested columns")
+    expect(operations[0]?.sql).not.toContain(explicitFlattenNestedGuard)
+  })
+
+  test.each(flattenNestedKeys)('refuses explicit flatten_nested on either definition with Nested (%s = %d)', (key, value) => {
+    const nested = [...columns, { name: 'n', type: 'Nested(x UInt64)' }]
+    const settings = { [key]: value }
+    for (const input of [{ oldDef: { ...OLD, columns: nested, settings } }, { newDef: { ...NEW, columns: nested, settings } }]) {
+      expect(messages(() => plan(input))).toEqual([
+        'Cannot cut over app.events: settings.flatten_nested is set on a table with Nested columns: the cutover creates its tables with flatten_nested = 1.',
+      ])
     }
   })
 
