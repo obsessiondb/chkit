@@ -345,8 +345,18 @@ describe('planCutover', () => {
 
   const explicitFlattenNestedGuard = "throwIf(min(flatten_nested_version) = 0, 'app.events: the schema sets flatten_nested, and the cutover creates its tables with that setting, which ClickHouse accepts in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut the table over by hand.')"
 
-  // The key is trimmed of the whitespace ClickHouse skips, the same in both ports.
-  test.each(['flatten_nested', '`flatten_nested`', '"flatten_nested"', '“flatten_nested”', '\ufeffflatten_nested', '\u0085flatten_nested\u200b'].flatMap((key) => [0, 1].map((value) => [key, value] as const)))(
+  const flattenNestedKeys = [
+    'flatten_nested',
+    '`flatten_nested`',
+    '"flatten_nested"',
+    '“flatten_nested”',
+    '`\\x66latten_nested`',
+    'flatten_nested /* c */',
+    '\ufeffflatten_nested',
+    '\u0085flatten_nested\u200b',
+  ].flatMap((key) => [0, 1].map((value) => [key, value] as const))
+
+  test.each(flattenNestedKeys)(
     'checks ClickHouse 25.1 when the new definition sets %s = %d',
     (key, value) => {
       const start = plan({ newDef: { ...NEW, settings: { [key]: value } } }).operations[0]?.sql
@@ -354,6 +364,11 @@ describe('planCutover', () => {
       expect(start).toContain(explicitFlattenNestedGuard)
     }
   )
+
+  test('does not check ClickHouse 25.1 when the key has a second name', () => {
+    const start = plan({ newDef: { ...NEW, settings: { 'flatten_nested x': 1 } } }).operations[0]?.sql
+    expect(start).not.toContain('flatten_nested_version')
+  })
 
   test('checks explicit flatten_nested on the old definition only for a snapshot from the schema', () => {
     const settings = { flatten_nested: 0 }
@@ -378,16 +393,13 @@ describe('planCutover', () => {
     expect(operations[0]?.sql).not.toContain(explicitFlattenNestedGuard)
   })
 
-  test('refuses explicit flatten_nested on either definition with Nested', () => {
+  test.each(flattenNestedKeys)('refuses explicit flatten_nested on either definition with Nested (%s = %d)', (key, value) => {
     const nested = [...columns, { name: 'n', type: 'Nested(x UInt64)' }]
-    // A quoted key names the same setting, and the server applies the last one.
-    for (const [key, value] of ['flatten_nested', '`flatten_nested`', '"flatten_nested"', '“flatten_nested”'].flatMap((k) => [0, 1].map((v) => [k, v] as const))) {
-      const settings = { [key]: value }
-      for (const input of [{ oldDef: { ...OLD, columns: nested, settings } }, { newDef: { ...NEW, columns: nested, settings } }]) {
-        expect(messages(() => plan(input))).toEqual([
-          'Cannot cut over app.events: settings.flatten_nested is set on a table with Nested columns: the cutover creates its tables with flatten_nested = 1.',
-        ])
-      }
+    const settings = { [key]: value }
+    for (const input of [{ oldDef: { ...OLD, columns: nested, settings } }, { newDef: { ...NEW, columns: nested, settings } }]) {
+      expect(messages(() => plan(input))).toEqual([
+        'Cannot cut over app.events: settings.flatten_nested is set on a table with Nested columns: the cutover creates its tables with flatten_nested = 1.',
+      ])
     }
   })
 

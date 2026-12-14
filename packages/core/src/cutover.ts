@@ -1050,21 +1050,14 @@ function isNestedType(type: string): boolean {
   return nestedOpen(typeTokens(type)) !== undefined
 }
 
-// A quoted settings key (`flatten_nested`) names the same setting, and the
-// server applies the last one, so it would override the cutover's own. The key
-// is trimmed of the whitespace ClickHouse skips around it.
+// Settings keys are rendered verbatim. Read a single name as ClickHouse does,
+// including quoted escapes and ignoring surrounding whitespace and comments.
 function setsFlattenNested(def: TableDefinition): boolean {
-  return Object.keys(def.settings ?? {}).some((key) =>
-    ['flatten_nested', '`flatten_nested`', '"flatten_nested"', '“flatten_nested”'].includes(trimClickHouseSpace(key))
-  )
-}
-
-function trimClickHouseSpace(text: string): string {
-  let start = 0
-  let end = text.length
-  while (start < end && CLICKHOUSE_SPACE.test(text.charAt(start))) start += 1
-  while (end > start && CLICKHOUSE_SPACE.test(text.charAt(end - 1))) end -= 1
-  return text.slice(start, end)
+  return Object.keys(def.settings ?? {}).some((key) => {
+    const tokens = typeTokens(key)
+    const [name, next] = typeNameAt(tokens, 0)
+    return name === 'flatten_nested' && next === tokens.length
+  })
 }
 
 function hasNestedColumns(def: TableDefinition): boolean {

@@ -1424,15 +1424,6 @@ def _is_clickhouse_space(char: str) -> bool:
     return is_js_space(char) or char in _CLICKHOUSE_EXTRA_SPACE
 
 
-def _trim_clickhouse_space(value: str) -> str:
-    start, end = 0, len(value)
-    while start < end and _is_clickhouse_space(value[start]):
-        start += 1
-    while end > start and _is_clickhouse_space(value[end - 1]):
-        end -= 1
-    return value[start:end]
-
-
 def _is_nullable_type(type_: str) -> bool:
     """Whether a column type is ``Nullable(T)`` or ``LowCardinality(Nullable(T))``.
 
@@ -1629,14 +1620,15 @@ def _is_nested_type(type_: str) -> bool:
 
 
 def _sets_flatten_nested(definition: TableDefinition) -> bool:
-    """A quoted settings key (`flatten_nested`) names the same setting, and the
-    server applies the last one, so it would override the cutover's own. The key
-    is trimmed of the whitespace ClickHouse skips around it."""
-    return any(
-        _trim_clickhouse_space(key)
-        in {"flatten_nested", "`flatten_nested`", '"flatten_nested"', "“flatten_nested”"}
-        for key in (definition.settings or {})
-    )
+    """Settings keys are rendered verbatim. Read a single name as ClickHouse does,
+    including quoted escapes and ignoring surrounding whitespace and comments.
+    """
+    for key in definition.settings or {}:
+        tokens = _type_tokens(key)
+        name, after = _type_name_at(tokens, 0)
+        if name == "flatten_nested" and after == len(tokens):
+            return True
+    return False
 
 
 def _has_nested_columns(definition: TableDefinition) -> bool:

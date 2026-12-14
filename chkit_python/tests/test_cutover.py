@@ -696,18 +696,20 @@ _EXPLICIT_FLATTEN_NESTED_GUARD = (
 )
 
 
+_FLATTEN_NESTED_KEYS = [
+    "flatten_nested",
+    "`flatten_nested`",
+    '"flatten_nested"',
+    "“flatten_nested”",
+    r"`\x66latten_nested`",
+    "flatten_nested /* c */",
+    "\ufeffflatten_nested",
+    "\u0085flatten_nested\u200b",
+]
+
+
 @pytest.mark.parametrize("value", [0, 1])
-@pytest.mark.parametrize(
-    "key",
-    [
-        "flatten_nested",
-        "`flatten_nested`",
-        '"flatten_nested"',
-        "“flatten_nested”",
-        "\ufeffflatten_nested",
-        "\u0085flatten_nested\u200b",
-    ],
-)
+@pytest.mark.parametrize("key", _FLATTEN_NESTED_KEYS)
 def test_checks_version_when_new_definition_sets_flatten_nested(key: str, value: int) -> None:
     start = plan(new_def=events(["user_id", "id"], settings={key: value})).operations[0].sql
     assert (
@@ -715,6 +717,11 @@ def test_checks_version_when_new_definition_sets_flatten_nested(key: str, value:
         "toUInt32OrZero(splitByChar('.', version())[2]) >= 2501) AS flatten_nested_version"
     ) in start
     assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
+
+
+def test_does_not_check_version_when_key_has_a_second_name() -> None:
+    start = plan(new_def=events(["user_id", "id"], settings={"flatten_nested x": 1})).operations[0].sql
+    assert "flatten_nested_version" not in start
 
 
 def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema() -> None:
@@ -750,8 +757,7 @@ def test_uses_nested_message_when_snapshot_has_nested_and_new_definition_sets_se
 
 
 @pytest.mark.parametrize("value", [0, 1])
-# A quoted key names the same setting, and the server applies the last one.
-@pytest.mark.parametrize("key", ["flatten_nested", "`flatten_nested`", '"flatten_nested"', "“flatten_nested”"])
+@pytest.mark.parametrize("key", _FLATTEN_NESTED_KEYS)
 def test_refuses_explicit_flatten_nested_on_either_definition(key: str, value: int) -> None:
     nested = [*COLUMNS, {"name": "n", "type": "Nested(x UInt64)"}]
     settings = {key: value}
