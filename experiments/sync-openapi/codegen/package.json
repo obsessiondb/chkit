@@ -1,0 +1,8 @@
+{
+    "private": true,
+    "dependencies": {
+        "effect": "4.2.1",
+        "@effect/openapi-generator": "4.2.1",
+        "@effect/platform-node": "4.2.1"
+    }
+}
