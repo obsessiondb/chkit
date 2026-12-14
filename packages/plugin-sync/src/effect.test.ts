@@ -205,3 +205,17 @@ test('the run deadline releases a native reader with a noncooperative SDK call a
   expect(journal.events.find((e) => e.namespaceId === sdk.id && e.eventKind === 'work_finished')?.workState).toBe('budget_exhausted')
   expect(journal.events.at(-1)?.eventKind).toBe('run_finished')
 })
+
+test('an array pipeline keeps ordinary scheduling options and runs both reader styles', async () => {
+  const streams = [
+    Sync.defineStream({ id: 'native', destination, read: ({ emit }) => emit([{ id: 'a', raw: {} }]) }),
+    defineStream({ id: 'legacy', destination, async *read() { yield { rows: [{ id: 'b', raw: {} }] } } }),
+  ]
+  const input = { id: 'plain', streams, maxStreams: 1, tags: ['example'] }
+  const pipeline = Sync.definePipeline(input)
+  expect(pipeline).toEqual(definePipeline(input))
+  const result = await runIngestion({
+    selected: selectStreams([pipeline], ['example']), backfill: undefined,
+  }, { destination: createMemoryDestination(), journal: createMemoryJournal() })
+  expect(result.streams.map((stream) => stream.rows)).toEqual([1, 1])
+})

@@ -7,54 +7,91 @@ A Sync reader fetches provider data and submits bounded chunks shaped for its de
 
 ## Effect readers
 
-Install the optional Effect peer with `bun add effect@^4.2.1`. The Sync plugin configuration and CLI commands work with both reader styles. Import the native authoring API from `@chkit/plugin-sync/effect`.
-
-This reader syncs an append-only provider feed. Each page contains `items`, a durable `nextOffset` after its last item, and a `hasMore` flag.
+Start with the [Sync quickstart](/api-sync/quickstart/) configuration and install the optional peer with `bun add effect@^4.2.1`. This complete entry module reads a paginated issue feed into a raw table. Replace the example origin with a provider that honors an inclusive `from` and exclusive `to` on every request.
 
 ```ts
-import { rawTable } from '@chkit/core'
-import { definePipeline } from '@chkit/plugin-sync'
+import { rawRows, rawTable, timestampWindow } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
-import { Effect, Schema } from 'effect'
-import { HttpClient, HttpClientResponse } from 'effect/http'
+import { Schema } from 'effect'
+import { HttpClientRequest as Request } from 'effect/http'
 
-export const tickets = rawTable({ database: 'helpdesk', name: 'tickets' })
-
-const pageSchema = Schema.Struct({
-  items: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String })),
-  nextOffset: Schema.Number,
-  hasMore: Schema.Boolean,
+export const issues = rawTable({ database: 'default', name: 'issues' })
+const base = 'https://tracker.example'
+const Page = Schema.Struct({
+  items: Schema.Array(Schema.Struct({ id: Schema.String })),
+  next: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  error: Schema.optionalKey(Schema.Never),
 })
 
-export const helpdesk = definePipeline({
-  id: 'helpdesk',
-  streams: [Sync.defineStream({
-    id: 'helpdesk.tickets',
-    destination: tickets,
-    incremental: Sync.cursorState({
-      id: 'helpdesk.offset',
-      version: 1,
-      schema: Schema.Struct({ offset: Schema.Number }),
-    }),
-    read: ({ state, emit, checkpoint }) => Effect.gen(function* () {
-      let offset = state?.offset ?? 0
-      while (true) {
-        const page = yield* Sync.requestEffect('tickets.list', { replay: 'safe' },
-          HttpClient.get('https://helpdesk.example/tickets', { urlParams: { offset } }).pipe(
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(pageSchema)),
-          ),
-        )
-        if (page.items.length === 0 && !page.hasMore) return
-        if (page.nextOffset <= offset) return yield* Effect.fail(new Error('Offset did not advance'))
-        yield* emit(page.items.map((raw) => ({ id: raw.id, raw })))
-        yield* checkpoint({ offset: page.nextOffset })
-        if (!page.hasMore) return
-        offset = page.nextOffset
-      }
-    }),
-  })],
+const stream = Sync.defineStream({
+  id: 'tracker.issues',
+  destination: issues,
+  incremental: timestampWindow({ start: new Date('2026-01-01T00:00:00Z') }),
+  read: ({ selection: { from, to }, emit }) => Sync.forEachPage(
+    cursor => Sync.json('issues.list', { replay: 'safe', schema: Page },
+      Request.get(base + '/issues', {
+        urlParams: { from: from.toISOString(), to: to.toISOString(), cursor },
+      })),
+    ({ items }) => emit(rawRows(items, issue => issue.id)),
+  ),
 })
+
+export const tracker = Sync.definePipeline({ id: 'tracker', streams: [stream] })
 ```
+
+**Check the fields the reader uses.** `Sync.json` checks the parsed value with `Schema.is` and returns it unchanged. This schema requires string IDs, checks the continuation and rejects the provider's `error` envelope even on HTTP 200. Extra fields survive in `raw`, including nested values. Normal JavaScript JSON number precision applies. Use a schema whose encoded and decoded types match. A guard checks the type side without running decoding transforms. A mismatch fails with `JsonShapeError`, whose path stops at dynamic keys. Use [`Sync.requestEffect`](#native-requests) for transforms or modeled HTTP errors.
+
+**Read one page at a time.** `Sync.forEachPage` starts with `undefined`, passes every page to the second callback and waits for it before requesting another. Empty pages can continue. A missing or null `next` ends the read. An empty string is a cursor. Sync checks for repeated cursors before delivering a page and fails with `PaginationError` on a cycle. Set `budget.maxChunks` to bound feeds that keep returning new cursors. Empty emissions count toward this limit.
+
+**Keep cursors local to the window.** `emit` submits rows for batching. Only finishing the whole window supplies its end time as the next watermark. Sync records it after publication succeeds. If a later page fails, earlier inserts can remain and the next run starts at the previous watermark. See [incremental syncs](/api-sync/incremental-syncs/#timestamp-windows).
+
+### Grow into provider methods
+
+Keep replay policy with each operation. Use a stable, non-secret dotted name such as `issues.list` (up to 64 characters). Never use a URL or a cursor as the label. Choose `'safe'` only when repeating the operation is harmless. A read-only POST can be safe. Set `replay: 'never'` to forbid automatic retries for paid or mutating operations, including paid GETs. Sync checks HTTP status before parsing, so a 429 with a valid-looking body still goes through the retry policy and honors `Retry-After`. A later run can invoke the operation again. Keep paid or mutating calls out of replayable windows unless the provider enforces idempotency.
+
+For a provider that accepts the same window and returns the same page shape through a read-only query, add this function to the module and replace the first callback with `cursor => queryIssues(from, to, cursor)`. Validate user-supplied parameters before sending them.
+
+```ts
+import { Effect } from 'effect'
+import { HttpBody } from 'effect/http'
+
+function queryIssues(from: Date, to: Date, cursor?: string) {
+  const payload = { from: from.toISOString(), to: to.toISOString(), cursor }
+  return Effect.flatMap(HttpBody.json(payload), body =>
+    Sync.json('issues.query', { replay: 'safe', schema: Page },
+      Request.post(base + '/objects/issues/records/query', { body })))
+}
+```
+
+### Use a generated operation
+
+For a provider with OpenAPI, keep a local spec containing just the operations and references the integration needs. Save the [example spec](/examples/issues.json) as `issues.json` beside the entry module. Generate an Effect client there at development time using versions that match the installed Effect peer. The `httpclient-type-only` format emits callable operations without schema decoding.
+
+```sh
+bun add -d @effect/openapi-generator@4.2.1 @effect/platform-node@4.2.1
+bunx openapigen -s issues.json -f httpclient-type-only > api.ts
+```
+
+This alternative assumes a GET operation named `listIssues` with string query parameters `from`, `to` and optional `cursor`. Add this function and use `cursor => listIssues(from, to, cursor)` as the first callback.
+
+```ts
+import { Effect } from 'effect'
+import { HttpClient } from 'effect/http'
+import * as Api from './api.js'
+
+function listIssues(from: Date, to: Date, cursor?: string) {
+  const params = { from: from.toISOString(), to: to.toISOString(), cursor }
+  return Sync.json('issues.list', { replay: 'safe', schema: Page },
+    Effect.flatMap(HttpClient.HttpClient, http => {
+      const api = Api.make(HttpClient.mapRequest(http, Request.prependUrl(base)))
+      return api.listIssues({ params })
+    }))
+}
+```
+
+Construct the client inside the operation so each attempt gets the bound HTTP service. Return parsed JSON from the Effect. The guard treats the generated result as `unknown`. A client that already projected the response may have dropped fields. Share ordinary functions across readers. Use a [Layer](#shared-effect-services) when readers share a managed resource.
+
+### Publication and checkpoints
 
 - `emit(rows, { state, id })` submits rows and an optional candidate state. It waits for the consumer to pull again. Normal batching and read-ahead apply. Supply a stable `id` only for an interval whose replay denotes the same logical write.
 - `checkpoint(state)` flushes pending rows and waits for covering sink evidence and a confirmed journal append. When there are no pending rows, it submits a zero-row checkpoint fact behind earlier batches. Journal or sink failure and run cancellation interrupt the waiting reader. Checkpoint calls count toward the source chunk budget.
@@ -69,7 +106,7 @@ Using a checkpoint on every page trades batching throughput for finer recovery. 
 
 ### Native requests
 
-Choose `replay: 'safe'` only when repeating the operation cannot cause harm. Use `'never'` for a paid or otherwise non-repeatable call, even when the failure looks transient. Both policies respect provider cooldowns. A later run can still repeat the operation. Use provider idempotency keys for paid calls where available. Supply a static dotted label of up to 64 characters, such as `tickets.list`. Never build it from user data. New requests record `request` for paths, URLs or invalid labels. Keep pagination, publication and checkpoints outside each request.
+All native requests use the [operation's replay policy](#grow-into-provider-methods) and respect [provider cooldowns](/api-sync/operations/#provider-quotas-and-pacing). Keep pagination, publication and checkpoints outside each request. `Sync.json` rejects invalid labels and replay policies when you construct the operation. `Sync.requestEffect` records `request` for paths, URLs or invalid labels.
 
 `Sync.requestEffect(label, options, program)` provides an attempt-local `HttpClient` and `Scope`. Construct generated clients inside the program. Use the supplied client for one send per attempt. Redirects, nested scheduling and second sends are rejected. Disable SDK retries. Global fetch, a separately provided transport or a client built earlier can bypass these guarantees.
 
@@ -195,7 +232,7 @@ export function createHelpdeskClient(context: SourceContext, config = helpdeskCo
   return {
     tickets: (range: { from: Date; to: Date }) => paginate({
       context,
-      label: 'GET /tickets',
+      label: 'tickets.list',
       fetchPage: async (cursor: string | undefined) => {
         const url = new URL('tickets', baseUrl)
         url.searchParams.set('updated_since', range.from.toISOString())

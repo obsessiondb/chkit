@@ -43,7 +43,7 @@ Journal reads disable the query cache and request `select_sequential_consistency
 
 ## Retries and provider errors
 
-Retry defaults and execution-wide overrides are documented in the [plugin retry policy](/plugins/sync/#retry-policy). `context.fetch` throws `HttpError` for unsuccessful responses; requests made another way throw `HttpError.fromResponse(response)` themselves. The classification treats 429 as rate limiting, 408/425/5xx as transient, and other 4xx as permanent.
+Retry defaults and execution-wide overrides are documented in the [plugin retry policy](/plugins/sync/#retry-policy). For Effect readers, see [native requests](/api-sync/readers/#native-requests). In generator readers, `context.fetch` throws `HttpError` for unsuccessful responses. Throw `HttpError.fromResponse(response)` when using another transport. The classification treats 429 as rate limiting, 408/425/5xx as transient, and other 4xx as permanent.
 
 A rate-limit retry that the provider schedules at least the initial backoff ahead does not count against the retry limit. The retry time budget and the execution budget still bound it.
 
@@ -69,7 +69,7 @@ const get = (url: string) => context.attempt(
 | `maxConcurrent` | Pipeline `maxFetches` | Caps active attempts across every reader in the group, within the pipeline-wide limit |
 | `minIntervalMs` | `0` | Spaces attempt starts across the group, including retries |
 
-Send one provider call per `Sync.requestEffect`, `Sync.request` or `Sync.fetch` attempt. A request in a named group accepts one call to its bound fetch per attempt. Disable automatic SDK retries to keep them within the shared quota. Time spent waiting for pacing or `Retry-After` uses no active request permits.
+Send one provider call per `Sync.json`, `Sync.requestEffect`, `Sync.request` or `Sync.fetch` attempt. A request in a named group accepts one call to its bound fetch per attempt. Disable automatic SDK retries to keep them within the shared quota. Time spent waiting for pacing or `Retry-After` uses no active request permits.
 
 A `Retry-After` from a grouped reader pauses its group. Use `partitions.cooldown: 'partition'` when the provider only rate-limits one partition, such as an individual mailbox. That reader still uses the provider group's shared concurrency and pacing settings. An ungrouped partition pauses only its own requests. The pipeline-wide cooldown still applies to unpartitioned readers and pauses all requests in that pipeline.
 
@@ -77,10 +77,11 @@ A `Retry-After` from a grouped reader pauses its group. Use `partitions.cooldown
 
 Only transient failures are retried: network error codes, including those in an error's `cause` chain, timeouts, and `HttpError` 408/425/429/5xx. Any other failure fails the stream once, wherever it is thrown: a malformed payload, a `ZodError`, a missing credential, an invalid checkpoint, or a bug. No special error type is needed.
 
-Only requests are retried:
+Each operation has its own retry boundary.
 
 | Where | Retried |
 |---|---|
+| `Sync.json`, `Sync.requestEffect`, `Sync.request` and `Sync.fetch` | Only that operation with `replay: 'safe'`. The page loop and publication are outside the retry. |
 | `context.fetch`, `context.attempt`, and each `paginate` page | That request, up to 5 times with exponential backoff |
 | Destination inserts | A fixed budget of 3 attempts |
 | Journal writes | A fixed budget of 4 attempts |

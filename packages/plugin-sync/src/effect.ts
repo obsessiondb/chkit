@@ -2,6 +2,8 @@ import type { Query, QueryCallOptions, QueryClient as CoreQueryClient, QueryDefi
 import { Context, Effect, Schema, type Layer, type Scope } from 'effect'
 import type { z } from 'zod'
 
+import { json } from './effect-json.js'
+import { forEachPage } from './effect-pagination.js'
 import { effectReader, type EffectPartitionReadContext, type EffectReadContext } from './effect-reader.js'
 import { fetchRequest, request, requestEffect, Requests } from './effect-request.js'
 import { openEffectServices, type EffectPipelineServices } from './effect-services.js'
@@ -40,10 +42,17 @@ interface FullEffectPartitionedStreamInput<A extends Row, K extends string, E, R
 
 export const { defineStream, definePartitionedStream } = makeAuthor<never>()
 
-export function definePipeline<R, E>(input: Omit<PipelineInput, 'streams'> & {
+type SharedPipelineInput<R, E> = Omit<PipelineInput, 'streams'> & {
   layer: Layer.Layer<R, E>
   streams: (author: ReturnType<typeof makeAuthor<NoInfer<R>>>) => readonly AnyStreamDefinition[]
-}): PipelineDefinition {
+}
+
+type PlainPipelineInput = PipelineInput & { layer?: never }
+
+export function definePipeline(input: PlainPipelineInput): PipelineDefinition
+export function definePipeline<R, E>(input: SharedPipelineInput<R, E>): PipelineDefinition
+export function definePipeline<R, E>(input: PlainPipelineInput | SharedPipelineInput<R, E>): PipelineDefinition {
+  if (input.layer === undefined) return legacyDefinePipeline(input)
   const { layer, streams, ...options } = input
   const owner = Symbol(input.id)
   return {
@@ -139,6 +148,10 @@ export function query<S extends z.ZodRawShape, A>(definition: Callable<S, A>, ..
   })
 }
 
-export const Sync = { defineStream, definePartitionedStream, definePipeline, cursorState, request, requestEffect, fetch: fetchRequest, query, QueryClient, classifyFailure }
+export { json, forEachPage }
+export { JsonShapeError } from './effect-json.js'
+export { PaginationError } from './effect-pagination.js'
+
+export const Sync = { defineStream, definePartitionedStream, definePipeline, cursorState, forEachPage, json, request, requestEffect, fetch: fetchRequest, query, QueryClient, classifyFailure }
 
 export type { EffectPartitionReadContext, EffectReadContext, FailureClass, PartitionKeys, RequestOptions }
