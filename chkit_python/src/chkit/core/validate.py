@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterable
 from typing import Final
 
-from chkit.core.canonical import definition_key
+from chkit.core.canonical import canonical_setting_key, definition_key
 from chkit.core.codec_rules import column_codec_problem
 from chkit.core.column_default import (
     LEGACY_EXPRESSION_PREFIX,
@@ -546,24 +546,46 @@ def _unquote(name: str) -> str:
     return name[1:-1] if len(name) > 1 and name[0] == name[-1] and name[0] in "`\"" else name
 
 
-def validate_setting_keys(
-    definition: SchemaDefinition, keys: Iterable[str]
+def _validate_setting_keys(
+    definition: SchemaDefinition, *, snapshot: bool = False
 ) -> list[ValidationIssue]:
+    if definition.kind == "view":
+        return []
+    if definition.kind == "materialized_view":
+        settings = definition.refresh.settings if definition.refresh else None
+    else:
+        settings = definition.settings
     issues: list[ValidationIssue] = []
-    for key in keys:
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
-            _push(
-                issues,
-                definition,
-                "invalid_setting_key",
-                f'{definition_key(definition)} has invalid settings key "{key}". '
-                "A settings key must be a plain setting name.",
+    seen: dict[str, str] = {}
+    source = "In the previous snapshot, " if snapshot else ""
+    fix = (
+        " Fix the key in snapshot.json (default chkit/meta/snapshot.json) and run generate again."
+        if snapshot else ""
+    )
+    for key in settings or {}:
+        name = canonical_setting_key(key)
+        if not name:
+            message = (
+                f'has invalid settings key "{key}". A settings key must be a plain setting name.'
             )
+        elif name in seen:
+            message = f'has conflicting settings keys "{seen[name]}" and "{key}".'
+        else:
+            seen[name] = key
+            continue
+        _push(
+            issues, definition, "invalid_setting_key",
+            f"{source}{definition_key(definition)} {message}{fix}",
+        )
     return issues
 
 
+def assert_snapshot_setting_keys(definition: SchemaDefinition) -> None:
+    if issues := _validate_setting_keys(definition, snapshot=True):
+        raise ChxValidationError(issues)
+
+
 def _validate_table(definition: TableDefinition, issues: list[ValidationIssue]) -> None:
-    issues.extend(validate_setting_keys(definition, definition.settings or {}))
     kafka = is_kafka_engine(definition.engine)
     _validate_kafka_table(definition, issues)
     _validate_sort_order_support(definition, issues)
@@ -694,7 +716,6 @@ def _validate_materialized_view(
     if refresh is None:
         return
 
-    issues.extend(validate_setting_keys(definition, refresh.settings or {}))
     has_every = refresh.every is not None and len(refresh.every) > 0
     has_after = refresh.after is not None and len(refresh.after) > 0
     if not has_every and not has_after:
@@ -738,7 +759,6 @@ def _validate_materialized_view(
 def _validate_dictionary(  # noqa: PLR0912
     definition: DictionaryDefinition, issues: list[ValidationIssue]
 ) -> None:
-    issues.extend(validate_setting_keys(definition, definition.settings or {}))
     attribute_seen: set[str] = set()
     attribute_set: set[str] = set()
     for attribute in definition.attributes:
@@ -900,6 +920,7 @@ def validate_definitions(definitions: Iterable[SchemaDefinition]) -> list[Valida
         object_keys.add(key)
 
         _validate_identifiers(definition, issues)
+        issues.extend(_validate_setting_keys(definition))
         if isinstance(definition, (ViewDefinition, MaterializedViewDefinition)):
             _validate_view_security(definition, issues)
         if isinstance(definition, TableDefinition):

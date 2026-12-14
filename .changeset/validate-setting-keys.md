@@ -2,4 +2,4 @@
 "chkit": patch
 ---
 
-`generate` now rejects any settings key that isn’t a plain setting name. Previously, it wrote the key into the SQL as given.
+`generate` accepts plain or dotted setting names and reads a quoted name as its unquoted equivalent. It rejects other settings keys before writing SQL.

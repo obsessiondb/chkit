@@ -75,6 +75,7 @@ from chkit.core.table_settings import (
     readonly_settings_layout_sql,
     render_setting_value,
 )
+from chkit.core.validate import assert_snapshot_setting_keys
 
 CutoverCopyMode: TypeAlias = Literal["migration", "backfill"]
 CutoverOldTableMode: TypeAlias = Literal["keep", "drop"]
@@ -267,6 +268,8 @@ def plan_cutover(
     copied = [column for column in old_canonical.columns if column.name in declared_columns]
     columns = [name for column in copied for name, _ in _column_leaves(column)]
     snapshot_from_schema = _snapshot_from_definition(old_canonical)
+    if snapshot_from_schema:
+        assert_snapshot_setting_keys(old_canonical)
     sql = _create_cutover_sql(
         database=request.database,
         table=request.table,

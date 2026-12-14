@@ -1,4 +1,5 @@
 import { canonicalizeDefinition, definitionKey } from './canonical.js'
+import { assertSnapshotSettingKeys } from './validate.js'
 import { engineName } from './engine.js'
 import { renderQualifiedName } from './identifier.js'
 import { isKafkaEngine } from './kafka.js'
@@ -213,6 +214,7 @@ export function planCutover(input: {
   const copied = oldDef.columns.filter((column) => declaredColumns.includes(column.name))
   const columns = copied.flatMap((column) => columnLeaves(column).map((leaf) => leaf.name))
   const snapshotFromSchema = snapshotFromDefinition(oldDef)
+  if (snapshotFromSchema) assertSnapshotSettingKeys(oldDef)
   const sql = createCutoverSql({
     database: request.database,
     table: request.table,

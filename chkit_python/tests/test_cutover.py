@@ -718,8 +718,9 @@ def test_checks_version_when_new_definition_sets_flatten_nested(value: int) -> N
     assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
 
 
-def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema() -> None:
-    settings = {"flatten_nested": 0}
+@pytest.mark.parametrize("key", ["flatten_nested", "`flatten_nested`"])
+def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema(key: str) -> None:
+    settings = {key: 0}
     local = plan(old_def=events(settings=settings))
     assert "flatten_nested_version" not in local.operations[0].sql
 
@@ -732,6 +733,8 @@ def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema(
     start = cutover.operations[0].sql
     assert "AS flatten_nested_version" in start
     assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
+    snapshot = next(op for op in cutover.operations if op.key.endswith("_snapshot"))
+    assert "flatten_nested = 0" in snapshot.sql
 
 
 def test_uses_nested_message_when_snapshot_has_nested_and_new_definition_sets_setting() -> None:

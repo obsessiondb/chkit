@@ -47,7 +47,7 @@ import { constraintKind } from './constraint.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
-import { assertValidDefinitions, validateSettingKeys } from './validate.js'
+import { assertSnapshotSettingKeys, assertValidDefinitions } from './validate.js'
 import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError } from './model.js'
 import { isDistributedEngine } from './engine.js'
@@ -618,9 +618,6 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
   const settingDiff = diffSettings(oldDef.settings ?? {}, newDef.settings ?? {})
   for (const change of settingDiff.changes) {
     if (change.kind === 'reset') {
-      // RESET takes its key from the snapshot, outside the new schema's validation.
-      const issues = validateSettingKeys(oldDef, [change.key])
-      if (issues.length) throw new ChxValidationError(issues)
       ops.push( {
         type: 'alter_table_reset_setting',
         key: `table:${newDef.database}.${newDef.name}:setting:${change.key}`,
@@ -668,6 +665,7 @@ export function planDiff(
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
   const newCanonical = canonicalizeDefinitions(newDefinitions, options)
   assertValidDefinitions(newCanonical)
+  oldCanonical.forEach(assertSnapshotSettingKeys)
   const oldMap = createMap(oldCanonical)
   const newMap = createMap(newCanonical)
   const operations: MigrationOperation[] = []

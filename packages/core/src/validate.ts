@@ -1,7 +1,7 @@
 import { constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
-import { definitionKey } from './canonical.js'
+import { canonicalSettingKey, definitionKey } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
   LEGACY_EXPRESSION_PREFIX,
@@ -234,19 +234,34 @@ function suggestedExpression(value: string): { expression: string; rendered: str
   return { expression, rendered }
 }
 
-export function validateSettingKeys(def: SchemaDefinition, keys: string[]): ValidationIssue[] {
+function validateSettingKeys(def: SchemaDefinition, snapshot = false): ValidationIssue[] {
+  if (def.kind === 'view') return []
+  const settings = def.kind === 'materialized_view' ? def.refresh?.settings : def.settings
   const issues: ValidationIssue[] = []
-  for (const key of keys) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+  const seen = new Map<string, string>()
+  const source = snapshot ? 'In the previous snapshot, ' : ''
+  const fix = snapshot ? ' Fix the key in snapshot.json (default chkit/meta/snapshot.json) and run generate again.' : ''
+  for (const key of Object.keys(settings ?? {})) {
+    const name = canonicalSettingKey(key)
+    if (!name) {
       pushValidationIssue(issues, def, 'invalid_setting_key',
-        `${definitionKey(def)} has invalid settings key "${key}". A settings key must be a plain setting name.`)
+        `${source}${definitionKey(def)} has invalid settings key "${key}". A settings key must be a plain setting name.${fix}`)
+    } else if (seen.has(name)) {
+      pushValidationIssue(issues, def, 'invalid_setting_key',
+        `${source}${definitionKey(def)} has conflicting settings keys "${seen.get(name)}" and "${key}".${fix}`)
+    } else {
+      seen.set(name, key)
     }
   }
   return issues
 }
 
+export function assertSnapshotSettingKeys(def: SchemaDefinition): void {
+  const issues = validateSettingKeys(def, true)
+  if (issues.length) throw new ValidationError(issues)
+}
+
 function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]): void {
-  issues.push(...validateSettingKeys(def, Object.keys(def.settings ?? {})))
   const kafka = isKafkaEngine(def.engine)
   if (kafka) {
     for (const field of ['primaryKey', 'orderBy', 'uniqueKey', 'partitionBy', 'ttl', 'indexes', 'projections', 'constraints'] as const) {
@@ -560,7 +575,6 @@ function validateMaterializedViewDefinition(
 ): void {
   const { refresh } = def
   if (!refresh) return
-  issues.push(...validateSettingKeys(def, Object.keys(refresh.settings ?? {})))
 
   const hasEvery = refresh.every !== undefined && refresh.every.length > 0
   const hasAfter = refresh.after !== undefined && refresh.after.length > 0
@@ -596,7 +610,6 @@ function validateMaterializedViewDefinition(
 }
 
 function validateDictionaryDefinition(def: DictionaryDefinition, issues: ValidationIssue[]): void {
-  issues.push(...validateSettingKeys(def, Object.keys(def.settings ?? {})))
   const attributeSeen = new Set<string>()
   const attributeSet = new Set<string>()
   for (const attribute of def.attributes) {
@@ -764,6 +777,7 @@ export function validateDefinitions(definitions: SchemaDefinition[]): Validation
     objectKeys.add(key)
 
     validateIdentifiers(def, issues)
+    issues.push(...validateSettingKeys(def))
     if (def.kind === 'view' || def.kind === 'materialized_view') {
       validateViewSecurity(def, issues)
     }

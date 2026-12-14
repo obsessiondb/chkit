@@ -19,6 +19,7 @@ import { withDefaultIndexGranularity, withoutAutoMinmaxIndexes } from './table-s
 import { canonicalizeTextIndex } from './text-index.js'
 import { normalizeEngine, normalizeSQLFragment } from './sql-normalizer.js'
 import { canonicalizeVectorIndex } from './vector-index.js'
+import { identifierName, tokenizeSQL } from './sql-lexer.js'
 import { compareCodePoints } from './order.js'
 
 export interface CanonicalizeOptions {
@@ -83,13 +84,38 @@ function normalizeOptionalClause(value: string | undefined): string | undefined 
   return normalizeSQLFragment(value) || undefined
 }
 
+const settingName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
+
+export function canonicalSettingKey(key: string): string | undefined {
+  if (settingName.test(key)) return key
+  // The lexer treats curly quotes as punctuation. Decode their contents as a quoted name.
+  const sql = key.startsWith('“') && key.endsWith('”') ? `\`${key.slice(1, -1)}\`` : key
+  const tokens = tokenizeSQL(sql)
+  const token = tokens[0]
+  if (tokens.length !== 1 || token?.kind !== 'quoted_identifier') return undefined
+  const name = identifierName(token)
+  return name && settingName.test(name) ? name : undefined
+}
+
+function canonicalSettings<T>(
+  settings: Record<string, T> | undefined,
+  applyDefaults?: (values: Record<string, T> | undefined) => Record<string, T> | undefined
+): Record<string, T> | undefined {
+  let values = settings
+  if (settings) {
+    const entries = Object.entries(settings)
+    values = Object.fromEntries(entries.map(([key, value]) => [canonicalSettingKey(key) ?? key, value]))
+    // Keep both spellings for validation. Defaults could introduce a spurious third key.
+    if (Object.keys(values).length !== entries.length) return settings
+  }
+  if (applyDefaults) values = applyDefaults(values)
+  return values && Object.fromEntries(Object.entries(values).sort(([a], [b]) => compareCodePoints(a, b)))
+}
+
 function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): TableDefinition {
-  const declaredSettings = withDefaultIndexGranularity(def.engine, def.settings, options.indexGranularity)
-  const settings = declaredSettings
-    ? Object.fromEntries(
-        Object.entries(declaredSettings).sort(([a], [b]) => compareCodePoints(a, b))
-      )
-    : undefined
+  const settings = canonicalSettings(def.settings, (values) =>
+    withDefaultIndexGranularity(def.engine, values, options.indexGranularity)
+  )
 
   const declaredIndexes = withoutAutoMinmaxIndexes(def.indexes, settings)
   const indexes = declaredIndexes ? sortByName(declaredIndexes).map(canonicalizeIndex) : undefined
@@ -167,11 +193,7 @@ function canonicalizeRefresh(
         })
     : undefined
 
-  const settings = refresh.settings
-    ? Object.fromEntries(
-        Object.entries(refresh.settings).sort(([a], [b]) => compareCodePoints(a, b))
-      )
-    : undefined
+  const settings = canonicalSettings(refresh.settings)
 
   const canonical: MaterializedViewRefresh = {}
   const every = canonicalizeInterval(refresh.every)
@@ -219,9 +241,7 @@ function canonicalizeDictionaryAttribute(attribute: DictionaryAttribute): Dictio
 }
 
 function canonicalizeDictionary(def: DictionaryDefinition): DictionaryDefinition {
-  const settings = def.settings
-    ? Object.fromEntries(Object.entries(def.settings).sort(([a], [b]) => compareCodePoints(a, b)))
-    : undefined
+  const settings = canonicalSettings(def.settings)
 
   return {
     ...def,

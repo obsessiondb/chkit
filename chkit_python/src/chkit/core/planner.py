@@ -69,7 +69,7 @@ from chkit.core.sql_lexer import (
 from chkit.core.sql_normalizer import sql_expression_fingerprint
 from chkit.core.table_settings import readonly_settings_fingerprint
 from chkit.core.text_index import text_index_fingerprint
-from chkit.core.validate import assert_valid_definitions, validate_setting_keys
+from chkit.core.validate import assert_snapshot_setting_keys, assert_valid_definitions
 from chkit.core.view_security import effective_view_security
 
 
@@ -677,9 +677,6 @@ def _diff_tables(  # noqa: PLR0915 — mirrors TS diffTables
     setting_diff = diff_settings(old.settings or {}, new.settings or {})
     for setting_change in setting_diff.changes:
         if setting_change.kind == "reset":
-            # RESET takes its key from the snapshot, outside the new schema's validation.
-            if issues := validate_setting_keys(old, [setting_change.key]):
-                raise ChxValidationError(issues)
             ops.append(
                 MigrationOperation(
                     type="alter_table_reset_setting",
@@ -895,6 +892,8 @@ def plan_diff(
     old_canonical = canonicalize_definitions(old_definitions, index_granularity=index_granularity)
     new_canonical = canonicalize_definitions(new_definitions, index_granularity=index_granularity)
     assert_valid_definitions(new_canonical)
+    for definition in old_canonical:
+        assert_snapshot_setting_keys(definition)
     old_map = _map_by_key(old_canonical)
     new_map = _map_by_key(new_canonical)
     operations: list[MigrationOperation] = []

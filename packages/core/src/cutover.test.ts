@@ -365,8 +365,8 @@ describe('planCutover', () => {
     }
   )
 
-  test('checks explicit flatten_nested on the old definition only for a snapshot from the schema', () => {
-    const settings = { flatten_nested: 0 }
+  test.each(['flatten_nested', '`flatten_nested`'])('renders old %s only for a snapshot from the schema', (key) => {
+    const settings = { [key]: 0 }
     const local = plan({ oldDef: { ...OLD, settings } })
     expect(local.operations[0]?.sql).not.toContain('flatten_nested_version')
 
@@ -374,6 +374,7 @@ describe('planCutover', () => {
     const { operations } = plan({ oldDef: { ...OLD, engine, settings }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } })
     expect(operations[0]?.sql).toContain('AS flatten_nested_version')
     expect(operations[0]?.sql).toContain(explicitFlattenNestedGuard)
+    expect(operations.find(op => op.key.endsWith('_snapshot'))?.sql).toContain('flatten_nested = 0')
   })
 
   test('uses the Nested message when the snapshot has Nested and the new definition sets flatten_nested', () => {
