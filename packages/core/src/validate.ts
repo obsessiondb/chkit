@@ -1,7 +1,7 @@
 import { constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
-import { canonicalSettingKey, definitionKey } from './canonical.js'
+import { definitionKey } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
   LEGACY_EXPRESSION_PREFIX,
@@ -21,7 +21,7 @@ import { isIndexProjection, normalizeProjectionIndex } from './projection.js'
 import { stripWrappingParens } from './sql-scan.js'
 import { engineName, supportsSortOrder } from './engine.js'
 import { isKafkaEngine } from './kafka.js'
-import { type SQLToken, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
+import { type SQLToken, identifierName, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
 import { normalizeSQLFragment } from './sql-normalizer.js'
 import { textSQLTokens } from './text-index-sql.js'
 import type {
@@ -234,30 +234,33 @@ function suggestedExpression(value: string): { expression: string; rendered: str
   return { expression, rendered }
 }
 
-function validateSettingKeys(def: SchemaDefinition, snapshot = false): ValidationIssue[] {
+const settingName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
+
+function quotedSettingName(key: string): string | undefined {
+  if (key.startsWith('“') && key.endsWith('”')) return key.slice(1, -1)
+  const tokens = tokenizeSQL(key)
+  const token = tokens[0]
+  return tokens.length === 1 && token?.kind === 'quoted_identifier' ? identifierName(token) : undefined
+}
+
+function validateSettingKeys(def: SchemaDefinition, snapshotPath?: string): ValidationIssue[] {
   if (def.kind === 'view') return []
   const settings = def.kind === 'materialized_view' ? def.refresh?.settings : def.settings
   const issues: ValidationIssue[] = []
-  const seen = new Map<string, string>()
-  const source = snapshot ? 'In the previous snapshot, ' : ''
-  const fix = snapshot ? ' Fix the key in snapshot.json (default chkit/meta/snapshot.json) and run generate again.' : ''
   for (const key of Object.keys(settings ?? {})) {
-    const name = canonicalSettingKey(key)
-    if (!name) {
-      pushValidationIssue(issues, def, 'invalid_setting_key',
-        `${source}${definitionKey(def)} has invalid settings key "${key}". A settings key must be a plain setting name.${fix}`)
-    } else if (seen.has(name)) {
-      pushValidationIssue(issues, def, 'invalid_setting_key',
-        `${source}${definitionKey(def)} has conflicting settings keys "${seen.get(name)}" and "${key}".${fix}`)
-    } else {
-      seen.set(name, key)
-    }
+    if (settingName.test(key)) continue
+    const name = quotedSettingName(key)
+    const hint = name && settingName.test(name) ? `Write it as ${name}.` : 'Use a plain or dotted setting name.'
+    const source = snapshotPath ? 'In the previous snapshot, ' : ''
+    const fix = snapshotPath ? ` Fix it in ${snapshotPath} and run generate again.` : ''
+    pushValidationIssue(issues, def, 'invalid_setting_key',
+      `${source}${definitionKey(def)} has invalid settings key "${key}". ${hint}${fix}`)
   }
   return issues
 }
 
-export function assertSnapshotSettingKeys(def: SchemaDefinition): void {
-  const issues = validateSettingKeys(def, true)
+export function assertSnapshotSettingKeys(def: SchemaDefinition, path = 'chkit/meta/snapshot.json'): void {
+  const issues = validateSettingKeys(def, path)
   if (issues.length) throw new ValidationError(issues)
 }
 

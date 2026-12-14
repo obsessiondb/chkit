@@ -718,9 +718,19 @@ def test_checks_version_when_new_definition_sets_flatten_nested(value: int) -> N
     assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
 
 
-@pytest.mark.parametrize("key", ["flatten_nested", "`flatten_nested`"])
-def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema(key: str) -> None:
-    settings = {key: 0}
+@pytest.mark.parametrize("engine", ["MergeTree", "ReplicatedMergeTree"])
+def test_checks_old_keys_before_comparing_layouts(engine: str) -> None:
+    with pytest.raises(ChxValidationError) as error:
+        plan(old_def=events(engine=engine, settings={"`flatten_nested`": 0}), new_def=events(engine=engine))
+    assert error.value.issues[0].code == "invalid_setting_key"
+    assert error.value.issues[0].message == (
+        'In the previous snapshot, table:app.events has invalid settings key "`flatten_nested`". '
+        "Write it as flatten_nested. Fix it in chkit/meta/snapshot.json and run generate again."
+    )
+
+
+def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema() -> None:
+    settings = {"flatten_nested": 0}
     local = plan(old_def=events(settings=settings))
     assert "flatten_nested_version" not in local.operations[0].sql
 
@@ -762,6 +772,11 @@ def test_refuses_explicit_flatten_nested_on_either_definition(key: str, value: i
         (events(["id"], columns=nested, settings=settings), NEW),
         (OLD, events(["user_id", "id"], columns=nested, settings=settings)),
     ):
+        if old is not OLD and key != "flatten_nested":
+            with pytest.raises(ChxValidationError) as error:
+                plan(old_def=old, new_def=new)
+            assert error.value.issues[0].code == "invalid_setting_key"
+            continue
         assert messages(old_def=old, new_def=new) == [
             "Cannot cut over app.events: settings.flatten_nested is set on a table with Nested "
             "columns: the cutover creates its tables with flatten_nested = 1."

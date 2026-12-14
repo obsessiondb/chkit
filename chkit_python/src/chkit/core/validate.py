@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterable
 from typing import Final
 
-from chkit.core.canonical import canonical_setting_key, definition_key
+from chkit.core.canonical import definition_key
 from chkit.core.codec_rules import column_codec_problem
 from chkit.core.column_default import (
     LEGACY_EXPRESSION_PREFIX,
@@ -49,6 +49,7 @@ from chkit.core.model import (
 from chkit.core.projection import is_index_projection, normalize_projection_index
 from chkit.core.sql_lexer import (
     SQLToken,
+    identifier_name,
     js_regex,
     js_trim,
     string_literal_value,
@@ -546,8 +547,20 @@ def _unquote(name: str) -> str:
     return name[1:-1] if len(name) > 1 and name[0] == name[-1] and name[0] in "`\"" else name
 
 
+_SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def _quoted_setting_name(key: str) -> str | None:
+    if key.startswith("“") and key.endswith("”"):
+        return key[1:-1]
+    tokens = tokenize_sql(key)
+    if len(tokens) == 1 and tokens[0].kind == "quoted_identifier":
+        return identifier_name(tokens[0])
+    return None
+
+
 def _validate_setting_keys(
-    definition: SchemaDefinition, *, snapshot: bool = False
+    definition: SchemaDefinition, snapshot_path: str | None = None
 ) -> list[ValidationIssue]:
     if definition.kind == "view":
         return []
@@ -556,32 +569,27 @@ def _validate_setting_keys(
     else:
         settings = definition.settings
     issues: list[ValidationIssue] = []
-    seen: dict[str, str] = {}
-    source = "In the previous snapshot, " if snapshot else ""
-    fix = (
-        " Fix the key in snapshot.json (default chkit/meta/snapshot.json) and run generate again."
-        if snapshot else ""
-    )
     for key in settings or {}:
-        name = canonical_setting_key(key)
-        if not name:
-            message = (
-                f'has invalid settings key "{key}". A settings key must be a plain setting name.'
-            )
-        elif name in seen:
-            message = f'has conflicting settings keys "{seen[name]}" and "{key}".'
-        else:
-            seen[name] = key
+        if _SETTING_NAME.fullmatch(key):
             continue
+        name = _quoted_setting_name(key)
+        hint = (
+            f"Write it as {name}." if name and _SETTING_NAME.fullmatch(name)
+            else "Use a plain or dotted setting name."
+        )
+        source = "In the previous snapshot, " if snapshot_path else ""
+        fix = f" Fix it in {snapshot_path} and run generate again." if snapshot_path else ""
         _push(
             issues, definition, "invalid_setting_key",
-            f"{source}{definition_key(definition)} {message}{fix}",
+            f'{source}{definition_key(definition)} has invalid settings key "{key}". {hint}{fix}',
         )
     return issues
 
 
-def assert_snapshot_setting_keys(definition: SchemaDefinition) -> None:
-    if issues := _validate_setting_keys(definition, snapshot=True):
+def assert_snapshot_setting_keys(
+    definition: SchemaDefinition, path: str = "chkit/meta/snapshot.json"
+) -> None:
+    if issues := _validate_setting_keys(definition, path):
         raise ChxValidationError(issues)
 
 

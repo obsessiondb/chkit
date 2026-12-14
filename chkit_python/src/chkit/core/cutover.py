@@ -253,6 +253,7 @@ def plan_cutover(
     """
     index_granularity = options.index_granularity or DEFAULT_INDEX_GRANULARITY
     # Canonical: a MergeTree table has its index_granularity filled in.
+    assert_snapshot_setting_keys(old_def)
     old_canonical = _canonical_table(old_def, index_granularity)
     new_canonical = _canonical_table(new_def, index_granularity)
     names = cutover_names(request.table, options.stamp)
@@ -268,8 +269,6 @@ def plan_cutover(
     copied = [column for column in old_canonical.columns if column.name in declared_columns]
     columns = [name for column in copied for name, _ in _column_leaves(column)]
     snapshot_from_schema = _snapshot_from_definition(old_canonical)
-    if snapshot_from_schema:
-        assert_snapshot_setting_keys(old_canonical)
     sql = _create_cutover_sql(
         database=request.database,
         table=request.table,

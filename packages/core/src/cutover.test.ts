@@ -365,8 +365,15 @@ describe('planCutover', () => {
     }
   )
 
-  test.each(['flatten_nested', '`flatten_nested`'])('renders old %s only for a snapshot from the schema', (key) => {
-    const settings = { [key]: 0 }
+  test.each(['MergeTree', 'ReplicatedMergeTree'])('checks old keys before comparing %s layouts', (engine) => {
+    const oldDef = { ...OLD, engine, settings: { '`flatten_nested`': 0 } }
+    expect(messages(() => plan({ oldDef, newDef: { ...OLD, engine } }))).toEqual([
+      'In the previous snapshot, table:app.events has invalid settings key "`flatten_nested`". Write it as flatten_nested. Fix it in chkit/meta/snapshot.json and run generate again.',
+    ])
+  })
+
+  test('checks explicit flatten_nested on the old definition only for a snapshot from the schema', () => {
+    const settings = { flatten_nested: 0 }
     const local = plan({ oldDef: { ...OLD, settings } })
     expect(local.operations[0]?.sql).not.toContain('flatten_nested_version')
 
@@ -393,6 +400,10 @@ describe('planCutover', () => {
     const nested = [...columns, { name: 'n', type: 'Nested(x UInt64)' }]
     const settings = { [key]: value }
     for (const input of [{ oldDef: { ...OLD, columns: nested, settings } }, { newDef: { ...NEW, columns: nested, settings } }]) {
+      if ('oldDef' in input && key !== 'flatten_nested') {
+        expect(messages(() => plan(input))[0]).toContain('In the previous snapshot')
+        continue
+      }
       expect(messages(() => plan(input))).toEqual([
         'Cannot cut over app.events: settings.flatten_nested is set on a table with Nested columns: the cutover creates its tables with flatten_nested = 1.',
       ])

@@ -662,10 +662,10 @@ export function planDiff(
   newDefinitions: SchemaDefinition[],
   options: CanonicalizeOptions = {}
 ): MigrationPlan {
+  for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
   const newCanonical = canonicalizeDefinitions(newDefinitions, options)
   assertValidDefinitions(newCanonical)
-  oldCanonical.forEach(assertSnapshotSettingKeys)
   const oldMap = createMap(oldCanonical)
   const newMap = createMap(newCanonical)
   const operations: MigrationOperation[] = []

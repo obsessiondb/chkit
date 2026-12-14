@@ -7,6 +7,30 @@ import { INIT_SCHEMA_TEMPLATE } from '../commands/init.js'
 import { CORE_ENTRY, createFixture, renderScopedSchema, runCli, sortedKeys } from './testkit.test'
 
 describe('@chkit/cli generate e2e', () => {
+  test.each(['renamed', 'retained'])('reports a %s table by its snapshot name', async (mode) => {
+    const fixture = await createFixture()
+    try {
+      const args = ['generate', '--config', fixture.configPath, '--json']
+      expect(runCli(args).exitCode).toBe(0)
+      const path = join(fixture.metaDir, 'snapshot.json')
+      const snapshot = JSON.parse(await readFile(path, 'utf8'))
+      const old = snapshot.definitions[0]
+      old.name = 'users_old'
+      old.settings = { '`region`': 1 }
+      if (mode === 'retained') old.retainedBy = { cutover: 'app.users' }
+      else args.push('--rename-table', 'app.users_old=app.users')
+      await writeFile(path, JSON.stringify(snapshot))
+      const result = runCli(args)
+      expect(result.exitCode).toBe(1)
+      expect(JSON.parse(result.stdout).issues).toEqual([expect.objectContaining({
+        code: 'invalid_setting_key',
+        message: `In the previous snapshot, table:app.users_old has invalid settings key "\`region\`". Write it as region. Fix it in ${path} and run generate again.`,
+      })])
+    } finally {
+      await rm(fixture.dir, { recursive: true, force: true })
+    }
+  })
+
   test('generate --dryrun --json emits operation plan payload', async () => {
     const fixture = await createFixture()
     try {

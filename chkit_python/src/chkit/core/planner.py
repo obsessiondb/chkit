@@ -889,11 +889,11 @@ def plan_diff(
     *,
     index_granularity: int | None = None,
 ) -> MigrationPlan:
+    for definition in old_definitions:
+        assert_snapshot_setting_keys(definition)
     old_canonical = canonicalize_definitions(old_definitions, index_granularity=index_granularity)
     new_canonical = canonicalize_definitions(new_definitions, index_granularity=index_granularity)
     assert_valid_definitions(new_canonical)
-    for definition in old_canonical:
-        assert_snapshot_setting_keys(definition)
     old_map = _map_by_key(old_canonical)
     new_map = _map_by_key(new_canonical)
     operations: list[MigrationOperation] = []

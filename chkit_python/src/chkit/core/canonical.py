@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from operator import attrgetter
 from typing import Final, TypeVar
 
@@ -28,7 +28,7 @@ from chkit.core.model import (
     ViewDefinition,
 )
 from chkit.core.projection import canonicalize_projection
-from chkit.core.sql_lexer import JS_WHITESPACE_RUN, identifier_name, js_trim, tokenize_sql
+from chkit.core.sql_lexer import JS_WHITESPACE_RUN, js_trim
 from chkit.core.sql_normalizer import normalize_engine, normalize_sql_fragment
 from chkit.core.table_settings import (
     DEFAULT_INDEX_GRANULARITY,
@@ -97,34 +97,12 @@ def _canonicalize_index(index: SkipIndexDefinition) -> SkipIndexDefinition:
     return index.model_copy(update={"expression": normalize_sql_fragment(index.expression)})
 
 
-_SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
-
-
-def canonical_setting_key(key: str) -> str | None:
-    if _SETTING_NAME.fullmatch(key):
-        return key
-    # The lexer treats curly quotes as punctuation. Decode them as a quoted name.
-    sql = f"`{key[1:-1]}`" if key.startswith("“") and key.endswith("”") else key
-    tokens = tokenize_sql(sql)
-    if len(tokens) != 1 or tokens[0].kind != "quoted_identifier":
+def _sorted_settings(
+    settings: dict[str, str | int | float | bool] | None,
+) -> dict[str, str | int | float | bool] | None:
+    if settings is None:
         return None
-    name = identifier_name(tokens[0])
-    return name if name and _SETTING_NAME.fullmatch(name) else None
-
-
-def _canonical_settings(
-    settings: dict[str, _T] | None,
-    apply_defaults: Callable[[dict[str, _T] | None], dict[str, _T] | None] | None = None,
-) -> dict[str, _T] | None:
-    values = settings
-    if settings is not None:
-        values = {canonical_setting_key(k) or k: v for k, v in settings.items()}
-        # Keep both spellings for validation. Defaults could introduce a spurious third key.
-        if len(values) != len(settings):
-            return settings
-    if apply_defaults:
-        values = apply_defaults(values)
-    return dict(sorted(values.items())) if values is not None else None
+    return {k: settings[k] for k in sorted(settings.keys())}
 
 
 def _normalize_optional_clause(value: str | None) -> str | None:
@@ -138,11 +116,10 @@ def _normalize_optional_clause(value: str | None) -> str | None:
 def _canonicalize_table(
     definition: TableDefinition, index_granularity: int | None
 ) -> TableDefinition:
-    settings = _canonical_settings(
-        definition.settings,
-        lambda values: with_default_index_granularity(
+    settings = _sorted_settings(
+        with_default_index_granularity(
             definition.engine,
-            values,
+            definition.settings,
             DEFAULT_INDEX_GRANULARITY if index_granularity is None else index_granularity,
         )
     )
@@ -246,7 +223,9 @@ def _canonicalize_refresh(
             key=lambda ref: f"{ref.database}.{ref.name}",
         )
 
-    settings = _canonical_settings(refresh.settings)
+    settings: dict[str, str | int | float] | None = None
+    if refresh.settings is not None:
+        settings = {k: refresh.settings[k] for k in sorted(refresh.settings.keys())}
 
     every = _canonicalize_interval(refresh.every)
     after = _canonicalize_interval(refresh.after)
@@ -310,7 +289,11 @@ def _canonicalize_dictionary_attribute(
 
 
 def _canonicalize_dictionary(definition: DictionaryDefinition) -> DictionaryDefinition:
-    settings = _canonical_settings(definition.settings) or None
+    settings: dict[str, str | int | float] | None = None
+    if definition.settings is not None:
+        settings = {k: definition.settings[k] for k in sorted(definition.settings)}
+        if len(settings) == 0:
+            settings = None
 
     renamed_from: TableRenamedFrom | None = None
     if definition.renamed_from is not None:
