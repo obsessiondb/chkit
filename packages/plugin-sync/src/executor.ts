@@ -9,7 +9,7 @@ import { z } from 'zod'
 
 import { abortable } from './abortable.js'
 import { ingestionColumns, moveUnknownFields, REST_COLUMN, toJsonRow } from './destination.js'
-import { BudgetExhausted, classifyFailure, describeError } from './errors.js'
+import { BudgetExhausted, classifyFailure, describeError, RequestError, runtimeFailure } from './errors.js'
 import { canonicalJson, digest, emptyCheckpoint } from './journal.js'
 import { simpleLoader } from './loader.js'
 import { createMessageLogger, isolateLogger } from './logger.js'
@@ -21,7 +21,7 @@ import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader
 import { READER_SHUTDOWN_GRACE_MS, shutdownReader } from './reader-lifecycle.js'
 import { assertUniqueRequestGroups, type SelectedStream } from './registry.js'
 import { createRequestQueue, type RequestScheduler } from './request-queue.js'
-import { createSourceServices } from './source-context.js'
+import { createSourceServices, RequestRejected } from './source-context.js'
 import type {
   AnyStreamDefinition,
   CheckpointEnvelope,
@@ -459,7 +459,7 @@ async function executeStream(input: {
     ])
     outcome = await readAndLoad({ ...input, workId, attemptNo: 1, state, selection })
   } catch (error) {
-    failure = error
+    failure = runtimeFailure(error)
     if (env.signal.aborted) {
       outcome = env.hostSignal.aborted ? 'cancelled' : 'budget_exhausted'
       // Exhausting the budget is incomplete: committed progress stands.
@@ -539,12 +539,14 @@ async function readAndLoad(input: {
           // p-retry owns the randomized backoff; record only a provider's known not-before time,
           // and none when it lies beyond the range of a Date.
           const retryAt = new Date(env.now().getTime() + (retryAfterMs ?? Number.NaN))
+          const cause = context.error.cause
+          const diagnostic = cause instanceof RequestRejected ? cause.diagnostic ?? RequestError.from(cause.error) : RequestError.from(cause)
           return append(input, 'retry_scheduled', {
             workId: input.workId,
             attemptNo: input.attemptNo,
             retryAt: Number.isNaN(retryAt.getTime()) ? undefined : retryAt,
             errorClass: context.error.classification.kind,
-            detail: { label: options?.label ?? 'source', sourceAttempt: context.attemptNumber, error: context.error.message },
+            detail: { label: options?.label ?? 'source', sourceAttempt: context.attemptNumber, error: diagnostic.message },
           })
         },
       }),

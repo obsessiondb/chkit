@@ -13,9 +13,10 @@ This reader syncs an append-only provider feed. Each page contains `items`, a du
 
 ```ts
 import { rawTable } from '@chkit/core'
-import { definePipeline, HttpError } from '@chkit/plugin-sync'
+import { definePipeline } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
 import { Effect, Schema } from 'effect'
+import { HttpClient, HttpClientResponse } from 'effect/http'
 
 export const tickets = rawTable({ database: 'helpdesk', name: 'tickets' })
 
@@ -38,16 +39,11 @@ export const helpdesk = definePipeline({
     read: ({ state, emit, checkpoint }) => Effect.gen(function* () {
       let offset = state?.offset ?? 0
       while (true) {
-        const page = yield* Sync.request('GET /tickets', {
-          replay: 'safe',
-          classify: (cause) => ({ error: cause, classification: Sync.classifyFailure(cause) }),
-        }, async (signal, fetch) => {
-          const url = new URL('https://helpdesk.example/tickets')
-          url.searchParams.set('offset', String(offset))
-          const response = await fetch(url, { signal })
-          if (!response.ok) throw await HttpError.fromResponse(response)
-          return Schema.decodeUnknownSync(pageSchema)(await response.json())
-        })
+        const page = yield* Sync.requestEffect('tickets.list', { replay: 'safe' },
+          HttpClient.get('https://helpdesk.example/tickets', { urlParams: { offset } }).pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(pageSchema)),
+          ),
+        )
         if (page.items.length === 0 && !page.hasMore) return
         if (page.nextOffset <= offset) return yield* Effect.fail(new Error('Offset did not advance'))
         yield* emit(page.items.map((raw) => ({ id: raw.id, raw })))
@@ -62,14 +58,29 @@ export const helpdesk = definePipeline({
 
 - `emit(rows, { state, id })` submits rows and an optional candidate state. It waits for the consumer to pull again. Normal batching and read-ahead apply. Supply a stable `id` only for an interval whose replay denotes the same logical write.
 - `checkpoint(state)` flushes pending rows and waits for covering sink evidence and a confirmed journal append. When there are no pending rows, it submits a zero-row checkpoint fact behind earlier batches. Journal or sink failure and run cancellation interrupt the waiting reader. Checkpoint calls count toward the source chunk budget.
-- Emit sequentially in each reader. Sync snapshots native rows when it pulls a chunk, after checking its size. Use plain data, including objects, arrays, standard `Date` and `Map` values, and bigints. Object fields use own enumerable string keys, and map keys use strings, numbers, or bigints. Map class instances, accessors, and custom `toJSON` serializers to their stored values before emitting. Sync fails the native stream if a chunk still contains one of these values. For an Effect `Stream` of bounded pages, use `yield* Stream.runForEach(pages, (page) => emit(page.rows))`. Concurrent emissions into one reader are rejected.
+- Emit sequentially in each reader. Sync checks the size and snapshots native rows before submission. Use plain data, including objects, arrays, standard `Date` and `Map` values, and bigints. Object fields use own enumerable string keys, and map keys use strings, numbers, or bigints. Map class instances, accessors, and custom `toJSON` serializers to their stored values before emitting. Sync rejects a chunk that still contains one of these values. For an Effect `Stream` of bounded pages, use `yield* Stream.runForEach(pages, (page) => emit(page.rows))`. Concurrent emissions into one reader are rejected.
 - `Sync.cursorState` decodes committed state and encodes candidates with the supplied Schema. Its encoded representation must be JSON-compatible. Keep the strategy ID, version, and encoded shape stable when moving an existing reader to Effect.
-- `Sync.request` requires a non-secret label, an explicit replay policy and a failure classifier. Use `replay: 'safe'` for operations that can be repeated and `'never'` for operations that must only be attempted once. The callback receives an abort signal and the runtime's bound HTTP transport. `Sync.fetch(url, init, { replay })` applies the usual HTTP response checks for a single request.
+- `emit`, `checkpoint` and `commit` fail with `PublicationError` only before submission. Check `operation` and `reason` (`concurrent`, `invalid_id`, `invalid_state`, `invalid_rows` or `too_many_rows`) to correct local input. The executor owns loader retries and journal confirmation. Sink or journal failure, cancellation and exhausted budgets stop the reader independently of its typed error handlers.
 - To read ClickHouse, pass an existing core query to `Sync.query(definition, params)` and provide `Sync.QueryClient` with `Effect.provideService`. It uses the client's connection pool and the fiber's cancellation signal. Provider retry policy and cooldowns do not apply to ClickHouse queries.
 
 A native reader closes its Effect scope on exit. At normal EOF, scope cleanup must finish within five seconds before Sync flushes the final buffered batch and records success. Cleanup failure or timeout fails the stream. On interruption the reader body unwinds before its enclosing scope releases resources. Body unwind and scope release share one five-second grace. A timeout preserves the original failure, cancellation or budget outcome. If the body is still unwinding at the end of the grace, its scope stays open until it exits.
 
 Using a checkpoint on every page trades batching throughput for finer recovery. To keep normal batching, attach a candidate to `emit` or use the stream strategy's completion state. If an emitted interval needs an ID and a durable barrier, keep the same interval ID and account for the extra zero-row fact when switching reader styles.
+
+### Native requests
+
+Choose `replay: 'safe'` only when repeating the operation cannot cause harm. Use `'never'` for a paid or otherwise non-repeatable call, even when the failure looks transient. Both policies respect provider cooldowns. A later run can still repeat the operation. Use provider idempotency keys for paid calls where available. Supply a static dotted label of up to 64 characters, such as `tickets.list`. Never build it from user data. New requests record `request` for paths, URLs or invalid labels. Keep pagination, publication and checkpoints outside each request.
+
+`Sync.requestEffect(label, options, program)` provides an attempt-local `HttpClient` and `Scope`. Construct generated clients inside the program. Use the supplied client for one send per attempt. Redirects, nested scheduling and second sends are rejected. Disable SDK retries. Global fetch, a separately provided transport or a client built earlier can bypass these guarantees.
+
+- By default the client rejects non-2xx before body decoding. Unhandled `HttpClientError` becomes a redacted `RequestError`. Other typed failures, including schema errors, stay in the program's error channel.
+- Set `status: 'manual'` to decode modeled errors or handle a missing record. The client sees 4xx and 5xx and retains its own error types. Returning success accepts the result. Fail the effect to apply retry policy.
+- Sync observes status and `Retry-After` before decoding. On failure, 429 applies a cooldown when specified, 408, 425 and 5xx are transient, and other statuses including 2xx decode failures do not retry by default. A disconnect or timeout while reading a 2xx body is transient. Invalid JSON or a schema mismatch after a complete read is permanent. To remap a provider quota, supply `classify: (error, facts) => isQuota(error) ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs } : facts.classification`. Defects and interruptions bypass classification.
+- Decode before returning. The permit covers body consumption and scope cleanup. Sync does not clone this response. JSON and text decoders still buffer a full body, so bound page sizes. The transport timeout is 30 seconds. On cancellation the reader has five seconds to unwind before Sync warns. Unfinished cleanup or transport can keep the permit and reader resources occupied beyond that grace.
+
+For Promise SDKs use `Sync.request(label, { replay, mapError }, async (signal, fetch) => ...)`. Sync classifies before calling `mapError(cause)`. Omit it for `RequestError`. The bound fetch rejects unsuccessful statuses unless `status: 'manual'` is set. The existing `classify(cause)` option replaces mapping and classification together and retains raw responses. `Sync.fetch(url, init, { replay })` checks status for a single call. These Promise transports buffer responses so callers can read them after the permit is released.
+
+New request diagnostics omit URLs, headers and bodies. Keep custom errors and logging free of secrets. Explicit Promise classifiers control their own diagnostics, and legacy `HttpError` retains response text in process. Sync records only HTTP status in its failure message.
 
 ## Partitioned readers
 

@@ -4,6 +4,7 @@ import type { FailureClass } from './types.js'
 
 const DIAGNOSTIC_BODY_LIMIT = 2048
 const MAX_CAUSE_DEPTH = 16
+const transportErrors = new WeakSet<object>()
 const TRANSIENT_NETWORK_CODES = new Set([
   'ECONNRESET',
   'ECONNREFUSED',
@@ -75,7 +76,14 @@ export class RequestError extends Error {
     readonly retryAfterMs?: number,
   ) {
     super(status === undefined ? 'Sync request failed.' : `Sync request failed (HTTP ${status}).`)
+    if (status === 401 || status === 403) this.message += ' Check credentials and resource scopes.'
     this.name = 'RequestError'
+  }
+
+  static fromResponse(response: Response): RequestError {
+    const status = response.status
+    const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'))
+    return new RequestError(status < 400 ? { kind: 'permanent' } : classifyStatus({ status, retryAfterMs }), status, retryAfterMs)
   }
 
   static from(cause: unknown): RequestError {
@@ -86,6 +94,18 @@ export class RequestError extends Error {
     }
     return new RequestError(classification)
   }
+}
+
+// Keep the original exception available to a reader without persisting transport diagnostics.
+export function markTransportError(error: unknown) {
+  if (typeof error === 'object' && error !== null) transportErrors.add(error)
+}
+
+export function runtimeFailure(cause: unknown): unknown {
+  for (const error of causeChain(cause)) {
+    if (error instanceof HttpError || transportErrors.has(error)) return RequestError.from(cause)
+  }
+  return cause
 }
 
 /** Executor-owned failure that always preserves the exact thrown value. */
@@ -126,7 +146,7 @@ export function classifyFailure(cause: unknown, signal?: AbortSignal): FailureCl
   return { kind: 'unknown' }
 }
 
-function classifyStatus(error: HttpError): FailureClass {
+function classifyStatus(error: Pick<HttpError, 'status' | 'retryAfterMs'>): FailureClass {
   if (error.status === 429) return { kind: 'rate_limited', retryAfterMs: error.retryAfterMs }
   if (error.status === 408 || error.status === 425 || error.status >= 500) return { kind: 'transient' }
   if (error.status >= 400) return { kind: 'permanent' }

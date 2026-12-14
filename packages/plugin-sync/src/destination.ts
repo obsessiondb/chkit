@@ -82,9 +82,15 @@ export function toJsonRow(row: Row): Row {
   return JSON.parse(JSON.stringify(row, encodeJsonValue)) as Row
 }
 
+export class InvalidMapKey extends Error {
+  constructor() {
+    super('Map keys must be strings, numbers or bigint for JSONEachRow.')
+  }
+}
+
 export function assertJsonMapKey(key: unknown): asserts key is string | number | bigint {
   if (typeof key !== 'string' && typeof key !== 'number' && typeof key !== 'bigint') {
-    throw new Error('Map keys must be strings, numbers or bigint for JSONEachRow.')
+    throw new InvalidMapKey()
   }
 }
 

@@ -69,7 +69,7 @@ const get = (url: string) => context.attempt(
 | `maxConcurrent` | Pipeline `maxFetches` | Caps active attempts across every reader in the group, within the pipeline-wide limit |
 | `minIntervalMs` | `0` | Spaces attempt starts across the group, including retries |
 
-Send one provider call per `Sync.request` or `Sync.fetch` attempt. A request in a named group accepts one call to its bound fetch per attempt. Disable automatic SDK retries to keep them within the shared quota. Time spent waiting for pacing or `Retry-After` uses no active request permits.
+Send one provider call per `Sync.requestEffect`, `Sync.request` or `Sync.fetch` attempt. A request in a named group accepts one call to its bound fetch per attempt. Disable automatic SDK retries to keep them within the shared quota. Time spent waiting for pacing or `Retry-After` uses no active request permits.
 
 A `Retry-After` from a grouped reader pauses its group. Use `partitions.cooldown: 'partition'` when the provider only rate-limits one partition, such as an individual mailbox. That reader still uses the provider group's shared concurrency and pacing settings. An ungrouped partition pauses only its own requests. The pipeline-wide cooldown still applies to unpartitioned readers and pauses all requests in that pipeline.
 
