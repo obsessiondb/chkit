@@ -234,9 +234,7 @@ def _validate_kafka_table(definition: TableDefinition, issues: list[ValidationIs
                     "(or engine arguments / a named collection).",
                 )
     for key, setting in settings.items():
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or (
-            isinstance(setting, float) and not math.isfinite(setting)
-        ):
+        if isinstance(setting, float) and not math.isfinite(setting):
             _push(
                 issues,
                 definition,
@@ -548,7 +546,24 @@ def _unquote(name: str) -> str:
     return name[1:-1] if len(name) > 1 and name[0] == name[-1] and name[0] in "`\"" else name
 
 
+def validate_setting_keys(
+    definition: SchemaDefinition, keys: Iterable[str]
+) -> list[ValidationIssue]:
+    issues: list[ValidationIssue] = []
+    for key in keys:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            _push(
+                issues,
+                definition,
+                "invalid_setting_key",
+                f'{definition_key(definition)} has invalid settings key "{key}". '
+                "A settings key must be a plain setting name.",
+            )
+    return issues
+
+
 def _validate_table(definition: TableDefinition, issues: list[ValidationIssue]) -> None:
+    issues.extend(validate_setting_keys(definition, definition.settings or {}))
     kafka = is_kafka_engine(definition.engine)
     _validate_kafka_table(definition, issues)
     _validate_sort_order_support(definition, issues)
@@ -679,6 +694,7 @@ def _validate_materialized_view(
     if refresh is None:
         return
 
+    issues.extend(validate_setting_keys(definition, refresh.settings or {}))
     has_every = refresh.every is not None and len(refresh.every) > 0
     has_after = refresh.after is not None and len(refresh.after) > 0
     if not has_every and not has_after:
@@ -722,6 +738,7 @@ def _validate_materialized_view(
 def _validate_dictionary(  # noqa: PLR0912
     definition: DictionaryDefinition, issues: list[ValidationIssue]
 ) -> None:
+    issues.extend(validate_setting_keys(definition, definition.settings or {}))
     attribute_seen: set[str] = set()
     attribute_set: set[str] = set()
     for attribute in definition.attributes:

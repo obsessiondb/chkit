@@ -356,19 +356,14 @@ describe('planCutover', () => {
     '\u0085flatten_nested\u200b',
   ].flatMap((key) => [0, 1].map((value) => [key, value] as const))
 
-  test.each(flattenNestedKeys)(
-    'checks ClickHouse 25.1 when the new definition sets %s = %d',
-    (key, value) => {
-      const start = plan({ newDef: { ...NEW, settings: { [key]: value } } }).operations[0]?.sql
+  test.each([0, 1])(
+    'checks ClickHouse 25.1 when the new definition sets flatten_nested = %d',
+    (value) => {
+      const start = plan({ newDef: { ...NEW, settings: { flatten_nested: value } } }).operations[0]?.sql
       expect(start).toContain("(toUInt32OrZero(splitByChar('.', version())[1]) * 100 + toUInt32OrZero(splitByChar('.', version())[2]) >= 2501) AS flatten_nested_version")
       expect(start).toContain(explicitFlattenNestedGuard)
     }
   )
-
-  test('does not check ClickHouse 25.1 when the key has a second name', () => {
-    const start = plan({ newDef: { ...NEW, settings: { 'flatten_nested x': 1 } } }).operations[0]?.sql
-    expect(start).not.toContain('flatten_nested_version')
-  })
 
   test('checks explicit flatten_nested on the old definition only for a snapshot from the schema', () => {
     const settings = { flatten_nested: 0 }

@@ -709,19 +709,13 @@ _FLATTEN_NESTED_KEYS = [
 
 
 @pytest.mark.parametrize("value", [0, 1])
-@pytest.mark.parametrize("key", _FLATTEN_NESTED_KEYS)
-def test_checks_version_when_new_definition_sets_flatten_nested(key: str, value: int) -> None:
-    start = plan(new_def=events(["user_id", "id"], settings={key: value})).operations[0].sql
+def test_checks_version_when_new_definition_sets_flatten_nested(value: int) -> None:
+    start = plan(new_def=events(["user_id", "id"], settings={"flatten_nested": value})).operations[0].sql
     assert (
         "(toUInt32OrZero(splitByChar('.', version())[1]) * 100 + "
         "toUInt32OrZero(splitByChar('.', version())[2]) >= 2501) AS flatten_nested_version"
     ) in start
     assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
-
-
-def test_does_not_check_version_when_key_has_a_second_name() -> None:
-    start = plan(new_def=events(["user_id", "id"], settings={"flatten_nested x": 1})).operations[0].sql
-    assert "flatten_nested_version" not in start
 
 
 def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema() -> None:

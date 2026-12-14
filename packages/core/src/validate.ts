@@ -234,7 +234,19 @@ function suggestedExpression(value: string): { expression: string; rendered: str
   return { expression, rendered }
 }
 
+export function validateSettingKeys(def: SchemaDefinition, keys: string[]): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  for (const key of keys) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      pushValidationIssue(issues, def, 'invalid_setting_key',
+        `${definitionKey(def)} has invalid settings key "${key}". A settings key must be a plain setting name.`)
+    }
+  }
+  return issues
+}
+
 function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]): void {
+  issues.push(...validateSettingKeys(def, Object.keys(def.settings ?? {})))
   const kafka = isKafkaEngine(def.engine)
   if (kafka) {
     for (const field of ['primaryKey', 'orderBy', 'uniqueKey', 'partitionBy', 'ttl', 'indexes', 'projections', 'constraints'] as const) {
@@ -256,7 +268,7 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
       }
     }
     for (const [key, value] of Object.entries(def.settings ?? {})) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || (typeof value === 'number' && !Number.isFinite(value))) {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
         pushValidationIssue(issues, def, 'kafka_invalid_setting', `Kafka table ${def.database}.${def.name} has an invalid setting key or value: ${key}.`)
       }
       if (key === 'kafka_auto_offset_reset') {
@@ -548,6 +560,7 @@ function validateMaterializedViewDefinition(
 ): void {
   const { refresh } = def
   if (!refresh) return
+  issues.push(...validateSettingKeys(def, Object.keys(refresh.settings ?? {})))
 
   const hasEvery = refresh.every !== undefined && refresh.every.length > 0
   const hasAfter = refresh.after !== undefined && refresh.after.length > 0
@@ -583,6 +596,7 @@ function validateMaterializedViewDefinition(
 }
 
 function validateDictionaryDefinition(def: DictionaryDefinition, issues: ValidationIssue[]): void {
+  issues.push(...validateSettingKeys(def, Object.keys(def.settings ?? {})))
   const attributeSeen = new Set<string>()
   const attributeSet = new Set<string>()
   for (const attribute of def.attributes) {
