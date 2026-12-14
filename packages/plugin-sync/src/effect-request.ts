@@ -2,7 +2,7 @@ import { Cause, Context, Effect, Exit, Scope, Stream } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from 'effect/http'
 
 import { type HttpError, RequestError } from './errors.js'
-import { RequestRejected, type NativeRequests, type RequestOptions } from './source-context.js'
+import { isOperationLabel, RequestRejected, type NativeRequests, type RequestOptions } from './source-context.js'
 import type { FailureClass, Fetch } from './types.js'
 
 export class Requests extends Context.Service<Requests, NativeRequests>()('@chkit/plugin-sync/Requests') {}
@@ -24,7 +24,7 @@ export function request<A, E>(label: string, options: DefaultOptions | MappedOpt
     return services.request(label, {
       replay: options.replay,
       classify: (cause) => {
-        const facts = observed ?? RequestError.from(cause)
+        const facts = observed ?? promiseDiagnostic(label, RequestError.from(cause))
         const error = options.mapError ? options.mapError(cause) : facts
         return { error, classification: facts.classification, diagnostic: facts }
       },
@@ -40,6 +40,17 @@ export function request<A, E>(label: string, options: DefaultOptions | MappedOpt
       },
     })
   })
+}
+
+function promiseDiagnostic(label: string, facts: RequestError): RequestError {
+  if (facts.status !== undefined) return facts
+  const classification = facts.classification
+  const safe = ['transient', 'permanent', 'rate_limited', 'cancelled'].includes(classification.kind)
+    ? classification : { kind: 'unknown' } as const
+  const diagnostic = new RequestError(safe, undefined, facts.retryAfterMs)
+  const operation = isOperationLabel(label) ? `${label}, ` : ''
+  diagnostic.message = `Sync request failed (${operation}${safe.kind}).`
+  return diagnostic
 }
 
 export function fetchRequest(url: string | URL, init: RequestInit | undefined, options: Replay) {
