@@ -1,0 +1,186 @@
+import { Cause, Context, Effect, Exit, Stream, Scope } from 'effect'
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from 'effect/http'
+
+import { HttpError, RequestError } from './errors.js'
+import { RequestRejected, type NativeRequests, type RequestOptions } from './source-context.js'
+import type { FailureClass, Fetch } from './types.js'
+
+export class Requests extends Context.Service<Requests, NativeRequests>()('@chkit/plugin-sync/Requests') {}
+
+export const inRequest = Context.Reference('@chkit/plugin-sync/inRequest', { defaultValue: () => false })
+export const requestDiagnostic = Context.Service<RequestError>('@chkit/plugin-sync/requestDiagnostic')
+
+type Replay = Pick<RequestOptions<never>, 'replay'>
+type PromiseCall<A> = (signal: AbortSignal, fetch: Fetch) => Promise<A>
+type DefaultOptions = Replay & { status?: 'manual'; classify?: never; mapError?: never }
+type MappedOptions<E> = Replay & { status?: 'manual'; classify?: never; mapError: (cause: unknown) => E }
+
+export function request<A>(label: string, options: DefaultOptions, call: PromiseCall<A>): Effect.Effect<A, RequestError, Requests>
+export function request<A, E>(label: string, options: MappedOptions<E> | RequestOptions<E>, call: PromiseCall<A>): Effect.Effect<A, E, Requests>
+export function request<A, E>(label: string, options: DefaultOptions | MappedOptions<E> | RequestOptions<E>, call: PromiseCall<A>) {
+  return runRequest<A, RequestError | E>((services, signal) => {
+    if (options.classify) return services.request(label, options, call, signal)
+    let observed: RequestError | undefined
+    return services.request(label, {
+      replay: options.replay,
+      classify: (cause) => {
+        const facts = observed ?? RequestError.from(cause)
+        const error = options.mapError ? options.mapError(cause) : facts
+        return { error, classification: facts.classification }
+      },
+    }, (attempt, fetch) => {
+      observed = undefined
+      return call(attempt, async (url, init) => {
+        const response = await fetch(url, { ...init, redirect: 'manual' })
+        if (!response.ok) {
+          observed = responseFacts(response)
+          if (options.status !== 'manual' || response.status < 400) throw observed
+        }
+        return response
+      })
+    }, signal, 'buffered')
+  })
+}
+
+export function fetchRequest(url: string | URL, init: RequestInit | undefined, options: Replay) {
+  return runRequest<Response, HttpError | RequestError>((services, signal) => services.fetchRequest(url, init, options, signal))
+}
+
+type Provided = HttpClient.HttpClient | Scope.Scope
+type AttemptOptions<E> = Replay & {
+  classify?: (error: NoInfer<E>, facts: RequestError) => FailureClass
+}
+
+export function requestEffect<A, E, R>(
+  label: string, options: AttemptOptions<E> & { status: 'manual' }, program: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, Requests | Exclude<R, Provided>>
+export function requestEffect<A, E, R>(
+  label: string, options: AttemptOptions<E> & { status?: never }, program: Effect.Effect<A, E, R>,
+): Effect.Effect<A, Exclude<E, HttpClientError.HttpClientError> | RequestError, Requests | Exclude<R, Provided>>
+export function requestEffect<A, E, R>(
+  label: string, options: AttemptOptions<E> & { status?: 'manual' }, program: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | RequestError, Requests | Exclude<R, Provided>> {
+  return Effect.gen(function* () {
+    const services = yield* Requests
+    if (yield* inRequest) return yield* nestedRequest()
+    const context = yield* Effect.context<Exclude<R, Provided>>()
+    const run = Effect.runPromiseExitWith(context)
+    return yield* Effect.callback<A, E | RequestError>(function(resume, interrupt) {
+      let active: Promise<Exit.Exit<A, E>> | undefined
+      const scheduled = services.request(label, {
+        replay: options.replay,
+        classify: (failure) => {
+          if (!(failure instanceof AttemptFailure)) throw failure
+          return { error: failure, classification: failure.diagnostic.classification }
+        },
+      }, async (signal, fetch) => {
+        const attempt = makeAttempt(program, fetch, options.status === 'manual')
+        active = run(attempt.effect as Effect.Effect<A, E, Exclude<R, Provided>>, { signal, scheduler: this })
+        const exit = await active
+        if (Exit.isSuccess(exit)) return exit.value
+        signal.throwIfAborted()
+        const reason = exit.cause.reasons[0]
+        if (!reason || !Cause.isFailReason(reason) || Cause.hasDies(exit.cause) || Cause.hasInterrupts(exit.cause)) {
+          throw new AttemptFailure(exit.cause, new RequestError({ kind: 'unknown' }))
+        }
+        const error = reason.error
+        const facts = attempt.facts(error)
+        const classification = options.classify?.(error, facts) ?? facts.classification
+        const diagnostic = new RequestError(classification, facts.status, facts.retryAfterMs)
+        const cause = options.status ? exit.cause : Cause.map(exit.cause, (e) => HttpClientError.isHttpClientError(e) ? diagnostic : e)
+        throw new AttemptFailure<E | RequestError>(cause, diagnostic)
+      }, interrupt, 'scoped')
+      void scheduled.then((value) => resume(Effect.succeed(value)), (failure: unknown) => {
+        if (failure instanceof RequestRejected && failure.error instanceof AttemptFailure) {
+          resume(reject(failure.error.cause, failure.error.diagnostic))
+        } else {
+          resume(Effect.die(failure))
+        }
+      })
+      // Queue cancellation rejects immediately. Keep reader resources alive until the attempt unwinds.
+      return Effect.promise(async () => { await active })
+    })
+  })
+}
+
+class AttemptFailure<E> {
+  constructor(readonly cause: Cause.Cause<E>, readonly diagnostic: RequestError) {}
+}
+
+function makeAttempt<A, E, R>(program: Effect.Effect<A, E, R>, fetch: Fetch, manual: boolean) {
+  let observed: RequestError | undefined
+  let sent = false
+  let open = true
+  const transport = async (input: string | URL | Request, init?: RequestInit) => {
+    if (input instanceof Request) throw new Error('Expected a URL from FetchHttpClient.')
+    observed = new RequestError({ kind: 'transient' })
+    const response = await fetch(input, init)
+    observed = responseFacts(response)
+    return response
+  }
+  const effect = Effect.gen(function* () {
+    const scope = yield* Effect.scope
+    const client = HttpClient.withScope(yield* HttpClient.HttpClient)
+    const checked = manual ? HttpClient.filterStatus(client, (status) => status < 300 || status >= 400) : HttpClient.filterStatusOk(client)
+    const bound = HttpClient.transformResponse(checked, (send) => Effect.suspend(() => {
+      if (!open) return Effect.die(new Error('The Sync request attempt has ended.'))
+      if (sent) return Effect.die(new Error('Send only one request per requestEffect attempt. Disable client retries and redirects.'))
+      sent = true
+      return send.pipe(
+        Effect.provideService(Scope.Scope, scope),
+        Effect.provideService(FetchHttpClient.Fetch, transport as typeof globalThis.fetch),
+        Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+      )
+    }))
+    const value = yield* program.pipe(
+      Effect.provideService(HttpClient.HttpClient, bound),
+      Effect.provideService(inRequest, true),
+      Effect.ensuring(Effect.sync(() => { open = false })),
+    )
+    if (value instanceof Response || value instanceof ReadableStream || Stream.isStream(value) || HttpClient.isHttpClient(value)
+      || (typeof value === 'object' && value !== null && HttpClientResponse.TypeId in value)) {
+      return yield* Effect.die(new Error('Decode the response inside requestEffect.'))
+    }
+    return value
+  }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped)
+  return {
+    effect,
+    facts(error: E) {
+      if (observed) return observed
+      if (HttpClientError.isHttpClientError(error)) {
+        return new RequestError({ kind: error.reason._tag === 'TransportError' ? 'transient' : 'permanent' })
+      }
+      return RequestError.from(error)
+    },
+  }
+}
+
+function responseFacts(response: Response) {
+  const http = HttpError.withStatus(response, response.status)
+  return response.status < 400
+    ? new RequestError({ kind: 'permanent' }, response.status, http.retryAfterMs)
+    : RequestError.from(http)
+}
+
+function runRequest<A, E>(call: (services: NativeRequests, signal: AbortSignal) => Promise<A>) {
+  return Effect.gen(function* () {
+    if (yield* inRequest) return yield* nestedRequest()
+    const services = yield* Requests
+    return yield* Effect.tryPromise({
+      try: (signal) => call(services, signal),
+      catch: (cause) => cause,
+    }).pipe(Effect.catch((cause) =>
+      cause instanceof RequestRejected
+        ? cause.diagnostic ? reject(Cause.fail(cause.error as E), cause.diagnostic) : Effect.fail(cause.error as E)
+        : Effect.die(cause),
+    ))
+  })
+}
+
+function reject<E>(cause: Cause.Cause<E>, diagnostic: RequestError) {
+  return Effect.failCause(Cause.annotate(cause, Context.make(requestDiagnostic, diagnostic)))
+}
+
+function nestedRequest() {
+  return Effect.die(new Error('Cannot schedule a request from inside another request.'))
+}

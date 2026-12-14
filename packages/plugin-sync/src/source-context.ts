@@ -1,30 +1,31 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import { classifyFailure, describeError, HttpError } from './errors.js'
+import { describeError, HttpError, RequestError } from './errors.js'
 import type { RequestQueue } from './request-queue.js'
 import { runAttempt } from './retry.js'
 import type { AttemptOptions, FailureClass, Fetch, RetryContext, RetryOptions, SourceContext } from './types.js'
 
-const REQUEST_TIMEOUT_MS = 30_000
+export const REQUEST_TIMEOUT_MS = 30_000
 const insideAttempt = new AsyncLocalStorage<AttemptFrame>()
 export const nativeRequests = Symbol('nativeRequests')
 
 export interface RequestOptions<E> {
   replay: 'safe' | 'never'
   classify: (cause: unknown) => { error: E; classification: FailureClass }
+  mapError?: never
 }
 
 export class RequestRejected<E> extends Error {
   readonly error: E
 
-  constructor(error: E) {
-    super(describeError(error))
+  constructor(error: E, readonly diagnostic?: RequestError) {
+    super(diagnostic?.message ?? describeError(error))
     this.error = error
   }
 }
 
 export interface NativeRequests {
-  request<T, E>(label: string, options: RequestOptions<E>, call: (signal: AbortSignal, fetch: Fetch) => Promise<T>, signal?: AbortSignal): Promise<T>
+  request<T, E>(label: string, options: RequestOptions<E>, call: (signal: AbortSignal, fetch: Fetch) => Promise<T>, signal?: AbortSignal, body?: 'scoped' | 'buffered'): Promise<T>
   fetchRequest(url: string | URL, init: RequestInit | undefined, options: Pick<RequestOptions<unknown>, 'replay'>, signal?: AbortSignal): Promise<Response>
 }
 
@@ -74,20 +75,26 @@ export function createSourceServices(input: SourceServicesInput): SourceContext 
     attempt,
     fetch: (url, init) => attempt((requestSignal) => fetchResponse(input.fetch, url, init, requestSignal), { label: requestLabel(url, init) }),
     [nativeRequests]: {
-      request(label, options, call, interrupt) {
+      request(label, options, call, interrupt, body) {
         if (insideAttempt.getStore()) return Promise.reject(new Error('Cannot schedule a request from inside another request.'))
         const requestSignal = interrupt ? AbortSignal.any([signal, interrupt]) : signal
         return schedule(async (frame) => {
           const ended = new AbortController()
           const attemptSignal = AbortSignal.any([requestSignal, ended.signal])
           let fetched = false
+          let response: Response | undefined
           const fetch: Fetch = (url, init) => delegate(frame, async () => {
-            if (input.oneFetchPerAttempt && fetched) {
-              throw new Error('A request in a named quota group may use its bound fetch only once per attempt.')
+            if ((input.oneFetchPerAttempt || body === 'scoped' || options.replay === 'never') && fetched) {
+              throw new Error('This request may use its bound fetch only once per attempt.')
             }
             fetched = true
-            const response = await fetchTransport(input.fetch, url, init, attemptSignal)
-            await response.clone().arrayBuffer()
+            const manual = body === 'scoped' || input.oneFetchPerAttempt || options.replay === 'never'
+            response = await fetchTransport(input.fetch, url, manual ? { ...init, redirect: 'manual' } : init, attemptSignal)
+            if (attemptSignal.aborted) {
+              await discardBody(response)
+              attemptSignal.throwIfAborted()
+            }
+            if (body !== 'scoped') await response.clone().arrayBuffer()
             return response
           })
           try {
@@ -95,19 +102,29 @@ export function createSourceServices(input: SourceServicesInput): SourceContext 
           } catch (cause) {
             ended.abort(cause)
             throw cause
+          } finally {
+            if (body === 'scoped') {
+              ended.abort()
+              if (response) await discardBody(response)
+            }
           }
         }, requestSignal, false, {
-          label: safeRequestLabel(label), replay: options.replay, classify: (cause) => {
+          label: body ? 'request' : safeRequestLabel(label), replay: options.replay, classify: (cause) => {
             const { error, classification } = options.classify(cause)
-            return { error: new RequestRejected(error), classification }
+            const diagnostic = error instanceof RequestError ? error : new RequestError(classification)
+            return { error: new RequestRejected(error, body ? diagnostic : undefined), classification }
           },
         })
       },
       fetchRequest(url, init, options, interrupt) {
         if (insideAttempt.getStore()) return Promise.reject(new Error('Cannot schedule a request from inside another request.'))
         const requestSignal = AbortSignal.any([signal, ...(interrupt ? [interrupt] : []), ...(init?.signal ? [init.signal] : [])])
-        return schedule(() => fetchResponse(input.fetch, url, init, requestSignal), requestSignal, false, {
-          ...options, label: requestLabel(url, init), classify: (cause) => ({ error: new RequestRejected(cause), classification: classifyFailure(cause) }),
+        const manual = options.replay === 'never' || input.oneFetchPerAttempt
+        return schedule(() => fetchResponse(input.fetch, url, manual ? { ...init, redirect: 'manual' } : init, requestSignal), requestSignal, false, {
+          ...options, label: 'request', classify: (cause) => {
+            const diagnostic = RequestError.from(cause)
+            return { error: new RequestRejected(cause instanceof HttpError ? cause : diagnostic, diagnostic), classification: diagnostic.classification }
+          },
         })
       },
     },
@@ -133,6 +150,10 @@ function delegate<T>(frame: AttemptFrame, operation: () => Promise<T>): Promise<
   const clear = () => { frame.child = undefined }
   void child.then(clear, clear)
   return child
+}
+
+async function discardBody(response: Response) {
+  if (response.body && !response.body.locked) await response.body.cancel().catch(() => undefined)
 }
 
 async function fetchResponse(fetch: Fetch, url: string | URL, init: RequestInit | undefined, signal: AbortSignal): Promise<Response> {

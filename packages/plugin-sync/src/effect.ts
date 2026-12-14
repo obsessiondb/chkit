@@ -3,16 +3,19 @@ import { Context, Effect, Schema, type Layer, type Scope } from 'effect'
 import type { z } from 'zod'
 
 import { effectReader, type EffectPartitionReadContext, type EffectReadContext } from './effect-reader.js'
+import { fetchRequest, request, requestEffect, Requests } from './effect-request.js'
 import { openEffectServices, type EffectPipelineServices } from './effect-services.js'
 import { classifyFailure } from './errors.js'
 import { cursorState as legacyCursorState, fullSync } from './incremental.js'
 import { assertPartitionKeys, partitionKey, type PartitionKeys } from './partitions.js'
 import { openPipelineServices, pipelineServices } from './pipeline-services.js'
 import { definePipeline as legacyDefinePipeline, defineStream as legacyDefineStream, type PipelineInput, type StreamInput } from './registry.js'
-import { RequestRejected, type NativeRequests, type RequestOptions } from './source-context.js'
-import type { AnyStreamDefinition, FailureClass, Fetch, PipelineDefinition, Row, StreamDefinition } from './types.js'
+import type { NativeRequests, RequestOptions } from './source-context.js'
+import type { AnyStreamDefinition, FailureClass, PipelineDefinition, Row, StreamDefinition } from './types.js'
 
-export class Requests extends Context.Service<Requests, NativeRequests>()('@chkit/plugin-sync/Requests') {}
+export { request, requestEffect, Requests }
+export { PublicationError } from './effect-reader.js'
+export { RequestError } from './errors.js'
 
 export class QueryClient extends Context.Service<QueryClient, CoreQueryClient>()('@chkit/plugin-sync/QueryClient') {}
 
@@ -72,7 +75,7 @@ function makeAuthor<R>(owner?: symbol) {
   function register<A extends Row, S, Q, E>(input: EffectStreamInput<A, S, Q, E, R>): StreamDefinition<A, S, Q> {
     return legacyDefineStream({
       ...input,
-      read: (context) => effectReader(context, input.incremental, input.read, (program, requests) =>
+      read: (context) => effectReader(context, input.incremental, input.budget?.maxChunkRows, input.read, (program, requests) =>
         provide(context, program, requests)),
     })
   }
@@ -97,7 +100,7 @@ function makeAuthor<R>(owner?: symbol) {
     return {
       ...legacyDefineStream({
         ...input,
-        read: (context) => effectReader(context, input.incremental, ({ emit: _emit, checkpoint: _checkpoint, ...reader }, commit) => {
+        read: (context) => effectReader(context, input.incremental, input.budget?.maxChunkRows, ({ emit: _emit, checkpoint: _checkpoint, ...reader }, commit) => {
           if (!(partitionKey in context)) throw new Error('Partition readers must be started by the Sync runtime.')
           return input.read({ ...reader, partitionKey: context[partitionKey] as K, commit })
         }, (program, requests) => provide(context, program, requests)),
@@ -118,31 +121,6 @@ export function cursorState<S, I>(options: { id: string; version: number; schema
   }
 }
 
-export function request<A, E>(
-  label: string,
-  options: RequestOptions<E>,
-  call: (signal: AbortSignal, fetch: Fetch) => Promise<A>,
-): Effect.Effect<A, E, Requests> {
-  return runRequest<A, E>((services, signal) => services.request(label, options, call, signal))
-}
-
-function fetchRequest(
-  url: string | URL,
-  init: RequestInit | undefined,
-  options: { replay: 'safe' | 'never' },
-) {
-  return runRequest<Response, unknown>((services, signal) => services.fetchRequest(url, init, options, signal))
-}
-
-function runRequest<A, E>(call: (services: NativeRequests, signal: AbortSignal) => Promise<A>) {
-  return Effect.flatMap(Requests, (services) => Effect.tryPromise({
-    try: (signal) => call(services, signal),
-    catch: (cause) => cause,
-  }).pipe(Effect.catch((cause) =>
-    cause instanceof RequestRejected ? Effect.fail(cause.error as E) : Effect.die(cause),
-  )))
-}
-
 type Input<S extends z.ZodRawShape> = Parameters<Query<S>>[0]
 type QueryOptions = Omit<QueryCallOptions, 'client' | 'abort_signal'>
 type QueryArgs<S extends z.ZodRawShape> = undefined extends Input<S>
@@ -161,6 +139,6 @@ export function query<S extends z.ZodRawShape, A>(definition: Callable<S, A>, ..
   })
 }
 
-export const Sync = { defineStream, definePartitionedStream, definePipeline, cursorState, request, fetch: fetchRequest, query, QueryClient, classifyFailure }
+export const Sync = { defineStream, definePartitionedStream, definePipeline, cursorState, request, requestEffect, fetch: fetchRequest, query, QueryClient, classifyFailure }
 
 export type { EffectPartitionReadContext, EffectReadContext, FailureClass, PartitionKeys, RequestOptions }

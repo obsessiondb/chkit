@@ -1,13 +1,14 @@
 import { assertJsonMapKey } from './destination.js'
-import { describeError } from './errors.js'
 import type { Row } from './types.js'
 
-export function snapshotNativeRows(streamId: string, rows: readonly Row[]): readonly Row[] {
+export const DEFAULT_MAX_CHUNK_ROWS = 100_000
+
+export function snapshotNativeRows<A extends Row>(rows: readonly A[]): readonly A[] {
   try {
     assertSnapshotData(rows, new WeakSet())
     return structuredClone(rows)
-  } catch (cause) {
-    throw new Error(`Stream "${streamId}" could not snapshot its rows: ${describeError(cause)}`, { cause })
+  } catch {
+    throw unsupportedRowValue()
   }
 }
 
@@ -41,5 +42,5 @@ function assertSnapshotData(value: unknown, checked: WeakSet<object>): void {
 }
 
 function unsupportedRowValue(): Error {
-  return new Error('Native Sync rows require plain data. Map custom instances, accessors, and toJSON serializers to stored values before emitting.')
+  return new Error('Native Sync rows require plain data. Map custom instances, accessors, and toJSON serializers to stored values before emitting. Map keys must be strings, numbers or bigint for JSONEachRow.')
 }

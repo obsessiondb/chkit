@@ -13,7 +13,7 @@ import { BudgetExhausted, classifyFailure, describeError } from './errors.js'
 import { canonicalJson, digest, emptyCheckpoint } from './journal.js'
 import { simpleLoader } from './loader.js'
 import { createMessageLogger, isolateLogger } from './logger.js'
-import { snapshotNativeRows } from './native-rows.js'
+import { DEFAULT_MAX_CHUNK_ROWS } from './native-rows.js'
 import { namespaceFor, namespaceForPartition, partitionBackfill, partitionKey, partitionNamespacePrefix, resolvePartitions, type PartitionBackfill, type SelectedWork } from './partitions.js'
 import { openPipelineServices, pipelineServices, type PipelineServices } from './pipeline-services.js'
 import { createBoundedQueue } from './queue.js'
@@ -53,7 +53,6 @@ const LOAD_ATTEMPTS = 3
 const JOURNAL_APPEND_ATTEMPTS = 4
 // Terminal facts get a bounded chance to land even after the execution is interrupted.
 const TERMINAL_JOURNAL_TIMEOUT_MS = 5000
-const DEFAULT_MAX_CHUNK_ROWS = 100_000
 const tracer = trace.getTracer('@chkit/plugin-ingest')
 const StrategyIdentitySchema = z.object({ id: z.string().min(1), version: z.int().min(1) })
 
@@ -565,7 +564,7 @@ async function readAndLoad(input: {
         if (step.done) break
         const chunk: unknown = step.value
         assertValidChunk(stream.id, chunk, maxChunkRows)
-        const rows = native ? snapshotNativeRows(stream.id, chunk.rows) : chunk.rows
+        const rows = chunk.rows
         const submitted = (chunk as SourceChunk & { [readerCheckpoint]?: ReaderCheckpoint })[readerCheckpoint]
         const candidate = submitted ?? (chunk.state === undefined ? undefined : { value: snapshotState(stream.incremental, chunk.state) })
         progress.chunks += 1

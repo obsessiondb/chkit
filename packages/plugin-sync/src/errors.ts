@@ -66,6 +66,28 @@ export class HttpError extends Error {
   }
 }
 
+export class RequestError extends Error {
+  readonly _tag = 'RequestError'
+
+  constructor(
+    readonly classification: FailureClass,
+    readonly status?: number,
+    readonly retryAfterMs?: number,
+  ) {
+    super(status === undefined ? 'Sync request failed.' : `Sync request failed (HTTP ${status}).`)
+    this.name = 'RequestError'
+  }
+
+  static from(cause: unknown): RequestError {
+    const classification = classifyFailure(cause)
+    for (const error of causeChain(cause)) {
+      if (error instanceof HttpError) return new RequestError(classification, error.status, error.retryAfterMs)
+      if (error instanceof RequestError) return error
+    }
+    return new RequestError(classification)
+  }
+}
+
 /** Executor-owned failure that always preserves the exact thrown value. */
 export class FetchFailure extends Error {
   readonly classification: FailureClass
@@ -95,6 +117,7 @@ export function describeError(error: unknown): string {
 export function classifyFailure(cause: unknown, signal?: AbortSignal): FailureClass {
   if (signal?.aborted) return { kind: 'cancelled' }
   for (const error of causeChain(cause)) {
+    if (error instanceof RequestError) return error.classification
     if (error instanceof HttpError) return classifyStatus(error)
     if ('code' in error && typeof error.code === 'string' && TRANSIENT_NETWORK_CODES.has(error.code)) return { kind: 'transient' }
     // A request's own timeout/abort does not cancel the ingestion execution.
