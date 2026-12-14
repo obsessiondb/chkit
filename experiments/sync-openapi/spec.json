@@ -1,0 +1,74 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Synthetic fixtures", "version": "1" },
+  "paths": {
+    "/issues": {
+      "get": {
+        "operationId": "listIssues",
+        "parameters": [{ "name": "cursor", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "$ref": "#/components/responses/Page" },
+          "429": { "$ref": "#/components/responses/Throttle" }
+        }
+      }
+    },
+    "/objects/{object}/records/query": {
+      "post": {
+        "operationId": "queryRecords",
+        "parameters": [{ "name": "object", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object", "required": ["limit"],
+            "properties": { "limit": { "type": "integer" }, "offset": { "type": "integer" } }
+          } } }
+        },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Page" },
+          "429": { "$ref": "#/components/responses/Throttle" }
+        }
+      }
+    },
+    "/charges": {
+      "post": {
+        "operationId": "charge",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object", "required": ["amount"], "properties": { "amount": { "type": "integer" } }
+          } } }
+        },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Page" },
+          "429": { "$ref": "#/components/responses/Throttle" }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Page": {
+        "type": "object", "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": {
+            "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } }
+          } },
+          "next": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "responses": {
+      "Page": {
+        "description": "Page",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Page" } } }
+      },
+      "Throttle": {
+        "description": "Slow down",
+        "headers": { "Retry-After": { "schema": { "type": "string" } } },
+        "content": { "application/json": { "schema": {
+          "type": "object", "required": ["message"], "properties": { "message": { "type": "string" } }
+        } } }
+      }
+    }
+  }
+}
