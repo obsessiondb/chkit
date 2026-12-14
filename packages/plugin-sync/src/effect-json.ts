@@ -29,9 +29,9 @@ export function json<S extends Schema.Constraint, E = never, R = never>(
     HttpClientRequest.isHttpClientRequest(input)
       ? Effect.flatMap(HttpClient.execute(input), (response) => response.json)
       : input
-  return requestEffect(label, { replay }, Effect.flatMap(read, (value) =>
+  return Effect.flatMap(requestEffect(label, { replay }, read), (value) =>
     valid(value) ? Effect.succeed(value) : Effect.fail(new JsonShapeError({ path: failurePath(schema, value) })),
-  ))
+  )
 }
 
 function failurePath(schema: Schema.Constraint, value: unknown) {

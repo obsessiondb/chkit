@@ -81,3 +81,52 @@ test('pagination never renders a repeated continuation or transport URL', async 
   expect(result.streams[0]?.error).toContain('repeated continuation')
   expect(events.filter((e) => e.eventKind === 'retry_scheduled')).toHaveLength(1)
 })
+
+test.each(['sink', 'host'])('a pending fetch keeps the %s abort reason in executor diagnostics', async (mode) => {
+  const journal = createMemoryJournal()
+  const host = new AbortController()
+  const reason = new Error(mode === 'host' ? 'Operator requested shutdown' : 'Insert rejected')
+  const pending = Promise.withResolvers<void>()
+  const stream = defineStream({
+    id: 'items', destination, async *read(context) {
+      if (mode === 'sink') yield { id: 'first', rows: [{ id: 'one', raw: {} }] }
+      await context.fetch(url)
+    },
+  })
+  const selected = selectStreams([definePipeline({ id: 'test', streams: [stream] })], [])
+  const result = await runIngestion({ selected, backfill: undefined }, {
+    journal, signal: host.signal,
+    destination: { async insert() { await pending.promise; throw reason } },
+    fetch: async (_, init) => new Promise<Response>((_, reject) => {
+      const signal = init?.signal
+      if (!signal) throw new Error('Expected a fetch signal')
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      pending.resolve()
+      if (mode === 'host') host.abort(reason)
+    }),
+  })
+  expect(result.streams[0]?.error).toBe(reason.message)
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')?.detail.error).toBe(reason.message)
+})
+
+test.each(['warehouse.read', 'warehouse.read?key=private', '/private/path', url])('Promise diagnostics validate %s without HTTP status', async (label) => {
+  for (const mapped of [false, true]) {
+    const call = async () => {
+      throw Object.assign(new Error('private-credentials', { cause: new Error(url) }), { code: mapped ? 'ECONNRESET' : 'private-code' })
+    }
+    const stream = Sync.defineStream({
+      id: 'items', destination, read: () => mapped
+        ? Sync.request(label, { replay: 'safe', mapError: () => new Error('private-domain') }, call)
+        : Sync.request(label, { replay: 'safe' }, call),
+    })
+    const { result, events } = await run(stream, async () => { throw new Error('Unexpected fetch') })
+    const errorClass = mapped ? 'transient' : 'unknown'
+    const operation = label === 'warehouse.read' ? 'warehouse.read, ' : ''
+    const error = `Sync request failed (${operation}${errorClass}).`
+    expect(result.streams[0]?.error).toBe(error)
+    expect(events.find((event) => event.eventKind === 'work_finished')).toMatchObject({ errorClass, detail: { error } })
+    const retries = events.filter((event) => event.eventKind === 'retry_scheduled')
+    expect(retries).toHaveLength(mapped ? 1 : 0)
+    if (mapped) expect(retries[0]).toMatchObject({ errorClass, detail: { error } })
+  }
+})

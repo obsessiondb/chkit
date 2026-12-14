@@ -27,8 +27,13 @@ export class RequestRejected<E> extends Error {
 
 type NativeTransport = { scoped: true; onBodyFailure: () => void } | { scoped: false; check: (response: Response) => void }
 
+interface NativeOptions<E> {
+  replay: 'safe' | 'never'
+  classify: (cause: unknown) => { error: E; classification: FailureClass; diagnostic?: RequestError }
+}
+
 export interface NativeRequests {
-  request<T, E>(label: string, options: RequestOptions<E>, call: (signal: AbortSignal, fetch: Fetch) => Promise<T>, signal?: AbortSignal, transport?: NativeTransport): Promise<T>
+  request<T, E>(label: string, options: NativeOptions<E>, call: (signal: AbortSignal, fetch: Fetch) => Promise<T>, signal?: AbortSignal, transport?: NativeTransport): Promise<T>
   fetchRequest(url: string | URL, init: RequestInit | undefined, options: Pick<RequestOptions<unknown>, 'replay'>, signal?: AbortSignal): Promise<Response>
 }
 
@@ -84,8 +89,7 @@ export function createSourceServices(input: SourceServicesInput): SourceContext 
         const requestSignal = interrupt ? AbortSignal.any([signal, interrupt]) : signal
         return schedule((frame) => runNativeAttempt(input, frame, requestSignal, options.replay, transport, call), requestSignal, false, {
           label: safeRequestLabel(label, !transport), replay: options.replay, classify: (cause) => {
-            const { error, classification } = options.classify(cause)
-            const diagnostic = error instanceof RequestError ? error : new RequestError(classification)
+            const { error, classification, diagnostic } = options.classify(cause)
             return { error: new RequestRejected(error, transport ? diagnostic : undefined), classification }
           },
         })
@@ -242,7 +246,7 @@ async function sendRequest(fetch: Fetch, url: string | URL, init: RequestInit) {
   try {
     return await fetch(url, init)
   } catch (cause) {
-    markTransportError(cause)
+    if (!init.signal?.aborted || cause !== init.signal.reason) markTransportError(cause)
     throw cause
   }
 }

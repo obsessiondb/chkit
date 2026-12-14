@@ -265,14 +265,14 @@ test.each([408, 425, 500, 502, 403, 410])('status %i survives a domain error map
   expect(calls).toBe(status === 403 || status === 410 ? 1 : 2)
 })
 
-test('a protocol quota remaps 403 before the scheduler makes its retry decision', async () => {
+test.each([undefined, 0, 25])('a protocol quota remaps 403 with retry delay override %s', async (override) => {
   const retries: unknown[] = []
   let calls = 0
   const request = Sync.requestEffect('items.list', {
     replay: 'safe', status: 'manual',
     classify(error, facts) {
       return error === 'quota' && facts.status === 403
-        ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs }
+        ? { kind: 'rate_limited', retryAfterMs: override }
         : facts.classification
     },
   }, Effect.gen(function* () {
@@ -287,14 +287,14 @@ test('a protocol quota remaps 403 before the scheduler makes its retry decision'
     onRetry: ({ error }, delay) => { retries.push([error.classification.kind, delay]) },
   })))
   expect(result).toEqual({ id: 'ok' })
-  expect(retries).toEqual([['rate_limited', 10]])
+  expect(retries).toEqual([['rate_limited', override ?? 10]])
 })
 
 test.each(['date', 'absent'])('a terminal 429 with %s Retry-After preserves the policy for other partitions', async (mode) => {
   const scheduler = createRequestQueue(1, { provider: {} })
   const queue = scheduler.forGroup('provider', 'first')
   const date = new Date(Date.now() + 60_000).toUTCString()
-  const request = Sync.requestEffect('items.list', { replay: 'never' }, read)
+  const request = Sync.requestEffect('items.list', { replay: 'never', classify: () => ({ kind: 'rate_limited' }) }, read)
   const error = await Effect.runPromise(Effect.flip(request).pipe(runtime({
     queue, oneFetchPerAttempt: true,
     fetch: async () => new Response(null, { status: 429, headers: mode === 'date' ? { 'Retry-After': date } : {} }),
@@ -308,20 +308,21 @@ test.each(['date', 'absent'])('a terminal 429 with %s Retry-After preserves the 
   expect(await scheduler.forGroup('provider', 'second').run(async () => 'admitted', signal, deadline)).toBe('admitted')
 })
 
-test('transport faults retry but local request construction errors do not send', async () => {
+test.each(['reset', 'unknown'])('pre-header %s uses the original cause and invalid URLs do not send', async (mode) => {
   const calls: string[] = []
   const provide = runtime({ fetch: async () => {
     calls.push('send')
-    throw new Error('private-network-error')
+    if (mode === 'unknown') throw new Error('private-unrecognized')
+    throw new TypeError('private-network-error', { cause: { code: 'UND_ERR_SOCKET' } })
   } })
   const invalid = Sync.requestEffect('items.list', { replay: 'safe' }, HttpClient.get('not a URL'))
   const network = Sync.requestEffect('items.list', { replay: 'safe' }, read)
   expect(await Effect.runPromise(Effect.flip(invalid).pipe(provide))).toMatchObject({ classification: { kind: 'permanent' } })
   expect(calls).toEqual([])
   const error = await Effect.runPromise(Effect.flip(network).pipe(provide))
-  expect(error).toMatchObject({ classification: { kind: 'transient' } })
+  expect(error).toMatchObject({ classification: { kind: mode === 'unknown' ? 'unknown' : 'transient' } })
   expect(error.message).not.toContain('private')
-  expect(calls).toHaveLength(2)
+  expect(calls).toHaveLength(mode === 'unknown' ? 1 : 2)
 })
 
 test('interruption cancels a locked body and holds the permit until physical cancellation settles', async () => {
@@ -394,7 +395,7 @@ test.each(['effect', 'mapped', 'default'])('%s retries record only explicit oper
   expect(labels).toEqual(['issues.list', 'request', 'request', 'request', 'request'])
 })
 
-test.each(['reset', 'timeout', 'disconnect', '503', '429', '307'] as const)('mapped %s in a paid GET never replays, even with custom classification', async (mode) => {
+test.each(['reset', 'timeout', 'disconnect', 'unknown', '503', '429', '307'] as const)('mapped %s in a paid GET never replays, even with custom classification', async (mode) => {
   for (const replay of ['never', 'safe'] as const) {
     let calls = 0
     const journal = createMemoryJournal()
@@ -416,12 +417,13 @@ test.each(['reset', 'timeout', 'disconnect', '503', '429', '307'] as const)('map
         expect(init?.method).toBe('GET')
         expect(init?.redirect).toBe('manual')
         if (mode === 'timeout') throw new DOMException('private-message', 'TimeoutError')
-        if (mode === 'disconnect') throw new TypeError('private-network')
+        if (mode === 'unknown') throw new Error('private-unrecognized')
+        if (mode === 'disconnect') throw new TypeError('private-network', { cause: { code: 'ECONNRESET' } })
         if (mode === 'reset') throw Object.assign(new Error(url), { code: 'ECONNRESET' })
         return new Response('private-body', { status: Number(mode), headers: { location: url, 'Retry-After': '0' } })
       },
     })
-    const expected = replay === 'never' || mode === '307' ? 1 : 2
+    const expected = replay === 'never' || mode === '307' || mode === 'unknown' ? 1 : 2
     expect(calls).toBe(expected)
     expect(result.streams[0]?.outcome).toBe('failed')
     expect(journal.events.filter((e) => e.eventKind === 'retry_scheduled')).toHaveLength(expected - 1)
@@ -544,3 +546,67 @@ test('a hung attempt finalizer cannot dispose a shared service early or reuse it
   await disposed.promise
   expect(events).toEqual(['revoked', 'open', 'disposed'])
 }, 15_000)
+
+test.each(['defect', 'publish', 'finalizer', 'mixed'])('%s inside requestEffect reports the programmer error without retry', async (mode) => {
+  let sends = 0
+  const journal = createMemoryJournal()
+  const stream = Sync.defineStream({
+    id: 'items', destination, read: ({ emit }) => Sync.requestEffect('items.list', { replay: 'safe' },
+      read.pipe(Effect.flatMap(() => {
+        if (mode === 'publish') return emit([])
+        const defect = new TypeError('Missing record field', { cause: new Error('private-cause') })
+        if (mode === 'mixed') return Effect.failCause(Cause.combine(Cause.fail(new Error('private-domain')), Cause.die(defect)))
+        if (mode === 'finalizer') return Effect.fail(new Error('private-domain')).pipe(Effect.ensuring(Effect.die(defect)))
+        throw defect
+      })),
+    ),
+  })
+  const selected = selectStreams([definePipeline({ id: 'test', streams: [stream] })], [])
+  const result = await runIngestion({ selected, backfill: undefined }, {
+    journal, destination: createMemoryDestination(), retry,
+    fetch: async () => { sends++; return Response.json({}) },
+  })
+  expect(result.streams[0]?.error).toBe(mode === 'publish' ? 'Publish rows and checkpoints outside requestEffect.' : 'Missing record field')
+  expect(sends).toBe(1)
+  expect(journal.events.some((event) => event.eventKind === 'retry_scheduled')).toBe(false)
+  expect(JSON.stringify({ result, events: journal.events })).not.toContain('private')
+})
+
+test.each([404, 429, 503])('mapped HTTP %i preserves safe retry and terminal diagnostics', async (status) => {
+  for (const mode of ['promise', 'manual']) {
+    const domain = new Error('private-domain')
+    const seen: unknown[] = []
+    const journal = createMemoryJournal()
+    const request = mode === 'promise'
+      ? Sync.request('items.list', { replay: 'safe', mapError: () => domain }, async (_, fetch) => fetch(url))
+      : Sync.requestEffect('items.list', { replay: 'safe', status: 'manual' },
+        HttpClient.get(url).pipe(Effect.flatMap((response) => response.text), Effect.flatMap(() => Effect.fail(domain))))
+    const stream = Sync.defineStream({
+      id: 'items', destination, read: () => request.pipe(
+        Effect.tapError((error) => Effect.sync(() => { seen.push(error) })), Effect.asVoid,
+      ),
+    })
+    const selected = selectStreams([definePipeline({ id: 'test', streams: [stream] })], [])
+    let sends = 0
+    const result = await runIngestion({ selected, backfill: undefined }, {
+      journal, destination: createMemoryDestination(), retry,
+      fetch: async () => {
+        sends++
+        return new Response('private-body', { status, headers: { 'Retry-After': '0', authorization: 'private-header' } })
+      },
+    })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBe(domain)
+    expect(sends).toBe(status === 404 ? 1 : 2)
+    const error = `Sync request failed (HTTP ${status}).`
+    const detail = { error, status, retryAfterMs: 0 }
+    const errorClass = status === 429 ? 'rate_limited' : status === 503 ? 'transient' : 'permanent'
+    const retries = journal.events.filter((event) => event.eventKind === 'retry_scheduled')
+    expect(retries).toHaveLength(sends - 1)
+    if (status !== 404) expect(retries[0]).toMatchObject({ errorClass, detail })
+    if (status === 429) expect(retries[0]?.retryAt).toBeInstanceOf(Date)
+    expect(journal.events.find((event) => event.eventKind === 'work_finished')).toMatchObject({ errorClass, detail })
+    expect(result.streams[0]?.error).toBe(error)
+    expect(JSON.stringify({ result, events: journal.events })).not.toContain('private')
+  }
+})

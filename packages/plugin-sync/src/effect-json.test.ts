@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 
 import { rawTable } from '@chkit/core'
-import { Context, Effect, Layer, Schema } from 'effect'
+import { Cause, Context, Effect, Exit, Layer, Schema } from 'effect'
 import { HttpBody, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api'
 
@@ -71,6 +71,25 @@ test('returns the same parsed object, including unexpected variants and own __pr
   expect(result.items[0]).toMatchObject({ data: [{ type: 'future' }] })
 })
 
+test('a plain JSON guard never constructs nested class instances', async () => {
+  class Issue extends Schema.Class<Issue>('Issue')({ id: Schema.String }) {}
+  const page = Schema.Struct({ items: Schema.Array(Issue) })
+  const error = await Effect.runPromise(Sync.json('issues.list', { replay: 'safe', schema: page }, request).pipe(
+    provide(async () => Response.json({ items: [{ id: 'private' }] })), Effect.flip,
+  ))
+  expect(error).toMatchObject({ _tag: 'JsonShapeError', path: ['items', 0] })
+  expect(error.message).not.toContain('private')
+})
+
+test('an undecoded HTTP response fails as a request usage defect before the JSON guard', async () => {
+  const exit = await Effect.runPromiseExit(Sync.json('issues.list', options, HttpClient.get(url)).pipe(
+    provide(async () => Response.json({ items: [] })),
+  ))
+  if (Exit.isSuccess(exit)) throw new Error('Expected a usage defect')
+  expect(Cause.hasDies(exit.cause)).toBe(true)
+  expect(Cause.squash(exit.cause)).toMatchObject({ message: 'Decode the response inside requestEffect.' })
+})
+
 test('shape failures expose declared paths without provider values or record keys', async () => {
   const record = Schema.Struct({ byId: Schema.Record(Schema.String, Schema.Number) })
   const invalid = (value: unknown, guard: typeof schema | typeof record) =>
@@ -82,6 +101,20 @@ test('shape failures expose declared paths without provider values or record key
   expect(itemError).toMatchObject({ _tag: 'JsonShapeError', path: ['items', 0, 'id'] })
   expect(keyError).toMatchObject({ _tag: 'JsonShapeError', path: ['byId'] })
   expect(JSON.stringify([itemError, keyError, itemError.message, keyError.message])).not.toContain('private')
+})
+
+test('an uncaught guard failure keeps the declared path in the stream result and journal', async () => {
+  let sends = 0
+  const { run, journal } = fixture(async () => {
+    sends++
+    return Response.json({ items: [{ id: { 'private-key': 'private-value' } }] })
+  })
+  const result = await run()
+  const error = 'Unexpected JSON response at $["items"][0]["id"].'
+  expect(sends).toBe(1)
+  expect(result.streams[0]).toMatchObject({ outcome: 'failed', error, checkpointVersion: 0 })
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')?.detail).toMatchObject({ error })
+  expect(JSON.stringify([result, journal.events])).not.toContain('private')
 })
 
 test.each(['{', '{"items":[{}]}', '{"items":[],"next":42}', '{"items":[],"error":"private-body"}'])(
@@ -241,6 +274,21 @@ test('stops a stream of fresh cursors at its chunk budget even when all pages ar
   const { run } = fixture(async () => Response.json({ items: [], next: String(++sends) }), 'safe', 3)
   expect((await run()).streams[0]).toMatchObject({ outcome: 'budget_exhausted', checkpointVersion: 0 })
   expect(sends).toBe(3)
+})
+
+test('exhausting the page budget leaves a previous successful window intact', async () => {
+  let sends = 0
+  const { run, journal } = fixture(async () => {
+    if (sends++ === 0) return Response.json({ items: [] })
+    return Response.json({ items: [], next: String(sends) })
+  }, 'safe', 3)
+  expect((await run()).ok).toBe(true)
+  const before = await journal.readCheckpoint('issues')
+  expect((await run(new Date(2000))).streams[0]).toMatchObject({ outcome: 'budget_exhausted', checkpointVersion: 1 })
+  expect(sends).toBe(4)
+  expect(await journal.readCheckpoint('issues')).toMatchObject({
+    version: before.version, successId: before.successId, envelope: before.envelope,
+  })
 })
 
 test('a failed page after an insert leaves the next run at the old watermark', async () => {

@@ -7,7 +7,9 @@ A Sync reader fetches provider data and submits bounded chunks shaped for its de
 
 ## Effect readers
 
-Start with the [Sync quickstart](/api-sync/quickstart/) configuration and install the optional peer with `bun add effect@^4.2.1`. This complete entry module reads a paginated issue feed into a raw table. Replace the example origin with a provider that honors an inclusive `from` and exclusive `to` on every request.
+A pipeline shares request limits across its streams. This stream reads one page of issues per request into a raw table. `replay: 'safe'` allows retries on transient failures. The watermark advances only after the last page arrives and Sync confirms publication of the whole window.
+
+Start with the [Sync quickstart](/api-sync/quickstart/) configuration and install the optional peer with `bun add effect@^4.2.1`. Use this entry module with a provider that honors an inclusive `from` and exclusive `to` on every request.
 
 ```ts
 import { rawRows, rawTable, timestampWindow } from '@chkit/plugin-sync'
@@ -26,6 +28,7 @@ const Page = Schema.Struct({
 const stream = Sync.defineStream({
   id: 'tracker.issues',
   destination: issues,
+  budget: { maxChunks: 10_000 },
   incremental: timestampWindow({ start: new Date('2026-01-01T00:00:00Z') }),
   read: ({ selection: { from, to }, emit }) => Sync.forEachPage(
     cursor => Sync.json('issues.list', { replay: 'safe', schema: Page },
@@ -39,11 +42,11 @@ const stream = Sync.defineStream({
 export const tracker = Sync.definePipeline({ id: 'tracker', streams: [stream] })
 ```
 
-**Check the fields the reader uses.** `Sync.json` checks the parsed value with `Schema.is` and returns it unchanged. This schema requires string IDs, checks the continuation and rejects the provider's `error` envelope even on HTTP 200. Extra fields survive in `raw`, including nested values. Normal JavaScript JSON number precision applies. Use a schema whose encoded and decoded types match. A guard checks the type side without running decoding transforms. A mismatch fails with `JsonShapeError`, whose path stops at dynamic keys. Use [`Sync.requestEffect`](#native-requests) for transforms or modeled HTTP errors.
+**Check the fields the reader uses.** `Sync.json` checks the parsed value with `Schema.is` and returns it unchanged. This schema requires string IDs, checks the continuation and rejects the provider's `error` envelope even on HTTP 200. Extra fields survive in `raw`, including nested values. Normal JavaScript JSON number precision applies. Use a schema for plain JSON with matching encoded and decoded types. The guard runs no transforms. `Schema.Class`, `Schema.Date` and `Schema.URL` expect instances that parsed JSON cannot supply. A mismatch fails once with `JsonShapeError`. The journal shows the declared path and stops before dynamic keys. Use [`Sync.requestEffect`](#native-requests) for transforms.
 
-**Read one page at a time.** `Sync.forEachPage` starts with `undefined`, passes every page to the second callback and waits for it before requesting another. Empty pages can continue. A missing or null `next` ends the read. An empty string is a cursor. Sync checks for repeated cursors before delivering a page and fails with `PaginationError` on a cycle. Set `budget.maxChunks` to bound feeds that keep returning new cursors. Empty emissions count toward this limit.
+**Read one page at a time.** `Sync.forEachPage` starts with `undefined`, passes every page to the second callback and waits for it before requesting another. Empty pages can continue. A missing or null `next` ends the read. An empty string is a cursor. Sync checks for repeated cursors before delivering a page and fails with `PaginationError` on a cycle. Here each page, even an empty one, uses one chunk. Reaching `budget.maxChunks` leaves the previous watermark in place. Size the window to finish below that limit.
 
-**Keep cursors local to the window.** `emit` submits rows for batching. Only finishing the whole window supplies its end time as the next watermark. Sync records it after publication succeeds. If a later page fails, earlier inserts can remain and the next run starts at the previous watermark. See [incremental syncs](/api-sync/incremental-syncs/#timestamp-windows).
+**Keep cursors local to the window.** `emit` submits rows for batching. The window’s end time becomes the next watermark. If a later page fails, earlier inserts can remain and the next run starts at the previous watermark. See [incremental syncs](/api-sync/incremental-syncs/#timestamp-windows).
 
 ### Grow into provider methods
 
@@ -80,7 +83,10 @@ import { HttpClient } from 'effect/http'
 import * as Api from './api.js'
 
 function listIssues(from: Date, to: Date, cursor?: string) {
-  const params = { from: from.toISOString(), to: to.toISOString(), cursor }
+  const params = {
+    from: from.toISOString(), to: to.toISOString(),
+    ...(cursor === undefined ? {} : { cursor }),
+  }
   return Sync.json('issues.list', { replay: 'safe', schema: Page },
     Effect.flatMap(HttpClient.HttpClient, http => {
       const api = Api.make(HttpClient.mapRequest(http, Request.prependUrl(base)))
@@ -89,7 +95,7 @@ function listIssues(from: Date, to: Date, cursor?: string) {
 }
 ```
 
-Construct the client inside the operation so each attempt gets the bound HTTP service. Return parsed JSON from the Effect. The guard treats the generated result as `unknown`. A client that already projected the response may have dropped fields. Share ordinary functions across readers. Use a [Layer](#shared-effect-services) when readers share a managed resource.
+Construct the client inside the operation so each attempt gets the bound HTTP service. Return parsed JSON from the Effect. The guard treats the generated result as `unknown`. A client that already projected the response may have dropped fields. `Sync.json` reports non-2xx responses as `RequestError`, so use [`Sync.requestEffect`](#native-requests) with `status: 'manual'` for the client's modeled errors. Share ordinary functions across readers. Use a [Layer](#shared-effect-services) when readers share a managed resource.
 
 ### Publication and checkpoints
 
@@ -112,12 +118,12 @@ All native requests use the [operation's replay policy](#grow-into-provider-meth
 
 - By default the client rejects non-2xx before body decoding. Unhandled `HttpClientError` becomes a redacted `RequestError`. Other typed failures, including schema errors, stay in the program's error channel.
 - Set `status: 'manual'` to decode modeled errors or handle a missing record. The client sees 4xx and 5xx and retains its own error types. Returning success accepts the result. Fail the effect to apply retry policy.
-- Sync observes status and `Retry-After` before decoding. On failure, 429 applies a cooldown when specified, 408, 425 and 5xx are transient, and other statuses including 2xx decode failures do not retry by default. A disconnect or timeout while reading a 2xx body is transient. Invalid JSON or a schema mismatch after a complete read is permanent. To remap a provider quota, supply `classify: (error, facts) => isQuota(error) ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs } : facts.classification`. Defects and interruptions bypass classification.
+- Sync observes status and `Retry-After` before decoding. On failure, 429 applies a cooldown when specified, 408, 425 and 5xx are transient, and other statuses including 2xx decode failures do not retry by default. Before headers, Sync classifies the original transport error before mapping. Known network resets and timeouts are transient. Unrecognized failures stop the request by default. A disconnect or timeout while reading a 2xx body is transient. Invalid JSON or a schema mismatch after a complete read is permanent. To remap a provider quota, supply `classify: (error, facts) => isQuota(error) ? { kind: 'rate_limited' } : facts.classification`. A rate limit uses the observed `Retry-After` unless you supply `retryAfterMs`, including zero. Defects and interruptions bypass classification.
 - Decode before returning. The permit covers body consumption and scope cleanup. Sync does not clone this response. JSON and text decoders still buffer a full body, so bound page sizes. The transport timeout is 30 seconds. On cancellation the reader has five seconds to unwind before Sync warns. Unfinished cleanup or transport can keep the permit and reader resources occupied beyond that grace.
 
-For Promise SDKs use `Sync.request(label, { replay, mapError }, async (signal, fetch) => ...)`. Sync classifies before calling `mapError(cause)`. Omit it for `RequestError`. The bound fetch rejects unsuccessful statuses unless `status: 'manual'` is set. The existing `classify(cause)` option replaces mapping and classification together and retains raw responses. `Sync.fetch(url, init, { replay })` checks status for a single call. These Promise transports buffer responses so callers can read them after the permit is released.
+For Promise SDKs use `Sync.request(label, { replay, mapError }, async (signal, fetch) => ...)`. Sync classifies before calling `mapError(cause)`. Omit it for `RequestError`. The bound fetch rejects unsuccessful statuses unless `status: 'manual'` is set. The existing `classify(cause)` option replaces mapping and classification together and retains raw responses. `Sync.fetch(url, init, { replay })` checks status for a single call. The default and mapped Promise forms allow one bound fetch per attempt. A legacy callback with explicit `classify` may send sequential requests only with `replay: 'safe'` outside a quota group. For `'never'` or a quota group, the bound fetch allows one send and exposes redirects to that callback. `Sync.fetch` rejects redirects in those cases. These Promise transports buffer responses so callers can read them after the permit is released.
 
-New request diagnostics omit URLs, headers and bodies. Keep custom errors and logging free of secrets. Explicit Promise classifiers control their own diagnostics, and legacy `HttpError` retains response text in process. Sync records only HTTP status in its failure message.
+New request diagnostics omit URLs, headers and bodies. Keep custom errors and logging free of secrets. Explicit Promise classifiers control their own diagnostics, and legacy `HttpError` retains response text in process. Even with `status: 'manual'`, a reader can catch the mapped domain error, but Sync reports the HTTP status in place of the domain message for an unhandled typed failure. The journal retains status and retry timing when available. Without an HTTP status, default and mapped Promise failures report the failure class and the static dotted operation name if valid. Programmer defects can surface their own messages, so keep them free of sensitive data.
 
 ## Partitioned readers
 

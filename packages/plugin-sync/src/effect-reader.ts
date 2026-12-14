@@ -136,7 +136,12 @@ export function effectReader<A extends Row, S, Q, E, R>(
         const next = await Effect.runPromise(Queue.take(queue), { signal })
         if ('exit' in next) {
           if (Exit.isFailure(next.exit)) {
-            throw Context.getOrUndefined(Cause.annotations(next.exit.cause), requestDiagnostic) ?? Cause.squash(next.exit.cause) ?? new Error('The native Sync reader failed without an error.')
+            const cause = next.exit.cause
+            // Squashing a mixed cause prefers a typed failure, which can expose a raw client error.
+            const die = cause.reasons.filter(Cause.isDieReason).at(-1)
+            if (die) throw die.defect ?? new Error('The native Sync reader died without an error.')
+            if (Cause.hasInterrupts(cause)) throw new Error('The native Sync reader was interrupted.')
+            throw Context.getOrUndefined(Cause.annotations(cause), requestDiagnostic) ?? Cause.squash(cause) ?? new Error('The native Sync reader failed without an error.')
           }
           const error = await shutdown()
           if (error) throw error

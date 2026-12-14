@@ -35,7 +35,7 @@ export interface SourceChunk<TRow extends Row = Row, TState = unknown> {
 }
 
 export interface AttemptOptions {
-  /** Short non-secret label used in journal and telemetry, e.g. `GET /v2/objects`. */
+  /** Static dotted operation name for the journal and telemetry, e.g. `objects.list`. Never include user data. */
   label?: string
 }
 

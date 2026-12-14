@@ -475,7 +475,11 @@ async function executeStream(input: {
     workId,
     workState: failure === undefined ? outcome : outcome === 'cancelled' ? 'cancelled' : 'failed',
     errorClass: failure === undefined ? '' : classifyFailure(failure, env.signal).kind,
-    detail: { rows: progress.rows, batches: progress.batches, chunks: progress.chunks, error: failure === undefined ? undefined : describeError(failure) },
+    detail: {
+      rows: progress.rows, batches: progress.batches, chunks: progress.chunks,
+      error: failure === undefined ? undefined : describeError(failure),
+      ...(failure instanceof RequestError && requestFacts(failure)),
+    },
   })
   if (failure !== undefined) throw failure
   return outcome
@@ -546,7 +550,7 @@ async function readAndLoad(input: {
             attemptNo: input.attemptNo,
             retryAt: Number.isNaN(retryAt.getTime()) ? undefined : retryAt,
             errorClass: context.error.classification.kind,
-            detail: { label: options?.label ?? 'source', sourceAttempt: context.attemptNumber, error: diagnostic.message },
+            detail: { label: options?.label ?? 'source', sourceAttempt: context.attemptNumber, error: diagnostic.message, ...requestFacts(diagnostic) },
           })
         },
       }),
@@ -936,4 +940,11 @@ function resolveEnv(input: ExecutionEnv, deadlineSignal: AbortSignal, logger: Lo
 function recordFailure(span: Span, error: unknown): void {
   span.setStatus({ code: SpanStatusCode.ERROR, message: describeError(error) })
   if (error instanceof Error) span.recordException(error)
+}
+
+function requestFacts(error: RequestError) {
+  return {
+    ...(error.status !== undefined && { status: error.status }),
+    ...(error.retryAfterMs !== undefined && { retryAfterMs: error.retryAfterMs }),
+  }
 }
