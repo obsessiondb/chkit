@@ -26,7 +26,7 @@ export function request<A, E>(label: string, options: DefaultOptions | MappedOpt
       classify: (cause) => {
         const facts = observed ?? RequestError.from(cause)
         const error = options.mapError ? options.mapError(cause) : facts
-        return { error, classification: facts.classification }
+        return { error, classification: facts.classification, diagnostic: facts }
       },
     }, (attempt, fetch) => {
       observed = undefined
@@ -48,7 +48,7 @@ export function fetchRequest(url: string | URL, init: RequestInit | undefined, o
 
 type Provided = HttpClient.HttpClient | Scope.Scope
 type AttemptOptions<E> = Replay & {
-  classify?: (error: NoInfer<E>, facts: RequestError) => FailureClass
+  classify?: (error: NoInfer<E>, facts: RequestError) => FailureClass | { kind: 'rate_limited'; retryAfterMs?: number }
 }
 
 export function requestEffect<A, E, R>(
@@ -72,7 +72,7 @@ export function requestEffect<A, E, R>(
         replay: options.replay,
         classify: (failure) => {
           if (!(failure instanceof AttemptFailure)) throw failure
-          return { error: failure, classification: failure.diagnostic.classification }
+          return { error: failure, classification: failure.diagnostic.classification, diagnostic: failure.diagnostic }
         },
       }, async (signal, fetch) => {
         bodyFailed = false
@@ -87,7 +87,10 @@ export function requestEffect<A, E, R>(
         }
         const error = reason.error
         const facts = attempt.facts(error, bodyFailed)
-        const classification = options.classify?.(error, facts) ?? facts.classification
+        const decision = options.classify?.(error, facts) ?? facts.classification
+        const classification: FailureClass = decision.kind === 'rate_limited'
+          ? { kind: 'rate_limited', retryAfterMs: decision.retryAfterMs ?? facts.retryAfterMs }
+          : decision
         const diagnostic = new RequestError(classification, facts.status, facts.retryAfterMs)
         const cause = options.status ? exit.cause : Cause.map(exit.cause, (e) => HttpClientError.isHttpClientError(e) ? diagnostic : e)
         throw new AttemptFailure<E | RequestError>(cause, diagnostic)
@@ -117,8 +120,10 @@ function makeAttempt<A, E, R>(program: Effect.Effect<A, E, R>, fetch: Fetch, man
   let open = true
   const transport = async (input: string | URL | Request, init?: RequestInit) => {
     if (input instanceof Request) throw new Error('Expected a URL from FetchHttpClient.')
-    observed = new RequestError({ kind: 'transient' })
-    const response = await fetch(input, init)
+    const response = await fetch(input, init).catch((cause: unknown) => {
+      observed = RequestError.from(cause)
+      throw cause
+    })
     observed = RequestError.fromResponse(response)
     return response
   }
@@ -155,7 +160,7 @@ function makeAttempt<A, E, R>(program: Effect.Effect<A, E, R>, fetch: Fetch, man
       }
       if (observed) return observed
       if (HttpClientError.isHttpClientError(error)) {
-        return new RequestError({ kind: error.reason._tag === 'TransportError' ? 'transient' : 'permanent' })
+        return error.reason._tag === 'TransportError' ? RequestError.from(error.reason.cause) : new RequestError({ kind: 'permanent' })
       }
       return RequestError.from(error)
     },
@@ -178,8 +183,7 @@ function runRequest<A, E>(call: (services: NativeRequests, signal: AbortSignal) 
 }
 
 function reject<E>(cause: Cause.Cause<E>, diagnostic: RequestError) {
-  const reason = cause.reasons[0]
-  if (reason && Cause.isDieReason(reason) && reason.defect instanceof RequestUsageError) return Effect.failCause(cause)
+  if (!cause.reasons.every(Cause.isFailReason)) return Effect.failCause(cause)
   return Effect.failCause(Cause.annotate(cause, Context.make(requestDiagnostic, diagnostic)))
 }
 

@@ -36,7 +36,7 @@ const manual = Sync.requestEffect('items.list', {
   replay: 'safe', status: 'manual',
   classify(error, facts) {
     assertType<Equal<typeof error, ProviderError | HttpClientError.HttpClientError>>()
-    return facts.classification
+    return facts.status === 403 ? { kind: 'rate_limited' } : facts.classification
   },
 }, attempt)
 assertType<Equal<typeof normal, Effect.Effect<string, ProviderError | RequestError, Auth | Requests>>>()

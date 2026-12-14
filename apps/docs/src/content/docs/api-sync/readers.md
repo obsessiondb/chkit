@@ -75,12 +75,12 @@ Choose `replay: 'safe'` only when repeating the operation cannot cause harm. Use
 
 - By default the client rejects non-2xx before body decoding. Unhandled `HttpClientError` becomes a redacted `RequestError`. Other typed failures, including schema errors, stay in the program's error channel.
 - Set `status: 'manual'` to decode modeled errors or handle a missing record. The client sees 4xx and 5xx and retains its own error types. Returning success accepts the result. Fail the effect to apply retry policy.
-- Sync observes status and `Retry-After` before decoding. On failure, 429 applies a cooldown when specified, 408, 425 and 5xx are transient, and other statuses including 2xx decode failures do not retry by default. A disconnect or timeout while reading a 2xx body is transient. Invalid JSON or a schema mismatch after a complete read is permanent. To remap a provider quota, supply `classify: (error, facts) => isQuota(error) ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs } : facts.classification`. Defects and interruptions bypass classification.
+- Sync observes status and `Retry-After` before decoding. On failure, 429 applies a cooldown when specified, 408, 425 and 5xx are transient, and other statuses including 2xx decode failures do not retry by default. Before headers, Sync classifies the original transport error before mapping. Known network resets and timeouts are transient. Unrecognized failures stop the request by default. A disconnect or timeout while reading a 2xx body is transient. Invalid JSON or a schema mismatch after a complete read is permanent. To remap a provider quota, supply `classify: (error, facts) => isQuota(error) ? { kind: 'rate_limited' } : facts.classification`. A rate limit uses the observed `Retry-After` unless you supply `retryAfterMs`, including zero. Defects and interruptions bypass classification.
 - Decode before returning. The permit covers body consumption and scope cleanup. Sync does not clone this response. JSON and text decoders still buffer a full body, so bound page sizes. The transport timeout is 30 seconds. On cancellation the reader has five seconds to unwind before Sync warns. Unfinished cleanup or transport can keep the permit and reader resources occupied beyond that grace.
 
-For Promise SDKs use `Sync.request(label, { replay, mapError }, async (signal, fetch) => ...)`. Sync classifies before calling `mapError(cause)`. Omit it for `RequestError`. The bound fetch rejects unsuccessful statuses unless `status: 'manual'` is set. The existing `classify(cause)` option replaces mapping and classification together and retains raw responses. `Sync.fetch(url, init, { replay })` checks status for a single call. These Promise transports buffer responses so callers can read them after the permit is released.
+For Promise SDKs use `Sync.request(label, { replay, mapError }, async (signal, fetch) => ...)`. Sync classifies before calling `mapError(cause)`. Omit it for `RequestError`. The bound fetch rejects unsuccessful statuses unless `status: 'manual'` is set. The existing `classify(cause)` option replaces mapping and classification together and retains raw responses. `Sync.fetch(url, init, { replay })` checks status for a single call. The default and mapped Promise forms allow one bound fetch per attempt. A legacy callback with explicit `classify` may send sequential requests only with `replay: 'safe'` outside a quota group. For `'never'` or a quota group, the bound fetch allows one send and exposes redirects to that callback. `Sync.fetch` rejects redirects in those cases. These Promise transports buffer responses so callers can read them after the permit is released.
 
-New request diagnostics omit URLs, headers and bodies. Keep custom errors and logging free of secrets. Explicit Promise classifiers control their own diagnostics, and legacy `HttpError` retains response text in process. Sync records only HTTP status in its failure message.
+New request diagnostics omit URLs, headers and bodies. Keep custom errors and logging free of secrets. Explicit Promise classifiers control their own diagnostics, and legacy `HttpError` retains response text in process. Even with `status: 'manual'`, a reader can catch the mapped domain error, but Sync reports the HTTP status in place of the domain message for an unhandled typed failure. The journal retains status and retry timing when available. Programmer defects can surface their own messages, so keep them free of sensitive data.
 
 ## Partitioned readers
 
@@ -195,7 +195,7 @@ export function createHelpdeskClient(context: SourceContext, config = helpdeskCo
   return {
     tickets: (range: { from: Date; to: Date }) => paginate({
       context,
-      label: 'GET /tickets',
+      label: 'tickets.list',
       fetchPage: async (cursor: string | undefined) => {
         const url = new URL('tickets', baseUrl)
         url.searchParams.set('updated_since', range.from.toISOString())

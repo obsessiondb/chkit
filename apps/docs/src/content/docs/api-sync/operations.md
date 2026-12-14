@@ -56,7 +56,7 @@ const get = (url: string) => context.attempt(
       ? HttpError.withStatus(error.response, 429, { body: error.body })
       : error
   }),
-  { label: `GET ${new URL(url).pathname}` },
+  { label: 'objects.get' },
 )
 ```
 
