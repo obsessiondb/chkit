@@ -203,8 +203,8 @@ export function planCutover(input: {
 }): PlannedCutover {
   const { request, options } = input
   const indexGranularity = options.indexGranularity ?? DEFAULT_INDEX_GRANULARITY
-  // Canonical: a MergeTree table has its index_granularity filled in.
   assertSnapshotSettingKeys(input.oldDef)
+  // Canonical: a MergeTree table has its index_granularity filled in.
   const oldDef = canonicalTable(input.oldDef, indexGranularity)
   const newDef = canonicalTable(input.newDef, indexGranularity)
   const names = cutoverNames(request.table, options.stamp)
