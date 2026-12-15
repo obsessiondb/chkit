@@ -252,8 +252,8 @@ def plan_cutover(
     when the change cannot be cut over safely.
     """
     index_granularity = options.index_granularity or DEFAULT_INDEX_GRANULARITY
-    # Canonical: a MergeTree table has its index_granularity filled in.
     assert_snapshot_setting_keys(old_def)
+    # Canonical: a MergeTree table has its index_granularity filled in.
     old_canonical = _canonical_table(old_def, index_granularity)
     new_canonical = _canonical_table(new_def, index_granularity)
     names = cutover_names(request.table, options.stamp)
