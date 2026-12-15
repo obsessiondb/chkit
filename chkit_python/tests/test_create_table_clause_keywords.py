@@ -129,3 +129,21 @@ def test_a_settings_column_in_a_projection_query_does_not_change_the_table_claus
     )
     assert parse_order_by_from_create_table_query(query) == "settings"
     assert parse_settings_from_create_table_query(query) == {"index_granularity": "1024"}
+
+
+def test_a_trailing_subscript_does_not_swallow_the_next_clause() -> None:
+    query = f"{HEAD}ORDER BY tags[1] SETTINGS index_granularity = 8192"
+    assert parse_order_by_from_create_table_query(query) == "tags[1]"
+    assert parse_settings_from_create_table_query(query) == {"index_granularity": "8192"}
+
+
+def test_a_map_subscript_in_partition_by_ends_before_order_by() -> None:
+    query = f"{HEAD}PARTITION BY m['env'] ORDER BY id"
+    assert parse_partition_by_from_create_table_query(query) == "m['env']"
+    assert parse_order_by_from_create_table_query(query) == "id"
+
+
+def test_a_keyword_inside_a_subscript_is_not_a_clause() -> None:
+    query = f"{HEAD}ORDER BY m['settings'] SETTINGS index_granularity = 8192"
+    assert parse_order_by_from_create_table_query(query) == "m['settings']"
+    assert parse_settings_from_create_table_query(query) == {"index_granularity": "8192"}
