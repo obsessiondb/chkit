@@ -1,10 +1,11 @@
 import {
   findQuoteEnd,
-  findTopLevelSQLPattern,
   isQuoteChar,
+  isTrivia,
   normalizeProjectionIndex,
   normalizeSQLFragment,
   splitTopLevelComma,
+  tokenizeSQL,
   type TableConstraintDefinition,
   unquoteIdentifiers,
 } from '@chkit/core'
@@ -13,23 +14,137 @@ type ProjectionDefinitionShape =
   | { name: string; query: string }
   | { name: string; index: string; type: string }
 
+type TableClauseKind =
+  | 'ENGINE'
+  | 'PRIMARY KEY'
+  | 'ORDER BY'
+  | 'PARTITION BY'
+  | 'UNIQUE KEY'
+  | 'SAMPLE BY'
+  | 'TTL'
+  | 'SETTINGS'
+  | 'COMMENT'
+
+interface TableClause {
+  kind: TableClauseKind
+  /** Offset just past the clause keyword(s). */
+  bodyStart: number
+  /** Offset of the next clause keyword, the `;`, or the end of the input. */
+  bodyEnd: number
+}
+
+const TWO_WORD_CLAUSES: Readonly<Record<string, { second: string; kind: TableClauseKind }>> = {
+  PRIMARY: { second: 'KEY', kind: 'PRIMARY KEY' },
+  ORDER: { second: 'BY', kind: 'ORDER BY' },
+  PARTITION: { second: 'BY', kind: 'PARTITION BY' },
+  UNIQUE: { second: 'KEY', kind: 'UNIQUE KEY' },
+  SAMPLE: { second: 'BY', kind: 'SAMPLE BY' },
+}
+
+// Words after which an operand must follow, so a clause keyword there is a
+// column: `ORDER BY a AND settings`.
+const OPERAND_FOLLOWS = new Set([
+  'AND', 'OR', 'NOT', 'XOR', 'IN', 'GLOBAL', 'LIKE', 'ILIKE', 'IS', 'BETWEEN', 'DIV', 'MOD',
+  'INTERVAL', 'CASE', 'WHEN', 'THEN', 'ELSE',
+])
+// The same inside a TTL clause: `TTL d + INTERVAL 1 DAY DELETE WHERE settings = 1`.
+const TTL_OPERAND_FOLLOWS = new Set(['WHERE', 'SET', 'TO', 'DISK', 'VOLUME'])
+
+/**
+ * The table-level clauses of the text after the column list, read with the SQL
+ * lexer. A keyword starts a clause only where ClickHouse reads one: at the top
+ * level, where an operand is not due (so `ORDER BY settings` and `ORDER BY a,
+ * ttl` name columns), `ENGINE` before `=`, a two-word header with both words,
+ * `SETTINGS` before a name and `COMMENT` before a string literal (#918).
+ * Strings, quoted names and comments are never keywords; a `;` ends the scan.
+ */
+function scanTableClauses(options: string): TableClause[] {
+  // JavaScript whitespace the lexer reads as punctuation (U+FEFF) is not a token.
+  const tokens = tokenizeSQL(options).filter((token) => !isTrivia(token) && token.text.trim() !== '')
+  const clauses: TableClause[] = []
+  const open = (kind: TableClauseKind, at: number, bodyStart: number) => {
+    const previous = clauses.at(-1)
+    if (previous) previous.bodyEnd = at
+    clauses.push({ kind, bodyStart, bodyEnd: options.length })
+  }
+  let depth = 0
+  let operandDue = false
+  let previousWord = ''
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]
+    if (!token) break
+    if (token.kind === 'punctuation') {
+      if (token.text === '(') depth += 1
+      else if (token.text === ')') {
+        depth -= 1
+        operandDue = depth !== 0
+      } else if (depth === 0) {
+        if (token.text === ';') {
+          const last = clauses.at(-1)
+          if (last) last.bodyEnd = token.start
+          return clauses
+        }
+        operandDue = true
+      }
+      continue
+    }
+    if (depth !== 0) continue
+    const word = token.kind === 'identifier' ? token.text.toUpperCase() : ''
+    const next = tokens[i + 1]
+    const nextWord = next?.kind === 'identifier' ? next.text.toUpperCase() : ''
+    if (word && !operandDue) {
+      const pair = TWO_WORD_CLAUSES[word]
+      if (pair && nextWord === pair.second && next) {
+        open(pair.kind, token.start, next.end)
+        operandDue = true
+        i += 1
+        continue
+      }
+      if (word === 'ENGINE' && next?.text === '=') {
+        open('ENGINE', token.start, next.end)
+        operandDue = true
+        i += 1
+        continue
+      }
+      if (word === 'TTL' && clauses.length > 0) {
+        open('TTL', token.start, token.end)
+        operandDue = true
+        continue
+      }
+      if (word === 'SETTINGS' && (next?.kind === 'identifier' || next?.kind === 'quoted_identifier')) {
+        open('SETTINGS', token.start, token.end)
+        operandDue = true
+        continue
+      }
+      if (word === 'COMMENT' && next?.kind === 'string') {
+        open('COMMENT', token.start, token.end)
+        operandDue = true
+        continue
+      }
+    }
+    const inTTL = clauses.at(-1)?.kind === 'TTL'
+    operandDue =
+      OPERAND_FOLLOWS.has(word) ||
+      (inTTL && (TTL_OPERAND_FOLLOWS.has(word) || (word === 'BY' && previousWord === 'GROUP')))
+    previousWord = word
+  }
+  return clauses
+}
+
 function parseClauseFromCreateTableQuery(
   createTableQuery: string | undefined,
-  clausePattern: RegExp,
-  stopPattern: RegExp,
+  kind: TableClauseKind,
   preserveWhitespace = false
 ): string | undefined {
   if (!createTableQuery) return undefined
   // Table-level clauses (ENGINE, ORDER BY, PRIMARY KEY, ...) only appear after
   // the column list. Searching the whole query would match a keyword inside the
   // body — e.g. the `ORDER BY` of a projection's SELECT — and swallow the real
-  // clause plus everything up to the next stop keyword (issue #190).
+  // clause plus everything up to the next clause (issue #190).
   const options = extractTableOptions(createTableQuery)
-  const start = findTopLevelSQLPattern(options, clausePattern)
-  if (!start) return undefined
-  const afterClause = options.slice(start.index + start.length)
-  const stop = findTopLevelSQLPattern(afterClause, stopPattern)
-  const raw = (stop ? afterClause.slice(0, stop.index) : afterClause).trim()
+  const clause = scanTableClauses(options).find((candidate) => candidate.kind === kind)
+  if (!clause) return undefined
+  const raw = options.slice(clause.bodyStart, clause.bodyEnd).trim()
   if (!raw) return undefined
   return preserveWhitespace ? raw : normalizeSQLFragment(raw)
 }
@@ -89,13 +204,7 @@ function extractTableOptions(createTableQuery: string): string {
 }
 
 export function parseSettingsFromCreateTableQuery(createTableQuery: string | undefined): Record<string, string> {
-  if (!createTableQuery) return {}
-  const options = extractTableOptions(createTableQuery)
-  const start = findTopLevelSQLPattern(options, /\bSETTINGS\b/i)
-  if (!start) return {}
-  const tail = options.slice(start.index + start.length)
-  const stop = findTopLevelSQLPattern(tail, /\bCOMMENT\b|;/i)
-  const rawSettings = (stop ? tail.slice(0, stop.index) : tail).trim()
+  const rawSettings = parseClauseFromCreateTableQuery(createTableQuery, 'SETTINGS', true)
   if (!rawSettings) return {}
   const items = splitTopLevelComma(rawSettings)
   const out: Record<string, string> = {}
@@ -111,58 +220,33 @@ export function parseSettingsFromCreateTableQuery(createTableQuery: string | und
 }
 
 export function parseTTLFromCreateTableQuery(createTableQuery: string | undefined): string | undefined {
-  if (!createTableQuery) return undefined
-  const ttlMatch = extractTableOptions(createTableQuery).match(/\bTTL\b([\s\S]*?)(?:\bSETTINGS\b|;|$)/i)
-  const raw = ttlMatch?.[1]?.trim()
-  if (!raw) return undefined
-  return normalizeSQLFragment(raw)
+  return parseClauseFromCreateTableQuery(createTableQuery, 'TTL')
 }
 
 export function parseEngineFromCreateTableQuery(createTableQuery: string | undefined): string | undefined {
-  return parseClauseFromCreateTableQuery(
-    createTableQuery,
-    /\bENGINE\s*=\s*/i,
-    /\bPRIMARY\s+KEY\b|\bORDER\s+BY\b|\bPARTITION\s+BY\b|\bUNIQUE\s+KEY\b|\bSAMPLE\s+BY\b|\bTTL\b|\bSETTINGS\b|\bCOMMENT\b|;|$/i,
-    true
-  )
+  return parseClauseFromCreateTableQuery(createTableQuery, 'ENGINE', true)
 }
 
 export function parsePrimaryKeyFromCreateTableQuery(
   createTableQuery: string | undefined
 ): string | undefined {
-  return parseClauseFromCreateTableQuery(
-    createTableQuery,
-    /\bPRIMARY\s+KEY\b/i,
-    /\bORDER\s+BY\b|\bPARTITION\s+BY\b|\bUNIQUE\s+KEY\b|\bSAMPLE\s+BY\b|\bTTL\b|\bSETTINGS\b|;|$/i
-  )
+  return parseClauseFromCreateTableQuery(createTableQuery, 'PRIMARY KEY')
 }
 
 export function parseOrderByFromCreateTableQuery(createTableQuery: string | undefined): string | undefined {
-  return parseClauseFromCreateTableQuery(
-    createTableQuery,
-    /\bORDER\s+BY\b/i,
-    /\bPRIMARY\s+KEY\b|\bPARTITION\s+BY\b|\bUNIQUE\s+KEY\b|\bSAMPLE\s+BY\b|\bTTL\b|\bSETTINGS\b|;|$/i
-  )
+  return parseClauseFromCreateTableQuery(createTableQuery, 'ORDER BY')
 }
 
 export function parsePartitionByFromCreateTableQuery(
   createTableQuery: string | undefined
 ): string | undefined {
-  return parseClauseFromCreateTableQuery(
-    createTableQuery,
-    /\bPARTITION\s+BY\b/i,
-    /\bPRIMARY\s+KEY\b|\bORDER\s+BY\b|\bUNIQUE\s+KEY\b|\bSAMPLE\s+BY\b|\bTTL\b|\bSETTINGS\b|;|$/i
-  )
+  return parseClauseFromCreateTableQuery(createTableQuery, 'PARTITION BY')
 }
 
 export function parseUniqueKeyFromCreateTableQuery(
   createTableQuery: string | undefined
 ): string | undefined {
-  return parseClauseFromCreateTableQuery(
-    createTableQuery,
-    /\bUNIQUE\s+KEY\b/i,
-    /\bPRIMARY\s+KEY\b|\bORDER\s+BY\b|\bPARTITION\s+BY\b|\bSAMPLE\s+BY\b|\bTTL\b|\bSETTINGS\b|;|$/i
-  )
+  return parseClauseFromCreateTableQuery(createTableQuery, 'UNIQUE KEY')
 }
 
 export function parseProjectionsFromCreateTableQuery(
