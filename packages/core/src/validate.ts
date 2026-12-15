@@ -287,7 +287,7 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
     }
     for (const [key, value] of Object.entries(def.settings ?? {})) {
       if (typeof value === 'number' && !Number.isFinite(value)) {
-        pushValidationIssue(issues, def, 'kafka_invalid_setting', `Kafka table ${def.database}.${def.name} has an invalid setting key or value: ${key}.`)
+        pushValidationIssue(issues, def, 'kafka_invalid_setting', `Kafka table ${def.database}.${def.name} has an invalid setting value: ${key}.`)
       }
       if (key === 'kafka_auto_offset_reset') {
         pushValidationIssue(issues, def, 'kafka_invalid_setting', 'kafka_auto_offset_reset is not a Kafka table setting on standard ClickHouse. Configure auto_offset_reset in the server Kafka configuration.')
