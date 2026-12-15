@@ -75,9 +75,9 @@ function scanTableClauses(options: string): TableClause[] {
     const token = tokens[i]
     if (!token) break
     if (token.kind === 'punctuation') {
-      if (token.text === '(') depth += 1
-      else if (token.text === ')') {
-        depth -= 1
+      if (token.text === '(' || token.text === '[') depth += 1
+      else if (token.text === ')' || token.text === ']') {
+        depth = Math.max(0, depth - 1)
         operandDue = depth !== 0
       } else if (depth === 0) {
         if (token.text === ';') {

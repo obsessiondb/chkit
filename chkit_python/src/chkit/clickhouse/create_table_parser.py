@@ -154,10 +154,10 @@ def _scan_table_clauses(options: str) -> list[_TableClause]:
         token = tokens[i]
         i += 1
         if token.kind == "punctuation":
-            if token.text == "(":
+            if token.text in ("(", "["):
                 depth += 1
-            elif token.text == ")":
-                depth -= 1
+            elif token.text in (")", "]"):
+                depth = max(0, depth - 1)
                 operand_due = depth != 0
             elif depth == 0:
                 if token.text == ";":

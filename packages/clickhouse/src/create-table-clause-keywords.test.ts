@@ -113,4 +113,22 @@ describe('a column named after a clause keyword', () => {
     expect(parseOrderByFromCreateTableQuery(query)).toBe('settings')
     expect(parseSettingsFromCreateTableQuery(query)).toEqual({ index_granularity: '1024' })
   })
+
+  test('a trailing subscript does not swallow the next clause', () => {
+    const query = `${head}ORDER BY tags[1] SETTINGS index_granularity = 8192`
+    expect(parseOrderByFromCreateTableQuery(query)).toBe('tags[1]')
+    expect(parseSettingsFromCreateTableQuery(query)).toEqual({ index_granularity: '8192' })
+  })
+
+  test('a map subscript in PARTITION BY ends before ORDER BY', () => {
+    const query = `${head}PARTITION BY m['env'] ORDER BY id`
+    expect(parsePartitionByFromCreateTableQuery(query)).toBe("m['env']")
+    expect(parseOrderByFromCreateTableQuery(query)).toBe('id')
+  })
+
+  test('a keyword inside a subscript is not a clause', () => {
+    const query = `${head}ORDER BY m['settings'] SETTINGS index_granularity = 8192`
+    expect(parseOrderByFromCreateTableQuery(query)).toBe("m['settings']")
+    expect(parseSettingsFromCreateTableQuery(query)).toEqual({ index_granularity: '8192' })
+  })
 })
