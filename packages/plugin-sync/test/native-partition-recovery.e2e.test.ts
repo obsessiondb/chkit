@@ -228,6 +228,83 @@ test('a fresh runner reproduces the physical INSERT token after a partition work
   expect(await physical(id)).toEqual(allMessages())
 }, 30_000)
 
+test.each([
+  ['emit', 'original', 1], ['emit', 'replacement', 1],
+  ['commit', 'original', 1], ['commit', 'replacement', 2],
+] as const)('%s after a lost INSERT reply with the %s interval at the same position', async (mode, replay, physicalRows) => {
+  const id = `ambiguous.${mode}.${replay}`
+  const tokens: string[] = []
+  const acknowledged: string[] = []
+  const stream = (interval: string) => Sync.definePartitionedStream({
+    id, destination, incremental: mailboxCursor, partitions: { keys: ['support'], maxKeys: 1 },
+    read: ({ emit, checkpoint, commit, partitionKey }) => Effect.gen(function* () {
+      const rows = [{ scenario: id, mailbox: partitionKey, id: 'open' }]
+      const state = { historyId: interval }
+      if (mode === 'commit') yield* commit(rows, { id: interval, state })
+      else {
+        yield* emit(rows)
+        yield* checkpoint(state)
+      }
+      acknowledged.push(interval)
+    }),
+  })
+  const failed = await run(stream('original'), { destination: { async insert(input) {
+    tokens.push(input.token)
+    await clickhouse.insert(input)
+    throw new AbortError('response lost after INSERT')
+  } } })
+  expect(outcome(failed, 'support')).toMatchObject({ outcome: 'failed', checkpointVersion: 0 })
+  expect(acknowledged).toEqual([])
+  expect(await physical(id)).toHaveLength(1)
+  expect(await receipts(failed.runId)).toEqual([])
+
+  const resumed = await run(stream(replay), { destination: { async insert(input) {
+    tokens.push(input.token)
+    await clickhouse.insert(input)
+  } } })
+  expect(outcome(resumed, 'support')).toMatchObject({ outcome: 'succeeded', checkpointVersion: 1 })
+  expect(acknowledged).toEqual([replay])
+  expect(tokens).toHaveLength(2)
+  expect(new Set(tokens).size).toBe(physicalRows)
+  expect(await physical(id)).toHaveLength(physicalRows)
+}, 30_000)
+
+test.each(['emit', 'checkpoint'] as const)('restart projects durable evidence after the %s journal reply is lost', async (lost) => {
+  const id = `lost.${lost}`
+  const tokens: Token[] = []
+  const resumedAt: Array<string | undefined> = []
+  const acknowledged: string[] = []
+  const stream = Sync.definePartitionedStream({
+    id, destination, incremental: mailboxCursor, partitions: { keys: ['support'], maxKeys: 1 },
+    read: ({ state, partitionKey, emit, checkpoint }) => Effect.gen(function* () {
+      resumedAt.push(state?.historyId)
+      if (!state) {
+        yield* emit([{ scenario: id, mailbox: partitionKey, id: 'first' }])
+        acknowledged.push('emit')
+        yield* checkpoint({ historyId: 'first' })
+        acknowledged.push('checkpoint')
+      }
+    }),
+  })
+  const failed = await run(stream, {
+    destination: recordTokens(tokens),
+    journal: { ...journal, async append(events) {
+      await journal.append(events)
+      if (events.some((event) => event.eventKind === 'batch_committed' && event.checkpointVersion === (lost === 'emit' ? 0 : 1))) {
+        throw new AbortError('response lost after journal insert')
+      }
+    } },
+  })
+  expect(outcome(failed, 'support')).toMatchObject({ outcome: 'failed', checkpointVersion: 0 })
+  expect(acknowledged).toEqual(lost === 'emit' ? [] : ['emit'])
+  const resumed = await run(stream, { destination: recordTokens(tokens) })
+  expect(outcome(resumed, 'support')).toMatchObject({ outcome: 'succeeded', checkpointVersion: 1 })
+  expect(resumedAt).toEqual([undefined, lost === 'emit' ? undefined : 'first'])
+  expect(tokens).toHaveLength(lost === 'emit' ? 2 : 1)
+  expect(new Set(tokens.map((t) => t.token)).size).toBe(1)
+  expect(await physical(id)).toHaveLength(1)
+}, 30_000)
+
 test('compound sequential Gmail state stays usable and blocks reusing its stream ID for partitions', async () => {
   const id = 'gmail.sequential'
   const compound = Sync.cursorState({

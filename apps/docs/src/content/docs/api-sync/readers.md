@@ -127,7 +127,7 @@ New request diagnostics omit URLs, headers and bodies. Keep custom errors and lo
 
 ## Partitioned readers
 
-Use `Sync.definePartitionedStream` when a bounded inventory of accounts or resources shares one destination and each key needs its own checkpoint. This example receives one mailbox alias and resumes from that mailbox's committed offset.
+Use `Sync.definePartitionedStream` when a bounded inventory of accounts or resources shares one destination and each key needs its own checkpoint. This example assumes stable pages with a unique ID per message and resumes from each mailbox’s committed offset.
 
 ```ts
 import { rawTable } from '@chkit/core'
@@ -161,7 +161,7 @@ export const mail = definePipeline({
       version: 1,
       schema: Schema.Struct({ offset: Schema.Number }),
     }),
-    read: ({ partitionKey, state, commit }) => Effect.gen(function* () {
+    read: ({ partitionKey, state, emit, checkpoint }) => Effect.gen(function* () {
       let offset = state?.offset ?? 0
       while (true) {
         const url = new URL(`https://mail.example/mailboxes/${partitionKey}/messages`)
@@ -171,10 +171,9 @@ export const mail = definePipeline({
           .pipe(Effect.map(Schema.decodeUnknownSync(pageSchema)))
         if (page.messages.length === 0 && !page.hasMore) return
         if (page.nextOffset <= offset) return yield* Effect.fail(new Error('Offset did not advance'))
-        yield* commit(
-          page.messages.map((raw) => ({ id: `${partitionKey}:${raw.id}`, raw })),
-          { id: String(offset), state: { offset: page.nextOffset } },
-        )
+        const rows = page.messages.map((raw) => ({ id: `${partitionKey}:${raw.id}`, raw }))
+        yield* emit(rows)
+        yield* checkpoint({ offset: page.nextOffset })
         if (!page.hasMore) return
         offset = page.nextOffset
       }
@@ -182,6 +181,12 @@ export const mail = definePipeline({
   })],
 })
 ```
+
+Partition `emit(rows)` waits for one logical write, including the sink receipt and journal acknowledgement, even below `batchSize`. It retains the latest confirmed state. Call `checkpoint(state)` immediately afterwards to journal the complete cursor. It also works alone on an empty page. Repeating the same state records a receipt without advancing the version. A failure between calls leaves the rows visible and resumes at the previous cursor. A successful run starts a new replay identity, so trailing rows without a checkpoint can be written again.
+
+**Choose a replay identity.** Automatic tokens depend on the checkpoint, position and shaped rows within the partition and backfill. Keep content, order and grouping stable from the last advancing checkpoint. Changes can duplicate rows. Two identical emits in one run have different positions, but a different event with identical data at the same replay position can be suppressed. Include an occurrence key or use `commit(rows, { id, state })` for a stable source interval. A page number reused for different data is unsafe.
+
+**Keep publications sequential.** Once a partition reader uses `emit` or `checkpoint`, a rejected publication fails the attempt even if the reader catches `PublicationError`. Each emit (including `emit([])`) and its immediately following checkpoint cost one chunk together. Each standalone checkpoint and commit costs one chunk. At the limit Sync allows that paired checkpoint and blocks further Sync requests and writes. Arbitrary side effects between calls are outside Sync’s control. Budget enough chunks to reach the cursor when emitting several batches, or use one atomic interval commit within `maxChunkRows`.
 
 - `partitions.keys` also accepts `(signal: AbortSignal) => readonly Key[] | Promise<readonly Key[]>`. Dynamic discovery runs once per selected stream for run and list. Use an inventory or configuration source and honor the signal. Provider data requests belong in the reader so they share [request limits](/api-sync/operations/#provider-quotas-and-pacing).
 - `maxKeys` is required and ranges from 1 to 10,000. A key is a stable non-secret alias, from 1 to 128 ASCII letters, digits, underscores, dots, colons or hyphens, starting with a letter or digit. Keep each alias byte-for-byte stable across runs. Changing its case or spelling opens a new checkpoint namespace. Discovery rejects duplicates and aliases that differ only by case. Canonicalize provider mailbox identifiers using the provider's own equivalence rules before mapping them to aliases. Keep credentials and email addresses out of aliases.

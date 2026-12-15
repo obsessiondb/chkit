@@ -109,7 +109,7 @@ function makeAuthor<R>(owner?: symbol) {
     return {
       ...legacyDefineStream({
         ...input,
-        read: (context) => effectReader(context, input.incremental, input.budget?.maxChunkRows, ({ emit: _emit, checkpoint: _checkpoint, ...reader }, commit) => {
+        read: (context) => effectReader(context, input.incremental, input.budget?.maxChunkRows, (reader, commit) => {
           if (!(partitionKey in context)) throw new Error('Partition readers must be started by the Sync runtime.')
           return input.read({ ...reader, partitionKey: context[partitionKey] as K, commit })
         }, (program, requests) => provide(context, program, requests)),

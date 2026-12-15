@@ -49,6 +49,8 @@ const program = Effect.gen(function* () {
   const id = yield* mapped
   yield* reader.emit([{ id }])
   yield* reader.checkpoint(1)
+  yield* partition.emit([{ id }])
+  yield* partition.checkpoint(1)
   yield* partition.commit([{ id }], { id, state: 1 })
 })
 assertType<Equal<typeof program, Effect.Effect<void, ProviderError | PublicationError, Requests>>>()
@@ -65,3 +67,10 @@ const unprovided: Effect.Effect<string, ProviderError | RequestError, Requests> 
 const missing: Effect.Effect<void, ProviderError, Requests> = program
 // @ts-expect-error partition state is numeric
 partition.commit([], { id: 'page', state: '1' })
+// @ts-expect-error partition emit takes only rows
+partition.emit([], { id: 'page', state: 1 })
+// @ts-expect-error a checkpoint requires the stream's state type
+partition.checkpoint('1')
+declare const stateless: EffectPartitionReadContext<Item, undefined, undefined, 'one'>
+// @ts-expect-error a stateless reader cannot create a checkpoint
+stateless.checkpoint(undefined)
