@@ -2,6 +2,8 @@
 
 `@chkit/plugin-sync` implements **chkit Sync (beta)**, the optional TypeScript layer for syncing business application data into ClickHouse. Define and migrate destination tables with [chkit](https://www.npmjs.com/package/chkit), then add readers to load them. Use an external scheduler for repeated runs.
 
+Write readers with [Effect or async generators](https://chkit.obsessiondb.com/api-sync/readers/). The native API lives at `@chkit/plugin-sync/effect` and uses the optional Effect peer.
+
 The executor records progress after writes succeed. Run-scoped journal identities keep overlapping executions independent. A retry resumes from a validated checkpoint and may reread rows.
 
 - `simpleLoader()` is the cheap, direct, at-least-once default; native retry tokens have finite retention.

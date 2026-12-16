@@ -10,6 +10,7 @@ import type {
   TableConstraintDefinition,
   TableDefinition,
   ViewDefinition,
+  ViewSecurity,
 } from './model.js'
 import { codecFingerprint, renderCodec } from './codec.js'
 import { nullableColumnType, renderDefault } from './column-default.js'
@@ -168,8 +169,15 @@ function renderViewComment(comment: string | undefined): string {
   return comment ? ` COMMENT ${commentLiteral(comment)}` : ''
 }
 
+function renderViewSecurity({ sqlSecurity, definer }: ViewSecurity): string {
+  const definerClause = definer === undefined
+    ? ''
+    : ` DEFINER = ${definer === 'CURRENT_USER' ? definer : quoteIdentifier(definer)}`
+  return definerClause + (sqlSecurity === undefined ? '' : ` SQL SECURITY ${sqlSecurity}`)
+}
+
 function renderViewSQL(def: ViewDefinition): string {
-  return `CREATE VIEW IF NOT EXISTS ${renderQualifiedName(def.database, def.name)}${renderViewComment(def.comment)} AS\n${def.as};`
+  return `CREATE VIEW IF NOT EXISTS ${renderQualifiedName(def.database, def.name)}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${def.as};`
 }
 
 function renderRefreshSettings(settings: Record<string, string | number>): string {
@@ -209,7 +217,7 @@ function renderMaterializedViewSQL(def: MaterializedViewDefinition): string {
   const refreshBlock = def.refresh ? `\n${renderRefreshClause(def.refresh)}` : ''
   const toClause = ` TO ${renderQualifiedName(def.to.database, def.to.name)}`
   const emptyClause = def.refresh?.empty ? ' EMPTY' : ''
-  return `${header}${refreshBlock}${toClause}${emptyClause}${renderViewComment(def.comment)} AS\n${def.as};`
+  return `${header}${refreshBlock}${toClause}${emptyClause}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${def.as};`
 }
 
 /**

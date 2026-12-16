@@ -1,5 +1,18 @@
 # @chkit/clickhouse
 
+## 0.2.0-beta.21
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.21`
+
+## 0.2.0-beta.20
+
+### Patch Changes
+
+- e99d0eb: Every `chkit migrate --apply` statement, async ones included, now runs with `async_insert = 0` and `wait_for_async_insert = 1` by default, sent after any `--setting profile`, so an `INSERT … VALUES` is no longer recorded as applied while its rows are still buffered. `--setting async_insert` or `--setting wait_for_async_insert` overrides these defaults and prints a warning naming the guarantee that is off.
+- Updated dependencies: `@chkit/core@0.2.0-beta.20`
+
 ## 0.2.0-beta.19
 
 ### Patch Changes

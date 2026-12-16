@@ -73,6 +73,7 @@ export function resolveConfig(config: ChxUserConfig): ChxResolvedConfig {
     migrationsDir,
     metaDir,
     plugins: config.plugins ?? [],
+    logger: config.logger,
     check: {
       failOnPending: config.check?.failOnPending ?? true,
       failOnChecksumMismatch: config.check?.failOnChecksumMismatch ?? true,

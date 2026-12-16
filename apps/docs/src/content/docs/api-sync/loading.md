@@ -155,12 +155,12 @@ The stream's `budget.maxChunkRows` (default `100_000`) rejects an oversized yiel
 
 | Control | Scope | Default | Limits |
 |---|---|---|---|
-| `maxStreams` | Pipeline | `4` | Active stream executions |
-| `maxFetches` | Pipeline | `4` | Source requests running through `context.fetch` or `context.attempt` |
+| `maxStreams` | Pipeline | `4` | Active readers, including partition readers |
+| `maxFetches` | Pipeline | `4` | Active source request attempts |
 | `maxLoads` | Pipeline | `2` | Active load attempts |
 | `prefetchBatches` | Plugin/runtime | `1` | Queued batches between fetching and loading for each active reader |
 
-Separate pipelines have separate concurrency ceilings and request queues. If pipelines share a provider quota, account for the sum of their requests. These are concurrency limits, not rate limits measured in requests per second: a rate-limited response pauses its pipeline's queue until `Retry-After` instead. Backoff waits release fetch/load capacity for other work.
+For provider pacing and `Retry-After` behavior, see [Provider quotas and pacing](/api-sync/operations/#provider-quotas-and-pacing).
 
 Increase buffering only when it helps overlap fetching and writing without excessive memory. With one chunk per batch, a blocked loader permits `prefetchBatches + 2` chunks to be pulled: the queued batches, the producer-held batch, and the batch being loaded. A reader can also retain its current source chunk and provider response; this is not a row or byte memory limit. Larger rows can make a modest row count expensive.
 

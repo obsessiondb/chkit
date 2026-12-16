@@ -1,7 +1,9 @@
 import { canonicalizeDefinition, definitionKey } from './canonical.js'
+import { assertSnapshotSettingKeys } from './validate.js'
 import { engineName } from './engine.js'
 import { renderQualifiedName } from './identifier.js'
 import { isKafkaEngine } from './kafka.js'
+import { STRICT_READ_SETTINGS } from './read-settings.js'
 import {
   ChxValidationError,
   type ColumnDefinition,
@@ -201,6 +203,7 @@ export function planCutover(input: {
 }): PlannedCutover {
   const { request, options } = input
   const indexGranularity = options.indexGranularity ?? DEFAULT_INDEX_GRANULARITY
+  assertSnapshotSettingKeys(input.oldDef)
   // Canonical: a MergeTree table has its index_granularity filled in.
   const oldDef = canonicalTable(input.oldDef, indexGranularity)
   const newDef = canonicalTable(input.newDef, indexGranularity)
@@ -222,7 +225,7 @@ export function planCutover(input: {
     oldColumns: oldDef.columns,
     oldEngine: engineName(oldDef.engine),
     snapshotFromDefinition: snapshotFromSchema,
-    pinFlattenNested: hasNestedColumns(newDef) || (snapshotFromSchema && hasNestedColumns(oldDef)),
+    flattenNestedVersionReason: flattenNestedVersionReasonFor(oldDef, newDef, snapshotFromSchema),
     key: request.key,
     cluster: options.cluster,
     readonlySettings: declaredReadonlySettings(oldDef.settings, newDef.settings),
@@ -503,7 +506,7 @@ function createCutoverSql(input: {
   oldEngine: string
   /** The snapshot is rendered from the old definition, not created AS the table. */
   snapshotFromDefinition: boolean
-  pinFlattenNested: boolean
+  flattenNestedVersionReason: string | undefined
   key: string[]
   cluster?: string
   /** Read-only settings the layout compares, besides engine and keys. */
@@ -512,7 +515,7 @@ function createCutoverSql(input: {
   oldSettings: TableDefinition['settings']
   indexGranularity: number
 }): CutoverSql {
-  const { database, table, names, copiedLeaves, copiedColumns, oldColumns, oldEngine, snapshotFromDefinition, pinFlattenNested, key, cluster, readonlySettings, oldSettings, indexGranularity } = input
+  const { database, table, names, copiedLeaves, copiedColumns, oldColumns, oldEngine, snapshotFromDefinition, flattenNestedVersionReason, key, cluster, readonlySettings, oldSettings, indexGranularity } = input
   const q = (name: string) => renderQualifiedName(database, name)
   const target = `${database}.${table}`
   const columnList = copiedLeaves.map((leaf) => quoteColumn(leaf.name)).join(', ')
@@ -578,12 +581,13 @@ function createCutoverSql(input: {
   // as AggregateFunction(argMax, LowCardinality(String), DateTime). The row
   // omits the column, which input_format_force_null_for_omitted_fields would
   // refuse for a type that is not Nullable, and data_type_default_nullable
-  // would make the type Nullable.
+  // would make the type Nullable. Both are set on the outer query: format()
+  // ignores them in its subquery on ClickHouse 24.9 to 26.1 (26.2 reads them).
   // toTypeName prints a named Tuple over several lines, and system.columns
   // on one: the line breaks go. A newline in an Enum label is escaped, so no
   // label changes.
   const storedType = (type: string) =>
-    `replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, ${stringLiteral(`c ${type}`)}, '{}') SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0), ',\\n *', ', '), '\\n *', '')`
+    `replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, ${stringLiteral(`c ${type}`)}, '{}')), ',\\n *', ', '), '\\n *', '')`
   const typePairs = `[${stored.map((leaf) => `(${stringLiteral(leaf.name)}, ${storedType(leaf.type)})`).join(', ')}]`
   const mistypedColumns = `(SELECT countIf(has(${literals(stored.map((leaf) => leaf.name))}, name) AND NOT has(${typePairs}, (name, type))) ${storedColumns}) AS mistyped_columns`
   const storedTable = (condition: string, alias: string, settings = '') =>
@@ -619,7 +623,7 @@ function createCutoverSql(input: {
   const declaredKey = snapshotFromDefinition
     ? `(${tableCount(table)} = 0 OR (SELECT any(position(engine_full, ' PRIMARY KEY ') > 0) FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(table)}) OR ${serverVersion} >= 2607) AS declared_key`
     : undefined
-  const flattenNestedVersion = pinFlattenNested ? `(${serverVersion} >= 2501) AS flatten_nested_version` : undefined
+  const flattenNestedVersion = flattenNestedVersionReason ? `(${serverVersion} >= 2501) AS flatten_nested_version` : undefined
   // Per replica: 1 when the condition holds. A guard throws unless every replica reports 1.
   const guard = (condition: string, message: string) =>
     `SELECT throwIf(countIf(ok = 0) > 0 OR count() = 0, ${stringLiteral(message)}) FROM ${everyReplica(`SELECT toUInt8(${condition}) AS ok`)}`
@@ -706,7 +710,7 @@ function createCutoverSql(input: {
         ? [`  throwIf(max(unflattened_nested) > 0, ${stringLiteral(`${target} stores a Nested column as one column (created with flatten_nested = 0). The cutover creates the new table with flatten_nested = 1, which stores each field as its own Array column, so writers that insert the Nested column would fail after the swap. Nothing was created or copied. A cutover supports only Nested columns stored flattened.`)}),`]
         : []),
       ...(flattenNestedVersion
-        ? [`  throwIf(min(flatten_nested_version) = 0, ${stringLiteral(`${target}: the cutover of a table with Nested columns creates its tables with flatten_nested = 1, which ClickHouse accepts in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut the table over by hand.`)}),`]
+        ? [`  throwIf(min(flatten_nested_version) = 0, ${stringLiteral(`${target}: ${flattenNestedVersionReason}, which ClickHouse accepts in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut the table over by hand.`)}),`]
         : []),
       `  throwIf(max(undeclared_columns) > 0, ${stringLiteral(`${target} stores a column that the schema does not declare, so its values would not reach the new table. Nothing was created or copied. Run chkit drift, change the schema to match the table, and generate the cutover again.`)}),`,
       `  throwIf(min(declared_columns) = 0, ${stringLiteral(`${target} lacks a column that the schema declares, so the mirror cannot read it. Nothing was created or copied. Run chkit drift, change the schema to match the table, and generate the cutover again.`)}),`,
@@ -734,6 +738,8 @@ function createCutoverSql(input: {
             `  throwIf(min(settings) = 0, ${stringLiteral(`${target} does not store the read-only settings this migration expects (${expectedSettings}), so the cutover would stop at the EXCHANGE. Nothing was created or copied. A table that does not declare index_granularity stores the server's MergeTree default, which chkit takes as ${indexGranularity}: check it with SELECT value FROM system.merge_tree_settings WHERE name = 'index_granularity', set clickhouse.indexGranularity to it, run chkit drift, and generate the cutover again.`)})`,
           ]
         : []),
+      // Apply strict settings to the outer query so inherited settings cannot
+      // skip a replica, serve a cached pass, or return a partial result (#866).
       `FROM ${everyReplica(
         [
           // Both snapshot paths use ATTACH PARTITION ALL FROM, which needs ClickHouse 24.9.
@@ -754,7 +760,7 @@ function createCutoverSql(input: {
           `${pendingMutations} AS mutations${settingsMatch ? ',' : ''}`,
           ...(settingsMatch ? [settingsMatch] : []),
         ].join(' ')
-      )};`,
+      )} SETTINGS ${STRICT_READ_SETTINGS}, input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0;`,
     ].join('\n'),
     createMirror: `CREATE MATERIALIZED VIEW IF NOT EXISTS ${q(names.mirror)} TO ${q(names.shadow)} AS\nSELECT ${columnList} FROM ${q(table)};`,
     insertBarrier: "SELECT query_id FROM system.processes WHERE query_kind IN ('Insert', 'AsyncInsertFlush');",
@@ -1067,14 +1073,28 @@ function isNestedType(type: string): boolean {
   return nestedOpen(typeTokens(type)) !== undefined
 }
 
-// A quoted settings key (`flatten_nested`) names the same setting, and the
-// server applies the last one, so it would override the cutover's own.
+// Settings keys are rendered verbatim. Read a single name as ClickHouse does,
+// including quoted escapes and ignoring surrounding whitespace and comments.
 function setsFlattenNested(def: TableDefinition): boolean {
-  return Object.keys(def.settings ?? {}).some((key) => key.trim().replace(/^([`"])(.*)\1$/s, '$2') === 'flatten_nested')
+  return Object.keys(def.settings ?? {}).some((key) => {
+    const tokens = typeTokens(key)
+    const [name, next] = typeNameAt(tokens, 0)
+    return name === 'flatten_nested' && next === tokens.length
+  })
 }
 
 function hasNestedColumns(def: TableDefinition): boolean {
   return def.columns.some((column) => isNestedType(column.type))
+}
+
+function flattenNestedVersionReasonFor(oldDef: TableDefinition, newDef: TableDefinition, snapshotFromSchema: boolean): string | undefined {
+  if (hasNestedColumns(newDef) || (snapshotFromSchema && hasNestedColumns(oldDef))) {
+    return 'the cutover of a table with Nested columns creates its tables with flatten_nested = 1'
+  }
+  if (setsFlattenNested(newDef) || (snapshotFromSchema && setsFlattenNested(oldDef))) {
+    return 'the schema sets flatten_nested, and the cutover creates its tables with that setting'
+  }
+  return undefined
 }
 
 /** The fields of a `Nested(...)` column, or undefined for another type or a field chkit cannot read. */
