@@ -128,9 +128,10 @@ function describeDecodeFailure(diagnostic: RequestError) {
   }
 }
 
-export function readerDefect(defect: unknown) {
-  if (!HttpClientError.isHttpClientError(defect)) return defect
-  const diagnostic = new RequestError({ kind: 'unknown' }, defect.response?.status)
+export function readerFailure(failure: unknown) {
+  if (Schema.isSchemaError(failure)) return new Error('The native Sync reader failed schema validation.')
+  if (!HttpClientError.isHttpClientError(failure)) return failure
+  const diagnostic = new RequestError({ kind: 'unknown' }, failure.response?.status)
   describeDecodeFailure(diagnostic)
   return diagnostic
 }

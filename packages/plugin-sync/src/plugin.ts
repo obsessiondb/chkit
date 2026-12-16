@@ -240,8 +240,10 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
           label: 'Sync repair',
           fn: async (context) => {
             const backfill = parseBackfill(context.flags)
-            const { work, diagnostics, complete } = await loadWork(context, await loadSelection(context), { backfill, addressOnly: true })
             const apply = context.flags['--apply']
+            const { work, diagnostics, complete } = await loadWork(context, await loadSelection(context), {
+              backfill, addressOnly: true, strictDiscovery: apply !== undefined,
+            })
             const only = work.length === 1 ? work[0] : undefined
             if (typeof apply === 'string' && only === undefined) {
               throw new IngestConfigError('--apply requires exactly one selected namespace; use --tag and, for a partitioned stream, --partition to narrow the selection.')
@@ -438,14 +440,14 @@ async function loadSelection(context: SyncPluginCommandContext): Promise<Selecte
 async function loadWork(
   context: SyncPluginCommandContext,
   selected: readonly SelectedStream[],
-  options: { backfill?: BackfillRequest; addressOnly?: boolean } = {},
+  { strictDiscovery, ...options }: { backfill?: BackfillRequest; addressOnly?: boolean; strictDiscovery?: boolean } = {},
 ) {
   const errors = new Map<string, string>()
   try {
     const work = await resolvePartitions(selected, {
       ...options,
       onDiscoveryError: ({ stream }, error) => {
-        if (context.flags['--apply'] !== undefined) throw error
+        if (strictDiscovery) throw error
         errors.set(stream.id, error.message)
       },
       partitionKeys: readRepeatedFlag(context.flags['--partition']),

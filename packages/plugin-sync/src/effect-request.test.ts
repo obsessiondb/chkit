@@ -656,3 +656,62 @@ test.each([0, 50])('a remapped 403 journals the effective quota delay of %i ms',
   expect(journal.events.find(event => event.eventKind === 'work_finished')).toMatchObject({ errorClass: 'rate_limited', detail })
   expect(result.streams[0]?.error).toBe(detail.error)
 })
+
+test('schema defects keep provider record keys out of Sync diagnostics', async () => {
+  const journal = createMemoryJournal()
+  const logs: string[] = []
+  const schema = Schema.Struct({ byEmail: Schema.Record(Schema.String, Schema.Number) })
+  const stream = Sync.defineStream({
+    id: 'items', destination,
+    read: () => Sync.requestEffect('items.list', { replay: 'safe' }, HttpClient.get(url).pipe(
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)), Effect.orDie, Effect.asVoid,
+    )),
+  })
+  const selected = selectStreams([definePipeline({ id: 'test', streams: [stream] })], [])
+  let sends = 0
+  const result = await runIngestion({ selected, backfill: undefined }, {
+    journal, destination: createMemoryDestination(), retry, log: message => logs.push(message),
+    fetch: async () => {
+      sends++
+      return Response.json({ byEmail: { 'private@example.test': 'private-invalid' } })
+    },
+  })
+  expect(sends).toBe(1)
+  expect(JSON.stringify({ result, events: journal.events, logs })).not.toContain('private')
+  const error = 'The native Sync reader failed schema validation.'
+  expect(result.streams[0]).toMatchObject({ outcome: 'failed', rows: 0, error })
+  expect(journal.events.find(event => event.eventKind === 'work_finished')?.detail).toMatchObject({ error })
+})
+
+test.each(['typed', 'die', 'guard', 'guard-die', 'http'] as const)('reader %s failure protects raw provider data without losing safe paths', async (mode) => {
+  const journal = createMemoryJournal()
+  const logs: string[] = []
+  const schema = Schema.Struct({ byEmail: Schema.Record(Schema.String, Schema.Number) })
+  const stream = Sync.defineStream({
+    id: 'items', destination,
+    read: () => Effect.gen(function* () {
+      if (mode === 'http') {
+        const client = HttpClient.filterStatusOk(HttpClient.make(request =>
+          Effect.succeed(HttpClientResponse.fromWeb(request, new Response('private-body', { status: 404 })))))
+        yield* client.get(url)
+      } else if (mode === 'guard' || mode === 'guard-die') {
+        const guarded = Sync.json('items.list', { replay: 'safe', schema }, read)
+        yield* (mode === 'guard' ? guarded : guarded.pipe(Effect.orDie))
+      } else {
+        const data = yield* Sync.requestEffect('items.list', { replay: 'safe' }, read)
+        const decoded = Schema.decodeUnknownEffect(schema)(data)
+        yield* (mode === 'typed' ? decoded : decoded.pipe(Effect.orDie))
+      }
+    }),
+  })
+  const selected = selectStreams([definePipeline({ id: 'test', streams: [stream] })], [])
+  const result = await runIngestion({ selected, backfill: undefined }, {
+    journal, destination: createMemoryDestination(), retry, log: message => logs.push(message),
+    fetch: async () => Response.json({ byEmail: { 'private@example.test': 'private-invalid' } }),
+  })
+  expect(JSON.stringify({ result, events: journal.events, logs })).not.toContain('private')
+  const error = mode === 'http' ? 'Sync request failed (HTTP 404).'
+    : mode.startsWith('guard') ? 'Unexpected JSON response at $["byEmail"].' : 'The native Sync reader failed schema validation.'
+  expect(result.streams[0]).toMatchObject({ outcome: 'failed', rows: 0, error })
+  expect(journal.events.find(event => event.eventKind === 'work_finished')?.detail).toMatchObject({ error })
+})

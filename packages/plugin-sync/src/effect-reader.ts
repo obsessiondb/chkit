@@ -1,6 +1,6 @@
 import { Cause, Context, Deferred, Effect, Exit, Queue, Scope } from 'effect'
 
-import { inRequest, readerDefect, requestDiagnostic } from './effect-request.js'
+import { inRequest, readerFailure, requestDiagnostic } from './effect-request.js'
 import { describeError } from './errors.js'
 import { isolateLogger } from './logger.js'
 import { DEFAULT_MAX_CHUNK_ROWS, snapshotNativeRows } from './native-rows.js'
@@ -169,9 +169,9 @@ export function effectReader<A extends Row, S, Q, E, R>(
             const cause = next.exit.cause
             // Squashing a mixed cause prefers a typed failure, which can expose a raw client error.
             const die = cause.reasons.filter(Cause.isDieReason).at(-1)
-            if (die) throw readerDefect(die.defect) ?? new Error('The native Sync reader died without an error.')
+            if (die) throw readerFailure(die.defect) ?? new Error('The native Sync reader died without an error.')
             if (Cause.hasInterrupts(cause)) throw new Error('The native Sync reader was interrupted.')
-            throw Context.getOrUndefined(Cause.annotations(cause), requestDiagnostic) ?? Cause.squash(cause) ?? new Error('The native Sync reader failed without an error.')
+            throw Context.getOrUndefined(Cause.annotations(cause), requestDiagnostic) ?? readerFailure(Cause.squash(cause)) ?? new Error('The native Sync reader failed without an error.')
           }
           // A caught publication failure cannot turn into a successful selection or strategy completion.
           assertPublishable()
@@ -209,7 +209,7 @@ async function closeAfterUnwind(
     .then((exit) => Effect.runPromiseExit(Scope.close(scope, exit)))
     .then((result) => {
       if (Exit.isSuccess(result)) return undefined
-      const cause = Cause.squash(result.cause)
+      const cause = readerFailure(Cause.squash(result.cause))
       return new Error(`Native Sync reader cleanup failed: ${describeError(cause)}`, { cause })
     })
   let timer: ReturnType<typeof setTimeout> | undefined
