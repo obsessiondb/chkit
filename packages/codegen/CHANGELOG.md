@@ -1,5 +1,11 @@
 # @chkit/codegen
 
+## 0.2.0-beta.22
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.22`
+
 ## 0.2.0-beta.21
 
 ### Patch Changes

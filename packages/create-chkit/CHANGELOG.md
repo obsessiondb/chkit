@@ -1,5 +1,11 @@
 # create-chkit
 
+## 0.2.0-beta.22
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/plugin-obsessiondb@0.2.0-beta.22`
+
 ## 0.2.0-beta.21
 
 ### Patch Changes
