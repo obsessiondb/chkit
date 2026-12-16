@@ -35,8 +35,11 @@ type Commit<A extends Row, S> = (rows: readonly A[], options: { id: string; stat
 export interface EffectPartitionReadContext<A extends Row, Q, S, K extends string>
   extends Omit<EffectReadContext<A, Q, S>, 'emit' | 'checkpoint'> {
   partitionKey: K
-  /** Write one replayable batch and wait for sink and journal acknowledgement, retaining the last checkpoint. */
-  emit(rows: readonly A[]): Effect.Effect<void, PublicationError>
+  /** Await one write and journal acknowledgement without changing state. Use a stable interval id or replay identical rows. */
+  emit<Options extends { id: string }>(
+    rows: readonly A[],
+    options?: Options & Record<Exclude<keyof Options, 'id'>, never>,
+  ): Effect.Effect<void, PublicationError>
   /** Journal the new cursor immediately after the preceding writes, even with no rows. */
   checkpoint(state: Exclude<S, undefined>): Effect.Effect<void, PublicationError>
   /** Publish one source interval and wait for its receipt and durable checkpoint acknowledgement. */
@@ -82,16 +85,19 @@ export function effectReader<A extends Row, S, Q, E, R>(
       Effect.try({
         try: () => {
           if (emitting) throw new PublicationError(operation, 'concurrent', 'Concurrent emissions within a Sync reader are unsupported.')
-          if (partitioned && operation === 'emit' && options !== undefined) {
-            throw new PublicationError(operation, 'invalid_options', 'Partition emit accepts only rows. Use commit for an interval id and state.')
+          const partitionEmit = partitioned && operation === 'emit'
+          const namedEmit = partitionEmit && options !== undefined
+          if (namedEmit && (!options || typeof options !== 'object' || 'state' in options ||
+            !Object.hasOwn(options, 'id') || Reflect.ownKeys(options).length !== 1)) {
+            throw new PublicationError(operation, 'invalid_options', 'Partition emit accepts only { id }. Use checkpoint or commit for state.')
           }
           const id = options?.id
-          if ((operation === 'commit' || id !== undefined) && (typeof id !== 'string' || id.length === 0 || id.length > 1024)) {
+          if ((operation === 'commit' || namedEmit || id !== undefined) && (typeof id !== 'string' || id.length === 0 || id.length > 1024)) {
             throw new PublicationError(operation, 'invalid_id', 'Provide a stable source interval id of 1 to 1024 characters.')
           }
           if (!Array.isArray(rows)) throw new PublicationError(operation, 'invalid_rows', 'Provide an array of rows.')
           if (rows.length > maxRows) throw new PublicationError(operation, 'too_many_rows', `Yield smaller chunks or raise budget.maxChunkRows above ${maxRows}.`)
-          const candidate = options?.state
+          const candidate = partitionEmit ? undefined : options?.state
           if (candidate === undefined && operation === 'checkpoint') {
             throw new PublicationError(operation, 'invalid_state', 'A checkpoint requires state.')
           }

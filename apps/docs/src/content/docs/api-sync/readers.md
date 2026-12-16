@@ -127,7 +127,7 @@ New request diagnostics omit URLs, headers and bodies. Keep custom errors and lo
 
 ## Partitioned readers
 
-Use `Sync.definePartitionedStream` when a bounded inventory of accounts or resources shares one destination and each key needs its own checkpoint. This example assumes stable pages with a unique ID per message and resumes from each mailbox’s committed offset.
+Use `Sync.definePartitionedStream` when a bounded inventory of accounts or resources shares one destination and each key needs its own checkpoint. This provider assigns each immutable page a stable batch ID. Each mailbox resumes from its committed offset.
 
 ```ts
 import { rawTable } from '@chkit/core'
@@ -137,6 +137,7 @@ import { Effect, Schema } from 'effect'
 
 const messages = rawTable({ database: 'mail', name: 'messages' })
 const pageSchema = Schema.Struct({
+  batchId: Schema.String,
   messages: Schema.Array(Schema.Struct({ id: Schema.String })),
   nextOffset: Schema.Number,
   hasMore: Schema.Boolean,
@@ -172,7 +173,7 @@ export const mail = definePipeline({
         if (page.messages.length === 0 && !page.hasMore) return
         if (page.nextOffset <= offset) return yield* Effect.fail(new Error('Offset did not advance'))
         const rows = page.messages.map((raw) => ({ id: `${partitionKey}:${raw.id}`, raw }))
-        yield* emit(rows)
+        yield* emit(rows, { id: page.batchId })
         yield* checkpoint({ offset: page.nextOffset })
         if (!page.hasMore) return
         offset = page.nextOffset
@@ -182,11 +183,17 @@ export const mail = definePipeline({
 })
 ```
 
-Partition `emit(rows)` waits for one logical write, including the sink receipt and journal acknowledgement, even below `batchSize`. It retains the latest confirmed state. Call `checkpoint(state)` immediately afterwards to journal the complete cursor. It also works alone on an empty page. Repeating the same state records a receipt without advancing the version. A failure between calls leaves the rows visible and resumes at the previous cursor. A successful run starts a new replay identity, so trailing rows without a checkpoint can be written again.
+Both `emit(rows)` and `emit(rows, { id })` wait for the sink receipt and journal acknowledgement for one logical batch, even below `batchSize`. They retain the latest confirmed state. Partition emit rejects a `state` option. Call `checkpoint(state)` when the complete cursor is safe, including on empty pages. Repeating the same state records a receipt without advancing the version. A failure between calls leaves the rows visible and resumes at the previous cursor.
 
-**Choose a replay identity.** Automatic tokens depend on the checkpoint, position and shaped rows within the partition and backfill. Keep content, order and grouping stable from the last advancing checkpoint. Changes can duplicate rows. Two identical emits in one run have different positions, but a different event with identical data at the same replay position can be suppressed. Include an occurrence key or use `commit(rows, { id, state })` for a stable source interval. A page number reused for different data is unsafe.
+**Choose a replay identity.** Bare emit hashes the shaped rows. Keep content, order and grouping stable on replay. Changes can duplicate rows. Use `{ id }` for an immutable source interval when identical rows can represent different events. Supply a stable, non-secret string of 1 to 1,024 characters. Sync ignores row content for named batches. Reusing an ID for different data, such as a page number on a changing list, can suppress a write.
 
-**Keep publications sequential.** Once a partition reader uses `emit` or `checkpoint`, a rejected publication fails the attempt even if the reader catches `PublicationError`. Each emit (including `emit([])`) and its immediately following checkpoint cost one chunk together. Each standalone checkpoint and commit costs one chunk. At the limit Sync allows that paired checkpoint and blocks further Sync requests and writes. Arbitrary side effects between calls are outside Sync’s control. Budget enough chunks to reach the cursor when emitting several batches, or use one atomic interval commit within `maxChunkRows`.
+The ID applies within the stream, partition, backfill, last successful run, advancing checkpoint and batch position. Preserve the batch order and physical insert boundaries on retry. At the same position, `emit(rows, { id })` uses the same token as `commit(rows, { id, state: previous })` and retains the cursor automatically. Switching between bare and named emits changes the token. A successful run starts a fresh replay identity, so trailing rows without a checkpoint can be written again.
+
+For mutable rows, a key identifies the entity and a revision identifies the change. If snapshots A → B → A arrive at the same replay position after two lost insert replies, the last A can match the first token and leave B as the latest stored value. This can happen with bare emit or a content-derived ID. Include the true revision in the row for bare emit or in the batch ID for named emit.
+
+**Choose the checkpoint boundary.** Emitting a batch and then checkpointing requires two journal acknowledgements. Use `commit(rows, { id, state })` for one interval with a known cursor and a single journal acknowledgement covering both. Neither approach guarantees exactly-once delivery.
+
+**Keep publications sequential.** Once a partition reader uses `emit` or `checkpoint`, a rejected publication fails the attempt even if the reader catches `PublicationError`. Each emit (including `emit([])`) and its immediately following checkpoint cost one chunk together. Each standalone checkpoint and commit costs one chunk. At the limit Sync allows that paired checkpoint and blocks further scheduled provider requests and writes. `Sync.query` can still read data needed to compute the checkpoint. The chunk limit does not bound those reads or arbitrary side effects. Budget enough chunks to reach the cursor when emitting several batches, or use one atomic interval commit within `maxChunkRows`.
 
 - `partitions.keys` also accepts `(signal: AbortSignal) => readonly Key[] | Promise<readonly Key[]>`. Dynamic discovery runs once per selected stream for run and list. Use an inventory or configuration source and honor the signal. Provider data requests belong in the reader so they share [request limits](/api-sync/operations/#provider-quotas-and-pacing).
 - `maxKeys` is required and ranges from 1 to 10,000. A key is a stable non-secret alias, from 1 to 128 ASCII letters, digits, underscores, dots, colons or hyphens, starting with a letter or digit. Keep each alias byte-for-byte stable across runs. Changing its case or spelling opens a new checkpoint namespace. Discovery rejects duplicates and aliases that differ only by case. Canonicalize provider mailbox identifiers using the provider's own equivalence rules before mapping them to aliases. Keep credentials and email addresses out of aliases.

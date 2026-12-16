@@ -29,6 +29,67 @@ function fixture() {
   return { journal, sink, run, batches: () => journal.events.filter((event) => event.eventKind === 'batch_committed') }
 }
 
+test.each(['bare', 'named', 'commit'] as const)('%s preserves the existing physical token at the first replay position', async (kind) => {
+  const { run, sink } = fixture()
+  const stream = Sync.definePartitionedStream({
+    id: spec.id, destination, partitions: spec.partitions,
+    read: ({ emit, commit }) => {
+      if (kind === 'bare') return emit([row])
+      if (kind === 'named') return emit([row], { id: 'revision-1' })
+      return commit([row], { id: 'revision-1', state: undefined })
+    },
+  })
+  expect((await run(stream)).streams[0]).toMatchObject({ outcome: 'succeeded', checkpointVersion: 0 })
+  expect(sink.tokens).toEqual([kind === 'bare'
+    ? 'test.events:f442399b97b0f80f0debd86abf6b708c:0-1'
+    : 'test.events:bdb530294eaa0ca89c12026968c48372:0-1'])
+})
+
+test('named emits retain the latest durable cursor across a mixed multi-batch interval', async () => {
+  const { run, batches, sink } = fixture()
+  const acknowledged: unknown[] = []
+  const stream = Sync.definePartitionedStream({
+    ...spec, budget: { maxChunks: 4 },
+    read: ({ emit, checkpoint, commit }) => Effect.gen(function* () {
+      yield* commit([row], { id: 'start', state: 1 })
+      yield* emit([row], { id: 'x'.repeat(1024) })
+      acknowledged.push(batches().at(-1)?.checkpoint?.state)
+      yield* emit([row])
+      yield* emit([row], { id: 'end' })
+      acknowledged.push(batches().at(-1)?.checkpoint?.state)
+      yield* checkpoint(2)
+    }),
+  })
+  const result = await run(stream)
+  expect(result.streams[0]).toMatchObject({ outcome: 'budget_exhausted', chunks: 4, batches: 5, checkpointVersion: 2 })
+  expect(acknowledged).toEqual([1, 1])
+  expect(batches().map((b) => b.checkpoint?.state)).toEqual([1, 1, 1, 1, 2])
+  expect(sink.tokens).toHaveLength(4)
+})
+
+test.each([
+  [null, 'invalid_options'], [{}, 'invalid_options'], ['page', 'invalid_options'],
+  [{ id: 'page', state: 2 }, 'invalid_options'], [{ id: 'page', state: undefined }, 'invalid_options'],
+  [{ id: 'page', extra: true }, 'invalid_options'], [{ id: undefined }, 'invalid_id'],
+  [{ id: 42 }, 'invalid_id'], [{ id: '' }, 'invalid_id'], [{ id: 'x'.repeat(1025) }, 'invalid_id'],
+] as const)('a caught invalid partition emit (%#) cannot advance through checkpoint or commit', async (options, reason) => {
+  const { run, sink, batches } = fixture()
+  const errors: string[] = []
+  const capture = (e: PublicationError) => Effect.sync(() => { errors.push(e.reason) })
+  const stream = Sync.definePartitionedStream({
+    ...spec,
+    read: ({ emit, checkpoint, commit }) => Effect.gen(function* () {
+      yield* emit([row], options as never).pipe(Effect.catch(capture))
+      yield* checkpoint(2).pipe(Effect.catch(capture))
+      yield* commit([row], { id: 'skip', state: 3 }).pipe(Effect.catch(capture))
+    }),
+  })
+  expect((await run(stream)).streams[0]).toMatchObject({ outcome: 'failed', chunks: 0, checkpointVersion: 0 })
+  expect(errors).toEqual([reason, reason, reason])
+  expect(sink.tokens).toEqual([])
+  expect(batches()).toEqual([])
+})
+
 test('each partition publication waits for the sink and journal and carries the latest snapshot', async () => {
   const { journal, sink, run, batches } = fixture()
   const trace: string[] = []
@@ -128,7 +189,7 @@ test.each(['checkpoint', 'commit'] as const)('a queued %s cannot advance after a
   expect(batches()).toEqual([])
 })
 
-test.each(['checkpoint', 'empty', 'rows'] as const)('one chunk advances one %s page per run', async (kind) => {
+test.each(['checkpoint', 'empty', 'rows', 'named'] as const)('one chunk advances one %s page per run', async (kind) => {
   const { run, sink, batches } = fixture()
   const fetched: number[] = []
   const stream = Sync.definePartitionedStream({
@@ -136,7 +197,8 @@ test.each(['checkpoint', 'empty', 'rows'] as const)('one chunk advances one %s p
     read: ({ state, emit, checkpoint }) => Effect.gen(function* () {
       for (let n = (state ?? 0) + 1; n <= 4; n++) {
         yield* Sync.request('events.list', { replay: 'never' }, async () => { fetched.push(n) })
-        if (kind !== 'checkpoint') yield* emit(kind === 'empty' ? [] : [row])
+        if (kind === 'named') yield* emit([row], { id: String(n) })
+        else if (kind !== 'checkpoint') yield* emit(kind === 'empty' ? [] : [row])
         yield* checkpoint(n)
       }
     }),
@@ -145,7 +207,7 @@ test.each(['checkpoint', 'empty', 'rows'] as const)('one chunk advances one %s p
     expect((await run(stream)).streams[0]).toMatchObject({ outcome: 'budget_exhausted', chunks: 1, checkpointVersion: version })
   }
   expect(fetched).toEqual([1, 2, 3])
-  expect(sink.tokens).toHaveLength(kind === 'rows' ? 3 : 0)
+  expect(sink.tokens).toHaveLength(kind === 'rows' || kind === 'named' ? 3 : 0)
   expect(batches()).toHaveLength(kind === 'checkpoint' ? 3 : 6)
 })
 
@@ -220,14 +282,17 @@ test('identical emits have separate positions, sibling and backfill identities',
   expect(sink.tokens).toHaveLength(8)
 })
 
-test.each(['cancel', 'journal'] as const)('a terminal %s during an emit stops the reader before its checkpoint', async (fault) => {
+test.each([
+  ['cancel', 'bare'], ['journal', 'bare'], ['cancel', 'named'], ['journal', 'named'],
+] as const)('a terminal %s during a %s emit stops the reader before its checkpoint', async (fault, mode) => {
   const { journal, sink, run, batches } = fixture()
   const host = new AbortController()
   const trace: string[] = []
   const stream = Sync.definePartitionedStream({
     ...spec, budget: { maxChunks: 1 },
     read: ({ emit, checkpoint }) => Effect.gen(function* () {
-      yield* emit([row]).pipe(Effect.catch(() => Effect.sync(() => { trace.push('caught') })))
+      const write = mode === 'named' ? emit([row], { id: 'revision-1' }) : emit([row])
+      yield* write.pipe(Effect.catch(() => Effect.sync(() => { trace.push('caught') })))
       trace.push('continued')
       yield* checkpoint(1)
     }),
