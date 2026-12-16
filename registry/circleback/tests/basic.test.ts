@@ -182,8 +182,13 @@ test.each([[401, 'permanent'], [410, 'permanent'], [500, 'transient']] as const)
     : fixtureResponse(url, init))
   const journal = createMemoryJournal()
   const result = await runIngestion(request(fixturePipeline(), 'meeting_transcripts'), { ...env, journal, destination: createMemoryDestination(), retry: { retries: 0 } })
-  expect(result.streams[0]?.error).toContain(`HTTP ${status}`)
-  expect(journal.events.find((event) => event.eventKind === 'work_finished')).toMatchObject({ errorClass, detail: { status } })
+  const failure = result.streams[0]
+  expect(failure).toMatchObject({ outcome: 'failed', rows: 0, chunks: 0, checkpointVersion: 0 })
+  expect(failure?.error).toContain(`HTTP ${status}`)
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')).toMatchObject({
+    workState: 'failed', errorClass, detail: { status, error: failure?.error },
+  })
+  expect(await journal.readCheckpoint('circleback.meeting_transcripts')).toMatchObject({ version: 0, lastSuccessSeq: 0 })
   expect(JSON.stringify({ result, events: journal.events })).not.toContain('sensitive fixture')
 })
 
