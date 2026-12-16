@@ -1,5 +1,14 @@
 # chkit
 
+## 0.2.0-beta.22
+
+### Patch Changes
+
+- c9c0163: `generate --cutover` now refuses ClickHouse versions older than 25.1 at the first statement when it creates tables with an explicit `flatten_nested` setting from the schema.
+- 96c93ee: The first statement of a newly generated cutover uses chkit's strict read settings, with or without a cluster. It checks every replica it targets, bypasses the query cache, and raises an error if a limit would return partial or empty results.
+- 6f2541c: On ClickHouse 24.9 to 26.1, the first statement of a newly generated cutover now accepts a valid table when your profile enables `input_format_force_null_for_omitted_fields` or `data_type_default_nullable`.
+- Updated dependencies: `@chkit/core@0.2.0-beta.22`, `@chkit/clickhouse@0.2.0-beta.22`, `@chkit/codegen@0.2.0-beta.22`
+
 ## 0.2.0-beta.21
 
 ### Patch Changes
