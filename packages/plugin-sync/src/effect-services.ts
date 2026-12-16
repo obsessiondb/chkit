@@ -1,5 +1,6 @@
-import { Effect, Exit, Layer, Scope, type Context } from 'effect'
+import { Cause, Effect, Exit, Layer, Scope, type Context } from 'effect'
 
+import { readerFailure } from './effect-request.js'
 import { READER_SHUTDOWN_GRACE_MS } from './reader-lifecycle.js'
 
 export interface EffectPipelineServices<R> {
@@ -50,7 +51,8 @@ export function openEffectServices<R, E>(owner: symbol, layer: Layer.Layer<R, E>
     if (!closed || readers !== 0) return
     finalizing ??= (async () => {
       const exit: Exit.Exit<unknown, unknown> = context ? await context : Exit.void
-      await Effect.runPromise(Scope.close(scope, exit))
+      const result = await Effect.runPromiseExit(Scope.close(scope, exit))
+      if (Exit.isFailure(result)) throw readerFailure(Cause.squash(result.cause))
     })()
     void finalizing.catch(() => undefined)
     return finalizing

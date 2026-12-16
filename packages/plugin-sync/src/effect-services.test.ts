@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test'
 
 import { rawTable } from '@chkit/core'
-import { Context, Effect, Layer } from 'effect'
+import { Context, Effect, Layer, Schema } from 'effect'
+import { HttpClient, HttpClientResponse } from 'effect/http'
 
 import { Sync } from './effect.js'
+import { openEffectServices } from './effect-services.js'
 import { runIngestion } from './executor.js'
 import { namespaceForPartition } from './partitions.js'
 import { selectStreams } from './registry.js'
@@ -98,3 +100,27 @@ test('a pipeline layer outlives a cancelled partition until its uncooperative re
     'layer acquired', 'fast read', 'slow read after report', 'slow reader finalizer', 'layer released',
   ])
 }, 20_000)
+
+test.each([
+  ['http', 'Sync request failed (HTTP 404).'],
+  ['schema', 'The native Sync reader failed schema validation.'],
+  ['programmer', 'service release failed'],
+] as const)('shared service release protects provider data and preserves %s diagnostics', async (mode, message) => {
+  const release = Effect.gen(function* () {
+    if (mode === 'http') {
+      const client = HttpClient.filterStatusOk(HttpClient.make(request =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, new Response('private-body', { status: 404 })))))
+      yield* client.get('https://private.example.test/items?key=private-key').pipe(Effect.orDie)
+    } else if (mode === 'schema') {
+      yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Number))({
+        'private@example.test': 'private-invalid',
+      }).pipe(Effect.orDie)
+    } else yield* Effect.die(new Error('service release failed'))
+  })
+  const layer = Layer.effect(SharedConnection, Effect.acquireRelease(
+    Effect.succeed({ use() {} }), () => release,
+  ))
+  const services = openEffectServices(Symbol(), layer, new AbortController().signal)
+  await Effect.runPromise(Effect.scoped(services.value.acquire))
+  await expect(services.close()).rejects.toMatchObject({ message })
+})
