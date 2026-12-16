@@ -49,6 +49,7 @@ from chkit.core.model import (
 from chkit.core.projection import is_index_projection, normalize_projection_index
 from chkit.core.sql_lexer import (
     SQLToken,
+    identifier_name,
     js_regex,
     js_trim,
     string_literal_value,
@@ -234,9 +235,7 @@ def _validate_kafka_table(definition: TableDefinition, issues: list[ValidationIs
                     "(or engine arguments / a named collection).",
                 )
     for key, setting in settings.items():
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or (
-            isinstance(setting, float) and not math.isfinite(setting)
-        ):
+        if isinstance(setting, float) and not math.isfinite(setting):
             _push(
                 issues,
                 definition,
@@ -546,6 +545,52 @@ def _unquote(name: str) -> str:
     """A column name with its backtick or double-quote identifier quotes removed."""
     name = js_trim(name)
     return name[1:-1] if len(name) > 1 and name[0] == name[-1] and name[0] in "`\"" else name
+
+
+_SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def _quoted_setting_name(key: str) -> str | None:
+    if key.startswith("“") and key.endswith("”"):
+        return key[1:-1]
+    tokens = tokenize_sql(key)
+    if len(tokens) == 1 and tokens[0].kind == "quoted_identifier":
+        return identifier_name(tokens[0])
+    return None
+
+
+def _validate_setting_keys(
+    definition: SchemaDefinition, snapshot_path: str | None = None
+) -> list[ValidationIssue]:
+    if definition.kind == "view":
+        return []
+    if definition.kind == "materialized_view":
+        settings = definition.refresh.settings if definition.refresh else None
+    else:
+        settings = definition.settings
+    issues: list[ValidationIssue] = []
+    for key in settings or {}:
+        if _SETTING_NAME.fullmatch(key):
+            continue
+        name = _quoted_setting_name(key)
+        hint = (
+            f"Write it as {name}." if name and _SETTING_NAME.fullmatch(name)
+            else "Use a plain or dotted setting name."
+        )
+        source = "In the previous snapshot, " if snapshot_path else ""
+        fix = f" Fix it in {snapshot_path} and run generate again." if snapshot_path else ""
+        _push(
+            issues, definition, "invalid_setting_key",
+            f'{source}{definition_key(definition)} has invalid settings key "{key}". {hint}{fix}',
+        )
+    return issues
+
+
+def assert_snapshot_setting_keys(
+    definition: SchemaDefinition, path: str = "chkit/meta/snapshot.json"
+) -> None:
+    if issues := _validate_setting_keys(definition, path):
+        raise ChxValidationError(issues)
 
 
 def _validate_table(definition: TableDefinition, issues: list[ValidationIssue]) -> None:
@@ -883,6 +928,7 @@ def validate_definitions(definitions: Iterable[SchemaDefinition]) -> list[Valida
         object_keys.add(key)
 
         _validate_identifiers(definition, issues)
+        issues.extend(_validate_setting_keys(definition))
         if isinstance(definition, (ViewDefinition, MaterializedViewDefinition)):
             _validate_view_security(definition, issues)
         if isinstance(definition, TableDefinition):

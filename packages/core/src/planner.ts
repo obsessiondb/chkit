@@ -47,7 +47,7 @@ import { constraintKind } from './constraint.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
-import { assertValidDefinitions } from './validate.js'
+import { assertSnapshotSettingKeys, assertValidDefinitions } from './validate.js'
 import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError } from './model.js'
 import { isDistributedEngine } from './engine.js'
@@ -662,6 +662,7 @@ export function planDiff(
   newDefinitions: SchemaDefinition[],
   options: CanonicalizeOptions = {}
 ): MigrationPlan {
+  for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
   const newCanonical = canonicalizeDefinitions(newDefinitions, options)
   assertValidDefinitions(newCanonical)

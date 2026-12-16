@@ -69,7 +69,7 @@ from chkit.core.sql_lexer import (
 from chkit.core.sql_normalizer import sql_expression_fingerprint
 from chkit.core.table_settings import readonly_settings_fingerprint
 from chkit.core.text_index import text_index_fingerprint
-from chkit.core.validate import assert_valid_definitions
+from chkit.core.validate import assert_snapshot_setting_keys, assert_valid_definitions
 from chkit.core.view_security import effective_view_security
 
 
@@ -889,6 +889,8 @@ def plan_diff(
     *,
     index_granularity: int | None = None,
 ) -> MigrationPlan:
+    for definition in old_definitions:
+        assert_snapshot_setting_keys(definition)
     old_canonical = canonicalize_definitions(old_definitions, index_granularity=index_granularity)
     new_canonical = canonicalize_definitions(new_definitions, index_granularity=index_granularity)
     assert_valid_definitions(new_canonical)

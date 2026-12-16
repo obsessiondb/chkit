@@ -614,6 +614,7 @@ export type ValidationIssueCode =
   | 'engine_unsupported_clause'
   | 'kafka_column_default'
   | 'kafka_missing_setting'
+  | 'invalid_setting_key'
   | 'kafka_invalid_setting'
   | 'kafka_change_requires_replacement'
   | 'column_kind_change_unsupported'

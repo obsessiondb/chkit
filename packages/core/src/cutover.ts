@@ -1,4 +1,5 @@
 import { canonicalizeDefinition, definitionKey } from './canonical.js'
+import { assertSnapshotSettingKeys } from './validate.js'
 import { engineName } from './engine.js'
 import { renderQualifiedName } from './identifier.js'
 import { isKafkaEngine } from './kafka.js'
@@ -202,6 +203,7 @@ export function planCutover(input: {
 }): PlannedCutover {
   const { request, options } = input
   const indexGranularity = options.indexGranularity ?? DEFAULT_INDEX_GRANULARITY
+  assertSnapshotSettingKeys(input.oldDef)
   // Canonical: a MergeTree table has its index_granularity filled in.
   const oldDef = canonicalTable(input.oldDef, indexGranularity)
   const newDef = canonicalTable(input.newDef, indexGranularity)

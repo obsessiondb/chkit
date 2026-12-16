@@ -104,7 +104,7 @@ export {
   parseCodec,
   renderCodec,
 } from './codec.js'
-export { assertValidDefinitions, collectDefinitionWarnings, validateDefinitions } from './validate.js'
+export { assertSnapshotSettingKeys, assertValidDefinitions, collectDefinitionWarnings, validateDefinitions } from './validate.js'
 export { createPluginRunner, wrapPluginRun, type PluginRunContext } from './plugin-error.js'
 export {
   splitSqlStatements,

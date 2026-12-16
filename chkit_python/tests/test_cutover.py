@@ -709,9 +709,8 @@ _FLATTEN_NESTED_KEYS = [
 
 
 @pytest.mark.parametrize("value", [0, 1])
-@pytest.mark.parametrize("key", _FLATTEN_NESTED_KEYS)
-def test_checks_version_when_new_definition_sets_flatten_nested(key: str, value: int) -> None:
-    start = plan(new_def=events(["user_id", "id"], settings={key: value})).operations[0].sql
+def test_checks_version_when_new_definition_sets_flatten_nested(value: int) -> None:
+    start = plan(new_def=events(["user_id", "id"], settings={"flatten_nested": value})).operations[0].sql
     assert (
         "(toUInt32OrZero(splitByChar('.', version())[1]) * 100 + "
         "toUInt32OrZero(splitByChar('.', version())[2]) >= 2501) AS flatten_nested_version"
@@ -719,9 +718,15 @@ def test_checks_version_when_new_definition_sets_flatten_nested(key: str, value:
     assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
 
 
-def test_does_not_check_version_when_key_has_a_second_name() -> None:
-    start = plan(new_def=events(["user_id", "id"], settings={"flatten_nested x": 1})).operations[0].sql
-    assert "flatten_nested_version" not in start
+@pytest.mark.parametrize("engine", ["MergeTree", "ReplicatedMergeTree"])
+def test_checks_old_keys_before_comparing_layouts(engine: str) -> None:
+    with pytest.raises(ChxValidationError) as error:
+        plan(old_def=events(engine=engine, settings={"`flatten_nested`": 0}), new_def=events(engine=engine))
+    assert error.value.issues[0].code == "invalid_setting_key"
+    assert error.value.issues[0].message == (
+        'In the previous snapshot, table:app.events has invalid settings key "`flatten_nested`". '
+        "Write it as flatten_nested. Fix it in chkit/meta/snapshot.json and run generate again."
+    )
 
 
 def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema() -> None:
@@ -738,6 +743,8 @@ def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema(
     start = cutover.operations[0].sql
     assert "AS flatten_nested_version" in start
     assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
+    snapshot = next(op for op in cutover.operations if op.key.endswith("_snapshot"))
+    assert "flatten_nested = 0" in snapshot.sql
 
 
 def test_uses_nested_message_when_snapshot_has_nested_and_new_definition_sets_setting() -> None:
@@ -765,6 +772,11 @@ def test_refuses_explicit_flatten_nested_on_either_definition(key: str, value: i
         (events(["id"], columns=nested, settings=settings), NEW),
         (OLD, events(["user_id", "id"], columns=nested, settings=settings)),
     ):
+        if old is not OLD and key != "flatten_nested":
+            with pytest.raises(ChxValidationError) as error:
+                plan(old_def=old, new_def=new)
+            assert error.value.issues[0].code == "invalid_setting_key"
+            continue
         assert messages(old_def=old, new_def=new) == [
             "Cannot cut over app.events: settings.flatten_nested is set on a table with Nested "
             "columns: the cutover creates its tables with flatten_nested = 1."
