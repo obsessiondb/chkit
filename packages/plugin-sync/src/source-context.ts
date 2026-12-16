@@ -43,6 +43,7 @@ export interface SourceServicesInput {
   retry: RetryOptions
   queue: RequestQueue
   oneFetchPerAttempt?: boolean
+  beforeRequest?: () => void
   requestTimeoutMs?: number
   onRetry: (context: RetryContext, retryAfterMs: number | undefined, options: AttemptOptions | undefined) => Promise<void> | void
 }
@@ -59,6 +60,7 @@ export function createSourceServices(input: SourceServicesInput): SourceContext 
   const owner = {}
 
   function schedule<T>(operation: (frame: AttemptFrame) => Promise<T>, requestSignal: AbortSignal, legacy: boolean, options?: AttemptOptions & Partial<RequestOptions<unknown>>): Promise<T> {
+    input.beforeRequest?.()
     return runAttempt(() => inFrame(owner, legacy, operation), input.retry, {
       signal: requestSignal,
       queue: input.queue,

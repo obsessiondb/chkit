@@ -99,11 +99,13 @@ Construct the client inside the operation so each attempt gets the bound HTTP se
 
 ### Publication and checkpoints
 
+These batching rules apply to `Sync.defineStream`. [Partitioned readers](#partitioned-readers) wait for each write before continuing.
+
 - `emit(rows, { state, id })` submits rows and an optional candidate state. It waits for the consumer to pull again. Normal batching and read-ahead apply. Supply a stable `id` only for an interval whose replay denotes the same logical write.
 - `checkpoint(state)` flushes pending rows and waits for covering sink evidence and a confirmed journal append. When there are no pending rows, it submits a zero-row checkpoint fact behind earlier batches. Journal or sink failure and run cancellation interrupt the waiting reader. Checkpoint calls count toward the source chunk budget.
 - Emit sequentially in each reader. Sync checks the size and snapshots native rows before submission. Use plain data, including objects, arrays, standard `Date` and `Map` values, and bigints. Object fields use own enumerable string keys, and map keys use strings, numbers, or bigints. Map class instances, accessors, and custom `toJSON` serializers to their stored values before emitting. Sync rejects a chunk that still contains one of these values. For an Effect `Stream` of bounded pages, use `yield* Stream.runForEach(pages, (page) => emit(page.rows))`. Concurrent emissions into one reader are rejected.
 - `Sync.cursorState` decodes committed state and encodes candidates with the supplied Schema. Its encoded representation must be JSON-compatible. Keep the strategy ID, version, and encoded shape stable when moving an existing reader to Effect.
-- `emit`, `checkpoint` and `commit` fail with `PublicationError` only before submission. Check `operation` and `reason` (`concurrent`, `invalid_id`, `invalid_state`, `invalid_rows` or `too_many_rows`) to correct local input. The executor owns loader retries and journal confirmation. Sink or journal failure, cancellation and exhausted budgets stop the reader independently of its typed error handlers.
+- `emit`, `checkpoint` and `commit` fail with `PublicationError` only before submission. Check `operation` and `reason` (`concurrent`, `invalid_options`, `invalid_id`, `invalid_state`, `invalid_rows` or `too_many_rows`) to correct local input. The executor owns loader retries and journal confirmation. Sink or journal failure, cancellation and exhausted budgets stop the reader independently of its typed error handlers.
 - To read ClickHouse, pass an existing core query to `Sync.query(definition, params)` and provide `Sync.QueryClient` with `Effect.provideService`. It uses the client's connection pool and the fiber's cancellation signal. Provider retry policy and cooldowns do not apply to ClickHouse queries.
 
 A native reader closes its Effect scope on exit. At normal EOF, scope cleanup must finish within five seconds before Sync flushes the final buffered batch and records success. Cleanup failure or timeout fails the stream. On interruption the reader body unwinds before its enclosing scope releases resources. Body unwind and scope release share one five-second grace. A timeout preserves the original failure, cancellation or budget outcome. If the body is still unwinding at the end of the grace, its scope stays open until it exits.
@@ -127,22 +129,25 @@ New request diagnostics omit URLs, headers and bodies. Keep custom errors and lo
 
 ## Partitioned readers
 
-Use `Sync.definePartitionedStream` when a bounded inventory of accounts or resources shares one destination and each key needs its own checkpoint. This example receives one mailbox alias and resumes from that mailbox's committed offset.
+Use `Sync.definePartitionedStream` for a bounded set of accounts that share a destination and need separate checkpoints. This provider returns immutable pages with stable batch IDs. Each mailbox resumes from its own offset. `Sync.json` checks the page and preserves extra message fields in `raw`.
 
 ```ts
-import { rawTable } from '@chkit/core'
-import { definePipeline } from '@chkit/plugin-sync'
+import { rawRows, rawTable } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
 import { Effect, Schema } from 'effect'
+import { HttpClientRequest as Request } from 'effect/http'
 
-const messages = rawTable({ database: 'mail', name: 'messages' })
-const pageSchema = Schema.Struct({
+export const messages = rawTable({ database: 'default', name: 'messages' })
+const Offset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const Page = Schema.Struct({
+  batchId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
   messages: Schema.Array(Schema.Struct({ id: Schema.String })),
-  nextOffset: Schema.Number,
+  nextOffset: Offset,
   hasMore: Schema.Boolean,
+  error: Schema.optionalKey(Schema.Never),
 })
 
-export const mail = definePipeline({
+export const mail = Sync.definePipeline({
   id: 'mail',
   maxStreams: 2,
   maxFetches: 4,
@@ -159,22 +164,21 @@ export const mail = definePipeline({
     incremental: Sync.cursorState({
       id: 'mail.offset',
       version: 1,
-      schema: Schema.Struct({ offset: Schema.Number }),
+      schema: Schema.Struct({ offset: Offset }),
     }),
-    read: ({ partitionKey, state, commit }) => Effect.gen(function* () {
+    read: ({ partitionKey, state, emit, checkpoint }) => Effect.gen(function* () {
       let offset = state?.offset ?? 0
       while (true) {
-        const url = new URL(`https://mail.example/mailboxes/${partitionKey}/messages`)
-        url.searchParams.set('offset', String(offset))
-        const response = yield* Sync.fetch(url, undefined, { replay: 'safe' })
-        const page = yield* Effect.tryPromise(() => response.json())
-          .pipe(Effect.map(Schema.decodeUnknownSync(pageSchema)))
-        if (page.messages.length === 0 && !page.hasMore) return
+        const page = yield* Sync.json('messages.list', { replay: 'safe', schema: Page },
+          Request.get(`https://mail.example/mailboxes/${partitionKey}/messages`, {
+            urlParams: { offset: String(offset) },
+          }))
+        const rows = rawRows(page.messages, message => `${partitionKey}:${message.id}`)
+        if (!rows.length && !page.hasMore && page.nextOffset === offset) return
         if (page.nextOffset <= offset) return yield* Effect.fail(new Error('Offset did not advance'))
-        yield* commit(
-          page.messages.map((raw) => ({ id: `${partitionKey}:${raw.id}`, raw })),
-          { id: String(offset), state: { offset: page.nextOffset } },
-        )
+
+        if (rows.length) yield* emit(rows, { id: page.batchId })
+        yield* checkpoint({ offset: page.nextOffset })
         if (!page.hasMore) return
         offset = page.nextOffset
       }
@@ -183,9 +187,29 @@ export const mail = definePipeline({
 })
 ```
 
+### Write and checkpoint each partition
+
+Call publications sequentially. Both `emit(rows)` and `emit(rows, { id })` wait for sink confirmation and a durable journal acknowledgement, even below `batchSize`. They retain the last confirmed cursor and reject a `state` option. If the next provider call fails, the rows remain visible and the reader resumes at that cursor.
+
+- `checkpoint(state)` waits for the journal even on an empty page. Repeating the same state records a receipt without advancing the version.
+- `commit(rows, { id, state })` covers a batch and its cursor with one journal acknowledgement. Separate emit and checkpoint calls require two. For full sync, pass `state: undefined` to commit.
+- An unconfirmed write stops progress. Once the reader uses emit or checkpoint, catching a rejected publication still fails the attempt.
+
+Each emit, including `emit([])`, and its immediately following checkpoint cost one chunk together. Each standalone checkpoint and commit costs one chunk. Allow enough `maxChunks` to reach the cursor across multiple emits. At the limit Sync permits the paired checkpoint and blocks further scheduled provider requests and writes. `Sync.query` may still read data to compute the cursor. The limit leaves those reads and arbitrary side effects unbounded.
+
+### Choose a replay identity
+
+- **Bare emit** hashes the shaped rows. Preserve content, order and grouping on replay. Changes can duplicate rows.
+- **Named emit** uses a stable, non-secret ID of 1 to 1,024 characters for an immutable batch. Use distinct IDs when identical rows represent different events. Reusing an ID for changed data can suppress the write.
+
+IDs are scoped to the stream, partition, backfill, last successful run, advancing checkpoint and batch position. Preserve batch order and physical insert boundaries. At the same position, a named emit reuses the token of `commit(rows, { id, state: previous })` with the same ID. Switching between bare and named emits changes the token. A successful run starts a fresh replay identity, so trailing rows without a checkpoint can be written again.
+
+A row key identifies an entity. A revision identifies a change. For snapshots A → B → A at one replay position after two lost insert replies, the final A can match the first token and leave B as the latest stored value. Include the true revision in the row for bare emit or in the ID for named emit. Neither approach guarantees exactly-once delivery.
+
+### Configure partitions
+
 - `partitions.keys` also accepts `(signal: AbortSignal) => readonly Key[] | Promise<readonly Key[]>`. Dynamic discovery runs once per selected stream for run and list. Use an inventory or configuration source and honor the signal. Provider data requests belong in the reader so they share [request limits](/api-sync/operations/#provider-quotas-and-pacing).
 - `maxKeys` is required and ranges from 1 to 10,000. A key is a stable non-secret alias, from 1 to 128 ASCII letters, digits, underscores, dots, colons or hyphens, starting with a letter or digit. Keep each alias byte-for-byte stable across runs. Changing its case or spelling opens a new checkpoint namespace. Discovery rejects duplicates and aliases that differ only by case. Canonicalize provider mailbox identifiers using the provider's own equivalence rules before mapping them to aliases. Keep credentials and email addresses out of aliases.
-- `commit(rows, { id, state })` submits one logical source interval and waits for a supported sink receipt and a confirmed journal append. Use the same interval ID for a replay of the same write. Keep each commit and subsequent page read sequential in the reader. A full-sync reader passes `state: undefined`. A cursor reader can commit an empty page with a new state.
 - `maxStreams` limits active readers across the pipeline. `budget.maxChunks` and `budget.maxChunkRows` apply to each key. The dispatcher prefers keys with the oldest recorded attempt, including failed attempts, so a run that hits its deadline does not keep starting with the same successful keys. Key failures preserve committed progress and allow siblings to continue. A staged loader can fence publication to its whole destination while an earlier publication remains uncertain.
 - Ordering and request limits apply within one execution. Schedule one writer per namespace. A process that loses an acknowledgement can replay from the last durable checkpoint. Destination deduplication depends on the configured loader and its retention window.
 

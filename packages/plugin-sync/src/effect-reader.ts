@@ -4,13 +4,14 @@ import { inRequest, requestDiagnostic } from './effect-request.js'
 import { describeError } from './errors.js'
 import { isolateLogger } from './logger.js'
 import { DEFAULT_MAX_CHUNK_ROWS, snapshotNativeRows } from './native-rows.js'
-import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader-checkpoint.js'
+import { partitionKey } from './partitions.js'
+import { partitionBudget, readerCheckpoint, snapshotState, type PartitionBudget, type ReaderCheckpoint } from './reader-checkpoint.js'
 import { READER_SHUTDOWN_GRACE_MS, shutdownReader } from './reader-lifecycle.js'
 import { nativeRequests, type NativeRequests } from './source-context.js'
 import type { IncrementalStrategy, ReadContext, Row, SourceChunk } from './types.js'
 
 type Operation = 'emit' | 'checkpoint' | 'commit'
-type Reason = 'concurrent' | 'invalid_id' | 'invalid_state' | 'invalid_rows' | 'too_many_rows'
+type Reason = 'concurrent' | 'invalid_options' | 'invalid_id' | 'invalid_state' | 'invalid_rows' | 'too_many_rows'
 
 export class PublicationError extends Error {
   readonly _tag = 'PublicationError'
@@ -34,11 +35,18 @@ type Commit<A extends Row, S> = (rows: readonly A[], options: { id: string; stat
 export interface EffectPartitionReadContext<A extends Row, Q, S, K extends string>
   extends Omit<EffectReadContext<A, Q, S>, 'emit' | 'checkpoint'> {
   partitionKey: K
+  /** Await one write and journal acknowledgement without changing state. Use a stable interval id or replay identical rows. */
+  emit<Options extends { id: string }>(
+    rows: readonly A[],
+    options?: Options & Record<Exclude<keyof Options, 'id'>, never>,
+  ): Effect.Effect<void, PublicationError>
+  /** Journal the new cursor immediately after the preceding writes, even with no rows. */
+  checkpoint(state: Exclude<S, undefined>): Effect.Effect<void, PublicationError>
   /** Publish one source interval and wait for its receipt and durable checkpoint acknowledgement. */
   commit: Commit<A, S>
 }
 
-type ReaderContext<Q, S> = ReadContext<Q, S> & { [nativeRequests]?: NativeRequests }
+type ReaderContext<Q, S> = ReadContext<Q, S> & { [nativeRequests]?: NativeRequests; [partitionBudget]?: PartitionBudget }
 type Chunk<A extends Row, S> = SourceChunk<A, S> & { [readerCheckpoint]?: ReaderCheckpoint }
 
 interface Delivery<A extends Row, S> {
@@ -59,22 +67,37 @@ export function effectReader<A extends Row, S, Q, E, R>(
   const closed = new AbortController()
   const signal = AbortSignal.any([context.signal, closed.signal])
   const queue = Effect.runSync(Queue.bounded<Delivery<A, S> | { exit: Exit.Exit<void, unknown> }>(1))
+  const partitioned = partitionKey in context
+  let usesSplitPublication = false
+  let rejected: PublicationError | undefined
+  const assertPublishable = () => {
+    if (usesSplitPublication && rejected) throw rejected
+  }
   let emitting = false
   const { streamId, logger, selection, state, cutoff } = context
   const publish = (operation: Operation, rows: readonly A[], options?: { id?: string; state?: S }) => Effect.gen(function* () {
     if (yield* inRequest) return yield* Effect.die(new Error('Publish rows and checkpoints outside requestEffect.'))
-    const committed = operation === 'emit' ? undefined : yield* Deferred.make<void>()
+    context[partitionBudget]?.(operation)
+    if (partitioned && operation !== 'commit') usesSplitPublication = true
+    if (usesSplitPublication && rejected) return yield* Effect.fail(rejected)
+    const committed = operation === 'emit' && !partitioned ? undefined : yield* Deferred.make<void>()
     yield* Effect.acquireUseRelease(
       Effect.try({
         try: () => {
           if (emitting) throw new PublicationError(operation, 'concurrent', 'Concurrent emissions within a Sync reader are unsupported.')
+          const partitionEmit = partitioned && operation === 'emit'
+          const namedEmit = partitionEmit && options !== undefined
+          if (namedEmit && (!options || typeof options !== 'object' || 'state' in options ||
+            !Object.hasOwn(options, 'id') || Reflect.ownKeys(options).length !== 1)) {
+            throw new PublicationError(operation, 'invalid_options', 'Partition emit accepts only { id }. Use checkpoint or commit for state.')
+          }
           const id = options?.id
-          if ((operation === 'commit' || id !== undefined) && (typeof id !== 'string' || id.length === 0 || id.length > 1024)) {
+          if ((operation === 'commit' || namedEmit || id !== undefined) && (typeof id !== 'string' || id.length === 0 || id.length > 1024)) {
             throw new PublicationError(operation, 'invalid_id', 'Provide a stable source interval id of 1 to 1024 characters.')
           }
           if (!Array.isArray(rows)) throw new PublicationError(operation, 'invalid_rows', 'Provide an array of rows.')
           if (rows.length > maxRows) throw new PublicationError(operation, 'too_many_rows', `Yield smaller chunks or raise budget.maxChunkRows above ${maxRows}.`)
-          const candidate = options?.state
+          const candidate = partitionEmit ? undefined : options?.state
           if (candidate === undefined && operation === 'checkpoint') {
             throw new PublicationError(operation, 'invalid_state', 'A checkpoint requires state.')
           }
@@ -84,13 +107,19 @@ export function effectReader<A extends Row, S, Q, E, R>(
           if (committed || value !== undefined) {
             chunk[readerCheckpoint] = {
               value,
+              ...(partitioned && value !== undefined && { assertPublishable }),
+              ...(partitioned && operation !== 'commit' && { partitionOperation: operation }),
               ...(committed && { committed: () => { Effect.runSync(Deferred.succeed(committed, undefined)) } }),
             }
           }
           emitting = true
           return chunk
         },
-        catch: (cause) => cause instanceof PublicationError ? cause : new PublicationError(operation, 'invalid_state', 'Invalid Sync checkpoint state.'),
+        catch: (cause) => {
+          const error = cause instanceof PublicationError ? cause : new PublicationError(operation, 'invalid_state', 'Invalid Sync checkpoint state.')
+          if (partitioned) rejected ??= error
+          return error
+        },
       }),
       (chunk) => Effect.gen(function* () {
         const pulled = yield* Deferred.make<void>()
@@ -143,6 +172,8 @@ export function effectReader<A extends Row, S, Q, E, R>(
             if (Cause.hasInterrupts(cause)) throw new Error('The native Sync reader was interrupted.')
             throw Context.getOrUndefined(Cause.annotations(cause), requestDiagnostic) ?? Cause.squash(cause) ?? new Error('The native Sync reader failed without an error.')
           }
+          // A caught publication failure cannot turn into a successful selection or strategy completion.
+          assertPublishable()
           const error = await shutdown()
           if (error) throw error
           return

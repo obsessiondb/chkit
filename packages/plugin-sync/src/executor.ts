@@ -17,7 +17,7 @@ import { DEFAULT_MAX_CHUNK_ROWS } from './native-rows.js'
 import { namespaceFor, namespaceForPartition, partitionBackfill, partitionKey, partitionNamespacePrefix, resolvePartitions, type PartitionBackfill, type SelectedWork } from './partitions.js'
 import { openPipelineServices, pipelineServices, type PipelineServices } from './pipeline-services.js'
 import { createBoundedQueue } from './queue.js'
-import { readerCheckpoint, snapshotState, type ReaderCheckpoint } from './reader-checkpoint.js'
+import { partitionBudget, readerCheckpoint, snapshotState, type PartitionBudget, type ReaderCheckpoint } from './reader-checkpoint.js'
 import { READER_SHUTDOWN_GRACE_MS, shutdownReader } from './reader-lifecycle.js'
 import { assertUniqueRequestGroups, type SelectedStream } from './registry.js'
 import { createRequestQueue, type RequestScheduler } from './request-queue.js'
@@ -525,7 +525,18 @@ async function readAndLoad(input: {
 
   const produce = async () => {
     let pending = emptyBatch()
+    let canPair = false
+    const limit = new AbortController()
+    const readerSignal = key === undefined ? signal : AbortSignal.any([signal, limit.signal])
+    // At the cap, let one acknowledged emit reach its checkpoint. Stop only the
+    // reader on any intervening request or write, leaving accepted loads to drain.
+    const before: PartitionBudget = (operation) => {
+      if (operation === 'checkpoint' && canPair) return
+      canPair = false
+      if (budgetExhausted) limit.abort(new BudgetExhausted('chunk budget exhausted'))
+    }
     const readContext = {
+      ...(key !== undefined && { [partitionBudget]: before }),
       streamId: stream.id,
       ...(key === undefined ? {} : { [partitionKey]: key }),
       ...(input.permits.services ? { [pipelineServices]: input.permits.services.value } : {}),
@@ -534,7 +545,8 @@ async function readAndLoad(input: {
       state: input.state,
       cutoff: input.cutoff,
       ...createSourceServices({
-        signal,
+        signal: readerSignal,
+        ...(key !== undefined && { beforeRequest: () => before('request') }),
         fetch: env.fetch,
         retry: env.retry,
         queue: requests,
@@ -565,15 +577,16 @@ async function readAndLoad(input: {
     const iterator = reader[Symbol.asyncIterator]()
     const maxChunkRows = stream.budget?.maxChunkRows ?? DEFAULT_MAX_CHUNK_ROWS
     try {
-      while (!budgetExhausted) {
-        const step = await abortable(() => iterator.next(), signal)
+      while (!budgetExhausted || canPair) {
+        const step = await abortable(() => iterator.next(), readerSignal)
         if (step.done) break
         const chunk: unknown = step.value
         assertValidChunk(stream.id, chunk, maxChunkRows)
         const rows = chunk.rows
         const submitted = (chunk as SourceChunk & { [readerCheckpoint]?: ReaderCheckpoint })[readerCheckpoint]
         const candidate = submitted ?? (chunk.state === undefined ? undefined : { value: snapshotState(stream.incremental, chunk.state) })
-        progress.chunks += 1
+        if (!canPair || submitted?.partitionOperation !== 'checkpoint') progress.chunks += 1
+        canPair = submitted?.partitionOperation === 'emit'
         // A chunk that declares its source interval is one logical write unit:
         // it is never merged with neighbours, so a replay regroups identically
         // even when row counts changed.
@@ -593,6 +606,8 @@ async function readAndLoad(input: {
         }
         if (progress.chunks >= maxChunks) budgetExhausted = true
       }
+    } catch (error) {
+      if (!limit.signal.aborted || signal.aborted) throw error
     } finally {
       // Never await an uncooperative reader: cleanup is best effort once we leave.
       void (async () => iterator.return?.())().catch(() => undefined)
@@ -626,6 +641,8 @@ async function readAndLoad(input: {
       if (key !== undefined) {
         signal.throwIfAborted()
         assertPartitionReceipt(receipt, shaped.rows.length)
+        // A concurrent publication can fail while a cursor-bearing write is in flight.
+        batch.state?.assertPublishable?.()
       }
       const envelope: CheckpointEnvelope | undefined = batch.state?.value !== undefined
         ? { strategy: stream.incremental.id, version: stream.incremental.version, state: batch.state.value }
