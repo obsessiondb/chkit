@@ -446,7 +446,7 @@ test('Circleback fails a malformed provider payload at once and retries only a t
   let calls = 0
   const malformed = await run(() => { calls += 1; return Response.json({ error: 'bad payload' }) })
   expect(malformed.result.streams[0]?.outcome).toBe('failed')
-  expect(malformed.result.streams[0]?.error).toContain('Invalid input: expected array, received object')
+  expect(malformed.result.streams[0]?.error).toContain('Invalid Circleback collection, expected an array of resource objects.')
   expect(calls).toBe(1)
   expect(malformed.retries).toEqual([])
 
@@ -491,6 +491,9 @@ test('Circleback honors RateLimit-Reset over HTTP, gives Retry-After precedence,
   for (const scenario of [
     { headers: new Headers({ 'RateLimit-Reset': '1' }), maxRetryTime: 5_000, succeeds: true, minimumDelay: 900 },
     { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': '0' }), maxRetryTime: 5_000, succeeds: true, minimumDelay: 0 },
+    { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': '' }), maxRetryTime: 5_000, succeeds: true, minimumDelay: 0 },
+    { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': '-1' }), maxRetryTime: 5_000, succeeds: true, minimumDelay: 0 },
+    { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': 'invalid' }), maxRetryTime: 100, succeeds: false, minimumDelay: 0 },
     { headers: new Headers({ 'RateLimit-Reset': '3600' }), maxRetryTime: 100, succeeds: false, minimumDelay: 0 },
     { headers: new Headers({ 'RateLimit-Reset': 'invalid' }), maxRetryTime: 5_000, succeeds: true, minimumDelay: 0 },
   ]) {

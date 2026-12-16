@@ -1,120 +1,130 @@
-
-import { HttpError, paginate, type Page, type SourceContext } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import { Sync } from '@chkit/plugin-sync/effect'
+import { Data, Effect, Schema } from 'effect'
+import { HttpClient, HttpClientRequest as Request } from 'effect/http'
 
 import { slackReaderConfigSchema, type SlackReaderConfig } from './config.js'
 
-export type MessageMethod = 'conversations.history' | 'conversations.replies'
-interface CollectionMetadata { hasMore: boolean; cursorExpired?: true }
-type CollectionPages<TItem> = AsyncGenerator<Page<TItem, string, CollectionMetadata>, void, void>
-export type SlackSettings = Omit<z.output<typeof slackReaderConfigSchema>, 'token'>
-
-export interface SlackClient {
-  settings: SlackSettings
-  workspace(): Promise<string>
-  conversations(): CollectionPages<SlackEntity>
-  users(): CollectionPages<SlackEntity>
-  messages(method: MessageMethod, query: Record<string, string>): CollectionPages<SlackMessage>
-}
-
+type MessageMethod = 'conversations.history' | 'conversations.replies'
 type Method = 'auth.test' | 'conversations.list' | 'users.list' | MessageMethod
-type Call = (method: Method, query: Record<string, string>) => Promise<SlackPayload>
-
-interface CollectionRequest<TItem> {
-  method: Exclude<Method, 'auth.test'>
-  field: 'channels' | 'members' | 'messages'
-  item: z.ZodType<TItem>
-  limit: number
-  query?: Record<string, string>
-  boundary?: (items: readonly TItem[], hasMore: boolean) => boolean
-}
-
-const slackId = z.string().refine((value) => value.trim() !== '', 'must not be blank')
-const slackTs = z.string().regex(/^\d+\.\d+$/, 'must be an unmodified decimal timestamp string')
-const slackEntity = z.looseObject({ id: slackId })
-const slackMessage = z.looseObject({ ts: slackTs, thread_ts: slackTs.optional(), reply_count: z.int().min(0).optional() })
-const workspace = z.looseObject({ team_id: slackId })
-const envelope = z.looseObject({ ok: z.boolean(), error: z.string().optional(), needed: z.string().optional() })
-const pageEnvelope = z.looseObject({
-  has_more: z.boolean().optional(),
-  response_metadata: z.looseObject({ next_cursor: z.string().nullish() }).optional(),
+type Consume<E, R> = (items: readonly (typeof entity.Type)[]) => Effect.Effect<void, E, R>
+const id = Schema.String.check(Schema.isPattern(/\S/))
+const timestamp = Schema.String.check(Schema.isPattern(/^\d+\.\d{1,6}$/))
+const entity = Schema.Struct({ id })
+const message = Schema.Struct({
+  ts: timestamp, thread_ts: Schema.optionalKey(timestamp),
+  reply_count: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 })
-const transientErrors = new Set(['internal_error', 'fatal_error', 'service_unavailable', 'request_timeout'])
+export type SlackMessage = typeof message.Type
+const workspace = Schema.Struct({ team_id: id })
+const envelope = Schema.Struct({
+  ok: Schema.Boolean, error: Schema.optionalKey(Schema.String), needed: Schema.optionalKey(Schema.String),
+  has_more: Schema.optionalKey(Schema.Boolean),
+  response_metadata: Schema.optionalKey(Schema.Struct({ next_cursor: Schema.optionalKey(Schema.NullOr(Schema.String)) })),
+  channels: Schema.optionalKey(Schema.Unknown), members: Schema.optionalKey(Schema.Unknown), messages: Schema.optionalKey(Schema.Unknown),
+})
+const transient = new Set(['internal_error', 'fatal_error', 'service_unavailable', 'request_timeout'])
+const scopes = new Set(['channels:read', 'groups:read', 'im:read', 'mpim:read', 'users:read', 'channels:history', 'groups:history', 'im:history', 'mpim:history'])
 
-export type SlackEntity = z.infer<typeof slackEntity>
-export type SlackMessage = z.infer<typeof slackMessage>
-type SlackPayload = z.infer<typeof envelope>
+class SlackRetry extends Data.TaggedError('SlackRetry')<{ limited: boolean }> {}
 
-export function createSlackClient(context: SourceContext, config: SlackReaderConfig): SlackClient {
-  const { token, ...settings } = slackReaderConfigSchema.parse(config)
-  const call: Call = async (method, query) => {
-    const url = new URL(`https://slack.com/api/${method}`)
-    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value)
-    const response = await context.fetch(url, {
-      method: method === 'auth.test' ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      redirect: 'error',
-    })
-    return readPayload(method, response)
-  }
-  return {
-    settings,
-    workspace: () => context.attempt(async () => workspace.parse(await call('auth.test', {})).team_id, { label: 'POST /api/auth.test' }),
-    conversations: () => selectConversations(readCollection(context, call, {
-      method: 'conversations.list', field: 'channels', item: slackEntity, limit: settings.pageSize,
-      query: { types: settings.conversationTypes.join(','), exclude_archived: 'false' },
-    }), settings.channels),
-    users: () => readCollection(context, call, { method: 'users.list', field: 'members', item: slackEntity, limit: settings.pageSize }),
-    messages: (method, query) => readCollection(context, call, {
-      method, field: 'messages', item: slackMessage, limit: settings.messagePageSize, query,
-      boundary: (items, hasMore) => !hasMore || items.some((item) => method !== 'conversations.replies' || item.ts !== query.ts),
-    }),
-  }
-}
+export function createSlackClient(config: SlackReaderConfig) {
+  return Effect.gen(function* () {
+    const parsed = slackReaderConfigSchema.safeParse(config)
+    if (!parsed.success) return yield* Effect.fail(parsed.error)
+    const { token, ...settings } = parsed.data
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' }
 
-function readCollection<TItem>(context: SourceContext, call: Call, request: CollectionRequest<TItem>): CollectionPages<TItem> {
-  return paginate({
-    context, label: `GET /api/${request.method}`,
-    fetchPage: async (cursor: string | undefined): Promise<Page<TItem, string, CollectionMetadata>> => {
-      const payload = await call(request.method, { ...request.query, limit: String(request.limit), ...(cursor ? { cursor } : {}) })
-      if (payload.error === 'invalid_cursor') {
-        if (!request.boundary) throw new Error(`Slack ${request.method} pagination cursor expired.`)
-        return { items: [], next: undefined, metadata: { hasMore: false, cursorExpired: true } }
-      }
-      const page = pageEnvelope.parse(payload)
-      const items = z.array(request.item).parse(payload[request.field])
-      const next = page.response_metadata?.next_cursor?.trim() ?? ''
-      const metadata = { hasMore: page.has_more === true || next.length > 0 }
-      if (!request.boundary) {
-        if (page.has_more === true && !next) throw new Error(`Slack ${request.method} reports more data without a pagination cursor; refusing an incomplete scan.`)
-        return { items, next: next || undefined, metadata }
-      }
-      if (request.boundary(items, metadata.hasMore)) return { items, next: undefined, metadata }
-      if (!next) throw new Error('Slack empty page did not provide a new continuation.')
-      return { items, next, metadata }
-    },
+    function call(method: Method, urlParams: Record<string, string | undefined> = {}) {
+      const url = `https://slack.com/api/${method}`
+      const request = method === 'auth.test' ? Request.post(url, { headers }) : Request.get(url, { headers, urlParams })
+      return Effect.gen(function* () {
+        const payload = yield* Sync.requestEffect(`slack.${method}`, {
+          replay: 'safe',
+          classify: (error, facts) => error instanceof SlackRetry
+            ? error.limited ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs ?? 60_000 } : { kind: 'transient' }
+            : facts.classification,
+        }, Effect.gen(function* () {
+          const response = yield* HttpClient.execute(request)
+          const value = yield* response.json
+          if (Schema.is(envelope)(value) && !value.ok && value.error) {
+            const limited = value.error === 'ratelimited' || value.error === 'rate_limited'
+            if (limited || transient.has(value.error)) return yield* new SlackRetry({ limited })
+          }
+          return value
+        }))
+        if (!Schema.is(envelope)(payload)) return yield* Effect.fail(new Error('Invalid input from Slack, check ok and response_metadata.next_cursor.'))
+        if (payload.ok && !payload.error) return payload
+        if (payload.error === 'invalid_cursor') return payload
+        const code = payload.error === 'missing_scope' ? 'missing_scope' : 'request denied'
+        const needed = payload.needed?.split(',').filter((scope) => scopes.has(scope)).join(', ')
+        const hint = method === 'conversations.replies' ? ' Disable includeReplies explicitly for history-only reads.' : ''
+        return yield* Effect.fail(new Error(`Slack ${method} failed (${code}).${needed ? ` Required scopes: ${needed}.` : ''} Check the token, resource scopes, and conversation access.${hint}`))
+      })
+    }
+
+    function entities<E, R>(method: 'conversations.list' | 'users.list', consume: Consume<E, R>) {
+      return Effect.gen(function* () {
+        const channels = method === 'conversations.list'
+        const selected = channels ? settings.channels : undefined
+        const missing = new Set(selected)
+        yield* Sync.forEachPage((cursor) => Effect.gen(function* () {
+          const payload = yield* call(method, {
+            limit: String(settings.pageSize), cursor,
+            ...(channels ? { types: settings.conversationTypes.join(','), exclude_archived: 'false' } : {}),
+          })
+          if (payload.error) return yield* Effect.fail(new Error(`Slack ${method} pagination cursor expired.`))
+          const field = channels ? 'channels' : 'members'
+          const items = payload[field]
+          if (!Schema.is(Schema.Array(entity))(items)) return yield* Effect.fail(new Error(`Invalid input for Slack ${field}, expected an array of objects with IDs.`))
+          const next = payload.response_metadata?.next_cursor?.trim() || undefined
+          if (payload.has_more && !next) return yield* Effect.fail(new Error(`Slack ${method} reports more data without a pagination cursor.`))
+          return { items: selected ? items.filter((item) => selected.includes(item.id)) : items, next }
+        }), ({ items }) => {
+          for (const item of items) missing.delete(item.id)
+          return consume(items)
+        })
+        for (const channel of missing) return yield* Effect.fail(new Error(`Configured Slack channel "${channel}" was not found or is not accessible for conversationTypes.`))
+      })
+    }
+
+    // Empty pages and the thread parent alone need a live cursor. A message establishes a time boundary.
+    function messages(method: MessageMethod, query: Record<string, string>) {
+      return Effect.gen(function* () {
+        const messages = new Map<string, SlackMessage>()
+        for (let attempt = 0; ; attempt++) {
+          let expired = false
+          let hasMore = false
+          yield* Sync.forEachPage((cursor) => Effect.gen(function* () {
+            const payload = yield* call(method, { ...query, cursor, limit: String(settings.messagePageSize) })
+            if (payload.error) {
+              if (!cursor || attempt > 0) return yield* Effect.fail(new Error(`Slack ${method} pagination cursor expired.`))
+              expired = true
+              return { items: [], next: undefined }
+            }
+            const items = payload.messages
+            if (!Schema.is(Schema.Array(message))(items)) return yield* Effect.fail(new Error('Invalid Slack messages, expected an unmodified decimal timestamp string for ts and thread_ts.'))
+            const next = payload.response_metadata?.next_cursor?.trim()
+            hasMore = payload.has_more === true || !!next
+            if (!hasMore || items.some((item) => method !== 'conversations.replies' || item.ts !== query.ts)) return { items, next: undefined }
+            if (!next) return yield* Effect.fail(new Error('Slack empty page did not provide a new continuation.'))
+            return { items, next }
+          }), ({ items }) => Effect.sync(() => {
+            for (const item of items) messages.set(item.ts, item)
+          }))
+          if (!expired) return { items: [...messages.values()], hasMore }
+        }
+      })
+    }
+
+    return {
+      settings, messages,
+      workspace: () => Effect.gen(function* () {
+        const payload = yield* call('auth.test')
+        if (payload.error || !Schema.is(workspace)(payload)) return yield* Effect.fail(new Error('Invalid Slack workspace.'))
+        return payload.team_id
+      }),
+      conversations: <E, R>(consume: Consume<E, R>) => entities('conversations.list', consume),
+      users: <E, R>(consume: Consume<E, R>) => entities('users.list', consume),
+    }
   })
-}
-
-async function* selectConversations(pages: CollectionPages<SlackEntity>, selected: readonly string[] | undefined): CollectionPages<SlackEntity> {
-  const missing = new Set(selected)
-  for await (const page of pages) {
-    const channels = selected === undefined ? page.items : page.items.filter((channel) => selected.includes(channel.id))
-    for (const channel of channels) missing.delete(channel.id)
-    yield { ...page, items: channels }
-  }
-  for (const id of missing) {
-    throw new Error(`Configured Slack channel "${id}" was not found or is not accessible for conversationTypes.`)
-  }
-}
-
-async function readPayload(method: Method, response: Response): Promise<SlackPayload> {
-  const payload = envelope.parse(await response.json())
-  if (payload.ok || payload.error === 'invalid_cursor') return payload
-  const code = payload.error ?? 'unknown_error'
-  if (code === 'ratelimited' || code === 'rate_limited') throw HttpError.withStatus(response, 429, { body: JSON.stringify({ error: code }), retryAfterMs: 60_000 })
-  if (transientErrors.has(code)) throw HttpError.withStatus(response, 503, { body: JSON.stringify({ error: code }) })
-  const needed = payload.needed ? ` Required scopes: ${payload.needed}.` : ''
-  const repliesHint = method === 'conversations.replies' ? ' Disable includeReplies explicitly for history-only reads.' : ''
-  throw new Error(`Slack ${method} failed (${code}).${needed} Check the token, resource scopes, and conversation access.${repliesHint}`)
 }

@@ -1,14 +1,14 @@
 import { describe, expect, test } from 'bun:test'
 
-import { HttpError, definePipeline, runIngestion, selectStreams, type PipelineDefinition, type ReadContext } from '@chkit/plugin-sync'
+import { HttpError, definePipeline, runIngestion, selectStreams, type PipelineDefinition, type ReadContext, type RawRow } from '@chkit/plugin-sync'
 import { createMemoryDestination, createMemoryJournal, createReadContext } from '@chkit/plugin-sync/testing'
 
-import { createSlackClient } from '../client.js'
+import { Sync } from '@chkit/plugin-sync/effect'
+import { readMessages as readMessageEffect, slackMessagesRaw } from '../sources/messages.js'
+import { readChannels as readChannelEffect, slackChannelsRaw } from '../sources/channels.js'
 import type { SlackReaderConfig } from '../config.js'
 import * as definitions from '../index.js'
 import { createSlackPipeline, slack } from '../pipeline.js'
-import { readChannels } from '../sources/channels.js'
-import { readMessages } from '../sources/messages.js'
 import { messageScope, parseMessageState, slackMessageStrategy, type SlackMessageSelection, type SlackMessageState } from '../state.js'
 import { channel, fixture, fixtureConfig, parentMessage, replyMessage, slackEnv, standaloneMessage, user } from './fixtures.js'
 
@@ -143,12 +143,13 @@ describe('Slack raw template', () => {
 
   test('the channels reader yields a page before fetching the next selected conversation page', async () => {
     let channelCalls = 0
-    const iterator = readChannels(context((url) => {
+    const pages = readChannels(context((url) => {
       if (url.pathname !== '/api/conversations.list') return fixture(url)
       channelCalls += 1
       return Response.json({ ok: true, channels: [{ ...channel, id: channelCalls === 1 ? 'C1' : 'C2' }],
         response_metadata: { next_cursor: channelCalls === 1 ? 'next' : '' } })
     }), fixtureConfig)
+    const iterator = pages[Symbol.asyncIterator]()
     const first = await iterator.next()
     expect(first.done).toBe(false)
     expect(first.value?.rows[0]?.id).toBe(JSON.stringify(['slack.primary', 'channels', 'T1', 'C1']))
@@ -161,7 +162,8 @@ describe('Slack raw template', () => {
   })
 
   test('channel discovery reports missing configured IDs after yielding accessible pages', async () => {
-    const iterator = readChannels(context(), { ...fixtureConfig, channels: ['C1', 'missing'] })
+    const pages = readChannels(context(), { ...fixtureConfig, channels: ['C1', 'missing'] })
+    const iterator = pages[Symbol.asyncIterator]()
     const first = await iterator.next()
     expect(first.done).toBe(false)
     expect(first.value?.rows).toHaveLength(1)
@@ -170,6 +172,7 @@ describe('Slack raw template', () => {
 
   test('messages discover channels independently and paginate threads including the parent payload', async () => {
     const requests: URL[] = []
+    const states: (SlackMessageState | undefined)[] = []
     const chunks = await collect(readMessages(context((url) => {
       requests.push(url)
       if (url.pathname === '/api/conversations.history') return Response.json({ ok: true, messages: [parentMessage], response_metadata: { next_cursor: '' } })
@@ -181,11 +184,12 @@ describe('Slack raw template', () => {
           : Response.json({ ok: true, messages: [{ ...parentMessage, text: 'Latest parent' }], response_metadata: { next_cursor: 'reply-next' } })
       }
       return fixture(url)
-    }), fixtureConfig))
+    }), fixtureConfig, states))
     expect(chunks.flatMap((chunk) => chunk.rows).map((row) => row.raw)).toContainEqual({ source_id: 'slack.primary', team_id: 'T1', channel_id: 'C1', data: { ...parentMessage, text: 'Latest parent' } })
     expect(chunks.flatMap((chunk) => chunk.rows)).toHaveLength(3)
-    expect(chunks.filter((chunk) => chunk.rows.length > 0).every((chunk) => chunk.state === undefined)).toBe(true)
-    expect(chunks.filter((chunk) => chunk.rows.length === 0).every((chunk) => chunk.state !== undefined)).toBe(true)
+    expect(states).toHaveLength(chunks.length)
+    expect(states.map((state) => state !== undefined)).toEqual(chunks.map((chunk) => chunk.rows.length === 0))
+    expect(chunks.map((chunk) => chunk.id)).toEqual(['window-open', undefined, undefined, 'history-page-complete', 'window-complete'])
     expect(chunks.filter((chunk) => chunk.rows.length > 0).every((chunk) => chunk.id === undefined)).toBe(true)
     const messageRequests = requests.filter((url) => ['conversations.history', 'conversations.replies'].some((method) => url.pathname.endsWith(method)))
     expect(messageRequests.map((url) => url.searchParams.get('limit'))).toEqual(['15', '15', '15'])
@@ -235,10 +239,10 @@ describe('Slack raw template', () => {
 
   test('configured channel IDs narrow discovery and unknown IDs fail visibly', async () => {
     const discover = async (channels: readonly string[]) => {
-      const client = createSlackClient(context((url) => url.pathname === '/api/conversations.list'
+      const pages = readChannels(context((url) => url.pathname === '/api/conversations.list'
         ? Response.json({ ok: true, channels: [channel, { ...channel, id: 'C2' }], response_metadata: { next_cursor: '' } })
         : fixture(url)), { ...fixtureConfig, channels })
-      return (await collect(client.conversations())).flatMap((page) => page.items.map((item) => item.id))
+      return (await collect(pages)).flatMap((page) => page.rows.map((row) => JSON.parse(String(row.id))[3]))
     }
     expect(await discover(['C1'])).toEqual(['C1'])
     await expect(discover(['missing'])).rejects.toThrow('missing')
@@ -253,13 +257,14 @@ describe('Slack raw template', () => {
       return url.pathname === '/api/conversations.history'
         ? Response.json({ ok: true, messages: [standaloneMessage], response_metadata: { next_cursor: 'history-next' } })
         : fixture(url)
-    }, controller.signal), fixtureConfig)
+    }, controller.signal), fixtureConfig)[Symbol.asyncIterator]()
     const opening = await iterator.next()
     expect(opening.value?.rows).toHaveLength(0)
     const first = await iterator.next()
     expect(first.value?.rows).toHaveLength(1)
     controller.abort(new Error('fixture cancelled'))
-    await expect(iterator.next()).rejects.toThrow('fixture cancelled')
+    await expect(iterator.next()).rejects.toThrow('interrupted')
+    expect(controller.signal.reason.message).toBe('fixture cancelled')
     expect(requests.filter((url) => url.pathname === '/api/conversations.history')).toHaveLength(1)
   })
 
@@ -275,9 +280,9 @@ describe('Slack raw template', () => {
 
   test('malformed message timestamps and pagination fail rather than truncate a scan', async () => {
     for (const { resource, payload, error } of [
-      { resource: 'messages', payload: { ok: true, messages: [{ ...standaloneMessage, ts: 1_700_000_002.000003 }] }, error: 'expected string, received number' },
+      { resource: 'messages', payload: { ok: true, messages: [{ ...standaloneMessage, ts: 1_700_000_002.000003 }] }, error: 'decimal timestamp string for ts' },
       { resource: 'messages', payload: { ok: true, messages: [{ ...standaloneMessage, ts: 'invalid' }] }, error: 'unmodified decimal timestamp string' },
-      { resource: 'messages', payload: { ok: true, messages: [standaloneMessage], response_metadata: { next_cursor: 123 } }, error: 'expected string, received number' },
+      { resource: 'messages', payload: { ok: true, messages: [standaloneMessage], response_metadata: { next_cursor: 123 } }, error: 'response_metadata.next_cursor' },
       { resource: 'users', payload: { ok: true, members: [user], has_more: true }, error: 'without a pagination cursor' },
     ]) {
       const method = resource === 'users' ? '/api/users.list' : '/api/conversations.history'
@@ -426,7 +431,7 @@ describe('Slack raw template', () => {
     const journal = createMemoryJournal()
     const result = await runIngestion(request(fixturePipeline(['users'])), { ...malformed, now: fixtureNow, journal, destination: createMemoryDestination(), retry })
     expect(result.streams[0]?.outcome).toBe('failed')
-    expect(result.streams[0]?.error).toContain('Invalid input: expected array, received string')
+    expect(result.streams[0]?.error).toContain('Invalid input for Slack members, expected an array of objects with IDs.')
     expect(calls).toBe(1)
     expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled')).toHaveLength(0)
 
@@ -473,3 +478,33 @@ async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
   for await (const item of items) result.push(item)
   return result
 }
+
+function readChannels(input: ReturnType<typeof context>, config: SlackReaderConfig) {
+  const stream = Sync.defineStream({
+    id: 'slack.primary.channels', destination: slackChannelsRaw,
+    read: (ctx) => readChannelEffect(ctx, config),
+  })
+  return stream.read({ ...input, selection: undefined, state: undefined })
+}
+
+function readMessages(input: ReturnType<typeof context>, config: SlackReaderConfig, states?: (SlackMessageState | undefined)[]) {
+  const stream = Sync.defineStream({
+    id: 'slack.primary.messages', destination: slackMessagesRaw, incremental: slackMessageStrategy,
+    read: (ctx) => readMessageEffect({ ...ctx, emit(rows: readonly RawRow[], options) {
+      states?.push(options?.state)
+      return ctx.emit(rows, options)
+    } }, config),
+  })
+  return stream.read(input)
+}
+
+test('unexpected Slack error codes and scope values stay out of diagnostics', async () => {
+  const env = slackEnv((url) => url.pathname === '/api/users.list'
+    ? Response.json({ ok: false, error: 'sensitive fixture', needed: 'private scope fixture' })
+    : fixture(url))
+  const journal = createMemoryJournal()
+  const result = await runIngestion(request(fixturePipeline(['users'])), { ...env, journal, destination: createMemoryDestination(), retry })
+  expect(result.streams[0]?.outcome).toBe('failed')
+  expect(JSON.stringify({ result, events: journal.events })).not.toMatch(/sensitive fixture|private scope fixture/)
+  expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled')).toHaveLength(0)
+})

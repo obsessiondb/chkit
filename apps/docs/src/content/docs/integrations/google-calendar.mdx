@@ -42,7 +42,7 @@ Each acknowledged page stores its next-page position and retains the same input 
 
 Google's `403` rate-limit responses (`rateLimitExceeded`, `userRateLimitExceeded`) are retried with backoff like `429`. Other `403` responses and `401` for an expired token fail the run without retrying.
 
-The reader uses `paginate()` for requests and continuation validation. Each full page includes raw events and a complete checkpoint candidate in metadata; the reader explicitly yields that candidate as chunk state. A rejected token becomes an empty reset page with a fresh continuation and retained recovery debt, using the same pagination loop. The existing checkpoint format is preserved.
+The reader checks for repeated continuations before calling `emit(rows, { state })` with the page's checkpoint candidate, including on empty terminal pages. A rejected token produces an empty reset page that records the recovery attempt. The saved checkpoint format is unchanged.
 
 Google forbids `timeMin`, `timeMax`, `updatedMin`, and `orderBy` on sync-token requests. This canonical reader rejects explicit `--from`/`--to` bounds. A named backfill without bounds runs an independent canonical sync. See [Google synchronization](https://developers.google.com/workspace/calendar/api/guides/sync) and [events.list parameters](https://developers.google.com/workspace/calendar/api/v3/reference/events/list).
 

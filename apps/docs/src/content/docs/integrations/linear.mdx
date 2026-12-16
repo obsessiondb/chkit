@@ -21,9 +21,9 @@ bunx chkit sync run --tag provider:linear
 
 Set `LINEAR_API_KEY` in the runtime environment before ingestion. Edit queries and raw destinations in `src/integrations/linear/sources/` to select fields and configure tables. `config.ts` supplies source identity and timestamp selection; `client.ts` handles authenticated requests, and `pipeline.ts` groups nine independent streams in one workspace pipeline.
 
-`createLinearPipeline(config)` snapshots configuration, including `apiKey`, which defaults to `LINEAR_API_KEY`; set it in `config.ts` to use another key. Each reader validates the snapshot with zod when its stream runs, so invalid settings or a missing key fail that stream before any request. The pipeline and all nine table exports remain in `index.ts`. Destination schemas stay in source modules rather than runtime configuration.
+`createLinearPipeline(config)` snapshots configuration, including `apiKey`, which defaults to `LINEAR_API_KEY`; set it in `config.ts` to use another key. The shared client validates the snapshot with Zod when the first stream runs, so invalid settings or a missing key fail that stream before any request. The pipeline and all nine table exports remain in `index.ts`. Destination schemas stay in source modules rather than runtime configuration.
 
-Use `createLinearEffectPipeline(config)` to opt into native Effect readers. The installed README shows how to switch the pipeline export while retaining the existing data and checkpoints.
+`linearPipeline` and `createLinearPipeline(config)` use native Effect readers by default. `createLinearEffectPipeline(config)` returns the same pipeline definition in a Promise for existing async callers. Both factories use the same stream IDs, raw tables and checkpoints.
 
 Keep stream IDs and destinations tied to one workspace. The reader does not resolve the token's workspace identity, so switching workspaces requires new IDs and destinations. Reconcile older observations after adding requested fields.
 

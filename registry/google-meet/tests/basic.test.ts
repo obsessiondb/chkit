@@ -371,7 +371,7 @@ test('Meet fails a malformed provider payload at once and retries only a transie
   const journal = createMemoryJournal()
   const result = await runIngestion(request(pipeline, 'conferences'), { ...malformed, journal, destination: createMemoryDestination(), now: () => cutoff, retry: { retries: 2, minTimeout: 0 } })
   expect(result.streams[0]?.outcome).toBe('failed')
-  expect(result.streams[0]?.error).toContain('Invalid input: expected array, received string')
+  expect(result.streams[0]?.error).toContain('Invalid Meet conferenceRecords page.')
   expect(calls).toBe(1)
   expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled')).toHaveLength(0)
 
@@ -465,4 +465,31 @@ test('Meet rejects invalid backfill dates and a lookback outside the planned Dat
     expect((await journal.readCheckpoint('google-meet.conferences#backfill:invalid')).version).toBe(0)
   }
   expect(requests).toBe(0)
+})
+
+test('Meet accepts an empty object as a terminal page in both discovery phases', async () => {
+  const journal = createMemoryJournal(), destination = createMemoryDestination()
+  let requests = 0
+  const result = await runIngestion(request(fixturePipeline(), 'conferences'), {
+    ...meetEnv(() => { requests += 1; return Response.json({}) }), journal, destination, now: () => cutoff,
+  })
+  expect(result.ok).toBe(true)
+  expect(requests).toBe(2)
+  expect(destination.tables.size).toBe(0)
+  expect((await journal.readCheckpoint('google-meet.conferences')).envelope?.state).toMatchObject({ watermark: cutoff.toISOString() })
+})
+
+test('Meet refuses an HTTP 200 error in place of an empty child page', async () => {
+  const journal = createMemoryJournal(), destination = createMemoryDestination()
+  const env = meetEnv((url) => url.pathname.endsWith('/entries')
+    ? Response.json({ error: { message: 'sensitive fixture' } })
+    : fixture(url))
+  const result = await runIngestion(request(fixturePipeline(), 'transcript-entries'), {
+    ...env, journal, destination, now: () => cutoff, retry: { retries: 1 },
+  })
+  expect(result.ok).toBe(false)
+  expect(destination.tables.size).toBe(0)
+  expect((await journal.readCheckpoint('google-meet.transcript-entries')).envelope?.state).toMatchObject({ window: { phase: 'ended' } })
+  expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled')).toHaveLength(0)
+  expect(JSON.stringify({ result, events: journal.events })).not.toContain('sensitive fixture')
 })

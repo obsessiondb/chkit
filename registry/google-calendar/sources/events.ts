@@ -1,4 +1,6 @@
-import { rawRows, rawTable, type ReadContext } from '@chkit/plugin-sync'
+import { rawRows, rawTable, type RawRow } from '@chkit/plugin-sync'
+import type { EffectReadContext } from '@chkit/plugin-sync/effect'
+import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { createGoogleCalendarClient, type SyncCursor } from '../client.js'
@@ -21,24 +23,40 @@ const checkpointSchema = z.strictObject({
 
 export const google_calendar_eventsRaw = rawTable({ database: googleCalendarConfig.database, name: 'google_calendar_events_raw' })
 
-// Candidate page state is acknowledged with its rows, including empty terminal pages.
-export async function* readEvents(context: ReadContext<CalendarState | undefined, CalendarState>, config: GoogleCalendarReaderConfig) {
-  const client = createGoogleCalendarClient(context, config)
-  const scope = calendarScope(client.settings)
-  const calendarId = await client.resolveCalendar()
-  if (context.state && context.state.calendarId !== calendarId) {
-    throw new Error('Calendar checkpoint belongs to a different authenticated calendar. Use a separate stream ID for the new source.')
-  }
-  const { state } = context
-  for await (const page of client.events(calendarId, { syncToken: state?.syncToken, pageToken: state?.pageToken, recoveryCount: state?.recoveryCount })) {
-    // Retain the input token on every continuation; only the terminal
-    // checkpoint promotes nextSyncToken and clears recovery debt.
-    const checkpoint: CalendarState = page.metadata?.nextSyncToken
-      ? { scope, calendarId, syncToken: page.metadata.nextSyncToken }
-      : { scope, calendarId, ...page.next }
-    yield { rows: rawRows(page.items, (event) => JSON.stringify([client.settings.sourceId, calendarId, event.id])),
-      state: checkpoint, id: page.metadata?.reset ? 'calendar-reset' : page.items.length === 0 ? 'calendar-empty-page' : undefined }
-  }
+export function readEvents(context: EffectReadContext<RawRow, CalendarState | undefined, CalendarState>, config: GoogleCalendarReaderConfig) {
+  return Effect.gen(function* () {
+    const { settings, calendarId, page } = yield* createGoogleCalendarClient(config)
+    const scope = calendarScope(settings)
+    const { state, emit } = context
+    if (state && state.calendarId !== calendarId) {
+      return yield* Effect.fail(new Error('Calendar checkpoint belongs to a different authenticated calendar. Use a separate stream ID for the new source.'))
+    }
+    let cursor: SyncCursor = { syncToken: state?.syncToken, pageToken: state?.pageToken, recoveryCount: state?.recoveryCount }
+    const seen = new Set([cursor.pageToken])
+    while (true) {
+      const result = yield* page(cursor)
+      if ('reset' in result) {
+        if (cursor.recoveryCount) return yield* Effect.fail(new Error('Calendar unfinished sync repeatedly rejected a token across resumed runs. Adjust the editable stream chunk budget, run duration, or polling frequency, then explicitly migrate the saved state or use a new stream identity after reviewing coverage.'))
+        cursor = { recoveryCount: 1, ...(result.syncToken ? { syncToken: result.syncToken } : {}) }
+        seen.clear()
+        yield* emit([], { state: { scope, calendarId, ...cursor }, id: 'calendar-reset' })
+        continue
+      }
+      const { items = [], nextPageToken, nextSyncToken } = result.events
+      if (nextPageToken && nextSyncToken) return yield* Effect.fail(new Error('Calendar returned both a page and sync token.'))
+      if (nextPageToken) {
+        if (seen.has(nextPageToken)) return yield* Effect.fail(new Error('Calendar returned a repeated page token.'))
+        seen.add(nextPageToken)
+        cursor = { ...cursor, pageToken: nextPageToken }
+      } else if (nextSyncToken) {
+        cursor = { syncToken: nextSyncToken }
+      } else return yield* Effect.fail(new Error('Calendar terminal page has no nextSyncToken.'))
+      yield* emit(rawRows(items, (event) => JSON.stringify([settings.sourceId, calendarId, event.id])), {
+        state: { scope, calendarId, ...cursor }, id: items.length ? undefined : 'calendar-empty-page',
+      })
+      if (nextSyncToken) return
+    }
+  })
 }
 
 export function parseCalendarState(raw: unknown, config: GoogleCalendarReaderConfig): CalendarState {

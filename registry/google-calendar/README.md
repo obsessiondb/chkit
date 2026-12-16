@@ -1,5 +1,7 @@
 # Google Calendar raw ingestion
 
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.22`, `@chkit/plugin-sync@^0.2.0-beta.22` and `effect@^4.2.1`.
+
 This editable reader stores canonical Google Calendar responses as native JSON and checkpoints provider sync tokens in the chkit ingestion journal. It follows the recoverable ingestion patterns in [obsessiondb/brain](https://github.com/obsessiondb/brain/tree/main/scripts/brain-sync), using Google's change-token protocol for canonical events.
 
 Set `GOOGLE_CALENDAR_ACCESS_TOKEN` in the runtime environment, or set `accessToken` in `config.ts`, and configure a direct ClickHouse connection. Review `sourceId`, `streamPrefix`, `calendarId`, `database`, and `maxChunks` in `config.ts`. Native JSON requires ClickHouse 25.3 or later. Keep `sourceId` tied to one OAuth installation. Configuration and the token are checked when a stream runs, so schema commands do not need them; invalid settings or a missing token fail the stream before any request. The reader does not refresh the token.
@@ -27,7 +29,7 @@ See [destinations](https://chkit.obsessiondb.com/api-sync/destinations/).
 
 ## Pipeline and stream
 
-One installation exports one `google_calendarPipeline` with the canonical `events` stream. `pipeline.ts` wires the stream to its destination and sync-token strategy; `sources/events.ts` owns provider progress, and `client.ts` parses the configuration, authorizes requests, and owns Google URLs, pagination, payload validation, and rejected-token handling. The ingestion library owns request retries, timeouts, cancellation, budgets, and load acknowledgements.
+One installation exports one `google_calendarPipeline` with the canonical `events` stream. `pipeline.ts` wires the stream to its destination and sync-token strategy; `sources/events.ts` owns provider progress, and `client.ts` parses the configuration, authorizes requests, and owns Google URLs, payload validation, and rejected-token handling. The ingestion library owns request retries, timeouts, cancellation, budgets, and load acknowledgements.
 
 `sourceId` scopes raw identities and checkpoint query state. `streamPrefix` scopes pipeline and journal IDs; the defaults keep `google-calendar.events` and its existing checkpoint. Use a separate source label and stream prefix for another installation. `createGoogleCalendarPipeline` in `pipeline.ts` snapshots reader settings, including `accessToken`; pass another token there for a separate installation. It uses the exported raw destination; edit `database` in the installation's `config.ts` before schema imports to change its placement. Database placement is a setup-time schema setting, excluded from runtime reader configuration.
 
@@ -37,7 +39,7 @@ Each acknowledged event page checkpoints its next page token while retaining the
 
 Google reports per-user and per-calendar rate limits as `403` with reason `rateLimitExceeded` or `userRateLimitExceeded` as well as `429`. Both are retried with backoff and any `Retry-After` header. Other `403` responses and `401` for an expired or invalid token fail the run without a retry; the journal keeps the preceding checkpoint. Rejected-token recovery is described below.
 
-`paginate()` carries each page's raw events and complete checkpoint candidate in metadata, including empty terminal pages. The reader yields `page.items` as rows and the metadata checkpoint as chunk state; the library checks repeated continuations before exposing that candidate. A rejected token produces an empty reset page with a fresh continuation and checkpointed recovery debt, so recovery uses the same pagination loop. The saved checkpoint format is unchanged.
+The reader checks for repeated continuations before calling `emit(rows, { state })` with the page's checkpoint candidate, including on empty terminal pages. A rejected token produces an empty reset page that records the recovery attempt. The saved checkpoint format is unchanged.
 
 Subsequent runs send the committed `syncToken` and ingest Google's changes, including cancelled events. All pages use fixed request parameters. `syncToken` cannot be combined with `timeMin`, `timeMax`, `updatedMin`, or `orderBy`, so this reader rejects explicit `--from`/`--to` bounds. A separately named backfill without date bounds has an isolated checkpoint and performs its own canonical sync. See [Google's synchronization guide](https://developers.google.com/workspace/calendar/api/guides/sync) and [events.list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list).
 

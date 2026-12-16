@@ -1,82 +1,98 @@
-import { HttpError, paginate, rawRows, type Page, type SourceContext } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import type { RawRow } from '@chkit/plugin-sync'
+import { Sync } from '@chkit/plugin-sync/effect'
+import { Context, Data, Effect, Layer, Schema } from 'effect'
+import { HttpClient } from 'effect/http'
+import type { z } from 'zod'
 
 import { circlebackReaderConfigSchema, type CirclebackReaderConfig } from './config.js'
 
-export type CirclebackObject = Record<string, unknown>
-export type CirclebackCollection = '/meetings' | '/action-items' | '/people' | '/companies'
-export type CirclebackSettings = Omit<z.output<typeof circlebackReaderConfigSchema>, 'apiKey'>
-export type TranscriptRead =
-  | { status: 'available'; data: z.output<typeof transcriptSegments> }
-  | { status: 'forbidden' | 'not_found'; data: null }
-
-export interface CirclebackClient {
-  settings: CirclebackSettings
-  pages<T extends CirclebackObject>(path: CirclebackCollection, item: z.ZodType<T>, query?: Record<string, string>): AsyncGenerator<Page<T, string>>
-  detail<T extends CirclebackObject>(path: string, item: z.ZodType<T>): Promise<T>
-  transcript(meetingId: string): Promise<TranscriptRead>
-}
-
-export const circlebackId = z.int().positive()
-export const nonBlankString = z.string().refine((value) => value.trim() !== '', 'must not be blank')
-/** Tag names are the requested projection; provider objects otherwise stay intact. */
-export const circlebackTags = z.array(z.looseObject({ name: nonBlankString })).transform((tags) => tags.map((tag) => tag.name)).optional()
+type Collection = '/meetings' | '/action-items' | '/people' | '/companies'
+export const circlebackId = Schema.Int.check(Schema.isGreaterThan(0))
+export const nonBlankString = Schema.String.check(Schema.isPattern(/\S/))
+export const circlebackTags = Schema.optionalKey(Schema.Array(Schema.Struct({ name: nonBlankString })))
 const baseUrl = 'https://circleback.ai/api'
-const transcriptSegments = z.array(z.looseObject({ speaker: z.string().nullable(), text: z.string(), timestamp: z.number() }))
-const unavailable = new Map<number, 'forbidden' | 'not_found'>([[403, 'forbidden'], [404, 'not_found']])
+const segments = Schema.Array(Schema.Struct({ speaker: Schema.NullOr(Schema.String), text: Schema.String, timestamp: Schema.Finite }))
 
-export function createCirclebackClient(context: SourceContext, config: CirclebackReaderConfig): CirclebackClient {
-  const { apiKey, ...settings } = circlebackReaderConfigSchema.parse(config)
-  const get = (url: string) => context.attempt(
-    () => context.fetch(url, { redirect: 'error', headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' } })
-      .catch((error: unknown) => { throw withResetDelay(error) }),
-    { label: `GET ${new URL(url).pathname}` },
-  )
-  return {
-    settings,
-    pages<T extends CirclebackObject>(path: CirclebackCollection, item: z.ZodType<T>, query: Record<string, string> = {}) {
-      const initial = new URL(`${baseUrl}${path}`)
-      for (const [key, value] of Object.entries(query)) initial.searchParams.set(key, value)
-      const page = z.array(item)
-      return paginate<T, string>({
-        context, initial: initial.toString(), label: `GET ${path}`,
-        fetchPage: async (url = initial.toString()) => {
-          const response = await get(url)
-          return { items: page.parse(await response.json()), next: nextLink(response.headers.get('link'), url, query) }
-        },
-      })
-    },
-    async detail<T extends CirclebackObject>(path: string, item: z.ZodType<T>) {
-      const response = await get(`${baseUrl}${path}`)
-      return item.parse(await response.json())
-    },
-    async transcript(meetingId: string) {
-      let response: Response
-      try {
-        response = await get(`${baseUrl}/meeting/${encodeURIComponent(meetingId)}/transcript`)
-      } catch (error) {
-        const status = error instanceof HttpError ? unavailable.get(error.status) : undefined
-        if (status) return { status, data: null }
-        throw error
+class InvalidDetail extends Data.TaggedError('InvalidCirclebackDetail') {}
+class CirclebackError extends Data.TaggedError('CirclebackError')<{ status: number; resetMs: number }> {}
+export class Circleback extends Context.Service<Circleback, ReturnType<typeof createClient>>()('circleback/Client') {}
+
+export function circlebackLayer(config: CirclebackReaderConfig) {
+  return Layer.effect(Circleback, Effect.gen(function* () {
+    const parsed = circlebackReaderConfigSchema.safeParse(config)
+    if (!parsed.success) return yield* Effect.fail(parsed.error)
+    return createClient(parsed.data)
+  }))
+}
+
+function createClient({ apiKey, ...settings }: z.output<typeof circlebackReaderConfigSchema>) {
+  const headers = { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }
+
+  function get(operation: string, url: string) {
+    return Sync.requestEffect(operation, {
+      replay: 'safe', status: 'manual',
+      classify: (error, facts) => error instanceof CirclebackError && error.status === 429 && Number.isFinite(error.resetMs) && error.resetMs >= 0
+        ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs ?? error.resetMs }
+        : facts.classification,
+    }, Effect.gen(function* () {
+      const response = yield* HttpClient.get(url, { headers })
+      if (response.status >= 400) {
+        const reset = response.headers['ratelimit-reset']?.trim()
+        return yield* new CirclebackError({ status: response.status, resetMs: reset ? Number(reset) * 1000 : NaN })
       }
-      return { status: 'available', data: transcriptSegments.parse(await response.json()) }
-    },
+      const body: unknown = yield* response.json
+      return { body, link: response.headers.link }
+    }))
   }
+
+  function pages<S extends Schema.Constraint>(path: Collection, item: S, query: Record<string, string> = {}) {
+    const initial = new URL(baseUrl + path)
+    for (const [key, value] of Object.entries(query)) initial.searchParams.set(key, value)
+    const valid = Schema.is(Schema.Array(item))
+    return (url = initial.toString()) => Effect.gen(function* () {
+      const { body, link } = yield* get(`circleback.${path.slice(1)}`, url)
+      if (!valid(body)) return yield* Effect.fail(new Error('Invalid Circleback collection, expected an array of resource objects.'))
+      const next = yield* Effect.try({ try: () => nextLink(link, url, query), catch: () => new Error('Invalid Circleback pagination link.') })
+      if (next === initial.toString()) return yield* Effect.fail(new Error('Circleback repeated its initial page.'))
+      return { items: body, next }
+    })
+  }
+
+  function detail<S extends Schema.Constraint>(path: string, schema: S) {
+    return Effect.gen(function* () {
+      const { body } = yield* get('circleback.detail', baseUrl + path)
+      if (!Schema.is(schema)(body)) return yield* Effect.fail(new InvalidDetail())
+      return body
+    })
+  }
+
+  function transcript(meetingId: string) {
+    return detail(`/meeting/${encodeURIComponent(meetingId)}/transcript`, segments).pipe(
+      Effect.map((data) => ({ status: 'available' as const, data })),
+      Effect.catchTag('CirclebackError', (error) => {
+        if (error.status !== 403 && error.status !== 404) return Effect.fail(error)
+        return Effect.succeed({ status: error.status === 403 ? 'forbidden' : 'not_found', data: null })
+      }),
+    )
+  }
+
+  return { settings, pages, detail, transcript }
 }
 
-/** Circleback sends the wait as RateLimit-Reset seconds, without Retry-After. */
-function withResetDelay(error: unknown): unknown {
-  if (!(error instanceof HttpError) || error.status !== 429 || error.retryAfterMs !== undefined) return error
-  const reset = error.response.headers.get('ratelimit-reset')
-  const resetMs = reset?.trim() ? Number(reset) * 1000 : Number.NaN
-  return Number.isFinite(resetMs) && resetMs >= 0 ? HttpError.withStatus(error.response, 429, { body: error.body, retryAfterMs: resetMs }) : error
+interface Tagged { readonly tags?: readonly { name: string }[] }
+
+export function projectTags<T extends Tagged>(item: T) {
+  return item.tags ? { ...item, tags: item.tags.map((tag) => tag.name) } : item
 }
 
-export function toCirclebackRows<T extends CirclebackObject>(items: readonly T[], id: (item: T) => string | number, sourceId: string) {
-  return rawRows(items.map((data) => ({ source_id: sourceId, data })), (item) => JSON.stringify([sourceId, id(item.data)]))
+export function toCirclebackRows<T extends Tagged>(items: readonly T[], id: (item: T) => string | number, sourceId: string): RawRow[] {
+  return items.map((item) => ({
+    id: JSON.stringify([sourceId, id(item)]),
+    raw: { source_id: sourceId, data: projectTags(item) },
+  }))
 }
 
-function nextLink(header: string | null, current: string, query: Record<string, string>): string | undefined {
+function nextLink(header: string | undefined, current: string, query: Record<string, string>): string | undefined {
   if (!header?.trim()) return undefined
   const candidates: string[] = []
   for (const part of header.split(/,(?=\s*<)/)) {
