@@ -192,6 +192,15 @@
         "p-retry": "^7.1.1",
         "zod": "^4.3.6",
       },
+      "devDependencies": {
+        "effect": "^4.2.1",
+      },
+      "peerDependencies": {
+        "effect": "^4.2.1",
+      },
+      "optionalPeers": [
+        "effect",
+      ],
     },
     "packages/plugin-tinybird": {
       "name": "@chkit/plugin-tinybird",
@@ -215,6 +224,7 @@
         "@chkit/plugin-sync": "workspace:*",
         "@types/bun": "^1.2.0",
         "chkit": "workspace:*",
+        "effect": "^4.2.1",
         "zod": "^4.3.6",
       },
     },
@@ -875,6 +885,8 @@
     "domutils": ["domutils@3.2.2", "", { "dependencies": { "dom-serializer": "^2.0.0", "domelementtype": "^2.3.0", "domhandler": "^5.0.3" } }, "sha512-6kZKyUajlDuqlHKVX1w7gyslj9MPIXzIFiz/rGu35uC1wMi+kMhQwGhl4lt9unC9Vb9INnY9Z3/ZA3+FhASLaw=="],
 
     "dset": ["dset@3.1.4", "", {}, "sha512-2QF/g9/zTaPDc3BjNcVTGoBbXBgYfMTTceLaYcFJ/W9kggFUkhxD/hMEeuLKbugyef9SqAx8cpgwlIP/jinUTA=="],
+
+    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
     "electron-to-chromium": ["electron-to-chromium@1.5.362", "", {}, "sha512-PUY2DrLvkjkUuWqq+KPL2iWshrJsZOcIojzRQ7eXFacc9dWga7MGMJAa15VbiejSZB1PAXaRLAiKgruHP8LB1w=="],
 

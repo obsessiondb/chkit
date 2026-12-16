@@ -4,6 +4,7 @@ import { waitForTable, type ClickHouseExecutor, type ClickHouseSettings } from '
 
 import { validateJournalHistory, type ValidatedJournalHistory } from './journal-history.js'
 import { canonicalJson, DEFAULT_JOURNAL_TABLE, digest, fromJournalStrings, JOURNAL_STRINGS_COLUMNS, journalTableSql, type JournalRow, type JournalStringsRow } from './journal.js'
+import { partitionGroup } from './partitions.js'
 import { sortedDigest } from './sorted-digest.js'
 import type { CommittedCheckpoint } from './types.js'
 
@@ -50,12 +51,16 @@ export interface JournalRepairResult {
   plan: JournalRepairPlan
 }
 
-/** One source-table snapshot: every row is counted and digested, only the selected namespace is kept. */
-interface SourceSnapshot {
+interface SourceEvidence {
   rows: number
   digest: string
-  selected: JournalRow[]
   missing: boolean
+  conflictingBounds: ReadonlySet<string>
+}
+
+/** One source-table snapshot, retaining rows only for the selected namespaces. */
+interface SourceSnapshot extends SourceEvidence {
+  selected: Map<string, JournalRow[]>
 }
 
 /** Inspect valid run histories; overlapping runs are normal journal evidence. */
@@ -66,15 +71,30 @@ export function planJournalRepair(
   targetId?: string
 ): JournalRepairPlan {
   const selected = snapshot.filter((row) => isSelected(row, namespaceId, targetId))
-  const source = { rows: snapshot.length, digest: snapshotFingerprint(snapshot), selected, missing: false }
-  return sourcePlan(source, validateJournalHistory(selected, namespaceId), namespaceId, sourceTable, targetId)
+  const bounds = trackPartitionBounds([namespaceId])
+  for (const row of snapshot) {
+    if (targetId === undefined || row.target_id === targetId) bounds.observe(row)
+  }
+  const source = {
+    rows: snapshot.length, digest: snapshotFingerprint(snapshot), missing: false, conflictingBounds: bounds.conflicts,
+  }
+  return sourcePlan(source, selected, validateJournalHistory(selected, namespaceId), namespaceId, sourceTable, targetId)
 }
 
 /** Diagnose one complete source-table snapshot without modifying it. */
 export async function doctorJournal(namespaceId: string, options: JournalRecoveryOptions): Promise<JournalRepairPlan> {
   const table = recoveryTable(options)
-  const source = await inspectSource(table, namespaceId, options)
-  return sourcePlan(source, validateJournalHistory(source.selected, namespaceId), namespaceId, table, options.targetId)
+  const source = await inspectSource(table, [namespaceId], options)
+  return planNamespace(source, namespaceId, table, options.targetId)
+}
+
+export async function doctorJournalNamespaces<T extends { namespaceId: string }>(
+  entries: readonly T[], options: JournalRecoveryOptions
+): Promise<Array<{ entry: T; plan: JournalRepairPlan }>> {
+  if (entries.length === 0) return []
+  const table = recoveryTable(options)
+  const source = await inspectSource(table, entries.map((entry) => entry.namespaceId), options)
+  return entries.map((entry) => ({ entry, plan: planNamespace(source, entry.namespaceId, table, options.targetId) }))
 }
 
 /** Materialize a reviewed repair; activation is an explicit configuration change. */
@@ -84,9 +104,10 @@ export async function repairJournal(
   options: JournalRecoveryOptions
 ): Promise<JournalRepairResult> {
   const table = recoveryTable(options)
-  const source = await inspectSource(table, namespaceId, options)
-  const validated = validateJournalHistory(source.selected, namespaceId)
-  const plan = sourcePlan(source, validated, namespaceId, table, options.targetId)
+  const source = await inspectSource(table, [namespaceId], options)
+  const selected = source.selected.get(namespaceId) ?? []
+  const validated = validateJournalHistory(selected, namespaceId)
+  const plan = sourcePlan(source, selected, validated, namespaceId, table, options.targetId)
   if (fingerprint === undefined) return { applied: false, activated: false, plan }
   if (fingerprint !== plan.fingerprint) throw new Error('Journal changed since review. Stop all writers, run chkit sync repair again, and review the new fingerprint.')
   if (!plan.repairable) throw new Error(plan.problems.join(' '))
@@ -151,46 +172,85 @@ function recoveryTable(options: JournalRecoveryOptions): string {
   return table
 }
 
-async function inspectSource(table: string, namespaceId: string, options: JournalRecoveryOptions): Promise<SourceSnapshot> {
+async function inspectSource(table: string, namespaceIds: readonly string[], options: JournalRecoveryOptions): Promise<SourceSnapshot> {
   const exists = await options.executor.query<{ x: number }>(
     `SELECT 1 AS x FROM system.tables WHERE database = ${sqlString(options.database)} AND name = ${sqlString(table)}`,
     READ_SETTINGS
   )
-  if (exists.length === 0) return { rows: 0, digest: snapshotFingerprint([]), selected: [], missing: true }
-  const selected: JournalRow[] = []
+  const selected = new Map<string, JournalRow[]>(namespaceIds.map((namespaceId) => [namespaceId, []]))
+  const bounds = trackPartitionBounds(namespaceIds)
+  if (exists.length === 0) return { rows: 0, digest: snapshotFingerprint([]), selected, missing: true, conflictingBounds: bounds.conflicts }
   let rows = 0
   const rowsDigest = await sortedDigest(async (add) => {
     for await (const batch of readRows(table, options)) {
       for (const row of batch) {
         rows += 1
         add(canonicalJson(row))
-        if (isSelected(row, namespaceId, options.targetId)) selected.push(row)
+        if (row.target_id === options.targetId) {
+          selected.get(row.namespace_id)?.push(row)
+          bounds.observe(row)
+        }
       }
     }
   })
-  return { rows, digest: rowsDigest, selected, missing: false }
+  return { rows, digest: rowsDigest, selected, missing: false, conflictingBounds: bounds.conflicts }
+}
+
+function trackPartitionBounds(namespaceIds: readonly string[]) {
+  const groups = new Map<string, string | undefined>()
+  for (const id of namespaceIds) {
+    const group = partitionGroup(id)
+    if (group) groups.set(group, undefined)
+  }
+  const conflicts = new Set<string>()
+  return {
+    conflicts,
+    observe(row: JournalRow) {
+      if (row.event_seq !== '1' || groups.size === 0) return
+      const group = partitionGroup(row.namespace_id)
+      if (!group || !groups.has(group)) return
+      let bounds: string
+      try {
+        bounds = canonicalJson(JSON.parse(row.detail_json)?.journal?.backfill)
+      } catch {
+        return
+      }
+      const original = groups.get(group)
+      if (original === undefined) groups.set(group, bounds)
+      else if (original !== bounds) conflicts.add(group)
+    },
+  }
+}
+
+function planNamespace(source: SourceSnapshot, namespaceId: string, table: string, targetId: string): JournalRepairPlan {
+  const selected = source.selected.get(namespaceId) ?? []
+  return sourcePlan(source, selected, validateJournalHistory(selected, namespaceId), namespaceId, table, targetId)
 }
 
 function sourcePlan(
-  source: SourceSnapshot, validated: ValidatedJournalHistory, namespaceId: string, sourceTable: string, targetId: string | undefined
+  source: SourceEvidence, selected: JournalRow[], validated: ValidatedJournalHistory, namespaceId: string, sourceTable: string, targetId: string | undefined
 ): JournalRepairPlan {
   const fingerprint = digest([namespaceId, sourceTable, targetId ?? '', source.digest])
   const suffix = fingerprint.slice(0, 24)
   const replacementTable = `${sourceTable}_repair_${suffix}`
-  const problems = source.missing
-    ? [...validated.problems, `Journal source table ${sourceTable} is missing. Restore its evidence before repairing, or run ingest on a fresh target.`]
-    : validated.problems
+  const group = partitionGroup(namespaceId)
+  const conflict = group !== undefined && source.conflictingBounds.has(group)
+  const problems = [
+    ...validated.problems,
+    ...(conflict ? ['This partition backfill id has conflicting recorded bounds. Preserve the evidence and use a new backfill id for an explicitly reviewed replay.'] : []),
+    ...(source.missing ? [`Journal source table ${sourceTable} is missing. Restore its evidence before repairing, or run ingest on a fresh target.`] : []),
+  ]
   return {
     namespaceId,
     sourceTable,
     fingerprint,
-    healthy: !source.missing && validated.problems.length === 0,
-    repairable: !source.missing,
+    healthy: problems.length === 0,
+    repairable: !source.missing && !conflict,
     problems,
     evidenceRows: source.rows,
-    selectedEvidenceRows: source.selected.length,
-    retainedFacts: source.rows - source.selected.length + validated.rows.length,
-    runs: new Set(source.selected.map((row) => row.run_id)).size,
+    selectedEvidenceRows: selected.length,
+    retainedFacts: source.rows - selected.length + validated.rows.length,
+    runs: new Set(selected.map((row) => row.run_id)).size,
     checkpoint: validated.checkpoint,
     archiveTable: `${sourceTable}_archive_${suffix}`,
     replacementTable,

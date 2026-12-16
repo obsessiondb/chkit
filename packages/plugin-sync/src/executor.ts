@@ -7,15 +7,21 @@ import pLimit, { type LimitFunction } from 'p-limit'
 import pRetry, { AbortError } from 'p-retry'
 import { z } from 'zod'
 
+import { abortable } from './abortable.js'
 import { ingestionColumns, moveUnknownFields, REST_COLUMN, toJsonRow } from './destination.js'
-import { BudgetExhausted, classifyFailure, describeError } from './errors.js'
+import { BudgetExhausted, classifyFailure, describeError, RequestError, runtimeFailure } from './errors.js'
 import { canonicalJson, digest, emptyCheckpoint } from './journal.js'
 import { simpleLoader } from './loader.js'
 import { createMessageLogger, isolateLogger } from './logger.js'
+import { DEFAULT_MAX_CHUNK_ROWS } from './native-rows.js'
+import { namespaceFor, namespaceForPartition, partitionBackfill, partitionKey, partitionNamespacePrefix, resolvePartitions, type PartitionBackfill, type SelectedWork } from './partitions.js'
+import { openPipelineServices, pipelineServices, type PipelineServices } from './pipeline-services.js'
 import { createBoundedQueue } from './queue.js'
-import type { SelectedStream } from './registry.js'
-import { createRequestQueue, type RequestQueue } from './request-queue.js'
-import { createSourceServices } from './source-context.js'
+import { partitionBudget, readerCheckpoint, snapshotState, type PartitionBudget, type ReaderCheckpoint } from './reader-checkpoint.js'
+import { READER_SHUTDOWN_GRACE_MS, shutdownReader } from './reader-lifecycle.js'
+import { assertUniqueRequestGroups, type SelectedStream } from './registry.js'
+import { createRequestQueue, type RequestScheduler } from './request-queue.js'
+import { createSourceServices, RequestRejected } from './source-context.js'
 import type {
   AnyStreamDefinition,
   CheckpointEnvelope,
@@ -25,10 +31,12 @@ import type {
   Fetch,
   Journal,
   JournalEvent,
+  PartitionHistory,
   PipelineDefinition,
   RetryOptions,
   Row,
   SinkReceipt,
+  SourceChunk,
   StreamOutcome,
   StreamResult,
 } from './types.js'
@@ -45,9 +53,6 @@ const LOAD_ATTEMPTS = 3
 const JOURNAL_APPEND_ATTEMPTS = 4
 // Terminal facts get a bounded chance to land even after the execution is interrupted.
 const TERMINAL_JOURNAL_TIMEOUT_MS = 5000
-const DEFAULT_MAX_CHUNK_ROWS = 100_000
-// How long a failed stream waits for an uncooperative reader before abandoning it.
-const READER_SHUTDOWN_GRACE_MS = 5000
 const tracer = trace.getTracer('@chkit/plugin-ingest')
 const StrategyIdentitySchema = z.object({ id: z.string().min(1), version: z.int().min(1) })
 
@@ -60,6 +65,7 @@ export interface BackfillRequest {
 
 export interface ExecutionRequest {
   selected: readonly SelectedStream[]
+  partitionKeys?: readonly string[]
   backfill: BackfillRequest | undefined
 }
 
@@ -91,8 +97,9 @@ interface ResolvedEnv extends Required<Omit<ExecutionEnv, 'signal' | 'logger' | 
 
 interface PipelinePermits {
   streams: LimitFunction
-  requests: RequestQueue
+  requests: RequestScheduler
   loads: LimitFunction
+  services?: PipelineServices
 }
 
 interface PendingBatch {
@@ -100,7 +107,7 @@ interface PendingBatch {
   /** Declared source-interval ids, or `undefined` once any chunk omitted its id. */
   intervalIds: string[] | undefined
   /** Candidate provider state that becomes safe once these rows have sink evidence. */
-  state: { value: unknown } | undefined
+  state: ReaderCheckpoint | undefined
 }
 
 interface StreamProgress {
@@ -119,6 +126,8 @@ interface StreamProgress {
   chunks: number
   /** Unknown fields committed into `_chkit_rest` during this run. */
   restFields: Set<string>
+  partition?: { streamId: string; partitionKey: string; backfill: PartitionBackfill | null }
+  finishReader?: () => Promise<unknown>
 }
 
 type AppendInput = { namespaceId: string; runId: string; progress: StreamProgress; env: ResolvedEnv }
@@ -130,6 +139,7 @@ type FactFields = Partial<Omit<JournalEvent, 'namespaceId' | 'eventSeq' | 'event
  * recovers independently from its own journal-backed checkpoint.
  */
 export async function runIngestion(request: ExecutionRequest, input: ExecutionEnv): Promise<ExecutionResult> {
+  assertUniqueRequestGroups(request.selected.map(({ pipeline }) => pipeline))
   const deadline = new AbortController()
   const runId = randomUUID()
   const logger = input.logger && withLogFields(isolateLogger(input.logger), {
@@ -139,7 +149,12 @@ export async function runIngestion(request: ExecutionRequest, input: ExecutionEn
   const env = resolveEnv(input, deadline.signal, logger)
   // The budget is a real bound: it interrupts hung readers, retry timers and waits.
   const deadlineTimer = setTimeout(() => deadline.abort(new BudgetExhausted('execution budget exhausted')), env.maxDurationMs)
-  const cutoff = env.now()
+  const cutoff = new Date(env.now())
+  const backfill = request.backfill && {
+    id: request.backfill.id,
+    from: request.backfill.from && new Date(request.backfill.from),
+    to: request.backfill.to && new Date(request.backfill.to),
+  }
   const streamIds = request.selected.map((entry) => entry.stream.id)
 
   return tracer.startActiveSpan('chkit.ingest.execution', async (span) => {
@@ -147,24 +162,51 @@ export async function runIngestion(request: ExecutionRequest, input: ExecutionEn
     span.setAttribute('chkit.ingest.stream_ids', streamIds)
     try {
       logger?.info('Sync run started', { streamIds, cutoff: cutoff.toISOString() })
-      await abortable(() => env.journal.ensure(), env.signal)
-      await appendRunEvent(env, runEvent(1, 'run_started', runId, '', {
-        streamIds,
-        cutoff: cutoff.toISOString(),
-        backfill: request.backfill?.id,
-      }), env.signal)
-
+      const failures: StreamResult[] = []
+      const selected = await checkMigration(request, backfill, env, failures)
+      const work = selected.length === 0 && failures.length > 0 ? [] : await resolvePartitions(selected, {
+        partitionKeys: request.partitionKeys, backfill, signal: env.signal,
+        onDiscoveryError: (entry, error) => failures.push(preflightFailure(entry, namespaceFor(entry.stream.id, backfill?.id), error.message)),
+      })
+      const activeWork = await partitionDispatchOrder(work, backfill, env, failures)
       const permits = new Map<string, PipelinePermits>()
-      const streams = await Promise.all(
-        request.selected.map((entry) =>
-          executeSelectedStream(entry, permitsFor(permits, entry.pipeline), request.backfill, runId, cutoff, env)
-        )
-      )
+      const journalRun = activeWork.length > 0 || failures.length === 0
+      const completed = new Map<SelectedWork, StreamResult>()
+      if (journalRun) {
+        await abortable(() => env.journal.ensure(), env.signal)
+        await appendRunEvent(env, runEvent(1, 'run_started', runId, '', {
+          streamIds,
+          cutoff: cutoff.toISOString(),
+          backfill: backfill?.id,
+        }), env.signal)
+        try {
+          await Promise.all(activeWork.map(async (entry) => {
+            const result = await executeSelectedStream(entry, permitsFor(permits, entry.pipeline, env.signal), backfill, runId, cutoff, env)
+            completed.set(entry, result)
+          }))
+        } finally {
+          await Promise.all([...permits.values()].map(async ({ services }) => {
+            try {
+              await services?.close()
+            } catch (error) {
+              env.progressLogger.warn('Sync pipeline service cleanup failed', { error: describeError(error) })
+            }
+          }))
+        }
+      }
 
+      const streams = [...work.flatMap((entry) => {
+        const result = completed.get(entry)
+        return result ? [result] : []
+      }), ...failures]
       const ok = streams.every((stream) => stream.outcome === 'succeeded')
-      await appendRunEvent(env, runEvent(2, 'run_finished', runId, ok ? 'succeeded' : 'failed', {
-        outcomes: Object.fromEntries(streams.map((stream) => [stream.namespaceId, stream.outcome])),
-      }), terminalSignal(env.signal))
+      if (journalRun) {
+        const partitions = streams.filter(({ partitionKey }) => partitionKey !== undefined)
+        await appendRunEvent(env, runEvent(2, 'run_finished', runId, ok ? 'succeeded' : 'failed', {
+          outcomes: Object.fromEntries(streams.map((stream) => [stream.namespaceId, stream.outcome])),
+          ...(partitions.length > 0 ? { partitions: partitions.map(({ streamId, partitionKey, namespaceId }) => ({ streamId, partitionKey, namespaceId })) } : {}),
+        }), terminalSignal(env.signal))
+      }
       if (!ok) span.setStatus({ code: SpanStatusCode.ERROR })
       logger?.[ok ? 'info' : 'warn']('Sync run finished', {
         ok,
@@ -192,20 +234,25 @@ export async function runIngestion(request: ExecutionRequest, input: ExecutionEn
 // An ordinary failure in one stream never prevents unrelated selected streams
 // from being attempted: every failure is folded into that stream's result.
 async function executeSelectedStream(
-  entry: SelectedStream,
+  entry: SelectedWork,
   permits: PipelinePermits,
   backfill: BackfillRequest | undefined,
   runId: string,
   cutoff: Date,
-  env: ResolvedEnv
+  env: ResolvedEnv,
 ): Promise<StreamResult> {
-  const { stream, pipeline } = entry
-  const namespaceId = backfill ? `${stream.id}#backfill:${backfill.id}` : stream.id
-  const scopedLogger = env.logger && withLogFields(env.logger, { pipelineId: pipeline.id, streamId: stream.id, namespaceId })
+  const { stream, pipeline, namespaceId, partitionKey: key } = entry
+  const partition = key === undefined ? {} : { partitionKey: key }
+  const scopedLogger = env.logger && withLogFields(env.logger, {
+    pipelineId: pipeline.id, streamId: stream.id, namespaceId,
+    ...(key === undefined ? {} : { partitionKey: key }),
+  })
   const logger = scopedLogger ?? env.progressLogger
   const progress: StreamProgress = { base: emptyCheckpoint(), startedAt: cutoff.toISOString(), seq: 0, appendChain: Promise.resolve(), version: 0, checkpointId: '', successId: '', envelope: undefined, rows: 0, batches: 0, chunks: 0, restFields: new Set() }
+  if (key !== undefined) progress.partition = { streamId: stream.id, partitionKey: key, backfill: partitionBackfill(backfill) }
   const result = (outcome: StreamOutcome, error: string | undefined): StreamResult => ({
     streamId: stream.id,
+    ...partition,
     pipelineId: pipeline.id,
     namespaceId,
     outcome,
@@ -226,15 +273,21 @@ async function executeSelectedStream(
     return tracer.startActiveSpan('chkit.ingest.stream', async (span) => {
       span.setAttribute('chkit.ingest.stream_id', stream.id)
       span.setAttribute('chkit.ingest.namespace_id', namespaceId)
+      if (key !== undefined) span.setAttribute('chkit.ingest.partition_key', key)
       let completed: StreamResult
       try {
-        const outcome = await executeStream({ stream, pipeline, namespaceId, backfill, runId, cutoff, permits, progress, env, logger })
+        const outcome = await executeStream({
+          stream, pipeline, namespaceId, key, backfill, runId,
+          cutoff: new Date(cutoff),
+          permits, progress, env, logger,
+        })
         completed = result(outcome, undefined)
       } catch (error) {
         const outcome: StreamOutcome = env.hostSignal.aborted ? 'cancelled' : env.signal.aborted ? 'budget_exhausted' : 'failed'
         recordFailure(span, error)
         completed = result(outcome, describeError(error))
       } finally {
+        await progress.finishReader?.()
         span.end()
       }
       logStreamResult(logger, completed)
@@ -243,10 +296,116 @@ async function executeSelectedStream(
   })
 }
 
+async function checkMigration(
+  request: ExecutionRequest,
+  backfill: BackfillRequest | undefined,
+  env: ResolvedEnv,
+  failures: StreamResult[],
+): Promise<SelectedStream[]> {
+  const hasFacts = env.journal.hasFacts?.bind(env.journal)
+  const allowLegacy = (request.partitionKeys?.length ?? 0) === 0
+  const limit = pLimit(8)
+  const decisions = await Promise.all(request.selected.map((entry) => limit(async () => {
+    const { stream } = entry
+    if (!stream.partitions && !allowLegacy) return true
+    if (stream.partitions && (!hasFacts || !env.journal.readPartitionHistory)) {
+      return 'Partition execution requires a journal with hasFacts and readPartitionHistory support.'
+    }
+    if (!hasFacts) return true
+    const scope = stream.partitions
+      ? { exact: stream.id, prefix: `${stream.id}#backfill:` }
+      : { prefix: partitionNamespacePrefix(stream.id) }
+    try {
+      if (!await abortable(() => hasFacts(scope), env.signal)) return true
+    } catch (error) {
+      env.signal.throwIfAborted()
+      return `Could not inspect journal history for stream "${stream.id}": ${describeError(error)}`
+    }
+    const previous = stream.partitions ? 'unpartitioned' : 'partitioned'
+    return `Stream "${stream.id}" has ${previous} journal history. Keep its existing reader or use a fresh stream id and an explicit replay or state transfer.`
+  })))
+  return request.selected.filter((entry, index) => {
+    const decision = decisions[index]
+    if (typeof decision !== 'string') return true
+    failures.push(preflightFailure(entry, namespaceFor(entry.stream.id, backfill?.id), decision))
+    return false
+  })
+}
+
+async function partitionDispatchOrder(
+  work: readonly SelectedWork[],
+  backfill: BackfillRequest | undefined,
+  env: ResolvedEnv,
+  failures: StreamResult[],
+): Promise<SelectedWork[]> {
+  const partitions = work.filter(({ partitionKey }) => partitionKey !== undefined)
+  if (partitions.length === 0) return [...work]
+  const bounds = partitionBackfill(backfill)
+  const byStream = new Map<string, SelectedWork[]>()
+  for (const entry of partitions) {
+    const group = byStream.get(entry.stream.id) ?? []
+    group.push(entry)
+    byStream.set(entry.stream.id, group)
+  }
+  const blockedStreams = new Map<string, string>()
+  const history = new Map<string, PartitionHistory>()
+  const check = pLimit(8)
+  await Promise.all([...byStream].map(([streamId, entries]) => check(async () => {
+    try {
+      if (bounds && await abortable(async () => env.journal.hasFacts?.({
+        prefix: partitionNamespacePrefix(streamId, bounds.id),
+        exceptBackfill: bounds,
+      }), env.signal)) {
+        blockedStreams.set(streamId, 'This stream was already used with a different backfill range. Use the original bounds or a new backfill id.')
+        return
+      }
+      for (let offset = 0; offset < entries.length; offset += 512) {
+        const namespaces = entries.slice(offset, offset + 512).map(({ namespaceId }) => namespaceId)
+        const page = await abortable(async () => env.journal.readPartitionHistory?.(namespaces, bounds), env.signal)
+        for (const row of page ?? []) history.set(row.namespaceId, row)
+      }
+    } catch (error) {
+      env.signal.throwIfAborted()
+      blockedStreams.set(streamId, `Could not inspect partition journal history: ${describeError(error)}`)
+    }
+  })))
+  const ready = work.filter((entry) => {
+    if (entry.partitionKey === undefined) return true
+    const blocked = blockedStreams.get(entry.stream.id)
+    if (!blocked && !history.get(entry.namespaceId)?.incompatibleBackfill) return true
+    const error = blocked ?? `Partition "${entry.partitionKey}" was already used with a different backfill range. Use the original bounds or a new backfill id.`
+    failures.push(preflightFailure(entry, entry.namespaceId, error))
+    return false
+  })
+  const ranked = ready.filter(({ partitionKey }) => partitionKey !== undefined).sort((a, b) => {
+    const timeA = history.get(a.namespaceId)?.lastAttemptAt ?? ''
+    const timeB = history.get(b.namespaceId)?.lastAttemptAt ?? ''
+    return timeA.localeCompare(timeB) || a.namespaceId.localeCompare(b.namespaceId)
+  })
+  let index = 0
+  return ready.map((entry) => entry.partitionKey === undefined ? entry : ranked[index++] ?? entry)
+}
+
+function preflightFailure(entry: SelectedStream & { partitionKey?: string }, namespaceId: string, error: string): StreamResult {
+  return {
+    streamId: entry.stream.id,
+    pipelineId: entry.pipeline.id,
+    namespaceId,
+    ...(entry.partitionKey === undefined ? {} : { partitionKey: entry.partitionKey }),
+    outcome: 'failed',
+    rows: 0,
+    batches: 0,
+    chunks: 0,
+    checkpointVersion: 0,
+    error,
+  }
+}
+
 function logStreamResult(logger: Logger, result: StreamResult): void {
   const { namespaceId, outcome, rows, batches, chunks, checkpointVersion, error } = result
   const fields = { outcome, rows, batches, chunks, checkpointVersion, ...(error === undefined ? {} : { error }) }
-  const status = `${namespaceId}: ${outcome}`
+  const label = result.partitionKey === undefined ? namespaceId : `${result.streamId}[${result.partitionKey}]`
+  const status = `${label}: ${outcome}`
   const message = error === undefined ? `${status} (${rows} rows, ${batches} batches, checkpoint v${checkpointVersion})` : status
   if (outcome === 'succeeded') logger.info(message, fields)
   else if (outcome === 'failed') logger.error(message, fields)
@@ -257,6 +416,7 @@ async function executeStream(input: {
   stream: AnyStreamDefinition
   pipeline: PipelineDefinition
   namespaceId: string
+  key: string | undefined
   backfill: BackfillRequest | undefined
   runId: string
   cutoff: Date
@@ -285,18 +445,22 @@ async function executeStream(input: {
     const state = restoreState(stream, progress.envelope, namespaceId)
     const selection: unknown = stream.incremental.plan({
       state,
-      cutoff: input.cutoff,
-      range: input.backfill ? { from: input.backfill.from, to: input.backfill.to } : undefined,
+      cutoff: new Date(input.cutoff),
+      range: input.backfill ? {
+        from: input.backfill.from && new Date(input.backfill.from),
+        to: input.backfill.to && new Date(input.backfill.to),
+      } : undefined,
     })
-    workId = digest([namespaceId, progress.successId, progress.checkpointId, canonicalJson(selection)]).slice(0, 24)
+    const selectionJson = canonicalJson(selection)
+    workId = digest([namespaceId, progress.successId, progress.checkpointId, selectionJson]).slice(0, 24)
     // A planned unit of work and its attempt share one insert.
     await appendFacts(input, [
-      { eventKind: 'work_planned', fields: { workId, workState: 'planned', detail: { selection, strategy: stream.incremental.id, strategyVersion: stream.incremental.version, pipelineId: pipeline.id } } },
+      { eventKind: 'work_planned', fields: { workId, workState: 'planned', detail: { selection: selection === undefined ? undefined : JSON.parse(selectionJson), strategy: stream.incremental.id, strategyVersion: stream.incremental.version, pipelineId: pipeline.id } } },
       { eventKind: 'attempt_started', fields: { workId, attemptNo: 1, workState: 'running' } },
     ])
     outcome = await readAndLoad({ ...input, workId, attemptNo: 1, state, selection })
   } catch (error) {
-    failure = error
+    failure = runtimeFailure(error)
     if (env.signal.aborted) {
       outcome = env.hostSignal.aborted ? 'cancelled' : 'budget_exhausted'
       // Exhausting the budget is incomplete: committed progress stands.
@@ -312,7 +476,11 @@ async function executeStream(input: {
     workId,
     workState: failure === undefined ? outcome : outcome === 'cancelled' ? 'cancelled' : 'failed',
     errorClass: failure === undefined ? '' : classifyFailure(failure, env.signal).kind,
-    detail: { rows: progress.rows, batches: progress.batches, chunks: progress.chunks, error: failure === undefined ? undefined : describeError(failure) },
+    detail: {
+      rows: progress.rows, batches: progress.batches, chunks: progress.chunks,
+      error: failure === undefined ? undefined : describeError(failure),
+      ...(failure instanceof RequestError && requestFacts(failure)),
+    },
   })
   if (failure !== undefined) throw failure
   return outcome
@@ -326,6 +494,7 @@ async function executeStream(input: {
 async function readAndLoad(input: {
   stream: AnyStreamDefinition
   namespaceId: string
+  key: string | undefined
   runId: string
   cutoff: Date
   permits: PipelinePermits
@@ -337,7 +506,12 @@ async function readAndLoad(input: {
   state: unknown
   selection: unknown
 }): Promise<StreamOutcome> {
-  const { stream, namespaceId, progress, env, logger } = input
+  const { stream, namespaceId, key, progress, env, logger } = input
+  const group = stream.partitions?.requestGroup
+  const scheduler = input.permits.requests
+  const requests = group === undefined
+    ? key === undefined ? scheduler : scheduler.forPartition(namespaceForPartition(stream.id, key))
+    : scheduler.forGroup(group, stream.partitions?.cooldown === 'partition' ? key : undefined)
   const maxChunks = stream.budget?.maxChunks ?? Infinity
   if (progress.chunks >= maxChunks) return 'budget_exhausted'
   const local = new AbortController()
@@ -351,43 +525,68 @@ async function readAndLoad(input: {
 
   const produce = async () => {
     let pending = emptyBatch()
-    const reader = stream.read({
+    let canPair = false
+    const limit = new AbortController()
+    const readerSignal = key === undefined ? signal : AbortSignal.any([signal, limit.signal])
+    // At the cap, let one acknowledged emit reach its checkpoint. Stop only the
+    // reader on any intervening request or write, leaving accepted loads to drain.
+    const before: PartitionBudget = (operation) => {
+      if (operation === 'checkpoint' && canPair) return
+      canPair = false
+      if (budgetExhausted) limit.abort(new BudgetExhausted('chunk budget exhausted'))
+    }
+    const readContext = {
+      ...(key !== undefined && { [partitionBudget]: before }),
       streamId: stream.id,
+      ...(key === undefined ? {} : { [partitionKey]: key }),
+      ...(input.permits.services ? { [pipelineServices]: input.permits.services.value } : {}),
       logger,
       selection: input.selection,
       state: input.state,
       cutoff: input.cutoff,
       ...createSourceServices({
-        signal,
+        signal: readerSignal,
+        ...(key !== undefined && { beforeRequest: () => before('request') }),
         fetch: env.fetch,
         retry: env.retry,
-        queue: input.permits.requests,
+        queue: requests,
+        oneFetchPerAttempt: group !== undefined,
         onRetry: (context, retryAfterMs, options) => {
           // p-retry owns the randomized backoff; record only a provider's known not-before time,
           // and none when it lies beyond the range of a Date.
           const retryAt = new Date(env.now().getTime() + (retryAfterMs ?? Number.NaN))
+          const cause = context.error.cause
+          const diagnostic = cause instanceof RequestRejected ? cause.diagnostic ?? RequestError.from(cause.error) : RequestError.from(cause)
           return append(input, 'retry_scheduled', {
             workId: input.workId,
             attemptNo: input.attemptNo,
             retryAt: Number.isNaN(retryAt.getTime()) ? undefined : retryAt,
             errorClass: context.error.classification.kind,
-            detail: { label: options?.label ?? 'source', sourceAttempt: context.attemptNumber, error: context.error.message },
+            detail: { label: options?.label ?? 'source', sourceAttempt: context.attemptNumber, error: diagnostic.message, ...requestFacts(diagnostic) },
           })
         },
       }),
-    })
+    }
+    const reader = stream.read(readContext)
 
     // Iterate by hand so a hung next() can be abandoned on abort; return() still
     // runs on every exit so the reader's finally blocks own cursor cleanup.
+    const shutdown = shutdownReader in reader ? reader[shutdownReader] : undefined
+    const native = typeof shutdown === 'function'
+    if (native) progress.finishReader = shutdown as () => Promise<unknown>
     const iterator = reader[Symbol.asyncIterator]()
     const maxChunkRows = stream.budget?.maxChunkRows ?? DEFAULT_MAX_CHUNK_ROWS
     try {
-      while (!budgetExhausted) {
-        const step = await abortable(() => iterator.next(), signal)
+      while (!budgetExhausted || canPair) {
+        const step = await abortable(() => iterator.next(), readerSignal)
         if (step.done) break
         const chunk: unknown = step.value
         assertValidChunk(stream.id, chunk, maxChunkRows)
-        progress.chunks += 1
+        const rows = chunk.rows
+        const submitted = (chunk as SourceChunk & { [readerCheckpoint]?: ReaderCheckpoint })[readerCheckpoint]
+        const candidate = submitted ?? (chunk.state === undefined ? undefined : { value: snapshotState(stream.incremental, chunk.state) })
+        if (!canPair || submitted?.partitionOperation !== 'checkpoint') progress.chunks += 1
+        canPair = submitted?.partitionOperation === 'emit'
         // A chunk that declares its source interval is one logical write unit:
         // it is never merged with neighbours, so a replay regroups identically
         // even when row counts changed.
@@ -395,18 +594,20 @@ async function readAndLoad(input: {
           await queue.push(pending, signal)
           pending = emptyBatch()
         }
-        for (const row of chunk.rows) pending.rows.push(row)
+        for (const row of rows) pending.rows.push(row)
         if (pending.intervalIds) {
           if (chunk.id === undefined) pending.intervalIds = undefined
           else pending.intervalIds.push(chunk.id)
         }
-        if (chunk.state !== undefined) pending.state = { value: chunk.state }
-        if (chunk.id !== undefined || pending.rows.length >= batchSize) {
+        if (candidate) pending.state = candidate
+        if (candidate?.committed || chunk.id !== undefined || pending.rows.length >= batchSize) {
           await queue.push(pending, signal)
           pending = emptyBatch()
         }
         if (progress.chunks >= maxChunks) budgetExhausted = true
       }
+    } catch (error) {
+      if (!limit.signal.aborted || signal.aborted) throw error
     } finally {
       // Never await an uncooperative reader: cleanup is best effort once we leave.
       void (async () => iterator.return?.())().catch(() => undefined)
@@ -415,7 +616,7 @@ async function readAndLoad(input: {
     // Only a fully consumed selection may claim the strategy's completion state.
     if (!budgetExhausted) {
       const completed: unknown = stream.incremental.complete?.({ state: input.state, selection: input.selection })
-      if (completed !== undefined) pending.state = { value: completed }
+      if (completed !== undefined) pending.state = { value: snapshotState(stream.incremental, completed) }
     }
     if (pending.rows.length > 0 || pending.state !== undefined) await queue.push(pending, signal)
     queue.close()
@@ -432,10 +633,18 @@ async function readAndLoad(input: {
     for (let batch = await queue.pop(signal); batch !== undefined; batch = await queue.pop(signal)) {
       const shaped = moveUnknownFields(stream.id, stream.destination, batch.rows)
       const discriminator = batch.intervalIds ? `interval:${canonicalJson(batch.intervalIds)}` : `content:${digest(rowContents(shaped.rows))}`
-      const batchId = digest([namespaceId, progress.successId, progress.checkpointId, String(sinceBoundary), discriminator]).slice(0, 32)
+      const identity = [namespaceId, progress.successId, progress.checkpointId, String(sinceBoundary), discriminator]
+      if (progress.partition?.backfill) identity.push(canonicalJson(progress.partition.backfill))
+      const batchId = digest(identity).slice(0, 32)
       const receipt = await loadBatch(input, batchId, shaped.rows, signal)
       if (abandoned) return
-      const envelope: CheckpointEnvelope | undefined = batch.state
+      if (key !== undefined) {
+        signal.throwIfAborted()
+        assertPartitionReceipt(receipt, shaped.rows.length)
+        // A concurrent publication can fail while a cursor-bearing write is in flight.
+        batch.state?.assertPublishable?.()
+      }
+      const envelope: CheckpointEnvelope | undefined = batch.state?.value !== undefined
         ? { strategy: stream.incremental.id, version: stream.incremental.version, state: batch.state.value }
         : progress.envelope
       const advanced = canonicalJson(envelope ?? null) !== canonicalJson(progress.envelope ?? null)
@@ -450,13 +659,15 @@ async function readAndLoad(input: {
         checkpoint: envelope,
         sinkEvidence: receipt.evidence,
         detail: { rows: receipt.rows, writeUnits: receipt.writeUnits },
-      })
+      }, key === undefined ? undefined : signal)
+      if (abandoned) return
       sinceBoundary = advanced ? 0 : sinceBoundary + 1
       progress.version = version
       progress.envelope = envelope
       progress.rows += receipt.rows
       progress.batches += 1
       for (const field of shaped.fields) progress.restFields.add(field)
+      batch.state?.committed?.()
     }
   }
 
@@ -541,6 +752,18 @@ async function loadBatch(
   })
 }
 
+function assertPartitionReceipt(receipt: SinkReceipt, rowCount: number): void {
+  if (
+    receipt.rows !== rowCount ||
+    !Number.isSafeInteger(receipt.writeUnits) || receipt.writeUnits < 0 ||
+    (receipt.evidence === 'none_required'
+      ? rowCount !== 0 || receipt.rows !== 0 || receipt.writeUnits !== 0
+      : receipt.evidence !== 'clickhouse_ack' || receipt.writeUnits === 0)
+  ) {
+    throw new Error('The partition loader did not return supported sink evidence for this commit.')
+  }
+}
+
 function restoreState(stream: AnyStreamDefinition, envelope: CheckpointEnvelope | undefined, namespaceId: string): unknown {
   if (!StrategyIdentitySchema.safeParse(stream.incremental).success) {
     throw new Error(`Stream "${stream.id}": incremental strategy must have a non-empty id and a safe integer version of at least 1, otherwise its checkpoints can never be read back.`)
@@ -552,20 +775,24 @@ function restoreState(stream: AnyStreamDefinition, envelope: CheckpointEnvelope 
         'ChKit never silently reinterprets a checkpoint: migrate the state explicitly, use a new stream id, or run a separately namespaced backfill.'
     )
   }
-  return stream.incremental.parseState(envelope.state)
+  return stream.incremental.parseState(JSON.parse(canonicalJson(envelope.state)))
 }
 
-function append(input: AppendInput, eventKind: JournalEvent['eventKind'], fields: FactFields): Promise<void> {
-  return appendFacts(input, [{ eventKind, fields }])
+function append(input: AppendInput, eventKind: JournalEvent['eventKind'], fields: FactFields, signal?: AbortSignal): Promise<void> {
+  return appendFacts(input, [{ eventKind, fields }], signal)
 }
 
 // Appends for one namespace are serialized and sequence numbers are taken only
 // when the write starts, so facts that never land cannot leave a gap. Facts
 // passed together share one atomic insert. An ambiguous failure retries the
 // exact same deterministic facts.
-function appendFacts(input: AppendInput, facts: ReadonlyArray<{ eventKind: JournalEvent['eventKind']; fields: FactFields }>): Promise<void> {
+function appendFacts(
+  input: AppendInput,
+  facts: ReadonlyArray<{ eventKind: JournalEvent['eventKind']; fields: FactFields }>,
+  abortSignal?: AbortSignal,
+): Promise<void> {
   const { progress, env } = input
-  const signal = facts.some((fact) => fact.eventKind === 'work_finished') ? terminalSignal(env.signal) : env.signal
+  const signal = abortSignal ?? (facts.some((fact) => fact.eventKind === 'work_finished') ? terminalSignal(env.signal) : env.signal)
   const write = progress.appendChain.then(async () => {
     signal.throwIfAborted()
     const events = facts.map(({ eventKind, fields }, index): JournalEvent => ({
@@ -584,7 +811,7 @@ function appendFacts(input: AppendInput, facts: ReadonlyArray<{ eventKind: Journ
       retryAt: fields.retryAt,
       errorClass: fields.errorClass ?? '',
       detail: progress.seq === 0 && index === 0
-        ? { ...fields.detail, journal: { version: 2, startedAt: progress.startedAt, base: progress.base } }
+        ? { ...fields.detail, journal: { version: 2, startedAt: progress.startedAt, base: progress.base, ...progress.partition } }
         : fields.detail ?? {},
     }))
     await pRetry(() => abortable(() => env.journal.append(events), signal), {
@@ -685,26 +912,14 @@ function graceAfterAbort(signal: AbortSignal, graceMs: number): Promise<void> {
   })
 }
 
-/** Settle with the promise, or reject as soon as the signal aborts. */
-function abortable<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason)
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    Promise.resolve().then(() => {
-      signal.throwIfAborted()
-      return operation()
-    }).then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
-  })
-}
-
-function permitsFor(cache: Map<string, PipelinePermits>, pipeline: PipelineDefinition): PipelinePermits {
+function permitsFor(cache: Map<string, PipelinePermits>, pipeline: PipelineDefinition, signal: AbortSignal): PipelinePermits {
   const existing = cache.get(pipeline.id)
   if (existing) return existing
   const created: PipelinePermits = {
     streams: pLimit(pipeline.maxStreams),
-    requests: createRequestQueue(pipeline.maxFetches),
+    requests: createRequestQueue(pipeline.maxFetches, pipeline.requestLimits),
     loads: pLimit(pipeline.maxLoads),
+    services: pipeline[openPipelineServices]?.(signal),
   }
   cache.set(pipeline.id, created)
   return created
@@ -742,4 +957,11 @@ function resolveEnv(input: ExecutionEnv, deadlineSignal: AbortSignal, logger: Lo
 function recordFailure(span: Span, error: unknown): void {
   span.setStatus({ code: SpanStatusCode.ERROR, message: describeError(error) })
   if (error instanceof Error) span.recordException(error)
+}
+
+function requestFacts(error: RequestError) {
+  return {
+    ...(error.status !== undefined && { status: error.status }),
+    ...(error.retryAfterMs !== undefined && { retryAfterMs: error.retryAfterMs }),
+  }
 }

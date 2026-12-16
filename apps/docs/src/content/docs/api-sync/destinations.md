@@ -18,11 +18,11 @@ Map before loading into established warehouse tables. Define columns for measure
 
 ## Store raw and expose a view
 
-`rawTable` stores an ID, native JSON, and ingestion metadata. The reader uses `rawRows` to preserve the returned object; an ordinary view supplies typed query columns.
+`rawTable` stores an ID, native JSON, and ingestion metadata. The reader uses `rawRows` to preserve the returned object, and an ordinary view supplies typed query columns. Import `rawTable` and `ingestionColumns` from `@chkit/core` in schema-only modules. `@chkit/plugin-sync` re-exports both helpers.
 
 ```ts
-import { view } from '@chkit/core'
-import { definePipeline, defineStream, rawRows, rawTable } from '@chkit/plugin-sync'
+import { rawTable, view } from '@chkit/core'
+import { definePipeline, defineStream, rawRows } from '@chkit/plugin-sync'
 
 export const ticketsRaw = rawTable({ database: 'default', name: 'tickets_raw' })
 
@@ -68,8 +68,8 @@ For shape-exact retention, define a custom table with `raw` of type `String` and
 Use a mapping function inside `read` to produce the destination columns. There is no separate mapping hook to register. This alternative is a complete source module; re-export its table and pipeline from the project entry.
 
 ```ts
-import { table } from '@chkit/core'
-import { definePipeline, defineStream, ingestionColumns } from '@chkit/plugin-sync'
+import { ingestionColumns, table } from '@chkit/core'
+import { definePipeline, defineStream } from '@chkit/plugin-sync'
 
 type Ticket = { id: string; subject: string; status: string; customer_id: string }
 

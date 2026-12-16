@@ -1,11 +1,14 @@
 import type { TableDefinition } from '@chkit/core'
 
 import { fullSync } from './incremental.js'
+import { assertPartitionKeys, assertRequestGroup } from './partitions.js'
+import { assertRequestLimits } from './request-queue.js'
 import type {
   AnyStreamDefinition,
   IncrementalStrategy,
   LoaderFactory,
   PipelineDefinition,
+  PipelineRequestLimit,
   ReadContext,
   Row,
   SourceChunk,
@@ -41,6 +44,7 @@ export interface PipelineInput {
   maxStreams?: number
   maxFetches?: number
   maxLoads?: number
+  requestLimits?: Readonly<Record<string, PipelineRequestLimit>>
 }
 
 export interface SelectedStream {
@@ -83,6 +87,7 @@ export function definePipeline(input: PipelineInput): PipelineDefinition {
     maxStreams: input.maxStreams ?? DEFAULT_LIMITS.maxStreams,
     maxFetches: input.maxFetches ?? DEFAULT_LIMITS.maxFetches,
     maxLoads: input.maxLoads ?? DEFAULT_LIMITS.maxLoads,
+    ...(input.requestLimits === undefined ? {} : { requestLimits: input.requestLimits }),
   }
 }
 
@@ -102,6 +107,21 @@ function validatePipelines(pipelines: readonly PipelineDefinition[]): void {
         )
       }
       owners.set(stream.id, pipeline.id)
+    }
+  }
+  assertUniqueRequestGroups(pipelines)
+}
+
+export function assertUniqueRequestGroups(pipelines: Iterable<PipelineDefinition>): void {
+  const owners = new Map<string, string>()
+  for (const pipeline of new Set(pipelines)) {
+    assertRequestLimits(pipeline.requestLimits)
+    for (const group of Object.keys(pipeline.requestLimits ?? {})) {
+      const owner = owners.get(group)
+      if (owner !== undefined) {
+        throw new Error(`Request group "${group}" occurs in pipelines "${owner}" and "${pipeline.id}". Declare each quota group in one pipeline.`)
+      }
+      owners.set(group, pipeline.id)
     }
   }
 }
@@ -145,7 +165,11 @@ export function assertRunnable(pipeline: PipelineDefinition): void {
   assertSelectable(pipeline)
   const scope = `Pipeline "${pipeline.id}"`
   for (const name of ['maxStreams', 'maxFetches', 'maxLoads'] as const) assertPositiveInteger(scope, name, pipeline[name])
-  for (const stream of pipeline.streams) assertRunnableStream(stream)
+  assertRequestLimits(pipeline.requestLimits)
+  for (const stream of pipeline.streams) {
+    assertRunnableStream(stream)
+    assertRequestGroup(stream, pipeline)
+  }
 }
 
 function assertSelectable(pipeline: PipelineDefinition): void {
@@ -166,6 +190,7 @@ function assertSelectable(pipeline: PipelineDefinition): void {
 
 function assertRunnableStream(stream: AnyStreamDefinition): void {
   const scope = `Stream "${stream.id}"`
+  if (stream.partitions) assertPartitionKeys(stream.partitions, stream.id)
   const destination: unknown = stream.destination
   if (typeof destination !== 'object' || destination === null || !('kind' in destination) || destination.kind !== 'table') {
     throw new Error(`${scope}: destination must be a table definition.`)

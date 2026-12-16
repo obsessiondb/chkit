@@ -58,6 +58,7 @@ export {
 } from './constraint.js'
 export { keyClauseFingerprint, splitTopLevelComma } from './key-clause.js'
 export { insertColumnList, insertableColumnNames } from './insert-columns.js'
+export { BATCH_ID_COLUMN, RUN_ID_COLUMN, INGESTED_AT_COLUMN, ingestionColumns, rawTable } from './ingestion.js'
 export {
   quoteIdentifier,
   renderIdentifier,
