@@ -49,6 +49,13 @@ test('published Node Sync CLI discovers, selects, and recovers individual partit
       expect.objectContaining({ streamId: 'fixture.mail', partitions }),
       { streamId: 'fixture.legacy', pipelineId: 'fixture', destination: `${database}.messages_raw`, strategy: 'chkit.full_sync@1', tags: ['pipeline:fixture', 'stream:fixture.legacy'] },
     ])
+    expect(runWithDiscovery('offline', 1, 'list')).toMatchObject({ ok: false, streams: [
+      { streamId: 'fixture.mail', partitions: [], error: 'Could not discover partitions for stream "fixture.mail" (inventory failed).' },
+      { streamId: 'fixture.legacy' },
+    ] })
+    expect(runWithDiscovery('offline', 1, 'list', ...a)).toMatchObject({ ok: false, error: expect.stringContaining('fixture.mail') })
+    expect(runWithDiscovery('offline', 1, 'run', ...a)).toMatchObject({ ok: false, error: expect.stringContaining('fixture.mail') })
+    expect(run(2, 'list', ...a, ...a)).toMatchObject({ ok: false, error: expect.stringContaining('--partition') })
     expect(run(2, 'run', ...a, '--partition', 'unknown')).toMatchObject({ ok: false, error: expect.stringContaining('unknown') })
     expect(await admin.query(`SELECT name FROM system.tables WHERE database = '${database}' AND name = 'sync_journal'`)).toEqual([])
 
@@ -84,12 +91,21 @@ test('published Node Sync CLI discovers, selects, and recovers individual partit
       { partitionKey: 'mailbox-a', report: { namespaceId: backfillNamespace, healthy: true, checkpoint: { version: 2 } } },
     ] })
 
+    for (const command of ['doctor', 'status', 'repair']) {
+      expect(runWithDiscovery('offline', 1, command)).toMatchObject({
+        ok: false, streams: [{ streamId: 'fixture.legacy' }],
+        discoveryErrors: [{ streamId: 'fixture.mail', hint: expect.stringContaining('--partition') }],
+      })
+    }
     const preview = run(0, 'repair', ...tag).streams
     expect(preview).toMatchObject([
       { namespaceId: namespaceA, plan: { namespaceId: namespaceA, healthy: true } },
       { namespaceId: namespaceB, plan: { namespaceId: namespaceB, healthy: true } },
     ])
     const fingerprint = preview[0].plan.fingerprint
+    expect(runWithDiscovery('offline', 1, 'repair', '--apply', fingerprint)).toMatchObject({
+      ok: false, error: expect.stringContaining('Could not discover'),
+    })
     expect(run(2, 'repair', ...tag, '--apply', fingerprint)).toMatchObject({ error: expect.stringContaining('one selected namespace') })
     expect(run(1, 'repair', ...tag, ...b, '--apply', fingerprint)).toMatchObject({ error: expect.stringContaining('changed since review') })
     expect(runWithDiscovery('offline', 0, 'repair', ...tag, ...a, '--apply', fingerprint)).toMatchObject({ streams: [{ namespaceId: namespaceA, applied: false }] })

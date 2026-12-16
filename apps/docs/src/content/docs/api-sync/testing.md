@@ -32,7 +32,9 @@ const result = await runIngestion({ selected: selectStreams([pipeline], []), bac
 
 Return a `503` to exercise a retried request, and a malformed body to check that validation fails the stream without retries. Pass `retry: { retries: 1, minTimeout: 0 }` to `runIngestion` so a retried request does not wait for the backoff.
 
-To call a client or reader directly, for example to inspect chunks one at a time, build its context with `createSourceContext({ fetch })` or `createReadContext({ fetch, selection })` from `@chkit/plugin-sync/testing`. Requests behave as they do in a run, including `HttpError` for unsuccessful responses, but are not retried unless the options pass a `retry` policy.
+For partitioned readers and readers bound to a pipeline Layer, use `runIngestion` with the memory adapters. The executor supplies the partition key, confirms publications and manages shared services.
+
+To call an ordinary client or generator reader directly, for example to inspect chunks one at a time, build its context with `createSourceContext({ fetch })` or `createReadContext({ fetch, selection })` from `@chkit/plugin-sync/testing`. Requests behave as they do in a run, including `HttpError` for unsuccessful responses, but are not retried unless the options pass a `retry` policy.
 
 ## Example: a lost acknowledgement
 

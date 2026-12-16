@@ -238,13 +238,13 @@ export interface CommittedCheckpoint {
   lastSuccessSeq: number
 }
 
-/** Append-only run histories; checkpoints are projections of acknowledged work. */
 export interface PartitionHistory {
   namespaceId: string
   lastAttemptAt: string
   incompatibleBackfill: boolean
 }
 
+/** Append-only run histories; checkpoints are projections of acknowledged work. */
 export interface Journal {
   ensure(): Promise<void>
   /** Required together with readPartitionHistory to execute partitioned definitions on a custom journal. */

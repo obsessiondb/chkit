@@ -1,7 +1,7 @@
 import type { TableDefinition } from '@chkit/core'
 
 import { fullSync } from './incremental.js'
-import { assertPartitionKeys } from './partitions.js'
+import { assertPartitionKeys, assertRequestGroup } from './partitions.js'
 import { assertRequestLimits } from './request-queue.js'
 import type {
   AnyStreamDefinition,
@@ -166,7 +166,10 @@ export function assertRunnable(pipeline: PipelineDefinition): void {
   const scope = `Pipeline "${pipeline.id}"`
   for (const name of ['maxStreams', 'maxFetches', 'maxLoads'] as const) assertPositiveInteger(scope, name, pipeline[name])
   assertRequestLimits(pipeline.requestLimits)
-  for (const stream of pipeline.streams) assertRunnableStream(stream)
+  for (const stream of pipeline.streams) {
+    assertRunnableStream(stream)
+    assertRequestGroup(stream, pipeline)
+  }
 }
 
 function assertSelectable(pipeline: PipelineDefinition): void {

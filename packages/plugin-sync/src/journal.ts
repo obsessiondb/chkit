@@ -57,7 +57,7 @@ export function createClickHouseJournal(options: ClickHouseJournalOptions): Jour
       })
     },
     async hasFacts({ exact, prefix, exceptBackfill }) {
-      const inRange = `(namespace_id >= ${sqlString(prefix)} AND namespace_id < ${sqlString(`${prefix.slice(0, -1)};`)})`
+      const inRange = `startsWith(namespace_id, ${sqlString(prefix)})`
       const matches = exact === undefined ? inRange : `(namespace_id = ${sqlString(exact)} OR ${inRange})`
       const conflict = exceptBackfill === undefined ? '' :
         ` AND event_seq = 1 AND JSONExtractRaw(detail_json, 'journal', 'backfill') != ${sqlString(canonicalJson(exceptBackfill))}`

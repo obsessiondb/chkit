@@ -1,9 +1,9 @@
 import { addAbortListener } from 'node:events'
 
+import { SAFE_KEY } from './partitions.js'
 import type { PipelineRequestLimit } from './types.js'
 
 const MAX_TIMER_MS = 2_147_483_647
-const GROUP_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 
 interface AdmissionDeadline {
   at: number
@@ -159,7 +159,7 @@ export function assertRequestLimits(limits: Readonly<Record<string, PipelineRequ
     throw new Error('requestLimits must map request group ids to limit options.')
   }
   for (const [id, limit] of Object.entries(limits)) {
-    if (!GROUP_ID.test(id)) throw new Error('Request group ids must be 1 to 128 letters, digits, underscores, dots, colons or hyphens, starting with a letter or digit.')
+    if (!SAFE_KEY.test(id)) throw new Error('Request group ids must be 1 to 128 letters, digits, underscores, dots, colons or hyphens, starting with a letter or digit.')
     if (typeof limit !== 'object' || limit === null || Array.isArray(limit)) {
       throw new Error(`requestLimits.${id} must be a limit options object.`)
     }

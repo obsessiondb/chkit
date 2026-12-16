@@ -21,6 +21,7 @@ export type {
   Fetch,
   IncrementalStrategy,
   Journal,
+  PartitionHistory,
   Loader,
   LoaderContext,
   LoaderFactory,

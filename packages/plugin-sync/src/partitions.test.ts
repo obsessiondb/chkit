@@ -5,6 +5,7 @@ import { rawTable } from './destination.js'
 import { Sync } from './effect.js'
 import { runIngestion } from './executor.js'
 import { namespaceForPartition, resolvePartitions } from './partitions.js'
+import { checkGraph } from './plugin.js'
 import { definePipeline, defineStream, selectStreams } from './registry.js'
 import { createMemoryDestination, createMemoryJournal } from './testing.js'
 
@@ -157,4 +158,63 @@ test('a failed partition history lookup leaves unrelated streams runnable', asyn
     { streamId: 'legacy', outcome: 'succeeded', rows: 1 },
     { streamId: 'mail.inbox', partitionKey: 'support', outcome: 'failed', error: expect.stringContaining('history unavailable') },
   ])
+})
+
+test('offline checks catch undeclared request groups without discovering partitions', () => {
+  let discoveries = 0
+  const stream = Sync.definePartitionedStream({
+    id: 'mail.inbox', destination,
+    partitions: { keys: () => { discoveries++; return ['support'] }, maxKeys: 1, requestGroup: 'missing' },
+    read: () => Effect.void,
+  })
+  const pipeline = definePipeline({ id: 'mail', streams: [stream] })
+  expect(checkGraph([pipeline])).toMatchObject([{ severity: 'error', message: expect.stringContaining('requestLimits') }])
+  expect(discoveries).toBe(0)
+})
+
+test('selector errors and inventory errors identify their source without leaking unsafe keys or provider data', async () => {
+  const selected = (keys: () => string[]) => selectStreams([definePipeline({
+    id: 'mail', streams: [Sync.definePartitionedStream({
+      id: 'mail.inbox', destination, partitions: { keys, maxKeys: 1 }, read: () => Effect.void,
+    })],
+  })], [])
+  const bad = 'private@example.test'
+  await expect(resolvePartitions(selected(() => []), { partitionKeys: [bad] })).rejects.toThrow('Invalid partition key for --partition.')
+  await expect(resolvePartitions(selected(() => []), { partitionKeys: ['a', 'A'] })).rejects.toThrow('for --partition.')
+  await expect(resolvePartitions(selected(() => [bad]), { partitionKeys: ['a'] })).rejects.toThrow('Invalid partition key for stream "mail.inbox".')
+  for (const [cause, reason] of [
+    [new Response(bad, { status: 401 }), 'HTTP 401'],
+    [new DOMException(bad, 'TimeoutError'), 'timeout'],
+    [new Error(bad), 'inventory failed'],
+  ] as const) {
+    const work = selected(() => { throw cause })
+    const result = await runIngestion({ selected: work, backfill: undefined }, {
+      journal: createMemoryJournal(), destination: createMemoryDestination(),
+    })
+    expect(result.streams[0]?.error).toBe(`Could not discover partitions for stream "mail.inbox" (${reason}).`)
+  }
+})
+
+test('a group shares partition cooldowns across streams and keeps other keys running', async () => {
+  const calls: string[] = []
+  const stream = (id: string, keys: string[]) => Sync.definePartitionedStream({
+    id, destination,
+    partitions: { keys, maxKeys: 2, requestGroup: 'mail', cooldown: 'partition' },
+    read: ({ partitionKey }) => Sync.request('mail.list', {
+      replay: 'never',
+      classify: error => ({ error, classification: { kind: 'rate_limited', retryAfterMs: 60_000 } }),
+    }, async () => {
+      calls.push(`${id}.${partitionKey}`)
+      if (id === 'messages') throw new Error('quota')
+    }),
+  })
+  const pipeline = definePipeline({
+    id: 'mail', maxStreams: 1, requestLimits: { mail: { maxConcurrent: 1 } },
+    streams: [stream('messages', ['support']), stream('labels', ['billing', 'support'])],
+  })
+  const result = await runIngestion({ selected: selectStreams([pipeline], []), backfill: undefined }, {
+    journal: createMemoryJournal(), destination: createMemoryDestination(), maxDurationMs: 500,
+  })
+  expect(calls).toEqual(['messages.support', 'labels.billing'])
+  expect(result.streams.map(s => s.outcome)).toEqual(['failed', 'succeeded', 'budget_exhausted'])
 })

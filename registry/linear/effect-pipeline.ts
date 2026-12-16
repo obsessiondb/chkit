@@ -59,7 +59,7 @@ function connectionPages(apiKey: string, request: ConnectionRequest) {
       }, (signal, fetch) => readLinearPage(fetch, apiKey, request, after, signal))
       if (page.next !== undefined) {
         if (seen.has(page.next)) {
-          return yield* Effect.fail(new Error(`Linear ${request.label} returned a repeated continuation ${JSON.stringify(page.next)}.`))
+          return yield* Effect.fail(new Error(`Linear ${request.label} returned a repeated continuation.`))
         }
         seen.add(page.next)
       }

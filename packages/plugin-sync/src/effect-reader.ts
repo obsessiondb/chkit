@@ -1,6 +1,6 @@
 import { Cause, Context, Deferred, Effect, Exit, Queue, Scope } from 'effect'
 
-import { inRequest, requestDiagnostic } from './effect-request.js'
+import { inRequest, readerDefect, requestDiagnostic } from './effect-request.js'
 import { describeError } from './errors.js'
 import { isolateLogger } from './logger.js'
 import { DEFAULT_MAX_CHUNK_ROWS, snapshotNativeRows } from './native-rows.js'
@@ -18,7 +18,7 @@ export class PublicationError extends Error {
 
   constructor(readonly operation: Operation, readonly reason: Reason, message: string) {
     super(message)
-    this.name = 'PublicationError'
+    this.name = this._tag
   }
 }
 
@@ -142,9 +142,10 @@ export function effectReader<A extends Row, S, Q, E, R>(
 
   function shutdown() {
     if (!cleanup) {
-      cleanup = closeAfterUnwind(scope, finished ?? Promise.resolve(Exit.interrupt())).then((error) => {
+      const warn = (error: Error) => isolateLogger(logger).warn(error.message, { streamId })
+      cleanup = closeAfterUnwind(scope, finished ?? Promise.resolve(Exit.interrupt()), warn).then((error) => {
         closed.abort()
-        if (error) isolateLogger(logger).warn(error.message, { streamId })
+        if (error) warn(error)
         return error
       })
       if (!bodyExit) closed.abort()
@@ -168,7 +169,7 @@ export function effectReader<A extends Row, S, Q, E, R>(
             const cause = next.exit.cause
             // Squashing a mixed cause prefers a typed failure, which can expose a raw client error.
             const die = cause.reasons.filter(Cause.isDieReason).at(-1)
-            if (die) throw die.defect ?? new Error('The native Sync reader died without an error.')
+            if (die) throw readerDefect(die.defect) ?? new Error('The native Sync reader died without an error.')
             if (Cause.hasInterrupts(cause)) throw new Error('The native Sync reader was interrupted.')
             throw Context.getOrUndefined(Cause.annotations(cause), requestDiagnostic) ?? Cause.squash(cause) ?? new Error('The native Sync reader failed without an error.')
           }
@@ -200,6 +201,7 @@ function validatedRows<A extends Row>(operation: Operation, streamId: string, ro
 async function closeAfterUnwind(
   scope: Scope.Closeable,
   finished: Promise<Exit.Exit<unknown, unknown>>,
+  onLateFailure: (error: Error) => void,
 ): Promise<Error | undefined> {
   // Leave the ordered cleanup running after the grace so a body that finally
   // unwinds still releases its scope, with its resources open until then.
@@ -211,8 +213,15 @@ async function closeAfterUnwind(
       return new Error(`Native Sync reader cleanup failed: ${describeError(cause)}`, { cause })
     })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  void closing.then((error) => {
+    if (timedOut && error) onLateFailure(error)
+  })
   const timeout = new Promise<Error>((resolve) => {
-    timer = setTimeout(() => resolve(new Error('Native Sync reader cleanup timed out.')), READER_SHUTDOWN_GRACE_MS)
+    timer = setTimeout(() => {
+      timedOut = true
+      resolve(new Error('Native Sync reader cleanup timed out.'))
+    }, READER_SHUTDOWN_GRACE_MS)
   })
   return Promise.race([closing, timeout]).finally(() => clearTimeout(timer))
 }

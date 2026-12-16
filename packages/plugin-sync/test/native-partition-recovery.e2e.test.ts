@@ -45,6 +45,15 @@ afterAll(async () => {
   await writer.close()
 }, 60_000)
 
+test('journal fact lookup accepts literal namespace prefixes without a trailing colon', async () => {
+  const id = 'mail.prefix'
+  const result = await run(observeMailboxes(id).stream)
+  expect(result.ok).toBe(true)
+  const prefix = namespaceForPartition(id, 'support').slice(0, -1)
+  expect(await journal.hasFacts!({ prefix })).toBe(true)
+  expect(await journal.hasFacts!({ prefix: prefix + '%' })).toBe(false)
+})
+
 test('independent Gmail-style readers resume only pages lacking evidence after a sibling journal failure and lost reply', async () => {
   const id = 'gmail.partial'
   const support = namespaceForPartition(id, 'support')

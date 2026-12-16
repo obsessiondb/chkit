@@ -36,9 +36,13 @@ function assertSnapshotData(value: unknown, checked: WeakSet<object>): void {
   if (prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype) {
     throw unsupportedRowValue()
   }
-  for (const [name, property] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
+  const array = Array.isArray(value)
+  for (const name of Object.getOwnPropertyNames(value)) {
+    if (array && name === 'length') continue
+    const property = Object.getOwnPropertyDescriptor(value, name)
+    if (!property) continue
     if (!property.enumerable && name !== 'toJSON') {
-      if (Array.isArray(value) && name !== 'length') throw unsupportedRowValue()
+      if (array) throw unsupportedRowValue()
       continue
     }
     if (!('value' in property)) throw unsupportedRowValue()
@@ -47,5 +51,5 @@ function assertSnapshotData(value: unknown, checked: WeakSet<object>): void {
 }
 
 function unsupportedRowValue(): Error {
-  return new Error('Native Sync rows require plain data. Map custom instances, accessors, and toJSON serializers to stored values before emitting.')
+  return new Error('Native Sync rows require plain data. Convert custom instances, accessors, and toJSON serializers to stored values before emitting.')
 }

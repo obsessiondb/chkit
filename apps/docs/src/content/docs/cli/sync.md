@@ -71,9 +71,9 @@ Without `--tag`, a subcommand selects every stream in the loaded graph. Each `--
 
 A `--tag` filter that matches no stream fails with exit code 2 before any work runs.
 
-`run` and `list` discover partition keys for the streams chosen by `--tag`. With `--partition`, each requested key must be present on at least one selected stream. Repeated `--partition` flags select any of those keys, and a key can select work in several streams. An explicit partition selection excludes unpartitioned streams. A partitioned stream with an empty discovery result has no work to run.
+`run` and `list` discover partition keys for the streams chosen by `--tag`. Dynamic discovery may need credentials and network access even for `list`. With `--partition`, each requested key must be present on at least one selected stream. Repeated `--partition` flags select any of those keys, and a key can select work in several streams. An explicit partition selection excludes unpartitioned streams. A partitioned stream with an empty discovery result has no work to run.
 
-With `status`, `doctor`, or `repair`, select one partitioned stream and pass `--partition` to address its exact journal namespace directly. This works for retired keys and when discovery is unavailable. Without `--partition`, these commands inspect the current discovery result and the selected unpartitioned streams.
+With `status`, `doctor`, or `repair`, select one partitioned stream and pass `--partition` to address its exact journal namespace directly. This works for retired keys and when discovery is unavailable. Without `--partition`, these commands inspect the current discovery result and the selected unpartitioned streams. If inventory discovery fails, `status`, `doctor` and repair previews still report other streams, include `discoveryErrors` in JSON and exit with code 1. `repair --apply` stops before writing if discovery fails.
 
 ### `run`
 
@@ -93,7 +93,7 @@ Overlapping processes write independent run-scoped identities. A stale valid rea
 
 ### `list`
 
-Prints each selected stream with its destination table, effective tags, and selected partition keys. `list --json` also reports each key's scheduled namespace ID.
+Prints each selected stream with its destination table, effective tags, and selected partition keys. `list --json` also reports each key's scheduled namespace ID. Without `--partition`, a failed dynamic inventory adds an `error` to that stream, preserves the other results and exits with code 1. With an explicit selector, discovery must succeed before Sync can match the requested keys. A discovery outage exits with code 1. Invalid keys and selectors exit with code 2.
 
 ### `status`
 

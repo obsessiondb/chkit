@@ -473,10 +473,11 @@ test.each(readerImplementations)('cyclic root and nested pagination fails perman
 
 test.each(readerImplementations)('a repeated initial label cursor cannot publish the issue or retry its label read (%s)', async (_implementation, createPipeline) => {
   const afters: unknown[] = []
+  const cursor = 'private-continuation'
   const env = linearEnv((body) => {
-    if (operation(body) !== 'IssueLabels') return precedingResponse(body, 'IssueLabels')
+    if (operation(body) !== 'IssueLabels') return response('issues', [{ ...issue, labels: connection([], cursor) }])
     afters.push(body.variables.after)
-    return connectionFor(body, connection([{ id: 'label-cyclic', name: 'Incomplete' }], 'a'))
+    return connectionFor(body, connection([{ id: 'label-cyclic', name: 'Incomplete' }], cursor))
   })
   const pipeline = await createPipeline(fixtureConfig)
   const journal = createMemoryJournal(), destination = createMemoryDestination()
@@ -484,7 +485,8 @@ test.each(readerImplementations)('a repeated initial label cursor cannot publish
 
   expect(result.ok).toBe(false)
   expect(result.streams[0]?.error).toContain('repeated continuation')
-  expect(afters).toEqual(['a'])
+  expect(afters).toEqual([cursor])
+  expect(JSON.stringify({ result, events: journal.events })).not.toContain(cursor)
   expect(destination.tables.size).toBe(0)
   expect((await journal.readCheckpoint('linear.issues')).envelope).toBeUndefined()
   expect((await journal.readCheckpoint('linear.issues')).lastSuccessSeq).toBe(0)

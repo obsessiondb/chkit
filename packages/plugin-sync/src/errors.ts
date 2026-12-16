@@ -8,6 +8,7 @@ const transportErrors = new WeakSet<object>()
 const TRANSIENT_NETWORK_CODES = new Set([
   'ECONNRESET',
   'ECONNREFUSED',
+  'ConnectionRefused',
   'ECONNABORTED',
   'ETIMEDOUT',
   'EPIPE',
@@ -76,8 +77,8 @@ export class RequestError extends Error {
     readonly retryAfterMs?: number,
   ) {
     super(status === undefined ? 'Sync request failed.' : `Sync request failed (HTTP ${status}).`)
-    if (status === 401 || status === 403) this.message += ' Check credentials and resource scopes.'
-    this.name = 'RequestError'
+    if (classification.kind === 'permanent' && (status === 401 || status === 403)) this.message += ' Check credentials and resource scopes.'
+    this.name = this._tag
   }
 
   static fromResponse(response: Response): RequestError {

@@ -273,6 +273,7 @@ async function executeSelectedStream(
     return tracer.startActiveSpan('chkit.ingest.stream', async (span) => {
       span.setAttribute('chkit.ingest.stream_id', stream.id)
       span.setAttribute('chkit.ingest.namespace_id', namespaceId)
+      if (key !== undefined) span.setAttribute('chkit.ingest.partition_key', key)
       let completed: StreamResult
       try {
         const outcome = await executeStream({
@@ -508,10 +509,9 @@ async function readAndLoad(input: {
   const { stream, namespaceId, key, progress, env, logger } = input
   const group = stream.partitions?.requestGroup
   const scheduler = input.permits.requests
-  const cooldownKey = key === undefined ? undefined : namespaceForPartition(stream.id, key)
   const requests = group === undefined
-    ? cooldownKey === undefined ? scheduler : scheduler.forPartition(cooldownKey)
-    : scheduler.forGroup(group, stream.partitions?.cooldown === 'partition' ? cooldownKey : undefined)
+    ? key === undefined ? scheduler : scheduler.forPartition(namespaceForPartition(stream.id, key))
+    : scheduler.forGroup(group, stream.partitions?.cooldown === 'partition' ? key : undefined)
   const maxChunks = stream.budget?.maxChunks ?? Infinity
   if (progress.chunks >= maxChunks) return 'budget_exhausted'
   const local = new AbortController()

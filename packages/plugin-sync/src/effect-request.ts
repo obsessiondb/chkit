@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Exit, Scope, Stream } from 'effect'
+import { Cause, Context, Effect, Exit, Schema, Scope, Stream } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from 'effect/http'
 
 import { type HttpError, RequestError } from './errors.js'
@@ -44,9 +44,7 @@ export function request<A, E>(label: string, options: DefaultOptions | MappedOpt
 
 function promiseDiagnostic(label: string, facts: RequestError): RequestError {
   if (facts.status !== undefined) return facts
-  const classification = facts.classification
-  const safe = ['transient', 'permanent', 'rate_limited', 'cancelled'].includes(classification.kind)
-    ? classification : { kind: 'unknown' } as const
+  const safe = facts.classification
   const diagnostic = new RequestError(safe, undefined, facts.retryAfterMs)
   const operation = isOperationLabel(label) ? `${label}, ` : ''
   diagnostic.message = `Sync request failed (${operation}${safe.kind}).`
@@ -102,7 +100,11 @@ export function requestEffect<A, E, R>(
         const classification: FailureClass = decision.kind === 'rate_limited'
           ? { kind: 'rate_limited', retryAfterMs: decision.retryAfterMs ?? facts.retryAfterMs }
           : decision
-        const diagnostic = new RequestError(classification, facts.status, facts.retryAfterMs)
+        const delay = classification.kind === 'rate_limited' ? classification.retryAfterMs : facts.retryAfterMs
+        const diagnostic = new RequestError(classification, facts.status, delay)
+        if (!bodyFailed && (Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error))) {
+          describeDecodeFailure(diagnostic)
+        }
         const cause = options.status ? exit.cause : Cause.map(exit.cause, (e) => HttpClientError.isHttpClientError(e) ? diagnostic : e)
         throw new AttemptFailure<E | RequestError>(cause, diagnostic)
       }, interrupt, { scoped: true, onBodyFailure: () => { bodyFailed = true } })
@@ -117,6 +119,20 @@ export function requestEffect<A, E, R>(
       return Effect.promise(async () => { await active })
     })
   })
+}
+
+function describeDecodeFailure(diagnostic: RequestError) {
+  const status = diagnostic.status
+  if (status !== undefined && status >= 200 && status < 300) {
+    diagnostic.message = `Sync could not decode the HTTP ${status} response.`
+  }
+}
+
+export function readerDefect(defect: unknown) {
+  if (!HttpClientError.isHttpClientError(defect)) return defect
+  const diagnostic = new RequestError({ kind: 'unknown' }, defect.response?.status)
+  describeDecodeFailure(diagnostic)
+  return diagnostic
 }
 
 class RequestUsageError extends Error {}

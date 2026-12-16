@@ -18,13 +18,14 @@ function setup(
   maxDurationMs: number,
   signal?: AbortSignal,
   journal = createMemoryJournal(),
+  log?: (message: string) => void,
 ) {
   const sink = createMemoryDestination()
   const selected = selectStreams([definePipeline({ id: 'cleanup', streams, maxStreams: 1 })], [])
   return {
     journal,
     sink,
-    result: runIngestion({ selected, backfill: undefined }, { journal, destination: sink, maxDurationMs, signal }),
+    result: runIngestion({ selected, backfill: undefined }, { journal, destination: sink, maxDurationMs, signal, log }),
   }
 }
 
@@ -166,7 +167,7 @@ test.each(['cancel', 'deadline', 'budget', 'load failure'] as const)('native %s 
 test('a stuck body releases its stream slot after the shutdown grace and keeps its scope open until unwind', async () => {
   const bodyBlocked = Promise.withResolvers<void>()
   const unblock = Promise.withResolvers<void>()
-  const released = Promise.withResolvers<void>()
+  const lateWarning = Promise.withResolvers<string>()
   const order: string[] = []
   const stalled = Sync.defineStream({
     id: 'stuck-body', destination,
@@ -182,7 +183,7 @@ test('a stuck body releases its stream slot after the shutdown grace and keeps i
     read: ({ emit }) => Effect.gen(function* () {
       yield* Effect.acquireRelease(Effect.void, () => Effect.sync(() => {
         order.push('scope release')
-        released.resolve()
+        throw new Error('late release failure')
       }))
       yield* emit([{ id: 'page', raw: {} }], { id: 'page' })
       yield* Effect.uninterruptible(Effect.promise(async () => {
@@ -196,7 +197,9 @@ test('a stuck body releases its stream slot after the shutdown grace and keeps i
     id: 'available-sibling', destination,
     read: ({ emit }) => emit([{ id: 'sibling', raw: {} }]),
   })
-  const { result } = setup([stalled, sibling], 8_000)
+  const { result } = setup([stalled, sibling], 8_000, undefined, undefined, (message) => {
+    if (message.startsWith('Native Sync reader cleanup failed:')) lateWarning.resolve(message)
+  })
   await bodyBlocked.promise
   try {
     expect((await result).streams).toMatchObject([
@@ -208,7 +211,7 @@ test('a stuck body releases its stream slot after the shutdown grace and keeps i
     unblock.resolve()
   }
 
-  await released.promise
+  expect(await lateWarning.promise).toBe('Native Sync reader cleanup failed: late release failure')
   expect(order).toEqual(['body finished', 'scope release'])
 }, 12_000)
 

@@ -92,14 +92,14 @@ test('an undecoded HTTP response fails as a request usage defect before the JSON
 
 test('shape failures expose declared paths without provider values or record keys', async () => {
   const record = Schema.Struct({ byId: Schema.Record(Schema.String, Schema.Number) })
-  const invalid = (value: unknown, guard: typeof schema | typeof record) =>
-    Effect.runPromise(Sync.json('issues.list', { replay: 'safe', schema: guard }, Effect.succeed(value)).pipe(
+  const invalid = (label: string, value: unknown, guard: typeof schema | typeof record) =>
+    Effect.runPromise(Sync.json(label, { replay: 'safe', schema: guard }, Effect.succeed(value)).pipe(
       provide(async () => { throw new Error('unexpected wire call') }), Effect.flip,
     ))
-  const itemError = await invalid({ items: [{ id: { value: 'private' } }] }, schema)
-  const keyError = await invalid({ byId: { 'private-key': 'private-value' } }, record)
-  expect(itemError).toMatchObject({ _tag: 'JsonShapeError', path: ['items', 0, 'id'] })
-  expect(keyError).toMatchObject({ _tag: 'JsonShapeError', path: ['byId'] })
+  const itemError = await invalid('issues.list', { items: [{ id: { value: 'private' } }] }, schema)
+  const keyError = await invalid('issues.lookup', { byId: { 'private-key': 'private-value' } }, record)
+  expect(itemError).toMatchObject({ _tag: 'JsonShapeError', label: 'issues.list', path: ['items', 0, 'id'] })
+  expect(keyError).toMatchObject({ _tag: 'JsonShapeError', label: 'issues.lookup', path: ['byId'] })
   expect(JSON.stringify([itemError, keyError, itemError.message, keyError.message])).not.toContain('private')
 })
 

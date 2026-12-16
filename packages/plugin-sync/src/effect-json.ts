@@ -4,7 +4,10 @@ import { HttpClient, HttpClientRequest, type HttpClientError } from 'effect/http
 import { requestEffect } from './effect-request.js'
 import { isOperationLabel } from './source-context.js'
 
-export class JsonShapeError extends Data.TaggedError('JsonShapeError')<{ path: readonly (string | number)[] }> {
+export class JsonShapeError extends Data.TaggedError('JsonShapeError')<{
+  path: readonly (string | number)[]
+  label?: string
+}> {
   override get message() {
     return `Unexpected JSON response at $${this.path.map((key) => `[${JSON.stringify(key)}]`).join('')}.`
   }
@@ -30,7 +33,7 @@ export function json<S extends Schema.Constraint, E = never, R = never>(
       ? Effect.flatMap(HttpClient.execute(input), (response) => response.json)
       : input
   return Effect.flatMap(requestEffect(label, { replay }, read), (value) =>
-    valid(value) ? Effect.succeed(value) : Effect.fail(new JsonShapeError({ path: failurePath(schema, value) })),
+    valid(value) ? Effect.succeed(value) : Effect.fail(new JsonShapeError({ label, path: failurePath(schema, value) })),
   )
 }
 

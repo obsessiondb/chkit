@@ -122,7 +122,7 @@ test.each([200, 429, 503])('HTTP %i never publishes error data or discloses URLs
       return Response.json({ id: status === 200 ? 'private-body' : 42 }, { status, headers: { 'Retry-After': '0' } })
     },
   })
-  expect(result.streams[0]).toMatchObject({ outcome: 'failed', rows: 0, error: `Sync request failed (HTTP ${status}).` })
+  expect(result.streams[0]).toMatchObject({ outcome: 'failed', rows: 0, error: status === 200 ? 'Sync could not decode the HTTP 200 response.' : `Sync request failed (HTTP ${status}).` })
   expect(sends).toBe(status === 200 ? 1 : 2)
   expect(journal.events.filter((e) => e.eventKind === 'retry_scheduled')).toHaveLength(sends - 1)
   expect(JSON.stringify({ result, events: journal.events, logs })).not.toContain('private')
@@ -308,11 +308,12 @@ test.each(['date', 'absent'])('a terminal 429 with %s Retry-After preserves the 
   expect(await scheduler.forGroup('provider', 'second').run(async () => 'admitted', signal, deadline)).toBe('admitted')
 })
 
-test.each(['reset', 'unknown'])('pre-header %s uses the original cause and invalid URLs do not send', async (mode) => {
+test.each(['reset', 'ECONNREFUSED', 'ConnectionRefused', 'unknown'])('pre-header %s uses the original cause and invalid URLs do not send', async (mode) => {
   const calls: string[] = []
   const provide = runtime({ fetch: async () => {
     calls.push('send')
     if (mode === 'unknown') throw new Error('private-unrecognized')
+    if (mode !== 'reset') throw Object.assign(new TypeError('private-refused'), { code: mode })
     throw new TypeError('private-network-error', { cause: { code: 'UND_ERR_SOCKET' } })
   } })
   const invalid = Sync.requestEffect('items.list', { replay: 'safe' }, HttpClient.get('not a URL'))
@@ -609,4 +610,49 @@ test.each([404, 429, 503])('mapped HTTP %i preserves safe retry and terminal dia
     expect(result.streams[0]?.error).toBe(error)
     expect(JSON.stringify({ result, events: journal.events })).not.toContain('private')
   }
+})
+
+test.each([404, 200])('HTTP %i converted to a defect stays redacted in results, logs and journal', async (status) => {
+  const journal = createMemoryJournal()
+  const logs: string[] = []
+  const stream = Sync.defineStream({
+    id: 'items', destination,
+    read: () => Sync.requestEffect('items.list', { replay: 'safe' }, read.pipe(Effect.orDie, Effect.asVoid)),
+  })
+  const selected = selectStreams([definePipeline({ id: 'test', streams: [stream] })], [])
+  let sends = 0
+  const result = await runIngestion({ selected, backfill: undefined }, {
+    journal, destination: createMemoryDestination(), retry, log: message => logs.push(message),
+    fetch: async () => {
+      sends++
+      return new Response('private-invalid-json', { status, statusText: 'private-status', headers: { authorization: 'private-header' } })
+    },
+  })
+  expect(sends).toBe(1)
+  expect(JSON.stringify({ result, events: journal.events, logs })).not.toContain('private')
+  const error = status === 200 ? 'Sync could not decode the HTTP 200 response.' : 'Sync request failed (HTTP 404).'
+  expect(result.streams[0]).toMatchObject({ outcome: 'failed', rows: 0, error })
+  expect(journal.events.find(event => event.eventKind === 'work_finished')).toMatchObject({ detail: { error, status } })
+})
+
+test.each([0, 50])('a remapped 403 journals the effective quota delay of %i ms', async (retryAfterMs) => {
+  const journal = createMemoryJournal()
+  const stream = Sync.defineStream({
+    id: 'items', destination,
+    read: () => Sync.requestEffect('items.list', {
+      replay: 'safe', classify: () => ({ kind: 'rate_limited', retryAfterMs }),
+    }, read).pipe(Effect.asVoid),
+  })
+  const selected = selectStreams([definePipeline({ id: 'test', streams: [stream] })], [])
+  const now = new Date('2026-01-01T00:00:00Z')
+  const result = await runIngestion({ selected, backfill: undefined }, {
+    journal, destination: createMemoryDestination(), retry: { ...retry, minTimeout: 100 }, now: () => now,
+    fetch: async () => new Response('private-body', { status: 403, headers: { 'Retry-After': '0.01' } }),
+  })
+  const detail = { error: 'Sync request failed (HTTP 403).', status: 403, retryAfterMs }
+  expect(journal.events.find(event => event.eventKind === 'retry_scheduled')).toMatchObject({
+    errorClass: 'rate_limited', detail, retryAt: new Date(now.getTime() + retryAfterMs),
+  })
+  expect(journal.events.find(event => event.eventKind === 'work_finished')).toMatchObject({ errorClass: 'rate_limited', detail })
+  expect(result.streams[0]?.error).toBe(detail.error)
 })

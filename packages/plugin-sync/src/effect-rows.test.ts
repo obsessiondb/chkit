@@ -1,3 +1,4 @@
+import { snapshotNativeRows } from './native-rows.js'
 import { expect, test } from 'bun:test'
 
 import { rawTable } from '@chkit/core'
@@ -125,4 +126,18 @@ test('a native chunk with an explicit ID still validates ClickHouse Map keys bef
     error: expect.stringContaining('Map keys must be strings, numbers or bigint for JSONEachRow.'),
   })
   expect(destination.tokens).toEqual([])
+})
+
+test('native row snapshots reject getters before evaluating them', () => {
+  let reads = 0
+  const getter = () => { reads += 1; return 'value' }
+  const values = [
+    Object.defineProperty({}, 'field', { enumerable: true, get: getter }),
+    Object.defineProperty({}, 'toJSON', { get: getter }),
+    Object.defineProperty([], '0', { get: getter }),
+  ]
+  for (const raw of values) {
+    expect(() => snapshotNativeRows([{ id: 'a', raw }])).toThrow('accessors')
+  }
+  expect(reads).toBe(0)
 })
