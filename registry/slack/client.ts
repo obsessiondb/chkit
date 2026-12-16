@@ -23,6 +23,7 @@ const envelope = Schema.Struct({
   channels: Schema.optionalKey(Schema.Unknown), members: Schema.optionalKey(Schema.Unknown), messages: Schema.optionalKey(Schema.Unknown),
 })
 const transient = new Set(['internal_error', 'fatal_error', 'service_unavailable', 'request_timeout'])
+const errorCodes = new Set(['missing_scope', 'not_in_channel', 'channel_not_found', 'invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive'])
 const scopes = new Set(['channels:read', 'groups:read', 'im:read', 'mpim:read', 'users:read', 'channels:history', 'groups:history', 'im:history', 'mpim:history'])
 
 class SlackRetry extends Data.TaggedError('SlackRetry')<{ limited: boolean }> {}
@@ -55,7 +56,7 @@ export function createSlackClient(config: SlackReaderConfig) {
         if (!Schema.is(envelope)(payload)) return yield* Effect.fail(new Error('Invalid input from Slack, check ok and response_metadata.next_cursor.'))
         if (payload.ok && !payload.error) return payload
         if (payload.error === 'invalid_cursor') return payload
-        const code = payload.error === 'missing_scope' ? 'missing_scope' : 'request denied'
+        const code = payload.error && errorCodes.has(payload.error) ? payload.error : 'request denied'
         const needed = payload.needed?.split(',').filter((scope) => scopes.has(scope)).join(', ')
         const hint = method === 'conversations.replies' ? ' Disable includeReplies explicitly for history-only reads.' : ''
         return yield* Effect.fail(new Error(`Slack ${method} failed (${code}).${needed ? ` Required scopes: ${needed}.` : ''} Check the token, resource scopes, and conversation access.${hint}`))

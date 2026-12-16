@@ -498,6 +498,18 @@ function readMessages(input: ReturnType<typeof context>, config: SlackReaderConf
   return stream.read(input)
 }
 
+test.each(['not_in_channel', 'channel_not_found', 'invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive'])(
+  'Slack reports the actionable error code %s without provider text', async (error) => {
+    const env = slackEnv((url) => url.pathname === '/api/conversations.history'
+      ? Response.json({ ok: false, error, needed: 'private scope fixture' })
+      : fixture(url))
+    const result = await runFixture(env, ['messages'])
+    expect(result.streams[0]?.outcome).toBe('failed')
+    expect(result.streams[0]?.error).toContain(`(${error})`)
+    expect(result.streams[0]?.error).not.toContain('private scope fixture')
+  },
+)
+
 test('unexpected Slack error codes and scope values stay out of diagnostics', async () => {
   const env = slackEnv((url) => url.pathname === '/api/users.list'
     ? Response.json({ ok: false, error: 'sensitive fixture', needed: 'private scope fixture' })

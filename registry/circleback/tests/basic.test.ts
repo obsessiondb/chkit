@@ -176,6 +176,17 @@ test('forbidden and not-found observations preserve prior transcript content whi
   expect(new Set(rows.map((row) => row.id)).size).toBe(2)
 })
 
+test.each([[401, 'permanent'], [410, 'permanent'], [500, 'transient']] as const)('Circleback transcript preserves HTTP %i diagnostics', async (status, errorClass) => {
+  const env = circlebackEnv((url, init) => url.pathname.endsWith('/transcript')
+    ? new Response('sensitive fixture', { status })
+    : fixtureResponse(url, init))
+  const journal = createMemoryJournal()
+  const result = await runIngestion(request(fixturePipeline(), 'meeting_transcripts'), { ...env, journal, destination: createMemoryDestination(), retry: { retries: 0 } })
+  expect(result.streams[0]?.error).toContain(`HTTP ${status}`)
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')).toMatchObject({ errorClass, detail: { status } })
+  expect(JSON.stringify({ result, events: journal.events })).not.toContain('sensitive fixture')
+})
+
 test('a transcript source failure leaves its full sync incomplete while all other resource streams succeed', async () => {
   let fail = true
   const transcriptCalls: string[] = []
@@ -304,7 +315,9 @@ test('same-person detail retains raw external references and cannot publish a di
     })
     const pipeline = fixturePipeline()
     const journal = createMemoryJournal(), destination = createMemoryDestination()
-    expect((await runIngestion(request(pipeline, 'people'), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })).ok).toBe(false)
+    const result = await runIngestion(request(pipeline, 'people'), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })
+    expect(result.ok).toBe(false)
+    if (mode === 'missing-links') expect(result.streams[0]?.error).toContain('Invalid Circleback detail response.')
     expect(calls).toEqual(['/api/people', '/api/person/1'])
     expect(destination.tables.size).toBe(0)
     expect((await journal.readCheckpoint('circleback.people')).lastSuccessSeq).toBe(0)
@@ -389,7 +402,9 @@ test('HTTP200 malformed transcripts fail without publishing an availability snap
     })
     const pipeline = fixturePipeline()
     const journal = createMemoryJournal(), destination = createMemoryDestination()
-    expect((await runIngestion(request(pipeline, 'meeting_transcripts'), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })).ok).toBe(false)
+    const result = await runIngestion(request(pipeline, 'meeting_transcripts'), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })
+    expect(result.ok).toBe(false)
+    expect(result.streams[0]?.error).toContain('Invalid Circleback detail response.')
     expect(calls).toBe(1)
     expect(destination.tables.size).toBe(0)
     expect((await journal.readCheckpoint('circleback.meeting_transcripts')).lastSuccessSeq).toBe(0)

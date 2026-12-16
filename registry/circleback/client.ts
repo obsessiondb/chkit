@@ -13,7 +13,6 @@ export const circlebackTags = Schema.optionalKey(Schema.Array(Schema.Struct({ na
 const baseUrl = 'https://circleback.ai/api'
 const segments = Schema.Array(Schema.Struct({ speaker: Schema.NullOr(Schema.String), text: Schema.String, timestamp: Schema.Finite }))
 
-class InvalidDetail extends Data.TaggedError('InvalidCirclebackDetail') {}
 class CirclebackError extends Data.TaggedError('CirclebackError')<{ status: number; resetMs: number }> {}
 export class Circleback extends Context.Service<Circleback, ReturnType<typeof createClient>>()('circleback/Client') {}
 
@@ -61,7 +60,7 @@ function createClient({ apiKey, ...settings }: z.output<typeof circlebackReaderC
   function detail<S extends Schema.Constraint>(path: string, schema: S) {
     return Effect.gen(function* () {
       const { body } = yield* get('circleback.detail', baseUrl + path)
-      if (!Schema.is(schema)(body)) return yield* Effect.fail(new InvalidDetail())
+      if (!Schema.is(schema)(body)) return yield* Effect.fail(new Error('Invalid Circleback detail response.'))
       return body
     })
   }
@@ -69,10 +68,11 @@ function createClient({ apiKey, ...settings }: z.output<typeof circlebackReaderC
   function transcript(meetingId: string) {
     return detail(`/meeting/${encodeURIComponent(meetingId)}/transcript`, segments).pipe(
       Effect.map((data) => ({ status: 'available' as const, data })),
-      Effect.catchTag('CirclebackError', (error) => {
-        if (error.status !== 403 && error.status !== 404) return Effect.fail(error)
-        return Effect.succeed({ status: error.status === 403 ? 'forbidden' : 'not_found', data: null })
-      }),
+      Effect.catchIf(
+        (error): error is CirclebackError & { status: 403 | 404 } => error instanceof CirclebackError &&
+          (error.status === 403 || error.status === 404),
+        ({ status }) => Effect.succeed({ status: status === 403 ? 'forbidden' : 'not_found', data: null }),
+      ),
     )
   }
 

@@ -53,12 +53,11 @@ export function createGoogleCalendarClient(config: GoogleCalendarReaderConfig) {
         Effect.flatMap((value) => Schema.is(events)(value)
           ? Effect.succeed({ events: value })
           : Effect.fail(new Error('Invalid Calendar events or continuation.'))),
-        Effect.catchTag('CalendarError', (error) => {
-          const syncRejected = error.status === 410 && syncToken
-          const pageRejected = (error.status === 400 || error.status === 410) && pageToken
-          if (!syncRejected && !pageRejected) return Effect.fail(error)
-          return Effect.succeed({ reset: true, syncToken: syncRejected ? undefined : syncToken })
-        }),
+        Effect.catchIf(
+          (error): error is CalendarError & { status: 400 | 410 } => error instanceof CalendarError &&
+            ((error.status === 410 && !!(syncToken || pageToken)) || (error.status === 400 && !!pageToken)),
+          ({ status }) => Effect.succeed({ reset: true, syncToken: status === 410 ? undefined : syncToken }),
+        ),
       )
     }
     return { settings, calendarId, page }

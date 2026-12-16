@@ -255,6 +255,15 @@ test('Calendar factory rejects source changes under an existing stream prefix be
   expect(requests).toBe(2)
 })
 
+test.each([[401, 'permanent'], [410, 'permanent'], [500, 'transient']] as const)('Calendar events preserve HTTP %i diagnostics', async (status, errorClass) => {
+  const env = calendarEnv(() => new Response('sensitive fixture', { status }))
+  const journal = createMemoryJournal()
+  const result = await runIngestion(request(), { ...env, journal, destination: createMemoryDestination(), retry: { retries: 0 } })
+  expect(result.streams[0]?.error).toContain(`HTTP ${status}`)
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')).toMatchObject({ errorClass, detail: { status } })
+  expect(JSON.stringify({ result, events: journal.events })).not.toContain('sensitive fixture')
+})
+
 test('Calendar retries Google 403 rate-limit reasons like 429 and keeps other 403 responses permanent', async () => {
   for (const [reason, retried] of [['rateLimitExceeded', true], ['userRateLimitExceeded', true], ['forbidden', false], ['quotaExceeded', false]] as const) {
     let rejected = false
