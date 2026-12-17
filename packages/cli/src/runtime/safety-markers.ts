@@ -331,40 +331,64 @@ function codeText(statement: string): string {
 
 const OBJECT_KEYWORDS = new Set(['TABLE', 'VIEW', 'DATABASE', 'DICTIONARY'])
 
-// The object a destructive statement names, unquoted: `db.name`.
-function objectName(statement: string): string | undefined {
-  return nameAfter(statement, (word) => OBJECT_KEYWORDS.has(word))
+// The objects a destructive statement names, unquoted: `db.name`, or
+// `db.a, db.b` for `DROP TABLE db.a, db.b` and for statements joined by PARALLEL WITH.
+function objectNames(statement: string): string {
+  return parallelStatements(tokenizeSQL(statement).filter((token) => !isTrivia(token)))
+    .map((tokens) => objectName(tokens) ?? 'unknown')
+    .join(', ')
 }
 
-// The dotted name after the first keyword `matches` accepts and an optional IF EXISTS.
-function nameAfter(statement: string, matches: (word: string, previous: string | undefined) => boolean): string | undefined {
-  const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
+function objectName(tokens: SQLToken[]): string | undefined {
+  return nameAfter(tokens, (word) => OBJECT_KEYWORDS.has(word))
+}
+
+// The tokens of each statement that PARALLEL WITH joins.
+function parallelStatements(tokens: SQLToken[]): SQLToken[][] {
+  const joins = tokens.flatMap((token, i) =>
+    `${keyword(token)} ${keyword(tokens[i + 1])}` === 'PARALLEL WITH' ? [i] : []
+  )
+  return [0, ...joins].map((start, n) => tokens.slice(start, joins[n]))
+}
+
+// The dotted name, or comma-separated names, after the first keyword `matches`
+// accepts and an optional IF EXISTS.
+function nameAfter(tokens: SQLToken[], matches: (word: string, previous: string | undefined) => boolean): string | undefined {
   const at = tokens.findIndex((token, i) => matches(keyword(token) ?? '', keyword(tokens[i - 1])))
   if (at === -1) return undefined
   const ifExists = keyword(tokens[at + 1]) === 'IF' && keyword(tokens[at + 2]) === 'EXISTS'
-  const parts: string[] = []
+  let name = ''
   for (let i = at + (ifExists ? 3 : 1); ; i += 2) {
     const token = tokens[i]
     const part = token === undefined ? undefined : identifierName(token)
     if (part === undefined) return undefined
-    parts.push(part)
-    if (!isPunctuation(tokens[i + 1], '.')) return parts.join('.')
+    name += part
+    if (isPunctuation(tokens[i + 1], '.')) name += '.'
+    else if (isPunctuation(tokens[i + 1], ',')) name += ', '
+    else return name
   }
 }
+
+const PLANNER_RISKS = new Set(['safe', 'caution', 'danger'])
 
 // Whether a marker describes the statement it is paired with (#888): the marker
 // of a commented-out statement, or one moved after its own, is paired with the
 // next statement. `type` is what the SQL itself does; where the scan finds
 // nothing destructive, the marker stands, so a danger marker still blocks.
+// A marker names one object, so it does not describe a statement with a list,
+// several ALTER actions or a PARALLEL WITH, nor does one with a mistyped risk (#929).
 function describesStatement(marker: MigrationOperationSummary, type: string | null, statement: string): boolean {
   if (type === null) return true
   // The planner drops a materialized view with DROP TABLE; DROP VIEW does it too.
   const dropsView = marker.type === 'drop_materialized_view' && (type === 'drop_table' || type === 'drop_view')
   if (marker.type !== type && !dropsView) return false
+  if (!PLANNER_RISKS.has(marker.risk)) return false
+  const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
+  if (parallelStatements(tokens).length > 1 || tokens.some((token) => isPunctuation(token, ','))) return false
   const key = marker.key.slice(marker.key.indexOf(':') + 1)
-  if (type !== 'alter_table_drop_column') return key === objectName(statement)
-  const column = nameAfter(statement, (word, previous) => word === 'COLUMN' && previous === 'DROP')
-  return key === `${objectName(statement)}:column:${column}`
+  if (type !== 'alter_table_drop_column') return key === objectName(tokens)
+  const column = nameAfter(tokens, (word, previous) => word === 'COLUMN' && previous === 'DROP')
+  return key === `${objectName(tokens)}:column:${column}`
 }
 
 /**
@@ -405,7 +429,7 @@ export function collectDestructiveOperations(migration: string, sql: string): De
       operations.push({
         migration,
         type,
-        key: objectName(statement) ?? 'unknown',
+        key: objectNames(statement),
         risk: 'danger',
         ...describeDestructiveOperation(type),
         summary: `unmarked destructive SQL: ${preview}`,

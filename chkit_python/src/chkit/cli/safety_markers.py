@@ -443,31 +443,55 @@ def _code_text(statement: str) -> str:
 _OBJECT_KEYWORDS = frozenset({"TABLE", "VIEW", "DATABASE", "DICTIONARY"})
 
 
-def _object_name(statement: str) -> str | None:
-    """The object a destructive statement names, unquoted: ``db.name``."""
-    return _name_after(statement, lambda word, _: word in _OBJECT_KEYWORDS)
+def _object_names(statement: str) -> str:
+    """The objects a destructive statement names, unquoted.
+
+    ``db.name``, or ``db.a, db.b`` for ``DROP TABLE db.a, db.b`` and for
+    statements joined by PARALLEL WITH.
+    """
+    tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
+    return ", ".join(_object_name(part) or "unknown" for part in _parallel_statements(tokens))
+
+
+def _object_name(tokens: Sequence[SQLToken]) -> str | None:
+    return _name_after(tokens, lambda word, _: word in _OBJECT_KEYWORDS)
+
+
+def _parallel_statements(tokens: Sequence[SQLToken]) -> list[Sequence[SQLToken]]:
+    """The tokens of each statement that PARALLEL WITH joins."""
+    words = [_keyword(token) for token in tokens]
+    joins = [i for i in range(len(words)) if words[i : i + 2] == ["PARALLEL", "WITH"]]
+    return [tokens[a:b] for a, b in zip([0, *joins], [*joins, None], strict=True)]
 
 
 def _name_after(
-    statement: str, matches: Callable[[str | None, str | None], bool]
+    tokens: Sequence[SQLToken], matches: Callable[[str | None, str | None], bool]
 ) -> str | None:
-    """The dotted name after the first keyword ``matches`` accepts and an optional IF EXISTS."""
-    tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
+    """The dotted name, or comma-separated names, after the first keyword ``matches``
+    accepts and an optional IF EXISTS.
+    """
     words = [_keyword(token) for token in tokens]
     pairs = zip(words, [None, *words], strict=False)
     at = next((i for i, pair in enumerate(pairs) if matches(*pair)), None)
     if at is None:
         return None
     i = at + (3 if words[at + 1 : at + 3] == ["IF", "EXISTS"] else 1)
-    parts: list[str] = []
+    name = ""
     while True:
         part = identifier_name(tokens[i]) if i < len(tokens) else None
         if part is None:
             return None
-        parts.append(part)
-        if i + 1 >= len(tokens) or not _is_punctuation(tokens[i + 1], "."):
-            return ".".join(parts)
+        name += part
+        if i + 1 < len(tokens) and _is_punctuation(tokens[i + 1], "."):
+            name += "."
+        elif i + 1 < len(tokens) and _is_punctuation(tokens[i + 1], ","):
+            name += ", "
+        else:
+            return name
         i += 2
+
+
+_PLANNER_RISKS = frozenset({"safe", "caution", "danger"})
 
 
 def _describes_statement(
@@ -478,7 +502,9 @@ def _describes_statement(
     The marker of a commented-out statement, or one moved after its own, is
     paired with the next statement. ``type_`` is what the SQL itself does;
     where the scan finds nothing destructive, the marker stands, so a danger
-    marker still blocks.
+    marker still blocks. A marker names one object, so it does not describe a
+    statement with a list, several ALTER actions or a PARALLEL WITH, nor does
+    one with a mistyped risk (#929).
     """
     if type_ is None:
         return True
@@ -486,11 +512,16 @@ def _describes_statement(
     drops_view = marker.type == "drop_materialized_view" and type_ in {"drop_table", "drop_view"}
     if marker.type != type_ and not drops_view:
         return False
+    if marker.risk not in _PLANNER_RISKS:
+        return False
+    tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
+    if len(_parallel_statements(tokens)) > 1 or any(_is_punctuation(t, ",") for t in tokens):
+        return False
     key = marker.key[marker.key.find(":") + 1 :]
     if type_ != "alter_table_drop_column":
-        return key == _object_name(statement)
-    column = _name_after(statement, lambda word, previous: (previous, word) == ("DROP", "COLUMN"))
-    return key == f"{_object_name(statement)}:column:{column}"
+        return key == _object_name(tokens)
+    column = _name_after(tokens, lambda word, previous: (previous, word) == ("DROP", "COLUMN"))
+    return key == f"{_object_name(tokens)}:column:{column}"
 
 
 def collect_destructive_operations(migration: str, sql: str) -> list[DestructiveOperationMarker]:
@@ -530,7 +561,7 @@ def collect_destructive_operations(migration: str, sql: str) -> list[Destructive
                 if len(statement) <= _PREVIEW_MAX_LEN
                 else f"{statement[:_PREVIEW_TRUNCATE_LEN]}..."
             )
-            type_, key, risk = sql_type, _object_name(statement) or "unknown", "danger"
+            type_, key, risk = sql_type, _object_names(statement), "danger"
             summary = f"unmarked destructive SQL: {preview}"
         else:
             continue
