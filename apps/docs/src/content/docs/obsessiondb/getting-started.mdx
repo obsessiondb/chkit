@@ -128,10 +128,10 @@ Earlier releases connected through the ObsessionDB console: `chkit obsessiondb l
 | `chkit plugin backfill submit` and `list`, `--job-id`, `--service-slug` | `chkit plugin backfill plan`, `run`, `resume` and `status` |
 | `--connect`, `--email`, `--code` and `--org-name` on `chkit init` and `create-chkit` | Set the `CLICKHOUSE_*` variables after scaffolding |
 
-Update `chkit` and `@chkit/plugin-obsessiondb` together. chkit refuses to load the plugin on another version than its own, so a plugin release that still uses the console never runs beside it:
+Update `chkit` and every `@chkit/*` package together: they are released as one version and tested only that way. chkit refuses to load `@chkit/plugin-obsessiondb` on another version than its own, so a plugin release that still uses the console never runs beside it:
 
 ```
-@chkit/plugin-obsessiondb has to be on the same version as chkit (<version>), but the config loads an older release of it. Install the same version of both packages.
+@chkit/plugin-obsessiondb has to be on the same version as chkit (<version>), but the config loads one that declares no version, as the releases from before this check do. Install chkit and every @chkit/* package from the same release.
 ```
 
 A config that lists `obsessiondb()` loads unchanged. Without a user profile config, a saved login also registered the plugin for every project on that machine, so a config that relied on it must now list `obsessiondb()` in `plugins`, as in [Configure the project](#configure-the-project).

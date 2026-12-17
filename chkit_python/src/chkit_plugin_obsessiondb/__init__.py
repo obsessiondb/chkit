@@ -8,7 +8,7 @@ non-ObsessionDB host, and strips cloud-only settings.
 
 from __future__ import annotations
 
-from chkit_plugin_obsessiondb._version import __version__
+from chkit import __version__
 from chkit_plugin_obsessiondb.engine import (
     find_distributed_tables,
     is_obsessiondb_host,

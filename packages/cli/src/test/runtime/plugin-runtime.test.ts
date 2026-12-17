@@ -50,13 +50,13 @@ describe('the obsessiondb plugin has to be on the CLI version', () => {
 
   test('a release that declares no version is refused', async () => {
     await expect(load()).rejects.toThrow(
-      '@chkit/plugin-obsessiondb has to be on the same version as chkit (0.2.0-beta.24), but the config loads an older release of it. Install the same version of both packages.',
+      '@chkit/plugin-obsessiondb has to be on the same version as chkit (0.2.0-beta.24), but the config loads one that declares no version, as the releases from before this check do. Install chkit and every @chkit/* package from the same release.',
     )
   })
 
   test('another version is refused, older or newer', async () => {
     await expect(load('0.2.0-beta.23')).rejects.toThrow(
-      '@chkit/plugin-obsessiondb has to be on the same version as chkit (0.2.0-beta.24), but the config loads 0.2.0-beta.23. Install the same version of both packages.',
+      '@chkit/plugin-obsessiondb has to be on the same version as chkit (0.2.0-beta.24), but the config loads 0.2.0-beta.23. Install chkit and every @chkit/* package from the same release.',
     )
     await expect(load('0.2.0-beta.25')).rejects.toThrow('but the config loads 0.2.0-beta.25.')
   })

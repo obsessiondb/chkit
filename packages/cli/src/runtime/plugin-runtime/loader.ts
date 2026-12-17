@@ -45,8 +45,9 @@ export function validatePlugin(
   }
 
   if (name === 'obsessiondb' && plugin.manifest.version !== cliVersion) {
+    const loaded = plugin.manifest.version ?? 'one that declares no version, as the releases from before this check do'
     throw new Error(
-      `@chkit/plugin-obsessiondb has to be on the same version as chkit (${cliVersion}), but the config loads ${plugin.manifest.version ?? 'an older release of it'}. Install the same version of both packages.`,
+      `@chkit/plugin-obsessiondb has to be on the same version as chkit (${cliVersion}), but the config loads ${loaded}. Install chkit and every @chkit/* package from the same release.`,
     )
   }
 
