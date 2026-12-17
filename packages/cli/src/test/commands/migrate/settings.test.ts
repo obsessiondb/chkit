@@ -128,8 +128,8 @@ test('names the sources of effective insert overrides (#879)', () => {
 })
 
 test('merges URL insert settings underneath flags (#879)', () => {
-  expect(mergeMigrationSettings({ async_insert: '0', profile: 'bulk' }, { async_insert: '1', wait_for_async_insert: '0' })).toEqual({
-    async_insert: '0', wait_for_async_insert: '0', profile: 'bulk',
-  })
+  // In order: a profile must come before the settings it could change.
+  const merged = mergeMigrationSettings({ profile: 'bulk', async_insert: '0' }, { async_insert: '1', wait_for_async_insert: '0' })
+  expect(Object.entries(merged ?? {})).toEqual([['profile', 'bulk'], ['async_insert', '0'], ['wait_for_async_insert', '0']])
   expect(mergeMigrationSettings(undefined, undefined)).toBeUndefined()
 })

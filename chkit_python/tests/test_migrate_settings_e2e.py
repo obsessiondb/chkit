@@ -179,10 +179,14 @@ def test_url_insert_settings_override_warning() -> None:
 
 
 def test_merge_migration_settings() -> None:
-    assert merge_migration_settings(
-        {"async_insert": "0", "profile": "bulk"},
+    # In order: a profile must come before the settings it could change.
+    merged = merge_migration_settings(
+        {"profile": "bulk", "async_insert": "0"},
         {"async_insert": "1", "wait_for_async_insert": "0"},
-    ) == {"async_insert": "0", "wait_for_async_insert": "0", "profile": "bulk"}
+    )
+    assert list((merged or {}).items()) == [
+        ("profile", "bulk"), ("async_insert", "0"), ("wait_for_async_insert", "0"),
+    ]
     assert merge_migration_settings(None, None) is None
 
 
@@ -412,6 +416,9 @@ def test_insert_setting_overrides_are_sent_as_written_after_a_profile_with_one_w
         url = urlsplit(env.clickhouse_url)
         query = "&".join(filter(None, [url.query, "ch_async_insert=1"]))
         write_config(url._replace(query=query).geturl())
+        invalid = CliRunner().invoke(app, ["migrate", "--apply", "--retry", "a", "--abandon", "b"])
+        assert invalid.exit_code == 1
+        assert warnings(invalid.stderr) == []
         write_migration("20990101000002_url.sql", 5)
         from_url = migrate(f"log_comment={prefix}c", f"profile={profile}", json_mode=True)
         assert from_url.exit_code == 0, format_test_diagnostic("migrate with a URL override", from_url)

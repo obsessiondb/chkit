@@ -8,6 +8,7 @@ import type {
   PluginRuntime,
 } from '../../plugins.js'
 import { debug } from '../debug.js'
+import { splitInsertSettings } from '../insert-settings-url.js'
 import { formatPluginError } from './errors.js'
 import { wrapExecutorWithDebug } from './executor-debug.js'
 import {
@@ -102,13 +103,14 @@ export async function loadPluginRuntime(input: {
         'context',
         `resolving executor — clickhouse config: ${hasClickhouseConfig ? 'yes' : 'no'}`,
       )
-      const rawExecutor = input.config.clickhouse
-        ? createClickHouseExecutor(input.config.clickhouse)
+      const { clickhouse } = input.config
+      const split = clickhouse && input.command === 'migrate' ? splitInsertSettings(clickhouse.url) : undefined
+      const rawExecutor = clickhouse
+        ? createClickHouseExecutor({ ...clickhouse, url: split?.url ?? clickhouse.url })
         : NULL_EXECUTOR
       const defaults: PluginContext = {
         executor: wrapExecutorWithDebug(rawExecutor),
         hasExecutor: hasClickhouseConfig,
-        configExecutor: hasClickhouseConfig,
       }
       let ctx = defaults
       for (const item of loaded) {
@@ -131,14 +133,15 @@ export async function loadPluginRuntime(input: {
             } else if (ctx === defaults && defaults.executor !== NULL_EXECUTOR) {
               await defaults.executor.close()
             }
-            ctx = { ...ctx, ...result, hasExecutor: true, configExecutor: false }
+            ctx = { ...ctx, ...result, hasExecutor: true }
           }
         } catch (error) {
           await ctx.executor.close()
           throw formatPluginError(item.plugin.manifest.name, 'getContext', error)
         }
       }
-      return ctx
+      // A plugin's own executor does not use clickhouse.url (#879).
+      return split?.settings && ctx.executor === defaults.executor ? { ...ctx, urlInsertSettings: split.settings } : ctx
     },
     async disposeContext(ctx) {
       await ctx.executor.close()

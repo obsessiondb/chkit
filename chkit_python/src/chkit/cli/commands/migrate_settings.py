@@ -95,10 +95,11 @@ def parse_setting_flags(values: Sequence[str] | None) -> dict[str, str] | None:
 def merge_migration_settings(
     flag_settings: dict[str, str] | None, url_settings: dict[str, str] | None
 ) -> dict[str, str] | None:
-    """A migration statement's settings: the insert settings clickhouse.url
-    sets, with ``--setting`` on top, as the TS driver lets request settings
-    replace URL ones (#879). TS ``mergeMigrationSettings``."""
-    return {**url_settings, **(flag_settings or {})} if url_settings else flag_settings
+    """A migration statement's settings: ``--setting``, then the insert
+    settings only clickhouse.url sets. They go last, so a ``--setting profile``
+    cannot change them (#879). TS ``mergeMigrationSettings``."""
+    flags = flag_settings or {}
+    return {**flags, **url_settings, **flags} if url_settings else flag_settings
 
 
 def insert_settings_override_warning(

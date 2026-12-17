@@ -22,6 +22,10 @@ function makeConfig(plugins: ChxPlugin[]): ResolvedChxConfig {
   }
 }
 
+function withUrl(url: string): ResolvedChxConfig {
+  return { ...makeConfig([]), clickhouse: { url, username: 'default', password: '', database: 'default', secure: false } }
+}
+
 function makeCommandContext() {
   return {
     config: makeConfig([]),
@@ -212,7 +216,7 @@ describe('resolveContext', () => {
     })
 
     const ctx = await runtime.resolveContext({
-      config: makeConfig([]),
+      config: withUrl('http://127.0.0.1:1/?ch_async_insert=1'),
       configPath: '/fake/clickhouse.config.ts',
       command: 'migrate',
       flags: {},
@@ -220,21 +224,40 @@ describe('resolveContext', () => {
 
     expect(ctx.executor).toBe(second)
     expect(ctx.hasExecutor).toBe(true)
-    // A plugin executor does not send clickhouse.url, so migrate ignores its settings (#879).
-    expect(ctx.configExecutor).toBe(false)
+    // A plugin's executor does not use clickhouse.url, so migrate ignores its settings (#879).
+    expect(ctx.urlInsertSettings).toBeUndefined()
     expect(events).toEqual(['getContext:first', 'getContext:second', 'close:first'])
   })
 
-  test('marks the executor built from the clickhouse config block (#879)', async () => {
-    const runtime = await loadPluginRuntime({ config: makeConfig([]), configPath: '/fake/clickhouse.config.ts', cliVersion: '1.0.0' })
-    const ctx = await runtime.resolveContext({
-      config: { ...makeConfig([]), clickhouse: { url: 'http://127.0.0.1:1/?ch_async_insert=1', username: 'default', password: '', database: 'default' } } as never,
-      configPath: '/fake/clickhouse.config.ts',
-      command: 'migrate',
-      flags: {},
-    })
-    expect(ctx.configExecutor).toBe(true)
-    await runtime.disposeContext(ctx)
+  test('migrate takes the insert settings out of clickhouse.url, other commands keep them there (#879)', async () => {
+    const requests: string[][] = []
+    const server = Bun.serve({ port: 0, fetch(request) {
+      requests.push([...new URL(request.url).searchParams].filter(([key]) => /^(profile|.*async_insert)$/.test(key)).map((pair) => pair.join('=')))
+      return new Response('{"readonly":0}\n')
+    } })
+    const config = withUrl(new URL('?ch_async_insert=1&ch_wait_for_async_insert=0', server.url).href)
+    const runtime = await loadPluginRuntime({ config, configPath: '/fake/clickhouse.config.ts', cliVersion: '1.0.0' })
+    const resolve = (command: string) => runtime.resolveContext({ config, configPath: '/fake/clickhouse.config.ts', command, flags: {} })
+    try {
+      const migrate = await resolve('migrate')
+      expect(migrate.urlInsertSettings).toEqual({ async_insert: '1', wait_for_async_insert: '0' })
+      // The server applies settings in order, so a profile must come first.
+      await migrate.executor.command('INSERT INTO t VALUES (1)', { profile: 'x', ...migrate.urlInsertSettings })
+      await migrate.executor.command('INSERT INTO t VALUES (2)')
+      await runtime.disposeContext(migrate)
+      expect(requests).toEqual([
+        ['profile=x', 'async_insert=1', 'wait_for_async_insert=0'],
+        ['async_insert=0', 'wait_for_async_insert=1'],
+      ])
+
+      const query = await resolve('query')
+      expect(query.urlInsertSettings).toBeUndefined()
+      await query.executor.query('SELECT 1')
+      await runtime.disposeContext(query)
+      expect(requests.at(-1)).toEqual(['async_insert=1', 'wait_for_async_insert=0'])
+    } finally {
+      await server.stop(true)
+    }
   })
 
   test('a getContext error closes the current executor', async () => {

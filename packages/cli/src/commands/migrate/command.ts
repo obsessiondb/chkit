@@ -2,7 +2,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import process from 'node:process'
 
-import { assertServerIndexGranularity, type ClickHouseExecutor, type ClickHouseSettings, insertSettingsFromUrl } from '@chkit/clickhouse'
+import { assertServerIndexGranularity, type ClickHouseExecutor, type ClickHouseSettings } from '@chkit/clickhouse'
 import { configuredIndexGranularity, statementFingerprint, type ResolvedChxConfig } from '@chkit/core'
 
 import {
@@ -241,12 +241,8 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
   const executeRequested = f['--apply'] === true || f['--execute'] === true
   const allowDestructive = f['--allow-destructive'] === true
   const flagSettings = parseSettingFlags(f['--setting'])
-  const urlSettings = pluginContext.configExecutor && config.clickhouse
-    ? insertSettingsFromUrl(config.clickhouse.url)
-    : undefined
+  const urlSettings = pluginContext.urlInsertSettings
   const settings = mergeMigrationSettings(flagSettings, urlSettings)
-  const overrideWarning = insertSettingsOverrideWarning(flagSettings, urlSettings)
-  if (overrideWarning) console.error(overrideWarning)
   const tableSelector = f['--table']
   const jsonMode = f['--json'] === true
   const { retryTarget, abandonTarget, markTarget } = resolveRecoveryTargets(flags)
@@ -254,6 +250,8 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
   if (cancelQueries && (f['--apply'] !== true || !f['--break-lock'] || abandonTarget !== undefined || migrateLockDisabled() || queryTrackingDisabled())) {
     throw new MigrateError('invalid_usage', '--cancel-lock-queries requires explicit --apply, --break-lock <claim>, an enabled migrate lock and query tracking, and no --abandon.')
   }
+  const overrideWarning = insertSettingsOverrideWarning(flagSettings, urlSettings)
+  if (overrideWarning) console.error(overrideWarning)
 
   const { migrationsDir, metaDir } = resolveDirs(config)
   debug(

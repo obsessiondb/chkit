@@ -14,7 +14,7 @@ _INSERT_SETTING_URL_KEYS = {
 def insert_settings_from_url(url: str) -> dict[str, str] | None:
     """The two insert settings migrate accepts from the connection URL. The
     last assignment of a setting wins, under either prefix, as with repeated
-    ``--setting`` flags. Like a WHATWG URL parser (TS ``insertSettingsFromUrl``),
+    ``--setting`` flags. Like a WHATWG URL parser (TS ``splitInsertSettings``),
     leading and trailing spaces and control characters are dropped, and so are
     tabs and newlines anywhere."""
     url = re.sub(r"[\t\n\r]", "", url).strip("".join(chr(c) for c in range(0x21)))

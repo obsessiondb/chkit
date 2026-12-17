@@ -7,7 +7,7 @@ import type {
   SafeParseable,
   SchemaDefinition,
 } from '@chkit/core'
-import type { ClickHouseExecutor } from '@chkit/clickhouse'
+import type { ClickHouseExecutor, ClickHouseSettings } from '@chkit/clickhouse'
 
 export {
   defineFlags,
@@ -111,8 +111,8 @@ export interface PluginContext {
   executor: ClickHouseExecutor
   /** True when an executor was provided (either from config or a plugin). False when using the null executor. */
   hasExecutor: boolean
-  /** True when the executor was built from the clickhouse config block and uses clickhouse.url. */
-  configExecutor?: boolean
+  /** The async insert settings migrate took out of clickhouse.url, when its executor uses that URL. */
+  urlInsertSettings?: ClickHouseSettings
 }
 
 export interface ChxGetContextInput {

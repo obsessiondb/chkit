@@ -66,15 +66,15 @@ export function parseSettingFlags(values: readonly string[] | undefined): ClickH
 }
 
 /**
- * A migration statement's settings: the insert settings clickhouse.url sets,
- * with `--setting` on top, as the driver lets request settings replace URL
- * ones (#879).
+ * A migration statement's settings: `--setting`, then the insert settings only
+ * clickhouse.url sets. They go last, so a `--setting profile` cannot change
+ * them (#879).
  */
 export function mergeMigrationSettings(
   flagSettings: ClickHouseSettings | undefined,
   urlSettings: ClickHouseSettings | undefined,
 ): ClickHouseSettings | undefined {
-  return urlSettings ? { ...urlSettings, ...flagSettings } : flagSettings
+  return urlSettings ? { ...flagSettings, ...urlSettings, ...flagSettings } : flagSettings
 }
 
 /** The single warning for effective insert settings that differ from the defaults (#790, #879). */
