@@ -1,5 +1,17 @@
 # chkit
 
+## 0.2.0-beta.23
+
+### Patch Changes
+
+- f481ea8: `chkit generate --cutover` now accepts `Nested` field names in curly double quotes, such as `Nested(“x” UInt8)`.
+- db9f26b: Cutover verification now works for tables with AggregateFunction columns, and on ClickHouse 24.9–25.2 for Nullable columns holding NULLs. It could previously stop a correct copy after the shadow table and mirror were created.
+- 888ce1e: `chkit drift` and `chkit check` no longer report a table with a `Nested` column as drifted when ClickHouse stores the column flattened as `n.x` arrays; they compare each leaf and name the leaf that changed.
+- 4a62c87: `migrate` treats `async_insert` and `wait_for_async_insert` in the `clickhouse.url` query string like `--setting`: the value is sent on every migration statement, with the override warning, and `--setting` wins when both set it.
+- f0369ec: When `generate` has to break a temporary default cycle in one table, it no longer automatically gives up the column type-change order of the migration's other tables, which could make `migrate` fail with code 43.
+- 82db10b: `generate` now refuses settings keys that aren’t plain or dotted setting names and explains how to fix them in the schema or snapshot. Previously, it wrote those keys into SQL as given.
+- Updated dependencies: `@chkit/core@0.2.0-beta.23`, `@chkit/clickhouse@0.2.0-beta.23`, `@chkit/codegen@0.2.0-beta.23`
+
 ## 0.2.0-beta.22
 
 ### Patch Changes
