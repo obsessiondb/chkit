@@ -15,6 +15,7 @@ program
   .option('-e, --example <name>', 'example name or full GitHub URL (prompted if omitted)')
   .option('-m, --package-manager <pm>', 'npm | pnpm | yarn | bun (overrides auto-detection)')
   .option('--skip-install', 'skip installing dependencies after scaffolding')
+  .option('--skip-onboarding', 'no effect: create-chkit never asks for a database connection')
   .action(async (projectDirectory: string | undefined, options) => {
     await runCreate({
       projectDirectory,

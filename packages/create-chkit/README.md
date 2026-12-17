@@ -28,6 +28,7 @@ bun create chkit@latest my-app --example hello
 | `-e, --example <name>` | Example to scaffold. Bare name (`hello`, `clickbench`) or full GitHub URL. Prompted with the list of bundled examples if omitted, with `hello` preselected. |
 | `-m, --package-manager <pm>` | `npm`, `pnpm`, `yarn`, or `bun`. Auto-detected from the invoking package manager. |
 | `--skip-install` | Skip installing dependencies after scaffolding. |
+| `--skip-onboarding` | No effect: `create-chkit` never asks for a database connection. Kept so existing scripts keep working. |
 | `-v, --version` | Print version. |
 | `-h, --help` | Print help. |
 
