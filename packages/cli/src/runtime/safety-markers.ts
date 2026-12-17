@@ -3,6 +3,7 @@ import {
   extractExecutableStatementsWithComments,
   identifierName,
   isTrivia,
+  quoteIdentifier,
   tokenizeSQL,
   type SQLToken,
 } from '@chkit/core'
@@ -333,14 +334,15 @@ const OBJECT_KEYWORDS = new Set(['TABLE', 'VIEW', 'DATABASE', 'DICTIONARY'])
 
 // The objects a destructive statement names, unquoted: `db.name`, or
 // `db.a, db.b` for `DROP TABLE db.a, db.b` and for statements joined by PARALLEL WITH.
+// A table `db.name` without its database keeps its quotes (#936).
 function objectNames(statement: string): string {
   return parallelStatements(tokenizeSQL(statement).filter((token) => !isTrivia(token)))
     .map((tokens) => objectName(tokens) ?? 'unknown')
     .join(', ')
 }
 
-function objectName(tokens: SQLToken[]): string | undefined {
-  return nameAfter(tokens, (word) => OBJECT_KEYWORDS.has(word))
+function objectName(tokens: SQLToken[], forMarker = false): string | undefined {
+  return nameAfter(tokens, (word) => OBJECT_KEYWORDS.has(word), forMarker)
 }
 
 // The tokens of each statement that PARALLEL WITH joins.
@@ -352,10 +354,17 @@ function parallelStatements(tokens: SQLToken[]): SQLToken[][] {
 }
 
 // The dotted name, or comma-separated names, after the first keyword `matches`
-// accepts and an optional IF EXISTS.
-function nameAfter(tokens: SQLToken[], matches: (word: string, previous: string | undefined) => boolean): string | undefined {
+// accepts and an optional IF EXISTS. A marker key separates database and table
+// with a dot, so no key names a table written alone with a dot in its name
+// (`forMarker`). ClickHouse itself joins the parts of a column name with dots.
+function nameAfter(
+  tokens: SQLToken[],
+  matches: (word: string, previous: string | undefined) => boolean,
+  forMarker = false
+): string | undefined {
   const at = tokens.findIndex((token, i) => matches(keyword(token) ?? '', keyword(tokens[i - 1])))
   if (at === -1) return undefined
+  const word = keyword(tokens[at])
   const ifExists = keyword(tokens[at + 1]) === 'IF' && keyword(tokens[at + 2]) === 'EXISTS'
   const names: string[] = []
   let name = ''
@@ -368,7 +377,9 @@ function nameAfter(tokens: SQLToken[], matches: (word: string, previous: string 
       name += '.'
       continue
     }
-    names.push(name)
+    const dottedAlone = part === name && part.includes('.') && word !== 'DATABASE' && word !== 'COLUMN'
+    if (dottedAlone && forMarker) return undefined
+    names.push(dottedAlone ? quoteIdentifier(name) : name)
     if (!isPunctuation(tokens[i + 1], ',')) return names.join(', ')
     name = ''
   }
@@ -395,9 +406,10 @@ function describesStatement(marker: MigrationOperationSummary, type: string | nu
   if (SEVERAL_OBJECTS.test(code) || UNICODE_QUOTE.test(code)) return false
   const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
   const key = marker.key.slice(marker.key.indexOf(':') + 1)
-  if (type !== 'alter_table_drop_column') return key === objectName(tokens)
+  const object = objectName(tokens, true)
+  if (type !== 'alter_table_drop_column') return key === object
   const column = nameAfter(tokens, (word, previous) => word === 'COLUMN' && previous === 'DROP')
-  return key === `${objectName(tokens)}:column:${column}`
+  return object !== undefined && key === `${object}:column:${column}`
 }
 
 /**
