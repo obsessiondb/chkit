@@ -45,6 +45,7 @@
           "version": "0.4.1",
           "changes": [
             "Use the shared Circleback client from `client.ts` when adding a reader to the pipeline.",
+            "If you customized `CirclebackError`, use Sync’s `RequestError` for transcript 403/404 responses and `facts.status` for `RateLimit-Reset` handling.",
             "Breaking: Use `chkit`, `@chkit/core` and `@chkit/plugin-sync` at `^0.2.0-beta.24`."
           ]
         },
