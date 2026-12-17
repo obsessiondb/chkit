@@ -12,6 +12,7 @@ from chkit_plugin_backfill.state import (
     read_run,
     read_submission,
 )
+from chkit_plugin_backfill.types import BackfillSubmissionState
 
 
 def evaluate_backfill_check(
@@ -44,23 +45,20 @@ def evaluate_backfill_check(
     required_count = 0
     active_runs = 0
     failed_runs = 0
-    submitted_count = 0
-    unconfirmed_count = 0
+    submissions: dict[str, BackfillSubmissionState] = {}
 
     for plan_id in plan_ids:
         run_path = runs_dir / f"{plan_id}.json"
         run = read_run(run_path)
         if run is None:
-            # A managed job runs on the backend and never writes a local run.
-            # Its backend's plugin (e.g. ObsessionDB) checks whether the job
-            # completed, so it is not pending here. A local run, if any, still
-            # wins.
+            # A plan that an older release submitted to the ObsessionDB console
+            # has no local run, so it is not pending here. A local run, if any,
+            # still wins.
             submission = read_submission(submissions_dir / f"{plan_id}.json")
             if submission is None:
                 required_count += 1
             else:
-                submitted_count += 1
-                unconfirmed_count += int(submission.status != "completed")
+                submissions[plan_id] = submission
             continue
 
         if run.status == "running":
@@ -83,23 +81,26 @@ def evaluate_backfill_check(
             )
         )
 
-    # Only the ObsessionDB plugin asks the jobs API whether a submitted job
-    # completed. Without it an unconfirmed submitted plan would otherwise pass
-    # unverified.
-    if unconfirmed_count > 0 and not _has_obsessiondb_plugin(config.plugins):
+    unconfirmed_plan_ids = [
+        plan_id
+        for plan_id, submission in submissions.items()
+        if submission.status != "completed"
+    ]
+    if unconfirmed_plan_ids:
         findings.append(
             ChxCheckFinding(
                 code="backfill_submitted_unverified",
                 message=(
-                    f"Submitted backfills not verified: {unconfirmed_count}. Only the"
-                    " ObsessionDB plugin checks their jobs, and it is not loaded:"
-                    " register obsessiondb() in the config plugins and log in with"
-                    " chkit obsessiondb login."
+                    "Backfill plans submitted to the ObsessionDB console and never"
+                    f" confirmed: {len(unconfirmed_plan_ids)}"
+                    f" ({', '.join(unconfirmed_plan_ids)}). The console is gone, so"
+                    " chkit cannot tell whether their jobs finished. For a job that"
+                    ' finished, set "status": "completed" in its marker under'
+                    f" {submissions_dir}; otherwise run the plan with chkit plugin"
+                    " backfill run --plan-id <id>."
                 ),
-                severity=(
-                    "error" if fail_check_on_required_pending_backfill else "warn"
-                ),
-                metadata={"unconfirmedCount": unconfirmed_count},
+                severity="warn",
+                metadata={"unconfirmedCount": len(unconfirmed_plan_ids)},
             )
         )
 
@@ -135,15 +136,8 @@ def evaluate_backfill_check(
             "requiredCount": required_count,
             "activeRuns": active_runs,
             "failedRuns": failed_runs,
-            "submittedCount": submitted_count,
+            "submittedCount": len(submissions),
         },
-    )
-
-
-def _has_obsessiondb_plugin(plugins: list[object]) -> bool:
-    return any(
-        getattr(getattr(plugin, "manifest", None), "name", None) == "obsessiondb"
-        for plugin in plugins
     )
 
 

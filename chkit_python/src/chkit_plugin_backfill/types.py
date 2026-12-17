@@ -142,15 +142,15 @@ class BackfillRunState(BaseModel):
 
 
 class BackfillSubmissionState(BaseModel):
-    """Written by a managed ``submit`` (e.g. ObsessionDB): the plan's chunks run
-    as a job on the backend, so no local run state is ever written for it.
+    """Written by the ``submit`` of older releases, which ran the plan's chunks
+    as a job on the ObsessionDB console, so no local run state was written for it.
     """
 
     plan_id: str = Field(..., alias="planId")
     target: str
     job_id: str = Field(..., alias="jobId")
     submitted_at: str = Field(..., alias="submittedAt")
-    # Set once the job backend reported the job completed; check stops asking then.
+    # Set once the console reported the job completed.
     status: Literal["completed"] | None = None
     confirmed_at: str | None = Field(default=None, alias="confirmedAt")
 

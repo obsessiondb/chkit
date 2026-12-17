@@ -2,9 +2,7 @@
 
 Port of ``packages/plugin-backfill/src/plugin.ts``: real ``plan`` / ``run`` /
 ``resume`` / ``status`` / ``cancel`` / ``doctor`` command handlers plus the
-``on_check`` hook. ``submit`` and ``list`` keep the TS local-handler
-behaviour (clear error when no managed backend intercepts via the ObsessionDB
-plugin).
+``on_check`` hook.
 """
 
 from __future__ import annotations
@@ -51,8 +49,6 @@ from chkit_plugin_backfill.options import (
     RESUME_FLAGS,
     RUN_FLAG_MAP,
     RUN_FLAGS,
-    SUBMIT_FLAG_MAP,
-    SUBMIT_FLAGS,
     CheckOptions,
     PlanOptions,
     PluginConfig,
@@ -622,35 +618,6 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         finally:
             db.close()
 
-    def _submit(ctx: ChxPluginCommandContext) -> int:
-        # Reaching this handler means no managed backend intercepted the
-        # command. The ObsessionDB plugin handles `submit` via its
-        # on_before_plugin_command hook when a service is selected; without
-        # one there is nowhere to submit to.
-        _ = ctx
-        msg = (
-            "backfill submit requires a managed job backend. Log in and select "
-            "an ObsessionDB service (`chkit obsessiondb login`, then "
-            "`chkit obsessiondb service select`), or use "
-            "`chkit backfill run --local` to execute the backfill against a "
-            "direct connection."
-        )
-        raise BackfillConfigError(msg)
-
-    def _list(ctx: ChxPluginCommandContext) -> int:
-        # Reaching this handler means no managed backend intercepted the
-        # command. The ObsessionDB plugin lists a service's jobs via its
-        # on_before_plugin_command hook; local runs have no job list.
-        _ = ctx
-        msg = (
-            "backfill list shows the jobs of a managed job backend. Register "
-            "the ObsessionDB plugin, log in and select a service "
-            "(`chkit obsessiondb login`, then "
-            "`chkit obsessiondb service select`). Inspect a local run with "
-            "`chkit plugin backfill status --plan-id <id>`."
-        )
-        raise BackfillConfigError(msg)
-
     def _run(ctx: ChxPluginCommandContext) -> int:
         opts = _parse_run_options(ctx.flags, resume=False)
         clickhouse = _require_clickhouse(ctx, "execution")
@@ -792,16 +759,6 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 flags=list(PLAN_FLAGS),
             ),
             ChxPluginCommand(
-                name="submit",
-                description=(
-                    "Submit a backfill plan to a managed job backend "
-                    "(e.g. ObsessionDB) instead of running it locally"
-                ),
-                run=_guarded(_submit, "submit", "Backfill submit"),
-                takes_args=False,
-                flags=list(SUBMIT_FLAGS),
-            ),
-            ChxPluginCommand(
                 name="run",
                 description=(
                     "Execute a planned backfill with async query submission"
@@ -845,15 +802,6 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 takes_args=False,
                 flags=list(PLAN_ID_FLAGS),
             ),
-            ChxPluginCommand(
-                name="list",
-                description=(
-                    "List the backfill jobs of a managed job backend service"
-                    " (e.g. ObsessionDB)"
-                ),
-                run=_guarded(_list, "list", "Backfill list"),
-                takes_args=False,
-            ),
         ],
         options_schema=PluginConfig,
         extend_commands=[
@@ -861,7 +809,6 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 "flag_mapping": {
                     **PLAN_FLAG_MAP,
                     **PLAN_ID_FLAG_MAP,
-                    **SUBMIT_FLAG_MAP,
                 }
             },
         ],

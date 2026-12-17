@@ -209,8 +209,7 @@ def resolve_query_identity(client: Any, configured_cluster: str | None = None) -
     cluster = configured_cluster or getattr(client, "query_control_cluster", None)
     if not isinstance(cluster, str) or not cluster:
         raise cancellation_error(
-            "Cancellation requires a declared ClickHouse cluster "
-            "(clickhouse.cluster or the console transport cluster)."
+            "Cancellation requires a declared ClickHouse cluster (clickhouse.cluster)."
         )
     return _topology(_Control(client), cluster).identity
 

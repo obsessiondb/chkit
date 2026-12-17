@@ -22,10 +22,8 @@ from chkit.cli.user_config import (
     USER_CREDENTIALS_FILE,
     USER_PROFILE_CONFIG_FILE,
     get_user_config_dir,
-    get_user_credentials_path,
     get_user_profile_config_path,
 )
-from chkit.core import SYNTHESIZED_CONFIG_PATH
 from chkit.core.model import (
     ChxCheckConfig,
     ChxConfigEnv,
@@ -34,7 +32,6 @@ from chkit.core.model import (
     ChxUserConfig,
 )
 from chkit.plugins import ChxPlugin, ChxPluginManifest
-from chkit_plugin_obsessiondb.storage import load_selected_service
 
 # ---------- user_config ----------
 
@@ -60,7 +57,6 @@ def test_user_config_paths_compose_constants(
 ) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert get_user_profile_config_path() == tmp_path / "chkit" / USER_PROFILE_CONFIG_FILE
-    assert get_user_credentials_path() == tmp_path / "chkit" / USER_CREDENTIALS_FILE
 
 
 # ---------- config_merge: plugin_name_of ----------
@@ -275,7 +271,7 @@ def test_load_config_invalid_profile_fails(
         load_config(config_file)
 
 
-# ---------- load_config: profile synthesized from ObsessionDB credentials ----------
+# ---------- load_config: a leftover ObsessionDB login is no profile ----------
 
 
 def _write_credentials(xdg: Path) -> None:
@@ -284,15 +280,9 @@ def _write_credentials(xdg: Path) -> None:
     credentials.write_text('{"access_token": "fake-token"}', encoding="utf-8")
 
 
-def _plugin_names(plugins: list[object]) -> list[str | None]:
-    return [plugin_name_of(plugin) for plugin in plugins]
-
-
-def test_load_config_credentials_register_obsessiondb_under_the_project(
+def test_load_config_leftover_credentials_add_no_plugin_to_a_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """TS parity (readProfileLayer): no config.py but a login synthesizes a
-    profile with only obsessiondb(), layered under the project."""
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     _write_credentials(xdg)
@@ -301,10 +291,10 @@ def test_load_config_credentials_register_obsessiondb_under_the_project(
     resolved = load_config(config_file, ChxConfigEnv(command="status"))
 
     assert resolved.schema_ == ["./schema/**/*.py"]
-    assert _plugin_names(resolved.plugins) == ["obsessiondb"]
+    assert resolved.plugins == []
 
 
-def test_load_config_project_obsessiondb_wins_over_the_credentials_profile(
+def test_load_config_leftover_credentials_leave_the_project_plugins_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     xdg = tmp_path / "xdg"
@@ -319,7 +309,7 @@ def test_load_config_project_obsessiondb_wins_over_the_credentials_profile(
 
     resolved = load_config(config_file)
 
-    assert _plugin_names(resolved.plugins) == ["obsessiondb"]
+    assert [plugin_name_of(plugin) for plugin in resolved.plugins] == ["obsessiondb"]
     assert resolved.plugins[0] is sys.modules["chkit_user_config"].PROJECT_PLUGIN
 
 
@@ -332,7 +322,7 @@ def test_load_config_without_credentials_registers_no_plugin(
     assert load_config(config_file, ChxConfigEnv(command="status")).plugins == []
 
 
-def test_load_config_profile_file_takes_precedence_over_credentials(
+def test_load_config_reads_the_profile_file_next_to_leftover_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     xdg = tmp_path / "xdg"
@@ -355,13 +345,15 @@ def test_load_config_without_project_runs_query_from_the_profile(
 ) -> None:
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    _write_credentials(xdg)
+    _write_profile(xdg, 'config = {"clickhouse": {"url": "http://profile:8123"}}\n')
     monkeypatch.chdir(tmp_path)
 
     resolved = load_config(None, ChxConfigEnv(command="query"))
 
     assert resolved.schema_ == []
-    assert _plugin_names(resolved.plugins) == ["obsessiondb"]
+    assert resolved.plugins == []
+    assert resolved.clickhouse is not None
+    assert resolved.clickhouse.url == "http://profile:8123"
 
 
 @pytest.mark.parametrize(
@@ -373,7 +365,7 @@ def test_load_config_without_project_blocks_project_only_commands(
 ) -> None:
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    _write_credentials(xdg)
+    _write_profile(xdg, "config = {}\n")
     monkeypatch.chdir(tmp_path)
 
     with pytest.raises(
@@ -387,7 +379,7 @@ def test_cli_project_only_command_without_project_reports_the_ts_error_code(
 ) -> None:
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    _write_credentials(xdg)
+    _write_profile(xdg, "config = {}\n")
     monkeypatch.chdir(tmp_path)
     _reset_for_testing()
 
@@ -398,26 +390,32 @@ def test_cli_project_only_command_without_project_reports_the_ts_error_code(
     assert json.loads(result.stdout)["error"]["code"] == "project_config_required"
 
 
+@pytest.mark.parametrize("leftover_login", [False, True], ids=["nothing", "credentials"])
 def test_load_config_without_project_or_profile_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    leftover_login: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    if leftover_login:
+        _write_credentials(xdg)
     monkeypatch.chdir(tmp_path)
 
     default_path = os.path.join(os.getcwd(), "clickhouse.config.py")
+    profile_path = xdg / "chkit" / USER_PROFILE_CONFIG_FILE
     with pytest.raises(FileNotFoundError) as query_error:
         load_config(None, ChxConfigEnv(command="query"))
     assert str(query_error.value) == (
-        f"No project config found at {default_path}, and no ObsessionDB profile is available.\n"
-        "Run 'chkit obsessiondb login' to query ObsessionDB from any directory, "
-        "or run 'chkit init' in a project."
+        f"No project config found at {default_path}, "
+        f"and no profile config at {profile_path}.\n"
+        "Run 'chkit init' in a project, or create the profile config with a "
+        "clickhouse block to query from any directory."
     )
     with pytest.raises(FileNotFoundError) as plugin_error:
         load_config(None, ChxConfigEnv(command="plugin"))
     assert str(plugin_error.value) == (
         f"Config not found at {default_path}.\n"
-        "Either run 'chkit init' in your project, or run "
-        "'chkit obsessiondb login' to use chkit from any directory."
+        f"Run 'chkit init' in your project, or create the profile config {profile_path} "
+        "to use chkit from any directory."
     )
 
 
@@ -426,7 +424,7 @@ def test_load_config_explicit_missing_path_does_not_fall_back(
 ) -> None:
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    _write_credentials(xdg)
+    _write_profile(xdg, "config = {}\n")
 
     missing = tmp_path / "missing.config.py"
     with pytest.raises(FileNotFoundError) as error:
@@ -439,7 +437,8 @@ def test_cli_missing_config_reports_the_absolute_path_like_ts(
 ) -> None:
     """TS resolves the config path against the working directory (Node
     ``path.resolve``: ``..`` collapsed, symlinks kept) before naming it."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     (tmp_path / "proj").mkdir()
     monkeypatch.chdir(tmp_path / "proj")
     cwd = os.getcwd()
@@ -456,8 +455,8 @@ def test_cli_missing_config_reports_the_absolute_path_like_ts(
         "code": "error",
         "message": (
             f"Config not found at {cwd}/clickhouse.config.py.\n"
-            "Either run 'chkit init' in your project, or run "
-            "'chkit obsessiondb login' to use chkit from any directory."
+            "Run 'chkit init' in your project, or create the profile config "
+            f"{xdg / 'chkit' / USER_PROFILE_CONFIG_FILE} to use chkit from any directory."
         ),
     }
 
@@ -474,22 +473,18 @@ def test_load_config_collapses_a_double_leading_slash_like_ts(
     assert str(error.value) == f"Config not found at {tmp_path}/missing.config.py."
 
 
-def test_cli_plugin_obsessiondb_runs_without_project_or_credentials(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("args", [["plugin"], ["plugin", "obsessiondb"]])
+def test_cli_plugin_needs_a_config_also_for_obsessiondb(
+    args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """TS allowsConfiglessObsessionDBBootstrap: `plugin obsessiondb` (and the
-    `obsessiondb` shortcut) synthesize the profile so `login` can run."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.chdir(tmp_path)
 
-    listed = CliRunner().invoke(app, ["plugin", "obsessiondb"])
-    assert listed.exit_code == 0, listed.output
-    assert 'Plugin commands for "obsessiondb":' in listed.stdout
+    result = CliRunner().invoke(app, args)
 
-    # Plain `chkit plugin` does not synthesize it, as in TS.
-    listed_all = CliRunner().invoke(app, ["plugin"])
-    assert listed_all.exit_code == 1
-    assert listed_all.stderr.startswith(
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith(
         f"Config not found at {os.path.join(os.getcwd(), 'clickhouse.config.py')}.\n"
     )
 
@@ -497,23 +492,14 @@ def test_cli_plugin_obsessiondb_runs_without_project_or_credentials(
 def test_loaded_config_path_reports_the_source_like_ts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """TS LoadedConfig.path: project, else profile file, else the synthesized
-    path, so the profile's selected service lives in the user config dir."""
+    """TS LoadedConfig.path: the project config, else the profile file."""
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    _write_credentials(xdg)
-    (xdg / "chkit" / "obsessiondb.json").write_text(
-        '{"service_slug": "svc", "service_name": "svc"}', encoding="utf-8"
-    )
     monkeypatch.chdir(tmp_path)
 
-    assert loaded_config_path() == SYNTHESIZED_CONFIG_PATH
-    selected = load_selected_service(loaded_config_path())
-    assert selected is not None
-    assert selected.service_slug == "svc"
     assert loaded_config_path(Path("other.config.py")) == "other.config.py"
 
-    (xdg / "chkit" / USER_PROFILE_CONFIG_FILE).write_text("config = {}\n", encoding="utf-8")
+    _write_profile(xdg, "config = {}\n")
     assert loaded_config_path() == str(xdg / "chkit" / USER_PROFILE_CONFIG_FILE)
 
     (tmp_path / "clickhouse.config.py").write_text("config = {}\n", encoding="utf-8")

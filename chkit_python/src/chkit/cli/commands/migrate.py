@@ -36,7 +36,6 @@ import typer
 from typer.exceptions import TyperException
 
 from chkit.cli.command_target import (
-    ServiceOption,
     assert_index_granularity_matches_server,
     exit_no_target,
     open_client,
@@ -341,7 +340,6 @@ def run(  # noqa: PLR0917
     # rebuild run the on_schema_loaded hooks that act on them (as in TS).
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
-    service: ServiceOption = None,
 ) -> None:
     # As in TS, every hook gets the flags that were passed, keyed by long name.
     hook_flags = passed_flags(
@@ -361,7 +359,6 @@ def run(  # noqa: PLR0917
             "--json": output_json,
             "--force-shared-engines": force_shared_engines,
             "--no-shared-engines": no_shared_engines,
-            "--service": service,
         }
     )
     try:
@@ -378,7 +375,6 @@ def run(  # noqa: PLR0917
             cancel_lock_queries=cancel_lock_queries,
             setting=setting,
             output_json=output_json,
-            service=service,
             hook_flags=hook_flags,
         )
     except (typer.Exit, typer.Abort, TyperException):
@@ -408,7 +404,6 @@ def _run(
     cancel_lock_queries: bool,
     setting: list[str] | None,
     output_json: bool,
-    service: str | None,
     hook_flags: dict[str, Any],
 ) -> None:
     # Usage errors surface before any connection is made.
@@ -445,7 +440,6 @@ def _run(
         command="migrate",
         config_path=str(config_path or "clickhouse.config.py"),
         json_mode=output_json,
-        service=service,
         flags=hook_flags,
     )
     if executor is None and config.clickhouse is None:

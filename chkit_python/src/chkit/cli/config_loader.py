@@ -9,11 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from chkit.cli.config_merge import merge_user_config
-from chkit.cli.user_config import (
-    get_user_credentials_path,
-    get_user_profile_config_path,
-)
-from chkit.core import SYNTHESIZED_CONFIG_PATH
+from chkit.cli.user_config import get_user_profile_config_path
 from chkit.core.model import (
     ChxConfigEnv,
     ChxResolvedConfig,
@@ -72,25 +68,15 @@ def _to_user_config(raw_config: Any) -> ChxUserConfig:
     )
 
 
-def _read_profile_layer(
-    env: ChxConfigEnv | None, *, allow_synthesized: bool
-) -> ChxUserConfig | None:
-    """Port of TS ``readProfileLayer``: the profile config, else a profile that
-    registers only ``obsessiondb()`` when ObsessionDB credentials exist (or when
-    ``allow_synthesized``, for ``obsessiondb`` / ``plugin obsessiondb``)."""
+def _read_profile_config(env: ChxConfigEnv | None) -> ChxUserConfig | None:
+    """Port of TS ``readProfileConfig``: the profile config, when it exists."""
     profile_path = get_user_profile_config_path()
-    if profile_path.exists():
-        profile_raw = _read_raw_config(profile_path, env, "chkit_profile_config")
-        return _to_user_config(profile_raw)
-    if get_user_credentials_path().exists() or allow_synthesized:
-        # Imported here: the plugin imports chkit.cli modules.
-        from chkit_plugin_obsessiondb import obsessiondb  # noqa: PLC0415
-
-        return ChxUserConfig.model_validate({"schema": [], "plugins": [obsessiondb()]})
-    return None
+    if not profile_path.exists():
+        return None
+    return _to_user_config(_read_raw_config(profile_path, env, "chkit_profile_config"))
 
 
-def _resolve_like_node(path: Path) -> str:
+def resolve_like_node(path: Path) -> str:
     """The path TS names in its config errors: Node ``path.resolve`` makes it
     absolute against the working directory and collapses ``.`` and ``..``
     lexically, keeping symlinks (unlike :meth:`Path.resolve`)."""
@@ -105,7 +91,6 @@ def load_config(
     config_path: Path | None = None,
     env: ChxConfigEnv | None = None,
     *,
-    allow_synthesized_profile: bool = False,
     allow_profile_only: bool = False,
 ) -> ChxResolvedConfig:
     """Resolve a ``ChxResolvedConfig`` from a config file.
@@ -119,8 +104,7 @@ def load_config(
     As in TS, a user profile config (``<user config dir>/config.py``, same
     export) is layered under the project config when it exists: project values
     win, see :func:`merge_user_config`. ``schema`` is optional, as in TS, so a
-    profile may leave it out. Without ``config.py``, ObsessionDB credentials
-    stand in for a profile that registers ``obsessiondb()``.
+    profile may leave it out.
 
     Without a project config (and no explicit ``config_path``) the profile is
     used alone, except for :data:`PROJECT_ONLY_COMMANDS` (``env.command``)
@@ -129,31 +113,32 @@ def load_config(
     path = config_path if config_path is not None else Path(DEFAULT_CONFIG_FILE)
     if path.exists():
         user_config = _to_user_config(_read_raw_config(path, env, "chkit_user_config"))
-        profile = _read_profile_layer(env, allow_synthesized=allow_synthesized_profile)
+        profile = _read_profile_config(env)
         if profile is not None:
             user_config = merge_user_config(profile, user_config)
         return resolve_config(user_config)
 
-    shown_path = _resolve_like_node(path)
+    shown_path = resolve_like_node(path)
     if config_path is not None:
         msg = f"Config not found at {shown_path}."
         raise ConfigNotFoundError(msg)
 
     command = env.command if env is not None else None
-    profile = _read_profile_layer(env, allow_synthesized=allow_synthesized_profile)
+    profile = _read_profile_config(env)
     if profile is None:
+        profile_path = resolve_like_node(get_user_profile_config_path())
         if command == "query":
             msg = (
                 f"No project config found at {shown_path}, "
-                "and no ObsessionDB profile is available.\n"
-                "Run 'chkit obsessiondb login' to query ObsessionDB from any directory, "
-                "or run 'chkit init' in a project."
+                f"and no profile config at {profile_path}.\n"
+                "Run 'chkit init' in a project, or create the profile config with a "
+                "clickhouse block to query from any directory."
             )
         else:
             msg = (
                 f"Config not found at {shown_path}.\n"
-                "Either run 'chkit init' in your project, or run "
-                "'chkit obsessiondb login' to use chkit from any directory."
+                "Run 'chkit init' in your project, or create the profile config "
+                f"{profile_path} to use chkit from any directory."
             )
         raise ConfigNotFoundError(msg)
     if command in PROJECT_ONLY_COMMANDS and not allow_profile_only:
@@ -168,11 +153,8 @@ def load_config(
 
 def loaded_config_path(config_path: Path | None = None) -> str:
     """The path TS ``LoadedConfig.path`` reports for :func:`load_config`: the
-    project config, else the profile ``config.py``, else
-    ``SYNTHESIZED_CONFIG_PATH``. The ObsessionDB plugin keeps the selected
-    service of the last two in the user config dir, as in TS."""
+    project config, else the profile ``config.py``."""
     path = config_path if config_path is not None else Path(DEFAULT_CONFIG_FILE)
     if config_path is not None or path.exists():
         return str(path)
-    profile_path = get_user_profile_config_path()
-    return str(profile_path) if profile_path.exists() else SYNTHESIZED_CONFIG_PATH
+    return str(get_user_profile_config_path())

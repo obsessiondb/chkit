@@ -14,7 +14,6 @@ from chkit.clickhouse.client import _safe_round_ms
 from chkit.core.jsnum import js_math_round, js_to_fixed
 from chkit_plugin_backfill.chunking import planner
 from chkit_plugin_backfill.logging_utils import format_bytes
-from chkit_plugin_obsessiondb.remote_executor import _elapsed_ms
 
 
 @pytest.mark.parametrize(
@@ -33,14 +32,11 @@ from chkit_plugin_obsessiondb.remote_executor import _elapsed_ms
 )
 def test_elapsed_ms_rounds_ties_up_like_js(elapsed: object, expected: int) -> None:
     assert _safe_round_ms(elapsed) == expected
-    assert _elapsed_ms(elapsed) == expected
 
 
 def test_elapsed_ms_keeps_none_for_unparseable_values() -> None:
     assert _safe_round_ms("abc") is None
     assert _safe_round_ms(None) is None
-    assert _elapsed_ms("abc") is None
-    assert _elapsed_ms(None) is None
 
 
 @pytest.mark.parametrize(
@@ -115,7 +111,6 @@ def test_js_to_fixed_prints_small_results_positionally(value: float, expected: s
 
 def test_elapsed_ms_rounds_negative_ties_toward_positive_infinity() -> None:
     assert _safe_round_ms("-0.0025") == -2
-    assert _elapsed_ms("-0.0025") == -2
 
 
 @pytest.mark.parametrize(

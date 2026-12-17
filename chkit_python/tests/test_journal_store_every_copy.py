@@ -102,7 +102,6 @@ _UUID_B = "6f1c2a9e-0b7d-4f3e-9a51-3c8d2e7b4a10"
 
 
 def _copy(replica: str) -> dict[str, Any]:
-    # As the Workbench API returns it: every cell a string.
     return {
         "replica": replica,
         "members": json.dumps([replica]),

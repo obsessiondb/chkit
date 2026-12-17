@@ -62,7 +62,7 @@ from chkit.clickhouse.replicas import (
 )
 from chkit.core.identifier import quote_identifier
 from chkit.core.on_cluster import on_cluster_clause
-from chkit.core.sql_lexer import js_regex, js_trim
+from chkit.core.sql_lexer import js_trim
 
 _T = TypeVar("_T")
 
@@ -224,11 +224,7 @@ def every_copy_read(
 
 
 def _decode_members(value: Any) -> list[str] | None:
-    """A JSON array of non-empty strings, or None when it is anything else.
-
-    The replica set comes as JSON text: the Workbench API returns every cell
-    as a string.
-    """
+    """A JSON array of non-empty strings, or None when it is anything else."""
     if not isinstance(value, str):
         return None
     try:
@@ -272,17 +268,6 @@ def _row_version(applied_at: str) -> datetime:
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(UTC).replace(tzinfo=None)
     return parsed.replace(microsecond=parsed.microsecond // 1000 * 1000)
-
-
-def _parse_bool(value: Any) -> bool:
-    """Normalize a ClickHouse Bool / 0|1 / "true"|"false" / true|false to Python bool."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return value == 1
-    if isinstance(value, str):
-        return value.lower() in {"1", "true"}
-    return False
 
 
 def _parse_json_list(value: Any) -> list[Any]:
@@ -364,27 +349,18 @@ def _fingerprints_array_literal(operations: list[OperationState]) -> str:
     return f"[{','.join(quoted)}]"
 
 
-# ClickHouse errors by code, name and message. clickhouse-connect gives the code
-# and the name in the message; the ObsessionDB console API only the message.
-# Same as TS ``isClickHouseError``.
-_UNKNOWN_TABLE = (
-    60,
-    "UNKNOWN_TABLE",
-    re.compile(js_regex(r"Unknown table expression identifier|Table \S+ does not exist")),
-)
-_UNKNOWN_IDENTIFIER = (
-    47,
-    "UNKNOWN_IDENTIFIER",
-    re.compile(r"Unknown expression identifier|Missing columns"),
-)
-_READONLY = (164, "READONLY", re.compile(r"in readonly mode"))
-_ACCESS_DENIED = (497, "ACCESS_DENIED", re.compile(r"Not enough privileges"))
+# ClickHouse errors by code and name: clickhouse-connect gives both in the
+# message. Same as TS ``isClickHouseError``.
+_UNKNOWN_TABLE = (60, "UNKNOWN_TABLE")
+_UNKNOWN_IDENTIFIER = (47, "UNKNOWN_IDENTIFIER")
+_READONLY = (164, "READONLY")
+_ACCESS_DENIED = (497, "ACCESS_DENIED")
 
 
-def _is_clickhouse_error(error: BaseException, kind: tuple[int, str, re.Pattern[str]]) -> bool:
-    code, name, message = kind
+def _is_clickhouse_error(error: BaseException, kind: tuple[int, str]) -> bool:
+    code, name = kind
     text = str(error)
-    return f"Code: {code}." in text or name in text or message.search(text) is not None
+    return f"Code: {code}." in text or name in text
 
 
 def _fingerprint_column_warning(table: str, error: BaseException) -> str:
@@ -1084,7 +1060,7 @@ class JournalStore:
             applied_at=str(row["applied_at"]),
             checksum=str(row["checksum"]),
             chkit_version=str(row["chkit_version"]),
-            migration_completed=_parse_bool(row.get("migration_completed")),
+            migration_completed=row.get("migration_completed") is True,
             operations=_parse_operations(
                 row.get("operations"), row.get(_FINGERPRINTS_COLUMN)
             ),

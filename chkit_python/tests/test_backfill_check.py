@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import json
 from pathlib import Path
 
 from chkit.core.model import (
@@ -10,26 +10,17 @@ from chkit.core.model import (
     ChxResolvedConfig,
     ChxResolvedSafetyConfig,
 )
-from chkit.plugins import ChxPlugin, ChxPluginManifest
+from chkit.plugins import ChxCheckFinding
 from chkit_plugin_backfill.check import evaluate_backfill_check
 from chkit_plugin_backfill.state import (
     backfill_paths,
     compute_backfill_state_dir,
-    confirm_backfill_submission,
-    list_remote_submissions,
-    read_submission,
-    record_backfill_submission,
     write_json,
 )
-from chkit_plugin_backfill.types import (
-    BackfillRunState,
-    BackfillRunStatus,
-    BackfillSubmissionState,
-)
+from chkit_plugin_backfill.types import BackfillRunState, BackfillRunStatus
 
 PLAN_ID = "0123456789abcdef"
 TARGET = "app.events"
-OBSESSIONDB_PLUGIN = ChxPlugin(manifest=ChxPluginManifest(name="obsessiondb", api_version=1))
 
 
 def test_fails_on_a_saved_plan_with_no_local_run(tmp_path: Path) -> None:
@@ -51,37 +42,11 @@ def test_fails_on_a_saved_plan_with_no_local_run(tmp_path: Path) -> None:
     }
 
 
-def test_leaves_a_plan_submitted_to_a_managed_job_backend_to_the_obsessiondb_plugin(
+def test_warns_about_a_plan_submitted_to_the_console_and_never_confirmed_without_failing(
     tmp_path: Path,
 ) -> None:
-    config, config_path, _state_dir = _setup_plan(tmp_path)
-    record_backfill_submission(
-        plan_id=PLAN_ID, target=TARGET, job_id="job-123", config_path=config_path, config=config
-    )
-
-    result = evaluate_backfill_check(
-        config_path=config_path,
-        config=_with_obsessiondb(config),
-        fail_check_on_required_pending_backfill=True,
-    )
-
-    assert result.ok is True
-    assert result.metadata == {
-        "requiredCount": 0,
-        "activeRuns": 0,
-        "failedRuns": 0,
-        "submittedCount": 1,
-    }
-    assert result.findings == []
-
-
-def test_fails_on_a_submitted_plan_when_no_obsessiondb_plugin_verifies_its_job(
-    tmp_path: Path,
-) -> None:
-    config, config_path, _state_dir = _setup_plan(tmp_path)
-    record_backfill_submission(
-        plan_id=PLAN_ID, target=TARGET, job_id="job-123", config_path=config_path, config=config
-    )
+    config, config_path, state_dir = _setup_plan(tmp_path)
+    _write_submission(state_dir)
 
     strict = evaluate_backfill_check(
         config_path=config_path,
@@ -94,13 +59,22 @@ def test_fails_on_a_submitted_plan_when_no_obsessiondb_plugin_verifies_its_job(
         fail_check_on_required_pending_backfill=False,
     )
 
-    assert strict.ok is False
-    [finding] = strict.findings
-    assert (finding.code, finding.severity, finding.metadata) == (
-        "backfill_submitted_unverified",
-        "error",
-        {"unconfirmedCount": 1},
-    )
+    assert strict.ok is True
+    assert strict.findings == [
+        ChxCheckFinding(
+            code="backfill_submitted_unverified",
+            message=(
+                "Backfill plans submitted to the ObsessionDB console and never confirmed: "
+                f"1 ({PLAN_ID}). "
+                "The console is gone, so chkit cannot tell whether their jobs finished. "
+                'For a job that finished, set "status": "completed" in its marker under '
+                f"{state_dir / 'submissions'}; "
+                "otherwise run the plan with chkit plugin backfill run --plan-id <id>."
+            ),
+            severity="warn",
+            metadata={"unconfirmedCount": 1},
+        )
+    ]
     assert strict.metadata == {
         "requiredCount": 0,
         "activeRuns": 0,
@@ -114,20 +88,31 @@ def test_fails_on_a_submitted_plan_when_no_obsessiondb_plugin_verifies_its_job(
     ]
 
 
-def test_passes_a_confirmed_submitted_plan_without_the_obsessiondb_plugin(
-    tmp_path: Path,
-) -> None:
+def test_names_every_unconfirmed_plan_in_plan_id_order(tmp_path: Path) -> None:
     config, config_path, state_dir = _setup_plan(tmp_path)
-    write_json(
-        backfill_paths(state_dir, PLAN_ID).submission_path,
-        BackfillSubmissionState(
-            plan_id=PLAN_ID,
-            target=TARGET,
-            job_id="job-123",
-            submitted_at="2026-01-01T00:00:00.000Z",
-            status="completed",
-            confirmed_at="2026-01-01T01:00:00.000Z",
-        ),
+    other = "00000000000000aa"
+    write_json(backfill_paths(state_dir, other).plan_path, {})
+    _write_submission(state_dir)
+    _write_submission(state_dir, plan_id=other)
+
+    result = evaluate_backfill_check(
+        config_path=config_path,
+        config=config,
+        fail_check_on_required_pending_backfill=True,
+    )
+
+    [finding] = result.findings
+    assert finding.message.startswith(
+        "Backfill plans submitted to the ObsessionDB console and never confirmed: "
+        f"2 ({other}, {PLAN_ID}). "
+    )
+    assert finding.metadata == {"unconfirmedCount": 2}
+
+
+def test_passes_a_confirmed_submitted_plan(tmp_path: Path) -> None:
+    config, config_path, state_dir = _setup_plan(tmp_path)
+    _write_submission(
+        state_dir, status="completed", confirmedAt="2026-01-01T01:00:00.000Z"
     )
 
     result = evaluate_backfill_check(
@@ -151,18 +136,19 @@ def test_still_fails_on_an_unsubmitted_plan_next_to_a_submitted_one(
 ) -> None:
     config, config_path, state_dir = _setup_plan(tmp_path)
     write_json(backfill_paths(state_dir, "fedcba9876543210").plan_path, {})
-    record_backfill_submission(
-        plan_id=PLAN_ID, target=TARGET, job_id="job-123", config_path=config_path, config=config
-    )
+    _write_submission(state_dir)
 
     result = evaluate_backfill_check(
         config_path=config_path,
-        config=_with_obsessiondb(config),
+        config=config,
         fail_check_on_required_pending_backfill=True,
     )
 
     assert result.ok is False
-    assert [finding.code for finding in result.findings] == ["backfill_required_pending"]
+    assert [(f.code, f.severity) for f in result.findings] == [
+        ("backfill_required_pending", "error"),
+        ("backfill_submitted_unverified", "warn"),
+    ]
     assert result.metadata is not None
     assert result.metadata["requiredCount"] == 1
     assert result.metadata["submittedCount"] == 1
@@ -172,9 +158,7 @@ def test_judges_a_submitted_plan_by_its_local_run_once_one_exists(
     tmp_path: Path,
 ) -> None:
     config, config_path, state_dir = _setup_plan(tmp_path)
-    record_backfill_submission(
-        plan_id=PLAN_ID, target=TARGET, job_id="job-123", config_path=config_path, config=config
-    )
+    _write_submission(state_dir)
     _write_run(state_dir, "failed")
 
     failed = evaluate_backfill_check(
@@ -206,113 +190,35 @@ def test_judges_a_submitted_plan_by_its_local_run_once_one_exists(
     }
 
 
-def test_record_backfill_submission_writes_the_job_id_in_a_custom_state_dir(
-    tmp_path: Path,
-) -> None:
-    config, config_path, _state_dir = _setup_plan(tmp_path, "./backfill-state")
-
-    submission_path = record_backfill_submission(
-        plan_id=PLAN_ID,
-        target=TARGET,
-        job_id="job-123",
-        config_path=config_path,
-        config=config,
-        state_dir="./backfill-state",
-    )
-
-    state_dir = compute_backfill_state_dir(config, config_path, "./backfill-state")
-    assert submission_path == str(state_dir / "submissions" / f"{PLAN_ID}.json")
-    submission = read_submission(submission_path)
-    assert submission is not None
-    assert (submission.plan_id, submission.target, submission.job_id) == (
-        PLAN_ID,
-        TARGET,
-        "job-123",
-    )
-    datetime.fromisoformat(submission.submitted_at)
+def test_reads_the_marker_from_a_custom_state_dir(tmp_path: Path) -> None:
+    config, config_path, state_dir = _setup_plan(tmp_path, "./backfill-state")
+    _write_submission(state_dir)
 
     result = evaluate_backfill_check(
         config_path=config_path,
-        config=_with_obsessiondb(config),
+        config=config,
         state_dir="./backfill-state",
         fail_check_on_required_pending_backfill=True,
     )
+
     assert result.ok is True
+    assert result.metadata is not None
+    assert result.metadata["submittedCount"] == 1
+    [finding] = result.findings
+    assert f"in its marker under {tmp_path / 'backfill-state' / 'submissions'}; " in finding.message
 
 
-def test_submission_file_uses_the_ts_layout(tmp_path: Path) -> None:
-    config, config_path, _state_dir = _setup_plan(tmp_path)
-
-    submission_path = record_backfill_submission(
-        plan_id=PLAN_ID, target=TARGET, job_id="job-123", config_path=config_path, config=config
-    )
-
-    text = Path(submission_path).read_text(encoding="utf-8")
-    assert text.startswith('{\n  "planId": "0123456789abcdef",\n  "target": "app.events",\n')
-    assert '\n  "jobId": "job-123",\n  "submittedAt": "' in text
-    assert text.endswith('"\n}\n')
-
-
-def test_list_remote_submissions_lists_submitted_plans_without_a_local_run(
-    tmp_path: Path,
-) -> None:
-    config, config_path, state_dir = _setup_plan(tmp_path)
-    ran_locally = "fedcba9876543210"
-    write_json(backfill_paths(state_dir, ran_locally).plan_path, {})
-    write_json(backfill_paths(state_dir, "1111111111111111").plan_path, {})
-    record_backfill_submission(
-        plan_id=PLAN_ID, target=TARGET, job_id="job-123", config_path=config_path, config=config
-    )
-    record_backfill_submission(
-        plan_id=ran_locally, target=TARGET, job_id="job-456", config_path=config_path, config=config
-    )
-    write_json(
-        backfill_paths(state_dir, ran_locally).run_path,
-        BackfillRunState(
-            plan_id=ran_locally,
-            target=TARGET,
-            status="completed",
-            started_at="2026-01-01T00:00:00.000Z",
-            updated_at="2026-01-01T00:00:00.000Z",
-        ),
-    )
-
-    [entry] = list_remote_submissions(config_path=config_path, config=config)
-
-    assert entry.submission_path == backfill_paths(state_dir, PLAN_ID).submission_path
-    assert (entry.submission.plan_id, entry.submission.job_id) == (PLAN_ID, "job-123")
-
-
-def test_list_remote_submissions_returns_nothing_without_saved_plans(
-    tmp_path: Path,
-) -> None:
-    config, _config_path, _state_dir = _setup_plan(tmp_path)
-
-    assert list_remote_submissions(config_path=tmp_path / "other" / "c.py", config=config) == []
-
-
-def test_confirm_backfill_submission_marks_the_submission_completed_on_disk(
-    tmp_path: Path,
-) -> None:
-    _config, _config_path, state_dir = _setup_plan(tmp_path)
-    submission_path = backfill_paths(state_dir, PLAN_ID).submission_path
-    submission = BackfillSubmissionState(
-        plan_id=PLAN_ID,
-        target=TARGET,
-        job_id="job-123",
-        submitted_at="2026-01-01T00:00:00.000Z",
-    )
-    write_json(submission_path, submission)
-
-    confirmed = confirm_backfill_submission(
-        submission_path=submission_path, submission=submission
-    )
-
-    assert confirmed.status == "completed"
-    assert confirmed.job_id == "job-123"
-    assert read_submission(submission_path) == confirmed
-    assert confirmed.confirmed_at is not None
-    datetime.fromisoformat(confirmed.confirmed_at)
+def _write_submission(state_dir: Path, *, plan_id: str = PLAN_ID, **confirmed: str) -> None:
+    path = Path(backfill_paths(state_dir, plan_id).submission_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    marker = {
+        "planId": plan_id,
+        "target": TARGET,
+        "jobId": "job-123",
+        "submittedAt": "2026-01-01T00:00:00.000Z",
+        **confirmed,
+    }
+    path.write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
 
 
 def _setup_plan(
@@ -332,10 +238,6 @@ def _setup_plan(
     state_dir = compute_backfill_state_dir(config, config_path, state_dir_option)
     write_json(backfill_paths(state_dir, PLAN_ID).plan_path, {})
     return config, config_path, state_dir
-
-
-def _with_obsessiondb(config: ChxResolvedConfig) -> ChxResolvedConfig:
-    return config.model_copy(update={"plugins": [OBSESSIONDB_PLUGIN]})
 
 
 def _write_run(state_dir: Path, status: BackfillRunStatus) -> None:

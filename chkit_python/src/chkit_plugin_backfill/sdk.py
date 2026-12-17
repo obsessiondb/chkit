@@ -1,7 +1,6 @@
 """Programmatic SDK surface — port of ``packages/plugin-backfill/src/sdk.ts``.
 
-Everything the ObsessionDB plugin's managed-submit path (and third-party
-tooling) needs, re-exported from one module.
+Everything third-party tooling needs, re-exported from one module.
 """
 
 from __future__ import annotations
@@ -46,26 +45,16 @@ from chkit_plugin_backfill.logging_utils import (
 )
 from chkit_plugin_backfill.options import (
     PlanOptions,
-    SubmitOptions,
     parse_byte_size,
 )
 from chkit_plugin_backfill.planner import (
     BuildBackfillPlanOutput,
     build_backfill_plan,
 )
-from chkit_plugin_backfill.state import (
-    PlanSubmission,
-    RemoteSubmission,
-    confirm_backfill_submission,
-    list_remote_submissions,
-    read_plan_submission,
-    record_backfill_submission,
-)
 from chkit_plugin_backfill.types import (
     BackfillChunkState,
     BackfillPlanState,
     BackfillProgress,
-    BackfillSubmissionState,
 )
 
 __all__ = [
@@ -77,7 +66,6 @@ __all__ = [
     "BackfillPlanState",
     "BackfillProgress",
     "BackfillResult",
-    "BackfillSubmissionState",
     "BuildBackfillPlanOutput",
     "Chunk",
     "ChunkDerivationStep",
@@ -89,16 +77,12 @@ __all__ = [
     "Partition",
     "PartitionDiagnostics",
     "PlanOptions",
-    "PlanSubmission",
-    "RemoteSubmission",
     "SortKey",
-    "SubmitOptions",
     "analyze_and_chunk",
     "analyze_table",
     "build_backfill_plan",
     "build_chunk_execution_sql",
     "build_where_clause_from_chunk",
-    "confirm_backfill_submission",
     "decode_chunk_plan_from_persistence",
     "delivery_override_warning",
     "encode_chunk_plan_for_persistence",
@@ -107,10 +91,7 @@ __all__ = [
     "generate_idempotency_token",
     "get_backfill_logger",
     "inject_sort_key_filter",
-    "list_remote_submissions",
     "parse_byte_size",
-    "read_plan_submission",
-    "record_backfill_submission",
     "rewrite_select_columns",
     "sync_progress",
 ]

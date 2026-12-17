@@ -63,7 +63,6 @@ NO_PLUGINS_MESSAGE = "No plugins configured. Add entries to config.plugins first
 # ``WELL_KNOWN_PLUGIN_COMMANDS`` (#776).
 _WELL_KNOWN_PLUGIN_COMMANDS: dict[str, str] = {
     "codegen": "Codegen",
-    "obsessiondb": "ObsessionDB",
 }
 
 class UnknownPluginError(LookupError):
@@ -184,7 +183,7 @@ def _extended_flag_defs(
     runtime: Any, plugin_name: str
 ) -> list[dict[str, Any]]:
     """Flags other plugins register against this command (TS ``extendCommands``,
-    e.g. obsessiondb adding --local/--job-id to the backfill commands)."""
+    e.g. obsessiondb adding --local to the backfill commands)."""
     extended: list[dict[str, Any]] = []
     for entry in runtime.plugins:
         for extension in entry.plugin.extend_commands or []:
@@ -276,7 +275,7 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
     """Load config + plugins, parse forwarded flags, run one plugin command.
 
     Shared by ``chkit plugin <name> <cmd>`` and the top-level shortcuts
-    (``chkit codegen``, ``chkit obsessiondb ...``), mirroring the TS CLI.
+    (``chkit codegen``), mirroring the TS CLI.
     As there, a flag error ends the command before any hook; then on_init
     runs, then on_config_loaded on a shortcut, then the command (with its
     on_before_plugin_command and get_context hooks). The CLI group runs
@@ -291,13 +290,7 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
     value) only from the shortcuts, which parse it with the command's flags;
     ``chkit plugin`` strips it first. A flag not given has no key.
     """
-    # As in TS, `obsessiondb` / `plugin obsessiondb` may load the ObsessionDB
-    # profile without a project config or credentials (to run `login`).
-    config = load_config(
-        config_path,
-        ChxConfigEnv(command=invoking_command),
-        allow_synthesized_profile=plugin_name == "obsessiondb",
-    )
+    config = load_config(config_path, ChxConfigEnv(command=invoking_command))
     plugins = [p for p in config.plugins if isinstance(p, ChxPlugin)]
     is_forwarder = invoking_command == "plugin"
     runtime = load_plugin_runtime(
@@ -559,11 +552,7 @@ def run(
     ] = False,
 ) -> None:
     if plugin_name is None or command_name is None:
-        config = load_config(
-            config_path,
-            ChxConfigEnv(command="plugin"),
-            allow_synthesized_profile=plugin_name == "obsessiondb",
-        )
+        config = load_config(config_path, ChxConfigEnv(command="plugin"))
         runtime = load_plugin_runtime(
             _with_builtin_pull(
                 [p for p in config.plugins if isinstance(p, ChxPlugin)], plugin_name

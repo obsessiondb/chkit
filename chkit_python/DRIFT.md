@@ -13,14 +13,10 @@ decide "leave it" vs "revisit." Don't delete entries — strike them with
 ## Conventions established (load-bearing — change before more code depends on them)
 
 ### Plugin obsessiondb package name
-- **Where:** `src/chkit/cli/commands/init.py` (`OBSESSIONDB_PLUGIN_MODULE = "chkit_plugin_obsessiondb"`).
-- **Decision:** The Python port of `@chkit/plugin-obsessiondb` will be a top-level
-  package `chkit_plugin_obsessiondb` (PyPI dist `chkit-plugin-obsessiondb`), with
-  a top-level callable `run_onboarding(*, config_path, connect, email, code, org_name)`.
-- **Alternative considered:** namespaced under `chkit.plugins.obsessiondb`, or a class
-  with methods. Chose top-level for parity with `@chkit/plugin-obsessiondb` (npm scoped name),
-  and free function for simplicity (TS exports a free `runOnboarding`).
-- **Status:** Open for revision. Any change here means rewriting `init.py`'s dispatch.
+- **Decision:** The Python port of `@chkit/plugin-obsessiondb` is the top-level
+  package `chkit_plugin_obsessiondb`.
+- **Alternative considered:** namespaced under `chkit.plugins.obsessiondb`. Chose
+  top-level for parity with `@chkit/plugin-obsessiondb` (npm scoped name).
 
 ### --auto-deps: not portable by Python convention
 - **TS:** `init` runs `npm install` if `@chkit/core` can't be resolved.
@@ -37,11 +33,6 @@ depends on a still-pending dependency. They are intentionally unmarked in
 
 | Item | What's plumbed | What's missing |
 |---|---|---|
-| `init/--connect` | Typer flag + Enum + threading to `run_onboarding` | `chkit_plugin_obsessiondb` package |
-| `init/--email` | same | same |
-| `init/--code` | same | same |
-| `init/--org-name` | same | same |
-| `init/onboarding` | Dispatch via importlib, silent degrade | same |
 | `init/auto-deps` | Decision: WON'T port (Python convention) | n/a |
 
 ---
@@ -123,15 +114,12 @@ comment, and the rationale lives here.
 ### create-chkit
 - **TS:** standalone `bun create chkit@latest <dir>` scaffolder. Downloads an
   example from a GitHub tarball, transforms ``package.json`` (sets project
-  name + package-manager pinning), runs ``bun/npm/pnpm/yarn install``, then
-  hands off to ``runOnboarding`` for the connect-to-DB flow.
+  name + package-manager pinning) and runs ``bun/npm/pnpm/yarn install``.
 - **Python:** the npm-side shape doesn't translate: there's no Python
   convention equivalent to ``bun create <pkg>``, no ``package.json`` to
   rewrite, and no package-manager auto-detection (pip is the universal
-  baseline). What's load-bearing in the TS flow — the connect-to-DB wizard
-  and the next-steps print-out — is already covered by ``chkit init`` in
-  the Python port (which dispatches to ``run_onboarding`` from the
-  obsessiondb plugin, see Phase 4 above).
+  baseline). What's load-bearing in the TS flow — the next-steps print-out —
+  is already covered by ``chkit init`` in the Python port.
 - **What's lost vs TS:** the curated-examples picker (``EXAMPLES`` manifest
   + ``downloadExample``). If Python users start asking for multi-template
   scaffolding, the natural place to add it is a new ``chkit init --example
@@ -153,8 +141,8 @@ comment, and the rationale lives here.
   be quoted at the SQL level too. Documented for future tokeniser-based rewrite.
 
 ### pull: simplified vs. TS plugin
-- TS plugin has a custom-introspector hook (used by `obsessiondb` to route through
-  its API). Not ported here — deferred to obsessiondb plugin port.
+- TS plugin has a custom-introspector option. Python has the
+  ``on_pull_introspect`` hook instead (see `pull/introspect-custom` below).
 - TS plugin uses Zod-validated options. Python uses Typer + plain CLI args; the
   programmatic `PullPluginOptions` surface isn't exposed yet (will be needed when
   the plugin runtime ports).
@@ -163,114 +151,20 @@ comment, and the rationale lives here.
 
 ## ObsessionDB plugin port status
 
-Phase 1 (this turn): **shipped**
-- ``chkit_plugin_obsessiondb.credentials`` — XDG-compliant 0600 file
-- ``chkit_plugin_obsessiondb.storage`` — project + user-global service state
 - ``chkit_plugin_obsessiondb.engine`` — rewrite Shared* engines + strip cloud
   settings (auto-detected via URL; ``--force-shared-engines`` / ``--no-shared-engines`` overrides)
 - ``chkit_plugin_obsessiondb.plugin`` — ``obsessiondb()`` factory with the
-  ``on_schema_loaded`` hook attached
-- ``chkit_plugin_obsessiondb.onboarding.run_onboarding(...)`` — entry point
-  ``chkit init`` calls. Today: prints the runbook (authenticated branch +
-  unauthenticated branch). Tomorrow: full wizard.
+  schema, snapshot and plan hooks that apply the rewrite, the Distributed-table
+  check (``on_check``), and the deprecated ``--local`` flag on the backfill
+  commands, which prints a notice and changes nothing.
 
-Phase 2 (this turn): **HTTP API + auth flows shipped**
-- ``api_client.py`` — request_device_code / poll_device_token / get_session
-  / send_verification_otp / verify_otp / create_organization /
-  set_active_organization (httpx-based; OtpRateLimitError on HTTP 429)
-- ``auth_login.py`` — ``run_login`` (RFC 8628 device code + browser open +
-  poll), ``run_logout``, ``run_whoami`` (with --json envelope)
-- ``auth_signup.py`` — ``run_signup`` with all three modes: interactive TTY,
-  two-step CI (``--request-only`` then ``--code``), scripted (``--email`` +
-  ``--code`` skips re-send). Auto-creates a personal organisation
-  (``derive_org_name`` strips ``+subaddress``; ``slugify_org_name`` appends
-  a 6-char random suffix).
-- ``plugin.py`` — ``ChxPluginCommand`` entries for ``login``, ``signup``,
-  ``logout``, ``whoami`` dispatched via ``chkit plugin obsessiondb <cmd>``.
-
-Phase 3 (this turn): **service management shipped**
-- ``service_api.py`` — minimal oRPC client. Wire format: POST
-  ``{base_url}/rpc/{procedure_path}`` with ``{"input": ...}`` body, ``Bearer``
-  token in ``Authorization``. HTTP 401 → ``SessionExpiredError``.
-- ``service_select.py`` — ``render_service_organizations`` (pure) +
-  ``select_service_interactive`` (auto-selects single, TTY-prompts otherwise).
-- ``service_claim.py`` — ``run_claim`` end-to-end: eligibility → claim →
-  poll-until-running (5min deadline) → save selection. Handles
-  ``already_claimed`` + ``none_available`` + ``provisioning_timeout`` with
-  ``--json`` envelopes.
-- ``service_commands.py`` — single ``service`` ``ChxPluginCommand`` that
-  dispatches on ``args[0]`` to ``list`` / ``select`` / ``claim`` /
-  ``alias set|list|remove``.
-
-**Resolved (#246)**: the ``{"input": ...}`` body guessed here was wrong; the
-live API rejected it with ``400 Input validation failed``. ``_rpc_post`` now
-speaks the oRPC RPC envelope that TS's ``RPCLink`` sends: ``{"json": input}``
-in, ``{"json": output}`` out (unwrapped before validation). ``api_client.py``
-(auth endpoints) was not touched or verified live.
-
-**Resolved (#288)**: the services and session models declared snake_case
-fields with no aliases, but the API sends camelCase (``createdAt``,
-``activeOrganizationId``, ...), so ``services.listAll`` / ``services.get``
-failed validation and ``get_session`` never saw the active organization. Every
-console API model (services, jobs, auth session) now derives from
-``api_model.ConsoleApiModel`` (``alias_generator=to_camel``,
-``populate_by_name=True``). ``workbench_api`` keeps plain names: its result is
-ClickHouse's snake_case JSON (``query_id``, ``bytes_read``). The opt-in
-``tests_workbench_api/test_console_api_e2e.py`` checks each read-only call
-(``listAll``, ``get``, ``instanceClaimStatus``, ``jobs.list``, ``get-session``)
-and ``service list --json`` / ``whoami --json`` against the live API. Not run
-live, because they create or change state or send email: ``claimInstance``,
-``jobs.submit|get|cancel``, device-code login, the OTP signup calls and
-``organization/create|set-active``. ``services.list`` and
-``services.revealCredentials`` are in the TS contract copy but unused by
-either CLI, so they are not ported.
-
-Phase 4 (this turn): **remote executor + backfill routing + full wizard shipped**
-- ``workbench_api.py`` — ``workbench_query_execute`` (POST
-  ``/rpc/workbench/query/execute``) returns a ``WorkbenchExecuteResult``
-  with ``data``, ``meta``, ``rows``, ``statistics``, ``query_id``, ``error``.
-- ``remote_executor.py`` — ``RemoteClickHouseClient`` is duck-typed (NOT
-  inheriting ``ClickHouseClient``) and exposes the same surface
-  (``execute``, ``query``, ``query_json``, ``submit``, ``query_status``,
-  ``__enter__/__exit__``, ``database``) so drift/pull/migrate/query
-  commands work unchanged against a managed instance. ``query_status``
-  polls ``system.processes`` then ``system.query_log`` exactly like the
-  local client.
-- ``jobs_api.py`` — ``jobs_get`` / ``jobs_list`` / ``jobs_cancel`` (oRPC).
-- ``backfill_handler.handle_backfill_command`` — wired into the plugin as
-  an ``on_before_plugin_command`` hook. Routes ``status`` / ``cancel`` /
-  ``list`` to the jobs API. ``--local`` flag or a ``--plan-id`` argument
-  bypass to the local backfill plugin (which is still pending port).
-- ``onboarding.py`` — full wizard with ``ConnectChoice {claim, account,
-  clickhouse, later}``. ``_select_choice()`` is a plain numbered prompt
-  (no Questionary dep). ``ensure_obsessiondb_plugin_in_source`` is a pure
-  text-rewrite (regex over the ``"plugins"`` literal + import insertion)
-  so the config gets ``obsessiondb()`` auto-registered after the wizard.
-- Init flags ``--connect`` / ``--email`` / ``--code`` / ``--org-name`` now
-  thread through ``run_onboarding`` — moved out of PLUMBED_PENDING_DEPENDENCY
-  in the checklist.
-
-**Resolved (#246)**: workbench + jobs RPC paths share ``service_api._rpc_post``,
-which now sends the oRPC ``{"json": ...}`` envelope (see Phase 3).
-
-**Caveat (DRIFT)**: ``ensure_obsessiondb_plugin_in_source`` is a regex-based
-rewriter. The TS version uses an AST mutation. We accept the regex for two
-reasons: (a) the wizard runs against a freshly-scaffolded
-``clickhouse.config.py`` whose ``"plugins"`` literal shape is known, and (b)
-the rewriter is idempotent and silently no-ops if the literal is missing
-(falling back to a printed instruction). If users start hand-editing the
-config before connecting, we may need a proper AST pass.
-
-**Caveat (DRIFT)**: ``RemoteClickHouseClient`` is not a subclass of
-``ClickHouseClient`` because clickhouse-connect's ``Client`` is awkward to
-construct without a real socket. Code that does ``isinstance(c,
-ClickHouseClient)`` will fail; callers that just call methods on the result
-of ``executor_factory`` work fine. The TS surface goes through an
-``Executor`` interface so subtyping wasn't even a question there.
-
-Decision: Phase 4 closes the obsessiondb plugin port. All five entry hooks
-(``on_schema_loaded`` + ``on_before_plugin_command`` + five plugin commands)
-are functional with ``mypy --strict`` and ``ruff`` clean over 17 source files.
+Removed with the old ObsessionDB console (#911), as in TS: login, signup,
+service list / select / claim / alias, the remote executor, managed backfill
+jobs (``submit`` / ``list`` and the job ``status`` / ``cancel``), the
+``chkit obsessiondb`` shortcut, ``--service``, and the ``chkit init``
+onboarding. SQL runs through the ``clickhouse`` block of the config. A leftover
+``credentials.json`` or ``obsessiondb.json`` is ignored and named in a warning
+(``chkit.cli.console_leftovers``).
 
 ---
 
@@ -395,14 +289,8 @@ a real ClickHouse cluster. A partial port would create a misleading
 surface — users would call ``chkit plugin backfill plan`` and get
 inconsistent results vs. the TS reference.
 
-**What still works today**: The remote-backfill path is FULLY functional
-because the obsessiondb plugin's ``handle_backfill_command`` hook (Phase
-4) short-circuits before any of these Python-local commands. So:
+**What works in Phase 1**:
 
-  - ``chkit plugin backfill status --job-id <id> --service-slug <svc>``
-    → routes to ObsessionDB's jobs API. Works.
-  - ``chkit plugin backfill cancel --job-id <id>`` → same. Works.
-  - ``chkit plugin backfill list --service-slug <svc>`` → same. Works.
   - ``chkit plugin backfill status --plan-id <id>`` (local) → reads the
     Phase 1 state files. Works.
   - ``chkit plugin backfill cancel --plan-id <id>`` (local) → marks
@@ -410,9 +298,8 @@ because the obsessiondb plugin's ``handle_backfill_command`` hook (Phase
   - ``chkit plugin backfill plan / run / resume / doctor`` (local) →
     prints "pending Phase 2" and exits with code 2.
 
-So users on a managed ObsessionDB instance get full backfill
-functionality; users on a self-hosted ClickHouse get inspection + cancel
-of pre-existing plans but can't author new ones via the Python CLI yet.
+So users get inspection + cancel of pre-existing plans but can't author
+new ones via the Python CLI yet.
 
 **Caveat (DRIFT)**: ``state.py:_chunks_from_plan`` reads the chunk-id
 list out of the opaque ``chunk_plan`` dict. This works because the only
@@ -449,9 +336,8 @@ pass.
 ### `pull/introspect-custom` — host-injected introspection
 
 The TS plugin-pull lets a host plug in a custom ``PullIntrospector``
-function via plugin options (used by the obsessiondb plugin to query
-its metadata API instead of running SQL against ClickHouse). Python
-mirrors this via a new ``on_pull_introspect`` plugin hook:
+function via plugin options. Python mirrors this via a new
+``on_pull_introspect`` plugin hook:
 
 - ``ChxOnPullIntrospectContext`` carries the resolved clickhouse
   config + the requested databases.
@@ -463,9 +349,6 @@ mirrors this via a new ``on_pull_introspect`` plugin hook:
   the SQL path entirely. With ``--database`` it never contacts
   ClickHouse; without it, pull first lists the server's objects to pick
   the databases and count skipped objects, as TS does (#698).
-
-The obsessiondb plugin can adopt this hook in a future iteration; the
-plumbing is in place.
 
 ### `ch/exec/insert` / `ch/exec/unknown-db` / `ch/exec/format-conn-err` / `ch/exec/wrap-conn-err`
 
@@ -504,12 +387,11 @@ streamed errors surface as regular Python exceptions.
   ``~/.config``, always suffixed with ``/chkit``.
 - ``USER_PROFILE_CONFIG_FILE`` — ``"config.py"`` (the Python file
   convention; TS uses ``"config.ts"``).
-- ``USER_CREDENTIALS_FILE`` — ``"credentials.json"`` (same as TS).
-- ``get_user_profile_config_path()`` / ``get_user_credentials_path()``
-  — sugar that joins the constants under the user-config dir.
-
-The obsessiondb plugin's ``credentials.py`` already had a private
-implementation of this; it can migrate to this helper in a follow-up.
+- ``USER_CREDENTIALS_FILE`` — ``"credentials.json"`` (same as TS): the login
+  file of the removed ObsessionDB console, which only the leftover warning
+  looks for.
+- ``get_user_profile_config_path()`` — sugar that joins the constant under
+  the user-config dir.
 
 ### `rt/config-merge` — layered user-config merging
 
@@ -560,8 +442,7 @@ require this; deferred until someone files a bug needing it.
 
 The TS module orchestrates layered config resolution: project config
 (``clickhouse.config.ts``) merged on top of a user profile
-(``~/.config/chkit/config.ts``) or, when that file is missing, a
-credentials-synthesized obsessiondb block; without a project config,
+(``~/.config/chkit/config.ts``); without a project config,
 ``query`` and ``plugin`` run from the profile alone.
 
 **What ships**: ``config_loader.load_config`` layers
@@ -575,12 +456,8 @@ raises, as in TS.
 **Also ships (#375)**: the profile-only fallback when there is no project
 config, gated by ``PROJECT_ONLY_COMMANDS`` (``generate``, ``migrate``,
 ``status``, ... raise ``ProjectConfigRequiredError`` with the TS message and
-``project_config_required`` JSON code); the credentials-synthesized
-obsessiondb layer (``{"schema": [], "plugins": [obsessiondb()]}`` when the
-profile file is missing but ``credentials.json`` exists, with a
-project-registered instance winning by name); and the ``obsessiondb`` /
-``plugin obsessiondb`` bootstrap that synthesizes the profile without
-credentials.
+``project_config_required`` JSON code). A leftover ``credentials.json`` is
+not a profile (#911).
 
 **Not ported**: the enriched-error wrapper.
 
@@ -610,9 +487,9 @@ empty — every item in the checklist has a decision recorded somewhere.
    see the distinction at a glance, add a "PLUMBED" badge in the item card and a
    third filter chip.
 
-2. **`@chkit/plugin-obsessiondb` is a large dependency (~2,800 LoC).** Worth
-   confirming whether the port should target it at all, vs. shipping `chkit-py`
-   as self-hosted-only.
+2. ~~**`@chkit/plugin-obsessiondb` is a large dependency (~2,800 LoC).**~~
+   RESOLVED (#911): the console integration is gone in TS and here; what is
+   left of the plugin is ported.
 
 3. **Where to put `validate.py` issues.** TS uses `code: string` literals. Python
    mirrors them via `Literal[...]`. If we add new codes in Python (e.g. for
@@ -645,7 +522,7 @@ Findings are numbered as they appeared in the aggregate report.
 
 - **TS reference:** `runtime.runPluginCommand` calls `runOnBeforePluginCommand`
   before the command's `run`; short-circuits with `exit_code` when any plugin
-  returns `Handled`. Critical: obsessiondb's backfill routing depends on it.
+  returns `Handled`.
 - **Fix:** moved hook invocation into `PluginRuntime.run_plugin_command`
   ([plugin_runtime.py](src/chkit/cli/plugin_runtime.py)); short-circuit logic
   matches TS exactly. Test: [test_parity_fixes.py:test_finding_1_*](tests/test_parity_fixes.py).
@@ -659,28 +536,6 @@ Findings are numbered as they appeared in the aggregate report.
   `PluginRuntime` from config + wraps the per-file apply loop with both hooks.
   Test: `test_finding_2_run_on_before_apply_threads_statements`.
 
-### #3 `RemoteClickHouseClient` missing 3 methods — FIXED
-
-- **Missing:** `list_schema_objects`, `list_table_details`, `insert`.
-  Without these, drift/pull/migrate against a managed ObsessionDB instance
-  fail.
-- **Fix:** [remote_executor.py](src/chkit_plugin_obsessiondb/remote_executor.py)
-  now exposes all three. `list_schema_objects` / `list_table_details` delegate
-  to the standalone introspect helpers (same code path as
-  `ClickHouseClient`). `insert` mirrors the TS implementation: build SQL
-  client-side and proxy via `execute`. Test: `test_finding_3_*`.
-
-### #4 + #10 `service alias set` parameter (name vs slug) + validation — FIXED
-
-- **TS reference:** `alias set <alias> <service-name>` — accepts a service
-  *name* (may contain spaces), looks it up via `services.list`. Validates:
-  empty alias, leading/trailing whitespace, `--` prefix. Rejects aliases
-  that match an existing service name (avoids `--service <alias>` shadowing).
-- **Fix:** [service_commands.py](src/chkit_plugin_obsessiondb/service_commands.py)
-  now joins all trailing args as the service name, calls `_validate_alias`
-  (new), and rejects collisions with real service names. Test:
-  `test_finding_4_10_alias_set_validation_*`.
-
 ### #5 codegen `bigint_mode` default — KEPT PYTHON DEFAULT + ADDED TS ALIASES
 
 - **TS reference:** `bigintMode: 'string' | 'bigint'` default `'string'`.
@@ -691,16 +546,6 @@ Findings are numbered as they appeared in the aggregate report.
   now accepts `'string'` / `'bigint'` as aliases for `'str'` / `'int'` (via
   `field_validator`). A TS-side config can be loaded by the Python plugin
   without edits. Test: `test_finding_5_*`.
-
-### #6 `SelectedService` schema drift (forward-incompat) — FIXED
-
-- **TS reference:** `SelectedService { service_slug, service_name }` only.
-- **Python added:** `organization_id`, `organization_slug`, `service_id`,
-  `cloud_provider`, `region` as REQUIRED fields → a `.chkit/obsessiondb.json`
-  written by the TS CLI would fail to deserialize on the Python side.
-- **Fix:** [storage.py](src/chkit_plugin_obsessiondb/storage.py) made the
-  five extra fields optional (`None`-default). Python writes them when
-  available (richer round-trip); reads from TS still work. Test: `test_finding_6_*`.
 
 ### #7 `chkit check` JSON envelope divergence — FIXED
 
@@ -723,16 +568,6 @@ Findings are numbered as they appeared in the aggregate report.
   `summarizeSkippedObjects` logic + the two missing keys to the payload.
   Test: `test_finding_8_*`.
 
-### #9 `chkit obsessiondb service list --json` was a no-op — FIXED
-
-- **TS reference:** when `jsonMode` is on, emits a `serviceListEnvelope`
-  with a flat `services: [{organization, slug, name, selected}]` array;
-  not-logged-in returns an `errorEnvelope`.
-- **Fix:** [service_commands.py](src/chkit_plugin_obsessiondb/service_commands.py)
-  `_service_list` honors `ctx.json_mode`, emits both the ok and
-  not-logged-in envelopes. The previous text path is preserved when
-  json_mode is off. Test: `test_finding_9_service_list_json_envelope_shape`.
-
 ### #11 Core module missing public exports — FIXED
 
 - **Missing from `chkit.core.__init__`:** `split_top_level_comma`,
@@ -745,8 +580,7 @@ Findings are numbered as they appeared in the aggregate report.
 ### #12 `ChxGetContextInput` existed, `getContext` hook + `resolve_context` did not — FIXED
 
 - **TS reference:** plugins can implement `getContext` to provide a
-  custom executor (obsessiondb uses this for the remote executor when a
-  service is selected). Runtime exposes `resolveContext(input)` +
+  custom executor. Runtime exposes `resolveContext(input)` +
   `disposeContext(ctx)`.
 - **Fix:** [plugin_runtime.py](src/chkit/cli/plugin_runtime.py) — added
   `resolve_context` ~~(returns first non-None plugin)~~ + `dispose_context`
@@ -757,18 +591,6 @@ Findings are numbered as they appeared in the aggregate report.
   not close the default executor, because the caller owns it and closes it.
   `dispose_context` hides a close error on an overridden executor, where TS
   fails with `failed in getContext`.
-
-### #13 onboarding missing `package_manager` parameter — FIXED
-
-- **TS reference:** `OnboardingOptions.packageManager: 'npm' | 'pnpm' |
-  'yarn' | 'bun'` is used by `runnerFor()` to prefix next-steps commands
-  (e.g. `bunx chkit generate` instead of `chkit generate`).
-- **Fix:** [onboarding.py](src/chkit_plugin_obsessiondb/onboarding.py) —
-  added `package_manager: Literal["pip", "uv", "uvx", "pipx", "poetry",
-  "rye"] | None` parameter, threaded into `_print_next_steps`. The values
-  are Python-ecosystem-appropriate (uvx, pipx run, poetry run, etc.).
-  Defaults to no prefix (bare `chkit` — works with any active venv).
-  Tests: `test_finding_13_*` (with `uvx` + default bare-chkit cases).
 
 ### #14 + #15 generate JSON `scope` field + `ChxValidationError` wrap — FIXED
 
@@ -832,16 +654,11 @@ gaps are now closed.
 |---------|--------|----------|
 | #1 plugin dispatcher hook | FIXED | TS golden |
 | #2 migrate hooks | FIXED | TS golden |
-| #3 RemoteClickHouseClient methods | FIXED | TS golden |
-| #4 + #10 alias set name vs slug + validation | FIXED | TS golden |
 | #5 codegen bigint default | KEPT PY default + TS aliases accepted | Python int is unbounded |
-| #6 SelectedService schema | FIXED | TS golden (made extras optional) |
 | #7 check JSON envelope | FIXED | TS golden + backward-compat keep |
 | #8 pull JSON envelope | FIXED | TS golden |
-| #9 service list --json | FIXED | TS golden |
 | #11 core exports | FIXED | TS golden |
 | #12 getContext hook | FIXED | TS golden |
-| #13 package_manager onboarding | FIXED (Python pkg-mgrs) | TS shape + Python values |
 | #14 + #15 generate scope + validation wrap | FIXED | TS golden |
 | #16 migrate log-header | INVALIDATED | (false reading) |
 | #17 backfill plan_status_for | FIXED | TS golden |
@@ -921,25 +738,12 @@ validated; real bugs fixed against the TS golden standard.
   further (true TS↔Python golden-file comparison) requires a TS-side
   fixture export step, deferred.
 
-### #R7 service_claim envelope shape — ADDRESSED
-
-- **Gap:** `already_claimed` and `provisioning_timeout` JSON envelope
-  paths lacked tests.
-- **Fix:** 2 new source-inspection tests verify the envelope literals are
-  in place. Functional path is covered by httpx-mocked tests elsewhere.
-
 ### Round-2 non-issues (validated false-positives)
 
 - **plugin_error #11 (hook wrapper not ported):** the TS `guardHook`
   helper is internal-only; Python achieves the same via
   `PluginExecutionError` wrapping inside `_call_hook`. No user-visible
   surface to port.
-- **api_client #15 (401 → SessionExpiredError not at api_client layer):**
-  the Python port raises `SessionExpiredError` at the higher-level oRPC
-  client (`service_api._rpc_post`), consistent with the layering. Auth
-  endpoints raise generic `RuntimeError` on 401 because their callers
-  (login / signup / whoami) handle credential clearing themselves. No
-  functional gap.
 - **async-apply #9 (sync vs async model):** Python's clickhouse-connect is
   synchronous; the TS async pattern would add complexity without value.
   Documented intentional divergence.
@@ -957,8 +761,7 @@ validated; real bugs fixed against the TS golden standard.
 | #R4 ddl_propagation predicates | FIXED | TS golden (5 new predicates + dispatcher routes) |
 | #R5 validate test coverage | ADDRESSED | 7 new tests |
 | #R6 snapshot round-trip test | ADDRESSED | 1 new test |
-| #R7 service_claim envelope tests | ADDRESSED | 2 new tests |
-| Others (#9, #11, #15, codec, metadata) | NON-ISSUES | (validated false-positives) |
+| Others (#9, #11, codec, metadata) | NON-ISSUES | (validated false-positives) |
 
 ---
 
@@ -1024,89 +827,12 @@ because the functional surface is correct.
 ## Main sync 2026-06-29
 
 A `git pull` from main brought in 11 new commits. 8 are pure docs /
-release tooling. The remaining 3 commits touch code; this section
-records what was ported, what was already done, and what was decided
-N/A.
-
-### #M1 User-Agent — versioned `chkit/<version>` — PORTED
-
-- **TS:** `packages/plugin-obsessiondb/src/auth/api-client.ts` +
-  `client.ts` both replaced the bare `'chkit-cli'` string with
-  `chkit/${pkg.version}` (read via `createRequire(import.meta.url)`).
-  The ObsessionDB API forwards this header to ClickHouse so chkit
-  traffic is attributable in `system.query_log.http_user_agent`.
-- **Python:** added new module
-  [`_version.py`](src/chkit_plugin_obsessiondb/_version.py) (single
-  source of truth — avoids the circular import with `__init__.py`
-  that re-exports `api_client` symbols). Updated
-  [`api_client.py`](src/chkit_plugin_obsessiondb/api_client.py)
-  `USER_AGENT = f"chkit/{_version.__version__}"`. jobs_api +
-  workbench_api inherit via `service_api._rpc_post`, which already
-  sets the header from the constant.
-- Tests: `test_M1_*` (3 tests — constant shape + observed on
-  `get_session` HTTP call + observed on RPC POST).
-
-### #M2 Backfill remote-execution guard — PORTED (safety fix)
-
-- **TS:** new `guardRemoteExecution` in
-  `packages/plugin-obsessiondb/src/backfill/handler.ts`. When the user
-  runs `chkit plugin backfill {plan,run,resume}` AND is authenticated
-  AND has a selected service (or `--service` flag), refuse with a
-  message nudging them toward `--local` — because remote backfill
-  execution isn't implemented yet. Without the guard, the command
-  silently falls through to the local plugin's Phase-2 stub (or, in TS,
-  to a direct ClickHouse connection that bypasses ObsessionDB —
-  exfiltrating queries to whatever `CLICKHOUSE_URL` is set, not the
-  intended cloud).
-- **Python:** added `_guard_remote_execution` in
-  [`backfill_handler.py`](src/chkit_plugin_obsessiondb/backfill_handler.py).
-  Branches BEFORE the existing remote-subcommand check: if the command
-  is in `{plan, run, resume}`, run the guard; otherwise defer to the
-  existing status/cancel/list routing or fall through to Unhandled.
-  Honors `--local` (existing early return). Emits an `{ok: false,
-  command, error}` envelope under `json_mode`, plain text otherwise.
-- Tests: `test_M2_*` (7 tests — no-creds defer, authed-but-no-service
-  defer, refuses-plan, refuses-run with `--service` flag, JSON
-  envelope, `--local` bypass, doctor-not-guarded).
-
-### #M3 `whoami --json` envelope + json_envelope helper module — PORTED
-
-- **TS:** added `packages/plugin-obsessiondb/src/json-envelope.ts`
-  module exporting `whoamiEnvelope`, `serviceListEnvelope`,
-  `errorEnvelope`, etc. Refactored `auth/login.ts:runWhoami` to use
-  the typed helpers and emit `{command, schemaVersion: 1, status:
-  'logged_in', email, next: null}` instead of an ad-hoc dict.
-- **Python:** added new module
-  [`json_envelope.py`](src/chkit_plugin_obsessiondb/json_envelope.py)
-  mirroring the TS module — `JSON_CONTRACT_VERSION = 1`,
-  `whoami_envelope`, `error_envelope`, `service_list_envelope`, plus
-  TypedDicts for static-type guarantees. Refactored
-  `auth_login.run_whoami` to use the helpers. The whoami JSON shape
-  now matches TS exactly: `{command, schemaVersion, status:
-  'logged_in', email, next: null}`. Bonus: `service_commands._service_list`
-  was migrated to the same helpers — the audit-fix-#9 envelope used a
-  non-TS-aligned `{status: 'error', errorCode, message}` shape; it now
-  uses `error_envelope` which produces `{ok: false, error: {code,
-  message}}`, matching TS.
-- All three helpers re-exported from `chkit_plugin_obsessiondb` root.
-- Tests: `test_M3_*` (4 tests — `error_envelope` shape,
-  `whoami_envelope` shape, name field intentionally not surfaced,
-  `service_list_envelope` shape). Updated 2 existing tests to assert
-  the new shapes (`test_whoami_json_mode_returns_envelope` +
-  `test_finding_9_service_list_json_envelope_shape`).
+release tooling. The remaining 3 touched the ObsessionDB console
+integration, removed since (#911); this section keeps what was already
+done and what was decided N/A.
 
 ### Items already in Python (no port needed)
 
-- `init.ts` simplified flow → Python `init.py` was already simpler
-  (gates only on `--yes`).
-- `clearCredentials()` returns boolean → Python already returns bool.
-- `runLogout` "No active session" message → already in Python.
-- `onboarding.packageManager` parameter → already in Python with the
-  Python ecosystem managers (uvx, pipx, poetry, rye), Round-1 audit
-  fix #13.
-- `service list --json` envelope → already in Python from Round-1
-  audit fix #9; this turn migrated it to the shared helper for
-  consistency.
 - `migrate/async-apply.ts MAX_TRANSIENT_POLL_ERRORS = 20` retry budget
   → already in Python's `migrate_async_apply.py`.
 - `runtime/json-output.ts` catch-all string wrap → already in Python's
@@ -1116,8 +842,6 @@ N/A.
 
 - `cli/commands/skills.ts` (`chkit skills` proxy to `npx skills`) —
   no Python ecosystem analogue (already in DRIFT > `cmd-skills`).
-- `create-chkit/src/create.ts skipOnboarding` reordering — `create-chkit`
-  is N/A per Python convention (already in DRIFT > `create-chkit`).
 - `plugin-pull/src/index.ts pluginContext.executor` handoff — Python
   uses the `on_pull_introspect` hook model instead, which is the same
   feature with a different shape.
@@ -1128,7 +852,6 @@ N/A.
 |---------|------:|
 | Round-1 average | 9.6 |
 | Round-2 average | 9.7 |
-| Main-sync (#M1-M3) | 10/10 |
 | **Overall combined** | **~9.8** |
 
 ---
@@ -1274,7 +997,6 @@ Other main-branch commits since 2026-06-29 that this session did NOT
 touch — tracked for the next port cycle:
 
 - `65c90d6` — Dictionary primitive (Category B, ~500 LoC).
-- `c1d8d0d` — `chkit backfill submit` (Category D, obsessiondb-scoped).
 - `8296b8a`, `3f1db03`, `5a8d805` — Category A bug-fix trio
   (pull/drift table clauses, index-only projections, function
   expressions in PK/order-by).
@@ -1285,7 +1007,7 @@ touch — tracked for the next port cycle:
 
 ---
 
-## Main sync 2026-08-10 — full-parity pass: Category A trio + Dictionary + submit surface
+## Main sync 2026-08-10 — full-parity pass: Category A trio + Dictionary
 
 Policy note first: per the user's standing instruction, sync passes no
 longer defer upstream commits by category — every pending commit is
@@ -1381,18 +1103,6 @@ Full lifecycle port mirroring `materialized_view`:
 - Tests: `tests/test_dictionary.py` (29 tests — core DSL/validation/
   planner, parser, safety markers, drift).
 
-### `c1d8d0d` — `chkit backfill submit` (surface only)
-
-- `SubmitOptions` + `SUBMIT_FLAGS`/`SUBMIT_FLAG_MAP` in
-  `chkit_plugin_backfill.options`; `submit` command registered on the
-  plugin with the TS local-handler behavior (clear "requires a managed
-  job backend" error when no ObsessionDB service intercepts).
-- `chkit_plugin_obsessiondb.backfill_handler` guards `submit` alongside
-  plan/run/resume when authed + service selected.
-- **Not ported (explicit):** the managed-job submit path itself
-  (`buildSubmitTasks` → jobs backend) depends on `buildBackfillPlan` +
-  `buildChunkExecutionSql` from the Phase-2 chunking engine.
-
 ### Dictionary reviewer triage (folded in post-port)
 
 - **JS `Number()` coercion parity** in
@@ -1458,11 +1168,6 @@ Full lifecycle port mirroring `materialized_view`:
   `codegen_shortcut.py` dispatches `plugin codegen codegen` with
   forwarded flags (`--check`, `--out-file`, ...). Verified live:
   `chkit codegen` writes, `chkit codegen --check` gates.
-- **Top-level `chkit obsessiondb <cmd>`** — the Python spelling was
-  `chkit plugin obsessiondb <cmd>` while the plugin's own runbook
-  strings printed the TS spelling. New `obsessiondb_shortcut.py` makes
-  those strings correct; multi-word commands (`service select`) flow
-  through as positionals.
 - **Dispatcher DB connection made opportunistic** — an unreachable
   ClickHouse no longer blocks plugin commands that don't need an
   executor (codegen, backfill status); mirrors TS.
@@ -1479,10 +1184,8 @@ Full lifecycle port mirroring `materialized_view`:
 
 - ~~**Phase-2 backfill execution engine**~~ — **CLOSED** by the
   2026-08-10 Phase-2 port entry below. No remaining gap: the full
-  chunking + execution engine, the three upstream fixes (`f85f568`,
-  `3f9a246`, `9ad23f9` — ported as end-state of `main`), and the
-  managed-submit backend half of `c1d8d0d` are all in. Everything is at
-  parity as of upstream `main`.
+  chunking + execution engine and the three upstream fixes (`f85f568`,
+  `3f9a246`, `9ad23f9` — ported as end-state of `main`) are in.
 
 ### Environment note
 
@@ -1497,8 +1200,8 @@ Full lifecycle port mirroring `materialized_view`:
 
 ## Main sync 2026-08-10 — Phase-2 backfill engine port (final parity gap closed)
 
-Full port of the chunking + execution engine and the managed-submit
-backend — the last TS surface with no Python counterpart. Ported as the
+Full port of the chunking + execution engine — the last TS surface with
+no Python counterpart. Ported as the
 end-state of `main` (includes `f85f568` MV-source chunk sizing,
 `3f9a246` multi-MV UNION ALL replay, `9ad23f9` shared SQL scanner).
 
@@ -1520,13 +1223,6 @@ end-state of `main` (includes `f85f568` MV-source chunk sizing,
   `on_check_report` hooks, TS `wrapPluginRun` error envelope
   (json `{ok,command,error}` / text `"<Label> failed: <msg>"`,
   exit 2 config errors, 1 otherwise).
-- `plugin-obsessiondb/src/backfill/{submit,console-url}.ts` →
-  `chkit_plugin_obsessiondb/{backfill_submit,console_url}.py`;
-  `handler.ts` end-state → `backfill_handler.py` (submit routes to the
-  jobs backend when authed + service selected; plan/run/resume guarded
-  with the TS "runs locally… use `chkit backfill submit`" message;
-  non-session dispatch errors now PROPAGATE like TS rethrow).
-- `jobs/submit` RPC + `JobSubmitTask` added to `jobs_api.py`.
 
 ### Design decisions
 
@@ -1569,24 +1265,17 @@ end-state of `main` (includes `f85f568` MV-source chunk sizing,
 
 ### CLI-surface fixes surfaced by the port
 
-- **`extendCommands` consumer** — TS's `BACKFILL_EXTEND_COMMANDS`
-  registers `--local`/`--job-id`/`--service-slug` on the backfill
-  commands; the Python `ChxPlugin.extend_commands` field had no
-  consumer, so the dispatcher rejected those flags as unknown before
-  the routing hook could see them. The obsessiondb plugin now declares
-  the TS-shaped entries and `dispatch_plugin_command` merges them.
+- **`extendCommands` consumer** — the Python `ChxPlugin.extend_commands`
+  field had no consumer, so the dispatcher rejected the flags one plugin
+  adds to another plugin's commands as unknown.
+  `dispatch_plugin_command` now merges them (today: the obsessiondb
+  plugin's deprecated `--local` on the backfill commands).
 - **Plugin `--json` output** — the dispatcher passed `typer.echo`
   straight through, printing Python dict reprs under `--json`. Now
   routed through `json_output.print_output` (TS `printOutput`): real
   JSON, bare strings wrapped, non-strings suppressed in plain mode.
 - **`run_on_before_plugin_command`** now skips the target plugin's own
   hook (TS parity — a plugin can't intercept its own commands).
-- **`jobs_api` models rewrote to the actual jobs contract** — the
-  Phase-4 models required a `service_slug` field the contract never
-  emits and invented others; `get`/`list` would have failed validation
-  against a conformant backend and `cancel` returns `{}`. Now
-  `JobSummary`/`JobDetail`/`JobsListResponse{jobs,total}` mirror
-  `contract/jobs.ts` (camelCase aliases, printed `by_alias`).
 
 ### Reviewer triage (4 adversarial TS↔Python reviewers; accepted fixes folded in)
 
@@ -1599,12 +1288,10 @@ empty-string column-type falsy guard in `introspect_sort_keys`;
 objects (Decimal); environment fingerprint now uses WHATWG
 `URL.origin` semantics (lowercase host, strip userinfo, drop default
 ports; **raises** on an unparseable URL instead of silently skipping
-the check — TS throws); `plan` payload key order/omission; console URL
-drops scheme-default ports and brackets IPv6; `PluginConfig` strips
+the check — TS throws); `plan` payload key order/omission; `PluginConfig` strips
 unknown keys (TS non-strict zod) instead of rejecting; `--concurrency`
 parses through the shared JS-Number emulation (rejects `3_0`, accepts
-`0x10`); remote-executor settings coerce bools→1/0, drop non-scalars,
-omit an empty map.
+`0x10`).
 
 Accepted divergences (deliberate, Python-side):
 
@@ -1621,8 +1308,6 @@ Accepted divergences (deliberate, Python-side):
   (Node's Buffer silently truncates), and pydantic validates state
   files on read where TS trusts raw JSON; unknown JSON fields are
   dropped on rewrite (`extra="ignore"`) instead of round-tripped.
-- `--job-id`/`--service-slug` values are trimmed (TS forwards raw
-  whitespace).
 - Missing-column coercion yields 0 where TS yields NaN (unreachable
   with the fixed introspection SQL).
 
@@ -1633,11 +1318,6 @@ no realistic input reaches them; listed so the decision is on record):
   `bytesUncompressed`) raises `ValueError` at `math.ceil`/`floor`
   where TS limps through `Array.from({length: NaN})` → `[]` and
   degrades later. Failing earlier and louder is preferred.
-- Console URL: a non-special scheme (`foo://console-api.x`) returns
-  the rewritten URL where TS `URL.origin` returns the literal string
-  `"null"` (faithfully porting that would replicate a bug); JS
-  `encodeURIComponent` leaves `!'()*` raw where Python's `quote`
-  percent-encodes them — slugs/job ids are `[a-z0-9-]` in practice.
 - `extract_schema_time_column` returns `None` for a non-string
   `plugins.backfill.timeColumn` where TS passes the malformed raw
   value through.
@@ -1659,14 +1339,9 @@ no realistic input reaches them; listed so the decision is on record):
 1:1 ports (TS case-for-case): `test_backfill_chunking_sql.py` (34),
 `test_backfill_planner.py` (12), `test_backfill_detect.py` (20),
 `test_backfill_async.py` (12), `test_backfill_strategy_policy.py` (1),
-`test_obsessiondb_console_url.py` (7),
-`test_obsessiondb_backfill_submit.py` (20),
-`test_obsessiondb_backfill_handler_delta.py` (4),
 `test_backfill_plugin_delta.py` (17), plus updates to
 `test_backfill_plugin.py` (typed chunk plans, TS command semantics,
-exit-2 envelope), `test_main_sync_2026_06_29.py` (new guard message +
-submit routing) and `test_obsessiondb_phase4.py` (contract-shaped jobs
-mocks; missing-flag errors now propagate).
+exit-2 envelope).
 Integration/e2e: `test_backfill_smart_chunking_integration.py` (6, no
 server needed — in-memory ClickHouse emulation like the TS original),
 `test_backfill_mv_replay_plan_e2e.py` (1) and
@@ -1676,12 +1351,6 @@ server is unreachable, per repo rule.
 
 Full suite after the port: 1185 non-e2e tests green, `mypy --strict`
 clean, `ruff` clean; docs site rebuilt green (42 pages).
-
-### Still-open (pre-existing, unchanged by this pass)
-
-- The oRPC wire-format caveat for all obsessiondb remote calls (see the
-  earlier entry) — the jobs-contract model fix above is orthogonal and
-  takes effect once the envelope question is settled.
 
 ---
 
@@ -1779,12 +1448,10 @@ stabilizations (#238/#241/#245/#247/#264), the uncommitted backfill
   `tests_cluster/test_backfill_asterisk_columns_cluster_e2e.py`.
 
 ### Async migrate status across replicas (#246)
-- Same design as TS: `ClickHouseClient.query_status` and
-  `RemoteClickHouseClient.query_status` read `system.processes` and
-  `system.query_log` through `clusterAllReplicas` when
-  `resolve_replica_fanout` finds more than one replica (`clickhouse.cluster`
-  for the native client, `default` for the remote one), with
-  `skip_unavailable_shards = 1` for polls. `every_replica=True` (TS
+- Same design as TS: `ClickHouseClient.query_status` reads
+  `system.processes` and `system.query_log` through `clusterAllReplicas` when
+  `resolve_replica_fanout` finds more than one replica of `clickhouse.cluster`,
+  with `skip_unavailable_shards = 1` for polls. `every_replica=True` (TS
   `everyReplica`) sends `skip_unavailable_shards = 0`, so an unreadable
   replica fails the read.
 - `apply_async_statement`'s in-flight check passes `every_replica=True` and
@@ -1794,14 +1461,6 @@ stabilizations (#238/#241/#245/#247/#264), the uncommitted backfill
   `clickhouse.cluster` set; TS did. When the probe finds one replica (or fails),
   Python reads the local tables, where TS keeps `clusterAllReplicas(<cluster>, …)`
   for a configured cluster. Both read the same rows on one replica.
-- ``RemoteClickHouseClient.submit`` sends the query id as the workbench API's
-  top-level ``queryId`` (``workbench_query_execute(query_id=...)``), as TS does;
-  the API ignores a ``query_id`` setting. The live check is
-  ``tests_workbench_api/test_remote_executor_api_e2e.py`` (opt-in, port of
-  ``packages/cli/test/workbench-api.e2e.test.ts``).
-- Not fixed here: ``list_services`` / ``get_service`` still fail validation
-  against the live API (``Service`` expects snake_case fields such as
-  ``created_at``; the API returns camelCase).
 - The replicated case (attempt submitted on one shard-1 replica, re-run through
   the other with `cluster="test_cluster_2s"`) is
   `tests_cluster/test_migrate_async_cluster_e2e.py`, the port of the async case
@@ -1848,7 +1507,7 @@ stabilizations (#238/#241/#245/#247/#264), the uncommitted backfill
 - `chkit_python/package.json` (private workspace `@chkit/python`) gives Turbo
   `lint` (ruff), `typecheck` (mypy), `test` (pytest) and `build` (sdist + wheel,
   `twine check`, wheel smoke test) tasks, all through `uv` with the committed
-  `uv.lock`. `tests_cluster/` and `tests_workbench_api/` stay opt-in.
+  `uv.lock`. `tests_cluster/` stays opt-in.
 - The e2e testkit's random name suffix is 8 hex digits (`secrets.token_hex(4)`);
   TS keeps `Math.floor(Math.random() * 100000)`. Five decimal digits collided
   when many names were built in the same millisecond. Only the test helpers
@@ -1874,7 +1533,7 @@ stabilizations (#238/#241/#245/#247/#264), the uncommitted backfill
   `chkit.clickhouse.insert_barrier`, `wait_for_exchange`): the planner output of TS and
   Python was compared statement by statement for the in-migration/keep, backfill/drop and
   cluster/drop cases and is identical. The backfill `cutover_copy` strategy is ported
-  too (`plan --cutover`, managed `submit --cutover`, chunk SQL without a dedup token).
+  too (`plan --cutover`, chunk SQL without a dedup token).
 - chkit-py's default `drift` and `check` compare the snapshot with the schema files (TS
   compares with the live database). They carry the retained `<table>_previous` like
   `generate` does, so a keep-mode cutover is clean in both.
@@ -1920,8 +1579,8 @@ stabilizations (#238/#241/#245/#247/#264), the uncommitted backfill
 - `pull --json` emits the TS keys in the TS order (`ok`, `command`,
   `outFile`, `definitionCount`, `tableCount`, `databases`, `skippedObjects`, `dryrun`,
   `warnings`, `content` under `--dryrun`); the Python-only `viewCount`,
-  `materializedViewCount` and `dictionaryCount` are gone. Errors (#664), a missing
-  primary key (#518) and column codecs through the console API (#517) were fixed earlier.
+  `materializedViewCount` and `dictionaryCount` are gone. Errors (#664) and a missing
+  primary key (#518) were fixed earlier.
 - Left: the `on_pull_introspect` hook is not the TS `pull({ introspect })` option: it
   returns definitions, not introspected objects. Without `--database`, pull now lists the
   server's objects first, as TS does, so the hook gets the target databases and the

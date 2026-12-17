@@ -23,8 +23,6 @@ TABLE_FLAG_HELP = "Limit command scope to tables by exact name or trailing wildc
 # ``ctx.meta`` keys the CLI's parser sets for the help (``chkit.cli.main``).
 HELP_PLUGINS_META = "chkit.help_plugins"
 HELP_SUBCOMMAND_META = "chkit.help_subcommand"
-# Whether the help of pull lists the ObsessionDB --service flag (``chkit.cli.main``).
-HELP_PULL_SERVICE_META = "chkit.help_pull_service"
 
 INIT_HELP_DESCRIPTION = "Create a Python config and example schema."
 
@@ -38,11 +36,10 @@ _GLOBAL_OPTIONS = frozenset({"--config", "--json"})
 # The flags the TS ObsessionDB plugin adds to commands through
 # ``extendCommands``, one help section per extension, shown with
 # --help-plugins. chkit-py declares them on the commands themselves
-# (``chkit.cli.shared_engine_flags``, ``chkit.cli.command_target``), so its
-# --help-plugins shows them without loading the config.
+# (``chkit.cli.shared_engine_flags``), so its --help-plugins shows them
+# without loading the config.
 _PLUGIN_FLAG_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("obsessiondb", ("--force-shared-engines", "--no-shared-engines")),
-    ("obsessiondb", ("--service",)),
 )
 PLUGIN_FLAG_NAMES = frozenset(name for _plugin, names in _PLUGIN_FLAG_GROUPS for name in names)
 
@@ -157,7 +154,7 @@ def format_command_help(command: HelpCommand, subcommand_name: str | None = None
 
 def format_init_help(description: str, flags: Sequence[HelpFlag]) -> str:
     """``chkit init`` has its own layout in TS (``packages/cli/src/commands/init.ts``)."""
-    rows = [*flags, HelpFlag("--help", "Show help without creating files or connecting", "-h")]
+    rows = [*flags, HelpFlag("--help", "Show help without creating files", "-h")]
     lines = ["chkit init [options]", "", description, ""]
     lines.extend(f"  {_flag_label(flag).ljust(26)}{flag.description}" for flag in rows)
     lines.append("")
@@ -184,13 +181,12 @@ def plugin_help_command(plugin: Any) -> HelpCommand:
 
 def plugin_shortcuts() -> dict[str, Any]:
     """The plugins whose commands chkit-py runs as top-level commands
-    (``chkit codegen``, ``chkit obsessiondb <command>``). The help lists them
-    as TS lists a configured plugin's commands."""
-    # Imported here: both plugins import chkit.cli modules.
+    (``chkit codegen``). The help lists them as TS lists a configured
+    plugin's commands."""
+    # Imported here: the plugin imports chkit.cli modules.
     from chkit_plugin_codegen import codegen  # noqa: PLC0415
-    from chkit_plugin_obsessiondb import obsessiondb  # noqa: PLC0415
 
-    return {"codegen": codegen(), "obsessiondb": obsessiondb()}
+    return {"codegen": codegen()}
 
 
 def global_help_text(commands: Mapping[str, Any], version: str) -> str:
@@ -213,9 +209,7 @@ def command_help_text(command: Any, meta: Mapping[str, Any]) -> str:
     plugin command named before ``-h``)."""
     shortcut = plugin_shortcuts().get(command.name)
     if shortcut is not None:
-        return format_command_help(
-            plugin_help_command(shortcut), meta.get(HELP_SUBCOMMAND_META)
-        )
+        return format_command_help(plugin_help_command(shortcut))
     options = {
         _long_option(param): param
         for param in command.params
@@ -231,13 +225,7 @@ def command_help_text(command: Any, meta: Mapping[str, Any]) -> str:
         if name not in _GLOBAL_OPTIONS and name not in PLUGIN_FLAG_NAMES
     )
     plugin_flags: tuple[tuple[str, tuple[HelpFlag, ...]], ...] = ()
-    # TS loads the config for the help of pull, a plugin command there, so
-    # it shows the flags of the configured plugins, with or without
-    # --help-plugins.
-    shows_plugin_flags = meta.get(
-        HELP_PULL_SERVICE_META if command.name == "pull" else HELP_PLUGINS_META
-    )
-    if shows_plugin_flags:
+    if meta.get(HELP_PLUGINS_META):
         plugin_flags = tuple(
             (plugin, tuple(_option_flag(options[name]) for name in names if name in options))
             for plugin, names in _PLUGIN_FLAG_GROUPS

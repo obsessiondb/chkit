@@ -82,12 +82,11 @@ implementations can share a database without divergence.
   `on_init`, `on_complete`).
 - First-party plugins: `chkit_plugin_codegen` (Pydantic model
   generator, including dictionary attribute models),
-  `chkit_plugin_obsessiondb` (auth, service management, remote
-  executor, backfill routing, `Shared*`-engine rewrites),
+  `chkit_plugin_obsessiondb` (`Shared*`-engine rewrites for
+  non-ObsessionDB targets, the Distributed-table check),
   `chkit_plugin_backfill` (beta backfill engine: smart
   size-aware chunk planning, async submit/poll execution loop with
-  checkpoint + resume, mv_replay detection, and the managed-job
-  `submit` path via ObsessionDB).
+  checkpoint + resume, mv_replay detection).
 - Journal — `_chkit_migrations` table (schema + `CHKIT_JOURNAL_TABLE`
   override + checksum mismatch detection), per-operation async
   tracking, `INSERT race condition` retry, ON CLUSTER +
@@ -117,8 +116,8 @@ cd chkit
 bun run infra:up    # local ClickHouse test stack (Docker)
 cd chkit_python
 uv run --locked --extra dev pytest
-uv run --locked --extra dev mypy src tests tests_cluster tests_workbench_api
-uv run --locked --extra dev ruff check src tests tests_cluster tests_workbench_api
+uv run --locked --extra dev mypy src tests tests_cluster
+uv run --locked --extra dev ruff check src tests tests_cluster
 bash scripts/build.sh   # sdist + wheel, twine check, wheel smoke test
 ```
 

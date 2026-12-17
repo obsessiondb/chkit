@@ -23,18 +23,22 @@ from chkit.cli.commands import (
     generate,
     init,
     migrate,
-    obsessiondb_shortcut,
     plugin,
     pull,
     query,
     snapshot,
     status,
 )
-from chkit.cli.config_loader import DEFAULT_CONFIG_FILE, ConfigNotFoundError, load_config
+from chkit.cli.config_loader import (
+    DEFAULT_CONFIG_FILE,
+    ConfigNotFoundError,
+    load_config,
+    resolve_like_node,
+)
+from chkit.cli.console_leftovers import console_leftover_warning
 from chkit.cli.flag_errors import report_flag_error
 from chkit.cli.help import (
     HELP_PLUGINS_META,
-    HELP_PULL_SERVICE_META,
     HELP_SUBCOMMAND_META,
     PLUGIN_FLAG_NAMES,
     command_help_text,
@@ -42,6 +46,7 @@ from chkit.cli.help import (
 )
 from chkit.cli.json_output import emit_json_error, has_emitted_json, json_error_code
 from chkit.cli.logging_setup import configure_cli_logging, is_debug_enabled
+from chkit.cli.user_config import get_user_config_dir
 from chkit.clickhouse.client import clickhouse_error_message
 from chkit.core.flags import (
     FlagDef,
@@ -55,8 +60,7 @@ _HELP_OPTION_NAMES = ("-h", "--help")
 _HELP_PLUGINS_OPTION = "--help-plugins"
 # The commands of the TS CLI's internal registry
 # (packages/cli/src/internal-plugins/core/plugin.ts). TS shows their help before
-# reading --config; its plugin commands (codegen, obsessiondb, pull) read the
-# config first.
+# reading --config; its plugin commands (codegen, pull) read the config first.
 _TS_BUILTIN_COMMANDS = frozenset(
     {"generate", "migrate", "status", "drift", "check", "snapshot", "query", "plugin"}
 )
@@ -165,7 +169,7 @@ def _split_forwarded_args(
 ) -> list[str]:
     """Separate a plugin forwarder's own options from the plugin's arguments.
 
-    ``plugin``, ``codegen`` and ``obsessiondb`` pass unknown tokens to the
+    ``plugin`` and ``codegen`` pass unknown tokens to the
     plugin command, but click would still read the letters of a token such as
     ``-hmodels.py`` (a value of ``--out-file``) or ``-xh`` as its own short
     options. As in TS, only the forwarder's options in their exact forms
@@ -330,26 +334,43 @@ def _check_config_value(args: list[str], params: list[Any]) -> None:
             raise MissingFlagValueError("--config")
 
 
-def _pull_help_lists_service(args: list[str]) -> bool:
-    """Whether ``chkit pull -h`` lists the ObsessionDB ``--service`` flag. TS
-    loads the config for the help of pull, a plugin command there (#771): a
-    config that fails to load is the error, a config lists the flag when it
-    registers ``obsessiondb()``, and without a project config the help lists
-    the flags that ``chkit obsessiondb login`` adds. As in TS, a user profile
+def _load_config_for_pull_help(args: list[str]) -> None:
+    """TS loads the config for the help of pull, a plugin command there
+    (#771): a config that fails to load is the error. As in TS, a user profile
     used alone must load too, and an empty ``--config`` value is no path."""
     config_path = extract_config_path(expand_short_flags(args, GLOBAL_FLAGS)) or None
     path = Path(config_path) if config_path is not None else None
+    with contextlib.suppress(ConfigNotFoundError):
+        load_config(path, ChxConfigEnv(command="pull"), allow_profile_only=True)
+
+
+def _flag_defs(params: list[Any]) -> list[FlagDef]:
+    defs: list[FlagDef] = []
+    for param in params:
+        if param.param_type_name != "option":
+            continue
+        flag: FlagDef = {
+            "name": next((opt for opt in param.opts if opt.startswith("--")), param.opts[0]),
+            "type": "boolean" if param.is_flag or param.count else "string",
+        }
+        short = next((opt for opt in param.opts if not opt.startswith("--")), None)
+        if short is not None:
+            flag["short"] = short
+        defs.append(flag)
+    return defs
+
+
+def _warn_console_leftovers(argv: list[str]) -> None:
     try:
-        config = load_config(path, ChxConfigEnv(command="pull"), allow_profile_only=True)
-    except ConfigNotFoundError:
-        return True
-    if not (path or Path(DEFAULT_CONFIG_FILE)).exists():
-        # The profile alone: TS lists the profile's plugins and those flags.
-        return True
-    return any(
-        getattr(getattr(plugin, "manifest", None), "name", None) == "obsessiondb"
-        for plugin in config.plugins
+        config_path = extract_config_path(argv)
+    except MissingFlagValueError:
+        return
+    warning = console_leftover_warning(
+        str(get_user_config_dir()),
+        resolve_like_node(Path(config_path or DEFAULT_CONFIG_FILE)),
     )
+    if warning is not None:
+        typer.echo(warning, err=True)
 
 
 def _first_plugin_positional(args: list[str]) -> str | None:
@@ -391,9 +412,8 @@ class _ChkitCommand(TyperCommand):
 
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
         params = self.get_params(ctx)
-        if ctx.ignore_unknown_options or self.name == "pull":
-            # `chkit obsessiondb login -h` shows the help of `login`, and
-            # `chkit pull schema -h` that of `schema` (#771).
+        if self.name == "pull":
+            # `chkit pull schema -h` shows the help of `schema` (#771).
             ctx.meta[HELP_SUBCOMMAND_META] = _first_plugin_positional(args)
         args = _read_help_plugins(ctx, args)
         # TS shows the help of a built-in command before reading --config,
@@ -402,16 +422,19 @@ class _ChkitCommand(TyperCommand):
         config_first = self.name != "init" and (
             bool(ctx.meta.get(HELP_PLUGINS_META)) or self.name not in _TS_BUILTIN_COMMANDS
         )
+        wants_help = any(token in _HELP_OPTION_NAMES for token in _option_args(args))
+        if self.name != "init" and (config_first or not wants_help):
+            _warn_console_leftovers(expand_short_flags(args, _flag_defs(params)))
         try:
             if ctx.ignore_unknown_options:
                 normalized = _split_forwarded_args(args, params, config_first=config_first)
-            elif any(token in _HELP_OPTION_NAMES for token in _option_args(args)):
+            elif wants_help:
                 # As in TS, -h / --help anywhere before `--` shows the help, even
                 # next to a flag error or where it would be a flag's value. Where TS
                 # reads --config first, a --config without its value fails
                 # first. TS then knows only its internal registry's flags:
-                # not the plugins' (--service), and for pull, a plugin
-                # command in TS, none but --config.
+                # not the plugins', and for pull, a plugin command in TS,
+                # none but --config.
                 if config_first:
                     _check_config_value(
                         args,
@@ -426,7 +449,7 @@ class _ChkitCommand(TyperCommand):
                         ],
                     )
                 if self.name == "pull":
-                    ctx.meta[HELP_PULL_SERVICE_META] = _pull_help_lists_service(args)
+                    _load_config_for_pull_help(args)
                 normalized = ["--help"]
             else:
                 # query first moves its SQL arguments behind `--` (#584), so SQL
@@ -493,6 +516,7 @@ class _ChkitGroup(TyperGroup):
                 extract_config_path(argv)
             except MissingFlagValueError as error:
                 report_flag_error(command, str(error), json_mode="--json" in _option_args(argv))
+            _warn_console_leftovers(argv)
             message = f"Unknown command: {command}"
             typer.echo(message, err=True)
             if "--json" in _option_args(normalized):
@@ -598,18 +622,13 @@ _command(
     context_settings={"ignore_unknown_options": True},
 )(plugin.run)
 _command("pull", help="Introspect live ClickHouse and emit a Python schema file")(pull.run)
-# The help lists these two, which run a plugin's commands, as TS lists the
+# The help lists this one, which runs a plugin's command, as TS lists the
 # configured plugins' commands (see _PLUGIN_SHORTCUTS).
 _command(
     "codegen",
     help="Generate typed row models via the codegen plugin (shortcut).",
     context_settings={"ignore_unknown_options": True},
 )(codegen_shortcut.run)
-_command(
-    "obsessiondb",
-    help="Run ObsessionDB commands (login, signup, service, ...) via the plugin.",
-    context_settings={"ignore_unknown_options": True},
-)(obsessiondb_shortcut.run)
 
 
 @app.callback(invoke_without_command=True)

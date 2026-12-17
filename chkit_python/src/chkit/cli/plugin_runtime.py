@@ -319,8 +319,7 @@ class PluginRuntime:
         never closes the default executor.
 
         Used by ``chkit plugin <name> <command>`` and other commands that want
-        plugin-provided executors (e.g. ObsessionDB's remote executor when a
-        service is selected).
+        plugin-provided executors.
         """
         default_executor = context_input.defaults.executor
         ctx: PluginContext | None = None
@@ -364,9 +363,9 @@ class PluginRuntime:
         """Return the first non-None list returned by an ``on_pull_introspect`` hook.
 
         Mirrors the TS ``PullIntrospector`` registration: when any plugin
-        wants to bypass SQL-based pull (e.g. the obsessiondb plugin querying
-        its metadata API), it returns a list of ``SchemaDefinition``. Returning
-        ``None`` defers to the next plugin / the default path.
+        wants to bypass SQL-based pull, it returns a list of
+        ``SchemaDefinition``. Returning ``None`` defers to the next plugin /
+        the default path.
         """
         for entry in self._plugins:
             hook = _get_hook(entry.plugin, "on_pull_introspect")
@@ -414,9 +413,7 @@ class PluginRuntime:
         command, entry = found
 
         # Mirror TS runPluginCommand: dispatch on_before_plugin_command first; if
-        # any plugin returns Handled, short-circuit with its exit_code (this is
-        # what obsessiondb uses to route backfill status/cancel/list to the
-        # jobs API before the local backfill plugin's stub commands run).
+        # any plugin returns Handled, short-circuit with its exit_code.
         before_result = self.run_on_before_plugin_command(
             plugin_name,
             command_name,
