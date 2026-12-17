@@ -62,7 +62,6 @@ from chkit.core.sql import (
 from chkit.core.sql_lexer import (
     SQLToken,
     identifier_name,
-    is_js_space,
     is_trivia,
     iter_sql_tokens,
     js_trim,
@@ -102,7 +101,6 @@ _STREAMING_ENGINES: Final = frozenset(
     }
 )
 _COMMENT_PREFIX: Final = "chkit cutover "
-_CLICKHOUSE_EXTRA_SPACE: Final = frozenset("\u0085\u180e\u200b\u200c\u200d\u2060")
 _REPLICATED_PATH: Final = re.compile(r"^\s*\w+\s*\(\s*'((?:[^'\\]|\\.)*)'")
 
 @dataclass(frozen=True)
@@ -1420,23 +1418,13 @@ def _copied_columns(
     return columns
 
 
-def _is_clickhouse_space(char: str) -> bool:
-    """One character ClickHouse skips as whitespace (skipWhitespacesUTF8).
-
-    JavaScript's whitespace plus the ones it lacks. A character only JavaScript reads
-    as whitespace makes a type ClickHouse rejects anyway.
-    """
-    return is_js_space(char) or char in _CLICKHOUSE_EXTRA_SPACE
-
-
 def _is_nullable_type(type_: str) -> bool:
     """Whether a column type is ``Nullable(T)`` or ``LowCardinality(Nullable(T))``.
 
     ClickHouse skips comments and Unicode whitespace, and reads type names quoted in
     backticks, double quotes or ``“…”``, so a type with a comment before ``Nullable``
-    or ```Nullable`(UInt64)`` is Nullable too (#699). The shared lexer reads Unicode
-    whitespace and ``“``, ``”`` as punctuation, so they are handled here. Type names
-    are case-sensitive.
+    or ```Nullable`(UInt64)`` is Nullable too (#699). The shared lexer reads ``“`` and
+    ``”`` as punctuation, so they are handled here. Type names are case-sensitive.
     """
     tokens = _type_tokens(type_)
 
@@ -1509,11 +1497,7 @@ def _is_hash_table_state(tokens: list[SQLToken]) -> bool:
 
 
 def _type_tokens(type_: str) -> list[SQLToken]:
-    return [
-        token
-        for token in tokenize_sql(type_)
-        if not is_trivia(token) and not _is_clickhouse_space(token.text)
-    ]
+    return [token for token in tokenize_sql(type_) if not is_trivia(token)]
 
 
 def _type_name_at(tokens: list[SQLToken], index: int) -> tuple[str | None, int]:
@@ -1736,14 +1720,7 @@ def nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
         return None
     fields: list[tuple[str, str]] = []
     for field in split_top_level_comma(column.type[opening.end : close.start]):
-        token = next(
-            (
-                t
-                for t in tokenize_sql(field)
-                if not is_trivia(t) and not _is_clickhouse_space(t.text)
-            ),
-            None,
-        )
+        token = next((t for t in tokenize_sql(field) if not is_trivia(t)), None)
         name = identifier_name(token) if token else None
         if token is None or name is None:
             return None

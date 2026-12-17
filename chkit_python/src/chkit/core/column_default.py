@@ -19,7 +19,6 @@ from chkit.core.sql_lexer import (
     JS_WHITESPACE,
     JS_WHITESPACE_RUN,
     SQLToken,
-    is_js_space,
     js_regex,
     js_trim,
     tokenize_sql,
@@ -298,12 +297,9 @@ def trim_expression(sql: str) -> str:
 
 
 def _is_blank_at_end(token: SQLToken) -> bool:
-    # Whitespace, including the Unicode whitespace that trim() drops and the
-    # lexer reads as punctuation, and a `#` comment without text.
+    # Whitespace, and a `#` comment without text.
     if token.kind == "whitespace":
         return True
-    if token.kind == "punctuation":
-        return is_js_space(token.text)
     return token.kind == "line_comment" and _BLANK_HASH_COMMENT.fullmatch(token.text) is not None
 
 

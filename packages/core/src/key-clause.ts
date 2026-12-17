@@ -78,8 +78,7 @@ export function isPlainColumnReference(token: string): boolean {
 export function keyClauseFingerprint(sql: string): string {
   const parts: string[] = []
   for (const token of sqlTokens(sql)) {
-    // The lexer reads Unicode whitespace (a no-break space) as punctuation.
-    if (isTrivia(token) || (token.kind === 'punctuation' && /^\s$/.test(token.text))) continue
+    if (isTrivia(token)) continue
     parts.push(nameFingerprint(token, parts.at(-1) === '.') ?? token.text)
   }
   return parts.join(' ')

@@ -100,6 +100,10 @@
         "INSERT INTO format VALUES (1);",
         "INSERT INTO format VALUES ( 1 ) ;"
       ]
+    },
+    {
+      "name": "a Unicode space ClickHouse skips separates two tokens as a space does",
+      "sql": ["DROP TABLE a;", "DROP\u00a0TABLE a;", "DROP\u200bTABLE a;", "DROP\u2060TABLE\u0085a;"]
     }
   ],
   "different": [

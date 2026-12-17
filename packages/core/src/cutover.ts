@@ -989,14 +989,9 @@ function copiedColumns(oldDef: TableDefinition, newDef: TableDefinition, problem
  * ClickHouse skips comments and Unicode whitespace, and reads type names quoted
  * in backticks, double quotes or `“…”`, so a type with a comment before
  * `Nullable` or `` `Nullable`(UInt64) `` is Nullable too (#699). The shared
- * lexer reads Unicode whitespace and `“`, `”` as punctuation, so they are
- * handled here. Type names are case-sensitive.
+ * lexer reads `“` and `”` as punctuation, so they are handled here. Type names
+ * are case-sensitive.
  */
-// One character ClickHouse skips as whitespace (skipWhitespacesUTF8): JavaScript's
-// \s plus the ones it lacks. A character only JavaScript reads as whitespace makes
-// a type ClickHouse rejects anyway.
-const CLICKHOUSE_SPACE = /^[\s\u0085\u180e\u200b-\u200d\u2060]$/
-
 function isNullableType(type: string): boolean {
   const tokens = typeTokens(type)
   const isOpen = (index: number) => tokens[index]?.kind === 'punctuation' && tokens[index]?.text === '('
@@ -1047,7 +1042,7 @@ function isHashTableState(tokens: SQLToken[]): boolean {
 }
 
 function typeTokens(type: string): SQLToken[] {
-  return tokenizeSQL(type).filter((token) => !isTrivia(token) && !CLICKHOUSE_SPACE.test(token.text))
+  return tokenizeSQL(type).filter((token) => !isTrivia(token))
 }
 
 function typeNameAt(tokens: SQLToken[], index: number): [string | undefined, number] {
@@ -1129,7 +1124,7 @@ export function nestedFields(column: ColumnDefinition): Array<{ name: string; ty
   const body = column.type.slice(open.end, close.start)
   const fields: Array<{ name: string; type: string }> = []
   for (const field of splitTopLevelComma(body)) {
-    const token = tokenizeSQL(field).find((candidate) => !isTrivia(candidate) && !CLICKHOUSE_SPACE.test(candidate.text))
+    const token = tokenizeSQL(field).find((candidate) => !isTrivia(candidate))
     const name = token ? identifierName(token) : undefined
     if (!token || name === undefined) return undefined
     fields.push({ name, type: field.slice(token.end).trim() })

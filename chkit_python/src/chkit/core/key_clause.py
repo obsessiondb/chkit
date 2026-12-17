@@ -6,7 +6,7 @@ import re
 from collections.abc import Set
 from typing import Final
 
-from chkit.core.sql_lexer import SQLToken, is_js_space, is_trivia, iter_sql_tokens, js_trim
+from chkit.core.sql_lexer import SQLToken, is_trivia, iter_sql_tokens, js_trim
 from chkit.core.text_index_sql import string_literal
 
 _PLAIN_COLUMN_REFERENCE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -92,8 +92,7 @@ def key_clause_fingerprint(sql: str) -> str:
     """
     parts: list[str] = []
     for token in iter_sql_tokens(sql):
-        # The lexer reads Unicode whitespace (a no-break space) as punctuation.
-        if is_trivia(token) or (token.kind == "punctuation" and is_js_space(token.text)):
+        if is_trivia(token):
             continue
         name = _name_fingerprint(token, qualified=bool(parts) and parts[-1] == ".")
         parts.append(token.text if name is None else name)

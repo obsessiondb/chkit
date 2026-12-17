@@ -11,7 +11,6 @@ from chkit.core.kafka import is_kafka_engine, normalize_kafka_engine
 from chkit.core.sql_lexer import (
     JS_WHITESPACE_RUN,
     SQLToken,
-    is_js_space,
     js_regex,
     js_trim,
     tokenize_sql,
@@ -109,7 +108,6 @@ def strip_sql_comments(value: str) -> str:
     gap = ""
     gap_has_comment = False
     after_bare_hash = False
-    ends_with_bare_hash = False
     for token in tokenize_sql(value):
         comment = _is_closed_comment(token)
         if comment or token.kind == "whitespace":
@@ -124,10 +122,7 @@ def strip_sql_comments(value: str) -> str:
         gap = ""
         gap_has_comment = False
         after_bare_hash = token.kind == "punctuation" and token.text == "#"
-        # trim() also drops Unicode whitespace, which the lexer reads as punctuation.
-        if not is_js_space(token.text):
-            ends_with_bare_hash = after_bare_hash
-    return f"{js_trim(out)}\n" if ends_with_bare_hash else js_trim(out)
+    return f"{js_trim(out)}\n" if after_bare_hash else js_trim(out)
 
 
 def normalize_engine(engine: str) -> str:
@@ -144,14 +139,7 @@ def normalize_engine(engine: str) -> str:
 
 
 def _separates_tokens(token: SQLToken) -> bool:
-    # Whitespace and closed comments. The lexer reads Unicode whitespace such as
-    # a no-break space as punctuation; ClickHouse skips it like a space, and
-    # chkit has always collapsed it like one.
-    if token.kind == "whitespace":
-        return True
-    if token.kind in ("line_comment", "block_comment"):
-        return token.terminated
-    return token.kind == "punctuation" and is_js_space(token.text)
+    return token.kind == "whitespace" or _is_closed_comment(token)
 
 
 def _is_closed_comment(token: SQLToken) -> bool:

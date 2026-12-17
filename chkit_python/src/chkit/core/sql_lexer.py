@@ -55,7 +55,13 @@ _JS_SPACE_ESCAPES: Final[str] = (
 )
 _ANY_CHAR: Final[str] = r"[\s\S]"
 
-_WHITESPACE: Final[frozenset[str]] = frozenset(" \t\n\r\f\v")
+# What ClickHouse skips as whitespace (skipWhitespacesUTF8): JavaScript's plus the
+# ones it lacks. ClickHouse rejects U+1680, which only JavaScript has; the
+# normalizer collapses JavaScript's, so as punctuation it would turn a stray `#`
+# before it into a comment.
+_WHITESPACE: Final[frozenset[str]] = frozenset(
+    JS_WHITESPACE + "\u0085\u180e\u200b\u200c\u200d\u2060"
+)
 _ASCII_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _DIGITS: Final[frozenset[str]] = frozenset("0123456789")
 _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789ABCDEFabcdef")
