@@ -65,8 +65,8 @@ export function diffSettings(
   const changes: SettingDiffResult['changes'] = []
 
   for (const key of keys) {
-    const hadValue = key in oldSettings
-    const nextValue = newSettings[key]
+    const hadValue = Object.hasOwn(oldSettings, key)
+    const nextValue = Object.hasOwn(newSettings, key) ? newSettings[key] : undefined
     if (nextValue === undefined) {
       if (hadValue) changes.push({ kind: 'reset', key })
       continue

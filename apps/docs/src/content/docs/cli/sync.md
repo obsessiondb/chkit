@@ -30,19 +30,20 @@ See the [upgrade guide](/plugins/sync/#upgrade-from-the-ingest-plugin) for the d
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--tag <tag>` | string[] | — | Exact tag every selected stream must carry. Repeat for AND matching |
+| `--partition <key>` | string[] | — | Exact partition key in the selected streams. Repeat to select multiple keys |
 
-### Namespace selection (`run`, `doctor`, and `repair`)
+### Namespace selection (`run`, `status`, `doctor`, and `repair`)
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--backfill <id>` | string | — | Select the isolated `<stream id>#backfill:<id>` checkpoint namespace |
+| `--backfill <id>` | string | — | Select an isolated backfill checkpoint namespace |
 
 ### `run` only
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--from <timestamp>` | string | — | Backfill lower bound, e.g. `2026-01-01T00:00:00Z` or `2026-01-01T00:00:00+01:00`. Requires `--backfill` |
-| `--to <timestamp>` | string | — | Backfill upper bound, e.g. `2026-02-01T00:00:00Z` or `2026-02-01T00:00:00+01:00`. Requires `--backfill` |
+| `--from <timestamp>` | string | — | Backfill lower bound. Requires `--backfill` |
+| `--to <timestamp>` | string | — | Backfill upper bound. Requires `--backfill` |
 | `--retries <count>` | string | Plugin option | Non-negative decimal integer (digits only). Overrides `retry.retries` for this run; see the [retry policy](/plugins/sync/#retry-policy) for defaults, valid values, and provider-directed waits |
 | `--max-duration <seconds>` | string | `3600` | Execution budget, at most `2147483` seconds (about 24.8 days). Overrides the plugin's `maxDurationSeconds` option |
 
@@ -50,7 +51,7 @@ See the [upgrade guide](/plugins/sync/#upgrade-from-the-ingest-plugin) for the d
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--apply <fingerprint>` | string | — | Materialize the exact reviewed plan. Stop writers first; requires exactly one selected stream |
+| `--apply <fingerprint>` | string | — | Materialize the exact reviewed plan. Stop writers first and select exactly one namespace |
 
 See the [shared CLI flags](/cli/overview/#global-flags) for `--config`, `--json`, and other global options.
 
@@ -60,7 +61,7 @@ See the [shared CLI flags](/cli/overview/#global-flags) for `--config`, `--json`
 
 Register the Sync plugin in `plugins`. The modules loaded from `entry` or `schema` globs must export at least one `definePipeline(...)` value. Without an exported pipeline, every subcommand fails with exit code 2.
 
-`run`, `status`, `doctor`, and `repair` require a direct `clickhouse` connection in the config. Host-provided executors, including the ObsessionDB workbench executor, are rejected. `list` reads only the definition graph and needs no connection.
+`run`, `status`, `doctor`, and `repair` require a direct `clickhouse` connection in the config. Host-provided executors, including the ObsessionDB workbench executor, are rejected. `list` needs no ClickHouse connection.
 
 Create and apply destination schema migrations before ingestion. The journal uses ordinary ClickHouse CREATE, SELECT, and INSERT operations. Overlapping runs record independent histories, and valid legacy journal evidence remains readable.
 
@@ -70,39 +71,45 @@ Without `--tag`, a subcommand selects every stream in the loaded graph. Each `--
 
 A `--tag` filter that matches no stream fails with exit code 2 before any work runs.
 
+`run` and `list` discover partition keys for the streams chosen by `--tag`. Dynamic discovery may need credentials and network access even for `list`. With `--partition`, each requested key must be present on at least one selected stream. Repeated `--partition` flags select any of those keys, and a key can select work in several streams. An explicit partition selection excludes unpartitioned streams. A partitioned stream with an empty discovery result has no work to run.
+
+With `status`, `doctor`, or `repair`, select one partitioned stream and pass `--partition` to address its exact journal namespace directly. This works for retired keys and when discovery is unavailable. Without `--partition`, these commands inspect the current discovery result and the selected unpartitioned streams. If inventory discovery fails, `status`, `doctor` and repair previews still report other streams, include `discoveryErrors` in JSON and exit with code 1. `repair --apply` stops before writing if discovery fails.
+
 ### `run`
 
 Executes the selected streams from validated checkpoints in the ingestion journal (`_chkit_ingestion_journal` by default). Each run records its starting checkpoint and local event sequence. Progress advances after writes succeed; a later run resumes from a selected valid checkpoint.
 
 The run ends when every selected stream finishes, the execution budget is exhausted, or the process receives `SIGINT` or `SIGTERM`. A budget-exhausted or interrupted run keeps committed progress and exits with code 1. Each stream reports one outcome: `succeeded`, `failed`, `budget_exhausted`, or `cancelled`. The summary prints each distinct error once, with the streams it affected, so a missing credential shared by six streams appears as one message. `--json` keeps the error on every stream.
 
+A partitioned stream reports one outcome per selected key. A failure in one partition allows its siblings to continue. With no explicit partition filter, an error discovering or validating a dynamic inventory is reported on its stream and other selected streams can continue. The run exits with code 1 when any selected work is incomplete.
+
 Overlapping processes write independent run-scoped identities. A stale valid read can replay work without colliding with another run's event sequence. Snapshot validation diagnoses malformed tails and retains valid acknowledged progress. Destination delivery remains at-least-once. See [Scheduling and recovery](/api-sync/operations/).
 
 ### Backfills
 
-`--backfill <id>` runs the selected streams under the checkpoint namespace `<stream id>#backfill:<id>`, so it never moves the scheduled checkpoint. Reusing an ID resumes that backfill's state. The ID must start with a letter or digit and contain only letters, digits, `_`, `.`, and `-`.
+`--backfill <id>` isolates progress from the scheduled checkpoint. For an unpartitioned stream, `<stream id>#backfill:<id>` is the namespace. A partition backfill namespace incorporates the stream, key, and backfill ID. Resume a partition backfill with its original bounds and use the ID alone to inspect it. All keys in one stream share the bounds for a backfill ID. Use a new ID to run a different range, and run one writer when initializing a new backfill ID. Backfill IDs must start with a letter or digit and contain only letters, digits, `_`, `.`, and `-`. A partition backfill ID has a maximum length of 128 characters.
 
 `--from` and `--to` set explicit bounds for `timestampWindow` streams and take precedence over the backfill's watermark. The bundled `fullSync()` and `cursorState()` strategies do not interpret them. Custom provider strategies may honor or reject date bounds; see the source's documentation. Passing `--from` or `--to` without `--backfill` fails with exit code 2.
 
 ### `list`
 
-Prints each selected stream with its destination table and effective tags.
+Prints each selected stream with its destination table, effective tags, and selected partition keys. `list --json` also reports each key's scheduled namespace ID. Without `--partition`, a failed dynamic inventory adds an `error` to that stream, preserves the other results and exits with code 1. With an explicit selector, discovery must succeed before Sync can match the requested keys. A discovery outage exits with code 1. Invalid keys and selectors exit with code 2.
 
 ### `status`
 
-Prints the committed checkpoint of each selected stream's scheduled namespace. Streams that have never committed progress show `(no checkpoint)`.
+Prints the committed checkpoint of each selected namespace. Omitting `--backfill` shows scheduled progress. Namespaces that have never committed progress show `(no checkpoint)`.
 
 `status` only reads, so any user that can `SELECT` the journal table can run it, including a `readonly` user. It does not create the journal: when the journal table (or the database) does not exist, every selected stream shows `v0 (no checkpoint)`, since nothing has run yet. Its checkpoint read validates the complete namespace snapshot and selects valid progress. A `readonly = 1` user cannot change settings, so its read omits `select_sequential_consistency` and may show a slightly stale checkpoint on a replicated journal; `run` always reads with it.
 
 ### `doctor`
 
-Reads one complete source-table snapshot and validates the selected namespace's run histories. Reports the selected checkpoint, run count, evidence counts, and malformed tails. Valid overlapping runs are healthy. It does not create or mutate tables, fetch source data, or change destination rows.
+Reads one complete source-table snapshot and validates the selected namespaces' run histories. Reports the selected checkpoint, run count, evidence counts, and malformed tails. Valid overlapping runs are healthy. The journal inspection is read-only and does not execute the stream reader.
 
-`doctor` and `repair` stream the snapshot, so memory grows with the selected namespace's history. On large journals they sort evidence through the system temporary directory, which needs free space about the size of the journal table.
+`doctor` and `repair` stream the snapshot, so memory grows with the selected namespaces' histories. On large journals they sort evidence through the system temporary directory, which needs free space about the size of the journal table.
 
 ### `repair`
 
-Without `--apply`, prints a read-only recovery plan with its fingerprint, selected valid checkpoint, evidence counts, and activation instructions. Materializing a plan requires exactly one selected stream and the fingerprint from its preview. Stop all writers using the journal table before previewing and applying recovery. Any source-table change invalidates the fingerprint and requires a new review.
+Without `--apply`, prints a read-only recovery plan for each selected namespace with its fingerprint, selected valid checkpoint, evidence counts, and activation instructions. Materializing a plan requires exactly one selected namespace and the fingerprint from its preview. Use `--tag stream:<id> --partition <key>` to select one partition. Stop all writers using the journal table before previewing and applying recovery. Any source-table change invalidates the fingerprint and requires a new review.
 
 Applied repair verifies a full archive and a separate replacement journal. The replacement retains the selected namespace's valid facts and copies other targets and namespaces unchanged. The original journal remains intact. A failed verification leaves the active configuration unchanged. Missing source evidence requires restoration before repair.
 
@@ -120,6 +127,12 @@ chkit sync run --tag schedule:1h
 
 ```sh
 chkit sync run --tag stream:helpdesk.tickets
+```
+
+**Run two partitions of one stream:**
+
+```sh
+chkit sync run --tag stream:mail.messages --partition mailbox-a --partition mailbox-b
 ```
 
 **Backfill January without moving the scheduled checkpoint:**
@@ -154,9 +167,9 @@ chkit sync repair --tag stream:helpdesk.tickets --apply <fingerprint>
 
 | Code | Meaning |
 |------|---------|
-| 0 | Success. For `run`, every selected stream succeeded; for `doctor`, every history is healthy; a repair preview completed or the reviewed replacement was materialized |
-| 1 | Error, including an unknown flag or missing flag value, an unhealthy `doctor` report, or a `run` with any stream that did not succeed |
-| 2 | Configuration error: an invalid pipeline definition, a definition module that fails to load, no exported pipeline, no matching stream, an invalid `--backfill`, `--from`, `--to`, `--max-duration`, or `--retries` value, `--from`/`--to` without `--backfill`, or missing direct connection |
+| 0 | Success. For `run`, every selected namespace succeeded. For `doctor`, every selected history is healthy. A repair preview completed or the reviewed replacement was materialized |
+| 1 | Error, including an unknown flag or missing flag value, an unhealthy `doctor` report, or a `run` with any namespace that did not succeed |
+| 2 | Configuration error. Examples include an invalid pipeline, a missing definition module, no exported pipeline, no matching stream or requested partition, an invalid flag value, or a missing direct connection |
 
 ## JSON output
 
@@ -185,7 +198,7 @@ Errors before the command runs use the CLI envelope with `command: "sync"`, `sch
 }
 ```
 
-A failed stream sets `outcome` to `failed` and includes an `error` message; the top-level `ok` is then `false`.
+A failed stream or partition sets `outcome` to `failed` and includes an `error` message. The top-level `ok` is then `false`. For partitioned streams, `run`, `status`, `doctor`, and `repair` emit one `streams` entry per selected namespace, with a `partitionKey` and `namespaceId` identifying that partition's history.
 
 **`list`:**
 
@@ -204,6 +217,8 @@ A failed stream sets `outcome` to `failed` and includes an `error` message; the 
   ]
 }
 ```
+
+Each partitioned `list` entry includes `partitions`, an array of `{ "key": "mailbox-a", "namespaceId": "@partition:v1:…" }` objects for the current selection.
 
 **`status`:**
 

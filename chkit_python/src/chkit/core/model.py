@@ -498,11 +498,16 @@ class TableDefinition(_StrictModel):
     )
 
 
+ViewSqlSecurity: TypeAlias = Literal["DEFINER", "INVOKER", "NONE"]
+
+
 class ViewDefinition(_StrictModel):
     kind: Literal["view"] = "view"
     database: str
     name: str
     as_: str = Field(..., alias="as")
+    sql_security: ViewSqlSecurity | None = Field(default=None, alias="sqlSecurity")
+    definer: str | None = None
     comment: str | None = None
 
     model_config = ConfigDict(
@@ -540,6 +545,8 @@ class MaterializedViewDefinition(_StrictModel):
     to: TableRef
     refresh: MaterializedViewRefresh | None = None
     as_: str = Field(..., alias="as")
+    sql_security: ViewSqlSecurity | None = Field(default=None, alias="sqlSecurity")
+    definer: str | None = None
     comment: str | None = None
 
     model_config = ConfigDict(
@@ -898,6 +905,7 @@ ValidationIssueCode: TypeAlias = Literal[
     "engine_unsupported_clause",
     "kafka_column_default",
     "kafka_missing_setting",
+    "invalid_setting_key",
     "kafka_invalid_setting",
     "kafka_change_requires_replacement",
     "column_kind_change_unsupported",
@@ -947,6 +955,7 @@ ValidationIssueCode: TypeAlias = Literal[
     "dictionary_range_missing_attribute",
     "dictionary_bidirectional_requires_hierarchical",
     "invalid_identifier",
+    "invalid_view_security",
     "cutover_unsupported",
 ]
 
@@ -1060,6 +1069,8 @@ def view(
     name: str,
     as_: str | None = None,
     comment: str | None = None,
+    sql_security: ViewSqlSecurity | None = None,
+    definer: str | None = None,
     **extra: object,
 ) -> ViewDefinition:
     body = as_ if as_ is not None else extra.pop("as", None)
@@ -1072,6 +1083,8 @@ def view(
             "database": database,
             "name": name,
             "as": body,
+            "sqlSecurity": sql_security,
+            "definer": definer,
             "comment": comment,
         }
     )
@@ -1086,6 +1099,8 @@ def materialized_view(
     as_: str | None = None,
     refresh: MaterializedViewRefreshInput | None = None,
     comment: str | None = None,
+    sql_security: ViewSqlSecurity | None = None,
+    definer: str | None = None,
     **extra: object,
 ) -> MaterializedViewDefinition:
     body = as_ if as_ is not None else extra.pop("as", None)
@@ -1100,6 +1115,8 @@ def materialized_view(
             "to": to,
             "as": body,
             "refresh": refresh,
+            "sqlSecurity": sql_security,
+            "definer": definer,
             "comment": comment,
         }
     )
