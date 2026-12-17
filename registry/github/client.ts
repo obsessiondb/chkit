@@ -21,7 +21,6 @@ const apiUrl = 'https://api.github.com'
 type PageOptions = { accept?: string; params?: Record<string, string> }
 
 export const GitHub = Sync.client('github/Client', githubConfigSchema, createGitHubClient)
-export const githubLayer = GitHub.layer
 
 class GitHubRateLimit extends Data.TaggedError('GitHubRateLimit')<{
   retryAfterMs: number

@@ -29,7 +29,6 @@ const team = Schema.Struct({
 })
 
 export const Lemlist = Sync.client('lemlist/Client', lemlistReaderConfigSchema, createClient)
-export const lemlistLayer = Lemlist.layer
 
 function createClient({ apiKey, ...settings }: z.output<typeof lemlistReaderConfigSchema>) {
   const { pageSize } = settings

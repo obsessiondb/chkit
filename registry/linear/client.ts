@@ -33,7 +33,6 @@ export type LinearNode = typeof node.Type
 class RateLimit extends Data.TaggedError('LinearRateLimit')<{ resetMs?: number }> {}
 
 export const Linear = Sync.client('linear/Client', linearConfigSchema, createClient)
-export const linearLayer = Linear.layer
 
 function createClient({ apiKey }: z.output<typeof linearConfigSchema>) {
   return function pages<E, R>(request: ConnectionRequest, consume: (items: readonly LinearNode[]) => Effect.Effect<void, E, R>, inline?: unknown) {

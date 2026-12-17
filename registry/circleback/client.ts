@@ -14,7 +14,6 @@ const baseUrl = 'https://circleback.ai/api'
 const segments = Schema.Array(Schema.Struct({ speaker: Schema.NullOr(Schema.String), text: Schema.String, timestamp: Schema.Finite }))
 
 export const Circleback = Sync.client('circleback/Client', circlebackReaderConfigSchema, createClient)
-export const circlebackLayer = Circleback.layer
 
 function createClient({ apiKey, ...settings }: z.output<typeof circlebackReaderConfigSchema>) {
   const headers = { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }

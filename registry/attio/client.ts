@@ -31,7 +31,6 @@ const parentSchema = Schema.Struct({
 })
 
 export const Attio = Sync.client('attio/Client', attioReaderConfigSchema, createClient)
-export const attioLayer = Attio.layer
 
 function createClient({ apiToken, ...settings }: z.output<typeof attioReaderConfigSchema>) {
   const base = 'https://api.attio.com/v2'
