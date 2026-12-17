@@ -4,9 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { loadConfig } from '../../runtime/config.js'
-import { spawnWithTimeout } from '../spawn-cli.js'
-
-const CLI_ENTRY = join(import.meta.dir, '../../bin/chkit.ts')
 
 interface Sandbox {
   root: string
@@ -33,13 +30,6 @@ function createSandbox(): Sandbox {
 
 const PROJECT_CONFIG = `export default { schema: ['./schema/*.ts'], outDir: './chkit' }`
 const PROFILE_CONFIG = `export default { schema: [], plugins: [] }`
-
-function runCli(sandbox: Sandbox, args: string[]) {
-  return spawnWithTimeout(['bun', CLI_ENTRY, ...args], {
-    cwd: sandbox.cwd,
-    env: { XDG_CONFIG_HOME: join(sandbox.root, 'xdg') },
-  })
-}
 
 describe('loadConfig fallback', () => {
   test('loads project config when clickhouse.config.ts exists in cwd', async () => {
@@ -73,32 +63,28 @@ describe('loadConfig fallback', () => {
     sandbox.cleanup()
   })
 
-  test('synthesizes a config with obsessiondb plugin when only credentials.json exists', async () => {
+  test('a leftover credentials.json is not a profile', async () => {
     const sandbox = createSandbox()
     writeFileSync(
       join(sandbox.userConfigDir, 'credentials.json'),
       JSON.stringify({ access_token: 'abc', base_url: 'https://x' }),
     )
 
-    const result = await loadConfig(
-      undefined,
-      {},
-      { cwd: sandbox.cwd, userConfigDir: sandbox.userConfigDir },
-    )
-
-    expect(result.source).toBe('profile')
-    expect(result.path).toBe('<default:obsessiondb>')
-    expect(result.config.plugins).toHaveLength(1)
-    expect(result.config.schema).toEqual([])
+    await expect(
+      loadConfig(undefined, {}, { cwd: sandbox.cwd, userConfigDir: sandbox.userConfigDir }),
+    ).rejects.toThrow(/Config not found/)
     sandbox.cleanup()
   })
 
-  test('throws when neither config nor credentials exist', async () => {
+  test('throws when neither a project config nor a profile config exists', async () => {
     const sandbox = createSandbox()
 
     await expect(
       loadConfig(undefined, {}, { cwd: sandbox.cwd, userConfigDir: sandbox.userConfigDir }),
-    ).rejects.toThrow(/Config not found/)
+    ).rejects.toThrow(
+      `Config not found at ${join(sandbox.cwd, 'clickhouse.config.ts')}.\n` +
+        `Run 'chkit init' in your project, or create the profile config ${join(sandbox.userConfigDir, 'config.ts')} to use chkit from any directory.`,
+    )
     sandbox.cleanup()
   })
 
@@ -111,41 +97,10 @@ describe('loadConfig fallback', () => {
         cwd: sandbox.cwd,
         userConfigDir: sandbox.userConfigDir,
       }),
-    ).rejects.toThrow(/Run 'chkit obsessiondb login' to query ObsessionDB/)
-    sandbox.cleanup()
-  })
-
-  test('can synthesize a config without credentials for ObsessionDB bootstrap commands', async () => {
-    const sandbox = createSandbox()
-
-    const result = await loadConfig(
-      undefined,
-      {},
-      {
-        cwd: sandbox.cwd,
-        userConfigDir: sandbox.userConfigDir,
-        allowSynthesizedProfileConfig: true,
-      },
+    ).rejects.toThrow(
+      `No project config found at ${join(sandbox.cwd, 'clickhouse.config.ts')}, and no profile config at ${join(sandbox.userConfigDir, 'config.ts')}.\n` +
+        `Run 'chkit init' in a project, or create the profile config with a clickhouse block to query from any directory.`,
     )
-
-    expect(result.source).toBe('profile')
-    expect(result.path).toBe('<default:obsessiondb>')
-    expect(result.config.plugins).toHaveLength(1)
-    expect(result.config.schema).toEqual([])
-    sandbox.cleanup()
-  })
-
-  test('recognizes ObsessionDB bootstrap commands after global plugin flags', () => {
-    const sandbox = createSandbox()
-
-    const result = runCli(sandbox, ['plugin', '--json', 'obsessiondb'])
-
-    expect(result.exitCode).toBe(0)
-    expect(result.stderr).toBe('')
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      command: 'plugin',
-      plugin: 'obsessiondb',
-    })
     sandbox.cleanup()
   })
 
@@ -153,10 +108,7 @@ describe('loadConfig fallback', () => {
     const sandbox = createSandbox()
     const explicit = join(sandbox.root, 'custom.config.ts')
     writeFileSync(explicit, PROJECT_CONFIG)
-    writeFileSync(
-      join(sandbox.userConfigDir, 'credentials.json'),
-      JSON.stringify({ access_token: 'abc', base_url: 'https://x' }),
-    )
+    writeFileSync(join(sandbox.userConfigDir, 'config.ts'), PROFILE_CONFIG)
 
     const result = await loadConfig(
       explicit,
@@ -205,7 +157,7 @@ describe('loadConfig profile layering', () => {
     sandbox.cleanup()
   })
 
-  test('layers synthesized obsessiondb plugin under a project that has no plugins', async () => {
+  test('a leftover credentials.json adds no plugin to a project', async () => {
     const sandbox = createSandbox()
     writeFileSync(
       join(sandbox.cwd, 'clickhouse.config.ts'),
@@ -223,9 +175,8 @@ describe('loadConfig profile layering', () => {
     )
 
     expect(result.source).toBe('project')
-    expect(result.profileLayered).toBe(true)
-    expect(result.path).toBe(join(sandbox.cwd, 'clickhouse.config.ts'))
-    expect(result.config.plugins).toHaveLength(1)
+    expect(result.profileLayered).toBe(false)
+    expect(result.config.plugins).toHaveLength(0)
     sandbox.cleanup()
   })
 
@@ -261,8 +212,11 @@ describe('loadConfig profile layering', () => {
   test('project plugins with distinct names are concatenated under profile plugins', async () => {
     const sandbox = createSandbox()
     writeFileSync(
-      join(sandbox.userConfigDir, 'credentials.json'),
-      JSON.stringify({ access_token: 'abc', base_url: 'https://x' }),
+      join(sandbox.userConfigDir, 'config.ts'),
+      `export default {
+        schema: [],
+        plugins: [{ plugin: { manifest: { name: 'obsessiondb', apiVersion: 1 } }, name: 'obsessiondb' }],
+      }`,
     )
     writeFileSync(
       join(sandbox.cwd, 'clickhouse.config.ts'),
@@ -284,7 +238,7 @@ describe('loadConfig profile layering', () => {
     sandbox.cleanup()
   })
 
-  test('project config alone (no profile, no credentials) does not layer', async () => {
+  test('project config alone (no profile) does not layer', async () => {
     const sandbox = createSandbox()
     writeFileSync(join(sandbox.cwd, 'clickhouse.config.ts'), PROJECT_CONFIG)
 
@@ -305,8 +259,11 @@ describe('loadConfig profile layering', () => {
     const explicit = join(sandbox.root, 'custom.config.ts')
     writeFileSync(explicit, `export default { schema: ['./schema/*.ts'] }`)
     writeFileSync(
-      join(sandbox.userConfigDir, 'credentials.json'),
-      JSON.stringify({ access_token: 'abc', base_url: 'https://x' }),
+      join(sandbox.userConfigDir, 'config.ts'),
+      `export default {
+        schema: [],
+        plugins: [{ plugin: { manifest: { name: 'obsessiondb', apiVersion: 1 } }, name: 'obsessiondb' }],
+      }`,
     )
 
     const result = await loadConfig(
