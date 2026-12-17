@@ -143,7 +143,7 @@
       "name": "a risk the planner never writes does not hide a DROP",
       "sql": "-- operation: drop_table key=table:default.a risk=dangerous\nDROP TABLE default.a;",
       "operations": [
-        { "type": "drop_table", "key": "table:default.a", "summary": "drop_table key=table:default.a risk=dangerous", "warningCode": "drop_table_data_loss" }
+        { "type": "drop_table", "key": "default.a", "summary": "unmarked destructive SQL: DROP TABLE default.a;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
@@ -232,6 +232,88 @@
       "sql": "-- operation: drop_partition key=table:default.t risk=caution\n-- ALTER TABLE default.t DROP PARTITION 2025;\nDROP TABLE default.t;",
       "operations": [
         { "type": "drop_table", "key": "default.t", "summary": "unmarked destructive SQL: DROP TABLE default.t;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "a mistyped risk does not hide a DROP",
+      "sql": "-- operation: drop_table key=table:default.a risk=dagner\nDROP TABLE default.a;",
+      "operations": [
+        { "type": "drop_table", "key": "default.a", "summary": "unmarked destructive SQL: DROP TABLE default.a;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "a misspelled danger over SQL the scan does not know: still asks",
+      "sql": "-- operation: truncate_table key=table:default.t risk=dangerous\nTRUNCATE default.t;",
+      "operations": [
+        { "type": "truncate_table", "key": "table:default.t", "summary": "truncate_table key=table:default.t risk=dangerous", "warningCode": "destructive_operation_review_required" }
+      ]
+    },
+    {
+      "name": "caution marker on a DROP of several tables",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE IF EXISTS default.mv, default.important SYNC;",
+      "operations": [
+        { "type": "drop_table", "key": "default.mv, default.important", "summary": "unmarked destructive SQL: DROP TABLE IF EXISTS default.mv, default.important SYNC;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "danger marker on a DROP of several tables",
+      "sql": "-- operation: drop_table key=table:default.a risk=danger\nDROP TABLE default.a, default.b;",
+      "operations": [
+        { "type": "drop_table", "key": "default.a, default.b", "summary": "unmarked destructive SQL: DROP TABLE default.a, default.b;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "caution marker on DROPs joined by PARALLEL WITH",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE default.mv SYNC PARALLEL WITH DROP TABLE default.important;",
+      "operations": [
+        { "type": "drop_table", "key": "default.mv, default.important", "summary": "unmarked destructive SQL: DROP TABLE default.mv SYNC PARALLEL WITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "caution marker on an ALTER that drops several columns",
+      "sql": "-- operation: alter_table_drop_column key=table:default.t:column:a risk=caution\nALTER TABLE default.t DROP COLUMN `a`, DROP COLUMN `b`;",
+      "operations": [
+        { "type": "alter_table_drop_column", "key": "default.t", "summary": "unmarked destructive SQL: ALTER TABLE default.t DROP COLUMN `a`, DROP COLUMN `b`;", "warningCode": "drop_column_irreversible" }
+      ]
+    },
+    {
+      "name": "caution marker on an ALTER that drops several columns in parentheses",
+      "sql": "-- operation: alter_table_drop_column key=table:default.t:column:a risk=caution\nALTER TABLE default.t (DROP COLUMN `a`), (DROP COLUMN `b`);",
+      "operations": [
+        { "type": "alter_table_drop_column", "key": "default.t", "summary": "unmarked destructive SQL: ALTER TABLE default.t (DROP COLUMN `a`), (DROP COLUMN `b`);", "warningCode": "drop_column_irreversible" }
+      ]
+    },
+    {
+      "name": "caution marker on an ALTER that also drops a partition",
+      "sql": "-- operation: alter_table_drop_column key=table:default.t:column:a risk=caution\nALTER TABLE default.t DROP PARTITION 1, DROP COLUMN `a`;",
+      "operations": [
+        { "type": "alter_table_drop_column", "key": "default.t", "summary": "unmarked destructive SQL: ALTER TABLE default.t DROP PARTITION 1, DROP COLUMN `a`;", "warningCode": "drop_column_irreversible" }
+      ]
+    },
+    {
+      "name": "generated materialized view drop on a cluster",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE IF EXISTS default.mv ON CLUSTER 'c' SYNC;",
+      "operations": []
+    },
+    {
+      "name": "caution marker on DROPs joined by PARALLEL WITH that a Unicode-quoted string hides",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE default.mv SETTINGS log_comment = ‘https://example.com’ PARALLEL WITH DROP TABLE default.important",
+      "operations": [
+        { "type": "drop_table", "key": "default.mv", "summary": "unmarked destructive SQL: DROP TABLE default.mv SETTINGS log_comment = ‘https://example.com’ PARALLEL WITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "a DROP of several tables with a name the lexer cannot read",
+      "sql": "DROP TABLE default.a, default.“b”;",
+      "operations": [
+        { "type": "drop_table", "key": "default.a, unknown", "summary": "unmarked destructive SQL: DROP TABLE default.a, default.“b”;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "caution marker on DROPs joined by PARALLEL WITH with a no-break space",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE default.mv PARALLEL\u00a0WITH DROP TABLE default.important;",
+      "operations": [
+        { "type": "drop_table", "key": "default.mv", "summary": "unmarked destructive SQL: DROP TABLE default.mv PARALLEL\u00a0WITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
       ]
     }
   ]
