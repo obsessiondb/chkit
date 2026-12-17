@@ -13,7 +13,7 @@
  *            and writes `release` and `version` to $GITHUB_OUTPUT.
  *
  * Usage:
- *   bun run ./scripts/manual-release.ts prepare [--stable]
+ *   bun run ./scripts/manual-release.ts prepare [--stable | --auto]
  *   bun run ./scripts/manual-release.ts publish [--dry-run] [--ci]
  *   bun run ./scripts/manual-release.ts detect
  *
@@ -59,7 +59,7 @@ import {
 } from './workspace-deps'
 
 type ReleaseArgs =
-	| { command: 'prepare'; stable: boolean }
+	| { command: 'prepare'; stable: boolean; auto: boolean }
 	| { command: 'publish'; dryRun: boolean; ci: boolean }
 	| { command: 'detect' }
 
@@ -122,13 +122,23 @@ export async function main(): Promise<void> {
 // prepare
 // ---------------------------------------------------------------------------
 
-function prepareRelease({ stable }: PrepareArgs): void {
+function prepareRelease({ stable, auto }: PrepareArgs): void {
 	// 1. Prerequisites: cut the release branch from exactly what is on GitHub.
 	ensureTools(['bun', 'git', 'gh', 'changeset'])
 	ensureOnMainBranch()
 	ensureCleanWorkingTree()
-	ensureUpToDateWithOrigin()
 	const baseSha = gitHead()
+	if (auto && listUnreleasedChangesets().length === 0) {
+		logLine('No pending changesets.')
+		return
+	}
+	if (!mainIsCurrent(baseSha, auto)) return
+
+	const openPrs = listReleasePullRequests()
+	if (auto && openPrs.some((pr) => !pr.headRefName.includes('-beta.'))) {
+		logLine('Leaving the open stable release for an admin.')
+		return
+	}
 
 	// 2. Prerelease mode: enter beta (default) or exit to graduate to GA. A
 	// stable release from pre mode may have nothing new to add: it graduates
@@ -168,18 +178,59 @@ function prepareRelease({ stable }: PrepareArgs): void {
 		)
 	}
 
-	// 4. Release branch + PR. Force-push so re-running prepare refreshes it.
+	if (auto && !version.includes('-beta.')) fail('Expected a beta version.')
 	const branch = `${RELEASE_BRANCH_PREFIX}${version}`
 	runCommand('git', ['checkout', '-B', branch])
 	runCommand('git', ['add', '-A'])
 	runCommand('git', ['commit', '-m', `release: v${version}`])
-	runCommand('git', ['push', '--force', 'origin', `HEAD:refs/heads/${branch}`])
-
-	const prUrl = upsertReleasePullRequest({ branch, version, baseSha })
+	const body = renderReleasePrBody(version, baseSha)
+	const prepared = gitHead()
 	runCommand('git', ['checkout', 'main'])
+
+	const ref = `refs/heads/${branch}`
+	const previous = runCommand('git', ['ls-remote', 'origin', ref]).stdout.split(
+		'\t',
+	)[0]
+	const existing = openPrs.find((pr) => pr.headRefName === branch)
+	if (auto && existing && previous && openPrs.length === 1) {
+		runCommand('git', ['fetch', 'origin', ref])
+		const parentAndTree = (commit: string) =>
+			runCommand('git', ['log', '-1', '--format=%P %T', commit]).stdout.trim()
+		if (parentAndTree('FETCH_HEAD') === parentAndTree(prepared)) {
+			logLine(`Already prepared: ${existing.url}`)
+			return
+		}
+	}
+
+	if (!mainIsCurrent(baseSha, auto)) return
+	runCommand('git', [
+		'push',
+		`--force-with-lease=${ref}:${previous}`,
+		'origin',
+		`${prepared}:${ref}`,
+	])
+
+	const prUrl = upsertReleasePullRequest({ branch, version, body, openPrs })
 
 	writeGithubOutput({ branch, version, pr: prUrl })
 	logLine(`Release PR ready: ${prUrl}`)
+}
+
+type ReleasePr = { number: number; headRefName: string; url: string }
+
+function listReleasePullRequests(): ReleasePr[] {
+	const result = runCommand('gh', [
+		'api',
+		'repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100',
+		'--paginate',
+		'--jq',
+		'.[] | select(.head.repo.id == .base.repo.id) | {number, headRefName: .head.ref, url: .html_url}',
+	]).stdout.trim()
+	if (!result) return []
+	return result
+		.split('\n')
+		.map((line): ReleasePr => JSON.parse(line))
+		.filter((pr) => pr.headRefName.startsWith(RELEASE_BRANCH_PREFIX))
 }
 
 /**
@@ -189,28 +240,17 @@ function prepareRelease({ stable }: PrepareArgs): void {
 function upsertReleasePullRequest({
 	branch,
 	version,
-	baseSha,
+	body,
+	openPrs,
 }: {
 	branch: string
 	version: string
-	baseSha: string
+	body: string
+	openPrs: ReleasePr[]
 }): string {
 	const title = `release: v${version}`
 	const bodyFile = resolve(TMP_DIR, `release-pr-${version}.md`)
-	writeFileSync(bodyFile, renderReleasePrBody(version, baseSha))
-
-	const openPrs = JSON.parse(
-		runCommand('gh', [
-			'pr',
-			'list',
-			'--state',
-			'open',
-			'--base',
-			'main',
-			'--json',
-			'number,headRefName,url',
-		]).stdout,
-	) as { number: number; headRefName: string; url: string }[]
+	writeFileSync(bodyFile, body)
 
 	const existing = openPrs.find((pr) => pr.headRefName === branch)
 	let url: string
@@ -242,7 +282,6 @@ function upsertReleasePullRequest({
 
 	for (const pr of openPrs) {
 		if (pr.headRefName === branch) continue
-		if (!pr.headRefName.startsWith(RELEASE_BRANCH_PREFIX)) continue
 		runCommand('gh', [
 			'pr',
 			'close',
@@ -271,7 +310,9 @@ function renderReleasePrBody(version: string, baseSha: string): string {
 		'',
 		`Prepared from \`main\` at ${baseSha}. Merging this PR publishes every package to npm, then tags \`v${version}\` and creates the GitHub release.`,
 		'',
-		'> If new changesets land on `main` before you merge, re-run **Release: prepare** to refresh this PR. The publish job refuses a release commit that still has unreleased changesets.',
+		isPrerelease(version)
+			? '> Wait for automatic refresh and a passing **verify** on the latest main before merging.'
+			: '> If main moves, run **Release: prepare** with **stable** again before merging.',
 		'',
 		'## Changes',
 		'',
@@ -601,7 +642,7 @@ function assertNoUnreleasedChangesets(version: string): void {
 	fail(
 		`Refusing to publish v${version}: ${unreleased.length} changeset(s) landed on main after this release was prepared, so their changes would ship without a changelog entry:\n` +
 			unreleased.map((name) => `  .changeset/${name}.md`).join('\n') +
-			'\nRe-run the "Release: prepare" workflow to cut the next version, then merge that PR.',
+			'\nWait for the next beta PR or run "Release: prepare" manually, then merge the refreshed PR.',
 	)
 }
 
@@ -860,10 +901,13 @@ function parseArgs(argv: string[]): ReleaseArgs {
 
 	switch (command) {
 		case 'prepare': {
-			const extra = unknown(['--stable'])
+			const extra = unknown(['--stable', '--auto'])
 			if (extra.length > 0)
 				fail(`Unknown argument(s) for prepare: ${extra.join(' ')}`)
-			return { command, stable: flags.includes('--stable') }
+			const stable = flags.includes('--stable')
+			const auto = flags.includes('--auto')
+			if (stable && auto) fail('Automatic preparation only supports beta.')
+			return { command, stable, auto }
 		}
 		case 'publish': {
 			const extra = unknown(['--dry-run', '--ci'])
@@ -884,7 +928,7 @@ function parseArgs(argv: string[]): ReleaseArgs {
 		}
 		default:
 			fail(
-				`Unknown command: ${command ?? '(none)'}. Usage: manual-release.ts prepare [--stable] | publish [--dry-run] [--ci] | detect`,
+				`Unknown command: ${command ?? '(none)'}. Usage: manual-release.ts prepare [--stable | --auto] | publish [--dry-run] [--ci] | detect`,
 			)
 	}
 }
@@ -919,12 +963,14 @@ function ensureCleanWorkingTree(): void {
 	}
 }
 
-function ensureUpToDateWithOrigin(): void {
+function mainIsCurrent(baseSha: string, auto: boolean): boolean {
 	runCommand('git', ['fetch', 'origin', 'main'])
-	const remote = runCommand('git', ['rev-parse', 'origin/main']).stdout.trim()
-	if (gitHead() !== remote) {
+	const remote = runCommand('git', ['rev-parse', 'FETCH_HEAD']).stdout.trim()
+	if (baseSha === remote) return true
+	if (!auto)
 		fail(`Local main is not origin/main (${remote}). Pull or push first.`)
-	}
+	logLine('Main advanced. Leaving preparation to the newer push.')
+	return false
 }
 
 function ensureNpmAuth(): void {
