@@ -571,6 +571,12 @@ export function renameObjectId(rename: ColumnRename): string {
   return JSON.stringify(['rename', rename.database, rename.table, rename.from, rename.to])
 }
 
+/** The table of an object id, so two ids of one table give the same value. */
+export function objectTable(id: string): string {
+  const [, ...rest]: string[] = JSON.parse(id)
+  return JSON.stringify(rest.slice(0, 2))
+}
+
 /** The identity of a table: its database and name, which a column key does not carry unambiguously. */
 export function tableId(database: string, table: string): string {
   return `${database}\u0000${table}`

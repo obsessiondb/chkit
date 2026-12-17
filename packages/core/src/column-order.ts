@@ -5,6 +5,7 @@ import {
   columnKey,
   columnObjectId,
   columnRenameKey,
+  objectTable,
   renameObjectId,
   tableTtlReads,
   ttlObjectId,
@@ -155,15 +156,14 @@ export function orderColumnStatements(
  * None are added when the base order already satisfies them all, when their
  * order moves a statement past an operation of `operations` that is not a
  * column statement, changes the order of the ADD and DROP COLUMNs among
- * themselves or of the type changes, or closes a cycle of column expressions
- * at some statement (`closesExpressionCycle`), when an ADD or MODIFY COLUMN
+ * themselves or of the type changes, or when an ADD or MODIFY COLUMN
  * is not one column's (`ids`, #801), or when a table has a RENAME COLUMN in
  * `renames`. Statements, reads and type changes are matched by object id, so
  * two tables whose operation keys are the same keep their own. The cycle repair
  * (`repairedOrder`) runs after this, and its breaker edges come on top of
- * these prerequisites, so they hold in its order too. A temporary cycle the
- * repair would break also closes in the order with them, in any table, so in
- * practice that plan keeps none of them.
+ * these prerequisites, so they hold in its order too. A table where a
+ * temporary cycle closes in the order with them (`cycleClosingTables`) keeps
+ * none of them.
  */
 function addTypeChangeOrder(
   prerequisites: number[][],
@@ -263,7 +263,14 @@ function addTypeChangeOrder(
     const changed = [...table].sort((a, b) => at(a) - at(b))
     for (let i = 1; i < changed.length; i += 1) add([changed[i] ?? 0, changed[i - 1] ?? 0])
   }
-  const order = sortAll()
+  let order = sortAll()
+  // ALTER's check for cyclic defaults also reads lambda parameters (#799).
+  const cycles = { reads: graphs.cycleReads, oldReads: graphs.oldCycleReads }
+  const cycling = cycleClosingTables(order, statements, ids, cycles)
+  if (cycling.size > 0) {
+    revertCyclingTables(prerequisites, lengths, ids, cycling)
+    order = sortAll()
+  }
   // An ADD COLUMN appends the column, a DROP can remove the column an ADD
   // replaces (the last physical one, or `k.x` before `k`), and a third
   // expression can read two changed columns: so the ADDs and DROPs, and the
@@ -284,9 +291,7 @@ function addTypeChangeOrder(
     previousIsColumn = isColumnStatement(op)
   }
   const moved = order.some((index, slot) => runs[slot] !== runs[at(index)])
-  // ALTER's check for cyclic defaults also reads lambda parameters (#799).
-  const cycles = { reads: graphs.cycleReads, oldReads: graphs.oldCycleReads }
-  if (moved || fixed(order) !== fixed(base) || closesExpressionCycle(order, statements, ids, cycles)) {
+  if (moved || fixed(order) !== fixed(base)) {
     prerequisites.forEach((before, index) => {
       before.length = lengths[index] ?? before.length
     })
@@ -294,9 +299,29 @@ function addTypeChangeOrder(
 }
 
 /**
+ * Drops the added prerequisites of the `cycling` tables (#878). None joins two
+ * tables, so the others keep their order. But when the statements of two tables
+ * interleave (table `t:column:m` sorts between the columns of `t`), the cycle
+ * repair of one can move the other's past another operation: then all are dropped.
+ */
+function revertCyclingTables(
+  prerequisites: number[][],
+  lengths: readonly number[],
+  ids: readonly string[],
+  cycling: ReadonlySet<string>
+): void {
+  const tables = ids.map(objectTable)
+  const blocks = tables.filter((table, index) => table !== tables[index - 1]).length
+  const interleaved = blocks > new Set(tables).size
+  prerequisites.forEach((before, index) => {
+    if (interleaved || cycling.has(tables[index] ?? '')) before.length = lengths[index] ?? before.length
+  })
+}
+
+/**
  * Whether an ADD or MODIFY COLUMN has no column's id (`statementObjectIds`
  * left its key, #801): its new expression would not be replayed in
- * `closesExpressionCycle`, which then could see fewer reads than ClickHouse.
+ * `cycleClosingTables`, which then could see fewer reads than ClickHouse.
  */
 function hasUnresolvedColumnStatement(
   statements: MigrationOperation[],
@@ -315,19 +340,20 @@ function hasUnresolvedColumnStatement(
 }
 
 /**
- * Whether running the column statements in `order` gives some column an
+ * Tables where running the column statements in `order` gives a column an
  * expression that reads itself through the others at that point, which
  * ClickHouse rejects (`Cyclic alias detected`). It starts from the old
  * expressions, takes a column's new expression at its last statement and
  * drops a column at its DROP. A REMOVE before the last statement is not
  * replayed, so this sees more reads than ClickHouse, never fewer.
  */
-function closesExpressionCycle(
+function cycleClosingTables(
   order: number[],
   statements: MigrationOperation[],
   ids: readonly string[],
   graphs: { reads: DependencyGraph; oldReads: DependencyGraph }
-): boolean {
+): Set<string> {
+  const cycling = new Set<string>()
   const current = new Map<string, ReadonlySet<string>>(graphs.oldReads)
   const last = new Map(ids.map((id, index) => [id, index]))
   for (const index of order) {
@@ -339,16 +365,21 @@ function closesExpressionCycle(
     // An object's new expression is set at its last statement.
     if (last.get(id) !== index) continue
     current.set(id, graphs.reads.get(id) ?? new Set<string>())
+    const table = objectTable(id)
+    if (cycling.has(table)) continue
     const seen = new Set<string>()
     const pending = [...(current.get(id) ?? [])]
     for (let column = pending.pop(); column !== undefined; column = pending.pop()) {
-      if (column === id) return true
+      if (column === id) {
+        cycling.add(table)
+        break
+      }
       if (seen.has(column)) continue
       seen.add(column)
       pending.push(...(current.get(column) ?? []))
     }
   }
-  return false
+  return cycling
 }
 
 /** Ids of the columns whose type `definitions` changes, per table with no rename in `renames`. */
