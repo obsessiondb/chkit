@@ -35,6 +35,7 @@ export async function evaluateBackfillCheck(input: {
         activeRuns: 0,
         failedRuns: 0,
         submittedCount: 0,
+        unconfirmedPlanIds: [],
       },
     }
   }
@@ -122,6 +123,7 @@ export async function evaluateBackfillCheck(input: {
       activeRuns,
       failedRuns,
       submittedCount,
+      unconfirmedPlanIds,
     },
   }
 }

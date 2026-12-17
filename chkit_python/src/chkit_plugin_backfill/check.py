@@ -39,6 +39,7 @@ def evaluate_backfill_check(
                 "activeRuns": 0,
                 "failedRuns": 0,
                 "submittedCount": 0,
+                "unconfirmedPlanIds": [],
             },
         )
 
@@ -137,6 +138,7 @@ def evaluate_backfill_check(
             "activeRuns": active_runs,
             "failedRuns": failed_runs,
             "submittedCount": len(submissions),
+            "unconfirmedPlanIds": unconfirmed_plan_ids,
         },
     )
 

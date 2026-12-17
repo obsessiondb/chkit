@@ -93,6 +93,27 @@ describe('@chkit/plugin-backfill plugin surface', () => {
     )
   })
 
+  test('the check report prints the text of the unconfirmed submission warning under the status line', () => {
+    const report = createBackfillPlugin().hooks?.onCheckReport
+    const lines = (result: Parameters<NonNullable<typeof report>>[0]['result']): string[] => {
+      const printed: string[] = []
+      report?.({ result, print: (line) => printed.push(line) })
+      return printed
+    }
+    const unverified = { code: 'backfill_submitted_unverified', message: 'Marker text.', severity: 'warn' } as const
+    const pending = { code: 'backfill_required_pending', message: 'Pending text.', severity: 'error' } as const
+
+    expect(lines({ plugin: 'backfill', evaluated: true, ok: true, findings: [] })).toEqual(['backfill check: ok'])
+    expect(lines({ plugin: 'backfill', evaluated: true, ok: true, findings: [unverified] })).toEqual([
+      'backfill check: ok',
+      'backfill: Marker text.',
+    ])
+    expect(lines({ plugin: 'backfill', evaluated: true, ok: false, findings: [pending, unverified] })).toEqual([
+      'backfill check: failed (backfill_required_pending, backfill_submitted_unverified)',
+      'backfill: Marker text.',
+    ])
+  })
+
   test('createBackfillPlugin carries factory options into runtime schemas', () => {
     const plugin = createBackfillPlugin({
       maxParallelChunks: 4,

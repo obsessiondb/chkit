@@ -39,6 +39,7 @@ def test_fails_on_a_saved_plan_with_no_local_run(tmp_path: Path) -> None:
         "activeRuns": 0,
         "failedRuns": 0,
         "submittedCount": 0,
+        "unconfirmedPlanIds": [],
     }
 
 
@@ -80,6 +81,7 @@ def test_warns_about_a_plan_submitted_to_the_console_and_never_confirmed_without
         "activeRuns": 0,
         "failedRuns": 0,
         "submittedCount": 1,
+        "unconfirmedPlanIds": [PLAN_ID],
     }
     assert relaxed.ok is True
     assert [(f.code, f.severity) for f in relaxed.findings] == [
@@ -107,6 +109,8 @@ def test_names_every_unconfirmed_plan_in_plan_id_order(tmp_path: Path) -> None:
         f"2 ({other}, {PLAN_ID}). "
     )
     assert finding.metadata == {"unconfirmedCount": 2}
+    assert result.metadata is not None
+    assert result.metadata["unconfirmedPlanIds"] == [other, PLAN_ID]
 
 
 def test_passes_a_confirmed_submitted_plan(tmp_path: Path) -> None:
@@ -128,6 +132,7 @@ def test_passes_a_confirmed_submitted_plan(tmp_path: Path) -> None:
         "activeRuns": 0,
         "failedRuns": 0,
         "submittedCount": 1,
+        "unconfirmedPlanIds": [],
     }
 
 
@@ -152,6 +157,7 @@ def test_still_fails_on_an_unsubmitted_plan_next_to_a_submitted_one(
     assert result.metadata is not None
     assert result.metadata["requiredCount"] == 1
     assert result.metadata["submittedCount"] == 1
+    assert result.metadata["unconfirmedPlanIds"] == [PLAN_ID]
 
 
 def test_judges_a_submitted_plan_by_its_local_run_once_one_exists(
@@ -172,6 +178,7 @@ def test_judges_a_submitted_plan_by_its_local_run_once_one_exists(
         "activeRuns": 0,
         "failedRuns": 1,
         "submittedCount": 0,
+        "unconfirmedPlanIds": [],
     }
 
     _write_run(state_dir, "completed")
@@ -187,6 +194,7 @@ def test_judges_a_submitted_plan_by_its_local_run_once_one_exists(
         "activeRuns": 0,
         "failedRuns": 0,
         "submittedCount": 0,
+        "unconfirmedPlanIds": [],
     }
 
 

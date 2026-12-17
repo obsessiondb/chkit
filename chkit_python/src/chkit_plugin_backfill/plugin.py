@@ -851,9 +851,19 @@ class _BackfillHooks:
         finding_codes = [finding.code for finding in context.result.findings]
         if context.result.ok:
             context.print("backfill check: ok")
-            return
-        suffix = f" ({', '.join(finding_codes)})" if finding_codes else ""
-        context.print(f"backfill check: failed{suffix}")
+        else:
+            suffix = f" ({', '.join(finding_codes)})" if finding_codes else ""
+            context.print(f"backfill check: failed{suffix}")
+        unverified = next(
+            (
+                finding
+                for finding in context.result.findings
+                if finding.code == "backfill_submitted_unverified"
+            ),
+            None,
+        )
+        if unverified is not None:
+            context.print(f"backfill: {unverified.message}")
 
 
 def backfill(

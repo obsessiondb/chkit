@@ -19,7 +19,7 @@ describe('evaluateBackfillCheck', () => {
 
     expect(result.ok).toBe(false)
     expect(result.findings.map((finding) => finding.code)).toEqual(['backfill_required_pending'])
-    expect(result.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 0, submittedCount: 0 })
+    expect(result.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 0, submittedCount: 0, unconfirmedPlanIds: [] })
   })
 
   test('warns about a plan submitted to the console and never confirmed, without failing', async () => {
@@ -42,12 +42,29 @@ describe('evaluateBackfillCheck', () => {
         metadata: { unconfirmedCount: 1 },
       },
     ])
-    expect(strict.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1 })
+    expect(strict.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1, unconfirmedPlanIds: [PLAN_ID] })
     expect(relaxed.ok).toBe(true)
     expect(relaxed.findings.map((finding) => [finding.code, finding.severity])).toEqual([
       ['backfill_submitted_unverified', 'warn'],
       ['backfill_policy_relaxed', 'warn'],
     ])
+  })
+
+  test('names every unconfirmed plan in plan id order', async () => {
+    const { configPath, stateDir } = await setupPlan()
+    const other = '00000000000000aa'
+    await writeJson(backfillPaths(stateDir, other).planPath, {})
+    await writeSubmission(stateDir)
+    await writeSubmission(stateDir, {}, other)
+
+    const result = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
+
+    expect(result.findings).toHaveLength(1)
+    expect(result.findings[0]?.message).toStartWith(
+      `Backfill plans submitted to the ObsessionDB console and never confirmed: 2 (${other}, ${PLAN_ID}). `,
+    )
+    expect(result.findings[0]?.metadata).toEqual({ unconfirmedCount: 2 })
+    expect(result.metadata).toMatchObject({ submittedCount: 2, unconfirmedPlanIds: [other, PLAN_ID] })
   })
 
   test('passes a confirmed submitted plan', async () => {
@@ -58,7 +75,7 @@ describe('evaluateBackfillCheck', () => {
 
     expect(result.ok).toBe(true)
     expect(result.findings).toEqual([])
-    expect(result.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1 })
+    expect(result.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1, unconfirmedPlanIds: [] })
   })
 
   test('still fails on an unsubmitted plan next to a submitted one', async () => {
@@ -73,7 +90,7 @@ describe('evaluateBackfillCheck', () => {
       ['backfill_required_pending', 'error'],
       ['backfill_submitted_unverified', 'warn'],
     ])
-    expect(result.metadata).toMatchObject({ requiredCount: 1, submittedCount: 1 })
+    expect(result.metadata).toMatchObject({ requiredCount: 1, submittedCount: 1, unconfirmedPlanIds: [PLAN_ID] })
   })
 
   test('judges a submitted plan by its local run once one exists', async () => {
@@ -83,25 +100,29 @@ describe('evaluateBackfillCheck', () => {
 
     const failed = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
     expect(failed.ok).toBe(false)
-    expect(failed.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 1, submittedCount: 0 })
+    expect(failed.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 1, submittedCount: 0, unconfirmedPlanIds: [] })
 
     await writeRun(stateDir, 'completed')
     const completed = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
     expect(completed.ok).toBe(true)
     expect(completed.findings).toEqual([])
-    expect(completed.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 0 })
+    expect(completed.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 0, unconfirmedPlanIds: [] })
   })
 })
 
-async function writeSubmission(stateDir: string, confirmed: Partial<BackfillSubmissionState> = {}): Promise<void> {
+async function writeSubmission(
+  stateDir: string,
+  confirmed: Partial<BackfillSubmissionState> = {},
+  planId = PLAN_ID,
+): Promise<void> {
   const submission: BackfillSubmissionState = {
-    planId: PLAN_ID,
+    planId,
     target: TARGET,
     jobId: 'job-123',
     submittedAt: '2026-01-01T00:00:00.000Z',
     ...confirmed,
   }
-  await writeJson(backfillPaths(stateDir, PLAN_ID).submissionPath, submission)
+  await writeJson(backfillPaths(stateDir, planId).submissionPath, submission)
 }
 
 async function setupPlan(stateDirOption?: string): Promise<{ configPath: string; stateDir: string }> {

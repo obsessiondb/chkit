@@ -27,6 +27,9 @@ from chkit.core.model import (
     ChxResolvedSafetyConfig,
 )
 from chkit.plugins import (
+    ChxCheckFinding,
+    ChxOnCheckReportContext,
+    ChxOnCheckResult,
     ChxPluginCommandContext,
     ChxPluginManifest,
     PluginContext,
@@ -554,6 +557,38 @@ def test_every_command_accepts_the_deprecated_local_and_prints_the_deprecation_w
             }
         ]
         for _ in plugin.commands
+    ]
+
+
+def test_the_check_report_prints_the_unconfirmed_submission_warning_under_the_status_line() -> None:
+    hooks: Any = backfill().hooks
+    unverified = ChxCheckFinding(
+        code="backfill_submitted_unverified", message="Marker text.", severity="warn"
+    )
+    pending = ChxCheckFinding(
+        code="backfill_required_pending", message="Pending text.", severity="error"
+    )
+
+    def lines(*, ok: bool, findings: list[ChxCheckFinding]) -> list[str]:
+        printed: list[str] = []
+        hooks.on_check_report(
+            ChxOnCheckReportContext(
+                result=ChxOnCheckResult(
+                    plugin="backfill", evaluated=True, ok=ok, findings=findings
+                ),
+                print=printed.append,
+            )
+        )
+        return printed
+
+    assert lines(ok=True, findings=[]) == ["backfill check: ok"]
+    assert lines(ok=True, findings=[unverified]) == [
+        "backfill check: ok",
+        "backfill: Marker text.",
+    ]
+    assert lines(ok=False, findings=[pending, unverified]) == [
+        "backfill check: failed (backfill_required_pending, backfill_submitted_unverified)",
+        "backfill: Marker text.",
     ]
 
 

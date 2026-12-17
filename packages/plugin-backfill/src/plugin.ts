@@ -564,13 +564,13 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
       },
       onCheckReport({ result, print }) {
         const findingCodes = result.findings.map((finding) => finding.code)
-        if (result.ok) {
-          print('backfill check: ok')
-          return
-        }
         print(
-          `backfill check: failed${findingCodes.length > 0 ? ` (${findingCodes.join(', ')})` : ''}`
+          result.ok
+            ? 'backfill check: ok'
+            : `backfill check: failed${findingCodes.length > 0 ? ` (${findingCodes.join(', ')})` : ''}`
         )
+        const unverified = result.findings.find((finding) => finding.code === 'backfill_submitted_unverified')
+        if (unverified) print(`backfill: ${unverified.message}`)
       },
     },
   }
