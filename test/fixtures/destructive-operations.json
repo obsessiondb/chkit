@@ -1,159 +1,102 @@
 {
+  "description": "The destructive statements migrate lists (#888), shared by packages/cli/src/test/runtime/safety-markers.test.ts and chkit_python/tests/test_safety_markers.py.",
   "cases": [
+    {
+      "name": "a statement that names no object",
+      "sql": "TRUNCATE ALL TABLES FROM analytics;",
+      "operations": [
+        { "type": "truncate_table", "key": "unknown", "summary": "unmarked destructive SQL: TRUNCATE ALL TABLES FROM analytics;", "warningCode": "destructive_operation_review_required" }
+      ]
+    },
     {
       "name": "danger marker before its statement",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\nDROP TABLE default.a;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "table:default.a",
-          "summary": "drop_table key=table:default.a risk=danger",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "table:default.a", "summary": "drop_table key=table:default.a risk=danger", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "danger marker after the last statement",
       "sql": "DROP TABLE default.a;\n-- operation: drop_table key=table:default.a risk=danger",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.a",
-          "summary": "unmarked destructive SQL: DROP TABLE default.a;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.a", "summary": "unmarked destructive SQL: DROP TABLE default.a;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "danger marker inside a block comment",
       "sql": "/*\n-- operation: drop_table key=table:default.a risk=danger\n*/\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: /*\n-- operation: drop_table key=table:default.a risk=danger\n*/\nDROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: /*\n-- operation: drop_table key=table:default.a risk=danger\n*/\nDROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "danger marker inside a string literal",
       "sql": "SELECT '\n-- operation: drop_table key=table:default.a risk=danger\n';\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: DROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: DROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "no marker",
       "sql": "DROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: DROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: DROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "commented-out danger statement before an unmarked DROP",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\n-- DROP TABLE default.a;\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: DROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: DROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "commented-out safe statement before an unmarked DROP",
       "sql": "-- operation: create_table key=table:default.a risk=safe\n-- CREATE TABLE default.a (id UInt64) ENGINE = MergeTree ORDER BY id;\nDROP TABLE default.legacy;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.legacy",
-          "summary": "unmarked destructive SQL: DROP TABLE default.legacy;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.legacy", "summary": "unmarked destructive SQL: DROP TABLE default.legacy;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "commented-out danger statement before a marked DROP",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\n-- DROP TABLE default.a;\n-- operation: drop_table key=table:default.b risk=danger\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "table:default.b",
-          "summary": "drop_table key=table:default.b risk=danger",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "table:default.b", "summary": "drop_table key=table:default.b risk=danger", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "codegen metadata after the marker",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\n-- before-retry: SELECT 1;\n-- Warning: This drops data.\nDROP TABLE default.a;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "table:default.a",
-          "summary": "drop_table key=table:default.a risk=danger",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "table:default.a", "summary": "drop_table key=table:default.a risk=danger", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
-      "name": "user comment after the marker",
+      "name": "note and a replaced statement after the marker",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\n-- Manually added cleanup\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: DROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: DROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "safe marker inside the statement",
       "sql": "DROP TABLE default.x\n-- operation: create_table key=table:default.x risk=safe\n;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.x",
-          "summary": "unmarked destructive SQL: DROP TABLE default.x;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.x", "summary": "unmarked destructive SQL: DROP TABLE default.x;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "slash comment before the statement",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\n// DROP TABLE default.a;\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: // DROP TABLE default.a;\nDROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: // DROP TABLE default.a;\nDROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "generated table recreate",
       "sql": "-- operation: drop_table key=table:default.t risk=danger\nDROP TABLE default.t;\n-- operation: create_table key=table:default.t risk=safe\nCREATE TABLE default.t (id UInt64) ENGINE = MergeTree ORDER BY id;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "table:default.t",
-          "summary": "drop_table key=table:default.t risk=danger",
-          "warningCode": "table_recreate_data_loss"
-        }
+        { "type": "drop_table", "key": "table:default.t", "summary": "drop_table key=table:default.t risk=danger", "warningCode": "table_recreate_data_loss" }
       ]
     },
     {
@@ -165,48 +108,28 @@
       "name": "commented-out create does not trigger a recreate warning",
       "sql": "-- operation: drop_table key=table:default.t risk=danger\nDROP TABLE default.t;\n-- operation: create_table key=table:default.t risk=safe\n-- CREATE TABLE default.t (id UInt64) ENGINE = MergeTree ORDER BY id;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "table:default.t",
-          "summary": "drop_table key=table:default.t risk=danger",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "table:default.t", "summary": "drop_table key=table:default.t risk=danger", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "unparseable marker breaks binding to an earlier marker",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\n-- operation: malformed\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: DROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: DROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "safe marker, then a discarded comment-only piece, then a DROP",
       "sql": "-- operation: create_table key=table:default.a risk=safe\n/* CREATE TABLE default.a (id UInt64) ENGINE = MergeTree ORDER BY id */;\nDROP TABLE default.legacy;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.legacy",
-          "summary": "unmarked destructive SQL: DROP TABLE default.legacy;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.legacy", "summary": "unmarked destructive SQL: DROP TABLE default.legacy;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "a risk the planner never writes does not hide a DROP",
       "sql": "-- operation: drop_table key=table:default.a risk=dangerous\nDROP TABLE default.a;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "table:default.a",
-          "summary": "drop_table key=table:default.a risk=dangerous",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "table:default.a", "summary": "drop_table key=table:default.a risk=dangerous", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
@@ -218,30 +141,15 @@
       "name": "danger marker after its statement, before another DROP",
       "sql": "DROP TABLE default.a;\n-- operation: drop_table key=table:default.a risk=danger\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.a",
-          "summary": "unmarked destructive SQL: DROP TABLE default.a;",
-          "warningCode": "drop_table_data_loss"
-        },
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: DROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.a", "summary": "unmarked destructive SQL: DROP TABLE default.a;", "warningCode": "drop_table_data_loss" },
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: DROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "safe marker after its statement, before a DROP",
       "sql": "CREATE TABLE default.a (id UInt64) ENGINE = MergeTree ORDER BY id;\n-- operation: create_table key=table:default.a risk=safe\nDROP TABLE default.b;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.b",
-          "summary": "unmarked destructive SQL: DROP TABLE default.b;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.b", "summary": "unmarked destructive SQL: DROP TABLE default.b;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
@@ -253,84 +161,49 @@
       "name": "commented-out DROP COLUMN before another one of the same table",
       "sql": "-- operation: alter_table_drop_column key=table:default.t:column:a risk=danger\n-- ALTER TABLE default.t DROP COLUMN IF EXISTS `a`;\nALTER TABLE default.t DROP COLUMN IF EXISTS `b`;",
       "operations": [
-        {
-          "type": "alter_table_drop_column",
-          "key": "default.t",
-          "summary": "unmarked destructive SQL: ALTER TABLE default.t DROP COLUMN IF EXISTS `b`;",
-          "warningCode": "drop_column_irreversible"
-        }
+        { "type": "alter_table_drop_column", "key": "default.t", "summary": "unmarked destructive SQL: ALTER TABLE default.t DROP COLUMN IF EXISTS `b`;", "warningCode": "drop_column_irreversible" }
       ]
     },
     {
       "name": "note above a generated DROP COLUMN",
       "sql": "-- operation: alter_table_drop_column key=table:default.t:column:n.a risk=danger\n-- no longer read\nALTER TABLE default.t DROP COLUMN IF EXISTS `n.a`;",
       "operations": [
-        {
-          "type": "alter_table_drop_column",
-          "key": "table:default.t:column:n.a",
-          "summary": "alter_table_drop_column key=table:default.t:column:n.a risk=danger",
-          "warningCode": "drop_column_irreversible"
-        }
+        { "type": "alter_table_drop_column", "key": "table:default.t:column:n.a", "summary": "alter_table_drop_column key=table:default.t:column:n.a risk=danger", "warningCode": "drop_column_irreversible" }
       ]
     },
     {
       "name": "note above a marked DROP of a quoted name",
       "sql": "-- operation: drop_table key=table:default.old-events risk=danger\n-- no longer read\nDROP TABLE IF EXISTS default.`old-events`;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "table:default.old-events",
-          "summary": "drop_table key=table:default.old-events risk=danger",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "table:default.old-events", "summary": "drop_table key=table:default.old-events risk=danger", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "commented-out danger statement before an unmarked DROP of a quoted name",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\n-- DROP TABLE default.a;\nDROP TABLE `my db`.`old données`;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "my db.old données",
-          "summary": "unmarked destructive SQL: DROP TABLE `my db`.`old données`;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "my db.old données", "summary": "unmarked destructive SQL: DROP TABLE `my db`.`old données`;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
       "name": "note above the CREATE of a generated table recreate",
       "sql": "-- operation: drop_table key=table:default.t risk=danger\nDROP TABLE default.t;\n-- operation: create_table key=table:default.t risk=safe\n-- recreated with a new ORDER BY\nCREATE TABLE default.t (id UInt64) ENGINE = MergeTree ORDER BY id;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "table:default.t",
-          "summary": "drop_table key=table:default.t risk=danger",
-          "warningCode": "table_recreate_data_loss"
-        }
+        { "type": "drop_table", "key": "table:default.t", "summary": "drop_table key=table:default.t risk=danger", "warningCode": "table_recreate_data_loss" }
       ]
     },
     {
       "name": "note above a danger marker on SQL the scan does not know",
       "sql": "-- operation: drop_partition key=table:default.t risk=danger\n-- last year\nALTER TABLE default.t DROP PARTITION 2025;",
       "operations": [
-        {
-          "type": "drop_partition",
-          "key": "table:default.t",
-          "summary": "drop_partition key=table:default.t risk=danger",
-          "warningCode": "destructive_operation_review_required"
-        }
+        { "type": "drop_partition", "key": "table:default.t", "summary": "drop_partition key=table:default.t risk=danger", "warningCode": "destructive_operation_review_required" }
       ]
     },
     {
       "name": "marked DROP COLUMN in a database named if",
       "sql": "-- operation: alter_table_drop_column key=table:if.t:column:a risk=danger\nALTER TABLE if.t DROP COLUMN IF EXISTS `a`;",
       "operations": [
-        {
-          "type": "alter_table_drop_column",
-          "key": "table:if.t:column:a",
-          "summary": "alter_table_drop_column key=table:if.t:column:a risk=danger",
-          "warningCode": "drop_column_irreversible"
-        }
+        { "type": "alter_table_drop_column", "key": "table:if.t:column:a", "summary": "alter_table_drop_column key=table:if.t:column:a risk=danger", "warningCode": "drop_column_irreversible" }
       ]
     },
     {
@@ -342,12 +215,7 @@
       "name": "commented-out DROP PARTITION before a DROP of its table",
       "sql": "-- operation: drop_partition key=table:default.t risk=caution\n-- ALTER TABLE default.t DROP PARTITION 2025;\nDROP TABLE default.t;",
       "operations": [
-        {
-          "type": "drop_table",
-          "key": "default.t",
-          "summary": "unmarked destructive SQL: DROP TABLE default.t;",
-          "warningCode": "drop_table_data_loss"
-        }
+        { "type": "drop_table", "key": "default.t", "summary": "unmarked destructive SQL: DROP TABLE default.t;", "warningCode": "drop_table_data_loss" }
       ]
     }
   ]

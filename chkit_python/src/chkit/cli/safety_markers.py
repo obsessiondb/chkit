@@ -23,7 +23,7 @@ the parser and the splitter together.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -445,26 +445,20 @@ _OBJECT_KEYWORDS = frozenset({"TABLE", "VIEW", "DATABASE", "DICTIONARY"})
 
 def _object_name(statement: str) -> str | None:
     """The object a destructive statement names, unquoted: ``db.name``."""
+    return _name_after(statement, lambda word, _: word in _OBJECT_KEYWORDS)
+
+
+def _name_after(
+    statement: str, matches: Callable[[str | None, str | None], bool]
+) -> str | None:
+    """The dotted name after the first keyword ``matches`` accepts and an optional IF EXISTS."""
     tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
-    for i, token in enumerate(tokens):
-        if _keyword(token) in _OBJECT_KEYWORDS:
-            return _name_at(tokens, i + 1)
-    return None
-
-
-def _dropped_column(statement: str) -> str | None:
-    tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
-    for i in range(1, len(tokens)):
-        if _keyword(tokens[i]) == "COLUMN" and _keyword(tokens[i - 1]) == "DROP":
-            return _name_at(tokens, i + 1)
-    return None
-
-
-def _name_at(tokens: Sequence[SQLToken], start: int) -> str | None:
-    """The dotted name at ``start``, after an optional IF EXISTS."""
+    words = [_keyword(token) for token in tokens]
+    at = next((i for i, pair in enumerate(zip(words, [None, *words])) if matches(*pair)), None)
+    if at is None:
+        return None
+    i = at + (3 if words[at + 1 : at + 3] == ["IF", "EXISTS"] else 1)
     parts: list[str] = []
-    if_exists = [_keyword(token) for token in tokens[start : start + 2]] == ["IF", "EXISTS"]
-    i = start + 2 if if_exists else start
     while True:
         part = identifier_name(tokens[i]) if i < len(tokens) else None
         if part is None:
@@ -494,10 +488,11 @@ def _describes_statement(
     drops = marker.type.startswith("drop_") and type_.startswith("drop_")
     if marker.type != type_ and not drops:
         return False
-    column = (
-        f":column:{_dropped_column(statement)}" if type_ == "alter_table_drop_column" else ""
-    )
-    return marker.key[marker.key.find(":") + 1 :] == f"{_object_name(statement)}{column}"
+    key = marker.key[marker.key.find(":") + 1 :]
+    if type_ != "alter_table_drop_column":
+        return key == _object_name(statement)
+    column = _name_after(statement, lambda word, previous: (previous, word) == ("DROP", "COLUMN"))
+    return key == f"{_object_name(statement)}:column:{column}"
 
 
 def collect_destructive_operations(migration: str, sql: str) -> list[DestructiveOperationMarker]:

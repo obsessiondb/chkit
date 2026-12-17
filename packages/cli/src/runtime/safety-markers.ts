@@ -333,20 +333,17 @@ const OBJECT_KEYWORDS = new Set(['TABLE', 'VIEW', 'DATABASE', 'DICTIONARY'])
 
 // The object a destructive statement names, unquoted: `db.name`.
 function objectName(statement: string): string | undefined {
-  const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
-  return nameAt(tokens, tokens.findIndex((token) => OBJECT_KEYWORDS.has(keyword(token) ?? '')) + 1)
+  return nameAfter(statement, (word) => OBJECT_KEYWORDS.has(word))
 }
 
-function droppedColumn(statement: string): string | undefined {
+// The dotted name after the first keyword `matches` accepts and an optional IF EXISTS.
+function nameAfter(statement: string, matches: (word: string, previous: string | undefined) => boolean): string | undefined {
   const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
-  return nameAt(tokens, tokens.findIndex((token, i) => keyword(token) === 'COLUMN' && keyword(tokens[i - 1]) === 'DROP') + 1)
-}
-
-// The dotted name at `start`, after an optional IF EXISTS.
-function nameAt(tokens: readonly SQLToken[], start: number): string | undefined {
+  const at = tokens.findIndex((token, i) => matches(keyword(token) ?? '', keyword(tokens[i - 1])))
+  if (at === -1) return undefined
+  const ifExists = keyword(tokens[at + 1]) === 'IF' && keyword(tokens[at + 2]) === 'EXISTS'
   const parts: string[] = []
-  const ifExists = keyword(tokens[start]) === 'IF' && keyword(tokens[start + 1]) === 'EXISTS'
-  for (let i = ifExists ? start + 2 : start; ; i += 2) {
+  for (let i = at + (ifExists ? 3 : 1); ; i += 2) {
     const token = tokens[i]
     const part = token === undefined ? undefined : identifierName(token)
     if (part === undefined) return undefined
@@ -365,8 +362,10 @@ function describesStatement(marker: MigrationOperationSummary, type: string | nu
   if (type === null) return true
   // Any DROP of the object will do: the planner drops a materialized view with DROP TABLE.
   if (marker.type !== type && !(marker.type.startsWith('drop_') && type.startsWith('drop_'))) return false
-  const column = type === 'alter_table_drop_column' ? `:column:${droppedColumn(statement)}` : ''
-  return marker.key.slice(marker.key.indexOf(':') + 1) === `${objectName(statement)}${column}`
+  const key = marker.key.slice(marker.key.indexOf(':') + 1)
+  if (type !== 'alter_table_drop_column') return key === objectName(statement)
+  const column = nameAfter(statement, (word, previous) => word === 'COLUMN' && previous === 'DROP')
+  return key === `${objectName(statement)}:column:${column}`
 }
 
 /**
