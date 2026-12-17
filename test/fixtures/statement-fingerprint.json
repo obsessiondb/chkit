@@ -104,6 +104,27 @@
     {
       "name": "a Unicode space ClickHouse skips separates two tokens as a space does",
       "sql": ["DROP TABLE a;", "DROP\u00a0TABLE a;", "DROP\u200bTABLE a;", "DROP\u2060TABLE\u0085a;"]
+    },
+    {
+      "name": "INSERT ... SELECT ... FORMAT without input() has no inline data",
+      "sql": [
+        "INSERT INTO t SELECT format, 1 FROM s FORMAT Null;",
+        "INSERT INTO t SELECT format , 1 FROM s -- c\nFORMAT  Null ;"
+      ]
+    },
+    {
+      "name": "a table named after a keyword that starts the rows",
+      "sql": [
+        "INSERT INTO db.values VALUES (1, 2);",
+        "INSERT INTO db . values -- c\nVALUES (1,2)"
+      ]
+    },
+    {
+      "name": "a Unicode-quoted string or name is one token",
+      "sql": [
+        "SELECT ‘a -- b’, “c /* d” FROM t;",
+        "SELECT ‘a -- b’ , “c /* d” -- e\nFROM t"
+      ]
     }
   ],
   "different": [
@@ -169,6 +190,56 @@
       "sql": [
         "INSERT INTO format FORMAT CSV\n1,2\n;",
         "INSERT INTO format FORMAT CSV\n1, 2\n;"
+      ]
+    },
+    {
+      "name": "input() reads the inline data after SELECT ... FORMAT",
+      "sql": [
+        "INSERT INTO t SELECT * FROM input('s String') FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO t SELECT * FROM input('s String') FORMAT TabSeparated\na b\n;"
+      ]
+    },
+    {
+      "name": "a quoted `input`() in a WITH subquery reads the inline data",
+      "sql": [
+        "INSERT INTO t WITH x AS (SELECT values FROM `input`('values String')) SELECT values FROM x FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO t WITH x AS (SELECT values FROM `input`('values String')) SELECT values FROM x FORMAT TabSeparated\na b\n;"
+      ]
+    },
+    {
+      "name": "the inline data after FORMAT on a qualified table named table",
+      "sql": [
+        "INSERT INTO db.table FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO db.table FORMAT TabSeparated\na b\n;"
+      ]
+    },
+    {
+      "name": "the inline data after FORMAT on INTO TABLE table",
+      "sql": [
+        "INSERT INTO TABLE table FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO TABLE table FORMAT TabSeparated\na b\n;"
+      ]
+    },
+    {
+      "name": "the inline data after FORMAT on tables named select, values and into",
+      "sql": [
+        "INSERT INTO select FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO select FORMAT TabSeparated\na b\n;",
+        "INSERT INTO db.values FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO db.values FORMAT TabSeparated\na b\n;",
+        "INSERT INTO db.into FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO db.into FORMAT TabSeparated\na b\n;"
+      ]
+    },
+    {
+      "name": "a Unicode-quoted string or name keeps its whitespace and comment-like text",
+      "sql": [
+        "SELECT ‘a  b’;",
+        "SELECT ‘a b’;",
+        "SELECT ‘a -- b’;",
+        "SELECT ‘a’;",
+        "SELECT “a  b”;",
+        "SELECT “a b”;"
       ]
     }
   ]

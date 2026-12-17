@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 
 from chkit.core.sql_lexer import (
     JS_WHITESPACE,
+    UNICODE_CLOSING_QUOTE,
+    WHITESPACE,
     SQLToken,
     is_trivia,
     iter_sql_tokens,
@@ -23,8 +25,9 @@ from chkit.core.sql_lexer import (
 
 # The characters that can start a string, quoted name, block comment or heredoc.
 _OPENERS = frozenset("/`'\"$")
-# ... and, when the split reads them, a ``//``, ``# `` or ``#!`` comment.
-_OPENERS_WITH_LINE_COMMENTS = _OPENERS | {"#"}
+# ... and, when the split reads them, a ``//``, ``# `` or ``#!`` comment (#562) or
+# a \u2018…\u2019 or “…” quote (#937).
+_OPENERS_WITH_LINE_COMMENTS = _OPENERS | {"#"} | UNICODE_CLOSING_QUOTE.keys()
 _HEREDOC_OPEN = re.compile(r"\$[A-Za-z0-9_]*\$")
 
 
@@ -44,7 +47,7 @@ def extract_executable_statements(text: str) -> list[str]:
 
     ``--`` inside a string, a quoted identifier, a block comment, a heredoc or
     a ``//``, ``# `` or ``#!`` comment is text and stays. A statement made only
-    of comments is not executable: ClickHouse rejects it as "Empty query" (for
+    of comments and whitespace is not executable: ClickHouse rejects it as "Empty query" (for
     example a block comment after the last statement), so it is dropped.
     """
     return [piece.text for piece in _extract(text, line_comments=True).statements]
@@ -218,12 +221,13 @@ def _extract(text: str, *, line_comments: bool) -> _Extracted:
 def _region_end(
     text: str, i: int, lexed_end: Callable[[int], int | None], line_comments: bool
 ) -> int | None:
-    """The end of the string, quoted identifier, block comment, heredoc or,
-    with ``line_comments``, ``//``, ``# `` or ``#!`` comment that starts at ``i``."""
+    """The end of the string, quoted identifier, block comment, heredoc or, with
+    ``line_comments``, \u2018…\u2019 or “…” quote or ``//``, ``# `` or ``#!`` comment
+    that starts at ``i``."""
     end = _quoted_end(text, i, lexed_end)
     if end is not None or not line_comments:
         return end
-    return _line_comment_end(text, i)
+    return lexed_end(i) if text[i] in UNICODE_CLOSING_QUOTE else _line_comment_end(text, i)
 
 
 def _line_comment_end(text: str, i: int) -> int | None:
@@ -237,9 +241,9 @@ def _line_comment_end(text: str, i: int) -> int | None:
 
 
 def _lexed_end_at(text: str) -> Callable[[int], int | None]:
-    """Where the ClickHouse lexer reads a heredoc, a block comment (they nest)
-    or a backtick-quoted name (with backslash escapes), the offset of its first
-    character maps to its end.
+    """Where the ClickHouse lexer reads a heredoc, a block comment (they nest),
+    a backtick-quoted name (with backslash escapes) or a \u2018…\u2019 or “…” quote,
+    the offset of its first character maps to its end.
 
     The scanner takes these ends only where it is at such a token itself. The
     legacy split does not know ``//`` and ``#`` comments, so inside one it
@@ -263,6 +267,7 @@ def _lexed_end_at(text: str) -> Callable[[int], int | None]:
                 token.kind == "block_comment"
                 or (token.kind == "string" and first == "$")
                 or (token.kind == "quoted_identifier" and first == "`")
+                or first in UNICODE_CLOSING_QUOTE
             ):
                 ends[token.start] = token.end
             lexed_to = token.end
@@ -335,8 +340,9 @@ def _has_executable_content(statement: str) -> bool:
     ``# ``, ``#!`` and nested ``/* */``. An unterminated comment counts as
     content, so ClickHouse reports it.
     """
-    # Only a statement that starts like a comment can be made only of comments.
-    if not statement.startswith(("-", "/", "#")):
+    # Only a statement that starts like a comment, or with a space js_trim()
+    # keeps, can be made only of comments and whitespace.
+    if not statement.startswith(("-", "/", "#", *WHITESPACE)):
         return True
     # The splitter appended the `;`; a trailing line comment would swallow it.
     body = statement[:-1] if statement.endswith(";") else statement

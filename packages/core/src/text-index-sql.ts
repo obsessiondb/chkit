@@ -1,3 +1,5 @@
+import { UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
+
 // A small lexer for text-index SQL fragments, not a SQL grammar. Keep literals
 // opaque to whitespace/parenthesis handling and canonicalize their byte escapes.
 const ESCAPES: Record<string, number> = {
@@ -88,7 +90,7 @@ export function textSQLTokens(sql: string): string[] {
   const brackets: string[] = []
   for (let i = 0; i < sql.length; ) {
     const char = sql[i] ?? ''
-    if (/\s/.test(char)) {
+    if (WHITESPACE.test(char)) {
       i++
       continue
     }
@@ -123,6 +125,16 @@ export function textSQLTokens(sql: string): string[] {
       if (!closed) throw new Error('Unterminated SQL quote')
       const raw = sql.slice(start, i)
       tokens.push(char === "'" ? stringLiteral(raw.slice(1, -1)) : raw)
+      continue
+    }
+    const closingQuote = UNICODE_CLOSING_QUOTE[char]
+    if (closingQuote !== undefined) {
+      // ClickHouse reads ‘…’ and “…” as written and stores them as '...' and `...`.
+      const end = sql.indexOf(closingQuote, i + 1)
+      if (end < 0) throw new Error('Unterminated SQL quote')
+      const body = sql.slice(i + 1, end)
+      tokens.push(char === '‘' ? literalFromBytes(UTF8.encode(body)) : `\`${body.replace(/[\\`]/g, '\\$&')}\``)
+      i = end + 1
       continue
     }
     if (char === '$') {

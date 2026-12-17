@@ -221,6 +221,21 @@ def test_reads_the_unicode_spaces_clickhouse_skips_as_whitespace() -> None:
         ]
 
 
+# Checked on ClickHouse 24.9 and 26.3 (#937).
+def test_reads_unicode_quotes_up_to_the_first_closing_one_without_escapes() -> None:
+    assert kinds("\u2018it's \\\u2019x“a”“b”") == [
+        ("string", "\u2018it's \\\u2019"),
+        ("identifier", "x"),
+        ("quoted_identifier", "“a”"),
+        ("quoted_identifier", "“b”"),
+    ]
+    assert kinds("\u2018a\u2019\u2019") == [
+        ("string", "\u2018a\u2019"), ("punctuation", "\u2019")
+    ]
+    for sql, kind in (("\u2018a” -- b\n", "string"), ("“a\u2019 /* b", "quoted_identifier")):
+        assert [(t.kind, t.text, t.terminated) for t in tokenize_sql(sql)] == [(kind, sql, False)]
+
+
 def test_is_trivia_covers_whitespace_and_every_comment_kind() -> None:
     significant = [t for t in tokenize_sql(" --a\n/*b*/x // c\ny # d") if not is_trivia(t)]
     assert [t.text for t in significant] == ["x", "y"]

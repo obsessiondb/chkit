@@ -296,17 +296,17 @@
       "operations": []
     },
     {
-      "name": "caution marker on DROPs joined by PARALLEL WITH that a Unicode-quoted string hides",
+      "name": "caution marker on DROPs joined by PARALLEL WITH after a Unicode-quoted string",
       "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE default.mv SETTINGS log_comment = ‘https://example.com’ PARALLEL WITH DROP TABLE default.important",
       "operations": [
-        { "type": "drop_table", "key": "default.mv", "summary": "unmarked destructive SQL: DROP TABLE default.mv SETTINGS log_comment = ‘https://example.com’ PARALLEL WITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
+        { "type": "drop_table", "key": "default.mv, default.important", "summary": "unmarked destructive SQL: DROP TABLE default.mv SETTINGS log_comment = ‘https://example.com’ PARALLEL WITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {
-      "name": "a DROP of several tables with a name the lexer cannot read",
+      "name": "a DROP of several tables with a Unicode-quoted name",
       "sql": "DROP TABLE default.a, default.“b”;",
       "operations": [
-        { "type": "drop_table", "key": "default.a, unknown", "summary": "unmarked destructive SQL: DROP TABLE default.a, default.“b”;", "warningCode": "drop_table_data_loss" }
+        { "type": "drop_table", "key": "default.a, default.b", "summary": "unmarked destructive SQL: DROP TABLE default.a, default.“b”;", "warningCode": "drop_table_data_loss" }
       ]
     },
     {

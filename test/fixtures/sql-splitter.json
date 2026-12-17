@@ -292,6 +292,39 @@
         "SELECT '// a; b', `# c; d`, \"#! e; f\";",
         "SELECT 2;"
       ]
+    },
+    {
+      "name": "an invisible space after the last ; is not a statement",
+      "sql": "SELECT 1;\u200b",
+      "statements": [
+        "SELECT 1;"
+      ]
+    },
+    {
+      "name": "a piece made only of invisible spaces and comments is not a statement",
+      "sql": "SELECT 1; \u200b/* a */\u2060;\u200b-- b\nSELECT 2;\n\u200b\n",
+      "statements": [
+        "SELECT 1;",
+        "\u200b\nSELECT 2;"
+      ]
+    },
+    {
+      "name": "an invisible space at the end of inline data stays",
+      "sql": "INSERT INTO t FORMAT TabSeparated\na\u200b",
+      "statements": [
+        "INSERT INTO t FORMAT TabSeparated\na\u200b;"
+      ]
+    },
+    {
+      "name": "a Unicode-quoted string or name keeps its -- and ;",
+      "sql": "SELECT ‘a--b; it's’, “c;--d”; SELECT 2",
+      "statements": [
+        "SELECT ‘a--b; it's’, “c;--d”;",
+        "SELECT 2;"
+      ],
+      "legacyStatements": [
+        "SELECT ‘a;"
+      ]
     }
   ]
 }

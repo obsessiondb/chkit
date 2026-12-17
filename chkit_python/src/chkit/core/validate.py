@@ -551,8 +551,6 @@ _SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*
 
 
 def _quoted_setting_name(key: str) -> str | None:
-    if key.startswith("“") and key.endswith("”"):
-        return key[1:-1]
     tokens = tokenize_sql(key)
     if len(tokens) == 1 and tokens[0].kind == "quoted_identifier":
         return identifier_name(tokens[0])

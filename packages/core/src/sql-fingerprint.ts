@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { isTrivia, tokenizeSQL, type SQLToken } from './sql-lexer.js'
+import { identifierName, isTrivia, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 
 /**
  * The SQL of a statement, comments and whitespace aside: what ClickHouse
@@ -36,27 +36,32 @@ export function statementFingerprint(statement: string): string {
 
 /**
  * Where the inline data of `INSERT … FORMAT <name>` starts: right after the
- * format name. The clause is a `FORMAT` outside parentheses, followed by a
- * name, that is neither the table name nor after the `SELECT`, `WITH` or
- * `VALUES` that starts the rows another way. Undefined for any other
- * statement. A misreading only makes the fingerprint stricter.
+ * format name. The clause is a `FORMAT` outside parentheses and after the table
+ * name, followed by a name. `VALUES` starts the rows another way, and so does a
+ * `SELECT` or `WITH`, unless it reads the inline data with `input()`. Undefined
+ * for any other statement. A misreading only makes the fingerprint stricter.
  */
 function inlineDataStart(tokens: readonly SQLToken[]): number | undefined {
-  if (tokens[0]?.text.toUpperCase() !== 'INSERT') return undefined
+  const wordAt = (index: number) => tokens[index]?.text.toUpperCase()
+  if (wordAt(0) !== 'INSERT') return undefined
+  // `INTO`, an optional `TABLE` and the table name, where any word is a name.
+  let nameEnd = wordAt(1) === 'INTO' ? 2 : 0
+  if (wordAt(nameEnd) === 'TABLE') nameEnd += 1
+  while (tokens[nameEnd + 1]?.text === '.') nameEnd += 2
   let depth = 0
+  let selects = false
+  let readsInput = false
   for (const [index, token] of tokens.entries()) {
     if (token.text === '(') depth += 1
     else if (token.text === ')') depth -= 1
+    if (index <= nameEnd) continue
+    if (selects && identifierName(token) === 'input' && tokens[index + 1]?.text === '(') readsInput = true
     if (depth !== 0 || token.kind !== 'identifier') continue
-    const word = token.text.toUpperCase()
-    if (ROWS_START.has(word)) return undefined
-    const previous = tokens[index - 1]?.text.toUpperCase()
+    const word = wordAt(index)
+    if (word === 'SELECT' || word === 'WITH') selects = true
+    if (word === 'VALUES' && !selects) return undefined
     const name = tokens[index + 1]
-    if (word === 'FORMAT' && previous !== 'INTO' && previous !== 'TABLE' && name?.kind === 'identifier') {
-      return name.end
-    }
+    if (word === 'FORMAT' && (!selects || readsInput) && name?.kind === 'identifier') return name.end
   }
   return undefined
 }
-
-const ROWS_START = new Set(['SELECT', 'WITH', 'VALUES'])

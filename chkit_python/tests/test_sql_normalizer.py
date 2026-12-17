@@ -50,6 +50,8 @@ CASES: list[tuple[str, str, str]] = [
     ("apostrophe inside a block comment", "SELECT /* it's */ 1 AS x", "SELECT 1 AS x"),
     ("comment markers inside a string literal are text",
      "SELECT 'a -- b # c // d /* e */' AS s", "SELECT 'a -- b # c // d /* e */' AS s"),
+    ("comment markers inside Unicode quotes are text",
+     "SELECT \u2018a -- b\u2019 AS “c /* d”", "SELECT \u2018a -- b\u2019 AS “c /* d”"),
     ("a URL literal is text", "SELECT 'https://x.io/a' AS u", "SELECT 'https://x.io/a' AS u"),
     ("escaped quotes keep the literal open",
      "SELECT 'it''s -- x', 'it\\'s -- y' AS s -- note", "SELECT 'it''s -- x', 'it\\'s -- y' AS s"),
@@ -200,6 +202,9 @@ def test_heredocs_fingerprint_like_the_literal_clickhouse_stores_for_them() -> N
         ("$$é\\$$", "'é\\\\'"),
         ("$a$$$a$", "'$'"),
         ("$$$$", "''"),
+        ("\u2018a  b\\x41'\u2019", "'a  b\\\\x41\\''"),
+        ("“a  b”", "`a  b`"),
+        ("now\u200b()", "now()"),
     ]:
         assert sql_expression_fingerprint(heredoc) == sql_expression_fingerprint(stored), heredoc
     assert sql_expression_fingerprint("$$it's$$") != sql_expression_fingerprint("$$its'$$")

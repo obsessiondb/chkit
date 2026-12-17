@@ -38,7 +38,10 @@ interface TokenEnd {
 // What ClickHouse skips as whitespace (skipWhitespacesUTF8): `\s` plus the ones it
 // lacks. ClickHouse rejects U+1680, which only `\s` has; the normalizer collapses
 // `\s`, so as punctuation it would turn a stray `#` before it into a comment.
-const WHITESPACE = /[\s\u0085\u180e\u200b-\u200d\u2060]/
+export const WHITESPACE = /[\s\u0085\u180e\u200b-\u200d\u2060]/
+// ClickHouse also reads ‘…’ as a string and “…” as a quoted name: the text up to
+// the first closing quote, as written, without escapes or doubled quotes.
+export const UNICODE_CLOSING_QUOTE: Readonly<Record<string, string>> = { '‘': '’', '“': '”' }
 const IDENTIFIER_START = /[A-Za-z_]/
 const IDENTIFIER_PART = /[A-Za-z0-9_$]/
 const WORD_CHAR = /[A-Za-z0-9_]/
@@ -106,17 +109,19 @@ export function isTrivia(token: SQLToken): boolean {
 export function identifierName(token: SQLToken): string | undefined {
   if (token.kind === 'identifier') return token.text
   if (token.kind !== 'quoted_identifier' || !token.terminated) return undefined
-  return unescapeQuoted(token.text.slice(1, -1), token.text[0])
+  const body = token.text.slice(1, -1)
+  return token.text[0] === '“' ? body : unescapeQuoted(body, token.text[0])
 }
 
-/** The value of a terminated string literal (`'…'` or a `$tag$…$tag$` heredoc). */
+/** The value of a terminated string literal (`'…'`, `‘…’` or a `$tag$…$tag$` heredoc). */
 export function stringLiteralValue(token: SQLToken): string | undefined {
   if (token.kind !== 'string' || !token.terminated) return undefined
   if (token.text.startsWith('$')) {
     const tagLength = token.text.indexOf('$', 1) + 1
     return token.text.slice(tagLength, token.text.length - tagLength)
   }
-  return unescapeQuoted(token.text.slice(1, -1), "'")
+  const body = token.text.slice(1, -1)
+  return token.text[0] === '‘' ? body : unescapeQuoted(body, "'")
 }
 
 /**
@@ -182,6 +187,12 @@ function readToken(sql: string, i: number, previous: SQLToken | undefined, readH
   if (char === '/' && next === '*') return readBlockComment(sql, i)
   if (char === "'") return { kind: 'string', ...readQuoted(sql, i, "'") }
   if (char === '`' || char === '"') return { kind: 'quoted_identifier', ...readQuoted(sql, i, char) }
+  const closingQuote = UNICODE_CLOSING_QUOTE[char]
+  if (closingQuote !== undefined) {
+    const kind = char === '‘' ? 'string' : 'quoted_identifier'
+    const close = sql.indexOf(closingQuote, i + 1)
+    return close === -1 ? { kind, end: sql.length, terminated: false } : complete(kind, close + 1)
+  }
   if (char === '$') {
     const heredocEnd = readHeredoc(i)
     if (heredocEnd !== undefined) return complete('string', heredocEnd)

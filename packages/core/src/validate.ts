@@ -237,7 +237,6 @@ function suggestedExpression(value: string): { expression: string; rendered: str
 const settingName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
 
 function quotedSettingName(key: string): string | undefined {
-  if (key.startsWith('“') && key.endsWith('”')) return key.slice(1, -1)
   const tokens = tokenizeSQL(key)
   const token = tokens[0]
   return tokens.length === 1 && token?.kind === 'quoted_identifier' ? identifierName(token) : undefined

@@ -59,9 +59,12 @@ _ANY_CHAR: Final[str] = r"[\s\S]"
 # ones it lacks. ClickHouse rejects U+1680, which only JavaScript has; the
 # normalizer collapses JavaScript's, so as punctuation it would turn a stray `#`
 # before it into a comment.
-_WHITESPACE: Final[frozenset[str]] = frozenset(
+WHITESPACE: Final[frozenset[str]] = frozenset(
     JS_WHITESPACE + "\u0085\u180e\u200b\u200c\u200d\u2060"
 )
+# ClickHouse also reads \u2018…\u2019 as a string and “…” as a quoted name: the text up
+# to the first closing quote, as written, without escapes or doubled quotes.
+UNICODE_CLOSING_QUOTE: Final[dict[str, str]] = {"\u2018": "\u2019", "“": "”"}
 _ASCII_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _DIGITS: Final[frozenset[str]] = frozenset("0123456789")
 _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789ABCDEFabcdef")
@@ -133,17 +136,20 @@ def identifier_name(token: SQLToken) -> str | None:
         return token.text
     if token.kind != "quoted_identifier" or not token.terminated:
         return None
-    return unescape_quoted(token.text[1:-1], token.text[0])
+    body = token.text[1:-1]
+    return body if token.text[0] == "“" else unescape_quoted(body, token.text[0])
 
 
 def string_literal_value(token: SQLToken) -> str | None:
-    """The value of a terminated string literal (``'…'`` or a ``$tag$…$tag$`` heredoc)."""
+    """The value of a terminated string literal (``'…'``, ``\u2018…\u2019`` or a ``$tag$…$tag$``
+    heredoc)."""
     if token.kind != "string" or not token.terminated:
         return None
     if token.text.startswith("$"):
         tag_length = token.text.index("$", 1) + 1
         return token.text[tag_length : len(token.text) - tag_length]
-    return unescape_quoted(token.text[1:-1], "'")
+    body = token.text[1:-1]
+    return body if token.text[0] == "\u2018" else unescape_quoted(body, "'")
 
 
 def unescape_quoted(body: str, quote: str = "`") -> str:
@@ -257,8 +263,8 @@ def _read_token(  # noqa: PLR0911
     # tell a qualifier dot from the start of a number.
     char = _at(sql, i)
     nxt = _at(sql, i + 1)
-    if char in _WHITESPACE:
-        return ("whitespace", _skip_while(sql, i, _WHITESPACE), True)
+    if char in WHITESPACE:
+        return ("whitespace", _skip_while(sql, i, WHITESPACE), True)
     # `--x`, `//x`, `# x` and `#!x` are line comments; `#x` is not (ClickHouse rejects it).
     if (
         (char == "-" and nxt == "-")
@@ -274,6 +280,14 @@ def _read_token(  # noqa: PLR0911
     if char in ("`", '"'):
         end, terminated = _read_quoted(sql, i, char)
         return ("quoted_identifier", end, terminated)
+    closing_quote = UNICODE_CLOSING_QUOTE.get(char)
+    if closing_quote is not None:
+        close = sql.find(closing_quote, i + 1)
+        return (
+            "string" if char == "\u2018" else "quoted_identifier",
+            len(sql) if close == -1 else close + 1,
+            close != -1,
+        )
     if char == "$":
         heredoc_end = read_heredoc(i)
         if heredoc_end is not None:

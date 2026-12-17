@@ -1,7 +1,7 @@
-import { isTrivia, sqlTokens, tokenizeSQL, type SQLToken } from './sql-lexer.js'
+import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL, UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
 
 interface SplitOptions {
-  /** Read `//`, `# ` and `#!` comments as ClickHouse does (#562). */
+  /** Read `//`, `# ` and `#!` comments (#562) and ‘…’ and “…” quotes (#937) as ClickHouse does. */
   lineComments: boolean
 }
 
@@ -154,8 +154,8 @@ function extract(
   }
 
   const statements = split(stripped, options)
-  // A statement made only of comments is not executable: ClickHouse rejects it
-  // as "Empty query" (for example a block comment after the last statement).
+  // A statement made only of comments and whitespace is not executable: ClickHouse
+  // rejects it as "Empty query" (for example a block comment after the last statement).
   const executable = statements.filter((piece) => hasExecutableContent(piece.text))
   if (executable.length === statements.length) return { statements, comments, stripped }
   // Before #562 the splitter cut a `#` or `//` comment that holds a `;` in two;
@@ -166,7 +166,8 @@ function extract(
 }
 
 // The end of the string, quoted identifier, block comment, heredoc or, when
-// the options read them, `//`, `# ` or `#!` comment that starts at `i`.
+// the options read them, ‘…’ or “…” quote or `//`, `# ` or `#!` comment that
+// starts at `i`.
 function regionEnd(
   sql: string,
   i: number,
@@ -175,7 +176,7 @@ function regionEnd(
 ): number | undefined {
   const end = quotedEnd(sql, i, lexedEnd)
   if (end !== undefined || !options.lineComments) return end
-  return lineCommentEnd(sql, i)
+  return (sql[i] ?? '') in UNICODE_CLOSING_QUOTE ? lexedEnd(i) : lineCommentEnd(sql, i)
 }
 
 // ClickHouse reads `//`, `# ` and `#!` as a comment up to the next `\n`, which
@@ -188,9 +189,9 @@ function lineCommentEnd(sql: string, i: number): number | undefined {
   return newline === -1 ? sql.length : newline
 }
 
-// Where the ClickHouse lexer reads a heredoc, a block comment (they nest) or a
-// backtick-quoted name (with backslash escapes), the offset of its first
-// character maps to its end. The scanner takes these ends only where it is at
+// Where the ClickHouse lexer reads a heredoc, a block comment (they nest), a
+// backtick-quoted name (with backslash escapes) or a ‘…’ or “…” quote, the offset
+// of its first character maps to its end. The scanner takes these ends only where it is at
 // such a token itself. The legacy split does not know `//` and `#` comments, so
 // inside one it keeps its own reading and statements end where they did before
 // #562. The input is lexed once, only as far as an offset the scanner asks about, and
@@ -204,11 +205,12 @@ function lexedEndAt(sql: string): (i: number) => number | undefined {
       const next = tokens.next()
       if (next.done) break
       const token = next.value
-      const first = token.text[0]
+      const first = token.text[0] ?? ''
       if (
         token.kind === 'block_comment' ||
         (token.kind === 'string' && first === '$') ||
-        (token.kind === 'quoted_identifier' && first === '`')
+        (token.kind === 'quoted_identifier' && first === '`') ||
+        first in UNICODE_CLOSING_QUOTE
       ) {
         ends.set(token.start, token.end)
       }
@@ -266,8 +268,9 @@ function quoteEnd(sql: string, i: number, quote: string): number {
 // nested or not, `# `, `#!`, `//`; `--` comments are already stripped). An
 // unterminated comment counts as content, so ClickHouse reports it.
 function hasExecutableContent(statement: string): boolean {
-  // Only a statement that starts like a comment can be made only of comments.
-  if (!/^[-/#]/.test(statement)) return true
+  // Only a statement that starts like a comment, or with a space trim() keeps,
+  // can be made only of comments and whitespace.
+  if (!/^[-/#]/.test(statement) && !WHITESPACE.test(statement[0] ?? '')) return true
   // The splitter appended the `;`; a trailing line comment would swallow it.
   const body = statement.endsWith(';') ? statement.slice(0, -1) : statement
   return tokenizeSQL(body).some((token) => !isTrivia(token) || !token.terminated)

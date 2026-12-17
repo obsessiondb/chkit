@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 
-from chkit.core.sql_lexer import SQLToken, is_trivia, tokenize_sql
+from chkit.core.sql_lexer import SQLToken, identifier_name, is_trivia, tokenize_sql
 
 
 def statement_fingerprint(statement: str) -> str:
@@ -43,38 +43,54 @@ def statement_fingerprint(statement: str) -> str:
     return f"v1:{digest.hexdigest()}"
 
 
-_ROWS_START = frozenset({"SELECT", "WITH", "VALUES"})
-
-
 def _inline_data_start(tokens: Sequence[SQLToken]) -> int | None:
     """Where the inline data of ``INSERT … FORMAT <name>`` starts.
 
-    Right after the format name. The clause is a ``FORMAT`` outside
-    parentheses, followed by a name, that is neither the table name nor after
-    the ``SELECT``, ``WITH`` or ``VALUES`` that starts the rows another way.
-    None for any other statement. A misreading only makes the fingerprint
-    stricter.
+    Right after the format name. The clause is a ``FORMAT`` outside parentheses
+    and after the table name, followed by a name. ``VALUES`` starts the rows
+    another way, and so does a ``SELECT`` or ``WITH``, unless it reads the
+    inline data with ``input()``. None for any other statement. A misreading
+    only makes the fingerprint stricter.
     """
-    if not tokens or tokens[0].text.upper() != "INSERT":
+    words = [token.text.upper() for token in tokens]
+    if words[:1] != ["INSERT"]:
         return None
+    # `INTO`, an optional `TABLE` and the table name, where any word is a name.
+    name_end = 2 if words[1:2] == ["INTO"] else 0
+    if words[name_end : name_end + 1] == ["TABLE"]:
+        name_end += 1
+    while words[name_end + 1 : name_end + 2] == ["."]:
+        name_end += 2
     depth = 0
+    selects = False
+    reads_input = False
     for index, token in enumerate(tokens):
         if token.text == "(":
             depth += 1
         elif token.text == ")":
             depth -= 1
+        if index <= name_end:
+            continue
+        following = tokens[index + 1] if index + 1 < len(tokens) else None
+        if (
+            selects
+            and identifier_name(token) == "input"
+            and following is not None
+            and following.text == "("
+        ):
+            reads_input = True
         if depth != 0 or token.kind != "identifier":
             continue
-        word = token.text.upper()
-        if word in _ROWS_START:
+        word = words[index]
+        if word in ("SELECT", "WITH"):
+            selects = True
+        if word == "VALUES" and not selects:
             return None
-        previous = tokens[index - 1].text.upper() if index > 0 else None
-        name = tokens[index + 1] if index + 1 < len(tokens) else None
         if (
             word == "FORMAT"
-            and previous not in ("INTO", "TABLE")
-            and name is not None
-            and name.kind == "identifier"
+            and (not selects or reads_input)
+            and following is not None
+            and following.kind == "identifier"
         ):
-            return name.end
+            return following.end
     return None

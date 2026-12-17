@@ -98,6 +98,8 @@ function nameFingerprint(token: SQLToken, qualified: boolean): string | undefine
   if (token.kind !== 'quoted_identifier' || !token.terminated) return undefined
   const quote = token.text[0] ?? ''
   const body = token.text.slice(1, -1)
+  // ClickHouse reads a “…” name as written, without escapes.
+  if (quote === '“') return `\`${stringLiteral(body.replace(/['\\]/g, '\\$&'))}`
   // As a string literal body: the doubled quote becomes an escaped one, and a
   // bare `'` is escaped so it is never read as half of a doubled `''`.
   let literal = ''

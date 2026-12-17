@@ -10,7 +10,7 @@ test('ClickHouse reads the escapes in quoted names and strings as the shared fix
   const executor = createLiveExecutor(getLiveEnv())
   const read: Array<{ sql: string; value: string | undefined }> = []
   for (const { sql } of fixture.cases) {
-    const rows = sql.startsWith("'")
+    const rows = /^['‘]/.test(sql)
       ? (await executor.query<{ v: string }>(`SELECT ${sql} AS v`)).map((row) => row.v)
       : (await executor.query<{ name: string }>(`DESCRIBE (SELECT 1 AS ${sql})`)).map((row) => row.name)
     read.push({ sql, value: rows[0] })
