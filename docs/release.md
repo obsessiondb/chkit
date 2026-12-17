@@ -14,7 +14,7 @@ Shared runtime, CLI, plugin, and library behavior changes still need package cha
 
 **An admin reviews and merges the current release PR to ship a beta.** Keep the squash title `release: v<version> (#N)` so "Release: publish" recognizes the release commit.
 
-"Release: prepare" runs on every push to `main`. When package changesets are pending, it versions the packages and opens or updates one `release/v<version>` PR with the changelog. It dispatches CI on each new head so the required `verify` check runs without approval. With no pending changesets, including after a beta merge, it exits without opening a PR or starting release CI.
+"Release: prepare" runs on every push to `main`. When package changesets are pending, it versions the packages and opens or updates one `release/v<version>` PR with the changelog. It dispatches CI on each new head so the required `verify` check runs without approval. With no pending changesets, it skips release CI. If the last pending changeset was reverted, it closes the obsolete beta PR and leaves the branch and any stable PR intact.
 
 Admins can still run "Release: prepare" from GitHub Actions. Choose `beta` to retry preparation or `stable` to graduate the beta line to GA (for example, `0.2.0-beta.N` becomes `0.2.0`). Outside prerelease mode, `stable` cuts a stable release from pending changesets. Manual preparation supersedes open release PRs for other versions.
 
