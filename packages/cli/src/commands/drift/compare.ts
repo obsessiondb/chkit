@@ -15,6 +15,8 @@ import {
   columnTypeFingerprint,
   compareCodePoints,
   DEFAULT_INDEX_GRANULARITY,
+  effectiveViewSecurity,
+  type ViewSecurity,
   literalDefaultFingerprint,
   constraintExpression,
   constraintKind,
@@ -95,6 +97,8 @@ type ObjectDriftReasonCode =
   | 'kind_mismatch'
   | 'query_mismatch'
   | 'target_mismatch'
+  | 'sql_security_mismatch'
+  | 'definer_mismatch'
   | 'comment_mismatch'
   | 'source_mismatch'
   | 'structure_mismatch'
@@ -123,7 +127,7 @@ export interface ObjectDriftDetail {
 /** What ClickHouse stores in place of a secret in a view's query or a dictionary's source. */
 const HIDDEN_SECRET = "'[HIDDEN]'"
 
-interface ActualViewShape {
+interface ActualViewShape extends ViewSecurity {
   query: string
   to?: { database: string; name: string }
 }
@@ -754,6 +758,20 @@ export function compareViewShape(
 ): ObjectDriftDetail[] {
   const object = `${expected.database}.${expected.name}`
   const drift: ObjectDriftDetail[] = []
+  const security = effectiveViewSecurity(expected)
+  if (security.sqlSecurity !== undefined) {
+    if (security.sqlSecurity !== actual.sqlSecurity) {
+      drift.push({ code: 'sql_security_mismatch', object, expected: security.sqlSecurity, actual: actual.sqlSecurity ?? '' })
+    }
+    // ClickHouse stores a concrete username for CURRENT_USER. Drift may run as
+    // a different login than the migration that created the view.
+    const definerMatches = security.definer === 'CURRENT_USER'
+      ? actual.definer !== undefined
+      : security.definer === actual.definer
+    if (!definerMatches) {
+      drift.push({ code: 'definer_mismatch', object, expected: security.definer ?? '', actual: actual.definer ?? '' })
+    }
+  }
   if (canonicalizer && !actual.query.includes(HIDDEN_SECRET)) {
     const expectedQuery = canonicalizer.query(normalizeSQLFragment(expected.as))
     const actualQuery = canonicalizer.query(normalizeSQLFragment(actual.query))

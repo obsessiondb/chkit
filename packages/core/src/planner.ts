@@ -1,4 +1,5 @@
 import { type CanonicalizeOptions, canonicalizeDefinitions, definitionKey } from './canonical.js'
+import { viewSecurityChanged } from './view-security.js'
 import { compareCodePoints } from './order.js'
 import { diffByName, diffClauses, diffSettings } from './diff-primitives.js'
 import type {
@@ -46,7 +47,7 @@ import { constraintKind } from './constraint.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
-import { assertValidDefinitions } from './validate.js'
+import { assertSnapshotSettingKeys, assertValidDefinitions } from './validate.js'
 import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError } from './model.js'
 import { isDistributedEngine } from './engine.js'
@@ -308,6 +309,7 @@ function diffMaterializedView(
     newDef.as !== oldDef.as ||
     newDef.to.database !== oldDef.to.database ||
     newDef.to.name !== oldDef.to.name ||
+    viewSecurityChanged(oldDef, newDef) ||
     hasOldRefresh !== hasNewRefresh ||
     oldAppend !== newAppend
 
@@ -660,6 +662,7 @@ export function planDiff(
   newDefinitions: SchemaDefinition[],
   options: CanonicalizeOptions = {}
 ): MigrationPlan {
+  for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
   const newCanonical = canonicalizeDefinitions(newDefinitions, options)
   assertValidDefinitions(newCanonical)
@@ -687,7 +690,7 @@ export function planDiff(
     }
 
     if (newDef.kind === oldDef.kind && newDef.kind === 'view' && oldDef.kind === 'view') {
-      if (newDef.as !== oldDef.as) {
+      if (newDef.as !== oldDef.as || viewSecurityChanged(oldDef, newDef)) {
         pushDropOperation(operations, oldDef, 'caution')
         pushCreateOperation(operations, newDef, 'caution')
       } else {

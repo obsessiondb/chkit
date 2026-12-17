@@ -21,7 +21,7 @@ import { isIndexProjection, normalizeProjectionIndex } from './projection.js'
 import { stripWrappingParens } from './sql-scan.js'
 import { engineName, supportsSortOrder } from './engine.js'
 import { isKafkaEngine } from './kafka.js'
-import { type SQLToken, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
+import { type SQLToken, identifierName, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
 import { normalizeSQLFragment } from './sql-normalizer.js'
 import { textSQLTokens } from './text-index-sql.js'
 import type {
@@ -234,6 +234,36 @@ function suggestedExpression(value: string): { expression: string; rendered: str
   return { expression, rendered }
 }
 
+const settingName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
+
+function quotedSettingName(key: string): string | undefined {
+  if (key.startsWith('“') && key.endsWith('”')) return key.slice(1, -1)
+  const tokens = tokenizeSQL(key)
+  const token = tokens[0]
+  return tokens.length === 1 && token?.kind === 'quoted_identifier' ? identifierName(token) : undefined
+}
+
+function validateSettingKeys(def: SchemaDefinition, snapshotPath?: string): ValidationIssue[] {
+  if (def.kind === 'view') return []
+  const settings = def.kind === 'materialized_view' ? def.refresh?.settings : def.settings
+  const issues: ValidationIssue[] = []
+  for (const key of Object.keys(settings ?? {})) {
+    if (settingName.test(key)) continue
+    const name = quotedSettingName(key)
+    const hint = name && settingName.test(name) ? `Write it as ${name}.` : 'Use a plain or dotted setting name.'
+    const source = snapshotPath ? 'In the previous snapshot, ' : ''
+    const fix = snapshotPath ? ` Fix it in ${snapshotPath} and run generate again.` : ''
+    pushValidationIssue(issues, def, 'invalid_setting_key',
+      `${source}${definitionKey(def)} has invalid settings key "${key}". ${hint}${fix}`)
+  }
+  return issues
+}
+
+export function assertSnapshotSettingKeys(def: SchemaDefinition, path = 'chkit/meta/snapshot.json'): void {
+  const issues = validateSettingKeys(def, path)
+  if (issues.length) throw new ValidationError(issues)
+}
+
 function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]): void {
   const kafka = isKafkaEngine(def.engine)
   if (kafka) {
@@ -256,8 +286,8 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
       }
     }
     for (const [key, value] of Object.entries(def.settings ?? {})) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || (typeof value === 'number' && !Number.isFinite(value))) {
-        pushValidationIssue(issues, def, 'kafka_invalid_setting', `Kafka table ${def.database}.${def.name} has an invalid setting key or value: ${key}.`)
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        pushValidationIssue(issues, def, 'kafka_invalid_setting', `Kafka table ${def.database}.${def.name} has an invalid setting value: ${key}.`)
       }
       if (key === 'kafka_auto_offset_reset') {
         pushValidationIssue(issues, def, 'kafka_invalid_setting', 'kafka_auto_offset_reset is not a Kafka table setting on standard ClickHouse. Configure auto_offset_reset in the server Kafka configuration.')
@@ -703,6 +733,19 @@ function collectIdentifiers(def: SchemaDefinition): Array<{ label: string; name:
   return identifiers
 }
 
+function validateViewSecurity(def: Extract<SchemaDefinition, { kind: 'view' | 'materialized_view' }>, issues: ValidationIssue[]): void {
+  const { sqlSecurity, definer } = def
+  const subject = `${def.kind} ${def.database}.${def.name}`
+  if (sqlSecurity !== undefined && sqlSecurity !== 'DEFINER' && sqlSecurity !== 'INVOKER' && sqlSecurity !== 'NONE') {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} sqlSecurity must be DEFINER, INVOKER, or NONE`)
+  } else if (sqlSecurity === 'INVOKER' && def.kind === 'materialized_view') {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} does not support SQL SECURITY INVOKER`)
+  }
+  if (definer !== undefined && (typeof definer !== 'string' || describeInvalidIdentifier(definer))) {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} definer must be a non-empty ClickHouse user name or CURRENT_USER`)
+  }
+}
+
 // Names are quoted and escaped when rendered, so any character is safe except
 // those ClickHouse cannot store in a name. Catching them here gives a clear
 // error instead of a server-side failure (e.g. names from a CDC source catalog).
@@ -737,6 +780,10 @@ export function validateDefinitions(definitions: SchemaDefinition[]): Validation
     objectKeys.add(key)
 
     validateIdentifiers(def, issues)
+    issues.push(...validateSettingKeys(def))
+    if (def.kind === 'view' || def.kind === 'materialized_view') {
+      validateViewSecurity(def, issues)
+    }
     if (def.kind === 'table') {
       validateTableDefinition(def, issues)
     } else if (def.kind === 'materialized_view') {
