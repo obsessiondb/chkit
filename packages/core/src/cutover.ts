@@ -213,13 +213,14 @@ export function planCutover(input: {
     inputColumns: [...input.oldDef.columns, ...input.newDef.columns],
   })
   const copied = oldDef.columns.filter((column) => declaredColumns.includes(column.name))
-  const columns = copied.flatMap((column) => columnLeaves(column).map((leaf) => leaf.name))
+  const copiedLeaves = copied.flatMap(columnLeaves)
+  const columns = copiedLeaves.map((leaf) => leaf.name)
   const snapshotFromSchema = snapshotFromDefinition(oldDef)
   const sql = createCutoverSql({
     database: request.database,
     table: request.table,
     names,
-    columns,
+    copiedLeaves,
     copiedColumns: declaredColumns,
     oldColumns: oldDef.columns,
     oldEngine: engineName(oldDef.engine),
@@ -496,7 +497,7 @@ function createCutoverSql(input: {
   database: string
   table: string
   names: CutoverNames
-  columns: string[]
+  copiedLeaves: Array<{ name: string; type: string }>
   /** Declared names of the copied columns. */
   copiedColumns: string[]
   /** Every column the old definition declares. */
@@ -514,10 +515,10 @@ function createCutoverSql(input: {
   oldSettings: TableDefinition['settings']
   indexGranularity: number
 }): CutoverSql {
-  const { database, table, names, columns, copiedColumns, oldColumns, oldEngine, snapshotFromDefinition, flattenNestedVersionReason, key, cluster, readonlySettings, oldSettings, indexGranularity } = input
+  const { database, table, names, copiedLeaves, copiedColumns, oldColumns, oldEngine, snapshotFromDefinition, flattenNestedVersionReason, key, cluster, readonlySettings, oldSettings, indexGranularity } = input
   const q = (name: string) => renderQualifiedName(database, name)
   const target = `${database}.${table}`
-  const columnList = columns.map(quoteColumn).join(', ')
+  const columnList = copiedLeaves.map((leaf) => quoteColumn(leaf.name)).join(', ')
   const keyList = key.map(quoteColumn).join(', ')
   const everyReplica = (query: string) => (cluster ? `clusterAllReplicas(${stringLiteral(cluster)}, view(${query}))` : `(${query})`)
   const tableCount = (name: string) => `(SELECT count() FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(name)})`
@@ -637,11 +638,12 @@ function createCutoverSql(input: {
   const settings = cluster ? '' : ' SETTINGS select_sequential_consistency = 1'
   // Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL,
   // and sumIf skips NULLs, so a row with a NULL column would not be compared.
+  const rowHash = `cityHash64(tuple(${copiedLeaves.map(verifyHashElement).join(', ')}))`
   const verifyQuery = [
     'SELECT count() AS bad FROM (',
     `SELECT ${keyList}, sum(src) AS snapshot_rows, sum(1 - src) AS shadow_rows, sumIf(h, src = 1) AS snapshot_hash, sumIf(h, src = 0) AS shadow_hash`,
-    `FROM (SELECT ${keyList}, toUInt8(1) AS src, cityHash64(tuple(${columnList})) AS h FROM ${q(names.snapshot)}`,
-    `UNION ALL SELECT ${keyList}, toUInt8(0) AS src, cityHash64(tuple(${columnList})) AS h FROM ${q(names.shadow)})`,
+    `FROM (SELECT ${keyList}, toUInt8(1) AS src, ${rowHash} AS h FROM ${q(names.snapshot)}`,
+    `UNION ALL SELECT ${keyList}, toUInt8(0) AS src, ${rowHash} AS h FROM ${q(names.shadow)})`,
     `GROUP BY ${keyList} HAVING snapshot_rows > 0 AND (snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash))`,
   ].join(' ')
   const verify = (message: string) =>
@@ -1001,6 +1003,47 @@ function isNullableType(type: string): boolean {
   let [name, next] = typeNameAt(tokens, 0)
   if (name === 'LowCardinality' && isOpen(next)) [name, next] = typeNameAt(tokens, next + 1)
   return name === 'Nullable' && isOpen(next)
+}
+
+/** Types whose RowBinary depends on output settings and on how parts store their paths. */
+const SETTING_DEPENDENT_TYPES = new Set(['json', 'object', 'dynamic', 'variant'])
+
+/** Aggregate functions, with their combinators, whose state is a hash table. */
+const HASH_TABLE_STATE = /^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|cramersV|theilsU|contingency|sparkbar|(?:quantiles?|median)(?:(?:Exact|Interpolated)Weighted|BFloat16|PrometheusHistogram))|Map|Distinct/
+
+/**
+ * How the verify hashes a column. The tuple hash throws on NULL before
+ * ClickHouse 25.3 and hashes AggregateFunction states differently per table
+ * before 25.11, so those columns are hashed as RowBinary: a NULL has its own
+ * flag byte and a state its serialized bytes. RowBinary has no type tags, so
+ * the stored type goes beside it: a profile can create the shadow with another
+ * type (data_type_default_nullable).
+ *
+ * A copy or a merge can write a hash-table state in another order, on every
+ * version. Its bytes are hashed one by one and added up, which ignores the
+ * order but cannot tell apart two states made of the same bytes. Every other
+ * column is compared exactly.
+ */
+function verifyHashElement(leaf: { name: string; type: string }): string {
+  const column = quoteColumn(leaf.name)
+  const tokens = typeTokens(leaf.type)
+  // A name before another name is a Tuple field, not a type.
+  const types = tokens.flatMap((_, index) => {
+    const [name, next] = typeNameAt(tokens, index)
+    const after = tokens[next]?.text
+    return name !== undefined && (after === undefined || ['(', ')', ','].includes(after)) ? [name] : []
+  })
+  if (types.some((name) => SETTING_DEPENDENT_TYPES.has(name.toLowerCase()))) return column
+  if (!types.some((name) => name === 'Nullable' || name === 'AggregateFunction')) return column
+  const bytes = `formatRow('RowBinary', ${column})`
+  return `toTypeName(${column}), ${isHashTableState(tokens) ? `arraySum(x -> cityHash64(x), splitByString('', ${bytes}))` : bytes}`
+}
+
+function isHashTableState(tokens: SQLToken[]): boolean {
+  const [type, open] = typeNameAt(tokens, 0)
+  // A stored state can name its version first: AggregateFunction(1, sumMap, ...).
+  const [name] = typeNameAt(tokens, tokens[open + 1]?.kind === 'number' ? open + 3 : open + 1)
+  return type === 'AggregateFunction' && name !== undefined && HASH_TABLE_STATE.test(name)
 }
 
 function typeTokens(type: string): SQLToken[] {

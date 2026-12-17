@@ -241,15 +241,89 @@ def test_does_not_pin_flatten_nested_without_a_nested_column() -> None:
     assert all("flatten_nested" not in op.sql for op in plan().operations)
 
 
-def test_verify_compares_rows_per_key() -> None:
-    verify = plan().operations[8].sql
-    # A tuple, because cityHash64 of a NULL argument is NULL and sumIf skips NULLs.
-    assert "cityHash64(tuple(`id`, `user_id`, `payload`))" in verify
+@pytest.mark.parametrize(
+    ("copy", "cluster"), [("migration", None), ("backfill", None), ("migration", "c2")]
+)
+def test_verify_compares_rows_per_key(copy: str, cluster: str | None) -> None:
+    engine = "ReplicatedMergeTree" if cluster else "MergeTree"
+    cutover = plan(
+        old_def=events(["id"], engine=engine),
+        new_def=events(["user_id", "id"], engine=engine),
+        copy=copy,
+        cluster=cluster,
+    )
+    verify = next(op.sql for op in cutover.operations if op.type == "cutover_verify")
+    row_hash = "cityHash64(tuple(`id`, `user_id`, `payload`))"
+    assert f"toUInt8(1) AS src, {row_hash} AS h FROM app.{cutover.names.snapshot} UNION ALL" in verify
+    assert f"toUInt8(0) AS src, {row_hash} AS h FROM app.{cutover.names.shadow})" in verify
     assert (
         "GROUP BY `id` HAVING snapshot_rows > 0 AND "
         "(snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash)"
     ) in verify
-    assert "The table was not swapped." in verify
+    message = (
+        "The table was not swapped."
+        if copy == "migration"
+        else "chkit plugin backfill plan --cutover app.events"
+    )
+    assert message in verify
+
+
+def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_order() -> None:
+    # #868: the tuple hash fails for NULLs on ClickHouse 24.9-25.2 and for aggregate
+    # states on 24.9-25.10.
+    mixed: list[Any] = [
+        {"name": "id", "type": "UInt64"},
+        {"name": "price", "type": "Decimal64(2)", "nullable": True},
+        {"name": "tags", "type": "Array(/* a comment */ `Nullable`(String))"},
+        {"name": "label", "type": 'LowCardinality("Nullable"(String))'},
+        {"name": "state", "type": "AggregateFunction(argMax, LowCardinality(String), DateTime)"},
+        {"name": "j", "type": "JSON"},
+        {"name": "named", "type": "Tuple(`Nullable` UInt8)"},
+        {"name": "mixed", "type": "Tuple(a Nullable(UInt8), b JSON)"},
+        {"name": "lower_json", "type": "Tuple(a Nullable(UInt8), b json)"},
+        {"name": "escaped", "type": "Tuple(a Nullable(UInt8), b `\\x4aSON`(x Float64))"},
+        {"name": "label_s", "type": "Nullable(Enum8('j\u017fon' = 1))"},
+        {"name": "n", "type": "Nested(x Nullable(UInt8), y UInt8)"},
+        {"name": "fields", "type": "Tuple(object_id UInt8, json Nullable(UInt8))"},
+        {"name": "curly", "type": "Tuple(a Nullable(UInt8), b “JSON”)"},
+        {"name": "total", "type": "AggregateFunction(sumIf, UInt64, UInt8)"},
+        {"name": "users", "type": "AggregateFunction(uniq, UInt64)"},
+        {"name": "counts", "type": "AggregateFunction(1, `sumMap`, Map(String, UInt64))"},
+        {"name": "median", "type": "AggregateFunction(medianExactWeighted, UInt64, UInt64)"},
+        {"name": "cramers", "type": "AggregateFunction(cramersV, UInt8, UInt8)"},
+        {"name": "upper", "type": "AggregateFunction(SUM, UInt64)"},
+        {"name": "nested_state", "type": "Tuple(String, AggregateFunction(uniq, UInt64))"},
+        {"name": "up_to", "type": "AggregateFunction(uniqUpTo(2), UInt16)"},
+        {"name": "json_modifier", "type": "JSON NOT NULL"},
+    ]
+
+    def unordered(column: str) -> str:
+        row_bytes = f"formatRow('RowBinary', {column})"
+        return (
+            f"toTypeName({column}), arraySum(x -> cityHash64(x), splitByString('', {row_bytes}))"
+        )
+
+    old_def = events(columns=mixed)
+    new_def = events(columns=mixed).model_copy(update={"order_by": ["id", "named"]})
+    cutover = plan(old_def=old_def, new_def=new_def)
+    verify = next(op.sql for op in cutover.operations if op.type == "cutover_verify")
+    row_hash = (
+        "cityHash64(tuple(`id`, toTypeName(`price`), formatRow('RowBinary', `price`), "
+        "toTypeName(`tags`), formatRow('RowBinary', `tags`), "
+        "toTypeName(`label`), formatRow('RowBinary', `label`), "
+        "toTypeName(`state`), formatRow('RowBinary', `state`), `j`, `named`, `mixed`, "
+        "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), "
+        "toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, "
+        "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, "
+        "toTypeName(`total`), formatRow('RowBinary', `total`), "
+        f"{unordered('`users`')}, {unordered('`counts`')}, "
+        f"{unordered('`median`')}, {unordered('`cramers`')}, "
+        "toTypeName(`upper`), formatRow('RowBinary', `upper`), "
+        "toTypeName(`nested_state`), formatRow('RowBinary', `nested_state`), "
+        "toTypeName(`up_to`), formatRow('RowBinary', `up_to`), `json_modifier`))"
+    )
+    assert f"toUInt8(1) AS src, {row_hash} AS h FROM app.{cutover.names.snapshot} UNION ALL" in verify
+    assert f"toUInt8(0) AS src, {row_hash} AS h FROM app.{cutover.names.shadow})" in verify
 
 
 def test_compares_a_numeric_read_only_setting_by_value() -> None:

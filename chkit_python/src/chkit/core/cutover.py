@@ -267,13 +267,14 @@ def plan_cutover(
         names=names,
     )
     copied = [column for column in old_canonical.columns if column.name in declared_columns]
-    columns = [name for column in copied for name, _ in _column_leaves(column)]
+    copied_leaves = [leaf for column in copied for leaf in _column_leaves(column)]
+    columns = [name for name, _ in copied_leaves]
     snapshot_from_schema = _snapshot_from_definition(old_canonical)
     sql = _create_cutover_sql(
         database=request.database,
         table=request.table,
         names=names,
-        columns=columns,
+        copied_leaves=copied_leaves,
         copied_columns=declared_columns,
         old_columns=old_canonical.columns,
         old_engine=engine_name(old_canonical.engine),
@@ -640,7 +641,7 @@ def _create_cutover_sql(
     database: str,
     table: str,
     names: CutoverNames,
-    columns: list[str],
+    copied_leaves: list[tuple[str, str]],
     copied_columns: list[str],
     old_columns: list[ColumnDefinition],
     old_engine: str,
@@ -656,7 +657,7 @@ def _create_cutover_sql(
         return render_qualified_name(database, name)
 
     target = f"{database}.{table}"
-    column_list = ", ".join(quote_identifier(column) for column in columns)
+    column_list = ", ".join(quote_identifier(name) for name, _ in copied_leaves)
     key_list = ", ".join(quote_identifier(column) for column in key)
 
     def every_replica(query: str) -> str:
@@ -815,15 +816,16 @@ def _create_cutover_sql(
     settings = "" if cluster else " SETTINGS select_sequential_consistency = 1"
     # Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL,
     # and sumIf skips NULLs, so a row with a NULL column would not be compared.
+    hash_elements = ", ".join(_verify_hash_element(leaf) for leaf in copied_leaves)
+    row_hash = f"cityHash64(tuple({hash_elements}))"
     verify_query = " ".join(
         [
             "SELECT count() AS bad FROM (",
             f"SELECT {key_list}, sum(src) AS snapshot_rows, sum(1 - src) AS shadow_rows, "
             "sumIf(h, src = 1) AS snapshot_hash, sumIf(h, src = 0) AS shadow_hash",
-            f"FROM (SELECT {key_list}, toUInt8(1) AS src, cityHash64(tuple({column_list})) AS h "
-            f"FROM {q(names.snapshot)}",
+            f"FROM (SELECT {key_list}, toUInt8(1) AS src, {row_hash} AS h FROM {q(names.snapshot)}",
             f"UNION ALL SELECT {key_list}, toUInt8(0) AS src, "
-            f"cityHash64(tuple({column_list})) AS h FROM {q(names.shadow)})",
+            f"{row_hash} AS h FROM {q(names.shadow)})",
             f"GROUP BY {key_list} HAVING snapshot_rows > 0 AND "
             "(snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash))",
         ]
@@ -1448,6 +1450,61 @@ def _is_nullable_type(type_: str) -> bool:
     if name == "LowCardinality" and is_open(after):
         name, after = _type_name_at(tokens, after + 1)
     return name == "Nullable" and is_open(after)
+
+
+# Types whose RowBinary depends on output settings and on how parts store their paths.
+_SETTING_DEPENDENT_TYPES: Final = frozenset({"json", "object", "dynamic", "variant"})
+
+# Aggregate functions, with their combinators, whose state is a hash table.
+_HASH_TABLE_STATE: Final = re.compile(
+    r"^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|cramersV|theilsU"
+    r"|contingency|sparkbar|(?:quantiles?|median)(?:(?:Exact|Interpolated)Weighted|BFloat16"
+    r"|PrometheusHistogram))|Map|Distinct"
+)
+
+
+def _verify_hash_element(leaf: tuple[str, str]) -> str:
+    """How the verify hashes a column.
+
+    The tuple hash throws on NULL before ClickHouse 25.3 and hashes AggregateFunction
+    states differently per table before 25.11, so those columns are hashed as RowBinary:
+    a NULL has its own flag byte and a state its serialized bytes. RowBinary has no type
+    tags, so the stored type goes beside it: a profile can create the shadow with another
+    type (data_type_default_nullable).
+
+    A copy or a merge can write a hash-table state in another order, on every version.
+    Its bytes are hashed one by one and added up, which ignores the order but cannot tell
+    apart two states made of the same bytes. Every other column is compared exactly.
+    """
+    column_name, type_ = leaf
+    column = quote_identifier(column_name)
+    tokens = _type_tokens(type_)
+    # A name before another name is a Tuple field, not a type.
+    types: list[str] = []
+    for index in range(len(tokens)):
+        name, after = _type_name_at(tokens, index)
+        if name is not None and (after >= len(tokens) or tokens[after].text in ("(", ")", ",")):
+            types.append(name)
+    if any(name.lower() in _SETTING_DEPENDENT_TYPES for name in types):
+        return column
+    if not any(name in ("Nullable", "AggregateFunction") for name in types):
+        return column
+    row_bytes = f"formatRow('RowBinary', {column})"
+    if _is_hash_table_state(tokens):
+        row_bytes = f"arraySum(x -> cityHash64(x), splitByString('', {row_bytes}))"
+    return f"toTypeName({column}), {row_bytes}"
+
+
+def _is_hash_table_state(tokens: list[SQLToken]) -> bool:
+    type_, opening = _type_name_at(tokens, 0)
+    # A stored state can name its version first: AggregateFunction(1, sumMap, ...).
+    versioned = opening + 1 < len(tokens) and tokens[opening + 1].kind == "number"
+    name, _ = _type_name_at(tokens, opening + 3 if versioned else opening + 1)
+    return (
+        type_ == "AggregateFunction"
+        and name is not None
+        and _HASH_TABLE_STATE.search(name) is not None
+    )
 
 
 def _type_tokens(type_: str) -> list[SQLToken]:
