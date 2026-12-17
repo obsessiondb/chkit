@@ -560,8 +560,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
             raise BackfillConfigError(msg)
         return StatusOptions.model_validate(merged)
 
-    def _plan(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_plan_options(ctx.flags)
+    def _plan(ctx: ChxPluginCommandContext, opts: PlanOptions) -> int:
         clickhouse = _require_clickhouse(ctx, "planning")
 
         db = ClickHouseClient.connect(clickhouse)
@@ -619,8 +618,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         finally:
             db.close()
 
-    def _run(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_run_options(ctx.flags, resume=False)
+    def _run(ctx: ChxPluginCommandContext, opts: RunOptions | ResumeOptions) -> int:
         clickhouse = _require_clickhouse(ctx, "execution")
 
         return _run_backfill(
@@ -637,8 +635,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
             json_mode=ctx.json_mode,
         )
 
-    def _resume(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_run_options(ctx.flags, resume=True)
+    def _resume(ctx: ChxPluginCommandContext, opts: RunOptions | ResumeOptions) -> int:
         assert isinstance(opts, ResumeOptions)
         clickhouse = _require_clickhouse(ctx, "execution")
 
@@ -659,8 +656,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
             json_mode=ctx.json_mode,
         )
 
-    def _status(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_status_options(ctx.flags, "status")
+    def _status(ctx: ChxPluginCommandContext, opts: StatusOptions) -> int:
         summary = get_backfill_status(
             plan_id=opts.plan_id,
             config=ctx.config,
@@ -684,8 +680,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 ctx.print(_ZERO_ROWS_WARNING)
         return 0 if payload["ok"] else 1
 
-    def _cancel(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_status_options(ctx.flags, "cancel")
+    def _cancel(ctx: ChxPluginCommandContext, opts: StatusOptions) -> int:
         summary = cancel_backfill_run(
             plan_id=opts.plan_id,
             config=ctx.config,
@@ -703,8 +698,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
             )
         return 0 if payload["ok"] else 1
 
-    def _doctor(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_status_options(ctx.flags, "doctor")
+    def _doctor(ctx: ChxPluginCommandContext, opts: StatusOptions) -> int:
         report = get_backfill_doctor_report(
             plan_id=opts.plan_id,
             config=ctx.config,
@@ -725,16 +719,17 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 ctx.print(f"- {recommendation}")
         return 0 if payload["ok"] else 1
 
-    def _guarded(run: Any, command: str, label: str) -> Any:
+    def _guarded(parse: Any, run: Any, command: str, label: str) -> Any:
         """Wrap a command handler in the TS ``wrapPluginRun`` envelope: json
         ``{ok: false, command, error}`` / text ``"<Label> failed: <msg>"``,
         exit 2 for config errors and 1 for anything else."""
 
         def wrapped(ctx: ChxPluginCommandContext) -> int:
-            if ctx.flags.get("--local") is True:
-                print(LOCAL_FLAG_DEPRECATION, file=sys.stderr)
             try:
-                return int(run(ctx))
+                opts = parse(ctx.flags)
+                if ctx.flags.get("--local") is True:
+                    print(LOCAL_FLAG_DEPRECATION, file=sys.stderr)
+                return int(run(ctx, opts))
             except Exception as error:  # mirrors wrapPluginRun catch-all
                 message = str(error)
                 if ctx.json_mode:
@@ -757,7 +752,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                     "Build a deterministic backfill plan and persist immutable"
                     " plan state"
                 ),
-                run=_guarded(_plan, "plan", "Backfill plan"),
+                run=_guarded(_parse_plan_options, _plan, "plan", "Backfill plan"),
                 takes_args=False,
                 flags=list(PLAN_FLAGS),
             ),
@@ -767,21 +762,36 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                     "Execute a planned backfill with async query submission"
                     " and polling"
                 ),
-                run=_guarded(_run, "run", "Backfill run"),
+                run=_guarded(
+                    lambda flags: _parse_run_options(flags, resume=False),
+                    _run,
+                    "run",
+                    "Backfill run",
+                ),
                 takes_args=False,
                 flags=list(RUN_FLAGS),
             ),
             ChxPluginCommand(
                 name="resume",
                 description="Resume a backfill run from last checkpoint",
-                run=_guarded(_resume, "resume", "Backfill resume"),
+                run=_guarded(
+                    lambda flags: _parse_run_options(flags, resume=True),
+                    _resume,
+                    "resume",
+                    "Backfill resume",
+                ),
                 takes_args=False,
                 flags=list(RESUME_FLAGS),
             ),
             ChxPluginCommand(
                 name="status",
                 description="Show checkpoint and chunk progress for a backfill run",
-                run=_guarded(_status, "status", "Backfill status"),
+                run=_guarded(
+                    lambda flags: _parse_status_options(flags, "status"),
+                    _status,
+                    "status",
+                    "Backfill status",
+                ),
                 takes_args=False,
                 flags=list(PLAN_ID_FLAGS),
             ),
@@ -791,7 +801,12 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                     "Cancel an in-progress backfill run and prevent further"
                     " chunk execution"
                 ),
-                run=_guarded(_cancel, "cancel", "Backfill cancel"),
+                run=_guarded(
+                    lambda flags: _parse_status_options(flags, "cancel"),
+                    _cancel,
+                    "cancel",
+                    "Backfill cancel",
+                ),
                 takes_args=False,
                 flags=list(PLAN_ID_FLAGS),
             ),
@@ -801,7 +816,12 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                     "Provide actionable remediation steps for failed or pending"
                     " backfill runs"
                 ),
-                run=_guarded(_doctor, "doctor", "Backfill doctor"),
+                run=_guarded(
+                    lambda flags: _parse_status_options(flags, "doctor"),
+                    _doctor,
+                    "doctor",
+                    "Backfill doctor",
+                ),
                 takes_args=False,
                 flags=list(PLAN_ID_FLAGS),
             ),

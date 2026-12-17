@@ -312,6 +312,26 @@ describe('removed ObsessionDB console commands and flags', () => {
     }
   })
 
+  test('--local on a command that fails on its options prints only the error', async () => {
+    const project = await createProject({ clickhouse: false, plugins: 'backfill' })
+    try {
+      const result = runCli(
+        project.dir,
+        ['plugin', 'backfill', 'status', '--config', project.configPath, '--plan-id', 'bad', '--local', '--json'],
+        project.env,
+      )
+
+      expect([result.exitCode, result.stderr]).toEqual([2, ''])
+      expect(JSON.parse(result.stdout)).toEqual({
+        ok: false,
+        command: 'status',
+        error: 'Invalid value for --plan-id. Expected a 16-char lowercase hex id.',
+      })
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
   test('--local and leftover files each print once', async () => {
     const project = await createProject({ clickhouse: false, plugins: 'backfill' })
     try {

@@ -407,6 +407,23 @@ def test_local_on_a_backfill_command_prints_the_deprecation_and_the_command_stil
     assert with_flag[:2] == without[:2]
 
 
+def test_local_on_a_command_that_fails_on_its_options_prints_only_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create_project(tmp_path, monkeypatch, clickhouse=False, plugins="backfill")
+
+    exit_code, stdout, stderr = _run(
+        "plugin", "backfill", "status", "--plan-id", "bad", "--local", "--json"
+    )
+
+    assert (exit_code, stderr) == (2, "")
+    assert json.loads(stdout) == {
+        "ok": False,
+        "command": "status",
+        "error": "Invalid value for --plan-id. Expected a 16-char lowercase hex id.",
+    }
+
+
 def test_local_and_leftover_files_each_print_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
