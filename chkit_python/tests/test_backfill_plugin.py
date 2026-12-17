@@ -593,14 +593,23 @@ def test_the_check_report_prints_the_unconfirmed_submission_warning_under_the_st
 
 
 def test_plan_requires_target(tmp_path: Path) -> None:
+    config = _cfg(tmp_path).model_copy(
+        update={
+            "clickhouse": ChxResolvedClickHouseConfig(
+                url="http://127.0.0.1:1",
+                username="default",
+                password="",
+                database="app",
+                secure=False,
+            )
+        }
+    )
     plugin = backfill()
     assert plugin.commands is not None
     cmd = next(c for c in plugin.commands if c.name == "plan")
     msgs: list[Any] = []
     code = cmd.run(
-        _make_command_context(
-            config=_cfg(tmp_path), tmp_path=tmp_path, flags={}, msgs=msgs
-        )
+        _make_command_context(config=config, tmp_path=tmp_path, flags={}, msgs=msgs)
     )
     assert code == 2
     assert any("--target" in str(m) for m in msgs)

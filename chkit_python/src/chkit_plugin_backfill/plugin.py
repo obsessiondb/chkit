@@ -558,10 +558,10 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         return StatusOptions.model_validate(merged)
 
     def _plan(ctx: ChxPluginCommandContext, opts: PlanOptions) -> int:
+        clickhouse = _require_clickhouse(ctx, "planning")
         if not opts.target and opts.cutover is None:
             msg = "backfill plan requires --target <database.table> or --cutover <database.table>"
             raise BackfillConfigError(msg)
-        clickhouse = _require_clickhouse(ctx, "planning")
 
         db = ClickHouseClient.connect(clickhouse)
 

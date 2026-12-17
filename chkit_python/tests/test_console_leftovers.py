@@ -437,7 +437,10 @@ def test_local_on_a_plan_without_a_target_prints_the_notice_before_the_error(
     assert json.loads(stdout) == {
         "ok": False,
         "command": "plan",
-        "error": "backfill plan requires --target <database.table> or --cutover <database.table>",
+        "error": (
+            "ClickHouse connection is required for backfill planning. "
+            "Configure clickhouse in your clickhouse.config.py."
+        ),
     }
 
 
