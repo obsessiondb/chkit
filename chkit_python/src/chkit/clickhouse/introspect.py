@@ -53,8 +53,16 @@ from chkit.core.model import (
     SkipIndexTokenBF,
     SkipIndexVectorSimilarity,
     TableConstraintDefinition,
+    ViewSqlSecurity,
 )
-from chkit.core.sql_lexer import identifier_name, is_trivia, js_regex, js_trim, tokenize_sql
+from chkit.core.sql_lexer import (
+    identifier_name,
+    is_trivia,
+    js_regex,
+    js_trim,
+    string_literal_value,
+    tokenize_sql,
+)
 from chkit.core.sql_normalizer import is_synthetic_ephemeral_default, normalize_sql_fragment
 from chkit.core.sql_scan import strip_wrapping_parens
 from chkit.core.table_settings import AUTO_MINMAX_INDEX_PREFIX
@@ -151,6 +159,8 @@ class IntrospectedView:
     query: str
     # The ``TO`` target of a materialized view, when it has one.
     to: tuple[str, str] | None = None
+    sql_security: ViewSqlSecurity | None = None
+    definer: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,6 +530,44 @@ def list_table_details(client: Any, databases: list[str]) -> list[IntrospectedTa
     return build_introspected_tables(tables, columns, indexes)
 
 
+def _parse_view_security(create_query: str) -> tuple[ViewSqlSecurity | None, str | None]:
+    tokens = [token for token in tokenize_sql(create_query) if not is_trivia(token)]
+    mode: ViewSqlSecurity | None = None
+    definer: str | None = None
+    depth = 0
+
+    def keyword(index: int) -> str:
+        if index < len(tokens) and tokens[index].kind == "identifier":
+            return tokens[index].text.upper()
+        return ""
+
+    for index, token in enumerate(tokens):
+        if token.text in ("(", "[", "{"):
+            depth += 1
+        elif token.text in (")", "]", "}"):
+            depth -= 1
+        if depth != 0:
+            continue
+        if keyword(index) == "AS" and keyword(index + 1) in ("SELECT", "WITH"):
+            break
+        if (
+            keyword(index) == "DEFINER"
+            and index + 2 < len(tokens)
+            and tokens[index + 1].text == "="
+        ):
+            user = tokens[index + 2]
+            definer = identifier_name(user) or string_literal_value(user)
+        if keyword(index) == "SQL" and keyword(index + 1) == "SECURITY":
+            value = keyword(index + 2)
+            if value == "DEFINER":
+                mode = "DEFINER"
+            elif value == "INVOKER":
+                mode = "INVOKER"
+            elif value == "NONE":
+                mode = "NONE"
+    return mode, definer
+
+
 def list_view_details(client: Any, databases: list[str]) -> list[IntrospectedView]:
     """The views and materialized views in ``databases``, with their stored query.
 
@@ -539,9 +587,13 @@ def list_view_details(client: Any, databases: list[str]) -> list[IntrospectedVie
     for r in rows:
         database = str(r["database"])
         query = str(r.get("as_select") or "")
+        sql_security, definer = _parse_view_security(str(r.get("create_table_query") or ""))
         if r.get("engine") == "View":
             out.append(
-                IntrospectedView(kind="view", database=database, name=str(r["name"]), query=query)
+                IntrospectedView(
+                    kind="view", database=database, name=str(r["name"]), query=query,
+                    sql_security=sql_security, definer=definer,
+                )
             )
             continue
         out.append(
@@ -551,6 +603,8 @@ def list_view_details(client: Any, databases: list[str]) -> list[IntrospectedVie
                 name=str(r["name"]),
                 query=query,
                 to=parse_materialized_view_target(r.get("create_table_query"), database),
+                sql_security=sql_security,
+                definer=definer,
             )
         )
     return out

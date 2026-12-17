@@ -1,8 +1,10 @@
 import type { Options as PRetryOptions, RetryContext as PRetryContext } from 'p-retry'
 
-import type { TableDefinition } from '@chkit/core'
+import type { Logger, TableDefinition } from '@chkit/core'
 
 import type { FetchFailure } from './errors.js'
+import type { PartitionBackfill, PartitionKeys } from './partitions.js'
+import type { openPipelineServices, PipelineServices } from './pipeline-services.js'
 
 // ───── Authoring: streams and pipelines ─────
 
@@ -33,7 +35,7 @@ export interface SourceChunk<TRow extends Row = Row, TState = unknown> {
 }
 
 export interface AttemptOptions {
-  /** Short non-secret label used in journal and telemetry, e.g. `GET /v2/objects`. */
+  /** Static dotted operation name for the journal and telemetry, e.g. `objects.list`. Never include user data. */
   label?: string
 }
 
@@ -53,6 +55,7 @@ export interface SourceContext {
 
 export interface ReadContext<TSelection, TState> extends SourceContext {
   streamId: string
+  logger: Logger
   /** What to read this execution, planned by the incremental strategy. */
   selection: TSelection
   /** Last committed provider state, already validated by the strategy. */
@@ -70,6 +73,8 @@ export interface IncrementalStrategy<TState, TSelection> {
   readonly version: number
   /** Validate previously committed state. Throw when it cannot be trusted. */
   parseState(raw: unknown): TState
+  /** Encode typed state into its JSON checkpoint representation. Defaults to the state itself. */
+  encodeState?(state: TState): unknown
   plan(input: PlanInput<TState>): TSelection
   /**
    * Candidate state once the WHOLE selection has sink evidence. Return
@@ -108,12 +113,19 @@ export interface StreamDefinition<TRow extends Row = Row, TState = unknown, TSel
   readonly loader: LoaderFactory | undefined
   readonly batchSize: number | undefined
   readonly budget: StreamBudget | undefined
+  readonly partitions?: PartitionKeys
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: a heterogeneous stream list cannot share row/state generics
 export type AnyStreamDefinition = StreamDefinition<any, any, any>
 
+export interface PipelineRequestLimit {
+  readonly maxConcurrent?: number
+  readonly minIntervalMs?: number
+}
+
 export interface PipelineDefinition {
+  readonly [openPipelineServices]?: (signal: AbortSignal) => PipelineServices
   readonly kind: 'ingest_pipeline'
   readonly id: string
   readonly tags: readonly string[]
@@ -121,6 +133,7 @@ export interface PipelineDefinition {
   readonly maxStreams: number
   readonly maxFetches: number
   readonly maxLoads: number
+  readonly requestLimits?: Readonly<Record<string, PipelineRequestLimit>>
 }
 
 // ───── Failure classification ─────
@@ -225,9 +238,18 @@ export interface CommittedCheckpoint {
   lastSuccessSeq: number
 }
 
+export interface PartitionHistory {
+  namespaceId: string
+  lastAttemptAt: string
+  incompatibleBackfill: boolean
+}
+
 /** Append-only run histories; checkpoints are projections of acknowledged work. */
 export interface Journal {
   ensure(): Promise<void>
+  /** Required together with readPartitionHistory to execute partitioned definitions on a custom journal. */
+  hasFacts?(namespace: { exact?: string; prefix: string; exceptBackfill?: PartitionBackfill }): Promise<boolean>
+  readPartitionHistory?(namespaceIds: readonly string[], backfill: PartitionBackfill | null): Promise<readonly PartitionHistory[]>
   /**
    * Facts written together share one insert. Retry an ambiguous failure with
    * the exact same run-scoped identities and payloads.
@@ -242,6 +264,7 @@ export type StreamOutcome = 'succeeded' | 'failed' | 'budget_exhausted' | 'cance
 
 export interface StreamResult {
   streamId: string
+  partitionKey?: string
   pipelineId: string
   namespaceId: string
   outcome: StreamOutcome

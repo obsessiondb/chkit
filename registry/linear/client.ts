@@ -1,4 +1,4 @@
-import { HttpError, paginate, type Page, type SourceContext, type TimestampRange } from '@chkit/plugin-sync'
+import { HttpError, paginate, type Fetch, type Page, type SourceContext, type TimestampRange } from '@chkit/plugin-sync'
 import { z } from 'zod'
 
 import { linearConfigSchema, type LinearConfig } from './config.js'
@@ -42,31 +42,32 @@ const graphqlResponse = z.looseObject({
 
 export function createLinearClient(context: SourceContext, config: LinearConfig): LinearClient {
   const { apiKey, ...settings } = linearConfigSchema.parse(config)
-  const graphql = async (query: string, variables: Record<string, unknown>) => {
-    const reply = await post(context, apiKey, JSON.stringify({ query, variables }))
-    return graphqlData(reply)
-  }
   return {
     settings,
     connection: (request) => paginate<LinearNode, string>({
       context, initial: request.initial, label: `POST /graphql ${request.label}`,
-      fetchPage: async (after) => {
-        const data = await graphql(request.query, { ...request.variables, after: after ?? null })
-        const page = linearConnection(request.path.reduce<unknown>((value, field) => linearObject.parse(value)[field], data), request.label)
-        if (request.window) assertWindow(page.items, request.window, request.label)
-        return page
-      },
+      fetchPage: (after) => readLinearPage(context.fetch, apiKey, request, after),
     }),
     inline: linearConnection,
   }
 }
 
-async function post(context: SourceContext, apiKey: string, body: string): Promise<GraphqlReply> {
+export async function readLinearPage(fetch: Fetch, apiKey: string, request: ConnectionRequest, after: string | undefined, signal?: AbortSignal) {
+  const body = JSON.stringify({ query: request.query, variables: { ...request.variables, after: after ?? null } })
+  const data = graphqlData(await post(fetch, apiKey, body, signal))
+  const value = request.path.reduce<unknown>((value, field) => linearObject.parse(value)[field], data)
+  const page = linearConnection(value, request.label)
+  if (request.window) assertWindow(page.items, request.window, request.label)
+  return page
+}
+
+async function post(fetch: Fetch, apiKey: string, body: string, signal?: AbortSignal): Promise<GraphqlReply> {
   try {
-    const response = await context.fetch('https://api.linear.app/graphql', {
-      method: 'POST', redirect: 'error', body,
+    const response = await fetch('https://api.linear.app/graphql', {
+      method: 'POST', redirect: 'error', body, signal,
       headers: { Authorization: apiKey, 'Content-Type': 'application/json' },
     })
+    if (!response.ok) throw await HttpError.fromResponse(response)
     return { body: await response.json(), response }
   } catch (error) {
     if (!(error instanceof HttpError)) throw error
@@ -78,7 +79,7 @@ async function post(context: SourceContext, apiKey: string, body: string): Promi
   }
 }
 
-async function graphqlData(reply: GraphqlReply): Promise<Record<string, unknown>> {
+function graphqlData(reply: GraphqlReply): Record<string, unknown> {
   const { data, errors } = graphqlResponse.parse(reply.body)
   if (errors?.some((error) => error.extensions?.code === 'RATELIMITED')) {
     throw rateLimited(reply.response, JSON.stringify(reply.body))
@@ -98,7 +99,7 @@ function rateLimited(response: Response, body: string): HttpError {
   return HttpError.withStatus(response, 429, { body, retryAfterMs: resets.length ? Math.max(...resets) : undefined })
 }
 
-function linearConnection(value: unknown, label: string): Page<LinearNode, string> {
+export function linearConnection(value: unknown, label: string): Page<LinearNode, string> {
   const { nodes, pageInfo } = connection.parse(value)
   if (!pageInfo.hasNextPage) return { items: nodes, next: undefined }
   if (!pageInfo.endCursor?.trim()) throw new Error(`Linear ${label} returned no new cursor.`)
