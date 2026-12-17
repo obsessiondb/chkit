@@ -59,7 +59,7 @@ describe('Attio template', () => {
     const requests: Array<{ path: string; body: unknown }> = []
     const firstPage = Array.from({ length: 500 }, (_, index) => ({ ...person, id: { ...person.id, record_id: `record-${index}` } }))
     const env = attioEnv((url, init) => {
-      const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+      const body = init.body ? JSON.parse(new TextDecoder().decode(init.body as Uint8Array)) : undefined
       requests.push({ path: url.pathname, body })
       if (url.pathname === '/v2/objects/people') return Response.json({ data: peopleObject })
       if (url.pathname === '/v2/objects/object-people/records/query') {
@@ -96,7 +96,7 @@ describe('Attio template', () => {
     const authorizations = new Set<string | null>()
     const env = attioEnv((url, init) => {
       authorizations.add(new Headers(init.headers).get('Authorization'))
-      if (url.pathname.endsWith('/records/query')) queries.push(JSON.parse(String(init.body)))
+      if (url.pathname.endsWith('/records/query')) queries.push(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)))
       return fixtureResponse(url)
     })
     const pipeline = createAttioPipeline(config)
@@ -150,17 +150,17 @@ describe('Attio template', () => {
 
   test('malformed successful responses and missing identities fail visibly', async () => {
     for (const [payload, message] of [
-      [{}, 'expected array, received undefined'],
-      [{ data: null }, 'expected array, received null'],
-      [{ data: [{ id: { task_id: 'task-1' } }] }, 'expected string, received undefined'],
-      [{ data: [{ id: { workspace_id: 'workspace-1', task_id: '' } }] }, 'Too small'],
+      [{}, '["data"]'],
+      [{ data: null }, '["data"]'],
+      [{ data: [{ id: { task_id: 'task-1' } }] }, '["data"][0]["id"]'],
+      [{ data: [{ id: { workspace_id: 'workspace-1', task_id: '' } }] }, '["data"][0]["id"]'],
     ] as const) {
       expect(await streamError(['resource:tasks'], () => Response.json(payload))).toContain(message)
     }
     expect(await streamError(people, (url) => url.pathname === '/v2/objects/people'
-      ? fixtureResponse(url) : Response.json({ data: [{ ...person, values: { name: 'not-an-array' } }] }))).toContain('expected array, received string')
-    expect(await streamError(people, () => Response.json({ data: [peopleObject] }))).toContain('expected object, received array')
-    expect(await streamError(people, () => Response.json({ data: { ...peopleObject, api_slug: '' } }))).toContain('Too small')
+      ? fixtureResponse(url) : Response.json({ data: [{ ...person, values: { name: 'not-an-array' } }] }))).toContain('["data"][0]["values"]')
+    expect(await streamError(people, () => Response.json({ data: [peopleObject] }))).toContain('["data"]')
+    expect(await streamError(people, () => Response.json({ data: { ...peopleObject, api_slug: '' } }))).toContain('["data"]["api_slug"]')
   })
 
   test.each(['workspace_id', 'object_id'])('object readers reject children with a different %s', async (field) => {
@@ -239,7 +239,7 @@ describe('Attio template', () => {
       requests.push(url.pathname)
       if (url.pathname === '/v2/objects/people') return fixtureResponse(url)
       if (url.pathname !== '/v2/objects/object-people/records/query') throw new Error(`Unexpected object request ${url.pathname}`)
-      const { offset } = JSON.parse(String(init.body))
+      const { offset } = JSON.parse(new TextDecoder().decode(init.body as Uint8Array))
       offsets.push(offset)
       if (offset === 0) return Response.json({ data: page })
       return fail ? Response.json({ code: 'insufficient_scope' }, { status: 403 }) : Response.json({ data: [] })
@@ -318,7 +318,7 @@ describe('Attio template', () => {
     const journal = createMemoryJournal()
     const result = await runIngestion(request(fixturePipeline(), ['resource:tasks']), { ...malformed, journal, destination: createMemoryDestination(), retry })
     expect(result.streams[0]?.outcome).toBe('failed')
-    expect(result.streams[0]?.error).toContain('Invalid input: expected array, received string')
+    expect(result.streams[0]?.error).toContain('Unexpected JSON response at $["data"]')
     expect(calls).toBe(1)
     expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled')).toHaveLength(0)
 

@@ -71,9 +71,13 @@ test('builds a first release without history and preserves committed historical 
 test.serial('modular provider artifacts install runnable readers, discoverable schemas, and portable fixtures at relocated paths', async () => {
   const workspace = resolve(import.meta.dir, '..')
   const root = await fixtureRoot(), outputDir = join(root, 'built'), project = join(root, 'consumer')
-  const names = ['circleback', 'github', 'google-calendar', 'google-meet', 'lemlist', 'linear']
+  const names = ['attio', 'circleback', 'github', 'google-calendar', 'google-meet', 'lemlist', 'linear', 'slack']
   const source = await readRegistrySourceCatalog()
-  const catalog = { ...source, items: source.items.filter((item) => names.includes(item.name)).map((item) => ({
+  for (const item of source.items) {
+    expect(item.dependencies).toContain('effect@^4.2.1')
+    expect(item.dependencies).toContain(`@chkit/plugin-sync@${item.meta.chkit.ingest}`)
+  }
+  const catalog = { ...source, items: source.items.map((item) => ({
     ...item, dependencies: item.dependencies.map((spec) => {
       const { name } = requireDependency(spec)
       return name === '@chkit/core' || name === '@chkit/plugin-sync' ? `${name}@${CLI_VERSION}` : spec
@@ -86,7 +90,7 @@ test.serial('modular provider artifacts install runnable readers, discoverable s
   await linkWorkspaceModules(workspace, project)
   await writeFile(join(project, 'package.json'), JSON.stringify({ name: 'registry-consumer', private: true, type: 'module' }))
   await writeFile(join(project, 'tsconfig.json'), JSON.stringify({
-    compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', customConditions: ['source'],
+    compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', noUncheckedIndexedAccess: true,
       lib: ['ES2022'], types: ['bun'], strict: true, skipLibCheck: true, noEmit: true },
     include: ['src/**/*.ts', 'clickhouse.config.ts'],
   }))
@@ -95,6 +99,10 @@ test.serial('modular provider artifacts install runnable readers, discoverable s
       path: `src/providers/${item.name}`, withTests: true, noInstall: true, packageManager: 'bun' })
     await applyInstallation(plan)
   }
+  // Exercise Attio's opt-in list streams during discovery.
+  const attioConfig = join(project, 'src/providers/attio/config.ts')
+  const defaults = await readFile(attioConfig, 'utf8')
+  await writeFile(attioConfig, defaults.replace('lists: [],', "lists: ['sales'],"))
   const credentials = Object.fromEntries(built.items.flatMap((item) => Object.keys(item.meta.chkit.env).map((name) => [name, ''])))
   const list = runCli(project, ['sync', 'list', '--json'], credentials)
   expect(list.exitCode, formatTestDiagnostic('installed provider discovery without credentials', list)).toBe(0)
@@ -112,23 +120,26 @@ test.serial('modular provider artifacts install runnable readers, discoverable s
   const expectedTables = new Set(built.items.flatMap((item) => item.meta.chkit.resources.map((resource) => resource.table)))
   const operations: Array<{ type: string }> = JSON.parse(generate.stdout).operations
   expect(operations.filter((operation) => operation.type === 'create_table')).toHaveLength(expectedTables.size)
-  const types = spawnWithTimeout([process.execPath, join(workspace, 'node_modules/typescript/bin/tsc'), '--noEmit'], { cwd: project, env: credentials })
-  expect(types.exitCode, formatTestDiagnostic('installed consumer typecheck', types)).toBe(0)
-  const tests = spawnWithTimeout([process.execPath, 'test', ...built.items.map((item) => `src/providers/${item.name}/tests`), '--timeout', '30000'], { cwd: project, env: credentials })
-  expect(tests.exitCode, formatTestDiagnostic('installed portable fixture suites', tests)).toBe(0)
 
   const linearEntry = join(project, 'src/providers/linear/index.ts')
-  const plain = await readFile(linearEntry, 'utf8')
-  const native = plain.replace("export { linearPipeline, createLinearPipeline, createLinearEffectPipeline } from './pipeline.js'", [
+  const original = await readFile(linearEntry, 'utf8')
+  const asyncEntry = original.replace("export { linearPipeline, createLinearPipeline, createLinearEffectPipeline } from './pipeline.js'", [
     "import { createLinearEffectPipeline } from './pipeline.js'",
     "export { createLinearPipeline, createLinearEffectPipeline } from './pipeline.js'",
     'export const linearPipeline = await createLinearEffectPipeline()',
   ].join('\n'))
-  expect(native).not.toBe(plain)
-  await writeFile(linearEntry, native)
+  expect(asyncEntry).not.toBe(original)
+  await writeFile(linearEntry, asyncEntry)
   const nativeList = runCli(project, ['sync', 'list', '--json'], credentials)
-  expect(nativeList.exitCode, formatTestDiagnostic('native Linear discovery without credentials', nativeList)).toBe(0)
+  expect(nativeList.exitCode, formatTestDiagnostic('async Linear factory discovery without credentials', nativeList)).toBe(0)
   expect(JSON.parse(nativeList.stdout).streams).toEqual(streams)
+  await writeFile(linearEntry, original)
+  await writeFile(attioConfig, defaults)
+
+  const types = spawnWithTimeout([process.execPath, join(workspace, 'node_modules/typescript/bin/tsc'), '--noEmit'], { cwd: project, env: credentials })
+  expect(types.exitCode, formatTestDiagnostic('installed consumer typecheck', types)).toBe(0)
+  const tests = spawnWithTimeout([process.execPath, 'test', '--parallel', ...built.items.map((item) => `src/providers/${item.name}/tests`), '--timeout', '30000'], { cwd: project, env: credentials })
+  expect(tests.exitCode, formatTestDiagnostic('installed portable fixture suites', tests)).toBe(0)
 }, 120_000)
 
 function fixtureItem(name: string): RegistryItem {

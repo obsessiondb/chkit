@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { createStatelessLiveExecutor, createPrefix, getLiveEnv, pollUntil, quoteIdent, waitForTable, waitForView } from '@chkit/clickhouse/e2e-testkit'
-import { createClickHouseDestination, definePipeline, runIngestion, selectStreams } from '@chkit/plugin-sync'
+import { createClickHouseDestination, runIngestion, selectStreams } from '@chkit/plugin-sync'
 import { createMemoryJournal } from '@chkit/plugin-sync/testing'
 
 import { buildRegistryCatalog } from '../../../packages/cli/src/registry/build.js'
@@ -115,11 +115,10 @@ describe.serial('built Attio template installed into a consumer', () => {
       throw new Error(`Unexpected provider fixture request: ${url.pathname}`)
     })
     const configured = factory.createAttioPipeline({ ...installedConfig.attioConfig, apiToken: 'fixture' })
-    const pipeline = definePipeline({ id: 'fixture', streams: configured.streams.filter((stream) => stream.tags.includes('resource:records')) })
     const journal = createMemoryJournal()
     for (const next of [1, 2]) {
       revision = next
-      const result = await runIngestion({ selected: selectStreams([pipeline], []), backfill: undefined }, { ...provider, journal, destination: createClickHouseDestination(executor), retry: { retries: 0 } })
+      const result = await runIngestion({ selected: selectStreams([configured], ['resource:records']), backfill: undefined }, { ...provider, journal, destination: createClickHouseDestination(executor), retry: { retries: 0 } })
       expect(result.ok, JSON.stringify(result)).toBe(true)
     }
     const expectedPeople = [

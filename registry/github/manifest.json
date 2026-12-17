@@ -5,8 +5,9 @@
   "title": "GitHub",
   "description": "Editable GitHub ingestion with independent issue, pull-request, discussion, review, commit, and stargazer streams and raw ClickHouse tables.",
   "dependencies": [
-    "@chkit/core@^0.2.0-beta.19",
-    "@chkit/plugin-sync@^0.2.0-beta.19",
+    "@chkit/core@^0.2.0-beta.22",
+    "@chkit/plugin-sync@^0.2.0-beta.22",
+    "effect@^4.2.1",
     "zod@^4.3.6"
   ],
   "files": [
@@ -85,8 +86,15 @@
   "meta": {
     "chkit": {
       "formatVersion": 1,
-      "version": "0.3.2",
+      "version": "0.4.0",
       "changelog": [
+        {
+          "version": "0.4.0",
+          "changes": [
+            "New GitHub installs use native Effect readers by default and keep the existing table and checkpoint identities.",
+            "Breaking: Use chkit and @chkit/plugin-sync 0.2.0-beta.22 or later with effect@^4.2.1."
+          ]
+        },
         {
           "version": "0.3.2",
           "changes": [
@@ -136,8 +144,8 @@
       "logo": "https://chkit.obsessiondb.com/logos/github.svg",
       "language": "typescript",
       "license": "MIT",
-      "chkit": "^0.2.0-beta.19",
-      "ingest": "^0.2.0-beta.19",
+      "chkit": "^0.2.0-beta.22",
+      "ingest": "^0.2.0-beta.22",
       "clickhouse": ">=25.3.0",
       "root": "src/integrations/github",
       "entry": "index.ts",

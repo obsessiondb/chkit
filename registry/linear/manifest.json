@@ -42,11 +42,6 @@
       "target": "src/integrations/linear/pipeline-options.ts"
     },
     {
-      "path": "effect-pipeline.ts",
-      "type": "registry:file",
-      "target": "src/integrations/linear/effect-pipeline.ts"
-    },
-    {
       "path": "sources/issues.ts",
       "type": "registry:file",
       "target": "src/integrations/linear/sources/issues.ts"
@@ -106,8 +101,14 @@
   "meta": {
     "chkit": {
       "formatVersion": 1,
-      "version": "0.3.3",
+      "version": "0.4.0",
       "changelog": [
+        {
+          "version": "0.4.0",
+          "changes": [
+            "Use native Effect readers by default with createLinearPipeline. The async createLinearEffectPipeline factory remains available with the same tables and checkpoints."
+          ]
+        },
         {
           "version": "0.3.3",
           "changes": [

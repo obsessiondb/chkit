@@ -334,7 +334,7 @@ test('Lemlist fails a malformed provider payload at once and retries only a tran
   let calls = 0
   const malformed = await run((url) => { calls += 1; return Response.json({ data: 'not-a-list', total: 0, limit: 100, offset: Number(url.searchParams.get('offset')) }) })
   expect(malformed.result.streams[0]?.outcome).toBe('failed')
-  expect(malformed.result.streams[0]?.error).toContain('Invalid input: expected array, received string')
+  expect(malformed.result.streams[0]?.error).toContain('Unexpected JSON response at $["data"]')
   expect(calls).toBe(1)
   expect(malformed.retries).toEqual([])
 

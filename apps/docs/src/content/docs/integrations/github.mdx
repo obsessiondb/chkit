@@ -48,7 +48,7 @@ See [destinations](/api-sync/destinations/).
 
 Issues and comments use independent updated-time windows with five minutes of overlap and a fixed local upper cutoff. Child comments on old issues and PRs remain eligible because parent discovery does not filter by parent update times. Review comments use the repository-wide update feed and retain their PR number. The checkpoint advances only after the selected stream's complete window and destination writes succeed; failed windows replay from their lower bound. See [issue filtering](https://docs.github.com/en/rest/issues/issues#list-repository-issues), [issue comments](https://docs.github.com/en/rest/issues/comments#list-issue-comments), and [review comments](https://docs.github.com/en/rest/pulls/comments#list-review-comments-in-a-repository).
 
-Pull requests, reviews, commits, and stargazers use `fullSync()`. Each invocation reads its selected collection from the beginning, and the library journals successful completion, including empty results. REST Link continuations and GraphQL cursors use `paginate()` for request retries and cycle detection; no mutable page offset or parent scan ledger is saved.
+Pull requests, reviews, commits, and stargazers use `fullSync()`. Each invocation reads its selected collection from the beginning, and the library journals successful completion, including empty results. `Sync.forEachPage` checks REST Link continuations and GraphQL cursors for cycles. `Sync.requestEffect` handles request retries. Page offsets stay local to each read.
 
 Deleted records, removed stars, and commits removed from PRs remain stored. Live pagination does not guarantee a source snapshot. Historical replay refreshes current observations outside the timestamp overlap:
 
