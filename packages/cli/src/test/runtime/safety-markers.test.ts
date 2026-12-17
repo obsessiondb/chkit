@@ -3,9 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import destructiveOperationsFixture from '../../../../../test/fixtures/destructive-operations.json'
 import fixture from '../../../../../test/fixtures/statement-operations.json'
 import {
-  collectDestructiveOperationMarkers,
   collectDestructiveOperations,
-  collectUnmarkedDestructiveStatements,
   extractExecutableStatements,
   extractMigrationOperationSummaries,
   extractStatementOperations,
@@ -13,7 +11,6 @@ import {
   type MigrationOperationSummary,
   isSelectStatement,
   rejectionRunsNothing,
-  scanDestructiveSqlStatements,
 } from '../../runtime/safety-markers.js'
 
 describe('extractExecutableStatements', () => {
@@ -195,7 +192,7 @@ describe('extractExecutableStatements', () => {
   })
 })
 
-describe('scanDestructiveSqlStatements (defense-in-depth for unmarked SQL)', () => {
+describe('collectDestructiveOperations (defense-in-depth for unmarked SQL)', () => {
   const cases: Array<[string, string, string]> = [
     ['drop table', 'DROP TABLE default.events;', 'drop_table'],
     ['drop table if exists', 'DROP TABLE IF EXISTS default.events;', 'drop_table'],
@@ -209,14 +206,14 @@ describe('scanDestructiveSqlStatements (defense-in-depth for unmarked SQL)', () 
   ]
   for (const [label, sql, type] of cases) {
     test(`flags ${label}`, () => {
-      const found = scanDestructiveSqlStatements(sql)
+      const found = collectDestructiveOperations('m.sql', sql)
       expect(found.map((f) => f.type)).toContain(type)
     })
   }
 
   test('does NOT flag a commented-out destructive statement', () => {
     const sql = `-- DROP TABLE default.events;\n-- operation: create_table key=default.events risk=safe\nCREATE TABLE default.events (id UInt64) ENGINE = MergeTree ORDER BY id;`
-    expect(scanDestructiveSqlStatements(sql)).toEqual([])
+    expect(collectDestructiveOperations('m.sql', sql)).toEqual([])
   })
 
   // #642: every comment form ClickHouse reads, plus string literals and quoted
@@ -235,7 +232,7 @@ describe('scanDestructiveSqlStatements (defense-in-depth for unmarked SQL)', () 
   ]
   for (const [label, sql] of ignored) {
     test(`does NOT flag a destructive statement inside ${label}`, () => {
-      expect(scanDestructiveSqlStatements(sql)).toEqual([])
+      expect(collectDestructiveOperations('m.sql', sql)).toEqual([])
     })
   }
 
@@ -260,32 +257,32 @@ describe('scanDestructiveSqlStatements (defense-in-depth for unmarked SQL)', () 
   ]
   for (const [label, sql, type, key] of flagged) {
     test(`flags a destructive statement with ${label}`, () => {
-      const markers = collectUnmarkedDestructiveStatements('20260101_handwritten.sql', sql)
+      const markers = collectDestructiveOperations('20260101_handwritten.sql', sql)
       expect(markers.map((marker) => [marker.type, marker.key])).toEqual([[type, key]])
     })
   }
 
   test('flags only the real statement after a commented-out one', () => {
     const sql = 'SELECT 1 /* DROP TABLE default.a */; # DROP TABLE default.b\nTRUNCATE TABLE default.events;'
-    const found = scanDestructiveSqlStatements(sql)
+    const found = collectDestructiveOperations('m.sql', sql)
     expect(found.map((f) => f.type)).toEqual(['truncate_table'])
-    expect(found[0]?.statement).toBe('# DROP TABLE default.b\nTRUNCATE TABLE default.events;')
+    expect(found[0]?.summary).toBe('unmarked destructive SQL: # DROP TABLE default.b\nTRUNCATE TABLE default.events;')
   })
 
   test('does NOT flag a non-destructive migration', () => {
     const sql = `CREATE TABLE default.events (id UInt64) ENGINE = MergeTree ORDER BY id;\nINSERT INTO default.events SELECT * FROM s3('...');`
-    expect(scanDestructiveSqlStatements(sql)).toEqual([])
+    expect(collectDestructiveOperations('m.sql', sql)).toEqual([])
   })
 
   test('does NOT flag the truncate() math function (only TRUNCATE TABLE/DATABASE statements)', () => {
-    expect(scanDestructiveSqlStatements('INSERT INTO default.t SELECT truncate(value) AS v FROM default.s;')).toEqual([])
-    expect(scanDestructiveSqlStatements('TRUNCATE TABLE default.events;')).toHaveLength(1)
-    expect(scanDestructiveSqlStatements('TRUNCATE DATABASE analytics;')).toHaveLength(1)
+    expect(collectDestructiveOperations('m.sql', 'INSERT INTO default.t SELECT truncate(value) AS v FROM default.s;')).toEqual([])
+    expect(collectDestructiveOperations('m.sql', 'TRUNCATE TABLE default.events;')).toHaveLength(1)
+    expect(collectDestructiveOperations('m.sql', 'TRUNCATE DATABASE analytics;')).toHaveLength(1)
   })
 
   test('synthesizes a danger marker (key + preview) for unmarked DROP COLUMN', () => {
     const sql = 'ALTER TABLE default.events DROP COLUMN email;'
-    const markers = collectUnmarkedDestructiveStatements('20260101_handwritten.sql', sql)
+    const markers = collectDestructiveOperations('20260101_handwritten.sql', sql)
     expect(markers).toHaveLength(1)
     const marker = markers[0]
     expect(marker?.type).toBe('alter_table_drop_column')
@@ -297,7 +294,7 @@ describe('scanDestructiveSqlStatements (defense-in-depth for unmarked SQL)', () 
 
   test('synthesizes a danger marker (key + preview) for a hand-written DROP DICTIONARY', () => {
     const sql = 'DROP DICTIONARY default.users_dict;'
-    const markers = collectUnmarkedDestructiveStatements('20260101_handwritten.sql', sql)
+    const markers = collectDestructiveOperations('20260101_handwritten.sql', sql)
     expect(markers).toHaveLength(1)
     const marker = markers[0]
     expect(marker?.type).toBe('drop_dictionary')
@@ -317,7 +314,7 @@ describe('collectDestructiveOperations (#888)', () => {
   }
 })
 
-describe('collectDestructiveOperationMarkers table-recreate warning (#23)', () => {
+describe('collectDestructiveOperations table-recreate warning (#23)', () => {
   test('a drop+create of the same table gets the distinct recreate warning', () => {
     // What the planner emits for an engine/ORDER BY/PRIMARY KEY/PARTITION BY/
     // UNIQUE KEY change: drop_table then create_table for the SAME key.
@@ -328,7 +325,7 @@ describe('collectDestructiveOperationMarkers table-recreate warning (#23)', () =
       'CREATE TABLE default.events (id UInt64) ENGINE = MergeTree ORDER BY id;',
     ].join('\n')
 
-    const markers = collectDestructiveOperationMarkers('20260101_recreate.sql', sql)
+    const markers = collectDestructiveOperations('20260101_recreate.sql', sql)
     expect(markers).toHaveLength(1)
     const marker = markers[0]
     expect(marker?.type).toBe('drop_table')
@@ -342,7 +339,7 @@ describe('collectDestructiveOperationMarkers table-recreate warning (#23)', () =
       'DROP TABLE IF EXISTS default.old_events;',
     ].join('\n')
 
-    const markers = collectDestructiveOperationMarkers('20260101_drop.sql', sql)
+    const markers = collectDestructiveOperations('20260101_drop.sql', sql)
     expect(markers).toHaveLength(1)
     expect(markers[0]?.warningCode).toBe('drop_table_data_loss')
   })
@@ -353,7 +350,7 @@ describe('collectDestructiveOperationMarkers table-recreate warning (#23)', () =
       'DROP DICTIONARY IF EXISTS default.users_dict;',
     ].join('\n')
 
-    const markers = collectDestructiveOperationMarkers('20260101_drop_dict.sql', sql)
+    const markers = collectDestructiveOperations('20260101_drop_dict.sql', sql)
     expect(markers).toHaveLength(1)
     const marker = markers[0]
     expect(marker?.type).toBe('drop_dictionary')
@@ -368,7 +365,7 @@ describe('collectDestructiveOperationMarkers table-recreate warning (#23)', () =
       'CREATE TABLE default.new_events (id UInt64) ENGINE = MergeTree ORDER BY id;',
     ].join('\n')
 
-    const markers = collectDestructiveOperationMarkers('20260101_swap.sql', sql)
+    const markers = collectDestructiveOperations('20260101_swap.sql', sql)
     expect(markers).toHaveLength(1)
     expect(markers[0]?.warningCode).toBe('drop_table_data_loss')
   })
@@ -512,12 +509,12 @@ describe('extractStatementOperations (#831)', () => {
       '-- operation: create_table key=table:app.t risk=safe',
       'CREATE TABLE app.t (id UInt64) ENGINE = MergeTree ORDER BY id;',
     ].join('\n')
-    expect(scanDestructiveSqlStatements(sql)).toEqual([{ type: 'drop_table', statement: 'DROP TABLE app.old;' }])
+    expect(collectDestructiveOperations('m.sql', sql).map((marker) => marker.key)).toEqual(['app.old'])
   })
 
   test('a danger marker after a byte order mark still needs --allow-destructive', () => {
     const sql = '\ufeff-- operation: drop_table key=table:app.t risk=danger\nDROP TABLE app.t;'
-    expect(collectDestructiveOperationMarkers('m.sql', sql).map((marker) => marker.type)).toEqual(['drop_table'])
+    expect(collectDestructiveOperations('m.sql', sql).map((marker) => marker.type)).toEqual(['drop_table'])
   })
 
   test('a barrier after an unmarked statement is checked at its own statement', () => {

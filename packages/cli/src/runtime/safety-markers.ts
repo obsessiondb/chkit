@@ -1,9 +1,9 @@
 import {
   extractExecutableStatements,
   extractExecutableStatementsWithComments,
+  identifierName,
   isTrivia,
   tokenizeSQL,
-  type ExecutableStatementWithComments,
   type SQLToken,
 } from '@chkit/core'
 
@@ -304,12 +304,12 @@ const DESTRUCTIVE_SQL_RULES: Array<{ type: string; re: RegExp }> = [
 // ClickHouse also quotes with U+2018/U+2019 (a string) and U+201C/U+201D (a
 // name), which the lexer does not know: it can read an ASCII quote or comment
 // opener inside one as live and so hide real SQL. Where one of these characters
-// appears, the raw text is matched too.
+// appears outside an ASCII string, the raw text is matched too.
 const UNICODE_QUOTE = /[\u2018\u2019\u201C\u201D]/
 
 function classifyDestructiveStatement(statement: string): string | null {
-  const texts = [codeText(statement, { blankQuoted: true })]
-  if (UNICODE_QUOTE.test(statement)) texts.push(statement)
+  const code = codeText(statement)
+  const texts = UNICODE_QUOTE.test(code) ? [code, statement] : [code]
   for (const rule of DESTRUCTIVE_SQL_RULES) {
     if (texts.some((text) => rule.re.test(text))) return rule.type
   }
@@ -317,121 +317,100 @@ function classifyDestructiveStatement(statement: string): string | null {
 }
 
 // The statement as ClickHouse reads it: each comment becomes one space, since a
-// comment separates tokens (`DROP/**/TABLE` is `DROP TABLE`). With
-// `blankQuoted`, every string literal and quoted name becomes `''`, so the text
-// inside one is not read as a keyword.
-function codeText(statement: string, options: { blankQuoted: boolean }): string {
+// comment separates tokens (`DROP/**/TABLE` is `DROP TABLE`), and every string
+// literal and quoted name becomes `''`, so the text inside one is not read as a
+// keyword.
+function codeText(statement: string): string {
   return tokenizeSQL(statement)
     .map((token) => {
       if (isTrivia(token)) return ' '
-      if (options.blankQuoted && (token.kind === 'string' || token.kind === 'quoted_identifier')) return "''"
-      return token.text
+      return token.kind === 'string' || token.kind === 'quoted_identifier' ? "''" : token.text
     })
     .join('')
 }
 
-function extractObjectKey(statement: string): string {
-  const match = codeText(statement, { blankQuoted: false }).match(
-    /\b(?:TABLE|VIEW|DATABASE|DICTIONARY)\s+(?:IF\s+EXISTS\s+)?`?([\w.]+)`?/i,
-  )
-  return match?.[1] ?? 'unknown'
+const OBJECT_KEYWORDS = new Set(['TABLE', 'VIEW', 'DATABASE', 'DICTIONARY'])
+
+// The object a destructive statement names, unquoted: `db.name`.
+function objectName(statement: string): string | undefined {
+  const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
+  return nameAt(tokens, tokens.findIndex((token) => OBJECT_KEYWORDS.has(keyword(token) ?? '')) + 1)
 }
 
-export interface ScannedDestructiveStatement {
-  type: string
-  statement: string
+function droppedColumn(statement: string): string | undefined {
+  const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
+  return nameAt(tokens, tokens.findIndex((token, i) => keyword(token) === 'COLUMN' && keyword(tokens[i - 1]) === 'DROP') + 1)
 }
 
-const PLANNER_RISKS = new Set(['safe', 'caution', 'danger'])
-
-// Only the last leading operation line can mark the statement for the gate.
-function ownMarker({
-  sql,
-  leadingBlocks,
-}: ExecutableStatementWithComments): MigrationOperationSummary | null {
-  const lines = leadingBlocks.flat()
-  for (const line of lines.reverse()) {
-    if (line.startsWith('-- operation:')) {
-      const first = tokenizeSQL(sql).find((token) => token.kind !== 'whitespace')
-      if (first?.kind === 'line_comment' || first?.kind === 'block_comment') return null
-      const marker = parseOperationLine(line.replace(/^-- operation:\s*/, ''), null)
-      // A risk the planner never writes is not trusted: the SQL is scanned.
-      return marker !== null && PLANNER_RISKS.has(marker.risk) ? marker : null
-    }
-    // Codegen emits only these metadata lines between a marker and its SQL.
-    if (!line.startsWith(BEFORE_RETRY_PREFIX) && !line.startsWith('-- Warning:')) return null
+// The dotted name at `start`, after an optional IF EXISTS.
+function nameAt(tokens: readonly SQLToken[], start: number): string | undefined {
+  const parts: string[] = []
+  const ifExists = keyword(tokens[start]) === 'IF' && keyword(tokens[start + 1]) === 'EXISTS'
+  for (let i = ifExists ? start + 2 : start; ; i += 2) {
+    const token = tokens[i]
+    const part = token === undefined ? undefined : identifierName(token)
+    if (part === undefined) return undefined
+    parts.push(part)
+    if (!isPunctuation(tokens[i + 1], '.')) return parts.join('.')
   }
-  return null
 }
 
-function scanMigrationStatements(sql: string): Array<MigrationOperationSummary | ScannedDestructiveStatement> {
-  const found: Array<MigrationOperationSummary | ScannedDestructiveStatement> = []
-  for (const statement of extractExecutableStatementsWithComments(sql)) {
-    const marker = ownMarker(statement)
-    if (marker !== null) {
-      found.push(marker)
-      continue
-    }
-    const type = classifyDestructiveStatement(statement.sql)
-    if (type !== null) found.push({ type, statement: statement.sql })
-  }
-  return found
+const DESTRUCTIVE_TYPES = new Set(DESTRUCTIVE_SQL_RULES.map((rule) => rule.type))
+
+// Whether a marker describes the statement it is paired with (#888): the marker
+// of a commented-out statement, or one moved after its own, is paired with the
+// next statement. `type` is what the SQL itself does.
+function describesStatement(marker: MigrationOperationSummary, type: string | null, statement: string): boolean {
+  if (DESTRUCTIVE_TYPES.has(marker.type) !== (type !== null)) return false
+  if (type === null) return true
+  // Any DROP of the object will do: the planner drops a materialized view with DROP TABLE.
+  if (marker.type !== type && !(marker.type.startsWith('drop_') && type.startsWith('drop_'))) return false
+  const column = type === 'alter_table_drop_column' ? `:column:${droppedColumn(statement)}` : ''
+  return marker.key.slice(marker.key.indexOf(':') + 1) === `${objectName(statement)}${column}`
 }
 
-/** Scan destructively classified SQL that has no planner marker of its own. */
-export function scanDestructiveSqlStatements(sql: string): ScannedDestructiveStatement[] {
-  return scanMigrationStatements(sql).filter((entry) => 'statement' in entry)
-}
-
-/** List destructive operations in execution order, trusting each statement's own planner marker. */
+/**
+ * The destructive statements of a migration, each once and in order. A
+ * statement's own planner marker decides, so a generated materialized-view
+ * recreate is not listed; any other statement, such as a hand-written one, is
+ * read from its SQL and listed under its own name.
+ */
 export function collectDestructiveOperations(migration: string, sql: string): DestructiveOperationMarker[] {
-  return collectOperations(migration, sql, 'all')
-}
-
-export function collectDestructiveOperationMarkers(migration: string, sql: string): DestructiveOperationMarker[] {
-  return collectOperations(migration, sql, 'planner')
-}
-
-export function collectUnmarkedDestructiveStatements(migration: string, sql: string): DestructiveOperationMarker[] {
-  return collectOperations(migration, sql, 'unmarked')
-}
-
-function collectOperations(
-  migration: string,
-  sql: string,
-  source: 'all' | 'planner' | 'unmarked',
-): DestructiveOperationMarker[] {
-  const entries = scanMigrationStatements(sql)
-  // A planner drop+create of the same table gets the recreate warning (#23).
-  const createdTableKeys = new Set<string>()
-  for (const entry of entries) {
-    if (!('statement' in entry) && entry.type === 'create_table') createdTableKeys.add(entry.key)
-  }
-
+  const markers = extractStatementOperations(sql)
+  const statements = extractExecutableStatements(sql).map((statement, i) => {
+    const type = classifyDestructiveStatement(statement)
+    const marker = markers[i]
+    return { statement, type, marker: marker && describesStatement(marker, type, statement) ? marker : undefined }
+  })
+  // A table recreate emits a drop_table + create_table for the SAME key in the
+  // same migration (an engine/ORDER BY/PRIMARY KEY/PARTITION BY/UNIQUE KEY
+  // change). Flag those drops with a louder, distinct warning than a plain drop
+  // so the user knows all rows are lost and the table is recreated empty (#23).
+  const createdTableKeys = new Set(
+    statements.flatMap(({ marker }) => (marker?.type === 'create_table' ? [marker.key] : []))
+  )
   const operations: DestructiveOperationMarker[] = []
-  for (const entry of entries) {
-    const { type } = entry
-    if ('statement' in entry) {
-      if (source === 'planner') continue
-      const { statement } = entry
+  for (const { statement, type, marker } of statements) {
+    if (marker !== undefined) {
+      if (!marker.risk.startsWith('danger')) continue
+      const recreate = marker.type === 'drop_table' && createdTableKeys.has(marker.key)
+      operations.push({
+        migration,
+        type: marker.type,
+        key: marker.key,
+        risk: marker.risk,
+        ...describeDestructiveOperation(marker.type, { recreate }),
+        summary: marker.summary,
+      })
+    } else if (type !== null) {
       const preview = statement.length > 120 ? `${statement.slice(0, 117)}...` : statement
       operations.push({
         migration,
         type,
-        key: extractObjectKey(statement),
+        key: objectName(statement) ?? 'unknown',
         risk: 'danger',
         ...describeDestructiveOperation(type),
         summary: `unmarked destructive SQL: ${preview}`,
-      })
-    } else if (source !== 'unmarked' && entry.risk === 'danger') {
-      const { key, risk, summary } = entry
-      operations.push({
-        migration,
-        type,
-        key,
-        risk,
-        ...describeDestructiveOperation(type, { recreate: type === 'drop_table' && createdTableKeys.has(key) }),
-        summary,
       })
     }
   }

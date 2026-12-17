@@ -2,23 +2,19 @@
 
 1:1 port of ``packages/cli/src/runtime/safety-markers.ts``.
 
-Three layers:
+Two layers:
 
 1. ``extract_migration_operation_summaries`` — structured parse of the
    ``-- operation: <type> key=<key> risk=<risk>`` lines emitted by
    ``write_migration``. Each summary also carries any ``-- before-retry:``
    SQL associated with it (run before each retry).
 
-2. ``collect_destructive_operations`` — walk the executable statements in
-   order, trusting a leading planner marker when only codegen metadata
-   follows it before the statement. List ``risk=danger`` operations and
-   classify the SQL of statements without their own marker. A planner
-   drop+create of the same table in one migration gets a recreate warning.
-
-3. ``collect_destructive_operation_markers`` and
-   ``collect_unmarked_destructive_statements`` use the same walk to report
-   the planner and unmarked entries, respectively.
-   ``scan_destructive_sql_statements`` returns the unmarked SQL directly.
+2. ``collect_destructive_operations`` — list the destructive statements of a
+   migration. A statement's own planner marker decides when it describes the
+   statement; any other statement is classified by its SQL (comments
+   stripped), so a hand-written one still requires ``--allow-destructive``.
+   A table recreate (drop+create same key in one migration) gets a louder
+   warning.
 
 Re-exports ``extract_executable_statements`` for callers that need both
 the parser and the splitter together.
@@ -31,9 +27,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from chkit.core.sql_lexer import SQLToken, is_trivia, js_regex, js_trim, tokenize_sql
+from chkit.core.sql_lexer import (
+    SQLToken,
+    identifier_name,
+    is_trivia,
+    js_regex,
+    js_trim,
+    tokenize_sql,
+)
 from chkit.core.sql_splitter import (
-    ExecutableStatementWithComments,
     extract_executable_statements,
     extract_executable_statements_with_comments,
 )
@@ -43,17 +45,12 @@ __all__ = [
     "MigrationOperationMode",
     "MigrationOperationSummary",
     "NonSelectBarrier",
-    "ScannedDestructiveStatement",
-    "collect_destructive_operation_markers",
     "collect_destructive_operations",
-    "collect_unmarked_destructive_statements",
     "extract_executable_statements",
     "extract_migration_operation_summaries",
     "extract_statement_operations",
     "find_non_select_barriers",
     "is_select_statement",
-    "migration_contains_destructive_sql",
-    "scan_destructive_sql_statements",
 ]
 
 
@@ -70,11 +67,6 @@ _OPERATION_LINE = re.compile(
 )
 _OPERATION_PREFIX = re.compile(js_regex(r"^-- operation:\s*"))
 _TRAILING_SEMICOLON = re.compile(js_regex(r";\s*$"))
-
-_OBJECT_KEY_RE = re.compile(
-    r"\b(?:TABLE|VIEW|DATABASE|DICTIONARY)\s+(?:IF\s+EXISTS\s+)?`?([\w.]+)`?",
-    re.IGNORECASE,
-)
 
 # Destructive SQL keyword rules. Each requires the noun keyword that
 # follows the verb, so a `truncate(x)` function call is NOT mistaken for
@@ -128,12 +120,6 @@ class MigrationOperationSummary:
     mode: MigrationOperationMode
     before_retry: str | None
     summary: str
-
-
-@dataclass(frozen=True, slots=True)
-class ScannedDestructiveStatement:
-    type: str
-    statement: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,145 +409,138 @@ def _describe_destructive_operation(
 # ClickHouse also quotes with U+2018/U+2019 (a string) and U+201C/U+201D (a
 # name), which the lexer does not know: it can read an ASCII quote or comment
 # opener inside one as live and so hide real SQL. Where one of these characters
-# appears, the raw text is matched too.
+# appears outside an ASCII string, the raw text is matched too.
 _UNICODE_QUOTE = re.compile("[\u2018\u2019\u201c\u201d]")
 
 
 def _classify_destructive_statement(statement: str) -> str | None:
-    texts = [_code_text(statement, blank_quoted=True)]
-    if _UNICODE_QUOTE.search(statement):
-        texts.append(statement)
+    code = _code_text(statement)
+    texts = [code, statement] if _UNICODE_QUOTE.search(code) else [code]
     for type_, pattern in _DESTRUCTIVE_SQL_RULES:
         if any(pattern.search(text) for text in texts):
             return type_
     return None
 
 
-def _code_text(statement: str, *, blank_quoted: bool) -> str:
+def _code_text(statement: str) -> str:
     """The statement as ClickHouse reads it: each comment becomes one space.
 
-    A comment separates tokens (``DROP/**/TABLE`` is ``DROP TABLE``). With
-    ``blank_quoted``, every string literal and quoted name becomes ``''``, so
-    the text inside one is not read as a keyword.
+    A comment separates tokens (``DROP/**/TABLE`` is ``DROP TABLE``). Every
+    string literal and quoted name becomes ``''``, so the text inside one is
+    not read as a keyword.
     """
     parts: list[str] = []
     for token in tokenize_sql(statement):
         if is_trivia(token):
             parts.append(" ")
-        elif blank_quoted and token.kind in {"string", "quoted_identifier"}:
+        elif token.kind in {"string", "quoted_identifier"}:
             parts.append("''")
         else:
             parts.append(token.text)
     return "".join(parts)
 
 
-def _extract_object_key(statement: str) -> str:
-    match = _OBJECT_KEY_RE.search(_code_text(statement, blank_quoted=False))
-    return match.group(1) if match is not None else "unknown"
+_OBJECT_KEYWORDS = frozenset({"TABLE", "VIEW", "DATABASE", "DICTIONARY"})
 
 
-_PLANNER_RISKS = frozenset({"safe", "caution", "danger"})
-
-
-def _own_marker(statement: ExecutableStatementWithComments) -> MigrationOperationSummary | None:
-    """Only the last leading operation line can mark the statement for the gate."""
-    lines = [line for block in statement.leading_blocks for line in block]
-    for line in reversed(lines):
-        if line.startswith("-- operation:"):
-            first = next(
-                (token for token in tokenize_sql(statement.sql) if token.kind != "whitespace"),
-                None,
-            )
-            if first is not None and first.kind in {"line_comment", "block_comment"}:
-                return None
-            marker = _parse_operation_line(_OPERATION_PREFIX.sub("", line), None)
-            # A risk the planner never writes is not trusted: the SQL is scanned.
-            return marker if marker is not None and marker.risk in _PLANNER_RISKS else None
-        # Codegen emits only these metadata lines between a marker and its SQL.
-        if not line.startswith((_BEFORE_RETRY_PREFIX, "-- Warning:")):
-            return None
+def _object_name(statement: str) -> str | None:
+    """The object a destructive statement names, unquoted: ``db.name``."""
+    tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
+    for i, token in enumerate(tokens):
+        if _keyword(token) in _OBJECT_KEYWORDS:
+            return _name_at(tokens, i + 1)
     return None
 
 
-def _scan_migration_statements(
-    sql: str,
-) -> list[MigrationOperationSummary | ScannedDestructiveStatement]:
-    found: list[MigrationOperationSummary | ScannedDestructiveStatement] = []
-    for statement in extract_executable_statements_with_comments(sql):
-        marker = _own_marker(statement)
-        if marker is not None:
-            found.append(marker)
-            continue
-        type_ = _classify_destructive_statement(statement.sql)
-        if type_ is not None:
-            found.append(ScannedDestructiveStatement(type=type_, statement=statement.sql))
-    return found
+def _dropped_column(statement: str) -> str | None:
+    tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
+    for i in range(1, len(tokens)):
+        if _keyword(tokens[i]) == "COLUMN" and _keyword(tokens[i - 1]) == "DROP":
+            return _name_at(tokens, i + 1)
+    return None
 
 
-def scan_destructive_sql_statements(sql: str) -> list[ScannedDestructiveStatement]:
-    """Scan destructively classified SQL that has no planner marker of its own."""
-    return [
-        entry
-        for entry in _scan_migration_statements(sql)
-        if isinstance(entry, ScannedDestructiveStatement)
-    ]
+def _name_at(tokens: Sequence[SQLToken], start: int) -> str | None:
+    """The dotted name at ``start``, after an optional IF EXISTS."""
+    parts: list[str] = []
+    if_exists = [_keyword(token) for token in tokens[start : start + 2]] == ["IF", "EXISTS"]
+    i = start + 2 if if_exists else start
+    while True:
+        part = identifier_name(tokens[i]) if i < len(tokens) else None
+        if part is None:
+            return None
+        parts.append(part)
+        if i + 1 >= len(tokens) or not _is_punctuation(tokens[i + 1], "."):
+            return ".".join(parts)
+        i += 2
 
 
-def migration_contains_destructive_sql(sql: str) -> bool:
-    return len(scan_destructive_sql_statements(sql)) > 0
+_DESTRUCTIVE_TYPES = frozenset(type_ for type_, _ in _DESTRUCTIVE_SQL_RULES)
+
+
+def _describes_statement(
+    marker: MigrationOperationSummary, type_: str | None, statement: str
+) -> bool:
+    """Whether a marker describes the statement it is paired with (#888).
+
+    The marker of a commented-out statement, or one moved after its own, is
+    paired with the next statement. ``type_`` is what the SQL itself does.
+    """
+    if (marker.type in _DESTRUCTIVE_TYPES) != (type_ is not None):
+        return False
+    if type_ is None:
+        return True
+    # Any DROP of the object will do: the planner drops a materialized view with DROP TABLE.
+    drops = marker.type.startswith("drop_") and type_.startswith("drop_")
+    if marker.type != type_ and not drops:
+        return False
+    column = (
+        f":column:{_dropped_column(statement)}" if type_ == "alter_table_drop_column" else ""
+    )
+    return marker.key[marker.key.find(":") + 1 :] == f"{_object_name(statement)}{column}"
 
 
 def collect_destructive_operations(migration: str, sql: str) -> list[DestructiveOperationMarker]:
-    """List destructive operations in execution order, using each statement's own marker."""
-    return _collect_operations(migration, sql, source="all")
+    """The destructive statements of a migration, each once and in order.
 
-
-def collect_destructive_operation_markers(
-    migration: str, sql: str
-) -> list[DestructiveOperationMarker]:
-    return _collect_operations(migration, sql, source="planner")
-
-
-def collect_unmarked_destructive_statements(
-    migration: str, sql: str
-) -> list[DestructiveOperationMarker]:
-    return _collect_operations(migration, sql, source="unmarked")
-
-
-def _collect_operations(
-    migration: str, sql: str, *, source: Literal["all", "planner", "unmarked"]
-) -> list[DestructiveOperationMarker]:
-    entries = _scan_migration_statements(sql)
-    # A planner drop+create of the same table gets the recreate warning (#23).
+    A statement's own planner marker decides, so a generated
+    materialized-view recreate is not listed; any other statement, such as a
+    hand-written one, is read from its SQL and listed under its own name.
+    """
+    statements: list[tuple[str, str | None, MigrationOperationSummary | None]] = []
+    for statement, marker in zip(
+        extract_executable_statements(sql), extract_statement_operations(sql), strict=True
+    ):
+        type_ = _classify_destructive_statement(statement)
+        own = marker is not None and _describes_statement(marker, type_, statement)
+        statements.append((statement, type_, marker if own else None))
+    # A drop_table whose key is ALSO re-created in the same migration gets the
+    # louder ``table_recreate_data_loss`` warning (#23).
     created_table_keys = {
-        entry.key
-        for entry in entries
-        if isinstance(entry, MigrationOperationSummary) and entry.type == "create_table"
+        marker.key
+        for _, _, marker in statements
+        if marker is not None and marker.type == "create_table"
     }
 
     operations: list[DestructiveOperationMarker] = []
-    for entry in entries:
-        type_ = entry.type
-        recreate = False
-        if isinstance(entry, ScannedDestructiveStatement):
-            if source == "planner":
+    for statement, sql_type, marker in statements:
+        if marker is not None:
+            if not marker.risk.startswith("danger"):
                 continue
-            statement = entry.statement
+            recreate = marker.type == "drop_table" and marker.key in created_table_keys
+            detail = _describe_destructive_operation(marker.type, recreate=recreate)
+            type_, key, risk, summary = marker.type, marker.key, marker.risk, marker.summary
+        elif sql_type is not None:
+            detail = _describe_destructive_operation(sql_type)
             preview = (
                 statement
                 if len(statement) <= _PREVIEW_MAX_LEN
                 else f"{statement[:_PREVIEW_TRUNCATE_LEN]}..."
             )
-            key = _extract_object_key(statement)
-            risk = "danger"
+            type_, key, risk = sql_type, _object_name(statement) or "unknown", "danger"
             summary = f"unmarked destructive SQL: {preview}"
         else:
-            if source == "unmarked" or entry.risk != "danger":
-                continue
-            key, risk, summary = entry.key, entry.risk, entry.summary
-            recreate = type_ == "drop_table" and key in created_table_keys
-
-        detail = _describe_destructive_operation(type_, recreate=recreate)
+            continue
         operations.append(
             DestructiveOperationMarker(
                 migration=migration,
