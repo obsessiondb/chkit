@@ -1,6 +1,8 @@
+import { join } from 'node:path'
 import { generateArtifacts, generateEmptyMigration } from '@chkit/codegen'
 import {
   applyOnClusterToPlan,
+  assertSnapshotSettingKeys,
   canonicalizeDefinitions,
   ChxValidationError,
   collectDefinitionWarnings,
@@ -132,6 +134,11 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   const { migrationsDir, metaDir } = dirs
   const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
+  try {
+    for (const def of snapshotDefinitions) assertSnapshotSettingKeys(def, join(metaDir, 'snapshot.json'))
+  } catch (error) {
+    return reportValidationError(error, jsonMode)
+  }
   // The schema went through the plugins' rewrites; a snapshot written before
   // a rewrite existed goes through it too, so it plans no change (#466).
   const previousDefinitions = await pluginRuntime.runOnSnapshotLoaded({

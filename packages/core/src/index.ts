@@ -1,5 +1,6 @@
 export * from './flags.js'
 export * from './model.js'
+export { withLogFields, type LogFields, type Logger } from './logger.js'
 export { isKafkaEngine, parseKafkaSettings, kafkaSettingFingerprint } from './kafka.js'
 export { engineName, isDistributedEngine, isMergeTreeEngine, replicatedEngineAsShared, supportsSortOrder } from './engine.js'
 export {
@@ -20,6 +21,7 @@ export {
   definitionKey,
   type CanonicalizeOptions,
 } from './canonical.js'
+export { effectiveViewSecurity } from './view-security.js'
 export { planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'
@@ -56,6 +58,7 @@ export {
 } from './constraint.js'
 export { keyClauseFingerprint, splitTopLevelComma } from './key-clause.js'
 export { insertColumnList, insertableColumnNames } from './insert-columns.js'
+export { BATCH_ID_COLUMN, RUN_ID_COLUMN, INGESTED_AT_COLUMN, ingestionColumns, rawTable } from './ingestion.js'
 export {
   quoteIdentifier,
   renderIdentifier,
@@ -71,6 +74,7 @@ export {
   sqlExpressionFingerprint,
 } from './sql-normalizer.js'
 export { columnCodecFingerprint, columnTypeFingerprint, renderColumnType, renderDictionarySQL, renderKeyClauseColumns, toCreateSQL } from './sql.js'
+export { STRICT_READ_SETTINGS } from './read-settings.js'
 export { applyOnClusterToPlan, onClusterClause } from './on-cluster.js'
 export {
   CUTOVER_COPY_MODES,
@@ -101,7 +105,7 @@ export {
   parseCodec,
   renderCodec,
 } from './codec.js'
-export { assertValidDefinitions, collectDefinitionWarnings, validateDefinitions } from './validate.js'
+export { assertSnapshotSettingKeys, assertValidDefinitions, collectDefinitionWarnings, validateDefinitions } from './validate.js'
 export { createPluginRunner, wrapPluginRun, type PluginRunContext } from './plugin-error.js'
 export {
   splitSqlStatements,
