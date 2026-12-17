@@ -313,7 +313,21 @@
       "name": "caution marker on DROPs joined by PARALLEL WITH with a no-break space",
       "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE default.mv PARALLEL\u00a0WITH DROP TABLE default.important;",
       "operations": [
-        { "type": "drop_table", "key": "default.mv", "summary": "unmarked destructive SQL: DROP TABLE default.mv PARALLEL\u00a0WITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
+        { "type": "drop_table", "key": "default.mv, default.important", "summary": "unmarked destructive SQL: DROP TABLE default.mv PARALLEL\u00a0WITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "caution marker on DROPs joined by PARALLEL WITH with a zero-width space",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE default.mv PARALLEL\u200bWITH DROP TABLE default.important;",
+      "operations": [
+        { "type": "drop_table", "key": "default.mv, default.important", "summary": "unmarked destructive SQL: DROP TABLE default.mv PARALLEL\u200bWITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "no marker, with a zero-width space between the keywords",
+      "sql": "DROP\u200bTABLE default.a;",
+      "operations": [
+        { "type": "drop_table", "key": "default.a", "summary": "unmarked destructive SQL: DROP\u200bTABLE default.a;", "warningCode": "drop_table_data_loss" }
       ]
     }
   ]

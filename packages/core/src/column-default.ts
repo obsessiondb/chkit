@@ -251,11 +251,9 @@ export function trimExpression(sql: string): string {
   return sql.slice(0, end).trim()
 }
 
-// Whitespace, including the Unicode whitespace that trim() drops and the lexer
-// reads as punctuation, and a `#` comment without text.
+// Whitespace, and a `#` comment without text.
 function isBlankAtEnd(token: SQLToken): boolean {
   if (token.kind === 'whitespace') return true
-  if (token.kind === 'punctuation') return /^\s$/.test(token.text)
   return token.kind === 'line_comment' && /^#\s*$/.test(token.text)
 }
 

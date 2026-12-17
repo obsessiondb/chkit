@@ -223,6 +223,17 @@ describe('tokenizeSQL', () => {
     expect(tokenizeSQL("'abc'")[0]?.terminated).toBe(true)
   })
 
+  // Checked with clickhouse-format on 24.9 and 26.3 (#934).
+  test('reads the Unicode spaces ClickHouse skips as whitespace, and no others', () => {
+    const spaces = '\u0085\u00a0\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u200b\u200c\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff'
+    for (const space of spaces) {
+      expect(kinds(`a${space}b`)).toEqual([['identifier', 'a'], ['whitespace', space], ['identifier', 'b']])
+    }
+    for (const other of '\u001c\u00ad\u1680\u200e\u200f\u202a\u2061\u2800') {
+      expect(kinds(`a${other}b`)).toEqual([['identifier', 'a'], ['punctuation', other], ['identifier', 'b']])
+    }
+  })
+
   test('isTrivia covers whitespace and every comment kind', () => {
     const significant = tokenizeSQL(' --a\n/*b*/x // c\ny # d').filter((t) => !isTrivia(t))
     expect(significant.map((t) => t.text)).toEqual(['x', 'y'])

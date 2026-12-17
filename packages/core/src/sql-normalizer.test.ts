@@ -295,7 +295,7 @@ function commentFreeInputs(count: number, seed: number): string[] {
 // literals collapsed: what must survive normalization.
 function significantText(sql: string): string {
   return tokenizeSQL(sql)
-    .filter((token) => !(isTrivia(token) && token.terminated) && !/^\s$/.test(token.text))
+    .filter((token) => !(isTrivia(token) && token.terminated))
     .map((token) => token.text.replace(/\s+/g, ' '))
     .join('')
     .trim()

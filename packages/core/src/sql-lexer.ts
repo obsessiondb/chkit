@@ -35,7 +35,9 @@ interface TokenEnd {
   terminated: boolean
 }
 
-const WHITESPACE = /[ \t\n\r\f\v]/
+// What ClickHouse's lexer skips (skipWhitespacesUTF8): not `\s`, which lacks
+// U+200B and others and has U+1680, a syntax error in ClickHouse.
+const WHITESPACE = /[ \t\n\r\f\v\u0085\u00a0\u180e\u2000-\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]/
 const IDENTIFIER_START = /[A-Za-z_]/
 const IDENTIFIER_PART = /[A-Za-z0-9_$]/
 const WORD_CHAR = /[A-Za-z0-9_]/

@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import pytest
 
-from chkit.core.sql_lexer import JS_WHITESPACE_RUN, is_js_space, is_trivia, js_trim, tokenize_sql
+from chkit.core.sql_lexer import JS_WHITESPACE_RUN, is_trivia, js_trim, tokenize_sql
 from chkit.core.sql_normalizer import (
     is_synthetic_ephemeral_default,
     normalize_sql_fragment,
@@ -285,7 +285,7 @@ def _significant_text(sql: str) -> str:
     return js_trim("".join(
         JS_WHITESPACE_RUN.sub(" ", token.text)
         for token in tokenize_sql(sql)
-        if not (is_trivia(token) and token.terminated) and not is_js_space(token.text)
+        if not (is_trivia(token) and token.terminated)
     ))
 
 

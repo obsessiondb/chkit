@@ -55,7 +55,12 @@ _JS_SPACE_ESCAPES: Final[str] = (
 )
 _ANY_CHAR: Final[str] = r"[\s\S]"
 
-_WHITESPACE: Final[frozenset[str]] = frozenset(" \t\n\r\f\v")
+# What ClickHouse's lexer skips (skipWhitespacesUTF8): not JS_WHITESPACE, which
+# lacks U+200B and others and has U+1680, a syntax error in ClickHouse.
+_WHITESPACE: Final[frozenset[str]] = frozenset(
+    " \t\n\r\f\v\u0085\u00a0\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u200b\u200c\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff"
+)
 _ASCII_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _DIGITS: Final[frozenset[str]] = frozenset("0123456789")
 _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789ABCDEFabcdef")
