@@ -294,35 +294,41 @@ def test_nested_leaf_metadata_change_is_reported() -> None:
     assert detail.changed_columns == ["n.x"]
 
 
-@pytest.mark.parametrize(("declared", "live", "missing", "extra"), [
-    # A declared column that holds a leaf's name: the live `n.x` is that column, not a leaf.
-    (["nested", "plain"], ["plain"], ["n"], []),
-    (["plain", "nested"], ["plain"], ["n"], []),
+# Declared columns whose leaves share a name, and what ClickHouse 26.3 stores for them.
+_N = ("n", "Nested(x UInt8)")
+_PLAIN = ("n.x", "String")
+_TAG = ("n.tag", "String")
+_OUTER = ("n", "Nested(p UInt8, r UInt8)")
+_INNER = ("n.p", "Nested(q UInt16)")
+
+
+@pytest.mark.parametrize(("declared", "live", "expected"), [
+    # A column declared with a leaf's name replaces the leaf, in either order.
+    ([_N, _PLAIN], [_PLAIN], None),
+    ([_PLAIN, _N], [_PLAIN], None),
     # A dotted column that is no leaf of `n`.
-    (["nested", "tag"], ["tag"], ["n"], []),
-    # Two Nested columns whose leaves share the name `n.p.q`.
-    (["dotted", "inner"], ["inner_leaf"], ["n", "n.p"], ["n.p.q"]),
+    ([_N, _TAG], [_TAG], (["n"], [], [])),
+    # A leaf with the name of another Nested column.
+    (
+        [_INNER, _OUTER],
+        [("n.p.q", "Array(UInt16)"), ("n.p", "Array(UInt8)"), ("n.r", "Array(UInt8)")],
+        None,
+    ),
+    # The first of two leaves with the same name.
+    ([("n", "Nested(`p.q` UInt8)"), _INNER], [("n.p.q", "Array(UInt8)")], None),
 ])
-def test_nested_compares_whole_when_a_leaf_name_is_claimed_elsewhere(
-    declared: list[str], live: list[str], missing: list[str], extra: list[str]
+def test_nested_follows_clickhouse_when_names_collide(
+    declared: list[tuple[str, str]],
+    live: list[tuple[str, str]],
+    expected: tuple[list[str], list[str], list[str]] | None,
 ) -> None:
-    columns = {
-        "nested": ColumnDefinition(name="n", type="Nested(x UInt8)"),
-        "plain": ColumnDefinition(name="n.x", type="String"),
-        "tag": ColumnDefinition(name="n.tag", type="String"),
-        "dotted": ColumnDefinition(name="n", type="Nested(`p.q` UInt8)"),
-        "inner": ColumnDefinition(name="n.p", type="Nested(q UInt16)"),
-        "inner_leaf": ColumnDefinition(name="n.p.q", type="Array(UInt16)"),
-    }
-    id_column = ColumnDefinition(name="id", type="UInt64")
-    detail = compare_table_shape(
-        _t(columns=[id_column, *(columns[name] for name in declared)]),
-        _it(columns=[id_column, *(columns[name] for name in live)]),
-    )
-    assert detail is not None
-    assert detail.missing_columns == missing
-    assert detail.extra_columns == extra
-    assert detail.changed_columns == []
+    def columns(items: list[tuple[str, str]]) -> list[ColumnDefinition]:
+        return [ColumnDefinition(name=name, type=type_) for name, type_ in [("id", "UInt64"), *items]]
+
+    detail = compare_table_shape(_t(columns=columns(declared)), _it(columns=columns(live)))
+    assert (
+        detail and (detail.missing_columns, detail.extra_columns, detail.changed_columns)
+    ) == expected
 
 
 def test_table_shape_detects_extra_column() -> None:

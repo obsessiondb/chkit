@@ -1203,32 +1203,28 @@ describe('@chkit/cli drift comparer with Nested columns', () => {
     expect(compareNested({ ...nested, comment: 'nested' }, [{ ...x, comment: 'other' }, { ...y, comment: 'nested' }])?.changedColumns).toEqual(['n.x'])
   })
 
-  const claimed: Record<string, ColumnDefinition> = {
-    nested: { name: 'n', type: 'Nested(x UInt8)' },
-    plain: { name: 'n.x', type: 'String' },
-    tag: { name: 'n.tag', type: 'String' },
-    dotted: { name: 'n', type: 'Nested(`p.q` UInt8)' },
-    inner: { name: 'n.p', type: 'Nested(q UInt16)' },
-    innerLeaf: { name: 'n.p.q', type: 'Array(UInt16)' },
-  }
-  test.each([
-    // A declared column that holds a leaf's name: the live `n.x` is that column, not a leaf.
-    [['nested', 'plain'], ['plain'], ['n'], []],
-    [['plain', 'nested'], ['plain'], ['n'], []],
-    // A dotted column that is no leaf of `n`.
-    [['nested', 'tag'], ['tag'], ['n'], []],
-    // Two Nested columns whose leaves share the name `n.p.q`.
-    [['dotted', 'inner'], ['innerLeaf'], ['n', 'n.p'], ['n.p.q']],
-  ])('compares %p whole when a leaf name is claimed elsewhere (live %p)', (declared, live, missing, extra) => {
-    const id = { name: 'id', type: 'UInt64' }
+  // Declared columns whose leaves share a name, and what ClickHouse 26.3 stores for them.
+  const n = { name: 'n', type: 'Nested(x UInt8)' }
+  const plain = { name: 'n.x', type: 'String' }
+  const tag = { name: 'n.tag', type: 'String' }
+  const outer = { name: 'n', type: 'Nested(p UInt8, r UInt8)' }
+  const inner = { name: 'n.p', type: 'Nested(q UInt16)' }
+  const p = { name: 'n.p', type: 'Array(UInt8)' }
+  const r = { name: 'n.r', type: 'Array(UInt8)' }
+  const q = { name: 'n.p.q', type: 'Array(UInt16)' }
+  test.each<[string, ColumnDefinition[], ColumnDefinition[], object | null]>([
+    ['a column declared with a leaf name replaces the leaf', [n, plain], [plain], null],
+    ['in either order', [plain, n], [plain], null],
+    ['a dotted column that is no leaf', [n, tag], [tag], { missing: ['n'], extra: [], changed: [] }],
+    ['a leaf with the name of another Nested column', [inner, outer], [q, p, r], null],
+    ['the first of two leaves with the same name', [{ name: 'n', type: 'Nested(`p.q` UInt8)' }, inner], [{ ...q, type: 'Array(UInt8)' }], null],
+  ])('follows ClickHouse when names collide: %s', (_name, declared, live, expected) => {
     const detail = compareTableShape(table({
-      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'],
-      columns: [id, ...declared.map((name) => claimed[name] as ColumnDefinition)],
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }, ...declared],
     }), {
-      engine: 'MergeTree()', orderBy: '(id)', columns: [id, ...live.map((name) => claimed[name] as ColumnDefinition)],
-      settings: {}, indexes: [], projections: [],
+      engine: 'MergeTree()', orderBy: '(id)', columns: [{ name: 'id', type: 'UInt64' }, ...live], settings: {}, indexes: [], projections: [],
     })
-    expect(detail).toMatchObject({ missingColumns: missing, extraColumns: extra, changedColumns: [] })
+    expect(detail && { missing: detail.missingColumns, extra: detail.extraColumns, changed: detail.changedColumns }).toEqual(expected)
   })
 
   test('keeps unreadable Nested types whole even if a dotted live column exists', () => {

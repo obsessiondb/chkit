@@ -317,6 +317,27 @@ function liveColumns(actual: ActualTableShape): ColumnDefinition[] {
   }))
 }
 
+/**
+ * The declared columns as the live table stores them (#867). With
+ * flatten_nested = 1 ClickHouse replaces `n Nested(x T)` by `n.x Array(T)`,
+ * which keeps the column's comment, codec and default, unless another column
+ * already has that name. A Nested column the live table stores whole
+ * (flatten_nested = 0), or of which it has no leaf, stays as declared.
+ */
+function storedColumns(expected: ColumnDefinition[], live: ColumnDefinition[]): ColumnDefinition[] {
+  const liveTypes = new Map(live.map((column) => [column.name, column.type]))
+  const stored = new Map(expected.map((column) => [column.name, column]))
+  for (const column of expected) {
+    const leaves = nestedFields(column)?.map((field) => ({ ...column, name: `${column.name}.${field.name}`, type: `Array(${field.type})` }))
+    if (!leaves?.some((leaf) => liveTypes.has(leaf.name)) || liveTypes.get(column.name)?.startsWith('Nested(')) continue
+    stored.delete(column.name)
+    for (const leaf of leaves) {
+      if (!stored.has(leaf.name)) stored.set(leaf.name, leaf)
+    }
+  }
+  return [...stored.values()]
+}
+
 // ClickHouse stores a bare EPHEMERAL column as defaultValueOfTypeName('<type>'),
 // which introspection reads back as no expression; an explicit one matches it.
 function columnDefaultSql(column: ColumnDefinition): string | undefined {
@@ -585,28 +606,6 @@ function enginesMatch(expected: string | undefined, actual: string | undefined):
  * The drift command collects these across all compared tables, formats them in
  * one round-trip, and hands back a map-backed canonicalizer.
  */
-// #867: with flatten_nested = 1 ClickHouse stores `n Nested(x T)` as `n.x Array(T)`,
-// carrying the column's comment, codec and default to each leaf. A Nested column
-// compares as its leaves when the live table has no `n` but has one of its leaves,
-// and no other declared column or leaf claims a leaf's name; otherwise it compares
-// whole, as a column stored with flatten_nested = 0 or dropped does.
-function flattenedNestedColumns(expected: ColumnDefinition[], live: ColumnDefinition[]): ColumnDefinition[] {
-  const liveNames = new Set(live.map((column) => column.name))
-  const leaves = expected.map((column) => {
-    const fields = liveNames.has(column.name) ? undefined : nestedFields(column)
-    return fields?.map((field) => ({ ...column, name: `${column.name}.${field.name}`, type: `Array(${field.type})` }))
-  })
-  const claims = new Map<string, number>()
-  for (const name of [...expected.map((column) => column.name), ...leaves.flatMap((items) => items ?? []).map((leaf) => leaf.name)]) {
-    claims.set(name, (claims.get(name) ?? 0) + 1)
-  }
-  return expected.flatMap((column, index) => {
-    const items = leaves[index]
-    if (!items || !items.some((leaf) => liveNames.has(leaf.name)) || items.some((leaf) => claims.get(leaf.name) !== 1)) return [column]
-    return items
-  })
-}
-
 export function collectTableSqlFragments(
   expected: TableDefinition,
   actual: ActualTableShape
@@ -648,7 +647,7 @@ export function compareTableShape(
   indexGranularity: number = DEFAULT_INDEX_GRANULARITY
 ): TableDriftDetail | null {
   const columnDiff = diffByName(
-    flattenedNestedColumns(expected.columns, actual.columns),
+    storedColumns(expected.columns, actual.columns),
     liveColumns(actual),
     (column: ColumnDefinition) => column.name,
     (column: ColumnDefinition) => normalizeColumnShape(column, canonicalizer)
