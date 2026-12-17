@@ -204,7 +204,7 @@ def test_cuts_over_a_table_whose_types_clickhouse_stores_in_another_spelling(
 # defaultValueOfTypeName fails for this type on ClickHouse 26.3 (ClickHouse#102403), and so
 # does the default of an omitted column: the DEFAULT expression lets the scenario insert
 # without it.
-def test_cuts_over_a_table_with_an_aggregate_function_column_over_low_cardinality(
+def test_cuts_over_a_table_with_aggregate_function_columns(
     target: CutoverTarget, tmp_path: Path
 ) -> None:
     run_stored_spelling_scenario(
@@ -217,6 +217,13 @@ def test_cuts_over_a_table_with_an_aggregate_function_column_over_low_cardinalit
                 "name": "last",
                 "type": "AggregateFunction(argMax, LowCardinality(String), DateTime)",
                 "default": "fn:arrayReduce('argMaxState', [toLowCardinality('')], [toDateTime(0)])",
+            },
+            # A hash table, which the copy writes in another order than the table it reads.
+            {
+                "name": "users",
+                "type": "AggregateFunction(uniq, UInt64)",
+                "default": "fn:arrayReduce('uniqState', "
+                "arrayMap(i -> cityHash64(id, i), range(300)))",
             },
         ],
     )

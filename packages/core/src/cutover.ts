@@ -636,15 +636,9 @@ function createCutoverSql(input: {
   const pendingMutations = `(SELECT count() FROM system.mutations WHERE database = ${stringLiteral(database)} AND table = ${stringLiteral(table)} AND NOT is_done)`
 
   const settings = cluster ? '' : ' SETTINGS select_sequential_consistency = 1'
+  // Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL,
+  // and sumIf skips NULLs, so a row with a NULL column would not be compared.
   const rowHash = `cityHash64(tuple(${copiedLeaves.map(verifyHashElement).join(', ')}))`
-  // Hash a tuple because cityHash64 of a NULL argument is NULL and sumIf skips the row.
-  // Tuple hashing throws on NULL before ClickHouse 25.3 and hashes AggregateFunction
-  // states differently per table before 25.11. RowBinary gives NULL its own flag
-  // byte and serializes the state exactly, with each column in its own tuple slot.
-  // RowBinary has no type tags, so the stored type goes beside it: a profile can
-  // create the shadow with another type (data_type_default_nullable).
-  // JSON, Object, Dynamic and Variant keep the tuple hash because their RowBinary
-  // depends on output settings and how parts store their paths.
   const verifyQuery = [
     'SELECT count() AS bad FROM (',
     `SELECT ${keyList}, sum(src) AS snapshot_rows, sum(1 - src) AS shadow_rows, sumIf(h, src = 1) AS snapshot_hash, sumIf(h, src = 0) AS shadow_hash`,
@@ -1011,17 +1005,45 @@ function isNullableType(type: string): boolean {
   return name === 'Nullable' && isOpen(next)
 }
 
+/** Types whose RowBinary depends on output settings and on how parts store their paths. */
+const SETTING_DEPENDENT_TYPES = new Set(['json', 'object', 'dynamic', 'variant'])
+
+/** Aggregate functions whose state has a fixed layout, so a copy writes the same bytes. */
+const FIXED_LAYOUT_STATE = /^(?:sum|count|avg|min|max|any|anyLast|argMin|argMax)(?:If)?$/
+
+/**
+ * How the verify hashes a column. The tuple hash throws on NULL before
+ * ClickHouse 25.3 and hashes AggregateFunction states differently per table
+ * before 25.11, so those columns are hashed as RowBinary: a NULL has its own
+ * flag byte and a state its serialized bytes. RowBinary has no type tags, so
+ * the stored type goes beside it: a profile can create the shadow with another
+ * type (data_type_default_nullable).
+ *
+ * States such as uniq, groupUniqArray or sumMap are hash tables, which a copy or
+ * a merge can write in another order. Their bytes are hashed one by one and
+ * added up, which ignores the order. That cannot tell apart two states made of
+ * the same bytes, such as sum 1 and sum 256, so functions with a fixed layout
+ * keep the exact comparison.
+ */
 function verifyHashElement(leaf: { name: string; type: string }): string {
   const column = quoteColumn(leaf.name)
-  // Any spelling of these names keeps the tuple hash; so does a field or label
-  // that only contains one, and a name with an escape, which may spell one.
-  if (/json|object|dynamic|variant|\\/i.test(leaf.type)) return column
   const tokens = typeTokens(leaf.type)
-  const wraps = tokens.some((_, index) => {
+  // A name before another name is a Tuple field, not a type.
+  const types = tokens.flatMap((_, index) => {
     const [name, next] = typeNameAt(tokens, index)
-    return (name === 'Nullable' || name === 'AggregateFunction') && tokens[next]?.kind === 'punctuation' && tokens[next]?.text === '('
+    const after = tokens[next]?.text
+    return name !== undefined && (after === undefined || ['(', ')', ','].includes(after)) ? [{ name, next }] : []
   })
-  return wraps ? `toTypeName(${column}), formatRow('RowBinary', ${column})` : column
+  if (types.some(({ name }) => SETTING_DEPENDENT_TYPES.has(name.toLowerCase()))) return column
+  const states = types.filter(({ name }) => name === 'AggregateFunction')
+  if (states.length === 0 && !types.some(({ name }) => name === 'Nullable')) return column
+  const bytes = `formatRow('RowBinary', ${column})`
+  // A stored state can name its version first: AggregateFunction(1, sumMap, ...).
+  const fixedLayout = states.every(({ next }) => {
+    const [name] = typeNameAt(tokens, tokens[next + 1]?.kind === 'number' ? next + 3 : next + 1)
+    return name !== undefined && FIXED_LAYOUT_STATE.test(name)
+  })
+  return `toTypeName(${column}), ${fixedLayout ? bytes : `arraySum(x -> cityHash64(x), splitByString('', ${bytes}))`}`
 }
 
 function typeTokens(type: string): SQLToken[] {

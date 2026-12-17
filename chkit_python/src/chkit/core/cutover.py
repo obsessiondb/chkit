@@ -814,16 +814,10 @@ def _create_cutover_sql(
     )
 
     settings = "" if cluster else " SETTINGS select_sequential_consistency = 1"
+    # Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL,
+    # and sumIf skips NULLs, so a row with a NULL column would not be compared.
     hash_elements = ", ".join(_verify_hash_element(leaf) for leaf in copied_leaves)
     row_hash = f"cityHash64(tuple({hash_elements}))"
-    # Hash a tuple because cityHash64 of a NULL argument is NULL and sumIf skips the row.
-    # Tuple hashing throws on NULL before ClickHouse 25.3 and hashes AggregateFunction
-    # states differently per table before 25.11. RowBinary gives NULL its own flag
-    # byte and serializes the state exactly, with each column in its own tuple slot.
-    # RowBinary has no type tags, so the stored type goes beside it: a profile can
-    # create the shadow with another type (data_type_default_nullable).
-    # JSON, Object, Dynamic and Variant keep the tuple hash because their RowBinary
-    # depends on output settings and how parts store their paths.
     verify_query = " ".join(
         [
             "SELECT count() AS bad FROM (",
@@ -1458,28 +1452,54 @@ def _is_nullable_type(type_: str) -> bool:
     return name == "Nullable" and is_open(after)
 
 
+# Types whose RowBinary depends on output settings and on how parts store their paths.
+_SETTING_DEPENDENT_TYPES: Final = frozenset({"json", "object", "dynamic", "variant"})
+
+# Aggregate functions whose state has a fixed layout, so a copy writes the same bytes.
+_FIXED_LAYOUT_STATE: Final = re.compile(
+    r"(?:sum|count|avg|min|max|any|anyLast|argMin|argMax)(?:If)?"
+)
+
+
 def _verify_hash_element(leaf: tuple[str, str]) -> str:
+    """How the verify hashes a column.
+
+    The tuple hash throws on NULL before ClickHouse 25.3 and hashes AggregateFunction
+    states differently per table before 25.11, so those columns are hashed as RowBinary:
+    a NULL has its own flag byte and a state its serialized bytes. RowBinary has no type
+    tags, so the stored type goes beside it: a profile can create the shadow with another
+    type (data_type_default_nullable).
+
+    States such as uniq, groupUniqArray or sumMap are hash tables, which a copy or a merge
+    can write in another order. Their bytes are hashed one by one and added up, which
+    ignores the order. That cannot tell apart two states made of the same bytes, such as
+    sum 1 and sum 256, so functions with a fixed layout keep the exact comparison.
+    """
     column_name, type_ = leaf
     column = quote_identifier(column_name)
-    # Any spelling of these names keeps the tuple hash; so does a field or label
-    # that only contains one, and a name with an escape, which may spell one.
-    if re.search(r"json|object|dynamic|variant|\\", type_, re.IGNORECASE | re.ASCII):
-        return column
     tokens = _type_tokens(type_)
-
-    def wraps(index: int) -> bool:
+    # A name before another name is a Tuple field, not a type.
+    types: list[tuple[str, int]] = []
+    for index in range(len(tokens)):
         name, after = _type_name_at(tokens, index)
-        suffix = tokens[after] if after < len(tokens) else None
-        return (
-            name in ("Nullable", "AggregateFunction")
-            and suffix is not None
-            and suffix.kind == "punctuation"
-            and suffix.text == "("
-        )
+        if name is not None and (after >= len(tokens) or tokens[after].text in ("(", ")", ",")):
+            types.append((name, after))
+    if any(name.lower() in _SETTING_DEPENDENT_TYPES for name, _ in types):
+        return column
+    states = [after for name, after in types if name == "AggregateFunction"]
+    if not states and all(name != "Nullable" for name, _ in types):
+        return column
 
-    if any(wraps(index) for index in range(len(tokens))):
-        return f"toTypeName({column}), formatRow('RowBinary', {column})"
-    return column
+    def has_fixed_layout(after: int) -> bool:
+        # A stored state can name its version first: AggregateFunction(1, sumMap, ...).
+        versioned = after + 1 < len(tokens) and tokens[after + 1].kind == "number"
+        name, _ = _type_name_at(tokens, after + 3 if versioned else after + 1)
+        return name is not None and _FIXED_LAYOUT_STATE.fullmatch(name) is not None
+
+    row_bytes = f"formatRow('RowBinary', {column})"
+    if not all(has_fixed_layout(after) for after in states):
+        row_bytes = f"arraySum(x -> cityHash64(x), splitByString('', {row_bytes}))"
+    return f"toTypeName({column}), {row_bytes}"
 
 
 def _type_tokens(type_: str) -> list[SQLToken]:

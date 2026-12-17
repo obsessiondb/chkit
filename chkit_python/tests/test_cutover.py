@@ -268,8 +268,9 @@ def test_verify_compares_rows_per_key(copy: str, cluster: str | None) -> None:
     assert message in verify
 
 
-def test_wraps_only_tuple_elements_that_need_rowbinary_on_old_clickhouse_versions() -> None:
-    # #868 covers NULLs on ClickHouse 24.9-25.2 and aggregate states on 24.9-25.10.
+def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_order() -> None:
+    # #868: the tuple hash fails for NULLs on ClickHouse 24.9-25.2 and for aggregate
+    # states on 24.9-25.10.
     mixed: list[Any] = [
         {"name": "id", "type": "UInt64"},
         {"name": "price", "type": "Decimal64(2)", "nullable": True},
@@ -283,7 +284,23 @@ def test_wraps_only_tuple_elements_that_need_rowbinary_on_old_clickhouse_version
         {"name": "escaped", "type": "Tuple(a Nullable(UInt8), b `\\x4aSON`(x Float64))"},
         {"name": "label_s", "type": "Nullable(Enum8('j\u017fon' = 1))"},
         {"name": "n", "type": "Nested(x Nullable(UInt8), y UInt8)"},
+        {"name": "fields", "type": "Tuple(object_id UInt8, json Nullable(UInt8))"},
+        {"name": "curly", "type": "Tuple(a Nullable(UInt8), b “JSON”)"},
+        {"name": "total", "type": "AggregateFunction(sumIf, UInt64, UInt8)"},
+        {"name": "users", "type": "AggregateFunction(uniq, UInt64)"},
+        {
+            "name": "counts",
+            "type": "Tuple(AggregateFunction(sum, UInt64), "
+            "AggregateFunction(1, `sumMap`, Map(String, UInt64)))",
+        },
     ]
+
+    def unordered(column: str) -> str:
+        row_bytes = f"formatRow('RowBinary', {column})"
+        return (
+            f"toTypeName({column}), arraySum(x -> cityHash64(x), splitByString('', {row_bytes}))"
+        )
+
     old_def = events(columns=mixed)
     new_def = events(columns=mixed).model_copy(update={"order_by": ["id", "named"]})
     cutover = plan(old_def=old_def, new_def=new_def)
@@ -294,7 +311,10 @@ def test_wraps_only_tuple_elements_that_need_rowbinary_on_old_clickhouse_version
         "toTypeName(`label`), formatRow('RowBinary', `label`), "
         "toTypeName(`state`), formatRow('RowBinary', `state`), `j`, `named`, `mixed`, "
         "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), "
-        "toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`))"
+        "toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, "
+        "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, "
+        "toTypeName(`total`), formatRow('RowBinary', `total`), "
+        f"{unordered('`users`')}, {unordered('`counts`')}))"
     )
     assert f"toUInt8(1) AS src, {row_hash} AS h FROM app.{cutover.names.snapshot} UNION ALL" in verify
     assert f"toUInt8(0) AS src, {row_hash} AS h FROM app.{cutover.names.shadow})" in verify

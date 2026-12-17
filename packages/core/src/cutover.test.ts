@@ -572,8 +572,8 @@ describe('planCutover', () => {
     }
   })
 
-  test('wraps only tuple elements that need RowBinary on old ClickHouse versions', () => {
-    // #868 covers NULLs on ClickHouse 24.9-25.2 and aggregate states on 24.9-25.10.
+  test('hashes Nullable columns and aggregate states as RowBinary, ignoring the byte order of hash-table states', () => {
+    // #868: the tuple hash fails for NULLs on ClickHouse 24.9-25.2 and for aggregate states on 24.9-25.10.
     const mixed = [
       { name: 'id', type: 'UInt64' },
       { name: 'price', type: 'Decimal64(2)', nullable: true },
@@ -587,14 +587,22 @@ describe('planCutover', () => {
       { name: 'escaped', type: 'Tuple(a Nullable(UInt8), b `\\x4aSON`(x Float64))' },
       { name: 'label_s', type: "Nullable(Enum8('jſon' = 1))" },
       { name: 'n', type: 'Nested(x Nullable(UInt8), y UInt8)' },
+      { name: 'fields', type: 'Tuple(object_id UInt8, json Nullable(UInt8))' },
+      { name: 'curly', type: 'Tuple(a Nullable(UInt8), b “JSON”)' },
+      { name: 'total', type: 'AggregateFunction(sumIf, UInt64, UInt8)' },
+      { name: 'users', type: 'AggregateFunction(uniq, UInt64)' },
+      { name: 'counts', type: 'Tuple(AggregateFunction(sum, UInt64), AggregateFunction(1, `sumMap`, Map(String, UInt64)))' },
     ]
+    const unordered = (column: string) => `toTypeName(${column}), arraySum(x -> cityHash64(x), splitByString('', formatRow('RowBinary', ${column})))`
     const oldDef = events({ columns: mixed })
     const newDef = events({ columns: mixed, orderBy: ['id', 'named'] })
     const cutover = plan({ oldDef, newDef })
     const verify = cutover.operations.find((op) => op.type === 'cutover_verify')?.sql ?? ''
     const hash = "cityHash64(tuple(`id`, toTypeName(`price`), formatRow('RowBinary', `price`), toTypeName(`tags`), formatRow('RowBinary', `tags`), " +
       "toTypeName(`label`), formatRow('RowBinary', `label`), toTypeName(`state`), formatRow('RowBinary', `state`), `j`, `named`, `mixed`, " +
-      "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`))"
+      "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, " +
+      "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, toTypeName(`total`), formatRow('RowBinary', `total`), " +
+      `${unordered('`users`')}, ${unordered('`counts`')}))`
     expect(verify).toContain(`toUInt8(1) AS src, ${hash} AS h FROM app.${cutover.names.snapshot} UNION ALL`)
     expect(verify).toContain(`toUInt8(0) AS src, ${hash} AS h FROM app.${cutover.names.shadow})`)
   })
