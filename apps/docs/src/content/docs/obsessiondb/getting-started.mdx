@@ -22,7 +22,7 @@ export CLICKHOUSE_DB=<database>
 
 ## Configure the project
 
-A config scaffolded by [`chkit init`](/cli/init/) already reads these variables. In an existing project, set the `clickhouse` block and register the ObsessionDB plugin. With the variables unset, this config falls back to a local ClickHouse:
+A config scaffolded by [`chkit init`](/cli/init/) already reads these variables. In an existing project, set the `clickhouse` block and register the ObsessionDB plugin. This config stops with an error when one of the variables is not set, so a command never falls back to another server or database:
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -34,15 +34,21 @@ A config scaffolded by [`chkit init`](/cli/init/) already reads these variables.
     import { defineConfig } from '@chkit/core'
     import { obsessiondb } from '@chkit/plugin-obsessiondb'
 
+    function requiredEnv(name: string): string {
+      const value = process.env[name]
+      if (value === undefined) throw new Error(`Set ${name} before connecting to ClickHouse.`)
+      return value
+    }
+
     export default defineConfig({
       schema: './src/db/schema/**/*.ts',
       outDir: './chkit',
       plugins: [obsessiondb()],
       clickhouse: {
-        url: process.env.CLICKHOUSE_URL ?? 'http://localhost:8123',
-        username: process.env.CLICKHOUSE_USER ?? 'default',
-        password: process.env.CLICKHOUSE_PASSWORD ?? '',
-        database: process.env.CLICKHOUSE_DB ?? 'default',
+        url: requiredEnv('CLICKHOUSE_URL'),
+        username: requiredEnv('CLICKHOUSE_USER'),
+        password: requiredEnv('CLICKHOUSE_PASSWORD'),
+        database: requiredEnv('CLICKHOUSE_DB'),
       },
     })
     ```
@@ -56,16 +62,24 @@ A config scaffolded by [`chkit init`](/cli/init/) already reads these variables.
     from chkit import define_config
     from chkit_plugin_obsessiondb import obsessiondb
 
+
+    def required_env(name: str) -> str:
+        value = os.environ.get(name)
+        if value is None:
+            raise RuntimeError(f"Set {name} before connecting to ClickHouse.")
+        return value
+
+
     config = define_config(
         {
             "schema": "./src/db/schema/**/*.py",
             "outDir": "./chkit",
             "plugins": [obsessiondb()],
             "clickhouse": {
-                "url": os.environ.get("CLICKHOUSE_URL", "http://localhost:8123"),
-                "username": os.environ.get("CLICKHOUSE_USER", "default"),
-                "password": os.environ.get("CLICKHOUSE_PASSWORD", ""),
-                "database": os.environ.get("CLICKHOUSE_DB", "default"),
+                "url": required_env("CLICKHOUSE_URL"),
+                "username": required_env("CLICKHOUSE_USER"),
+                "password": required_env("CLICKHOUSE_PASSWORD"),
+                "database": required_env("CLICKHOUSE_DB"),
             },
         }
     )
@@ -118,7 +132,7 @@ Update `chkit` and `@chkit/plugin-obsessiondb` together. chkit refuses to load t
 @chkit/plugin-obsessiondb has to be on the same version as chkit (<version>), but the config loads an older release of it. Install the same version of both packages.
 ```
 
-A config that lists `obsessiondb()` loads unchanged. A saved login also registered the plugin for every project on that machine, so a config that relied on it must now list `obsessiondb()` in `plugins`, as in [Configure the project](#configure-the-project).
+A config that lists `obsessiondb()` loads unchanged. Without a user profile config, a saved login also registered the plugin for every project on that machine, so a config that relied on it must now list `obsessiondb()` in `plugins`, as in [Configure the project](#configure-the-project).
 
 ### Saved login and service selection
 
