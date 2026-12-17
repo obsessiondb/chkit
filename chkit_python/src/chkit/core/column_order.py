@@ -279,8 +279,8 @@ def _add_type_change_order(
     so two tables whose operation keys are the same keep their own. The cycle repair
     (``_repaired_order``) runs after this, and its breaker edges come on top of
     these prerequisites, so they hold in its order too. A table where a
-    temporary cycle closes in the order with them (``_cycle_closing_tables``), one
-    the repair would break included, keeps none of them.
+    temporary cycle closes in the order with them (``_cycle_closing_tables``) keeps
+    none of them.
     """
     reads, old_reads, ttl_reads, old_ttl_reads = graphs
     changes: dict[str, int] = {}

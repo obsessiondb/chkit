@@ -162,8 +162,8 @@ export function orderColumnStatements(
  * two tables whose operation keys are the same keep their own. The cycle repair
  * (`repairedOrder`) runs after this, and its breaker edges come on top of
  * these prerequisites, so they hold in its order too. A table where a
- * temporary cycle closes in the order with them (`cycleClosingTables`), one
- * the repair would break included, keeps none of them.
+ * temporary cycle closes in the order with them (`cycleClosingTables`) keeps
+ * none of them.
  */
 function addTypeChangeOrder(
   prerequisites: number[][],
