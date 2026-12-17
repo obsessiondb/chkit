@@ -270,6 +270,17 @@ def _row_version(applied_at: str) -> datetime:
     return parsed.replace(microsecond=parsed.microsecond // 1000 * 1000)
 
 
+def _parse_bool(value: Any) -> bool:
+    """Normalize a ClickHouse Bool / 0|1 / "true"|"false" / true|false to Python bool."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value == 1
+    if isinstance(value, str):
+        return value.lower() in {"1", "true"}
+    return False
+
+
 def _parse_json_list(value: Any) -> list[Any]:
     if value is None or value == "":
         return []
@@ -1060,7 +1071,7 @@ class JournalStore:
             applied_at=str(row["applied_at"]),
             checksum=str(row["checksum"]),
             chkit_version=str(row["chkit_version"]),
-            migration_completed=row.get("migration_completed") is True,
+            migration_completed=_parse_bool(row.get("migration_completed")),
             operations=_parse_operations(
                 row.get("operations"), row.get(_FINGERPRINTS_COLUMN)
             ),

@@ -126,7 +126,7 @@ describe('createJournalStore', () => {
     expect(op?.lastError).toBe('')
   })
 
-  test('readMigrationState parses operations read as a JSON string', async () => {
+  test('readMigrationState parses a row as JSONStrings returns it (operations JSON string, bool as string)', async () => {
     const { db } = createScriptedExecutor(
       new Map<string | RegExp, unknown[]>([
         [/SELECT name, migration_completed, operations FROM .* LIMIT 0/, []],
@@ -138,7 +138,7 @@ describe('createJournalStore', () => {
               applied_at: '2026-05-26 12:00:00.000',
               checksum: 'deadbeef',
               chkit_version: '0.1.0-test',
-              migration_completed: false,
+              migration_completed: 'false',
               operations:
                 '[{"operation_index":0,"operation_key":"table:default.hits","operation_type":"load_table_data","query_id":"q1","status":"started","started_at":"2026-05-26 12:00:00.000","finished_at":null,"last_error":""}]',
             },
@@ -160,6 +160,24 @@ describe('createJournalStore', () => {
     expect(op?.status).toBe('started')
     expect(op?.finishedAt).toBeNull()
     expect(op?.lastError).toBe('')
+  })
+
+  test('readMigrationState reads the completion flag as JSONStrings returns it', async () => {
+    const stateOf = async (name: string, completed: string) => {
+      const { db } = createScriptedExecutor(
+        new Map<string | RegExp, unknown[]>([
+          [/SELECT name, migration_completed, operations FROM .* LIMIT 0/, []],
+          [
+            /FROM .* FINAL WHERE name = /,
+            [{ name, applied_at: '2026-05-26 12:00:00.000', checksum: 'deadbeef', chkit_version: '0.1.0-test', migration_completed: completed, operations: '[]' }],
+          ],
+        ]),
+      )
+      return createJournalStore(db).readMigrationState(name)
+    }
+
+    expect((await stateOf('done.sql', 'true'))?.migrationCompleted).toBe(true)
+    expect((await stateOf('open.sql', 'false'))?.migrationCompleted).toBe(false)
   })
 
   test('readMigrationState handles operations column missing entirely (legacy row pre-ALTER)', async () => {
@@ -506,11 +524,12 @@ describe('createJournalStore', () => {
   })
 
   describe('reads across replicas on a multi-replica target (#265)', () => {
-    function multiReplicaStore(replicas: number, journalOnReplicas: number[] = [replicas]) {
+    function multiReplicaStore(replicas: number, journalOnReplicas: number[] = [replicas], rows: unknown[] = []) {
       let journalPolls = 0
       const { db } = createScriptedExecutor(
         new Map<string | RegExp, unknown[]>([
           [/SELECT name, migration_completed, operations FROM .* LIMIT 0/, []],
+          [/WHERE name = 'm\.sql'/, rows],
           [/system\.one/, [{ replicas }]],
           [/currentDatabase\(\) AS database/, [{ database: 'default' }]],
           [/SELECT engine FROM system.tables/, [{ engine: 'ReplicatedReplacingMergeTree' }]],
@@ -548,6 +567,17 @@ describe('createJournalStore', () => {
         "argMax(tuple(applied_at, checksum, chkit_version, migration_completed, toJSONString(CAST(operations, 'Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status String, started_at String, finished_at Nullable(String), last_error String))')), toJSONString(operation_fingerprints)), applied_at)",
       )
       expect(read).not.toContain('FINAL')
+    })
+
+    test.each([
+      ['true', true],
+      ['false', false],
+    ] as const)('readMigrationState reads the completion flag %s as JSONStrings returns it', async (cell, completed) => {
+      const { store } = multiReplicaStore(2, [2], [
+        { name: 'm.sql', applied_at: '2026-05-26 12:00:00.000', checksum: 'deadbeef', chkit_version: '0.1.0-test', migration_completed: cell, operations: '[]' },
+      ])
+
+      expect((await store.readMigrationState('m.sql'))?.migrationCompleted).toBe(completed)
     })
 
     test('readJournal keeps the newest version from any replica', async () => {

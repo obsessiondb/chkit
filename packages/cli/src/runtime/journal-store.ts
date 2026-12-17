@@ -145,7 +145,7 @@ interface MigrationRow extends Record<string, unknown> {
   applied_at: string
   checksum: string
   chkit_version: string
-  migration_completed?: boolean
+  migration_completed?: boolean | number | string
   // Read via `toJSONString(operations)`, so it arrives as a JSON-encoded
   // string. `parseOperations` still tolerates an already-decoded array for
   // mocks/back-compat.
@@ -271,6 +271,10 @@ function operationFromTuple(row: OperationTupleRow, fingerprint: string): Operat
     lastError: row.last_error,
     ...readStoredFingerprint(fingerprint),
   }
+}
+
+function parseBool(value: unknown): boolean {
+  return value === true || value === 1 || value === '1' || value === 'true'
 }
 
 // `operations` is selected via `toJSONString(...)`, so it arrives as a JSON
@@ -897,7 +901,7 @@ SETTINGS index_granularity = 1`
         appliedAt: row.applied_at,
         checksum: row.checksum,
         chkitVersion: row.chkit_version,
-        migrationCompleted: row.migration_completed === true,
+        migrationCompleted: parseBool(row.migration_completed),
         operations: parseOperations(row.operations, row.operation_fingerprints),
       }
       // Each request can land on a different replica, and SYSTEM SYNC REPLICA

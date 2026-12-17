@@ -70,3 +70,44 @@ describe('journal reads under date_time_output_format (#672)', () => {
     }
   }, 120_000)
 })
+
+describe('journal reads of the completion flag', () => {
+  test('a completed migration reads back as completed and an unfinished one as not', async () => {
+    const env = getLiveEnv()
+    const database = `${createPrefix('journal_done')}db`
+    const admin = createClickHouseExecutor({
+      url: env.clickhouseUrl,
+      username: env.clickhouseUser,
+      password: env.clickhousePassword,
+      database: env.clickhouseDatabase,
+    })
+    const db = createClickHouseExecutor({
+      url: env.clickhouseUrl,
+      username: env.clickhouseUser,
+      password: env.clickhousePassword,
+      database,
+    })
+    const state = (name: string, migrationCompleted: boolean): MigrationRowState => ({
+      name,
+      appliedAt: '2026-05-26T10:00:01.000',
+      checksum: 'abc',
+      chkitVersion: '',
+      migrationCompleted,
+      operations: [],
+    })
+    try {
+      await admin.command(`CREATE DATABASE ${quoteIdent(database)}`)
+      const store = createJournalStore(db)
+      await store.writeMigrationState(state('done.sql', true))
+      await store.writeMigrationState(state('open.sql', false))
+
+      const read = createJournalStore(db)
+      expect((await read.readMigrationState('done.sql'))?.migrationCompleted).toBe(true)
+      expect((await read.readMigrationState('open.sql'))?.migrationCompleted).toBe(false)
+    } finally {
+      await admin.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
+      await db.close()
+      await admin.close()
+    }
+  }, 120_000)
+})
