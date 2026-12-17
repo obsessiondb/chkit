@@ -363,10 +363,12 @@ def _nested_drift(table: str) -> dict[str, Any]:
     payload = json_of(cli(["drift", "--table", table, "--json"]), "drift")
     table_drift: list[dict[str, Any]] = payload["tableDrift"]
     detail = next(item for item in table_drift if item["table"] == table)
-    # Drift reports the declared Nested name as missing and its stored leaves as extra.
-    assert detail["reasonCodes"] == ["missing_column", "extra_column"], detail
-    assert detail["missingColumns"] == ["n"], detail
-    assert detail["extraColumns"] == ["n.x", "n.y z"], detail
+    # Drift compares the stored leaves (#867). ClickHouse stores the `y z` leaf's
+    # Decimal64(2) as Decimal(18, 2), which drift does not equate yet.
+    assert detail["reasonCodes"] == ["changed_column"], detail
+    assert detail["missingColumns"] == [], detail
+    assert detail["extraColumns"] == [], detail
+    assert detail["changedColumns"] == ["n.y z"], detail
     return detail
 
 

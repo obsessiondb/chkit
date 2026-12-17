@@ -1156,6 +1156,84 @@ function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition) {
   })
 }
 
+describe('@chkit/cli drift comparer with Nested columns', () => {
+  const nested = { name: 'n', type: 'Nested(x UInt32, y Nullable(String))' }
+  const x = { name: 'n.x', type: 'Array(UInt32)' }
+  const y = { name: 'n.y', type: 'Array(Nullable(String))' }
+
+  function compareNested(expected: ColumnDefinition, actual: ColumnDefinition[]) {
+    const id = { name: 'id', type: 'UInt64' }
+    return compareTableShape(table({
+      database: 'app', name: 'events', engine: 'MergeTree()', columns: [id, expected], orderBy: ['id'],
+    }), {
+      engine: 'MergeTree()', orderBy: '(id)', columns: [id, ...actual], settings: {}, indexes: [], projections: [],
+    })
+  }
+
+  test('compares flattened leaves with the declared comment, codec and default', () => {
+    const metadata = { comment: 'nested', codec: parseCodec('ZSTD(3)'), defaultKind: 'DEFAULT' } as const
+    expect(compareNested({ ...nested, ...metadata, default: { expression: '[]' } }, [
+      { ...x, ...metadata, default: '[]' },
+      { ...y, ...metadata, default: '[]' },
+    ])).toBeNull()
+  })
+
+  test('compares a whole Nested column as declared', () => {
+    expect(compareNested(nested, [nested])).toBeNull()
+    expect(compareNested(nested, [{ ...nested, type: 'Nested(x UInt64, y Nullable(String))' }])?.changedColumns).toEqual(['n'])
+    expect(compareNested(nested, [nested, x])?.extraColumns).toEqual(['n.x'])
+  })
+
+  test('reports changes to individual leaves and a fully missing parent', () => {
+    expect(compareNested(nested, [{ ...x, type: 'Array(UInt64)' }, { name: 'n.w', type: 'Array(String)' }])).toMatchObject({
+      changedColumns: ['n.x'], extraColumns: ['n.w'], missingColumns: ['n.y'],
+    })
+    expect(compareNested(nested, [])?.missingColumns).toEqual(['n'])
+  })
+
+  test.each([
+    ['Nested(z Nested(a UInt8, b String))', 'n.z', 'Array(Nested(a UInt8, b String))'],
+    ['Nested(d Decimal(10,2))', 'n.d', 'Array(Decimal(10, 2))'],
+    ['Nested(`z z` String)', 'n.z z', 'Array(String)'],
+  ])('compares %s with its live leaf', (type, name, liveType) => {
+    expect(compareNested({ ...nested, type }, [{ name, type: liveType }])).toBeNull()
+  })
+
+  test('reports a changed leaf comment', () => {
+    expect(compareNested({ ...nested, comment: 'nested' }, [{ ...x, comment: 'other' }, { ...y, comment: 'nested' }])?.changedColumns).toEqual(['n.x'])
+  })
+
+  // Declared columns whose leaves share a name, and what ClickHouse 26.3 stores for them.
+  const n = { name: 'n', type: 'Nested(x UInt8)' }
+  const plain = { name: 'n.x', type: 'String' }
+  const tag = { name: 'n.tag', type: 'String' }
+  const outer = { name: 'n', type: 'Nested(p UInt8, r UInt8)' }
+  const inner = { name: 'n.p', type: 'Nested(q UInt16)' }
+  const p = { name: 'n.p', type: 'Array(UInt8)' }
+  const r = { name: 'n.r', type: 'Array(UInt8)' }
+  const q = { name: 'n.p.q', type: 'Array(UInt16)' }
+  test.each<[string, ColumnDefinition[], ColumnDefinition[], object | null]>([
+    ['a column declared with a leaf name replaces the leaf', [n, plain], [plain], null],
+    ['in either order', [plain, n], [plain], null],
+    ['a dotted column that is no leaf', [n, tag], [tag], { missing: ['n'], extra: [], changed: [] }],
+    ['a leaf with the name of another Nested column', [inner, outer], [q, p, r], null],
+    ['the first of two leaves with the same name', [{ name: 'n', type: 'Nested(`p.q` UInt8)' }, inner], [{ ...q, type: 'Array(UInt8)' }], null],
+  ])('follows ClickHouse when names collide: %s', (_name, declared, live, expected) => {
+    const detail = compareTableShape(table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }, ...declared],
+    }), {
+      engine: 'MergeTree()', orderBy: '(id)', columns: [{ name: 'id', type: 'UInt64' }, ...live], settings: {}, indexes: [], projections: [],
+    })
+    expect(detail && { missing: detail.missingColumns, extra: detail.extraColumns, changed: detail.changedColumns }).toEqual(expected)
+  })
+
+  test('keeps unreadable Nested types whole even if a dotted live column exists', () => {
+    expect(compareNested({ ...nested, type: 'Nested()' }, [x])).toMatchObject({
+      missingColumns: ['n'], extraColumns: ['n.x'], changedColumns: [],
+    })
+  })
+})
+
 describe('@chkit/cli drift comparer with quoted identifiers', () => {
   const expected = table({
     database: 'app',

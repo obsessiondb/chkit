@@ -705,6 +705,11 @@ def _rename_object_id(rename: ColumnRenameSuggestion) -> str:
     return json.dumps(["rename", rename.database, rename.table, rename.from_, rename.to])
 
 
+def _object_table(id_: str) -> str:
+    """The table of an object id, so two ids of one table give the same value."""
+    return json.dumps(json.loads(id_)[1:3])
+
+
 def _table_id(database: str, table: str) -> str:
     """The identity of a table: its database and name, which a column key does not carry."""
     return f"{database}\x00{table}"

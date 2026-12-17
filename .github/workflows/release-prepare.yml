@@ -1,16 +1,10 @@
 name: "Release: prepare"
 
-# Cuts a release from current main: versions every package from the unreleased
-# changesets and opens a `release/v<version>` PR. Merging that PR is the release
-# decision; "Release: publish" then publishes it. Re-run this to refresh the PR
-# when new changesets land on main before you merge.
-#
-# The PR is opened with the workflow's GITHUB_TOKEN, and events from that token
-# do not start pull_request workflows. workflow_dispatch is the exception, so
-# this workflow starts CI on the release branch itself; its `verify` check run
-# lands on the branch head and satisfies the required check.
-
+# Serialize automatic refreshes with admin dispatches, including pending
+# stable requests. Each run checks out current main, even on a retry.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       channel:
@@ -23,7 +17,7 @@ on:
 
 concurrency:
   group: release-prepare
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   prepare:
@@ -39,6 +33,7 @@ jobs:
           ref: main
 
       - name: Restrict to repository admins
+        if: github.event_name == 'workflow_dispatch'
         uses: ./.github/actions/require-admin
 
       - name: Setup Bun + install dependencies
@@ -53,9 +48,11 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bun run release:prepare ${{ inputs.channel == 'stable' && '--stable' || '' }}
+        run: bun run release:prepare ${{ github.event_name == 'push' && '--auto' || inputs.channel == 'stable' && '--stable' || '' }}
 
+      # Dispatch directly so verify needs no approval for a bot-created PR.
       - name: Run CI on the release branch
+        if: steps.prepare.outputs.branch != ''
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.prepare.outputs.branch }}
