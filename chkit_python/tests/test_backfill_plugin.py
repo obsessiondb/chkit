@@ -43,6 +43,7 @@ from chkit_plugin_backfill import (
 )
 from chkit_plugin_backfill import plugin as backfill_plugin_module
 from chkit_plugin_backfill.options import (
+    LOCAL_FLAG_DEPRECATION,
     PlanOptions,
     RunOptions,
     _coerce_positive_int,
@@ -522,6 +523,38 @@ def test_plan_without_clickhouse_reports_config_error(tmp_path: Path) -> None:
     assert code == 2
     assert any("Backfill plan failed:" in str(m) for m in msgs)
     assert any("ClickHouse connection is required" in str(m) for m in msgs)
+
+
+def test_every_command_accepts_the_deprecated_local_and_prints_the_deprecation_when_it_is_passed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plugin = backfill()
+    assert plugin.commands is not None
+    status = next(c for c in plugin.commands if c.name == "status")
+
+    def run(flags: dict[str, Any]) -> str:
+        status.run(
+            _make_command_context(
+                config=_cfg(tmp_path), tmp_path=tmp_path, flags=flags, json_mode=True
+            )
+        )
+        return capsys.readouterr().err
+
+    assert run({"--plan-id": "0123456789abcdef"}) == ""
+    assert run({"--plan-id": "0123456789abcdef", "--local": True}) == f"{LOCAL_FLAG_DEPRECATION}\n"
+    assert [
+        [flag for flag in command.flags or [] if flag["name"] == "--local"]
+        for command in plugin.commands
+    ] == [
+        [
+            {
+                "name": "--local",
+                "type": "boolean",
+                "description": "Deprecated: backfills always run locally",
+            }
+        ]
+        for _ in plugin.commands
+    ]
 
 
 def test_plan_requires_target(tmp_path: Path) -> None:

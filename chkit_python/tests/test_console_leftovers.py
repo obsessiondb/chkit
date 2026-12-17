@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from typer.testing import CliRunner
@@ -66,7 +67,7 @@ def _create_project(
     monkeypatch: pytest.MonkeyPatch,
     *,
     clickhouse: bool,
-    plugins: bool = False,
+    plugins: bool | Literal["backfill"] = False,
 ) -> Project:
     root = tmp_path / "project"
     xdg = tmp_path / "xdg"
@@ -75,7 +76,10 @@ def _create_project(
     user_dir.mkdir(parents=True)
     lines = ["from chkit import define_config"]
     entries = ['    "schema": "./schema.py",', '    "outDir": "./chkit",']
-    if plugins:
+    if plugins == "backfill":
+        lines.append("from chkit_plugin_backfill import backfill")
+        entries.append('    "plugins": [backfill()],')
+    elif plugins:
         lines += [
             "from chkit_plugin_backfill import backfill",
             "from chkit_plugin_obsessiondb import obsessiondb",
@@ -349,10 +353,11 @@ def test_a_removed_plugin_command_is_unknown(
     assert result == (1, "", f'Unknown {plugin} command "{command}". Available: {available}.\n')
 
 
+@pytest.mark.parametrize("plugins", ["backfill", True])
 def test_local_on_a_backfill_command_prints_the_deprecation_and_the_command_still_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugins: bool | Literal["backfill"]
 ) -> None:
-    project = _create_project(tmp_path, monkeypatch, clickhouse=False, plugins=True)
+    project = _create_project(tmp_path, monkeypatch, clickhouse=False, plugins=plugins)
     args = ["plugin", "backfill", "status", "--config", str(project.config_path), "--plan-id", PLAN_ID]
 
     with_flag = _run(*args, "--local")
@@ -366,7 +371,7 @@ def test_local_on_a_backfill_command_prints_the_deprecation_and_the_command_stil
 def test_local_and_leftover_files_each_print_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    project = _create_project(tmp_path, monkeypatch, clickhouse=False, plugins=True)
+    project = _create_project(tmp_path, monkeypatch, clickhouse=False, plugins="backfill")
     login = _save_login(project)
 
     _exit_code, _stdout, stderr = _run(

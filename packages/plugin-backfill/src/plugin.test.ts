@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolveConfig } from '@chkit/core'
 
 import { BackfillConfigError } from './errors.js'
+import { LOCAL_FLAG_DEPRECATION } from './options.js'
 import * as planner from './planner.js'
 import * as sdk from './sdk.js'
 import * as root from './index.js'
@@ -62,6 +63,34 @@ describe('@chkit/plugin-backfill plugin surface', () => {
 
     expect(exitCode).toBe(2)
     expect(sent).toEqual([{ allow_experimental_parallel_reading_from_replicas: 0 }])
+  })
+
+  test('every command accepts the deprecated --local and prints the deprecation when it is passed', async () => {
+    const plugin = createBackfillPlugin()
+    const printed: unknown[] = []
+    spyOn(console, 'error').mockImplementation((line) => {
+      printed.push(line)
+    })
+    const status = plugin.commands.find((command) => command.name === 'status')
+    const context = (flags: Record<string, boolean>) => ({
+      args: [],
+      flags,
+      jsonMode: true,
+      options: { planId: '0123456789abcdef' },
+      rawOptions: {},
+      config: resolveConfig({ schema: './schema.ts' }),
+      configPath: '/project/clickhouse.config.ts',
+      print: () => {},
+    })
+
+    await status?.run(context({}))
+    expect(printed).toEqual([])
+    await status?.run(context({ '--local': true }))
+
+    expect(printed).toEqual([LOCAL_FLAG_DEPRECATION])
+    expect(plugin.commands.map((command) => command.flags.filter((flag) => flag.name === '--local'))).toEqual(
+      plugin.commands.map(() => [{ name: '--local', type: 'boolean', description: 'Deprecated: backfills always run locally' }]),
+    )
   })
 
   test('createBackfillPlugin carries factory options into runtime schemas', () => {

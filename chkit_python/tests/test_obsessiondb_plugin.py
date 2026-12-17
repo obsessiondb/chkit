@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from chkit import ColumnDefinition, table
@@ -16,13 +14,10 @@ from chkit.core.model import (
     ChxResolvedSafetyConfig,
 )
 from chkit.plugins import (
-    ChxOnBeforePluginCommandContext,
-    ChxOnBeforePluginCommandUnhandled,
     ChxOnSchemaLoadedContext,
     ChxPluginManifest,
 )
 from chkit_plugin_obsessiondb import (
-    LOCAL_FLAG_DEPRECATION,
     create_obsessiondb_plugin,
     obsessiondb,
 )
@@ -143,60 +138,3 @@ def test_on_schema_loaded_silent_under_json_mode(
     )
     assert out[0].engine == "MergeTree"
     assert "Rewrote" not in capsys.readouterr().out
-
-
-def _before_plugin_command(
-    target_plugin: str, flags: dict[str, Any]
-) -> ChxOnBeforePluginCommandContext:
-    return ChxOnBeforePluginCommandContext(
-        target_plugin=target_plugin,
-        command="status",
-        config=_config(),
-        config_path="clickhouse.config.py",
-        json_mode=False,
-        args=[],
-        flags=flags,
-        options={},
-        table_scope=TableScope(enabled=False),
-        print=print,
-    )
-
-
-def test_local_on_a_backfill_command_prints_a_deprecation_and_lets_the_command_run(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    hooks: Any = obsessiondb().hooks
-
-    result = hooks.on_before_plugin_command(_before_plugin_command("backfill", {"--local": True}))
-
-    printed = capsys.readouterr()
-    assert result == ChxOnBeforePluginCommandUnhandled()
-    assert (printed.out, printed.err) == ("", f"{LOCAL_FLAG_DEPRECATION}\n")
-
-
-def test_prints_nothing_without_local_or_for_another_plugin(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    hooks: Any = obsessiondb().hooks
-
-    results = [
-        hooks.on_before_plugin_command(_before_plugin_command("backfill", {})),
-        hooks.on_before_plugin_command(_before_plugin_command("pull", {"--local": True})),
-    ]
-
-    printed = capsys.readouterr()
-    assert results == [ChxOnBeforePluginCommandUnhandled(), ChxOnBeforePluginCommandUnhandled()]
-    assert (printed.out, printed.err) == ("", "")
-
-
-def test_local_is_the_only_flag_registered_against_the_backfill_command() -> None:
-    extensions = obsessiondb().extend_commands or []
-
-    backfill_flags = [
-        (flag["name"], flag["description"])
-        for extension in extensions
-        if "backfill" in extension["command"]
-        for flag in extension["flags"]
-    ]
-
-    assert backfill_flags == [("--local", "Deprecated: backfills always run locally")]

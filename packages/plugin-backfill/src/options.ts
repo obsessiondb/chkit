@@ -169,12 +169,18 @@ export const CheckSchema = z.object({
 
 // ───── CLI flag definitions ─────
 
+export const LOCAL_FLAG_DEPRECATION =
+  'Deprecated: backfills always run locally, so --local does nothing. The next release removes it.'
+
+const LOCAL_FLAG = { name: '--local', type: 'boolean', description: 'Deprecated: backfills always run locally' } as const
+
 export const PLAN_FLAGS = defineFlags([
   { name: '--target', type: 'string', description: 'Target table (database.table)', placeholder: '<database.table>' },
   { name: '--cutover', type: 'string', description: 'Copy the rows of a pending generate --cutover of this table (instead of --target)', placeholder: '<database.table>' },
   { name: '--from', type: 'string', description: 'Filter partitions starting from timestamp', placeholder: '<timestamp>' },
   { name: '--to', type: 'string', description: 'Filter partitions up to timestamp', placeholder: '<timestamp>' },
   { name: '--max-chunk-bytes', type: 'string', description: 'Max bytes per chunk (e.g. 10G, 500M)', placeholder: '<bytes>' },
+  LOCAL_FLAG,
 ] as const)
 
 export const RUN_FLAGS = defineFlags([
@@ -182,6 +188,7 @@ export const RUN_FLAGS = defineFlags([
   { name: '--force-environment', type: 'boolean', description: 'Skip environment mismatch checks' },
   { name: '--concurrency', type: 'string', description: 'Max concurrent async queries', placeholder: '<n>' },
   { name: '--poll-interval', type: 'string', description: 'Polling interval in ms', placeholder: '<ms>' },
+  LOCAL_FLAG,
 ] as const)
 
 export const RESUME_FLAGS = defineFlags([
@@ -191,10 +198,12 @@ export const RESUME_FLAGS = defineFlags([
   { name: '--poll-interval', type: 'string', description: 'Polling interval in ms', placeholder: '<ms>' },
   { name: '--replay-failed', type: 'boolean', description: 'Re-execute failed chunks' },
   { name: '--accept-unknown', type: 'boolean', description: 'Replay chunks whose last attempt has an unknown outcome (can write their rows twice)' },
+  LOCAL_FLAG,
 ] as const)
 
 export const PLAN_ID_FLAGS = defineFlags([
   { name: '--plan-id', type: 'string', description: 'Plan ID', placeholder: '<id>' },
+  LOCAL_FLAG,
 ] as const)
 
 // ───── Flag mappings ─────

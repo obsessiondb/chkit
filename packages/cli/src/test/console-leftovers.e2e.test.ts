@@ -10,6 +10,7 @@ import { BACKFILL_PLUGIN_ENTRY, WORKSPACE_ROOT } from './testkit.test.js'
 const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsessiondb/src/index.ts')
 const WARNING =
   'Warning: the ObsessionDB console is gone. chkit ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:'
+const LOCAL_DEPRECATION = 'Deprecated: backfills always run locally, so --local does nothing. The next release removes it.'
 
 interface Project {
   dir: string
@@ -18,7 +19,7 @@ interface Project {
   env: Record<string, string>
 }
 
-async function createProject(input: { clickhouse: boolean; plugins?: boolean }): Promise<Project> {
+async function createProject(input: { clickhouse: boolean; plugins?: boolean | 'backfill' }): Promise<Project> {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-console-leftovers-'))
   const configPath = join(dir, 'clickhouse.config.ts')
   const xdg = join(dir, 'xdg')
@@ -31,12 +32,14 @@ async function createProject(input: { clickhouse: boolean; plugins?: boolean }):
       `    database: '${liveEnv.clickhouseDatabase}',\n` +
       `  },\n`
     : ''
+  const withObsessionDB = input.plugins === true
   const plugins = input.plugins
     ? {
         imports:
           `import { backfill } from '${BACKFILL_PLUGIN_ENTRY}'\n` +
-          `import { obsessiondb } from '${OBSESSIONDB_PLUGIN_ENTRY}'\n\n`,
-        list: `  plugins: [backfill(), obsessiondb()],\n`,
+          (withObsessionDB ? `import { obsessiondb } from '${OBSESSIONDB_PLUGIN_ENTRY}'\n` : '') +
+          '\n',
+        list: `  plugins: [backfill()${withObsessionDB ? ', obsessiondb()' : ''}],\n`,
       }
     : { imports: '', list: '' }
   await mkdir(join(xdg, 'chkit'), { recursive: true })
@@ -180,30 +183,49 @@ describe('removed ObsessionDB console commands and flags', () => {
       expect([service.exitCode, service.stderr]).toEqual([1, 'Unknown flag: --service\n'])
       expect(login.exitCode).toBe(1)
       expect(login.stderr).toContain('Unknown command: obsessiondb')
-      expect(submit.exitCode).not.toBe(0)
-      expect(submit.stderr + submit.stdout).toContain('submit')
-      expect(list.exitCode).not.toBe(0)
-      expect(list.stderr + list.stdout).toContain('list')
+      const available = 'plan, run, resume, status, cancel, doctor'
+      expect([submit.exitCode, submit.stdout, submit.stderr]).toEqual([1, '', `Unknown backfill command "submit". Available: ${available}.\n`])
+      expect([list.exitCode, list.stdout, list.stderr]).toEqual([1, '', `Unknown backfill command "list". Available: ${available}.\n`])
       expect([jobId.exitCode, jobId.stderr]).toEqual([1, 'Unknown flag: --job-id\n'])
     } finally {
       await rm(project.dir, { recursive: true, force: true })
     }
   })
 
-  test('--local on a backfill command prints the deprecation and the command still runs', async () => {
-    const project = await createProject({ clickhouse: false, plugins: true })
+  test.each([
+    ['backfill() alone', 'backfill'],
+    ['backfill() and obsessiondb()', true],
+  ] as const)('--local on a backfill command prints the deprecation and the command still runs: %s', async (_name, plugins) => {
+    const project = await createProject({ clickhouse: false, plugins })
     try {
       const args = ['plugin', 'backfill', 'status', '--config', project.configPath, '--plan-id', '0123456789abcdef']
 
       const withFlag = runCli(project.dir, [...args, '--local'], project.env)
       const without = runCli(project.dir, args, project.env)
 
-      expect(withFlag.stderr).toContain(
-        'Deprecated: backfills always run locally, so --local does nothing. The next release removes it.\n',
-      )
+      expect(withFlag.stderr).toBe(`${LOCAL_DEPRECATION}\n${without.stderr}`)
       expect(without.stderr).not.toContain('Deprecated')
       expect(withFlag.exitCode).toBe(without.exitCode)
       expect(withFlag.stdout).toBe(without.stdout)
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
+  test('--local and leftover files each print once', async () => {
+    const project = await createProject({ clickhouse: false, plugins: 'backfill' })
+    try {
+      const login = await saveLogin(project)
+
+      const result = runCli(
+        project.dir,
+        ['plugin', 'backfill', 'status', '--config', project.configPath, '--plan-id', '0123456789abcdef', '--local', '--json'],
+        project.env,
+      )
+
+      expect(result.stderr.startsWith(`${WARNING}\n  ${login}\n${LOCAL_DEPRECATION}\n`)).toBe(true)
+      expect(result.stderr.split(WARNING)).toHaveLength(2)
+      expect(result.stderr.split(LOCAL_DEPRECATION)).toHaveLength(2)
     } finally {
       await rm(project.dir, { recursive: true, force: true })
     }

@@ -154,9 +154,8 @@ comment, and the rationale lives here.
 - ``chkit_plugin_obsessiondb.engine`` — rewrite Shared* engines + strip cloud
   settings (auto-detected via URL; ``--force-shared-engines`` / ``--no-shared-engines`` overrides)
 - ``chkit_plugin_obsessiondb.plugin`` — ``obsessiondb()`` factory with the
-  schema, snapshot and plan hooks that apply the rewrite, the Distributed-table
-  check (``on_check``), and the deprecated ``--local`` flag on the backfill
-  commands, which prints a notice and changes nothing.
+  schema, snapshot and plan hooks that apply the rewrite, and the
+  Distributed-table check (``on_check``).
 
 Removed with the old ObsessionDB console (#911), as in TS: login, signup,
 service list / select / claim / alias, the remote executor, managed backfill
@@ -164,7 +163,8 @@ jobs (``submit`` / ``list`` and the job ``status`` / ``cancel``), the
 ``chkit obsessiondb`` shortcut, ``--service``, and the ``chkit init``
 onboarding. SQL runs through the ``clickhouse`` block of the config. A leftover
 ``credentials.json`` or ``obsessiondb.json`` is ignored and named in a warning
-(``chkit.cli.console_leftovers``).
+(``chkit.cli.console_leftovers``). The backfill plugin's commands accept the
+deprecated ``--local``, which prints a notice and changes nothing.
 
 ---
 
@@ -1268,8 +1268,7 @@ end-state of `main` (includes `f85f568` MV-source chunk sizing,
 - **`extendCommands` consumer** — the Python `ChxPlugin.extend_commands`
   field had no consumer, so the dispatcher rejected the flags one plugin
   adds to another plugin's commands as unknown.
-  `dispatch_plugin_command` now merges them (today: the obsessiondb
-  plugin's deprecated `--local` on the backfill commands).
+  `dispatch_plugin_command` now merges them.
 - **Plugin `--json` output** — the dispatcher passed `typer.echo`
   straight through, printing Python dict reprs under `--json`. Now
   routed through `json_output.print_output` (TS `printOutput`): real

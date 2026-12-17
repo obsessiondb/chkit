@@ -41,6 +41,7 @@ from chkit_plugin_backfill.chunking.utils.ids import generate_idempotency_token
 from chkit_plugin_backfill.errors import BackfillConfigError
 from chkit_plugin_backfill.logging_utils import format_bytes
 from chkit_plugin_backfill.options import (
+    LOCAL_FLAG_DEPRECATION,
     PLAN_FLAG_MAP,
     PLAN_FLAGS,
     PLAN_ID_FLAG_MAP,
@@ -730,6 +731,8 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         exit 2 for config errors and 1 for anything else."""
 
         def wrapped(ctx: ChxPluginCommandContext) -> int:
+            if ctx.flags.get("--local") is True:
+                print(LOCAL_FLAG_DEPRECATION, file=sys.stderr)
             try:
                 return int(run(ctx))
             except Exception as error:  # mirrors wrapPluginRun catch-all

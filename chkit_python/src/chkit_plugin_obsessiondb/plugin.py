@@ -5,13 +5,10 @@ The factory ``obsessiondb()`` is what the user puts in their
 
 - ``on_schema_loaded`` — auto-rewrites ``Shared*`` engines + strips
   cloud-only settings when the target isn't an ObsessionDB host.
-- ``on_before_plugin_command`` — the deprecation of the backfill
-  commands' ``--local``.
 """
 
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,9 +20,6 @@ from chkit.cli.shared_engine_flags import (
 from chkit.core import load_schema_definitions
 from chkit.plugins import (
     ChxCheckFinding,
-    ChxOnBeforePluginCommandContext,
-    ChxOnBeforePluginCommandResult,
-    ChxOnBeforePluginCommandUnhandled,
     ChxOnCheckContext,
     ChxOnCheckReportContext,
     ChxOnCheckResult,
@@ -43,11 +37,6 @@ from chkit_plugin_obsessiondb.engine import (
     with_obsessiondb_storage_policy,
 )
 
-LOCAL_FLAG_DEPRECATION = (
-    "Deprecated: backfills always run locally, so --local does nothing. "
-    "The next release removes it."
-)
-
 
 @dataclass(frozen=True, slots=True)
 class ObsessionDBPluginOptions:
@@ -59,13 +48,6 @@ class _ObsessionDBHooks:
     """Concrete hook object the plugin runtime introspects via ``hasattr``."""
 
     json_mode_default: bool = False
-
-    def on_before_plugin_command(
-        self, ctx: ChxOnBeforePluginCommandContext
-    ) -> ChxOnBeforePluginCommandResult:
-        if ctx.target_plugin == "backfill" and ctx.flags.get("--local") is True:
-            print(LOCAL_FLAG_DEPRECATION, file=sys.stderr)
-        return ChxOnBeforePluginCommandUnhandled()
 
     def on_schema_loaded(
         self, ctx: ChxOnSchemaLoadedContext
@@ -165,16 +147,6 @@ def create_obsessiondb_plugin(
                         "name": "--no-shared-engines",
                         "type": "boolean",
                         "description": NO_SHARED_ENGINES_HELP,
-                    },
-                ],
-            },
-            {
-                "command": ["backfill"],
-                "flags": [
-                    {
-                        "name": "--local",
-                        "type": "boolean",
-                        "description": "Deprecated: backfills always run locally",
                     },
                 ],
             },

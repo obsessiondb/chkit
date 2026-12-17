@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +11,6 @@ import {
 
 import {
 	isObsessionDBHost,
-	LOCAL_FLAG_DEPRECATION,
 	obsessiondb,
 	resolveStripBehavior,
 	rewriteSharedEngines,
@@ -515,44 +514,8 @@ describe('Distributed tables on ObsessionDB (#279)', () => {
 	})
 })
 
-describe('onBeforePluginCommand', () => {
-	test('--local on a backfill command prints a deprecation and lets the command run', () => {
-		const error = spyOn(console, 'error').mockImplementation(() => {})
-
-		const result = obsessiondb().plugin.hooks.onBeforePluginCommand({
-			targetPlugin: 'backfill',
-			flags: { '--local': true },
-		})
-
-		const printed = error.mock.calls.map((call) => call[0])
-		error.mockRestore()
-		expect(result).toEqual({ handled: false })
-		expect(printed).toEqual([LOCAL_FLAG_DEPRECATION])
-	})
-
-	test('prints nothing without --local or for another plugin', () => {
-		const error = spyOn(console, 'error').mockImplementation(() => {})
-		const hook = obsessiondb().plugin.hooks.onBeforePluginCommand
-
-		const results = [
-			hook({ targetPlugin: 'backfill', flags: {} }),
-			hook({ targetPlugin: 'pull', flags: { '--local': true } }),
-		]
-
-		const printed = error.mock.calls.length
-		error.mockRestore()
-		expect(results).toEqual([{ handled: false }, { handled: false }])
-		expect(printed).toBe(0)
-	})
-})
-
 describe('command extensions register against the right command keys', () => {
 	const extensions = obsessiondb().plugin.extendCommands
-	const targetsOf = (flagName: string): string[] => {
-		const ext = extensions.find((e) => e.flags.some((f) => f.name === flagName))
-		return ext ? (Array.isArray(ext.command) ? ext.command : [ext.command]) : []
-	}
-
 	test('every extension targets a top-level command name (no two-word subcommand targets)', () => {
 		// The registry keys plugin extensions by top-level command name
 		// (byName.get(target)); a two-word target like "backfill run" never matches,
@@ -564,9 +527,5 @@ describe('command extensions register against the right command keys', () => {
 		for (const target of allTargets) {
 			expect(target).not.toContain(' ')
 		}
-	})
-
-	test('--local is registered against the backfill command', () => {
-		expect(targetsOf('--local')).toContain('backfill')
 	})
 })

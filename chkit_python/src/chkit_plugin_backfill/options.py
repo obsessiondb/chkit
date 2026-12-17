@@ -219,6 +219,17 @@ class CheckOptions(BaseModel):
 
 # ---------- flag definitions ----------
 
+LOCAL_FLAG_DEPRECATION = (
+    "Deprecated: backfills always run locally, so --local does nothing. "
+    "The next release removes it."
+)
+
+_LOCAL_FLAG: dict[str, Any] = {
+    "name": "--local",
+    "type": "boolean",
+    "description": "Deprecated: backfills always run locally",
+}
+
 PLAN_FLAGS: list[dict[str, Any]] = [
     {
         "name": "--target",
@@ -252,9 +263,10 @@ PLAN_FLAGS: list[dict[str, Any]] = [
         "description": "Max bytes per chunk (e.g. 10G, 500M)",
         "placeholder": "<bytes>",
     },
+    _LOCAL_FLAG,
 ]
 
-RUN_FLAGS: list[dict[str, Any]] = [
+_RUN_FLAGS: list[dict[str, Any]] = [
     {
         "name": "--plan-id",
         "type": "string",
@@ -280,8 +292,10 @@ RUN_FLAGS: list[dict[str, Any]] = [
     },
 ]
 
+RUN_FLAGS: list[dict[str, Any]] = [*_RUN_FLAGS, _LOCAL_FLAG]
+
 RESUME_FLAGS: list[dict[str, Any]] = [
-    *RUN_FLAGS,
+    *_RUN_FLAGS,
     {
         "name": "--replay-failed",
         "type": "boolean",
@@ -295,6 +309,7 @@ RESUME_FLAGS: list[dict[str, Any]] = [
             " (can write their rows twice)"
         ),
     },
+    _LOCAL_FLAG,
 ]
 
 PLAN_ID_FLAGS: list[dict[str, Any]] = [
@@ -304,6 +319,7 @@ PLAN_ID_FLAGS: list[dict[str, Any]] = [
         "description": "Plan ID",
         "placeholder": "<id>",
     },
+    _LOCAL_FLAG,
 ]
 
 
@@ -342,6 +358,7 @@ PLAN_ID_FLAG_MAP: dict[str, dict[str, Any]] = {
 
 
 __all__ = [
+    "LOCAL_FLAG_DEPRECATION",
     "PLAN_FLAGS",
     "PLAN_FLAG_MAP",
     "PLAN_ID_FLAGS",

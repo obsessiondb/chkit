@@ -18,14 +18,12 @@ from chkit_plugin_obsessiondb.engine import (
     strip_shared_prefix,
 )
 from chkit_plugin_obsessiondb.plugin import (
-    LOCAL_FLAG_DEPRECATION,
     ObsessionDBPluginOptions,
     create_obsessiondb_plugin,
     obsessiondb,
 )
 
 __all__ = [
-    "LOCAL_FLAG_DEPRECATION",
     "ObsessionDBPluginOptions",
     "__version__",
     "create_obsessiondb_plugin",

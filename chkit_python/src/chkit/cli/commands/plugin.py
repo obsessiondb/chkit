@@ -182,8 +182,7 @@ def _split_positionals_and_flags(
 def _extended_flag_defs(
     runtime: Any, plugin_name: str
 ) -> list[dict[str, Any]]:
-    """Flags other plugins register against this command (TS ``extendCommands``,
-    e.g. obsessiondb adding --local to the backfill commands)."""
+    """Flags other plugins register against this command (TS ``extendCommands``)."""
     extended: list[dict[str, Any]] = []
     for entry in runtime.plugins:
         for extension in entry.plugin.extend_commands or []:

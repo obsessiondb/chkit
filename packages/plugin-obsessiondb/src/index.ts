@@ -12,16 +12,6 @@ import { loadSchemaDefinitions } from '@chkit/core/schema-loader'
 
 export type ObsessionDBPluginOptions = Record<string, never>
 
-interface BeforePluginCommandContext {
-	targetPlugin: string
-	flags: Record<string, string | string[] | boolean | undefined>
-}
-
-interface BeforePluginCommandResult {
-	handled: boolean
-	exitCode?: number
-}
-
 interface ObsessionDBPlugin {
 	manifest: { name: 'obsessiondb'; apiVersion: 1 }
 	extendCommands: Array<{
@@ -58,7 +48,6 @@ interface ObsessionDBPlugin {
 			result: ObsessionDBCheckResult
 			print: (line: string) => void
 		}): void
-		onBeforePluginCommand(context: BeforePluginCommandContext): BeforePluginCommandResult
 	}
 }
 
@@ -231,9 +220,6 @@ export function rewriteSharedEngines(definitions: SchemaDefinition[]): {
 	}
 }
 
-export const LOCAL_FLAG_DEPRECATION =
-	'Deprecated: backfills always run locally, so --local does nothing. The next release removes it.'
-
 function createObsessionDBPlugin(
 	_options: ObsessionDBPluginOptions,
 ): ObsessionDBPlugin {
@@ -258,16 +244,6 @@ function createObsessionDBPlugin(
 						type: 'boolean',
 						description:
 							'Strip the storage_policy table setting even when targeting ObsessionDB (takes effect in generate and snapshot rebuild)',
-					},
-				],
-			},
-			{
-				command: ['backfill'],
-				flags: [
-					{
-						name: '--local',
-						type: 'boolean',
-						description: 'Deprecated: backfills always run locally',
 					},
 				],
 			},
@@ -329,12 +305,6 @@ function createObsessionDBPlugin(
 			onCheckReport({ result, print }) {
 				if (result.ok) return
 				for (const finding of result.findings) print(`obsessiondb: ${finding.message}`)
-			},
-			onBeforePluginCommand(context) {
-				if (context.targetPlugin === 'backfill' && context.flags['--local'] === true) {
-					console.error(LOCAL_FLAG_DEPRECATION)
-				}
-				return { handled: false }
 			},
 		},
 	}

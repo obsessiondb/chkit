@@ -8,6 +8,7 @@ import { BackfillConfigError } from './errors.js'
 import {
   CheckSchema,
   insertSettingsFromOptions,
+  LOCAL_FLAG_DEPRECATION,
   PLAN_FLAGS,
   PLAN_FLAG_MAP,
   PLAN_ID_FLAGS,
@@ -48,9 +49,17 @@ import type {
   BackfillRunState,
 } from './types.js'
 
-const runCommand = createPluginRunner<BackfillPluginCommandContext>({
+const runPluginCommand = createPluginRunner<BackfillPluginCommandContext>({
   configErrorClass: BackfillConfigError,
 })
+
+function runCommand(input: Parameters<typeof runPluginCommand>[0]): ReturnType<typeof runPluginCommand> {
+  const run = runPluginCommand(input)
+  return (context) => {
+    if (context.flags['--local'] === true) console.error(LOCAL_FLAG_DEPRECATION)
+    return run(context)
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(1)} TiB`
