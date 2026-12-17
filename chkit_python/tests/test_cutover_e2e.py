@@ -208,7 +208,14 @@ def test_cuts_over_a_table_with_curly_quoted_nested_field_names(
         target,
         "cutover_curly_nested",
         tmp_path,
-        [*BASE, {"name": "n", "type": r"Nested(“a b” UInt8, “x\y” String)"}],
+        [
+            *BASE,
+            {
+                "name": "n",
+                "type": "Nested(“a b” UInt8, “x\\y” String, "
+                "“c,d” Enum8(\u2018in-progress\u2019 = 1))",
+            },
+        ],
     )
 
 

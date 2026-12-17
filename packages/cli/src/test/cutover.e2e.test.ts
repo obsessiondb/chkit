@@ -90,7 +90,7 @@ describe('generate --cutover e2e (#202)', () => {
   test('cuts over a table with curly-quoted Nested field names (#872)', async () => {
     await runStoredSpellingScenario(liveCutoverTarget(), 'cutover_curly_nested', [
       ...BASE,
-      { name: 'n', type: 'Nested(“a b” UInt8, “x\\y” String)' },
+      { name: 'n', type: 'Nested(“a b” UInt8, “x\\y” String, “c,d” Enum8(‘in-progress’ = 1))' },
     ])
   }, 300_000)
 

@@ -569,30 +569,9 @@ def _build_operations(
 def _create_cutover_table_sql(definition: TableDefinition) -> str:
     if not _has_nested_columns(definition):
         return to_create_sql(definition)
-    columns = []
-    for column in definition.columns:
-        parts: list[str] = []
-        offset = 0
-        # Backticks protect delimiters and comments in these names in the migration splitter.
-        for field in _nested_fields(column) or []:
-            if field.name_span is None:
-                continue
-            start, end = field.name_span
-            # `x``UInt8` would read as one name: keep a backtick type apart.
-            gap = " " if column.type[end : end + 1] == "`" else ""
-            parts.extend((column.type[offset:start], quote_identifier(field.name), gap))
-            offset = end
-        if offset:
-            parts.append(column.type[offset:])
-            columns.append(column.model_copy(update={"type": "".join(parts)}))
-        else:
-            columns.append(column)
     return to_create_sql(
         definition.model_copy(
-            update={
-                "columns": columns,
-                "settings": {**(definition.settings or {}), "flatten_nested": 1},
-            }
+            update={"settings": {**(definition.settings or {}), "flatten_nested": 1}}
         )
     )
 
@@ -1429,23 +1408,7 @@ def _copied_columns(
             continue
         if not _is_stored(old_column) or not _is_insertable(new_column):
             continue
-        old_fields = _nested_fields(old_column)
-        new_fields = _nested_fields(new_column)
-        # Delimiters inside curly names can hide a field from the whole-column fingerprint.
-        nested_type_changed = old_fields is not None and new_fields is not None and (
-            len(old_fields) != len(new_fields)
-            or any(
-                field.name != next_field.name
-                or column_type_fingerprint(ColumnDefinition(name=field.name, type=field.type))
-                != column_type_fingerprint(
-                    ColumnDefinition(name=next_field.name, type=next_field.type)
-                )
-                for field, next_field in zip(old_fields, new_fields, strict=True)
-            )
-        )
-        if nested_type_changed or (
-            column_type_fingerprint(old_column) != column_type_fingerprint(new_column)
-        ):
+        if column_type_fingerprint(old_column) != column_type_fingerprint(new_column):
             problems.append(
                 f"column {old_column.name} changes type ({render_column_type(old_column)} to "
                 f"{render_column_type(new_column)}). Change column types in a separate migration."
@@ -1570,7 +1533,7 @@ def _column_checks(
     )
     has_nested = "".join(
         f" AND (hasAll(groupArray(name), "
-        f"{literals([f'{name}.{field.name}' for field in fields])}) OR "
+        f"{literals([f'{name}.{field_name}' for field_name, _ in fields])}) OR "
         f"countIf(name = {_string_literal(name)} AND startsWith(type, 'Nested(')) > 0)"
         for name, fields, _ in copied_nested
     )
@@ -1647,14 +1610,7 @@ _TTL_WORD_REGEX: Final = r"\bTTL\b"
 # The name a stored engine_full starts with.
 _ENGINE_NAME_SQL_REGEX: Final = r"^\w+"
 
-def _nested_open(type_: str) -> SQLToken | None:
-    tokens = []
-    for token in iter_sql_tokens(type_):
-        if is_trivia(token) or _is_clickhouse_space(token.text):
-            continue
-        tokens.append(token)
-        if len(tokens) == (4 if tokens[0].text == "“" else 2):
-            break
+def _nested_open(tokens: list[SQLToken]) -> SQLToken | None:
     name, after = _type_name_at(tokens, 0)
     if name != "Nested" or after >= len(tokens):
         return None
@@ -1663,7 +1619,7 @@ def _nested_open(type_: str) -> SQLToken | None:
 
 
 def _is_nested_type(type_: str) -> bool:
-    return _nested_open(type_) is not None
+    return _nested_open(_type_tokens(type_)) is not None
 
 
 def _sets_flatten_nested(definition: TableDefinition) -> bool:
@@ -1705,99 +1661,37 @@ def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:
     fields = _nested_fields(column)
     if fields is None:
         return [(column.name, render_column_type(column))]
-    return [(f"{column.name}.{field.name}", f"Array({field.type})") for field in fields]
+    return [(f"{column.name}.{name}", f"Array({type_})") for name, type_ in fields]
 
 
-@dataclass(frozen=True)
-class _NestedField:
-    name: str
-    type: str
-    name_span: tuple[int, int] | None
-
-
-def _nested_fields(  # noqa: PLR0911, PLR0912, PLR0915
-    column: ColumnDefinition,
-) -> list[_NestedField] | None:
+def _nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
     """The fields of a ``Nested(...)`` column, or None for another type or a
     field chkit cannot read."""
-    type_ = column.type
-    opening = _nested_open(type_)
-    if opening is None:
+    tokens = _type_tokens(column.type)
+    opening = _nested_open(tokens)
+    if opening is None or tokens[-1].kind != "punctuation" or tokens[-1].text != ")":
         return None
-    fields: list[_NestedField] = []
-    offset = opening.end
-    tokens = iter_sql_tokens(type_[offset:])
-    field_start = offset
-    depth = 0
-    name: str | None = None
-    name_end = offset
-    name_span: tuple[int, int] | None = None
-    has_type = False
-
-    while (token := next(tokens, None)) is not None:
-        if not token.terminated:
+    close = tokens[-1]
+    if any(
+        token.kind == "line_comment" or not token.terminated
+        for token in tokenize_sql(column.type[close.end :])
+    ):
+        return None
+    fields: list[tuple[str, str]] = []
+    for field in split_top_level_comma(column.type[opening.end : close.start]):
+        token = next(
+            (
+                t
+                for t in tokenize_sql(field)
+                if not is_trivia(t) and not _is_clickhouse_space(t.text)
+            ),
+            None,
+        )
+        name = identifier_name(token) if token else None
+        if token is None or name is None:
             return None
-        if is_trivia(token) or _is_clickhouse_space(token.text):
-            continue
-        start = offset + token.start
-        end = offset + token.end
-        punctuation = token.text if token.kind == "punctuation" else None
-
-        if depth == 0 and punctuation in (",", ")"):
-            if name_span is not None and not has_type:
-                return None
-            parts = split_top_level_comma(type_[field_start if name is None else name_end : start])
-            if len(parts) > (0 if name is None else 1):
-                return None
-            if name is not None:
-                fields.append(_NestedField(name, parts[0] if parts else "", name_span))
-            if punctuation == ")":
-                for trailing in tokens:
-                    if (
-                        not trailing.terminated
-                        or trailing.kind == "line_comment"
-                        or (not is_trivia(trailing) and not _is_clickhouse_space(trailing.text))
-                    ):
-                        return None
-                return fields or None
-            field_start = end
-            name = None
-            name_span = None
-            has_type = False
-            continue
-
-        # ClickHouse reads no type from a curly single-quoted string right after a curly name.
-        if name_span is not None and not has_type and punctuation == "\u2018":
-            return None
-        if name is not None:
-            has_type = True
-        if punctuation in ("“", "\u2018"):
-            # ClickHouse takes the first closing quote verbatim. Resume after it so
-            # SQL punctuation, comments and quotes inside the span stay literal.
-            close = type_.find("”" if punctuation == "“" else "\u2019", end)
-            if close == -1:
-                return None
-            content = type_[end:close]
-            if name is None:
-                if punctuation == "\u2018" or not content:
-                    return None
-                name = content
-                name_end = close + 1
-                name_span = (start, name_end)
-            elif not re.fullmatch(r"[A-Za-z0-9_ ]+", content):
-                return None
-            offset = close + 1
-            tokens = iter_sql_tokens(type_[offset:])
-        elif name is None:
-            name = identifier_name(token)
-            if name is None:
-                return None
-            name_end = end
-        elif punctuation == "(":
-            depth += 1
-        elif punctuation == ")":
-            depth -= 1
-    return None
+        fields.append((name, js_trim(field[token.end :])))
+    return fields or None
 
 
 def _replicated_path(engine: str) -> str | None:
@@ -1877,7 +1771,41 @@ def _canonical_table(definition: TableDefinition, index_granularity: int) -> Tab
     if not isinstance(canonical, TableDefinition):
         msg = f"Expected a table definition for {definition.database}.{definition.name}."
         raise TypeError(msg)
-    return canonical
+    columns = [
+        column.model_copy(update={"type": _with_plain_quotes(column.type)})
+        if _is_nested_type(column.type)
+        else column
+        for column in canonical.columns
+    ]
+    return canonical.model_copy(update={"columns": columns})
+
+
+def _with_plain_quotes(type_: str) -> str:
+    """A type with its “names” in backticks and its \u2018strings\u2019 in single
+    quotes, the quotes chkit's SQL readers and the migration splitter know.
+
+    ClickHouse reads a curly-quoted text verbatim, without escapes, up to the
+    first closing quote.
+    """
+    out = ""
+    rest = type_
+    while True:
+        opening = next((t for t in iter_sql_tokens(rest) if t.text in ("“", "\u2018")), None)
+        if opening is None:
+            return out + rest
+        is_name = opening.text == "“"
+        close = rest.find("”" if is_name else "\u2019", opening.end)
+        if close == -1:
+            return out + rest
+        text = rest[opening.end : close]
+        out += rest[: opening.start]
+        # A space keeps two quoted parts apart: `x``UInt8` would read as one name.
+        if out.endswith("`"):
+            out += " "
+        out += quote_identifier(text) if is_name else _string_literal(text)
+        rest = rest[close + 1 :]
+        if rest.startswith("`"):
+            out += " "
 
 
 def _without_rename(definition: TableDefinition) -> TableDefinition:
