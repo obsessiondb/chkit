@@ -97,6 +97,7 @@ const CASES: Array<{ name: string; input: string; expected: string }> = [
   { name: 'a bare # before a tab stays a syntax error', input: 'SELECT 1 #\tx', expected: 'SELECT 1 #\nx' },
   { name: 'a bare # before a removed comment stays a syntax error', input: 'SELECT 1 #/* c */x', expected: 'SELECT 1 #\nx' },
   { name: 'a bare # before a no-break space stays a syntax error', input: 'SELECT 1 #\u00a0x', expected: 'SELECT 1 #\nx' },
+  { name: 'a bare # before U+1680 stays a syntax error', input: 'SELECT 1 #\u1680x', expected: 'SELECT 1 #\nx' },
 ]
 
 const RANDOM_ATOMS = [

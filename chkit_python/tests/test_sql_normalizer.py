@@ -80,6 +80,7 @@ CASES: list[tuple[str, str, str]] = [
     ("a bare # before a tab stays a syntax error", "SELECT 1 #\tx", "SELECT 1 #\nx"),
     ("a bare # before a removed comment stays a syntax error", "SELECT 1 #/* c */x", "SELECT 1 #\nx"),
     ("a bare # before a no-break space stays a syntax error", "SELECT 1 #\u00a0x", "SELECT 1 #\nx"),
+    ("a bare # before U+1680 stays a syntax error", "SELECT 1 #\u1680x", "SELECT 1 #\nx"),
 ]
 
 RANDOM_ATOMS = [
