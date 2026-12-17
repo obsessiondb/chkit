@@ -37,8 +37,9 @@ describe('evaluateBackfillCheck', () => {
           `Backfill plans submitted to the ObsessionDB console and never confirmed: 1 (${PLAN_ID}). ` +
           'chkit no longer uses the console, so it cannot tell whether their jobs finished. ' +
           `For a job that finished, set "status": "completed" in its marker under ${join(stateDir, 'submissions')}; ` +
-          'otherwise check the target and run the plan with chkit plugin backfill run --plan-id <id>: ' +
-          "rows the job already wrote are written again unless the table's deduplication drops them, " +
+          'otherwise make sure the job has stopped, check the target and run the plan with chkit plugin backfill run --plan-id <id>: ' +
+          "rows the job already wrote can be written again unless the table's deduplication drops them " +
+          '(a cutover copy skips the keys already copied), ' +
           'and a plan created by submit is not checked against the server it was made for.',
         severity: 'warn',
         metadata: { unconfirmedCount: 1 },
