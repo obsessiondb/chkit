@@ -21,18 +21,9 @@ An argument that starts with `-`, such as `-x` or `--bogus`, is read as a flag, 
 
 No command-specific flags. See [global flags](/cli/overview/#global-flags).
 
-When the [ObsessionDB plugin](/obsessiondb/overview/) is loaded, `chkit query`
-also accepts `--service <name-or-alias>` to route the query to a specific service for
-this invocation (see [Per-command override](/obsessiondb/services/#per-command-override)).
-
 ## Behavior
 
-`chkit query` runs the SQL through whichever executor is active:
-
-- Without any plugin override, it uses the `clickhouse` connection from your config.
-- With the ObsessionDB plugin loaded, it routes the query to the selected service (or to the service named with `--service`).
-
-The command requires an executor — if no `clickhouse` config is present and no plugin supplies one, it exits with an error.
+`chkit query` runs the SQL through the `clickhouse` connection from your config. Without a `clickhouse` block it exits with `clickhouse config is required for query`.
 
 Over the `clickhouse` connection, `chkit query` asks ClickHouse for progress headers every 30 seconds (`send_progress_in_http_headers`, `http_headers_progress_interval_ms`), which keep a long query's connection open through a proxy or load balancer with an idle timeout. A `readonly = 1` user cannot change any setting, so chkit checks the user's `readonly` level once and sends that user no settings. A read-only user (`readonly = 1` or `readonly = 2`) can run `chkit query`.
 
@@ -66,10 +57,10 @@ count()
 (1 row)
 ```
 
-Override the ObsessionDB service for a single query by service name or saved alias:
+Run a single query against another server by changing its environment:
 
 ```sh
-chkit query "SELECT count() FROM users" --service customer-b
+CLICKHOUSE_URL=https://staging.example.com chkit query "SELECT count() FROM users"
 ```
 
 Machine-readable JSON output:
@@ -83,7 +74,7 @@ chkit query "SELECT count() FROM users" --json
 | Code | Meaning |
 |------|---------|
 | 0 | Query executed successfully |
-| 1 | Missing SQL, no executor configured, or query failed |
+| 1 | Missing SQL, no `clickhouse` config, or query failed |
 
 ## JSON output
 

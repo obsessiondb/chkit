@@ -153,17 +153,19 @@ Leave `cluster` unset for single-node servers, ClickHouse Cloud, or ObsessionDB,
 
 ## User profile config
 
-The TypeScript CLI reads a user-profile config at `~/.config/chkit/config.ts` (honoring `XDG_CONFIG_HOME`). When that file is missing but ObsessionDB credentials are present (`~/.config/chkit/credentials.json`, written by `chkit obsessiondb login`), chkit synthesizes a profile that registers only the ObsessionDB plugin.
+The TypeScript CLI reads a user-profile config at `~/.config/chkit/config.ts` (honoring `XDG_CONFIG_HOME`).
 
-Project-scoped commands (`generate`, `migrate`, `status`, `drift`, `check`, `snapshot`, `codegen`, `pull`) always require a project config in the working directory. The other commands, [`chkit query`](/cli/query/), `chkit plugin` and `chkit obsessiondb`, fall back to the profile when no project config is found, so ad-hoc queries run from any directory, including right after `chkit obsessiondb login` without a local config file at all. `chkit obsessiondb` and `chkit plugin obsessiondb` load the ObsessionDB plugin even without credentials, so `chkit obsessiondb login` itself runs from any directory. A profile file whose `plugins` leaves out `obsessiondb()` turns the plugin off: `chkit obsessiondb <command>` then fails with exit code 1 and _"ObsessionDB plugin is not configured. Add it to config.plugins first."_ (code `plugin_not_configured` under `--json`), and `chkit obsessiondb --help` still prints the help.
+Project-scoped commands (`generate`, `migrate`, `status`, `drift`, `check`, `snapshot`, `codegen`, `pull`) always require a project config in the working directory. The other commands, [`chkit query`](/cli/query/) and `chkit plugin`, fall back to the profile when no project config is found, so a profile with a `clickhouse` block runs ad-hoc queries from any directory.
 
-When a project config is found, chkit layers the profile under it for every command. Project values win, and the profile's plugins are added unless the project registers a plugin with the same name. On a logged-in machine the ObsessionDB plugin is therefore loaded even when `clickhouse.config.ts` does not register it.
+When a project config is found, chkit layers the profile under it for every command. Project values win, and the profile's plugins are added unless the project registers a plugin with the same name.
 
 :::caution
-A machine without a profile, such as a CI runner, does not load the ObsessionDB plugin unless the project config registers `obsessiondb()`. Its checks (Distributed tables, [submitted backfill jobs](/obsessiondb/backfills/#submitted-jobs-in-chkit-check)), its `Shared` engine rewrite and its service executor then do not run. Register `obsessiondb()` in the project config to get the same behavior everywhere.
+A machine without a profile, such as a CI runner, loads only the plugins the project config registers. Register every plugin the project needs, such as `obsessiondb()`, in the project config to get the same behavior everywhere.
 :::
 
-The Python CLI reads its profile from `~/.config/chkit/config.py` (honoring `XDG_CONFIG_HOME`), a module that exports `config` like `clickhouse.config.py` and may leave out `schema`. When that file is missing but ObsessionDB credentials are present, it synthesizes the same ObsessionDB-only profile. The project-config requirement, the fallback to the profile and the layering rules are the same as in the TypeScript CLI, so on a logged-in machine the ObsessionDB plugin is loaded even when `clickhouse.config.py` does not register it.
+A `credentials.json` or `obsessiondb.json` that `chkit obsessiondb login` left in that directory is not a profile: chkit ignores it and prints a [warning](/obsessiondb/getting-started/#saved-login-and-service-selection).
+
+The Python CLI reads its profile from `~/.config/chkit/config.py` (honoring `XDG_CONFIG_HOME`), a module that exports `config` like `clickhouse.config.py` and may leave out `schema`. The project-config requirement, the fallback to the profile and the layering rules are the same as in the TypeScript CLI.
 
 ## Related pages
 

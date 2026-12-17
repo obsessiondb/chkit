@@ -35,7 +35,7 @@ bun create chkit@latest my-app --example hello
 
 | Name | Description |
 | --- | --- |
-| `hello` | Preselected. Two small tables (`users`, `events`) and one migration. No dataset load. Claim a free ObsessionDB instance from the scaffold prompt, or set `CLICKHOUSE_URL`. |
+| `hello` | Preselected. Two small tables (`users`, `events`) and one migration. No dataset load. Set `CLICKHOUSE_URL`, `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` for ObsessionDB or ClickHouse. |
 | `clickbench` | Full ClickBench schema and dataset load against ObsessionDB or ClickHouse. |
 
 See [Getting started](https://chkit.obsessiondb.com/getting-started/).

@@ -53,7 +53,7 @@ export default defineConfig({
 })
 ```
 
-Set the connection variables for the intended target. Keep the existing entry, schema paths, and plugins when adapting an existing project. Ingestion requires a direct connection; workbench-only authentication does not provide an ingestion destination.
+Set the connection variables for the intended target. Keep the existing entry, schema paths, and plugins when adapting an existing project. Ingestion requires a direct connection through the `clickhouse` block.
 
 The copied `config.ts` separately controls the database of the Attio tables and views. Set its `database` to the intended destination too; changing `CLICKHOUSE_DB` alone does not rename those schema objects.
 

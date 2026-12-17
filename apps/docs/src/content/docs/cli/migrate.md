@@ -69,7 +69,7 @@ Each destructive operation includes a warning code, reason, impact description, 
 
 ### Query settings
 
-`--setting <name=value>` sends a ClickHouse query setting with each statement of the migrations this run applies, through the HTTP request or, with an ObsessionDB service selected, the console API. It applies to this run only, and the migration files stay unchanged, so their checksums do too. The flag is optional and has no config equivalent: without it, chkit sends no settings.
+`--setting <name=value>` sends a ClickHouse query setting with each statement of the migrations this run applies, through the HTTP request. It applies to this run only, and the migration files stay unchanged, so their checksums do too. The flag is optional and has no config equivalent: without it, chkit sends no settings.
 
 The main use is a `DROP TABLE` that the server refuses because the table is larger than `max_table_size_to_drop` (50 GB by default). On a managed service there is no shell access to create the `force_drop_table` flag file, so lift the limit for the run:
 
@@ -273,7 +273,7 @@ The replace gives the table a new UUID. A statement that already resolved the ol
 
 What recovery requires:
 
-- A declared cluster covering every server that can receive migration writes. Native connections use `clickhouse.cluster`; the ObsessionDB console transport uses `default`. chkit verifies stable server UUIDs and the SQL user across that cluster; an unavailable replica or a changed identity stops recovery.
+- A declared cluster covering every server that can receive migration writes. Set it in `clickhouse.cluster`. chkit verifies stable server UUIDs and the SQL user across that cluster; an unavailable replica or a changed identity stops recovery.
 - A `SharedMergeTree` target (ObsessionDB or ClickHouse Cloud), or a plain `MergeTree` target on one declared server, in an `Atomic` or `Shared` database, with no materialized views reading from it. `CREATE TABLE` and `DROP TABLE` on each target, directly or through a role.
 - `VALUES`, literal or `numbers`/`numbers_mt` expressions, or a simple `INSERT SELECT` from one named `MergeTree`, `ReplicatedMergeTree` or `SharedMergeTree` source table. The source must stay frozen. Each statement needs its own target, no source may be another statement's target, and the journal can be neither.
 - Per-query settings limited to `max_threads`, `max_insert_threads`, `max_block_size`, `max_insert_block_size`, `min_insert_block_size_rows`, `min_insert_block_size_bytes` and `async_insert=0`.

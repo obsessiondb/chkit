@@ -72,7 +72,7 @@ Read before you ask anything, then put every question of this phase in one messa
 3. **Python project (`chkit-py`):** the Tinybird plugin is TypeScript only. Tell the user and offer the dedicated TypeScript folder from Phase 1 just for the import, or stop.
 4. Remove the scaffolded `src/db/schema/example.ts` with the user's agreement, so the first migration holds only Tinybird objects.
 5. In a new folder, add a `.gitignore` with `node_modules/` and `.env` unless the repository's ignore rules already cover them there.
-6. If every chkit command prints `obsessiondb: authenticated but no service selected`, the ObsessionDB plugin found a login on this machine. It is harmless when the target is not ObsessionDB; say so once if the user asks.
+6. If every chkit command prints `Warning: the ObsessionDB console is gone`, chkit found a login that an older release saved on this machine. It is harmless: chkit ignores it. Deleting the files the warning names removes it; say so once if the user asks.
 
 ## Phase 3: Decide and configure
 

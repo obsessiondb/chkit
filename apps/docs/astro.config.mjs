@@ -21,6 +21,8 @@ export default defineConfig({
 		'/ingestion/cli': '/sync/cli/',
 		'/cli/ingest': '/cli/sync/',
 		'/plugins/ingest': '/plugins/sync/',
+		'/obsessiondb/services': '/obsessiondb/getting-started/',
+		'/obsessiondb/backfills': '/plugins/backfill/',
 	},
 	integrations: [
 		starlight({
