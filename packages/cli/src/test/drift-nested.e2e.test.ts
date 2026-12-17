@@ -18,6 +18,8 @@ import {
 } from './e2e-testkit.js'
 import { createFixture } from './drift-fixture.js'
 
+const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
+
 interface DriftPayload {
   drifted: boolean
   tableDrift: Array<{ table: string; reasonCodes: string[]; missingColumns: string[]; extraColumns: string[]; changedColumns: string[] }>
@@ -94,12 +96,16 @@ export default schema(
       await alter(`ALTER TABLE ${flatObject} MODIFY COLUMN \`n.x\` Array(UInt64)`, 'alter_table_modify_column', `table:${database}.${flat}:column:n.x`)
       await alter(`ALTER TABLE ${flatObject} DROP COLUMN \`n.y\``, 'alter_table_drop_column', `table:${database}.${flat}:column:n.y`)
       await alter(`ALTER TABLE ${flatObject} ADD COLUMN \`n.w\` Array(String)`, 'alter_table_add_column', `table:${database}.${flat}:column:n.w`)
-      await alter(`ALTER TABLE ${wholeObject} MODIFY COLUMN n Nested(x UInt64, y String)`, 'alter_table_modify_column', `table:${database}.${whole}:column:n`)
+      // ObsessionDB splits the whole column into its leaves on this ALTER (#930),
+      // so there the table stays as declared and must not drift.
+      if (!onObsessionDB) {
+        await alter(`ALTER TABLE ${wholeObject} MODIFY COLUMN n Nested(x UInt64, y String)`, 'alter_table_modify_column', `table:${database}.${whole}:column:n`)
+      }
       await waitForRows<{ table: string; name: string; type: string }>(executor,
         `SELECT table, name, type FROM system.columns WHERE database = '${database}' AND table IN ('${flat}', '${whole}')`,
         (rows) => rows.some((row) => row.name === 'n.w') && !rows.some((row) => row.name === 'n.y') &&
           rows.some((row) => row.name === 'n.x' && row.type === 'Array(UInt64)') &&
-          rows.some((row) => row.table === whole && row.type === 'Nested(x UInt64, y String)'),
+          (onObsessionDB || rows.some((row) => row.table === whole && row.type === 'Nested(x UInt64, y String)')),
         'Nested changes'
       )
       const changed = drift()
@@ -112,13 +118,13 @@ export default schema(
           extraColumns: ['n.w'],
           changedColumns: ['n.x'],
         }),
-        expect.objectContaining({
+        ...(onObsessionDB ? [] : [expect.objectContaining({
           table: `${database}.${whole}`,
           reasonCodes: ['changed_column'],
           missingColumns: [],
           extraColumns: [],
           changedColumns: ['n'],
-        }),
+        })]),
       ])
       const strict = check()
       expect(strict.exitCode).toBe(1)
