@@ -28,10 +28,7 @@ from chkit.cli.commands.generate_rename_mappings import (
 )
 from chkit.cli.commands.pull import _dictionary_password_warnings
 from chkit.cli.commands.pull_render import render_schema_file
-from chkit.cli.safety_markers import (
-    collect_destructive_operation_markers,
-    collect_unmarked_destructive_statements,
-)
+from chkit.cli.safety_markers import collect_destructive_operations
 from chkit.clickhouse.create_dictionary_parser import (
     ParsedDictionaryAttribute,
     parse_dictionary_attributes_from_create_dictionary_query,
@@ -493,7 +490,7 @@ RANGE(MIN start_date MAX end_date)"""
 
 def test_synthesizes_danger_marker_for_handwritten_drop_dictionary() -> None:
     sql = "DROP DICTIONARY default.users_dict;"
-    markers = collect_unmarked_destructive_statements("20260101_handwritten.sql", sql)
+    markers = collect_destructive_operations("20260101_handwritten.sql", sql)
     assert len(markers) == 1
     marker = markers[0]
     assert marker.type == "drop_dictionary"
@@ -510,7 +507,7 @@ def test_planner_emitted_drop_dictionary_gets_dependency_break_warning() -> None
             "DROP DICTIONARY IF EXISTS default.users_dict;",
         ]
     )
-    markers = collect_destructive_operation_markers("20260101_drop_dict.sql", sql)
+    markers = collect_destructive_operations("20260101_drop_dict.sql", sql)
     assert len(markers) == 1
     assert markers[0].type == "drop_dictionary"
     assert markers[0].warning_code == "drop_dictionary_dependency_break"
