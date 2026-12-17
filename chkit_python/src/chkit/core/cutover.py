@@ -1457,7 +1457,7 @@ _SETTING_DEPENDENT_TYPES: Final = frozenset({"json", "object", "dynamic", "varia
 
 # Aggregate functions, with their combinators, whose state is a hash table.
 _HASH_TABLE_STATE: Final = re.compile(
-    r"^(?:uniq|groupUniqArray|topK|approx_top|entropy"
+    r"^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy"
     r"|quantiles?(?:Exact|Interpolated)Weighted|quantiles?PrometheusHistogram)|Map|Distinct"
 )
 
@@ -1486,10 +1486,7 @@ def _verify_hash_element(leaf: tuple[str, str]) -> str:
             types.append(name)
     if any(name.lower() in _SETTING_DEPENDENT_TYPES for name in types):
         return column
-    # `UInt8 NULL` is another spelling of Nullable(UInt8).
-    if not any(
-        name in ("Nullable", "AggregateFunction") or name.upper() == "NULL" for name in types
-    ):
+    if not any(name in ("Nullable", "AggregateFunction") for name in types):
         return column
     row_bytes = f"formatRow('RowBinary', {column})"
     if _is_hash_table_state(tokens):

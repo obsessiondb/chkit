@@ -594,7 +594,8 @@ describe('planCutover', () => {
       { name: 'counts', type: 'AggregateFunction(1, `sumMap`, Map(String, UInt64))' },
       { name: 'upper', type: 'AggregateFunction(SUM, UInt64)' },
       { name: 'nested_state', type: 'Tuple(String, AggregateFunction(uniq, UInt64))' },
-      { name: 'modifier', type: 'UInt8 NULL' },
+      { name: 'up_to', type: 'AggregateFunction(uniqUpTo(2), UInt16)' },
+      { name: 'json_modifier', type: 'JSON NOT NULL' },
     ]
     const unordered = (column: string) => `toTypeName(${column}), arraySum(x -> cityHash64(x), splitByString('', formatRow('RowBinary', ${column})))`
     const oldDef = events({ columns: mixed })
@@ -605,7 +606,7 @@ describe('planCutover', () => {
       "toTypeName(`label`), formatRow('RowBinary', `label`), toTypeName(`state`), formatRow('RowBinary', `state`), `j`, `named`, `mixed`, " +
       "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, " +
       "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, toTypeName(`total`), formatRow('RowBinary', `total`), " +
-      `${unordered('`users`')}, ${unordered('`counts`')}, ${['`upper`', '`nested_state`', '`modifier`'].map((column) => `toTypeName(${column}), formatRow('RowBinary', ${column})`).join(', ')}))`
+      `${unordered('`users`')}, ${unordered('`counts`')}, ${['`upper`', '`nested_state`', '`up_to`'].map((column) => `toTypeName(${column}), formatRow('RowBinary', ${column})`).join(', ')}, \`json_modifier\`))`
     expect(verify).toContain(`toUInt8(1) AS src, ${hash} AS h FROM app.${cutover.names.snapshot} UNION ALL`)
     expect(verify).toContain(`toUInt8(0) AS src, ${hash} AS h FROM app.${cutover.names.shadow})`)
   })

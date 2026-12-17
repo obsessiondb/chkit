@@ -1009,7 +1009,7 @@ function isNullableType(type: string): boolean {
 const SETTING_DEPENDENT_TYPES = new Set(['json', 'object', 'dynamic', 'variant'])
 
 /** Aggregate functions, with their combinators, whose state is a hash table. */
-const HASH_TABLE_STATE = /^(?:uniq|groupUniqArray|topK|approx_top|entropy|quantiles?(?:Exact|Interpolated)Weighted|quantiles?PrometheusHistogram)|Map|Distinct/
+const HASH_TABLE_STATE = /^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|quantiles?(?:Exact|Interpolated)Weighted|quantiles?PrometheusHistogram)|Map|Distinct/
 
 /**
  * How the verify hashes a column. The tuple hash throws on NULL before
@@ -1034,8 +1034,7 @@ function verifyHashElement(leaf: { name: string; type: string }): string {
     return name !== undefined && (after === undefined || ['(', ')', ','].includes(after)) ? [name] : []
   })
   if (types.some((name) => SETTING_DEPENDENT_TYPES.has(name.toLowerCase()))) return column
-  // `UInt8 NULL` is another spelling of Nullable(UInt8).
-  if (!types.some((name) => name === 'Nullable' || name === 'AggregateFunction' || name.toUpperCase() === 'NULL')) return column
+  if (!types.some((name) => name === 'Nullable' || name === 'AggregateFunction')) return column
   const bytes = `formatRow('RowBinary', ${column})`
   return `toTypeName(${column}), ${isHashTableState(tokens) ? `arraySum(x -> cityHash64(x), splitByString('', ${bytes}))` : bytes}`
 }
