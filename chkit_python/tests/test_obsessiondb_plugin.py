@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from chkit import ColumnDefinition, table
+from chkit import ColumnDefinition, __version__, table
 from chkit.cli.plugin_runtime import load_plugin_runtime
 from chkit.cli.table_scope import TableScope
 from chkit.core.model import (
@@ -27,7 +27,9 @@ from chkit_plugin_obsessiondb import (
 
 def test_obsessiondb_returns_valid_plugin() -> None:
     plugin = obsessiondb()
-    assert plugin.manifest == ChxPluginManifest(name="obsessiondb", api_version=1)
+    assert plugin.manifest == ChxPluginManifest(
+        name="obsessiondb", api_version=1, version=__version__
+    )
     assert plugin.hooks is not None
     assert hasattr(plugin.hooks, "on_schema_loaded")
 

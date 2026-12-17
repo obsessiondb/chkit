@@ -166,6 +166,12 @@ onboarding. SQL runs through the ``clickhouse`` block of the config. A leftover
 (``chkit.cli.console_leftovers``). The backfill plugin's commands accept the
 deprecated ``--local``, which prints a notice and changes nothing.
 
+TS only: ``chkit`` refuses to load an ``@chkit/plugin-obsessiondb`` whose
+``manifest.version`` is not its own version, so a console-era plugin never runs
+beside it. chkit-py ships the plugin in the same wheel, so the two are always
+one version and there is nothing to check; the manifest carries
+``chkit.__version__`` so ``chkit plugin`` lists a version in both.
+
 ---
 
 ## chkit_plugin_codegen — Pydantic model generator

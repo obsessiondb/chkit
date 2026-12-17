@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from chkit import __version__
 from chkit.cli.shared_engine_flags import (
     FORCE_SHARED_ENGINES_HELP,
     NO_SHARED_ENGINES_HELP,
@@ -128,7 +129,7 @@ def create_obsessiondb_plugin(
 ) -> ChxPlugin:
     """Return a ``ChxPlugin`` for inclusion in ``config.plugins``."""
     return ChxPlugin(
-        manifest=ChxPluginManifest(name="obsessiondb", api_version=1),
+        manifest=ChxPluginManifest(name="obsessiondb", api_version=1, version=__version__),
         hooks=_ObsessionDBHooks(),
         extend_commands=[
             # Mirror of the TS shared-engine override flags. Only `generate` and

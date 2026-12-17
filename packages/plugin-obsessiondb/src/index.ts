@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
 import {
@@ -10,10 +11,14 @@ import {
 } from '@chkit/core'
 import { loadSchemaDefinitions } from '@chkit/core/schema-loader'
 
+const PLUGIN_VERSION = (
+	createRequire(import.meta.url)('../package.json') as { version: string }
+).version
+
 export type ObsessionDBPluginOptions = Record<string, never>
 
 interface ObsessionDBPlugin {
-	manifest: { name: 'obsessiondb'; apiVersion: 1 }
+	manifest: { name: 'obsessiondb'; apiVersion: 1; version: string }
 	extendCommands: Array<{
 		command: string[]
 		flags: Array<{
@@ -224,7 +229,7 @@ function createObsessionDBPlugin(
 	_options: ObsessionDBPluginOptions,
 ): ObsessionDBPlugin {
 	return {
-		manifest: { name: 'obsessiondb', apiVersion: 1 },
+		manifest: { name: 'obsessiondb', apiVersion: 1, version: PLUGIN_VERSION },
 		extendCommands: [
 			{
 				// Only `generate` and `snapshot rebuild` run the onSchemaLoaded hooks,

@@ -24,6 +24,8 @@ ObsessionDB uses `Shared` engine variants (e.g. `SharedReplacingMergeTree`, `Sha
 bun add -d @chkit/plugin-obsessiondb
 ```
 
+Keep it on the same version as `chkit` and update the two together: chkit refuses to load the plugin on any other version.
+
 ## Usage
 
 Register the plugin in your config:
