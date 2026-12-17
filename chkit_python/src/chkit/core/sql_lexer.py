@@ -111,13 +111,18 @@ def tokenize_sql(sql: str) -> list[SQLToken]:
     return tokens
 
 
-def iter_sql_tokens(sql: str) -> Iterator[SQLToken]:
-    """The tokens of `tokenize_sql`, one at a time, for a caller that keeps few of them."""
+def iter_sql_tokens(sql: str, *, unicode_quotes: bool = True) -> Iterator[SQLToken]:
+    """The tokens of `tokenize_sql`, one at a time, for a caller that keeps few of them.
+
+    Without ``unicode_quotes``, \u2018 and “ are punctuation, as the splitter's scanner reads them.
+    """
     heredoc_end = _heredoc_reader(sql)
     previous: SQLToken | None = None
     i = 0
     while i < len(sql):
-        kind, end, terminated = _read_token(sql, i, previous, heredoc_end)
+        kind, end, terminated = _read_token(
+            sql, i, previous, heredoc_end, unicode_quotes=unicode_quotes
+        )
         token = SQLToken(kind=kind, text=sql[i:end], start=i, end=end, terminated=terminated)
         yield token
         if not is_trivia(token):
@@ -257,7 +262,12 @@ _HeredocReader: TypeAlias = Callable[[int], int | None]
 
 
 def _read_token(  # noqa: PLR0911
-    sql: str, i: int, previous: SQLToken | None, read_heredoc: _HeredocReader
+    sql: str,
+    i: int,
+    previous: SQLToken | None,
+    read_heredoc: _HeredocReader,
+    *,
+    unicode_quotes: bool = True,
 ) -> _TokenEnd:
     # ``previous`` is the last token that is not trivia; ClickHouse uses it to
     # tell a qualifier dot from the start of a number.
@@ -280,7 +290,7 @@ def _read_token(  # noqa: PLR0911
     if char in ("`", '"'):
         end, terminated = _read_quoted(sql, i, char)
         return ("quoted_identifier", end, terminated)
-    closing_quote = UNICODE_CLOSING_QUOTE.get(char)
+    closing_quote = UNICODE_CLOSING_QUOTE.get(char) if unicode_quotes else None
     if closing_quote is not None:
         close = sql.find(closing_quote, i + 1)
         return (

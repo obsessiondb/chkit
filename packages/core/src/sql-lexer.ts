@@ -86,13 +86,16 @@ export function tokenizeSQL(sql: string): SQLToken[] {
   return tokens
 }
 
-/** The tokens of `tokenizeSQL`, one at a time, for a caller that keeps few of them. */
-export function* sqlTokens(sql: string): Generator<SQLToken> {
+/**
+ * The tokens of `tokenizeSQL`, one at a time, for a caller that keeps few of them.
+ * Without `unicodeQuotes`, ‘ and “ are punctuation, as the splitter's scanner reads them.
+ */
+export function* sqlTokens(sql: string, unicodeQuotes = true): Generator<SQLToken> {
   const heredocEnd = heredocReader(sql)
   let previous: SQLToken | undefined
   let i = 0
   while (i < sql.length) {
-    const { kind, end, terminated } = readToken(sql, i, previous, heredocEnd)
+    const { kind, end, terminated } = readToken(sql, i, previous, heredocEnd, unicodeQuotes)
     const token: SQLToken = { kind, text: sql.slice(i, end), start: i, end, terminated }
     yield token
     if (!isTrivia(token)) previous = token
@@ -172,7 +175,13 @@ export function unescapeQuoted(body: string, quote = '`'): string {
 
 // `previous` is the last token that is not trivia; ClickHouse uses it to tell
 // a qualifier dot from the start of a number.
-function readToken(sql: string, i: number, previous: SQLToken | undefined, readHeredoc: HeredocReader): TokenEnd {
+function readToken(
+  sql: string,
+  i: number,
+  previous: SQLToken | undefined,
+  readHeredoc: HeredocReader,
+  unicodeQuotes = true,
+): TokenEnd {
   const char = sql[i] ?? ''
   const next = sql[i + 1] ?? ''
   if (WHITESPACE.test(char)) return complete('whitespace', skipWhile(sql, i, WHITESPACE))
@@ -187,7 +196,7 @@ function readToken(sql: string, i: number, previous: SQLToken | undefined, readH
   if (char === '/' && next === '*') return readBlockComment(sql, i)
   if (char === "'") return { kind: 'string', ...readQuoted(sql, i, "'") }
   if (char === '`' || char === '"') return { kind: 'quoted_identifier', ...readQuoted(sql, i, char) }
-  const closingQuote = UNICODE_CLOSING_QUOTE[char]
+  const closingQuote = unicodeQuotes ? UNICODE_CLOSING_QUOTE[char] : undefined
   if (closingQuote !== undefined) {
     const kind = char === '‘' ? 'string' : 'quoted_identifier'
     const close = sql.indexOf(closingQuote, i + 1)

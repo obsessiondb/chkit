@@ -1,7 +1,7 @@
-import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL, UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
+import { isTrivia, sqlTokens, tokenizeSQL, type SQLToken, WHITESPACE } from './sql-lexer.js'
 
 interface SplitOptions {
-  /** Read `//`, `# ` and `#!` comments (#562) and ‘…’ and “…” quotes (#937) as ClickHouse does. */
+  /** Read `//`, `# ` and `#!` comments as ClickHouse does (#562). */
   lineComments: boolean
 }
 
@@ -154,20 +154,19 @@ function extract(
   }
 
   const statements = split(stripped, options)
-  // A statement made only of comments and whitespace is not executable: ClickHouse
+  // A statement made only of comments or spaces is not executable: ClickHouse
   // rejects it as "Empty query" (for example a block comment after the last statement).
   const executable = statements.filter((piece) => hasExecutableContent(piece.text))
   if (executable.length === statements.length) return { statements, comments, stripped }
   // Before #562 the splitter cut a `#` or `//` comment that holds a `;` in two;
   // keeping the comment-only piece made ClickHouse reject the file instead of
   // running the commented-out text after the `;`.
-  if (!options.lineComments && tokenizeSQL(stripped).some(isLineCommentWithSemicolon)) return { statements, comments, stripped }
+  if (!options.lineComments && [...sqlTokens(stripped, false)].some(isLineCommentWithSemicolon)) return { statements, comments, stripped }
   return { statements: executable, comments, stripped }
 }
 
 // The end of the string, quoted identifier, block comment, heredoc or, when
-// the options read them, ‘…’ or “…” quote or `//`, `# ` or `#!` comment that
-// starts at `i`.
+// the options read them, `//`, `# ` or `#!` comment that starts at `i`.
 function regionEnd(
   sql: string,
   i: number,
@@ -176,7 +175,7 @@ function regionEnd(
 ): number | undefined {
   const end = quotedEnd(sql, i, lexedEnd)
   if (end !== undefined || !options.lineComments) return end
-  return (sql[i] ?? '') in UNICODE_CLOSING_QUOTE ? lexedEnd(i) : lineCommentEnd(sql, i)
+  return lineCommentEnd(sql, i)
 }
 
 // ClickHouse reads `//`, `# ` and `#!` as a comment up to the next `\n`, which
@@ -189,15 +188,15 @@ function lineCommentEnd(sql: string, i: number): number | undefined {
   return newline === -1 ? sql.length : newline
 }
 
-// Where the ClickHouse lexer reads a heredoc, a block comment (they nest), a
-// backtick-quoted name (with backslash escapes) or a ‘…’ or “…” quote, the offset
-// of its first character maps to its end. The scanner takes these ends only where it is at
+// Where the ClickHouse lexer reads a heredoc, a block comment (they nest) or a
+// backtick-quoted name (with backslash escapes), the offset of its first
+// character maps to its end. The scanner takes these ends only where it is at
 // such a token itself. The legacy split does not know `//` and `#` comments, so
 // inside one it keeps its own reading and statements end where they did before
 // #562. The input is lexed once, only as far as an offset the scanner asks about, and
 // only when a token there could end elsewhere than the scanner reads it.
 function lexedEndAt(sql: string): (i: number) => number | undefined {
-  const tokens = sqlTokens(sql)
+  const tokens = sqlTokens(sql, false)
   const ends = new Map<number, number>()
   let lexedTo = 0
   return (i) => {
@@ -205,12 +204,11 @@ function lexedEndAt(sql: string): (i: number) => number | undefined {
       const next = tokens.next()
       if (next.done) break
       const token = next.value
-      const first = token.text[0] ?? ''
+      const first = token.text[0]
       if (
         token.kind === 'block_comment' ||
         (token.kind === 'string' && first === '$') ||
-        (token.kind === 'quoted_identifier' && first === '`') ||
-        first in UNICODE_CLOSING_QUOTE
+        (token.kind === 'quoted_identifier' && first === '`')
       ) {
         ends.set(token.start, token.end)
       }

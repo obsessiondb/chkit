@@ -1811,7 +1811,7 @@ def _canonical_table(definition: TableDefinition, index_granularity: int) -> Tab
 
 def _with_plain_quotes(type_: str) -> str:
     """A type with its “names” in backticks and its \u2018strings\u2019 in single
-    quotes, the quotes all of chkit's SQL readers know.
+    quotes, the quotes all of chkit's SQL readers and the migration splitter know.
     """
     out = ""
     for token in iter_sql_tokens(type_):

@@ -1193,7 +1193,7 @@ function canonicalTable(def: TableDefinition, indexGranularity: number): TableDe
 
 /**
  * A type with its “names” in backticks and its ‘strings’ in single quotes, the
- * quotes all of chkit's SQL readers know.
+ * quotes all of chkit's SQL readers and the migration splitter know.
  */
 function withPlainQuotes(type: string): string {
   let out = ''

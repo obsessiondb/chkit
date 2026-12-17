@@ -316,14 +316,12 @@
       ]
     },
     {
-      "name": "a Unicode-quoted string or name keeps its -- and ;",
-      "sql": "SELECT ‘a--b; it's’, “c;--d”; SELECT 2",
+      "name": "an unmatched Unicode quote in inline data does not reach the next statements",
+      "sql": "INSERT INTO t FORMAT LineAsString\nThat “;\nSELECT $$a--b;\nc$$; SELECT 3",
       "statements": [
-        "SELECT ‘a--b; it's’, “c;--d”;",
-        "SELECT 2;"
-      ],
-      "legacyStatements": [
-        "SELECT ‘a;"
+        "INSERT INTO t FORMAT LineAsString\nThat “;",
+        "SELECT $$a--b;\nc$$;",
+        "SELECT 3;"
       ]
     }
   ]

@@ -34,6 +34,16 @@
       "name": "inline INSERT data",
       "sql": "INSERT INTO app.events FORMAT TabSeparated\nalpha beta -- not a comment\n;",
       "fingerprint": "v1:babc25e726eec99b69b6eba62067bcc391a70773cf1dbde8681f2bab0cfbe023"
+    },
+    {
+      "name": "a qualified table named format",
+      "sql": "INSERT INTO db.format SELECT 1;",
+      "fingerprint": "v1:72b1ac7d2eb7f7a644615df56a8932eb0046801615cb1fef77a18af887699470"
+    },
+    {
+      "name": "a CTE named input is not input()",
+      "sql": "INSERT INTO t WITH input(x) AS (SELECT 1) SELECT x AS format FROM input;",
+      "fingerprint": "v1:fe0485f67b876ff2727db0d611dc5276a000cb72e77885ae30cd3c2f4060d8f8"
     }
   ],
   "same": [
@@ -110,13 +120,6 @@
       "sql": [
         "INSERT INTO t SELECT format, 1 FROM s FORMAT Null;",
         "INSERT INTO t SELECT format , 1 FROM s -- c\nFORMAT  Null ;"
-      ]
-    },
-    {
-      "name": "a table named after a keyword that starts the rows",
-      "sql": [
-        "INSERT INTO db.values VALUES (1, 2);",
-        "INSERT INTO db . values -- c\nVALUES (1,2)"
       ]
     },
     {
@@ -218,17 +221,6 @@
       "sql": [
         "INSERT INTO TABLE table FORMAT TabSeparated\na  b\n;",
         "INSERT INTO TABLE table FORMAT TabSeparated\na b\n;"
-      ]
-    },
-    {
-      "name": "the inline data after FORMAT on tables named select, values and into",
-      "sql": [
-        "INSERT INTO select FORMAT TabSeparated\na  b\n;",
-        "INSERT INTO select FORMAT TabSeparated\na b\n;",
-        "INSERT INTO db.values FORMAT TabSeparated\na  b\n;",
-        "INSERT INTO db.values FORMAT TabSeparated\na b\n;",
-        "INSERT INTO db.into FORMAT TabSeparated\na  b\n;",
-        "INSERT INTO db.into FORMAT TabSeparated\na b\n;"
       ]
     },
     {

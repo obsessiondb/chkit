@@ -43,54 +43,53 @@ def statement_fingerprint(statement: str) -> str:
     return f"v1:{digest.hexdigest()}"
 
 
+_ROWS_START = frozenset({"SELECT", "WITH", "VALUES"})
+
+
 def _inline_data_start(tokens: Sequence[SQLToken]) -> int | None:
     """Where the inline data of ``INSERT … FORMAT <name>`` starts.
 
-    Right after the format name. The clause is a ``FORMAT`` outside parentheses
-    and after the table name, followed by a name. ``VALUES`` starts the rows
-    another way, and so does a ``SELECT`` or ``WITH``, unless it reads the
-    inline data with ``input()``. None for any other statement. A misreading
-    only makes the fingerprint stricter.
+    Right after the format name. The clause is a ``FORMAT`` outside
+    parentheses, followed by a name, that is neither the table name nor after
+    the ``SELECT``, ``WITH`` or ``VALUES`` that starts the rows another way. A
+    ``SELECT`` from ``input()`` reads the inline data, so there the clause comes
+    after it. None for any other statement. A misreading only makes the
+    fingerprint stricter.
     """
-    words = [token.text.upper() for token in tokens]
-    if words[:1] != ["INSERT"]:
+
+    def word_at(index: int) -> str | None:
+        return tokens[index].text.upper() if 0 <= index < len(tokens) else None
+
+    if word_at(0) != "INSERT":
         return None
-    # `INTO`, an optional `TABLE` and the table name, where any word is a name.
-    name_end = 2 if words[1:2] == ["INTO"] else 0
-    if words[name_end : name_end + 1] == ["TABLE"]:
-        name_end += 1
-    while words[name_end + 1 : name_end + 2] == ["."]:
-        name_end += 2
+    reads_input = any(
+        identifier_name(token) == "input"
+        and word_at(index - 1) in ("FROM", "JOIN")
+        and word_at(index + 1) == "("
+        for index, token in enumerate(tokens)
+    )
     depth = 0
-    selects = False
-    reads_input = False
     for index, token in enumerate(tokens):
         if token.text == "(":
             depth += 1
         elif token.text == ")":
             depth -= 1
-        if index <= name_end:
-            continue
-        following = tokens[index + 1] if index + 1 < len(tokens) else None
-        if (
-            selects
-            and identifier_name(token) == "input"
-            and following is not None
-            and following.text == "("
-        ):
-            reads_input = True
         if depth != 0 or token.kind != "identifier":
             continue
-        word = words[index]
-        if word in ("SELECT", "WITH"):
-            selects = True
-        if word == "VALUES" and not selects:
+        word = token.text.upper()
+        if word in _ROWS_START and not reads_input:
             return None
+        previous = word_at(index - 1)
+        # After ``INTO``, ``TABLE`` is the keyword; anywhere else it is the table's name.
+        is_table_name = previous == "INTO" or (
+            previous == "TABLE" and word_at(index - 2) == "INTO"
+        )
+        name = tokens[index + 1] if index + 1 < len(tokens) else None
         if (
             word == "FORMAT"
-            and (not selects or reads_input)
-            and following is not None
-            and following.kind == "identifier"
+            and not is_table_name
+            and name is not None
+            and name.kind == "identifier"
         ):
-            return following.end
+            return name.end
     return None
