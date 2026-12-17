@@ -64,6 +64,7 @@ from chkit.core.model import (
 from chkit.core.on_cluster import apply_on_cluster_to_plan
 from chkit.core.planner import plan_diff
 from chkit.core.read_settings import STRICT_READ_SETTINGS
+from chkit.core.sql_splitter import split_sql_statements
 from chkit_plugin_backfill.chunking.sql import build_chunk_execution_sql
 from chkit_plugin_backfill.chunking.types import Chunk, TableProfile
 
@@ -652,7 +653,94 @@ def test_moves_flattened_nested_leaves(cluster: str | None) -> None:
 
 
 @pytest.mark.parametrize(
-    "type_", ["`Nested` /* comment */ (1 UInt8)", "Nested(x UInt64) -- comment", "Nested()"]
+    ("body", "leaves", "rendered"),
+    [
+        ("“x” UInt8", ["n.x"], "`x` UInt8"),
+        ("“a b” UInt8, c UInt8", ["n.a b", "n.c"], "`a b` UInt8, c UInt8"),
+        ("“a,b” UInt8, “c(” UInt8", ["n.a,b", "n.c("], "`a,b` UInt8, `c(` UInt8"),
+        ("“a'b” UInt8, “c`d” UInt8", ["n.a'b", "n.c`d"], r"`a'b` UInt8, `c\`d` UInt8"),
+        (r"“a\x41” UInt8", [r"n.a\x41"], r"`a\\x41` UInt8"),
+        ("“a--b” UInt8, “c/*d” UInt8", ["n.a--b", "n.c/*d"], "`a--b` UInt8, `c/*d` UInt8"),
+        ("“a“b” UInt8, “😀” UInt8", ["n.a“b", "n.😀"], "`a“b` UInt8, `😀` UInt8"),
+        ("“x”`UInt8`, `y`“UInt8”", ["n.x", "n.y"], "`x` `UInt8`, `y` `UInt8`"),
+        (
+            "/* “ */ “x” Enum8('“' = 1), “y” UInt8",
+            ["n.x", "n.y"],
+            "/* “ */ `x` Enum8('“' = 1), `y` UInt8",
+        ),
+        (
+            "s Enum8(\u2018\u2019 = 0, \u2018in-progress\u2019 = 1)",
+            ["n.s"],
+            "s Enum8('' = 0, 'in-progress' = 1)",
+        ),
+        (
+            "s Enum8(\u2018(\u2019 = 1), t Tuple(“), q(” UInt8)",
+            ["n.s", "n.t"],
+            "s Enum8('(' = 1), t Tuple(`), q(` UInt8)",
+        ),
+        ("s Enum8(\u2018a'\\x41\u2019 = 1)", ["n.s"], r"s Enum8('a\'\\x41' = 1)"),
+    ],
+)
+def test_reads_the_curly_quotes_in_a_nested_type_as_clickhouse_does(
+    body: str, leaves: list[str], rendered: str
+) -> None:
+    nested = [*COLUMNS, {"name": "n", "type": f"Nested({body})"}]
+    cutover = plan(
+        old_def=events(["id"], columns=nested),
+        new_def=events(["user_id", "id"], columns=nested),
+    )
+    assert cutover.columns == ["id", "user_id", "payload", *leaves]
+    key = f"table:app.{cutover.names.shadow}"
+    shadow = next(op.sql for op in cutover.operations if op.key == key)
+    assert f"`n` Nested({rendered})" in shadow
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("“a/*x” UInt64, “y*/b” UInt8", "“a/*x” UInt8, “y*/b” UInt8"),
+        ("x Enum8(\u2018in progress\u2019 = 1)", "x Enum8(\u2018in  progress\u2019 = 1)"),
+    ],
+)
+def test_refuses_a_nested_type_change_inside_curly_quotes(before: str, after: str) -> None:
+    [problem] = messages(
+        old_def=events(["id"], columns=[*COLUMNS, {"name": "n", "type": f"Nested({before})"}]),
+        new_def=events(
+            ["user_id", "id"], columns=[*COLUMNS, {"name": "n", "type": f"Nested({after})"}]
+        ),
+    )
+    assert "column n changes type" in problem
+
+
+def test_reads_a_line_break_after_a_curly_quoted_nested_field_name_as_no_type_change() -> None:
+    cutover = plan(
+        old_def=events(["id"], columns=[*COLUMNS, {"name": "n", "type": "Nested(“a--b” UInt8)"}]),
+        new_def=events(
+            ["user_id", "id"], columns=[*COLUMNS, {"name": "n", "type": "Nested(“a--b”\nUInt8)"}]
+        ),
+    )
+    assert cutover.columns == ["id", "user_id", "payload", "n.a--b"]
+
+
+def test_splits_a_cutover_migration_with_delimiters_in_curly_quoted_nested_field_names() -> None:
+    nested = [*COLUMNS, {"name": "n", "type": "Nested(“a;b” UInt8, “c--d” UInt8)"}]
+    operations = plan(
+        old_def=events(["id"], columns=nested),
+        new_def=events(["user_id", "id"], columns=nested),
+    ).operations
+    statements = split_sql_statements("\n".join(op.sql for op in operations))
+    assert statements == [op.sql for op in operations]
+
+
+@pytest.mark.parametrize(
+    "type_",
+    [
+        "`Nested` /* comment */ (1 UInt8)",
+        "Nested(x UInt64) -- comment",
+        "Nested()",
+        "Nested(\u2018x\u2019 UInt8)",
+        "Nested(“x UInt8)",
+    ],
 )
 def test_refuses_a_nested_column_whose_fields_cannot_be_read(type_: str) -> None:
     nested = [*COLUMNS, {"name": "n", "type": type_}]

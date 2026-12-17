@@ -13,7 +13,7 @@ import {
 } from './model.js'
 import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL } from './sql.js'
 import { splitTopLevelComma } from './key-clause.js'
-import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, sqlTokens, type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import {
   DEFAULT_INDEX_GRANULARITY,
   declaredReadonlySettings,
@@ -1195,7 +1195,39 @@ function unquoteArgument(value: string): string {
 function canonicalTable(def: TableDefinition, indexGranularity: number): TableDefinition {
   const canonical = canonicalizeDefinition(def, { indexGranularity })
   if (canonical.kind !== 'table') throw new Error(`Expected a table definition for ${definitionKey(def)}.`)
-  return canonical
+  const columns = canonical.columns.map((column) =>
+    isNestedType(column.type) ? { ...column, type: withPlainQuotes(column.type) } : column
+  )
+  return { ...canonical, columns }
+}
+
+/**
+ * A type with its “names” in backticks and its ‘strings’ in single quotes, the
+ * quotes chkit's SQL readers and the migration splitter know. ClickHouse reads
+ * a curly-quoted text verbatim, without escapes, up to the first closing quote.
+ */
+function withPlainQuotes(type: string): string {
+  let out = ''
+  let rest = type
+  for (;;) {
+    const open = firstCurlyQuote(rest)
+    const close = open ? rest.indexOf(open.text === '“' ? '”' : '’', open.end) : -1
+    if (!open || close === -1) return out + rest
+    const text = rest.slice(open.end, close)
+    out += rest.slice(0, open.start)
+    // A space keeps two quoted parts apart: `x``UInt8` would read as one name.
+    if (out.endsWith('`')) out += ' '
+    out += open.text === '“' ? quoteColumn(text) : stringLiteral(text)
+    rest = rest.slice(close + 1)
+    if (rest.startsWith('`')) out += ' '
+  }
+}
+
+function firstCurlyQuote(sql: string): SQLToken | undefined {
+  for (const token of sqlTokens(sql)) {
+    if (token.text === '“' || token.text === '‘') return token
+  }
+  return undefined
 }
 
 function withoutRename(def: TableDefinition): TableDefinition {

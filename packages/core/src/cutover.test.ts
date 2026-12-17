@@ -13,6 +13,7 @@ import {
 import { ChxValidationError, materializedView, table, type SchemaDefinition, type TableDefinition } from './model.js'
 import { applyOnClusterToPlan } from './on-cluster.js'
 import { STRICT_READ_SETTINGS } from './read-settings.js'
+import { splitSqlStatements } from './sql-splitter.js'
 
 const columns = [
   { name: 'id', type: 'UInt64' },
@@ -272,7 +273,69 @@ describe('planCutover', () => {
     })
   }
 
-  test.each(['`Nested` /* comment */ (1 UInt8)', 'Nested(x UInt64) -- comment', 'Nested()'])('refuses an unreadable column of type %s', (type) => {
+  test.each<[string, string[], string]>([
+    ['“x” UInt8', ['n.x'], '`x` UInt8'],
+    ['“a b” UInt8, c UInt8', ['n.a b', 'n.c'], '`a b` UInt8, c UInt8'],
+    ['“a,b” UInt8, “c(” UInt8', ['n.a,b', 'n.c('], '`a,b` UInt8, `c(` UInt8'],
+    ["“a'b” UInt8, “c`d” UInt8", ["n.a'b", 'n.c`d'], "`a'b` UInt8, `c\\`d` UInt8"],
+    ['“a\\x41” UInt8', ['n.a\\x41'], '`a\\\\x41` UInt8'],
+    ['“a--b” UInt8, “c/*d” UInt8', ['n.a--b', 'n.c/*d'], '`a--b` UInt8, `c/*d` UInt8'],
+    ['“a“b” UInt8, “😀” UInt8', ['n.a“b', 'n.😀'], '`a“b` UInt8, `😀` UInt8'],
+    ['“x”`UInt8`, `y`“UInt8”', ['n.x', 'n.y'], '`x` `UInt8`, `y` `UInt8`'],
+    ["/* “ */ “x” Enum8('“' = 1), “y” UInt8", ['n.x', 'n.y'], "/* “ */ `x` Enum8('“' = 1), `y` UInt8"],
+    ['s Enum8(‘’ = 0, ‘in-progress’ = 1)', ['n.s'], "s Enum8('' = 0, 'in-progress' = 1)"],
+    ['s Enum8(‘(’ = 1), t Tuple(“), q(” UInt8)', ['n.s', 'n.t'], "s Enum8('(' = 1), t Tuple(`), q(` UInt8)"],
+    ["s Enum8(‘a'\\x41’ = 1)", ['n.s'], "s Enum8('a\\'\\\\x41' = 1)"],
+  ])('reads the curly quotes in Nested(%s) as ClickHouse does (#872)', (body, leaves, rendered) => {
+    const nested = [...columns, { name: 'n', type: `Nested(${body})` }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(cutover.columns).toEqual(['id', 'user_id', 'payload', ...leaves])
+    const shadow = cutover.operations.find((op) => op.key === `table:app.${cutover.names.shadow}`)?.sql
+    expect(shadow).toContain(`\`n\` Nested(${rendered})`)
+  })
+
+  test.each([
+    ['“a/*x” UInt64, “y*/b” UInt8', '“a/*x” UInt8, “y*/b” UInt8'],
+    ['x Enum8(‘in progress’ = 1)', 'x Enum8(‘in  progress’ = 1)'],
+  ])('refuses the type change from Nested(%s) to Nested(%s)', (before, after) => {
+    expect(messages(() => plan({
+      oldDef: events({ columns: [...columns, { name: 'n', type: `Nested(${before})` }] }),
+      newDef: events({
+        columns: [...columns, { name: 'n', type: `Nested(${after})` }],
+        primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'],
+      }),
+    }))).toEqual([expect.stringContaining('column n changes type')])
+  })
+
+  test('reads a line break after a curly-quoted Nested field name as no type change', () => {
+    expect(plan({
+      oldDef: events({ columns: [...columns, { name: 'n', type: 'Nested(“a--b” UInt8)' }] }),
+      newDef: events({
+        columns: [...columns, { name: 'n', type: 'Nested(“a--b”\nUInt8)' }],
+        primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'],
+      }),
+    }).columns).toEqual(['id', 'user_id', 'payload', 'n.a--b'])
+  })
+
+  test('splits a cutover migration with delimiters in curly-quoted Nested field names into its operations', () => {
+    const nested = [...columns, { name: 'n', type: 'Nested(“a;b” UInt8, “c--d” UInt8)' }]
+    const { operations } = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(splitSqlStatements(operations.map((op) => op.sql).join('\n'))).toEqual(operations.map((op) => op.sql))
+  })
+
+  test.each([
+    '`Nested` /* comment */ (1 UInt8)',
+    'Nested(x UInt64) -- comment',
+    'Nested()',
+    'Nested(‘x’ UInt8)',
+    'Nested(“x UInt8)',
+  ])('refuses an unreadable column of type %s', (type) => {
     const nested = [...columns, { name: 'n', type }]
     expect(messages(() => plan({
       oldDef: events({ columns: nested }),

@@ -64,6 +64,7 @@ from chkit.core.sql_lexer import (
     identifier_name,
     is_js_space,
     is_trivia,
+    iter_sql_tokens,
     js_trim,
     tokenize_sql,
 )
@@ -1827,7 +1828,41 @@ def _canonical_table(definition: TableDefinition, index_granularity: int) -> Tab
     if not isinstance(canonical, TableDefinition):
         msg = f"Expected a table definition for {definition.database}.{definition.name}."
         raise TypeError(msg)
-    return canonical
+    columns = [
+        column.model_copy(update={"type": _with_plain_quotes(column.type)})
+        if _is_nested_type(column.type)
+        else column
+        for column in canonical.columns
+    ]
+    return canonical.model_copy(update={"columns": columns})
+
+
+def _with_plain_quotes(type_: str) -> str:
+    """A type with its “names” in backticks and its \u2018strings\u2019 in single
+    quotes, the quotes chkit's SQL readers and the migration splitter know.
+
+    ClickHouse reads a curly-quoted text verbatim, without escapes, up to the
+    first closing quote.
+    """
+    out = ""
+    rest = type_
+    while True:
+        opening = next((t for t in iter_sql_tokens(rest) if t.text in ("“", "\u2018")), None)
+        if opening is None:
+            return out + rest
+        is_name = opening.text == "“"
+        close = rest.find("”" if is_name else "\u2019", opening.end)
+        if close == -1:
+            return out + rest
+        text = rest[opening.end : close]
+        out += rest[: opening.start]
+        # A space keeps two quoted parts apart: `x``UInt8` would read as one name.
+        if out.endswith("`"):
+            out += " "
+        out += quote_identifier(text) if is_name else _string_literal(text)
+        rest = rest[close + 1 :]
+        if rest.startswith("`"):
+            out += " "
 
 
 def _without_rename(definition: TableDefinition) -> TableDefinition:
