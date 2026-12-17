@@ -42,6 +42,7 @@ from chkit.clickhouse.introspect import (
 from chkit.clickhouse.replicas import string_literal
 from chkit.core.column_default import literal_default_fingerprint, render_default
 from chkit.core.constraint import constraint_expression, constraint_kind
+from chkit.core.cutover import nested_fields
 from chkit.core.engine import replicated_engine_as_shared
 from chkit.core.jsnum import js_number_to_string
 from chkit.core.kafka import is_kafka_engine, kafka_setting_fingerprint, parse_kafka_settings
@@ -374,6 +375,31 @@ def _live_columns(actual: IntrospectedTable) -> list[ColumnDefinition]:
         else column
         for column in actual.columns
     ]
+
+
+def _stored_columns(
+    expected: list[ColumnDefinition], live: list[ColumnDefinition]
+) -> list[ColumnDefinition]:
+    """The declared columns as the live table stores them (#867). With
+    flatten_nested = 1 ClickHouse replaces ``n Nested(x T)`` by ``n.x Array(T)``,
+    which keeps the column's comment, codec and default, unless another column
+    already has that name. A Nested column the live table stores whole
+    (flatten_nested = 0), or of which it has no leaf, stays as declared."""
+    live_types = {column.name: column.type for column in live}
+    stored = {column.name: column for column in expected}
+    for column in expected:
+        leaves = [
+            column.model_copy(update={"name": f"{column.name}.{name}", "type": f"Array({type_})"})
+            for name, type_ in nested_fields(column) or []
+        ]
+        if not any(leaf.name in live_types for leaf in leaves) or live_types.get(
+            column.name, ""
+        ).startswith("Nested("):
+            continue
+        del stored[column.name]
+        for leaf in leaves:
+            stored.setdefault(leaf.name, leaf)
+    return list(stored.values())
 
 
 def _column_default_sql(column: ColumnDefinition) -> str | None:
@@ -776,7 +802,7 @@ def compare_table_shape(  # noqa: PLR0912, PLR0915
     ``index_granularity`` is ``clickhouse.indexGranularity``, for a live table
     that does not show index_granularity."""
     column_diff = diff_by_name(
-        expected.columns,
+        _stored_columns(expected.columns, actual.columns),
         _live_columns(actual),
         lambda c: c.name,
         lambda c: _normalize_column_shape(c, canonicalizer),

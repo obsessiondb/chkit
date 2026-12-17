@@ -25,6 +25,10 @@
     "lint": {
       "dependsOn": ["^lint"]
     },
+    "//#test:release": {
+      "inputs": ["scripts/manual-release*.ts", "scripts/workspace-deps.ts", ".github/workflows/release-prepare.yml"],
+      "outputs": []
+    },
     "test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/test/infra/**", "$TURBO_ROOT$/test/fixtures/**", "$TURBO_ROOT$/scripts/infra-up.ts"],

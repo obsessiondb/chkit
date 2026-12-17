@@ -27,6 +27,7 @@ import {
   kafkaSettingFingerprint,
   isIndexProjection,
   isSyntheticEphemeralDefault,
+  nestedFields,
   normalizeProjectionIndex,
   normalizeSQLFragment,
   renderDefault,
@@ -314,6 +315,27 @@ function liveColumns(actual: ActualTableShape): ColumnDefinition[] {
       ? `fn:${column.default}`
       : column.default,
   }))
+}
+
+/**
+ * The declared columns as the live table stores them (#867). With
+ * flatten_nested = 1 ClickHouse replaces `n Nested(x T)` by `n.x Array(T)`,
+ * which keeps the column's comment, codec and default, unless another column
+ * already has that name. A Nested column the live table stores whole
+ * (flatten_nested = 0), or of which it has no leaf, stays as declared.
+ */
+function storedColumns(expected: ColumnDefinition[], live: ColumnDefinition[]): ColumnDefinition[] {
+  const liveTypes = new Map(live.map((column) => [column.name, column.type]))
+  const stored = new Map(expected.map((column) => [column.name, column]))
+  for (const column of expected) {
+    const leaves = nestedFields(column)?.map((field) => ({ ...column, name: `${column.name}.${field.name}`, type: `Array(${field.type})` }))
+    if (!leaves?.some((leaf) => liveTypes.has(leaf.name)) || liveTypes.get(column.name)?.startsWith('Nested(')) continue
+    stored.delete(column.name)
+    for (const leaf of leaves) {
+      if (!stored.has(leaf.name)) stored.set(leaf.name, leaf)
+    }
+  }
+  return [...stored.values()]
 }
 
 // ClickHouse stores a bare EPHEMERAL column as defaultValueOfTypeName('<type>'),
@@ -625,7 +647,7 @@ export function compareTableShape(
   indexGranularity: number = DEFAULT_INDEX_GRANULARITY
 ): TableDriftDetail | null {
   const columnDiff = diffByName(
-    expected.columns,
+    storedColumns(expected.columns, actual.columns),
     liveColumns(actual),
     (column: ColumnDefinition) => column.name,
     (column: ColumnDefinition) => normalizeColumnShape(column, canonicalizer)

@@ -12,14 +12,11 @@ Shared runtime, CLI, plugin, and library behavior changes still need package cha
 
 ## Releasing
 
-A release takes two steps. The version reaches git before npm, so any failure can simply be re-run.
+**An admin reviews and merges the current release PR to ship a beta.** Keep the squash title `release: v<version> (#N)` so "Release: publish" recognizes the release commit.
 
-1. **Run "Release: prepare"** (GitHub → Actions → Release: prepare → Run workflow; repo admins only). Pick a channel:
-   - `beta` cuts the next beta from the unreleased changesets.
-   - `stable` graduates the beta line to GA (e.g. `0.2.0-beta.N` becomes `0.2.0`). Outside pre mode it cuts a stable release from the unreleased changesets.
+"Release: prepare" runs on every push to `main`. When package changesets are pending, it versions the packages and opens or updates one `release/v<version>` PR with the changelog. It dispatches CI on each new head so the required `verify` check runs without approval. With no pending changesets, it skips release CI. If the last pending changeset was reverted, it closes the obsolete beta PR and leaves the branch and any stable PR intact.
 
-   It versions the packages, pushes a `release/v<version>` branch, opens a `release: v<version>` PR with the changelog as its body, and starts CI on that branch.
-2. **Review and merge the release PR.** That is the release decision. Keep the squash title `release: v<version> (#N)`: "Release: publish" recognizes the release commit by it.
+Admins can still run "Release: prepare" from GitHub Actions. Choose `beta` to retry preparation or `stable` to graduate the beta line to GA (for example, `0.2.0-beta.N` becomes `0.2.0`). Outside prerelease mode, `stable` cuts a stable release from pending changesets. Manual preparation supersedes open release PRs for other versions.
 
 "Release: publish" then runs the quality gates and release guards, publishes every package to npm, moves dist-tags, and creates the `v<version>` tag and GitHub release.
 
@@ -30,7 +27,9 @@ A release takes two steps. The version reaches git before npm, so any failure ca
 
 ### When main moves before you merge
 
-If new changesets land on `main` after prepare, re-run "Release: prepare" before merging: it refreshes the PR. Publish refuses a release commit that still has unreleased changesets, because their changes would ship without a changelog entry. If that happens after a merge, re-run prepare to cut the next version.
+Wait for the PR's prepared commit to match the latest `main` and for `verify` to pass on that head. Beta PRs refresh automatically even after a merge without a changeset. An open stable PR pauses automatic beta preparation. Refresh it manually with `stable` when `main` moves.
+
+Publish refuses a release commit with unreleased changesets because those changes would ship without a changelog entry. If a stale PR merged, wait for the next beta PR or prepare the intended channel manually.
 
 ### Retrying a failed release
 

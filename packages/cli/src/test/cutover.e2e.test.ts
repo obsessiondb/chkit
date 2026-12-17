@@ -87,15 +87,28 @@ describe('generate --cutover e2e (#202)', () => {
     ])
   }, 300_000)
 
+  test('cuts over a table with curly-quoted Nested field names (#872)', async () => {
+    await runStoredSpellingScenario(liveCutoverTarget(), 'cutover_curly_nested', [
+      ...BASE,
+      { name: 'n', type: 'Nested(“a b” UInt8, “x\\y” String, “c,d” Enum8(‘in-progress’ = 1))' },
+    ])
+  }, 300_000)
+
   // defaultValueOfTypeName fails for this type on ClickHouse 26.3 (ClickHouse#102403), and so does
   // the default of an omitted column: the DEFAULT expression lets the scenario insert without it.
-  test('cuts over a table with an AggregateFunction column over LowCardinality', async () => {
+  test('cuts over a table with AggregateFunction columns', async () => {
     await runStoredSpellingScenario(liveCutoverTarget(), 'cutover_aggregate', [
       ...BASE,
       {
         name: 'last',
         type: 'AggregateFunction(argMax, LowCardinality(String), DateTime)',
         default: { expression: "arrayReduce('argMaxState', [toLowCardinality('')], [toDateTime(0)])" },
+      },
+      // A hash table, which the copy writes in another order than the table it reads.
+      {
+        name: 'users',
+        type: 'AggregateFunction(uniq, UInt64)',
+        default: { expression: "arrayReduce('uniqState', arrayMap(i -> cityHash64(id, i), range(300)))" },
       },
     ])
   }, 300_000)

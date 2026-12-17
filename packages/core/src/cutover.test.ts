@@ -13,6 +13,7 @@ import {
 import { ChxValidationError, materializedView, table, type SchemaDefinition, type TableDefinition } from './model.js'
 import { applyOnClusterToPlan } from './on-cluster.js'
 import { STRICT_READ_SETTINGS } from './read-settings.js'
+import { splitSqlStatements } from './sql-splitter.js'
 
 const columns = [
   { name: 'id', type: 'UInt64' },
@@ -272,7 +273,69 @@ describe('planCutover', () => {
     })
   }
 
-  test.each(['`Nested` /* comment */ (1 UInt8)', 'Nested(x UInt64) -- comment', 'Nested()'])('refuses an unreadable column of type %s', (type) => {
+  test.each<[string, string[], string]>([
+    ['“x” UInt8', ['n.x'], '`x` UInt8'],
+    ['“a b” UInt8, c UInt8', ['n.a b', 'n.c'], '`a b` UInt8, c UInt8'],
+    ['“a,b” UInt8, “c(” UInt8', ['n.a,b', 'n.c('], '`a,b` UInt8, `c(` UInt8'],
+    ["“a'b” UInt8, “c`d” UInt8", ["n.a'b", 'n.c`d'], "`a'b` UInt8, `c\\`d` UInt8"],
+    ['“a\\x41” UInt8', ['n.a\\x41'], '`a\\\\x41` UInt8'],
+    ['“a--b” UInt8, “c/*d” UInt8', ['n.a--b', 'n.c/*d'], '`a--b` UInt8, `c/*d` UInt8'],
+    ['“a“b” UInt8, “😀” UInt8', ['n.a“b', 'n.😀'], '`a“b` UInt8, `😀` UInt8'],
+    ['“x”`UInt8`, `y`“UInt8”', ['n.x', 'n.y'], '`x` `UInt8`, `y` `UInt8`'],
+    ["/* “ */ “x” Enum8('“' = 1), “y” UInt8", ['n.x', 'n.y'], "/* “ */ `x` Enum8('“' = 1), `y` UInt8"],
+    ['s Enum8(‘’ = 0, ‘in-progress’ = 1)', ['n.s'], "s Enum8('' = 0, 'in-progress' = 1)"],
+    ['s Enum8(‘(’ = 1), t Tuple(“), q(” UInt8)', ['n.s', 'n.t'], "s Enum8('(' = 1), t Tuple(`), q(` UInt8)"],
+    ["s Enum8(‘a'\\x41’ = 1)", ['n.s'], "s Enum8('a\\'\\\\x41' = 1)"],
+  ])('reads the curly quotes in Nested(%s) as ClickHouse does (#872)', (body, leaves, rendered) => {
+    const nested = [...columns, { name: 'n', type: `Nested(${body})` }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(cutover.columns).toEqual(['id', 'user_id', 'payload', ...leaves])
+    const shadow = cutover.operations.find((op) => op.key === `table:app.${cutover.names.shadow}`)?.sql
+    expect(shadow).toContain(`\`n\` Nested(${rendered})`)
+  })
+
+  test.each([
+    ['“a/*x” UInt64, “y*/b” UInt8', '“a/*x” UInt8, “y*/b” UInt8'],
+    ['x Enum8(‘in progress’ = 1)', 'x Enum8(‘in  progress’ = 1)'],
+  ])('refuses the type change from Nested(%s) to Nested(%s)', (before, after) => {
+    expect(messages(() => plan({
+      oldDef: events({ columns: [...columns, { name: 'n', type: `Nested(${before})` }] }),
+      newDef: events({
+        columns: [...columns, { name: 'n', type: `Nested(${after})` }],
+        primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'],
+      }),
+    }))).toEqual([expect.stringContaining('column n changes type')])
+  })
+
+  test('reads a line break after a curly-quoted Nested field name as no type change', () => {
+    expect(plan({
+      oldDef: events({ columns: [...columns, { name: 'n', type: 'Nested(“a--b” UInt8)' }] }),
+      newDef: events({
+        columns: [...columns, { name: 'n', type: 'Nested(“a--b”\nUInt8)' }],
+        primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'],
+      }),
+    }).columns).toEqual(['id', 'user_id', 'payload', 'n.a--b'])
+  })
+
+  test('splits a cutover migration with delimiters in curly-quoted Nested field names into its operations', () => {
+    const nested = [...columns, { name: 'n', type: 'Nested(“a;b” UInt8, “c--d” UInt8)' }]
+    const { operations } = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(splitSqlStatements(operations.map((op) => op.sql).join('\n'))).toEqual(operations.map((op) => op.sql))
+  })
+
+  test.each([
+    '`Nested` /* comment */ (1 UInt8)',
+    'Nested(x UInt64) -- comment',
+    'Nested()',
+    'Nested(‘x’ UInt8)',
+    'Nested(“x UInt8)',
+  ])('refuses an unreadable column of type %s', (type) => {
     const nested = [...columns, { name: 'n', type }]
     expect(messages(() => plan({
       oldDef: events({ columns: nested }),
@@ -560,11 +623,57 @@ describe('planCutover', () => {
   })
 
   test('verifies per key that the shadow holds exactly the snapshot rows', () => {
-    const verify = plan().operations[8]?.sql ?? ''
-    // A tuple, because cityHash64 of a NULL argument is NULL and sumIf skips NULLs.
-    expect(verify).toContain('cityHash64(tuple(`id`, `user_id`, `payload`))')
-    expect(verify).toContain('GROUP BY `id` HAVING snapshot_rows > 0 AND (snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash)')
-    expect(verify).toContain('The table was not swapped.')
+    const hash = 'cityHash64(tuple(`id`, `user_id`, `payload`))'
+    for (const [copy, cluster] of [['migration', undefined], ['backfill', undefined], ['migration', 'c2']] as const) {
+      const engine = cluster ? 'ReplicatedMergeTree' : 'MergeTree'
+      const cutover = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { copy, cluster } })
+      const verify = cutover.operations.find((op) => op.type === 'cutover_verify')?.sql ?? ''
+      expect(verify).toContain(`toUInt8(1) AS src, ${hash} AS h FROM app.${cutover.names.snapshot} UNION ALL`)
+      expect(verify).toContain(`toUInt8(0) AS src, ${hash} AS h FROM app.${cutover.names.shadow})`)
+      expect(verify).toContain('GROUP BY `id` HAVING snapshot_rows > 0 AND (snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash)')
+      expect(verify).toContain(copy === 'migration' ? 'The table was not swapped.' : 'chkit plugin backfill plan --cutover app.events')
+    }
+  })
+
+  test('hashes Nullable columns and aggregate states as RowBinary, ignoring the byte order of hash-table states', () => {
+    // #868: the tuple hash fails for NULLs on ClickHouse 24.9-25.2 and for aggregate states on 24.9-25.10.
+    const mixed = [
+      { name: 'id', type: 'UInt64' },
+      { name: 'price', type: 'Decimal64(2)', nullable: true },
+      { name: 'tags', type: 'Array(/* a comment */ `Nullable`(String))' },
+      { name: 'label', type: 'LowCardinality("Nullable"(String))' },
+      { name: 'state', type: 'AggregateFunction(argMax, LowCardinality(String), DateTime)' },
+      { name: 'j', type: 'JSON' },
+      { name: 'named', type: 'Tuple(`Nullable` UInt8)' },
+      { name: 'mixed', type: 'Tuple(a Nullable(UInt8), b JSON)' },
+      { name: 'lower_json', type: 'Tuple(a Nullable(UInt8), b json)' },
+      { name: 'escaped', type: 'Tuple(a Nullable(UInt8), b `\\x4aSON`(x Float64))' },
+      { name: 'label_s', type: "Nullable(Enum8('jſon' = 1))" },
+      { name: 'n', type: 'Nested(x Nullable(UInt8), y UInt8)' },
+      { name: 'fields', type: 'Tuple(object_id UInt8, json Nullable(UInt8))' },
+      { name: 'curly', type: 'Tuple(a Nullable(UInt8), b “JSON”)' },
+      { name: 'total', type: 'AggregateFunction(sumIf, UInt64, UInt8)' },
+      { name: 'users', type: 'AggregateFunction(uniq, UInt64)' },
+      { name: 'counts', type: 'AggregateFunction(1, `sumMap`, Map(String, UInt64))' },
+      { name: 'median', type: 'AggregateFunction(medianExactWeighted, UInt64, UInt64)' },
+      { name: 'cramers', type: 'AggregateFunction(cramersV, UInt8, UInt8)' },
+      { name: 'upper', type: 'AggregateFunction(SUM, UInt64)' },
+      { name: 'nested_state', type: 'Tuple(String, AggregateFunction(uniq, UInt64))' },
+      { name: 'up_to', type: 'AggregateFunction(uniqUpTo(2), UInt16)' },
+      { name: 'json_modifier', type: 'JSON NOT NULL' },
+    ]
+    const unordered = (column: string) => `toTypeName(${column}), arraySum(x -> cityHash64(x), splitByString('', formatRow('RowBinary', ${column})))`
+    const oldDef = events({ columns: mixed })
+    const newDef = events({ columns: mixed, orderBy: ['id', 'named'] })
+    const cutover = plan({ oldDef, newDef })
+    const verify = cutover.operations.find((op) => op.type === 'cutover_verify')?.sql ?? ''
+    const hash = "cityHash64(tuple(`id`, toTypeName(`price`), formatRow('RowBinary', `price`), toTypeName(`tags`), formatRow('RowBinary', `tags`), " +
+      "toTypeName(`label`), formatRow('RowBinary', `label`), toTypeName(`state`), formatRow('RowBinary', `state`), `j`, `named`, `mixed`, " +
+      "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, " +
+      "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, toTypeName(`total`), formatRow('RowBinary', `total`), " +
+      `${unordered('`users`')}, ${unordered('`counts`')}, ${unordered('`median`')}, ${unordered('`cramers`')}, ${['`upper`', '`nested_state`', '`up_to`'].map((column) => `toTypeName(${column}), formatRow('RowBinary', ${column})`).join(', ')}, \`json_modifier\`))`
+    expect(verify).toContain(`toUInt8(1) AS src, ${hash} AS h FROM app.${cutover.names.snapshot} UNION ALL`)
+    expect(verify).toContain(`toUInt8(0) AS src, ${hash} AS h FROM app.${cutover.names.shadow})`)
   })
 
   test('cuts over a change of read-only settings only, telling the tables apart by them (#511)', () => {
