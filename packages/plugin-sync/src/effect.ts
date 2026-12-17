@@ -1,5 +1,5 @@
 import type { Query, QueryCallOptions, QueryClient as CoreQueryClient, QueryDefinition } from '@chkit/core'
-import { Context, Effect, Schema, type Layer, type Scope } from 'effect'
+import { Context, Effect, Layer, Schema, type Scope, type Types } from 'effect'
 import type { z } from 'zod'
 
 import { json } from './effect-json.js'
@@ -20,6 +20,18 @@ export { PublicationError } from './effect-reader.js'
 export { RequestError } from './errors.js'
 
 export class QueryClient extends Context.Service<QueryClient, CoreQueryClient>()('@chkit/plugin-sync/QueryClient') {}
+
+export function client<const K extends string, S extends z.ZodType, A>(
+  key: K, schema: S, create: (config: z.output<S>) => A,
+) {
+  const service = Context.Service<{ readonly key: K; readonly client: Types.Invariant<A> }, A>(key)
+  const layer = (config: z.input<S>) => Layer.effect(service, Effect.gen(function* () {
+    const parsed = schema.safeParse(config)
+    if (!parsed.success) return yield* Effect.fail(parsed.error)
+    return create(parsed.data)
+  }))
+  return Object.assign(service, { layer })
+}
 
 export interface EffectStreamInput<A extends Row, S, Q, E, R = never> extends Omit<StreamInput<A, S, Q>, 'read'> {
   read: (context: EffectReadContext<NoInfer<A>, NoInfer<Q>, NoInfer<S>>) => Effect.Effect<void, E, Requests | Scope.Scope | R>
@@ -152,6 +164,6 @@ export { json, forEachPage }
 export { JsonShapeError } from './effect-json.js'
 export { PaginationError } from './effect-pagination.js'
 
-export const Sync = { defineStream, definePartitionedStream, definePipeline, cursorState, forEachPage, json, request, requestEffect, fetch: fetchRequest, query, QueryClient, classifyFailure }
+export const Sync = { defineStream, definePartitionedStream, definePipeline, client, cursorState, forEachPage, json, request, requestEffect, fetch: fetchRequest, query, QueryClient, classifyFailure }
 
 export type { EffectPartitionReadContext, EffectReadContext, FailureClass, PartitionKeys, RequestOptions }

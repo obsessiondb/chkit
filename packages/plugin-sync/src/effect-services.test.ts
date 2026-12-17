@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test'
 import { rawTable } from '@chkit/core'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { HttpClient, HttpClientResponse } from 'effect/http'
+import { z } from 'zod'
 
 import { Sync } from './effect.js'
 import { openEffectServices } from './effect-services.js'
@@ -123,4 +124,60 @@ test.each([
   const services = openEffectServices(Symbol(), layer, new AbortController().signal)
   await Effect.runPromise(Effect.scoped(services.value.acquire))
   await expect(services.close()).rejects.toMatchObject({ message })
+})
+
+test('client config is parsed on the first read and the client is shared only within a run', async () => {
+  const parsed: string[] = []
+  const schema = z.object({ account: z.string().transform(value => {
+    parsed.push(value)
+    return Number(value)
+  }) })
+  const Accounts = Sync.client('test/Accounts', schema, ({ account }) => ({ account }))
+  const seen: Array<typeof Accounts.Service> = []
+  const select = (account: string) => selectStreams([Sync.definePipeline({
+    id: 'accounts',
+    layer: Accounts.layer({ account }),
+    streams: ({ defineStream }) => ['users', 'orders'].map(id => defineStream({
+      id,
+      destination: rawTable({ database: 'test', name: id }),
+      read: () => Effect.gen(function* () {
+        const client = yield* Accounts
+        expect(yield* Accounts.use(Effect.succeed)).toBe(client)
+        seen.push(client)
+      }),
+    })),
+  })], [])
+  const first = select('1')
+  const second = select('2')
+  expect(parsed).toEqual([])
+  for (const selected of [first, second, first]) {
+    const result = await runIngestion({ selected, backfill: undefined }, {
+      destination: createMemoryDestination(), journal: createMemoryJournal(),
+    })
+    expect(result.ok).toBe(true)
+  }
+  expect(parsed).toEqual(['1', '2', '1'])
+  expect(seen.map(client => client.account)).toEqual([1, 1, 2, 2, 1, 1])
+  expect(new Set(seen).size).toBe(3)
+})
+
+test('invalid client config fails before construction or reading without reporting input values', async () => {
+  const schema = z.object({ token: z.string().min(32, 'Set a valid token.') })
+  const Client = Sync.client('test/Client', schema, () => { throw new Error('unexpected construction') })
+  const layer = Client.layer({ token: 'private-input' })
+  const pipeline = Sync.definePipeline({
+    id: 'invalid', layer,
+    streams: ({ defineStream }) => [defineStream({
+      id: 'users', destination: rawTable({ database: 'test', name: 'users' }),
+      read: () => Effect.die('unexpected read'),
+    })],
+  })
+  const journal = createMemoryJournal()
+  const result = await runIngestion({ selected: selectStreams([pipeline], []), backfill: undefined }, {
+    destination: createMemoryDestination(), journal,
+  })
+  expect(result.streams[0]).toMatchObject({ outcome: 'failed', error: expect.stringContaining('Set a valid token.') })
+  expect(JSON.stringify([pipeline, result, journal.events])).not.toContain('private-input')
+  const error = await Effect.runPromise(Effect.flip(Effect.provide(Client, layer)))
+  expect(error).toBeInstanceOf(z.ZodError)
 })
