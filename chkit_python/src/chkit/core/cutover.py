@@ -1457,8 +1457,9 @@ _SETTING_DEPENDENT_TYPES: Final = frozenset({"json", "object", "dynamic", "varia
 
 # Aggregate functions, with their combinators, whose state is a hash table.
 _HASH_TABLE_STATE: Final = re.compile(
-    r"^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy"
-    r"|quantiles?(?:Exact|Interpolated)Weighted|quantiles?PrometheusHistogram)|Map|Distinct"
+    r"^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|cramersV|theilsU"
+    r"|contingency|sparkbar|(?:quantiles?|median)(?:(?:Exact|Interpolated)Weighted|BFloat16"
+    r"|PrometheusHistogram))|Map|Distinct"
 )
 
 

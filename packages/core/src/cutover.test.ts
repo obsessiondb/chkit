@@ -592,6 +592,8 @@ describe('planCutover', () => {
       { name: 'total', type: 'AggregateFunction(sumIf, UInt64, UInt8)' },
       { name: 'users', type: 'AggregateFunction(uniq, UInt64)' },
       { name: 'counts', type: 'AggregateFunction(1, `sumMap`, Map(String, UInt64))' },
+      { name: 'median', type: 'AggregateFunction(medianExactWeighted, UInt64, UInt64)' },
+      { name: 'cramers', type: 'AggregateFunction(cramersV, UInt8, UInt8)' },
       { name: 'upper', type: 'AggregateFunction(SUM, UInt64)' },
       { name: 'nested_state', type: 'Tuple(String, AggregateFunction(uniq, UInt64))' },
       { name: 'up_to', type: 'AggregateFunction(uniqUpTo(2), UInt16)' },
@@ -606,7 +608,7 @@ describe('planCutover', () => {
       "toTypeName(`label`), formatRow('RowBinary', `label`), toTypeName(`state`), formatRow('RowBinary', `state`), `j`, `named`, `mixed`, " +
       "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, " +
       "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, toTypeName(`total`), formatRow('RowBinary', `total`), " +
-      `${unordered('`users`')}, ${unordered('`counts`')}, ${['`upper`', '`nested_state`', '`up_to`'].map((column) => `toTypeName(${column}), formatRow('RowBinary', ${column})`).join(', ')}, \`json_modifier\`))`
+      `${unordered('`users`')}, ${unordered('`counts`')}, ${unordered('`median`')}, ${unordered('`cramers`')}, ${['`upper`', '`nested_state`', '`up_to`'].map((column) => `toTypeName(${column}), formatRow('RowBinary', ${column})`).join(', ')}, \`json_modifier\`))`
     expect(verify).toContain(`toUInt8(1) AS src, ${hash} AS h FROM app.${cutover.names.snapshot} UNION ALL`)
     expect(verify).toContain(`toUInt8(0) AS src, ${hash} AS h FROM app.${cutover.names.shadow})`)
   })

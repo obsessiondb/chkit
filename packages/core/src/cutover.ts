@@ -1009,7 +1009,7 @@ function isNullableType(type: string): boolean {
 const SETTING_DEPENDENT_TYPES = new Set(['json', 'object', 'dynamic', 'variant'])
 
 /** Aggregate functions, with their combinators, whose state is a hash table. */
-const HASH_TABLE_STATE = /^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|quantiles?(?:Exact|Interpolated)Weighted|quantiles?PrometheusHistogram)|Map|Distinct/
+const HASH_TABLE_STATE = /^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|cramersV|theilsU|contingency|sparkbar|(?:quantiles?|median)(?:(?:Exact|Interpolated)Weighted|BFloat16|PrometheusHistogram))|Map|Distinct/
 
 /**
  * How the verify hashes a column. The tuple hash throws on NULL before

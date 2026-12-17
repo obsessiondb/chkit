@@ -289,6 +289,8 @@ def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_orde
         {"name": "total", "type": "AggregateFunction(sumIf, UInt64, UInt8)"},
         {"name": "users", "type": "AggregateFunction(uniq, UInt64)"},
         {"name": "counts", "type": "AggregateFunction(1, `sumMap`, Map(String, UInt64))"},
+        {"name": "median", "type": "AggregateFunction(medianExactWeighted, UInt64, UInt64)"},
+        {"name": "cramers", "type": "AggregateFunction(cramersV, UInt8, UInt8)"},
         {"name": "upper", "type": "AggregateFunction(SUM, UInt64)"},
         {"name": "nested_state", "type": "Tuple(String, AggregateFunction(uniq, UInt64))"},
         {"name": "up_to", "type": "AggregateFunction(uniqUpTo(2), UInt16)"},
@@ -315,6 +317,7 @@ def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_orde
         "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, "
         "toTypeName(`total`), formatRow('RowBinary', `total`), "
         f"{unordered('`users`')}, {unordered('`counts`')}, "
+        f"{unordered('`median`')}, {unordered('`cramers`')}, "
         "toTypeName(`upper`), formatRow('RowBinary', `upper`), "
         "toTypeName(`nested_state`), formatRow('RowBinary', `nested_state`), "
         "toTypeName(`up_to`), formatRow('RowBinary', `up_to`), `json_modifier`))"
