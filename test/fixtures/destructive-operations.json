@@ -352,6 +352,20 @@
       ]
     },
     {
+      "name": "caution marker of a table named undefined on a DROP COLUMN of a table with a dot in its name",
+      "sql": "-- operation: alter_table_drop_column key=table:undefined:column:a risk=caution\nALTER TABLE `default.t` DROP COLUMN `a`;",
+      "operations": [
+        { "type": "alter_table_drop_column", "key": "`default.t`", "summary": "unmarked destructive SQL: ALTER TABLE `default.t` DROP COLUMN `a`;", "warningCode": "drop_column_irreversible" }
+      ]
+    },
+    {
+      "name": "caution marker of a table named None on a DROP COLUMN of a table with a dot in its name",
+      "sql": "-- operation: alter_table_drop_column key=table:None:column:a risk=caution\nALTER TABLE `default.t` DROP COLUMN `a`;",
+      "operations": [
+        { "type": "alter_table_drop_column", "key": "`default.t`", "summary": "unmarked destructive SQL: ALTER TABLE `default.t` DROP COLUMN `a`;", "warningCode": "drop_column_irreversible" }
+      ]
+    },
+    {
       "name": "DROPs joined by PARALLEL WITH of a table with a dot in its name and one in a database",
       "sql": "DROP TABLE `default.mv` PARALLEL WITH DROP TABLE default.mv;",
       "operations": [
