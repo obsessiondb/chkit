@@ -332,6 +332,27 @@ describe('removed ObsessionDB console commands and flags', () => {
     }
   })
 
+  test('--local on a plan without a target prints the notice before the error', async () => {
+    const project = await createProject({ clickhouse: false, plugins: 'backfill' })
+    try {
+      const result = runCli(
+        project.dir,
+        ['plugin', 'backfill', 'plan', '--config', project.configPath, '--local', '--json'],
+        project.env,
+      )
+
+      expect([result.exitCode, result.stderr]).toEqual([2, `${LOCAL_DEPRECATION}\n`])
+      expect(JSON.parse(result.stdout)).toEqual({
+        ok: false,
+        command: 'plan',
+        error:
+          'ClickHouse connection is required for backfill planning. Configure clickhouse in your clickhouse.config.ts.',
+      })
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
   test('--local and leftover files each print once', async () => {
     const project = await createProject({ clickhouse: false, plugins: 'backfill' })
     try {

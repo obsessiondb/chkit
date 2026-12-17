@@ -530,9 +530,6 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         merged = _with_factory_defaults(
             set(PlanOptions.model_fields), plugin_options, flag_options
         )
-        if "target" not in merged and "cutover" not in merged:
-            msg = "backfill plan requires --target <database.table> or --cutover <database.table>"
-            raise BackfillConfigError(msg)
         return PlanOptions.model_validate(merged)
 
     def _parse_run_options(
@@ -561,6 +558,9 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         return StatusOptions.model_validate(merged)
 
     def _plan(ctx: ChxPluginCommandContext, opts: PlanOptions) -> int:
+        if not opts.target and opts.cutover is None:
+            msg = "backfill plan requires --target <database.table> or --cutover <database.table>"
+            raise BackfillConfigError(msg)
         clickhouse = _require_clickhouse(ctx, "planning")
 
         db = ClickHouseClient.connect(clickhouse)

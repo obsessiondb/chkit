@@ -424,6 +424,21 @@ def test_local_on_a_command_that_fails_on_its_options_prints_only_the_error(
     }
 
 
+def test_local_on_a_plan_without_a_target_prints_the_notice_before_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create_project(tmp_path, monkeypatch, clickhouse=False, plugins="backfill")
+
+    exit_code, stdout, stderr = _run("plugin", "backfill", "plan", "--local", "--json")
+
+    assert (exit_code, stderr) == (2, LOCAL_DEPRECATION)
+    assert json.loads(stdout) == {
+        "ok": False,
+        "command": "plan",
+        "error": "backfill plan requires --target <database.table> or --cutover <database.table>",
+    }
+
+
 def test_local_and_leftover_files_each_print_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
