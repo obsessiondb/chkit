@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,15 +9,14 @@ import {
 	type SchemaDefinition,
 } from '@chkit/core'
 
-import { saveCredentials } from './auth/credentials'
 import {
 	isObsessionDBHost,
+	LOCAL_FLAG_DEPRECATION,
 	obsessiondb,
 	resolveStripBehavior,
 	rewriteSharedEngines,
 	stripSharedPrefix,
 } from './index'
-import { saveServiceAlias } from './service/storage'
 
 function makeConfig(url?: string): ResolvedChxConfig {
 	return {
@@ -516,347 +515,34 @@ describe('Distributed tables on ObsessionDB (#279)', () => {
 	})
 })
 
-describe('obsessiondb onInit', () => {
-	let tempDir: string
-	let originalXdg: string | undefined
-	const originalFetch = globalThis.fetch
+describe('onBeforePluginCommand', () => {
+	test('--local on a backfill command prints a deprecation and lets the command run', () => {
+		const error = spyOn(console, 'error').mockImplementation(() => {})
 
-	afterEach(async () => {
-		globalThis.fetch = originalFetch
-		if (originalXdg !== undefined) {
-			process.env.XDG_CONFIG_HOME = originalXdg
-		} else {
-			delete process.env.XDG_CONFIG_HOME
-		}
-		if (tempDir) {
-			await rm(tempDir, { recursive: true, force: true })
-		}
-	})
-
-	async function setupAuth() {
-		tempDir = await mkdtemp(join(tmpdir(), 'chkit-obd-'))
-		originalXdg = process.env.XDG_CONFIG_HOME
-		process.env.XDG_CONFIG_HOME = tempDir
-		await saveCredentials({
-			access_token: 'test-tok',
-			base_url: 'https://api.test.com',
-		})
-	}
-
-	test('prints the overridden service when --service is provided', async () => {
-		await setupAuth()
-
-		globalThis.fetch = mock(
-			async () =>
-				new Response(
-					JSON.stringify({
-						json: {
-							organizations: [
-								{
-									id: 'org-1',
-									name: 'Org',
-									slug: 'org',
-									services: [
-										{
-											id: 'svc-prod',
-											name: 'prod',
-											status: 'running',
-											tier: 1,
-											nodes: 1,
-											connectionUrl: null,
-											connectionUsername: null,
-											desiredStatus: 'running',
-											desiredTier: 1,
-											desiredNodes: 1,
-											createdAt: '2026-03-29T00:00:00Z',
-											managed: true,
-										},
-									],
-								},
-							],
-						},
-					}),
-					{ status: 200, headers: { 'content-type': 'application/json' } },
-				),
-		) as typeof fetch
-
-		const log = spyOn(console, 'log').mockImplementation(() => {})
-		const plugin = obsessiondb().plugin
-		await plugin.hooks.onInit({
-			command: 'query',
-			configPath: '/fake/clickhouse.config.ts',
-			isInteractive: false,
-			jsonMode: false,
-			flags: { '--service': 'prod' },
+		const result = obsessiondb().plugin.hooks.onBeforePluginCommand({
+			targetPlugin: 'backfill',
+			flags: { '--local': true },
 		})
 
-		expect(log.mock.calls.flat().join('\n')).toContain('using service "prod"')
-		log.mockRestore()
+		const printed = error.mock.calls.map((call) => call[0])
+		error.mockRestore()
+		expect(result).toEqual({ handled: false })
+		expect(printed).toEqual([LOCAL_FLAG_DEPRECATION])
 	})
 
-	test('warns "no service selected" when authenticated with no service and no clickhouse target (#38)', async () => {
-		await setupAuth()
+	test('prints nothing without --local or for another plugin', () => {
+		const error = spyOn(console, 'error').mockImplementation(() => {})
+		const hook = obsessiondb().plugin.hooks.onBeforePluginCommand
 
-		const log = spyOn(console, 'log').mockImplementation(() => {})
-		const plugin = obsessiondb().plugin
-		await plugin.hooks.onInit({
-			command: 'status',
-			configPath: join(tempDir, 'clickhouse.config.ts'),
-			isInteractive: false,
-			jsonMode: false,
-			flags: {},
-		})
+		const results = [
+			hook({ targetPlugin: 'backfill', flags: {} }),
+			hook({ targetPlugin: 'pull', flags: { '--local': true } }),
+		]
 
-		expect(log.mock.calls.flat().join('\n')).toContain('authenticated but no service selected')
-		log.mockRestore()
-	})
-
-	test('suppresses the "no service selected" notice when a direct clickhouse target is configured (#38)', async () => {
-		await setupAuth()
-
-		const log = spyOn(console, 'log').mockImplementation(() => {})
-		const plugin = obsessiondb().plugin
-		await plugin.hooks.onInit({
-			command: 'status',
-			configPath: join(tempDir, 'clickhouse.config.ts'),
-			isInteractive: false,
-			jsonMode: false,
-			flags: {},
-			config: {
-				clickhouse: { url: 'https://x', username: 'u', password: 'p', database: 'd' },
-			} as never,
-		})
-
-		// ObsessionDB was layered in from a global login, not chosen for this
-		// project, so the reminder is noise for a user with their own target.
-		expect(log.mock.calls.flat().join('\n')).not.toContain('authenticated but no service selected')
-		log.mockRestore()
-	})
-})
-
-describe('obsessiondb getContext', () => {
-	let tempDir: string
-	let originalXdg: string | undefined
-	const originalFetch = globalThis.fetch
-
-	afterEach(async () => {
-		globalThis.fetch = originalFetch
-		if (originalXdg !== undefined) {
-			process.env.XDG_CONFIG_HOME = originalXdg
-		} else {
-			delete process.env.XDG_CONFIG_HOME
-		}
-		if (tempDir) {
-			await rm(tempDir, { recursive: true, force: true })
-		}
-	})
-
-	async function setupAuth() {
-		tempDir = await mkdtemp(join(tmpdir(), 'chkit-obd-'))
-		originalXdg = process.env.XDG_CONFIG_HOME
-		process.env.XDG_CONFIG_HOME = tempDir
-		await saveCredentials({
-			access_token: 'test-tok',
-			base_url: 'https://api.test.com',
-		})
-	}
-
-	test('query reports an actionable error when authenticated without selected service', async () => {
-		await setupAuth()
-
-		const plugin = obsessiondb().plugin
-		await expect(
-			plugin.hooks.getContext({
-				config: makeConfig(),
-				configPath: join(tempDir, 'chkit', 'clickhouse.config.ts'),
-				command: 'query',
-				flags: {},
-				defaults: {},
-			}),
-		).rejects.toThrow(/service select/)
-	})
-
-	test('resolves --service through a saved alias', async () => {
-		await setupAuth()
-		const configPath = join(tempDir, 'project', 'clickhouse.config.ts')
-		await saveServiceAlias(configPath, 'prod', {
-			service_slug: 'svc-prod',
-			service_name: 'production',
-		})
-
-		globalThis.fetch = mock(
-			async () =>
-				new Response(
-					JSON.stringify({
-						json: {
-							organizations: [
-								{
-									id: 'org-1',
-									name: 'Org',
-									slug: 'org',
-									services: [
-										{
-											id: 'svc-other',
-											name: 'other',
-											status: 'running',
-											tier: 1,
-											nodes: 1,
-											connectionUrl: null,
-											connectionUsername: null,
-											desiredStatus: 'running',
-											desiredTier: 1,
-											desiredNodes: 1,
-											createdAt: '2026-03-29T00:00:00Z',
-											managed: true,
-										},
-									],
-								},
-							],
-						},
-					}),
-					{ status: 200, headers: { 'content-type': 'application/json' } },
-				),
-		) as typeof fetch
-
-		const plugin = obsessiondb().plugin
-		const context = await plugin.hooks.getContext({
-			config: makeConfig(),
-			configPath,
-			command: 'query',
-			flags: { '--service': 'prod' },
-			defaults: {},
-		})
-
-		expect(context).toBeDefined()
-	})
-})
-
-describe('onBeforePluginCommand — backfill interception', () => {
-	let tempDir: string
-	let originalXdg: string | undefined
-	const originalFetch = globalThis.fetch
-
-	afterEach(async () => {
-		globalThis.fetch = originalFetch
-		if (originalXdg !== undefined) {
-			process.env.XDG_CONFIG_HOME = originalXdg
-		} else {
-			delete process.env.XDG_CONFIG_HOME
-		}
-		if (tempDir) {
-			await rm(tempDir, { recursive: true, force: true })
-		}
-	})
-
-	function makeHookContext(overrides: Record<string, unknown> = {}) {
-		const printed: unknown[] = []
-		return {
-			context: {
-				targetPlugin: 'backfill',
-				command: 'status',
-				config: {},
-				configPath: '/fake/clickhouse.config.ts',
-				jsonMode: false,
-				args: [],
-				flags: { '--job-id': 'job-123' },
-				options: {},
-				print: (v: unknown) => printed.push(v),
-				...overrides,
-			},
-			printed,
-		}
-	}
-
-	async function setupAuth() {
-		tempDir = await mkdtemp(join(tmpdir(), 'chkit-obd-'))
-		originalXdg = process.env.XDG_CONFIG_HOME
-		process.env.XDG_CONFIG_HOME = tempDir
-		await saveCredentials({
-			access_token: 'test-tok',
-			base_url: 'https://api.test.com',
-		})
-	}
-
-	test('intercepts backfill commands when authenticated', async () => {
-		await setupAuth()
-
-		const jobDetail = {
-			id: 'job-123',
-			serviceId: 'svc-1',
-			type: 'backfill',
-			target: 'my_table',
-			status: 'running',
-			concurrency: 4,
-			totalTasks: 10,
-			completedTasks: 3,
-			failedTasks: 0,
-			createdAt: '2026-03-29T00:00:00Z',
-			updatedAt: '2026-03-29T01:00:00Z',
-			workflowId: null,
-			metadata: null,
-			tasks: [],
-		}
-
-		globalThis.fetch = mock(
-			async () =>
-				new Response(JSON.stringify({ json: jobDetail }), {
-					status: 200,
-					headers: { 'content-type': 'application/json' },
-				}),
-		) as typeof fetch
-
-		const { context, printed } = makeHookContext()
-		const plugin = obsessiondb().plugin
-		const result = await plugin.hooks.onBeforePluginCommand(
-			context as Parameters<typeof plugin.hooks.onBeforePluginCommand>[0],
-		)
-
-		expect(result.handled).toBe(true)
-		expect(result.exitCode).toBe(0)
-		expect(printed[0]).toContain('Backfill job job-123 (my_table): running')
-	})
-
-	test('requires login when not authenticated', async () => {
-		tempDir = await mkdtemp(join(tmpdir(), 'chkit-obd-'))
-		originalXdg = process.env.XDG_CONFIG_HOME
-		process.env.XDG_CONFIG_HOME = tempDir
-
-		const { context, printed } = makeHookContext({
-			command: 'status',
-			flags: { '--job-id': 'job-1' },
-		})
-		const plugin = obsessiondb().plugin
-		const result = await plugin.hooks.onBeforePluginCommand(
-			context as Parameters<typeof plugin.hooks.onBeforePluginCommand>[0],
-		)
-
-		expect(result.handled).toBe(true)
-		expect(result.exitCode).toBe(1)
-		expect(printed[0]).toContain('chkit obsessiondb login')
-	})
-
-	test('falls through with --local flag even when authenticated', async () => {
-		await setupAuth()
-
-		const { context } = makeHookContext({ flags: { '--local': true } })
-		const plugin = obsessiondb().plugin
-		const result = await plugin.hooks.onBeforePluginCommand(
-			context as Parameters<typeof plugin.hooks.onBeforePluginCommand>[0],
-		)
-
-		expect(result.handled).toBe(false)
-	})
-
-	test('falls through for non-backfill plugins', async () => {
-		await setupAuth()
-
-		const { context } = makeHookContext({ targetPlugin: 'codegen' })
-		const plugin = obsessiondb().plugin
-		const result = await plugin.hooks.onBeforePluginCommand(
-			context as Parameters<typeof plugin.hooks.onBeforePluginCommand>[0],
-		)
-
-		expect(result.handled).toBe(false)
+		const printed = error.mock.calls.length
+		error.mockRestore()
+		expect(results).toEqual([{ handled: false }, { handled: false }])
+		expect(printed).toBe(0)
 	})
 })
 
@@ -878,10 +564,6 @@ describe('command extensions register against the right command keys', () => {
 		for (const target of allTargets) {
 			expect(target).not.toContain(' ')
 		}
-	})
-
-	test('--service override is offered on pull', () => {
-		expect(targetsOf('--service')).toContain('pull')
 	})
 
 	test('--local is registered against the backfill command', () => {

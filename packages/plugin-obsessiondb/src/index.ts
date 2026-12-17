@@ -2,7 +2,6 @@ import { resolve } from 'node:path'
 
 import {
 	type ChxInlinePluginRegistration,
-	compareCodePoints,
 	isDistributedEngine,
 	isMergeTreeEngine,
 	type MigrationPlan,
@@ -11,58 +10,11 @@ import {
 } from '@chkit/core'
 import { loadSchemaDefinitions } from '@chkit/core/schema-loader'
 
-import { AUTH_COMMANDS, loadCredentials, resolveBaseUrl } from './auth/index.js'
-import { type BackfillJobFinding, checkSubmittedBackfillJobs } from './backfill/check.js'
-import {
-	BACKFILL_EXTEND_COMMANDS,
-	handleBackfillCommand,
-} from './backfill/index.js'
-import { resolveBackfillStateDir } from './backfill/plugin-options.js'
-import { createRemoteExecutor } from './query/remote-executor.js'
-import { listServices } from './service/api.js'
-import { SERVICE_COMMAND } from './service/commands.js'
-import { loadSelectedService, loadServiceAliases } from './service/storage.js'
-import type { SelectedService } from './service/types.js'
-
-export {
-	type Credentials,
-	loadCredentials,
-	resolveBaseUrl,
-} from './auth/index.js'
-export { createJobsClient, type JobsClient } from './backfill/index.js'
-export {
-	CONNECT_CHOICES,
-	type ConnectChoice,
-	type OnboardingOptions,
-	runOnboarding,
-} from './onboarding/index.js'
-export {
-	loadSelectedService,
-	loadServiceAliases,
-	removeServiceAlias,
-	saveServiceAlias,
-} from './service/storage.js'
-export type { SelectedService, ServiceAliases } from './service/types.js'
-
 export type ObsessionDBPluginOptions = Record<string, never>
-
-interface PluginCommand {
-	name: string
-	description: string
-	flags?: ReadonlyArray<{ name: string; type: string; description: string }>
-	run: (context: Record<string, unknown>) => unknown
-}
 
 interface BeforePluginCommandContext {
 	targetPlugin: string
-	command: string
-	config: Record<string, unknown>
-	configPath: string
-	jsonMode: boolean
-	args: string[]
 	flags: Record<string, string | string[] | boolean | undefined>
-	options: Record<string, unknown>
-	print: (value: unknown) => void
 }
 
 interface BeforePluginCommandResult {
@@ -70,17 +22,8 @@ interface BeforePluginCommandResult {
 	exitCode?: number
 }
 
-interface GetContextInput {
-	config: ResolvedChxConfig
-	configPath: string
-	command: string
-	flags: Record<string, unknown>
-	defaults: Record<string, unknown>
-}
-
 interface ObsessionDBPlugin {
 	manifest: { name: 'obsessiondb'; apiVersion: 1 }
-	commands: PluginCommand[]
 	extendCommands: Array<{
 		command: string[]
 		flags: Array<{
@@ -90,17 +33,6 @@ interface ObsessionDBPlugin {
 		}>
 	}>
 	hooks: {
-		getContext(
-			input: GetContextInput,
-		): Promise<{ executor: unknown } | undefined>
-		onInit(context: {
-			command: string
-			configPath: string
-			isInteractive: boolean
-			jsonMode: boolean
-			flags: Record<string, string | string[] | boolean | undefined>
-			config?: ResolvedChxConfig
-		}): Promise<void>
 		onSchemaLoaded(context: {
 			config: ResolvedChxConfig
 			flags: Record<string, string | string[] | boolean | undefined>
@@ -126,9 +58,7 @@ interface ObsessionDBPlugin {
 			result: ObsessionDBCheckResult
 			print: (line: string) => void
 		}): void
-		onBeforePluginCommand(
-			context: BeforePluginCommandContext,
-		): Promise<BeforePluginCommandResult>
+		onBeforePluginCommand(context: BeforePluginCommandContext): BeforePluginCommandResult
 	}
 }
 
@@ -136,15 +66,11 @@ interface ObsessionDBCheckResult {
 	plugin: 'obsessiondb'
 	evaluated: boolean
 	ok: boolean
-	findings: Array<
-		| {
-				code: 'obsessiondb_distributed_unsupported'
-				message: string
-				severity: 'error'
-		  }
-		| BackfillJobFinding
-	>
-	metadata?: Record<string, unknown>
+	findings: Array<{
+		code: 'obsessiondb_distributed_unsupported'
+		message: string
+		severity: 'error'
+	}>
 }
 
 type ObsessionDBRegistration = ChxInlinePluginRegistration<
@@ -170,7 +96,7 @@ export function resolveStripBehavior(
 	config: ResolvedChxConfig,
 	flags: Record<string, string | string[] | boolean | undefined>,
 ): boolean {
-	// Parsed flags keep their `--` prefix (see `parseFlags`), like `--service`.
+	// Parsed flags keep their `--` prefix (see `parseFlags`).
 	if (flags['--force-shared-engines']) return false
 	if (flags['--no-shared-engines']) return true
 	// Auto-detect: keep ObsessionDB settings such as storage_policy when
@@ -197,29 +123,6 @@ export function findDistributedTables(definitions: SchemaDefinition[]): string[]
 
 export function stripSharedPrefix(engine: string): string {
 	return engine.replace(/^Shared/, '')
-}
-
-async function resolveServiceOverride(input: {
-	configPath: string
-	credentials: NonNullable<Awaited<ReturnType<typeof loadCredentials>>>
-	name: string
-}): Promise<SelectedService> {
-	const services = await listServices(input.credentials)
-	const service = services.find((candidate) => candidate.name === input.name)
-	if (service) {
-		return { service_slug: service.slug, service_name: service.name }
-	}
-
-	const aliases = await loadServiceAliases(input.configPath)
-	const alias = aliases[input.name]
-	if (alias) return alias
-
-	const availableServices =
-		services.map((candidate) => candidate.name).join(', ') || '<none>'
-	const availableAliases = Object.keys(aliases).sort(compareCodePoints).join(', ') || '<none>'
-	throw new Error(
-		`obsessiondb: service "${input.name}" not found. Available services: ${availableServices}. Available aliases: ${availableAliases}`,
-	)
 }
 
 function stripCloudSettings(
@@ -328,12 +231,14 @@ export function rewriteSharedEngines(definitions: SchemaDefinition[]): {
 	}
 }
 
+export const LOCAL_FLAG_DEPRECATION =
+	'Deprecated: backfills always run locally, so --local does nothing. The next release removes it.'
+
 function createObsessionDBPlugin(
 	_options: ObsessionDBPluginOptions,
 ): ObsessionDBPlugin {
 	return {
 		manifest: { name: 'obsessiondb', apiVersion: 1 },
-		commands: [...AUTH_COMMANDS, SERVICE_COMMAND] as unknown as PluginCommand[],
 		extendCommands: [
 			{
 				// Only `generate` and `snapshot rebuild` run the onSchemaLoaded hooks,
@@ -357,98 +262,17 @@ function createObsessionDBPlugin(
 				],
 			},
 			{
-				command: ['generate', 'migrate', 'status', 'drift', 'check', 'query', 'pull'],
+				command: ['backfill'],
 				flags: [
 					{
-						name: '--service',
-						type: 'string',
-						description:
-							'Override the selected ObsessionDB service by name for this command',
+						name: '--local',
+						type: 'boolean',
+						description: 'Deprecated: backfills always run locally',
 					},
 				],
 			},
-			...BACKFILL_EXTEND_COMMANDS,
 		],
 		hooks: {
-			async getContext({ config, configPath, command, flags }) {
-				const creds = await loadCredentials()
-				if (!creds) return
-				const effectiveCreds = {
-					...creds,
-					base_url: resolveBaseUrl(creds.base_url),
-				}
-
-				const serviceOverride = flags['--service']
-				const overrideName =
-					typeof serviceOverride === 'string' ? serviceOverride.trim() : ''
-
-				let service: SelectedService | null
-				if (overrideName.length > 0) {
-					service = await resolveServiceOverride({
-						configPath,
-						credentials: effectiveCreds,
-						name: overrideName,
-					})
-				} else {
-					service = await loadSelectedService(configPath)
-				}
-				if (!service) {
-					if (command === 'query' && !config.clickhouse) {
-						throw new Error(
-							'authenticated but no ObsessionDB service is selected. Run `chkit obsessiondb service select` or pass `--service <name>`.',
-						)
-					}
-					return
-				}
-
-				return {
-					executor: createRemoteExecutor({
-						credentials: effectiveCreds,
-						serviceSlug: service.service_slug,
-					}),
-				}
-			},
-			async onInit(context) {
-				if (context.jsonMode) return
-				if (context.command === 'obsessiondb') return
-				const creds = await loadCredentials()
-				if (!creds) return
-				const effectiveCreds = {
-					...creds,
-					base_url: resolveBaseUrl(creds.base_url),
-				}
-				const serviceOverride = context.flags['--service']
-				const overrideName =
-					typeof serviceOverride === 'string' ? serviceOverride.trim() : ''
-
-				let service: SelectedService | null
-				if (overrideName.length > 0) {
-					try {
-						service = await resolveServiceOverride({
-							configPath: context.configPath,
-							credentials: effectiveCreds,
-							name: overrideName,
-						})
-					} catch {
-						return
-					}
-				} else {
-					service = await loadSelectedService(context.configPath)
-				}
-				if (service) {
-					console.log(`obsessiondb: using service "${service.service_name}"\n`)
-				} else if (context.command === 'query' || context.config?.clickhouse) {
-					// Suppress the "no service selected" reminder when the user has a
-					// direct `clickhouse` target configured: ObsessionDB was layered in
-					// from a global `chkit obsessiondb login` profile, not chosen for this
-					// project, so service selection is irrelevant and the notice is noise.
-					return
-				} else {
-					console.log(
-						'obsessiondb: authenticated but no service selected (run `chkit obsessiondb service select` or pass `--service <name>`)',
-					)
-				}
-			},
 			onSchemaLoaded(context) {
 				const shouldStrip = resolveStripBehavior(context.config, context.flags)
 				if (!shouldStrip) {
@@ -492,38 +316,25 @@ function createObsessionDBPlugin(
 			async onCheck({ config, configPath, flags }) {
 				// Same target decision as onSchemaLoaded: ObsessionDB host or
 				// --force-shared-engines.
-				const distributedFindings = resolveStripBehavior(config, flags)
-					? undefined
-					: findDistributedTables(
-							await loadSchemaDefinitions(config.schema, { cwd: resolve(configPath, '..') }),
-						).map((message) => ({
-							code: 'obsessiondb_distributed_unsupported' as const,
-							message,
-							severity: 'error' as const,
-						}))
-				// Submitted backfill jobs run on ObsessionDB whatever the check target is.
-				const backfillJobs = await checkSubmittedBackfillJobs({
-					config,
-					configPath,
-					stateDir: resolveBackfillStateDir(config.plugins),
-				})
-				if (!distributedFindings && !backfillJobs) return undefined
-
-				const findings = [...(distributedFindings ?? []), ...(backfillJobs?.findings ?? [])]
-				return {
-					plugin: 'obsessiondb',
-					evaluated: true,
-					ok: findings.length === 0,
-					findings,
-					...(backfillJobs ? { metadata: { backfillJobs: backfillJobs.counts } } : {}),
-				}
+				if (resolveStripBehavior(config, flags)) return undefined
+				const findings = findDistributedTables(
+					await loadSchemaDefinitions(config.schema, { cwd: resolve(configPath, '..') }),
+				).map((message) => ({
+					code: 'obsessiondb_distributed_unsupported' as const,
+					message,
+					severity: 'error' as const,
+				}))
+				return { plugin: 'obsessiondb', evaluated: true, ok: findings.length === 0, findings }
 			},
 			onCheckReport({ result, print }) {
 				if (result.ok) return
 				for (const finding of result.findings) print(`obsessiondb: ${finding.message}`)
 			},
-			async onBeforePluginCommand(context) {
-				return handleBackfillCommand(context)
+			onBeforePluginCommand(context) {
+				if (context.targetPlugin === 'backfill' && context.flags['--local'] === true) {
+					console.error(LOCAL_FLAG_DEPRECATION)
+				}
+				return { handled: false }
 			},
 		},
 	}
