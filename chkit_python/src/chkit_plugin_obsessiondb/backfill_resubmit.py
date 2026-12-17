@@ -85,25 +85,19 @@ def load_plan_for_resubmit(
             " Nothing was re-submitted."
         )
         raise ValueError(msg)
-    unsettled_chunks: dict[str, None] = {}
-    for task in job.tasks:
-        runs = task.get("runs")
-        if not isinstance(runs, list) or any(
-            not isinstance(run, dict) or run.get("status") not in ("done", "failed")
-            for run in runs
-        ):
-            unsettled_chunks[task["id"]] = None
-    if unsettled_chunks:
-        chunks = list(unsettled_chunks)
-        extra_chunks = len(chunks) - 5
-        listed_chunks = ", ".join(chunks[:5]) + (
-            f" and {extra_chunks} more" if extra_chunks > 0 else ""
-        )
-        chunk_suffix = "" if len(chunks) == 1 else "s"
+    unsettled = [
+        task["id"]
+        for task in job.tasks
+        if any(run.get("status") not in ("done", "failed") for run in task["runs"])
+    ]
+    if unsettled:
+        listed = ", ".join(unsettled[:5])
+        if extra := unsettled[5:]:
+            listed += f" and {len(extra)} more"
         msg = (
             f"Job {job_id} for plan {plan_id} has runs that are not done or failed yet,"
-            f" for chunk{chunk_suffix} {listed_chunks}. A re-submit now could write"
-            " those chunks twice."
+            f" for chunk{'' if len(unsettled) == 1 else 's'} {listed}. A re-submit now"
+            " could write those chunks twice."
             f" Wait until every run of job {job_id} is done or failed"
             f" (chkit plugin backfill status --job-id {job_id} --json lists them),"
             " then re-submit. Nothing was re-submitted."

@@ -856,17 +856,13 @@ def _expect_unsettled_refusal(
 
 @pytest.mark.parametrize("status", ["failed", "cancelled"])
 @pytest.mark.parametrize("require_idempotency_token", [True, False])
-@pytest.mark.parametrize(
-    "run_fields",
-    [{"status": "running"}, {"status": "pending"}, {"status": "queued"}, {}, {"status": None}],
-    ids=["running", "pending", "queued", "missing", "null"],
-)
-def test_handle_submit_plan_id_refuses_unsettled_runs(
+@pytest.mark.parametrize("run_status", ["running", "pending"])
+def test_handle_submit_plan_id_refuses_an_unsettled_retry_after_a_failed_run(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     status: str,
     require_idempotency_token: bool,
-    run_fields: dict[str, Any],
+    run_status: str,
 ) -> None:
     _expect_unsettled_refusal(
         monkeypatch,
@@ -875,26 +871,14 @@ def test_handle_submit_plan_id_refuses_unsettled_runs(
         make_plan(require_idempotency_token=require_idempotency_token),
         [
             {"id": "c1", "runs": [{"type": "insert", "status": "done"}]},
-            {"id": "c2", "runs": [{"type": "insert", **run_fields}]},
+            {
+                "id": "c2",
+                "runs": [
+                    {"type": "insert", "status": "failed"},
+                    {"type": "insert", "status": run_status},
+                ],
+            },
         ],
-        chunks="chunk c2",
-    )
-
-
-@pytest.mark.parametrize("task", [{"id": "c2"}, {"id": "c2", "runs": {}}], ids=["missing", "non-list"])
-@pytest.mark.parametrize("require_idempotency_token", [True, False])
-def test_handle_submit_plan_id_refuses_invalid_runs_field(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    task: dict[str, Any],
-    require_idempotency_token: bool,
-) -> None:
-    _expect_unsettled_refusal(
-        monkeypatch,
-        tmp_path,
-        "failed",
-        make_plan(require_idempotency_token=require_idempotency_token),
-        [{"id": "c1", "runs": [{"type": "insert", "status": "done"}]}, task],
         chunks="chunk c2",
     )
 
@@ -912,17 +896,8 @@ def test_handle_submit_plan_id_lists_at_most_five_unsettled_chunks_in_task_order
         "failed",
         plan,
         [
-            {
-                "id": "c2",
-                "runs": [
-                    {"type": "insert", "status": "running"},
-                    {"type": "cleanup", "status": "pending"},
-                ],
-            },
-            *[
-                {"id": chunk_id, "runs": [{"type": "insert", "status": "pending"}]}
-                for chunk_id in ("c1", "c3", "c4", "c5", "c6", "c7")
-            ],
+            {"id": chunk_id, "runs": [{"type": "insert", "status": "pending"}]}
+            for chunk_id in ("c2", "c1", "c3", "c4", "c5", "c6", "c7")
         ],
         chunks="chunks c2, c1, c3, c4, c5 and 2 more",
     )

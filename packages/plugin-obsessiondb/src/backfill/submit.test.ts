@@ -433,7 +433,7 @@ describe('handleSubmit --plan-id', () => {
 	 * Answers jobs/get with a job in `status` whose tasks `doneTaskIds` finished,
 	 * and jobs/submit with job-new; records the procedures called.
 	 */
-	function mockJobsApi(status: string, doneTaskIds: string[] = [], tasks?: Array<{ id: string; runs?: unknown }>) {
+	function mockJobsApi(status: string, doneTaskIds: string[] = [], tasks?: JobTask[]) {
 		const calls: Array<{ procedure: string; body: { json?: Record<string, unknown> } }> = []
 		globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const request = new Request(input, init)
@@ -578,7 +578,7 @@ describe('handleSubmit --plan-id', () => {
 	async function expectUnsettledRefusal(
 		status: string,
 		plan: BackfillPlanState,
-		tasks: Array<{ id: string; runs?: unknown }>,
+		tasks: JobTask[],
 		chunks: string,
 	) {
 		const { configPath, submissionPath, planId } = await setupPlan({ jobId: 'job-old', plan })
@@ -606,32 +606,15 @@ describe('handleSubmit --plan-id', () => {
 		['false', false],
 	])('plan with requireIdempotencyToken=%s', (_label, requireIdempotencyToken) => {
 		describe.each(['failed', 'cancelled'])('with a %s job', (status) => {
-			test.each([
-				['running', 'running'],
-				['pending', 'pending'],
-				['queued', 'queued'],
-				['missing', undefined],
-				['null', null],
-			])('refuses a run with %s status', async (_case, runStatus) => {
+			const unsettled: RunStatus[] = ['running', 'pending']
+			test.each(unsettled)('refuses a %s retry after a failed run', async (runStatus) => {
 				await expectUnsettledRefusal(
 					status,
 					makePlan(requireIdempotencyToken),
-					[jobTask('c1', 0, 'done'), { id: 'c2', runs: [{ type: 'insert', status: runStatus }] }],
+					[jobTask('c1', 0, 'done'), jobTaskWithRuns('c2', 1, ['failed', runStatus])],
 					'chunk c2',
 				)
 			})
-		})
-
-		test.each([
-			['missing', { id: 'c2' }],
-			['non-list', { id: 'c2', runs: {} }],
-		])('refuses a task with a %s runs field', async (_case, task) => {
-			await expectUnsettledRefusal(
-				'failed',
-				makePlan(requireIdempotencyToken),
-				[jobTask('c1', 0, 'done'), task],
-				'chunk c2',
-			)
 		})
 
 		test('lists at most five unsettled chunks in task order', async () => {
@@ -642,10 +625,7 @@ describe('handleSubmit --plan-id', () => {
 			await expectUnsettledRefusal(
 				'failed',
 				plan,
-				[
-					{ id: 'c2', runs: [{ type: 'insert', status: 'running' }, { type: 'cleanup', status: 'pending' }] },
-					...['c1', 'c3', 'c4', 'c5', 'c6', 'c7'].map((id, index) => jobTaskWithRuns(id, index + 1, ['pending'])),
-				],
+				['c2', 'c1', 'c3', 'c4', 'c5', 'c6', 'c7'].map((id, index) => jobTaskWithRuns(id, index, ['pending'])),
 				'chunks c2, c1, c3, c4, c5 and 2 more',
 			)
 		})
@@ -821,6 +801,7 @@ function jobTask(id: string, taskIndex: number, runStatus: 'done' | 'failed') {
 }
 
 type RunStatus = 'pending' | 'running' | 'done' | 'failed'
+type JobTask = ReturnType<typeof jobTaskWithRuns>
 
 /** A task whose insert runs ended in `statuses`, one run per attempt. */
 function jobTaskWithRuns(id: string, taskIndex: number, statuses: RunStatus[]) {

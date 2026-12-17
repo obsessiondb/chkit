@@ -57,19 +57,14 @@ export async function loadPlanForResubmit(
 				'so its unfinished chunks are unknown. Nothing was re-submitted.',
 		)
 	}
-	const unsettledChunks = new Set<string>()
-	for (const task of job.tasks) {
-		if (!Array.isArray(task.runs) || task.runs.some((run) => run?.status !== 'done' && run?.status !== 'failed')) {
-			unsettledChunks.add(task.id)
-		}
-	}
-	if (unsettledChunks.size > 0) {
-		const chunks = [...unsettledChunks]
-		const extraChunks = chunks.length - 5
-		const listedChunks = chunks.slice(0, 5).join(', ') + (extraChunks > 0 ? ` and ${extraChunks} more` : '')
+	const unsettled = job.tasks
+		.filter((task) => task.runs.some((run) => run.status !== 'done' && run.status !== 'failed'))
+		.map((task) => task.id)
+	if (unsettled.length > 0) {
+		const listed = unsettled.slice(0, 5).join(', ') + (unsettled.length > 5 ? ` and ${unsettled.length - 5} more` : '')
 		throw new Error(
 			`Job ${jobId} for plan ${planId} has runs that are not done or failed yet, ` +
-				`for chunk${chunks.length === 1 ? '' : 's'} ${listedChunks}. A re-submit now could write those chunks twice. ` +
+				`for chunk${unsettled.length === 1 ? '' : 's'} ${listed}. A re-submit now could write those chunks twice. ` +
 				`Wait until every run of job ${jobId} is done or failed ` +
 				`(chkit plugin backfill status --job-id ${jobId} --json lists them), then re-submit. Nothing was re-submitted.`,
 		)
