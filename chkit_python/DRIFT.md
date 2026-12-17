@@ -174,8 +174,8 @@ one version and there is nothing to check; the manifest carries
 
 Known difference: with a leftover login file, the two lines after the warning
 (the server of the ``clickhouse`` block, and the missing ``obsessiondb()``)
-print in TS before a command checks its arguments, and in chkit-py when the
-command runs its on_init hooks. A command that stops before that prints them
+print in TS once the flags are parsed, before a command checks its own
+arguments, and in chkit-py when the command runs its on_init hooks. A command that stops before that prints them
 in TS only: ``drift`` without a snapshot, ``query`` without SQL, ``migrate``
 with flags that exclude each other, ``generate --cutover-copy`` without
 ``--cutover``, and ``snapshot`` usage errors. A command that runs prints the

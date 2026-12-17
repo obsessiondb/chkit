@@ -119,7 +119,8 @@ def _target() -> str:
     url = urlsplit(resolve_live_env().clickhouse_url)
     default_port = 443 if url.scheme == "https" else 80
     port = "" if url.port in (None, default_port) else f":{url.port}"
-    return f"With this config, SQL goes to {url.scheme}://{url.hostname}{port}."
+    host = f"[{url.hostname}]" if ":" in (url.hostname or "") else url.hostname
+    return f"With this config, SQL goes to {url.scheme}://{host}{port}."
 
 
 def _save_login(project: Project) -> Path:
@@ -238,16 +239,17 @@ def test_a_saved_login_is_not_a_profile_outside_a_project_the_config_is_not_foun
     )
 
 
+@pytest.mark.parametrize("args", [["obsessiondb", "login"], ["constructor"], ["__proto__"]])
 def test_an_unknown_command_gets_the_warning_first_without_the_config_lines(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
 ) -> None:
     project = _create_project(tmp_path, monkeypatch, clickhouse=True)
     login = _save_login(project)
 
-    exit_code, _stdout, stderr = _run("obsessiondb", "login")
+    exit_code, _stdout, stderr = _run(*args)
 
     assert exit_code == 1
-    assert stderr == f"{WARNING}\n  {login}\nUnknown command: obsessiondb\n"
+    assert stderr == f"{WARNING}\n  {login}\nUnknown command: {args[0]}\n"
 
 
 def test_an_empty_config_value_reads_the_selection_beside_the_default_config(

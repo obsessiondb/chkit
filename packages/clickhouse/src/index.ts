@@ -250,7 +250,7 @@ export interface ClickHouseExecutor {
 
 	/** Optional capability: FROM-clause source for cluster-aware system table polling.
 	 *  Native executors return `clusterAllReplicas(...)` when `clickhouse.cluster` is set.
-	 *  Remote / ObsessionDB executors may omit this and keep local `system.*` tables. */
+	 *  Other executors may omit this and keep local `system.*` tables. */
 	systemTableSource?(table: ObservableSystemTable): string
 
 	/** Optional capability: whether the user may change settings, which a readonly = 1

@@ -723,9 +723,9 @@ def _introspect(
             raw_objects = [o for o in list_schema_objects(client) if _is_pulled_object(o)]
             selected = sorted({getattr(o, "database", "") for o in raw_objects})
 
-        # Allow a registered plugin to bypass the SQL-based pull entirely
-        # (e.g. ObsessionDB's metadata API). Plugins implement
-        # ``on_pull_introspect`` and return a list of SchemaDefinition.
+        # Allow a registered plugin to bypass the SQL-based pull entirely.
+        # Plugins implement ``on_pull_introspect`` and return a list of
+        # SchemaDefinition.
         custom = (
             plugin_runtime.run_on_pull_introspect(
                 ChxOnPullIntrospectContext(

@@ -106,8 +106,7 @@ class ChxOnPullIntrospectContext(ChxPluginHookContextBase):
 
     Plugins implementing this hook may return a list of ``SchemaDefinition``
     objects to bypass the SQL-based pull and inject definitions sourced from
-    elsewhere (e.g. an ObsessionDB metadata API). Returning ``None`` defers
-    to the default SQL introspection path.
+    elsewhere. Returning ``None`` defers to the default SQL introspection path.
     """
 
     clickhouse: Any = None

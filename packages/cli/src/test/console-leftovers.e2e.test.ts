@@ -21,7 +21,10 @@ interface Project {
   env: Record<string, string>
 }
 
-async function createProject(input: { clickhouse: boolean; plugins?: boolean | 'backfill' }): Promise<Project> {
+async function createProject(input: {
+  clickhouse: boolean
+  plugins?: boolean | 'backfill' | 'obsessiondb-disabled'
+}): Promise<Project> {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-console-leftovers-'))
   const configPath = join(dir, 'clickhouse.config.ts')
   const xdg = join(dir, 'xdg')
@@ -34,14 +37,19 @@ async function createProject(input: { clickhouse: boolean; plugins?: boolean | '
       `    database: '${liveEnv.clickhouseDatabase}',\n` +
       `  },\n`
     : ''
-  const withObsessionDB = input.plugins === true
+  const obsessiondbEntry =
+    input.plugins === true
+      ? ', obsessiondb()'
+      : input.plugins === 'obsessiondb-disabled'
+        ? ', { plugin: obsessiondb(), enabled: false }'
+        : ''
   const plugins = input.plugins
     ? {
         imports:
           `import { backfill } from '${BACKFILL_PLUGIN_ENTRY}'\n` +
-          (withObsessionDB ? `import { obsessiondb } from '${OBSESSIONDB_PLUGIN_ENTRY}'\n` : '') +
+          (obsessiondbEntry ? `import { obsessiondb } from '${OBSESSIONDB_PLUGIN_ENTRY}'\n` : '') +
           '\n',
-        list: `  plugins: [backfill()${withObsessionDB ? ', obsessiondb()' : ''}],\n`,
+        list: `  plugins: [backfill()${obsessiondbEntry}],\n`,
       }
     : { imports: '', list: '' }
   await mkdir(join(xdg, 'chkit'), { recursive: true })
@@ -145,14 +153,32 @@ describe('leftover ObsessionDB console state', () => {
     }
   })
 
-  test('an unknown command gets the warning first, without the config lines', async () => {
+  test('a disabled obsessiondb() registration counts as missing', async () => {
+    const project = await createProject({ clickhouse: true, plugins: 'obsessiondb-disabled' })
+    try {
+      const login = await saveLogin(project)
+
+      const result = runCli(project.dir, ['status', '--config', project.configPath, '--json'], project.env)
+
+      expect(result.stderr).toBe(`${WARNING}\n  ${login}\n${target()}\n${NO_PLUGIN}\n`)
+      expect(result.exitCode).toBe(0)
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
+  test.each([
+    [['obsessiondb', 'login']],
+    [['constructor']],
+    [['__proto__']],
+  ])('an unknown command gets the warning first, without the config lines: %p', async (args) => {
     const project = await createProject({ clickhouse: true })
     try {
       const login = await saveLogin(project)
 
-      const result = runCli(project.dir, ['obsessiondb', 'login'], project.env)
+      const result = runCli(project.dir, args, project.env)
 
-      expect([result.exitCode, result.stderr]).toEqual([1, `${WARNING}\n  ${login}\nUnknown command: obsessiondb\n`])
+      expect([result.exitCode, result.stderr]).toEqual([1, `${WARNING}\n  ${login}\nUnknown command: ${args[0]}\n`])
     } finally {
       await rm(project.dir, { recursive: true, force: true })
     }
