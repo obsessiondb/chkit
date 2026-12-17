@@ -755,7 +755,7 @@ enable it in the settings profile of the user chkit connects as. The TypeScript
 CLI also passes `clickhouse_setting_<name>=<value>` query parameters on
 `clickhouse.url` through to the server, e.g.
 `http://host:8123/?clickhouse_setting_allow_experimental_vector_similarity_index=1`.
-`chkit-py` ignores URL parameters, so use the profile there.
+`chkit-py` ignores this URL parameter, so use the profile there.
 
 A changed vector index is dropped and re-added. As with other skip indexes, the
 new index covers new parts only until you run `MATERIALIZE INDEX`.
