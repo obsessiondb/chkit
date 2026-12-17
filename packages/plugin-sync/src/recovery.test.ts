@@ -3,7 +3,8 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import { emptyCheckpoint, toJournalRow, type JournalRow } from './journal.js'
-import { doctorJournal, planJournalRepair, repairJournal } from './recovery.js'
+import { namespaceForPartition } from './partitions.js'
+import { doctorJournal, doctorJournalNamespaces, planJournalRepair, repairJournal } from './recovery.js'
 import type { CommittedCheckpoint, JournalEvent } from './types.js'
 
 const namespaceId = 'app.rows'
@@ -20,6 +21,28 @@ describe('journal recovery plans', () => {
     expect(plan.retainedFacts).toBe(6)
     expect(plan.fingerprint).toBe(reversed.fingerprint)
     expect(plan.checkpoint).toEqual(reversed.checkpoint)
+  })
+
+  test('conflicting bounds across backfill partitions require an explicit replay decision', () => {
+    const streamId = 'mail.messages'
+    const id = 'history'
+    const support = namespaceForPartition(streamId, 'support', { id })
+    const billing = namespaceForPartition(streamId, 'billing', { id })
+    const header = (key: string, namespaceId: string, from: string | null) => fact(key, 1, {
+      namespaceId,
+      detail: {
+        journal: {
+          version: 2, startedAt: '2026-10-01T00:00:00.000Z', base: emptyCheckpoint(),
+          streamId, partitionKey: key, backfill: { id, from, to: null },
+        },
+      },
+    })
+    const first = header('support', support, '2026-10-01T00:00:00.000Z')
+    const conflict = header('billing', billing, null)
+    expect(planJournalRepair([first], support, sourceTable).healthy).toBe(true)
+    expect(planJournalRepair([first, conflict], support, sourceTable)).toMatchObject({
+      healthy: false, repairable: false, problems: [expect.stringContaining('conflicting recorded bounds')],
+    })
   })
 
   test('preserves physical retry evidence while retaining one logical fact', () => {
@@ -53,6 +76,23 @@ describe('journal recovery plans', () => {
 })
 
 describe('reviewed repair materialization', () => {
+  test('uses one source snapshot for several independent namespace reports', async () => {
+    const sibling = 'app.sibling'
+    const fixture = recoveryFixture([
+      ...damagedBranch(),
+      ...branch('sibling', 1, undefined, undefined, sibling),
+      { ...fact('other-target', 1, { namespaceId: sibling }), target_id: 'other-target' },
+    ])
+    const reports = await doctorJournalNamespaces([{ namespaceId }, { namespaceId: sibling }], fixture.options)
+    expect(fixture.queries).toHaveLength(2)
+    expect(reports.map(({ entry, plan }) => ({ ...entry, evidenceRows: plan.evidenceRows, selected: plan.selectedEvidenceRows, healthy: plan.healthy }))).toEqual([
+      { namespaceId, evidenceRows: 8, selected: 4, healthy: false },
+      { namespaceId: sibling, evidenceRows: 8, selected: 3, healthy: true },
+    ])
+    expect(reports[0]?.plan).toEqual(await doctorJournal(namespaceId, fixture.options))
+    expect(reports[1]?.plan).toEqual(await doctorJournal(sibling, fixture.options))
+  })
+
   test('doctor and default repair produce a plan without mutations', async () => {
     const fixture = recoveryFixture(branch('first', 1))
     const report = await doctorJournal(namespaceId, fixture.options)
@@ -90,14 +130,15 @@ describe('reviewed repair materialization', () => {
   })
 })
 
-function branch(runId: string, state: number, startedAt = '2026-10-01T00:00:00.000Z', base: CommittedCheckpoint = emptyCheckpoint()): JournalRow[] {
+function branch(runId: string, state: number, startedAt = '2026-10-01T00:00:00.000Z', base: CommittedCheckpoint = emptyCheckpoint(), namespace = namespaceId): JournalRow[] {
   return [
-    fact(runId, 1, { detail: { journal: { version: 2, startedAt, base } } }),
+    fact(runId, 1, { namespaceId: namespace, detail: { journal: { version: 2, startedAt, base } } }),
     fact(runId, 2, {
+      namespaceId: namespace,
       eventKind: 'batch_committed', expectedCheckpointVersion: base.version, checkpointVersion: base.version + 1,
       checkpoint: { strategy: 'cursor', version: 1, state }, sinkEvidence: 'clickhouse_ack',
     }),
-    fact(runId, 3, { eventKind: 'work_finished', workState: 'succeeded' }),
+    fact(runId, 3, { namespaceId: namespace, eventKind: 'work_finished', workState: 'succeeded' }),
   ]
 }
 

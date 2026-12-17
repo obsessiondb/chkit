@@ -1,0 +1,30 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Synthetic issues", "version": "1" },
+  "paths": {
+    "/issues": {
+      "get": {
+        "operationId": "listIssues",
+        "parameters": [
+          { "name": "cursor", "in": "query", "schema": { "type": "string" } },
+          { "name": "from", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "to", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Issues",
+            "content": { "application/json": { "schema": {
+              "type": "object", "required": ["items"],
+              "properties": {
+                "items": { "type": "array", "items": {
+                  "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } }
+                } },
+                "next": { "type": ["string", "null"] }
+              }
+            } } }
+          }
+        }
+      }
+    }
+  }
+}

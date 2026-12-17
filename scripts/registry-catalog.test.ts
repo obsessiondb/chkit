@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 
 import { buildRegistryCatalog } from '../packages/cli/src/registry/build.js'
 import { applyInstallation, planInstallation } from '../packages/cli/src/registry/install.js'
-import type { RegistryItem } from '../packages/cli/src/registry/model.js'
+import { requireDependency, type RegistryItem } from '../packages/cli/src/registry/model.js'
 import { CLI_VERSION } from '../packages/cli/src/runtime/version.js'
 import { formatTestDiagnostic, runCli } from '../packages/cli/src/test/e2e-testkit.js'
 import { spawnWithTimeout } from '../packages/cli/src/test/spawn-cli.js'
@@ -74,7 +74,10 @@ test.serial('modular provider artifacts install runnable readers, discoverable s
   const names = ['circleback', 'github', 'google-calendar', 'google-meet', 'lemlist', 'linear']
   const source = await readRegistrySourceCatalog()
   const catalog = { ...source, items: source.items.filter((item) => names.includes(item.name)).map((item) => ({
-    ...item, dependencies: [`@chkit/core@${CLI_VERSION}`, `@chkit/plugin-sync@${CLI_VERSION}`],
+    ...item, dependencies: item.dependencies.map((spec) => {
+      const { name } = requireDependency(spec)
+      return name === '@chkit/core' || name === '@chkit/plugin-sync' ? `${name}@${CLI_VERSION}` : spec
+    }),
     meta: { chkit: { ...item.meta.chkit, chkit: CLI_VERSION, ingest: CLI_VERSION } },
   })) }
   expect(catalog.items.map((item) => item.name)).toEqual(names)
@@ -113,6 +116,19 @@ test.serial('modular provider artifacts install runnable readers, discoverable s
   expect(types.exitCode, formatTestDiagnostic('installed consumer typecheck', types)).toBe(0)
   const tests = spawnWithTimeout([process.execPath, 'test', ...built.items.map((item) => `src/providers/${item.name}/tests`), '--timeout', '30000'], { cwd: project, env: credentials })
   expect(tests.exitCode, formatTestDiagnostic('installed portable fixture suites', tests)).toBe(0)
+
+  const linearEntry = join(project, 'src/providers/linear/index.ts')
+  const plain = await readFile(linearEntry, 'utf8')
+  const native = plain.replace("export { linearPipeline, createLinearPipeline, createLinearEffectPipeline } from './pipeline.js'", [
+    "import { createLinearEffectPipeline } from './pipeline.js'",
+    "export { createLinearPipeline, createLinearEffectPipeline } from './pipeline.js'",
+    'export const linearPipeline = await createLinearEffectPipeline()',
+  ].join('\n'))
+  expect(native).not.toBe(plain)
+  await writeFile(linearEntry, native)
+  const nativeList = runCli(project, ['sync', 'list', '--json'], credentials)
+  expect(nativeList.exitCode, formatTestDiagnostic('native Linear discovery without credentials', nativeList)).toBe(0)
+  expect(JSON.parse(nativeList.stdout).streams).toEqual(streams)
 }, 120_000)
 
 function fixtureItem(name: string): RegistryItem {

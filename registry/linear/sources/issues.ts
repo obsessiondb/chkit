@@ -1,9 +1,10 @@
-import { rawRows, rawTable, type ReadContext, type TimestampRange, type TimestampWindowState } from '@chkit/plugin-sync'
+import { rawTable } from '@chkit/core'
+import type { ReadContext, TimestampRange, TimestampWindowState } from '@chkit/plugin-sync'
 import { z } from 'zod'
 
-import { createLinearClient, type LinearClient, type LinearNode } from '../client.js'
+import { createLinearClient, type ConnectionRequest, type LinearClient, type LinearNode } from '../client.js'
 import type { LinearConfig } from '../config.js'
-import { linearId } from './common.js'
+import { linearId, linearRows, windowedConnection } from './common.js'
 
 const query = `query Issues($after: String, $from: DateTimeOrDuration!, $to: DateTimeOrDuration!) {
   issues(first: 100, after: $after, includeArchived: true, orderBy: updatedAt,
@@ -26,16 +27,14 @@ const labelsQuery = `query IssueLabels($id: String!, $after: String) {
 const labelNode = z.looseObject({ name: z.string().refine((value) => value.trim() !== '', 'must not be blank') })
 
 export const linear_issuesRaw = rawTable({ database: 'default', name: 'linear_issues_raw' })
+export const issuesConnection: ConnectionRequest = { query, path: ['issues'], label: 'issues' }
 
 export async function* readIssues(context: ReadContext<TimestampRange, TimestampWindowState>, config: LinearConfig) {
   const client = createLinearClient(context, config)
-  for await (const page of client.connection({
-    query, path: ['issues'], label: 'issues', window: context.selection,
-    variables: { from: context.selection.from.toISOString(), to: context.selection.to.toISOString() },
-  })) {
+  for await (const page of client.connection(windowedConnection(issuesConnection, context.selection))) {
     for (const issue of page.items) {
       const labels = await completeLabels(client, issue)
-      yield { rows: rawRows([{ ...issue, labels }], linearId) }
+      yield { rows: linearRows([{ ...issue, labels }]) }
     }
   }
 }
@@ -45,13 +44,17 @@ async function completeLabels(client: LinearClient, issue: LinearNode): Promise<
   const first = client.inline(issue.labels, 'issue labels')
   const labels = first.items.map(labelName)
   if (first.next !== undefined) {
-    for await (const page of client.connection({
-      query: labelsQuery, path: ['issue', 'labels'], variables: { id: linearId(issue) }, initial: first.next, label: 'issue labels',
-    })) labels.push(...page.items.map(labelName))
+    for await (const page of client.connection(issueLabelsConnection(issue, first.next))) {
+      labels.push(...page.items.map(labelName))
+    }
   }
   return labels
 }
 
-function labelName(label: LinearNode): string {
+export function issueLabelsConnection(issue: LinearNode, initial: string): ConnectionRequest {
+  return { query: labelsQuery, path: ['issue', 'labels'], variables: { id: linearId(issue) }, initial, label: 'issue labels' }
+}
+
+export function labelName(label: LinearNode): string {
   return labelNode.parse(label).name
 }
