@@ -35,19 +35,28 @@ Register the plugin in your config:
 import { defineConfig } from '@chkit/core'
 import { obsessiondb } from '@chkit/plugin-obsessiondb'
 
+function requiredEnv(name: string): string {
+  const value = process.env[name]
+  if (value === undefined || (name !== 'CLICKHOUSE_PASSWORD' && value.trim() === '')) {
+    throw new Error(`Set ${name} before connecting to ClickHouse.`)
+  }
+  return value
+}
+
 export default defineConfig({
   schema: './src/db/schema/**/*.ts',
   outDir: './chkit',
-  plugins: [
-    obsessiondb(),
-  ],
+  plugins: [obsessiondb()],
   clickhouse: {
-    url: process.env.CLICKHOUSE_URL ?? 'http://localhost:8123',
+    url: requiredEnv('CLICKHOUSE_URL'),
+    username: requiredEnv('CLICKHOUSE_USER'),
+    password: requiredEnv('CLICKHOUSE_PASSWORD'),
+    database: requiredEnv('CLICKHOUSE_DB'),
   },
 })
 ```
 
-The rewrite runs automatically whenever `generate` or `snapshot rebuild` loads the schema.
+The config stops with an error when a `CLICKHOUSE_*` variable is missing or empty (only the password may be empty), so a command never falls back to another server. The rewrite runs automatically whenever `generate` or `snapshot rebuild` loads the schema.
 
 ## How it works
 

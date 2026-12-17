@@ -22,7 +22,7 @@ export CLICKHOUSE_DB=<database>
 
 ## Configure the project
 
-A config scaffolded by [`chkit init`](/cli/init/) already reads these variables. In an existing project, set the `clickhouse` block and register the ObsessionDB plugin. This config stops with an error when one of the variables is not set, so a command never falls back to another server or database:
+A config scaffolded by [`chkit init`](/cli/init/) already reads these variables. In an existing project, set the `clickhouse` block and register the ObsessionDB plugin. This config stops with an error when one of the variables is missing or empty (only the password may be empty), so a command never falls back to another server or database:
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -36,7 +36,9 @@ A config scaffolded by [`chkit init`](/cli/init/) already reads these variables.
 
     function requiredEnv(name: string): string {
       const value = process.env[name]
-      if (value === undefined) throw new Error(`Set ${name} before connecting to ClickHouse.`)
+      if (value === undefined || (name !== 'CLICKHOUSE_PASSWORD' && value.trim() === '')) {
+        throw new Error(`Set ${name} before connecting to ClickHouse.`)
+      }
       return value
     }
 
@@ -65,7 +67,7 @@ A config scaffolded by [`chkit init`](/cli/init/) already reads these variables.
 
     def required_env(name: str) -> str:
         value = os.environ.get(name)
-        if value is None:
+        if value is None or (name != "CLICKHOUSE_PASSWORD" and not value.strip()):
             raise RuntimeError(f"Set {name} before connecting to ClickHouse.")
         return value
 

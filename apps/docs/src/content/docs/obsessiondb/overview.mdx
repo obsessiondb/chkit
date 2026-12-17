@@ -31,12 +31,23 @@ chkit connects to [ObsessionDB](https://obsessiondb.com), the managed ClickHouse
     import { defineConfig } from '@chkit/core'
     import { obsessiondb } from '@chkit/plugin-obsessiondb'
 
+    function requiredEnv(name: string): string {
+      const value = process.env[name]
+      if (value === undefined || (name !== 'CLICKHOUSE_PASSWORD' && value.trim() === '')) {
+        throw new Error(`Set ${name} before connecting to ClickHouse.`)
+      }
+      return value
+    }
+
     export default defineConfig({
       schema: './src/db/schema/**/*.ts',
       outDir: './chkit',
       plugins: [obsessiondb()],
       clickhouse: {
-        url: process.env.CLICKHOUSE_URL ?? 'http://localhost:8123',
+        url: requiredEnv('CLICKHOUSE_URL'),
+        username: requiredEnv('CLICKHOUSE_USER'),
+        password: requiredEnv('CLICKHOUSE_PASSWORD'),
+        database: requiredEnv('CLICKHOUSE_DB'),
       },
     })
     ```
@@ -50,13 +61,24 @@ chkit connects to [ObsessionDB](https://obsessiondb.com), the managed ClickHouse
     from chkit import define_config
     from chkit_plugin_obsessiondb import obsessiondb
 
+
+    def required_env(name: str) -> str:
+        value = os.environ.get(name)
+        if value is None or (name != "CLICKHOUSE_PASSWORD" and not value.strip()):
+            raise RuntimeError(f"Set {name} before connecting to ClickHouse.")
+        return value
+
+
     config = define_config(
         {
             "schema": "./src/db/schema/**/*.py",
             "outDir": "./chkit",
             "plugins": [obsessiondb()],
             "clickhouse": {
-                "url": os.environ.get("CLICKHOUSE_URL", "http://localhost:8123"),
+                "url": required_env("CLICKHOUSE_URL"),
+                "username": required_env("CLICKHOUSE_USER"),
+                "password": required_env("CLICKHOUSE_PASSWORD"),
+                "database": required_env("CLICKHOUSE_DB"),
             },
         }
     )
@@ -64,7 +86,7 @@ chkit connects to [ObsessionDB](https://obsessiondb.com), the managed ClickHouse
   </TabItem>
 </Tabs>
 
-The plugin hooks into `generate`, `check` and `snapshot rebuild`. It opens no connection of its own: the `clickhouse` block is the only way chkit reaches a database.
+The plugin hooks into `generate`, `check` and `snapshot rebuild`. It opens no connection of its own: the `clickhouse` block is the only way chkit reaches a database. [Getting Started](/obsessiondb/getting-started/) lists the `CLICKHOUSE_*` variables the sample reads.
 
 ## Next
 
