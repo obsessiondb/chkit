@@ -454,7 +454,8 @@ def _name_after(
     """The dotted name after the first keyword ``matches`` accepts and an optional IF EXISTS."""
     tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
     words = [_keyword(token) for token in tokens]
-    at = next((i for i, pair in enumerate(zip(words, [None, *words])) if matches(*pair)), None)
+    pairs = zip(words, [None, *words], strict=False)
+    at = next((i for i, pair in enumerate(pairs) if matches(*pair)), None)
     if at is None:
         return None
     i = at + (3 if words[at + 1 : at + 3] == ["IF", "EXISTS"] else 1)
