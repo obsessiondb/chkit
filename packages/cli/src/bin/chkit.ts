@@ -30,12 +30,12 @@ import { normalizePluginRegistration } from '../runtime/plugin-runtime/loader.js
 import { getUserConfigDir } from '../runtime/user-config.js'
 import { CLI_VERSION } from '../runtime/version.js'
 
-const WELL_KNOWN_PLUGIN_COMMANDS: Record<string, string> = {
-  codegen: 'Codegen',
-  ingest: 'Sync',
-  pull: 'Pull',
-  sync: 'Sync',
-}
+const WELL_KNOWN_PLUGIN_COMMANDS = new Map([
+  ['codegen', 'Codegen'],
+  ['ingest', 'Sync'],
+  ['pull', 'Pull'],
+  ['sync', 'Sync'],
+])
 
 /**
  * The plugin commands that chkit-py has as top-level commands. Outside a
@@ -467,8 +467,12 @@ async function run(): Promise<void> {
     return
   }
 
-  if (leftovers && (resolved || WELL_KNOWN_PLUGIN_COMMANDS[commandName])) {
-    const target = consoleLeftoverTarget(config)
+  const wellKnown = WELL_KNOWN_PLUGIN_COMMANDS.get(commandName)
+  if (leftovers && (resolved || wellKnown)) {
+    const target = consoleLeftoverTarget(
+      config.clickhouse?.url,
+      pluginRuntime.plugins.map((item) => item.plugin.manifest.name),
+    )
     if (target) console.error(target)
   }
   await pluginRuntime.runOnInit(initCtx)
@@ -486,7 +490,6 @@ async function run(): Promise<void> {
 
   try {
     if (!resolved) {
-      const wellKnown = WELL_KNOWN_PLUGIN_COMMANDS[commandName]
       if (wellKnown) {
         reportUsageError({
           command: commandName,

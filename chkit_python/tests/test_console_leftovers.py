@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import pytest
 from typer.testing import CliRunner
@@ -14,10 +15,6 @@ from chkit.cli.json_output import _reset_for_testing
 from chkit.cli.main import app
 from chkit.clickhouse import ClickHouseClient
 from chkit.core import ChxResolvedClickHouseConfig
-from chkit.core.model import ChxResolvedConfig, ChxUserConfig, resolve_config
-from chkit.core.url import url_origin
-from chkit_plugin_backfill import backfill
-from chkit_plugin_obsessiondb import obsessiondb
 
 from .e2e_testkit import create_journal_table_name, quote_ident, resolve_live_env
 
@@ -119,11 +116,10 @@ def _create_project(
 
 
 def _target() -> str:
-    env = resolve_live_env()
-    return (
-        f"With this config, SQL goes to {url_origin(env.clickhouse_url)}, "
-        f"database {env.clickhouse_database}."
-    )
+    url = urlsplit(resolve_live_env().clickhouse_url)
+    default_port = 443 if url.scheme == "https" else 80
+    port = "" if url.port in (None, default_port) else f":{url.port}"
+    return f"With this config, SQL goes to {url.scheme}://{url.hostname}{port}."
 
 
 def _save_login(project: Project) -> Path:
@@ -425,52 +421,68 @@ def test_local_and_leftover_files_each_print_once(
     assert (stderr.count(WARNING), stderr.count(LOCAL_DEPRECATION)) == (1, 1)
 
 
-def _config(url: str | None, *plugins: object) -> ChxResolvedConfig:
-    config: dict[str, object] = {"schema": "./schema.py", "plugins": list(plugins)}
-    if url is not None:
-        config["clickhouse"] = {
-            "url": url,
-            "username": "default",
-            "password": "secret",
-            "database": "analytics",
-        }
-    return resolve_config(ChxUserConfig.model_validate(config))
-
-
 @pytest.mark.parametrize(
-    ("url", "origin"),
+    ("url", "server"),
     [
+        ("https://db.example.com:8443", "https://db.example.com:8443"),
+        ("https://db.example.com", "https://db.example.com"),
+        ("https://db.example.com:443/", "https://db.example.com"),
+        ("http://localhost:8123", "http://localhost:8123"),
+        ("http://localhost:80", "http://localhost"),
         (
-            "https://user:secret@Example.Host:8443/some/path?password=secret&x=1",
+            "https://user:secret@Example.Host:8443/some/path?password=secret&x=1#part",
             "https://example.host:8443",
         ),
-        ("http://localhost:8123", "http://localhost:8123"),
-        ("https://service.example.com:443/", "https://service.example.com"),
+        ("https://user:p%40ss@db.example.com", "https://db.example.com"),
+        ("http://clickhouse_1:8123", "http://clickhouse_1:8123"),
         ("http://[::1]:8123", "http://[::1]:8123"),
+        ("http://[FE80::1]:08123", "http://[fe80::1]:8123"),
     ],
 )
 def test_the_target_names_the_server_without_credentials_path_or_query(
-    url: str, origin: str
+    url: str, server: str
 ) -> None:
-    assert console_leftover_target(_config(url, obsessiondb())) == (
-        f"With this config, SQL goes to {origin}, database analytics."
+    assert console_leftover_target(url, ["obsessiondb"]) == (
+        f"With this config, SQL goes to {server}."
     )
 
 
 @pytest.mark.parametrize(
-    "url", ["localhost:8123", "user:secret@host", "clickhouse://host:9000", "not a url", ""]
+    "url",
+    [
+        "http://admin:2024/pass@host:8123",
+        "http://admin:2024?x@host:8123",
+        "http://admin:2024#x@host:8123",
+        "http://admin:123\\x@host:8123",
+        "https://db.example\\private-token",
+        "https://alice%3Asecret%40db.example",
+        "https://user:p@ss@host:8443",
+        "https://host:8443/db?email=a@b",
+        "https://bad host",
+        "http://[fe80::1%25eth0]:8123",
+        "https://d\u00df.example",
+        "https://db.example.com:",
+        "https://db.example.com:8443\n",
+        " https://db.example.com",
+        "HTTPS://db.example.com",
+        "clickhouse://db.example.com:9000",
+        "db.example.com:8443",
+        "user:secret@host",
+        "not a url",
+        "",
+    ],
 )
-def test_the_target_does_not_echo_a_url_that_is_not_http_or_https(url: str) -> None:
-    assert console_leftover_target(_config(url, obsessiondb())) is None
+def test_the_target_prints_no_server_for_a_url_that_is_not_plain_http_or_https(url: str) -> None:
+    assert console_leftover_target(url, ["obsessiondb"]) is None
 
 
-def test_the_target_says_to_add_obsessiondb_when_the_config_does_not_list_it() -> None:
-    assert console_leftover_target(_config(None, backfill())) == NO_PLUGIN
-    assert console_leftover_target(_config(None)) == NO_PLUGIN
-    assert console_leftover_target(_config("http://localhost:8123", backfill())) == (
-        f"With this config, SQL goes to http://localhost:8123, database analytics.\n{NO_PLUGIN}"
+def test_the_target_says_to_add_obsessiondb_when_it_is_not_among_the_loaded_plugins() -> None:
+    assert console_leftover_target(None, ["backfill"]) == NO_PLUGIN
+    assert console_leftover_target(None, []) == NO_PLUGIN
+    assert console_leftover_target("http://localhost:8123", ["backfill"]) == (
+        f"With this config, SQL goes to http://localhost:8123.\n{NO_PLUGIN}"
     )
 
 
-def test_the_target_prints_nothing_with_obsessiondb_listed_and_no_clickhouse_block() -> None:
-    assert console_leftover_target(_config(None, obsessiondb())) is None
+def test_the_target_prints_nothing_with_obsessiondb_loaded_and_no_clickhouse_block() -> None:
+    assert console_leftover_target(None, ["obsessiondb"]) is None

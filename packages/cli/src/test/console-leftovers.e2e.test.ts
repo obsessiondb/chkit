@@ -67,7 +67,7 @@ async function createProject(input: { clickhouse: boolean; plugins?: boolean | '
 
 function target(): string {
   const liveEnv = getLiveEnv()
-  return `With this config, SQL goes to ${new URL(liveEnv.clickhouseUrl).origin}, database ${liveEnv.clickhouseDatabase}.`
+  return `With this config, SQL goes to ${new URL(liveEnv.clickhouseUrl).origin}.`
 }
 
 async function saveLogin(project: Project): Promise<string> {

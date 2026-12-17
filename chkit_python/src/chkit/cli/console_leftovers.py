@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import Sequence
 
 from chkit.cli.user_config import USER_CREDENTIALS_FILE
-from chkit.core.model import ChxResolvedConfig
-from chkit.core.url import url_origin
-from chkit.plugins import ChxPlugin
 
 _SERVICE_SELECTION_FILE = "obsessiondb.json"
 
@@ -33,16 +32,12 @@ def console_leftover_warning(user_dir: str, project_config_path: str) -> str | N
     )
 
 
-def console_leftover_target(config: ChxResolvedConfig) -> str | None:
+def console_leftover_target(url: str | None, plugins: Sequence[str]) -> str | None:
     lines: list[str] = []
-    clickhouse = config.clickhouse
-    origin = _http_origin(clickhouse.url) if clickhouse is not None else None
-    if clickhouse is not None and origin is not None:
-        lines.append(f"With this config, SQL goes to {origin}, database {clickhouse.database}.")
-    if not any(
-        isinstance(plugin, ChxPlugin) and plugin.manifest.name == "obsessiondb"
-        for plugin in config.plugins
-    ):
+    server = _plain_server(url) if url is not None else None
+    if server is not None:
+        lines.append(f"With this config, SQL goes to {server}.")
+    if "obsessiondb" not in plugins:
         lines.append(
             "Your config does not list the obsessiondb() plugin. Add it to plugins to keep "
             "the ObsessionDB schema rules."
@@ -50,12 +45,19 @@ def console_leftover_target(config: ChxResolvedConfig) -> str | None:
     return "\n".join(lines) if lines else None
 
 
-def _http_origin(url: str) -> str | None:
-    try:
-        origin = url_origin(url)
-    except ValueError:
+_PLAIN_URL = re.compile(
+    r"(https?)://(?:(?:(?![/?#@\\])[!-~])*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?(?:[/?#](?:(?![@\\])[!-~])*)?"
+)
+
+
+def _plain_server(url: str) -> str | None:
+    match = _PLAIN_URL.fullmatch(url)
+    if match is None:
         return None
-    return origin if origin.startswith(("http://", "https://")) else None
+    scheme, host, port = match.groups()
+    default_port = 443 if scheme == "https" else 80
+    shown = "" if port is None or int(port) == default_port else f":{int(port)}"
+    return f"{scheme}://{host.lower()}{shown}"
 
 
 def _join(*parts: str) -> str:

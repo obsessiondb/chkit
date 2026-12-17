@@ -122,13 +122,13 @@ A config that lists `obsessiondb()` loads unchanged. A saved login also register
 
 ### Saved login and service selection
 
-chkit no longer reads the files those commands wrote. When one of them exists, every command that loads a config prints a warning on stderr that names it, then runs its SQL through the `clickhouse` block. A command that runs, as opposed to a help page, also prints the server and database the `clickhouse` block resolves to, without credentials, and says so when the config does not list `obsessiondb()`:
+chkit no longer reads the files those commands wrote. When one of them exists, every command that loads a config prints a warning on stderr that names it, then runs its SQL through the `clickhouse` block. A command that runs, as opposed to a help page, also prints the server of the `clickhouse` block (scheme, host and port, never credentials, a path or a query), and says so when the config does not list `obsessiondb()`. A URL that is not a plain `http://` or `https://` address prints no server line:
 
 ```
 Warning: chkit no longer uses the ObsessionDB console (shutdown date: 1 January 2027). It ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:
   /home/you/.config/chkit/credentials.json
   /home/you/project/.chkit/obsessiondb.json
-With this config, SQL goes to https://your-service-host:8443, database analytics.
+With this config, SQL goes to https://your-service-host:8443.
 Your config does not list the obsessiondb() plugin. Add it to plugins to keep the ObsessionDB schema rules.
 ```
 

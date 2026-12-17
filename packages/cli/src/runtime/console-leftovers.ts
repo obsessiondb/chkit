@@ -1,9 +1,6 @@
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import type { ResolvedChxConfig } from '@chkit/core'
-
-import { normalizePluginRegistration } from './plugin-runtime/loader.js'
 import { USER_CREDENTIALS_FILE } from './user-config.js'
 
 const SERVICE_SELECTION_FILE = 'obsessiondb.json'
@@ -21,13 +18,11 @@ export function consoleLeftoverWarning(userDir: string, projectConfigPath: strin
   ].join('\n')
 }
 
-export function consoleLeftoverTarget(config: Pick<ResolvedChxConfig, 'clickhouse' | 'plugins'>): string | undefined {
+export function consoleLeftoverTarget(url: string | undefined, plugins: readonly string[]): string | undefined {
   const lines: string[] = []
-  const origin = config.clickhouse ? httpOrigin(config.clickhouse.url) : undefined
-  if (config.clickhouse && origin) {
-    lines.push(`With this config, SQL goes to ${origin}, database ${config.clickhouse.database}.`)
-  }
-  if (!config.plugins.some((entry) => normalizePluginRegistration(entry).plugin.manifest.name === 'obsessiondb')) {
+  const server = url === undefined ? undefined : plainServer(url)
+  if (server) lines.push(`With this config, SQL goes to ${server}.`)
+  if (!plugins.includes('obsessiondb')) {
     lines.push(
       'Your config does not list the obsessiondb() plugin. Add it to plugins to keep the ObsessionDB schema rules.',
     )
@@ -35,8 +30,15 @@ export function consoleLeftoverTarget(config: Pick<ResolvedChxConfig, 'clickhous
   return lines.length > 0 ? lines.join('\n') : undefined
 }
 
-function httpOrigin(url: string): string | undefined {
-  if (!URL.canParse(url)) return undefined
-  const { protocol, origin } = new URL(url)
-  return protocol === 'http:' || protocol === 'https:' ? origin : undefined
+const PLAIN_URL =
+  /^(https?):\/\/(?:(?:(?![/?#@\\])[!-~])*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?(?:[/?#](?:(?![@\\])[!-~])*)?$/
+
+function plainServer(url: string): string | undefined {
+  const match = PLAIN_URL.exec(url)
+  if (!match) return undefined
+  const [, scheme, host, port] = match
+  if (scheme === undefined || host === undefined) return undefined
+  const defaultPort = scheme === 'https' ? 443 : 80
+  const shown = port === undefined || Number(port) === defaultPort ? '' : `:${Number(port)}`
+  return `${scheme}://${host.toLowerCase()}${shown}`
 }

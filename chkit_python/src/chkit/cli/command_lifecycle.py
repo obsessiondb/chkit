@@ -48,7 +48,11 @@ def run_on_init(runtime: PluginRuntime, context: ChxOnInitContext) -> None:
     as in TS, an on_init error ends the command without it."""
     global _started  # noqa: PLW0603 - one CLI command at a time
     if _console_leftovers_warned:
-        target = console_leftover_target(context.config)
+        clickhouse = context.config.clickhouse
+        target = console_leftover_target(
+            clickhouse.url if clickhouse is not None else None,
+            [entry.plugin.manifest.name for entry in runtime.plugins],
+        )
         if target is not None:
             typer.echo(target, err=True)
     runtime.run_on_init(context)
