@@ -28,40 +28,15 @@ describe('@chkit/plugin-backfill plugin surface', () => {
     expect(plugin.manifest.apiVersion).toBe(1)
     expect(plugin.commands.map((command) => command.name)).toEqual([
       'plan',
-      'submit',
       'run',
       'resume',
       'status',
       'cancel',
       'doctor',
-      'list',
     ])
     expect(registration.name).toBe('backfill')
     expect(registration.enabled).toBe(true)
     expect(registration.options?.maxParallelChunks).toBe(4)
-  })
-
-  test('list without a managed job backend explains how to set one up', async () => {
-    const list = createBackfillPlugin().commands.find((command) => command.name === 'list')
-    const printed: unknown[] = []
-
-    const exitCode = await list?.run({
-      args: [],
-      flags: {},
-      jsonMode: false,
-      options: {},
-      rawOptions: {},
-      config: resolveConfig({ schema: './schema.ts' }),
-      configPath: '/project/clickhouse.config.ts',
-      print: (value) => printed.push(value),
-    })
-
-    expect(exitCode).toBe(2)
-    expect(printed).toEqual([
-      'Backfill list failed: backfill list shows the jobs of a managed job backend. Register the ObsessionDB plugin, ' +
-        'log in and select a service (`chkit obsessiondb login`, then `chkit obsessiondb service select`). ' +
-        'Inspect a local run with `chkit plugin backfill status --plan-id <id>`.',
-    ])
   })
 
   test('plan turns parallel replicas off under the setting name every ClickHouse version accepts', async () => {

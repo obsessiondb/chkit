@@ -21,9 +21,6 @@ import {
   RUN_FLAG_MAP,
   RunSchema,
   StatusSchema,
-  SUBMIT_FLAGS,
-  SUBMIT_FLAG_MAP,
-  SubmitSchema,
   type PlanOptions,
   type PluginConfig,
   type ResumeOptions,
@@ -297,7 +294,6 @@ async function runBackfillLocked(
 export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin {
   const factoryOptions = options as Record<string, unknown>
   const planOptionsSchema = withFactoryDefaults(PlanSchema, factoryOptions)
-  const submitOptionsSchema = withFactoryDefaults(SubmitSchema, factoryOptions)
   const runOptionsSchema = withFactoryDefaults(RunSchema, factoryOptions)
   const resumeOptionsSchema = withFactoryDefaults(ResumeSchema, factoryOptions)
   const statusOptionsSchema = withFactoryDefaults(StatusSchema, factoryOptions)
@@ -371,29 +367,6 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
             } finally {
               await db.close()
             }
-          },
-        }),
-      },
-      {
-        name: 'submit',
-        description: 'Submit a backfill plan to a managed job backend (e.g. ObsessionDB) instead of running it locally',
-        takesArgs: false,
-        flags: SUBMIT_FLAGS,
-        optionsSchema: submitOptionsSchema,
-        flagMapping: SUBMIT_FLAG_MAP,
-        run: runCommand({
-          command: 'submit',
-          label: 'Backfill submit',
-          fn: async () => {
-            // Reaching this handler means no managed backend intercepted the
-            // command. The ObsessionDB plugin handles `submit` via its
-            // onBeforePluginCommand hook when a service is selected; without
-            // one there is nowhere to submit to.
-            throw new BackfillConfigError(
-              'backfill submit requires a managed job backend. Log in and select an ObsessionDB service ' +
-                '(`chkit obsessiondb login`, then `chkit obsessiondb service select`), ' +
-                'or use `chkit backfill run --local` to execute the backfill against a direct connection.',
-            )
           },
         }),
       },
@@ -563,25 +536,6 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
               }
             }
             return payload.ok ? 0 : 1
-          },
-        }),
-      },
-      {
-        name: 'list',
-        description: 'List the backfill jobs of a managed job backend service (e.g. ObsessionDB)',
-        takesArgs: false,
-        run: runCommand({
-          command: 'list',
-          label: 'Backfill list',
-          fn: async () => {
-            // Reaching this handler means no managed backend intercepted the
-            // command. The ObsessionDB plugin lists a service's jobs via its
-            // onBeforePluginCommand hook; local runs have no job list.
-            throw new BackfillConfigError(
-              'backfill list shows the jobs of a managed job backend. Register the ObsessionDB plugin, log in and select a service ' +
-                '(`chkit obsessiondb login`, then `chkit obsessiondb service select`). ' +
-                'Inspect a local run with `chkit plugin backfill status --plan-id <id>`.',
-            )
           },
         }),
       },

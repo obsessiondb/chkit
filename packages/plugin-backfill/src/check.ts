@@ -14,7 +14,7 @@ import type {
 
 export async function evaluateBackfillCheck(input: {
   configPath: string
-  config: Pick<ResolvedChxConfig, 'metaDir' | 'plugins'>
+  config: Pick<ResolvedChxConfig, 'metaDir'>
   stateDir?: string
   failCheckOnRequiredPendingBackfill: boolean
 }): Promise<BackfillPluginCheckResult> {
@@ -43,20 +43,19 @@ export async function evaluateBackfillCheck(input: {
   let activeRuns = 0
   let failedRuns = 0
   let submittedCount = 0
-  let unconfirmedCount = 0
+  const unconfirmedPlanIds: string[] = []
 
   for (const planId of planIds) {
     const runPath = join(runsDir, `${planId}.json`)
     const run = await readRun(runPath)
     if (!run) {
-      // A managed job runs on the backend and never writes a local run. Its
-      // backend's plugin (e.g. ObsessionDB) checks whether the job completed,
-      // so it is not pending here. A local run, if any, still wins.
+      // A plan that an older release submitted to the ObsessionDB console has
+      // no local run, so it is not pending here. A local run, if any, still wins.
       const submission = await readSubmission(join(submissionsDir, `${planId}.json`))
       if (!submission) requiredCount += 1
       else {
         submittedCount += 1
-        if (submission.status !== 'completed') unconfirmedCount += 1
+        if (submission.status !== 'completed') unconfirmedPlanIds.push(planId)
       }
       continue
     }
@@ -78,18 +77,17 @@ export async function evaluateBackfillCheck(input: {
     })
   }
 
-  // Only the ObsessionDB plugin asks the jobs API whether a submitted job
-  // completed. Without it (e.g. on CI, where no login session adds it to the
-  // config) an unconfirmed submitted plan would otherwise pass unverified.
-  if (unconfirmedCount > 0 && !hasObsessionDBPlugin(input.config.plugins)) {
+  if (unconfirmedPlanIds.length > 0) {
     findings.push({
       code: 'backfill_submitted_unverified',
       message:
-        `Submitted backfills not verified: ${unconfirmedCount}. Only the ObsessionDB plugin checks their jobs, and it is ` +
-        'not loaded: register obsessiondb() in the config plugins and log in with chkit obsessiondb login.',
-      severity: input.failCheckOnRequiredPendingBackfill ? 'error' : 'warn',
+        `Backfill plans submitted to the ObsessionDB console and never confirmed: ${unconfirmedPlanIds.length} (${unconfirmedPlanIds.join(', ')}). ` +
+        'The console is gone, so chkit cannot tell whether their jobs finished. ' +
+        `For a job that finished, set "status": "completed" in its marker under ${submissionsDir}; ` +
+        'otherwise run the plan with chkit plugin backfill run --plan-id <id>.',
+      severity: 'warn',
       metadata: {
-        unconfirmedCount,
+        unconfirmedCount: unconfirmedPlanIds.length,
       },
     })
   }
@@ -126,15 +124,4 @@ export async function evaluateBackfillCheck(input: {
       submittedCount,
     },
   }
-}
-
-function hasObsessionDBPlugin(plugins: ResolvedChxConfig['plugins']): boolean {
-  return plugins.some((entry) => entry.enabled !== false && pluginName(entry.plugin) === 'obsessiondb')
-}
-
-function pluginName(plugin: unknown): string | undefined {
-  if (typeof plugin !== 'object' || plugin === null || !('manifest' in plugin)) return undefined
-  const { manifest } = plugin
-  if (typeof manifest !== 'object' || manifest === null || !('name' in manifest)) return undefined
-  return typeof manifest.name === 'string' ? manifest.name : undefined
 }

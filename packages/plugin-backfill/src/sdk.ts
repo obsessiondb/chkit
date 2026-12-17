@@ -8,13 +8,7 @@ export {
 } from './chunking/boundary-codec.js'
 export { generateChunkPlan } from './chunking/planner.js'
 export { assertPinnedInsertSettingsAccepted, buildBackfillPlan, readPinnedSettingAliases } from './planner.js'
-export {
-  confirmBackfillSubmission,
-  listRemoteSubmissions,
-  readPlanSubmission,
-  recordBackfillSubmission,
-} from './state.js'
-export { insertSettingsFromOptions, PlanSchema, SubmitSchema, parseByteSize } from './options.js'
+export { insertSettingsFromOptions, PlanSchema, parseByteSize } from './options.js'
 export {
   CHKIT_BACKFILL_LOGGER_CATEGORY,
   CHKIT_LOGGER_CATEGORY,
@@ -33,8 +27,8 @@ export {
 } from './chunking/sql.js'
 export { generateIdempotencyToken } from './chunking/utils/ids.js'
 
-export type { PlanOptions, SubmitOptions } from './options.js'
-export type { BackfillPlanState, BackfillSubmissionState, BuildBackfillPlanOutput } from './types.js'
+export type { PlanOptions } from './options.js'
+export type { BackfillPlanState, BuildBackfillPlanOutput } from './types.js'
 
 export type {
   BackfillOptions,
