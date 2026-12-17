@@ -62,8 +62,9 @@ _ANY_CHAR: Final[str] = r"[\s\S]"
 WHITESPACE: Final[frozenset[str]] = frozenset(
     JS_WHITESPACE + "\u0085\u180e\u200b\u200c\u200d\u2060"
 )
-# ClickHouse also reads \u2018…\u2019 as a string and “…” as a quoted name: the text up
-# to the first closing quote, as written, without escapes or doubled quotes.
+# ClickHouse also reads a string in single curly quotes and a name in double ones
+# (“…”): the text up to the first closing quote, as written, without escapes or
+# doubled quotes.
 UNICODE_CLOSING_QUOTE: Final[dict[str, str]] = {"\u2018": "\u2019", "“": "”"}
 _ASCII_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _DIGITS: Final[frozenset[str]] = frozenset("0123456789")

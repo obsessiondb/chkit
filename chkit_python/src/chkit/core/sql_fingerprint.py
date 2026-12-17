@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 
-from chkit.core.sql_lexer import SQLToken, identifier_name, is_trivia, tokenize_sql
+from chkit.core.sql_lexer import SQLToken, is_trivia, tokenize_sql
 
 
 def statement_fingerprint(statement: str) -> str:
@@ -51,23 +51,12 @@ def _inline_data_start(tokens: Sequence[SQLToken]) -> int | None:
 
     Right after the format name. The clause is a ``FORMAT`` outside
     parentheses, followed by a name, that is neither the table name nor after
-    the ``SELECT``, ``WITH`` or ``VALUES`` that starts the rows another way. A
-    ``SELECT`` from ``input()`` reads the inline data, so there the clause comes
-    after it. None for any other statement. A misreading only makes the
-    fingerprint stricter.
+    the ``SELECT``, ``WITH`` or ``VALUES`` that starts the rows another way.
+    None for any other statement. A misreading only makes the fingerprint
+    stricter.
     """
-
-    def word_at(index: int) -> str | None:
-        return tokens[index].text.upper() if 0 <= index < len(tokens) else None
-
-    if word_at(0) != "INSERT":
+    if not tokens or tokens[0].text.upper() != "INSERT":
         return None
-    reads_input = any(
-        identifier_name(token) == "input"
-        and word_at(index - 1) in ("FROM", "JOIN")
-        and word_at(index + 1) == "("
-        for index, token in enumerate(tokens)
-    )
     depth = 0
     for index, token in enumerate(tokens):
         if token.text == "(":
@@ -77,12 +66,12 @@ def _inline_data_start(tokens: Sequence[SQLToken]) -> int | None:
         if depth != 0 or token.kind != "identifier":
             continue
         word = token.text.upper()
-        if word in _ROWS_START and not reads_input:
+        if word in _ROWS_START:
             return None
-        previous = word_at(index - 1)
-        # After ``INTO``, ``TABLE`` is the keyword; anywhere else it is the table's name.
+        previous = tokens[index - 1].text.upper() if index > 0 else None
+        # ``TABLE`` is the keyword only right after ``INTO``; elsewhere it is a name (``db.table``).
         is_table_name = previous == "INTO" or (
-            previous == "TABLE" and word_at(index - 2) == "INTO"
+            previous == "TABLE" and tokens[index - 2].text.upper() == "INTO"
         )
         name = tokens[index + 1] if index + 1 < len(tokens) else None
         if (

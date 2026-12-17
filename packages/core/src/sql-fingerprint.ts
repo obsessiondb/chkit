@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { identifierName, isTrivia, tokenizeSQL, type SQLToken } from './sql-lexer.js'
+import { isTrivia, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 
 /**
  * The SQL of a statement, comments and whitespace aside: what ClickHouse
@@ -38,29 +38,26 @@ export function statementFingerprint(statement: string): string {
  * Where the inline data of `INSERT … FORMAT <name>` starts: right after the
  * format name. The clause is a `FORMAT` outside parentheses, followed by a
  * name, that is neither the table name nor after the `SELECT`, `WITH` or
- * `VALUES` that starts the rows another way. A `SELECT` from `input()` reads the
- * inline data, so there the clause comes after it. Undefined for any other
+ * `VALUES` that starts the rows another way. Undefined for any other
  * statement. A misreading only makes the fingerprint stricter.
  */
 function inlineDataStart(tokens: readonly SQLToken[]): number | undefined {
-  const wordAt = (index: number) => tokens[index]?.text.toUpperCase()
-  if (wordAt(0) !== 'INSERT') return undefined
-  const readsInput = tokens.some(
-    (token, index) =>
-      identifierName(token) === 'input' && wordAt(index + 1) === '(' && /^(FROM|JOIN)$/.test(wordAt(index - 1) ?? ''),
-  )
+  if (tokens[0]?.text.toUpperCase() !== 'INSERT') return undefined
   let depth = 0
   for (const [index, token] of tokens.entries()) {
     if (token.text === '(') depth += 1
     else if (token.text === ')') depth -= 1
     if (depth !== 0 || token.kind !== 'identifier') continue
     const word = token.text.toUpperCase()
-    if (ROWS_START.has(word) && !readsInput) return undefined
-    const previous = wordAt(index - 1)
-    // After `INTO`, `TABLE` is the keyword; anywhere else it is the table's name.
-    const isTableName = previous === 'INTO' || (previous === 'TABLE' && wordAt(index - 2) === 'INTO')
+    if (ROWS_START.has(word)) return undefined
+    const previous = tokens[index - 1]?.text.toUpperCase()
+    // `TABLE` is the keyword only right after `INTO`; elsewhere it is a name (`db.table`).
+    const isTableName =
+      previous === 'INTO' || (previous === 'TABLE' && tokens[index - 2]?.text.toUpperCase() === 'INTO')
     const name = tokens[index + 1]
-    if (word === 'FORMAT' && !isTableName && name?.kind === 'identifier') return name.end
+    if (word === 'FORMAT' && !isTableName && name?.kind === 'identifier') {
+      return name.end
+    }
   }
   return undefined
 }

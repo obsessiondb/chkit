@@ -120,7 +120,7 @@ def text_sql_tokens(sql: str) -> list[str]:
             continue
         closing_quote = UNICODE_CLOSING_QUOTE.get(char)
         if closing_quote is not None:
-            # ClickHouse reads \u2018…\u2019 and “…” as written and stores them as '...' and `...`.
+            # ClickHouse reads curly-quoted text as written and stores it as '...' or `...`.
             end = sql.find(closing_quote, i + 1)
             if end < 0:
                 raise ValueError("Unterminated SQL quote")

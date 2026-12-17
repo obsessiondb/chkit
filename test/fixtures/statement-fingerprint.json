@@ -39,11 +39,6 @@
       "name": "a qualified table named format",
       "sql": "INSERT INTO db.format SELECT 1;",
       "fingerprint": "v1:72b1ac7d2eb7f7a644615df56a8932eb0046801615cb1fef77a18af887699470"
-    },
-    {
-      "name": "a CTE named input is not input()",
-      "sql": "INSERT INTO t WITH input(x) AS (SELECT 1) SELECT x AS format FROM input;",
-      "fingerprint": "v1:fe0485f67b876ff2727db0d611dc5276a000cb72e77885ae30cd3c2f4060d8f8"
     }
   ],
   "same": [
@@ -116,13 +111,6 @@
       "sql": ["DROP TABLE a;", "DROP\u00a0TABLE a;", "DROP\u200bTABLE a;", "DROP\u2060TABLE\u0085a;"]
     },
     {
-      "name": "INSERT ... SELECT ... FORMAT without input() has no inline data",
-      "sql": [
-        "INSERT INTO t SELECT format, 1 FROM s FORMAT Null;",
-        "INSERT INTO t SELECT format , 1 FROM s -- c\nFORMAT  Null ;"
-      ]
-    },
-    {
       "name": "a Unicode-quoted string or name is one token",
       "sql": [
         "SELECT ‘a -- b’, “c /* d” FROM t;",
@@ -193,20 +181,6 @@
       "sql": [
         "INSERT INTO format FORMAT CSV\n1,2\n;",
         "INSERT INTO format FORMAT CSV\n1, 2\n;"
-      ]
-    },
-    {
-      "name": "input() reads the inline data after SELECT ... FORMAT",
-      "sql": [
-        "INSERT INTO t SELECT * FROM input('s String') FORMAT TabSeparated\na  b\n;",
-        "INSERT INTO t SELECT * FROM input('s String') FORMAT TabSeparated\na b\n;"
-      ]
-    },
-    {
-      "name": "a quoted `input`() in a WITH subquery reads the inline data",
-      "sql": [
-        "INSERT INTO t WITH x AS (SELECT values FROM `input`('values String')) SELECT values FROM x FORMAT TabSeparated\na  b\n;",
-        "INSERT INTO t WITH x AS (SELECT values FROM `input`('values String')) SELECT values FROM x FORMAT TabSeparated\na b\n;"
       ]
     },
     {
