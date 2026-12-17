@@ -247,8 +247,8 @@ export const repositories = rawTable({ database: 'default', name: 'repositories'
 
 function read({ emit }: EffectReadContext<RawRow>) {
   return Effect.gen(function* () {
-    const github = yield* GitHub
-    const raw = yield* github.repository('chkit')
+    const client = yield* GitHub
+    const raw = yield* client.repository('chkit')
     yield* emit([{ id: String(raw.id), raw }])
   })
 }

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 
 import { rawTable } from '@chkit/core'
-import { Context, Effect, Layer, Schema } from 'effect'
+import { Cause, Context, Effect, Exit, Layer, Schema } from 'effect'
 import { HttpClient, HttpClientResponse } from 'effect/http'
 import { z } from 'zod'
 
@@ -128,10 +128,11 @@ test.each([
 
 test('client config is parsed on the first read and the client is shared only within a run', async () => {
   const parsed: string[] = []
-  const schema = z.object({ account: z.string().transform(value => {
+  const accountId = z.string().refine(async value => {
     parsed.push(value)
-    return Number(value)
-  }) })
+    return value.length > 0
+  }).transform(Number)
+  const schema = z.object({ account: accountId })
   const Accounts = Sync.client('test/Accounts', schema, ({ account }) => ({ account }))
   const seen: Array<typeof Accounts.Service> = []
   const select = (account: string) => selectStreams([Sync.definePipeline({
@@ -161,8 +162,11 @@ test('client config is parsed on the first read and the client is shared only wi
   expect(new Set(seen).size).toBe(3)
 })
 
-test('invalid client config fails before construction or reading without reporting input values', async () => {
-  const schema = z.object({ token: z.string().min(32, 'Set a valid token.') })
+test.each([
+  ['sync', z.string().min(32, 'Set a valid token.')],
+  ['async', z.string().refine(async value => value.length >= 32, 'Set a valid token.')],
+] as const)('invalid client config fails %s validation before construction without reporting input values', async (_, token) => {
+  const schema = z.object({ token })
   const Client = Sync.client('test/Client', schema, () => { throw new Error('unexpected construction') })
   const layer = Client.layer({ token: 'private-input' })
   const pipeline = Sync.definePipeline({
@@ -180,4 +184,43 @@ test('invalid client config fails before construction or reading without reporti
   expect(JSON.stringify([pipeline, result, journal.events])).not.toContain('private-input')
   const error = await Effect.runPromise(Effect.flip(Effect.provide(Client, layer)))
   expect(error).toBeInstanceOf(z.ZodError)
+})
+
+test('cancelling during async validation prevents client construction and reading', async () => {
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<boolean>()
+  const controller = new AbortController()
+  const calls: string[] = []
+  const schema = z.string().refine(() => {
+    started.resolve()
+    return finish.promise
+  })
+  const Client = Sync.client('test/Cancelled', schema, () => {
+    calls.push('create')
+    return { read: Effect.sync(() => { calls.push('read') }) }
+  })
+  const pipeline = Sync.definePipeline({
+    id: 'cancel', layer: Client.layer('fixture'),
+    streams: ({ defineStream }) => [defineStream({
+      id: 'users', destination: rawTable({ database: 'test', name: 'users' }),
+      read: () => Client.use(client => client.read),
+    })],
+  })
+  const running = runIngestion({ selected: selectStreams([pipeline], []), backfill: undefined }, {
+    destination: createMemoryDestination(), journal: createMemoryJournal(), signal: controller.signal,
+  })
+  await started.promise
+  controller.abort()
+  finish.resolve(true)
+  expect((await running).streams[0]?.outcome).toBe('cancelled')
+  expect(calls).toEqual([])
+})
+
+test('a thrown client factory error stays a defect', async () => {
+  const defect = new TypeError('Broken factory')
+  const Client = Sync.client('test/Broken', z.string(), () => { throw defect })
+  const exit = await Effect.runPromiseExit(Effect.provide(Client, Client.layer('fixture')))
+  if (Exit.isSuccess(exit)) throw new Error('Expected a factory defect')
+  expect(Cause.hasDies(exit.cause)).toBe(true)
+  expect(Cause.squash(exit.cause)).toBe(defect)
 })

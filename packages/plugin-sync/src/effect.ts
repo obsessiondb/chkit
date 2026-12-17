@@ -26,7 +26,7 @@ export function client<const K extends string, S extends z.ZodType, A>(
 ) {
   const service = Context.Service<{ readonly key: K; readonly client: Types.Invariant<A> }, A>(key)
   const layer = (config: z.input<S>) => Layer.effect(service, Effect.gen(function* () {
-    const parsed = schema.safeParse(config)
+    const parsed = yield* Effect.promise(() => schema.safeParseAsync(config))
     if (!parsed.success) return yield* Effect.fail(parsed.error)
     return create(parsed.data)
   }))
