@@ -625,7 +625,10 @@ describe('handleSubmit --plan-id', () => {
 			await expectUnsettledRefusal(
 				'failed',
 				plan,
-				['c2', 'c1', 'c3', 'c4', 'c5', 'c6', 'c7'].map((id, index) => jobTaskWithRuns(id, index, ['pending'])),
+				[
+					jobTaskWithRuns('c2', 0, ['pending', 'failed']),
+					...['c1', 'c3', 'c4', 'c5', 'c6', 'c7'].map((id, index) => jobTaskWithRuns(id, index + 1, ['pending'])),
+				],
 				'chunks c2, c1, c3, c4, c5 and 2 more',
 			)
 		})

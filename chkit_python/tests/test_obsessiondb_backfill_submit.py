@@ -896,8 +896,17 @@ def test_handle_submit_plan_id_lists_at_most_five_unsettled_chunks_in_task_order
         "failed",
         plan,
         [
-            {"id": chunk_id, "runs": [{"type": "insert", "status": "pending"}]}
-            for chunk_id in ("c2", "c1", "c3", "c4", "c5", "c6", "c7")
+            {
+                "id": "c2",
+                "runs": [
+                    {"type": "insert", "status": "pending"},
+                    {"type": "insert", "status": "failed"},
+                ],
+            },
+            *[
+                {"id": chunk_id, "runs": [{"type": "insert", "status": "pending"}]}
+                for chunk_id in ("c1", "c3", "c4", "c5", "c6", "c7")
+            ],
         ],
         chunks="chunks c2, c1, c3, c4, c5 and 2 more",
     )
