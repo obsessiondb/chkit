@@ -68,7 +68,7 @@ Read before you ask anything, then put every question of this phase in one messa
 ## Phase 2: Install
 
 1. **Install before `chkit init`, all packages at once**, in the chkit root, with the package manager the repository uses (its lockfile decides): `bun add -d chkit @chkit/core @chkit/plugin-tinybird` (or `npm i -D …`, `pnpm add -D …`). `chkit init` installs packages itself whenever it cannot load `@chkit/core` from the folder, and that can rewrite the versions already in `package.json`; installing `@chkit/core` first avoids it. All chkit packages share one version: check they match.
-2. **TypeScript project without chkit:** run `chkit init` in the chkit root (`bunx chkit init`, `npx chkit init`). Use the `chkit` skill for its choices. When the user is not connecting to ObsessionDB now, `chkit init --yes` skips the connection prompts. Afterwards, check `package.json` still holds the versions you installed.
+2. **TypeScript project without chkit:** run `chkit init` in the chkit root (`bunx chkit init`, `npx chkit init`). Use the `chkit` skill for its choices. Afterwards, check `package.json` still holds the versions you installed.
 3. **Python project (`chkit-py`):** the Tinybird plugin is TypeScript only. Tell the user and offer the dedicated TypeScript folder from Phase 1 just for the import, or stop.
 4. Remove the scaffolded `src/db/schema/example.ts` with the user's agreement, so the first migration holds only Tinybird objects.
 5. In a new folder, add a `.gitignore` with `node_modules/` and `.env` unless the repository's ignore rules already cover them there.

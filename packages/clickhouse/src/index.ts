@@ -204,7 +204,7 @@ export interface ClickHouseExecutor {
 	readonly queryControlCluster?: string
 	/** Rows as JSON objects. A number a double cannot hold exactly (an integer
 	 *  beyond 2^53, a Decimal with more than 15 digits) arrives as a string of
-	 *  its digits; the ObsessionDB console API returns every value as a string. */
+	 *  its digits. */
 	query<T>(sql: string, settings?: ClickHouseSettings): Promise<T[]>
 	/** Rows as `query` decodes them, in batches as the response arrives, so a
 	 *  large result is never held whole. */
