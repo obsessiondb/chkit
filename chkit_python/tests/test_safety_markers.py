@@ -8,23 +8,22 @@ from typing import Any
 
 import pytest
 
+from chkit.cli.commands.generate_cutover import apply_cutovers, resolve_cutover_flags
 from chkit.cli.commands.migrate import _collect_destructive_markers_for_pending
+from chkit.cli.migration_store import write_migration
 from chkit.cli.safety_markers import (
     DestructiveOperationMarker,
     MigrationOperationSummary,
     NonSelectBarrier,
-    ScannedDestructiveStatement,
-    collect_destructive_operation_markers,
-    collect_unmarked_destructive_statements,
+    collect_destructive_operations,
     extract_executable_statements,
     extract_migration_operation_summaries,
     extract_statement_operations,
     find_non_select_barriers,
     is_select_statement,
-    migration_contains_danger_operation,
-    migration_contains_destructive_sql,
-    scan_destructive_sql_statements,
 )
+from chkit.core.model import SchemaDefinition, dictionary, materialized_view, table, view
+from chkit.core.planner import plan_diff
 
 # ---------- extract_migration_operation_summaries ----------
 
@@ -99,30 +98,36 @@ def test_extract_summaries_drops_malformed_lines() -> None:
     assert extract_migration_operation_summaries(sql) == []
 
 
-# ---------- migration_contains_danger_operation ----------
+# ---------- collect_destructive_operations (#888) ----------
+
+_DESTRUCTIVE_OPERATIONS_FIXTURE = json.loads(
+    (Path(__file__).resolve().parents[2] / "test/fixtures/destructive-operations.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
-def test_danger_op_detection_positive() -> None:
-    sql = "-- operation: drop_table key=table:db.t risk=danger\nDROP TABLE t;"
-    assert migration_contains_danger_operation(sql) is True
+@pytest.mark.parametrize(
+    ("sql", "operations"),
+    [
+        pytest.param(case["sql"], case["operations"], id=case["name"])
+        for case in _DESTRUCTIVE_OPERATIONS_FIXTURE["cases"]
+    ],
+)
+def test_collect_destructive_operations(sql: str, operations: list[dict[str, str]]) -> None:
+    found = collect_destructive_operations("m.sql", sql)
+    assert [
+        {"type": op.type, "key": op.key, "summary": op.summary, "warningCode": op.warning_code}
+        for op in found
+    ] == operations
 
 
-def test_danger_op_detection_negative_when_marker_safe() -> None:
-    sql = "-- operation: create_table key=table:db.t risk=safe\nCREATE TABLE t (id UInt64);"
-    assert migration_contains_danger_operation(sql) is False
-
-
-def test_danger_op_detection_negative_when_no_markers() -> None:
-    sql = "DROP TABLE t;"
-    assert migration_contains_danger_operation(sql) is False
-
-
-# ---------- collect_destructive_operation_markers ----------
+# ---------- collect_destructive_operations ----------
 
 
 def test_collect_destructive_markers_for_drop_table() -> None:
-    sql = "-- operation: drop_table key=table:db.t risk=danger\nDROP TABLE t;"
-    [marker] = collect_destructive_operation_markers("m1.sql", sql)
+    sql = "-- operation: drop_table key=table:db.t risk=danger\nDROP TABLE db.t;"
+    [marker] = collect_destructive_operations("m1.sql", sql)
     assert isinstance(marker, DestructiveOperationMarker)
     assert marker.type == "drop_table"
     assert marker.warning_code == "drop_table_data_loss"
@@ -131,79 +136,78 @@ def test_collect_destructive_markers_for_drop_table() -> None:
 
 def test_collect_destructive_markers_detects_table_recreate() -> None:
     sql = (
-        "-- operation: drop_table key=table:db.t risk=danger\nDROP TABLE t;\n"
+        "-- operation: drop_table key=table:db.t risk=danger\nDROP TABLE db.t;\n"
         "-- operation: create_table key=table:db.t risk=safe\nCREATE TABLE t (id UInt64);"
     )
-    [marker] = collect_destructive_operation_markers("m1.sql", sql)
+    [marker] = collect_destructive_operations("m1.sql", sql)
     assert marker.warning_code == "table_recreate_data_loss"
     assert "ALL ROWS are permanently deleted" in marker.impact
 
 
 def test_collect_destructive_markers_for_drop_column() -> None:
-    sql = "-- operation: alter_table_drop_column key=table:db.t:x risk=danger\nALTER TABLE t DROP COLUMN x;"
-    [marker] = collect_destructive_operation_markers("m.sql", sql)
+    sql = "-- operation: alter_table_drop_column key=table:db.t:column:x risk=danger\nALTER TABLE db.t DROP COLUMN x;"
+    [marker] = collect_destructive_operations("m.sql", sql)
     assert marker.warning_code == "drop_column_irreversible"
 
 
 def test_collect_destructive_markers_for_drop_view() -> None:
-    sql = "-- operation: drop_view key=view:db.v risk=danger\nDROP VIEW v;"
-    [marker] = collect_destructive_operation_markers("m.sql", sql)
+    sql = "-- operation: drop_view key=view:db.v risk=danger\nDROP VIEW db.v;"
+    [marker] = collect_destructive_operations("m.sql", sql)
     assert marker.warning_code == "drop_view_dependency_break"
 
 
 def test_collect_destructive_markers_for_drop_materialized_view() -> None:
-    sql = "-- operation: drop_materialized_view key=view:db.v risk=danger\nDROP MATERIALIZED VIEW v;"
-    [marker] = collect_destructive_operation_markers("m.sql", sql)
+    sql = "-- operation: drop_materialized_view key=view:db.v risk=danger\nDROP MATERIALIZED VIEW db.v;"
+    [marker] = collect_destructive_operations("m.sql", sql)
     assert marker.warning_code == "drop_view_dependency_break"
 
 
 def test_collect_destructive_markers_default_warning_for_unknown_type() -> None:
     sql = "-- operation: weird_destructive key=table:db.t risk=danger\nDO_WEIRD_THING;"
-    [marker] = collect_destructive_operation_markers("m.sql", sql)
+    [marker] = collect_destructive_operations("m.sql", sql)
     assert marker.warning_code == "destructive_operation_review_required"
 
 
-# ---------- scan_destructive_sql_statements ----------
+# ---------- collect_destructive_operations: unmarked SQL ----------
 
 
 def test_scan_detects_unmarked_drop_table() -> None:
     sql = "DROP TABLE db.t;"
-    [stmt] = scan_destructive_sql_statements(sql)
-    assert isinstance(stmt, ScannedDestructiveStatement)
+    [stmt] = collect_destructive_operations("m.sql", sql)
     assert stmt.type == "drop_table"
 
 
 def test_scan_detects_unmarked_truncate() -> None:
     sql = "TRUNCATE TABLE db.t;"
-    [stmt] = scan_destructive_sql_statements(sql)
+    [stmt] = collect_destructive_operations("m.sql", sql)
     assert stmt.type == "truncate_table"
 
 
 def test_scan_detects_unmarked_detach() -> None:
     sql = "DETACH TABLE db.t;"
-    [stmt] = scan_destructive_sql_statements(sql)
+    [stmt] = collect_destructive_operations("m.sql", sql)
     assert stmt.type == "detach"
 
 
 def test_scan_detects_unmarked_drop_column() -> None:
     sql = "ALTER TABLE db.t DROP COLUMN x;"
-    [stmt] = scan_destructive_sql_statements(sql)
+    [stmt] = collect_destructive_operations("m.sql", sql)
     assert stmt.type == "alter_table_drop_column"
 
 
 def test_scan_does_not_flag_truncate_function_call() -> None:
     # Statement does NOT include the noun keyword TABLE/DATABASE/ALL TABLES.
     sql = "SELECT truncate(x, 2) FROM t;"
-    assert scan_destructive_sql_statements(sql) == []
+    assert collect_destructive_operations("m.sql", sql) == []
 
 
 def test_scan_skips_marker_covered_position() -> None:
     sql = (
         "-- operation: drop_table key=table:db.t risk=safe\n"
-        "DROP TABLE t;"
+        "DROP TABLE db.t;"
     )
     # Marker present → trusted to planner classification, not flagged.
-    assert scan_destructive_sql_statements(sql) == []
+    assert collect_destructive_operations("m.sql", sql) == []
 
 
 def test_scan_flags_extra_unmarked_statement() -> None:
@@ -211,41 +215,46 @@ def test_scan_flags_extra_unmarked_statement() -> None:
         "-- operation: create_table key=table:db.a risk=safe\nCREATE TABLE a (id UInt64);\n"
         "DROP TABLE b;"  # extra, no marker
     )
-    [stmt] = scan_destructive_sql_statements(sql)
+    [stmt] = collect_destructive_operations("m.sql", sql)
     assert stmt.type == "drop_table"
 
 
-def test_pending_scan_lists_appended_statement_beside_danger_marker_once_each(
+def test_pending_scan_lists_unmarked_and_marked_statements_once_each_in_order(
     tmp_path: Path,
 ) -> None:
-    # Same case as the TS scanDestructive test: both ports list the marked DROP
-    # and the hand-appended one, in that order, each once.
-    (tmp_path / "005_drop_and_appended.sql").write_text(
+    (tmp_path / "005_mixed.sql").write_text(
+        "DROP TABLE default.legacy;\n"
         "-- operation: drop_table key=table:default.old risk=danger\n"
         "DROP TABLE default.old;\n"
-        "DROP TABLE default.legacy;\n",
+        "DROP TABLE default.extra;\n",
         encoding="utf-8",
     )
-    markers = _collect_destructive_markers_for_pending(tmp_path, ["005_drop_and_appended.sql"])
+    markers = _collect_destructive_markers_for_pending(tmp_path, ["005_mixed.sql"])
     assert [(m.migration, m.type, m.key, m.summary) for m in markers] == [
         (
-            "005_drop_and_appended.sql",
+            "005_mixed.sql",
+            "drop_table",
+            "default.legacy",
+            "unmarked destructive SQL: DROP TABLE default.legacy;",
+        ),
+        (
+            "005_mixed.sql",
             "drop_table",
             "table:default.old",
             "drop_table key=table:default.old risk=danger",
         ),
         (
-            "005_drop_and_appended.sql",
+            "005_mixed.sql",
             "drop_table",
-            "default.legacy",
-            "unmarked destructive SQL: DROP TABLE default.legacy;",
+            "default.extra",
+            "unmarked destructive SQL: DROP TABLE default.extra;",
         ),
     ]
 
 
 def test_scan_ignores_commented_destructive() -> None:
     sql = "-- DROP TABLE t;\nCREATE TABLE u (id UInt64);"
-    assert scan_destructive_sql_statements(sql) == []
+    assert collect_destructive_operations("m.sql", sql) == []
 
 
 # #642: every comment form ClickHouse reads, plus string literals and quoted
@@ -266,7 +275,7 @@ def test_scan_ignores_commented_destructive() -> None:
     ],
 )
 def test_scan_ignores_destructive_text_in_comments_strings_and_names(sql: str) -> None:
-    assert scan_destructive_sql_statements(sql) == []
+    assert collect_destructive_operations("m.sql", sql) == []
 
 
 @pytest.mark.parametrize(
@@ -295,7 +304,7 @@ def test_scan_ignores_destructive_text_in_comments_strings_and_names(sql: str) -
     ],
 )
 def test_scan_flags_destructive_statement_around_comments(sql: str, type_: str, key: str) -> None:
-    markers = collect_unmarked_destructive_statements("20260101_handwritten.sql", sql)
+    markers = collect_destructive_operations("20260101_handwritten.sql", sql)
     assert [(m.type, m.key) for m in markers] == [(type_, key)]
 
 
@@ -304,22 +313,17 @@ def test_scan_flags_only_the_real_statement_after_a_commented_out_one() -> None:
         "SELECT 1 /* DROP TABLE default.a */; # DROP TABLE default.b\n"
         "TRUNCATE TABLE default.events;"
     )
-    found = scan_destructive_sql_statements(sql)
+    found = collect_destructive_operations("m.sql", sql)
     assert [f.type for f in found] == ["truncate_table"]
-    assert found[0].statement == "# DROP TABLE default.b\nTRUNCATE TABLE default.events;"
+    assert found[0].summary == "unmarked destructive SQL: # DROP TABLE default.b\nTRUNCATE TABLE default.events;"
 
 
-def test_migration_contains_destructive_sql_helper() -> None:
-    assert migration_contains_destructive_sql("DROP TABLE t;") is True
-    assert migration_contains_destructive_sql("CREATE TABLE t (id UInt64);") is False
-
-
-# ---------- collect_unmarked_destructive_statements ----------
+# ---------- collect_destructive_operations ----------
 
 
 def test_unmarked_yields_synthesized_markers() -> None:
     sql = "DROP TABLE db.events;"
-    [marker] = collect_unmarked_destructive_statements("m.sql", sql)
+    [marker] = collect_destructive_operations("m.sql", sql)
     assert marker.risk == "danger"
     assert marker.type == "drop_table"
     assert marker.key == "db.events"
@@ -329,14 +333,83 @@ def test_unmarked_yields_synthesized_markers() -> None:
 def test_unmarked_truncates_long_previews() -> None:
     long_stmt = "DROP TABLE " + ("x" * 200)
     sql = long_stmt + ";"
-    [marker] = collect_unmarked_destructive_statements("m.sql", sql)
+    [marker] = collect_destructive_operations("m.sql", sql)
     assert marker.summary.endswith("...")
 
 
 def test_unmarked_key_extracts_db_table() -> None:
     sql = "TRUNCATE TABLE analytics.events;"
-    [marker] = collect_unmarked_destructive_statements("m.sql", sql)
+    [marker] = collect_destructive_operations("m.sql", sql)
     assert marker.key == "analytics.events"
+
+
+def test_lists_exactly_the_danger_operations_of_a_generated_migration(tmp_path: Path) -> None:
+    """#888, same case as the TS scanDestructive test.
+
+    A marker counts only when it describes its SQL, so the keys and the SQL
+    that generate writes must name the same objects.
+    """
+
+    def events(name: str, order_by: str, *extra: str) -> SchemaDefinition:
+        return table(
+            database="if",
+            name=name,
+            engine="MergeTree",
+            primary_key=[order_by],
+            order_by=[order_by],
+            columns=[{"name": column, "type": "UInt64"} for column in ("id", "user_id", *extra)],
+        )
+
+    def mirror(as_: str) -> SchemaDefinition:
+        return materialized_view(
+            database="if", name="my mv", to={"database": "if", "name": "kept"}, as_=as_
+        )
+
+    previous = [
+        events("kept", "id", "old `col`"),
+        events("old-events", "id"),
+        events("recreated", "id"),
+        events("cut over", "id"),
+        view(database="if", name="old view", as_="SELECT 1 AS id"),
+        dictionary(
+            database="if",
+            name="old dict",
+            attributes=[{"name": "id", "type": "UInt64"}],
+            primary_key=["id"],
+            source="CLICKHOUSE(TABLE 'kept')",
+            layout="FLAT()",
+            lifetime="0",
+        ),
+        mirror("SELECT 1 AS id, 2 AS user_id"),
+    ]
+    definitions = [
+        events("kept", "id"),
+        events("recreated", "user_id"),
+        events("cut over", "user_id"),
+        mirror("SELECT 3 AS id, 4 AS user_id"),
+    ]
+    plan, _ = apply_cutovers(
+        plan=plan_diff(previous, definitions),
+        previous_definitions=previous,
+        definitions=definitions,
+        cutovers=resolve_cutover_flags(cutover=["if.cut over=id"], copy=None, old_table="drop"),
+        cluster=None,
+        stamp="20261024120000",
+    )
+    danger = [(op.type, op.key) for op in plan.operations if op.risk == "danger"]
+    assert {type_ for type_, _ in danger} == {
+        "drop_table",
+        "drop_view",
+        "drop_dictionary",
+        "alter_table_drop_column",
+    }
+    assert ("drop_materialized_view", "caution") in [(op.type, op.risk) for op in plan.operations]
+
+    write_migration(
+        tmp_path, tmp_path / "meta", definitions, plan, migration_id="1", cli_version="0.0.0"
+    )
+    markers = _collect_destructive_markers_for_pending(tmp_path, ["1_auto.sql"])
+    assert [(m.type, m.key) for m in markers] == danger
 
 
 # ---------- is_select_statement / find_non_select_barriers (#634) ----------
@@ -474,14 +547,12 @@ def test_unmarked_drop_before_a_marked_statement_still_needs_allow_destructive()
             "CREATE TABLE app.t (id UInt64) ENGINE = MergeTree ORDER BY id;",
         ]
     )
-    assert scan_destructive_sql_statements(sql) == [
-        ScannedDestructiveStatement(type="drop_table", statement="DROP TABLE app.old;")
-    ]
+    assert [m.key for m in collect_destructive_operations("m.sql", sql)] == ["app.old"]
 
 
 def test_danger_marker_after_a_byte_order_mark_still_needs_allow_destructive() -> None:
     sql = "\ufeff-- operation: drop_table key=table:app.t risk=danger\nDROP TABLE app.t;"
-    assert [m.type for m in collect_destructive_operation_markers("m.sql", sql)] == ["drop_table"]
+    assert [m.type for m in collect_destructive_operations("m.sql", sql)] == ["drop_table"]
 
 
 def test_barrier_after_an_unmarked_statement_is_checked_at_its_own_statement() -> None:
