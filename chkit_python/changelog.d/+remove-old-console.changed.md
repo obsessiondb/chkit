@@ -1,0 +1,3 @@
+chkit-py no longer uses the ObsessionDB console, which is being shut down: every command runs its SQL through the `clickhouse` block of the config, and backfills always run locally. A saved login or service selection is ignored, with a warning that names the files to delete.
+
+- Breaking: set the `clickhouse` block (URL, user, password, database) for each ObsessionDB service. `chkit obsessiondb login`, `signup`, `logout`, `whoami` and `service`, the `--service` flag, `chkit plugin backfill submit` and `list`, and the `--connect`, `--email`, `--code` and `--org-name` flags of `chkit init` are removed.
