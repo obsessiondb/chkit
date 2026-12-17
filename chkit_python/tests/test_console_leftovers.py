@@ -9,17 +9,26 @@ from typing import Literal
 import pytest
 from typer.testing import CliRunner
 
+from chkit.cli.console_leftovers import console_leftover_target
 from chkit.cli.json_output import _reset_for_testing
 from chkit.cli.main import app
 from chkit.clickhouse import ClickHouseClient
 from chkit.core import ChxResolvedClickHouseConfig
+from chkit.core.model import ChxResolvedConfig, ChxUserConfig, resolve_config
+from chkit.core.url import url_origin
+from chkit_plugin_backfill import backfill
+from chkit_plugin_obsessiondb import obsessiondb
 
 from .e2e_testkit import create_journal_table_name, quote_ident, resolve_live_env
 
 WARNING = (
-    "Warning: the ObsessionDB console is gone. chkit ignores the saved login and service "
-    "selection below and runs SQL through the clickhouse block of your config. Delete these "
-    "files to remove this warning:"
+    "Warning: chkit no longer uses the ObsessionDB console (shutdown date: 1 January 2027). "
+    "It ignores the saved login and service selection below and runs SQL through the "
+    "clickhouse block of your config. Delete these files to remove this warning:"
+)
+NO_PLUGIN = (
+    "Your config does not list the obsessiondb() plugin. Add it to plugins to keep the "
+    "ObsessionDB schema rules."
 )
 LOCAL_DEPRECATION = (
     "Deprecated: backfills always run locally, so --local does nothing. "
@@ -109,6 +118,14 @@ def _create_project(
     return Project(root=root, config_path=config_path, user_dir=user_dir)
 
 
+def _target() -> str:
+    env = resolve_live_env()
+    return (
+        f"With this config, SQL goes to {url_origin(env.clickhouse_url)}, "
+        f"database {env.clickhouse_database}."
+    )
+
+
 def _save_login(project: Project) -> Path:
     path = project.user_dir / "credentials.json"
     path.write_text(json.dumps({"access_token": "tok"}), encoding="utf-8")
@@ -139,7 +156,10 @@ def test_status_runs_against_the_clickhouse_block_and_warns_about_a_saved_login_
 
     exit_code, stdout, stderr = _run("status", "--config", str(project.config_path), "--json")
 
-    assert stderr == f"{WARNING}\n  {login}\n  {user_selection}\n  {project_selection}\n"
+    assert stderr == (
+        f"{WARNING}\n  {login}\n  {user_selection}\n  {project_selection}\n"
+        f"{_target()}\n{NO_PLUGIN}\n"
+    )
     assert exit_code == 0
     payload = json.loads(stdout)
     assert (payload["command"], payload["total"], payload["applied"]) == ("status", 0, 0)
@@ -152,7 +172,7 @@ def test_a_saved_login_alone_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     exit_code, stdout, stderr = _run("status", "--json")
 
-    assert stderr == f"{WARNING}\n  {login}\n"
+    assert stderr == f"{WARNING}\n  {login}\n{_target()}\n{NO_PLUGIN}\n"
     assert exit_code == 0
     assert json.loads(stdout)["command"] == "status"
 
@@ -166,7 +186,7 @@ def test_a_committed_service_selection_alone_warns_too(
 
     exit_code, stdout, stderr = _run("status", "--config", str(project.config_path), "--json")
 
-    assert stderr == f"{WARNING}\n  {project_selection}\n"
+    assert stderr == f"{WARNING}\n  {project_selection}\n{_target()}\n{NO_PLUGIN}\n"
     assert exit_code == 0
     assert json.loads(stdout)["command"] == "status"
 
@@ -195,7 +215,7 @@ def test_a_saved_login_without_a_clickhouse_block_fails_with_the_error_that_name
     assert exit_code == 1
     assert stdout == ""
     assert stderr == (
-        f"{WARNING}\n  {login}\n"
+        f"{WARNING}\n  {login}\n{NO_PLUGIN}\n"
         "clickhouse config is required for status (journal is stored in ClickHouse)\n"
     )
 
@@ -222,10 +242,10 @@ def test_a_saved_login_is_not_a_profile_outside_a_project_the_config_is_not_foun
     )
 
 
-def test_an_unknown_command_gets_the_warning_first(
+def test_an_unknown_command_gets_the_warning_first_without_the_config_lines(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    project = _create_project(tmp_path, monkeypatch, clickhouse=False)
+    project = _create_project(tmp_path, monkeypatch, clickhouse=True)
     login = _save_login(project)
 
     exit_code, _stdout, stderr = _run("obsessiondb", "login")
@@ -280,19 +300,42 @@ def test_init_and_the_help_of_a_built_in_command_do_not_warn(
         ["pull", "-h"],
         ["pull", "schema", "--help"],
         ["codegen", "-h"],
-        ["plugin"],
     ],
 )
-def test_a_help_or_listing_that_reads_the_config_warns(
+def test_a_help_that_reads_the_config_prints_the_warning_without_the_config_lines(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
 ) -> None:
-    project = _create_project(tmp_path, monkeypatch, clickhouse=False, plugins=True)
+    project = _create_project(tmp_path, monkeypatch, clickhouse=True)
     login = _save_login(project)
 
     exit_code, stdout, stderr = _run(*args)
 
     assert (exit_code, stderr) == (0, f"{WARNING}\n  {login}\n")
     assert stdout != ""
+
+
+def test_the_plugin_listing_is_a_command_it_prints_the_config_lines_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _create_project(tmp_path, monkeypatch, clickhouse=True, plugins="backfill")
+    login = _save_login(project)
+
+    exit_code, _stdout, stderr = _run("plugin")
+
+    assert (exit_code, stderr) == (0, f"{WARNING}\n  {login}\n{_target()}\n{NO_PLUGIN}\n")
+
+
+@pytest.mark.usefixtures("journal_table")
+def test_a_config_that_lists_obsessiondb_gets_only_the_server_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _create_project(tmp_path, monkeypatch, clickhouse=True, plugins=True)
+    login = _save_login(project)
+
+    exit_code, _stdout, stderr = _run("status", "--config", str(project.config_path), "--json")
+
+    assert stderr == f"{WARNING}\n  {login}\n{_target()}\n"
+    assert exit_code == 0
 
 
 @pytest.mark.parametrize(
@@ -378,5 +421,56 @@ def test_local_and_leftover_files_each_print_once(
         "plugin", "backfill", "status", "--plan-id", PLAN_ID, "--local", "--json"
     )
 
-    assert stderr.startswith(f"{WARNING}\n  {login}\n{LOCAL_DEPRECATION}")
+    assert stderr.startswith(f"{WARNING}\n  {login}\n{NO_PLUGIN}\n{LOCAL_DEPRECATION}")
     assert (stderr.count(WARNING), stderr.count(LOCAL_DEPRECATION)) == (1, 1)
+
+
+def _config(url: str | None, *plugins: object) -> ChxResolvedConfig:
+    config: dict[str, object] = {"schema": "./schema.py", "plugins": list(plugins)}
+    if url is not None:
+        config["clickhouse"] = {
+            "url": url,
+            "username": "default",
+            "password": "secret",
+            "database": "analytics",
+        }
+    return resolve_config(ChxUserConfig.model_validate(config))
+
+
+@pytest.mark.parametrize(
+    ("url", "origin"),
+    [
+        (
+            "https://user:secret@Example.Host:8443/some/path?password=secret&x=1",
+            "https://example.host:8443",
+        ),
+        ("http://localhost:8123", "http://localhost:8123"),
+        ("https://service.example.com:443/", "https://service.example.com"),
+        ("http://[::1]:8123", "http://[::1]:8123"),
+    ],
+)
+def test_the_target_names_the_server_without_credentials_path_or_query(
+    url: str, origin: str
+) -> None:
+    assert console_leftover_target(_config(url, obsessiondb())) == (
+        f"With this config, SQL goes to {origin}, database analytics."
+    )
+
+
+@pytest.mark.parametrize(
+    "url", ["localhost:8123", "user:secret@host", "clickhouse://host:9000", "not a url", ""]
+)
+def test_the_target_does_not_echo_a_url_that_is_not_http_or_https(url: str) -> None:
+    assert console_leftover_target(_config(url, obsessiondb())) is None
+
+
+def test_the_target_says_to_add_obsessiondb_when_the_config_does_not_list_it() -> None:
+    assert console_leftover_target(_config(None, backfill())) == NO_PLUGIN
+    assert console_leftover_target(_config(None)) == NO_PLUGIN
+    assert console_leftover_target(_config("http://localhost:8123", backfill())) == (
+        f"With this config, SQL goes to http://localhost:8123, database analytics.\n{NO_PLUGIN}"
+    )
+
+
+def test_the_target_prints_nothing_with_obsessiondb_listed_and_no_clickhouse_block() -> None:
+    assert console_leftover_target(_config(None, obsessiondb())) is None

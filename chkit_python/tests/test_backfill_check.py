@@ -67,7 +67,7 @@ def test_warns_about_a_plan_submitted_to_the_console_and_never_confirmed_without
             message=(
                 "Backfill plans submitted to the ObsessionDB console and never confirmed: "
                 f"1 ({PLAN_ID}). "
-                "The console is gone, so chkit cannot tell whether their jobs finished. "
+                "chkit no longer uses the console, so it cannot tell whether their jobs finished. "
                 'For a job that finished, set "status": "completed" in its marker under '
                 f"{state_dir / 'submissions'}; "
                 "otherwise run the plan with chkit plugin backfill run --plan-id <id>."

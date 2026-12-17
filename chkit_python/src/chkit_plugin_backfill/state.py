@@ -15,8 +15,8 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
-from urllib.parse import urlsplit
 
+from chkit.core.url import url_origin
 from chkit_plugin_backfill.chunking.boundary_codec import (
     decode_chunk_plan_from_persistence,
 )
@@ -46,27 +46,6 @@ def random_plan_id() -> str:
     return secrets.token_hex(8)
 
 
-_SCHEME_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
-
-
-def _url_origin(url: str) -> str:
-    """WHATWG ``new URL(url).origin``: lowercase scheme+host, no userinfo,
-    scheme-default ports dropped. Raises ``ValueError`` on an unparseable URL
-    (TS ``new URL`` throws — the fingerprint must not be silently skipped)."""
-    split = urlsplit(url)
-    if not split.scheme or split.hostname is None:
-        msg = f"Invalid URL: {url}"
-        raise ValueError(msg)
-    scheme = split.scheme.lower()
-    host = split.hostname.lower()
-    if ":" in host:  # IPv6 literal — restore brackets
-        host = f"[{host}]"
-    port = split.port
-    if port is not None and _SCHEME_DEFAULT_PORTS.get(scheme) != port:
-        return f"{scheme}://{host}:{port}"
-    return f"{scheme}://{host}"
-
-
 def compute_environment_fingerprint(
     clickhouse: dict[str, str] | None,
 ) -> BackfillEnvironment | None:
@@ -76,7 +55,7 @@ def compute_environment_fingerprint(
     if not url:
         return None
     database = clickhouse.get("database") or "default"
-    origin = _url_origin(url)
+    origin = url_origin(url)
     fingerprint = hash_id(f"{origin}|{database}")[:16]
     return BackfillEnvironment(
         fingerprint=fingerprint, url=origin, database=database

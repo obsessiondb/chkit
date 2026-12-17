@@ -9,7 +9,9 @@ import { BACKFILL_PLUGIN_ENTRY, WORKSPACE_ROOT } from './testkit.test.js'
 
 const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsessiondb/src/index.ts')
 const WARNING =
-  'Warning: the ObsessionDB console is gone. chkit ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:'
+  'Warning: chkit no longer uses the ObsessionDB console (shutdown date: 1 January 2027). It ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:'
+const NO_PLUGIN =
+  'Your config does not list the obsessiondb() plugin. Add it to plugins to keep the ObsessionDB schema rules.'
 const LOCAL_DEPRECATION = 'Deprecated: backfills always run locally, so --local does nothing. The next release removes it.'
 
 interface Project {
@@ -63,6 +65,11 @@ async function createProject(input: { clickhouse: boolean; plugins?: boolean | '
   }
 }
 
+function target(): string {
+  const liveEnv = getLiveEnv()
+  return `With this config, SQL goes to ${new URL(liveEnv.clickhouseUrl).origin}, database ${liveEnv.clickhouseDatabase}.`
+}
+
 async function saveLogin(project: Project): Promise<string> {
   const path = join(project.xdg, 'chkit', 'credentials.json')
   await writeFile(path, JSON.stringify({ access_token: 'tok', base_url: 'https://console-api.invalid' }), 'utf8')
@@ -86,7 +93,9 @@ describe('leftover ObsessionDB console state', () => {
 
       const result = runCli(project.dir, ['status', '--config', project.configPath, '--json'], project.env)
 
-      expect(result.stderr).toBe(`${WARNING}\n  ${login}\n  ${userSelection}\n  ${projectSelection}\n`)
+      expect(result.stderr).toBe(
+        `${WARNING}\n  ${login}\n  ${userSelection}\n  ${projectSelection}\n${target()}\n${NO_PLUGIN}\n`,
+      )
       expect(result.exitCode).toBe(0)
       expect(JSON.parse(result.stdout)).toMatchObject({ command: 'status', total: 0, applied: 0 })
     } finally {
@@ -101,7 +110,7 @@ describe('leftover ObsessionDB console state', () => {
 
       const result = runCli(project.dir, ['status', '--config', project.configPath, '--json'], project.env)
 
-      expect(result.stderr).toBe(`${WARNING}\n  ${projectSelection}\n`)
+      expect(result.stderr).toBe(`${WARNING}\n  ${projectSelection}\n${target()}\n${NO_PLUGIN}\n`)
       expect(result.exitCode).toBe(0)
     } finally {
       await rm(project.dir, { recursive: true, force: true })
@@ -115,8 +124,91 @@ describe('leftover ObsessionDB console state', () => {
 
       const result = runCli(project.dir, ['status', '--config=', '--json'], project.env)
 
-      expect(result.stderr).toBe(`${WARNING}\n  ${projectSelection}\n`)
+      expect(result.stderr).toBe(`${WARNING}\n  ${projectSelection}\n${target()}\n${NO_PLUGIN}\n`)
       expect(result.exitCode).toBe(0)
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a config that lists obsessiondb() gets only the server line', async () => {
+    const project = await createProject({ clickhouse: true, plugins: true })
+    try {
+      const login = await saveLogin(project)
+
+      const result = runCli(project.dir, ['status', '--config', project.configPath, '--json'], project.env)
+
+      expect(result.stderr).toBe(`${WARNING}\n  ${login}\n${target()}\n`)
+      expect(result.exitCode).toBe(0)
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
+  test('an unknown command gets the warning first, without the config lines', async () => {
+    const project = await createProject({ clickhouse: true })
+    try {
+      const login = await saveLogin(project)
+
+      const result = runCli(project.dir, ['obsessiondb', 'login'], project.env)
+
+      expect([result.exitCode, result.stderr]).toEqual([1, `${WARNING}\n  ${login}\nUnknown command: obsessiondb\n`])
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
+  test.each([
+    [['init', '--help']],
+    [['--help']],
+    [['--help-plugins']],
+    [['--version']],
+    [['status', '--help']],
+    [['migrate', '-h']],
+    [['query', '--help']],
+    [['plugin', '--help']],
+  ])('init and the help of a built-in command do not warn: %p', async (args) => {
+    const project = await createProject({ clickhouse: false })
+    try {
+      await saveLogin(project)
+      await saveSelection(join(project.xdg, 'chkit'))
+      await saveSelection(join(project.dir, '.chkit'))
+
+      const result = runCli(project.dir, args, project.env)
+
+      expect([result.exitCode, result.stderr]).toEqual([0, ''])
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
+  test.each([
+    [['status', '--help-plugins']],
+    [['pull', '-h']],
+    [['pull', 'schema', '--help']],
+    [['codegen', '-h']],
+  ])('a help that reads the config prints the warning without the config lines: %p', async (args) => {
+    const project = await createProject({ clickhouse: true })
+    try {
+      const login = await saveLogin(project)
+
+      const result = runCli(project.dir, args, project.env)
+
+      expect([result.exitCode, result.stderr]).toEqual([0, `${WARNING}\n  ${login}\n`])
+      expect(result.stdout).not.toBe('')
+    } finally {
+      await rm(project.dir, { recursive: true, force: true })
+    }
+  })
+
+  test('the plugin listing is a command: it prints the config lines too', async () => {
+    const project = await createProject({ clickhouse: true, plugins: 'backfill' })
+    try {
+      const login = await saveLogin(project)
+
+      const result = runCli(project.dir, ['plugin'], project.env)
+
+      expect([result.exitCode, result.stderr]).toEqual([0, `${WARNING}\n  ${login}\n${target()}\n${NO_PLUGIN}\n`])
     } finally {
       await rm(project.dir, { recursive: true, force: true })
     }
@@ -143,7 +235,7 @@ describe('leftover ObsessionDB console state', () => {
 
       expect(result.exitCode).toBe(1)
       expect(result.stderr).toBe(
-        `${WARNING}\n  ${login}\nclickhouse config is required for status (journal is stored in ClickHouse)\n`,
+        `${WARNING}\n  ${login}\n${NO_PLUGIN}\nclickhouse config is required for status (journal is stored in ClickHouse)\n`,
       )
     } finally {
       await rm(project.dir, { recursive: true, force: true })
@@ -169,7 +261,7 @@ describe('leftover ObsessionDB console state', () => {
 })
 
 describe('removed ObsessionDB console commands and flags', () => {
-  test('--service, the obsessiondb commands and backfill submit and list are unknown', async () => {
+  test('--service, the obsessiondb commands, backfill submit and list are unknown, and no login is a target', async () => {
     const project = await createProject({ clickhouse: false, plugins: true })
     try {
       const config = ['--config', project.configPath]
@@ -179,6 +271,12 @@ describe('removed ObsessionDB console commands and flags', () => {
       const submit = runCli(project.dir, ['plugin', 'backfill', 'submit', ...config], project.env)
       const list = runCli(project.dir, ['plugin', 'backfill', 'list', ...config], project.env)
       const jobId = runCli(project.dir, ['plugin', 'backfill', 'status', ...config, '--job-id', 'job-1'], project.env)
+      const serviceSlug = runCli(
+        project.dir,
+        ['plugin', 'backfill', 'status', ...config, '--service-slug', 'prod'],
+        project.env,
+      )
+      const query = runCli(project.dir, ['query', 'SELECT 1', ...config], project.env)
 
       expect([service.exitCode, service.stderr]).toEqual([1, 'Unknown flag: --service\n'])
       expect(login.exitCode).toBe(1)
@@ -187,6 +285,8 @@ describe('removed ObsessionDB console commands and flags', () => {
       expect([submit.exitCode, submit.stdout, submit.stderr]).toEqual([1, '', `Unknown backfill command "submit". Available: ${available}.\n`])
       expect([list.exitCode, list.stdout, list.stderr]).toEqual([1, '', `Unknown backfill command "list". Available: ${available}.\n`])
       expect([jobId.exitCode, jobId.stderr]).toEqual([1, 'Unknown flag: --job-id\n'])
+      expect([serviceSlug.exitCode, serviceSlug.stderr]).toEqual([1, 'Unknown flag: --service-slug\n'])
+      expect([query.exitCode, query.stdout, query.stderr]).toEqual([1, '', 'clickhouse config is required for query\n'])
     } finally {
       await rm(project.dir, { recursive: true, force: true })
     }
@@ -223,7 +323,7 @@ describe('removed ObsessionDB console commands and flags', () => {
         project.env,
       )
 
-      expect(result.stderr.startsWith(`${WARNING}\n  ${login}\n${LOCAL_DEPRECATION}\n`)).toBe(true)
+      expect(result.stderr.startsWith(`${WARNING}\n  ${login}\n${NO_PLUGIN}\n${LOCAL_DEPRECATION}\n`)).toBe(true)
       expect(result.stderr.split(WARNING)).toHaveLength(2)
       expect(result.stderr.split(LOCAL_DEPRECATION)).toHaveLength(2)
     } finally {

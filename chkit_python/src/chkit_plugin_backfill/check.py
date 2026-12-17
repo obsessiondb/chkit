@@ -94,8 +94,8 @@ def evaluate_backfill_check(
                 message=(
                     "Backfill plans submitted to the ObsessionDB console and never"
                     f" confirmed: {len(unconfirmed_plan_ids)}"
-                    f" ({', '.join(unconfirmed_plan_ids)}). The console is gone, so"
-                    " chkit cannot tell whether their jobs finished. For a job that"
+                    f" ({', '.join(unconfirmed_plan_ids)}). chkit no longer uses the"
+                    " console, so it cannot tell whether their jobs finished. For a job that"
                     ' finished, set "status": "completed" in its marker under'
                     f" {submissions_dir}; otherwise run the plan with chkit plugin"
                     " backfill run --plan-id <id>."

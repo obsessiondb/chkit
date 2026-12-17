@@ -360,17 +360,19 @@ def _flag_defs(params: list[Any]) -> list[FlagDef]:
     return defs
 
 
-def _warn_console_leftovers(argv: list[str]) -> None:
+def _warn_console_leftovers(argv: list[str]) -> bool:
     try:
         config_path = extract_config_path(argv)
     except MissingFlagValueError:
-        return
+        return False
     warning = console_leftover_warning(
         str(get_user_config_dir()),
         resolve_like_node(Path(config_path or DEFAULT_CONFIG_FILE)),
     )
-    if warning is not None:
-        typer.echo(warning, err=True)
+    if warning is None:
+        return False
+    typer.echo(warning, err=True)
+    return True
 
 
 def _first_plugin_positional(args: list[str]) -> str | None:
@@ -424,7 +426,9 @@ class _ChkitCommand(TyperCommand):
         )
         wants_help = any(token in _HELP_OPTION_NAMES for token in _option_args(args))
         if self.name != "init" and (config_first or not wants_help):
-            _warn_console_leftovers(expand_short_flags(args, _flag_defs(params)))
+            command_lifecycle.set_console_leftovers_warned(
+                warned=_warn_console_leftovers(expand_short_flags(args, _flag_defs(params)))
+            )
         try:
             if ctx.ignore_unknown_options:
                 normalized = _split_forwarded_args(args, params, config_first=config_first)

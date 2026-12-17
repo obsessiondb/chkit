@@ -83,7 +83,7 @@ export async function evaluateBackfillCheck(input: {
       code: 'backfill_submitted_unverified',
       message:
         `Backfill plans submitted to the ObsessionDB console and never confirmed: ${unconfirmedPlanIds.length} (${unconfirmedPlanIds.join(', ')}). ` +
-        'The console is gone, so chkit cannot tell whether their jobs finished. ' +
+        'chkit no longer uses the console, so it cannot tell whether their jobs finished. ' +
         `For a job that finished, set "status": "completed" in its marker under ${submissionsDir}; ` +
         'otherwise run the plan with chkit plugin backfill run --plan-id <id>.',
       severity: 'warn',

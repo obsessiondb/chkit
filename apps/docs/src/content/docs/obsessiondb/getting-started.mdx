@@ -102,7 +102,7 @@ Each service keeps its own migration journal, so `chkit status` reports what tha
 
 ## Projects that used `chkit obsessiondb login`
 
-Earlier releases connected through the ObsessionDB console: `chkit obsessiondb login` saved a session, `chkit obsessiondb service select` saved a service, and commands ran their SQL through the console API. The console is gone, and so are those commands.
+Earlier releases connected through the ObsessionDB console: `chkit obsessiondb login` saved a session, `chkit obsessiondb service select` saved a service, and commands ran their SQL through the console API. The console's shutdown date is 1 January 2027. chkit no longer uses it, and those commands are removed.
 
 | Removed | Use instead |
 |---------|-------------|
@@ -112,25 +112,27 @@ Earlier releases connected through the ObsessionDB console: `chkit obsessiondb l
 | `chkit plugin backfill submit` and `list`, `--job-id`, `--service-slug` | `chkit plugin backfill plan`, `run`, `resume` and `status` |
 | `--connect`, `--email`, `--code` and `--org-name` on `chkit init` and `create-chkit` | Set the `CLICKHOUSE_*` variables after scaffolding |
 
-`obsessiondb()` stays registered as before: existing configs load unchanged.
+A config that lists `obsessiondb()` loads unchanged. A saved login also registered the plugin for every project on that machine, so a config that relied on it must now list `obsessiondb()` in `plugins`, as in [Configure the project](#configure-the-project).
 
 ### Saved login and service selection
 
-chkit no longer reads the files those commands wrote. When one of them exists, every command that loads a config prints a warning on stderr that names it, then runs its SQL through the `clickhouse` block:
+chkit no longer reads the files those commands wrote. When one of them exists, every command that loads a config prints a warning on stderr that names it, then runs its SQL through the `clickhouse` block. A command that runs, as opposed to a help page, also prints the server and database the `clickhouse` block resolves to, without credentials, and says so when the config does not list `obsessiondb()`:
 
 ```
-Warning: the ObsessionDB console is gone. chkit ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:
+Warning: chkit no longer uses the ObsessionDB console (shutdown date: 1 January 2027). It ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:
   /home/you/.config/chkit/credentials.json
   /home/you/project/.chkit/obsessiondb.json
+With this config, SQL goes to https://your-service-host:8443, database analytics.
+Your config does not list the obsessiondb() plugin. Add it to plugins to keep the ObsessionDB schema rules.
 ```
 
 The files are `credentials.json` and `obsessiondb.json` in `~/.config/chkit/` (or `$XDG_CONFIG_HOME/chkit/`), and `.chkit/obsessiondb.json` next to the project config. Delete them once the `clickhouse` block is set.
 
 :::caution
-A saved selection and the `clickhouse` block can name different services. Check `CLICKHOUSE_URL` before the first `chkit migrate --apply` after upgrading.
+A saved selection and the `clickhouse` block can name different services. Check the server the warning names before the first `chkit migrate --apply` after upgrading.
 :::
 
-A project without a `clickhouse` block no longer reaches a database: `status`, `migrate`, `drift`, `check`, `query` and `pull` fail with an error that names the missing `clickhouse` config.
+A config without a `clickhouse` block, in the project or in the [user profile](/configuration/overview/#user-profile-config), no longer reaches a database: `status`, `migrate`, `drift`, `check`, `query` and `pull` fail with an error that names the missing `clickhouse` config.
 
 ### Submitted backfill jobs
 

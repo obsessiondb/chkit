@@ -12,7 +12,7 @@ import { normalizeGlobalArgs } from '../runtime/argv.js'
 import { findForwardedPlugin, forwardedPluginName, parseCommandArgs, parseInitFlags, runResolvedCommand } from '../runtime/command-dispatch.js'
 import { createCommandRegistry } from '../runtime/command-registry.js'
 import { ConfigNotFoundError, DEFAULT_CONFIG_FILE, type LoadedConfig, loadConfig } from '../runtime/config.js'
-import { consoleLeftoverWarning } from '../runtime/console-leftovers.js'
+import { consoleLeftoverTarget, consoleLeftoverWarning } from '../runtime/console-leftovers.js'
 import { debug } from '../runtime/debug.js'
 import { extractConfigPath } from '../runtime/extract-config-path.js'
 import { GLOBAL_FLAGS, TABLE_FLAG } from '../runtime/global-flags.js'
@@ -467,6 +467,10 @@ async function run(): Promise<void> {
     return
   }
 
+  if (leftovers && (resolved || WELL_KNOWN_PLUGIN_COMMANDS[commandName])) {
+    const target = consoleLeftoverTarget(config)
+    if (target) console.error(target)
+  }
   await pluginRuntime.runOnInit(initCtx)
   let completed = false
   const complete = async (exitCode: number): Promise<void> => {
