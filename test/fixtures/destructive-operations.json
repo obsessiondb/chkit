@@ -308,6 +308,13 @@
       "operations": [
         { "type": "drop_table", "key": "default.a, unknown", "summary": "unmarked destructive SQL: DROP TABLE default.a, default.“b”;", "warningCode": "drop_table_data_loss" }
       ]
+    },
+    {
+      "name": "caution marker on DROPs joined by PARALLEL WITH with a no-break space",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE default.mv PARALLEL\u00a0WITH DROP TABLE default.important;",
+      "operations": [
+        { "type": "drop_table", "key": "default.mv", "summary": "unmarked destructive SQL: DROP TABLE default.mv PARALLEL\u00a0WITH DROP TABLE default.important;", "warningCode": "drop_table_data_loss" }
+      ]
     }
   ]
 }
