@@ -47,7 +47,7 @@ export async function* paginate<TItem, TCursor, TMetadata = undefined>(
     if (next !== undefined && next !== null) {
       const key = continuationKey(next)
       if (seen.has(key)) {
-        throw new Error(`paginate: provider returned a repeated continuation ${key}; refusing to loop.`)
+        throw new Error('paginate: provider returned a repeated continuation. Refusing to loop.')
       }
       seen.add(key)
     }
@@ -60,9 +60,8 @@ export async function* paginate<TItem, TCursor, TMetadata = undefined>(
 function continuationKey(cursor: unknown): string {
   try {
     return canonicalJson(cursor)
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    throw new Error(`paginate: a continuation must be JSON-serializable (${reason}).`)
+  } catch {
+    throw new Error('paginate: a continuation must be JSON-serializable.')
   }
 }
 
