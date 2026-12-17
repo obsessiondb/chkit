@@ -88,7 +88,6 @@ export function stripSQLComments(value: string): string {
   let gap = ''
   let gapHasComment = false
   let afterBareHash = false
-  let endsWithBareHash = false
   for (const token of tokenizeSQL(value)) {
     const comment = isClosedComment(token)
     if (comment || token.kind === 'whitespace') {
@@ -101,10 +100,8 @@ export function stripSQLComments(value: string): string {
     gap = ''
     gapHasComment = false
     afterBareHash = token.kind === 'punctuation' && token.text === '#'
-    // trim() also drops Unicode whitespace, which the lexer reads as punctuation.
-    if (!/^\s$/.test(token.text)) endsWithBareHash = afterBareHash
   }
-  return endsWithBareHash ? `${out.trim()}\n` : out.trim()
+  return afterBareHash ? `${out.trim()}\n` : out.trim()
 }
 
 export function normalizeEngine(engine: string): string {
@@ -117,13 +114,9 @@ export function normalizeEngine(engine: string): string {
   return normalized
 }
 
-// Whitespace and closed comments. The lexer reads Unicode whitespace such as a
-// no-break space as punctuation; ClickHouse skips it like a space, and chkit
-// has always collapsed it like one.
+// Whitespace and closed comments.
 function separatesTokens(token: SQLToken): boolean {
-  if (token.kind === 'whitespace') return true
-  if (token.kind === 'line_comment' || token.kind === 'block_comment') return token.terminated
-  return token.kind === 'punctuation' && /^\s$/.test(token.text)
+  return token.kind === 'whitespace' || isClosedComment(token)
 }
 
 function isClosedComment(token: SQLToken): boolean {
