@@ -35,6 +35,7 @@ describe('@chkit/core key clause fingerprint', () => {
     expect(keyClauseFingerprint('id,toStartOfHour( ts ),`a, b`')).toBe(fingerprint)
     expect(keyClauseFingerprint('"id" ,\ttoStartOfHour(ts) /* c */, "a, b"')).toBe(fingerprint)
     expect(keyClauseFingerprint('id,\u00a0toStartOfHour(ts), `a, b`')).toBe(fingerprint)
+    expect(keyClauseFingerprint('id, toStartOfHour\u1680(ts), `a, b`')).toBe(fingerprint)
   })
 
   test('a string literal keeps its exact text', () => {

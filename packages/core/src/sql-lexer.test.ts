@@ -223,9 +223,10 @@ describe('tokenizeSQL', () => {
     expect(tokenizeSQL("'abc'")[0]?.terminated).toBe(true)
   })
 
-  // Checked with clickhouse-format on 24.9 and 26.3 (#934).
+  // Checked with clickhouse-format on 24.9 and 26.3 (#934), except U+1680, which
+  // ClickHouse rejects and chkit reads as whitespace.
   test('reads the Unicode spaces ClickHouse skips as whitespace', () => {
-    const spaces = '\u0085\u00a0\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u200b\u200c\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff'
+    const spaces = '\u0085\u00a0\u1680\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u200b\u200c\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff'
     for (const space of spaces) {
       expect(kinds(`a${space}b`)).toEqual([['identifier', 'a'], ['whitespace', space], ['identifier', 'b']])
     }
