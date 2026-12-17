@@ -476,22 +476,27 @@ def _name_after(
     if at is None:
         return None
     i = at + (3 if words[at + 1 : at + 3] == ["IF", "EXISTS"] else 1)
+    names: list[str] = []
     name = ""
     while True:
         part = identifier_name(tokens[i]) if i < len(tokens) else None
         if part is None:
-            return None
+            return ", ".join([*names, "unknown"]) if names else None
         name += part
-        if i + 1 < len(tokens) and _is_punctuation(tokens[i + 1], "."):
-            name += "."
-        elif i + 1 < len(tokens) and _is_punctuation(tokens[i + 1], ","):
-            name += ", "
-        else:
-            return name
+        after = tokens[i + 1] if i + 1 < len(tokens) else None
         i += 2
+        if after is not None and _is_punctuation(after, "."):
+            name += "."
+            continue
+        names.append(name)
+        if after is None or not _is_punctuation(after, ","):
+            return ", ".join(names)
+        name = ""
 
 
 _PLANNER_RISKS = frozenset({"safe", "caution", "danger"})
+# A list (`DROP TABLE a, b`), several ALTER actions or joined statements.
+_SEVERAL_OBJECTS = re.compile(js_regex(r",|\bPARALLEL\s+WITH\b"), re.IGNORECASE)
 
 
 def _describes_statement(
@@ -503,8 +508,8 @@ def _describes_statement(
     paired with the next statement. ``type_`` is what the SQL itself does;
     where the scan finds nothing destructive, the marker stands, so a danger
     marker still blocks. A marker names one object, so it does not describe a
-    statement with a list, several ALTER actions or a PARALLEL WITH, nor does
-    one with a mistyped risk (#929).
+    statement that names several, or whose quotes the lexer cannot read, nor
+    does one with a mistyped risk describe any (#929).
     """
     if type_ is None:
         return True
@@ -514,9 +519,10 @@ def _describes_statement(
         return False
     if marker.risk not in _PLANNER_RISKS:
         return False
-    tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
-    if len(_parallel_statements(tokens)) > 1 or any(_is_punctuation(t, ",") for t in tokens):
+    code = _code_text(statement)
+    if _SEVERAL_OBJECTS.search(code) or _UNICODE_QUOTE.search(code):
         return False
+    tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
     key = marker.key[marker.key.find(":") + 1 :]
     if type_ != "alter_table_drop_column":
         return key == _object_name(tokens)

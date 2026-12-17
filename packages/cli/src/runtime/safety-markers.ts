@@ -357,34 +357,43 @@ function nameAfter(tokens: SQLToken[], matches: (word: string, previous: string 
   const at = tokens.findIndex((token, i) => matches(keyword(token) ?? '', keyword(tokens[i - 1])))
   if (at === -1) return undefined
   const ifExists = keyword(tokens[at + 1]) === 'IF' && keyword(tokens[at + 2]) === 'EXISTS'
+  const names: string[] = []
   let name = ''
   for (let i = at + (ifExists ? 3 : 1); ; i += 2) {
     const token = tokens[i]
     const part = token === undefined ? undefined : identifierName(token)
-    if (part === undefined) return undefined
+    if (part === undefined) return names.length > 0 ? [...names, 'unknown'].join(', ') : undefined
     name += part
-    if (isPunctuation(tokens[i + 1], '.')) name += '.'
-    else if (isPunctuation(tokens[i + 1], ',')) name += ', '
-    else return name
+    if (isPunctuation(tokens[i + 1], '.')) {
+      name += '.'
+      continue
+    }
+    names.push(name)
+    if (!isPunctuation(tokens[i + 1], ',')) return names.join(', ')
+    name = ''
   }
 }
 
 const PLANNER_RISKS = new Set(['safe', 'caution', 'danger'])
+// A list (`DROP TABLE a, b`), several ALTER actions or joined statements.
+const SEVERAL_OBJECTS = /,|\bPARALLEL\s+WITH\b/i
 
 // Whether a marker describes the statement it is paired with (#888): the marker
 // of a commented-out statement, or one moved after its own, is paired with the
 // next statement. `type` is what the SQL itself does; where the scan finds
 // nothing destructive, the marker stands, so a danger marker still blocks.
-// A marker names one object, so it does not describe a statement with a list,
-// several ALTER actions or a PARALLEL WITH, nor does one with a mistyped risk (#929).
+// A marker names one object, so it does not describe a statement that names
+// several, or whose quotes the lexer cannot read, nor does one with a mistyped
+// risk describe any (#929).
 function describesStatement(marker: MigrationOperationSummary, type: string | null, statement: string): boolean {
   if (type === null) return true
   // The planner drops a materialized view with DROP TABLE; DROP VIEW does it too.
   const dropsView = marker.type === 'drop_materialized_view' && (type === 'drop_table' || type === 'drop_view')
   if (marker.type !== type && !dropsView) return false
   if (!PLANNER_RISKS.has(marker.risk)) return false
+  const code = codeText(statement)
+  if (SEVERAL_OBJECTS.test(code) || UNICODE_QUOTE.test(code)) return false
   const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
-  if (parallelStatements(tokens).length > 1 || tokens.some((token) => isPunctuation(token, ','))) return false
   const key = marker.key.slice(marker.key.indexOf(':') + 1)
   if (type !== 'alter_table_drop_column') return key === objectName(tokens)
   const column = nameAfter(tokens, (word, previous) => word === 'COLUMN' && previous === 'DROP')
