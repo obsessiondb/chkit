@@ -6,11 +6,11 @@ import { join } from 'node:path'
 const BIN = join(import.meta.dir, 'create-chkit.ts')
 
 describe('create-chkit --connect', () => {
-  test('rejects an unknown value before scaffolding anything', async () => {
+  test('is rejected as an unknown option before scaffolding anything', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'create-chkit-connect-'))
     try {
       const proc = Bun.spawn({
-        cmd: ['bun', BIN, 'my-app', '--example', 'hello', '--skip-install', '--connect', 'clickhose'],
+        cmd: ['bun', BIN, 'my-app', '--example', 'hello', '--skip-install', '--connect', 'clickhouse'],
         cwd,
         stdout: 'pipe',
         stderr: 'pipe',
@@ -22,7 +22,7 @@ describe('create-chkit --connect', () => {
       ])
 
       expect(exitCode).toBe(1)
-      expect(stderr).toContain('claim, account, clickhouse, later')
+      expect(stderr).toContain("unknown option '--connect'")
       expect(stdout).not.toContain('Downloaded')
       expect(await readdir(cwd)).toEqual([])
     } finally {

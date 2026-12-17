@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { detectPackageManager, installCommand, projectHasCoreDependency } from '../runtime/deps'
 
 describe('installCommand', () => {
-  const packages = ['chkit', '@chkit/core', '@chkit/plugin-obsessiondb']
+  const packages = ['chkit', '@chkit/core']
 
   test('builds a bun dev-install command', () => {
     expect(installCommand('bun')).toEqual({ cmd: 'bun', args: ['add', '-d', ...packages] })
