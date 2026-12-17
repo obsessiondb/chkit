@@ -248,3 +248,27 @@ definitions = schema(a_new, b_new)
         1 for op in payload["operations"] if op["type"] == "alter_table_rename_table"
     )
     assert rename_count == 2
+
+
+@pytest.mark.parametrize("mode", ["renamed", "retained"])
+def test_reports_table_by_snapshot_name(runner: CliRunner, project: Path, mode: str) -> None:
+    _generate_initial_snapshot(runner)
+    (project / "schema_v1.py").write_text(RENAMED_TABLE_SCHEMA)
+    path = project / "chkit/meta/snapshot.json"
+    snapshot = json.loads(path.read_text())
+    old = snapshot["definitions"][0]
+    old["settings"] = {"`region`": 1}
+    args = ["generate", "--json"]
+    if mode == "retained":
+        old["retainedBy"] = {"cutover": "default.events"}
+    else:
+        args.extend(["--rename-table", "default.events_old=default.events"])
+    path.write_text(json.dumps(snapshot))
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1
+    issue, = json.loads(result.stdout)["issues"]
+    assert issue["code"] == "invalid_setting_key"
+    assert issue["message"] == (
+        'In the previous snapshot, table:default.events_old has invalid settings key "`region`". '
+        f"Write it as region. Fix it in {path} and run generate again."
+    )

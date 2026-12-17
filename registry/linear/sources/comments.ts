@@ -1,8 +1,9 @@
-import { rawRows, rawTable, type ReadContext, type TimestampRange, type TimestampWindowState } from '@chkit/plugin-sync'
+import { rawTable } from '@chkit/core'
+import type { ReadContext, TimestampRange, TimestampWindowState } from '@chkit/plugin-sync'
 
-import { createLinearClient } from '../client.js'
+import type { ConnectionRequest } from '../client.js'
 import type { LinearConfig } from '../config.js'
-import { linearId } from './common.js'
+import { readConnection, windowedConnection } from './common.js'
 
 const query = `query Comments($after: String, $from: DateTimeOrDuration!, $to: DateTimeOrDuration!) {
   comments(first: 100, after: $after, includeArchived: true, orderBy: updatedAt,
@@ -17,10 +18,8 @@ const query = `query Comments($after: String, $from: DateTimeOrDuration!, $to: D
 
 export const linear_commentsRaw = rawTable({ database: 'default', name: 'linear_comments_raw' })
 
-export async function* readComments(context: ReadContext<TimestampRange, TimestampWindowState>, config: LinearConfig) {
-  const client = createLinearClient(context, config)
-  for await (const page of client.connection({
-    query, path: ['comments'], label: 'comments', window: context.selection,
-    variables: { from: context.selection.from.toISOString(), to: context.selection.to.toISOString() },
-  })) yield { rows: rawRows(page.items, linearId) }
+export const commentsConnection: ConnectionRequest = { query, path: ['comments'], label: 'comments' }
+
+export function readComments(context: ReadContext<TimestampRange, TimestampWindowState>, config: LinearConfig) {
+  return readConnection(context, config, windowedConnection(commentsConnection, context.selection))
 }

@@ -1,8 +1,8 @@
-import { identifierName, isTrivia, tokenizeSQL } from '@chkit/core'
+import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type ViewSecurity } from '@chkit/core'
 
 import type { ClickHouseExecutor } from './index.js'
 
-export interface IntrospectedView {
+export interface IntrospectedView extends ViewSecurity {
   kind: 'view' | 'materialized_view'
   database: string
   name: string
@@ -40,8 +40,9 @@ WHERE is_temporary = 0
   AND engine IN ('View', 'MaterializedView')`
   )
   return rows.map((row) => {
+    const security = parseViewSecurity(row.create_table_query)
     if (row.engine === 'View') {
-      return { kind: 'view', database: row.database, name: row.name, query: row.as_select }
+      return { kind: 'view', database: row.database, name: row.name, query: row.as_select, ...security }
     }
     const to = parseMaterializedViewTarget(row.create_table_query, row.database)
     return {
@@ -49,6 +50,7 @@ WHERE is_temporary = 0
       database: row.database,
       name: row.name,
       query: row.as_select,
+      ...security,
       ...(to ? { to } : {}),
     }
   })
@@ -89,4 +91,30 @@ export function parseMaterializedViewTarget(
     return second === undefined ? undefined : { database: first, name: second }
   }
   return undefined
+}
+
+function parseViewSecurity(createQuery: string | undefined): ViewSecurity {
+  if (!createQuery) return {}
+  const tokens = tokenizeSQL(createQuery).filter((token) => !isTrivia(token))
+  const security: ViewSecurity = {}
+  const keyword = (index: number): string | undefined => {
+    const token = tokens[index]
+    return token?.kind === 'identifier' ? token.text.toUpperCase() : undefined
+  }
+  let depth = 0
+  for (const [index, token] of tokens.entries()) {
+    if (token.text === '(' || token.text === '[' || token.text === '{') depth++
+    else if (token.text === ')' || token.text === ']' || token.text === '}') depth--
+    if (depth !== 0) continue
+    if (keyword(index) === 'AS' && (keyword(index + 1) === 'SELECT' || keyword(index + 1) === 'WITH')) break
+    if (keyword(index) === 'DEFINER' && tokens[index + 1]?.text === '=') {
+      const user = tokens[index + 2]
+      if (user) security.definer = identifierName(user) ?? stringLiteralValue(user)
+    }
+    if (keyword(index) === 'SQL' && keyword(index + 1) === 'SECURITY') {
+      const mode = keyword(index + 2)
+      if (mode === 'DEFINER' || mode === 'INVOKER' || mode === 'NONE') security.sqlSecurity = mode
+    }
+  }
+  return security
 }

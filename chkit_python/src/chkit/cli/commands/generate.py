@@ -104,7 +104,11 @@ from chkit.core.model import (
 from chkit.core.on_cluster import apply_on_cluster_to_plan
 from chkit.core.planner import plan_diff
 from chkit.core.snapshot import create_snapshot
-from chkit.core.validate import collect_definition_warnings, validate_definitions
+from chkit.core.validate import (
+    assert_snapshot_setting_keys,
+    collect_definition_warnings,
+    validate_definitions,
+)
 from chkit.plugins import (
     ChxOnPlanCreatedContext,
     ChxOnSchemaLoadedContext,
@@ -458,6 +462,11 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
 
     previous = read_snapshot(meta_dir, index_granularity=index_granularity)
     snapshot_defs = list(previous.definitions) if previous is not None else []
+    try:
+        for definition in snapshot_defs:
+            assert_snapshot_setting_keys(definition, str(meta_dir / "snapshot.json"))
+    except ChxValidationError as error:
+        _exit_validation_failed(error, output_json=output_json)
     # The schema went through the plugins' rewrites; a snapshot written before
     # a rewrite existed goes through it too, so it plans no change (#466).
     old_defs = canonicalize_definitions(

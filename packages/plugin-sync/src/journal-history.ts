@@ -1,3 +1,4 @@
+import { partitionGroup, validPartitionHeader } from './partitions.js'
 import { canonicalJson, digest, emptyCheckpoint, type JournalRow } from './journal-records.js'
 import type { CheckpointEnvelope, CommittedCheckpoint } from './types.js'
 
@@ -143,6 +144,9 @@ function prepareRuns(snapshot: readonly JournalRow[], namespaceId: string, probl
       const detail = parseObject(first.detail_json, 'invalid detail JSON', found)
       if (detail && 'journal' in detail) {
         header = parseHeader(detail.journal, found)
+        if (partitionGroup(namespaceId) && (!isObject(detail.journal) || !validPartitionHeader(detail.journal, namespaceId))) {
+          found.add('invalid partition identity or backfill bounds in journal header')
+        }
         if (Number(first.event_seq) !== 1) found.add('run-local sequence gap (missing initial header)')
       } else if (run.modern && !namespaceId.startsWith('@run:')) found.add('missing run checkpoint baseline header')
       if (found.size > 0) {

@@ -9,13 +9,15 @@ import {
   type ResolvedChxConfig,
 } from '@chkit/core'
 import { loadDefinitionModules } from '@chkit/core/schema-loader'
+import pLimit from 'p-limit'
 import { z } from 'zod'
 
 import { BATCH_ID_COLUMN, createClickHouseDestination, INGESTED_AT_COLUMN, RUN_ID_COLUMN } from './destination.js'
 import { MAX_DURATION_MS, runIngestion, type BackfillRequest } from './executor.js'
 import { createClickHouseJournal, DEFAULT_JOURNAL_TABLE, emptyCheckpoint, isMissingJournalError } from './journal.js'
+import { PartitionSelectionError, resolvePartitions, type SelectedWork } from './partitions.js'
 import { assertRunnable, collectPipelines, selectStreams, type SelectedStream } from './registry.js'
-import { doctorJournal, repairJournal } from './recovery.js'
+import { doctorJournalNamespaces, repairJournal } from './recovery.js'
 import type { PipelineDefinition, StreamResult } from './types.js'
 
 const REQUIRED_COLUMNS = [BATCH_ID_COLUMN, RUN_ID_COLUMN, INGESTED_AT_COLUMN]
@@ -43,25 +45,25 @@ export type SyncPluginOptions = Partial<IngestOptions>
 
 const SELECTION_FLAGS = defineFlags([
   { name: '--tag', type: 'string[]', description: 'Exact tag every selected stream must carry (repeatable, AND)', placeholder: '<tag>' },
+  { name: '--partition', type: 'string[]', description: 'Exact partition key to select (repeatable, OR)', placeholder: '<key>' },
+] as const)
+
+const NAMESPACE_FLAGS = defineFlags([
+  ...SELECTION_FLAGS,
+  { name: '--backfill', type: 'string', description: 'Stable backfill id; uses an isolated checkpoint namespace', placeholder: '<id>' },
 ] as const)
 
 const RUN_FLAGS = defineFlags([
-  ...SELECTION_FLAGS,
-  { name: '--backfill', type: 'string', description: 'Stable backfill id; uses an isolated checkpoint namespace', placeholder: '<id>' },
+  ...NAMESPACE_FLAGS,
   { name: '--from', type: 'string', description: 'Backfill range lower bound (ISO timestamp)', placeholder: '<timestamp>' },
   { name: '--to', type: 'string', description: 'Backfill range upper bound (ISO timestamp)', placeholder: '<timestamp>' },
   { name: '--retries', type: 'string', description: 'Retries after each initial source attempt (non-negative safe integer; overrides plugin count, default 5; 0 disables retries)', placeholder: '<count>' },
   { name: '--max-duration', type: 'string', description: 'Execution budget in seconds', placeholder: '<seconds>' },
 ] as const)
 
-const RECOVERY_FLAGS = defineFlags([
-  ...SELECTION_FLAGS,
-  { name: '--backfill', type: 'string', description: 'Inspect an isolated backfill checkpoint namespace', placeholder: '<id>' },
-] as const)
-
 const REPAIR_FLAGS = defineFlags([
-  ...RECOVERY_FLAGS,
-  { name: '--apply', type: 'string', description: 'Materialize the reviewed fingerprint with writers stopped (select one stream)', placeholder: '<fingerprint>' },
+  ...NAMESPACE_FLAGS,
+  { name: '--apply', type: 'string', description: 'Materialize the reviewed fingerprint with writers stopped (select one namespace)', placeholder: '<fingerprint>' },
 ] as const)
 
 interface SyncPluginCommandContext {
@@ -104,6 +106,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
             const retries = parseRetries(context.flags['--retries'])
             const selected = await loadSelection(context)
             const backfill = parseBackfill(context.flags)
+            const partitionKeys = readRepeatedFlag(context.flags['--partition'])
             const maxDurationSeconds = parseMaxDuration(context.flags['--max-duration']) ?? context.options.maxDurationSeconds
             const target = openTarget(context)
             const abort = new AbortController()
@@ -113,7 +116,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
 
             try {
               const result = await runIngestion(
-                { selected, backfill },
+                { selected, backfill, partitionKeys },
                 {
                   journal: createClickHouseJournal({
                     executor: target.executor,
@@ -127,6 +130,7 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
                   maxDurationMs: maxDurationSeconds * 1000,
                   prefetchBatches: context.options.prefetchBatches,
                   retry: { ...context.options.retry, ...(retries === undefined ? {} : { retries }) },
+                  logger: context.config.logger,
                   log: context.jsonMode ? undefined : (message) => context.print(message),
                 }
               )
@@ -134,10 +138,14 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
                 context.print({ command: 'run', ...result })
               } else {
                 const rows = result.streams.reduce((sum, stream) => sum + stream.rows, 0)
-                context.print(`Sync run ${result.runId}: ${result.ok ? 'ok' : 'incomplete'} (${result.streams.length} streams, ${rows} rows)`)
+                const counts = describeRunCounts(result.streams)
+                context.print(`Sync run ${result.runId}: ${result.ok ? 'ok' : 'incomplete'} (${counts}, ${rows} rows)`)
                 for (const line of formatStreamErrors(result.streams)) context.print(line)
               }
               return result.ok ? 0 : 1
+            } catch (error) {
+              if (error instanceof PartitionSelectionError) throw new IngestConfigError(error.message, { cause: error })
+              throw error
             } finally {
               process.off('SIGINT', onSignal)
               process.off('SIGTERM', onSignal)
@@ -157,15 +165,34 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
           label: 'Sync list',
           fn: async (context) => {
             const selected = await loadSelection(context)
-            const streams = selected.map(describeStream)
+            const partitionKeys = readRepeatedFlag(context.flags['--partition'])
+            const { work, errors } = await loadWork(context, selected)
+            const partitions = new Map<string, Array<{ key: string; namespaceId: string }>>()
+            for (const { stream, partitionKey, namespaceId } of work) {
+              if (partitionKey === undefined) continue
+              const keys = partitions.get(stream.id) ?? []
+              keys.push({ key: partitionKey, namespaceId })
+              partitions.set(stream.id, keys)
+            }
+            const streams = selected
+              .filter(({ stream }) => partitionKeys.length === 0 || partitions.has(stream.id))
+              .map((entry) => ({
+                ...describeStream(entry),
+                ...(errors.has(entry.stream.id) && { error: errors.get(entry.stream.id) }),
+                ...(entry.stream.partitions === undefined ? {} : { partitions: partitions.get(entry.stream.id) ?? [] }),
+              }))
             if (context.jsonMode) {
-              context.print({ ok: true, command: 'list', streams })
+              context.print({ ok: errors.size === 0, command: 'list', streams })
             } else {
               for (const stream of streams) {
                 context.print(`${stream.streamId} -> ${stream.destination} [${stream.tags.join(', ')}]`)
+                if (stream.error) context.print(`  ${stream.error}`)
+                else if (stream.partitions) {
+                  context.print(`  partitions: ${stream.partitions.map(({ key }) => key).join(', ') || '(none)'}`)
+                }
               }
             }
-            return 0
+            return errors.size === 0 ? 0 : 1
           },
         }),
       },
@@ -173,29 +200,26 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
         name: 'doctor',
         description: 'Validate journal evidence and diagnose uncertain run histories',
         takesArgs: false,
-        flags: RECOVERY_FLAGS,
+        flags: NAMESPACE_FLAGS,
         optionsSchema,
         run: runCommand({
           command: 'doctor',
           label: 'Sync doctor',
           fn: async (context) => {
-            const selected = await loadSelection(context)
             const backfill = parseBackfill(context.flags)
+            const { work, diagnostics, complete } = await loadWork(context, await loadSelection(context), { backfill, addressOnly: true })
             const target = openTarget(context)
             try {
-              const streams = await Promise.all(selected.map(async (entry) => {
-                const namespaceId = backfill ? `${entry.stream.id}#backfill:${backfill.id}` : entry.stream.id
-                const report = await doctorJournal(namespaceId, {
-                  executor: target.executor, database: target.database, targetId: target.targetId, table: context.options.journalTable,
-                })
-                return { ...describeStream(entry), report }
-              }))
-              const ok = streams.every((stream) => stream.report.healthy)
+              const reports = await doctorJournalNamespaces(work, {
+                executor: target.executor, database: target.database, targetId: target.targetId, table: context.options.journalTable,
+              })
+              const streams = reports.map(({ entry, plan }) => ({ ...describeWork(entry), report: plan }))
+              const ok = complete && streams.every((stream) => stream.report.healthy)
               if (context.jsonMode) {
-                context.print({ ok, command: 'doctor', targetId: target.targetId, streams })
+                context.print({ ok, command: 'doctor', targetId: target.targetId, streams, ...diagnostics })
               } else {
-                for (const { report } of streams) {
-                  context.print(`${report.namespaceId}: ${report.healthy ? 'healthy' : report.problems.join('; ')} (${report.runs} runs, selected checkpoint v${report.checkpoint.version}, ${report.selectedEvidenceRows} stream evidence rows)`)
+                for (const { report, streamId, partitionKey } of streams) {
+                  context.print(`${namespaceLabel(report.namespaceId, streamId, partitionKey)}: ${report.healthy ? 'healthy' : report.problems.join('; ')} (${report.runs} runs, selected checkpoint v${report.checkpoint.version}, ${report.selectedEvidenceRows} stream evidence rows)`)
                 }
               }
               return ok ? 0 : 1
@@ -215,39 +239,45 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
           command: 'repair',
           label: 'Sync repair',
           fn: async (context) => {
-            const selected = await loadSelection(context)
             const backfill = parseBackfill(context.flags)
             const apply = context.flags['--apply']
-            if (typeof apply === 'string' && selected.length !== 1) {
-              throw new IngestConfigError('--apply requires exactly one selected stream; use --tag to narrow the selection.')
+            const { work, diagnostics, complete } = await loadWork(context, await loadSelection(context), {
+              backfill, addressOnly: true, strictDiscovery: apply !== undefined,
+            })
+            const only = work.length === 1 ? work[0] : undefined
+            if (typeof apply === 'string' && only === undefined) {
+              throw new IngestConfigError('--apply requires exactly one selected namespace; use --tag and, for a partitioned stream, --partition to narrow the selection.')
             }
             const target = openTarget(context)
             try {
-              const streams = []
-              for (const entry of selected) {
-                const namespaceId = backfill ? `${entry.stream.id}#backfill:${backfill.id}` : entry.stream.id
-                const result = await repairJournal(namespaceId, typeof apply === 'string' ? apply : undefined, {
-                  executor: target.executor, database: target.database, targetId: target.targetId, table: context.options.journalTable,
-                })
-                streams.push({ ...describeStream(entry), ...result })
+              const recovery = {
+                executor: target.executor, database: target.database, targetId: target.targetId, table: context.options.journalTable,
               }
+              const streams = typeof apply === 'string' && only
+                ? [{ ...describeWork(only), ...await repairJournal(only.namespaceId, apply, recovery) }]
+                : (await doctorJournalNamespaces(work, recovery)).map(({ entry, plan }) => ({
+                  ...describeWork(entry), applied: false, activated: false, plan,
+                }))
               if (context.jsonMode) {
-                context.print({ ok: true, command: 'repair', targetId: target.targetId, streams })
+                context.print({ ok: complete, command: 'repair', targetId: target.targetId, streams, ...diagnostics })
               } else {
-                for (const { applied, plan } of streams) {
+                for (const { applied, plan, streamId, partitionKey } of streams) {
+                  const label = namespaceLabel(plan.namespaceId, streamId, partitionKey)
                   if (plan.healthy) {
-                    context.print(`${plan.namespaceId}: healthy; ${plan.runs} runs, selected checkpoint v${plan.checkpoint.version}.`)
+                    context.print(`${label}: healthy; ${plan.runs} runs, selected checkpoint v${plan.checkpoint.version}.`)
                     continue
                   }
-                  context.print(`${plan.namespaceId}: ${applied ? 'repair materialized; configuration activation required' : 'repair plan'}; retain ${plan.retainedFacts} facts, selected checkpoint v${plan.checkpoint.version}.`)
+                  context.print(`${label}: ${applied ? 'repair materialized; configuration activation required' : 'repair plan'}; retain ${plan.retainedFacts} facts, selected checkpoint v${plan.checkpoint.version}.`)
                   for (const problem of plan.problems) context.print(problem)
                   context.print(`Evidence: ${plan.evidenceRows} rows ${applied ? 'preserved in' : 'will be archived to'} ${applied ? plan.archiveTable : `${plan.archiveTable}_<copy id>`}; original table retained.`)
                   context.print(plan.replayWarning)
                   context.print(plan.activation)
-                  if (!applied && !plan.healthy && plan.repairable) context.print(`Review this plan, then run chkit sync repair --tag stream:${plan.namespaceId.split('#backfill:')[0]}${backfill ? ` --backfill ${backfill.id}` : ''} --apply ${plan.fingerprint}`)
+                  if (!applied && plan.repairable) {
+                    context.print(`Review this plan, then run chkit sync repair --tag stream:${streamId}${repairSelection(partitionKey, backfill)} --apply ${plan.fingerprint}`)
+                  }
                 }
               }
-              return 0
+              return complete ? 0 : 1
             } finally {
               await target.close()
             }
@@ -256,15 +286,16 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
       },
       {
         name: 'status',
-        description: 'Show the committed checkpoint of each selected stream',
+        description: 'Show the committed checkpoint of each selected namespace',
         takesArgs: false,
-        flags: SELECTION_FLAGS,
+        flags: NAMESPACE_FLAGS,
         optionsSchema,
         run: runCommand({
           command: 'status',
           label: 'Sync status',
           fn: async (context) => {
-            const selected = await loadSelection(context)
+            const backfill = parseBackfill(context.flags)
+            const { work, diagnostics, complete } = await loadWork(context, await loadSelection(context), { backfill, addressOnly: true })
             const target = openTarget(context)
             try {
               const journal = createClickHouseJournal({
@@ -274,23 +305,28 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
                 table: context.options.journalTable,
               })
               // Read-only: a missing journal means nothing has run yet (#414).
-              const streams = await Promise.all(
-                selected.map(async (entry) => {
-                  const checkpoint = await journal.readCheckpoint(entry.stream.id).catch((error: unknown) => {
+              const read = pLimit(8)
+              const checkpoints = await Promise.allSettled(
+                work.map((entry) => read(async () => {
+                  const checkpoint = await journal.readCheckpoint(entry.namespaceId).catch((error: unknown) => {
                     if (isMissingJournalError(error)) return emptyCheckpoint()
                     throw error
                   })
-                  return { ...describeStream(entry), checkpointVersion: checkpoint.version, checkpoint: checkpoint.envelope ?? null }
-                })
+                  return { ...describeWork(entry, backfill !== undefined), checkpointVersion: checkpoint.version, checkpoint: checkpoint.envelope ?? null }
+                }))
               )
+              const streams = checkpoints.map((result) => {
+                if (result.status === 'rejected') throw result.reason
+                return result.value
+              })
               if (context.jsonMode) {
-                context.print({ ok: true, command: 'status', targetId: target.targetId, streams })
+                context.print({ ok: complete, command: 'status', targetId: target.targetId, streams, ...diagnostics })
               } else {
                 for (const stream of streams) {
-                  context.print(`${stream.streamId}: v${stream.checkpointVersion} ${stream.checkpoint ? JSON.stringify(stream.checkpoint.state) : '(no checkpoint)'}`)
+                  context.print(`${namespaceLabel(stream.namespaceId ?? stream.streamId, stream.streamId, stream.partitionKey)}: v${stream.checkpointVersion} ${stream.checkpoint ? JSON.stringify(stream.checkpoint.state) : '(no checkpoint)'}`)
                 }
               }
-              return 0
+              return complete ? 0 : 1
             } finally {
               await target.close()
             }
@@ -328,17 +364,29 @@ export type IngestPlugin = SyncPlugin
 export type IngestPluginOptions = SyncPluginOptions
 
 export function formatStreamErrors(streams: readonly StreamResult[]): string[] {
-  const groups = new Map<string, { outcome: string; error: string; namespaces: string[] }>()
-  for (const { outcome, error, namespaceId } of streams) {
+  const groups = new Map<string, { outcome: string; error: string; namespaces: string[]; includesPartitions: boolean }>()
+  for (const { outcome, error, namespaceId, streamId, partitionKey } of streams) {
     if (error === undefined) continue
     const key = JSON.stringify([outcome, error])
-    const group = groups.get(key) ?? { outcome, error, namespaces: [] }
-    group.namespaces.push(namespaceId)
+    const group = groups.get(key) ?? { outcome, error, namespaces: [], includesPartitions: false }
+    group.namespaces.push(namespaceLabel(namespaceId, streamId, partitionKey))
+    if (partitionKey !== undefined) group.includesPartitions = true
     groups.set(key, group)
   }
-  return [...groups.values()].flatMap(({ outcome, error, namespaces }) => namespaces.length === 1
+  return [...groups.values()].flatMap(({ outcome, error, namespaces, includesPartitions }) => namespaces.length === 1
     ? [`${namespaces.join('')} ${outcome}: ${error}`]
-    : [`${namespaces.length} streams ${outcome}: ${error}`, `  ${namespaces.join(', ')}`])
+    : [`${namespaces.length} ${includesPartitions ? 'namespaces' : 'streams'} ${outcome}: ${error}`, `  ${namespaces.join(', ')}`])
+}
+
+function namespaceLabel(namespaceId: string, streamId: string, partitionKey: string | undefined): string {
+  return partitionKey === undefined ? namespaceId : `${streamId}[${partitionKey}]`
+}
+
+function describeRunCounts(streams: readonly StreamResult[]): string {
+  const partitions = streams.filter(({ partitionKey }) => partitionKey !== undefined).length
+  if (partitions === 0) return `${streams.length} streams`
+  if (streams.length === partitions) return `${partitions} partitions`
+  return `${streams.length - partitions} unpartitioned streams, ${partitions} partitions`
 }
 
 /** Local, zero-network graph checks: they hold in `--offline` mode too. */
@@ -381,13 +429,52 @@ async function loadSelection(context: SyncPluginCommandContext): Promise<Selecte
     if (pipelines.length === 0) {
       throw new IngestConfigError('No ingestion pipeline is exported. Export a definePipeline(...) value from the module configured as "entry".')
     }
-    const tags = context.flags['--tag']
-    return selectStreams(pipelines, Array.isArray(tags) ? tags : typeof tags === 'string' ? [tags] : [])
+    return selectStreams(pipelines, readRepeatedFlag(context.flags['--tag']))
   } catch (error) {
     throw error instanceof IngestConfigError
       ? error
       : new IngestConfigError(error instanceof Error ? error.message : String(error), { cause: error })
   }
+}
+
+async function loadWork(
+  context: SyncPluginCommandContext,
+  selected: readonly SelectedStream[],
+  { strictDiscovery, ...options }: { backfill?: BackfillRequest; addressOnly?: boolean; strictDiscovery?: boolean } = {},
+) {
+  const errors = new Map<string, string>()
+  try {
+    const work = await resolvePartitions(selected, {
+      ...options,
+      onDiscoveryError: ({ stream }, error) => {
+        if (strictDiscovery) throw error
+        errors.set(stream.id, error.message)
+      },
+      partitionKeys: readRepeatedFlag(context.flags['--partition']),
+      signal: AbortSignal.timeout(Math.ceil(context.options.maxDurationSeconds * 1000)),
+    })
+    const discoveryErrors = Array.from(errors, ([streamId, error]) => ({
+      streamId, error, hint: `Inspect a known key with --tag stream:${streamId} --partition <key>.`,
+    }))
+    if (options.addressOnly && !context.jsonMode) {
+      for (const { error, hint } of discoveryErrors) context.print(`${error} ${hint}`)
+    }
+    return { work, errors, complete: errors.size === 0, diagnostics: errors.size ? { discoveryErrors } : {} }
+  } catch (error) {
+    if (error instanceof PartitionSelectionError) throw new IngestConfigError(error.message, { cause: error })
+    throw error
+  }
+}
+
+function readRepeatedFlag(flag: SyncPluginCommandContext['flags'][string]): string[] {
+  return Array.isArray(flag) ? flag : typeof flag === 'string' ? [flag] : []
+}
+
+function repairSelection(partitionKey: string | undefined, backfill: BackfillRequest | undefined): string {
+  return [
+    partitionKey === undefined ? '' : ` --partition ${partitionKey}`,
+    backfill ? ` --backfill ${backfill.id}` : '',
+  ].join('')
 }
 
 function openTarget(context: SyncPluginCommandContext) {
@@ -454,5 +541,13 @@ function describeStream(entry: SelectedStream) {
     destination: `${entry.stream.destination.database}.${entry.stream.destination.name}`,
     strategy: `${entry.stream.incremental.id}@${entry.stream.incremental.version}`,
     tags: [...entry.effectiveTags],
+  }
+}
+
+function describeWork(entry: SelectedWork, showNamespace = false) {
+  return {
+    ...describeStream(entry),
+    ...(showNamespace || entry.partitionKey !== undefined ? { namespaceId: entry.namespaceId } : {}),
+    ...(entry.partitionKey === undefined ? {} : { partitionKey: entry.partitionKey }),
   }
 }

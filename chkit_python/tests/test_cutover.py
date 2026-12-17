@@ -63,6 +63,7 @@ from chkit.core.model import (
 )
 from chkit.core.on_cluster import apply_on_cluster_to_plan
 from chkit.core.planner import plan_diff
+from chkit.core.read_settings import STRICT_READ_SETTINGS
 from chkit.core.sql_splitter import split_sql_statements
 from chkit_plugin_backfill.chunking.sql import build_chunk_execution_sql
 from chkit_plugin_backfill.chunking.types import Chunk, TableProfile
@@ -503,8 +504,7 @@ def test_checks_the_table_stores_the_old_column_types() -> None:
     def server(type_: str) -> str:
         return (
             "replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, "
-            f"'c {type_}', '{{}}') SETTINGS input_format_force_null_for_omitted_fields = 0, "
-            "data_type_default_nullable = 0), "
+            f"'c {type_}', '{{}}')), "
             "',\\n *', ', '), '\\n *', '')"
         )
 
@@ -521,6 +521,23 @@ def test_checks_the_table_stores_the_old_column_types() -> None:
         "throwIf(max(mistyped_columns) > 0, 'app.events stores a column with another type "
         "than the schema declares"
     ) in start
+
+
+@pytest.mark.parametrize("cluster", [None, "c2"])
+def test_sets_cutover_type_check_settings_once_on_the_outer_query(cluster: str | None) -> None:
+    # TS cutover.test.ts asserts the same.
+    engine = "ReplicatedMergeTree" if cluster else "MergeTree"
+    start = plan(
+        old_def=events(["id"], engine=engine),
+        new_def=events(["user_id", "id"], engine=engine),
+        cluster=cluster,
+    ).operations[0].sql
+    assert start.endswith(";")
+    settings = start[:-1].rsplit(") SETTINGS ", 1)[1].split(", ")
+    assert "input_format_force_null_for_omitted_fields = 0" in settings
+    assert "data_type_default_nullable = 0" in settings
+    assert start.count("input_format_force_null_for_omitted_fields") == 1
+    assert start.count("data_type_default_nullable") == 1
 
 
 @pytest.mark.parametrize("cluster", [None, "c2"])
@@ -848,9 +865,83 @@ def test_checks_uncopied_old_nested_and_pins_only_a_snapshot_from_the_definition
         assert "flatten_nested" not in creates[f"table:app.{name}"]
 
 
+_EXPLICIT_FLATTEN_NESTED_GUARD = (
+    "throwIf(min(flatten_nested_version) = 0, 'app.events: the schema sets flatten_nested, "
+    "and the cutover creates its tables with that setting, which ClickHouse accepts "
+    "in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, "
+    "or cut the table over by hand.')"
+)
+
+
+_FLATTEN_NESTED_KEYS = [
+    "flatten_nested",
+    "`flatten_nested`",
+    '"flatten_nested"',
+    "“flatten_nested”",
+    r"`\x66latten_nested`",
+    "flatten_nested /* c */",
+    "\ufeffflatten_nested",
+    "\u0085flatten_nested\u200b",
+]
+
+
 @pytest.mark.parametrize("value", [0, 1])
-# A quoted key names the same setting, and the server applies the last one.
-@pytest.mark.parametrize("key", ["flatten_nested", "`flatten_nested`", '"flatten_nested"'])
+def test_checks_version_when_new_definition_sets_flatten_nested(value: int) -> None:
+    start = plan(new_def=events(["user_id", "id"], settings={"flatten_nested": value})).operations[0].sql
+    assert (
+        "(toUInt32OrZero(splitByChar('.', version())[1]) * 100 + "
+        "toUInt32OrZero(splitByChar('.', version())[2]) >= 2501) AS flatten_nested_version"
+    ) in start
+    assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
+
+
+@pytest.mark.parametrize("engine", ["MergeTree", "ReplicatedMergeTree"])
+def test_checks_old_keys_before_comparing_layouts(engine: str) -> None:
+    with pytest.raises(ChxValidationError) as error:
+        plan(old_def=events(engine=engine, settings={"`flatten_nested`": 0}), new_def=events(engine=engine))
+    assert error.value.issues[0].code == "invalid_setting_key"
+    assert error.value.issues[0].message == (
+        'In the previous snapshot, table:app.events has invalid settings key "`flatten_nested`". '
+        "Write it as flatten_nested. Fix it in chkit/meta/snapshot.json and run generate again."
+    )
+
+
+def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema() -> None:
+    settings = {"flatten_nested": 0}
+    local = plan(old_def=events(settings=settings))
+    assert "flatten_nested_version" not in local.operations[0].sql
+
+    engine = "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"
+    cutover = plan(
+        old_def=events(engine=engine, settings=settings),
+        new_def=events(["user_id", "id"], engine=engine),
+        cluster="c2",
+    )
+    start = cutover.operations[0].sql
+    assert "AS flatten_nested_version" in start
+    assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
+    snapshot = next(op for op in cutover.operations if op.key.endswith("_snapshot"))
+    assert "flatten_nested = 0" in snapshot.sql
+
+
+def test_uses_nested_message_when_snapshot_has_nested_and_new_definition_sets_setting() -> None:
+    engine = "ReplicatedMergeTree"
+    nested = [*COLUMNS, {"name": "n", "type": "Nested(x UInt64)"}]
+    cutover = plan(
+        old_def=events(engine=engine, columns=nested),
+        new_def=events(["user_id", "id"], engine=engine, settings={"flatten_nested": 1}),
+        cluster="c2",
+    )
+    start = cutover.operations[0].sql
+    assert (
+        "throwIf(min(flatten_nested_version) = 0, 'app.events: the cutover of a table with "
+        "Nested columns"
+    ) in start
+    assert _EXPLICIT_FLATTEN_NESTED_GUARD not in start
+
+
+@pytest.mark.parametrize("value", [0, 1])
+@pytest.mark.parametrize("key", _FLATTEN_NESTED_KEYS)
 def test_refuses_explicit_flatten_nested_on_either_definition(key: str, value: int) -> None:
     nested = [*COLUMNS, {"name": "n", "type": "Nested(x UInt64)"}]
     settings = {key: value}
@@ -858,6 +949,11 @@ def test_refuses_explicit_flatten_nested_on_either_definition(key: str, value: i
         (events(["id"], columns=nested, settings=settings), NEW),
         (OLD, events(["user_id", "id"], columns=nested, settings=settings)),
     ):
+        if old is not OLD and key != "flatten_nested":
+            with pytest.raises(ChxValidationError) as error:
+                plan(old_def=old, new_def=new)
+            assert error.value.issues[0].code == "invalid_setting_key"
+            continue
         assert messages(old_def=old, new_def=new) == [
             "Cannot cut over app.events: settings.flatten_nested is set on a table with Nested "
             "columns: the cutover creates its tables with flatten_nested = 1."
@@ -905,6 +1001,31 @@ def test_checks_every_replica_stores_uuid_in_the_path_when_the_snapshot_is_creat
         "throwIf(min(uuid_path) = 0, 'The replication path that app.events stores has no {uuid}"
     ) in start
     assert "FROM clusterAllReplicas('c2', view(" in start
+
+
+def _settings(clause: str) -> dict[str, str]:
+    # A repeated setting keeps its last value, as ClickHouse does.
+    return {name: value for name, _, value in (setting.partition(" = ") for setting in clause.split(", "))}
+
+
+def _outer_settings(sql: str, closing: str) -> dict[str, str]:
+    # Statement 1's last SETTINGS clause, after ``closing``: other settings may share it (#869).
+    _, found, clause = sql.rpartition(f"{closing} SETTINGS ")
+    return _settings(clause.removesuffix(";")) if found and sql.endswith(";") else {}
+
+
+def test_statement_1_uses_strict_read_settings_without_a_cluster() -> None:
+    assert _settings(STRICT_READ_SETTINGS).items() <= _outer_settings(plan().operations[0].sql, ")").items()
+
+
+def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() -> None:
+    engine = "ReplicatedMergeTree"
+    start = plan(
+        old_def=events(["id"], engine=engine),
+        new_def=events(["user_id", "id"], engine=engine),
+        cluster="c2",
+    ).operations[0].sql
+    assert _settings(STRICT_READ_SETTINGS).items() <= _outer_settings(start, "))").items()
 
 
 def test_checks_the_table_stores_the_stored_columns_and_computes_the_alias_ones() -> None:

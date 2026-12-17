@@ -16,6 +16,19 @@ bunx chkit migrate --apply
 bunx chkit sync run --tag provider:linear
 ```
 
+## Effect readers
+
+The Linear template includes Effect for the optional native readers. Replace the first line of `index.ts` to opt in.
+
+```ts
+import { createLinearEffectPipeline } from './pipeline.js'
+
+export { createLinearPipeline, createLinearEffectPipeline } from './pipeline.js'
+export const linearPipeline = await createLinearEffectPipeline()
+```
+
+Keep the nine table exports. The native pipeline uses the existing stream IDs, timestamp windows, raw tables, and journal checkpoints. The same CLI commands and tags apply to both readers.
+
 ## Resources
 
 | Stream suffix | Raw table | Selection |
@@ -51,7 +64,7 @@ Workflow state, project status, and label definition streams are outside this pa
 
 Seven root collections use bounded `updatedAt` filters, `orderBy: updatedAt`, and `includeArchived: true`. Users also request `includeDisabled: true`. Each initial window starts at the configured date, defaulting to the Unix epoch. Subsequent windows replay five minutes before that stream's committed watermark. Comments use their own collection and update timestamp; a comment on an old issue does not require the issue stream to run or its parent timestamp to change.
 
-Relay cursors only continue the current read. `paginate()` owns request retries and rejects repeated continuations; readers validate connections, identities, timestamps, and GraphQL errors, including partial responses. Issues complete all label pages before publishing their label strings. A label retrieval failure leaves only the issues window incomplete.
+Relay cursors only continue the current read. Sync retries transient requests, and the readers reject repeated continuations, invalid connections, identities, timestamps, and GraphQL errors, including partial responses. Issues complete all label pages before publishing their label strings. A label retrieval failure leaves only the issues window incomplete.
 
 Newest-first pages do not define a safe timestamp frontier. A window checkpoint advances to its upper cutoff only after all pages and destination writes succeed, including an empty successful window. An interrupted or failed window replays from its lower bound. Mutable row chunks omit explicit immutable IDs so changed provider fields stay eligible on replay.
 
