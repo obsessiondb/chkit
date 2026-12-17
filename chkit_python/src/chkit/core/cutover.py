@@ -1455,9 +1455,10 @@ def _is_nullable_type(type_: str) -> bool:
 # Types whose RowBinary depends on output settings and on how parts store their paths.
 _SETTING_DEPENDENT_TYPES: Final = frozenset({"json", "object", "dynamic", "variant"})
 
-# Aggregate functions whose state has a fixed layout, so a copy writes the same bytes.
-_FIXED_LAYOUT_STATE: Final = re.compile(
-    r"(?:sum|count|avg|min|max|any|anyLast|argMin|argMax)(?:If)?"
+# Aggregate functions, with their combinators, whose state is a hash table.
+_HASH_TABLE_STATE: Final = re.compile(
+    r"^(?:uniq|groupUniqArray|topK|approx_top|entropy"
+    r"|quantiles?(?:Exact|Interpolated)Weighted|quantiles?PrometheusHistogram)|Map|Distinct"
 )
 
 
@@ -1470,36 +1471,42 @@ def _verify_hash_element(leaf: tuple[str, str]) -> str:
     tags, so the stored type goes beside it: a profile can create the shadow with another
     type (data_type_default_nullable).
 
-    States such as uniq, groupUniqArray or sumMap are hash tables, which a copy or a merge
-    can write in another order. Their bytes are hashed one by one and added up, which
-    ignores the order. That cannot tell apart two states made of the same bytes, such as
-    sum 1 and sum 256, so functions with a fixed layout keep the exact comparison.
+    A copy or a merge can write a hash-table state in another order, on every version.
+    Its bytes are hashed one by one and added up, which ignores the order but cannot tell
+    apart two states made of the same bytes. Every other column is compared exactly.
     """
     column_name, type_ = leaf
     column = quote_identifier(column_name)
     tokens = _type_tokens(type_)
     # A name before another name is a Tuple field, not a type.
-    types: list[tuple[str, int]] = []
+    types: list[str] = []
     for index in range(len(tokens)):
         name, after = _type_name_at(tokens, index)
         if name is not None and (after >= len(tokens) or tokens[after].text in ("(", ")", ",")):
-            types.append((name, after))
-    if any(name.lower() in _SETTING_DEPENDENT_TYPES for name, _ in types):
+            types.append(name)
+    if any(name.lower() in _SETTING_DEPENDENT_TYPES for name in types):
         return column
-    states = [after for name, after in types if name == "AggregateFunction"]
-    if not states and all(name != "Nullable" for name, _ in types):
+    # `UInt8 NULL` is another spelling of Nullable(UInt8).
+    if not any(
+        name in ("Nullable", "AggregateFunction") or name.upper() == "NULL" for name in types
+    ):
         return column
-
-    def has_fixed_layout(after: int) -> bool:
-        # A stored state can name its version first: AggregateFunction(1, sumMap, ...).
-        versioned = after + 1 < len(tokens) and tokens[after + 1].kind == "number"
-        name, _ = _type_name_at(tokens, after + 3 if versioned else after + 1)
-        return name is not None and _FIXED_LAYOUT_STATE.fullmatch(name) is not None
-
     row_bytes = f"formatRow('RowBinary', {column})"
-    if not all(has_fixed_layout(after) for after in states):
+    if _is_hash_table_state(tokens):
         row_bytes = f"arraySum(x -> cityHash64(x), splitByString('', {row_bytes}))"
     return f"toTypeName({column}), {row_bytes}"
+
+
+def _is_hash_table_state(tokens: list[SQLToken]) -> bool:
+    type_, opening = _type_name_at(tokens, 0)
+    # A stored state can name its version first: AggregateFunction(1, sumMap, ...).
+    versioned = opening + 1 < len(tokens) and tokens[opening + 1].kind == "number"
+    name, _ = _type_name_at(tokens, opening + 3 if versioned else opening + 1)
+    return (
+        type_ == "AggregateFunction"
+        and name is not None
+        and _HASH_TABLE_STATE.search(name) is not None
+    )
 
 
 def _type_tokens(type_: str) -> list[SQLToken]:

@@ -1008,8 +1008,8 @@ function isNullableType(type: string): boolean {
 /** Types whose RowBinary depends on output settings and on how parts store their paths. */
 const SETTING_DEPENDENT_TYPES = new Set(['json', 'object', 'dynamic', 'variant'])
 
-/** Aggregate functions whose state has a fixed layout, so a copy writes the same bytes. */
-const FIXED_LAYOUT_STATE = /^(?:sum|count|avg|min|max|any|anyLast|argMin|argMax)(?:If)?$/
+/** Aggregate functions, with their combinators, whose state is a hash table. */
+const HASH_TABLE_STATE = /^(?:uniq|groupUniqArray|topK|approx_top|entropy|quantiles?(?:Exact|Interpolated)Weighted|quantiles?PrometheusHistogram)|Map|Distinct/
 
 /**
  * How the verify hashes a column. The tuple hash throws on NULL before
@@ -1019,11 +1019,10 @@ const FIXED_LAYOUT_STATE = /^(?:sum|count|avg|min|max|any|anyLast|argMin|argMax)
  * the stored type goes beside it: a profile can create the shadow with another
  * type (data_type_default_nullable).
  *
- * States such as uniq, groupUniqArray or sumMap are hash tables, which a copy or
- * a merge can write in another order. Their bytes are hashed one by one and
- * added up, which ignores the order. That cannot tell apart two states made of
- * the same bytes, such as sum 1 and sum 256, so functions with a fixed layout
- * keep the exact comparison.
+ * A copy or a merge can write a hash-table state in another order, on every
+ * version. Its bytes are hashed one by one and added up, which ignores the
+ * order but cannot tell apart two states made of the same bytes. Every other
+ * column is compared exactly.
  */
 function verifyHashElement(leaf: { name: string; type: string }): string {
   const column = quoteColumn(leaf.name)
@@ -1032,18 +1031,20 @@ function verifyHashElement(leaf: { name: string; type: string }): string {
   const types = tokens.flatMap((_, index) => {
     const [name, next] = typeNameAt(tokens, index)
     const after = tokens[next]?.text
-    return name !== undefined && (after === undefined || ['(', ')', ','].includes(after)) ? [{ name, next }] : []
+    return name !== undefined && (after === undefined || ['(', ')', ','].includes(after)) ? [name] : []
   })
-  if (types.some(({ name }) => SETTING_DEPENDENT_TYPES.has(name.toLowerCase()))) return column
-  const states = types.filter(({ name }) => name === 'AggregateFunction')
-  if (states.length === 0 && !types.some(({ name }) => name === 'Nullable')) return column
+  if (types.some((name) => SETTING_DEPENDENT_TYPES.has(name.toLowerCase()))) return column
+  // `UInt8 NULL` is another spelling of Nullable(UInt8).
+  if (!types.some((name) => name === 'Nullable' || name === 'AggregateFunction' || name.toUpperCase() === 'NULL')) return column
   const bytes = `formatRow('RowBinary', ${column})`
+  return `toTypeName(${column}), ${isHashTableState(tokens) ? `arraySum(x -> cityHash64(x), splitByString('', ${bytes}))` : bytes}`
+}
+
+function isHashTableState(tokens: SQLToken[]): boolean {
+  const [type, open] = typeNameAt(tokens, 0)
   // A stored state can name its version first: AggregateFunction(1, sumMap, ...).
-  const fixedLayout = states.every(({ next }) => {
-    const [name] = typeNameAt(tokens, tokens[next + 1]?.kind === 'number' ? next + 3 : next + 1)
-    return name !== undefined && FIXED_LAYOUT_STATE.test(name)
-  })
-  return `toTypeName(${column}), ${fixedLayout ? bytes : `arraySum(x -> cityHash64(x), splitByString('', ${bytes}))`}`
+  const [name] = typeNameAt(tokens, tokens[open + 1]?.kind === 'number' ? open + 3 : open + 1)
+  return type === 'AggregateFunction' && name !== undefined && HASH_TABLE_STATE.test(name)
 }
 
 function typeTokens(type: string): SQLToken[] {

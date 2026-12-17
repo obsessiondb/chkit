@@ -288,11 +288,10 @@ def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_orde
         {"name": "curly", "type": "Tuple(a Nullable(UInt8), b “JSON”)"},
         {"name": "total", "type": "AggregateFunction(sumIf, UInt64, UInt8)"},
         {"name": "users", "type": "AggregateFunction(uniq, UInt64)"},
-        {
-            "name": "counts",
-            "type": "Tuple(AggregateFunction(sum, UInt64), "
-            "AggregateFunction(1, `sumMap`, Map(String, UInt64)))",
-        },
+        {"name": "counts", "type": "AggregateFunction(1, `sumMap`, Map(String, UInt64))"},
+        {"name": "upper", "type": "AggregateFunction(SUM, UInt64)"},
+        {"name": "nested_state", "type": "Tuple(String, AggregateFunction(uniq, UInt64))"},
+        {"name": "modifier", "type": "UInt8 NULL"},
     ]
 
     def unordered(column: str) -> str:
@@ -314,7 +313,10 @@ def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_orde
         "toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, "
         "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, "
         "toTypeName(`total`), formatRow('RowBinary', `total`), "
-        f"{unordered('`users`')}, {unordered('`counts`')}))"
+        f"{unordered('`users`')}, {unordered('`counts`')}, "
+        "toTypeName(`upper`), formatRow('RowBinary', `upper`), "
+        "toTypeName(`nested_state`), formatRow('RowBinary', `nested_state`), "
+        "toTypeName(`modifier`), formatRow('RowBinary', `modifier`)))"
     )
     assert f"toUInt8(1) AS src, {row_hash} AS h FROM app.{cutover.names.snapshot} UNION ALL" in verify
     assert f"toUInt8(0) AS src, {row_hash} AS h FROM app.{cutover.names.shadow})" in verify
