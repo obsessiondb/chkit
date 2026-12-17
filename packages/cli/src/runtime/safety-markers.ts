@@ -352,16 +352,15 @@ function nameAfter(statement: string, matches: (word: string, previous: string |
   }
 }
 
-const DESTRUCTIVE_TYPES = new Set(DESTRUCTIVE_SQL_RULES.map((rule) => rule.type))
-
 // Whether a marker describes the statement it is paired with (#888): the marker
 // of a commented-out statement, or one moved after its own, is paired with the
-// next statement. `type` is what the SQL itself does.
+// next statement. `type` is what the SQL itself does; where the scan finds
+// nothing destructive, the marker stands, so a danger marker still blocks.
 function describesStatement(marker: MigrationOperationSummary, type: string | null, statement: string): boolean {
-  if (DESTRUCTIVE_TYPES.has(marker.type) !== (type !== null)) return false
   if (type === null) return true
-  // Any DROP of the object will do: the planner drops a materialized view with DROP TABLE.
-  if (marker.type !== type && !(marker.type.startsWith('drop_') && type.startsWith('drop_'))) return false
+  // The planner drops a materialized view with DROP TABLE; DROP VIEW does it too.
+  const dropsView = marker.type === 'drop_materialized_view' && (type === 'drop_table' || type === 'drop_view')
+  if (marker.type !== type && !dropsView) return false
   const key = marker.key.slice(marker.key.indexOf(':') + 1)
   if (type !== 'alter_table_drop_column') return key === objectName(statement)
   const column = nameAfter(statement, (word, previous) => word === 'COLUMN' && previous === 'DROP')

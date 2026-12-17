@@ -470,24 +470,21 @@ def _name_after(
         i += 2
 
 
-_DESTRUCTIVE_TYPES = frozenset(type_ for type_, _ in _DESTRUCTIVE_SQL_RULES)
-
-
 def _describes_statement(
     marker: MigrationOperationSummary, type_: str | None, statement: str
 ) -> bool:
     """Whether a marker describes the statement it is paired with (#888).
 
     The marker of a commented-out statement, or one moved after its own, is
-    paired with the next statement. ``type_`` is what the SQL itself does.
+    paired with the next statement. ``type_`` is what the SQL itself does;
+    where the scan finds nothing destructive, the marker stands, so a danger
+    marker still blocks.
     """
-    if (marker.type in _DESTRUCTIVE_TYPES) != (type_ is not None):
-        return False
     if type_ is None:
         return True
-    # Any DROP of the object will do: the planner drops a materialized view with DROP TABLE.
-    drops = marker.type.startswith("drop_") and type_.startswith("drop_")
-    if marker.type != type_ and not drops:
+    # The planner drops a materialized view with DROP TABLE; DROP VIEW does it too.
+    drops_view = marker.type == "drop_materialized_view" and type_ in {"drop_table", "drop_view"}
+    if marker.type != type_ and not drops_view:
         return False
     key = marker.key[marker.key.find(":") + 1 :]
     if type_ != "alter_table_drop_column":

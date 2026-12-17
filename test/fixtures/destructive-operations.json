@@ -2,6 +2,20 @@
   "description": "The destructive statements migrate lists (#888), shared by packages/cli/src/test/runtime/safety-markers.test.ts and chkit_python/tests/test_safety_markers.py.",
   "cases": [
     {
+      "name": "danger marker on a spelling the scan does not know",
+      "sql": "-- operation: truncate_table key=table:default.t risk=danger\nTRUNCATE default.t;",
+      "operations": [
+        { "type": "truncate_table", "key": "table:default.t", "summary": "truncate_table key=table:default.t risk=danger", "warningCode": "destructive_operation_review_required" }
+      ]
+    },
+    {
+      "name": "commented-out DROP VIEW before a DROP TABLE",
+      "sql": "-- operation: drop_view key=view:default.v risk=caution\n-- DROP VIEW default.v;\nDROP TABLE default.v;",
+      "operations": [
+        { "type": "drop_table", "key": "default.v", "summary": "unmarked destructive SQL: DROP TABLE default.v;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
       "name": "a statement that names no object",
       "sql": "TRUNCATE ALL TABLES FROM analytics;",
       "operations": [
@@ -153,9 +167,11 @@
       ]
     },
     {
-      "name": "commented-out DROP replaced by a statement that drops nothing",
+      "name": "commented-out DROP before a statement the scan does not know: still asks",
       "sql": "-- operation: drop_table key=table:default.a risk=danger\n-- DROP TABLE default.a;\nRENAME TABLE default.a TO default.a_old;",
-      "operations": []
+      "operations": [
+        { "type": "drop_table", "key": "table:default.a", "summary": "drop_table key=table:default.a risk=danger", "warningCode": "drop_table_data_loss" }
+      ]
     },
     {
       "name": "commented-out DROP COLUMN before another one of the same table",
