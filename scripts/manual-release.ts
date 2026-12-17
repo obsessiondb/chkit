@@ -128,14 +128,17 @@ function prepareRelease({ stable, auto }: PrepareArgs): void {
 	ensureOnMainBranch()
 	ensureCleanWorkingTree()
 	const baseSha = gitHead()
-	if (auto && listUnreleasedChangesets().length === 0) {
-		logLine('No pending changesets.')
-		return
-	}
 	if (!mainIsCurrent(baseSha, auto)) return
 
 	const openPrs = listReleasePullRequests()
-	if (auto && openPrs.some((pr) => !pr.headRefName.includes('-beta.'))) {
+	if (auto && listUnreleasedChangesets().length === 0) {
+		logLine('No pending changesets.')
+		for (const pr of openPrs.filter(isBetaReleasePr)) {
+			closeStaleBeta(pr, baseSha)
+		}
+		return
+	}
+	if (auto && openPrs.some((pr) => !isBetaReleasePr(pr))) {
 		logLine('Leaving the open stable release for an admin.')
 		return
 	}
@@ -216,7 +219,40 @@ function prepareRelease({ stable, auto }: PrepareArgs): void {
 	logLine(`Release PR ready: ${prUrl}`)
 }
 
-type ReleasePr = { number: number; headRefName: string; url: string }
+type ReleasePr = {
+	number: number
+	headRefName: string
+	headSha: string
+	url: string
+}
+
+function isBetaReleasePr(pr: ReleasePr): boolean {
+	return /^release\/v\d+\.\d+\.\d+-beta\.\d+$/.test(pr.headRefName)
+}
+
+function closeStaleBeta(pr: ReleasePr, baseSha: string): void {
+	const ref = `refs/heads/${pr.headRefName}`
+	const refs = runCommand('git', [
+		'ls-remote',
+		'origin',
+		'refs/heads/main',
+		ref,
+	]).stdout.split('\n')
+	if (
+		!refs.includes(`${baseSha}\trefs/heads/main`) ||
+		!refs.includes(`${pr.headSha}\t${ref}`)
+	) {
+		logLine(`Main or the release branch changed. Leaving ${pr.url} alone.`)
+		return
+	}
+	runCommand('gh', [
+		'pr',
+		'close',
+		String(pr.number),
+		'--comment',
+		'No pending changesets remain on main.',
+	])
+}
 
 function listReleasePullRequests(): ReleasePr[] {
 	const result = runCommand('gh', [
@@ -224,7 +260,7 @@ function listReleasePullRequests(): ReleasePr[] {
 		'repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100',
 		'--paginate',
 		'--jq',
-		'.[] | select(.head.repo.id == .base.repo.id) | {number, headRefName: .head.ref, url: .html_url}',
+		'.[] | select(.head.repo.id == .base.repo.id) | {number, headRefName: .head.ref, headSha: .head.sha, url: .html_url}',
 	]).stdout.trim()
 	if (!result) return []
 	return result
@@ -968,7 +1004,9 @@ function mainIsCurrent(baseSha: string, auto: boolean): boolean {
 	const remote = runCommand('git', ['rev-parse', 'FETCH_HEAD']).stdout.trim()
 	if (baseSha === remote) return true
 	if (!auto)
-		fail(`Local main is not origin/main (${remote}). Pull or push first.`)
+		fail(
+			`Expected main at ${baseSha}, but found ${remote}. Pull locally or re-run "Release: prepare" with the same channel in Actions.`,
+		)
 	logLine('Main advanced. Leaving preparation to the newer push.')
 	return false
 }
