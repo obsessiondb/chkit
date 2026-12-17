@@ -141,7 +141,7 @@ export async function loadPluginRuntime(input: {
         }
       }
       // A plugin's own executor does not use clickhouse.url (#879).
-      return split?.settings && ctx.executor === defaults.executor ? { ...ctx, urlInsertSettings: split.settings } : ctx
+      return { ...ctx, urlInsertSettings: ctx.executor === defaults.executor ? split?.settings : undefined }
     },
     async disposeContext(ctx) {
       await ctx.executor.close()

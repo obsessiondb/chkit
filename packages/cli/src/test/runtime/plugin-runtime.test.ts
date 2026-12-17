@@ -196,7 +196,7 @@ describe('resolveContext', () => {
         getContext: () => {
           events.push(`getContext:${name}`)
           if (!executor) throw new Error('no service')
-          return { executor }
+          return { executor, urlInsertSettings: { async_insert: '1' } }
         },
       },
     }
