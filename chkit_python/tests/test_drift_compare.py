@@ -325,7 +325,7 @@ def test_nested_follows_clickhouse_when_names_collide(
     def columns(items: list[tuple[str, str]]) -> list[ColumnDefinition]:
         return [ColumnDefinition(name=name, type=type_) for name, type_ in [("id", "UInt64"), *items]]
 
-    detail = compare_table_shape(_t(columns=columns(declared)), _it(columns=columns(live)))
+    detail = compare_table_shape(_t(columns=[*columns(declared)]), _it(columns=columns(live)))
     assert (
         detail and (detail.missing_columns, detail.extra_columns, detail.changed_columns)
     ) == expected
