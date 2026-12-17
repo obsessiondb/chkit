@@ -458,7 +458,7 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
             )
 
     # TS ``toISOString().replace('Z', '')``: a `Z` suffix only parses with
-    # date_time_input_format=best_effort, which the ObsessionDB API does not set.
+    # date_time_input_format=best_effort, which is not the server default.
     entry = MigrationJournalEntry(
         name=file,
         applied_at=iso_without_zone(datetime.now(tz=UTC)),

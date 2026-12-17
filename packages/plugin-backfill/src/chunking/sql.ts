@@ -265,7 +265,7 @@ export function chunkInsertSettingsSql(
 }
 
 /**
- * The one warning line a run or submit prints when `insertSettings` sets a
+ * The one warning line a run prints when `insertSettings` sets a
  * delivery pin to anything but chkit's default, or undefined.
  */
 export function deliveryOverrideWarning(insertSettings: InsertSettings | undefined): string | undefined {
