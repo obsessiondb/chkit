@@ -1,9 +1,10 @@
 import type { TimestampRange } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
-import { Context, Data, Effect, Layer, Schema } from 'effect'
+import { Data, Effect, Schema } from 'effect'
 import { HttpBody, HttpClient } from 'effect/http'
+import type { z } from 'zod'
 
-import { linearConfigSchema, type LinearConfig } from './config.js'
+import { linearConfigSchema } from './config.js'
 
 export interface ConnectionRequest {
   query: string
@@ -31,17 +32,10 @@ const reply = Schema.Struct({
 export type LinearNode = typeof node.Type
 class RateLimit extends Data.TaggedError('LinearRateLimit')<{ resetMs?: number }> {}
 
-export class Linear extends Context.Service<Linear, ReturnType<typeof createClient>>()('linear/Client') {}
+export const Linear = Sync.client('linear/Client', linearConfigSchema, createClient)
+export const linearLayer = Linear.layer
 
-export function linearLayer(config: LinearConfig) {
-  return Layer.effect(Linear, Effect.gen(function* () {
-    const parsed = linearConfigSchema.safeParse(config)
-    if (!parsed.success) return yield* Effect.fail(parsed.error)
-    return createClient(parsed.data.apiKey)
-  }))
-}
-
-function createClient(apiKey: string) {
+function createClient({ apiKey }: z.output<typeof linearConfigSchema>) {
   return function pages<E, R>(request: ConnectionRequest, consume: (items: readonly LinearNode[]) => Effect.Effect<void, E, R>, inline?: unknown) {
     return Sync.forEachPage((cursor) => Effect.gen(function* () {
       let value = inline

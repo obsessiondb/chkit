@@ -7,7 +7,7 @@ import { lemlistConfig } from '../config.js'
 
 export const lemlist_inboxMessagesRaw = rawTable({ database: lemlistConfig.database, name: 'lemlist_inbox_messages_raw' })
 
-export function readInboxMessages(context: EffectReadContext<RawRow, undefined, undefined>) {
+export function readInboxMessages(context: EffectReadContext<RawRow>) {
   return Effect.gen(function* () {
     const client = yield* Lemlist
     const { sourceId } = client.settings

@@ -15,7 +15,10 @@ Run from an existing TypeScript project with `package.json`:
 bunx chkit add attio
 ```
 
-Official templates from version `0.4.0` use [native Effect readers](/api-sync/readers/#effect-readers) by default. They require `chkit`, `@chkit/core` and `@chkit/plugin-sync` at `^0.2.0-beta.22` and `effect` at `^4.2.1`.
+Official templates from version `0.4.0` use [native Effect readers](/api-sync/readers/#effect-readers) by default. They require `effect` at `^4.2.1`. The required versions of `chkit`, `@chkit/core` and `@chkit/plugin-sync` depend on the template version.
+
+- Attio, Circleback, GitHub, Lemlist, Linear and Slack `0.4.1` require `^0.2.0-beta.24`.
+- All eight templates at `0.4.0`, including Google Calendar and Google Meet, require `^0.2.0-beta.22`. Pin that version with a command such as `chkit add github@0.4.0` to keep the earlier package range.
 
 `chkit add` checks the entire range declared in `package.json`. Even with compatible versions in the lockfile, a chkit range of `^0.2.0-beta.21` or an Effect range of `^4.0.0` or `3.x` can block installation. Review compatibility, update those declarations to the required ranges, reinstall dependencies and retry. The installer leaves existing declarations and installed copies alone.
 

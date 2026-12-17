@@ -1,6 +1,6 @@
 # Slack raw ingestion
 
-This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.22`, `@chkit/plugin-sync@^0.2.0-beta.22` and `effect@^4.2.1`.
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.24`, `@chkit/core@^0.2.0-beta.24`, `@chkit/plugin-sync@^0.2.0-beta.24` and `effect@^4.2.1`.
 
 This is editable source code: change the readers, schemas, and `pipeline.ts` directly. It uses the [chkit CLI](https://www.npmjs.com/package/chkit), `@chkit/core`, and `@chkit/plugin-sync`; subsequent runs execute the installed code without contacting the registry.
 

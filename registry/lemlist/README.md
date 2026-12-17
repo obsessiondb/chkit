@@ -1,6 +1,6 @@
 # Lemlist raw ingestion
 
-This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.22`, `@chkit/plugin-sync@^0.2.0-beta.22` and `effect@^4.2.1`.
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.24`, `@chkit/core@^0.2.0-beta.24`, `@chkit/plugin-sync@^0.2.0-beta.24` and `effect@^4.2.1`.
 
 Sync seven Lemlist resources into independent raw ClickHouse tables. Readers pass provider records without field transformations; campaign/contact joins and reporting belong in ClickHouse. See [destinations](https://chkit.obsessiondb.com/api-sync/destinations/).
 

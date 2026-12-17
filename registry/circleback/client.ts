@@ -1,10 +1,10 @@
 import type { RawRow } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
-import { Context, Data, Effect, Layer, Schema } from 'effect'
+import { Data, Effect, Schema } from 'effect'
 import { HttpClient } from 'effect/http'
 import type { z } from 'zod'
 
-import { circlebackReaderConfigSchema, type CirclebackReaderConfig } from './config.js'
+import { circlebackReaderConfigSchema } from './config.js'
 
 type Collection = '/meetings' | '/action-items' | '/people' | '/companies'
 export const circlebackId = Schema.Int.check(Schema.isGreaterThan(0))
@@ -14,15 +14,9 @@ const baseUrl = 'https://circleback.ai/api'
 const segments = Schema.Array(Schema.Struct({ speaker: Schema.NullOr(Schema.String), text: Schema.String, timestamp: Schema.Finite }))
 
 class CirclebackError extends Data.TaggedError('CirclebackError')<{ status: number; resetMs: number }> {}
-export class Circleback extends Context.Service<Circleback, ReturnType<typeof createClient>>()('circleback/Client') {}
 
-export function circlebackLayer(config: CirclebackReaderConfig) {
-  return Layer.effect(Circleback, Effect.gen(function* () {
-    const parsed = circlebackReaderConfigSchema.safeParse(config)
-    if (!parsed.success) return yield* Effect.fail(parsed.error)
-    return createClient(parsed.data)
-  }))
-}
+export const Circleback = Sync.client('circleback/Client', circlebackReaderConfigSchema, createClient)
+export const circlebackLayer = Circleback.layer
 
 function createClient({ apiKey, ...settings }: z.output<typeof circlebackReaderConfigSchema>) {
   const headers = { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }

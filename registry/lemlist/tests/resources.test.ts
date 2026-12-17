@@ -59,6 +59,14 @@ test('Lemlist has seven independently selectable resources with raw provider IDs
   })
   const value = pipeline()
   expect(value.streams.map((stream) => stream.id)).toEqual(resources.map((resource) => `lemlist.fixture.${resource}`))
+  for (const stream of value.streams) {
+    if (stream.id.endsWith('.activities')) {
+      expect(stream.incremental.id).toBe('chkit.timestamp_window')
+      expect(stream.batchSize).toBe(500)
+    } else {
+      expect(stream.incremental.id).toBe('chkit.full_sync')
+    }
+  }
   const journal = createMemoryJournal()
   const destination = createMemoryDestination()
   expect((await runIngestion({ selected: selected(value).reverse(), backfill: undefined }, { fetch, journal, destination, now, retry })).ok).toBe(true)

@@ -10,7 +10,7 @@ const meeting = Schema.Struct({ id: nonBlankString })
 export const circleback_meetingTranscriptsRaw = rawTable({ database: circlebackConfig.database, name: 'circleback_meeting_transcripts_raw' })
 
 /** Discover every eligible meeting here: old meetings can gain transcripts without metadata changes. */
-export function readMeetingTranscripts(context: EffectReadContext<RawRow, undefined, undefined>) {
+export function readMeetingTranscripts(context: EffectReadContext<RawRow>) {
   return Effect.gen(function* () {
     const client = yield* Circleback
     const { ownership, sourceId } = client.settings

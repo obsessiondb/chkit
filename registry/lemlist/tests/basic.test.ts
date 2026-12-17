@@ -113,7 +113,7 @@ test('Lemlist empty activity intervals commit and campaigns always scan from zer
 })
 
 test('Lemlist binds account configuration and its API key to independent resource streams and preserves activity progress after a campaign failure', async () => {
-  const config = { ...fixtureConfig, sourceId: 'lemlist.sales', pageSize: 2, start: new Date('2026-01-01'), overlapMs: 0, intervalMs: 24 * 60 * 60 * 1000, apiKey: 'sales-key' }
+  const config = { ...fixtureConfig, sourceId: 'lemlist.sales', pageSize: 2, start: new Date('2026-01-01'), overlapMs: 0, intervalMs: 24 * 60 * 60 * 1000, apiKey: ' sales-key ' }
   const urls: URL[] = []
   let campaignsAvailable = false
   const env = lemlistEnv((url, init) => {

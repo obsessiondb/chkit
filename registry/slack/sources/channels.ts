@@ -7,7 +7,7 @@ import { slackConfig, type SlackReaderConfig } from '../config.js'
 
 export const slackChannelsRaw = rawTable({ database: slackConfig.database, name: `${slackConfig.tablePrefix}_channels_raw` })
 
-export function readChannels(context: EffectReadContext<RawRow, undefined, undefined>, config: SlackReaderConfig) {
+export function readChannels(context: EffectReadContext<RawRow>, config: SlackReaderConfig) {
   return Effect.gen(function* () {
     const client = yield* createSlackClient(config)
     const { sourceId } = client.settings

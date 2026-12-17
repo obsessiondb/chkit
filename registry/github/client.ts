@@ -1,10 +1,10 @@
 import { rawRows, type RawRow, type TimestampRange } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
-import { Context, Data, Effect, Layer, Schema } from 'effect'
+import { Data, Effect, Schema } from 'effect'
 import { HttpBody, HttpClient, HttpClientRequest as Request } from 'effect/http'
 import type { z } from 'zod'
 
-import { githubConfigSchema, type GitHubConfig } from './config.js'
+import { githubConfigSchema } from './config.js'
 
 export const githubId = Schema.Int.check(Schema.isGreaterThan(0))
 export const githubRecord = Schema.Struct({ id: githubId })
@@ -18,17 +18,10 @@ const graphqlResponse = Schema.Struct({
   }))),
 })
 const apiUrl = 'https://api.github.com'
-interface PageOptions { accept?: string; params?: Record<string, string> }
+type PageOptions = { accept?: string; params?: Record<string, string> }
 
-export class GitHub extends Context.Service<GitHub, ReturnType<typeof createGitHubClient>>()('github/Client') {}
-
-export function githubLayer(config: GitHubConfig) {
-  return Layer.effect(GitHub, Effect.gen(function* () {
-    const parsed = githubConfigSchema.safeParse(config)
-    if (!parsed.success) return yield* Effect.fail(parsed.error)
-    return createGitHubClient(parsed.data)
-  }))
-}
+export const GitHub = Sync.client('github/Client', githubConfigSchema, createGitHubClient)
+export const githubLayer = GitHub.layer
 
 class GitHubRateLimit extends Data.TaggedError('GitHubRateLimit')<{
   retryAfterMs: number

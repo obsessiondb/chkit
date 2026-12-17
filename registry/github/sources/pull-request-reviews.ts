@@ -6,7 +6,7 @@ import { GitHub, githubRecord, toGitHubRows } from '../client.js'
 
 export const github_pullRequestReviewsRaw = rawTable({ database: 'default', name: 'github_pull_request_reviews_raw' })
 
-export function readPullRequestReviews(context: EffectReadContext<RawRow, undefined, undefined>, repo: string) {
+export function readPullRequestReviews(context: EffectReadContext<RawRow>, repo: string) {
   return Effect.gen(function* () {
     const client = yield* GitHub
     yield* Sync.forEachPage(client.pulls(repo), (pulls) => Effect.gen(function* () {

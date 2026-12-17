@@ -13,7 +13,7 @@ const companyDetail = Schema.Struct({ ...company.fields, error: Schema.optionalK
 
 export const circleback_companiesRaw = rawTable({ database: circlebackConfig.database, name: 'circleback_companies_raw' })
 
-export function readCompanies(context: EffectReadContext<RawRow, undefined, undefined>) {
+export function readCompanies(context: EffectReadContext<RawRow>) {
   return Effect.gen(function* () {
     const client = yield* Circleback
     const { sourceId } = client.settings

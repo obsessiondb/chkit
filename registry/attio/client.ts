@@ -1,9 +1,9 @@
 import { Sync } from '@chkit/plugin-sync/effect'
-import { Context, Effect, Layer, Schema } from 'effect'
+import { Effect, Schema } from 'effect'
 import { HttpBody, HttpClientRequest as Request } from 'effect/http'
 import type { z } from 'zod'
 
-import { attioReaderConfigSchema, type AttioReaderConfig } from './config.js'
+import { attioReaderConfigSchema } from './config.js'
 
 export interface AttioParent {
   workspaceId: string
@@ -30,15 +30,8 @@ const parentSchema = Schema.Struct({
   error: Schema.optionalKey(Schema.Never),
 })
 
-export class Attio extends Context.Service<Attio, ReturnType<typeof createClient>>()('attio/Client') {}
-
-export function attioLayer(config: AttioReaderConfig) {
-  return Layer.effect(Attio, Effect.gen(function* () {
-    const parsed = attioReaderConfigSchema.safeParse(config)
-    if (!parsed.success) return yield* Effect.fail(parsed.error)
-    return createClient(parsed.data)
-  }))
-}
+export const Attio = Sync.client('attio/Client', attioReaderConfigSchema, createClient)
+export const attioLayer = Attio.layer
 
 function createClient({ apiToken, ...settings }: z.output<typeof attioReaderConfigSchema>) {
   const base = 'https://api.attio.com/v2'

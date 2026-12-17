@@ -1,10 +1,10 @@
 import type { TimestampRange } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
-import { Context, Effect, Layer, Schema } from 'effect'
+import { Effect, Schema } from 'effect'
 import { HttpClientRequest as Request } from 'effect/http'
 import type { z } from 'zod'
 
-import { lemlistReaderConfigSchema, type LemlistReaderConfig } from './config.js'
+import { lemlistReaderConfigSchema } from './config.js'
 
 type ListResource = 'activities' | 'campaigns' | 'contacts' | 'companies'
 type InboxScope = { userId: string } | { contactId: string }
@@ -28,15 +28,8 @@ const team = Schema.Struct({
   error,
 })
 
-export class Lemlist extends Context.Service<Lemlist, ReturnType<typeof createClient>>()('lemlist/Client') {}
-
-export function lemlistLayer(config: LemlistReaderConfig) {
-  return Layer.effect(Lemlist, Effect.gen(function* () {
-    const parsed = lemlistReaderConfigSchema.safeParse(config)
-    if (!parsed.success) return yield* Effect.fail(parsed.error)
-    return createClient(parsed.data)
-  }))
-}
+export const Lemlist = Sync.client('lemlist/Client', lemlistReaderConfigSchema, createClient)
+export const lemlistLayer = Lemlist.layer
 
 function createClient({ apiKey, ...settings }: z.output<typeof lemlistReaderConfigSchema>) {
   const { pageSize } = settings

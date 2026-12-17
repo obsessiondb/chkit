@@ -25,6 +25,7 @@ type Responder = (url: URL, init: RequestInit) => Response | Promise<Response>
 test('Circleback publishes five raw resources with scoped native IDs and string tag names', async () => {
   const calls: URL[] = [], env = circlebackEnv((url, init) => { calls.push(url); return fixtureResponse(url, init) }), pipeline = fixturePipeline()
   expect(circlebackPipeline.streams).toHaveLength(5)
+  for (const stream of pipeline.streams) expect(stream.incremental.id).toBe('chkit.full_sync')
   expect(pipeline.streams.map((stream) => stream.id).sort()).toEqual(resources.map((resource) => `circleback.${resource}`).sort())
   const journal = createMemoryJournal(), destination = createMemoryDestination()
   const result = await runIngestion(request(pipeline), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })
@@ -330,7 +331,7 @@ test('same-person detail retains raw external references and cannot publish a di
 })
 
 test('factory configuration, tokens and selected resource progress stay independent between installations', async () => {
-  const config: CirclebackReaderConfig = { ...fixtureConfig, sourceId: 'circleback.team', ownership: 'Shared', apiKey: 'team-key' }
+  const config: CirclebackReaderConfig = { ...fixtureConfig, sourceId: 'circleback.team', ownership: 'Shared', apiKey: ' team-key ' }
   const calls: URL[] = []
   const env = circlebackEnv((url, init) => {
     if (new Headers(init.headers).get('authorization') !== 'Bearer team-key') return new Response('denied', { status: 403 })
