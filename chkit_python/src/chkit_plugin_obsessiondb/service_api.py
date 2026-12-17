@@ -306,12 +306,14 @@ class ConsoleApiError(RuntimeError):
     """An error response of the console API, as TS's ``ORPCError``.
 
     ``code`` is the oRPC error code (e.g. ``INTERNAL_SERVER_ERROR``), which is
-    also the ``--json`` error code, as in TS.
+    also the ``--json`` error code, as in TS. ``status`` is the error body's
+    status, else the HTTP status.
     """
 
-    def __init__(self, message: str, *, code: str) -> None:
+    def __init__(self, message: str, *, code: str, status: float) -> None:
         super().__init__(message)
         self.code = code
+        self.status = status
 
 
 # The messages and codes of ``@orpc/client`` 1.15.4, the version the TS plugin uses.
@@ -390,13 +392,15 @@ def _orpc_error(status: int, decoded: Any) -> ConsoleApiError:
     """
     if _is_orpc_error_json(decoded):
         return ConsoleApiError(
-            _orpc_error_message(decoded["code"], decoded["message"]), code=decoded["code"]
+            _orpc_error_message(decoded["code"], decoded["message"]),
+            code=decoded["code"],
+            status=decoded["status"],
         )
     code = next(
         (name for name, (code_status, _) in _COMMON_ORPC_ERRORS.items() if code_status == status),
         _MALFORMED_ERROR_CODE,
     )
-    return ConsoleApiError(_orpc_error_message(code, ""), code=code)
+    return ConsoleApiError(_orpc_error_message(code, ""), code=code, status=status)
 
 
 def _orpc_error_message(code: str, message: str) -> str:

@@ -219,9 +219,8 @@ interface SubmissionIntentLocation {
 interface SubmissionIntent {
   planId: string
   submissionId: string
-  replacesJobId?: string
   startedAt: string
-  serviceSlug?: string
+  serviceSlug: string
 }
 
 export function submissionIntentPath(input: SubmissionIntentLocation): string {
@@ -231,11 +230,10 @@ export function submissionIntentPath(input: SubmissionIntentLocation): string {
 
 export async function recordSubmissionIntent(input: SubmissionIntentLocation & {
   submissionId: string
-  replacesJobId?: string
-  serviceSlug?: string
+  serviceSlug: string
 }): Promise<void> {
-  const { planId, submissionId, replacesJobId, serviceSlug } = input
-  const intent: SubmissionIntent = { planId, submissionId, replacesJobId, startedAt: nowIso(), serviceSlug }
+  const { planId, submissionId, serviceSlug } = input
+  const intent: SubmissionIntent = { planId, submissionId, startedAt: nowIso(), serviceSlug }
   await writeJson(submissionIntentPath(input), intent)
 }
 
@@ -254,18 +252,16 @@ export async function readSubmissionIntent(input: SubmissionIntentLocation): Pro
   const planId = 'planId' in value ? value.planId : undefined
   const submissionId = 'submissionId' in value ? value.submissionId : undefined
   const startedAt = 'startedAt' in value ? value.startedAt : undefined
-  const replacesJobId = 'replacesJobId' in value ? value.replacesJobId : undefined
   const serviceSlug = 'serviceSlug' in value ? value.serviceSlug : undefined
   if (
     typeof planId !== 'string' ||
     typeof submissionId !== 'string' ||
     typeof startedAt !== 'string' ||
-    (replacesJobId !== undefined && typeof replacesJobId !== 'string') ||
-    (serviceSlug !== undefined && typeof serviceSlug !== 'string')
+    typeof serviceSlug !== 'string'
   ) {
     throw new Error('Invalid submission record')
   }
-  return { planId, submissionId, replacesJobId, startedAt, serviceSlug }
+  return { planId, submissionId, startedAt, serviceSlug }
 }
 
 export async function clearSubmissionIntent(input: SubmissionIntentLocation): Promise<void> {

@@ -198,6 +198,25 @@ def test_console_api_errors_read_as_in_ts(
 
 
 @pytest.mark.parametrize(
+    ("body", "expected"),
+    [(_orpc(_error("CONFLICT", 409, "already exists")), 409), ("{}", 500)],
+    ids=["of_the_orpc_error", "of_the_response"],
+)
+def test_console_api_error_status(httpx_mock: HTTPXMock, body: str, expected: int) -> None:
+    httpx_mock.add_response(
+        url=f"{BASE}/rpc/services/listAll",
+        status_code=500,
+        headers={"content-type": JSON},
+        content=body.encode(),
+    )
+
+    with pytest.raises(ConsoleApiError) as excinfo:
+        list_service_organizations(_creds())
+
+    assert excinfo.value.status == expected
+
+
+@pytest.mark.parametrize(
     "error",
     [httpx.ConnectError("Connection refused"), httpx.ReadTimeout("timed out")],
     ids=["connect_error", "timeout"],

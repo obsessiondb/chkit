@@ -704,7 +704,7 @@ describe('handleSubmit --plan-id', () => {
 
 		const crashed = await submit()
 		expect(crashed.result.exitCode).toBe(1)
-		expect(crashed.printed[0]).toMatchObject({ error: 'marker write failed' })
+		expect(crashed.printed[0]).toMatchObject({ error: `marker write failed ${recoveryHint(planId)}` })
 		expect(JSON.parse(await readFile(submissionPath, 'utf8')).jobId).toBe('job-1')
 
 		const running = await submit()
@@ -732,13 +732,12 @@ describe('handleSubmit --plan-id', () => {
 		const failed = await submit()
 		expect(failed.result.exitCode).toBe(1)
 		expect(failed.printed[0]).toMatchObject({
-			error: expect.stringContaining(`The job may have been created; \`chkit plugin backfill submit --plan-id ${planId}\` finds it instead of sending the chunks again.`),
+			error: expect.stringContaining(recoveryHint(planId)),
 		})
 		const path = submissionPath.replace(/\.json$/, '.pending.json')
 		expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
 			planId,
 			submissionId: backend.submitted[0]?.metadata.submissionId,
-			replacesJobId: 'job-1',
 			startedAt: expect.stringMatching(/^\d{4}-.*Z$/),
 			serviceSlug: 'svc',
 		})
@@ -751,6 +750,43 @@ describe('handleSubmit --plan-id', () => {
 		})
 		expect(backend.submitted).toHaveLength(1)
 		expect(existsSync(path)).toBe(false)
+	})
+
+	test.each([
+		{ status: 400, error: 'Bad Request' },
+		{ status: 401, error: 'Session expired. Run `chkit obsessiondb login` to re-authenticate.' },
+		{ status: 409, error: 'Conflict' },
+		{ status: 429, error: 'Too Many Requests' },
+	])('re-runs directly after the API rejected the send with $status', async ({ status, error }) => {
+		const { configPath, planId, submissionPath } = await setupPlan({ jobId: 'job-1' })
+		const backend = fakeJobsBackend(planId)
+		backend.sendStatus = status
+		const submit = () => resubmit(configPath, { '--plan-id': planId })
+
+		const rejected = await submit()
+		expect(rejected.result.exitCode).toBe(1)
+		expect(rejected.printed).toEqual([status === 401 ? error : { ok: false, command: 'backfill submit', error }])
+		expect(existsSync(submissionPath.replace(/\.json$/, '.pending.json'))).toBe(false)
+		expect(JSON.parse(await readFile(submissionPath, 'utf8')).jobId).toBe('job-1')
+
+		backend.sendStatus = undefined
+		expect((await submit()).result.exitCode).toBe(0)
+		expect(backend.submitted).toHaveLength(1)
+	})
+
+	test.each([
+		{ status: 408, error: 'Request Timeout' },
+		{ status: 499, error: 'Client Closed Request' },
+		{ status: 503, error: 'Service Unavailable' },
+	])('keeps the intent after a $status, which can follow a created job', async ({ status, error }) => {
+		const { configPath, planId, submissionPath } = await setupPlan({ jobId: 'job-1' })
+		const backend = fakeJobsBackend(planId)
+		backend.sendStatus = status
+
+		const failed = await resubmit(configPath, { '--plan-id': planId })
+		expect(failed.result.exitCode).toBe(1)
+		expect(failed.printed[0]).toMatchObject({ error: `${error} ${recoveryHint(planId)}` })
+		expect(existsSync(submissionPath.replace(/\.json$/, '.pending.json'))).toBe(true)
 	})
 
 	test('retries once from the marker when the failed send created no job', async () => {
@@ -782,6 +818,7 @@ describe('handleSubmit --plan-id', () => {
 
 		const crashed = await resubmit(configPath, { '--target': 'app.events' })
 		expect(crashed.result.exitCode).toBe(1)
+		expect(crashed.printed[0]).toMatchObject({ error: `marker write failed ${recoveryHint(planId)}` })
 		expect(existsSync(submissionPath)).toBe(false)
 
 		const running = await resubmit(configPath, { '--plan-id': planId })
@@ -830,7 +867,7 @@ describe('handleSubmit --plan-id', () => {
 		const backend = fakeJobsBackend(planId)
 		backend.jobs['job-2'] = { taskIds: ['c1', 'c2'], metadata: { planId }, status: 'running', doneTaskIds: [] }
 		const path = submissionPath.replace(/\.json$/, '.pending.json')
-		const intent = JSON.stringify({ planId, submissionId: 'aaaabbbbccccdddd', startedAt: '2026-06-30T00:00:00.000Z' })
+		const intent = JSON.stringify({ planId, submissionId: 'aaaabbbbccccdddd', startedAt: '2026-06-30T00:00:00.000Z', serviceSlug: 'svc' })
 		await writeFile(path, intent)
 
 		const refused = await resubmit(configPath, { '--plan-id': planId })
@@ -853,7 +890,7 @@ describe('handleSubmit --plan-id', () => {
 			ok: false,
 			command: 'backfill submit',
 			error: `The submission record ${path} of plan ${planId} cannot be read. Nothing was submitted. ` +
-				`If the console lists no job for plan ${planId} created by the interrupted submit, delete ${path} and re-run.`,
+				`Delete ${path} and re-run only once you are sure the interrupted submit ended without creating a job for plan ${planId}.`,
 		})
 		expect(backend.calls).toEqual([])
 		expect(await readFile(path, 'utf8')).toBe('{}')
@@ -886,7 +923,7 @@ describe('handleSubmit --plan-id', () => {
 
 		const crashed = await submit()
 		expect(crashed.result.exitCode).toBe(1)
-		expect(crashed.printed[0]).toMatchObject({ error: 'intent cleanup failed' })
+		expect(crashed.printed[0]).toMatchObject({ error: `intent cleanup failed ${recoveryHint(planId)}` })
 		const { submissionId } = JSON.parse(await readFile(path, 'utf8'))
 		expect(JSON.parse(await readFile(submissionPath, 'utf8'))).toMatchObject({ jobId: 'job-2', submissionId })
 
@@ -918,7 +955,7 @@ describe('handleSubmit --plan-id', () => {
 			expect(printed).toEqual([{
 				ok: false,
 				command: 'backfill submit',
-				error: `send failed The job may have been created; \`chkit plugin backfill submit --plan-id ${planId}\` finds it instead of sending the chunks again. ${warning}`,
+				error: `send failed ${recoveryHint(planId)} ${warning}`,
 			}])
 			expect(stderr).not.toHaveBeenCalled()
 		} else {
@@ -951,6 +988,10 @@ interface FakeJob {
 	doneTaskIds: string[]
 }
 
+function recoveryHint(planId: string): string {
+	return `The job may have been created; \`chkit plugin backfill submit --plan-id ${planId}\` finds it instead of sending the chunks again.`
+}
+
 function fakeJobsBackend(planId: string, hasMarker = true) {
 	const jobs: Record<string, FakeJob> = hasMarker
 		? { 'job-1': { taskIds: ['c1', 'c2'], metadata: { planId }, status: 'failed', doneTaskIds: [] } }
@@ -962,6 +1003,7 @@ function fakeJobsBackend(planId: string, hasMarker = true) {
 		submitted: [] as FakeJob[],
 		beforeSend: undefined as ((job: FakeJob) => Promise<void>) | undefined,
 		afterSend: undefined as (() => void) | undefined,
+		sendStatus: undefined as number | undefined,
 		commit(job: FakeJob) {
 			const jobId = `job-${Object.keys(jobs).length + 1}`
 			jobs[jobId] = job
@@ -996,6 +1038,7 @@ function fakeJobsBackend(planId: string, hasMarker = true) {
 				return orpcResponse({ jobs: listed, total: listed.length })
 			}
 			case 'jobs/submit': {
+				if (backend.sendStatus) return Response.json({}, { status: backend.sendStatus })
 				const job: FakeJob = {
 					taskIds: json.tasks.map((task: { id: string }) => task.id),
 					metadata: json.metadata,

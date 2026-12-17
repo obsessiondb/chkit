@@ -43,6 +43,7 @@ from chkit_plugin_obsessiondb.backfill_submit import (
 )
 from chkit_plugin_obsessiondb.credentials import Credentials
 from chkit_plugin_obsessiondb.jobs_api import JobDetail
+from chkit_plugin_obsessiondb.service_api import _orpc_error
 
 BASE = "https://api.test.obsessiondb.com"
 
@@ -966,6 +967,12 @@ def test_handle_submit_plan_id_refuses_planning_flags_before_the_api(
     assert calls == []
 
 
+RECOVERY_HINT = (
+    f"The job may have been created; `chkit plugin backfill submit --plan-id {PLAN_ID}` "
+    "finds it instead of sending the chunks again."
+)
+
+
 @dataclass
 class _FakeJob:
     task_ids: list[str]
@@ -1122,7 +1129,7 @@ def test_adopts_a_job_after_the_marker_write_fails_and_retries_only_its_unfinish
         _fail_marker_once(crash)
         code, message = _submit(tmp_path)
     assert code == 1
-    assert message["error"] == "marker write failed"
+    assert message["error"] == f"marker write failed {RECOVERY_HINT}"
     assert json.loads(marker.read_text())["jobId"] == "job-1"
 
     code, message = _submit(tmp_path)
@@ -1150,17 +1157,13 @@ def test_recovers_a_job_that_landed_even_though_the_send_failed(
 
     code, message = _submit(tmp_path)
     assert code == 1
-    assert (
-        f"The job may have been created; `chkit plugin backfill submit --plan-id {PLAN_ID}` "
-        "finds it instead of sending the chunks again."
-    ) in message["error"]
+    assert RECOVERY_HINT in message["error"]
     path = marker.with_suffix(".pending.json")
     intent = json.loads(path.read_text())
     assert re.fullmatch(r"\d{4}-.*Z", intent["startedAt"])
     assert intent == {
         "planId": PLAN_ID,
         "submissionId": backend.submitted[0].metadata["submissionId"],
-        "replacesJobId": "job-1",
         "startedAt": ANY,
         "serviceSlug": "svc-1",
     }
@@ -1173,6 +1176,60 @@ def test_recovers_a_job_that_landed_even_though_the_send_failed(
     assert saved["submissionId"] == backend.submitted[0].metadata["submissionId"]
     assert len(backend.submitted) == 1
     assert not path.exists()
+
+
+def _send_error(status: int) -> Exception:
+    return SessionExpiredError() if status == 401 else _orpc_error(status, {})
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (400, "Bad Request"),
+        (401, "Session expired. Run `chkit obsessiondb login` to re-authenticate."),
+        (409, "Conflict"),
+        (429, "Too Many Requests"),
+    ],
+)
+def test_re_runs_directly_after_the_api_rejected_the_send(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int, error: str
+) -> None:
+    marker = _setup_saved_plan(tmp_path, job_id="job-1")
+    backend = _FakeJobsBackend(monkeypatch)
+    backend.before_send = Mock(side_effect=_send_error(status))
+
+    code, message = _submit(tmp_path)
+    assert code == 1
+    assert message == (
+        error if status == 401 else {"ok": False, "command": "backfill submit", "error": error}
+    )
+    assert not marker.with_suffix(".pending.json").exists()
+    assert json.loads(marker.read_text())["jobId"] == "job-1"
+
+    backend.before_send = None
+    assert _submit(tmp_path)[0] == 0
+    assert len(backend.submitted) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (408, "Request Timeout"),
+        (499, "Client Closed Request"),
+        (503, "Service Unavailable"),
+    ],
+)
+def test_keeps_the_intent_after_a_status_that_can_follow_a_created_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int, error: str
+) -> None:
+    marker = _setup_saved_plan(tmp_path, job_id="job-1")
+    backend = _FakeJobsBackend(monkeypatch)
+    backend.before_send = Mock(side_effect=_send_error(status))
+
+    code, message = _submit(tmp_path)
+    assert code == 1
+    assert message["error"] == f"{error} {RECOVERY_HINT}"
+    assert marker.with_suffix(".pending.json").exists()
 
 
 def test_retries_once_from_the_marker_when_the_failed_send_created_no_job(
@@ -1205,7 +1262,9 @@ def test_adopts_the_job_from_a_first_submit_whose_marker_write_failed(
 
     with monkeypatch.context() as crash:
         _fail_marker_once(crash)
-        assert _submit(tmp_path, **{"--target": "app.events"})[0] == 1
+        code, message = _submit(tmp_path, **{"--target": "app.events"})
+    assert code == 1
+    assert message["error"] == f"marker write failed {RECOVERY_HINT}"
     assert not marker.exists()
 
     code, message = _submit(tmp_path)
@@ -1265,6 +1324,7 @@ def test_does_not_match_a_listed_job_whose_metadata_lacks_submission_id(
             "planId": PLAN_ID,
             "submissionId": "aaaabbbbccccdddd",
             "startedAt": "2026-06-30T00:00:00.000Z",
+            "serviceSlug": "svc-1",
         },
     )
     intent = path.read_text()
@@ -1292,8 +1352,8 @@ def test_refuses_an_unreadable_intent_without_listing_jobs(
         "command": "backfill submit",
         "error": (
             f"The submission record {path} of plan {PLAN_ID} cannot be read. "
-            f"Nothing was submitted. If the console lists no job for plan {PLAN_ID} "
-            f"created by the interrupted submit, delete {path} and re-run."
+            f"Nothing was submitted. Delete {path} and re-run only once you are sure the "
+            f"interrupted submit ended without creating a job for plan {PLAN_ID}."
         ),
     }
     assert backend.calls == []
@@ -1337,7 +1397,7 @@ def test_settles_locally_after_the_marker_write_when_intent_cleanup_fails(
         )
         code, message = _submit(tmp_path)
     assert code == 1
-    assert message["error"] == "intent cleanup failed"
+    assert message["error"] == f"intent cleanup failed {RECOVERY_HINT}"
     saved = json.loads(marker.read_text())
     assert saved["jobId"] == "job-2"
     assert saved["submissionId"] == json.loads(path.read_text())["submissionId"]
@@ -1375,10 +1435,7 @@ def test_preserves_the_outcome_when_submit_and_lock_release_fails(
         assert message == {
             "ok": False,
             "command": "backfill submit",
-            "error": (
-                f"send failed The job may have been created; `chkit plugin backfill submit "
-                f"--plan-id {PLAN_ID}` finds it instead of sending the chunks again. {warning}"
-            ),
+            "error": f"send failed {RECOVERY_HINT} {warning}",
         }
         assert capsys.readouterr().err == ""
     else:

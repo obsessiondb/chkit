@@ -6,14 +6,22 @@ import {
 	recordBackfillSubmission,
 	submissionIntentPath,
 } from '@chkit/plugin-backfill/sdk'
+import { ORPCError } from '@orpc/client'
 
+import { isSessionExpiredError } from '../api-request.js'
+import { ServiceNotFoundError } from '../service/not-found.js'
 import type { JobsClient } from './client.js'
+
+/** The API refused the send with a 4xx, so it created no job. A 408 or 499 can follow a created job. */
+export function isRejectedSend(error: unknown): boolean {
+	if (isSessionExpiredError(error) || error instanceof ServiceNotFoundError) return true
+	return error instanceof ORPCError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 499
+}
 
 /** Recover a possibly accepted send while holding the plan's lock. */
 export async function reconcileSubmissionIntent(
 	input: {
 		planId: string
-		serviceSlug: string
 		configPath: string
 		config: Pick<ResolvedChxConfig, 'metaDir'>
 		stateDir?: string
@@ -25,19 +33,18 @@ export async function reconcileSubmissionIntent(
 		const path = submissionIntentPath(input)
 		throw new Error(
 			`The submission record ${path} of plan ${planId} cannot be read. Nothing was submitted. ` +
-				`If the console lists no job for plan ${planId} created by the interrupted submit, delete ${path} and re-run.`,
+				`Delete ${path} and re-run only once you are sure the interrupted submit ended without creating a job for plan ${planId}.`,
 			{ cause: error },
 		)
 	})
 	if (!intent) return
 	const saved = await readPlanSubmission(input)
-	const { submissionId, startedAt } = intent
+	const { submissionId, startedAt, serviceSlug } = intent
 	if (saved?.submission?.submissionId === submissionId) {
 		await clearSubmissionIntent(input)
 		return
 	}
 
-	const serviceSlug = intent.serviceSlug ?? input.serviceSlug
 	const { jobs: listed } = await jobs.list({ serviceSlug })
 	const match = listed.find(
 		(job) => job.metadata?.planId === planId && job.metadata.submissionId === submissionId,

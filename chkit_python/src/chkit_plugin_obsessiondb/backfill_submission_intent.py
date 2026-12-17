@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from chkit_plugin_backfill.sdk import (
     clear_submission_intent,
     read_plan_submission,
@@ -12,14 +14,29 @@ from chkit_plugin_backfill.sdk import (
     record_backfill_submission,
     submission_intent_path,
 )
+from chkit_plugin_obsessiondb.api_client import is_session_expired_error
 from chkit_plugin_obsessiondb.credentials import Credentials
 from chkit_plugin_obsessiondb.jobs_api import jobs_list
+from chkit_plugin_obsessiondb.service_api import ConsoleApiError, ServiceNotFoundError
+
+
+def is_rejected_send(error: Exception) -> bool:
+    """The API refused the send with a 4xx, so it created no job.
+
+    A 408 or 499 can follow a created job.
+    """
+    if is_session_expired_error(error) or isinstance(error, ServiceNotFoundError):
+        return True
+    return (
+        isinstance(error, ConsoleApiError)
+        and httpx.codes.BAD_REQUEST <= error.status < httpx.codes.INTERNAL_SERVER_ERROR
+        and error.status not in (408, 499)
+    )
 
 
 def reconcile_submission_intent(
     *,
     plan_id: str,
-    service_slug: str,
     config_path: str | Path,
     config: Any,
     state_dir: str | None = None,
@@ -37,8 +54,8 @@ def reconcile_submission_intent(
         path = submission_intent_path(**location)
         msg = (
             f"The submission record {path} of plan {plan_id} cannot be read. "
-            f"Nothing was submitted. If the console lists no job for plan {plan_id} "
-            f"created by the interrupted submit, delete {path} and re-run."
+            f"Nothing was submitted. Delete {path} and re-run only once you are sure the "
+            f"interrupted submit ended without creating a job for plan {plan_id}."
         )
         raise ValueError(msg) from error
     if intent is None:
@@ -48,8 +65,7 @@ def reconcile_submission_intent(
         clear_submission_intent(**location)
         return
 
-    if intent.service_slug is not None:
-        service_slug = intent.service_slug
+    service_slug = intent.service_slug
     response = jobs_list(credentials, service_slug=service_slug)
     match = next(
         (

@@ -49,6 +49,7 @@ from chkit_plugin_obsessiondb.backfill_resubmit import (
     load_plan_for_resubmit,
 )
 from chkit_plugin_obsessiondb.backfill_submission_intent import (
+    is_rejected_send,
     reconcile_submission_intent,
 )
 from chkit_plugin_obsessiondb.console_url import build_job_console_url
@@ -336,7 +337,6 @@ def _send_prepared_plan(
     # Same INSERT settings the local executor applies (backfill({insertSettings})).
     insert_settings = _checked_insert_settings(context, plan, plugin_options.insert_settings)
     tasks = build_submit_tasks(plan, insert_settings)
-    replaced = prepared.replaced_job
     intent = {
         "plan_id": plan.plan_id,
         "config_path": context.config_path,
@@ -347,7 +347,6 @@ def _send_prepared_plan(
     record_submission_intent(
         **intent,
         submission_id=submission_id,
-        replaces_job_id=replaced.id if replaced is not None else None,
         service_slug=context.service_slug,
     )
     try:
@@ -365,8 +364,16 @@ def _send_prepared_plan(
                 "submissionId": submission_id,
             },
         )
+        # The job runs server-side and never writes a local run, so mark the
+        # plan as submitted; otherwise `chkit check` counts it as pending forever.
+        # A re-submission replaces the marker of the failed or cancelled job.
+        record_backfill_submission(
+            **intent, target=plan.target, job_id=job_id, submission_id=submission_id
+        )
+        clear_submission_intent(**intent)
     except Exception as error:
-        if is_session_expired_error(error):
+        if is_rejected_send(error):
+            clear_submission_intent(**intent)
             raise
         msg = (
             f"{error} The job may have been created; "
@@ -374,13 +381,6 @@ def _send_prepared_plan(
             "instead of sending the chunks again."
         )
         raise RuntimeError(msg) from error
-    # The job runs server-side and never writes a local run, so mark the
-    # plan as submitted; otherwise `chkit check` counts it as pending forever.
-    # A re-submission replaces the marker of the failed or cancelled job.
-    record_backfill_submission(
-        **intent, target=plan.target, job_id=job_id, submission_id=submission_id
-    )
-    clear_submission_intent(**intent)
 
     return job_id, len(tasks)
 
@@ -475,9 +475,7 @@ def _prepare_resubmit(
         "config": context.config,
         "state_dir": state_dir,
     }
-    reconcile_submission_intent(
-        **location, service_slug=context.service_slug, credentials=context.credentials
-    )
+    reconcile_submission_intent(**location, credentials=context.credentials)
     loaded = load_plan_for_resubmit(**location, credentials=context.credentials)
     return _PreparedSubmission(
         plan=loaded.plan,

@@ -31,7 +31,7 @@ import { createJobsClient, type JobsClient } from './client.js'
 import { buildJobConsoleUrl } from './console-url.js'
 import { resolveBackfillInsertSettings, resolveBackfillPluginOptions, resolveBackfillStateDir } from './plugin-options.js'
 import { loadPlanForResubmit, type ReplacedJob } from './resubmit.js'
-import { reconcileSubmissionIntent } from './submission-intent.js'
+import { isRejectedSend, reconcileSubmissionIntent } from './submission-intent.js'
 
 interface SubmitTask {
 	id: string
@@ -247,44 +247,41 @@ export async function handleSubmit(
 async function sendPreparedPlan(
 	context: SubmitContext,
 	jobs: JobsClient,
-	{ plan, title, concurrency, stateDir, replacedJob }: PreparedSubmission,
+	{ plan, title, concurrency, stateDir }: PreparedSubmission,
 ): Promise<{ jobId: string; taskCount: number }> {
 	// Same INSERT settings the local executor applies (backfill({ insertSettings })).
 	const insertSettings = await checkedInsertSettings(context, plan)
 	const tasks = buildSubmitTasks(plan, insertSettings)
 	const intent = { planId: plan.planId, configPath: context.configPath, config: context.config, stateDir }
 	const submissionId = randomBytes(8).toString('hex')
-	await recordSubmissionIntent({ ...intent, submissionId, replacesJobId: replacedJob?.id, serviceSlug: context.serviceSlug })
-	const { jobId } = await jobs.submit({
-		serviceSlug: context.serviceSlug,
-		type: 'backfill',
-		target: plan.target,
-		tasks,
-		...(title ? { title } : {}),
-		...(concurrency !== undefined ? { concurrency } : {}),
-		metadata: { planId: plan.planId, mode: plan.execution.mode, source: 'chkit', submissionId },
-	}).catch((error: unknown) => {
-		if (isSessionExpiredError(error)) throw error
+	await recordSubmissionIntent({ ...intent, submissionId, serviceSlug: context.serviceSlug })
+	try {
+		const { jobId } = await jobs.submit({
+			serviceSlug: context.serviceSlug,
+			type: 'backfill',
+			target: plan.target,
+			tasks,
+			...(title ? { title } : {}),
+			...(concurrency !== undefined ? { concurrency } : {}),
+			metadata: { planId: plan.planId, mode: plan.execution.mode, source: 'chkit', submissionId },
+		})
+		// The job runs server-side and never writes a local run, so mark the plan
+		// as submitted; otherwise `chkit check` counts it as pending forever. A
+		// re-submission replaces the marker of the failed or cancelled job.
+		await recordBackfillSubmission({ ...intent, plan, jobId, submissionId })
+		await clearSubmissionIntent(intent)
+		return { jobId, taskCount: tasks.length }
+	} catch (error) {
+		if (isRejectedSend(error)) {
+			await clearSubmissionIntent(intent)
+			throw error
+		}
 		const message = error instanceof Error ? error.message : String(error)
 		throw new Error(
 			`${message} The job may have been created; \`chkit plugin backfill submit --plan-id ${plan.planId}\` finds it instead of sending the chunks again.`,
 			{ cause: error },
 		)
-	})
-	// The job runs server-side and never writes a local run, so mark the plan
-	// as submitted; otherwise `chkit check` counts it as pending forever. A
-	// re-submission replaces the marker of the failed or cancelled job.
-	await recordBackfillSubmission({
-		plan,
-		jobId,
-		submissionId,
-		configPath: context.configPath,
-		config: context.config,
-		stateDir,
-	})
-	await clearSubmissionIntent(intent)
-
-	return { jobId, taskCount: tasks.length }
+	}
 }
 
 /**
@@ -364,7 +361,7 @@ async function prepareResubmit(
 	{ planId, title, concurrency, stateDir }: ReturnType<typeof parseResubmitInput> & { stateDir?: string },
 ): Promise<PreparedSubmission> {
 	const input = { planId, configPath: context.configPath, config: context.config, stateDir }
-	await reconcileSubmissionIntent({ ...input, serviceSlug: context.serviceSlug }, { jobs })
+	await reconcileSubmissionIntent(input, { jobs })
 	const { plan, replacedJob, skippedChunks } = await loadPlanForResubmit(input, { jobs })
 	return { plan, title, concurrency, stateDir, replacedJob, skippedChunks }
 }
