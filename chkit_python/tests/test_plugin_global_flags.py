@@ -1,6 +1,6 @@
 """A plugin command's ``flags`` hold the global flags given, as in TS: ``--json``
-on every path, and ``--config`` on the shortcuts (``chkit codegen``,
-``chkit obsessiondb <command>``), whose flags TS parses with the global ones.
+on every path, and ``--config`` on the shortcut (``chkit codegen``), whose
+flags TS parses with the global ones.
 ``chkit plugin`` strips ``--config`` before the command parses its flags.
 A flag that was not given has no key."""
 
@@ -48,7 +48,6 @@ config = define_config({
     "plugins": [
         _plugin("probe", "p"),
         _plugin("codegen", "codegen"),
-        _plugin("obsessiondb", "whoami"),
     ],
 })
 '''
@@ -105,16 +104,13 @@ def test_the_plugin_forwarder_passes_json_to_the_command(
             ["codegen", "-c", "./alt.config.py", "--json"],
             {"--config": "./alt.config.py", "--json": True},
         ),
-        (["obsessiondb", "whoami"], {}),
-        (["obsessiondb", "--json", "whoami"], {"--json": True}),
         (
-            ["obsessiondb", "whoami", "--config", "./alt.config.py", "--name", "y"],
+            ["codegen", "--config", "./alt.config.py", "--name", "y"],
             {"--config": "./alt.config.py", "--name": "y"},
         ),
-        (["obsessiondb", "whoami", "-c", "./alt.config.py"], {"--config": "./alt.config.py"}),
     ],
 )
-def test_a_shortcut_passes_json_and_config_to_the_command(
+def test_the_shortcut_passes_json_and_config_to_the_command(
     argv: list[str], expected: dict[str, Any]
 ) -> None:
     assert _flags(*argv) == expected

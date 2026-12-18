@@ -117,7 +117,6 @@ def run(  # noqa: PLR0917 - typer maps each option to a parameter
             command="snapshot",
             config_path=resolved_config_path,
             json_mode=output_json,
-            service=None,
             flags=hook_flags,
         )
         if executor is not None:

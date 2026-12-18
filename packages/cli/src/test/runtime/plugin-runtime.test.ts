@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 import type { ResolvedChxConfig } from '@chkit/core'
+import { obsessiondb } from '@chkit/plugin-obsessiondb'
 import type { ChxPlugin } from '../../plugins.js'
 import { loadPluginRuntime } from '../../runtime/plugin-runtime/index.js'
 import { NULL_EXECUTOR } from '../../runtime/plugin-runtime/null-executor.js'
+import { CLI_VERSION } from '../../runtime/version.js'
 
 function makeConfig(plugins: ChxPlugin[]): ResolvedChxConfig {
   return {
@@ -37,6 +39,48 @@ function makeCommandContext() {
   }
 }
 
+describe('the obsessiondb plugin has to be on the CLI version', () => {
+  function load(version?: string) {
+    return loadPluginRuntime({
+      config: makeConfig([{ manifest: { name: 'obsessiondb', apiVersion: 1, version } }]),
+      configPath: '/fake/clickhouse.config.ts',
+      cliVersion: '0.2.0-beta.24',
+    })
+  }
+
+  test('a release that declares no version is refused', async () => {
+    await expect(load()).rejects.toThrow(
+      '@chkit/plugin-obsessiondb has to be on the same version as chkit (0.2.0-beta.24), but the config loads one that declares no version, as the releases from before this check do. Install chkit and every @chkit/* package from the same release.',
+    )
+  })
+
+  test('another version is refused, older or newer', async () => {
+    await expect(load('0.2.0-beta.23')).rejects.toThrow(
+      '@chkit/plugin-obsessiondb has to be on the same version as chkit (0.2.0-beta.24), but the config loads 0.2.0-beta.23. Install chkit and every @chkit/* package from the same release.',
+    )
+    await expect(load('0.2.0-beta.25')).rejects.toThrow('but the config loads 0.2.0-beta.25.')
+  })
+
+  test('the same version loads', async () => {
+    const runtime = await load('0.2.0-beta.24')
+    expect(runtime.plugins.map((item) => item.plugin.manifest.name)).toEqual(['obsessiondb'])
+  })
+
+  test('the plugin of this workspace declares the CLI version', () => {
+    expect(obsessiondb().plugin.manifest.version).toBe(CLI_VERSION)
+  })
+
+  test('a disabled registration is not checked', async () => {
+    const config = makeConfig([{ manifest: { name: 'obsessiondb', apiVersion: 1 } }])
+    const runtime = await loadPluginRuntime({
+      config: { ...config, plugins: config.plugins.map((entry) => ({ ...entry, enabled: false })) },
+      configPath: '/fake/clickhouse.config.ts',
+      cliVersion: '0.2.0-beta.24',
+    })
+    expect(runtime.plugins).toEqual([])
+  })
+})
+
 describe('onBeforePluginCommand', () => {
   test('returning handled: true skips the original command', async () => {
     let originalRan = false
@@ -54,7 +98,7 @@ describe('onBeforePluginCommand', () => {
     }
 
     const interceptor: ChxPlugin = {
-      manifest: { name: 'obsessiondb', apiVersion: 1 },
+      manifest: { name: 'interceptor', apiVersion: 1 },
       hooks: {
         onBeforePluginCommand: () => ({ handled: true, exitCode: 42 }),
       },
@@ -89,7 +133,7 @@ describe('onBeforePluginCommand', () => {
     }
 
     const interceptor: ChxPlugin = {
-      manifest: { name: 'obsessiondb', apiVersion: 1 },
+      manifest: { name: 'interceptor', apiVersion: 1 },
       hooks: {
         onBeforePluginCommand: () => ({ handled: false }),
       },
@@ -147,7 +191,7 @@ describe('onBeforePluginCommand', () => {
     }
 
     const interceptor: ChxPlugin = {
-      manifest: { name: 'obsessiondb', apiVersion: 1 },
+      manifest: { name: 'interceptor', apiVersion: 1 },
       hooks: {
         onBeforePluginCommand: (ctx) => {
           receivedContext = { ...ctx }

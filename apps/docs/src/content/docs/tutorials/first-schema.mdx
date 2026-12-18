@@ -14,9 +14,9 @@ Every step is a real command. Run them in order and you'll end with a working pr
 ## What you'll need
 
 - Node.js 22+ or Bun 1.3.5+ (TypeScript) — or Python 3.11+ (Python)
-- An email inbox you can reach
+- A ClickHouse database: an ObsessionDB service, or the local ClickHouse started in step 1 (needs Docker)
 
-No ClickHouse to install: this tutorial claims a free ObsessionDB dev instance straight from the CLI. The TypeScript commands use `bun`; `npm`, `pnpm`, and `yarn` work the same way.
+The TypeScript commands use `bun`; `npm`, `pnpm`, and `yarn` work the same way.
 
 ## 1. Create the project
 
@@ -30,7 +30,7 @@ Start in a new, empty folder and run `chkit init`:
     bunx chkit@latest init
     ```
 
-    In an empty directory, `init` does the full bootstrap: it writes `clickhouse.config.ts` and a starter schema at `src/db/schema/example.ts`, creates a `package.json`, and installs `chkit`, `@chkit/core`, and `@chkit/plugin-obsessiondb` so the project is runnable.
+    In an empty directory, `init` does the full bootstrap: it writes `clickhouse.config.ts` and a starter schema at `src/db/schema/example.ts`, creates a `package.json`, and installs `chkit` and `@chkit/core` so the project is runnable.
   </TabItem>
   <TabItem label="Python">
     ```sh
@@ -44,19 +44,31 @@ Start in a new, empty folder and run `chkit init`:
   </TabItem>
 </Tabs>
 
-It then shows the connect prompt:
+`init` connects to nothing. The scaffolded config reads the connection from environment variables, so set them for your database. For an ObsessionDB service, use the endpoint, user and password ObsessionDB provided for it:
 
+```sh
+export CLICKHOUSE_URL=https://<your-service-host>
+export CLICKHOUSE_USER=<user>
+export CLICKHOUSE_PASSWORD=<password>
+export CLICKHOUSE_DB=default
 ```
-Claim a free ObsessionDB dev instance   email code, ready in seconds
-I already have an ObsessionDB account    log in and pick a service
-I already have a ClickHouse instance     connect with env vars
-Configure later
-```
-
-Choose **Claim a free ObsessionDB dev instance**, enter your email, and paste the 6-digit code from your inbox. chkit creates a personal organization, provisions a free instance, selects it (written to `.chkit/obsessiondb.json`), and registers the ObsessionDB plugin in your config.
 
 :::note
-Already run your own ClickHouse? Pick **I already have a ClickHouse instance** instead and set `CLICKHOUSE_URL`. Every command below works the same against a direct ClickHouse — see [Getting Started with ObsessionDB](/obsessiondb/getting-started/) for the alternatives.
+No database yet? Start a disposable local ClickHouse instead. The password is only for this local instance.
+
+```sh
+docker run -d --name chkit-tutorial \
+  -p 127.0.0.1:8123:8123 \
+  -e CLICKHOUSE_USER=tutorial \
+  -e CLICKHOUSE_PASSWORD=tutorial-local-only \
+  -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+  clickhouse/clickhouse-server:26.3
+
+export CLICKHOUSE_URL=http://localhost:8123
+export CLICKHOUSE_USER=tutorial
+export CLICKHOUSE_PASSWORD=tutorial-local-only
+export CLICKHOUSE_DB=default
+```
 :::
 
 Confirm the connection works:
@@ -182,7 +194,7 @@ After reviewing the SQL, inspect the pending migration plan without applying cha
   </TabItem>
 </Tabs>
 
-This runs the pending migration against the instance you claimed and records it in the migration journal.
+This runs the pending migration against your database and records it in the migration journal.
 
 ## 5. Verify the table exists
 
@@ -321,5 +333,5 @@ Apply it and confirm the column landed:
 - [The CLI reference](/cli/overview/) — every command and flag used above
 - [Schema DSL reference](/schema/dsl-reference/) — columns, engines, views, materialized views, and dictionaries
 - [Configuration](/configuration/overview/) — what `clickhouse.config.ts` / `clickhouse.config.py` controls
-- [Getting Started with ObsessionDB](/obsessiondb/getting-started/) — other ways to connect, and non-interactive setup
+- [Getting Started with ObsessionDB](/obsessiondb/getting-started/) — connect a project to an ObsessionDB service
 - [CI/CD integration](/guides/ci-cd/) — run `generate`, `migrate`, and `check` in a pipeline

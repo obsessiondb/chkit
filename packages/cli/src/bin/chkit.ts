@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { resolve } from 'node:path'
 import process from 'node:process'
 import { format } from 'node:util'
 import { type ChxPluginRegistration, expandShortFlags, type FlagDef, MissingFlagValueError, type ParsedFlags } from '@chkit/core'
@@ -10,7 +11,8 @@ import { getInternalPlugins } from '../internal-plugins/index.js'
 import { normalizeGlobalArgs } from '../runtime/argv.js'
 import { findForwardedPlugin, forwardedPluginName, parseCommandArgs, parseInitFlags, runResolvedCommand } from '../runtime/command-dispatch.js'
 import { createCommandRegistry } from '../runtime/command-registry.js'
-import { ConfigNotFoundError, type LoadedConfig, loadConfig, profileFallbackPlugins } from '../runtime/config.js'
+import { ConfigNotFoundError, DEFAULT_CONFIG_FILE, type LoadedConfig, loadConfig } from '../runtime/config.js'
+import { consoleLeftoverTarget, consoleLeftoverWarning } from '../runtime/console-leftovers.js'
 import { debug } from '../runtime/debug.js'
 import { extractConfigPath } from '../runtime/extract-config-path.js'
 import { GLOBAL_FLAGS, TABLE_FLAG } from '../runtime/global-flags.js'
@@ -25,15 +27,15 @@ import {
 import { configureCliLogging } from '../runtime/logging.js'
 import { loadPluginRuntime } from '../runtime/plugin-runtime/index.js'
 import { normalizePluginRegistration } from '../runtime/plugin-runtime/loader.js'
+import { getUserConfigDir } from '../runtime/user-config.js'
 import { CLI_VERSION } from '../runtime/version.js'
 
-const WELL_KNOWN_PLUGIN_COMMANDS: Record<string, string> = {
-  codegen: 'Codegen',
-  ingest: 'Sync',
-  obsessiondb: 'ObsessionDB',
-  pull: 'Pull',
-  sync: 'Sync',
-}
+const WELL_KNOWN_PLUGIN_COMMANDS = new Map([
+  ['codegen', 'Codegen'],
+  ['ingest', 'Sync'],
+  ['pull', 'Pull'],
+  ['sync', 'Sync'],
+])
 
 /**
  * The plugin commands that chkit-py has as top-level commands. Outside a
@@ -83,11 +85,6 @@ function firstPluginPositional(argv: string[]): string | undefined {
     }
     return token
   }
-}
-
-function allowsConfiglessObsessionDBBootstrap(commandName: string | undefined, argv: string[]): boolean {
-  if (commandName === 'obsessiondb') return true
-  return commandName === 'plugin' && firstPluginPositional(argv) === 'obsessiondb'
 }
 
 function formatFatalError(error: unknown): string {
@@ -195,11 +192,20 @@ async function codegenFallbackPlugins(): Promise<ChxPluginRegistration[]> {
   }
 }
 
+async function obsessiondbFallbackPlugins(): Promise<ChxPluginRegistration[]> {
+  try {
+    const mod = (await import('@chkit/plugin-obsessiondb')) as { obsessiondb?: () => ChxPluginRegistration }
+    return typeof mod.obsessiondb === 'function' ? [mod.obsessiondb()] : []
+  } catch {
+    return []
+  }
+}
+
 /**
  * The plugin that a project config does not register but chkit-py has anyway
  * (#776): `pull`, a built-in command in chkit-py, also as `chkit plugin pull`
- * (#771), and the `codegen` and `obsessiondb` help. A registration with that name, also a
- * disabled one, keeps its own, except for the `obsessiondb` help.
+ * (#771), and the `codegen` help. A registration with that name, also a
+ * disabled one, keeps its own.
  */
 async function projectFallbackPlugins(
   registrations: readonly ChxPluginRegistration[],
@@ -211,11 +217,6 @@ async function projectFallbackPlugins(
   const matching = registrations
     .map(normalizePluginRegistration)
     .filter((entry) => entry.plugin?.manifest?.name === pluginName)
-  // chkit-py, which has no disabled plugins, prints the `obsessiondb` help
-  // also when the config lists no enabled ObsessionDB plugin (#776).
-  if (commandName === 'obsessiondb' && wantsHelp && !matching.some((entry) => entry.enabled)) {
-    return profileFallbackPlugins()
-  }
   if (matching.length > 0) return []
   if (pluginName === 'pull') return pullFallbackPlugins()
   if (commandName === 'codegen' && wantsHelp) return codegenFallbackPlugins()
@@ -233,7 +234,7 @@ async function createConfiglessRegistry(
 ): Promise<ReturnType<typeof createCommandRegistry>> {
   const normalized = registrations.map(normalizePluginRegistration)
   if (!normalized.some(({ plugin }) => plugin.manifest.name === 'obsessiondb')) {
-    normalized.push(...(await profileFallbackPlugins()).map(normalizePluginRegistration))
+    normalized.push(...(await obsessiondbFallbackPlugins()).map(normalizePluginRegistration))
   }
   const plugins = normalized.filter((entry) => entry.enabled)
   if (!plugins.some(({ plugin }) => plugin.manifest.name === 'pull')) {
@@ -372,18 +373,15 @@ async function run(): Promise<void> {
     return
   }
   const env = { command: commandName, mode: process.env.NODE_ENV }
+  const leftovers = consoleLeftoverWarning(getUserConfigDir(), resolve(configPathArg || DEFAULT_CONFIG_FILE))
+  if (leftovers) console.error(leftovers)
   let loaded: LoadedConfig
   try {
-    loaded = await loadConfig(configPathArg, env, {
-      command: commandName,
-      allowSynthesizedProfileConfig: allowsConfiglessObsessionDBBootstrap(commandName, argv),
-    })
+    loaded = await loadConfig(configPathArg, env, { command: commandName })
   } catch (error) {
     if (!(error instanceof ConfigNotFoundError)) throw error
-    // The flags that `chkit obsessiondb login`, which the error names, adds count as valid.
-    const registrations = await profileFallbackPlugins()
     const jsonMode = options.includes('--json')
-    if (await reportsWithoutProjectConfig({ argv, commandName, registrations, wantsHelp, jsonMode })) return
+    if (await reportsWithoutProjectConfig({ argv, commandName, registrations: [], wantsHelp, jsonMode })) return
     throw error
   }
   const { config, path: configPath, source: configSource } = loaded
@@ -432,9 +430,6 @@ async function run(): Promise<void> {
   } else if (forwarded === 'ingest' && findForwardedPlugin(pluginRuntime.plugins, 'sync')?.plugin.manifest.name === 'ingest') {
     console.error('Deprecated: chkit plugin ingest is now chkit plugin sync.')
   }
-  // `chkit obsessiondb` reads its command name as `chkit plugin obsessiondb`
-  // does, as in chkit-py (#771, #776).
-  const forwardsCommandName = commandName === 'obsessiondb'
   let initFlags: ParsedFlags = {}
   if (resolved && !wantsHelp) {
     const parsed = parseInitFlags({
@@ -443,7 +438,6 @@ async function run(): Promise<void> {
       resolved,
       registry,
       plugins: pluginRuntime.plugins,
-      forwardsCommandName,
     })
     if (!parsed) return
     initFlags = parsed
@@ -473,6 +467,14 @@ async function run(): Promise<void> {
     return
   }
 
+  const wellKnown = WELL_KNOWN_PLUGIN_COMMANDS.get(commandName)
+  if (leftovers && (resolved || wellKnown)) {
+    const target = consoleLeftoverTarget(
+      config.clickhouse?.url,
+      pluginRuntime.plugins.map((item) => item.plugin.manifest.name),
+    )
+    if (target) console.error(target)
+  }
   await pluginRuntime.runOnInit(initCtx)
   let completed = false
   const complete = async (exitCode: number): Promise<void> => {
@@ -488,7 +490,6 @@ async function run(): Promise<void> {
 
   try {
     if (!resolved) {
-      const wellKnown = WELL_KNOWN_PLUGIN_COMMANDS[commandName]
       if (wellKnown) {
         reportUsageError({
           command: commandName,
@@ -519,7 +520,6 @@ async function run(): Promise<void> {
       config,
       configPath,
       pluginRuntime,
-      forwardsCommandName,
       onAmbiguousPluginSubcommand(token) {
         if (token === undefined) {
           console.log(formatCommandHelp(resolved, registry.globalFlags))

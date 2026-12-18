@@ -355,7 +355,7 @@ def test_cli_rejects_missing_clickhouse_config(
     )
     result = runner.invoke(app, ["query", "SELECT 1"])
     assert result.exit_code != 0
-    assert "No target configured" in result.output
+    assert "clickhouse config is required for query" in result.output
 
 
 @pytest.mark.parametrize(
@@ -405,15 +405,15 @@ def test_cli_reads_sql_that_starts_with_a_dash_as_sql(
     )
     result = runner.invoke(app, ["query", *args])
     assert result.exit_code == 1, result.output
-    assert "No target configured" in result.output
+    assert "clickhouse config is required for query" in result.output
 
 
 def test_query_sql_goes_behind_the_terminator_and_option_values_stay() -> None:
     params = get_command(app).commands["query"].params  # type: ignore[attr-defined]
     assert _query_sql_behind_terminator(
-        ["-- c\nSELECT 1", "--service", "-- not sql", "-x", "SELECT 2", "--", "-1"],
+        ["-- c\nSELECT 1", "--config", "-- not sql", "-x", "SELECT 2", "--", "-1"],
         params,
-    ) == ["--service", "-- not sql", "-x", "--", "-- c\nSELECT 1", "SELECT 2", "-1"]
+    ) == ["--config", "-- not sql", "-x", "--", "-- c\nSELECT 1", "SELECT 2", "-1"]
     assert _query_sql_behind_terminator(["--json", "-c=x"], params) == [
         "--json",
         "-c=x",
@@ -453,4 +453,4 @@ def test_cli_reads_an_attached_config_path_with_spaces(
         app, ["query", f"-c{config_dir / 'clickhouse.config.py'}", "SELECT 1"]
     )
     assert result.exit_code == 1, result.output
-    assert "No target configured" in result.output
+    assert "clickhouse config is required for query" in result.output

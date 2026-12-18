@@ -61,7 +61,7 @@ See the [shared CLI flags](/cli/overview/#global-flags) for `--config`, `--json`
 
 Register the Sync plugin in `plugins`. The modules loaded from `entry` or `schema` globs must export at least one `definePipeline(...)` value. Without an exported pipeline, every subcommand fails with exit code 2.
 
-`run`, `status`, `doctor`, and `repair` require a direct `clickhouse` connection in the config. Host-provided executors, including the ObsessionDB workbench executor, are rejected. `list` needs no ClickHouse connection.
+`run`, `status`, `doctor`, and `repair` require a direct `clickhouse` connection in the config. An executor that a plugin provides is rejected. `list` needs no ClickHouse connection.
 
 Create and apply destination schema migrations before ingestion. The journal uses ordinary ClickHouse CREATE, SELECT, and INSERT operations. Overlapping runs record independent histories, and valid legacy journal evidence remains readable.
 

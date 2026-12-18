@@ -49,14 +49,6 @@ from chkit_plugin_backfill.state import plan_status_for
 from chkit_plugin_backfill.types import BackfillRunState
 from chkit_plugin_codegen import CodegenOptions
 from chkit_plugin_codegen import PluginConfig as CodegenPluginConfig
-from chkit_plugin_obsessiondb import (
-    ConnectChoice,
-    Credentials,
-    create_remote_executor,
-    run_onboarding,
-)
-from chkit_plugin_obsessiondb.service_commands import _service_list, _validate_alias
-from chkit_plugin_obsessiondb.storage import SelectedService
 
 
 def _cfg() -> ChxResolvedConfig:
@@ -213,21 +205,6 @@ def test_finding_5_codegen_options_accepts_ts_string_and_bigint_aliases() -> Non
         CodegenOptions.model_validate({"bigintMode": "bogus"})
 
 
-# ---------- #6: SelectedService schema (only service_slug + service_name required) ----------
-
-
-def test_finding_6_selected_service_accepts_ts_minimal_shape() -> None:
-    """A ``.chkit/obsessiondb.json`` written by the TS CLI only contains
-    ``service_slug`` + ``service_name``. The Python loader must accept it.
-    """
-    selected = SelectedService.model_validate(
-        {"service_slug": "prod-eu", "service_name": "prod"}
-    )
-    assert selected.service_slug == "prod-eu"
-    assert selected.organization_id is None
-    assert selected.service_id is None
-
-
 # ---------- #1: plugin dispatcher invokes on_before_plugin_command ----------
 
 
@@ -277,58 +254,6 @@ def test_finding_1_plugin_dispatch_short_circuits_on_handled() -> None:
     assert command_calls["count"] == 0
 
 
-# ---------- #13: package_manager onboarding ----------
-
-
-def test_finding_13_onboarding_next_steps_honors_package_manager(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    # Pin XDG so credentials don't leak into the real home dir.
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    (tmp_path / "xdg").mkdir()
-
-    run_onboarding(
-        config_path=tmp_path / "config.py",
-        connect=ConnectChoice.later,
-        package_manager="uvx",
-    )
-    out = capsys.readouterr().out
-    assert "uvx chkit generate" in out
-
-
-def test_finding_13_onboarding_default_runner_is_bare_chkit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    (tmp_path / "xdg").mkdir()
-    run_onboarding(
-        config_path=tmp_path / "config.py",
-        connect=ConnectChoice.later,
-    )
-    out = capsys.readouterr().out
-    # Without a package manager, just "chkit" — no runner prefix.
-    assert "Run: chkit generate" in out
-
-
-# ---------- #4 + #10: alias set by service NAME + validation ----------
-
-
-def test_finding_4_10_alias_set_validation_rejects_dash_prefix() -> None:
-
-    assert _validate_alias("") == "Alias is required."
-    padded_error = _validate_alias("  prod  ")
-    assert padded_error is not None
-    assert padded_error.startswith("Alias cannot start or end")
-    # Any leading dash reads as a flag on the command line (#491).
-    for name in ("--prod", "-prod", "-"):
-        assert _validate_alias(name) == 'Alias cannot start with "-".'
-    assert _validate_alias("prod") is None
-
-
 # ---------- #17: backfill plan_status_for returns run.status verbatim ----------
 
 
@@ -349,21 +274,6 @@ def test_finding_17_plan_status_for_does_not_override_run_status() -> None:
         )
         == "running"
     )
-
-
-# ---------- #3: RemoteClickHouseClient method surface ----------
-
-
-def test_finding_3_remote_client_has_introspect_and_insert_methods() -> None:
-
-    client = create_remote_executor(
-        Credentials(access_token="t", base_url="https://x"),
-        service_slug="svc",
-    )
-    # Methods exist (callable) — bound-method check is enough for parity.
-    assert callable(client.list_schema_objects)
-    assert callable(client.list_table_details)
-    assert callable(client.insert)
 
 
 # ---------- #14 + #15: generate scope + ChxValidationError JSON envelope ----------
@@ -438,42 +348,3 @@ def test_finding_8_summarize_skipped_objects_counts_per_kind() -> None:
         "table": 1,
         "view": 1,
     }
-
-
-# ---------- #9: service list --json envelope ----------
-
-
-def test_finding_9_service_list_json_envelope_shape(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Without creds, the command must emit a structured error envelope (not
-    a plain text line) when --json is on.
-    """
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    (tmp_path / "xdg").mkdir()
-
-    captured: list[Any] = []
-    ctx = ChxPluginCommandContext(
-        plugin_name="obsessiondb",
-        config=_cfg(),
-        config_path="cfg.py",
-        json_mode=True,
-        args=[],
-        flags={},
-        options={},
-        raw_options={},
-        table_scope=TableScope(enabled=False),
-        print=captured.append,
-        plugin_runtime=load_plugin_runtime([]),
-        plugin_context=PluginContext(executor=None, has_executor=False),
-    )
-    code = _service_list(ctx)
-    assert code == 1
-    assert len(captured) == 1
-    payload = captured[0]
-    assert isinstance(payload, dict)
-    # Now uses the shared error_envelope helper (matches TS errorEnvelope).
-    assert payload["ok"] is False
-    assert payload["error"]["code"] == "not_logged_in"
-    assert payload["schemaVersion"] == 1
-    assert payload["command"] == "obsessiondb service list"

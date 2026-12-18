@@ -142,7 +142,7 @@ For existing tables, start with the [adoption guide](https://chkit.obsessiondb.c
 | [`@chkit/plugin-tinybird`](packages/plugin-tinybird) | Import a Tinybird project as a chkit schema and typed queries |
 | [`@chkit/plugin-codegen`](packages/plugin-codegen) | Generate TypeScript types and Zod schemas |
 | [`@chkit/plugin-backfill`](packages/plugin-backfill) | Checkpointed partition/sort-key backfills (beta) |
-| [`@chkit/plugin-obsessiondb`](packages/plugin-obsessiondb) | ObsessionDB connection and remote execution |
+| [`@chkit/plugin-obsessiondb`](packages/plugin-obsessiondb) | One schema for ObsessionDB and regular ClickHouse |
 
 Python support is in beta through [`chkit-py`](https://pypi.org/project/chkit-py/). See the [Python documentation](https://chkit.obsessiondb.com/python/overview/) for its setup and limitations.
 

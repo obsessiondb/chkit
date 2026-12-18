@@ -2,8 +2,8 @@
 
 Full Python port of ``packages/plugin-backfill``:
 
-- ``backfill()`` plugin factory with all eight commands (plan / submit /
-  run / resume / status / cancel / doctor / list) and the ``on_check`` hook.
+- ``backfill()`` plugin factory with all six commands (plan / run / resume /
+  status / cancel / doctor) and the ``on_check`` hook.
 - ``chunking/`` — the chunk-plan engine (partition introspection, smart
   size-aware splitting strategies, boundary codec, execution SQL builder).
 - ``async_backfill.py`` — bounded-concurrency submit + poll execution
@@ -11,9 +11,6 @@ Full Python port of ``packages/plugin-backfill``:
 - ``planner.py`` / ``detect.py`` — ``build_backfill_plan`` orchestration
   and table-vs-mv_replay strategy detection.
 - ``state.py`` / ``types.py`` — plan/run state files and models.
-
-The managed-job path (``chkit plugin backfill submit`` against an
-ObsessionDB service) lives in ``chkit_plugin_obsessiondb.backfill_submit``.
 """
 
 from __future__ import annotations

@@ -3,7 +3,7 @@
   "examples": [
     {
       "name": "hello",
-      "description": "Two small tables and one migration. Claim a free ObsessionDB instance or use local ClickHouse."
+      "description": "Two small tables and one migration, for ObsessionDB or local ClickHouse."
     },
     {
       "name": "clickbench",

@@ -291,7 +291,7 @@ def chunk_insert_settings_sql(
 def delivery_override_warning(
     insert_settings: Mapping[str, str | int | float | bool] | None,
 ) -> str | None:
-    """The one warning line a run or submit prints when ``insert_settings``
+    """The one warning line a run prints when ``insert_settings``
     sets a delivery pin to anything but chkit's default, or None."""
     overridden = [
         f"{name}={_render_insert_setting_value(value)} ({DELIVERY_PINS[name]})"

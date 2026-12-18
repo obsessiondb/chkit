@@ -10,7 +10,7 @@ const NO_PLUGINS_MESSAGE = 'No plugins configured. Add entries to config.plugins
 
 async function createListingFixture(withPlugins: boolean) {
   const fixture = await createFixture()
-  // An empty config home, so no local ObsessionDB login registers its plugin.
+  // An empty config home, so no profile config on this machine adds its plugins.
   const xdgConfigHome = join(fixture.dir, 'xdg')
   await mkdir(xdgConfigHome)
   const pluginPath = join(fixture.dir, 'listing-plugins.ts')

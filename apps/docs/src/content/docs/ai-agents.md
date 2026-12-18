@@ -51,11 +51,10 @@ Treat choices already supplied in the task as answered. Ask only for genuinely m
    - *Yes* → add [`@chkit/plugin-pull`](/plugins/pull/) and introspect the live tables into schema files, so the user starts from real tables instead of the blank example (Step 5).
    - *No* → keep the scaffolded example schema and edit it to match the first table.
 
-3. **How should chkit connect to a database?** Use the CLI's four connection options:
-   - *Claim a free ObsessionDB dev instance*: requires the user's email and a one-time code from their inbox.
-   - *Already have an ObsessionDB account*: log in and pick a service.
-   - *Already have a ClickHouse instance*: connect with environment variables.
-   - *Configure later*: scaffold only; the user wires up the connection themselves.
+3. **Which database does chkit connect to?** chkit runs its SQL through the `clickhouse` block of the config, filled from environment variables:
+   - *An ObsessionDB service*: the endpoint URL, user, password and database ObsessionDB provided for it.
+   - *Another ClickHouse instance*: its HTTP(S) URL including port, user, password and database.
+   - *Not decided yet*: scaffold only; the user wires up the connection later.
 
 ### Missing credentials: prepare offline, then ask
 
@@ -100,7 +99,7 @@ chkit init
 
 Follow the [first-schema tutorial](/tutorials/first-schema/) for the complete workflow. If the user wants a curated TypeScript project with two tables and an existing migration, use the optional [schema example](/getting-started/with-an-example/).
 
-Both paths offer the connect flow in Step 4. Choose configure-later while credentials are missing; do not claim an account on the user's behalf unless requested. Drive `init` non-interactively with `--connect <choice>` (and `--email` for the claim path), or `--yes` to scaffold only.
+Both paths leave the connection to Step 4. `chkit init` never prompts, so it runs the same without a TTY; continue offline while credentials are missing.
 
 ### 3b. Existing project: `chkit init`
 
@@ -113,31 +112,21 @@ chkit init
 
 `chkit init` writes `clickhouse.config.ts` and `src/db/schema/example.ts`, and installs missing chkit packages. Running it again preserves existing files.
 
-Without a TTY, `init` prints the connect runbook (Step 4) instead of prompting. Pass `--yes` to skip onboarding in CI, or `--connect <choice>` to drive a specific path.
-
 Edit `src/db/schema/example.ts` to match the requested table before running `generate`. For an existing database, follow Step 5 to import its schema.
 
 ## Step 4: Connect a database
 
-Map the answer from question 3 to commands. Both `chkit init` and `create-chkit` accept the same flags, so you can drive any path without a TTY:
+chkit runs its SQL through the `clickhouse` block of the config. The scaffolded config fills it from environment variables, so connecting means setting them:
 
-| Choice | Flag | What to run |
-|--------|------|-------------|
-| Claim a free ObsessionDB dev instance | `--connect claim --email <you@example.com>` | Two steps: see below. Needs a code emailed to the user. |
-| Existing ObsessionDB account | `--connect account` | `chkit obsessiondb login` |
-| Existing ClickHouse instance | `--connect clickhouse` | Set `CLICKHOUSE_URL` (and `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` / `CLICKHOUSE_DB`) |
-| Configure later | `--connect later` or `--yes` | Nothing: scaffold only |
+| Target | What to set |
+|--------|-------------|
+| ObsessionDB service | `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` and `CLICKHOUSE_DB`, with the values ObsessionDB provided for the service |
+| Other ClickHouse instance | The same four variables, for that server |
+| Not decided yet | `CLICKHOUSE_DB` only: `generate` runs without a connection |
 
-The claim path is two steps and needs a human in the loop, because the code arrives by email:
+Ask the user for a missing value instead of guessing it. `chkit obsessiondb login`, `signup` and `service` no longer exist, and chkit ignores a login or service selection they saved, with a [warning](/obsessiondb/getting-started/#saved-login-and-service-selection).
 
-```sh
-chkit obsessiondb signup --email <you@example.com>   # sends a one-time code
-# ask the user for the code from their inbox, then:
-chkit obsessiondb signup --email <you@example.com> --code <CODE>
-chkit obsessiondb service claim                      # provisions the free dev instance
-```
-
-Keep `obsessiondb()` registered in the project config (`clickhouse.config.ts` or `clickhouse.config.py`) for connected paths. Claiming and account login use its remote executor. For non-ObsessionDB ClickHouse targets, the plugin strips the `storage_policy` table setting, since ObsessionDB's storage policies don't exist there.
+For an ObsessionDB target, register `obsessiondb()` in the project config (`clickhouse.config.ts` or `clickhouse.config.py`). It keeps the `storage_policy` table setting there and strips it for other ClickHouse targets, since ObsessionDB's storage policies don't exist there.
 
 ## Step 5: Pull existing tables (only if the user has a populated database)
 
@@ -176,7 +165,7 @@ In TypeScript, plugins are npm packages registered in the `plugins` array of `cl
 | Adopt chkit on an **existing** ClickHouse database | [`@chkit/plugin-pull`](/plugins/pull/) | Introspects the live database into local schema files so the user starts from real tables, not a blank example. |
 | Generate **typed row models**: TypeScript types (and optional Zod schemas), or Pydantic models in Python: from the schema | [`@chkit/plugin-codegen`](/plugins/codegen/) | Keeps application row types in sync with the schema definitions. |
 | **Backfill** historical data into materialized views | [`@chkit/plugin-backfill`](/plugins/backfill/) | Partition/sort-key replay with checkpoints; inspect plan predicates and retry/engine semantics. |
-| Deploy to **ObsessionDB** | [`@chkit/plugin-obsessiondb`](/obsessiondb/overview/) | ObsessionDB connection and service selection; strips the `storage_policy` table setting when targeting non-ObsessionDB ClickHouse. |
+| Deploy to **ObsessionDB** | [`@chkit/plugin-obsessiondb`](/obsessiondb/overview/) | One schema for ObsessionDB and regular ClickHouse: strips the `storage_policy` table setting when targeting non-ObsessionDB ClickHouse. |
 | Move a **Tinybird** project to chkit | [`@chkit/plugin-tinybird`](/plugins/tinybird/) | TypeScript only. Install the `chkit-tinybird` skill (`npx skills add obsessiondb/chkit --skill chkit-tinybird`): it walks the agent through finding or pulling the project, the import and what does not translate. |
 
 Install plugins for the project's stated requirements.

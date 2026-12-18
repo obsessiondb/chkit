@@ -6,9 +6,8 @@ import { basename, resolve } from 'node:path'
 import process from 'node:process'
 
 /**
- * `chkit init` scaffolds a `clickhouse.config.ts` that imports `@chkit/core` (and
- * `@chkit/plugin-obsessiondb` once onboarding registers it), but the docs `init` flow assumes the
- * user already ran `bun add -d chkit`. In a brand-new empty directory nothing is installed, so the
+ * `chkit init` scaffolds a `clickhouse.config.ts` that imports `@chkit/core`, but the docs `init`
+ * flow assumes the user already ran `bun add -d chkit`. In a brand-new empty directory nothing is installed, so the
  * scaffold looks complete but the first `generate` dead-ends on unresolved imports. This module
  * detects that case and installs the packages so the project is runnable.
  */
@@ -17,7 +16,7 @@ export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun'
 
 // Installed explicitly (not relying on chkit's optionalDependency hoisting) so the config's direct
 // imports resolve even under strict/non-hoisting layouts (pnpm, npm with nested node_modules).
-const PROJECT_PACKAGES: ReadonlyArray<string> = ['chkit', '@chkit/core', '@chkit/plugin-obsessiondb']
+const PROJECT_PACKAGES: ReadonlyArray<string> = ['chkit', '@chkit/core']
 
 const SUPPORTED: ReadonlyArray<PackageManager> = ['npm', 'pnpm', 'yarn', 'bun']
 

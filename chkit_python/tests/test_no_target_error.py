@@ -1,5 +1,5 @@
-"""Without a `clickhouse` block or a selected service, each command fails with
-the TS CLI's message, stream and exit code (#459)."""
+"""Without a `clickhouse` block, each command fails with the TS CLI's message,
+stream and exit code (#459)."""
 
 from __future__ import annotations
 
@@ -32,14 +32,14 @@ JOURNAL_COMMANDS = [
     ("migrate", "clickhouse config is required for migrate (journal is stored in ClickHouse)"),
     ("drift", "clickhouse config is required for drift checks"),
 ]
-QUERY_MESSAGE = (
-    "No target configured. Provide clickhouse settings in your config or install a "
-    "plugin (e.g. obsessiondb) that supplies one."
-)
-PULL_MESSAGE = (
-    "pull needs a target: set CLICKHOUSE_URL or select an ObsessionDB service "
-    "(chkit obsessiondb service select)"
-)
+QUERY_MESSAGE = "clickhouse config is required for query"
+PULL_MESSAGE = "clickhouse config is required for pull"
+OBSESSIONDB_CONFIG = """
+from chkit import ChxUserConfig
+from chkit_plugin_obsessiondb import obsessiondb
+
+config = ChxUserConfig(schema=["./schema.py"], plugins=[obsessiondb()])
+"""
 
 
 @pytest.fixture(autouse=True)
@@ -103,3 +103,30 @@ def test_pull_json_without_target_reports_like_the_ts_pull_plugin() -> None:
     assert result.exit_code == 2
     assert json.loads(result.stdout) == {"ok": False, "command": "schema", "error": PULL_MESSAGE}
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["check"], JOURNAL_COMMANDS[0][1]),
+        (["status"], JOURNAL_COMMANDS[1][1]),
+        (["migrate"], JOURNAL_COMMANDS[2][1]),
+        (["drift", "--live"], JOURNAL_COMMANDS[3][1]),
+        (["query", "SELECT 1"], QUERY_MESSAGE),
+    ],
+)
+def test_the_obsessiondb_plugin_supplies_no_target(
+    project: Path, args: list[str], message: str
+) -> None:
+    (project / "clickhouse.config.py").write_text(OBSESSIONDB_CONFIG, encoding="utf-8")
+
+    result = CliRunner().invoke(app, [*args, "--json"])
+
+    assert result.exit_code == 1
+    assert result.stderr == f"{message}\n"
+    assert json.loads(result.stdout) == {
+        "command": args[0],
+        "schemaVersion": 1,
+        "ok": False,
+        "error": {"code": "error", "message": message},
+    }

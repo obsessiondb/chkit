@@ -76,36 +76,18 @@ def test_a_builtin_command_shows_its_help_before_reading_config(args: list[str])
 
 
 @pytest.mark.parametrize(
-    "args",
-    [
-        ["obsessiondb", "--help"],
-        ["obsessiondb", "-h"],
-        ["obsessiondb", "login", "--help"],
-        ["obsessiondb", "signup", "-h"],
-        ["obsessiondb", "logout", "--help"],
-        ["obsessiondb", "whoami", "-h"],
-        ["obsessiondb", "service", "--help"],
-        ["obsessiondb", "service", "--json", "--help-plugins"],
-    ],
-)
-def test_obsessiondb_help_is_the_ts_help(args: list[str]) -> None:
-    key = " ".join(arg for arg in args if arg not in ("-h", "--help", "--json", "--help-plugins"))
-    assert _help(args) == FIXTURE[f"{key} --help"]
-
-
-@pytest.mark.parametrize(
     ("args", "key"),
     [
         # As TS `firstPluginPositional`: global flags and --table (long) with
         # their values are skipped; the first other token names the subcommand.
-        (["obsessiondb", "--json", "-c", "x", "whoami", "-h"], "obsessiondb whoami"),
-        (["obsessiondb", "--table", "x", "service", "-h"], "obsessiondb service"),
-        (["obsessiondb", "--help-plugins", "logout"], "obsessiondb logout"),
+        (["pull", "--json", "-c", "x", "schema", "-h"], "pull schema"),
+        (["pull", "--table", "x", "schema", "-h"], "pull schema"),
+        (["pull", "--help-plugins", "schema"], "pull schema"),
         # TS expands no -t of a plugin command here, and -h is no global flag:
         # either is the first positional, so the forwarder's own help shows.
-        (["obsessiondb", "-h", "whoami"], "obsessiondb"),
-        (["obsessiondb", "-t", "x", "whoami", "-h"], "obsessiondb"),
-        (["obsessiondb", "-t", "-h"], "obsessiondb"),
+        (["pull", "-h", "schema"], "pull"),
+        (["pull", "-t", "x", "schema", "-h"], "pull"),
+        (["pull", "-t", "-h"], "pull"),
     ],
 )
 def test_forwarder_help_names_the_ts_subcommand(args: list[str], key: str) -> None:
@@ -126,12 +108,6 @@ def test_top_level_help_lists_the_python_commands_in_the_ts_layout(args: list[st
             "",
             "Plugin commands:",
             "  codegen        Generate Pydantic models from chkit schema definitions",
-            "  obsessiondb    Plugin: obsessiondb",
-            "    login        Authenticate with ObsessionDB",
-            "    signup       Sign up or log in with a one-time email code (passwordless)",
-            "    logout       Remove stored ObsessionDB credentials",
-            "    whoami       Show current ObsessionDB user",
-            "    service      Manage ObsessionDB services",
         ],
     )
 
@@ -197,10 +173,6 @@ def test_pull_schema_help_is_the_ts_pull_schema_help(args: list[str]) -> None:
     assert _help(args) == FIXTURE["pull schema --help"]
 
 
-def test_an_unknown_obsessiondb_command_shows_the_plugin_help() -> None:
-    assert _help(["obsessiondb", "nope", "-h"]) == FIXTURE["obsessiondb --help"]
-
-
 def _write_project(root: Path, plugins: str) -> None:
     (root / "clickhouse.config.py").write_text(
         "from chkit import define_config\n"
@@ -208,16 +180,6 @@ def _write_project(root: Path, plugins: str) -> None:
         f'config = define_config({{"schema": "./schema.py", "plugins": [{plugins}]}})\n'
     )
     (root / "schema.py").write_text("")
-
-
-def _without_service_section(help_text: str) -> str:
-    section = (
-        "Plugin: obsessiondb\n"
-        "  --service              Override the selected ObsessionDB service by name "
-        "for this command\n\n"
-    )
-    assert section in help_text
-    return help_text.replace(section, "")
 
 
 @pytest.fixture
@@ -230,13 +192,13 @@ def empty_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.mark.parametrize("command", [["pull"], ["pull", "schema"]])
 @pytest.mark.parametrize("flag", ["--help", "--help-plugins"])
-def test_pull_help_lists_the_flags_of_the_configured_plugins(
+def test_pull_help_lists_no_flag_of_the_obsessiondb_plugin(
     empty_home: Path, command: list[str], flag: str
 ) -> None:
     # TS loads the config for the help of pull, a plugin command there (#771).
     expected = FIXTURE[f"{' '.join(command)} --help"]
     _write_project(empty_home, "")
-    assert _help([*command, flag]) == _without_service_section(expected)
+    assert _help([*command, flag]) == expected
     _write_project(empty_home, "obsessiondb()")
     assert _help([*command, flag]) == expected
 
@@ -262,9 +224,14 @@ def test_pull_help_reports_a_config_that_fails_to_load(empty_home: Path) -> None
 def test_pull_help_reads_an_empty_config_value_as_no_path(empty_home: Path) -> None:
     assert _help(["pull", "--config=", "--help"]) == FIXTURE["pull --help"]
     _write_project(empty_home, "")
-    # The project config, without obsessiondb(), as in TS.
-    expected = _without_service_section(FIXTURE["pull --help"])
-    assert _help(["pull", "--config=", "--help"]) == expected
+    assert _help(["pull", "--config=", "--help"]) == FIXTURE["pull --help"]
+    # The project config is the one read, as in TS: one that fails to resolve is the error.
+    (empty_home / "clickhouse.config.py").write_text(
+        'config = {"clickhouse": {"url": "http://localhost:8123", "indexGranularity": 0}}\n'
+    )
+    result = CliRunner().invoke(app, ["pull", "--config=", "--help"])
+    assert (result.exit_code, result.stdout) == (1, "")
+    assert "indexGranularity" in result.stderr
 
 
 def test_pull_help_loads_a_user_profile_used_alone(empty_home: Path) -> None:

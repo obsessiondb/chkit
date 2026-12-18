@@ -40,13 +40,14 @@ class _ReplicaClient:
     visible: list[int]
     replicas: int = 2
     queries: list[str] = field(default_factory=list[str])
+    journal_rows: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
 
     def query(self, sql: str, settings: object = None) -> _Result:
         self.queries.append(sql)
         if "system.one" in sql:
             return _Result([{"replicas": self.replicas}])
         if "_chkit_migrations" in sql and "system.tables" not in sql:
-            return _Result([])
+            return _Result(self.journal_rows if "name = 'm.sql'" in sql else [])
         polls = sum(1 for q in self.queries if "system.columns" in q or "system.tables" in q)
         return _Result([{"replicas": self.visible[min(polls - 1, len(self.visible) - 1)]}])
 
@@ -205,6 +206,28 @@ def test_read_migration_state_keeps_the_newest_version_from_any_replica() -> Non
     assert "clusterAllReplicas('default', currentDatabase(), '_chkit_migrations')" in read
     assert "argMax(tuple(applied_at, checksum, chkit_version, migration_completed" in read
     assert "FINAL" not in read
+
+
+@pytest.mark.parametrize(("cell", "completed"), [("true", True), ("false", False)])
+def test_read_migration_state_reads_the_completion_flag_as_jsonstrings_returns_it(
+    cell: str, completed: bool
+) -> None:
+    store, client = _journal(2)
+    client.journal_rows = [
+        {
+            "name": "m.sql",
+            "applied_at": "2026-05-26 12:00:00.000",
+            "checksum": "deadbeef",
+            "chkit_version": "0.1.0-test",
+            "migration_completed": cell,
+            "operations": "[]",
+        }
+    ]
+
+    state = store.read_migration_state("m.sql")
+
+    assert state is not None
+    assert state.migration_completed is completed
 
 
 def test_read_journal_keeps_the_newest_version_from_any_replica() -> None:
