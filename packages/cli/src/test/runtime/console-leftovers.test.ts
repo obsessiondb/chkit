@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { consoleLeftoverTarget } from '../../runtime/console-leftovers.js'
 
 const NO_PLUGIN =
-  'Your config does not list the obsessiondb() plugin. Add it to plugins to keep the ObsessionDB schema rules.'
+  'Your config does not list the obsessiondb() plugin. Install @chkit/plugin-obsessiondb and add obsessiondb() to plugins to keep the ObsessionDB schema rules.'
 
 describe('consoleLeftoverTarget', () => {
   test.each([

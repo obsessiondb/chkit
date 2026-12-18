@@ -170,7 +170,9 @@ TS only: ``chkit`` refuses to load an ``@chkit/plugin-obsessiondb`` whose
 ``manifest.version`` is not its own version, so a console-era plugin never runs
 beside it. chkit-py ships the plugin in the same wheel, so the two are always
 one version and there is nothing to check; the manifest carries
-``chkit.__version__`` so ``chkit plugin`` lists a version in both.
+``chkit.__version__`` so ``chkit plugin`` lists a version in both. For the same
+reason the leftover warning's line about a missing ``obsessiondb()`` also says
+to install ``@chkit/plugin-obsessiondb`` in TS only.
 
 Known difference: with a leftover login file, the two lines after the warning
 (the server of the ``clickhouse`` block, and the missing ``obsessiondb()``)

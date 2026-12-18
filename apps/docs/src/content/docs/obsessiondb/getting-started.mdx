@@ -145,8 +145,10 @@ Warning: chkit no longer uses the ObsessionDB console (shutdown date: 1 January 
   /home/you/.config/chkit/credentials.json
   /home/you/project/.chkit/obsessiondb.json
 With this config, SQL goes to https://your-service-host:8443.
-Your config does not list the obsessiondb() plugin. Add it to plugins to keep the ObsessionDB schema rules.
+Your config does not list the obsessiondb() plugin. Install @chkit/plugin-obsessiondb and add obsessiondb() to plugins to keep the ObsessionDB schema rules.
 ```
+
+chkit-py ships the plugin, so its last line only says to add `obsessiondb()` to `plugins`.
 
 The files are `credentials.json` and `obsessiondb.json` in `~/.config/chkit/` (or `$XDG_CONFIG_HOME/chkit/`), and `.chkit/obsessiondb.json` next to the project config. Delete them once the `clickhouse` block is set.
 

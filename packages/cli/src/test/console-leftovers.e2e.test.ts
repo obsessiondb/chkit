@@ -11,7 +11,7 @@ const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsession
 const WARNING =
   'Warning: chkit no longer uses the ObsessionDB console (shutdown date: 1 January 2027). It ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:'
 const NO_PLUGIN =
-  'Your config does not list the obsessiondb() plugin. Add it to plugins to keep the ObsessionDB schema rules.'
+  'Your config does not list the obsessiondb() plugin. Install @chkit/plugin-obsessiondb and add obsessiondb() to plugins to keep the ObsessionDB schema rules.'
 const LOCAL_DEPRECATION = 'Deprecated: backfills always run locally, so --local does nothing. The next release removes it.'
 
 interface Project {
