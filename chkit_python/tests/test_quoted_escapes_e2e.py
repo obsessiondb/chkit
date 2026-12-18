@@ -26,11 +26,12 @@ def test_clickhouse_reads_the_escapes_in_quoted_names_and_strings_as_the_shared_
     read = []
     for case in CASES:
         sql = case["sql"]
-        query = f"SELECT {sql} AS v" if sql.startswith("'") else f"DESCRIBE (SELECT 1 AS {sql})"
+        is_string = sql.startswith(("'", "\u2018"))
+        query = f"SELECT {sql} AS v" if is_string else f"DESCRIBE (SELECT 1 AS {sql})"
         # JSON over raw bytes, read as UTF-8 the way the TS client reads them,
         # so a name that is not valid UTF-8 compares as U+FFFD in both ports.
         raw = client.raw_query(query, fmt="JSONEachRow").decode("utf-8", "replace")
         row = json.loads(raw.splitlines()[0])
-        read.append({"sql": sql, "value": row["v" if sql.startswith("'") else "name"]})
+        read.append({"sql": sql, "value": row["v" if is_string else "name"]})
     client.close()
     assert read == [{"sql": case["sql"], "value": case["value"]} for case in CASES]

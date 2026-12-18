@@ -59,9 +59,13 @@ _ANY_CHAR: Final[str] = r"[\s\S]"
 # ones it lacks. ClickHouse rejects U+1680, which only JavaScript has; the
 # normalizer collapses JavaScript's, so as punctuation it would turn a stray `#`
 # before it into a comment.
-_WHITESPACE: Final[frozenset[str]] = frozenset(
+WHITESPACE: Final[frozenset[str]] = frozenset(
     JS_WHITESPACE + "\u0085\u180e\u200b\u200c\u200d\u2060"
 )
+# ClickHouse also reads a string in single curly quotes and a name in double ones
+# (“…”): the text up to the first closing quote, as written, without escapes or
+# doubled quotes.
+UNICODE_CLOSING_QUOTE: Final[dict[str, str]] = {"\u2018": "\u2019", "“": "”"}
 _ASCII_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _DIGITS: Final[frozenset[str]] = frozenset("0123456789")
 _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789ABCDEFabcdef")
@@ -108,13 +112,18 @@ def tokenize_sql(sql: str) -> list[SQLToken]:
     return tokens
 
 
-def iter_sql_tokens(sql: str) -> Iterator[SQLToken]:
-    """The tokens of `tokenize_sql`, one at a time, for a caller that keeps few of them."""
+def iter_sql_tokens(sql: str, *, unicode_quotes: bool = True) -> Iterator[SQLToken]:
+    """The tokens of `tokenize_sql`, one at a time, for a caller that keeps few of them.
+
+    Without ``unicode_quotes``, \u2018 and “ are punctuation, as the splitter's scanner reads them.
+    """
     heredoc_end = _heredoc_reader(sql)
     previous: SQLToken | None = None
     i = 0
     while i < len(sql):
-        kind, end, terminated = _read_token(sql, i, previous, heredoc_end)
+        kind, end, terminated = _read_token(
+            sql, i, previous, heredoc_end, unicode_quotes=unicode_quotes
+        )
         token = SQLToken(kind=kind, text=sql[i:end], start=i, end=end, terminated=terminated)
         yield token
         if not is_trivia(token):
@@ -133,17 +142,20 @@ def identifier_name(token: SQLToken) -> str | None:
         return token.text
     if token.kind != "quoted_identifier" or not token.terminated:
         return None
-    return unescape_quoted(token.text[1:-1], token.text[0])
+    body = token.text[1:-1]
+    return body if token.text[0] == "“" else unescape_quoted(body, token.text[0])
 
 
 def string_literal_value(token: SQLToken) -> str | None:
-    """The value of a terminated string literal (``'…'`` or a ``$tag$…$tag$`` heredoc)."""
+    """The value of a terminated string literal (``'…'``, ``\u2018…\u2019`` or a ``$tag$…$tag$``
+    heredoc)."""
     if token.kind != "string" or not token.terminated:
         return None
     if token.text.startswith("$"):
         tag_length = token.text.index("$", 1) + 1
         return token.text[tag_length : len(token.text) - tag_length]
-    return unescape_quoted(token.text[1:-1], "'")
+    body = token.text[1:-1]
+    return body if token.text[0] == "\u2018" else unescape_quoted(body, "'")
 
 
 def unescape_quoted(body: str, quote: str = "`") -> str:
@@ -251,14 +263,19 @@ _HeredocReader: TypeAlias = Callable[[int], int | None]
 
 
 def _read_token(  # noqa: PLR0911
-    sql: str, i: int, previous: SQLToken | None, read_heredoc: _HeredocReader
+    sql: str,
+    i: int,
+    previous: SQLToken | None,
+    read_heredoc: _HeredocReader,
+    *,
+    unicode_quotes: bool = True,
 ) -> _TokenEnd:
     # ``previous`` is the last token that is not trivia; ClickHouse uses it to
     # tell a qualifier dot from the start of a number.
     char = _at(sql, i)
     nxt = _at(sql, i + 1)
-    if char in _WHITESPACE:
-        return ("whitespace", _skip_while(sql, i, _WHITESPACE), True)
+    if char in WHITESPACE:
+        return ("whitespace", _skip_while(sql, i, WHITESPACE), True)
     # `--x`, `//x`, `# x` and `#!x` are line comments; `#x` is not (ClickHouse rejects it).
     if (
         (char == "-" and nxt == "-")
@@ -274,6 +291,14 @@ def _read_token(  # noqa: PLR0911
     if char in ("`", '"'):
         end, terminated = _read_quoted(sql, i, char)
         return ("quoted_identifier", end, terminated)
+    closing_quote = UNICODE_CLOSING_QUOTE.get(char) if unicode_quotes else None
+    if closing_quote is not None:
+        close = sql.find(closing_quote, i + 1)
+        return (
+            "string" if char == "\u2018" else "quoted_identifier",
+            len(sql) if close == -1 else close + 1,
+            close != -1,
+        )
     if char == "$":
         heredoc_end = read_heredoc(i)
         if heredoc_end is not None:

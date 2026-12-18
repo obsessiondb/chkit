@@ -47,6 +47,7 @@ const CASES: Array<{ name: string; input: string; expected: string }> = [
     input: "SELECT 'a -- b # c // d /* e */' AS s",
     expected: "SELECT 'a -- b # c // d /* e */' AS s",
   },
+  { name: 'comment markers inside Unicode quotes are text', input: 'SELECT ‘a -- b’ AS “c /* d”', expected: 'SELECT ‘a -- b’ AS “c /* d”' },
   { name: 'a URL literal is text', input: "SELECT 'https://x.io/a' AS u", expected: "SELECT 'https://x.io/a' AS u" },
   {
     name: 'escaped quotes keep the literal open',
@@ -166,6 +167,9 @@ test('heredocs fingerprint like the literal ClickHouse 26.3 stores for them', ()
     ['$$é\\$$', "'é\\\\'"],
     ['$a$$$a$', "'$'"],
     ['$$$$', "''"],
+    ["‘a  b\\x41'’", "'a  b\\\\x41\\''"],
+    ['“a  b”', '`a  b`'],
+    ['now\u200b()', 'now()'],
   ]) {
     expect(sqlExpressionFingerprint(heredoc)).toBe(sqlExpressionFingerprint(stored))
   }

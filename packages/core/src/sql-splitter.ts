@@ -1,4 +1,4 @@
-import { isTrivia, sqlTokens, tokenizeSQL, type SQLToken } from './sql-lexer.js'
+import { isTrivia, sqlTokens, tokenizeSQL, type SQLToken, WHITESPACE } from './sql-lexer.js'
 
 interface SplitOptions {
   /** Read `//`, `# ` and `#!` comments as ClickHouse does (#562). */
@@ -154,14 +154,14 @@ function extract(
   }
 
   const statements = split(stripped, options)
-  // A statement made only of comments is not executable: ClickHouse rejects it
-  // as "Empty query" (for example a block comment after the last statement).
+  // A statement made only of comments or spaces is not executable: ClickHouse
+  // rejects it as "Empty query" (for example a block comment after the last statement).
   const executable = statements.filter((piece) => hasExecutableContent(piece.text))
   if (executable.length === statements.length) return { statements, comments, stripped }
   // Before #562 the splitter cut a `#` or `//` comment that holds a `;` in two;
   // keeping the comment-only piece made ClickHouse reject the file instead of
   // running the commented-out text after the `;`.
-  if (!options.lineComments && tokenizeSQL(stripped).some(isLineCommentWithSemicolon)) return { statements, comments, stripped }
+  if (!options.lineComments && [...sqlTokens(stripped, false)].some(isLineCommentWithSemicolon)) return { statements, comments, stripped }
   return { statements: executable, comments, stripped }
 }
 
@@ -196,7 +196,7 @@ function lineCommentEnd(sql: string, i: number): number | undefined {
 // #562. The input is lexed once, only as far as an offset the scanner asks about, and
 // only when a token there could end elsewhere than the scanner reads it.
 function lexedEndAt(sql: string): (i: number) => number | undefined {
-  const tokens = sqlTokens(sql)
+  const tokens = sqlTokens(sql, false)
   const ends = new Map<number, number>()
   let lexedTo = 0
   return (i) => {
@@ -266,8 +266,9 @@ function quoteEnd(sql: string, i: number, quote: string): number {
 // nested or not, `# `, `#!`, `//`; `--` comments are already stripped). An
 // unterminated comment counts as content, so ClickHouse reports it.
 function hasExecutableContent(statement: string): boolean {
-  // Only a statement that starts like a comment can be made only of comments.
-  if (!/^[-/#]/.test(statement)) return true
+  // Only a statement that starts like a comment, or with a space trim() keeps,
+  // can be made only of comments and whitespace.
+  if (!/^[-/#]/.test(statement) && !WHITESPACE.test(statement[0] ?? '')) return true
   // The splitter appended the `;`; a trailing line comment would swallow it.
   const body = statement.endsWith(';') ? statement.slice(0, -1) : statement
   return tokenizeSQL(body).some((token) => !isTrivia(token) || !token.terminated)
