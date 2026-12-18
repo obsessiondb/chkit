@@ -675,7 +675,7 @@ async function checkInFlight(
 }
 
 // ClickHouse's ACCESS_DENIED (497) for system.query_log, as the native client
-// and the ObsessionDB console relay it.
+// relays it.
 const QUERY_LOG_ACCESS_DENIED = /(ACCESS_DENIED|Code: 497|Not enough privileges)[\s\S]*query_log|query_log[\s\S]*(ACCESS_DENIED|Code: 497)/
 
 /** What the server shows of the attempt a statement's record names (#767). */

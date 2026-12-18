@@ -15,9 +15,9 @@ from typer.testing import CliRunner
 from chkit.cli.json_output import _reset_for_testing
 from chkit.cli.main import app
 
-# The real obsessiondb and codegen command definitions, with a run that prints
-# the call instead of logging in or writing files, beside a third-party
-# command that keeps the default.
+# The real backfill and codegen command definitions, with a run that prints
+# the call instead of running a backfill or writing files, beside a
+# third-party command that keeps the default.
 CONFIG = """
 import dataclasses
 import json
@@ -25,8 +25,8 @@ import sys
 
 from chkit import define_config
 from chkit.plugins import ChxPlugin, ChxPluginCommand, ChxPluginManifest
+from chkit_plugin_backfill import backfill
 from chkit_plugin_codegen import codegen
-from chkit_plugin_obsessiondb import obsessiondb
 
 
 def _stub(name):
@@ -64,7 +64,7 @@ echoer = ChxPlugin(
 config = define_config({
     "schema": "./schema.py",
     "outDir": "./chkit",
-    "plugins": [_stubbed(obsessiondb(), _Hooks()), _stubbed(codegen(), None), echoer],
+    "plugins": [_stubbed(backfill(), _Hooks()), _stubbed(codegen(), None), echoer],
 })
 """
 
@@ -78,16 +78,13 @@ def _fresh_emit_flag() -> Iterator[None]:
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    # Offline even if a command ran: no profile, and an API nothing listens on.
     for name in list(os.environ):
-        if name.upper().startswith(("OBSESSIONDB", "CHKIT", "CLICKHOUSE")):
+        if name.upper().startswith(("CHKIT", "CLICKHOUSE")):
             monkeypatch.delenv(name)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
-    monkeypatch.setenv("OBSESSIONDB_API_URL", "http://127.0.0.1:9")
-    monkeypatch.setenv("BROWSER", "/usr/bin/false")
     project_dir = tmp_path / "project"
     project_dir.mkdir()
     monkeypatch.chdir(project_dir)
@@ -101,19 +98,12 @@ def _extra_args(args: str) -> str:
 
 
 REJECTED = [
-    (["plugin", "--", "obsessiondb", "login", "-h"], "-h"),
-    (["plugin", "obsessiondb", "--", "login", "-h"], "-h"),
-    (["obsessiondb", "--", "login", "-h"], "-h"),
-    (["obsessiondb", "login", "--", "-h"], "-h"),
-    (["obsessiondb", "login", "extra"], "extra"),
-    (["plugin", "obsessiondb", "login", "extra"], "extra"),
-    (["obsessiondb", "login", "--", "-h", "--json"], "-h --json"),
-    (["obsessiondb", "signup", "--", "-h"], "-h"),
-    (["obsessiondb", "signup", "x"], "x"),
-    (["obsessiondb", "whoami", "--", "-h"], "-h"),
-    (["obsessiondb", "whoami", "whoami"], "whoami"),
-    (["obsessiondb", "logout", "--", "-h"], "-h"),
-    (["plugin", "obsessiondb", "logout", "--", "--help"], "--help"),
+    (["plugin", "--", "backfill", "status", "-h"], "-h"),
+    (["plugin", "backfill", "--", "status", "-h"], "-h"),
+    (["plugin", "backfill", "status", "extra"], "extra"),
+    (["plugin", "backfill", "status", "--", "-h", "--json"], "-h --json"),
+    (["plugin", "backfill", "doctor", "doctor"], "doctor"),
+    (["plugin", "backfill", "cancel", "--", "--help"], "--help"),
     (["codegen", "--", "-h"], "-h"),
     (["codegen", "codegen"], "codegen"),
     (["plugin", "--", "codegen", "codegen", "-h"], "-h"),
@@ -135,13 +125,9 @@ def test_a_command_that_takes_no_arguments_rejects_them_before_it_runs(
 
 
 JSON_REJECTED = [
-    (["--json", "plugin", "--", "obsessiondb", "login", "-h"], "plugin", "-h"),
-    (["plugin", "--json", "obsessiondb", "--", "login", "-h"], "plugin", "-h"),
-    (["plugin", "obsessiondb", "login", "--json", "extra"], "plugin", "extra"),
-    (["--json", "obsessiondb", "--", "login", "-h"], "obsessiondb", "-h"),
-    (["obsessiondb", "login", "--json", "--", "-h"], "obsessiondb", "-h"),
-    (["obsessiondb", "signup", "--json", "--", "-h"], "obsessiondb", "-h"),
-    (["obsessiondb", "whoami", "--json", "extra"], "obsessiondb", "extra"),
+    (["--json", "plugin", "--", "backfill", "status", "-h"], "plugin", "-h"),
+    (["plugin", "--json", "backfill", "--", "status", "-h"], "plugin", "-h"),
+    (["plugin", "backfill", "status", "--json", "extra"], "plugin", "extra"),
     (["codegen", "--json", "--", "-h"], "codegen", "-h"),
 ]
 
@@ -165,10 +151,9 @@ def test_under_json_the_usage_envelope_names_the_command_typed(
 @pytest.mark.parametrize(
     ("args", "command", "stdout"),
     [
-        (["obsessiondb", "--", "login"], "obsessiondb", "RAN login []"),
-        (["obsessiondb", "login", "--"], "obsessiondb", "RAN login []"),
-        (["plugin", "obsessiondb", "--", "login"], "plugin", "RAN login []"),
-        (["plugin", "--", "obsessiondb", "whoami"], "plugin", "RAN whoami []"),
+        (["plugin", "backfill", "--", "doctor"], "plugin", "RAN doctor []"),
+        (["plugin", "backfill", "doctor", "--"], "plugin", "RAN doctor []"),
+        (["plugin", "--", "backfill", "status"], "plugin", "RAN status []"),
         (["codegen"], "codegen", "RAN codegen []"),
     ],
 )
@@ -186,8 +171,6 @@ def test_without_arguments_the_command_runs(
     [
         (["plugin", "echoer", "echo", "x", "--", "-h"], 'RAN echo ["x","-h"]'),
         (["plugin", "--", "echoer", "echo", "x", "-h"], 'RAN echo ["x","-h"]'),
-        # The obsessiondb service command reads its arguments.
-        (["obsessiondb", "service", "alias", "list"], 'RAN service ["alias","list"]'),
     ],
 )
 def test_a_command_that_keeps_the_default_gets_its_arguments(

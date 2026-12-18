@@ -75,6 +75,6 @@ Against regular ClickHouse the plugin leaves Distributed tables alone.
 
 ## Related
 
-- [Services](/obsessiondb/services/) — the runtime counterpart: route a single command at a specific service with `--service`.
+- [Getting Started with ObsessionDB](/obsessiondb/getting-started/) — connect a project to an ObsessionDB service.
 - [`chkit drift`](/cli/drift/) — normalizes `SharedMergeTree` to `MergeTree` when comparing engines, so managed-side engine substitutions don't show up as drift.
 - [Schema Overview](/schema/overview/) — where engines are declared in the DSL.

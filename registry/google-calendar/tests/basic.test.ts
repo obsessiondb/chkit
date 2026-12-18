@@ -255,6 +255,20 @@ test('Calendar factory rejects source changes under an existing stream prefix be
   expect(requests).toBe(2)
 })
 
+test.each([[401, 'permanent'], [410, 'permanent'], [500, 'transient']] as const)('Calendar events preserve HTTP %i diagnostics', async (status, errorClass) => {
+  const env = calendarEnv(() => new Response('sensitive fixture', { status }))
+  const journal = createMemoryJournal()
+  const result = await runIngestion(request(), { ...env, journal, destination: createMemoryDestination(), retry: { retries: 0 } })
+  const failure = result.streams[0]
+  expect(failure).toMatchObject({ outcome: 'failed', rows: 0, chunks: 0, checkpointVersion: 0 })
+  expect(failure?.error).toContain(`HTTP ${status}`)
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')).toMatchObject({
+    workState: 'failed', errorClass, detail: { status, error: failure?.error },
+  })
+  expect(await journal.readCheckpoint('google-calendar.events')).toMatchObject({ version: 0, lastSuccessSeq: 0 })
+  expect(JSON.stringify({ result, events: journal.events })).not.toContain('sensitive fixture')
+})
+
 test('Calendar retries Google 403 rate-limit reasons like 429 and keeps other 403 responses permanent', async () => {
   for (const [reason, retried] of [['rateLimitExceeded', true], ['userRateLimitExceeded', true], ['forbidden', false], ['quotaExceeded', false]] as const) {
     let rejected = false
@@ -321,7 +335,7 @@ test('Calendar fails a malformed provider payload at once and retries only a tra
   let calls = 0
   const malformed = await run(() => { calls += 1; return Response.json({ items: 'not-a-list', nextSyncToken: 'sync-1' }) })
   expect(malformed.result.streams[0]?.outcome).toBe('failed')
-  expect(malformed.result.streams[0]?.error).toContain('Invalid input: expected array, received string')
+  expect(malformed.result.streams[0]?.error).toContain('Invalid Calendar events or continuation.')
   expect(calls).toBe(1)
   expect(malformed.retries).toEqual([])
 
@@ -358,3 +372,19 @@ function restoredJournal(previous: ReturnType<typeof createMemoryJournal>) {
   journal.events.push(...previous.events.map((event) => ({ ...event, checkpoint: event.checkpoint === undefined ? undefined : JSON.parse(JSON.stringify(event.checkpoint)) })))
   return journal
 }
+
+test('an HTTP 200 Calendar error cannot promote a replacement token or leak its body', async () => {
+  const journal = createMemoryJournal(), destination = createMemoryDestination()
+  const env = calendarEnv(() => Response.json({ items: [], nextSyncToken: 'original' }))
+  expect((await runIngestion(request(), { ...env, journal, destination })).ok).toBe(true)
+  const before = await journal.readCheckpoint('google-calendar.events')
+  const denied = calendarEnv(() => Response.json({
+    items: [{ id: 'partial' }], nextSyncToken: 'replacement', error: { message: 'sensitive fixture' },
+  }))
+  const result = await runIngestion(request(), { ...denied, journal, destination, retry: { retries: 1 } })
+  expect(result.ok).toBe(false)
+  expect(destination.tables.size).toBe(0)
+  expect((await journal.readCheckpoint('google-calendar.events')).envelope).toEqual(before.envelope)
+  expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled')).toHaveLength(0)
+  expect(JSON.stringify({ result, events: journal.events })).not.toContain('sensitive fixture')
+})

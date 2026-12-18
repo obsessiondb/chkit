@@ -119,7 +119,7 @@ export async function probeReplicaAccess(
 
 /**
  * Whether `error` says the cluster does not exist (CLUSTER_DOESNT_EXIST, or
- * BAD_GET on older servers). The ObsessionDB console API sends only the message.
+ * BAD_GET on older servers).
  */
 function isMissingCluster(error: unknown): boolean {
   if (!(error instanceof Error)) return false

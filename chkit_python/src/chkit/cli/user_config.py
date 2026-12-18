@@ -16,7 +16,7 @@ USER_PROFILE_CONFIG_FILE: Final[str] = "config.py"
 """Per-user chkit profile config file name (under the user-config dir)."""
 
 USER_CREDENTIALS_FILE: Final[str] = "credentials.json"
-"""Per-user credentials file name (shared with the obsessiondb plugin)."""
+"""Login file of the removed ObsessionDB console (``chkit.cli.console_leftovers``)."""
 
 
 def get_user_config_dir() -> Path:
@@ -34,14 +34,9 @@ def get_user_profile_config_path() -> Path:
     return get_user_config_dir() / USER_PROFILE_CONFIG_FILE
 
 
-def get_user_credentials_path() -> Path:
-    return get_user_config_dir() / USER_CREDENTIALS_FILE
-
-
 __all__ = [
     "USER_CREDENTIALS_FILE",
     "USER_PROFILE_CONFIG_FILE",
     "get_user_config_dir",
-    "get_user_credentials_path",
     "get_user_profile_config_path",
 ]

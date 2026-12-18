@@ -15,6 +15,12 @@ Run from an existing TypeScript project with `package.json`:
 bunx chkit add attio
 ```
 
+Official templates from version `0.4.0` use [native Effect readers](/api-sync/readers/#effect-readers) by default. They require `chkit`, `@chkit/core` and `@chkit/plugin-sync` at `^0.2.0-beta.22` and `effect` at `^4.2.1`.
+
+`chkit add` checks the entire range declared in `package.json`. Even with compatible versions in the lockfile, a chkit range of `^0.2.0-beta.21` or an Effect range of `^4.0.0` or `3.x` can block installation. Review compatibility, update those declarations to the required ranges, reinstall dependencies and retry. The installer leaves existing declarations and installed copies alone.
+
+For a fresh install with generator readers on chkit `0.2.0-beta.19` through `0.2.0-beta.21`, use `chkit add <name>@0.3.2` for any of the eight providers, including `chkit add linear@0.3.2`. Linear `0.3.3` already requires beta.22. Generator readers can still run without Effect.
+
 The installer copies the full provider, wires its exports into the project, and installs the required packages. [Attio](/integrations/attio/) includes object and list metadata, records, list entries, notes, tasks, members, and query views. [Slack](/integrations/slack/) includes conversation metadata, users, message history, and thread replies in raw tables. Each template declares its exact coverage and limitations.
 
 The installed files belong to the project. Edit them, commit them, remove unneeded streams, or adapt their schemas. The registry is used to obtain source code; ingestion reads the installed files.
@@ -89,7 +95,7 @@ There is no automatic update merge or uninstall command. To review a newer templ
 
 Upgrade the CLI to use `chkit sync` with already installed templates. Their files and registry lock records stay in place. To switch copied source and fixture imports to the new package, follow the [Sync plugin upgrade guide](/plugins/sync/#upgrade-from-the-ingest-plugin).
 
-The official templates that use `@chkit/plugin-sync` require chkit `0.2.0-beta.19` or a compatible later version. With an older CLI, use the GitHub registry and pin a compatible version, for example `chkit add attio@0.3.1`. When repeating an existing installation, use its original registry and version.
+When repeating an existing installation, use its original registry and version.
 
 ## Custom registries
 

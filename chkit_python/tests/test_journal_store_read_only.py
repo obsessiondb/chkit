@@ -64,23 +64,6 @@ def test_a_missing_journal_reads_as_no_applied_migrations_and_is_not_created() -
     assert client.executed == []
 
 
-def test_a_missing_journal_behind_the_obsessiondb_console_api_reads_as_empty() -> None:
-    # The console API sends ClickHouse's message without the code or the name.
-    store, client = _store(
-        lambda sql, _: (
-            RuntimeError(
-                "ClickHouse request failed: Unknown table expression identifier "
-                f"'_chkit_migrations' in scope {sql}."
-            )
-            if sql == PROBE
-            else None
-        )
-    )
-
-    assert store.read_journal().applied == []
-    assert client.executed == []
-
-
 def test_the_first_write_creates_the_journal_that_reads_found_missing() -> None:
     def fail(sql: str, executed: list[str]) -> Exception | None:
         created = any(statement.startswith("CREATE TABLE") for statement in executed)

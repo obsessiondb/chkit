@@ -55,7 +55,7 @@ export function freshRecoveryExecutor(db: ClickHouseExecutor): ClickHouseExecuto
 /** Missing/denied discovery never supplies a single-server fallback. */
 export async function resolveQueryIdentity(db: ClickHouseExecutor, configuredCluster?: string): Promise<QueryIdentity> {
   const cluster = configuredCluster ?? db.queryControlCluster
-  if (!cluster) throw cancellationError('Cancellation requires a declared ClickHouse cluster (clickhouse.cluster or the console transport cluster).')
+  if (!cluster) throw cancellationError('Cancellation requires a declared ClickHouse cluster (clickhouse.cluster).')
   return (await topology(control(db), cluster)).identity
 }
 

@@ -230,10 +230,9 @@ Use when `snapshot.json` has merge conflict markers after merging or rebasing tw
 ```sh
 chkit query "SELECT count() FROM users"
 chkit query "SELECT count() FROM users" --json
-chkit query "SELECT count() FROM users" --service customer-b  # ObsessionDB plugin
 ```
 
-Uses the active executor: direct `clickhouse` config by default, or the ObsessionDB plugin service when loaded.
+Runs through the `clickhouse` block of the config, also for an ObsessionDB service.
 
 ## Rename Workflow
 
@@ -279,7 +278,7 @@ export default defineConfig({
 | `@chkit/plugin-codegen` | `bun add -d @chkit/plugin-codegen` | `chkit codegen` | Generate TypeScript types + Zod schemas |
 | `@chkit/plugin-pull` | `bun add -d @chkit/plugin-pull` | `chkit pull` | Introspect live ClickHouse into schema files |
 | `@chkit/plugin-backfill` | `bun add -d @chkit/plugin-backfill` | `chkit plugin backfill` | Partition/sort-key replay with checkpoints |
-| `@chkit/plugin-obsessiondb` | `bun add -d @chkit/plugin-obsessiondb` | `chkit query --service <name>` | Route commands through an ObsessionDB service |
+| `@chkit/plugin-obsessiondb` | `bun add -d @chkit/plugin-obsessiondb` | `chkit generate` | Keep `Shared` engines and `storage_policy` valid for ObsessionDB and regular ClickHouse |
 | `@chkit/plugin-tinybird` | `bun add -d @chkit/plugin-tinybird` | `chkit plugin tinybird import` | Import a Tinybird project; the `chkit-tinybird` skill covers the whole move |
 
 ## Common Workflows

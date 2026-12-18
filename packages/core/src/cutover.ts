@@ -774,7 +774,7 @@ function createCutoverSql(input: {
     copy,
     verifyAfterCopy: verify(`The copy into ${database}.${names.shadow} does not match ${names.snapshot}: a key was inserted again or the table was mutated during the cutover. The table was not swapped.`),
     verifyBackfill: verify(
-      `${database}.${names.shadow} does not hold the rows of ${names.snapshot} yet. Copy them with: chkit plugin backfill plan --cutover ${target} (then run or submit the plan), and run chkit migrate --apply again.`
+      `${database}.${names.shadow} does not hold the rows of ${names.snapshot} yet. Copy them with: chkit plugin backfill plan --cutover ${target} (then run the plan), and run chkit migrate --apply again.`
     ),
     validateBeforeExchange: `${unswappedGuard};`,
     unswappedGuard,

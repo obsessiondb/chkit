@@ -69,7 +69,7 @@ export interface PullPluginCommandContext {
   config: ResolvedChxConfig
   configPath: string
   print: (value: unknown) => void
-  /** Executor resolved by the host (e.g. the ObsessionDB remote executor when a service is selected). */
+  /** Executor resolved by the host, when a plugin's getContext hook supplies one. */
   pluginContext?: { executor: ClickHouseExecutor; hasExecutor: boolean }
 }
 
@@ -329,9 +329,8 @@ async function pullSchema(input: {
 }): Promise<PullSchemaResult> {
   const customIntrospector = input.options.introspect
 
-  // Prefer the host-provided executor — e.g. the ObsessionDB remote executor when a service is
-  // selected — so pull introspects through whatever target the rest of the CLI targets, not just a
-  // direct ClickHouse URL. Fall back to building one from the clickhouse config block.
+  // Prefer the host-provided executor, so pull introspects through whatever target the rest of
+  // the CLI targets. Fall back to building one from the clickhouse config block.
   const db: ClickHouseExecutor | null =
     input.executor ??
     (input.config.clickhouse ? createClickHouseExecutor(input.config.clickhouse) : null)
@@ -341,9 +340,7 @@ async function pullSchema(input: {
     throw new PullConfigError('clickhouse config is required for a custom pull introspector')
   }
   if (!customIntrospector && !db) {
-    throw new PullConfigError(
-      'pull needs a target: set CLICKHOUSE_URL or select an ObsessionDB service (chkit obsessiondb service select)'
-    )
+    throw new PullConfigError('clickhouse config is required for pull')
   }
 
   // The pulled tables are compared later against definitions canonicalized

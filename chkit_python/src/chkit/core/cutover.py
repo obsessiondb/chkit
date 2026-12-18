@@ -1154,8 +1154,8 @@ def _create_cutover_sql(
         ),
         verify_backfill=verify(
             f"{database}.{names.shadow} does not hold the rows of {names.snapshot} yet. Copy "
-            f"them with: chkit plugin backfill plan --cutover {target} (then run or submit "
-            "the plan), and run chkit migrate --apply again."
+            f"them with: chkit plugin backfill plan --cutover {target} (then run the plan), "
+            "and run chkit migrate --apply again."
         ),
         validate_before_exchange=f"{unswapped_guard};",
         unswapped_guard=unswapped_guard,

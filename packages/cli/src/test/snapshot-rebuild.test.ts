@@ -115,7 +115,7 @@ const CONFLICTED_SCHEMA = schemaSource(
   ['users', 'events'],
 )
 
-/** Run chkit against the fixture, isolated from any `chkit obsessiondb login` profile on the machine. */
+/** Run chkit against the fixture, isolated from any profile config on the machine. */
 function chkit(fixture: Fixture, args: string[]) {
   return runCli([...args, '--config', fixture.configPath], { XDG_CONFIG_HOME: join(fixture.dir, 'xdg') })
 }

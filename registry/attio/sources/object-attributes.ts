@@ -1,20 +1,23 @@
-import { rawTable, type SourceContext } from '@chkit/plugin-sync'
+import { rawTable } from '@chkit/plugin-sync'
+import { Effect } from 'effect'
 
-import { createAttioClient } from '../client.js'
-import { attioConfig, type AttioReaderConfig } from '../config.js'
-import { readParentRows } from './common.js'
+import { Attio } from '../client.js'
+import { attioConfig } from '../config.js'
+import { readParentRows, type AttioContext } from './common.js'
 
 export const attioObjectAttributesRaw = rawTable({ database: attioConfig.database, name: `${attioConfig.tablePrefix}_object_attributes_raw` })
 
-export async function* readObjectAttributes(context: SourceContext, object: string, config: AttioReaderConfig) {
-  const client = createAttioClient(context, config)
-  yield* readParentRows(client, {
-    resource: 'object_attributes', parent: { kind: 'objects', ref: object },
-    request: (parent) => ({
-      path: `/objects/${encodeURIComponent(parent.id)}/attributes`,
-      idFields: ['workspace_id', 'object_id', 'attribute_id'],
-      query: { show_archived: 'true' },
-      pageSize: client.settings.pageSize,
-    }),
+export function readObjectAttributes(context: AttioContext, object: string) {
+  return Effect.gen(function* () {
+    const client = yield* Attio
+    yield* readParentRows(context, {
+      resource: 'object_attributes', parent: { kind: 'objects', ref: object },
+      request: (parent) => ({
+        path: `/objects/${encodeURIComponent(parent.id)}/attributes`,
+        idFields: ['workspace_id', 'object_id', 'attribute_id'],
+        query: { show_archived: 'true' },
+        pageSize: client.settings.pageSize,
+      }),
+    })
   })
 }

@@ -426,7 +426,7 @@ def test_backfill_mode_leaves_the_copy_to_the_plugin() -> None:
     ops = plan(copy="backfill").operations
     assert not any(op.type == "cutover_copy" for op in ops)
     verify = next(op for op in ops if op.type == "cutover_verify")
-    assert "chkit plugin backfill plan --cutover app.events" in verify.sql
+    assert "chkit plugin backfill plan --cutover app.events (then run the plan)" in verify.sql
 
 
 def test_copies_columns_stored_in_old_and_insertable_in_new() -> None:

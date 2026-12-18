@@ -1,34 +1,28 @@
 ---
 title: Getting Started with ObsessionDB
-description: Connect chkit to ObsessionDB from the CLI — claim a free dev instance, sign up with a one-time email code, or log in to an existing account.
+description: Connect chkit to an ObsessionDB service with the clickhouse block of the config.
 sidebar:
   order: 2
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Connect chkit to ObsessionDB without copying URLs or tokens by hand: scaffold a project and pick a connection in one prompt, or sign up and claim a free dev instance straight from the CLI.
+chkit reaches an ObsessionDB service the way it reaches any ClickHouse server: through the `clickhouse` block of the config, with the connection details ObsessionDB provides for the service.
 
-## Connect in one step
+## Connection details
 
-When you scaffold a project with `bun create chkit@latest` (TypeScript) or run `chkit init` in an existing one (both languages), chkit asks how you want to connect:
+ObsessionDB provides an HTTPS endpoint, a user, a password and a database for each service. Keep them out of the repository and pass them as environment variables:
 
+```sh
+export CLICKHOUSE_URL=https://<your-service-host>
+export CLICKHOUSE_USER=<user>
+export CLICKHOUSE_PASSWORD=<password>
+export CLICKHOUSE_DB=<database>
 ```
-Claim a free ObsessionDB dev instance   email code, ready in seconds
-I already have an ObsessionDB account    log in and pick a service
-I already have a ClickHouse instance     connect with env vars
-Configure later
-```
 
-- **Claim a free dev instance** signs you up with a one-time email code, creates a personal organization, provisions a free instance, and writes the selected service to `.chkit/obsessiondb.json`.
-- **Existing ObsessionDB account** logs in and lets you pick a service.
-- **Existing ClickHouse instance** prints the environment variables to set.
+## Configure the project
 
-Preselect a path with `--connect <claim|account|clickhouse|later>` to skip the prompt — useful in scripts and non-interactive runs (see [Non-interactive setup](#non-interactive-setup)).
-
-The rest of this page covers each path as standalone CLI commands, which is also what you run when adding ObsessionDB to a project that already exists.
-
-## Install the plugin
+A config scaffolded by [`chkit init`](/cli/init/) already reads these variables. In an existing project, set the `clickhouse` block and register the ObsessionDB plugin. This config stops with an error when one of the variables is missing or empty (only the password may be empty), so a command never falls back to another server or database:
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -36,174 +30,140 @@ The rest of this page covers each path as standalone CLI commands, which is also
     bun add -d @chkit/plugin-obsessiondb
     ```
 
-    Register it in your `clickhouse.config.ts`:
-
     ```ts
     import { defineConfig } from '@chkit/core'
     import { obsessiondb } from '@chkit/plugin-obsessiondb'
+
+    function requiredEnv(name: string): string {
+      const value = process.env[name]
+      if (value === undefined || (name !== 'CLICKHOUSE_PASSWORD' && value.trim() === '')) {
+        throw new Error(`Set ${name} before connecting to ClickHouse.`)
+      }
+      return value
+    }
 
     export default defineConfig({
       schema: './src/db/schema/**/*.ts',
       outDir: './chkit',
       plugins: [obsessiondb()],
+      clickhouse: {
+        url: requiredEnv('CLICKHOUSE_URL'),
+        username: requiredEnv('CLICKHOUSE_USER'),
+        password: requiredEnv('CLICKHOUSE_PASSWORD'),
+        database: requiredEnv('CLICKHOUSE_DB'),
+      },
     })
     ```
   </TabItem>
   <TabItem label="Python">
-    The plugin ships inside `chkit-py`. Register it in your `clickhouse.config.py`:
+    The plugin ships inside `chkit-py`:
 
     ```python
+    import os
+
     from chkit import define_config
     from chkit_plugin_obsessiondb import obsessiondb
+
+
+    def required_env(name: str) -> str:
+        value = os.environ.get(name)
+        if value is None or (name != "CLICKHOUSE_PASSWORD" and not value.strip()):
+            raise RuntimeError(f"Set {name} before connecting to ClickHouse.")
+        return value
+
 
     config = define_config(
         {
             "schema": "./src/db/schema/**/*.py",
             "outDir": "./chkit",
             "plugins": [obsessiondb()],
+            "clickhouse": {
+                "url": required_env("CLICKHOUSE_URL"),
+                "username": required_env("CLICKHOUSE_USER"),
+                "password": required_env("CLICKHOUSE_PASSWORD"),
+                "database": required_env("CLICKHOUSE_DB"),
+            },
         }
     )
     ```
   </TabItem>
 </Tabs>
 
-You don't need a `clickhouse` block — once a service is selected, the plugin routes SQL through the ObsessionDB API.
+The plugin is optional for the connection itself. It adds the ObsessionDB schema rules described in [Engine Rewriting](/obsessiondb/engine-rewriting/): it keeps the `storage_policy` table setting when `clickhouse.url` is an ObsessionDB host, and rejects Distributed tables there.
 
-:::note
-In `chkit-py`, `check`, `status`, `migrate`, `drift`, `query` and `pull` run through the selected service, which takes precedence over a `clickhouse` block (they print `obsessiondb: using service "<name>"`). As in TypeScript, `--service <name>` overrides the selection for one command.
-:::
-
-## Sign up from the CLI
-
-`chkit obsessiondb signup` is passwordless. It prompts for your email, sends a 6-digit code, and verifies it:
-
-```sh
-chkit obsessiondb signup
-```
-
-On first signup it creates a personal organization automatically. Returning users are logged straight in. Credentials are stored locally under `~/.config/chkit/` so subsequent commands don't re-prompt.
-
-| Flag | Type | Description |
-|------|------|-------------|
-| `--email` | string | Email to sign up / log in with (skips the prompt). |
-| `--code` | string | One-time code (skips the prompt). Its presence verifies without re-sending a code. |
-| `--request-only` | boolean | Only send the code and print the follow-up command (step 1 of 2). |
-| `--org-name` | string | Override the auto-created organization name. |
-| `--api-url` | string | ObsessionDB API base URL, for non-default regions. |
-
-## Claim a free instance
-
-Once signed in, claim and provision a free dev instance:
-
-```sh
-chkit obsessiondb service claim
-```
-
-This checks eligibility, claims an instance, and polls until it reports `running` (up to a few minutes). The claimed service is written to `.chkit/obsessiondb.json` and becomes the default target. If your organization has already claimed its free instance, the command lists existing instances so you can select one instead.
-
-## Already have an account
-
-Log in with the browser device-code flow instead of signing up:
-
-```sh
-chkit obsessiondb login
-```
-
-Verify the login:
-
-```sh
-chkit obsessiondb whoami
-```
-
-If you're on a non-default ObsessionDB region, pass `--api-url` to `login`. See [Services](/obsessiondb/services/) for credential storage details and how to switch regions.
-
-## Select a service
-
-If you didn't claim an instance during signup, list services across the organizations you belong to and pick one:
-
-```sh
-chkit obsessiondb service list
-chkit obsessiondb service select
-```
-
-The selection is written to `.chkit/obsessiondb.json` next to your config file and becomes the default target for every `chkit` command after that.
+Leave `clickhouse.cluster` unset: ObsessionDB replicates through `SharedMergeTree`, so `ON CLUSTER` is unnecessary.
 
 ## Run your first command
 
-Confirm the routing works:
-
 ```sh
 chkit query "SELECT 1"
+chkit status
 ```
 
-The query goes through the ObsessionDB API to your selected service. If it returns a row, you're done — your schema commands (`generate`, `migrate`, `status`, `drift`, `check`) use the same target from here on.
+`query` returns a row when the connection works, and `status` lists the migrations the service has applied and the pending ones. Every other command uses the same connection.
 
-## Non-interactive setup
+## Several services
 
-In CI, containers, and agent runs there's no TTY to prompt against. `chkit init`, `create-chkit`, and `chkit obsessiondb signup` adapt instead of dead-ending.
-
-### Runbook on no TTY
-
-When no TTY is detected and `--connect` isn't given, onboarding prints every connect path as runnable commands rather than blocking on a prompt:
-
-```
-No TTY detected — connect a database non-interactively by running one of these:
-
-  • Free ObsessionDB dev instance (2 steps, needs the emailed code):
-      chkit obsessiondb signup --email <you@example.com>
-      chkit obsessiondb signup --email <you@example.com> --code <CODE>
-      chkit obsessiondb service claim
-
-  • Existing ObsessionDB account:
-      chkit obsessiondb login
-
-  • Existing ClickHouse instance:
-      set CLICKHOUSE_URL (and CLICKHOUSE_USER / CLICKHOUSE_PASSWORD / CLICKHOUSE_DB)
-```
-
-### Two-step OTP signup
-
-Signing up needs a code from your inbox, so the CLI splits it into two commands. Step one sends the code; step two verifies it. Passing `--code` skips re-sending — requesting a new code would invalidate the one you received.
+A command targets the service its `clickhouse` block names. To run against another service, such as staging and production, change the environment for that command:
 
 ```sh
-# Step 1 — send the code (does not sign in)
-chkit obsessiondb signup --email you@example.com --request-only
-
-# Step 2 — verify with the emailed code (does not re-send)
-chkit obsessiondb signup --email you@example.com --code 123456
-
-# Then claim a free instance
-chkit obsessiondb service claim
+CLICKHOUSE_URL=https://<staging-host> CLICKHOUSE_PASSWORD=<staging-password> chkit migrate --apply
 ```
 
-### Structured JSON for agents
+Each service keeps its own migration journal, so `chkit status` reports what that service has applied.
 
-Pass `--json` to `signup` and `service claim` to get a machine-readable envelope instead of prose, so an agent or script can chain the flow without parsing text. Each call emits a single object with the current `status` and a `next` hint carrying the exact command to run next (`next` is `null` at a terminal state):
+## Backfills
 
-```sh
-chkit obsessiondb signup --email you@example.com --json
+[`chkit plugin backfill`](/plugins/backfill/) plans and runs backfills from the machine that runs the command, against the same connection. Run long backfills from CI or a server, where the process can stay up, and resume an interrupted one with `chkit plugin backfill resume`.
+
+## Projects that used `chkit obsessiondb login`
+
+Earlier releases connected through the ObsessionDB console: `chkit obsessiondb login` saved a session, `chkit obsessiondb service select` saved a service, and commands ran their SQL through the console API. The console's shutdown date is 1 January 2027. chkit no longer uses it, and those commands are removed.
+
+| Removed | Use instead |
+|---------|-------------|
+| `chkit obsessiondb login`, `signup`, `logout`, `whoami` | The `clickhouse` block, with the service's connection details |
+| `chkit obsessiondb service list`, `select`, `claim`, `alias` | One set of `CLICKHOUSE_*` variables per service |
+| `--service <name>` on `query`, `migrate`, `status`, `drift`, `check`, `generate` and `pull` | The environment of that command, as in [Several services](#several-services) |
+| `chkit plugin backfill submit` and `list`, `--job-id`, `--service-slug` | `chkit plugin backfill plan`, `run`, `resume` and `status` |
+| `--connect`, `--email`, `--code` and `--org-name` on `chkit init` and `create-chkit` | Set the `CLICKHOUSE_*` variables after scaffolding |
+
+Update `chkit` and every `@chkit/*` package together: they are released as one version and tested only that way. chkit refuses to load `@chkit/plugin-obsessiondb` on another version than its own, so a plugin release that still uses the console never runs beside it:
+
+```
+@chkit/plugin-obsessiondb has to be on the same version as chkit (<version>), but the config loads one that declares no version, as the releases from before this check do. Install chkit and every @chkit/* package from the same release.
 ```
 
-```json
-{
-  "command": "obsessiondb signup",
-  "schemaVersion": 1,
-  "status": "otp_sent",
-  "email": "you@example.com",
-  "next": {
-    "needs": "code",
-    "command": "chkit obsessiondb signup --email you@example.com --code <CODE>"
-  }
-}
+A config that lists `obsessiondb()` loads unchanged. Without a user profile config, a saved login also registered the plugin for every project on that machine, so a config that relied on it must now list `obsessiondb()` in `plugins`, as in [Configure the project](#configure-the-project).
+
+### Saved login and service selection
+
+chkit no longer reads the files those commands wrote. When one of them exists, every command that loads a config prints a warning on stderr that names it, then runs its SQL through the `clickhouse` block. A command that runs, as opposed to a help page, also prints the server of the `clickhouse` block (scheme, host and port, never credentials, a path or a query), and says so when the config does not list `obsessiondb()`. A URL that is not a plain `http://` or `https://` address prints no server line:
+
+```
+Warning: chkit no longer uses the ObsessionDB console (shutdown date: 1 January 2027). It ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:
+  /home/you/.config/chkit/credentials.json
+  /home/you/project/.chkit/obsessiondb.json
+With this config, SQL goes to https://your-service-host:8443.
+Your config does not list the obsessiondb() plugin. Install @chkit/plugin-obsessiondb and add obsessiondb() to plugins to keep the ObsessionDB schema rules.
 ```
 
-`signup` moves through `no_email → otp_sent → verified`, and `service claim` reports `claimed`, `provisioning`, or `already_claimed`. Failures (no capacity, rate-limited, not logged in) emit a stable error envelope — `{ "ok": false, "error": { "code", "message" } }`. In `--json` mode nothing else is written to stdout, so the output is always safe to pipe to `jq`.
+chkit-py ships the plugin, so its last line only says to add `obsessiondb()` to `plugins`.
 
-### Exit codes
+The files are `credentials.json` and `obsessiondb.json` in `~/.config/chkit/` (or `$XDG_CONFIG_HOME/chkit/`), and `.chkit/obsessiondb.json` next to the project config. Delete them once the `clickhouse` block is set.
 
-When an explicit connect path is requested but can't complete — for example `--connect claim` with no email, or a wrong code — `chkit init` and `create-chkit` exit non-zero instead of falling through to "next steps" with a success status, so scripts can detect the failure.
+:::caution
+A saved selection and the `clickhouse` block can name different services. Check the server the warning names before the first `chkit migrate --apply` after upgrading. Then run `chkit status`: it must not report migrations the project already applied as pending. chkit reads the migration journal from the database its connection uses, normally `CLICKHOUSE_DB`. If every migration shows as pending, that is not the journal's database, and `chkit migrate --apply` would run them all again. `SELECT database FROM system.tables WHERE name = '_chkit_migrations'` (with the name in `CHKIT_JOURNAL_TABLE`, if you set it) shows where the journal is.
+:::
+
+A config without a `clickhouse` block, in the project or in the [user profile](/configuration/overview/#user-profile-config), no longer reaches a database: `status`, `migrate`, `drift`, `check`, `query` and `pull` fail with an error that names the missing `clickhouse` config.
+
+### Submitted backfill jobs
+
+`--local` on a backfill command is accepted for one more release and prints a deprecation line: backfills always run locally. A plan that was submitted as a managed job keeps its marker in the backfill state directory, and [`chkit check`](/plugins/backfill/#target-safety-and-ci) fails on it with `backfill_submitted_unverified` until the marker is set to completed or the plan is run locally.
 
 ## Next
 
 - [Engine Rewriting](/obsessiondb/engine-rewriting/) — how `Shared*` engines and `storage_policy` are handled when you also target regular ClickHouse.
-- [Services](/obsessiondb/services/) — managing multiple services, per-command overrides, and aliases.
+- [Configuration](/configuration/overview/) — every option of the `clickhouse` block.
+- [Backfill plugin](/plugins/backfill/) — plan, run and resume backfills.

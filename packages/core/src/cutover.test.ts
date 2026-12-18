@@ -792,7 +792,7 @@ describe('planCutover', () => {
     const ops = plan({ options: { copy: 'backfill' } }).operations
     expect(ops.some((op) => op.type === 'cutover_copy')).toBe(false)
     const verify = ops.find((op) => op.type === 'cutover_verify')
-    expect(verify?.sql).toContain('chkit plugin backfill plan --cutover app.events')
+    expect(verify?.sql).toContain('chkit plugin backfill plan --cutover app.events (then run the plan)')
   })
 
   test('copies only columns stored in the old table and insertable in the new one', () => {

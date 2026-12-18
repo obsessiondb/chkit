@@ -1,24 +1,15 @@
-"""Tests for `chkit init` — scaffolding + onboarding dispatch."""
+"""Tests for `chkit init` — scaffolding."""
 
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
-from types import ModuleType
-from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from chkit.cli.commands import init
-from chkit.cli.commands.init import (
-    DEFAULT_CONFIG_FILE,
-    OBSESSIONDB_PLUGIN_MODULE,
-    ConnectChoice,
-    _maybe_run_onboarding,
-    _try_import_obsessiondb,
-)
+from chkit.cli.commands.init import DEFAULT_CONFIG_FILE
 from chkit.cli.main import app
 
 
@@ -31,26 +22,6 @@ def runner() -> CliRunner:
 def isolated_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     return tmp_path
-
-
-@pytest.fixture(autouse=True)
-def cleanup_plugin_module() -> Any:
-    """Remove the obsessiondb plugin stub between tests so each starts clean."""
-    sys.modules.pop(OBSESSIONDB_PLUGIN_MODULE, None)
-    yield
-    sys.modules.pop(OBSESSIONDB_PLUGIN_MODULE, None)
-
-
-def _install_stub_plugin(*, captured: dict[str, Any]) -> ModuleType:
-    """Inject a fake `chkit_plugin_obsessiondb` into sys.modules."""
-    stub = ModuleType(OBSESSIONDB_PLUGIN_MODULE)
-
-    def run_onboarding(**kwargs: Any) -> None:
-        captured.update(kwargs)
-
-    stub.run_onboarding = run_onboarding  # type: ignore[attr-defined]
-    sys.modules[OBSESSIONDB_PLUGIN_MODULE] = stub
-    return stub
 
 
 # ---------- scaffolding ----------
@@ -95,70 +66,24 @@ def test_yes_short_form_works(runner: CliRunner, isolated_cwd: Path) -> None:
     assert (isolated_cwd / DEFAULT_CONFIG_FILE).exists()
 
 
-def test_yes_suppresses_onboarding(runner: CliRunner, isolated_cwd: Path) -> None:
-    captured: dict[str, Any] = {}
-    _install_stub_plugin(captured=captured)
-    result = runner.invoke(app, ["init", "--yes"])
-    assert result.exit_code == 0
-    assert captured == {}
-    assert "Next steps" in result.stdout
-
-
-# ---------- Onboarding dispatch ----------
-
-
-def test_onboarding_dispatched_when_plugin_present(
-    runner: CliRunner, isolated_cwd: Path
+def test_yes_changes_nothing(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    captured: dict[str, Any] = {}
-    _install_stub_plugin(captured=captured)
-    result = runner.invoke(app, ["init"])
-    assert result.exit_code == 0
-    assert captured["config_path"] == isolated_cwd / DEFAULT_CONFIG_FILE
-    assert captured["connect"] is None
-    assert captured["email"] is None
-    assert captured["code"] is None
-    assert captured["org_name"] is None
-    # Next steps is suppressed because onboarding ran.
-    assert "Next steps" not in result.stdout
-
-
-def test_onboarding_skipped_when_plugin_absent_shows_next_steps(
-    runner: CliRunner, isolated_cwd: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Point the plugin lookup at a name that definitely isn't installed.
-    monkeypatch.setattr(init, "OBSESSIONDB_PLUGIN_MODULE", "chkit_plugin_obsessiondb_ghost")
-    sys.modules.pop("chkit_plugin_obsessiondb_ghost", None)
-    result = runner.invoke(app, ["init"])
-    assert result.exit_code == 0
-    assert "Next steps" in result.stdout
-    assert "chkit generate --name init" in result.stdout
-
-
-def test_onboarding_threads_all_flag_values_to_plugin(
-    runner: CliRunner, isolated_cwd: Path
-) -> None:
-    captured: dict[str, Any] = {}
-    _install_stub_plugin(captured=captured)
-    result = runner.invoke(
-        app,
-        [
-            "init",
-            "--connect",
-            "claim",
-            "--email",
-            "dev@example.com",
-            "--code",
-            "123456",
-            "--org-name",
-            "acme",
-        ],
-    )
-    assert result.exit_code == 0
-    assert captured["connect"] == ConnectChoice.claim
-    assert captured["email"] == "dev@example.com"
-    assert captured["code"] == "123456"
-    assert captured["org_name"] == "acme"
+    outputs: list[str] = []
+    for name, args in (("plain", ["init"]), ("yes", ["init", "--yes"])):
+        (tmp_path / name).mkdir()
+        monkeypatch.chdir(tmp_path / name)
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert result.stderr == ""
+        outputs.append(result.stdout)
+    assert outputs[0] == outputs[1]
+    assert outputs[0].startswith("Created clickhouse.config.py\nCreated src/db/schema/example.py\n")
+    assert "Next steps:" in outputs[0]
+    assert "ObsessionDB" not in outputs[0]
+    assert (tmp_path / "plain" / DEFAULT_CONFIG_FILE).read_text(encoding="utf-8") == (
+        tmp_path / "yes" / DEFAULT_CONFIG_FILE
+    ).read_text(encoding="utf-8")
 
 
 def _usage_message(output: str) -> str:
@@ -171,123 +96,27 @@ def _usage_message(output: str) -> str:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (
-            ["--yes", "--connect", "totally-bogus"],
-            "Invalid value for '--connect': 'totally-bogus' is not one of "
-            "'claim', 'account', 'clickhouse', 'later'.",
-        ),
-        (
-            ["--connect=CLAIM", "--yes"],
-            "Invalid value for '--connect': 'CLAIM' is not one of "
-            "'claim', 'account', 'clickhouse', 'later'.",
-        ),
-        (
-            ["--connect", "bogus", "foo"],
-            "Invalid value for '--connect': 'bogus' is not one of "
-            "'claim', 'account', 'clickhouse', 'later'.",
-        ),
+        (["--connect", "claim"], "Unknown flag: --connect"),
+        (["--connect=claim", "--yes"], "Unknown flag: --connect"),
+        (["--email", "a@b.c", "-y"], "Unknown flag: --email"),
+        (["--code", "123456"], "Unknown flag: --code"),
+        (["--org-name", "acme"], "Unknown flag: --org-name"),
+        (["--bogus"], "Unknown flag: --bogus"),
+        (["foo", "--connect", "bogus"], "Unknown flag: --connect"),
         (["foo", "--yes"], "Got unexpected extra argument(s) (foo)"),
         (["--yes", "foo", "bar"], "Got unexpected extra argument(s) (foo bar)"),
-        (["--connect", "claim", "-", "--yes"], "Got unexpected extra argument(s) (-)"),
+        (["-", "--yes"], "Got unexpected extra argument(s) (-)"),
     ],
 )
-def test_rejects_invalid_connect_and_extra_arguments_before_writing(
+def test_rejects_removed_flags_and_extra_arguments_before_writing(
     runner: CliRunner, isolated_cwd: Path, args: list[str], message: str
 ) -> None:
     result = runner.invoke(app, ["init", *args])
-    assert result.exit_code != 0
-    assert message in _usage_message(result.output)
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert _usage_message(result.stderr) == message
     assert not (isolated_cwd / DEFAULT_CONFIG_FILE).exists()
     assert not (isolated_cwd / "src").exists()
-
-
-def test_connect_accepts_account(runner: CliRunner, isolated_cwd: Path) -> None:
-    captured: dict[str, Any] = {}
-    _install_stub_plugin(captured=captured)
-    result = runner.invoke(app, ["init", "--connect", "account"])
-    assert result.exit_code == 0
-    assert captured["connect"] == ConnectChoice.account
-
-
-def test_connect_accepts_clickhouse(runner: CliRunner, isolated_cwd: Path) -> None:
-    captured: dict[str, Any] = {}
-    _install_stub_plugin(captured=captured)
-    result = runner.invoke(app, ["init", "--connect", "clickhouse"])
-    assert result.exit_code == 0
-    assert captured["connect"] == ConnectChoice.clickhouse
-
-
-def test_connect_accepts_later(runner: CliRunner, isolated_cwd: Path) -> None:
-    captured: dict[str, Any] = {}
-    _install_stub_plugin(captured=captured)
-    result = runner.invoke(app, ["init", "--connect", "later"])
-    assert result.exit_code == 0
-    assert captured["connect"] == ConnectChoice.later
-
-
-# ---------- Plugin import isolation ----------
-
-
-def test_try_import_returns_none_when_plugin_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(init, "OBSESSIONDB_PLUGIN_MODULE", "chkit_plugin_obsessiondb_ghost")
-    sys.modules.pop("chkit_plugin_obsessiondb_ghost", None)
-    assert _try_import_obsessiondb() is None
-
-
-def test_try_import_returns_module_when_stub_present() -> None:
-    captured: dict[str, Any] = {}
-    _install_stub_plugin(captured=captured)
-    module = _try_import_obsessiondb()
-    assert isinstance(module, ModuleType)
-    assert module.__name__ == OBSESSIONDB_PLUGIN_MODULE
-
-
-def test_try_import_propagates_unrelated_module_not_found() -> None:
-    """A ModuleNotFoundError for a *different* missing module must surface."""
-    broken = ModuleType(OBSESSIONDB_PLUGIN_MODULE)
-
-    def trigger() -> None:
-        raise ModuleNotFoundError("No module named 'something_else'", name="something_else")
-
-    vars(broken)["__getattr__"] = lambda _name: trigger()
-    sys.modules[OBSESSIONDB_PLUGIN_MODULE] = broken
-    # _try_import_obsessiondb should succeed; the inner error surfaces only on use.
-    module = _try_import_obsessiondb()
-    assert module is broken
-
-
-def test_maybe_run_onboarding_returns_false_when_yes(tmp_path: Path) -> None:
-    sys.modules.pop(OBSESSIONDB_PLUGIN_MODULE, None)
-    captured: dict[str, Any] = {}
-    _install_stub_plugin(captured=captured)
-    ran = _maybe_run_onboarding(
-        tmp_path / DEFAULT_CONFIG_FILE,
-        yes=True,
-        connect=None,
-        email=None,
-        code=None,
-        org_name=None,
-    )
-    assert ran is False
-    assert captured == {}
-
-
-def test_maybe_run_onboarding_returns_false_when_plugin_absent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(init, "OBSESSIONDB_PLUGIN_MODULE", "chkit_plugin_obsessiondb_ghost")
-    sys.modules.pop("chkit_plugin_obsessiondb_ghost", None)
-    ran = _maybe_run_onboarding(
-        tmp_path / DEFAULT_CONFIG_FILE,
-        yes=False,
-        connect=None,
-        email=None,
-        code=None,
-        org_name=None,
-    )
-    assert ran is False
 
 
 def test_default_config_file_name() -> None:

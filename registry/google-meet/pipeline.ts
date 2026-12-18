@@ -1,11 +1,12 @@
-import { cursorState, definePipeline, defineStream } from '@chkit/plugin-sync'
+import { cursorState, type IncrementalStrategy } from '@chkit/plugin-sync'
+import { Sync } from '@chkit/plugin-sync/effect'
 
 import { googleMeetConfig, type GoogleMeetReaderConfig } from './config.js'
 import { google_meet_conferencesRaw, google_meet_transcriptsRaw, google_meet_transcriptEntriesRaw, google_meet_participantsRaw, google_meet_participantSessionsRaw, google_meet_recordingsRaw, parseMeetState, readResource, type MeetSelection, type MeetState, type Resource } from './sources/resources.js'
 
 export function createGoogleMeetPipeline(config: GoogleMeetReaderConfig = googleMeetConfig) {
   const boundConfig = { ...config }
-  return definePipeline({
+  return Sync.definePipeline({
     id: boundConfig.streamPrefix, tags: ['provider:google-meet'], maxStreams: 1, maxFetches: 1,
     streams: [
       resourceStream('conferences', google_meet_conferencesRaw, boundConfig),
@@ -22,7 +23,7 @@ export const google_meetPipeline = createGoogleMeetPipeline()
 
 function resourceStream(resource: Resource, destination: typeof google_meet_conferencesRaw, config: GoogleMeetReaderConfig) {
   const checkpoint = cursorState({ id: `${config.streamPrefix}.${resource}.pages`, version: 2, parse: (raw) => parseMeetState(raw, config) })
-  return defineStream<Record<string, unknown>, MeetState, MeetSelection>({
+  return Sync.defineStream({
     id: `${config.streamPrefix}.${resource}`, tags: [`resource:${resource}`], destination,
     incremental: {
       id: checkpoint.id, version: checkpoint.version, parseState: checkpoint.parseState,
@@ -32,7 +33,7 @@ function resourceStream(resource: Resource, destination: typeof google_meet_conf
         }
         return range
       },
-    },
+    } satisfies IncrementalStrategy<MeetState, MeetSelection>,
     batchSize: 1,
     budget: { maxChunks: config.maxChunks, maxChunkRows: 100 },
     read: (context) => readResource(context, resource, config),

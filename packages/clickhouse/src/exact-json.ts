@@ -64,7 +64,7 @@ export function parseJsonResult<T extends Record<string, unknown>>(
 		isRecord(row)
 			? Object.fromEntries(Object.entries(row).map(([name, cell]) => [name, restore(cell, modes.get(name) ?? 'double')]))
 			: restore(row, 'double')
-	// data first, as the ObsessionDB executor and the Python port print it.
+	// data first, as the Python port prints it.
 	return {
 		data: data.map(restoreRow),
 		meta,

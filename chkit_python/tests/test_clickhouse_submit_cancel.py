@@ -8,34 +8,17 @@ that. Same guarantee as TS's ``AbortSignal`` on the submit.
 from __future__ import annotations
 
 import contextlib
-import inspect
 import socket
 import threading
 import time
 from types import SimpleNamespace
 from typing import Any, cast
 
-import httpcore
-import httpx
 import pytest
 
 from chkit.cli.commands import migrate_async_apply
 from chkit.cli.commands.migrate_async_apply import _Submission
 from chkit.clickhouse import client as client_module
-from chkit_plugin_obsessiondb import service_api
-from chkit_plugin_obsessiondb.credentials import Credentials
-from chkit_plugin_obsessiondb.remote_executor import RemoteClickHouseClient
-
-
-@pytest.fixture(autouse=True)
-def _async_insert_not_locked(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These servers take only the submit: settle the remote writes'
-    settings lookup without a request (#804)."""
-    monkeypatch.setattr(
-        RemoteClickHouseClient,
-        "_write_settings",
-        lambda _self, settings: {"async_insert": 0, "wait_for_async_insert": 1, **(settings or {})},
-    )
 
 
 class _Server:
@@ -141,46 +124,6 @@ def test_a_submit_that_connected_before_the_run_gave_up_is_sent() -> None:
     assert b"INSERT INTO t SELECT 1" in server.received
 
 
-def test_a_remote_submit_given_up_while_it_connects_never_writes_its_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The ObsessionDB remote executor's submit (httpx) has the same guard:
-    a run that gives up while the request connects sends none of its bytes."""
-    server = _Server()
-    connecting = threading.Event()
-    release = threading.Event()
-    connect_tcp = httpcore.SyncBackend.connect_tcp
-
-    def slow_connect_tcp(self: httpcore.SyncBackend, *args: Any, **kwargs: Any) -> Any:
-        connecting.set()
-        release.wait(timeout=5)
-        return connect_tcp(self, *args, **kwargs)
-
-    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", slow_connect_tcp)
-    remote = RemoteClickHouseClient(
-        credentials=Credentials(access_token="t", base_url=f"http://127.0.0.1:{server.port}"),
-        service_slug="svc",
-    )
-
-    submission = _Submission(
-        lambda guard: remote.submit("INSERT INTO t SELECT 1", "qid", before_send=guard)
-    )
-    submission.start()
-    assert connecting.wait(timeout=5)
-    excluded: list[bool] = []
-    abandoning = threading.Thread(target=lambda: excluded.append(submission.abandon()))
-    abandoning.start()
-    # The run gave up between the guard's check and the first socket write.
-    release.set()
-    abandoning.join(timeout=10)
-    assert excluded == [True]
-    error = submission.wait()
-    server.close()
-    assert server.received == b""
-    assert error is not None
-    assert "not sent" in str(error)
-
-
 class _PausedBeforeFirstWrite:
     """The submit's guard, with its thread paused right before the first
     write: connected, nothing sent yet."""
@@ -202,9 +145,8 @@ class _PausedBeforeFirstWrite:
         self._guard.end_write()
 
 
-@pytest.mark.parametrize("transport", ["native", "remote"])
 def test_a_submit_paused_before_its_first_write_never_sends_after_the_run_stopped(
-    transport: str, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#767 (round 5): the run gives up while the submit is connected but has
     written nothing, its wait runs out and it releases the lock; the submit
@@ -219,15 +161,6 @@ def test_a_submit_paused_before_its_first_write_never_sends_after_the_run_stoppe
     def submit(guard: _Submission) -> None:
         pausing = _PausedBeforeFirstWrite(guard)
         paused.append(pausing)
-        if transport == "remote":
-            remote = RemoteClickHouseClient(
-                credentials=Credentials(
-                    access_token="t", base_url=f"http://127.0.0.1:{server.port}"
-                ),
-                service_slug="svc",
-            )
-            remote.submit("INSERT INTO t SELECT 1", "qid", before_send=cast(Any, pausing))
-            return
         client_module._SUBMIT_SEND.before_send = pausing
         try:
             pausing()
@@ -262,14 +195,7 @@ class _PausedWhileWriting(_PausedBeforeFirstWrite):
         self.release.wait(timeout=10)
 
 
-def _submit_through(transport: str, port: int, guard: Any, body: bytes) -> None:
-    if transport == "remote":
-        remote = RemoteClickHouseClient(
-            credentials=Credentials(access_token="t", base_url=f"http://127.0.0.1:{port}"),
-            service_slug="svc",
-        )
-        remote.submit(body.decode(), "qid", before_send=guard)
-        return
+def _submit_through(port: int, guard: Any, body: bytes) -> None:
     client_module._SUBMIT_SEND.before_send = guard
     try:
         guard()
@@ -281,9 +207,8 @@ def _submit_through(transport: str, port: int, guard: Any, body: bytes) -> None:
         client_module._SUBMIT_SEND.before_send = None
 
 
-@pytest.mark.parametrize("transport", ["native", "remote"])
 def test_the_run_keeps_its_lock_while_the_submit_writes_its_request(
-    transport: str, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#767 (round 6): a run that gives up while the request is being written
     does not return, and so keeps its migrate lock, until the write ends,
@@ -297,7 +222,7 @@ def test_the_run_keeps_its_lock_while_the_submit_writes_its_request(
     def submit(guard: _Submission) -> None:
         pausing = _PausedWhileWriting(guard)
         paused.append(pausing)
-        _submit_through(transport, server.port, pausing, b"INSERT INTO t SELECT 1")
+        _submit_through(server.port, pausing, b"INSERT INTO t SELECT 1")
 
     submission = _Submission(submit)
     submission.start()
@@ -346,16 +271,12 @@ class _SilentServer:
         self._sock.close()
 
 
-@pytest.mark.parametrize("transport", ["native", "remote"])
 def test_a_request_write_that_stalls_ends_at_the_write_timeout(
-    transport: str, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#767 (round 6): the run waits for a stalled write only until the
     submit's write timeout fires; the submit then fails."""
     monkeypatch.setattr(client_module, "SUBMIT_WRITE_TIMEOUT_SECONDS", 0.5)
-    monkeypatch.setattr(
-        "chkit_plugin_obsessiondb.service_api.SUBMIT_WRITE_TIMEOUT_SECONDS", 0.5
-    )
     server = _SilentServer()
     started = threading.Event()
 
@@ -376,7 +297,7 @@ def test_a_request_write_that_stalls_ends_at_the_write_timeout(
     # Far more than the socket buffers hold while nobody reads.
     body = b"INSERT INTO t SELECT 1 -- " + b"x" * (64 * 1024 * 1024)
     submission = _Submission(
-        lambda guard: _submit_through(transport, server.port, _Started(guard), body)
+        lambda guard: _submit_through(server.port, _Started(guard), body)
     )
     submission.start()
     assert started.wait(timeout=5)
@@ -385,94 +306,6 @@ def test_a_request_write_that_stalls_ends_at_the_write_timeout(
     assert time.monotonic() - began < 10
     assert submission.wait() is not None
     server.close()
-
-
-class _TunnelStream(httpcore.NetworkStream):
-    """A proxy's tunnel: CONNECT is answered once the test lets it through,
-    then TLS to the origin; every origin byte is recorded."""
-
-    def __init__(self, state: dict[str, Any]) -> None:
-        self._state = state
-
-    def write(self, buffer: bytes, timeout: float | None = None) -> None:
-        _ = timeout
-        if buffer.startswith(b"CONNECT "):
-            self._state["connect"].set()
-            return
-        if buffer:  # the CONNECT's end of message writes nothing
-            self._state["origin"].append(buffer)
-
-    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
-        _ = (max_bytes, timeout)
-        self._state["release"].wait(timeout=10)
-        return b"HTTP/1.1 200 Connection established\r\n\r\n"
-
-    def close(self) -> None:
-        pass
-
-    def start_tls(self, *args: Any, **kwargs: Any) -> httpcore.NetworkStream:
-        _ = (args, kwargs)
-        return self
-
-    def get_extra_info(self, info: str) -> Any:
-        _ = info
-
-
-def test_a_remote_submit_given_up_during_its_proxy_tunnel_never_sends_its_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """#767 (round 6): through an HTTPS proxy, the CONNECT and the TLS
-    handshake are connection setup. A run that gives up while the tunnel is
-    set up, and whose wait runs out, never gets the origin request sent once
-    the tunnel opens."""
-    monkeypatch.setattr(
-        "chkit.cli.commands.migrate_async_apply.SUBMIT_CONNECT_TIMEOUT_SECONDS", -4.9
-    )
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
-    monkeypatch.delenv("NO_PROXY", raising=False)
-    monkeypatch.delenv("no_proxy", raising=False)
-    state: dict[str, Any] = {
-        "connect": threading.Event(),
-        "release": threading.Event(),
-        "origin": [],
-    }
-    monkeypatch.setattr(
-        httpcore.SyncBackend, "connect_tcp", lambda _self, *_a, **_k: _TunnelStream(state)
-    )
-    remote = RemoteClickHouseClient(
-        credentials=Credentials(access_token="t", base_url="https://console.invalid"),
-        service_slug="svc",
-    )
-    submission = _Submission(
-        lambda guard: remote.submit("INSERT INTO t SELECT 1", "qid", before_send=guard)
-    )
-    submission.start()
-    assert state["connect"].wait(timeout=5)
-    submission.abandon()
-    state["release"].set()
-    error = submission.wait()
-    assert error is not None
-    assert "not sent" in str(error)
-    assert state["origin"] == []
-
-
-@pytest.mark.parametrize("proxy", [False, True])
-def test_the_httpx_guard_reaches_every_pool_through_its_network_backend(
-    proxy: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#767 (round 6): the remote submit's guard sits on httpcore's private
-    ``_network_backend`` of each pool. A release of httpx or httpcore that
-    renames or drops it fails here, instead of submits going unguarded."""
-    if proxy:
-        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
-    with httpx.Client() as http:
-        service_api._guard_first_write(http, object())
-        pools = [t._pool for t in [http._transport, *http._mounts.values()] if t is not None]  # type: ignore[attr-defined]
-    assert pools
-    for pool in pools:
-        assert isinstance(pool._network_backend, service_api._GuardedBackend)
-        # httpcore builds each connection with that backend.
-        assert "network_backend" in inspect.signature(httpcore.HTTPConnection).parameters
 
 
 def _interrupted_poll(submission: _Submission, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -493,9 +326,8 @@ def _interrupted_poll(submission: _Submission, monkeypatch: pytest.MonkeyPatch) 
     )
 
 
-@pytest.mark.parametrize("transport", ["native", "remote"])
 def test_ctrl_c_while_the_submit_connects_never_lets_it_send(
-    transport: str, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#767 (round 7): Ctrl-C gives the submit up through its guard before the
     run unwinds to the lock release, so a submit still connecting never
@@ -507,7 +339,7 @@ def test_ctrl_c_while_the_submit_connects_never_lets_it_send(
     def submit(guard: _Submission) -> None:
         pausing = _PausedBeforeFirstWrite(guard)
         paused.append(pausing)
-        _submit_through(transport, server.port, pausing, b"INSERT INTO t SELECT 1")
+        _submit_through(server.port, pausing, b"INSERT INTO t SELECT 1")
 
     submission = _Submission(submit)
     submission.start()
@@ -526,9 +358,8 @@ def test_ctrl_c_while_the_submit_connects_never_lets_it_send(
     assert "not sent" in str(error)
 
 
-@pytest.mark.parametrize("transport", ["native", "remote"])
 def test_ctrl_c_while_the_submit_writes_waits_for_the_write(
-    transport: str, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#767 (round 7): Ctrl-C during a blocked request write unwinds, and so
     releases the lock, only once the write ended."""
@@ -539,7 +370,7 @@ def test_ctrl_c_while_the_submit_writes_waits_for_the_write(
     def submit(guard: _Submission) -> None:
         pausing = _PausedWhileWriting(guard)
         paused.append(pausing)
-        _submit_through(transport, server.port, pausing, b"INSERT INTO t SELECT 1")
+        _submit_through(server.port, pausing, b"INSERT INTO t SELECT 1")
 
     submission = _Submission(submit)
     submission.start()

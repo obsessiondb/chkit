@@ -37,7 +37,6 @@
     "test": "bun test src --timeout 60000"
   },
   "dependencies": {
-    "@chkit/plugin-obsessiondb": "workspace:*",
     "@clack/prompts": "^1.4.0",
     "commander": "^14.0.3",
     "giget": "^3.2.0",

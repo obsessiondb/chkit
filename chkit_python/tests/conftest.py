@@ -138,9 +138,10 @@ def single_replica(monkeypatch: pytest.MonkeyPatch) -> None:
 def _isolated_user_config_dir(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep the developer's ``~/.config/chkit`` out of every test: with a login
-    (``credentials.json``) ``load_config`` layers ``obsessiondb()`` under each
-    project, as in TS. Tests that need a user config dir set their own."""
+    """Keep the developer's ``~/.config/chkit`` out of every test: a profile
+    config there is layered under every project config, and a leftover
+    ObsessionDB login prints a warning on stderr, as in TS. Tests that need a
+    user config dir set their own."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg")))
 
 

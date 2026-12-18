@@ -15,9 +15,7 @@ export const queryCommand: ChxPluginCommand = {
 		const sql = querySql(args)
 
 		if (!pluginContext.hasExecutor) {
-			throw new Error(
-				'No target configured. Provide clickhouse settings in your config or install a plugin (e.g. obsessiondb) that supplies one.',
-			)
+			throw new Error('clickhouse config is required for query')
 		}
 
 		try {

@@ -2,9 +2,7 @@
 
 Port of ``packages/plugin-backfill/src/plugin.ts``: real ``plan`` / ``run`` /
 ``resume`` / ``status`` / ``cancel`` / ``doctor`` command handlers plus the
-``on_check`` hook. ``submit`` and ``list`` keep the TS local-handler
-behaviour (clear error when no managed backend intercepts via the ObsessionDB
-plugin).
+``on_check`` hook.
 """
 
 from __future__ import annotations
@@ -43,6 +41,7 @@ from chkit_plugin_backfill.chunking.utils.ids import generate_idempotency_token
 from chkit_plugin_backfill.errors import BackfillConfigError
 from chkit_plugin_backfill.logging_utils import format_bytes
 from chkit_plugin_backfill.options import (
+    LOCAL_FLAG_DEPRECATION,
     PLAN_FLAG_MAP,
     PLAN_FLAGS,
     PLAN_ID_FLAG_MAP,
@@ -51,8 +50,6 @@ from chkit_plugin_backfill.options import (
     RESUME_FLAGS,
     RUN_FLAG_MAP,
     RUN_FLAGS,
-    SUBMIT_FLAG_MAP,
-    SUBMIT_FLAGS,
     CheckOptions,
     PlanOptions,
     PluginConfig,
@@ -533,9 +530,6 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         merged = _with_factory_defaults(
             set(PlanOptions.model_fields), plugin_options, flag_options
         )
-        if "target" not in merged and "cutover" not in merged:
-            msg = "backfill plan requires --target <database.table> or --cutover <database.table>"
-            raise BackfillConfigError(msg)
         return PlanOptions.model_validate(merged)
 
     def _parse_run_options(
@@ -563,9 +557,11 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
             raise BackfillConfigError(msg)
         return StatusOptions.model_validate(merged)
 
-    def _plan(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_plan_options(ctx.flags)
+    def _plan(ctx: ChxPluginCommandContext, opts: PlanOptions) -> int:
         clickhouse = _require_clickhouse(ctx, "planning")
+        if not opts.target and opts.cutover is None:
+            msg = "backfill plan requires --target <database.table> or --cutover <database.table>"
+            raise BackfillConfigError(msg)
 
         db = ClickHouseClient.connect(clickhouse)
 
@@ -622,37 +618,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         finally:
             db.close()
 
-    def _submit(ctx: ChxPluginCommandContext) -> int:
-        # Reaching this handler means no managed backend intercepted the
-        # command. The ObsessionDB plugin handles `submit` via its
-        # on_before_plugin_command hook when a service is selected; without
-        # one there is nowhere to submit to.
-        _ = ctx
-        msg = (
-            "backfill submit requires a managed job backend. Log in and select "
-            "an ObsessionDB service (`chkit obsessiondb login`, then "
-            "`chkit obsessiondb service select`), or use "
-            "`chkit backfill run --local` to execute the backfill against a "
-            "direct connection."
-        )
-        raise BackfillConfigError(msg)
-
-    def _list(ctx: ChxPluginCommandContext) -> int:
-        # Reaching this handler means no managed backend intercepted the
-        # command. The ObsessionDB plugin lists a service's jobs via its
-        # on_before_plugin_command hook; local runs have no job list.
-        _ = ctx
-        msg = (
-            "backfill list shows the jobs of a managed job backend. Register "
-            "the ObsessionDB plugin, log in and select a service "
-            "(`chkit obsessiondb login`, then "
-            "`chkit obsessiondb service select`). Inspect a local run with "
-            "`chkit plugin backfill status --plan-id <id>`."
-        )
-        raise BackfillConfigError(msg)
-
-    def _run(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_run_options(ctx.flags, resume=False)
+    def _run(ctx: ChxPluginCommandContext, opts: RunOptions | ResumeOptions) -> int:
         clickhouse = _require_clickhouse(ctx, "execution")
 
         return _run_backfill(
@@ -669,8 +635,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
             json_mode=ctx.json_mode,
         )
 
-    def _resume(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_run_options(ctx.flags, resume=True)
+    def _resume(ctx: ChxPluginCommandContext, opts: RunOptions | ResumeOptions) -> int:
         assert isinstance(opts, ResumeOptions)
         clickhouse = _require_clickhouse(ctx, "execution")
 
@@ -691,8 +656,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
             json_mode=ctx.json_mode,
         )
 
-    def _status(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_status_options(ctx.flags, "status")
+    def _status(ctx: ChxPluginCommandContext, opts: StatusOptions) -> int:
         summary = get_backfill_status(
             plan_id=opts.plan_id,
             config=ctx.config,
@@ -716,8 +680,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 ctx.print(_ZERO_ROWS_WARNING)
         return 0 if payload["ok"] else 1
 
-    def _cancel(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_status_options(ctx.flags, "cancel")
+    def _cancel(ctx: ChxPluginCommandContext, opts: StatusOptions) -> int:
         summary = cancel_backfill_run(
             plan_id=opts.plan_id,
             config=ctx.config,
@@ -735,8 +698,7 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
             )
         return 0 if payload["ok"] else 1
 
-    def _doctor(ctx: ChxPluginCommandContext) -> int:
-        opts = _parse_status_options(ctx.flags, "doctor")
+    def _doctor(ctx: ChxPluginCommandContext, opts: StatusOptions) -> int:
         report = get_backfill_doctor_report(
             plan_id=opts.plan_id,
             config=ctx.config,
@@ -757,14 +719,17 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 ctx.print(f"- {recommendation}")
         return 0 if payload["ok"] else 1
 
-    def _guarded(run: Any, command: str, label: str) -> Any:
+    def _guarded(parse: Any, run: Any, command: str, label: str) -> Any:
         """Wrap a command handler in the TS ``wrapPluginRun`` envelope: json
         ``{ok: false, command, error}`` / text ``"<Label> failed: <msg>"``,
         exit 2 for config errors and 1 for anything else."""
 
         def wrapped(ctx: ChxPluginCommandContext) -> int:
             try:
-                return int(run(ctx))
+                opts = parse(ctx.flags)
+                if ctx.flags.get("--local") is True:
+                    print(LOCAL_FLAG_DEPRECATION, file=sys.stderr)
+                return int(run(ctx, opts))
             except Exception as error:  # mirrors wrapPluginRun catch-all
                 message = str(error)
                 if ctx.json_mode:
@@ -787,19 +752,9 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                     "Build a deterministic backfill plan and persist immutable"
                     " plan state"
                 ),
-                run=_guarded(_plan, "plan", "Backfill plan"),
+                run=_guarded(_parse_plan_options, _plan, "plan", "Backfill plan"),
                 takes_args=False,
                 flags=list(PLAN_FLAGS),
-            ),
-            ChxPluginCommand(
-                name="submit",
-                description=(
-                    "Submit a backfill plan to a managed job backend "
-                    "(e.g. ObsessionDB) instead of running it locally"
-                ),
-                run=_guarded(_submit, "submit", "Backfill submit"),
-                takes_args=False,
-                flags=list(SUBMIT_FLAGS),
             ),
             ChxPluginCommand(
                 name="run",
@@ -807,21 +762,36 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                     "Execute a planned backfill with async query submission"
                     " and polling"
                 ),
-                run=_guarded(_run, "run", "Backfill run"),
+                run=_guarded(
+                    lambda flags: _parse_run_options(flags, resume=False),
+                    _run,
+                    "run",
+                    "Backfill run",
+                ),
                 takes_args=False,
                 flags=list(RUN_FLAGS),
             ),
             ChxPluginCommand(
                 name="resume",
                 description="Resume a backfill run from last checkpoint",
-                run=_guarded(_resume, "resume", "Backfill resume"),
+                run=_guarded(
+                    lambda flags: _parse_run_options(flags, resume=True),
+                    _resume,
+                    "resume",
+                    "Backfill resume",
+                ),
                 takes_args=False,
                 flags=list(RESUME_FLAGS),
             ),
             ChxPluginCommand(
                 name="status",
                 description="Show checkpoint and chunk progress for a backfill run",
-                run=_guarded(_status, "status", "Backfill status"),
+                run=_guarded(
+                    lambda flags: _parse_status_options(flags, "status"),
+                    _status,
+                    "status",
+                    "Backfill status",
+                ),
                 takes_args=False,
                 flags=list(PLAN_ID_FLAGS),
             ),
@@ -831,7 +801,12 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                     "Cancel an in-progress backfill run and prevent further"
                     " chunk execution"
                 ),
-                run=_guarded(_cancel, "cancel", "Backfill cancel"),
+                run=_guarded(
+                    lambda flags: _parse_status_options(flags, "cancel"),
+                    _cancel,
+                    "cancel",
+                    "Backfill cancel",
+                ),
                 takes_args=False,
                 flags=list(PLAN_ID_FLAGS),
             ),
@@ -841,18 +816,14 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                     "Provide actionable remediation steps for failed or pending"
                     " backfill runs"
                 ),
-                run=_guarded(_doctor, "doctor", "Backfill doctor"),
+                run=_guarded(
+                    lambda flags: _parse_status_options(flags, "doctor"),
+                    _doctor,
+                    "doctor",
+                    "Backfill doctor",
+                ),
                 takes_args=False,
                 flags=list(PLAN_ID_FLAGS),
-            ),
-            ChxPluginCommand(
-                name="list",
-                description=(
-                    "List the backfill jobs of a managed job backend service"
-                    " (e.g. ObsessionDB)"
-                ),
-                run=_guarded(_list, "list", "Backfill list"),
-                takes_args=False,
             ),
         ],
         options_schema=PluginConfig,
@@ -861,7 +832,6 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 "flag_mapping": {
                     **PLAN_FLAG_MAP,
                     **PLAN_ID_FLAG_MAP,
-                    **SUBMIT_FLAG_MAP,
                 }
             },
         ],
@@ -901,9 +871,19 @@ class _BackfillHooks:
         finding_codes = [finding.code for finding in context.result.findings]
         if context.result.ok:
             context.print("backfill check: ok")
-            return
-        suffix = f" ({', '.join(finding_codes)})" if finding_codes else ""
-        context.print(f"backfill check: failed{suffix}")
+        else:
+            suffix = f" ({', '.join(finding_codes)})" if finding_codes else ""
+            context.print(f"backfill check: failed{suffix}")
+        unverified = next(
+            (
+                finding
+                for finding in context.result.findings
+                if finding.code == "backfill_submitted_unverified"
+            ),
+            None,
+        )
+        if unverified is not None:
+            context.print(f"backfill: {unverified.message}")
 
 
 def backfill(

@@ -18,7 +18,6 @@ const ENTRY = join(WORKSPACE_ROOT, 'packages/cli/src/bin/chkit.ts')
 const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsessiondb/src/index.ts')
 
 const CORE_COMMANDS = ['generate', 'migrate', 'status', 'drift', 'check', 'snapshot', 'query', 'plugin']
-const OBSESSIONDB_COMMANDS = ['login', 'signup', 'logout', 'whoami', 'service']
 
 const CLI_HELP_CASES: string[][] = [
   ['--help'],
@@ -28,8 +27,6 @@ const CLI_HELP_CASES: string[][] = [
   ['codegen', '--help'],
   ['pull', '--help'],
   ['pull', 'schema', '--help'],
-  ['obsessiondb', '--help'],
-  ...OBSESSIONDB_COMMANDS.map((command) => ['obsessiondb', command, '--help']),
 ]
 
 // The plugins chkit-py also has (pull is a built-in command there).

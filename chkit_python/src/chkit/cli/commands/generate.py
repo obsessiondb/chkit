@@ -26,7 +26,7 @@ from typing import Annotated, NoReturn
 import typer
 
 from chkit import __version__
-from chkit.cli.command_target import ServiceOption, resolve_plugin_executor
+from chkit.cli.command_target import resolve_plugin_executor
 from chkit.cli.commands.codec_warnings import detect_experimental_codec_warnings
 from chkit.cli.commands.dictionary_password_warnings import (
     detect_dictionary_password_warnings,
@@ -377,7 +377,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     ] = None,
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
-    service: ServiceOption = None,
 ) -> None:
     try:
         cutover_flags = resolve_cutover_flags(
@@ -413,18 +412,15 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             "--drop-retained": drop_retained,
             "--force-shared-engines": force_shared_engines,
             "--no-shared-engines": no_shared_engines,
-            "--service": service,
         }
     )
-    # As in TS, on_init and get_context run, though generate sends no SQL:
-    # --service names the service, and an unknown name fails.
+    # As in TS, on_init and get_context run, though generate sends no SQL.
     executor = resolve_plugin_executor(
         plugin_runtime,
         config,
         command="generate",
         config_path=str(config_path or "clickhouse.config.py"),
         json_mode=output_json,
-        service=service,
         flags=hook_flags,
     )
     if executor is not None:

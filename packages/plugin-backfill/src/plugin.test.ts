@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolveConfig } from '@chkit/core'
 
 import { BackfillConfigError } from './errors.js'
+import { LOCAL_FLAG_DEPRECATION } from './options.js'
 import * as planner from './planner.js'
 import * as sdk from './sdk.js'
 import * as root from './index.js'
@@ -28,40 +29,15 @@ describe('@chkit/plugin-backfill plugin surface', () => {
     expect(plugin.manifest.apiVersion).toBe(1)
     expect(plugin.commands.map((command) => command.name)).toEqual([
       'plan',
-      'submit',
       'run',
       'resume',
       'status',
       'cancel',
       'doctor',
-      'list',
     ])
     expect(registration.name).toBe('backfill')
     expect(registration.enabled).toBe(true)
     expect(registration.options?.maxParallelChunks).toBe(4)
-  })
-
-  test('list without a managed job backend explains how to set one up', async () => {
-    const list = createBackfillPlugin().commands.find((command) => command.name === 'list')
-    const printed: unknown[] = []
-
-    const exitCode = await list?.run({
-      args: [],
-      flags: {},
-      jsonMode: false,
-      options: {},
-      rawOptions: {},
-      config: resolveConfig({ schema: './schema.ts' }),
-      configPath: '/project/clickhouse.config.ts',
-      print: (value) => printed.push(value),
-    })
-
-    expect(exitCode).toBe(2)
-    expect(printed).toEqual([
-      'Backfill list failed: backfill list shows the jobs of a managed job backend. Register the ObsessionDB plugin, ' +
-        'log in and select a service (`chkit obsessiondb login`, then `chkit obsessiondb service select`). ' +
-        'Inspect a local run with `chkit plugin backfill status --plan-id <id>`.',
-    ])
   })
 
   test('plan turns parallel replicas off under the setting name every ClickHouse version accepts', async () => {
@@ -87,6 +63,55 @@ describe('@chkit/plugin-backfill plugin surface', () => {
 
     expect(exitCode).toBe(2)
     expect(sent).toEqual([{ allow_experimental_parallel_reading_from_replicas: 0 }])
+  })
+
+  test('every command accepts the deprecated --local and prints the deprecation when it is passed', async () => {
+    const plugin = createBackfillPlugin()
+    const printed: unknown[] = []
+    spyOn(console, 'error').mockImplementation((line) => {
+      printed.push(line)
+    })
+    const status = plugin.commands.find((command) => command.name === 'status')
+    const context = (flags: Record<string, boolean>) => ({
+      args: [],
+      flags,
+      jsonMode: true,
+      options: { planId: '0123456789abcdef' },
+      rawOptions: {},
+      config: resolveConfig({ schema: './schema.ts' }),
+      configPath: '/project/clickhouse.config.ts',
+      print: () => {},
+    })
+
+    await status?.run(context({}))
+    expect(printed).toEqual([])
+    await status?.run(context({ '--local': true }))
+
+    expect(printed).toEqual([LOCAL_FLAG_DEPRECATION])
+    expect(plugin.commands.map((command) => command.flags.filter((flag) => flag.name === '--local'))).toEqual(
+      plugin.commands.map(() => [{ name: '--local', type: 'boolean', description: 'Deprecated: backfills always run locally' }]),
+    )
+  })
+
+  test('the check report prints the text of the unconfirmed submission finding under the status line', () => {
+    const report = createBackfillPlugin().hooks?.onCheckReport
+    const lines = (result: Parameters<NonNullable<typeof report>>[0]['result']): string[] => {
+      const printed: string[] = []
+      report?.({ result, print: (line) => printed.push(line) })
+      return printed
+    }
+    const unverified = { code: 'backfill_submitted_unverified', message: 'Marker text.', severity: 'warn' } as const
+    const pending = { code: 'backfill_required_pending', message: 'Pending text.', severity: 'error' } as const
+
+    expect(lines({ plugin: 'backfill', evaluated: true, ok: true, findings: [] })).toEqual(['backfill check: ok'])
+    expect(lines({ plugin: 'backfill', evaluated: true, ok: true, findings: [unverified] })).toEqual([
+      'backfill check: ok',
+      'backfill: Marker text.',
+    ])
+    expect(lines({ plugin: 'backfill', evaluated: true, ok: false, findings: [pending, unverified] })).toEqual([
+      'backfill check: failed (backfill_required_pending, backfill_submitted_unverified)',
+      'backfill: Marker text.',
+    ])
   })
 
   test('createBackfillPlugin carries factory options into runtime schemas', () => {

@@ -37,16 +37,10 @@
     "dev": "tsc -p tsconfig.json --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint src",
-    "test": "bun run ../../scripts/infra-up.ts && bun test src",
+    "test": "bun test src",
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@chkit/clickhouse": "workspace:*",
-    "@chkit/core": "workspace:*",
-    "@chkit/plugin-backfill": "workspace:*",
-    "@clack/prompts": "^1.4.0",
-    "@orpc/client": "1.15.4",
-    "@orpc/contract": "1.15.4",
-    "zod": "^4.3.6"
+    "@chkit/core": "workspace:*"
   }
 }

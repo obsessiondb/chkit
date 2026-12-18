@@ -23,7 +23,7 @@ Create and change destination tables through [chkit Schema migrations](/tutorial
 
 Set `entry` in place of `schema` globs. chkit imports the entry module once and collects its exported tables and pipelines. Export a pipeline to activate it; remove its export to deactivate it.
 
-Configure a direct `clickhouse` connection for ingestion. Host-provided executors, including the ObsessionDB workbench executor, do not provide the required JSON row encoding and per-insert deduplication settings.
+Configure a direct `clickhouse` connection for ingestion. An executor that a plugin provides does not provide the required JSON row encoding and per-insert deduplication settings.
 
 ```ts
 // clickhouse.config.ts

@@ -1,67 +1,73 @@
-import { HttpError, paginate, type Page, type SourceContext } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import { Sync } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
+import { HttpClient } from 'effect/http'
 
 import { googleMeetReaderConfigSchema, type GoogleMeetReaderConfig } from './config.js'
 
-export interface Named { name: string; [key: string]: unknown }
 export interface CollectionCursor { pageToken?: string; recoveryCount?: number }
-export interface CollectionOptions { filter?: string; initial?: CollectionCursor; pageSize?: number }
-export type GoogleMeetSettings = Omit<z.output<typeof googleMeetReaderConfigSchema>, 'accessToken'>
+interface CollectionOptions { filter?: string; initial?: CollectionCursor; pageSize?: number }
+const resource = Schema.Struct({ name: Schema.NonEmptyString })
+export type Named = typeof resource.Type
+interface Page { items: readonly Named[]; next?: CollectionCursor }
 
-export interface GoogleMeetClient {
-  settings: GoogleMeetSettings
-  collection(path: string, field: string, options?: CollectionOptions): AsyncGenerator<Page<Named, CollectionCursor, { reset: true }>>
-}
+export function createGoogleMeetClient(config: GoogleMeetReaderConfig) {
+  return Effect.gen(function* () {
+    const parsed = googleMeetReaderConfigSchema.safeParse(config)
+    if (!parsed.success) return yield* Effect.fail(parsed.error)
+    const { accessToken, ...settings } = parsed.data
 
-const pageEnvelope = z.looseObject({ nextPageToken: z.string().min(1).optional() })
-const resource = z.looseObject({ name: z.string().min(1) })
-
-export function createGoogleMeetClient(context: SourceContext, config: GoogleMeetReaderConfig): GoogleMeetClient {
-  const { accessToken, ...settings } = googleMeetReaderConfigSchema.parse(config)
-  const get = (url: URL) => context.fetch(url, { headers: { Authorization: `Bearer ${accessToken}` }, redirect: 'error' })
-  return {
-    settings,
-    collection: (path, field, options = {}) => paginate<Named, CollectionCursor, { reset: true }>({
-      context, initial: options.initial ?? {}, label: `GET ${field}`,
-      fetchPage: async (cursor) => {
-        const current = cursor ?? {}
-        const page = await requestPage(get, path, field, current.pageToken, options)
-        if ('reset' in page) {
-          if (current.recoveryCount) throw new Error(`Meet ${field} repeatedly rejected its page token. Increase the execution budget or migrate the checkpoint after reviewing coverage.`)
-          return { items: [], next: { recoveryCount: 1 }, metadata: { reset: true } }
+    function collection<E, R>(path: string, field: string, consume: (page: Page) => Effect.Effect<void, E, R>, options: CollectionOptions = {}) {
+      return Effect.gen(function* () {
+        const pageSize = options.pageSize ?? 100
+        const itemsSchema = Schema.Array(resource).check(Schema.isMaxLength(pageSize))
+        const schema = Schema.Struct({
+          nextPageToken: Schema.optionalKey(Schema.NonEmptyString),
+          error: Schema.optionalKey(Schema.Never),
+        })
+        let cursor = options.initial ?? {}
+        const seen = new Set([cursor.pageToken])
+        while (true) {
+          const { pageToken } = cursor
+          const page = yield* Sync.requestEffect(`meet.${field.toLowerCase()}`, { replay: 'safe', status: 'manual' }, Effect.gen(function* () {
+            const response = yield* HttpClient.get(`https://meet.googleapis.com/v2/${path}`, {
+              headers: { Authorization: `Bearer ${accessToken}` },
+              urlParams: { pageSize, filter: options.filter, pageToken },
+            })
+            if (pageToken && (response.status === 400 || response.status === 410)) {
+              const body = yield* response.text
+              if (/page[_\s-]*token/i.test(body) && /invalid|expir/i.test(body)) return undefined
+            }
+            if (response.status >= 400) return yield* Effect.fail(new Error('Meet request failed.'))
+            return yield* response.json
+          }))
+          if (page === undefined) {
+            if (cursor.recoveryCount) return yield* Effect.fail(new Error(`Meet ${field} repeatedly rejected its page token. Increase the execution budget or migrate the checkpoint after reviewing coverage.`))
+            cursor = { recoveryCount: 1 }
+            seen.clear()
+            yield* consume({ items: [], next: cursor })
+            continue
+          }
+          if (!Schema.is(Schema.Record(Schema.String, Schema.Unknown))(page) || !Schema.is(schema)(page)) return yield* Effect.fail(new Error(`Invalid Meet ${field} page.`))
+          const items = page[field] === undefined ? [] : page[field]
+          if (!Schema.is(itemsSchema)(items)) return yield* Effect.fail(new Error(`Invalid Meet ${field} page.`))
+          for (const item of items) {
+            const child = item.name.slice(path.length + 1)
+            const inside = field === 'conferenceRecords'
+              ? /^conferenceRecords\/[^/?#]+$/.test(item.name)
+              : item.name.startsWith(`${path}/`) && !child.includes('/') && !/[?#]/.test(child)
+            if (!inside) return yield* Effect.fail(new Error(`Meet ${field} returned a resource outside its requested parent.`))
+          }
+          const next = page.nextPageToken
+          if (!next) return yield* consume({ items })
+          if (seen.has(next)) return yield* Effect.fail(new Error('Meet returned a repeated page token.'))
+          seen.add(next)
+          cursor = { ...cursor, pageToken: next }
+          yield* consume({ items, next: cursor })
         }
-        return { items: page.items, next: page.nextPageToken ? { ...current, pageToken: page.nextPageToken } : undefined }
-      },
-    }),
-  }
+      })
+    }
+    return { settings, collection }
+  })
 }
 
-async function requestPage(get: (url: URL) => Promise<Response>, path: string, field: string, pageToken: string | undefined, options: CollectionOptions): Promise<{ items: Named[]; nextPageToken?: string } | { reset: true }> {
-  const pageSize = options.pageSize ?? 100
-  const url = new URL(`https://meet.googleapis.com/v2/${path}`)
-  url.searchParams.set('pageSize', String(pageSize))
-  if (options.filter) url.searchParams.set('filter', options.filter)
-  if (pageToken) url.searchParams.set('pageToken', pageToken)
-  let response: Response
-  try {
-    response = await get(url)
-  } catch (error) {
-    if (pageToken && isRejectedPageToken(error)) return { reset: true }
-    throw error
-  }
-  const payload = pageEnvelope.parse(await response.json())
-  const items = z.array(resource).max(pageSize).optional().parse(payload[field]) ?? []
-  for (const item of items) {
-    const child = item.name.slice(path.length + 1)
-    const inside = field === 'conferenceRecords'
-      ? /^conferenceRecords\/[^/?#]+$/.test(item.name)
-      : item.name.startsWith(`${path}/`) && !child.includes('/') && !/[?#]/.test(child)
-    if (!inside) throw new Error(`Meet ${field} returned a resource outside its requested parent.`)
-  }
-  return { items, nextPageToken: payload.nextPageToken }
-}
-
-function isRejectedPageToken(error: unknown): boolean {
-  return error instanceof HttpError && (error.status === 400 || error.status === 410)
-    && /page[_\s-]*token/i.test(error.body) && /invalid|expir/i.test(error.body)
-}
+export type GoogleMeetClient = Effect.Success<ReturnType<typeof createGoogleMeetClient>>

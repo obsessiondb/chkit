@@ -40,12 +40,12 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
         [['migrate', 'prod', '--apply'], 'Got unexpected extra argument(s) (prod)'],
         [['drift', 'foo'], 'Got unexpected extra argument(s) (foo)'],
         [['check', '-t'], 'Missing value for --table'],
-        // The ObsessionDB flags count, as `chkit obsessiondb login` adds them.
-        [['status', '--service', 'prod', 'foo'], 'Got unexpected extra argument(s) (foo)'],
-        [['status', '--service', 'prod', '--bogus'], 'Unknown flag: --bogus'],
-        [['status', '--service'], 'Missing value for --service'],
+        // The ObsessionDB flags count, as chkit-py always has them.
+        [['status', '--no-shared-engines', 'foo'], 'Got unexpected extra argument(s) (foo)'],
+        [['status', '--force-shared-engines', '--bogus'], 'Unknown flag: --bogus'],
+        [['status', '--service', 'prod'], 'Unknown flag: --service'],
         [['generate', '--no-shared-engines', '--name'], 'Missing value for --name'],
-        [['check', '--service', 'prod', '-t'], 'Missing value for --table'],
+        [['check', '--no-shared-engines', '-t'], 'Missing value for --table'],
         // `pull` is a built-in command in chkit-py.
         [['pull', 'foo'], 'Got unexpected extra argument(s) (foo)'],
         [['pull', '--bogus'], 'Unknown flag: --bogus'],
@@ -81,8 +81,10 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
         expect([args, help.exitCode, help.stderr]).toEqual([args, 0, ''])
         expect(help.stdout).toContain(usage)
       }
-      // As in chkit-py, --help-plugins lists the flags that `chkit obsessiondb login` adds.
-      expect(run(['status', '--help-plugins']).stdout).toContain('--service')
+      // As in chkit-py, --help-plugins lists the ObsessionDB flags.
+      const pluginHelp = run(['status', '--help-plugins']).stdout
+      expect(pluginHelp).toContain('--force-shared-engines')
+      expect(pluginHelp).not.toContain('--service')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -139,8 +141,9 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
   test('a plugin command that chkit-py has no top-level command for is unknown', async () => {
     const { dir, run } = await createEmptyDir()
     try {
-      // chkit-py runs these plugins only through `chkit plugin <name>`.
-      for (const command of ['ingest', 'backfill', 'tinybird']) {
+      // chkit-py runs these plugins only through `chkit plugin <name>`, and
+      // the ObsessionDB plugin has no commands.
+      for (const command of ['ingest', 'backfill', 'tinybird', 'obsessiondb']) {
         const result = run([command, '--json'])
         expect([command, result.exitCode, result.stderr.trim()]).toEqual([command, 1, `Unknown command: ${command}`])
         expect(JSON.parse(result.stdout)).toEqual({
@@ -197,13 +200,13 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
       // flags, as in chkit-py and as in an empty directory.
       const shared = ['--force-shared-engines', '--no-shared-engines']
       for (const [command, sections, flags] of [
-        ['status', 2, [...shared, '--service']],
-        ['generate', 2, [...shared, '--service']],
-        ['migrate', 2, [...shared, '--service']],
-        ['drift', 2, [...shared, '--service']],
-        ['check', 2, [...shared, '--service']],
+        ['status', 1, shared],
+        ['generate', 1, shared],
+        ['migrate', 1, shared],
+        ['drift', 1, shared],
+        ['check', 1, shared],
         ['snapshot', 1, shared],
-        ['pull', 1, ['--service']],
+        ['pull', 0, []],
         ['codegen', 0, []],
       ] as const) {
         for (const args of [[command, '--help-plugins'], [command, '--help-plugins', '--json']]) {
@@ -211,7 +214,7 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
           expect([args, help.exitCode, help.stderr]).toEqual([args, 0, ''])
           expect(help.stdout).toContain(`chkit ${command} `)
           const shownSections = help.stdout.split('\n').filter((line) => line === 'Plugin: obsessiondb').length
-          const shown = ['--force-shared-engines', '--no-shared-engines', '--service'].filter((flag) =>
+          const shown = shared.filter((flag) =>
             new RegExp(`^  ${flag}\\b`, 'm').test(help.stdout),
           )
           expect([args, shownSections, shown]).toEqual([args, sections, flags])
@@ -220,8 +223,8 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
       }
       // The ObsessionDB flags count as valid there too, as in chkit-py.
       for (const [args, message] of [
-        [['status', '--service', 'prod', 'foo'], 'Got unexpected extra argument(s) (foo)'],
-        [['status', '--service'], 'Missing value for --service'],
+        [['status', '--force-shared-engines', 'foo'], 'Got unexpected extra argument(s) (foo)'],
+        [['status', '--service', 'prod'], 'Unknown flag: --service'],
         [['generate', '--no-shared-engines', '--bogus'], 'Unknown flag: --bogus'],
       ] as const) {
         expect([args, ...usageResult(profile.run(args))]).toEqual([args, 1, '', message])
@@ -234,92 +237,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
     } finally {
       await rm(empty.dir, { recursive: true, force: true })
       await rm(profile.dir, { recursive: true, force: true })
-    }
-  }, 60_000)
-
-  test('obsessiondb reads its first argument as the command name, as in chkit-py (#771)', async () => {
-    const { dir, run } = await createEmptyDir()
-    try {
-      // As `chkit plugin obsessiondb ...`: only --json and --config are skipped.
-      for (const [args, token] of [
-        [['obsessiondb', '--bogus'], '--bogus'],
-        [['obsessiondb', '--bogus=1'], '--bogus=1'],
-        [['obsessiondb', '--bogus', 'login'], '--bogus'],
-        [['obsessiondb', '--service', 'prod'], '--service'],
-        [['obsessiondb', '--table', 'x'], '--table'],
-        [['obsessiondb', '--', '--bogus'], '--bogus'],
-        [['obsessiondb', 'nosuch'], 'nosuch'],
-      ] as const) {
-        const message = `Unknown obsessiondb command "${token}". Available: login, signup, logout, whoami, service.`
-        const text = run(args)
-        expect([args, text.exitCode, text.stderr.trim()]).toEqual([args, 1, message])
-        expect(text.stdout).toContain('chkit obsessiondb <command> [options]')
-        // After `--`, --json is an argument, not an option.
-        const jsonForms = [['obsessiondb', '--json', ...args.slice(1)], ...(args.includes('--') ? [] : [[...args, '--json']])]
-        for (const jsonArgs of jsonForms) {
-          const json = run(jsonArgs)
-          expect([jsonArgs, json.exitCode, json.stderr.trim()]).toEqual([jsonArgs, 1, message])
-          expect(JSON.parse(json.stdout)).toEqual({
-            command: 'obsessiondb',
-            schemaVersion: 1,
-            ok: false,
-            error: { code: 'unknown_subcommand', message },
-          })
-        }
-      }
-      // Guard: without a command name, obsessiondb prints its help.
-      for (const args of [['obsessiondb'], ['obsessiondb', '--json'], ['obsessiondb', '--help', '--bogus']]) {
-        const help = run(args)
-        expect([args, help.exitCode, help.stderr]).toEqual([args, 0, ''])
-        expect(help.stdout).toContain('chkit obsessiondb <command> [options]')
-      }
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-  }, 60_000)
-
-  test('obsessiondb in a user profile that lists no plugins reports the missing plugin, as in chkit-py (#776)', async () => {
-    const { dir, run } = await createEmptyDir({ profile: 'export default { schema: [], plugins: [] }\n' })
-    try {
-      const message = 'ObsessionDB plugin is not configured. Add it to config.plugins first.'
-      for (const args of [
-        ['obsessiondb'],
-        ['obsessiondb', 'login'],
-        ['obsessiondb', 'service', 'list'],
-        ['obsessiondb', '--bogus'],
-        ['obsessiondb', '--', 'x'],
-      ]) {
-        expect([args, ...usageResult(run(args))]).toEqual([args, 1, '', message])
-        const jsonArgs = [...args.slice(0, 1), '--json', ...args.slice(1)]
-        const json = run(jsonArgs)
-        expect([jsonArgs, json.exitCode, json.stderr.trim()]).toEqual([jsonArgs, 1, message])
-        expect(JSON.parse(json.stdout)).toEqual({
-          command: 'obsessiondb',
-          schemaVersion: 1,
-          ok: false,
-          error: { code: 'plugin_not_configured', message },
-        })
-      }
-      // Its help still prints, as `codegen --help` does without the codegen plugin.
-      for (const [args, usage] of [
-        [['obsessiondb', '--help'], 'chkit obsessiondb <command> [options]'],
-        [['obsessiondb', '--help', '--json'], 'chkit obsessiondb <command> [options]'],
-        [['obsessiondb', '-h'], 'chkit obsessiondb <command> [options]'],
-        [['obsessiondb', '--help-plugins'], 'chkit obsessiondb <command> [options]'],
-        [['obsessiondb', 'login', '--help'], 'chkit obsessiondb login [options]'],
-      ] as const) {
-        const help = run(args)
-        expect([args, help.exitCode, help.stderr]).toEqual([args, 0, ''])
-        expect(help.stdout).toContain(usage)
-      }
-      // Guard: `chkit plugin obsessiondb` keeps its own error.
-      expect(usageResult(run(['plugin', 'obsessiondb', 'login']))).toEqual([
-        1,
-        '',
-        'No plugins configured. Add entries to config.plugins first.',
-      ])
-    } finally {
-      await rm(dir, { recursive: true, force: true })
     }
   }, 60_000)
 
@@ -343,7 +260,7 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
         ['pull', '--dryrun'],
         ['codegen', '--bogus'],
         ['plugin', '--bogus'],
-        ['status', '--service', 'prod'],
+        ['status', '--force-shared-engines'],
         ['migrate', '--no-shared-engines'],
       ]) {
         const result = empty.run(args)

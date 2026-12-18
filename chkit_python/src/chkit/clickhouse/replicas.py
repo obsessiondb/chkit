@@ -156,7 +156,7 @@ def _error_code(error: BaseException) -> str | None:
 
 def _is_missing_cluster(error: BaseException) -> bool:
     """The cluster does not exist (CLUSTER_DOESNT_EXIST, or BAD_GET on older
-    servers). The ObsessionDB console API sends only the message."""
+    servers)."""
     if _error_code(error) in _MISSING_CLUSTER_CODES:
         return True
     return _MISSING_CLUSTER_MESSAGE.search(str(error)) is not None
