@@ -104,7 +104,9 @@ def evaluate_backfill_check(
                     " and a plan created by submit is not checked against the server it was"
                     " made for."
                 ),
-                severity="warn",
+                severity=(
+                    "error" if fail_check_on_required_pending_backfill else "warn"
+                ),
                 metadata={"unconfirmedCount": len(unconfirmed_plan_ids)},
             )
         )

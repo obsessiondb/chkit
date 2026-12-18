@@ -93,7 +93,7 @@ describe('@chkit/plugin-backfill plugin surface', () => {
     )
   })
 
-  test('the check report prints the text of the unconfirmed submission warning under the status line', () => {
+  test('the check report prints the text of the unconfirmed submission finding under the status line', () => {
     const report = createBackfillPlugin().hooks?.onCheckReport
     const lines = (result: Parameters<NonNullable<typeof report>>[0]['result']): string[] => {
       const printed: string[] = []

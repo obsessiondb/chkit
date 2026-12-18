@@ -158,7 +158,7 @@ A config without a `clickhouse` block, in the project or in the [user profile](/
 
 ### Submitted backfill jobs
 
-`--local` on a backfill command is accepted for one more release and prints a deprecation line: backfills always run locally. A plan that was submitted as a managed job keeps its marker in the backfill state directory, and [`chkit check`](/plugins/backfill/#target-safety-and-ci) reports it as the warning `backfill_submitted_unverified` until the marker is completed or the plan is run locally.
+`--local` on a backfill command is accepted for one more release and prints a deprecation line: backfills always run locally. A plan that was submitted as a managed job keeps its marker in the backfill state directory, and [`chkit check`](/plugins/backfill/#target-safety-and-ci) fails on it with `backfill_submitted_unverified` until the marker is set to completed or the plan is run locally.
 
 ## Next
 

@@ -43,7 +43,7 @@ def test_fails_on_a_saved_plan_with_no_local_run(tmp_path: Path) -> None:
     }
 
 
-def test_warns_about_a_plan_submitted_to_the_console_and_never_confirmed_without_failing(
+def test_fails_on_a_plan_submitted_to_the_console_and_never_confirmed_unless_the_policy_is_relaxed(
     tmp_path: Path,
 ) -> None:
     config, config_path, state_dir = _setup_plan(tmp_path)
@@ -60,7 +60,7 @@ def test_warns_about_a_plan_submitted_to_the_console_and_never_confirmed_without
         fail_check_on_required_pending_backfill=False,
     )
 
-    assert strict.ok is True
+    assert strict.ok is False
     assert strict.findings == [
         ChxCheckFinding(
             code="backfill_submitted_unverified",
@@ -76,7 +76,7 @@ def test_warns_about_a_plan_submitted_to_the_console_and_never_confirmed_without
                 "skips the keys already copied), and a plan created by submit is not checked "
                 "against the server it was made for."
             ),
-            severity="warn",
+            severity="error",
             metadata={"unconfirmedCount": 1},
         )
     ]
@@ -156,7 +156,7 @@ def test_still_fails_on_an_unsubmitted_plan_next_to_a_submitted_one(
     assert result.ok is False
     assert [(f.code, f.severity) for f in result.findings] == [
         ("backfill_required_pending", "error"),
-        ("backfill_submitted_unverified", "warn"),
+        ("backfill_submitted_unverified", "error"),
     ]
     assert result.metadata is not None
     assert result.metadata["requiredCount"] == 1
@@ -213,7 +213,7 @@ def test_reads_the_marker_from_a_custom_state_dir(tmp_path: Path) -> None:
         fail_check_on_required_pending_backfill=True,
     )
 
-    assert result.ok is True
+    assert result.ok is False
     assert result.metadata is not None
     assert result.metadata["submittedCount"] == 1
     [finding] = result.findings

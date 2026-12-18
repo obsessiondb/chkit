@@ -89,7 +89,7 @@ export async function evaluateBackfillCheck(input: {
         "rows the job already wrote can be written again unless the table's deduplication drops them " +
         '(a cutover copy skips the keys already copied), ' +
         'and a plan created by submit is not checked against the server it was made for.',
-      severity: 'warn',
+      severity: input.failCheckOnRequiredPendingBackfill ? 'error' : 'warn',
       metadata: {
         unconfirmedCount: unconfirmedPlanIds.length,
       },

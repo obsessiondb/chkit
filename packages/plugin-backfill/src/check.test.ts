@@ -22,14 +22,14 @@ describe('evaluateBackfillCheck', () => {
     expect(result.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 0, submittedCount: 0, unconfirmedPlanIds: [] })
   })
 
-  test('warns about a plan submitted to the console and never confirmed, without failing', async () => {
+  test('fails on a plan submitted to the console and never confirmed, unless the policy is relaxed', async () => {
     const { configPath, stateDir } = await setupPlan()
     await writeSubmission(stateDir)
 
     const strict = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
     const relaxed = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: false })
 
-    expect(strict.ok).toBe(true)
+    expect(strict.ok).toBe(false)
     expect(strict.findings).toEqual([
       {
         code: 'backfill_submitted_unverified',
@@ -41,7 +41,7 @@ describe('evaluateBackfillCheck', () => {
           "rows the job already wrote can be written again unless the table's deduplication drops them " +
           '(a cutover copy skips the keys already copied), ' +
           'and a plan created by submit is not checked against the server it was made for.',
-        severity: 'warn',
+        severity: 'error',
         metadata: { unconfirmedCount: 1 },
       },
     ])
@@ -91,7 +91,7 @@ describe('evaluateBackfillCheck', () => {
     expect(result.ok).toBe(false)
     expect(result.findings.map((finding) => [finding.code, finding.severity])).toEqual([
       ['backfill_required_pending', 'error'],
-      ['backfill_submitted_unverified', 'warn'],
+      ['backfill_submitted_unverified', 'error'],
     ])
     expect(result.metadata).toMatchObject({ requiredCount: 1, submittedCount: 1, unconfirmedPlanIds: [PLAN_ID] })
   })

@@ -560,7 +560,7 @@ def test_every_command_accepts_the_deprecated_local_and_prints_the_deprecation_w
     ]
 
 
-def test_the_check_report_prints_the_unconfirmed_submission_warning_under_the_status_line() -> None:
+def test_the_check_report_prints_the_unconfirmed_submission_finding_under_the_status_line() -> None:
     hooks: Any = backfill().hooks
     unverified = ChxCheckFinding(
         code="backfill_submitted_unverified", message="Marker text.", severity="warn"
