@@ -13,7 +13,7 @@ import {
 } from './model.js'
 import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL } from './sql.js'
 import { splitTopLevelComma } from './key-clause.js'
-import { identifierName, isTrivia, sqlTokens, type SQLToken, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, sqlTokens, type SQLToken, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
 import {
   DEFAULT_INDEX_GRANULARITY,
   declaredReadonlySettings,
@@ -988,9 +988,8 @@ function copiedColumns(oldDef: TableDefinition, newDef: TableDefinition, problem
  * Whether a column type is `Nullable(T)` or `LowCardinality(Nullable(T))`.
  * ClickHouse skips comments and Unicode whitespace, and reads type names quoted
  * in backticks, double quotes or `“…”`, so a type with a comment before
- * `Nullable` or `` `Nullable`(UInt64) `` is Nullable too (#699). The shared
- * lexer reads `“` and `”` as punctuation, so they are handled here. Type names
- * are case-sensitive.
+ * `Nullable` or `` `Nullable`(UInt64) `` is Nullable too (#699). Type names are
+ * case-sensitive.
  */
 function isNullableType(type: string): boolean {
   const tokens = typeTokens(type)
@@ -1048,10 +1047,6 @@ function typeTokens(type: string): SQLToken[] {
 function typeNameAt(tokens: SQLToken[], index: number): [string | undefined, number] {
   const token = tokens[index]
   if (token === undefined) return [undefined, index]
-  if (token.text === '\u201c' && tokens[index + 2]?.text === '\u201d') {
-    const inner = tokens[index + 1]
-    return [inner?.kind === 'identifier' ? inner.text : undefined, index + 3]
-  }
   return [identifierName(token), index + 1]
 }
 
@@ -1198,31 +1193,20 @@ function canonicalTable(def: TableDefinition, indexGranularity: number): TableDe
 
 /**
  * A type with its “names” in backticks and its ‘strings’ in single quotes, the
- * quotes chkit's SQL readers and the migration splitter know. ClickHouse reads
- * a curly-quoted text verbatim, without escapes, up to the first closing quote.
+ * quotes all of chkit's SQL readers and the migration splitter know.
  */
 function withPlainQuotes(type: string): string {
   let out = ''
-  let rest = type
-  for (;;) {
-    const open = firstCurlyQuote(rest)
-    const close = open ? rest.indexOf(open.text === '“' ? '”' : '’', open.end) : -1
-    if (!open || close === -1) return out + rest
-    const text = rest.slice(open.end, close)
-    out += rest.slice(0, open.start)
-    // A space keeps two quoted parts apart: `x``UInt8` would read as one name.
-    if (out.endsWith('`')) out += ' '
-    out += open.text === '“' ? quoteColumn(text) : stringLiteral(text)
-    rest = rest.slice(close + 1)
-    if (rest.startsWith('`')) out += ' '
+  for (const token of sqlTokens(type)) {
+    const quote = token.terminated ? token.text[0] : undefined
+    let text = token.text
+    if (quote === '“') text = quoteColumn(identifierName(token) ?? '')
+    else if (quote === '‘') text = stringLiteral(stringLiteralValue(token) ?? '')
+    // A space keeps two quoted names apart: `x``UInt8` would read as one.
+    if (out.endsWith('`') && text.startsWith('`')) out += ' '
+    out += text
   }
-}
-
-function firstCurlyQuote(sql: string): SQLToken | undefined {
-  for (const token of sqlTokens(sql)) {
-    if (token.text === '“' || token.text === '‘') return token
-  }
-  return undefined
+  return out
 }
 
 function withoutRename(def: TableDefinition): TableDefinition {

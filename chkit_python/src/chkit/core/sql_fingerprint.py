@@ -69,10 +69,14 @@ def _inline_data_start(tokens: Sequence[SQLToken]) -> int | None:
         if word in _ROWS_START:
             return None
         previous = tokens[index - 1].text.upper() if index > 0 else None
+        # ``TABLE`` is the keyword only right after ``INTO``; elsewhere it is a name (``db.table``).
+        is_table_name = previous == "INTO" or (
+            previous == "TABLE" and tokens[index - 2].text.upper() == "INTO"
+        )
         name = tokens[index + 1] if index + 1 < len(tokens) else None
         if (
             word == "FORMAT"
-            and previous not in ("INTO", "TABLE")
+            and not is_table_name
             and name is not None
             and name.kind == "identifier"
         ):

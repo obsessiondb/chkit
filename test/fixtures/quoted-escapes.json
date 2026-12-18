@@ -46,6 +46,12 @@
     { "sql": "'it''s'", "value": "it's" },
     { "sql": "'a\\'b'", "value": "a'b" },
     { "sql": "'a\\\\b'", "value": "a\\b" },
-    { "sql": "'a\\nb'", "value": "a\nb" }
+    { "sql": "'a\\nb'", "value": "a\nb" },
+    { "sql": "‘a  b’", "value": "a  b" },
+    { "sql": "‘’", "value": "" },
+    { "sql": "‘a\\x41\\’", "value": "a\\x41\\" },
+    { "sql": "‘it's, it''s -- ‘x”’", "value": "it's, it''s -- ‘x”" },
+    { "sql": "“a  b”", "value": "a  b" },
+    { "sql": "“a\\x41`b\\”", "value": "a\\x41`b\\" }
   ]
 }

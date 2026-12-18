@@ -51,8 +51,11 @@ function inlineDataStart(tokens: readonly SQLToken[]): number | undefined {
     const word = token.text.toUpperCase()
     if (ROWS_START.has(word)) return undefined
     const previous = tokens[index - 1]?.text.toUpperCase()
+    // `TABLE` is the keyword only right after `INTO`; elsewhere it is a name (`db.table`).
+    const isTableName =
+      previous === 'INTO' || (previous === 'TABLE' && tokens[index - 2]?.text.toUpperCase() === 'INTO')
     const name = tokens[index + 1]
-    if (word === 'FORMAT' && previous !== 'INTO' && previous !== 'TABLE' && name?.kind === 'identifier') {
+    if (word === 'FORMAT' && !isTableName && name?.kind === 'identifier') {
       return name.end
     }
   }

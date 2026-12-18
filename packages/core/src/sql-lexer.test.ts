@@ -235,6 +235,20 @@ describe('tokenizeSQL', () => {
     }
   })
 
+  // Checked on ClickHouse 24.9 and 26.3 (#937).
+  test('reads Unicode quotes up to the first closing one, without escapes', () => {
+    expect(kinds("‘it's \\’x“a”“b”")).toEqual([
+      ['string', "‘it's \\’"],
+      ['identifier', 'x'],
+      ['quoted_identifier', '“a”'],
+      ['quoted_identifier', '“b”'],
+    ])
+    expect(kinds('‘a’’')).toEqual([['string', '‘a’'], ['punctuation', '’']])
+    for (const [sql, kind] of [['‘a” -- b\n', 'string'], ['“a’ /* b', 'quoted_identifier']] as const) {
+      expect(tokenizeSQL(sql)).toEqual([{ kind, text: sql, start: 0, end: sql.length, terminated: false }])
+    }
+  })
+
   test('isTrivia covers whitespace and every comment kind', () => {
     const significant = tokenizeSQL(' --a\n/*b*/x // c\ny # d').filter((t) => !isTrivia(t))
     expect(significant.map((t) => t.text)).toEqual(['x', 'y'])

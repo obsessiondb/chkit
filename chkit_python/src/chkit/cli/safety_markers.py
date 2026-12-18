@@ -407,18 +407,10 @@ def _describe_destructive_operation(
     )
 
 
-# ClickHouse also quotes with U+2018/U+2019 (a string) and U+201C/U+201D (a
-# name), which the lexer does not know: it can read an ASCII quote or comment
-# opener inside one as live and so hide real SQL. Where one of these characters
-# appears outside an ASCII string, the raw text is matched too.
-_UNICODE_QUOTE = re.compile("[\u2018\u2019\u201c\u201d]")
-
-
 def _classify_destructive_statement(statement: str) -> str | None:
     code = _code_text(statement)
-    texts = [code, statement] if _UNICODE_QUOTE.search(code) else [code]
     for type_, pattern in _DESTRUCTIVE_SQL_RULES:
-        if any(pattern.search(text) for text in texts):
+        if pattern.search(code):
             return type_
     return None
 
@@ -520,8 +512,8 @@ def _describes_statement(
     paired with the next statement. ``type_`` is what the SQL itself does;
     where the scan finds nothing destructive, the marker stands, so a danger
     marker still blocks. A marker names one object, so it does not describe a
-    statement that names several, or whose quotes the lexer cannot read, nor
-    does one with a mistyped risk describe any (#929).
+    statement that names several, nor does one with a mistyped risk describe
+    any (#929).
     """
     if type_ is None:
         return True
@@ -531,8 +523,7 @@ def _describes_statement(
         return False
     if marker.risk not in _PLANNER_RISKS:
         return False
-    code = _code_text(statement)
-    if _SEVERAL_OBJECTS.search(code) or _UNICODE_QUOTE.search(code):
+    if _SEVERAL_OBJECTS.search(_code_text(statement)):
         return False
     tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
     key = marker.key[marker.key.find(":") + 1 :]

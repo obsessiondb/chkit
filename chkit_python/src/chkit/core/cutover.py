@@ -65,6 +65,7 @@ from chkit.core.sql_lexer import (
     is_trivia,
     iter_sql_tokens,
     js_trim,
+    string_literal_value,
     tokenize_sql,
 )
 from chkit.core.table_settings import (
@@ -1423,8 +1424,7 @@ def _is_nullable_type(type_: str) -> bool:
 
     ClickHouse skips comments and Unicode whitespace, and reads type names quoted in
     backticks, double quotes or ``“…”``, so a type with a comment before ``Nullable``
-    or ```Nullable`(UInt64)`` is Nullable too (#699). The shared lexer reads ``“`` and
-    ``”`` as punctuation, so they are handled here. Type names are case-sensitive.
+    or ```Nullable`(UInt64)`` is Nullable too (#699). Type names are case-sensitive.
     """
     tokens = _type_tokens(type_)
 
@@ -1503,12 +1503,7 @@ def _type_tokens(type_: str) -> list[SQLToken]:
 def _type_name_at(tokens: list[SQLToken], index: int) -> tuple[str | None, int]:
     if index >= len(tokens):
         return None, index
-    token = tokens[index]
-    closed = index + 2 < len(tokens) and tokens[index + 2].text == "\u201d"
-    if token.text == "\u201c" and closed:
-        inner = tokens[index + 1]
-        return (inner.text if inner.kind == "identifier" else None), index + 3
-    return identifier_name(token), index + 1
+    return identifier_name(tokens[index]), index + 1
 
 
 def _is_stored(column: ColumnDefinition) -> bool:
@@ -1816,30 +1811,21 @@ def _canonical_table(definition: TableDefinition, index_granularity: int) -> Tab
 
 def _with_plain_quotes(type_: str) -> str:
     """A type with its “names” in backticks and its \u2018strings\u2019 in single
-    quotes, the quotes chkit's SQL readers and the migration splitter know.
-
-    ClickHouse reads a curly-quoted text verbatim, without escapes, up to the
-    first closing quote.
+    quotes, the quotes all of chkit's SQL readers and the migration splitter know.
     """
     out = ""
-    rest = type_
-    while True:
-        opening = next((t for t in iter_sql_tokens(rest) if t.text in ("“", "\u2018")), None)
-        if opening is None:
-            return out + rest
-        is_name = opening.text == "“"
-        close = rest.find("”" if is_name else "\u2019", opening.end)
-        if close == -1:
-            return out + rest
-        text = rest[opening.end : close]
-        out += rest[: opening.start]
-        # A space keeps two quoted parts apart: `x``UInt8` would read as one name.
-        if out.endswith("`"):
+    for token in iter_sql_tokens(type_):
+        quote = token.text[0] if token.terminated else None
+        text = token.text
+        if quote == "“":
+            text = quote_identifier(identifier_name(token) or "")
+        elif quote == "\u2018":
+            text = _string_literal(string_literal_value(token) or "")
+        # A space keeps two quoted names apart: `x``UInt8` would read as one.
+        if out.endswith("`") and text.startswith("`"):
             out += " "
-        out += quote_identifier(text) if is_name else _string_literal(text)
-        rest = rest[close + 1 :]
-        if rest.startswith("`"):
-            out += " "
+        out += text
+    return out
 
 
 def _without_rename(definition: TableDefinition) -> TableDefinition:

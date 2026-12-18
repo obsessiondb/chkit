@@ -117,6 +117,9 @@ def _name_fingerprint(token: SQLToken, *, qualified: bool) -> str | None:
         return None
     quote = token.text[0]
     body = token.text[1:-1]
+    # ClickHouse reads a “…” name as written, without escapes.
+    if quote == "“":
+        return "`" + string_literal(re.sub(r"['\\]", r"\\\g<0>", body))
     # As a string literal body: the doubled quote becomes an escaped one, and a
     # bare `'` is escaped so it is never read as half of a doubled `''`.
     literal: list[str] = []

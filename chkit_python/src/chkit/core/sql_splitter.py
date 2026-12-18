@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from chkit.core.sql_lexer import (
     JS_WHITESPACE,
+    WHITESPACE,
     SQLToken,
     is_trivia,
     iter_sql_tokens,
@@ -44,8 +45,9 @@ def extract_executable_statements(text: str) -> list[str]:
 
     ``--`` inside a string, a quoted identifier, a block comment, a heredoc or
     a ``//``, ``# `` or ``#!`` comment is text and stays. A statement made only
-    of comments is not executable: ClickHouse rejects it as "Empty query" (for
-    example a block comment after the last statement), so it is dropped.
+    of comments or spaces is not executable: ClickHouse rejects it as "Empty
+    query" (for example a block comment after the last statement), so it is
+    dropped.
     """
     return [piece.text for piece in _extract(text, line_comments=True).statements]
 
@@ -209,7 +211,8 @@ def _extract(text: str, *, line_comments: bool) -> _Extracted:
     # in two; keeping the comment-only piece made ClickHouse reject the file
     # instead of running the commented-out text after the ``;``.
     if not line_comments and any(
-        _is_line_comment_with_semicolon(token) for token in tokenize_sql(stripped_text)
+        _is_line_comment_with_semicolon(token)
+        for token in iter_sql_tokens(stripped_text, unicode_quotes=False)
     ):
         return _Extracted(statements, comments, stripped_text)
     return _Extracted(executable, comments, stripped_text)
@@ -248,7 +251,7 @@ def _lexed_end_at(text: str) -> Callable[[int], int | None]:
     lexed once, only as far as an offset the scanner asks about, and only when
     a token there could end elsewhere than the scanner reads it.
     """
-    tokens = iter_sql_tokens(text)
+    tokens = iter_sql_tokens(text, unicode_quotes=False)
     ends: dict[int, int] = {}
     lexed_to = 0
 
@@ -335,8 +338,9 @@ def _has_executable_content(statement: str) -> bool:
     ``# ``, ``#!`` and nested ``/* */``. An unterminated comment counts as
     content, so ClickHouse reports it.
     """
-    # Only a statement that starts like a comment can be made only of comments.
-    if not statement.startswith(("-", "/", "#")):
+    # Only a statement that starts like a comment, or with a space js_trim()
+    # keeps, can be made only of comments and whitespace.
+    if not statement.startswith(("-", "/", "#", *WHITESPACE)):
         return True
     # The splitter appended the `;`; a trailing line comment would swallow it.
     body = statement[:-1] if statement.endswith(";") else statement
