@@ -302,17 +302,10 @@ const DESTRUCTIVE_SQL_RULES: Array<{ type: string; re: RegExp }> = [
   { type: 'detach', re: /\bDETACH\s+(?:TABLE|VIEW|DICTIONARY|DATABASE|PARTITION|PART)\b/i },
 ]
 
-// ClickHouse also quotes with U+2018/U+2019 (a string) and U+201C/U+201D (a
-// name), which the lexer does not know: it can read an ASCII quote or comment
-// opener inside one as live and so hide real SQL. Where one of these characters
-// appears outside an ASCII string, the raw text is matched too.
-const UNICODE_QUOTE = /[\u2018\u2019\u201C\u201D]/
-
 function classifyDestructiveStatement(statement: string): string | null {
   const code = codeText(statement)
-  const texts = UNICODE_QUOTE.test(code) ? [code, statement] : [code]
   for (const rule of DESTRUCTIVE_SQL_RULES) {
-    if (texts.some((text) => rule.re.test(text))) return rule.type
+    if (rule.re.test(code)) return rule.type
   }
   return null
 }
@@ -394,16 +387,14 @@ const SEVERAL_OBJECTS = /,|\bPARALLEL\s+WITH\b/i
 // next statement. `type` is what the SQL itself does; where the scan finds
 // nothing destructive, the marker stands, so a danger marker still blocks.
 // A marker names one object, so it does not describe a statement that names
-// several, or whose quotes the lexer cannot read, nor does one with a mistyped
-// risk describe any (#929).
+// several, nor does one with a mistyped risk describe any (#929).
 function describesStatement(marker: MigrationOperationSummary, type: string | null, statement: string): boolean {
   if (type === null) return true
   // The planner drops a materialized view with DROP TABLE; DROP VIEW does it too.
   const dropsView = marker.type === 'drop_materialized_view' && (type === 'drop_table' || type === 'drop_view')
   if (marker.type !== type && !dropsView) return false
   if (!PLANNER_RISKS.has(marker.risk)) return false
-  const code = codeText(statement)
-  if (SEVERAL_OBJECTS.test(code) || UNICODE_QUOTE.test(code)) return false
+  if (SEVERAL_OBJECTS.test(codeText(statement))) return false
   const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
   const key = marker.key.slice(marker.key.indexOf(':') + 1)
   const object = objectName(tokens, true)

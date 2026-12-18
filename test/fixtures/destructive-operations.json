@@ -338,6 +338,18 @@
       ]
     },
     {
+      "name": "caution marker on a DROP of a table with a dot in its name in curly quotes",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE “default.mv”;",
+      "operations": [
+        { "type": "drop_table", "key": "`default.mv`", "summary": "unmarked destructive SQL: DROP TABLE “default.mv”;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "generated materialized view drop with its database and name in curly quotes",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE “default”.“mv”;",
+      "operations": []
+    },
+    {
       "name": "danger marker on a DROP of a table with a dot in its name",
       "sql": "-- operation: drop_table key=table:default.t risk=danger\nDROP TABLE IF EXISTS `default.t`;",
       "operations": [

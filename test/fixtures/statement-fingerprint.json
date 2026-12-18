@@ -36,7 +36,7 @@
       "fingerprint": "v1:babc25e726eec99b69b6eba62067bcc391a70773cf1dbde8681f2bab0cfbe023"
     },
     {
-      "name": "a qualified table named format",
+      "name": "a qualified table named format keeps the fingerprint earlier releases gave it",
       "sql": "INSERT INTO db.format SELECT 1;",
       "fingerprint": "v1:72b1ac7d2eb7f7a644615df56a8932eb0046801615cb1fef77a18af887699470"
     }
