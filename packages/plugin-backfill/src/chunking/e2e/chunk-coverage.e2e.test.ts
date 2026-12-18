@@ -93,7 +93,7 @@ afterAll(async () => {
   for (const table of tables) await executor.command(`DROP TABLE IF EXISTS ${db}.${table}`)
   await plannerExecutor?.close()
   await executor?.close()
-})
+}, 60_000)
 
 async function countRows(sql: string): Promise<number> {
   const [row] = await plannerExecutor.query<{ cnt: string }>(`${sql} SETTINGS select_sequential_consistency = 1, enable_parallel_replicas = 0`)

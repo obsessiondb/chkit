@@ -103,13 +103,13 @@ describe('identifier quoting round-trips through live ClickHouse', () => {
       format: 'JSONEachRow',
     })
     replicas = (await rs.json<{ n: number }>())[0]?.n ?? 0
-  })
+  }, 60_000)
 
   afterAll(async () => {
     const [drop] = planDiff([def], []).operations
     if (drop) await exec(drop.sql.replace(/;$/, ''))
     await client.close()
-  })
+  }, 60_000)
 
   test('CREATE TABLE preserves table and column names verbatim', async () => {
     await exec(toCreateSQL(def).replace(/;$/, ''))

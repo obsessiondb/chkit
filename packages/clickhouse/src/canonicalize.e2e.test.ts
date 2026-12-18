@@ -106,7 +106,7 @@ test('invalid UTF-8 in a SQL UDF definition cannot match a replacement-character
     await executor.command(`DROP FUNCTION IF EXISTS ${name}`)
     await executor.close()
   }
-})
+}, 60_000)
 
 test('shared tuple UDF queries retain literal inputs and compare independently of pair order', async () => {
   const executor = createLiveExecutor(getLiveEnv())
@@ -127,4 +127,4 @@ test('shared tuple UDF queries retain literal inputs and compare independently o
     await executor.command(`DROP FUNCTION IF EXISTS ${name}`)
     await executor.close()
   }
-})
+}, 60_000)
