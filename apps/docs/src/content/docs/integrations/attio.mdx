@@ -126,7 +126,7 @@ export const attioConfig: AttioConfig = {
 | `notesPageSize` | Positive integer up to `50`, default `50`, for notes |
 | `apiToken` | Attio access token, default `ATTIO_API_TOKEN` |
 
-Each reader validates the reader settings (all except `database` and `tablePrefix`) with zod when its stream runs. Invalid settings or a missing token fail that stream before any request. Schema imports, `chkit check`, `generate`, `migrate`, and `chkit sync list` do not validate them.
+The shared client validates the reader settings (all except `database` and `tablePrefix`) with Zod when the first stream runs. Invalid settings or a missing token fail that stream before any request. Schema imports, `chkit check`, `generate`, `migrate`, and `chkit sync list` do not validate them.
 
 Add `deals` or a custom slug to `objects` to collect that type, and add list slugs or IDs to `lists` to collect their entries. Empty arrays disable the corresponding child streams. The objects and lists catalog streams retain all accessible metadata independently of these selections. An unknown or inaccessible configured slug or ID fails its stream visibly. Notes, tasks, and members remain workspace-wide; their readers need separate changes to narrow their coverage.
 
@@ -182,7 +182,7 @@ Every API path in the resource table is relative to `https://api.attio.com/v2`. 
 | `tasks` | `limit` and `offset` query parameters; `sort=created_at:asc`; no completion filter |
 | `members` | Single collection request |
 
-Paginated reads use the Sync plugin's `paginate()` helper: they start at offset zero, advance by the number of returned entities, and stop when a page is shorter than the requested limit. Each reader resolves only its configured object/list, so running People records does not depend on the objects catalog having run first. The pipeline's stream array does not establish dependencies.
+Paginated reads use `Sync.forEachPage`. They start at offset zero, advance by the number of returned entities, and stop when a page is shorter than the requested limit. Each reader resolves only its configured object/list, so running People records does not depend on the objects catalog having run first. The pipeline's stream array does not establish dependencies.
 
 ## How the sync works
 

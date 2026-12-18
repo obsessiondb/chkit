@@ -1,5 +1,7 @@
 # GitHub raw ingestion
 
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.22`, `@chkit/plugin-sync@^0.2.0-beta.22` and `effect@^4.2.1`.
+
 This editable integration syncs eight GitHub resource collections into separate raw ClickHouse tables. One installation pipeline groups the streams; each resource owns its selection and journal progress.
 
 ## First run
@@ -60,7 +62,7 @@ Issues use `since`, update-time ordering, and a fixed local upper cutoff. Issue 
 
 The initial timestamp window starts at `2008-01-01`; later windows replay five minutes before the committed watermark. GitHub has no server-side upper timestamp filter for these REST reads, so each timestamp reader discards observations newer than the fixed execution cutoff. A stream advances its watermark only after its complete window and destination writes succeed, including empty windows. Failed or interrupted windows replay from their lower bound.
 
-Pull-request metadata, reviews, PR commits, and stargazers use the library's `fullSync()` strategy. Every run reads that selected resource again; the journal records successful completion, including empty reads. Interrupted reads start the selected collection from its beginning. There are no saved mutable page offsets or per-parent scan ledgers. REST `Link` URLs and GraphQL cursors are request continuations within the read; `paginate()` owns retryable requests and rejects cycles.
+Pull-request metadata, reviews, PR commits, and stargazers use the library's `fullSync()` strategy. Every run reads that selected resource again; the journal records successful completion, including empty reads. Interrupted reads start the selected collection from its beginning. There are no saved mutable page offsets or per-parent scan ledgers. REST `Link` URLs and GraphQL cursors are request continuations within the read. `Sync.requestEffect` handles retries and `Sync.forEachPage` rejects cycles.
 
 Deleted records, removed stars, and commits no longer present after force-pushes remain stored. Pagination over live results is not a source snapshot; periodic historical replay refreshes older timestamp-selected observations and changes beyond overlap:
 

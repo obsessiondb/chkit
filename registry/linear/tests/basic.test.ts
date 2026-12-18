@@ -7,7 +7,7 @@ import { linearConfig, type LinearConfig } from '../config.js'
 
 const fixtureConfig = { ...linearConfig, apiKey: 'fixture' }
 const cutoff = new Date('2026-01-02T00:00:00Z')
-const readerImplementations = [['generator', createLinearPipeline], ['Effect', createLinearEffectPipeline]] as const
+const readerImplementations = [['defaultFactory', createLinearPipeline], ['asyncFactory', createLinearEffectPipeline]] as const
 const oneRetry = { retries: 1, minTimeout: 0, maxTimeout: 0 }
 const updatedAt = '2026-01-01T12:00:00Z'
 const resources = ['issues', 'comments', 'projects', 'project_updates', 'cycles', 'users', 'teams', 'issue_relations', 'issue_history']
@@ -154,6 +154,18 @@ test.each(readerImplementations)('issue labels are complete string arrays across
   expect((await journal.readCheckpoint('linear.issues')).envelope?.state).toEqual({ watermark: cutoff.toISOString() })
 })
 
+test('the default Linear reader emits one completed issue per chunk even on a multi-issue page', async () => {
+  const selected = selectStreams([fixturePipeline()], ['resource:issues']).map((entry) => ({
+    ...entry, stream: { ...entry.stream, budget: { maxChunks: 1 } },
+  }))
+  const journal = createMemoryJournal(), destination = createMemoryDestination()
+  const env = linearEnv(() => response('issues', [issue, { ...issue, id: 'issue-b' }]))
+  const result = await runIngestion({ selected, backfill: undefined }, { ...env, journal, destination, now: () => cutoff })
+  expect(result.streams[0]?.outcome).toBe('budget_exhausted')
+  expect(destination.tables.get('default.linear_issues_raw')?.map((row) => row.raw)).toEqual([expectedRows.issues])
+  expect((await journal.readCheckpoint('linear.issues')).envelope).toBeUndefined()
+})
+
 test.each(readerImplementations)('a labels page failure leaves the issue window uncommitted and replays from its first page (%s)', async (_implementation, createPipeline) => {
   let fail = true
   const starts: unknown[] = []
@@ -217,8 +229,8 @@ test.each(readerImplementations)('rejected comment writes preserve their prior w
   expect((await journal.readCheckpoint('linear.comments')).envelope?.state).toEqual({ watermark: now().toISOString() })
 })
 
-test('switching readers preserves the committed window and reuses the token after a lost receipt', async () => {
-  const generator = fixturePipeline()
+test('switching Linear factories preserves the committed window and reuses the token after a lost receipt', async () => {
+  const defaultFactory = fixturePipeline()
   const native = await createLinearEffectPipeline(fixtureConfig)
   const journal = createMemoryJournal()
   const destination = createMemoryDestination()
@@ -228,7 +240,7 @@ test('switching readers preserves the committed window and reuses the token afte
     lowerBounds.push(body.variables.from)
     return response('comments', [body.variables.from === '1970-01-01T00:00:00.000Z' ? comment : next])
   })
-  expect((await runIngestion(request(generator, 'comments'), { ...env, journal, destination, now: () => cutoff })).ok).toBe(true)
+  expect((await runIngestion(request(defaultFactory, 'comments'), { ...env, journal, destination, now: () => cutoff })).ok).toBe(true)
   const before = (await journal.readCheckpoint('linear.comments')).envelope
   const now = () => new Date('2026-01-03')
   const tokens: string[] = []
@@ -241,7 +253,7 @@ test('switching readers preserves the committed window and reuses the token afte
   })
   expect(failed.ok).toBe(false)
   expect((await journal.readCheckpoint('linear.comments')).envelope).toEqual(before)
-  expect((await runIngestion(request(generator, 'comments'), {
+  expect((await runIngestion(request(defaultFactory, 'comments'), {
     ...env, journal, now, destination: { async insert(input) {
       tokens.push(input.token)
       await destination.insert(input)
@@ -365,7 +377,7 @@ test('Linear binds custom date selection and isolates each installation and reso
     const authorization = new Headers(init?.headers).get('authorization')
     if (authorization === 'denied') return new Response('denied', { status: 403 })
     expect(authorization).toBe('bound-token')
-    const body: GraphqlRequest = JSON.parse(String(init?.body))
+    const body: GraphqlRequest = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))
     requests.push(body)
     return emptyResponse(body)
   } }
@@ -425,7 +437,9 @@ test.each(readerImplementations)('partial GraphQL data with errors cannot write 
     })
     const pipeline = await createPipeline(fixtureConfig)
     const journal = createMemoryJournal(), destination = createMemoryDestination()
-    expect((await runIngestion(request(pipeline, resource), { ...env, retry: oneRetry, journal, destination, now: () => cutoff })).ok).toBe(false)
+    const result = await runIngestion(request(pipeline, resource), { ...env, retry: oneRetry, journal, destination, now: () => cutoff })
+    expect(result.ok).toBe(false)
+    expect(JSON.stringify({ result, events: journal.events })).not.toContain('Some fields were denied')
     expect(attempts).toBe(1)
     expect(destination.tables.size).toBe(0)
     expect((await journal.readCheckpoint(`linear.${resource}`)).lastSuccessSeq).toBe(0)
@@ -484,7 +498,7 @@ test.each(readerImplementations)('a repeated initial label cursor cannot publish
   const result = await runIngestion(request(pipeline, 'issues'), { ...env, retry: oneRetry, journal, destination, now: () => cutoff })
 
   expect(result.ok).toBe(false)
-  expect(result.streams[0]?.error).toContain('repeated continuation')
+  expect(result.streams[0]?.error).toContain('repeated cursor')
   expect(afters).toEqual([cursor])
   expect(JSON.stringify({ result, events: journal.events })).not.toContain(cursor)
   expect(destination.tables.size).toBe(0)
@@ -609,7 +623,7 @@ test.each(readerImplementations)('Linear fails a malformed provider payload at o
   const journal = createMemoryJournal()
   const result = await runIngestion(request(await createPipeline(fixtureConfig), 'comments'), { ...malformed, retry, journal, destination: createMemoryDestination(), now: () => cutoff })
   expect(result.streams[0]?.outcome).toBe('failed')
-  expect(result.streams[0]?.error).toContain('Invalid input: expected array, received string')
+  expect(result.streams[0]?.error).toContain('Invalid Linear connection nodes or pageInfo.')
   expect(calls).toBe(1)
   expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled')).toHaveLength(0)
 
@@ -628,7 +642,7 @@ function fixturePipeline(config: LinearConfig = fixtureConfig): Pipeline {
 }
 
 function linearEnv(respond: Responder = fixtureResponse) {
-  return { fetch: async (_input: string | URL, init?: RequestInit) => respond(JSON.parse(String(init?.body))), retry: { retries: 0 } }
+  return { fetch: async (_input: string | URL, init?: RequestInit) => respond(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))), retry: { retries: 0 } }
 }
 
 function request(pipeline: Pipeline, resource?: string) {
