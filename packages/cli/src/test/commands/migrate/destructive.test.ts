@@ -97,13 +97,13 @@ describe('scanDestructive (#2)', () => {
         database, name, engine: 'MergeTree', primaryKey: [orderBy], orderBy: [orderBy],
         columns: ['id', 'user_id', ...extra].map((column) => ({ name: column, type: 'UInt64' })),
       })
-    const mirror = (as: string) => materializedView({ database, name: 'my mv', to: { database, name: 'kept' }, as })
+    const mirror = (as: string) => materializedView({ database, name: 'my mv.v1', to: { database, name: 'kept' }, as })
     const previousDefinitions = [
-      events('kept', 'id', ['old `col`']),
-      events('old-events', 'id'),
+      events('kept', 'id', ['old `col`', 'old.col']),
+      events('old-events.v1', 'id'),
       events('recreated', 'id'),
-      events('cut over', 'id'),
-      view({ database, name: 'old view', as: 'SELECT 1 AS id' }),
+      events('cut over.v1', 'id'),
+      view({ database: 'my.db', name: 'old view', as: 'SELECT 1 AS id' }),
       dictionary({
         database, name: 'old dict', attributes: [{ name: 'id', type: 'UInt64' }], primaryKey: ['id'],
         source: "CLICKHOUSE(TABLE 'kept')", layout: 'FLAT()', lifetime: '0',
@@ -113,14 +113,14 @@ describe('scanDestructive (#2)', () => {
     const definitions = [
       events('kept', 'id'),
       events('recreated', 'user_id'),
-      events('cut over', 'user_id'),
+      events('cut over.v1', 'user_id'),
       mirror('SELECT 3 AS id, 4 AS user_id'),
     ]
     const { plan } = applyCutovers({
       plan: planDiff(previousDefinitions, definitions),
       previousDefinitions,
       definitions,
-      cutovers: resolveCutoverFlags({ cutover: ['if.cut over=id'], copy: undefined, oldTable: 'drop', dropRetained: [] }),
+      cutovers: resolveCutoverFlags({ cutover: ['if.cut over.v1=id'], copy: undefined, oldTable: 'drop', dropRetained: [] }),
       cluster: undefined,
       stamp: '20261024120000',
     })
