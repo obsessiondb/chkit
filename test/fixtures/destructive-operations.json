@@ -329,6 +329,80 @@
       "operations": [
         { "type": "drop_table", "key": "default.a", "summary": "unmarked destructive SQL: DROP\u200bTABLE default.a;", "warningCode": "drop_table_data_loss" }
       ]
+    },
+    {
+      "name": "caution marker on a DROP of a table with a dot in its name",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:default.mv risk=caution\nDROP TABLE `default.mv`;",
+      "operations": [
+        { "type": "drop_table", "key": "`default.mv`", "summary": "unmarked destructive SQL: DROP TABLE `default.mv`;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "danger marker on a DROP of a table with a dot in its name",
+      "sql": "-- operation: drop_table key=table:default.t risk=danger\nDROP TABLE IF EXISTS `default.t`;",
+      "operations": [
+        { "type": "drop_table", "key": "`default.t`", "summary": "unmarked destructive SQL: DROP TABLE IF EXISTS `default.t`;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "caution marker on a DROP COLUMN of a table with a dot in its name",
+      "sql": "-- operation: alter_table_drop_column key=table:default.t:column:a risk=caution\nALTER TABLE `default.t` DROP COLUMN `a`;",
+      "operations": [
+        { "type": "alter_table_drop_column", "key": "`default.t`", "summary": "unmarked destructive SQL: ALTER TABLE `default.t` DROP COLUMN `a`;", "warningCode": "drop_column_irreversible" }
+      ]
+    },
+    {
+      "name": "caution marker of a table named undefined on a DROP COLUMN of a table with a dot in its name",
+      "sql": "-- operation: alter_table_drop_column key=table:undefined:column:a risk=caution\nALTER TABLE `default.t` DROP COLUMN `a`;",
+      "operations": [
+        { "type": "alter_table_drop_column", "key": "`default.t`", "summary": "unmarked destructive SQL: ALTER TABLE `default.t` DROP COLUMN `a`;", "warningCode": "drop_column_irreversible" }
+      ]
+    },
+    {
+      "name": "caution marker of a table named None on a DROP COLUMN of a table with a dot in its name",
+      "sql": "-- operation: alter_table_drop_column key=table:None:column:a risk=caution\nALTER TABLE `default.t` DROP COLUMN `a`;",
+      "operations": [
+        { "type": "alter_table_drop_column", "key": "`default.t`", "summary": "unmarked destructive SQL: ALTER TABLE `default.t` DROP COLUMN `a`;", "warningCode": "drop_column_irreversible" }
+      ]
+    },
+    {
+      "name": "DROPs joined by PARALLEL WITH of a table with a dot in its name and one in a database",
+      "sql": "DROP TABLE `default.mv` PARALLEL WITH DROP TABLE default.mv;",
+      "operations": [
+        { "type": "drop_table", "key": "`default.mv`, default.mv", "summary": "unmarked destructive SQL: DROP TABLE `default.mv` PARALLEL WITH DROP TABLE default.mv;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "caution marker of a database and table with backticks in their names on a DROP of a table with a dot in its name",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:`a.b` risk=caution\nDROP TABLE `a.b`;",
+      "operations": [
+        { "type": "drop_table", "key": "`a.b`", "summary": "unmarked destructive SQL: DROP TABLE `a.b`;", "warningCode": "drop_table_data_loss" }
+      ]
+    },
+    {
+      "name": "generated materialized view drop with a dot in the database name",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:a.b.c risk=caution\nDROP TABLE IF EXISTS `a.b`.c SYNC;",
+      "operations": []
+    },
+    {
+      "name": "generated materialized view drop with a dot in the table name",
+      "sql": "-- operation: drop_materialized_view key=materialized_view:a.b.c risk=caution\nDROP TABLE IF EXISTS a.`b.c` SYNC;",
+      "operations": []
+    },
+    {
+      "name": "caution marker on a DROP COLUMN that writes a dotted column in parts",
+      "sql": "-- operation: alter_table_drop_column key=table:default.t:column:n.a risk=caution\nALTER TABLE default.t DROP COLUMN `n`.`a`;",
+      "operations": []
+    },
+    {
+      "name": "caution marker on a DROP DATABASE with a dot in its name",
+      "sql": "-- operation: drop_database key=database:my.db risk=caution\nDROP DATABASE `my.db`;",
+      "operations": []
+    },
+    {
+      "name": "caution marker on a DROP of a table without its database",
+      "sql": "-- operation: drop_table key=table:t risk=caution\nDROP TABLE `t`;",
+      "operations": []
     }
   ]
 }

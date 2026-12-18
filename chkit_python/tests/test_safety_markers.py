@@ -362,15 +362,15 @@ def test_lists_exactly_the_danger_operations_of_a_generated_migration(tmp_path: 
 
     def mirror(as_: str) -> SchemaDefinition:
         return materialized_view(
-            database="if", name="my mv", to={"database": "if", "name": "kept"}, as_=as_
+            database="if", name="my mv.v1", to={"database": "if", "name": "kept"}, as_=as_
         )
 
     previous = [
-        events("kept", "id", "old `col`"),
-        events("old-events", "id"),
+        events("kept", "id", "old `col`", "old.col"),
+        events("old-events.v1", "id"),
         events("recreated", "id"),
-        events("cut over", "id"),
-        view(database="if", name="old view", as_="SELECT 1 AS id"),
+        events("cut over.v1", "id"),
+        view(database="my.db", name="old view", as_="SELECT 1 AS id"),
         dictionary(
             database="if",
             name="old dict",
@@ -385,14 +385,14 @@ def test_lists_exactly_the_danger_operations_of_a_generated_migration(tmp_path: 
     definitions = [
         events("kept", "id"),
         events("recreated", "user_id"),
-        events("cut over", "user_id"),
+        events("cut over.v1", "user_id"),
         mirror("SELECT 3 AS id, 4 AS user_id"),
     ]
     plan, _ = apply_cutovers(
         plan=plan_diff(previous, definitions),
         previous_definitions=previous,
         definitions=definitions,
-        cutovers=resolve_cutover_flags(cutover=["if.cut over=id"], copy=None, old_table="drop"),
+        cutovers=resolve_cutover_flags(cutover=["if.cut over.v1=id"], copy=None, old_table="drop"),
         cluster=None,
         stamp="20261024120000",
     )
