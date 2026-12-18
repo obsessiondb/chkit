@@ -27,6 +27,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from chkit.core.identifier import quote_identifier
 from chkit.core.sql_lexer import (
     SQLToken,
     identifier_name,
@@ -447,14 +448,15 @@ def _object_names(statement: str) -> str:
     """The objects a destructive statement names, unquoted.
 
     ``db.name``, or ``db.a, db.b`` for ``DROP TABLE db.a, db.b`` and for
-    statements joined by PARALLEL WITH.
+    statements joined by PARALLEL WITH. A table ``db.name`` without its
+    database keeps its quotes (#936).
     """
     tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
     return ", ".join(_object_name(part) or "unknown" for part in _parallel_statements(tokens))
 
 
-def _object_name(tokens: Sequence[SQLToken]) -> str | None:
-    return _name_after(tokens, lambda word, _: word in _OBJECT_KEYWORDS)
+def _object_name(tokens: Sequence[SQLToken], *, for_marker: bool = False) -> str | None:
+    return _name_after(tokens, lambda word, _: word in _OBJECT_KEYWORDS, for_marker=for_marker)
 
 
 def _parallel_statements(tokens: Sequence[SQLToken]) -> list[Sequence[SQLToken]]:
@@ -465,10 +467,17 @@ def _parallel_statements(tokens: Sequence[SQLToken]) -> list[Sequence[SQLToken]]
 
 
 def _name_after(
-    tokens: Sequence[SQLToken], matches: Callable[[str | None, str | None], bool]
+    tokens: Sequence[SQLToken],
+    matches: Callable[[str | None, str | None], bool],
+    *,
+    for_marker: bool = False,
 ) -> str | None:
     """The dotted name, or comma-separated names, after the first keyword ``matches``
     accepts and an optional IF EXISTS.
+
+    A marker key separates database and table with a dot, so no key names a
+    table written alone with a dot in its name (``for_marker``). ClickHouse
+    itself joins the parts of a column name with dots.
     """
     words = [_keyword(token) for token in tokens]
     pairs = zip(words, [None, *words], strict=False)
@@ -488,7 +497,10 @@ def _name_after(
         if after is not None and _is_punctuation(after, "."):
             name += "."
             continue
-        names.append(name)
+        dotted_alone = part == name and "." in part and words[at] not in {"DATABASE", "COLUMN"}
+        if dotted_alone and for_marker:
+            return None
+        names.append(quote_identifier(name) if dotted_alone else name)
         if after is None or not _is_punctuation(after, ","):
             return ", ".join(names)
         name = ""
@@ -524,10 +536,11 @@ def _describes_statement(
         return False
     tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
     key = marker.key[marker.key.find(":") + 1 :]
+    object_ = _object_name(tokens, for_marker=True)
     if type_ != "alter_table_drop_column":
-        return key == _object_name(tokens)
+        return key == object_
     column = _name_after(tokens, lambda word, previous: (previous, word) == ("DROP", "COLUMN"))
-    return key == f"{_object_name(tokens)}:column:{column}"
+    return object_ is not None and key == f"{object_}:column:{column}"
 
 
 def collect_destructive_operations(migration: str, sql: str) -> list[DestructiveOperationMarker]:
