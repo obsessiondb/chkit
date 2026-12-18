@@ -12,7 +12,7 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from chkit import __version__
-from chkit.cli.commands import codegen_shortcut, obsessiondb_shortcut
+from chkit.cli.commands import codegen_shortcut
 from chkit.cli.commands import plugin as plugin_command
 from chkit.cli.main import _normalize_short_options, app
 
@@ -102,7 +102,7 @@ def test_a_forwarder_reads_only_its_own_options_and_passes_the_rest_on(
 
 
 def test_a_forwarder_option_without_its_value_is_a_usage_error() -> None:
-    for command in (["codegen"], ["plugin", "codegen", "codegen"], ["obsessiondb", "login"]):
+    for command in (["codegen"], ["plugin", "codegen", "codegen"]):
         for option in ("--config", "-c"):
             args = [*command, "--out-file", "-hmodels.py", option]
             result = CliRunner().invoke(app, args)
@@ -122,16 +122,14 @@ def test_a_forwarder_option_without_its_value_is_a_usage_error() -> None:
         ["--config", "--check"],
     ],
 )
-@pytest.mark.parametrize(
-    "command", [["codegen"], ["plugin", "codegen", "codegen"], ["obsessiondb", "logout"]]
-)
+@pytest.mark.parametrize("command", [["codegen"], ["plugin", "codegen", "codegen"]])
 def test_a_forwarder_config_never_takes_a_double_dash_token_as_its_value(
     command: list[str], tail: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """As TS ``extractConfigPath``: ``--config --help`` lacks its value, so a
     later ``--config`` cannot let the plugin command run (#619)."""
     calls: list[dict[str, object]] = []
-    for module in (codegen_shortcut, obsessiondb_shortcut, plugin_command):
+    for module in (codegen_shortcut, plugin_command):
         monkeypatch.setattr(
             module, "dispatch_plugin_command", lambda **kwargs: calls.append(kwargs)
         )
@@ -162,7 +160,7 @@ def test_a_plugin_config_next_to_help_shows_the_help_and_runs_nothing(
     the help, and the help flag is never the config path, so a later
     ``--config`` cannot let the plugin command run (#619)."""
     calls: list[dict[str, object]] = []
-    for module in (codegen_shortcut, obsessiondb_shortcut, plugin_command):
+    for module in (codegen_shortcut, plugin_command):
         monkeypatch.setattr(
             module, "dispatch_plugin_command", lambda **kwargs: calls.append(kwargs)
         )
@@ -181,18 +179,16 @@ def test_a_plugin_config_next_to_help_shows_the_help_and_runs_nothing(
         ["--out-file", "-c", "--help"],
     ],
 )
-@pytest.mark.parametrize("command", [["codegen"], ["obsessiondb"], ["obsessiondb", "logout"]])
 def test_a_shortcut_reads_a_valueless_config_before_the_help(
-    command: list[str], tail: list[str], monkeypatch: pytest.MonkeyPatch
+    tail: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The shortcuts are plugin commands in TS, which reads --config before
-    their help, unlike ``plugin``'s (#619)."""
+    """The shortcut is a plugin command in TS, which reads --config before
+    its help, unlike ``plugin``'s (#619)."""
     calls: list[dict[str, object]] = []
-    for module in (codegen_shortcut, obsessiondb_shortcut):
-        monkeypatch.setattr(
-            module, "dispatch_plugin_command", lambda **kwargs: calls.append(kwargs)
-        )
-    result = CliRunner().invoke(app, [*command, *tail])
+    monkeypatch.setattr(
+        codegen_shortcut, "dispatch_plugin_command", lambda **kwargs: calls.append(kwargs)
+    )
+    result = CliRunner().invoke(app, ["codegen", *tail])
     assert (result.exit_code, result.stdout, result.stderr) == (
         1,
         "",
@@ -202,7 +198,7 @@ def test_a_shortcut_reads_a_valueless_config_before_the_help(
 
 
 def test_h_is_help_and_v_is_the_version() -> None:
-    for args in (["-h"], ["status", "-h"], ["plugin", "-h"], ["obsessiondb", "-h"]):
+    for args in (["-h"], ["status", "-h"], ["plugin", "-h"]):
         result = CliRunner().invoke(app, args)
         assert result.exit_code == 0, (args, result.output)
         assert "Global options:" in result.output, args

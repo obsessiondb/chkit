@@ -38,7 +38,7 @@ Initialize the config and starter schema:
 bunx chkit init
 ```
 
-Choose a database connection in the prompt, or set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, and `CLICKHOUSE_PASSWORD` for an existing ClickHouse instance. Edit the starter definition in `src/db/schema/example.ts` to match the intended table, then run the schema workflow:
+Set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, and `CLICKHOUSE_PASSWORD` for your ClickHouse instance or ObsessionDB service. Edit the starter definition in `src/db/schema/example.ts` to match the intended table, then run the schema workflow:
 
 ```sh
 # Generate SQL from the schema definitions
@@ -84,7 +84,7 @@ Use Python schema modules and `clickhouse.config.py`, then run the same `generat
 | [`@chkit/plugin-tinybird`](https://www.npmjs.com/package/@chkit/plugin-tinybird) | Import a Tinybird project as a chkit schema and typed queries |
 | [`@chkit/plugin-backfill`](https://www.npmjs.com/package/@chkit/plugin-backfill) | Run checkpointed SQL backfills for data migrations (beta) |
 | [`@chkit/plugin-sync`](https://www.npmjs.com/package/@chkit/plugin-sync) | Sync API data into ClickHouse with journaled checkpoints (beta) |
-| [`@chkit/plugin-obsessiondb`](https://www.npmjs.com/package/@chkit/plugin-obsessiondb) | Connect to ObsessionDB and run schema commands remotely |
+| [`@chkit/plugin-obsessiondb`](https://www.npmjs.com/package/@chkit/plugin-obsessiondb) | Keep one schema for ObsessionDB and regular ClickHouse |
 
 Register plugins in `clickhouse.config.ts`. See the [plugin documentation](https://chkit.obsessiondb.com/plugins/overview/) for setup.
 
@@ -116,4 +116,4 @@ We're also building **chkit Sync**, a beta toolkit for syncing data from busines
 
 ---
 
-The [ObsessionDB](https://obsessiondb.com) team builds and maintains chkit. Connect to its managed ClickHouse service with [`@chkit/plugin-obsessiondb`](https://www.npmjs.com/package/@chkit/plugin-obsessiondb).
+The [ObsessionDB](https://obsessiondb.com) team builds and maintains chkit. Connect to its managed ClickHouse service through the `clickhouse` block of the config; [`@chkit/plugin-obsessiondb`](https://www.npmjs.com/package/@chkit/plugin-obsessiondb) keeps one schema valid for ObsessionDB and regular ClickHouse.

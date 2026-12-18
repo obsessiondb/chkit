@@ -1,25 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { evaluateBackfillCheck } from './check.js'
-import {
-  backfillPaths,
-  computeBackfillStateDir,
-  confirmBackfillSubmission,
-  listRemoteSubmissions,
-  readSubmission,
-  recordBackfillSubmission,
-  writeJson,
-} from './state.js'
+import { backfillPaths, computeBackfillStateDir, writeJson } from './state.js'
 import type { BackfillRunState, BackfillSubmissionState } from './types.js'
 
 const PLAN_ID = '0123456789abcdef'
 const TARGET = 'app.events'
-const config = { metaDir: './chkit/meta', plugins: [] }
-const withObsessionDB = { ...config, plugins: [{ plugin: { manifest: { name: 'obsessiondb' } } }] }
+const config = { metaDir: './chkit/meta' }
 
 describe('evaluateBackfillCheck', () => {
   test('fails on a saved plan with no local run', async () => {
@@ -29,41 +19,33 @@ describe('evaluateBackfillCheck', () => {
 
     expect(result.ok).toBe(false)
     expect(result.findings.map((finding) => finding.code)).toEqual(['backfill_required_pending'])
-    expect(result.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 0, submittedCount: 0 })
+    expect(result.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 0, submittedCount: 0, unconfirmedPlanIds: [] })
   })
 
-  test('leaves a plan submitted to a managed job backend to the ObsessionDB plugin', async () => {
-    const { configPath } = await setupPlan()
-    await recordBackfillSubmission({ plan: { planId: PLAN_ID, target: TARGET }, jobId: 'job-123', configPath, config })
+  test('fails on a plan submitted to the console and never confirmed, unless the policy is relaxed', async () => {
+    const { configPath, stateDir } = await setupPlan()
+    await writeSubmission(stateDir)
 
-    const result = await evaluateBackfillCheck({
-      configPath,
-      config: withObsessionDB,
-      failCheckOnRequiredPendingBackfill: true,
-    })
-
-    expect(result.ok).toBe(true)
-    expect(result.findings).toEqual([])
-    expect(result.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1 })
-  })
-
-  test('fails on a submitted plan when no ObsessionDB plugin verifies its job', async () => {
-    const { configPath } = await setupPlan()
-    await recordBackfillSubmission({ plan: { planId: PLAN_ID, target: TARGET }, jobId: 'job-123', configPath, config })
-    const disabled = { ...config, plugins: [{ ...withObsessionDB.plugins[0], enabled: false }] }
-
-    const strict = await evaluateBackfillCheck({ configPath, config: disabled, failCheckOnRequiredPendingBackfill: true })
+    const strict = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
     const relaxed = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: false })
 
     expect(strict.ok).toBe(false)
     expect(strict.findings).toEqual([
-      expect.objectContaining({
+      {
         code: 'backfill_submitted_unverified',
+        message:
+          `Backfill plans submitted to the ObsessionDB console and never confirmed: 1 (${PLAN_ID}). ` +
+          'chkit no longer uses the console, so it cannot tell whether their jobs finished. ' +
+          `For a job that finished, set "status": "completed" in its marker under ${join(stateDir, 'submissions')}; ` +
+          'otherwise make sure the job has stopped, check the target and run the plan with chkit plugin backfill run --plan-id <id>: ' +
+          "rows the job already wrote can be written again unless the table's deduplication drops them " +
+          '(a cutover copy skips the keys already copied), ' +
+          'and a plan created by submit is not checked against the server it was made for.',
         severity: 'error',
         metadata: { unconfirmedCount: 1 },
-      }),
+      },
     ])
-    expect(strict.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1 })
+    expect(strict.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1, unconfirmedPlanIds: [PLAN_ID] })
     expect(relaxed.ok).toBe(true)
     expect(relaxed.findings.map((finding) => [finding.code, finding.severity])).toEqual([
       ['backfill_submitted_unverified', 'warn'],
@@ -71,133 +53,80 @@ describe('evaluateBackfillCheck', () => {
     ])
   })
 
-  test('passes a confirmed submitted plan without the ObsessionDB plugin', async () => {
+  test('names every unconfirmed plan in plan id order', async () => {
     const { configPath, stateDir } = await setupPlan()
-    const submission: BackfillSubmissionState = {
-      planId: PLAN_ID,
-      target: TARGET,
-      jobId: 'job-123',
-      submittedAt: '2026-01-01T00:00:00.000Z',
-      status: 'completed',
-      confirmedAt: '2026-01-01T01:00:00.000Z',
-    }
-    await writeJson(backfillPaths(stateDir, PLAN_ID).submissionPath, submission)
+    const other = '00000000000000aa'
+    await writeJson(backfillPaths(stateDir, other).planPath, {})
+    await writeSubmission(stateDir)
+    await writeSubmission(stateDir, {}, other)
+
+    const result = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
+
+    expect(result.findings).toHaveLength(1)
+    expect(result.findings[0]?.message).toStartWith(
+      `Backfill plans submitted to the ObsessionDB console and never confirmed: 2 (${other}, ${PLAN_ID}). `,
+    )
+    expect(result.findings[0]?.metadata).toEqual({ unconfirmedCount: 2 })
+    expect(result.metadata).toMatchObject({ submittedCount: 2, unconfirmedPlanIds: [other, PLAN_ID] })
+  })
+
+  test('passes a confirmed submitted plan', async () => {
+    const { configPath, stateDir } = await setupPlan()
+    await writeSubmission(stateDir, { status: 'completed', confirmedAt: '2026-01-01T01:00:00.000Z' })
 
     const result = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
 
     expect(result.ok).toBe(true)
     expect(result.findings).toEqual([])
-    expect(result.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1 })
+    expect(result.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 1, unconfirmedPlanIds: [] })
   })
 
   test('still fails on an unsubmitted plan next to a submitted one', async () => {
     const { configPath, stateDir } = await setupPlan()
     await writeJson(backfillPaths(stateDir, 'fedcba9876543210').planPath, {})
-    await recordBackfillSubmission({ plan: { planId: PLAN_ID, target: TARGET }, jobId: 'job-123', configPath, config })
+    await writeSubmission(stateDir)
 
-    const result = await evaluateBackfillCheck({
-      configPath,
-      config: withObsessionDB,
-      failCheckOnRequiredPendingBackfill: true,
-    })
+    const result = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
 
     expect(result.ok).toBe(false)
-    expect(result.findings.map((finding) => finding.code)).toEqual(['backfill_required_pending'])
-    expect(result.metadata).toMatchObject({ requiredCount: 1, submittedCount: 1 })
+    expect(result.findings.map((finding) => [finding.code, finding.severity])).toEqual([
+      ['backfill_required_pending', 'error'],
+      ['backfill_submitted_unverified', 'error'],
+    ])
+    expect(result.metadata).toMatchObject({ requiredCount: 1, submittedCount: 1, unconfirmedPlanIds: [PLAN_ID] })
   })
 
   test('judges a submitted plan by its local run once one exists', async () => {
     const { configPath, stateDir } = await setupPlan()
-    await recordBackfillSubmission({ plan: { planId: PLAN_ID, target: TARGET }, jobId: 'job-123', configPath, config })
+    await writeSubmission(stateDir)
     await writeRun(stateDir, 'failed')
 
     const failed = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
     expect(failed.ok).toBe(false)
-    expect(failed.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 1, submittedCount: 0 })
+    expect(failed.metadata).toEqual({ requiredCount: 1, activeRuns: 0, failedRuns: 1, submittedCount: 0, unconfirmedPlanIds: [] })
 
     await writeRun(stateDir, 'completed')
     const completed = await evaluateBackfillCheck({ configPath, config, failCheckOnRequiredPendingBackfill: true })
     expect(completed.ok).toBe(true)
     expect(completed.findings).toEqual([])
-    expect(completed.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 0 })
+    expect(completed.metadata).toEqual({ requiredCount: 0, activeRuns: 0, failedRuns: 0, submittedCount: 0, unconfirmedPlanIds: [] })
   })
 })
 
-describe('recordBackfillSubmission', () => {
-  test('writes the job id next to the plan in a custom state dir', async () => {
-    const { configPath } = await setupPlan('./backfill-state')
-
-    const submissionPath = await recordBackfillSubmission({
-      plan: { planId: PLAN_ID, target: TARGET },
-      jobId: 'job-123',
-      configPath,
-      config,
-      stateDir: './backfill-state',
-    })
-
-    const stateDir = computeBackfillStateDir(config, configPath, './backfill-state')
-    expect(submissionPath).toBe(join(stateDir, 'submissions', `${PLAN_ID}.json`))
-    expect(existsSync(submissionPath)).toBe(true)
-    const submission = await readSubmission(submissionPath)
-    expect(submission).toMatchObject({ planId: PLAN_ID, target: TARGET, jobId: 'job-123' })
-    expect(Number.isNaN(Date.parse(submission?.submittedAt ?? ''))).toBe(false)
-
-    const result = await evaluateBackfillCheck({
-      configPath,
-      config: withObsessionDB,
-      stateDir: './backfill-state',
-      failCheckOnRequiredPendingBackfill: true,
-    })
-    expect(result.ok).toBe(true)
-  })
-})
-
-describe('listRemoteSubmissions', () => {
-  test('lists submitted plans without a local run and nothing else', async () => {
-    const { configPath, stateDir } = await setupPlan()
-    const ranLocally = 'fedcba9876543210'
-    await writeJson(backfillPaths(stateDir, ranLocally).planPath, {})
-    await writeJson(backfillPaths(stateDir, '1111111111111111').planPath, {})
-    await recordBackfillSubmission({ plan: { planId: PLAN_ID, target: TARGET }, jobId: 'job-123', configPath, config })
-    await recordBackfillSubmission({ plan: { planId: ranLocally, target: TARGET }, jobId: 'job-456', configPath, config })
-    await writeJson(backfillPaths(stateDir, ranLocally).runPath, { planId: ranLocally, status: 'completed' })
-
-    const submissions = await listRemoteSubmissions({ configPath, config })
-
-    expect(submissions).toEqual([
-      {
-        submissionPath: backfillPaths(stateDir, PLAN_ID).submissionPath,
-        submission: expect.objectContaining({ planId: PLAN_ID, jobId: 'job-123' }),
-      },
-    ])
-  })
-
-  test('returns nothing without saved plans', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'chkit-backfill-check-'))
-
-    expect(await listRemoteSubmissions({ configPath: join(dir, 'clickhouse.config.ts'), config })).toEqual([])
-  })
-})
-
-describe('confirmBackfillSubmission', () => {
-  test('marks the submission completed on disk', async () => {
-    const { stateDir } = await setupPlan()
-    const { submissionPath } = backfillPaths(stateDir, PLAN_ID)
-    const submission: BackfillSubmissionState = {
-      planId: PLAN_ID,
-      target: TARGET,
-      jobId: 'job-123',
-      submittedAt: '2026-01-01T00:00:00.000Z',
-    }
-    await writeJson(submissionPath, submission)
-
-    const confirmed = await confirmBackfillSubmission({ submissionPath, submission })
-
-    expect(confirmed).toMatchObject({ ...submission, status: 'completed' })
-    expect(await readSubmission(submissionPath)).toEqual(confirmed)
-    expect(Number.isNaN(Date.parse(confirmed.confirmedAt ?? ''))).toBe(false)
-  })
-})
+async function writeSubmission(
+  stateDir: string,
+  confirmed: Partial<BackfillSubmissionState> = {},
+  planId = PLAN_ID,
+): Promise<void> {
+  const submission: BackfillSubmissionState = {
+    planId,
+    target: TARGET,
+    jobId: 'job-123',
+    submittedAt: '2026-01-01T00:00:00.000Z',
+    ...confirmed,
+  }
+  await writeJson(backfillPaths(stateDir, planId).submissionPath, submission)
+}
 
 async function setupPlan(stateDirOption?: string): Promise<{ configPath: string; stateDir: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-backfill-check-'))

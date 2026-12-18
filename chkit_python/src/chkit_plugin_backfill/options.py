@@ -186,19 +186,6 @@ class PlanOptions(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
 
-class SubmitOptions(PlanOptions):
-    """``submit`` reuses the planning options (same chunking algorithm).
-
-    Adds the fields a managed job backend cares about: a human-readable title
-    and the backend-side execution concurrency.
-    """
-
-    # Re-submits a saved plan whose job failed or was cancelled, instead of planning.
-    plan_id: str | None = Field(default=None, alias="planId")
-    title: str | None = Field(default=None, min_length=1)
-    concurrency: int | None = Field(default=None, gt=0, le=48)
-
-
 class RunOptions(BaseModel):
     plan_id: str = Field(..., alias="planId")
     force_environment: bool = Field(default=False, alias="forceEnvironment")
@@ -231,6 +218,17 @@ class CheckOptions(BaseModel):
 
 
 # ---------- flag definitions ----------
+
+LOCAL_FLAG_DEPRECATION = (
+    "Deprecated: backfills always run locally, so --local does nothing. "
+    "The next release removes it."
+)
+
+_LOCAL_FLAG: dict[str, Any] = {
+    "name": "--local",
+    "type": "boolean",
+    "description": "Deprecated: backfills always run locally",
+}
 
 PLAN_FLAGS: list[dict[str, Any]] = [
     {
@@ -265,9 +263,10 @@ PLAN_FLAGS: list[dict[str, Any]] = [
         "description": "Max bytes per chunk (e.g. 10G, 500M)",
         "placeholder": "<bytes>",
     },
+    _LOCAL_FLAG,
 ]
 
-RUN_FLAGS: list[dict[str, Any]] = [
+_RUN_FLAGS: list[dict[str, Any]] = [
     {
         "name": "--plan-id",
         "type": "string",
@@ -293,8 +292,10 @@ RUN_FLAGS: list[dict[str, Any]] = [
     },
 ]
 
+RUN_FLAGS: list[dict[str, Any]] = [*_RUN_FLAGS, _LOCAL_FLAG]
+
 RESUME_FLAGS: list[dict[str, Any]] = [
-    *RUN_FLAGS,
+    *_RUN_FLAGS,
     {
         "name": "--replay-failed",
         "type": "boolean",
@@ -308,6 +309,7 @@ RESUME_FLAGS: list[dict[str, Any]] = [
             " (can write their rows twice)"
         ),
     },
+    _LOCAL_FLAG,
 ]
 
 PLAN_ID_FLAGS: list[dict[str, Any]] = [
@@ -317,6 +319,7 @@ PLAN_ID_FLAGS: list[dict[str, Any]] = [
         "description": "Plan ID",
         "placeholder": "<id>",
     },
+    _LOCAL_FLAG,
 ]
 
 
@@ -328,38 +331,6 @@ PLAN_FLAG_MAP: dict[str, dict[str, Any]] = {
     "--from": {"key": "from", "coerce": lambda v: _normalize_timestamp(v, "--from")},
     "--to": {"key": "to", "coerce": lambda v: _normalize_timestamp(v, "--to")},
     "--max-chunk-bytes": {"key": "max_chunk_bytes", "coerce": parse_byte_size},
-}
-
-SUBMIT_FLAGS: list[dict[str, Any]] = [
-    *PLAN_FLAGS,
-    {
-        "name": "--title",
-        "type": "string",
-        "description": "Human-readable job title",
-        "placeholder": "<title>",
-    },
-    {
-        "name": "--concurrency",
-        "type": "string",
-        "description": "Max concurrent tasks the backend runs",
-        "placeholder": "<n>",
-    },
-    {
-        "name": "--plan-id",
-        "type": "string",
-        "description": "Re-submit this saved plan, whose job failed or was cancelled",
-        "placeholder": "<id>",
-    },
-]
-
-SUBMIT_FLAG_MAP: dict[str, dict[str, Any]] = {
-    **PLAN_FLAG_MAP,
-    "--title": {"key": "title"},
-    "--concurrency": {
-        "key": "concurrency",
-        "coerce": lambda v: _coerce_positive_int(v, "--concurrency"),
-    },
-    "--plan-id": {"key": "plan_id", "coerce": _normalize_plan_id},
 }
 
 RUN_FLAG_MAP: dict[str, dict[str, Any]] = {
@@ -387,6 +358,7 @@ PLAN_ID_FLAG_MAP: dict[str, dict[str, Any]] = {
 
 
 __all__ = [
+    "LOCAL_FLAG_DEPRECATION",
     "PLAN_FLAGS",
     "PLAN_FLAG_MAP",
     "PLAN_ID_FLAGS",

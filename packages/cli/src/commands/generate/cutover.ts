@@ -159,7 +159,7 @@ export function summarizeCutover(cutover: PlannedCutover): CutoverSummary {
     options.copy === 'backfill'
       ? [
           'chkit migrate --apply  (creates the shadow table and the mirror, then stops at the copy check)',
-          `chkit plugin backfill plan --cutover ${target}  (then run or submit the plan)`,
+          `chkit plugin backfill plan --cutover ${target}  (then run the plan)`,
           'chkit migrate --apply  (verifies the copy and swaps the tables)',
         ]
       : ['chkit migrate --apply']

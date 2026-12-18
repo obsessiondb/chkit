@@ -1,4 +1,4 @@
-import { definePipeline, defineStream } from '@chkit/plugin-sync'
+import { Sync } from '@chkit/plugin-sync/effect'
 
 import { slackConfig, type SlackReaderConfig } from './config.js'
 import { readChannels, slackChannelsRaw } from './sources/channels.js'
@@ -10,16 +10,16 @@ import { slackMessageStrategy } from './state.js'
 // Destination names come from config.ts when the raw schemas load.
 export function createSlackPipeline(config: SlackReaderConfig = slackConfig) {
   const boundConfig = { ...config, channels: config.channels ? [...config.channels] : undefined, conversationTypes: [...config.conversationTypes] }
-  return definePipeline({
+  return Sync.definePipeline({
     id: boundConfig.sourceId,
     tags: ['provider:slack'],
     maxStreams: 1,
     maxFetches: 1,
     maxLoads: 1,
     streams: [
-      defineStream({ batchSize: 500, id: `${boundConfig.sourceId}.channels`, tags: ['resource:channels'], destination: slackChannelsRaw, read: (context) => readChannels(context, boundConfig) }),
-      defineStream({ batchSize: 500, id: `${boundConfig.sourceId}.users`, tags: ['resource:users'], destination: slackUsersRaw, read: (context) => readUsers(context, boundConfig) }),
-      defineStream({ batchSize: 1, id: `${boundConfig.sourceId}.messages`, tags: ['resource:messages'], destination: slackMessagesRaw, incremental: slackMessageStrategy, read: (context) => readMessages(context, boundConfig) }),
+      Sync.defineStream({ batchSize: 500, id: `${boundConfig.sourceId}.channels`, tags: ['resource:channels'], destination: slackChannelsRaw, read: (context) => readChannels(context, boundConfig) }),
+      Sync.defineStream({ batchSize: 500, id: `${boundConfig.sourceId}.users`, tags: ['resource:users'], destination: slackUsersRaw, read: (context) => readUsers(context, boundConfig) }),
+      Sync.defineStream({ batchSize: 1, id: `${boundConfig.sourceId}.messages`, tags: ['resource:messages'], destination: slackMessagesRaw, incremental: slackMessageStrategy, read: (context) => readMessages(context, boundConfig) }),
     ],
   })
 }

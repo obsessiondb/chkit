@@ -150,7 +150,7 @@ chkit sync status --tag pipeline:helpdesk --json
 | Window restarts from the beginning | Timestamp progress commits after the whole window; reduce work or use safe intermediate provider state |
 | Duplicated logical records | Destination keys/versioning, query reconciliation, deduplication settings, and volatile mapped fields |
 | Incompatible checkpoint | Strategy ID/version or state format changed |
-| Direct connection required | Configure `clickhouse`; workbench authentication alone is insufficient |
+| Direct connection required | Configure the `clickhouse` block of the config |
 | Authentication failure | Correct provider credentials/scopes before rerunning |
 | Overlapping runs use more requests than expected | Adjust scheduler concurrency or provider request limits |
 | Journal source table is missing | Restore its evidence before repair; changing table names does not restore history |

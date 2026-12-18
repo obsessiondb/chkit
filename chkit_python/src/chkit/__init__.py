@@ -1,7 +1,6 @@
 """chkit — ClickHouse schema and migration toolkit."""
 
 from chkit.core import (
-    SYNTHESIZED_CONFIG_PATH,
     ChxResolvedClickHouseConfig,
     ChxResolvedConfig,
     ChxUserClickHouseConfig,
@@ -33,7 +32,6 @@ from chkit.core import (
     define_config,
     dictionary,
     import_module_file,
-    is_synthesized_config_path,
     load_schema_definitions,
     materialized_view,
     on_cluster_clause,
@@ -61,7 +59,6 @@ from chkit.core.model import (
 __version__ = "0.3.0"
 
 __all__ = [
-    "SYNTHESIZED_CONFIG_PATH",
     "ChxResolvedClickHouseConfig",
     "ChxResolvedConfig",
     "ChxUserClickHouseConfig",
@@ -103,7 +100,6 @@ __all__ = [
     "define_config",
     "dictionary",
     "import_module_file",
-    "is_synthesized_config_path",
     "load_schema_definitions",
     "materialized_view",
     "on_cluster_clause",

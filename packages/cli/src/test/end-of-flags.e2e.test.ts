@@ -143,7 +143,7 @@ describe('@chkit/cli -- ends a core command\'s flags (#614)', () => {
       for (const [args, rest] of [
         [['init', '-y', '--', 'foo'], 'foo'],
         [['init', '--', '--yes'], '--yes'],
-        [['init', '-y', '--', '--connect', 'bogus'], '--connect bogus'],
+        [['init', '-y', '--', '--bogus', 'x'], '--bogus x'],
         // Help counts only before `--`, as in chkit-py.
         [['init', '--', '--help'], '--help'],
         [['init', '--', '-h'], '-h'],

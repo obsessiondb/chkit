@@ -132,7 +132,7 @@ export type EveryCopyRead = { covered: false } | { covered: true; op: OperationS
 
 export interface CopyRow extends Record<string, unknown> {
   replica: string
-  /** The replica set as JSON text: the Workbench API returns every cell as a string. */
+  /** The replica set as JSON text. */
   members: string
   present: number | string
   applied_at: string
@@ -146,11 +146,9 @@ interface MigrationRow extends Record<string, unknown> {
   checksum: string
   chkit_version: string
   migration_completed?: boolean | number | string
-  // Read via `toJSONString(operations)`, so every executor returns this as a
-  // JSON-encoded string. The native client otherwise returns named-tuple columns
-  // as objects and the ObsessionDB workbench API returns every cell as a string —
-  // serializing to JSON in SQL makes the read identical across both. `parseOperations`
-  // still tolerates an already-decoded array for mocks/back-compat.
+  // Read via `toJSONString(operations)`, so it arrives as a JSON-encoded
+  // string. `parseOperations` still tolerates an already-decoded array for
+  // mocks/back-compat.
   operations?: string | OperationTupleRow[]
   // `toJSONString(operation_fingerprints)`, parallel to `operations`; only
   // selected when the journal has the column.
@@ -194,28 +192,18 @@ const FINGERPRINTS_COLUMN_DEFINITION = `${FINGERPRINTS_COLUMN} Array(String) DEF
 interface ClickHouseErrorKind {
   code: string
   name: string
-  /** The message, for the ObsessionDB console API, which sends neither code nor name. */
-  message: RegExp
 }
 
-const UNKNOWN_TABLE: ClickHouseErrorKind = {
-  code: '60',
-  name: 'UNKNOWN_TABLE',
-  message: /Unknown table expression identifier|Table \S+ does not exist/,
-}
-const UNKNOWN_IDENTIFIER: ClickHouseErrorKind = {
-  code: '47',
-  name: 'UNKNOWN_IDENTIFIER',
-  message: /Unknown expression identifier|Missing columns/,
-}
-const READONLY: ClickHouseErrorKind = { code: '164', name: 'READONLY', message: /in readonly mode/ }
-const ACCESS_DENIED: ClickHouseErrorKind = { code: '497', name: 'ACCESS_DENIED', message: /Not enough privileges/ }
+const UNKNOWN_TABLE: ClickHouseErrorKind = { code: '60', name: 'UNKNOWN_TABLE' }
+const UNKNOWN_IDENTIFIER: ClickHouseErrorKind = { code: '47', name: 'UNKNOWN_IDENTIFIER' }
+const READONLY: ClickHouseErrorKind = { code: '164', name: 'READONLY' }
+const ACCESS_DENIED: ClickHouseErrorKind = { code: '497', name: 'ACCESS_DENIED' }
 
 /** Whether `error` is the ClickHouse error `kind`. The native client sets `code`. */
 function isClickHouseError(error: unknown, kind: ClickHouseErrorKind): boolean {
   if (!(error instanceof Error)) return false
   if ('code' in error && String(error.code) === kind.code) return true
-  return error.message.includes(kind.name) || kind.message.test(error.message)
+  return error.message.includes(kind.name)
 }
 
 function errorText(error: unknown): string {
@@ -237,15 +225,6 @@ function fingerprintColumnWarning(journalTable: string, error: unknown): string 
 
 /** Retries of a journal request while its database reaches the replica (#493). */
 const CREATE_RETRIES = 20
-
-/**
- * UNKNOWN_DATABASE from either executor: the native client sets `code`, the
- * ObsessionDB console API sends only the message.
- */
-function isDatabaseMissing(error: unknown): boolean {
-  if (isUnknownDatabaseError(error)) return true
-  return error instanceof Error && /\bCode: 81\b|UNKNOWN_DATABASE/i.test(error.message)
-}
 
 function isRetryableInsertRace(error: unknown): boolean {
   if (!(error instanceof Error)) return false
@@ -294,9 +273,6 @@ function operationFromTuple(row: OperationTupleRow, fingerprint: string): Operat
   }
 }
 
-// The native ClickHouse client returns a JS boolean; the ObsessionDB workbench
-// API returns every cell as a string ("true"/"false"). Compare explicitly —
-// `Boolean("false")` is `true`, which would silently corrupt the read.
 function parseBool(value: unknown): boolean {
   return value === true || value === 1 || value === '1' || value === 'true'
 }
@@ -524,13 +500,13 @@ SETTINGS index_granularity = 1`
         minTimeout: 500,
         factor: 1,
         shouldRetry: ({ error, attemptNumber }) => {
-          if (!isDatabaseMissing(error)) return false
+          if (!isUnknownDatabaseError(error)) return false
           debug('journal', `database not yet on this replica — retrying to ${what} (attempt ${attemptNumber})`)
           return true
         },
       })
     } catch (error) {
-      if (!isDatabaseMissing(error)) throw error
+      if (!isUnknownDatabaseError(error)) throw error
       // The server's message is left out, so the error never reads as a
       // missing database itself; it stays the cause.
       throw new Error(

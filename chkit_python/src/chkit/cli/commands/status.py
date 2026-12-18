@@ -19,7 +19,6 @@ from typing import Annotated
 import typer
 
 from chkit.cli.command_target import (
-    ServiceOption,
     exit_no_target,
     open_client,
     resolve_plugin_executor,
@@ -51,7 +50,6 @@ def run(
     # hooks that act on them (as in TS).
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
-    service: ServiceOption = None,
 ) -> None:
     config = load_config(config_path, ChxConfigEnv(command="status"))
     executor = resolve_plugin_executor(
@@ -60,7 +58,6 @@ def run(
         command="status",
         config_path=str(config_path or "clickhouse.config.py"),
         json_mode=output_json,
-        service=service,
         # As in TS, the hooks get the flags that were passed, keyed by long name.
         flags=passed_flags(
             {
@@ -68,7 +65,6 @@ def run(
                 "--json": output_json,
                 "--force-shared-engines": force_shared_engines,
                 "--no-shared-engines": no_shared_engines,
-                "--service": service,
             }
         ),
     )

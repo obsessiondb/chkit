@@ -1,18 +1,21 @@
-import { rawTable, type ReadContext, type TimestampRange, type TimestampWindowState } from '@chkit/plugin-sync'
+import { rawTable, type RawRow, type TimestampRange, type TimestampWindowState } from '@chkit/plugin-sync'
+import { Sync, type EffectReadContext } from '@chkit/plugin-sync/effect'
+import { Effect } from 'effect'
 
-import { createGitHubClient, githubRecord, toGitHubRows, updatedItems } from '../client.js'
-import type { GitHubConfig } from '../config.js'
+import { GitHub, githubRecord, toGitHubRows, updatedItems } from '../client.js'
 
 export const github_issueCommentsRaw = rawTable({ database: 'default', name: 'github_issue_comments_raw' })
 
-export async function* readIssueComments(context: ReadContext<TimestampRange, TimestampWindowState>, repo: string, config: GitHubConfig) {
-  const client = createGitHubClient(context, config)
-  // Discover all issue parents: a recent comment need not imply a recent parent update.
-  for await (const issues of client.issues(repo)) {
-    for (const { number } of issues.items) {
-      for await (const page of client.pages(`/repos/${repo}/issues/${number}/comments`, githubRecord, { params: { since: context.selection.from.toISOString() } })) {
-        yield { rows: toGitHubRows(updatedItems(page.items, context.selection), repo, (comment) => comment.id, { issue_number: number }) }
+export function readIssueComments(context: EffectReadContext<RawRow, TimestampRange, TimestampWindowState>, repo: string) {
+  return Effect.gen(function* () {
+    const client = yield* GitHub
+    // Discover all issue parents: a recent comment need not imply a recent parent update.
+    yield* Sync.forEachPage(client.issues(repo), (issues) => Effect.gen(function* () {
+      for (const { number } of issues.items) {
+        yield* Sync.forEachPage(client.pages(`/repos/${repo}/issues/${number}/comments`, githubRecord, { params: { since: context.selection.from.toISOString() } }), (page) => Effect.gen(function* () {
+          yield* context.emit(toGitHubRows(yield* updatedItems(page.items, context.selection), repo, (comment) => comment.id, { issue_number: number }))
+        }))
       }
-    }
-  }
+    }))
+  })
 }

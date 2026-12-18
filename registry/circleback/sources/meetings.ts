@@ -1,16 +1,18 @@
-import { rawTable, type SourceContext } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import { rawTable, type RawRow } from '@chkit/plugin-sync'
+import { Sync, type EffectReadContext } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
 
-import { circlebackTags, createCirclebackClient, nonBlankString, toCirclebackRows } from '../client.js'
-import { circlebackConfig, type CirclebackReaderConfig } from '../config.js'
+import { circlebackTags, Circleback, nonBlankString, toCirclebackRows } from '../client.js'
+import { circlebackConfig } from '../config.js'
 
-const meeting = z.looseObject({ id: nonBlankString, tags: circlebackTags })
+const meeting = Schema.Struct({ id: nonBlankString, tags: circlebackTags })
 
 export const circleback_meetingsRaw = rawTable({ database: circlebackConfig.database, name: 'circleback_meetings_raw' })
 
-export async function* readMeetings(context: SourceContext, config: CirclebackReaderConfig) {
-  const client = createCirclebackClient(context, config)
-  for await (const page of client.pages('/meetings', meeting, { ownership: client.settings.ownership })) {
-    yield { rows: toCirclebackRows(page.items, (item) => item.id, client.settings.sourceId) }
-  }
+export function readMeetings(context: EffectReadContext<RawRow, undefined, undefined>) {
+  return Effect.gen(function* () {
+    const client = yield* Circleback
+    yield* Sync.forEachPage(client.pages('/meetings', meeting, { ownership: client.settings.ownership }), (page) =>
+      context.emit(toCirclebackRows(page.items, (item) => item.id, client.settings.sourceId)))
+  })
 }

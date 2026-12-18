@@ -41,9 +41,6 @@ from chkit import define_config
 config = define_config({"schema": "./schema.py", "outDir": "./chkit"})
 """
 
-OBSESSIONDB_COMMANDS = "login, signup, logout, whoami, service"
-
-
 @pytest.fixture(autouse=True)
 def _fresh_emit_flag() -> Iterator[None]:
     _reset_for_testing()
@@ -70,11 +67,7 @@ CLICK_CASES = [
 ]
 INIT_CASES = [
     (["init", "--yes", "extra"], "Got unexpected extra argument(s) (extra)"),
-    (
-        ["init", "--connect", "bogus"],
-        "Invalid value for '--connect': 'bogus' is not one of "
-        "'claim', 'account', 'clickhouse', 'later'.",
-    ),
+    (["init", "--connect", "bogus"], "Unknown flag: --connect"),
 ]
 # Errors TS throws from the command: the top-level catch reports code `error`.
 COMMAND_CASES = [
@@ -105,7 +98,7 @@ def test_a_usage_error_prints_one_line_and_exits_1(args: list[str], message: str
 
 
 @pytest.mark.usefixtures("project")
-def test_init_rejects_an_invalid_choice_before_writing_anything(project: Path) -> None:
+def test_init_rejects_a_removed_flag_before_writing_anything(project: Path) -> None:
     result = CliRunner().invoke(app, ["init", "--connect", "bogus"])
     assert result.exit_code == 1
     assert sorted(path.name for path in project.iterdir()) == ["clickhouse.config.py", "schema.py"]
@@ -136,58 +129,25 @@ def test_a_usage_error_under_json_writes_the_ts_envelope(
 
 @pytest.mark.usefixtures("project")
 def test_plugin_reports_an_unknown_command_on_stderr() -> None:
-    result = CliRunner().invoke(app, ["plugin", "obsessiondb", "nope"])
+    result = CliRunner().invoke(app, ["plugin", "codegen", "nope"])
     assert (result.exit_code, result.stdout, result.stderr) == (
         1,
         "",
-        f'Unknown obsessiondb command "nope". Available: {OBSESSIONDB_COMMANDS}.\n',
+        'Unknown codegen command "nope". Available: codegen.\n',
     )
 
 
 @pytest.mark.usefixtures("project")
 def test_plugin_reports_an_unknown_command_under_json_as_its_string_error() -> None:
-    result = CliRunner().invoke(app, ["plugin", "obsessiondb", "nope", "--json"])
+    result = CliRunner().invoke(app, ["plugin", "codegen", "nope", "--json"])
     assert result.exit_code == 1, result.output
     assert result.stderr == ""
     assert json.loads(result.stdout) == {
         "command": "plugin",
         "schemaVersion": 1,
         "ok": False,
-        "error": f'Unknown obsessiondb command "nope". Available: {OBSESSIONDB_COMMANDS}.',
+        "error": 'Unknown codegen command "nope". Available: codegen.',
     }
-
-
-@pytest.mark.usefixtures("project")
-def test_obsessiondb_reports_an_unknown_command_and_prints_its_help() -> None:
-    result = CliRunner().invoke(app, ["obsessiondb", "nope"])
-    assert result.exit_code == 1, result.output
-    assert result.stderr == (
-        f'Unknown obsessiondb command "nope". Available: {OBSESSIONDB_COMMANDS}.\n'
-    )
-    assert "chkit obsessiondb" in result.stdout
-
-
-@pytest.mark.usefixtures("project")
-def test_obsessiondb_reports_an_unknown_command_under_json_as_unknown_subcommand() -> None:
-    result = CliRunner().invoke(app, ["obsessiondb", "nope", "--json"])
-    message = f'Unknown obsessiondb command "nope". Available: {OBSESSIONDB_COMMANDS}.'
-    assert result.exit_code == 1, result.output
-    assert result.stderr == f"{message}\n"
-    assert json.loads(result.stdout) == {
-        "command": "obsessiondb",
-        "schemaVersion": 1,
-        "ok": False,
-        "error": {"code": "unknown_subcommand", "message": message},
-    }
-
-
-@pytest.mark.parametrize("args", [["obsessiondb"], ["obsessiondb", "--json"]])
-@pytest.mark.usefixtures("project")
-def test_obsessiondb_without_a_command_prints_its_help(args: list[str]) -> None:
-    result = CliRunner().invoke(app, args)
-    assert result.exit_code == 0, result.output
-    assert result.stderr == ""
-    assert "chkit obsessiondb" in result.stdout
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
@@ -212,69 +172,6 @@ def test_codegen_without_its_plugin_is_not_configured(
         }
     else:
         assert result.stdout == ""
-
-
-@pytest.fixture
-def profile_without_plugins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No project config, and a user profile that lists no plugins."""
-    (tmp_path / "xdg" / "chkit").mkdir(parents=True)
-    (tmp_path / "xdg" / "chkit" / "config.py").write_text(
-        'from chkit import define_config\nconfig = define_config({"plugins": []})\n'
-    )
-    (tmp_path / "cwd").mkdir()
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.chdir(tmp_path / "cwd")
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["obsessiondb"],
-        ["obsessiondb", "login"],
-        ["obsessiondb", "service", "list"],
-        ["obsessiondb", "--bogus"],
-        ["obsessiondb", "--", "x"],
-    ],
-)
-@pytest.mark.parametrize("json_mode", [False, True])
-@pytest.mark.usefixtures("profile_without_plugins")
-def test_obsessiondb_without_its_plugin_is_not_configured(
-    args: list[str], *, json_mode: bool
-) -> None:
-    # As in TS (#776), not `Unknown plugin "obsessiondb"` with the generic code.
-    message = "ObsessionDB plugin is not configured. Add it to config.plugins first."
-
-    result = CliRunner().invoke(app, [args[0], *(["--json"] if json_mode else []), *args[1:]])
-
-    assert result.exit_code == 1, result.output
-    assert result.stderr == f"{message}\n"
-    if json_mode:
-        assert json.loads(result.stdout) == {
-            "command": "obsessiondb",
-            "schemaVersion": 1,
-            "ok": False,
-            "error": {"code": "plugin_not_configured", "message": message},
-        }
-    else:
-        assert result.stdout == ""
-
-
-@pytest.mark.parametrize(
-    ("args", "usage"),
-    [
-        (["obsessiondb", "--help"], "chkit obsessiondb <command> [options]"),
-        (["obsessiondb", "--help", "--json"], "chkit obsessiondb <command> [options]"),
-        (["obsessiondb", "-h"], "chkit obsessiondb <command> [options]"),
-        (["obsessiondb", "--help-plugins"], "chkit obsessiondb <command> [options]"),
-        (["obsessiondb", "login", "--help"], "chkit obsessiondb login [options]"),
-    ],
-)
-@pytest.mark.usefixtures("profile_without_plugins")
-def test_obsessiondb_help_prints_without_its_plugin(args: list[str], usage: str) -> None:
-    result = CliRunner().invoke(app, args)
-    assert result.exit_code == 0, result.output
-    assert result.stderr == ""
-    assert usage in result.stdout
 
 
 def _raise_after_emitting_json(*_args: Any, **_kwargs: Any) -> Any:

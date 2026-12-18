@@ -1,21 +1,19 @@
 ---
 title: ObsessionDB Overview
-description: First-class integration with ObsessionDB — engine rewriting, service selection, and remote execution from one schema.
+description: Connect chkit to ObsessionDB through the clickhouse block, and keep one schema for ObsessionDB and regular ClickHouse.
 sidebar:
   order: 1
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-chkit ships a dedicated integration with [ObsessionDB](https://obsessiondb.com), the managed ClickHouse-compatible database that provides `Shared` engine variants and a hosted API for queries and backfills.
+chkit connects to [ObsessionDB](https://obsessiondb.com), the managed ClickHouse-compatible database that provides `Shared` engine variants, through the `clickhouse` block of the config, and ships a plugin that keeps one schema valid for ObsessionDB and regular ClickHouse.
 
 ## What it gives you
 
-- **Zero-copy onboarding** — claim a free dev instance or sign up with a one-time email code straight from `chkit init` or the CLI, no URLs or tokens to paste.
+- **A direct connection** — every command runs its SQL through the `clickhouse` block, with the URL, user and password ObsessionDB provides for the service.
 - **One schema, two targets** — write `Shared*` engines once: chkit writes the standard engine name for every target and ObsessionDB substitutes the `Shared` variant, while the plugin strips the `storage_policy` table setting for regular ClickHouse.
-- **Service selection** — list services across your organizations, pick a default per project, and override per command without touching config.
-- **Remote query execution** — once a service is selected, `chkit query` and other SQL-emitting commands route through the ObsessionDB API instead of a local ClickHouse connection.
-- **Remote backfills** — `chkit plugin backfill` can submit jobs to ObsessionDB rather than streaming chunks from your machine.
+- **Checks before ClickHouse rejects the DDL** — the plugin rejects Distributed tables and `storage_policy` changes that ObsessionDB does not accept, before a migration is written.
 
 ## Install
 
@@ -25,18 +23,31 @@ chkit ships a dedicated integration with [ObsessionDB](https://obsessiondb.com),
     bun add -d @chkit/plugin-obsessiondb
     ```
 
+    Keep it on the same version as `chkit`, and update `chkit` and every `@chkit/*` package together: chkit refuses to load the plugin on any other version.
+
     Register it in your `clickhouse.config.ts`:
 
     ```ts
     import { defineConfig } from '@chkit/core'
     import { obsessiondb } from '@chkit/plugin-obsessiondb'
 
+    function requiredEnv(name: string): string {
+      const value = process.env[name]
+      if (value === undefined || (name !== 'CLICKHOUSE_PASSWORD' && value.trim() === '')) {
+        throw new Error(`Set ${name} before connecting to ClickHouse.`)
+      }
+      return value
+    }
+
     export default defineConfig({
       schema: './src/db/schema/**/*.ts',
       outDir: './chkit',
       plugins: [obsessiondb()],
       clickhouse: {
-        url: process.env.CLICKHOUSE_URL ?? 'http://localhost:8123',
+        url: requiredEnv('CLICKHOUSE_URL'),
+        username: requiredEnv('CLICKHOUSE_USER'),
+        password: requiredEnv('CLICKHOUSE_PASSWORD'),
+        database: requiredEnv('CLICKHOUSE_DB'),
       },
     })
     ```
@@ -50,13 +61,24 @@ chkit ships a dedicated integration with [ObsessionDB](https://obsessiondb.com),
     from chkit import define_config
     from chkit_plugin_obsessiondb import obsessiondb
 
+
+    def required_env(name: str) -> str:
+        value = os.environ.get(name)
+        if value is None or (name != "CLICKHOUSE_PASSWORD" and not value.strip()):
+            raise RuntimeError(f"Set {name} before connecting to ClickHouse.")
+        return value
+
+
     config = define_config(
         {
             "schema": "./src/db/schema/**/*.py",
             "outDir": "./chkit",
             "plugins": [obsessiondb()],
             "clickhouse": {
-                "url": os.environ.get("CLICKHOUSE_URL", "http://localhost:8123"),
+                "url": required_env("CLICKHOUSE_URL"),
+                "username": required_env("CLICKHOUSE_USER"),
+                "password": required_env("CLICKHOUSE_PASSWORD"),
+                "database": required_env("CLICKHOUSE_DB"),
             },
         }
     )
@@ -64,11 +86,10 @@ chkit ships a dedicated integration with [ObsessionDB](https://obsessiondb.com),
   </TabItem>
 </Tabs>
 
-The plugin hooks into `generate`, `migrate`, `status`, `drift`, `check`, `query`, and `snapshot rebuild`.
+The plugin hooks into `generate`, `check` and `snapshot rebuild`. It opens no connection of its own: the `clickhouse` block is the only way chkit reaches a database. [Getting Started](/obsessiondb/getting-started/) lists the `CLICKHOUSE_*` variables the sample reads.
 
 ## Next
 
-- [Getting Started](/obsessiondb/getting-started/) — sign up, authenticate, and select your first service.
+- [Getting Started](/obsessiondb/getting-started/) — connect a project to an ObsessionDB service.
 - [Engine Rewriting](/obsessiondb/engine-rewriting/) — how one schema with `Shared*` engines and `storage_policy` works on both ObsessionDB and regular ClickHouse.
-- [Services](/obsessiondb/services/) — list, select, alias, and override services per command.
-- [Backfill Jobs](/obsessiondb/backfills/) — submit backfills as managed jobs and track them in the console.
+- [Backfill plugin](/plugins/backfill/) — backfills run from your machine or CI against the same connection.

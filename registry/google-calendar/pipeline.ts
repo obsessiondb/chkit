@@ -1,13 +1,14 @@
-import { cursorState, definePipeline, defineStream } from '@chkit/plugin-sync'
+import { cursorState } from '@chkit/plugin-sync'
+import { Sync } from '@chkit/plugin-sync/effect'
 
 import { googleCalendarConfig, type GoogleCalendarReaderConfig } from './config.js'
 import { google_calendar_eventsRaw, parseCalendarState, readEvents, type CalendarState } from './sources/events.js'
 
 export function createGoogleCalendarPipeline(config: GoogleCalendarReaderConfig = googleCalendarConfig) {
   const boundConfig = { ...config }
-  return definePipeline({
+  return Sync.definePipeline({
     id: boundConfig.streamPrefix, tags: ['provider:google-calendar'], maxStreams: 1, maxFetches: 1,
-    streams: [defineStream({
+    streams: [Sync.defineStream({
       id: `${boundConfig.streamPrefix}.events`, tags: ['resource:events'], destination: google_calendar_eventsRaw,
       incremental: {
         ...cursorState<CalendarState>({ id: `${boundConfig.streamPrefix}.sync-token`, version: 1, parse: (raw) => parseCalendarState(raw, boundConfig) }),

@@ -13,7 +13,7 @@ Start with **API → reader → raw table → SQL view** when the final shape ma
 - A **pipeline** groups streams, tags, concurrency limits, and retry defaults. It has no durable state and does not order dependent streams.
 - A **run** executes a selection of streams once. Cron, CI, or another scheduler starts the next run.
 
-Use TypeScript and a direct `clickhouse` connection, including for ObsessionDB databases. The workbench executor does not support API sync. Create destination tables through [chkit Schema migrations](/tutorials/first-schema/); ingestion creates its append-only checkpoint journal before writing data. [Overlapping runs](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery) record independent histories and may replay acknowledged work.
+Use TypeScript and a direct `clickhouse` connection, including for ObsessionDB databases. Create destination tables through [chkit Schema migrations](/tutorials/first-schema/); ingestion creates its append-only checkpoint journal before writing data. [Overlapping runs](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery) record independent histories and may replay acknowledged work.
 
 Schema management defines the destination structure. chkit Sync adds readers and execution: a run does not generate or apply destination migrations, and it does not schedule the next run.
 
