@@ -64,7 +64,7 @@ describe('@chkit/plugin-pull live env e2e', () => {
     await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(targetDatabase)}`)
     await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(noiseDatabase)}`)
     await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(projectionDatabase)}`)
-  })
+  }, 60_000)
 
   // Try every drop, then fail the run if any failed: a swallowed failure
   // leaked these databases on the shared ObsessionDB service (#651).

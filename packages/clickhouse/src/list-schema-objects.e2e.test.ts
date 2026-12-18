@@ -28,7 +28,7 @@ describe('@chkit/clickhouse listSchemaObjects e2e', () => {
       }
       await executor.close()
     }
-  })
+  }, 60_000)
 })
 
 test('refresh backing tables are hidden only for an owning MV in the same database', async () => {
@@ -58,4 +58,4 @@ test('refresh backing tables are hidden only for an owning MV in the same databa
     await db.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
     await db.close()
   }
-})
+}, 60_000)

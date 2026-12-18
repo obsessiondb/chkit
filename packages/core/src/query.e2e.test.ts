@@ -152,7 +152,7 @@ afterAll(async () => {
   await Promise.all(userClients.map((userClient) => userClient.close()))
   for (const name of users) await client.command({ query: `DROP USER IF EXISTS ${name}` })
   await client.close()
-})
+}, 60_000)
 
 describe('query execution', () => {
   test('a composed, named query runs with merged params, parses its rows and is attributed in query_log', async () => {

@@ -127,4 +127,4 @@ test('shared tuple UDF queries retain literal inputs and compare independently o
     await executor.command(`DROP FUNCTION IF EXISTS ${name}`)
     await executor.close()
   }
-})
+}, 60_000)
