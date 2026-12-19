@@ -2,6 +2,273 @@
 
 <!-- towncrier release notes start -->
 
+## 0.4.0 — 2026-12-19
+
+### Added
+
+- `chkit drift` and `chkit check` report a dictionary whose attributes, primary key, source, layout, lifetime, range or settings differ from the schema, as in TS. (#492)
+- Add `migrate --apply --break-lock <claim> --cancel-lock-queries` to recover a stopped run's data loads: chkit replaces each target with an empty copy before reloading, so a load still running on the server cannot add rows, including on SharedMergeTree in ObsessionDB and ClickHouse Cloud. (#732)
+- Add `chkit migrate --mark-applied <migration>` and `--mark-not-applied <migration>` to record whether the statement that stopped with `async_outcome_unknown` ran, so the next apply continues from it without running the completed statements again, as `--abandon` does. (#824)
+- Declare `sql_security` and `definer` for views and materialized views so migrations preserve their execution privileges and `chkit drift` detects changes.
+- Warn about migration data copies in `check` and `generate`, including JSON output, without changing exit status.
+- `backfill resume` retries a chunk only when its last attempt failed before writing rows, tracks each replay separately, and stops with the query ID when the outcome is uncertain; `--accept-unknown` explicitly replays uncertain chunks. Chunk inserts disable parallel replica and distributed INSERT SELECT execution and require full query logging to avoid replaying partially written data. Conflicting `insertSettings`, including setting aliases, are rejected before submission.
+- `chkit plugin backfill run`, `resume` and `cancel` now hold a lock on the plan, so a second one of the same plan fails at once instead of writing its checkpoint or submitting its chunks a second time; Ctrl-C releases the lock cleanly, and each checkpoint write is synced to disk.
+- `chkit_plugin_backfill`, `chkit_plugin_codegen` and `chkit_plugin_obsessiondb` ship a
+  `py.typed` marker, so mypy and pyright check code that uses them (#653). `plan_diff` takes
+  any sequence of definitions, and the codec helpers (`render_codec`, `canonicalize_codec`,
+  `codec_fingerprint`, `codecs_equal`) accept a list of codec dicts without a type error.
+
+### Changed
+
+- `chkit -h` and `chkit <command> -h` print the TS help, in plain text with the TS wording,
+  instead of Typer's boxed help, and `--help-plugins` adds the ObsessionDB flags as in TS (#619). (#619)
+- `chkit drift --help` and `chkit check --help` no longer list the no-op `--live` flag, which TypeScript chkit does not have; `--live` is still accepted. (#776)
+- A malformed codec atom (unknown or lowercase `kind`, a float level, `Delta` size 3, an
+  unknown field) no longer fails the schema load with a pydantic `ValidationError`:
+  `generate` reports it with the issue code and message chkit (TS) gives. New codes:
+  `codec_unknown`, `codec_parameter_invalid`, `codec_none_combined`,
+  `codec_chain_encryption_not_last`, `codec_chain_no_compression` (a chain of only
+  `Delta`/`GCD`, before `codec_chain_must_end_with_general`), `codec_chain_float_order` and
+  `codec_type_unsupported`. `ALP` is no longer a general codec, so `[ALP, ZSTD]` is
+  accepted.
+- Column codecs follow ClickHouse's rules and stored forms, as in TS (#465). **After
+  upgrading, `generate` plans a codec change for every `Delta` or `Gorilla` column written
+  without `size`.** chkit-py rendered a bare `Delta` as `Delta(1)` and a bare `Gorilla` as
+  `Gorilla(1)` and stored `size: 1` in the snapshot; one byte is the wrong width for anything
+  but 8-bit columns (on 5M rows, `Delta(1), ZSTD(1)` compressed a `UInt64` column 2.42×
+  against 4.77× for `Delta(8)`, and `Gorilla(1)` made a `Float64` column larger: 0.88×
+  against 8.52×). They now render bare and ClickHouse fills in the value width, so the next
+  `generate` plans one `MODIFY COLUMN ... CODEC(...)` per such column, and `drift` reports the
+  column until that migration runs. It runs no mutation: only parts written after it use the
+  new codec. A column whose schema sets `size=1` is unchanged.
+- New typed forms: `{"kind": "Default"}`, `ZSTD` `windowLog`, `T64` `mode`, and `FPC` with
+  optional `level` and `floatSize`. `DoubleDelta` renders an explicit size; ClickHouse retains it only in verbatim chains.
+- Removing a codec while changing the type, default or comment emits `REMOVE CODEC` as its
+  own operation before the `MODIFY COLUMN`, which kept the old codec.
+- Short flags match the TypeScript CLI, including `-h`, `-v` and `-t=x`; unsupported bundles and unknown short flags are rejected, including by plugin commands.
+- The other usage errors fail as in TS too (#607): an unexpected argument, `query` without one SQL string, an unknown plugin or plugin command, and `codegen`
+  without its plugin print one line on stderr and exit 1 (it was 2, with click's usage banner),
+  with TS's messages and `--json` envelopes.
+- Unknown flags, missing values, unsupported short-flag bundles and values supplied to boolean flags fail with the TypeScript CLI messages, exit code 1 and JSON usage envelopes; a following `--` or another long flag cannot become a flag value.
+- `generate` warns about each operation that sets the experimental `ALP` codec.
+- `generate`, `drift` and `pull` compare codecs in the form ClickHouse stores, so respellings
+  plan nothing and a live change of the `ZSTD` window drifts. `pull` writes stored codecs as
+  typed atoms (`FPC(12)` as `{"kind": "FPC", "level": 12}`, `DoubleDelta` with its size when the server retains it).
+- `status` rejects `--table`/`-t` as `No such option` instead of accepting and ignoring it
+  (#565). As in TS, only `generate`, `migrate`, `check` and `drift` take it, and
+  `snapshot rebuild` rejects it with its own message.
+- chkit-py no longer uses the ObsessionDB console, which shuts down on 1 January 2027: every command runs its SQL through the `clickhouse` block of the config, and backfills always run locally. A saved login or service selection is ignored, with a warning that names the files to delete and the server the `clickhouse` block points at.
+
+  - Breaking: set the `clickhouse` block (URL, user, password, database) for each ObsessionDB service, and list `obsessiondb()` in `plugins` if the config relied on the saved login to register it. `chkit obsessiondb login`, `signup`, `logout`, `whoami` and `service`, the `--service` flag, and the `--connect`, `--email`, `--code` and `--org-name` flags of `chkit init` are removed; `chkit init` no longer asks how to connect.
+  - Breaking: run `chkit status` before the first `chkit migrate --apply` after upgrading. If it lists migrations you already applied as pending, the connection is on another database than the one that holds the migration journal, and applying would run them again.
+  - Breaking: `chkit plugin backfill submit` and `list`, `--job-id` and `--service-slug` are removed; run a plan with `chkit plugin backfill run`. `--local` still works and prints a deprecation notice. `chkit check` can no longer confirm a plan that was submitted to the console: it fails on one that was never confirmed until you set `"status": "completed"` in its marker or run the plan.
+  - Breaking: `chkit_plugin_obsessiondb` no longer exports the console helpers (login, services, jobs and onboarding), `chkit_plugin_backfill.sdk` no longer exports the submission helpers, and `chkit` no longer exports `SYNTHESIZED_CONFIG_PATH` or `is_synthesized_config_path`.
+
+### Fixed
+
+- Migration journal and query-status reads reject missing or truncated responses instead of treating recorded work as absent, while valid empty results still succeed. (OBS-16)
+- `check` and `drift` recognize ClickHouse's stored UNION CTE and SQL UDF rewrites, including arithmetic on ObsessionDB, and exclude materialized-view backing tables from unexpected objects. Synchronous reads and writes now use the same ObsessionDB DDL-node routing as the TypeScript client. (obs-18)
+- `pull --json` prints the same keys in the same order as the TS CLI. It no longer adds `viewCount`, `materializedViewCount` and `dictionaryCount`, which TS never had. (#487)
+- `migrate --apply` waits for the journal database on every replica and explicitly targets it for journal writes, preventing a lagging replica from creating or writing the journal in `default`; it stops if the replica count cannot be determined. (#493)
+- `generate --cutover` now cuts over a table created with only `ORDER BY`, without `PRIMARY KEY`. (#524)
+- `generate` renders a projection `INDEX` whose expression holds a heredoc with a comma, such as
+  `($$a, -- b$$ || s)`, as written instead of as broken SQL, and drops a `--` comment inside engine
+  arguments instead of letting it swallow the rest of the engine, as in TS. (#596)
+- `migrate --retry` refuses an edit that changed the SQL of a statement that already completed,
+  instead of skipping the statement now at that position, which may never have run (fixed in TS
+  too). The journal records a fingerprint of each statement in a new `operation_fingerprints`
+  column, added on the first write; comment and whitespace edits still resume. (#599)
+- `drift` no longer reports `index_mismatch` on a text index right after `migrate` when
+  ClickHouse stores its expression with added parentheses, such as `NOT a AND b` as
+  `(NOT a) AND b` (#602, fixed in TS too). (#602)
+- `migrate --apply` no longer waits for an async (`mode=async`) statement's HTTP response before polling, so it prints progress lines while the load runs, as TS does. Its polls keep working after a proxy cuts the submit (HTTP 524) instead of failing with `Session ... is locked by a concurrent client`. (#603)
+- `chkit codegen` and `chkit plugin` never take `-h` / `--help` as the value of
+  `--config`: `--config -h --config=x.py` shows the help instead of running the plugin command with
+  `x.py`. As in TS, a `--config` with no value is `Missing value for --config` before the help of
+  `codegen` and `pull` (plugin commands in TS) and next to `--help-plugins`, while the
+  built-in commands and `plugin` show their help; a `-c` that is another flag's value
+  (`generate --name -c`) is not `--config` (#619). (#619)
+- A plugin command that declares `--table` gets the resolved table scope, as in TS (#626):
+  the selector is matched against the schema's tables, an invalid selector fails the command,
+  and a `--table` given before the plugin and command names moves behind them. (#626)
+- `pull` reads quoted names as ClickHouse means them, as in TS (#631): a refreshable view's `DEPENDS ON` names are unescaped and may contain dots, commas or keywords, and a projection or constraint whose name contains a backtick is no longer dropped. (#631)
+- Plugin commands can declare `takes_args=False`; chkit then rejects any argument given to them,
+  as it does for its own commands, so `chkit codegen -- -h` fails with
+  `Got unexpected extra argument(s)` instead of writing files. A failing
+  plugin command is reported as `failed in command:<name>: ...`, as in TS. (#659)
+- chkit-py waits for a long ClickHouse statement as TS does (#661): no connect or read
+  timeout (it gave up on a response silent for 300 s), and a progress header every 30 s
+  (was 120 s), so a proxy with an idle timeout no longer cuts it. (#661)
+- `generate --cutover` rejects nullable key columns, including `LowCardinality(Nullable(T))` and types written with comments or quoted names. (#676)
+- `drift` and `check` compare engine arguments with their case-sensitive meaning while ignoring equivalent identifier quoting, accept `Null` tables, and recognize `Replicated*` tables stored as `Shared*` on managed ClickHouse. (#679)
+- `generate` orders column additions, renames, modifications and removals, dependent indexes, constraints, projections and TTL changes by their expression dependencies, including dotted names, lambdas and casts, so migrations no longer fail with unknown columns or avoidable default-expression cycles. (#681)
+- `pull` without `--database` and with an `on_pull_introspect` plugin hook now lists the server's databases first, as TS does: the hook gets the target databases and `pull --json` reports them and the skipped objects. (#698)
+- `pull` makes `--out-file` absolute without following symlinks, as in TS (#702): a symlinked output file is replaced by the pulled file instead of written through, and the reported `outFile` is the path you gave. A dangling symlink there counts as an existing file and needs `--force`. (#702)
+- `migrate --apply` locks the target journal to prevent concurrent runs and stops retrying if it loses the lock; stopped runs can be recovered after their heartbeat expires or with `--break-lock <claim>`, and `CHKIT_MIGRATE_LOCK=off` disables locking. (#716)
+- Drift canonicalizes SQL function names through the server's `system.functions` registry instead of lowercasing every call, as in TS (#729): `FLOOR` and the alias `CEILING` converge to the stored `floor`/`ceil` spellings, while case-sensitive and unknown names keep their written spelling instead of being lowercased into a different function. (#729)
+- `drift` and `check` ignore ClickHouse's equivalent formatting of DEFAULT, MATERIALIZED and ALIAS expressions, including parentheses around heredoc literals. (#752)
+- `migrate --apply` recovers completed async attempts without resubmitting them and retries only attempts that were never sent or SELECT/INSERT statements rejected before execution, running `-- before-retry:` SQL only for those rejected statements; an uncertain outcome stops with `async_outcome_unknown`, and polling failures retain the submit error.
+
+  - Breaking: finish async migrations before upgrading and have a user with ALTER permission add the journal's `operation_fingerprints` column before running async statements; reconcile and `--abandon` statements that failed during execution or were left started or failed by an earlier release before running them again.
+
+  (#767)
+- `chkit pull schema` and `chkit plugin pull schema` run `chkit pull`, as in the TypeScript CLI, and `chkit pull --help` shows the same help as there, loading the config to list the configured plugins' flags.
+  `chkit pull -d a,b` pulls the databases `a` and `b`, as in the TypeScript CLI. (#771)
+- `generate` runs a `MODIFY COLUMN` that would break a temporary default cycle before the `MODIFY COLUMN` that would close it, when more than one could break it, so `migrate` no longer fails with `Cyclic alias detected` for those changes. A table whose column expressions it cannot read with certainty, or whose cycles take too long to check, keeps the previous order. (#775)
+- `chkit plugin <name> <command>` and the plugin shortcuts connect to the `clickhouse` block
+  only when the command first sends SQL through it, as in TS. A command that a plugin gives
+  its own connection, or one that sends no SQL, no longer hangs on an unresponsive server,
+  and a command that needs ClickHouse reports the real connection error. (#783)
+- `generate` handles long chains of column expressions without excessive planning time or a recursion error. (#786)
+- Every `chkit migrate --apply` statement, async ones included, now runs with `async_insert = 0` and `wait_for_async_insert = 1` by default, sent after any `--setting profile` (which chkit-py now sends instead of refusing it), so an `INSERT … VALUES` is no longer recorded as applied while its rows are still buffered. `--setting async_insert` or `--setting wait_for_async_insert` overrides these defaults and prints a warning naming the guarantee that is off. (#790)
+- `migrate --apply` no longer lets an async statement be sent after the migrate lock is released when Ctrl-C lands before polling starts, and puts a statement that was never sent back to prepared so the next run submits it without `--abandon`. (#793)
+- `chkit migrate --apply` stops at once when an async statement's submit was refused or its host did not resolve, and leaves the attempt to run again on the next apply, instead of polling for about 2 minutes and stopping with `async_outcome_unknown`. (#800)
+- `generate` orders the column statements of each table by its own columns' reads when another table or rename gives the same operation key (for example table `t:column:x` and column `x:column:a` of table `t`), so `migrate` no longer runs a statement before the one it depends on. Plans for other schemas are unchanged. (#801)
+- `migrate` no longer submits an async statement again behind a load balancer over independent servers: without `clickhouse.cluster`, a prepared attempt in a journal that is not replicated now stops with `async_outcome_unknown` instead of being treated as never sent. (#802)
+- `generate` no longer treats keywords such as `end`, `is`, `from` or `null`, or the alias name in `x AS alias`, as reads of a column with that name, so `migrate` no longer fails on a `DROP COLUMN` ordered too early for such tables. (#805)
+- With `CHKIT_MIGRATE_LOCK=off`, `chkit migrate --apply` now stops before an async statement with `async_needs_lock`, because two concurrent runs could both submit it. Set `CHKIT_MIGRATE_ASYNC_WITHOUT_LOCK=1` to submit it anyway when no other migrate runs against the target. (#810)
+- `chkit migrate --apply` records an async `ALTER ... UPDATE/DELETE`, `OPTIMIZE`, `TRUNCATE` or `ON CLUSTER` statement as completed only once its mutation or task has finished on every replica and host, instead of as soon as it was queued; a mutation that fails now stops the run with `async_outcome_unknown`. (#812)
+- `generate` orders a column type change after the `MODIFY` or `DROP` of a column, or the TTL change, whose old expression reads the column and whose new one no longer does, and before the `ADD` or `MODIFY` whose new expression starts reading it, so `migrate` no longer fails with code 43. (#814)
+- Ctrl-C during `migrate` now lets a running sync statement finish and records it before releasing the migrate lock, as the npm CLI does, and both print what happened to the lock. A second Ctrl-C, or a run that does not stop within 30 seconds, exits at once and leaves the lock claim in place. (#816)
+- `generate` now also repairs the order of default-cycle changes in tables that call `left()`, `right()` or `format()`, or read columns named like query words such as `left`, `format` or `offset`. (#819)
+- A `chkit plugin backfill` chunk into a `Distributed` table is no longer marked done while its rows are still queued: chunk INSERTs default to `distributed_foreground_insert = 1` and `materialized_views_ignore_errors = 0`, and always run with `log_queries_probability = 1`. `insertSettings` can override those two defaults with a warning, while settings chkit sets itself, such as `async_insert`, `enable_parallel_replicas` or the dedup token, can no longer be named in it. (#821)
+- `chkit plugin backfill plan` no longer leaves rows out of a plan, and `run` no longer copies 0 rows for a chunk, when a numeric sort-key bound has the same text as its partition id (for example `PARTITION BY id % 8 ORDER BY id`). Plans made before this release keep their gaps: plan again, and check tables that an affected plan already backfilled. (#826)
+- `generate` also reorders the column statements of a table with a column rename in the same migration, so a temporary default cycle that a rename used to leave in place no longer fails `migrate` with `Cyclic alias detected`. A table with a rename from or to a keyword or literal name (such as `true` or `not`) or a dotted name keeps the previous order. (#827)
+- `generate` repairs temporary default cycles that share one long chain of column defaults, or whose breakers wait for one long chain of other changes, instead of keeping the order that `migrate` rejects with `Cyclic alias detected`. (#829)
+- `chkit migrate` now pairs each `-- operation:` marker with the statement right after it, so a statement without a marker no longer shifts later markers onto the wrong statements, for example running a `CREATE TABLE` as the async load below it. Such a hand-written file may now need `--allow-destructive` for an unmarked destructive statement that used to inherit another statement's marker. (#831)
+- A newly generated cutover checks in its first statement that every replica runs ClickHouse 24.9 or later, which `ATTACH PARTITION ALL FROM` needs. On an older server, the cutover used to stop at that ATTACH, after creating the shadow table, its mirror and the snapshot. (#858)
+- `generate --cutover` now cuts over a table with flattened `Nested` columns (ClickHouse 25.1 or newer) instead of failing at the mirror, and refuses one stored with `flatten_nested = 0` before it creates anything. (#859)
+- The first statement of a newly generated cutover uses chkit's strict read settings, with or without a cluster. It checks every replica it targets, bypasses the query cache, and raises an error if a limit would return partial or empty results. (#866)
+- `drift` and `check` no longer report a table with a `Nested` column as drifted when ClickHouse stores the column flattened as `n.x` arrays; they compare each leaf and name the leaf that changed. (#867)
+- Cutover verification now works for tables with AggregateFunction columns, and on ClickHouse 24.9–25.2 for Nullable columns holding NULLs. It could previously stop a correct copy after the shadow table and mirror were created. (#868)
+- The cutover's `PRIMARY KEY` check now points to the "When a cutover does not fit" section of the `chkit generate` reference instead of a guide that no longer exists. (#871)
+- `generate --cutover` now refuses ClickHouse versions older than 25.1 at the first statement when it creates tables with an explicit `flatten_nested` setting from the schema. (#873)
+- `migrate` treats `async_insert` and `wait_for_async_insert` in the `clickhouse.url` query string like `--setting`: the value is sent on every migration statement, with the override warning, and `--setting` wins when both set it. (#879)
+- `chkit migrate` lists and asks about each destructive statement once, under its own name. A `-- operation:` marker left over from a commented-out or moved statement no longer repeats, renames or hides the next `DROP`. (#888)
+- When `migrate` stops because a destructive migration was declined at the prompt, it prints the cancel message and the list of destructive migrations on two lines, as in TS. (#889)
+- `generate` now refuses settings keys that aren’t plain or dotted setting names and explains how to fix them in the schema or snapshot. Previously, it wrote those keys into SQL as given. (#917)
+- `chkit migrate` asks for approval when the `-- operation:` marker of a destructive statement has a mistyped risk, or when the statement drops more than the marker names, such as `DROP TABLE a, b`. It lists every table such a `DROP` names. (#929)
+- chkit reads a no-break space, a zero-width space and the other Unicode spaces ClickHouse accepts as spaces, so `chkit migrate` no longer runs a `DROP` with one between its keywords without asking. A partly applied migration with one of them in a statement that already ran now stops with `statement_split_changed`; finish it with the release that started it. (#934)
+- `chkit migrate` asks for approval when the `-- operation:` marker of a `DROP` names a table in a database (`db.name`) but the statement drops a table whose own name is `` `db.name` ``, and lists that table in quotes. (#936)
+- chkit reads `‘…’` and `“…”` as ClickHouse does, ignores an invisible space after the last `;` or inside an expression, and `chkit migrate --retry` notices an edit to the inline data of an `INSERT` into a table named `table`. A partly applied migration where a statement with those quotes, or such an `INSERT`, already ran now stops with `statement_split_changed`; finish it with the release that started it. (#937)
+- A `LowCardinality(T)` column with `nullable=True` now renders as `LowCardinality(Nullable(T))`.
+- A `primary_key`, `order_by` or `unique_key` entry that names a column containing a comma
+  (`"e,f)"`) is kept whole, as in TS, instead of failing validation; key entries are trimmed
+  like TS (#523).
+- A missing config file is reported as in TS (#610): `Config not found at <absolute path>.`
+  (was `Config file not found: <path as given>`), and the `query` error without a project
+  config or profile names the absolute path too.
+- A plugin command's `flags` hold the global flags given, as in TS (#622): `--json` (as `True`)
+  in `chkit plugin <name> <command>` and `codegen`, and `--config` (the value as given) in
+  `codegen`. A flag that was not given has no key.
+- A quoted name or string in schema SQL reads as ClickHouse reads it, as in TS (#639):
+  `` `events\x5fraw` `` is `events_raw` and `` `raw\q` `` keeps its backslash. Before, every
+  escape lost its backslash, so `generate` could miss that a view reads another view and
+  create it first, which failed the migration.
+- A table or dictionary rename into another database quotes that database in its
+  `CREATE DATABASE` statement (#490). A name such as `repro-old` no longer fails with a
+  syntax error.
+- After a `--`, `-h`, `--help` and `--json` are arguments, as in TS: `chkit generate -- --help`
+  reports an unexpected argument instead of printing the help, and a `--json` after `--` no
+  longer adds a JSON error envelope (#614).
+- Async `migrate --apply` reports submit errors once and preserves them when polling fails, with polling counts formatted like the TypeScript CLI.
+- Comments work end to end, as in TS (#464). Comments escape backslashes, so ClickHouse
+  stores the exact text (a trailing `\` no longer breaks the statement), and an empty
+  comment is the same as none. A table, view, materialized view or dictionary comment change
+  plans `ALTER TABLE ... MODIFY COMMENT` (no drop and recreate, no `CREATE OR REPLACE
+  DICTIONARY`); a column comment change alone is `COMMENT COLUMN`, and a removed column
+  comment runs `MODIFY COLUMN ... REMOVE COMMENT`. `drift` reports a changed object comment
+  as `comment_mismatch`, with both values. `pull` writes the comments of tables, views and
+  materialized views from `system.tables.comment`, finds a view's `AS` and `TO` outside its
+  `COMMENT`, writes non-ASCII text as is (an emoji was written as two lone surrogates), and
+  skips a materialized view with an inner table, and that table, with a warning.
+- Global flags work before the command, as in TS (#597): `chkit --json status` and
+  `chkit -c cfg.py generate` run the command instead of failing with `No such option`. A first
+  token that is not a command (`chkit nope`, `chkit --nope status`, `chkit -vx`) fails as
+  `Unknown command: <token>` with exit code 1 (it was 2), and under `--json` with an
+  `unknown_command` error envelope.
+- In `chkit plugin <name> <command>` and `codegen`, a `--` ends the plugin
+  command's flags: the tokens after it reach `args` as they are, even when they start with `-`,
+  where a `-x` or `--json` after it was rejected as an unknown flag and `--name -- x` read `x`
+  as the value of `--name` (#568, fixed in TS too).
+- Plugin lifecycle hooks run around every command with the supplied flags and final exit code, including failures; when several `get_context` hooks provide executors, the last is used and the others are closed.
+- Progress, duration, backfill-size and query-status values round .5 ties upward, matching the TypeScript CLI.
+- Schema names (databases, tables, views, dictionaries, columns, attributes, `renamed_from`)
+  and the names in `--table`, `--cutover`, `--rename-*` and `pull --database` are trimmed
+  with the same whitespace as TS (#580): a BOM (`﻿`) at either end is removed and
+  `\x1c`-`\x1f` and `\x85` are kept, so both CLIs canonicalize and render a name the same way.
+- Splitting and normalizing SQL with many unclosed `$tag$` openers takes linear time instead
+  of quadratic (#585, fixed in TS too).
+- Text index SQL in migrations, snapshots and `pull` preserves ClickHouse's keyword spacing and tight array subscripts without planning changes to equivalent existing indexes.
+- Validation rejects empty names and names with a control character (`invalid_identifier`),
+  as in TS (#490). This covers database, object, column, index, constraint, projection,
+  attribute and materialized view target names.
+- Whitespace outside names is read as TS reads it too (#637): materialized view refresh
+  intervals, engines, Kafka settings, dictionary `source` / `layout` / `lifetime`, expressions
+  and types, the clauses `pull` and `drift` read from `SHOW CREATE` and `system` tables,
+  `--setting`, `--retry` / `--abandon`, `string[]` flag values and backfill options trim and
+  split on JavaScript whitespace, so a BOM counts as whitespace and `\x1c`-`\x1f` and `\x85`
+  do not, and both CLIs parse, canonicalize and validate the same input the same way.
+- `ClickHouseClient.insert` explicitly disables async inserts, matching the TypeScript client.
+- `chkit plugin` and `chkit plugin <name>` print the same listing as TS and honour `--json`.
+  With no plugin configured, `chkit plugin` fails with exit code 1 (`No plugins configured. Add
+  entries to config.plugins first.`) instead of exiting 0 (#613).
+- `chkit query` runs SQL passed as one argument that starts with a line comment, such as
+  `"-- note\nSELECT 1"`, instead of rejecting it as an unknown option, as TS does (#584).
+- `drift` and `check` no longer miss a changed expression that starts with a column named `all` or `distinct`, such as an index on `all + id` compared with one on `id`, as in TS.
+- `drift`, `check` and `pull` no longer skip tables such as `xchkit_events` (#490). They
+  skip only names that start with `_chkit_`. `drift` lists such a table as an extra
+  object, and `check` counts it. `pull` with no `--database` finds a database that holds
+  only such tables.
+- `generate` no longer drops and re-adds a skip index whose expression differs only by
+  enclosing parentheses, such as the `(s)` ObsessionDB stores for `s`; `pull` writes `s` on
+  every server, and `drift` ignores those parentheses too, as in TS (#512).
+- `generate` no longer fails on a refreshable materialized view without `APPEND` that
+  targets a `Replicated*` table, as in TS. ObsessionDB, ClickHouse Cloud and `Replicated`
+  databases accept replace-mode refreshes, so chkit now only warns that a non-replicated
+  (`Atomic`) database refuses them.
+- `generate`, `generate --cutover` and `drift` distinguish a single key column whose name contains commas or spaces from multiple key columns, while treating equivalent key spellings as unchanged.
+- `migrate --apply` no longer prints `  Applying <file>` before each migration, so its text
+  output matches TS (#486): the migration's `-- log:` line, if any, then `Applied: <file>`.
+  `--json` output is unchanged.
+- `migrate --apply` refuses, before it runs anything, a pending statement marked `mode=barrier`
+  that is not a `SELECT` (code `barrier_not_select`), as in TS; such a statement used to run
+  through the insert barrier read with no replica wait (#634).
+- `migrate` no longer asks for `--allow-destructive` for a `DROP`/`TRUNCATE` inside a `//`, `#` or
+  `/* */` comment, a string or a quoted name, and now does ask for one when a comment sits between
+  the keywords, as in `DROP /* x */ TABLE t`, which used to run unflagged, as in TS (#642).
+- `migrate` splits SQL correctly around ClickHouse line comments, nested block comments, heredocs and escaped quoted names, preserving semicolons and comment markers inside literals.
+
+  - Breaking: a partly applied migration split differently by an earlier release stops with `statement_split_changed` rather than resuming at the wrong statement.
+
+  Plugin `on_before_apply` hooks and statement errors receive SQL without header or marker comments, with the statement terminator preserved.
+- `migrate` waits up to 30 seconds for DDL on every replica and repeats an unfinished propagation wait on resume; stalled requests stop at the deadline, programming errors fail immediately, and a timed-out column wait preserves the definition mismatch and releases its session.
+
+  - Breaking: a propagation timeout now fails the migration instead of warning and recording it as applied.
+- `pull` no longer writes the first column as the primary key or `ORDER BY` of a table that
+  does not declare one, so `drift` is clean right after `pull` (#487).
+- `pull` reports its errors as TS does (#487): on stdout, with the same message, `--json` envelope and exit code.
+- `pull` then `generate` plans nothing, and `drift` reports nothing, on a database chkit
+  migrated (#466, fixed in TS too). `pull` keeps every setting the server stores, including
+  `index_granularity`, and leaves out chkit's migration journal and the hidden
+  `auto_minmax_index_*` skip indexes. A MergeTree table without `index_granularity` is treated
+  as having the server's default, so new `CREATE TABLE` statements write it: 8192, or the new
+  `clickhouse` config value `indexGranularity` for a server with another
+  `<merge_tree><index_granularity>`. `drift`, `check`, `migrate` and `pull` stop when the
+  server's default differs from it. Setting values and literal column defaults compare by
+  value, exactly (`2.0` and `2.`, `true` and `1`, `"it's"` and `'it\'s'`, `1e21` and
+  `1e+21`), in `generate` and `drift`; a string escape chkit does not know for certain
+  compares as text. Column types compare in the spacing ClickHouse stores (`Decimal(10,2)`
+  and `Decimal(10, 2)`). A float default or setting renders as TS writes it (`0.00001`, not
+  `1e-05`). A change to a setting ClickHouse cannot alter on an existing table plans
+  `DROP TABLE` and `CREATE TABLE` instead of an `ALTER` the server rejects, and `--cutover`
+  supports it; its first statement checks that the table stores the read-only settings the
+  migration expects. `pull` comments the settings that cannot change. On an ObsessionDB host the ObsessionDB plugin
+  treats a table without `storage_policy` as `'s3'`, in the schema and, through a new
+  `on_snapshot_loaded` plugin hook, the snapshot, and `generate` rejects a change to it. A
+  dictionary `lifetime` compares in the form ClickHouse stores.
+
+
 ## 0.3.0 — 2026-11-08
 
 **`pull` writes SQL column defaults correctly:** 0.2.0 wrote them as plain strings

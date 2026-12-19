@@ -56,7 +56,7 @@ from chkit.core.model import (
     TableConstraintDefinition,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "ChxResolvedClickHouseConfig",
