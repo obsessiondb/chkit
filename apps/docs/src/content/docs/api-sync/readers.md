@@ -223,6 +223,49 @@ Use [partition selection and recovery](/cli/sync/#stream-selection) for operatio
 
 Use `Sync.definePipeline({ id, layer, streams })` to supply a typed Effect Layer to native readers. The `streams` callback receives `defineStream` and `definePartitionedStream` bound to that pipeline. For example, a `Layer.succeed(Sync.QueryClient, client)` supplies the client to all of its native readers. The pipeline acquires the layer on demand once per run. Reader scopes release their own resources first. A reader that keeps unwinding after the shutdown grace retains shared services until its scope closes.
 
+Use `Sync.client` for a synchronous factory with a Zod 4 configuration schema. This full reader fetches one public GitHub repository. The layer accepts the schema input, so the caller can omit `owner`. The factory receives the parsed output with the default applied.
+
+```ts
+import { rawTable, type RawRow } from '@chkit/plugin-sync'
+import { Sync, type EffectReadContext } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
+import { HttpClientRequest as Request } from 'effect/http'
+import { z } from 'zod'
+
+const githubConfigSchema = z.object({ owner: z.string().min(1).default('obsessiondb') })
+const Repository = Schema.Struct({ id: Schema.Int })
+
+function createGitHubClient({ owner }: z.output<typeof githubConfigSchema>) {
+  return {
+    repository: (name: string) => Sync.json('repos.get', { replay: 'safe', schema: Repository },
+      Request.get(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`)),
+  }
+}
+
+export const GitHub = Sync.client('github/Client', githubConfigSchema, createGitHubClient)
+export const repositories = rawTable({ database: 'default', name: 'repositories' })
+
+function read({ emit }: EffectReadContext<RawRow>) {
+  return Effect.gen(function* () {
+    const client = yield* GitHub
+    const raw = yield* client.repository('chkit')
+    yield* emit([{ id: String(raw.id), raw }])
+  })
+}
+
+export const github = Sync.definePipeline({
+  id: 'github',
+  layer: GitHub.layer({}),
+  streams: ({ defineStream }) => [defineStream({ id: 'github.repo', destination: repositories, read })],
+})
+```
+
+`GitHub` is an Effect service. Give each service a unique key. For a single call use `yield* GitHub.use(client => client.repository('chkit'))`. Sync runs validation and construction on the first read, so schema discovery needs no credentials. Invalid input fails the layer with a `ZodError`. Keep secrets out of validation messages because Sync reports them.
+
+If you publish TypeScript declarations, export the interfaces used by your client’s public methods so TypeScript can name them in reader signatures.
+
+`EffectReadContext<RawRow>` defaults selection and state to `undefined`. For incremental reads, specify both types, for example `EffectReadContext<RawRow, TimestampRange, TimestampWindowState>`.
+
 ## Generator readers
 
 A generator reader declared with `defineStream` uses its context to fetch provider data and yields bounded chunks shaped for its destination table. Treat yielded rows as immutable.

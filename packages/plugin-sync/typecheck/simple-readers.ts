@@ -3,6 +3,7 @@ import { expectTypeOf } from 'bun:test'
 import { rawTable } from '@chkit/core'
 import { Context, Effect, Layer, Schema, type Scope } from 'effect'
 import { type HttpClient, HttpClientRequest } from 'effect/http'
+import { z } from 'zod'
 
 import { Sync, type EffectReadContext, type RequestError, type JsonShapeError, type PaginationError, type PublicationError, type Requests } from '../src/effect.js'
 import { rawRows, type RawRow } from '../src/index.js'
@@ -31,7 +32,7 @@ const request = HttpClientRequest.get('https://fixture.invalid/issues')
 const direct = Sync.json('issues.list', { replay: 'safe', schema: Page }, request)
 const options = { replay: 'safe', schema: Page } as const
 declare const generated: Effect.Effect<{ items: { id: number }[] }, 'client', HttpClient.HttpClient | Scope.Scope | typeof Source.Identifier>
-declare const reader: EffectReadContext<RawRow, undefined, undefined>
+declare const reader: EffectReadContext<RawRow>
 
 const operation = Sync.json('issues.list', options, generated)
 const loop = Sync.forEachPage(
@@ -76,3 +77,40 @@ Sync.definePipeline({
 const needsSource = Layer.effect(Origin, Effect.as(Source, base))
 // @ts-expect-error The pipeline has no way to provide inputs to the layer.
 Sync.definePipeline({ id: 'unprovided', layer: needsSource, streams: () => [] })
+
+declare const incremental: EffectReadContext<RawRow, { from: Date }, number>
+expectTypeOf(incremental.selection.from).toEqualTypeOf<Date>()
+expectTypeOf(incremental.state).toEqualTypeOf<number | undefined>()
+// @ts-expect-error A numeric cursor cannot be advanced with a string.
+incremental.checkpoint('1')
+expectTypeOf(reader.selection).toEqualTypeOf<undefined>()
+expectTypeOf(reader.state).toEqualTypeOf<undefined>()
+// @ts-expect-error Full reads cannot publish a cursor.
+reader.emit([], { state: 1 })
+
+const config = z.object({ size: z.string().transform(Number).default(10) })
+const Client = Sync.client('test/Client', config, ({ size }) => {
+  expectTypeOf(size).toEqualTypeOf<number>()
+  return { size }
+})
+const configured = Client.layer({})
+expectTypeOf<Layer.Error<typeof configured>>().toEqualTypeOf<z.ZodError<{ size: number }>>()
+// @ts-expect-error The layer takes input before transformation.
+Client.layer({ size: 10 })
+const readClient = (context: EffectReadContext<RawRow>) => Client.use(({ size }) =>
+  context.emit([{ id: String(size), raw: {} }]))
+Effect.provideService(readClient(reader), Client, { size: 1 })
+// @ts-expect-error A standalone stream cannot require Client.
+Sync.defineStream({ id: 'missing', destination, read: readClient })
+const Other = Sync.client('test/Other', config, ({ size }) => ({ size }))
+const Extended = Sync.client('test/Client', config, ({ size }) => ({ size, extra: true }))
+Sync.definePipeline({
+  id: 'client', layer: Client.layer({ size: '5' }),
+  streams: ({ defineStream }) => [
+    defineStream({ id: 'client', destination, read: readClient }),
+    // @ts-expect-error The same client shape with another key is a different service.
+    defineStream({ id: 'other', destination, read: () => Other.use(() => Effect.void) }),
+    // @ts-expect-error The same key cannot provide a client with extra methods or fields.
+    defineStream({ id: 'extended', destination, read: () => Extended.use(() => Effect.void) }),
+  ],
+})

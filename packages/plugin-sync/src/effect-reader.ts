@@ -22,7 +22,7 @@ export class PublicationError extends Error {
   }
 }
 
-export interface EffectReadContext<TRow extends Row, TSelection, TState>
+export interface EffectReadContext<TRow extends Row, TSelection = undefined, TState = undefined>
   extends Omit<ReadContext<TSelection, TState>, 'attempt' | 'fetch'> {
   /** Submit rows to normal batching, optionally with a checkpoint candidate and stable interval id. */
   emit(rows: readonly TRow[], options?: { state?: TState; id?: string }): Effect.Effect<void, PublicationError>
