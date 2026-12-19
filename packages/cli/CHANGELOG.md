@@ -1,5 +1,25 @@
 # chkit
 
+## 0.2.0-beta.24
+
+### Patch Changes
+
+- acdd9b4: `chkit migrate` lists and asks about each destructive statement once, under its own name. A `-- operation:` marker left over from a commented-out or moved statement no longer repeats, renames or hides the next `DROP`.
+- 38d3f91: chkit reads a no-break space, a zero-width space and the other Unicode spaces ClickHouse accepts as spaces, so `chkit migrate` no longer runs a `DROP` with one between its keywords without asking. A partly applied migration with one of them in a statement that already ran now stops with `statement_split_changed`; finish it with the release that started it.
+- 492d40e: `chkit migrate` asks for approval when the `-- operation:` marker of a destructive statement has a mistyped risk, or when the statement drops more than the marker names, such as `DROP TABLE a, b`. It lists every table such a `DROP` names.
+- 17714f8: `chkit migrate` asks for approval when the `-- operation:` marker of a `DROP` names a table in a database (`db.name`) but the statement drops a table whose own name is `` `db.name` ``, and lists that table in quotes.
+- 396171a: chkit no longer uses the ObsessionDB console, which shuts down on 1 January 2027: every command runs its SQL through the `clickhouse` block of the config, and backfills always run locally. A saved login or service selection is ignored, with a warning that names the files to delete and the server the `clickhouse` block points at.
+
+  - Breaking: set the `clickhouse` block (URL, user, password, database) for each ObsessionDB service, and list `obsessiondb()` in `plugins` if the config relied on the saved login to register it. `chkit obsessiondb login`, `signup`, `logout`, `whoami` and `service`, and the `--service` flag, are removed.
+  - Breaking: update `chkit` and every `@chkit/*` package together; chkit refuses to load `@chkit/plugin-obsessiondb` on another version than its own.
+  - Breaking: run `chkit status` before the first `chkit migrate --apply` after upgrading. If it lists migrations you already applied as pending, the connection is on another database than the one that holds the migration journal, and applying would run them again.
+  - Breaking: `chkit plugin backfill submit` and `list`, `--job-id` and `--service-slug` are removed; run a plan with `chkit plugin backfill run`. `--local` still works and prints a deprecation notice. `chkit check` can no longer confirm a plan that was submitted to the console: it fails on one that was never confirmed until you set `"status": "completed"` in its marker or run the plan.
+  - Breaking: `chkit init` and `create-chkit` no longer ask how to connect; `--connect`, `--email`, `--code` and `--org-name` are removed.
+  - Breaking: the console helpers are no longer exported: `loadCredentials`, `resolveBaseUrl`, `createJobsClient`, `runOnboarding`, `CONNECT_CHOICES` and the service helpers of `@chkit/plugin-obsessiondb`, the submission helpers of `@chkit/plugin-backfill/sdk`, and `SYNTHESIZED_CONFIG_PATH` and `isSynthesizedConfigPath` of `@chkit/core`.
+
+- c5c632e: chkit reads `‘…’` and `“…”` as ClickHouse does, ignores an invisible space after the last `;` or inside an expression, and `chkit migrate --retry` notices an edit to the inline data of an `INSERT` into a table named `table`. A partly applied migration where a statement with those quotes, or such an `INSERT`, already ran now stops with `statement_split_changed`; finish it with the release that started it.
+- Updated dependencies: `@chkit/core@0.2.0-beta.24`, `@chkit/clickhouse@0.2.0-beta.24`, `@chkit/codegen@0.2.0-beta.24`
+
 ## 0.2.0-beta.23
 
 ### Patch Changes

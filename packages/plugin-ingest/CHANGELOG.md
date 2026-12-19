@@ -1,5 +1,11 @@
 # @chkit/plugin-ingest
 
+## 0.2.0-beta.24
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/plugin-sync@0.2.0-beta.24`
+
 ## 0.2.0-beta.23
 
 ### Patch Changes
