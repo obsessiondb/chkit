@@ -2,7 +2,7 @@ import { timestampWindow, type PipelineDefinition } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
 import { Effect } from 'effect'
 
-import { Linear, linearLayer } from './client.js'
+import { Linear } from './client.js'
 import { linearConfig, type LinearConfig } from './config.js'
 import { fullResources, linearStreamOptions, windowedResources } from './pipeline-options.js'
 import { linearRows, windowedConnection } from './sources/common.js'
@@ -13,7 +13,7 @@ export function createLinearPipeline(config: LinearConfig = linearConfig): Pipel
   const source = { ...config, start: new Date(config.start) }
   return Sync.definePipeline({
     id: source.sourceId, tags: ['provider:linear'], maxStreams: 1, maxFetches: 1,
-    layer: linearLayer(source),
+    layer: Linear.layer(source),
     streams: ({ defineStream }) => [
       ...windowedResources.map((resource) => defineStream({
         ...linearStreamOptions(source, resource),

@@ -7,7 +7,7 @@ import { lemlistConfig } from '../config.js'
 
 export const lemlist_contactsRaw = rawTable({ database: lemlistConfig.database, name: 'lemlist_contacts_raw' })
 
-export function readContacts(context: EffectReadContext<RawRow, undefined, undefined>) {
+export function readContacts(context: EffectReadContext<RawRow>) {
   return Effect.gen(function* () {
     const client = yield* Lemlist
     const { sourceId } = client.settings

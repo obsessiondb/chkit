@@ -31,7 +31,7 @@ const commitsData = Schema.Struct({
   }),
 })
 
-export function readPullRequestCommits(context: EffectReadContext<RawRow, undefined, undefined>, repo: string) {
+export function readPullRequestCommits(context: EffectReadContext<RawRow>, repo: string) {
   return Effect.gen(function* () {
     const client = yield* GitHub
     const [owner, name] = repo.split('/')

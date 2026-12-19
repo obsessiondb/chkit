@@ -1,6 +1,6 @@
 # GitHub raw ingestion
 
-This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.22`, `@chkit/plugin-sync@^0.2.0-beta.22` and `effect@^4.2.1`.
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.24`, `@chkit/core@^0.2.0-beta.24`, `@chkit/plugin-sync@^0.2.0-beta.24` and `effect@^4.2.1`.
 
 This editable integration syncs eight GitHub resource collections into separate raw ClickHouse tables. One installation pipeline groups the streams; each resource owns its selection and journal progress.
 

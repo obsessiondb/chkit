@@ -24,6 +24,7 @@ describe('Attio template', () => {
     for (const stream of attio.streams) {
       expect(exported).toContain(stream.destination)
       expect(stream.incremental.id).toBe('chkit.full_sync')
+      expect(stream.batchSize).toBe(500)
     }
     expect([definitions.attioPeople, definitions.attioCompanies, definitions.attioDeals].map((view) => view.name))
       .toEqual(['attio_people', 'attio_companies', 'attio_deals'])
@@ -91,7 +92,7 @@ describe('Attio template', () => {
   })
 
   test('a source identity and token supplied to the pipeline own stream IDs, raw row IDs and requests', async () => {
-    const config = { ...fixtureConfig, sourceId: 'attio.secondary', objects: ['people'], lists: [], pageSize: 2, apiToken: 'secondary-token' }
+    const config = { ...fixtureConfig, sourceId: 'attio.secondary', objects: ['people'], lists: [], pageSize: 2, apiToken: ' secondary-token ' }
     const queries: unknown[] = []
     const authorizations = new Set<string | null>()
     const env = attioEnv((url, init) => {

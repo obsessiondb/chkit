@@ -1,7 +1,7 @@
 import { timestampWindow } from '@chkit/plugin-sync'
 import { Sync } from '@chkit/plugin-sync/effect'
-import { githubLayer } from './client.js'
 
+import { GitHub } from './client.js'
 import { githubConfig, type GitHubConfig } from './config.js'
 import { github_issuesRaw, readIssues } from './sources/issues.js'
 import { github_issueCommentsRaw, readIssueComments } from './sources/issue-comments.js'
@@ -16,7 +16,7 @@ export function createGitHubPipeline(config: GitHubConfig = githubConfig) {
   const source = { ...config, repositories: [...config.repositories], start: new Date(config.start) }
   return Sync.definePipeline({
     id: source.sourceId, tags: ['provider:github'], maxStreams: 1, maxFetches: 1,
-    layer: githubLayer(source),
+    layer: GitHub.layer(source),
     streams: ({ defineStream }) => source.repositories.flatMap((repo) => {
       const suffix = repo.replace('/', '.')
       const repositoryTag = `repository:${repo}`

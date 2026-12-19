@@ -4,7 +4,7 @@ import { Effect } from 'effect'
 
 import { Attio, type AttioParent, type CollectionRequest } from '../client.js'
 
-export type AttioContext = EffectReadContext<RawRow, undefined, undefined>
+export type AttioContext = EffectReadContext<RawRow>
 
 export function readParentRows(context: AttioContext, input: {
   resource: string
@@ -18,7 +18,11 @@ export function readParentRows(context: AttioContext, input: {
     const field = input.parent.kind === 'objects' || input.resource === 'list_attributes' ? 'object_id' : 'list_id'
     yield* readRows(context, {
       resource: input.resource,
-      request: { ...input.request(parent), parent: { field, id: parent.id, workspaceId: parent.workspaceId } },
+      request: {
+        pageSize: client.settings.pageSize,
+        ...input.request(parent),
+        parent: { field, id: parent.id, workspaceId: parent.workspaceId },
+      },
       metadata: input.parent.kind === 'objects' ? { object_slug: parent.slug } : { list_slug: parent.slug },
     })
   })
@@ -29,11 +33,12 @@ export function readRows({ emit }: AttioContext, input: {
   request: CollectionRequest
   metadata?: { object_slug?: string; list_slug?: string }
 }) {
-  return Effect.gen(function* () {
-    const client = yield* Attio
+  return Attio.use((client) => {
     const { sourceId } = client.settings
-    yield* Sync.forEachPage(client.collection(input.resource, input.request), ({ items }) =>
-      emit(rawRows(items.map((data) => ({ source_id: sourceId, ...input.metadata, data })),
-        ({ data }) => JSON.stringify([sourceId, input.resource, ...input.request.idFields.map((field) => data.id[field])]))))
+    return Sync.forEachPage(client.collection(input.resource, input.request), ({ items }) => {
+      const rows = items.map((data) => ({ source_id: sourceId, ...input.metadata, data }))
+      return emit(rawRows(rows, ({ data }) =>
+        JSON.stringify([sourceId, input.resource, ...input.request.idFields.map((field) => data.id[field])])))
+    })
   })
 }

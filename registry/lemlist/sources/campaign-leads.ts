@@ -7,7 +7,7 @@ import { lemlistConfig } from '../config.js'
 
 export const lemlist_campaignLeadsRaw = rawTable({ database: lemlistConfig.database, name: 'lemlist_campaign_leads_raw' })
 
-export function readCampaignLeads(context: EffectReadContext<RawRow, undefined, undefined>) {
+export function readCampaignLeads(context: EffectReadContext<RawRow>) {
   return Effect.gen(function* () {
     const client = yield* Lemlist
     const { sourceId, pageSize } = client.settings

@@ -378,7 +378,7 @@ test('GraphQL commit pagination rejects duplicate SHAs within or across pages de
 
 test('GitHub binds configuration and preserves independently selected installation and repository progress', async () => {
   const requests: URL[] = []
-  const config = { ...fixtureConfig, sourceId: 'github.fixture', repositories: ['first/repo', 'second/repo'], pageSize: 25, start: new Date('2025-01-01'), overlapMs: 60_000, token: 'bound-token' }
+  const config = { ...fixtureConfig, sourceId: 'github.fixture', repositories: ['first/repo', 'second/repo'], pageSize: 25, start: new Date('2025-01-01'), overlapMs: 60_000, token: ' bound-token ' }
   const env = githubEnv((url, init) => {
     requests.push(url)
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer bound-token')

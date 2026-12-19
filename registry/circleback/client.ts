@@ -1,10 +1,10 @@
 import type { RawRow } from '@chkit/plugin-sync'
-import { Sync } from '@chkit/plugin-sync/effect'
-import { Context, Data, Effect, Layer, Schema } from 'effect'
+import { RequestError, Sync } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
 import { HttpClient } from 'effect/http'
 import type { z } from 'zod'
 
-import { circlebackReaderConfigSchema, type CirclebackReaderConfig } from './config.js'
+import { circlebackReaderConfigSchema } from './config.js'
 
 type Collection = '/meetings' | '/action-items' | '/people' | '/companies'
 export const circlebackId = Schema.Int.check(Schema.isGreaterThan(0))
@@ -13,32 +13,23 @@ export const circlebackTags = Schema.optionalKey(Schema.Array(Schema.Struct({ na
 const baseUrl = 'https://circleback.ai/api'
 const segments = Schema.Array(Schema.Struct({ speaker: Schema.NullOr(Schema.String), text: Schema.String, timestamp: Schema.Finite }))
 
-class CirclebackError extends Data.TaggedError('CirclebackError')<{ status: number; resetMs: number }> {}
-export class Circleback extends Context.Service<Circleback, ReturnType<typeof createClient>>()('circleback/Client') {}
-
-export function circlebackLayer(config: CirclebackReaderConfig) {
-  return Layer.effect(Circleback, Effect.gen(function* () {
-    const parsed = circlebackReaderConfigSchema.safeParse(config)
-    if (!parsed.success) return yield* Effect.fail(parsed.error)
-    return createClient(parsed.data)
-  }))
-}
+export const Circleback = Sync.client('circleback/Client', circlebackReaderConfigSchema, createClient)
 
 function createClient({ apiKey, ...settings }: z.output<typeof circlebackReaderConfigSchema>) {
   const headers = { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }
 
   function get(operation: string, url: string) {
     return Sync.requestEffect(operation, {
-      replay: 'safe', status: 'manual',
-      classify: (error, facts) => error instanceof CirclebackError && error.status === 429 && Number.isFinite(error.resetMs) && error.resetMs >= 0
-        ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs ?? error.resetMs }
-        : facts.classification,
+      replay: 'safe',
+      classify(error, facts) {
+        const reset = error.response?.headers['ratelimit-reset']?.trim()
+        const delay = reset ? Number(reset) * 1000 : NaN
+        return facts.status === 429 && Number.isFinite(delay) && delay >= 0
+          ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs ?? delay }
+          : facts.classification
+      },
     }, Effect.gen(function* () {
       const response = yield* HttpClient.get(url, { headers })
-      if (response.status >= 400) {
-        const reset = response.headers['ratelimit-reset']?.trim()
-        return yield* new CirclebackError({ status: response.status, resetMs: reset ? Number(reset) * 1000 : NaN })
-      }
       const body: unknown = yield* response.json
       return { body, link: response.headers.link }
     }))
@@ -69,7 +60,7 @@ function createClient({ apiKey, ...settings }: z.output<typeof circlebackReaderC
     return detail(`/meeting/${encodeURIComponent(meetingId)}/transcript`, segments).pipe(
       Effect.map((data) => ({ status: 'available' as const, data })),
       Effect.catchIf(
-        (error): error is CirclebackError & { status: 403 | 404 } => error instanceof CirclebackError &&
+        (error): error is RequestError & { status: 403 | 404 } => error instanceof RequestError &&
           (error.status === 403 || error.status === 404),
         ({ status }) => Effect.succeed({ status: status === 403 ? 'forbidden' : 'not_found', data: null }),
       ),

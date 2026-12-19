@@ -372,7 +372,7 @@ test.each(readerImplementations)('history failures replay all parent discovery w
 
 test('Linear binds custom date selection and isolates each installation and resource checkpoint', async () => {
   const requests: GraphqlRequest[] = []
-  const config = { ...fixtureConfig, sourceId: 'linear.fixture', start: new Date('2025-01-01'), overlapMs: 60_000, apiKey: 'bound-token' }
+  const config = { ...fixtureConfig, sourceId: 'linear.fixture', start: new Date('2025-01-01'), overlapMs: 60_000, apiKey: ' bound-token ' }
   const env = { fetch: async (_input: string | URL, init?: RequestInit) => {
     const authorization = new Headers(init?.headers).get('authorization')
     if (authorization === 'denied') return new Response('denied', { status: 403 })

@@ -11,7 +11,7 @@ const actionItem = Schema.Struct({ id: circlebackId, status: Schema.String, meet
 
 export const circleback_actionItemsRaw = rawTable({ database: circlebackConfig.database, name: 'circleback_action_items_raw' })
 
-export function readActionItems(context: EffectReadContext<RawRow, undefined, undefined>) {
+export function readActionItems(context: EffectReadContext<RawRow>) {
   return Effect.gen(function* () {
     const client = yield* Circleback
     for (const status of statuses) {

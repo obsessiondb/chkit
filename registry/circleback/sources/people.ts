@@ -10,7 +10,7 @@ const personDetail = Schema.Struct({ ...person.fields, error: Schema.optionalKey
 
 export const circleback_peopleRaw = rawTable({ database: circlebackConfig.database, name: 'circleback_people_raw' })
 
-export function readPeople(context: EffectReadContext<RawRow, undefined, undefined>) {
+export function readPeople(context: EffectReadContext<RawRow>) {
   return Effect.gen(function* () {
     const client = yield* Circleback
     yield* Sync.forEachPage(client.pages('/people', person), (page) => Effect.gen(function* () {
