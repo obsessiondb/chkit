@@ -1,5 +1,12 @@
 # @chkit/plugin-sync
 
+## 0.2.0-beta.24
+
+### Patch Changes
+
+- 7295c0a: Use `Sync.client` to validate configuration on the first read and share a typed Effect client across streams for one pipeline run. Full readers can now use `EffectReadContext<RawRow>` without specifying selection or state.
+- Updated dependencies: `@chkit/core@0.2.0-beta.24`, `@chkit/clickhouse@0.2.0-beta.24`
+
 ## 0.2.0-beta.23
 
 ### Patch Changes
