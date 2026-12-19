@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CHKit Workbench</title>
+<style>
+:root{color-scheme:dark;font:15px system-ui;background:#171819;color:#eee}body{max-width:76rem;margin:auto;padding:2rem}input,textarea,button,select{font:inherit;padding:.45rem;background:#222429;color:inherit;border:1px solid #52545b;border-radius:.3rem}button:not(:disabled){cursor:pointer}button:disabled{opacity:.5}form{display:flex;align-items:end;gap:.6rem;flex-wrap:wrap}label{display:grid;gap:.25rem}textarea{width:100%;box-sizing:border-box;font-family:monospace}main{display:grid;grid-template-columns:16rem minmax(0,1fr);gap:1.5rem;margin-top:1rem}aside,.results{overflow:auto}#definition{white-space:pre-wrap;overflow-wrap:anywhere}#table-details{margin-top:1rem}#tables{display:grid;gap:.25rem}#tables button{text-align:left;overflow-wrap:anywhere}table{border-collapse:collapse;font:13px monospace}td,th{border:1px solid #52545b;padding:.4rem;text-align:left;white-space:pre-wrap}#tabs,#history{display:flex;flex-wrap:wrap;gap:.35rem}#tabs{margin-bottom:.55rem}#tabs [aria-pressed=true]{border-color:#b3ca8b}#history{max-height:10rem;overflow:auto}#history button{text-align:left;overflow-wrap:anywhere}output{display:block;white-space:pre-wrap;margin:1rem 0}#progress{white-space:pre-wrap}output[data-error=true]{color:#ffb5a8}@media(max-width:700px){main{grid-template-columns:1fr}}
+</style>
+<h1>CHKit <span>Workbench</span></h1>
+<p>Connect directly to ClickHouse. Credentials stay in this tab and are cleared on reload.</p>
+<form id="connection" autocomplete="off">
+<label>HTTP endpoint <input id="endpoint" type="url" required placeholder="http://127.0.0.1:8123"></label>
+<label>Database <input id="database" value="default" required></label>
+<label>User <input id="user" value="default" required></label>
+<label>Password <input id="password" type="password" autocomplete="off"></label>
+<button>Connect</button>
+</form><p id="target" aria-live="polite">Not connected.</p>
+<main><aside><h2>Tables</h2><div id="tables">Connect to browse tables.</div><section id="table-details" hidden><h3 id="table-title" aria-live="polite"></h3><h4>Columns</h4><ul id="columns"></ul><h4>Definition</h4><pre id="definition"></pre></section></aside><section>
+<div id="tabs" role="group" aria-label="Query drafts"></div>
+<label>SQL <textarea id="sql" rows="8" spellcheck="false">SELECT 1 AS ready</textarea></label>
+<button id="run" disabled>Run</button> <button id="cancel" disabled>Cancel query</button> <button id="download" disabled>Download received CSV</button> <button id="download-json" disabled>Download received JSON</button>
+<output id="status" role="status" aria-live="polite"></output><p id="progress" hidden></p><div class="results" id="results"></div>
+<details><summary>Schema changes</summary>
+<p>Preview a small change before applying it. ClickHouse enforces the privileges of the connection.</p>
+<form id="schema-form" autocomplete="off">
+<label>Action <select id="schema-action"><option value="create">Create table</option><option value="add">Add column</option></select></label>
+<label>Table <input id="schema-table" required maxlength="128"></label>
+<label>Column <input id="schema-column" required maxlength="128"></label>
+<label>Type <select id="schema-type"><option>String</option><option>UInt64</option><option>Int64</option><option>Float64</option><option>Date</option><option>DateTime</option><option>Bool</option></select></label>
+<button id="schema-preview" disabled>Preview change</button>
+</form>
+<p id="schema-target"></p><pre id="schema-sql"></pre>
+<button id="schema-apply" disabled>Apply reviewed change</button>
+<output id="schema-status" role="status" aria-live="polite"></output>
+</details>
+<details><summary>Session query history</summary><p>Click an entry to restore its SQL without running it.</p><div id="history"></div></details>
+</section></main>
+<script type="module" src="/workbench.js"></script>
+</html>

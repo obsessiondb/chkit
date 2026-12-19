@@ -45,7 +45,7 @@ const WELL_KNOWN_PLUGIN_COMMANDS = new Map([
 const CONFIGLESS_PLUGIN_COMMANDS = new Set(['codegen', 'pull'])
 
 /** Commands that parse their own arguments before any config is loaded. */
-const OWN_PARSER_COMMANDS = new Set(['init', 'skills', 'add', 'registry'])
+const OWN_PARSER_COMMANDS = new Set(['init', 'skills', 'add', 'registry', 'ui'])
 
 const PROJECT_ONLY_COMMANDS = new Set([
   'generate',
@@ -330,6 +330,12 @@ async function run(): Promise<void> {
 
   if (commandName === '-v' || commandName === '-V' || commandName === '--version') {
     console.log(CLI_VERSION)
+    return
+  }
+
+  if (commandName === 'ui') {
+    const { cmdUi } = await import('../commands/ui.js')
+    await cmdUi(wantsHelp ? ['--help'] : argv.slice(1))
     return
   }
 

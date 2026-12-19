@@ -70,6 +70,7 @@
         "@clickhouse/client": "^1.11.0",
         "@types/micromatch": "^4.0.9",
         "@types/semver": "^7.7.0",
+        "effect": "^4.2.1",
       },
       "optionalDependencies": {
         "@chkit/plugin-codegen": "workspace:*",

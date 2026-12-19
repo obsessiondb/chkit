@@ -34,7 +34,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && bun build src/ui/workbench.ts --target=browser --outfile=dist/ui/workbench.js && cp src/ui/index.html dist/ui/index.html",
     "dev": "bun run src/bin/chkit.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint src",
@@ -61,6 +61,7 @@
   "devDependencies": {
     "@clickhouse/client": "^1.11.0",
     "@types/micromatch": "^4.0.9",
-    "@types/semver": "^7.7.0"
+    "@types/semver": "^7.7.0",
+    "effect": "^4.2.1"
   }
 }
