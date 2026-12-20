@@ -121,35 +121,48 @@ The [ObsessionDB](https://obsessiondb.com) team builds and maintains chkit. Conn
 ### Browser-first workbench prototype
 
 Run `chkit ui --port 4173` and open the loopback URL printed by the CLI.
+From the repository root, use `bun run chkit ui --port 4173`. Omit `--port`
+to let the operating system choose a free port.
 Enter the ClickHouse HTTP(S) endpoint, database, and a scoped user. The CLI
 serves static files only. The browser sends SQL to ClickHouse directly, so the
 endpoint must accept the printed origin and the ClickHouse authentication
 headers in its CORS preflight. Use HTTPS for non-loopback targets. Credentials
-are not read from the project or written to browser storage; they are held in
-the tab and sent to the endpoint you entered.
+stay in the tab's memory and go directly to the endpoint you entered. The
+Workbench uses neither project credentials nor browser storage.
 
-The prototype browses up to 500 table names, shows columns and table definitions,
-keeps up to ten SQL drafts and recent query history in the current page only,
-runs a statement, displays up to
+**Switch database** lists up to 500 visible databases on demand. Switching
+keeps the SQL drafts and clears the previous results and schema preview.
+If listing databases is unavailable, enter a database name when connecting.
+Editing the connection fields disconnects the session and requires a fresh login.
+
+The prototype lists up to 500 tables per database, shows columns and table
+definitions, keeps up to ten SQL drafts and recent query history in the
+current page only, runs a statement, displays up to
 1,000 rows and requests server-side cancellation by query ID. It can export
 all rows received from the original execution as spreadsheet-safe CSV or JSON
 without rerunning SQL. The result is capped at 5,000 rows, with 4 MiB of
 server result bytes and an 8 MiB HTTP response limit. Oversized results are
 refused rather than exported partially. Use a disposable or appropriately
-scoped database identity. It does not import old console state, show query logs, provide visual schema
-editing, or export uncapped results.
+scoped database identity. Schema changes run directly against ClickHouse
+and do not create project migrations.
 
 For the opt-in browser smoke test, build the CLI, start a disposable
 ClickHouse HTTP fixture at `127.0.0.1:18123`, and seed
 `default.fixture_table (label String)` with `synthetic sample`. Create a
 local `workbench` user with password `fixture-password` and read-only access;
 the smoke test uses a profile with `readonly=2` so bounded query settings are
-accepted. Allow origin `http://127.0.0.1:18765`, POST/OPTIONS and
+accepted. The test switches between `default` and `system` and reads the
+database, table and column catalogs. Allow origin `http://127.0.0.1:18765`, POST/OPTIONS and
 `x-clickhouse-user,x-clickhouse-key` in the fixture's CORS settings. With
-Playwright and its Chromium installed, run
-`node packages/cli/test/workbench-browser.cjs` from the repository root.
-Optional overrides: `CHKIT_WORKBENCH_PLAYWRIGHT_MODULE` for the installed module
-and `CHKIT_WORKBENCH_CHROMIUM` for its executable.
+Playwright and Chromium installed, start with the read-only smoke from the
+repository root. It tests schema preview without submitting any DDL.
+
+```sh
+node packages/cli/test/workbench-browser.cjs --read-only
+```
+
+Set `CHKIT_WORKBENCH_PLAYWRIGHT_MODULE` to override the installed module
+and `CHKIT_WORKBENCH_CHROMIUM` to override the browser executable.
 
 Live progress polls the selected query ID on the connected node only. The
 query itself continues if observability is unavailable or the request lands
@@ -158,14 +171,14 @@ on a replica that cannot see it. No cluster-wide grants are needed.
 | Workbench area | Prototype scope |
 | --- | --- |
 | Connection | Browser-direct HTTP(S), manually entered scoped credentials, no legacy auth or relay |
-| Explorer | Current database tables, columns and SHOW CREATE; no multi-database tree, lineage, tags or folders |
+| Explorer | Switch between visible databases, inspect tables, columns and SHOW CREATE. No lineage, tags or folders |
 | Query | One run at a time; per-tab drafts and recent SQL in memory; no previous console state or server query logs |
 | Progress and cancel | By current query ID on the connected node; no named-cluster assumption or replicated routing guarantee |
 | Results and export | Bounded original output, CSV and JSON; no uncapped export, Avro or Parquet |
 | Schema | Preview and explicitly apply simple CREATE TABLE and ADD COLUMN on the same connection; arbitrary visual schema edits and migrations are not covered |
 
-The browser smoke also tests schema preview, rejection by the read-only
-fixture user, then CREATE TABLE and ADD COLUMN using the disposable localhost
-fixture’s writable default user. Start it with an empty
-`default.chkit_ui_ddl_fixture`; the verification creates that table. Never point
-this smoke at an existing or remote database.
+Run `node packages/cli/test/workbench-browser.cjs` **only on a disposable
+localhost fixture**. This full smoke also cancels a query, verifies rejection
+of a schema change by the read-only user, then runs CREATE TABLE and ADD COLUMN
+as the fixture's writable default user. Each run creates a uniquely named
+`default.chkit_ui_ddl_fixture_*` table that stays in the disposable fixture.

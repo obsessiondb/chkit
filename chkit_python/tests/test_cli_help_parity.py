@@ -102,6 +102,7 @@ def test_top_level_help_lists_the_python_commands_in_the_ts_layout(args: list[st
             "  registry       Browse apps and integration guides, inspect sync coverage, "
             "or build templates",
             "  skills         Manage agent skills (proxies to the `skills` CLI)",
+            "  ui             Start the local browser-based SQL workbench",
         ],
         [
             "  pull           Introspect live ClickHouse and emit a Python schema file",

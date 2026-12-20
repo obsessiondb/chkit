@@ -16,6 +16,7 @@ export function formatGlobalHelp(registry: CommandRegistry, version: string): st
   lines.push(`  ${'add'.padEnd(14)} Add an app's editable schema and ingestion code to the project`)
   lines.push(`  ${'registry'.padEnd(14)} Browse apps and integration guides, inspect sync coverage, or build templates`)
   lines.push(`  ${'skills'.padEnd(14)} Manage agent skills (proxies to the \`skills\` CLI)`)
+  lines.push(`  ${'ui'.padEnd(14)} Start the local browser-based SQL workbench`)
 
   const coreCommands = registry.commands.filter((c) => c.pluginName === 'core')
   const pluginCommands = registry.commands.filter((c) => c.pluginName !== 'core')

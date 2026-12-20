@@ -1,5 +1,7 @@
+import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
 
 export async function cmdUi(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
@@ -10,8 +12,10 @@ export async function cmdUi(args: string[]): Promise<void> {
     throw new Error('Usage: chkit ui [--port <port>]')
   }
   const port = args.length ? Number(args[1]) : 0
-  const bundle = await readFile(new URL('../ui/workbench.js', import.meta.url))
-  const page = await readFile(new URL('../ui/index.html', import.meta.url))
+  const [bundle, page] = await Promise.all([
+    loadWorkbench(),
+    readFile(new URL('../ui/index.html', import.meta.url)),
+  ])
   const server = createServer((request, response) => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
@@ -30,9 +34,20 @@ export async function cmdUi(args: string[]): Promise<void> {
     else if (request.url === '/workbench.js') response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(bundle)
     else response.writeHead(404).end()
   })
-  server.on('error', (error) => { throw error })
-  server.listen(port, '127.0.0.1', () => {
-    const address = server.address()
-    if (address && typeof address !== 'string') console.log(`CHKit Workbench: http://127.0.0.1:${address.port}/`)
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (address && typeof address !== 'string') console.log(`CHKit Workbench: http://127.0.0.1:${address.port}/`)
+}
+
+async function loadWorkbench() {
+  // The installed Node CLI ships the bundle. `bun run chkit ui` runs directly from src.
+  if (!import.meta.url.endsWith('.ts')) return readFile(new URL('../ui/workbench.js', import.meta.url))
+  const result = await Bun.build({
+    entrypoints: [fileURLToPath(new URL('../ui/workbench.ts', import.meta.url))],
+    target: 'browser',
   })
+  const bundle = result.outputs[0]
+  if (!result.success || !bundle) throw new AggregateError(result.logs, 'Failed to build the Workbench')
+  return bundle.text()
 }

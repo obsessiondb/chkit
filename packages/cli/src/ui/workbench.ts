@@ -11,6 +11,10 @@ const editor = field<HTMLTextAreaElement>('sql')
 const tabBar = field<HTMLDivElement>('tabs')
 const historyEntries = field<HTMLDivElement>('history')
 const target = field<HTMLParagraphElement>('target')
+const connectionForm = field<HTMLFormElement>('connection')
+const databasePicker = field<HTMLDetailsElement>('database-picker')
+const databases = field<HTMLDivElement>('databases')
+let databaseRequest: AbortController | undefined
 const tabs = [{ id: 1, draft: editor.value }]
 let selected = 1
 let nextTab = 2
@@ -51,8 +55,16 @@ function connectionLabel(c: Connection) {
   return `${c.user} at ${c.endpoint.origin} · database ${c.database}`
 }
 
-function refreshSchema() {
-  schemaPreview.disabled = !connection || schemaBusy || Boolean(active || connecting)
+function refreshControls() {
+  const busy = Boolean(active || connecting || schemaBusy)
+  run.disabled = !connection || busy
+  connectionForm.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach((control) => {
+    control.disabled = busy
+  })
+  databases.querySelectorAll('button').forEach((button) => {
+    button.disabled = busy || button.textContent === connection?.database
+  })
+  schemaPreview.disabled = !connection || busy
   schemaApply.disabled = schemaPreview.disabled || !planned || planned.connection !== connection
   schemaForm.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select').forEach((control) => {
     control.disabled = schemaBusy
@@ -64,13 +76,17 @@ function invalidateSchema() {
   schemaCode.textContent = ''
   schemaTarget.textContent = ''
   schemaStatus.textContent = ''
-  refreshSchema()
+  refreshControls()
 }
 
 function identifier(value: string) {
-  if (!value.length || value.length > 128 || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error('Enter a nonempty identifier without control characters.')
-  const tick = String.fromCharCode(96)
-  return tick + value.replaceAll('\\', '\\\\').replaceAll(tick, '\\' + tick) + tick
+  if (!value.length || value.length > 128 || /\p{Cc}/u.test(value)) throw new Error('Enter a nonempty identifier without control characters.')
+  return quoteIdentifier(value)
+}
+
+function quoteIdentifier(value: string) {
+  const escaped = value.replaceAll('\\', '\\\\').replaceAll('`', '\\`')
+  return `\`${escaped}\``
 }
 
 schemaForm.oninput = invalidateSchema
@@ -79,7 +95,7 @@ schemaForm.onsubmit = (event) => {
   if (!connection || active || connecting || schemaBusy) return
   invalidateSchema()
   try {
-    const table = identifier(connection.database) + '.' + identifier(input('schema-table').value)
+    const table = `${identifier(connection.database)}.${identifier(input('schema-table').value)}`
     const col = identifier(input('schema-column').value)
     const kind = field<HTMLSelectElement>('schema-type').value
     if (!['String','UInt64','Int64','Float64','Date','DateTime','Bool'].includes(kind)) throw new Error('Unsupported column type.')
@@ -93,7 +109,7 @@ schemaForm.onsubmit = (event) => {
   } catch (error) {
     schemaStatus.textContent = String(error)
   }
-  refreshSchema()
+  refreshControls()
 }
 
 schemaApply.onclick = async () => {
@@ -101,8 +117,7 @@ schemaApply.onclick = async () => {
   const change = planned
   planned = undefined
   schemaBusy = true
-  run.disabled = true
-  refreshSchema()
+  refreshControls()
   schemaStatus.textContent = 'Applying reviewed change…'
   try {
     await Effect.runPromise(request(change.connection, change.sql, { wait_end_of_query: '1' }))
@@ -111,8 +126,7 @@ schemaApply.onclick = async () => {
     schemaStatus.textContent = `Schema change not confirmed. Check the target before retrying. ${String(error)}`
   } finally {
     schemaBusy = false
-    run.disabled = !connection
-    refreshSchema()
+    refreshControls()
   }
 }
 
@@ -234,8 +248,16 @@ const query = (c: Connection, sql: string, id?: string) =>
     max_result_bytes: '4194304', result_overflow_mode: 'throw', max_execution_time: '30',
     wait_end_of_query: '1', ...(id ? { query_id: id } : {}),
   }).pipe(Effect.flatMap((body) => Effect.try({
-    try: () => body.trim() ? JSON.parse(body) as Result : { meta: [], data: [], rows: 0 },
-    catch: () => 'ClickHouse returned an unexpected result format.',
+    try: () => {
+      if (!body.trim() && id) return { meta: [], data: [], rows: 0 }
+      const result: Result = JSON.parse(body)
+      if (!Array.isArray(result.meta) || !result.meta.every((col) => typeof col?.name === 'string') ||
+          !Array.isArray(result.data) || !result.data.every((row) => Array.isArray(row) && row.length === result.meta.length)) {
+        throw new Error('Invalid JSONCompactStrings response')
+      }
+      return result
+    },
+    catch: () => 'Unexpected result format. Use the default JSONCompactStrings format.',
   })))
 
 function showTable(c: Connection, name: string) {
@@ -308,7 +330,6 @@ function watchProgress(task: Run): () => void {
 }
 
 function display(result: Result) {
-  if (!Array.isArray(result.meta) || !Array.isArray(result.data)) throw new Error('Unexpected result schema')
   results.replaceChildren()
   if (result.data.length > RESULT_ROWS) throw new Error('Result exceeds 5,000 rows. Narrow the query before running again.')
   displayed = result
@@ -330,59 +351,122 @@ function display(result: Result) {
   results.append(grid)
 }
 
-field<HTMLFormElement>('connection').onsubmit = async (event) => {
+connectionForm.oninput = (event) => {
+  if (event.target === input('endpoint') || event.target === input('user')) input('password').value = ''
+  if (!connection) return
+  disconnect()
+  report('Connection details changed. Connect to continue.')
+}
+
+connectionForm.onsubmit = (event) => {
   event.preventDefault()
   if (active || schemaBusy || connecting) return
-  run.disabled = true
-  connecting = true
-  renderTabs()
-  renderHistory()
-  target.textContent = 'Not connected.'
-  const button = (event.submitter as HTMLButtonElement | null)
-  if (button) button.disabled = true
-  connection = undefined
-  invalidateSchema()
-  detailRequest?.abort()
-  detail.hidden = true
-  clearResult()
-  tables.textContent = 'Connecting…'
-  report('Connecting…')
+  disconnect()
+  const password = input('password').value
+  input('password').value = ''
   try {
     const endpoint = new URL(input('endpoint').value)
     if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
         !(endpoint.protocol === 'https:' || (endpoint.protocol === 'http:' && ['localhost','127.0.0.1'].includes(endpoint.hostname)))) {
       throw new Error('Use HTTPS or local HTTP, without credentials or URL parameters.')
     }
-    const candidate = { endpoint, database: input('database').value, user: input('user').value, password: input('password').value }
+    void connect({ endpoint, database: input('database').value, user: input('user').value, password })
+  } catch (error) {
+    report(String(error), true)
+  }
+}
+
+function disconnect() {
+  connection = undefined
+  target.textContent = 'Not connected.'
+  tables.textContent = 'Connect to browse tables.'
+  databaseRequest?.abort()
+  databasePicker.open = false
+  databasePicker.hidden = true
+  databases.replaceChildren()
+  clearDatabaseState()
+}
+
+function clearDatabaseState() {
+  detailRequest?.abort()
+  detail.hidden = true
+  columns.replaceChildren()
+  definition.textContent = ''
+  detailTitle.textContent = ''
+  clearResult()
+  invalidateSchema()
+}
+
+async function connect(candidate: Connection) {
+  connecting = true
+  clearDatabaseState()
+  renderTabs()
+  renderHistory()
+  report(connection ? `Switching to ${candidate.database}…` : 'Connecting…')
+  tables.hidden = true
+  databasePicker.open = false
+  databasePicker.hidden = true
+  try {
     const answer = await Effect.runPromise(query(candidate,
       'SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name LIMIT 500'))
-    connection = candidate
-    input('password').value = ''
-    tables.replaceChildren()
-    if (!answer.data.length) tables.textContent = 'No visible tables in this database.'
-    for (const [value] of answer.data) {
+    const buttons = answer.data.map(([value]) => {
       const name = String(value)
       const table = document.createElement('button')
       table.textContent = name
       table.onclick = () => {
-        editor.value = 'SELECT * FROM `' + name.replaceAll('\\', '\\\\').replaceAll('`', '\\`') + '` LIMIT 100'
+        editor.value = `SELECT * FROM ${quoteIdentifier(candidate.database)}.${quoteIdentifier(name)} LIMIT 100`
         showTable(candidate, name)
         editor.focus()
       }
-      tables.append(table)
-    }
+      return table
+    })
+    connection = candidate
+    input('database').value = candidate.database
+    tables.replaceChildren(...buttons)
+    if (!buttons.length) tables.textContent = 'No visible tables in this database.'
     target.textContent = `Connected as ${connectionLabel(candidate)}`
     report('Connected.')
   } catch (error) {
-    tables.textContent = 'Not connected.'
-    report(String(error), true)
+    report(connection ? `Could not switch databases. Still using ${connection.database}. ${String(error)}` : String(error), true)
   } finally {
     connecting = false
+    tables.hidden = false
+    databasePicker.hidden = !connection
     renderTabs()
     renderHistory()
-    run.disabled = !connection
-    refreshSchema()
-    if (button) button.disabled = false
+    refreshControls()
+  }
+}
+
+databasePicker.ontoggle = async () => {
+  databaseRequest?.abort()
+  databases.replaceChildren()
+  if (!databasePicker.open || !connection) return
+  const current = connection
+  const controller = new AbortController()
+  databaseRequest = controller
+  databases.textContent = 'Loading databases…'
+  try {
+    const answer = await Effect.runPromise(query(current,
+      'SELECT name FROM system.databases ORDER BY name LIMIT 500'), { signal: controller.signal })
+    if (controller.signal.aborted || current !== connection) return
+    databases.replaceChildren()
+    if (!answer.data.length) databases.textContent = 'No visible databases.'
+    for (const [value] of answer.data) {
+      const database = String(value)
+      const button = document.createElement('button')
+      button.textContent = database
+      button.onclick = () => {
+        if (active || schemaBusy || connecting || current !== connection) return
+        void connect({ ...current, database })
+      }
+      databases.append(button)
+    }
+    refreshControls()
+  } catch {
+    if (!controller.signal.aborted && current === connection) {
+      databases.textContent = 'Database list unavailable. You can still enter a database and connect manually.'
+    }
   }
 }
 
@@ -396,8 +480,7 @@ run.onclick = async () => {
   }
   const task: Run = { id: crypto.randomUUID(), connection }
   active = task
-  refreshSchema()
-  run.disabled = true
+  refreshControls()
   cancel.disabled = false
   clearResult()
   renderTabs()
@@ -423,8 +506,7 @@ run.onclick = async () => {
   finally {
     stopProgress()
     active = undefined
-    refreshSchema()
-    run.disabled = false
+    refreshControls()
     cancel.disabled = true
     renderTabs()
     renderHistory()
