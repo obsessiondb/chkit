@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { Effect } from 'effect'
-import { type Connection, query, type Result } from './client.js'
+import { type Connection, query, type Result, valueText } from './client.js'
 
 interface MonitorOptions {
   dialog: HTMLDialogElement
@@ -396,8 +396,8 @@ function renderLog(container: HTMLElement, result: Result) {
           .map((key) => `${key.toUpperCase()} ${(Number(record[`${key}_us`]) / 1000).toFixed(2)} ms`)
           .join(' · ')}`
       ),
-      element('span', `Tables ${record.tables}`),
-      element('span', `Reported limits ${record.limits}`, 'muted')
+      element('span', `Tables ${valueText(record.tables)}`),
+      element('span', `Reported limits ${valueText(record.limits)}`, 'muted')
     )
   }
   const details = element('details')
@@ -413,7 +413,7 @@ function grid(result: Result) {
   const body = table.createTBody()
   const rows = result.data.map((values) => {
     const row = body.insertRow()
-    for (const value of values) row.insertCell().textContent = String(value ?? 'NULL')
+    for (const value of values) row.insertCell().textContent = valueText(value)
     return row
   })
   wrapper.append(table)

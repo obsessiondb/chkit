@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { decodeResult, valueText } from '../client.js'
 import { canRerun, checkBinary, compareValues, fittedWidths, receivedText } from '../grid.js'
 
 test('CSV quotes headers, separators and newlines, and guards formula-like cells', () => {
@@ -11,9 +12,60 @@ test('CSV quotes headers, separators and newlines, and guards formula-like cells
     rows: 2,
   }
   expect(receivedText(result, 'CSV')).toEqual(
-    `"'=h","b,c"\r\n"'  +1","a ""quote""\nand a newline"\r\n"","'\t@sum(1)"`
+    `"'=h","b,c"\r\n"'  +1","a ""quote""\nand a newline"\r\n\\N,"'\t@sum(1)"`
   )
   expect(receivedText(result, 'TSV')).toEqual(`'=h\tb,c\n'  +1\ta "quote"\\nand a newline\n\\N\t'\\t@sum(1)`)
+})
+
+test('all local formats distinguish SQL NULL, empty text, literal null markers and exact digits', () => {
+  const result = {
+    meta: [
+      { name: 'row.id', type: 'UInt64' },
+      { name: 'amount', type: 'Nullable(Decimal(38, 18))' },
+      { name: 'note', type: 'Nullable(String)' },
+    ],
+    data: [
+      ['9007199254740993', '-1.234567890123456789', null],
+      ['9007199254740992', null, ''],
+      ['2', '0', '\\N'],
+      ['1', '1', 'ᴺᵁᴸᴸ'],
+    ],
+    rows: 4,
+    totals: ['9007199254740993', '0', null],
+  }
+  const received = decodeResult(JSON.stringify(result), false)
+  expect(JSON.parse(receivedText(received, 'JSON'))).toEqual(result)
+  expect(receivedText(received, 'JSONEachRow').split('\n').map((line) => JSON.parse(line))).toEqual([
+    { 'row.id': '9007199254740993', amount: '-1.234567890123456789', note: null },
+    { 'row.id': '9007199254740992', amount: null, note: '' },
+    { 'row.id': '2', amount: '0', note: '\\N' },
+    { 'row.id': '1', amount: '1', note: 'ᴺᵁᴸᴸ' },
+  ])
+  expect(receivedText(received, 'TSV').split('\n')).toEqual([
+    'row.id\tamount\tnote',
+    '9007199254740993\t-1.234567890123456789\t\\N',
+    '9007199254740992\t\\N\t',
+    '2\t0\t\\\\N',
+    '1\t1\tᴺᵁᴸᴸ',
+  ])
+  expect(receivedText(received, 'CSV').split('\r\n')).toEqual([
+    '"row.id","amount","note"',
+    '"9007199254740993","-1.234567890123456789",\\N',
+    '"9007199254740992",\\N,""',
+    '"2","0","\\N"',
+    '"1","1","ᴺᵁᴸᴸ"',
+  ])
+})
+
+test('numeric metadata alone does not bypass formula guards and structured values stay readable', () => {
+  const result = {
+    meta: [{ name: '-1', type: 'Int64' }, { name: 'map', type: 'Map(String, UInt8)' }],
+    data: [['-1+2', { hello: 1 }]],
+    rows: 1,
+  }
+  expect(receivedText(result, 'TSV')).toBe(`'-1\tmap\n'-1+2\t{"hello":1}`)
+  expect(valueText([1, 2])).toBe('[1,2]')
+  expect(valueText({ toString: true })).toBe('{"toString":true}')
 })
 
 test('JSONEachRow preserves names literally, including dots and object keys, and rejects duplicate names', () => {

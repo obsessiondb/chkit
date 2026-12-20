@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { Effect } from 'effect'
+import { Effect, Fiber } from 'effect'
 
-import { decodeResult, endpointUrl, exportQuery, query, request } from '../client.js'
+import { BrowserTransport, decodeResult, endpointUrl, exportQuery, query, request } from '../client.js'
 import { checkEntry, matches, parseLibrary } from '../library.js'
 import { compareColumns, readTables } from '../project.js'
 
@@ -31,10 +31,74 @@ test('incomplete or exceptional ClickHouse responses cannot become exportable su
     { data: [[]] },
     { rows: 2 },
     { meta: [null] },
+    { meta: [{ name: 'x', type: [] }] },
+    { statistics: { elapsed: 0.1, rows_read: {}, bytes_read: 10 } },
+    { statistics: { elapsed: '0.1', rows_read: 1, bytes_read: 10 } },
+    { meta: Array(1001).fill({ name: 'x' }), data: [], rows: 0 },
     { data: Array(5001).fill([1]), rows: 5001 },
   ]) {
     expect(() => decodeResult(JSON.stringify({ ...result, ...change }), true)).toThrow()
   }
+})
+
+test('conflicting settings cannot turn unquoted wide integers or decimals into rounded successes', () => {
+  for (const [type, value] of [
+    ['UInt64', '9007199254740993'],
+    ['Nullable(Int128)', '-18446744073709551615'],
+    ['Decimal(38, 18)', '1.234567890123456789'],
+  ]) {
+    const body = `{"meta":[{"name":"x","type":"${type}"}],"data":[[${value}]],"rows":1}`
+    expect(() => decodeResult(body, false)).toThrow('quoted wide integers and decimals')
+  }
+})
+
+const connection = {
+  endpoint: new URL('https://example.test/'),
+  database: 'default',
+  user: 'fixture',
+  password: 'synthetic',
+}
+
+test('typed failures never replay the submitted statement or leak connection secrets', async () => {
+  const replies = [
+    () => new Response('synthetic denied', { status: 403 }),
+    () => new Response('failed', { headers: { 'X-ClickHouse-Exception-Code': '500' } }),
+    () => new Response('not json'),
+    () => Promise.reject(new Error('synthetic')),
+  ]
+  let calls = 0
+  const program = query(connection, 'SELECT 1', 'query-id').pipe(
+    Effect.provideService(BrowserTransport, async () => replies[calls++]?.() ?? new Response('unexpected')),
+    Effect.flip
+  )
+  for (const reason of ['Http', 'Http', 'InvalidResult', 'Network']) {
+    const error = await Effect.runPromise(program)
+    expect(error._tag).toBe('WorkbenchRequestError')
+    expect(error.reason).toBe(reason)
+    expect(error.message).not.toContain('synthetic')
+  }
+  expect(calls).toBe(4)
+})
+
+test('interrupting a request aborts the active fetch without replay', async () => {
+  const started = Promise.withResolvers<AbortSignal>()
+  let calls = 0
+  const fiber = Effect.runFork(
+    query(connection, 'SELECT 1', 'query-id').pipe(
+      Effect.provideService(BrowserTransport, (_url, { signal }) => {
+        calls++
+        if (!signal) throw new Error('Missing fetch signal')
+        started.resolve(signal)
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      })
+    )
+  )
+  const signal = await started.promise
+  await Effect.runPromise(Fiber.interrupt(fiber))
+  expect(signal.aborted).toBe(true)
+  expect(calls).toBe(1)
 })
 
 test('a read-only export is a separate, bounded POST and a large HTTP response is rejected', async () => {
@@ -52,6 +116,11 @@ test('a read-only export is a separate, bounded POST and a large HTTP response i
   try {
     await Effect.runPromise(query(c, 'SELECT 1', 'first'))
     expect(calls).toHaveLength(1)
+    const options = new URL(calls[0].url).searchParams
+    expect(options.get('default_format')).toBe('JSONCompact')
+    expect(options.get('output_format_json_quote_decimals')).toBe('1')
+    expect(options.get('output_format_json_quote_64bit_integers')).toBe('1')
+    expect(options.get('output_format_json_quote_denormals')).toBe('1')
     await expect(Effect.runPromise(exportQuery(c, 'SELECT 1', 'second', 'CSV', {}))).rejects.toThrow('Unsupported')
     await Effect.runPromise(exportQuery(c, 'SELECT 1', 'second', 'Avro', {}))
     expect(calls).toHaveLength(2)

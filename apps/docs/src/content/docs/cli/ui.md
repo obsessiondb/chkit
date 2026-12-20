@@ -63,7 +63,11 @@ The Workbench requests limits of 5,000 rows, 4 MiB of result data and 30 seconds
 | **CSV**, **TSV**, **JSON**, **JSONEachRow** | All received rows in original order, up to 16 MiB per file, with no new request |
 | **Parquet**, **Avro** | A separate read-only execution of eligible SELECT or WITH statements with the same limits |
 
-CSV and TSV prefix potential spreadsheet formulas with an apostrophe. JSON preserves the ClickHouse `JSONCompactStrings` structure. JSONEachRow requires unique column names. A binary export requires reviewing the target and SQL and choosing **Run again and download**. A rerun may incur cost or return different data. If a limit is exceeded, narrow the statement before running again.
+The grid marks SQL NULL and empty strings separately. The Workbench requests `JSONCompact` with quoted wide integers, decimals and non-finite floats. Restricted accounts may reject these settings. JSON preserves the compact response structure. JSONEachRow keeps dotted aliases as literal keys and requires unique column names. Both formats keep quoted digits as strings and SQL NULL as `null`.
+
+CSV and TSV prefix potential spreadsheet formulas with an apostrophe and write SQL NULL as unquoted `\N`. Empty text is `""` in CSV and a blank field in TSV. TSV escapes backslashes, tabs and line breaks. Use JSON for applications that discard CSV quoting or infer number types.
+
+A binary export requires reviewing the target and SQL and choosing **Run again and download**. A rerun may incur cost or return different data. If a limit is exceeded, narrow the statement before running again.
 
 ### Monitor and cancel
 

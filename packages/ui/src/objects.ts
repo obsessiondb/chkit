@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { Effect } from 'effect'
-import { type Connection, type Result, query, quoteIdentifier, request } from './client.js'
+import { type Connection, type Result, query, quoteIdentifier, request, valueText } from './client.js'
 
 interface ObjectActions {
   detail: HTMLDialogElement
@@ -245,7 +245,7 @@ function preview(c: Connection, name: string, panel: HTMLElement, openSql: (sql:
         grid(
           'preview-grid',
           result.meta.map((col) => col.name),
-          rows.map((row) => row.map((cell) => (cell == null ? element('span', 'NULL', 'muted') : String(cell))))
+          rows.map((row) => row.map((cell) => (cell == null ? element('span', 'NULL', 'muted') : valueText(cell))))
         )
       )
       if (!rows.length) data.append(element('p', shown.column ? 'No matching rows.' : 'No preview data.', 'muted'))

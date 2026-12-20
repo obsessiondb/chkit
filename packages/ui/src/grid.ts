@@ -1,6 +1,5 @@
 /// <reference lib="dom" />
-import type { Result } from './client.js'
-
+import { type Result, valueText } from './client.js'
 import { find } from './dom.js'
 
 interface GridOptions {
@@ -17,14 +16,15 @@ const receivedFormats = {
   JSONEachRow: ['jsonl', 'application/x-ndjson'],
 } as const
 type ReceivedFormat = keyof typeof receivedFormats
+const numeric = /^(?:(?:Nullable|LowCardinality)\()*(?:U?Int|Float|Decimal|BFloat)/
 
-const valueText = (value: unknown) =>
-  value == null ? 'NULL' : typeof value === 'object' ? JSON.stringify(value) : String(value)
-
-function spreadsheetCell(value: unknown, format: 'CSV' | 'TSV') {
-  if (value == null) return format === 'CSV' ? '""' : '\\N'
+function spreadsheetCell(value: unknown, format: 'CSV' | 'TSV', type = '') {
+  if (value == null) return '\\N'
   const raw = valueText(value)
-  const safe = /^[\s\p{Cc}]*[=+@＝＋－＠-]/u.test(raw) ? `'${raw}` : raw
+  // Keep signed numbers usable as numbers. Neither a numeric type nor a leading minus
+  // alone is enough to exempt a cell from formula protection.
+  const signedNumber = numeric.test(type) && /^-\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(raw)
+  const safe = !signedNumber && /^[\s\p{Cc}]*[=+@＝＋－＠-]/u.test(raw) ? `'${raw}` : raw
   if (format === 'CSV') return `"${safe.replaceAll('"', '""')}"`
   return safe.replaceAll('\\', '\\\\').replaceAll('\t', '\\t').replaceAll('\r', '\\r').replaceAll('\n', '\\n')
 }
@@ -52,8 +52,9 @@ export function receivedText(result: Result, format: ReceivedFormat, limit = 16 
     }
   } else {
     const delimiter = format === 'CSV' ? ',' : '\t'
-    for (const row of [names, ...result.data]) {
-      append(row.map((value) => spreadsheetCell(value, format)).join(delimiter))
+    append(names.map((name) => spreadsheetCell(name, format)).join(delimiter))
+    for (const row of result.data) {
+      append(row.map((value, i) => spreadsheetCell(value, format, result.meta[i]?.type)).join(delimiter))
     }
   }
   return lines.join(separator)
@@ -95,7 +96,7 @@ function createExporter({ rerun, target }: GridOptions, notify: (message: string
     <header><h2 id="grid-export-title">Export results</h2><button>Close</button></header>
     <p class="grid-count"></p>
     <div class="toolbar"></div>
-    <small class="muted">JSON preserves the ClickHouse response structure. CSV and TSV prefix potential formulas with an apostrophe. TSV escapes tabs and line breaks. Files are limited to 16 MiB.</small>
+    <small class="muted">JSON preserves the ClickHouse response structure. CSV and TSV use \\N for NULL and prefix potential formulas with an apostrophe. TSV escapes tabs and line breaks. Files are limited to 16 MiB.</small>
     <details>
       <summary>Run again for Parquet or Avro</summary>
       <div class="stack">
@@ -215,9 +216,7 @@ function createExporter({ rerun, target }: GridOptions, notify: (message: string
   }
 }
 
-const numeric = /^(?:(?:Nullable|LowCardinality)\()*(?:U?Int|Float|Decimal|BFloat)/
-
-// ClickHouse's JSONCompactStrings preserves integers and decimals beyond JS number precision.
+// Compare the quoted integer and decimal digits before considering a floating-point fallback.
 export function compareValues(a: unknown, b: unknown, type = '') {
   if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1
   const x = valueText(a)
@@ -315,11 +314,13 @@ function createTable(result: Result, available: number, sort: (index: number) =>
       const tr = cells.appendChild(document.createElement('tr'))
       for (const [i, value] of row.entries()) {
         const td = tr.insertCell()
-        const text = valueText(value)
+        const text = value === '' ? '""' : valueText(value)
         td.textContent = text.length > 2000 ? `${text.slice(0, 2000)}…` : text
         td.title = 'Click or press Enter to inspect the full cell'
-        if (value == null) td.className = 'muted'
-        else if (numeric.test(result.meta[i]?.type ?? '')) td.style.textAlign = 'right'
+        if (value == null || value === '') {
+          td.className = 'muted'
+          td.setAttribute('aria-label', value === '' ? 'Empty string' : 'SQL NULL')
+        } else if (numeric.test(result.meta[i]?.type ?? '')) td.style.textAlign = 'right'
       }
     }
     body.append(cells)
@@ -347,8 +348,10 @@ function createInspector() {
       const tr = cell.closest('tr')
       if (!tr) return
       const column = meta[cell.cellIndex]
-      title.textContent = [column?.name, column?.type].filter(Boolean).join(' · ')
-      text.textContent = valueText(rows()[tr.sectionRowIndex]?.[cell.cellIndex])
+      const value = rows()[tr.sectionRowIndex]?.[cell.cellIndex]
+      const label = value == null ? 'SQL NULL' : value === '' ? 'Empty string' : ''
+      title.textContent = [column?.name, column?.type, label].filter(Boolean).join(' · ')
+      text.textContent = valueText(value)
       dialog.showModal()
     }
     table.onclick = (event) => {
@@ -404,6 +407,7 @@ export function setupGrid(options: GridOptions) {
         <option value="contains">Contains</option><option value="equals">Equals</option>
         <option value="lt">Less than</option><option value="gt">Greater than</option>
         <option value="null">Is NULL</option><option value="value">Not NULL</option>
+        <option value="empty">Is empty string</option>
       </select>
       <input type="search" id="grid-search" placeholder="Filter rows" aria-label="Filter received rows" autocomplete="off">
       <span class="grid-range" role="status" aria-live="polite"></span>
@@ -437,6 +441,7 @@ export function setupGrid(options: GridOptions) {
     tools.hidden = true
     search.value = note.textContent = range.textContent = ''
     json.onclick = copy.onclick = next.onclick = prev.onclick = null
+    copy.removeAttribute('aria-busy')
     column.onchange = pageSize.onchange = operator.onchange = search.oninput = null
     download.onclick = null
   }
@@ -466,7 +471,7 @@ export function setupGrid(options: GridOptions) {
     let ascending = true
     let start = 0
     let filtered = result.data
-    let page: unknown[][] = []
+    let page: Result['data'] = []
     const grid = createTable(result, viewport.clientWidth, (index) => {
       if (sorted === index && !ascending) sorted = -1
       else {
@@ -484,7 +489,7 @@ export function setupGrid(options: GridOptions) {
       range.textContent = filtered.length ? `${start + 1}–${start + page.length} of ${filtered.length}` : '0 rows'
       prev.disabled = start === 0
       next.disabled = start + size >= filtered.length
-      copy.disabled = page.length === 0
+      copy.disabled = page.length === 0 || copy.hasAttribute('aria-busy')
       json.setAttribute('aria-pressed', String(asJson))
       if (asJson) {
         const pre = document.createElement('pre')
@@ -510,11 +515,12 @@ export function setupGrid(options: GridOptions) {
       const i = Number(column.value)
       operator.hidden = i < 0
       const rule = i < 0 ? 'contains' : operator.value
-      search.disabled = rule === 'null' || rule === 'value'
+      search.disabled = rule === 'null' || rule === 'value' || rule === 'empty'
       const term = search.value.toLowerCase()
       function matches(value: unknown) {
         if (rule === 'null') return value == null
         if (rule === 'value') return value != null
+        if (rule === 'empty') return value === ''
         if (rule === 'contains') return valueText(value).toLowerCase().includes(term)
         if (value == null) return false
         const delta = compareValues(value, search.value, result.meta[i]?.type)
@@ -548,11 +554,20 @@ export function setupGrid(options: GridOptions) {
     }
     copy.onclick = async () => {
       const owner = copy.onclick
+      const source = page
+      copy.disabled = true
+      copy.setAttribute('aria-busy', 'true')
       try {
-        await navigator.clipboard.writeText(receivedText({ ...result, data: page }, 'TSV'))
-        if (copy.onclick === owner) note.textContent = 'Copied page as TSV with headers.'
+        await navigator.clipboard.writeText(receivedText({ ...result, data: source }, 'TSV'))
+        if (page === source && copy.onclick === owner) note.textContent = 'Copied page as TSV with headers.'
       } catch {
-        if (copy.onclick === owner) note.textContent = 'Could not copy. Check clipboard access or use Export.'
+        if (page === source && copy.onclick === owner)
+          note.textContent = 'Could not copy. Check clipboard access or use Export.'
+      } finally {
+        if (copy.onclick === owner) {
+          copy.removeAttribute('aria-busy')
+          copy.disabled = page.length === 0
+        }
       }
     }
     column.onchange = pageSize.onchange = operator.onchange = search.oninput = filter
