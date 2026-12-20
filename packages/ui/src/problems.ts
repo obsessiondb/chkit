@@ -25,8 +25,11 @@ const Problems = Html.component({
       h.p(problem.hint),
       h.div.class('toolbar').children(
         h.button.on('click', Actions.Inspected()).children('View failed SQL'),
-        h.button.class('quiet').attr('aria-expanded', expanded ? 'true' : 'false')
-          .on('click', Actions.Toggled()).children('Query ID'),
+        h.button
+          .class('quiet')
+          .attr('aria-expanded', expanded ? 'true' : 'false')
+          .on('click', Actions.Toggled())
+          .children('Query ID'),
         expanded && h.code(problem.id)
       )
     )
@@ -38,25 +41,31 @@ export function setupProblems(container: HTMLElement, inspect: () => void) {
 }
 
 export function describeProblem(error: WorkbenchRequestError, id: string) {
-  const limits = error.reason === 'ResultLimit' || error.reason === 'ResponseLimit' ||
+  const limits =
+    error.reason === 'ResultLimit' ||
+    error.reason === 'ResponseLimit' ||
     /TOO_MANY_ROWS_OR_BYTES|Limit for result exceeded/i.test(error.message)
   if (limits)
     return {
-      id, title: 'Result limit reached',
+      id,
+      title: 'Result limit reached',
       hint: 'Select fewer rows or columns. No partial result was kept.',
     }
   if (error.reason === 'Network' || error.reason === 'Timeout')
     return {
-      id, title: 'Execution status unknown',
+      id,
+      title: 'Execution status unknown',
       hint: 'Check Monitor for this query ID before running again. The server may still be working.',
     }
   if (error.reason === 'InvalidResult')
     return {
-      id, title: 'Unable to display this result',
+      id,
+      title: 'Unable to display this result',
       hint: 'Check the output format. The statement may already have completed.',
     }
   return {
-    id, title: 'Query failed',
+    id,
+    title: 'Query failed',
     hint: 'Review the submitted SQL and settings. Changes to this draft are separate.',
   }
 }

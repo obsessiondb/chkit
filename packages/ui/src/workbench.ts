@@ -2,9 +2,18 @@
 /// <reference lib="dom.iterable" />
 import { find } from './dom.js'
 import { Effect, Exit, FiberSet, Layer, Scope } from 'effect'
+import { readTables, setupCatalog } from './catalog.js'
 import { setupPicker } from './databases.js'
 import { describeProblem, setupProblems } from './problems.js'
-import { type Connection, type Result, type WorkbenchRequestError, endpointUrl, exportQuery, query, request } from './client.js'
+import {
+  type Connection,
+  type Result,
+  type WorkbenchRequestError,
+  endpointUrl,
+  exportQuery,
+  query,
+  request,
+} from './client.js'
 import { type DraftState, setupEditor } from './editor.js'
 import { setupGrid } from './grid.js'
 import { type Entry, matches, setupLibrary } from './library.js'
@@ -33,7 +42,6 @@ const plan = field('plan')
 const history: Entry[] = []
 
 let connection: Connection | undefined
-let catalogRequest: AbortController | undefined
 let tables: string[] = []
 let view = 'Tables'
 let connecting = false
@@ -70,17 +78,39 @@ const connectionLabel = () =>
 // stop independently, while leaving the page interrupts every in-flight run.
 const scope = Scope.makeUnsafe()
 const lifecycle = new AbortController()
-const { editor, grid, problems, switcher, submit } = await Effect.runPromise(
+const { editor, grid, problems, switcher, catalog, submit } = await Effect.runPromise(
   Effect.gen(function* () {
     yield* Layer.buildWithScope(planLayer, scope)
-    const editor = yield* setupEditor(field('sql'), { execute: () => void execute('Results'), save, update: updateEditor })
-    const grid = yield* setupGrid({ root: field('results'), tools: field('tools'), target: connectionLabel, rerun })
+    const editor = yield* setupEditor(field('sql'), {
+      execute: () => void execute('Results'),
+      save,
+      update: updateEditor,
+    })
+    const grid = yield* setupGrid({
+      root: field('results'),
+      tools: field('tools'),
+      target: connectionLabel,
+      rerun,
+    })
     const problems = yield* setupProblems(field('problems'), () => {
       if (selected.problem) inspectStatement(selected.problem)
     })
     const switcher = yield* setupPicker(picker, databases, current, (candidate) => void connect(candidate))
+    const catalog = yield* setupCatalog({
+      tables(names) {
+        tables = names
+        editor.complete(names)
+        renderList()
+      },
+      columns: (columns) => editor.complete(tables, columns),
+      status(message, loading) {
+        note.textContent = message
+        if (loading) note.setAttribute('aria-busy', 'true')
+        else note.removeAttribute('aria-busy')
+      },
+    })
     const submit = yield* FiberSet.makeRuntimePromise()
-    return { editor, grid, switcher, problems, submit }
+    return { editor, grid, switcher, problems, catalog, submit }
   }).pipe(Scope.provide(scope))
 )
 let selected: Draft = { title: 'Query 1', state: editor.snapshot(), settings: {} }
@@ -99,7 +129,12 @@ const library = setupLibrary(dialog('library'), current, lifecycle.signal, (befo
     report('Saved in this browser on this port.')
   } else renderList()
 })
-const monitor = setupMonitor({ dialog: dialog('monitor-dialog'), current, progress, signal: lifecycle.signal })
+const monitor = setupMonitor({
+  dialog: dialog('monitor-dialog'),
+  current,
+  progress,
+  signal: lifecycle.signal,
+})
 const objects = setupObjects({
   detail: dialog('table-details'),
   schema: dialog('schema-dialog'),
@@ -109,16 +144,19 @@ const objects = setupObjects({
   insert: editor.insert,
 })
 const project = setupProject(dialog('project-dialog'), current, openSql)
-window.addEventListener('pagehide', () => {
-  lifecycle.abort()
-  catalogRequest?.abort()
-  connection = undefined
-  monitor.reset()
-  objects.reset()
-  project.reset()
-  history.length = drafts.length = 0
-  Effect.runFork(Scope.close(scope, Exit.void))
-}, { once: true })
+window.addEventListener(
+  'pagehide',
+  () => {
+    lifecycle.abort()
+    connection = undefined
+    monitor.reset()
+    objects.reset()
+    project.reset()
+    history.length = drafts.length = 0
+    Effect.runFork(Scope.close(scope, Exit.void))
+  },
+  { once: true }
+)
 // A bfcache restore would otherwise resurrect inert controls and old credentials.
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) location.reload()
@@ -275,7 +313,9 @@ function showOutput() {
   const stats = result.statistics
   const elapsed =
     stats && Number.isFinite(stats.elapsed)
-      ? `  ·  ${(stats.elapsed * 1000).toFixed(1)} ms  ·  ${stats.rows_read} rows read  ·  ${stats.bytes_read} B`
+      ? `  ·  ${(stats.elapsed * 1000).toFixed(1)} ms  ·  ${stats.rows_read} ${
+          stats.rows_read === 1 ? 'row' : 'rows'
+        } read  ·  ${stats.bytes_read} B`
       : ''
   report(
     (mode === 'Validate'
@@ -312,11 +352,18 @@ function renderList() {
     : history
   const filtered = entries.filter((entry) => matches(entry, search.value))
   const count = field('count')
-  count.textContent = `${filtered.length} of ${entries.length} ${catalog ? 'tables' : 'queries'}${
+  const noun = catalog
+    ? entries.length === 1
+      ? 'table'
+      : 'tables'
+    : entries.length === 1
+    ? 'query'
+    : 'queries'
+  count.textContent = `${filtered.length} of ${entries.length} ${noun}${
     catalog && tables.length === 500 ? ' · first 500' : ''
   }`
   if (!search.value && catalog)
-    count.textContent = tables.length === 500 ? 'First 500 tables' : `${tables.length} ${tables.length === 1 ? 'table' : 'tables'}`
+    count.textContent = tables.length === 500 ? 'First 500 tables' : `${tables.length} ${noun}`
   if (catalog && !c) count.textContent = ''
   if (!filtered.length && !(catalog && connecting)) {
     const empty = document.createElement('p')
@@ -379,7 +426,7 @@ function renderList() {
 }
 
 function resetDatabase() {
-  catalogRequest?.abort()
+  catalog.stop()
   switcher.reset()
   objects.reset()
   monitor.reset()
@@ -393,7 +440,7 @@ function resetDatabase() {
   note.textContent = ''
   note.removeAttribute('aria-busy')
   tables = []
-  editor.complete(tables, new Map())
+  editor.complete(tables)
 }
 
 function disconnect() {
@@ -432,17 +479,17 @@ async function connect(candidate: Connection) {
   controls()
   renderList()
   const load = find(connectionForm, 'button')
-  catalogRequest?.abort()
+  catalog.stop()
   if (connection) chooseView('Tables')
   const indicator = connection ? note : load
   indicator.setAttribute('aria-busy', 'true')
   indicator.textContent = connection ? 'Switching database…' : 'Connecting…'
   try {
-    const result = await submit(query(candidate, tableSql))
+    const names = await submit(readTables(candidate))
     resetDatabase()
     connection = candidate
     input('database').value = candidate.database
-    populateTables(candidate, result)
+    catalog.populate(candidate, names)
     chooseView('Tables')
     report('')
   } catch (error) {
@@ -461,72 +508,13 @@ async function connect(candidate: Connection) {
   }
 }
 
-const tableSql = 'SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name LIMIT 500'
-
-function populateTables(c: Connection, result: Result) {
-  tables = result.data.map(([value]) => String(value))
-  renderList()
-  const columns = new Map<string, string[]>()
-  editor.complete(tables, columns)
-  catalogRequest?.abort()
-  catalogRequest = new AbortController()
-  const { signal } = catalogRequest
-  note.textContent = ''
-  note.removeAttribute('aria-busy')
-  if (!tables.length) return
-  note.textContent = 'Loading column suggestions…'
-  note.setAttribute('aria-busy', 'true')
-  void Effect.runPromise(
-    query(
-      c,
-      'SELECT table, name FROM system.columns WHERE database = currentDatabase() ORDER BY table, position LIMIT 5000'
-    ),
-    { signal }
-  )
-    .then(({ data }) => {
-      if (signal.aborted) return
-      for (const [table, column] of data) {
-        const fields = columns.get(String(table)) ?? []
-        fields.push(String(column))
-        columns.set(String(table), fields)
-      }
-      editor.complete(tables, columns)
-      note.textContent = data.length === 5000 ? 'Suggestions limited to 5,000 columns.' : ''
-    })
-    .catch(() => {
-      if (!signal.aborted) note.textContent = 'Column suggestions unavailable. Refresh to retry.'
-    })
-    .finally(() => {
-      if (!signal.aborted) note.removeAttribute('aria-busy')
-    })
-}
-
-async function refreshTables() {
-  const c = connection
-  if (!c) return
-  catalogRequest?.abort()
-  catalogRequest = new AbortController()
-  const { signal } = catalogRequest
-  note.textContent = 'Refreshing tables…'
-  note.setAttribute('aria-busy', 'true')
-  try {
-    const result = await Effect.runPromise(query(c, tableSql), { signal })
-    if (!signal.aborted) populateTables(c, result)
-  } catch (error) {
-    if (!signal.aborted) {
-      note.textContent = `Refresh failed. Showing previous tables. ${String(error)}`
-      note.removeAttribute('aria-busy')
-    }
-  }
-}
-
 async function apply(c: Connection, sql: string) {
   if (busy() || c !== connection) throw new Error('Review the connection before applying changes.')
   applying = true
   controls()
   try {
     await submit(request(c, sql, { wait_end_of_query: '1' }))
-    void refreshTables()
+    catalog.refresh(c)
   } finally {
     applying = false
     controls()
@@ -605,7 +593,7 @@ async function execute(mode: Output['mode']) {
     } else {
       draft.output = { result: outcome.success, mode, sql, settings }
       if (mode === 'Results' && /^\s*(CREATE|ALTER|DROP|RENAME|ATTACH|DETACH|TRUNCATE)\b/i.test(sql))
-        void refreshTables()
+        catalog.refresh(c)
     }
     showOutput()
   } catch (error) {
@@ -683,7 +671,15 @@ const flags = [
 ]
 const enums: Record<string, string[]> = {
   count_distinct_implementation: ['uniqExact', 'uniq', 'uniqCombined', 'uniqCombined64', 'uniqHLL12'],
-  join_algorithm: ['auto', 'hash', 'parallel_hash', 'grace_hash', 'partial_merge', 'full_sorting_merge', 'direct'],
+  join_algorithm: [
+    'auto',
+    'hash',
+    'parallel_hash',
+    'grace_hash',
+    'partial_merge',
+    'full_sorting_merge',
+    'direct',
+  ],
   join_default_strictness: ['ALL', 'ANY'],
 }
 const moreSettings = field<HTMLDetailsElement>('more-settings')
@@ -731,7 +727,9 @@ for (const control of document.querySelectorAll<HTMLButtonElement>('[data-close]
 for (const control of document.querySelectorAll<HTMLButtonElement>('#views button'))
   control.onclick = () => chooseView(control.textContent ?? '')
 search.oninput = renderList
-button('refresh').onclick = () => void refreshTables()
+button('refresh').onclick = () => {
+  if (connection && !busy()) catalog.refresh(connection)
+}
 button('disconnect').onclick = disconnect
 button('schema').onclick = objects.showSchema
 button('project').onclick = () => dialog('project-dialog').showModal()

@@ -38,7 +38,9 @@ export const DatabasePicker = Html.component({
       onInitial: () => h.p.attr('role', 'status').attr('aria-busy', 'true').children('Loading databases…'),
       onFailure: () =>
         h.div(
-          h.p.attr('role', 'status').children('Database list unavailable. Retry or reconnect with a database name.'),
+          h.p
+            .attr('role', 'status')
+            .children('Database list unavailable. Retry or reconnect with a database name.'),
           h.button.disabled(h.props.locked).on('click', Message.Retried()).children('Retry')
         ),
       onSuccess: ({ value }) => {
@@ -46,13 +48,15 @@ export const DatabasePicker = Html.component({
         const term = model.filter.trim().toLowerCase()
         const matches = value.filter(([name]) => name.toLowerCase().includes(term))
         return h.div.class('database-list').children(
-          h.input.attrs({ type: 'search', 'aria-label': 'Filter databases', placeholder: 'Filter databases' })
+          h.input
+            .attrs({ type: 'search', 'aria-label': 'Filter databases', placeholder: 'Filter databases' })
             .value(model.filter)
             .on('input', ({ value }) => Message.Filtered({ text: value })),
           value.length === 500 && h.small('Showing first 500 databases.'),
           !matches.length && h.p.attr('role', 'status').children('No matching databases.'),
           matches.map(([name]) =>
-            h.button.key(name)
+            h.button
+              .key(name)
               .disabled(h.props.locked || name === h.props.current)
               .attr('aria-current', name === h.props.current ? 'true' : 'false')
               .on('click', Message.Chose({ name }))
@@ -100,14 +104,22 @@ export function setupPicker(
               choose({ ...connection, database: name })
           },
         }).pipe(
-          Effect.tap((root) => Effect.sync(() => { update = () => root.setProps(props()) })),
+          Effect.tap((root) =>
+            Effect.sync(() => {
+              update = () => root.setProps(props())
+            })
+          ),
           Effect.andThen(Effect.never),
           Effect.provide(layer),
           Effect.scoped
         )
       )
     }
-    yield* Effect.addFinalizer(() => Effect.sync(() => { picker.ontoggle = null }))
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        picker.ontoggle = null
+      })
+    )
     return {
       setBusy(value: boolean) {
         locked = value

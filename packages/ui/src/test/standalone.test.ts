@@ -51,7 +51,12 @@ test('bare bunx @chkit/ui serves the packed, standalone workbench', async () => 
       BUN_CONFIG_REGISTRY: registry.url.href,
     }
     const server = Bun.spawn(['bunx', '@chkit/ui', '--port', '0'], {
-      cwd, env, stdout: 'pipe', stderr: 'inherit', timeout: 15_000, killSignal: 'SIGKILL',
+      cwd,
+      env,
+      stdout: 'pipe',
+      stderr: 'inherit',
+      timeout: 15_000,
+      killSignal: 'SIGKILL',
     })
     try {
       let line = ''

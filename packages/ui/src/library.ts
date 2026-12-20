@@ -91,12 +91,16 @@ export function setupLibrary(
     }
   }
   read()
-  window.addEventListener('storage', (event) => {
-    if (!event.key || event.key === key) {
-      read()
-      redraw()
-    }
-  }, { signal })
+  window.addEventListener(
+    'storage',
+    (event) => {
+      if (!event.key || event.key === key) {
+        read()
+        redraw()
+      }
+    },
+    { signal }
+  )
 
   function edit(original: Entry | undefined, sql?: string, table?: string) {
     const connection = current()
@@ -125,7 +129,8 @@ export function setupLibrary(
     function commit(entry?: Entry) {
       try {
         if (notice.textContent) throw new Error('Library unavailable. Existing storage has been left intact.')
-        if (previous !== entries) throw new Error('Library changed in another tab. Close and reopen this form.')
+        if (previous !== entries)
+          throw new Error('Library changed in another tab. Close and reopen this form.')
         const next = entries.filter((item) => item !== saved)
         if (entry) {
           checkEntry(entry, connection?.password)

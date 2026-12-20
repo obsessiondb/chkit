@@ -1,11 +1,31 @@
 import { Effect } from 'effect'
-import { autocompletion, closeCompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
+import type { Column } from './catalog.js'
+import { quoteIdentifier } from './client.js'
+import {
+  autocompletion,
+  closeCompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+} from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from '@codemirror/commands'
 import { SQLDialect, type SQLNamespace, MySQL, sql } from '@codemirror/lang-sql'
-import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import {
+  bracketMatching,
+  foldGutter,
+  foldKeymap,
+  HighlightStyle,
+  syntaxHighlighting,
+} from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState } from '@codemirror/state'
-import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
+import {
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { clickhouse, formatDialect } from 'sql-formatter'
 
@@ -49,6 +69,9 @@ export function setupEditor(parent: HTMLElement, actions: EditorActions) {
 
 function createEditor(parent: HTMLElement, { execute, save, update }: EditorActions) {
   const language = new Compartment()
+  const wrap = new Compartment()
+  const narrow = matchMedia('(max-width: 700px)')
+  const wrapping = () => (narrow.matches ? EditorView.lineWrapping : [])
   let schema: SQLNamespace = []
   function languageSupport() {
     return sql({
@@ -72,6 +95,7 @@ function createEditor(parent: HTMLElement, { execute, save, update }: EditorActi
           autocorrect: 'off',
         }),
         EditorView.theme({}, { dark: true }),
+        wrap.of(wrapping()),
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightActiveLine(),
@@ -113,14 +137,20 @@ function createEditor(parent: HTMLElement, { execute, save, update }: EditorActi
     })
   }
   const view = new EditorView({ parent, state: state('SELECT 1 AS ready') })
-  const reconfigure = () => view.dispatch({ effects: language.reconfigure(languageSupport()) })
+  const reconfigure = () =>
+    view.dispatch({ effects: [language.reconfigure(languageSupport()), wrap.reconfigure(wrapping())] })
+  const resize = () => view.dispatch({ effects: wrap.reconfigure(wrapping()) })
+  narrow.addEventListener('change', resize)
   const text = () => view.state.doc.toString()
   function selection() {
     const { from, to } = view.state.selection.main
     return view.state.sliceDoc(from, to)
   }
   return {
-    destroy: () => view.destroy(),
+    destroy() {
+      narrow.removeEventListener('change', resize)
+      view.destroy()
+    },
     snapshot: () => view.state,
     dismissCompletion: () => closeCompletion(view),
     state,
@@ -132,8 +162,19 @@ function createEditor(parent: HTMLElement, { execute, save, update }: EditorActi
       reconfigure()
       view.focus()
     },
-    complete(tables: string[], columns: Map<string, string[]>) {
-      schema = Object.fromEntries(tables.map((table) => [table, columns.get(table) ?? []]))
+    complete(tables: string[], columns = new Map<string, Column[]>()) {
+      // CodeMirror treats unescaped dots in namespace keys as schema separators.
+      schema = Object.fromEntries(
+        tables.map((table) => [
+          table.replaceAll('.', '\\.'),
+          (columns.get(table) ?? []).map(({ name, type }) => ({
+            label: name,
+            type: 'property',
+            detail: type,
+            apply: /^[a-z_][a-z_0-9]*$/i.test(name) ? name : quoteIdentifier(name),
+          })),
+        ])
+      )
       reconfigure()
     },
     insert(value: string) {

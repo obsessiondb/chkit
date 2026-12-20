@@ -31,7 +31,7 @@ Open the printed loopback URL. Enter the ClickHouse HTTP endpoint, database, use
 
 The CLI serves static assets. Credentials go from the browser to the endpoint and stay in page memory. The endpoint must allow the printed origin, POST and OPTIONS, and the `X-ClickHouse-User` and `X-ClickHouse-Key` headers through CORS. Choose a fixed port if the endpoint allows a specific origin.
 
-**Switch database** lists up to 500 visible databases. If access to `system.databases` is restricted, disconnect and enter the database manually. Connecting reads `system.tables`. A successful switch clears results and monitoring state while keeping SQL drafts and session history. Review qualified names and the active target before executing a restored draft.
+**Switch database** lists up to 500 visible databases. Filter these names locally. **Retry** repeats only the database listing. If access to `system.databases` is restricted, disconnect and enter the database manually. Connecting reads `system.tables`. A successful switch clears results and monitoring state while keeping SQL drafts and session history. Review qualified names and the active target before executing a restored draft.
 
 ### Browse tables
 
@@ -43,9 +43,11 @@ Search the first 500 table names in the active database. Select a table to inspe
 
 ### Edit, run and save SQL
 
-Keep up to ten query tabs open. Press Ctrl+Enter or ⌘+Enter to run the selection or the whole draft. The editor offers table and column completion for up to 5,000 visible columns. **Format** runs locally. **Settings** sets per-draft limits and query options. The server may reject settings for a restricted account.
+Keep up to ten query tabs open. Press Ctrl+Enter or ⌘+Enter to run the selection or the whole draft. Press Ctrl+Space to see completions. The editor uses up to 5,000 visible columns and shows their ClickHouse types. Long lines wrap on small screens. **Format** runs locally. **Settings** sets per-draft limits and query options. The server may reject settings for a restricted account.
 
-**Validate** sends `EXPLAIN SYNTAX` for a SELECT or WITH statement. **Explain** requests the plan, actions and index details. Switch between the tree, raw plan and previous results without another request. **View SQL** shows the statement and custom settings behind the displayed output.
+**Validate** sends `EXPLAIN SYNTAX` for a SELECT or WITH statement. **Explain** requests the plan, actions and index details. Collapse plan branches, inspect the raw plan or return to previous results without another request. **Copy plan** copies the entire raw plan, including collapsed branches. **View SQL** shows the statement and custom settings behind the displayed output.
+
+After an error, **View failed SQL** shows the submitted text and settings even if the draft has changed. **Query ID** identifies the execution in **Monitor**. Neither action runs SQL. If ClickHouse stops responding, check the query log before running the statement again. Leaving the page stops browser requests and polling. It does not confirm that ClickHouse stopped the query.
 
 **History** holds up to 30 statements of at most 65,536 characters in this page. Opening history or saved SQL creates a new draft without executing it. Reload clears credentials, history, drafts and results.
 

@@ -725,8 +725,48 @@ async function checkSlowCatalog() {
   })
   await refresh.click()
   await entries.getByText('No visible tables in this database.').waitFor()
+  await checkSupersededSuggestions(refresh)
+}
+
+async function checkSupersededSuggestions(refresh) {
+  // Simulate a transport that still delivers the old catalog after cancellation.
+  await page.evaluate(() => {
+    const fetch = window.fetch
+    window.fetch = (url, init) => {
+      if (!init?.body.includes('FROM system.columns')) return fetch(url, init)
+      window.fetch = fetch
+      window.firstCatalog = init.signal
+      return new Promise((resolve) => {
+        window.releaseCatalog = () =>
+          resolve(
+            Response.json({
+              meta: ['table', 'name', 'type'].map((name) => ({ name, type: 'String' })),
+              data: [['fixture_table', 'label_stale', 'UInt64']],
+              rows: 1,
+            })
+          )
+      })
+    }
+  })
+  await refresh.click()
+  await page.waitForFunction(() => window.firstCatalog)
+  await page.locator('#catalog-note[aria-busy=true]').waitFor()
   await waitForCatalog(() => refresh.click())
-  await button('fixture_table', entries).waitFor()
+  await page.waitForFunction(() => window.firstCatalog.aborted)
+  await page.locator('#catalog-note[aria-busy=true]').waitFor({ state: 'hidden' })
+  await page.evaluate(() => window.releaseCatalog())
+  await button('fixture_table', page.locator('#tables')).waitFor()
+  const before = posts
+  await edit('SELECT fixture_table.lab')
+  await page.keyboard.press('Control+Space')
+  const popup = page.locator('.cm-tooltip-autocomplete')
+  await popup
+    .locator('li')
+    .filter({ hasText: /label.*String/ })
+    .waitFor()
+  assert.doesNotMatch(await popup.innerText(), /label_stale/)
+  await page.keyboard.press('Escape')
+  assert.equal(posts, before, 'Completion should use the current catalog without running SQL')
 }
 
 async function checkMobile() {
@@ -737,6 +777,14 @@ async function checkMobile() {
   assert.equal(await button('Explorer').getAttribute('aria-expanded'), 'false')
   await run("SELECT number, repeat('x', 500) AS long_text FROM numbers(120)")
   await status(/120 rows received/)
+  const wrapped = await page.locator('#sql .cm-line').evaluate((line) => {
+    const scroller = line.closest('.cm-scroller')
+    return (
+      line.clientHeight > parseFloat(getComputedStyle(line).lineHeight) &&
+      scroller.scrollWidth <= scroller.clientWidth
+    )
+  })
+  assert.ok(wrapped, 'Long mobile SQL must wrap within the editor')
   const before = posts
   await button('Next page').click()
   await cell('100').waitFor()
@@ -820,7 +868,7 @@ async function main() {
   await checkInvalidConnection()
   assert.deepEqual(exceptions, [])
   console.log(
-    'PASS: Chrome and ClickHouse, settings, plans, manual saves, clean restart, teardown, snapshot comparison, delayed catalog, mobile, database picker, metadata, preview, lineage, drafts, history, bounded query, grid paging, exact numbers and nulls, CSV/TSV/JSON/JSONEachRow, errors without replay and schema previews' +
+    'PASS: Chrome and ClickHouse, settings, plans, manual saves, clean restart, teardown, snapshot comparison, delayed catalog, typed completion, mobile, database picker, metadata, preview, lineage, drafts, history, bounded query, grid paging, exact numbers and nulls, CSV/TSV/JSON/JSONEachRow, errors without replay and schema previews' +
       (readOnly
         ? ' (read-only)'
         : ', progress, cancellation, scoped schema refusal/apply and Parquet/Avro reruns')
