@@ -1,4 +1,5 @@
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
+import { Effect } from 'effect'
+import { autocompletion, closeCompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from '@codemirror/commands'
 import { SQLDialect, type SQLNamespace, MySQL, sql } from '@codemirror/lang-sql'
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -31,7 +32,22 @@ const colors = HighlightStyle.define([
   { tag: tags.operator, color: '#80d9ce' },
 ])
 
-export function setupEditor(parent: HTMLElement, execute: () => void, save: () => void, update: () => void) {
+interface EditorActions {
+  execute: () => void
+  save: () => void
+  update: () => void
+}
+
+export type DraftState = EditorState
+
+export function setupEditor(parent: HTMLElement, actions: EditorActions) {
+  return Effect.acquireRelease(
+    Effect.sync(() => createEditor(parent, actions)),
+    (editor) => Effect.sync(editor.destroy)
+  )
+}
+
+function createEditor(parent: HTMLElement, { execute, save, update }: EditorActions) {
   const language = new Compartment()
   let schema: SQLNamespace = []
   function languageSupport() {
@@ -104,7 +120,9 @@ export function setupEditor(parent: HTMLElement, execute: () => void, save: () =
     return view.state.sliceDoc(from, to)
   }
   return {
-    view,
+    destroy: () => view.destroy(),
+    snapshot: () => view.state,
+    dismissCompletion: () => closeCompletion(view),
     state,
     text,
     selection,

@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { Effect } from 'effect'
 import { type Result, valueText } from './client.js'
 import { find } from './dom.js'
 
@@ -186,6 +187,7 @@ function createExporter({ rerun, target }: GridOptions, notify: (message: string
   }
 
   return {
+    dispose: () => dialog.remove(),
     open() {
       if (!displayed || busy || exporting) return
       const { result, statement } = displayed
@@ -387,10 +389,17 @@ function createInspector() {
       next.focus()
     }
   }
-  return { bind, close: () => dialog.close() }
+  return { bind, close: () => dialog.close(), dispose: () => dialog.remove() }
 }
 
 export function setupGrid(options: GridOptions) {
+  return Effect.acquireRelease(
+    Effect.sync(() => createGrid(options)),
+    (grid) => Effect.sync(grid.dispose)
+  )
+}
+
+function createGrid(options: GridOptions) {
   const { root, tools } = options
   tools.innerHTML = `
     <button id="grid-json" aria-pressed="false" title="Page as compact JSON">JSON</button>
@@ -578,6 +587,12 @@ export function setupGrid(options: GridOptions) {
   return {
     clear,
     display,
+    dispose() {
+      clear()
+      tools.replaceChildren()
+      exporter.dispose()
+      inspector.dispose()
+    },
     setBusy(busy: boolean) {
       download.disabled = busy
       exporter.setBusy(busy)

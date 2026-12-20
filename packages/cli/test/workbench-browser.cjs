@@ -2,6 +2,7 @@ const assert = require('node:assert/strict')
 const { readFile } = require('node:fs/promises')
 const { spawn } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
+const { once } = require('node:events')
 const { chromium } = require(process.env.CHKIT_WORKBENCH_PLAYWRIGHT_MODULE || 'playwright')
 
 const args = process.argv.slice(2)
@@ -13,7 +14,8 @@ const readOnly = args.includes('--read-only')
 const app = 'http://127.0.0.1:18765'
 const fixture = 'http://127.0.0.1:18123'
 const ddlTable = `chkit_ui_ddl_fixture_${randomUUID().replaceAll('-', '')}`
-const cli = spawn(process.execPath, ['packages/cli/dist/bin/chkit.js', 'ui', '--port', '18765'])
+let cli
+let origin
 let browser
 let page
 let posts = 0
@@ -22,6 +24,23 @@ const button = (name, root = page) => root.getByRole('button', { name, exact: tr
 const editor = () => page.locator('#sql .cm-content')
 const status = (hasText) => page.locator('#status').filter({ hasText }).waitFor()
 const cell = (name, root = page.locator('#results')) => root.getByRole('cell', { name, exact: true })
+
+async function startCli(port) {
+  cli = spawn(process.execPath, ['packages/cli/dist/bin/chkit.js', 'ui', '--port', port])
+  const message = await new Promise((ok, bad) => {
+    cli.stdout.once('data', (data) => ok(data.toString().trim()))
+    cli.once('error', bad)
+    cli.once('exit', (code) => bad(Error(`CLI exit ${code}`)))
+    cli.stderr.on('data', (bytes) => console.error(bytes.toString()))
+  })
+  assert.match(message, /^CHKit Workbench: http:\/\/127\.0\.0\.1:[1-9]\d*\/$/)
+  origin = new URL(message.slice('CHKit Workbench: '.length)).origin
+  if (port !== '0') assert.equal(origin, app)
+}
+
+async function stopCli() {
+  if (cli?.kill()) await once(cli, 'exit')
+}
 
 async function edit(statement) {
   await editor().click()
@@ -50,7 +69,9 @@ async function connect(user) {
   await page.locator('#endpoint').fill(fixture)
   await page.locator('#database').fill('default')
   await page.locator('#user').fill(user)
-  if (user === 'workbench') await page.locator('#password').fill('fixture-password')
+  const password =
+    user === 'workbench' ? 'fixture-password' : process.env.CHKIT_WORKBENCH_FIXTURE_PASSWORD ?? ''
+  await page.locator('#password').fill(password)
   await waitForCatalog(() => button('Connect').click())
   await page
     .locator('#target')
@@ -133,11 +154,12 @@ async function previewCreate(table, column, database = 'default') {
   assert.equal(posts, before, 'Preview must not submit DDL')
 }
 
-async function mockNext(pattern, response) {
+async function mockNext(pattern, response, ready) {
   await page.route(
     `${fixture}/**`,
-    (route) => {
+    async (route) => {
       assert.match(route.request().postData(), pattern)
+      await ready
       return route.fulfill({ headers: { 'Access-Control-Allow-Origin': app }, ...response })
     },
     { times: 1 }
@@ -163,20 +185,36 @@ async function checkDatabaseSwitch() {
   await edit('SELECT currentDatabase()')
 
   // Listing privileges and permission to use a specific database are independent.
-  await mockNext(/FROM system\.databases/, { status: 403, body: 'Listing denied' })
+  const pending = Promise.withResolvers()
+  await mockNext(/FROM system\.databases/, { status: 403, body: 'Listing denied' }, pending.promise)
   await switcher.click()
+  await page.locator('#databases[aria-busy=true], #databases [aria-busy=true]').first().waitFor()
+  assert.equal(await databases.getByText('No visible databases.').count(), 0)
+  pending.resolve()
   await databases.filter({ hasText: /unavailable/i }).waitFor()
   assert.equal(await button('Run').isEnabled(), true)
-  await switcher.click()
 
   const data = Array.from({ length: 499 }, (_, i) => [`db_${i}`])
   data.push(['default'])
-  await mockNext(/FROM system\.databases/, { status: 200, json: { meta: [{ name: 'name' }], data, rows: 500 } })
-  await switcher.click()
+  await mockNext(/FROM system\.databases/, {
+    status: 200,
+    json: { meta: [{ name: 'name', type: 'String' }], data, rows: 500 },
+  })
+  await button('Retry', databases).click()
   await choose('db_498').scrollIntoViewIfNeeded()
   assert.equal(await choose('default').isDisabled(), true)
   assert.equal(await databases.evaluate((node) => node.scrollHeight > node.clientHeight), true)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  const before = posts
+  const filter = databases.getByLabel('Filter databases')
+  await filter.fill('db_498')
+  await choose('db_498').waitFor()
+  await choose('db_497').waitFor({ state: 'hidden' })
+  await filter.fill('no-such-database')
+  await choose('db_498').waitFor({ state: 'hidden' })
+  await filter.fill('')
+  await choose('db_497').waitFor()
+  assert.equal(posts, before, 'Filtering an existing database list must stay local')
   await switcher.click()
 
   await switcher.click()
@@ -219,6 +257,85 @@ async function download(name) {
   return content
 }
 
+async function received(format) {
+  await button('Export').click()
+  return (await download(`Download received ${format}`)).toString()
+}
+
+async function checkTypedRows() {
+  const high = '9007199254740993'
+  const low = '9007199254740992'
+  const first = '1.234567890123456789'
+  const second = '1.234567890123456788'
+  await run(
+    `SELECT toUInt64(${high} - number) AS \`metric.id\`, ` +
+      `toDecimal128(if(number = 0, '${first}', '${second}'), 18) AS amount, ` +
+      "if(number = 0, NULL, '') AS optional, if(number = 0, 'ᴺᵁᴸᴸ', '\\\\N') AS literal FROM numbers(2) ORDER BY number"
+  )
+  await status(/2 rows received/)
+  const before = posts
+  const rows = page.locator('#results tbody tr')
+  await cell('Empty string').waitFor()
+  await cell('SQL NULL').waitFor()
+  await cell('ᴺᵁᴸᴸ').waitFor()
+  const header = button('Sort by metric.id')
+  const width = (await header.boundingBox()).width
+  await header.press('Shift+ArrowRight')
+  assert.ok((await header.boundingBox()).width > width)
+  await header.click()
+  assert.equal(await rows.first().locator('td').first().textContent(), low)
+  await button('Sort by amount').click()
+  assert.equal(await rows.first().locator('td').first().textContent(), low)
+  await cell(low).press('ArrowRight')
+  await page.keyboard.press('Enter')
+  const inspector = page.getByRole('dialog', { name: /amount.*Decimal/ })
+  assert.equal(await inspector.locator('pre').textContent(), second)
+  await page.keyboard.press('Escape')
+  await page.getByLabel('Filter column').selectOption({ label: 'optional' })
+  const rule = page.getByLabel('Match rule')
+  await rule.selectOption({ label: 'Is empty string' })
+  assert.equal(await rows.count(), 1)
+  await cell(low).waitFor()
+  await rule.selectOption({ label: 'Is NULL' })
+  assert.equal(await rows.count(), 1)
+  await cell(high).waitFor()
+
+  // Capture the browser payload without replacing the user's clipboard contents.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (value) => {
+          window.copiedPage = value
+        },
+      },
+    })
+  })
+  const heading = 'metric.id\tamount\toptional\tliteral'
+  const copied = `${heading}\n${high}\t${first}\t\\N\tᴺᵁᴸᴸ`
+  await button('Copy page').click()
+  assert.equal(await page.evaluate(() => window.copiedPage), copied)
+  assert.equal(await received('TSV'), `${copied}\n${low}\t${second}\t\t\\\\N`)
+  assert.equal(
+    await received('CSV'),
+    '"metric.id","amount","optional","literal"\r\n' +
+      `"${high}","${first}",\\N,"ᴺᵁᴸᴸ"\r\n"${low}","${second}","","\\N"`
+  )
+  assert.deepEqual(JSON.parse(await received('JSON')).data, [
+    [high, first, null, 'ᴺᵁᴸᴸ'],
+    [low, second, '', '\\N'],
+  ])
+  const lines = (await received('JSONEachRow')).split('\n')
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line)),
+    [
+      { 'metric.id': high, amount: first, optional: null, literal: 'ᴺᵁᴸᴸ' },
+      { 'metric.id': low, amount: second, optional: '', literal: '\\N' },
+    ]
+  )
+  assert.equal(posts, before, 'Inspecting, copying and exporting received typed values must stay local')
+}
+
 async function checkGrid() {
   const statement = 'SELECT number FROM numbers(1200)'
   await run(statement)
@@ -236,14 +353,10 @@ async function checkGrid() {
   assert.equal(await rows.count(), 1)
   await button('JSON', page.locator('#tools')).click()
   assert.equal(JSON.parse(await page.locator('#results pre').textContent()).data.length, 1)
-  const get = async (format) => {
-    await button('Export').click()
-    return (await download(`Download received ${format}`)).toString()
-  }
-  assert.equal((await get('CSV')).split('\r\n').length, 1201)
-  assert.equal((await get('TSV')).split('\n').length, 1201)
-  assert.equal(JSON.parse(await get('JSON')).data.length, 1200)
-  const lines = (await get('JSONEachRow')).split('\n')
+  assert.equal((await received('CSV')).split('\r\n').length, 1201)
+  assert.equal((await received('TSV')).split('\n').length, 1201)
+  assert.equal(JSON.parse(await received('JSON')).data.length, 1200)
+  const lines = (await received('JSONEachRow')).split('\n')
   assert.equal(lines.length, 1200)
   assert.equal(JSON.parse(lines[0]).number, '0')
   assert.equal(posts, before, 'Grid controls and received-data exports must not rerun SQL')
@@ -261,11 +374,47 @@ async function checkGrid() {
   await run('SELECT * FROM default.fixture_table WHERE 0')
   await status(/^0 rows/)
   await page.locator('#results .grid-empty').waitFor()
-  await run('SELECT * FROM default.nonexistent_fixture')
+  const failed = 'SELECT * FROM default.nonexistent_fixture'
+  await button('Settings').click()
+  await page.fill('[name=max_threads]', '2')
+  await button('Apply settings').click()
+  const [submitted] = await Promise.all([
+    page.waitForRequest((request) => request.postData() === failed),
+    run(failed),
+  ])
   await page.locator('#status[data-error=true]').waitFor()
+  const afterFailure = posts
+  const problems = page.locator('#problems')
+  await button('Query ID', problems).click()
+  assert.equal(
+    await problems.locator('code').textContent(),
+    new URL(submitted.url()).searchParams.get('query_id')
+  )
+  await edit('SELECT 1 AS revised')
+  await button('Settings (1)').click()
+  await button('Reset').click()
+  await button('Apply settings').click()
+  await button('View failed SQL', problems).click()
+  const details = page.locator('#statement')
+  assert.equal(await details.locator('pre').textContent(), failed)
+  await details
+    .locator('output')
+    .filter({ hasText: /max_threads\s*=\s*2/ })
+    .waitFor()
+  await button('Close', details).click()
+  assert.equal(await editor().innerText(), 'SELECT 1 AS revised')
+  assert.equal(posts, afterFailure, 'Inspecting a failure must never replay or validate SQL')
   await run('SELECT 1 AS one FORMAT JSON')
   await status(/Unexpected result format/)
   assert.equal(await page.locator('#tools').isHidden(), true)
+  await page.route(`${fixture}/**`, (route) => route.abort('connectionreset'), { times: 1 })
+  await run('SELECT 42 AS dropped_connection')
+  await problems.getByText('Execution status unknown').waitFor()
+  const dropped = posts
+  await button('View failed SQL', problems).click()
+  assert.equal(await details.locator('pre').textContent(), 'SELECT 42 AS dropped_connection')
+  await button('Close', details).click()
+  assert.equal(posts, dropped)
 }
 
 async function checkCancellationAndSchema() {
@@ -342,6 +491,61 @@ async function checkBinaryExport() {
   }
 }
 
+async function checkPageHide() {
+  // Hold both HTTP reads open. A pagehide must abort both fibers without
+  // issuing KILL or retrying SQL, then release the CodeMirror view.
+  const statement = 'SELECT 42 AS pagehide_only'
+  const before = posts
+  await page.evaluate((statement) => {
+    const fetch = window.fetch
+    window.reads = []
+    window.fetch = (url, init) => {
+      const sql = init?.body
+      if (sql !== statement && !sql?.includes('FROM system.processes')) return fetch(url, init)
+      window.reads.push(init.signal)
+      return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+      })
+    }
+  }, statement)
+  await run(statement)
+  await page.waitForFunction(() => window.reads.length === 2)
+  assert.equal(await button('Run').isDisabled(), true)
+  assert.equal(await button('Run').getAttribute('aria-busy'), 'true')
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
+  await page.waitForFunction(() => window.reads.every((signal) => signal.aborted))
+  await editor().waitFor({ state: 'detached' })
+  assert.equal(posts, before)
+  await page.reload()
+  assert.equal(await editor().innerText(), 'SELECT 1 AS ready')
+  assert.equal(await button('Run').isDisabled(), true)
+}
+
+async function checkRestart() {
+  const before = posts
+  await stopCli()
+  await startCli('0')
+  assert.notEqual(origin, app)
+  await page.goto(origin)
+  await button('Saved').click()
+  await page
+    .locator('#tables')
+    .getByText(/Use Save SQL/)
+    .waitFor()
+  assert.equal(await page.evaluate(() => localStorage.length), 0)
+  await stopCli()
+  await startCli('18765')
+  await page.goto(app)
+  await button('Connect').waitFor()
+  assert.equal(await page.locator('#password').inputValue(), '')
+  assert.equal(await editor().innerText(), 'SELECT 1 AS ready')
+  assert.equal(await button('Run').isDisabled(), true)
+  assert.equal(await page.locator('#results table').count(), 0)
+  await button('History').click()
+  await page.locator('#tables').getByText('No queries run in this session.').waitFor()
+  assert.equal(posts, before, 'Restarting must never reconnect or execute saved SQL')
+}
+
 async function checkWorkspace() {
   const title = 'Sample count'
   const statement = 'SELECT count() FROM fixture_table'
@@ -363,6 +567,19 @@ async function checkWorkspace() {
   await button('Saved').click()
   await page.fill('#search', 'tag:daily')
   await button(title, entries).waitFor()
+  const storage = () => page.evaluate(() => JSON.stringify(localStorage))
+  const saved = await storage()
+  await edit("SELECT 'fixture-password' AS private_draft")
+  assert.equal(await storage(), saved)
+  await button('Save SQL').click()
+  await save()
+  await library
+    .locator('output')
+    .filter({ hasText: /Possible credentials/ })
+    .waitFor()
+  assert.equal(await storage(), saved, 'A refused save must leave the previous version intact')
+  await button('Close', library).click()
+  await edit(statement)
   assert.equal(posts, before)
   await button('Format').click()
   assert.ok((await editor().innerText()).includes('\n'))
@@ -385,9 +602,21 @@ async function checkWorkspace() {
   ])
   assert.equal(new URL(request.url()).searchParams.get('max_threads'), '2')
   await page.locator('#plan li').first().waitFor()
-  await button('Raw plan').click()
-  await page.locator('#plan pre').filter({ hasText: 'Node Type' }).waitFor()
   const planPosts = posts
+  const node = page.locator('#plan li button[aria-expanded]').first()
+  const raw = button('Raw plan')
+  assert.equal(await node.getAttribute('aria-expanded'), 'true')
+  await node.click()
+  await page.locator('#plan li button[aria-expanded=false]').first().waitFor()
+  assert.equal(await raw.getAttribute('aria-pressed'), 'false')
+  await raw.click()
+  const plan = page.locator('#plan pre').filter({ hasText: 'Node Type' })
+  const expected = await plan.textContent()
+  await button('Copy plan').click()
+  await page.locator('#plan [role=status]').filter({ hasText: 'Plan copied.' }).waitFor()
+  assert.equal(await page.evaluate(() => window.copiedPage), expected)
+  await raw.click()
+  assert.equal(await node.getAttribute('aria-expanded'), 'false')
   await button('Back to results').click()
   await status(/1 row received/)
   await button('View SQL').click()
@@ -461,14 +690,9 @@ async function checkWorkspace() {
     )
   })
   assert.equal(clean, true)
-  await page.reload()
-  await button('Connect').waitFor()
-  assert.equal(await page.locator('#password').inputValue(), '')
-  assert.equal(await editor().innerText(), 'SELECT 1 AS ready')
-  assert.equal(await button('Run').isDisabled(), true)
-  assert.equal(await page.locator('#results table').count(), 0)
-  await button('History').click()
-  await entries.getByText('No queries run in this session.').waitFor()
+  assert.equal(await storage(), saved, 'Edits, query execution, snapshots and file opens must not auto-save')
+  await checkPageHide()
+  await checkRestart()
   await button('Saved').click()
   await button(title, entries).click()
   assert.equal(await editor().innerText(), statement)
@@ -487,39 +711,49 @@ async function checkSlowCatalog() {
   const entries = page.locator('#tables')
   const refresh = button('Refresh', page.locator('#sidebar'))
   const note = page.locator('#catalog-note')
-  let respond
-  const ready = new Promise((resolve) => {
-    respond = resolve
-  })
-  await page.route(
-    `${fixture}/**`,
-    async (route) => {
-      assert.match(route.request().postData(), /FROM system\.tables/)
-      await ready
-      return route.fulfill({
-        status: 403,
-        body: 'Refresh denied',
-        headers: { 'Access-Control-Allow-Origin': app },
-      })
-    },
-    { times: 1 }
-  )
+  const pending = Promise.withResolvers()
+  await mockNext(/FROM system\.tables/, { status: 403, body: 'Refresh denied' }, pending.promise)
   await refresh.click()
   await page.locator('#catalog-note[aria-busy=true]').waitFor()
   await button('fixture_table', entries).waitFor()
-  respond()
+  pending.resolve()
   await note.filter({ hasText: 'Showing previous tables' }).waitFor()
   await button('fixture_table', entries).waitFor()
-  await mockNext(/FROM system\.tables/, { status: 200, json: { meta: [{ name: 'name' }], data: [], rows: 0 } })
+  await mockNext(/FROM system\.tables/, {
+    status: 200,
+    json: { meta: [{ name: 'name', type: 'String' }], data: [], rows: 0 },
+  })
   await refresh.click()
   await entries.getByText('No visible tables in this database.').waitFor()
   await waitForCatalog(() => refresh.click())
   await button('fixture_table', entries).waitFor()
+}
+
+async function checkMobile() {
   await page.setViewportSize({ width: 390, height: 844 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   await button('Explorer').click()
   assert.equal(await page.locator('#sidebar').isHidden(), true)
+  assert.equal(await button('Explorer').getAttribute('aria-expanded'), 'false')
+  await run("SELECT number, repeat('x', 500) AS long_text FROM numbers(120)")
+  await status(/120 rows received/)
+  const before = posts
+  await button('Next page').click()
+  await cell('100').waitFor()
+  await page.getByLabel('Filter column').selectOption({ label: 'number' })
+  await page.getByLabel('Match rule').selectOption({ label: 'Equals' })
+  await page.getByLabel('Filter received rows').fill('119')
+  await cell('119').waitFor()
+  await cell('119').press('Enter')
+  await page.getByRole('dialog', { name: /number.*UInt64/ }).waitFor()
+  await page.keyboard.press('Escape')
+  await button('Export').click()
+  const dialog = page.getByRole('dialog', { name: 'Export results' })
+  await button('Close', dialog).click()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  assert.equal(posts, before, 'Navigating mobile results and closing export must stay local')
   await button('Explorer').click()
+  await button('fixture_table', page.locator('#tables')).waitFor()
   await page.setViewportSize({ width: 1280, height: 800 })
 }
 
@@ -537,11 +771,7 @@ async function checkInvalidConnection() {
 }
 
 async function main() {
-  await new Promise((ok, bad) => {
-    cli.stdout.once('data', ok)
-    cli.once('exit', (code) => bad(Error(`CLI exit ${code}`)))
-    cli.stderr.on('data', (bytes) => console.error(bytes.toString()))
-  })
+  await startCli('18765')
   browser = await chromium.launch({ executablePath: process.env.CHKIT_WORKBENCH_CHROMIUM })
   page = await browser.newPage()
   page.setDefaultTimeout(10_000)
@@ -557,9 +787,9 @@ async function main() {
   // only schema writes permitted are CREATE and ADD on this run's unique table.
   await page.route('**/*', (route) => {
     const request = route.request()
-    const { origin } = new URL(request.url())
-    if (origin === app && request.method() === 'GET') return route.continue()
-    if (origin === fixture && request.method() === 'POST') {
+    const url = new URL(request.url())
+    if (url.origin === origin && request.method() === 'GET') return route.continue()
+    if (url.origin === fixture && request.method() === 'POST') {
       const sql = request.postData()?.trim() ?? ''
       if (/^(SELECT\s|SHOW CREATE |EXPLAIN (SYNTAX|PLAN) )/i.test(sql)) return route.continue()
       if (
@@ -579,8 +809,10 @@ async function main() {
   await checkTable()
   await checkDatabaseSwitch()
   await checkGrid()
+  await checkTypedRows()
   await checkWorkspace()
   await checkSlowCatalog()
+  await checkMobile()
   if (!readOnly) {
     await checkCancellationAndSchema()
     await checkBinaryExport()
@@ -588,8 +820,10 @@ async function main() {
   await checkInvalidConnection()
   assert.deepEqual(exceptions, [])
   console.log(
-    'PASS: Chrome and ClickHouse, settings, plans, saved queries, snapshot comparison, delayed catalog, mobile, database switching, metadata, preview, lineage, drafts, history, bounded query, grid paging, CSV/TSV/JSON/JSONEachRow, errors and schema previews' +
-      (readOnly ? ' (read-only)' : ', progress, cancellation, scoped schema refusal/apply and Parquet/Avro reruns')
+    'PASS: Chrome and ClickHouse, settings, plans, manual saves, clean restart, teardown, snapshot comparison, delayed catalog, mobile, database picker, metadata, preview, lineage, drafts, history, bounded query, grid paging, exact numbers and nulls, CSV/TSV/JSON/JSONEachRow, errors without replay and schema previews' +
+      (readOnly
+        ? ' (read-only)'
+        : ', progress, cancellation, scoped schema refusal/apply and Parquet/Avro reruns')
   )
 }
 
@@ -600,5 +834,5 @@ main()
   })
   .finally(async () => {
     await browser?.close()
-    cli.kill()
+    await stopCli()
   })

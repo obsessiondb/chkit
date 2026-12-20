@@ -66,6 +66,7 @@ function scope(c: Connection) {
 export function setupLibrary(
   dialog: HTMLDialogElement,
   current: () => Connection | undefined,
+  signal: AbortSignal,
   redraw: (before?: Entry, after?: Entry, fromEditor?: boolean) => void
 ) {
   const name = find<HTMLInputElement>(dialog, '#entry-name')
@@ -95,7 +96,7 @@ export function setupLibrary(
       read()
       redraw()
     }
-  })
+  }, { signal })
 
   function edit(original: Entry | undefined, sql?: string, table?: string) {
     const connection = current()

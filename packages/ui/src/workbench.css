@@ -551,6 +551,24 @@
     overflow: auto;
     gap: 3px;
   }
+  .database-list {
+    display: grid;
+    gap: 4px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .database-list input {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+  #databases p {
+    margin: 6px;
+    color: var(--dim);
+  }
+  #databases button[aria-current="true"] {
+    color: var(--accent);
+    opacity: 1;
+  }
   #databases button {
     text-align: left;
     overflow-wrap: anywhere;
@@ -761,6 +779,19 @@
     background: #421d2133;
     font-family: var(--mono);
   }
+  #problems section {
+    display: grid;
+    gap: 9px;
+    padding: 14px;
+    color: var(--dim);
+    border-top: 1px solid var(--line);
+  }
+  #problems h3 {
+    color: var(--ink);
+  }
+  #problems code {
+    overflow-wrap: anywhere;
+  }
   #progress {
     padding: 10px 12px;
     color: #f3cb7c;
@@ -823,6 +854,11 @@
     margin: 6px 0;
     background: var(--panel);
   }
+  .plan li button {
+    text-align: left;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
   .plan pre {
     font-size: 12px;
     padding: 5px 0;
@@ -859,6 +895,10 @@
     #target {
       order: 10;
       min-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      max-height: 4.5em;
+      overflow: auto;
       text-align: left;
     }
     #workspace {
@@ -881,7 +921,17 @@
       max-height: 28dvh;
     }
     #actions {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       font-size: 12px;
+    }
+    #actions button {
+      min-height: 34px;
+      padding: 5px;
+      white-space: normal;
+    }
+    #actions:has(#cancel:not([hidden])) #run {
+      display: none;
     }
     #actions .spacer {
       display: none;

@@ -5,6 +5,7 @@ import { type Connection, query, type Result, valueText } from './client.js'
 interface MonitorOptions {
   dialog: HTMLDialogElement
   progress: HTMLElement
+  signal: AbortSignal
   current: () => Connection | undefined
 }
 
@@ -16,7 +17,7 @@ const ownRun = 'query_id = {target:String} AND is_initial_query = 1 AND user = {
 const safeCluster = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
 const journalName = '_chkit_migrations'
 
-export function setupMonitor({ dialog, progress, current }: MonitorOptions) {
+export function setupMonitor({ dialog, progress, current, signal }: MonitorOptions) {
   let view: View = 'Query logs'
   let scope: string | undefined
   let pending: AbortController | undefined
@@ -135,7 +136,7 @@ export function setupMonitor({ dialog, progress, current }: MonitorOptions) {
       if (current() !== connection || active?.connection !== connection || active.id !== id) {
         throw new Error('Only the active query on this connection can be cancelled.')
       }
-      return Effect.runPromise(cancelRun(connection, id, scope))
+      return Effect.runPromise(cancelRun(connection, id, scope), { signal })
     },
   }
 

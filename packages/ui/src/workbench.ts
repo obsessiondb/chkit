@@ -1,15 +1,16 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { find } from './dom.js'
-import type { EditorState } from '@codemirror/state'
-import { Effect } from 'effect'
-import { type Connection, type Result, endpointUrl, exportQuery, query, request } from './client.js'
-import { setupEditor } from './editor.js'
+import { Effect, Exit, FiberSet, Layer, Scope } from 'effect'
+import { setupPicker } from './databases.js'
+import { describeProblem, setupProblems } from './problems.js'
+import { type Connection, type Result, type WorkbenchRequestError, endpointUrl, exportQuery, query, request } from './client.js'
+import { type DraftState, setupEditor } from './editor.js'
 import { setupGrid } from './grid.js'
 import { type Entry, matches, setupLibrary } from './library.js'
 import { setupMonitor } from './monitor.js'
 import { setupObjects } from './objects.js'
-import { renderPlan } from './plan.js'
+import { planLayer, renderPlan } from './plan.js'
 import { setupProject } from './project.js'
 
 const field = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
@@ -32,7 +33,6 @@ const plan = field('plan')
 const history: Entry[] = []
 
 let connection: Connection | undefined
-let databaseRequest: AbortController | undefined
 let catalogRequest: AbortController | undefined
 let tables: string[] = []
 let view = 'Tables'
@@ -54,22 +54,39 @@ interface Output {
 }
 interface Draft {
   title: string
-  state: EditorState
+  state: DraftState
   settings: Record<string, string>
   output?: Output
   previous?: Output
+  problem?: { id: string; error: WorkbenchRequestError; sql: string; settings: Record<string, string> }
   saved?: Entry
 }
-const busy = () => !!active || connecting || applying
+const busy = () => lifecycle.signal.aborted || !!active || connecting || applying
 const current = () => connection
 const connectionLabel = () =>
   connection ? `${connection.user} at ${connection.endpoint.origin} · database ${connection.database}` : ''
 
-const editor = setupEditor(field('sql'), () => void execute('Results'), save, updateEditor)
-let selected: Draft = { title: 'Query 1', state: editor.view.state, settings: {} }
+// The page owns all external resources. Superseded catalog requests can
+// stop independently, while leaving the page interrupts every in-flight run.
+const scope = Scope.makeUnsafe()
+const lifecycle = new AbortController()
+const { editor, grid, problems, switcher, submit } = await Effect.runPromise(
+  Effect.gen(function* () {
+    yield* Layer.buildWithScope(planLayer, scope)
+    const editor = yield* setupEditor(field('sql'), { execute: () => void execute('Results'), save, update: updateEditor })
+    const grid = yield* setupGrid({ root: field('results'), tools: field('tools'), target: connectionLabel, rerun })
+    const problems = yield* setupProblems(field('problems'), () => {
+      if (selected.problem) inspectStatement(selected.problem)
+    })
+    const switcher = yield* setupPicker(picker, databases, current, (candidate) => void connect(candidate))
+    const submit = yield* FiberSet.makeRuntimePromise()
+    return { editor, grid, switcher, problems, submit }
+  }).pipe(Scope.provide(scope))
+)
+let selected: Draft = { title: 'Query 1', state: editor.snapshot(), settings: {} }
 let sequence = 1
 const drafts = [selected]
-const library = setupLibrary(dialog('library'), current, (before, after, fromEditor) => {
+const library = setupLibrary(dialog('library'), current, lifecycle.signal, (before, after, fromEditor) => {
   for (const draft of drafts) {
     if ((before && draft.saved === before) || (fromEditor && draft === selected)) {
       draft.saved = after
@@ -82,8 +99,7 @@ const library = setupLibrary(dialog('library'), current, (before, after, fromEdi
     report('Saved in this browser on this port.')
   } else renderList()
 })
-const grid = setupGrid({ root: field('results'), tools: field('tools'), target: connectionLabel, rerun })
-const monitor = setupMonitor({ dialog: dialog('monitor-dialog'), current, progress })
+const monitor = setupMonitor({ dialog: dialog('monitor-dialog'), current, progress, signal: lifecycle.signal })
 const objects = setupObjects({
   detail: dialog('table-details'),
   schema: dialog('schema-dialog'),
@@ -92,7 +108,21 @@ const objects = setupObjects({
   apply,
   insert: editor.insert,
 })
-setupProject(dialog('project-dialog'), current, openSql)
+const project = setupProject(dialog('project-dialog'), current, openSql)
+window.addEventListener('pagehide', () => {
+  lifecycle.abort()
+  catalogRequest?.abort()
+  connection = undefined
+  monitor.reset()
+  objects.reset()
+  project.reset()
+  history.length = drafts.length = 0
+  Effect.runFork(Scope.close(scope, Exit.void))
+}, { once: true })
+// A bfcache restore would otherwise resurrect inert controls and old credentials.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) location.reload()
+})
 
 function report(message: string, error = false) {
   status.textContent = message
@@ -113,8 +143,7 @@ function controls() {
   const locked = busy()
   updateEditor()
   for (const control of Array.from(connectionForm.elements)) control.toggleAttribute('disabled', locked)
-  for (const control of databases.querySelectorAll('button'))
-    control.disabled = locked || control.textContent === connection?.database
+  switcher.setBusy(locked)
   for (const id of ['project', 'schema', 'refresh', 'disconnect']) button(id).disabled = !connection || locked
   button('settings').disabled = locked
   button('previous-output').disabled = locked
@@ -185,7 +214,7 @@ function renderTabs() {
 
 function switchTo(draft: Draft) {
   if (busy() || selected === draft) return
-  selected.state = editor.view.state
+  selected.state = editor.snapshot()
   selected = draft
   editor.setState(draft.state)
   renderTabs()
@@ -221,6 +250,18 @@ function showOutput() {
   previous.disabled = busy()
   button('executed').hidden = !output
   field('results-title').textContent = output?.mode ?? 'Results'
+  const failure = selected.problem
+  problems.setProps({ problem: failure ? describeProblem(failure.error, failure.id) : null })
+  if (failure) {
+    const message = failure.error.message
+    report(
+      /TOO_MANY_ROWS_OR_BYTES|Limit for result exceeded/i.test(message)
+        ? 'Result exceeded the 5,000-row or 4 MiB limit, or a tighter query setting. Narrow the query.'
+        : message,
+      true
+    )
+    return
+  }
   if (!output) {
     report('')
     return
@@ -275,7 +316,7 @@ function renderList() {
     catalog && tables.length === 500 ? ' · first 500' : ''
   }`
   if (!search.value && catalog)
-    count.textContent = tables.length === 500 ? 'First 500 tables' : `${tables.length} tables`
+    count.textContent = tables.length === 500 ? 'First 500 tables' : `${tables.length} ${tables.length === 1 ? 'table' : 'tables'}`
   if (catalog && !c) count.textContent = ''
   if (!filtered.length && !(catalog && connecting)) {
     const empty = document.createElement('p')
@@ -339,14 +380,12 @@ function renderList() {
 
 function resetDatabase() {
   catalogRequest?.abort()
-  databaseRequest?.abort()
-  picker.open = false
-  databases.replaceChildren()
+  switcher.reset()
   objects.reset()
   monitor.reset()
   for (const draft of drafts) {
     draft.output = undefined
-    draft.previous = undefined
+    draft.previous = draft.problem = undefined
   }
   find(dialog('statement'), 'pre').textContent = ''
   find(dialog('statement'), 'output').textContent = ''
@@ -388,7 +427,7 @@ connectionForm.onsubmit = (event) => {
 async function connect(candidate: Connection) {
   if (busy()) return
   connecting = true
-  picker.open = false
+  switcher.reset()
   field('login-error').textContent = ''
   controls()
   renderList()
@@ -399,7 +438,7 @@ async function connect(candidate: Connection) {
   indicator.setAttribute('aria-busy', 'true')
   indicator.textContent = connection ? 'Switching database…' : 'Connecting…'
   try {
-    const result = await Effect.runPromise(query(candidate, tableSql))
+    const result = await submit(query(candidate, tableSql))
     resetDatabase()
     connection = candidate
     input('database').value = candidate.database
@@ -481,47 +520,12 @@ async function refreshTables() {
   }
 }
 
-picker.ontoggle = async () => {
-  databaseRequest?.abort()
-  databases.replaceChildren()
-  databases.removeAttribute('aria-busy')
-  const c = connection
-  if (!picker.open || !c) return
-  databaseRequest = new AbortController()
-  const { signal } = databaseRequest
-  databases.setAttribute('aria-busy', 'true')
-  databases.textContent = 'Loading databases…'
-  try {
-    const answer = await Effect.runPromise(query(c, 'SELECT name FROM system.databases ORDER BY name LIMIT 500'), {
-      signal,
-    })
-    if (signal.aborted || c !== connection) return
-    databases.replaceChildren()
-    if (!answer.data.length) databases.textContent = 'No visible databases.'
-    for (const [value] of answer.data) {
-      const database = String(value)
-      databases.append(
-        action(database, () => {
-          if (c === connection && !busy()) void connect({ ...c, database })
-        })
-      )
-    }
-    if (answer.data.length === 500) databases.append('Showing first 500 databases.')
-    controls()
-  } catch {
-    if (!signal.aborted)
-      databases.textContent = 'Database list unavailable. Reopen to retry or reconnect with a database name.'
-  } finally {
-    if (!signal.aborted) databases.removeAttribute('aria-busy')
-  }
-}
-
 async function apply(c: Connection, sql: string) {
   if (busy() || c !== connection) throw new Error('Review the connection before applying changes.')
   applying = true
   controls()
   try {
-    await Effect.runPromise(request(c, sql, { wait_end_of_query: '1' }))
+    await submit(request(c, sql, { wait_end_of_query: '1' }))
     void refreshTables()
   } finally {
     applying = false
@@ -540,6 +544,7 @@ function start(c: Connection, message: string) {
     task,
     finish() {
       stop()
+      if (lifecycle.signal.aborted) return
       run.removeAttribute('aria-busy')
       active = undefined
       controls()
@@ -563,6 +568,7 @@ cancel.onclick = () => {
 async function execute(mode: Output['mode']) {
   const c = connection
   if (busy() || !c) return
+  editor.dismissCompletion()
   const statement = editor.statement()
   if (!statement.trim()) return
   if (mode !== 'Results' && !/^\s*(SELECT|WITH)\b/i.test(statement)) {
@@ -583,31 +589,27 @@ async function execute(mode: Output['mode']) {
   }
   if (mode === 'Results') draft.previous = undefined
   else if (draft.output?.mode === 'Results') draft.previous = draft.output
+  draft.problem = undefined
   draft.output = undefined
   showOutput()
   const { task, finish } = start(c, mode === 'Results' ? 'Running…' : 'Analyzing…')
+  const settings = draft.settings
   try {
-    const result = await Effect.runPromise(query(c, sql, task.id, draft.settings))
+    const outcome = await submit(query(c, sql, task.id, settings).pipe(Effect.result))
     if (await task.cancellation) {
       report('ClickHouse confirmed cancellation.')
       return
     }
-    draft.output = { result, mode, sql, settings: draft.settings }
-    showOutput()
-    if (mode === 'Results' && /^\s*(CREATE|ALTER|DROP|RENAME|ATTACH|DETACH|TRUNCATE)\b/i.test(sql))
-      void refreshTables()
-  } catch (error) {
-    draft.output = undefined
-    if (await task.cancellation) report('ClickHouse confirmed cancellation.')
-    else {
-      const message = String(error)
-      report(
-        /TOO_MANY_ROWS_OR_BYTES|Limit for result exceeded/i.test(message)
-          ? 'Result exceeded the 5,000-row or 4 MiB limit, or a tighter query setting. Narrow the query.'
-          : message,
-        true
-      )
+    if (outcome._tag === 'Failure') {
+      draft.problem = { id: task.id, error: outcome.failure, sql, settings }
+    } else {
+      draft.output = { result: outcome.success, mode, sql, settings }
+      if (mode === 'Results' && /^\s*(CREATE|ALTER|DROP|RENAME|ATTACH|DETACH|TRUNCATE)\b/i.test(sql))
+        void refreshTables()
     }
+    showOutput()
+  } catch (error) {
+    if (!lifecycle.signal.aborted) report(String(error), true)
   } finally {
     finish()
   }
@@ -618,7 +620,7 @@ async function rerun(sql: string, format: string) {
   if (busy() || !connection || !output || output.sql !== sql) throw new Error('Run the query first.')
   const { task, finish } = start(connection, 'Running read-only export…')
   try {
-    const bytes = await Effect.runPromise(exportQuery(task.connection, sql, task.id, format, output.settings))
+    const bytes = await submit(exportQuery(task.connection, sql, task.id, format, output.settings))
     if (await task.cancellation) throw new Error('ClickHouse confirmed cancellation.')
     report(`Received ${bytes.length} bytes for export.`)
     return bytes
@@ -634,13 +636,16 @@ async function rerun(sql: string, format: string) {
 button('previous-output').onclick = () => {
   if (!selected.previous || busy()) return
   const previous = selected.previous
+  selected.problem = undefined
   selected.previous = selected.output
   selected.output = previous
   showOutput()
 }
 button('executed').onclick = () => {
-  const output = selected.output
-  if (!output) return
+  if (selected.output) inspectStatement(selected.output)
+}
+
+function inspectStatement(output: Pick<Output, 'sql' | 'settings'>) {
   const statement = dialog('statement')
   find(statement, 'pre').textContent = output.sql
   find(statement, 'output').textContent = Object.entries(output.settings)
@@ -775,7 +780,9 @@ function splitter(id: string, side: boolean) {
     if (side) handle.tabIndex = matchMedia('(max-width:850px)').matches ? -1 : 0
   }
   bounds()
-  new ResizeObserver(bounds).observe(parent)
+  const observer = new ResizeObserver(bounds)
+  observer.observe(parent)
+  lifecycle.signal.addEventListener('abort', () => observer.disconnect(), { once: true })
   handle.onkeydown = (event) => {
     const direction = side ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
     const index = direction.indexOf(event.key)

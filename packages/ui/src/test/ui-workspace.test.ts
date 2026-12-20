@@ -71,7 +71,7 @@ test('typed failures never replay the submitted statement or leak connection sec
     Effect.provideService(BrowserTransport, async () => replies[calls++]?.() ?? new Response('unexpected')),
     Effect.flip
   )
-  for (const reason of ['Http', 'Http', 'InvalidResult', 'Network']) {
+  for (const reason of ['Http', 'Http', 'InvalidResult', 'Network'] as const) {
     const error = await Effect.runPromise(program)
     expect(error._tag).toBe('WorkbenchRequestError')
     expect(error.reason).toBe(reason)
@@ -116,7 +116,7 @@ test('a read-only export is a separate, bounded POST and a large HTTP response i
   try {
     await Effect.runPromise(query(c, 'SELECT 1', 'first'))
     expect(calls).toHaveLength(1)
-    const options = new URL(calls[0].url).searchParams
+    const options = new URL(calls[0]?.url ?? '').searchParams
     expect(options.get('default_format')).toBe('JSONCompact')
     expect(options.get('output_format_json_quote_decimals')).toBe('1')
     expect(options.get('output_format_json_quote_64bit_integers')).toBe('1')

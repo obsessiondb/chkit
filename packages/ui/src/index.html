@@ -38,7 +38,7 @@
         <div id="session" hidden>
           <details id="database-picker">
             <summary>Switch database</summary>
-            <div id="databases" aria-live="polite"></div>
+            <div id="databases"></div>
           </details>
           <button type="button" class="quiet" id="disconnect">Disconnect</button>
         </div>
@@ -104,6 +104,7 @@
             <div class="toolbar" id="tools" hidden></div>
           </div>
           <output id="status" role="status" aria-live="polite"></output>
+          <div id="problems"></div>
           <div id="progress" role="status" hidden></div>
           <div id="empty">
             <strong>Run a query to see results</strong

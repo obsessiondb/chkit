@@ -67,10 +67,11 @@ export function setupProject(
   const output = find(dialog, 'output')
   const code = find(dialog, 'pre')
   let pending: AbortController | undefined
-  dialog.onclose = () => {
+  function reset() {
     pending?.abort()
     code.textContent = files.value = output.textContent = ''
   }
+  dialog.onclose = reset
   files.onchange = () => {
     code.textContent = output.textContent = ''
     compare.textContent = files.files?.[0]?.name.endsWith('.sql') ? 'Open in new tab' : 'Compare columns'
@@ -121,4 +122,5 @@ export function setupProject(
       }
     }
   }
+  return { reset }
 }
