@@ -12,15 +12,16 @@ export async function cmdUi(args: string[]): Promise<void> {
     throw new Error('Usage: chkit ui [--port <port>]')
   }
   const port = args.length ? Number(args[1]) : 0
-  const [bundle, page] = await Promise.all([
+  const [bundle, style, page] = await Promise.all([
     loadWorkbench(),
+    readFile(new URL('../ui/workbench.css', import.meta.url)),
     readFile(new URL('../ui/index.html', import.meta.url)),
   ])
   const server = createServer((request, response) => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('Referrer-Policy', 'no-referrer')
-    response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+    response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
     const address = server.address()
     if (!address || typeof address === 'string' || request.headers.host !== `127.0.0.1:${address.port}`) {
       response.writeHead(403).end()
@@ -32,6 +33,7 @@ export async function cmdUi(args: string[]): Promise<void> {
     }
     if (request.url === '/') response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page)
     else if (request.url === '/workbench.js') response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(bundle)
+    else if (request.url === '/workbench.css') response.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' }).end(style)
     else response.writeHead(404).end()
   })
   server.listen(port, '127.0.0.1')
@@ -45,7 +47,7 @@ async function loadWorkbench() {
   if (!import.meta.url.endsWith('.ts')) return readFile(new URL('../ui/workbench.js', import.meta.url))
   const result = await Bun.build({
     entrypoints: [fileURLToPath(new URL('../ui/workbench.ts', import.meta.url))],
-    target: 'browser',
+    target: 'browser', conditions: ['production'], minify: true,
   })
   const bundle = result.outputs[0]
   if (!result.success || !bundle) throw new AggregateError(result.logs, 'Failed to build the Workbench')

@@ -34,7 +34,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && bun build src/ui/workbench.ts --target=browser --outfile=dist/ui/workbench.js && cp src/ui/index.html dist/ui/index.html",
+    "build": "tsc -p tsconfig.json && bun build src/ui/workbench.ts --target=browser --conditions=production --minify --outfile=dist/ui/workbench.js && cp src/ui/index.html src/ui/workbench.css dist/ui/",
     "dev": "bun run src/bin/chkit.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint src",
@@ -60,9 +60,18 @@
   },
   "devDependencies": {
     "@clickhouse/client": "^1.11.0",
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5",
     "@types/bun": "^1.2.0",
     "@types/micromatch": "^4.0.9",
     "@types/semver": "^7.7.0",
-    "effect": "^4.2.1"
+    "effect": "^4.2.1",
+    "sql-formatter": "15.7.3"
   }
 }

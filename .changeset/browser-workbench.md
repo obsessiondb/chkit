@@ -2,4 +2,4 @@
 "chkit": patch
 ---
 
-Run `chkit ui` to open a local SQL workbench that connects to ClickHouse from the browser. Browse databases and table definitions, run and cancel queries, export bounded results, and preview simple schema changes before applying them.
+Run `chkit ui` to open a local SQL workbench that connects to ClickHouse from the browser. Browse tables, save and explain SQL, monitor and cancel queries, export bounded results, compare a project snapshot, and review schema changes before applying them.

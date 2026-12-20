@@ -1,11 +1,11 @@
 ---
 title: "chkit ui"
-description: "Start a local browser workbench for browsing ClickHouse schemas and running SQL."
+description: "Start a local browser workbench for exploring ClickHouse, editing SQL and reviewing schema changes."
 sidebar:
   order: 15
 ---
 
-The TypeScript CLI serves a local Workbench prototype that connects to ClickHouse directly from the browser.
+The TypeScript CLI serves a local Workbench that connects to ClickHouse directly from the browser.
 
 ## Synopsis
 
@@ -26,32 +26,79 @@ This command runs without a project. It does not read the project config or acce
 
 ### Connect
 
-Open the loopback URL printed by the CLI. Enter the ClickHouse HTTP endpoint, database, user and password. Use HTTPS for remote endpoints. Local HTTP works on `127.0.0.1` and `localhost`.
+Open the printed loopback URL. Enter the ClickHouse HTTP endpoint, database, user and password. Use a scoped account and HTTPS for remote endpoints. Local HTTP works on `127.0.0.1` and `localhost`. Keep credentials and parameters out of the endpoint URL.
 
-The endpoint must allow the printed origin, POST and OPTIONS, and the `X-ClickHouse-User` and `X-ClickHouse-Key` request headers through CORS. Choose a fixed port if the endpoint allows a specific origin. Credentials stay in the page's memory and go directly to ClickHouse.
+The CLI serves static assets. Credentials go from the browser to the endpoint and stay in page memory. The endpoint must allow the printed origin, POST and OPTIONS, and the `X-ClickHouse-User` and `X-ClickHouse-Key` headers through CORS. Choose a fixed port if the endpoint allows a specific origin.
 
-### Explore and run SQL
+**Switch database** lists up to 500 visible databases. If access to `system.databases` is restricted, disconnect and enter the database manually. Connecting reads `system.tables`. A successful switch clears results and monitoring state while keeping SQL drafts and session history. Review qualified names and the active target before executing a restored draft.
 
-Open **Switch database** to list up to 500 visible databases. If access to `system.databases` is restricted, enter the database manually when connecting. The explorer lists up to 500 tables in the active database. Selecting a table shows its columns and definition and replaces the current editor contents with a sample query. Select **Run** to execute it.
+### Browse tables
 
-Switching databases keeps the SQL drafts and session history. It clears results and schema previews. Check the active database and any qualified names in the editor before running a saved statement.
+Search the first 500 table names in the active database. Select a table to inspect its engine, size, keys and first 500 columns. Select a column to insert its quoted name in the current draft. **Query table** opens a sample query in a new draft.
 
-The grid shows up to 1,000 rows. CSV and JSON downloads include all rows received from the same execution. The Workbench requests limits of 5,000 rows and 4 MiB from ClickHouse and refuses HTTP responses over 8 MiB. Progress and cancellation use the query ID on the connected node.
+- **Preview** fetches 50 rows per page plus one to detect the next page. Apply a filter and choose a unique sort key for consistent paging. **Open SQL** opens the displayed query without running it.
+- **Definition** requests `SHOW CREATE TABLE`.
+- **Lineage** shows up to 500 direct insert and startup dependencies visible in `system.tables`. Select a related object in the current database to follow the dependency. Availability depends on server version and privileges.
 
-### Schema changes
+### Edit, run and save SQL
 
-Use a scoped ClickHouse account. The SQL editor executes statements with that account's privileges. **Schema changes** previews a simple `CREATE TABLE` or `ADD COLUMN` locally. **Apply reviewed change** sends that SQL directly to the displayed target. This does not update project schemas, snapshots or the migration journal.
+Keep up to ten query tabs open. Press Ctrl+Enter or ⌘+Enter to run the selection or the whole draft. The editor offers table and column completion for up to 5,000 visible columns. **Format** runs locally. **Settings** sets per-draft limits and query options. The server may reject settings for a restricted account.
+
+**Validate** sends `EXPLAIN SYNTAX` for a SELECT or WITH statement. **Explain** requests the plan, actions and index details. Switch between the tree, raw plan and previous results without another request. **View SQL** shows the statement and custom settings behind the displayed output.
+
+**History** holds up to 30 statements of at most 65,536 characters in this page. Opening history or saved SQL creates a new draft without executing it. Reload clears credentials, history, drafts and results.
+
+**Save SQL** (Ctrl+S or ⌘+S) saves a named query in plain text in browser storage for this loopback origin. Use the same port and browser profile to return to the library. Only save SQL safe to share with anyone using that browser profile or serving that origin. Keep credentials and sensitive literals out of SQL. The Workbench checks common credential patterns but cannot identify every secret.
+
+Use the menu beside a table or saved query to set a folder path and comma-separated tags. Search with `folder:Reports` or `tag:daily`. The library holds up to 500 entries. Table labels include the endpoint origin, database and table name. Saved SQL is shared across connections on the same origin. **Remove** deletes only the selected local entry. The Workbench starts without importing old console data.
+
+### Inspect results and export
+
+The Workbench requests limits of 5,000 rows, 4 MiB of result data and 30 seconds from ClickHouse. It rejects HTTP bodies over 8 MiB. The grid supports up to 1,000 columns and 50,000 cells per page. Sort, resize and filter columns locally. Press Enter on a cell to inspect it. Use the arrow keys to navigate and Shift+Left or Shift+Right on a header to resize.
+
+| Action | Data included |
+|--------|---------------|
+| **Copy page** | Visible rows in grid order, as tab-separated text |
+| **CSV**, **TSV**, **JSON**, **JSONEachRow** | All received rows in original order, up to 16 MiB per file, with no new request |
+| **Parquet**, **Avro** | A separate read-only execution of eligible SELECT or WITH statements with the same limits |
+
+CSV and TSV prefix potential spreadsheet formulas with an apostrophe. JSON preserves the ClickHouse `JSONCompactStrings` structure. JSONEachRow requires unique column names. A binary export requires reviewing the target and SQL and choosing **Run again and download**. A rerun may incur cost or return different data. If a limit is exceeded, narrow the statement before running again.
+
+### Monitor and cancel
+
+Live progress reads `system.processes` for the active query ID and user. **Cancel query** requests server-side cancellation. If cancellation is unconfirmed or the request times out, check the execution before retrying. Query execution can continue after a network failure.
+
+**Monitor** shows execution summaries for this page's last 30 runs from today's and yesterday's `system.query_log`, visible database totals, and the latest 100 migration journal entries. Logs may arrive late. Use **Refresh** to retry. Enter a custom journal table name if the project uses one.
+
+By default, monitoring and cancellation use the connected node. Behind a load balancer, requests may reach different nodes. Selecting a cluster under **Replicas** opts into `clusterAllReplicas` reads and `KILL QUERY ON CLUSTER` for subsequent cancellations. These operations need server support and suitable privileges. A distributed task acknowledgement alone does not confirm cancellation.
+
+### Review schema changes and project files
+
+**Schema changes** builds one statement at a time for creating databases and tables, adding, commenting, renaming or changing columns, and dropping columns or tables. Preview the SQL and target. Renames, type changes and drops also require typing the displayed name. Editing the form invalidates the preview. **Apply reviewed change** sends the statement directly to ClickHouse. The SQL editor runs with the connected account's full privileges and bypasses this form.
+
+**Project** reads a selected local SQL file or v1 snapshot up to 4 MiB. SQL opens in a new draft. Snapshot comparison queries the current database's visible columns and compares names and exact types for snapshot tables. It stops at 5,000 live columns. Use [`chkit drift`](/cli/drift/) for a full schema check. Direct SQL and schema changes leave project files, snapshots and the migration journal unchanged.
 
 ## Examples
 
-Start on a free port or choose a fixed origin for CORS.
+**Start on a free port**
 
 ```sh
 chkit ui
+```
+
+**Reuse the same local library**
+
+```sh
 chkit ui --port 4173
 ```
 
-Stop the server with Ctrl+C. Reloading the page clears drafts, history and credentials.
+**Run from the chkit repository**
+
+```sh
+bun run chkit ui --port 4173
+```
+
+Stop the server with Ctrl+C. Close or reload the browser tab to end its direct connection.
 
 ## Exit codes
 
@@ -60,7 +107,11 @@ Stop the server with Ctrl+C. Reloading the page clears drafts, history and crede
 | `0` | Help printed successfully |
 | `1` | Invalid arguments or server startup failure |
 
-The server stays running after it prints the URL. For machine-readable SQL results, use [`chkit query --json`](/cli/query/#json-output).
+The server stays running after it prints the URL.
+
+## JSON output
+
+For machine-readable query output, use [`chkit query --json`](/cli/query/#json-output).
 
 ## Related commands
 

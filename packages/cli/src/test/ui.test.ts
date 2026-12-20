@@ -27,14 +27,15 @@ for (const [runtime, entry] of [['node', builtCli], ['bun', sourceCli]] as const
       }
       expect(output.trim()).toMatch(/^CHKit Workbench: http:\/\/127\.0\.0\.1:[1-9]\d*\/$/)
       const url = new URL(output.trim().slice('CHKit Workbench: '.length))
-      const [page, bundle, post, unknown, foreign] = await Promise.all([
+      const [page, bundle, style, post, unknown, foreign] = await Promise.all([
         fetch(url),
         fetch(new URL('/workbench.js', url)),
+        fetch(new URL('/workbench.css', url)),
         fetch(url, { method: 'POST' }),
         fetch(new URL('/clickhouse.config.ts', url)),
         fetch(url, { headers: { Host: 'example.invalid' } }),
       ])
-      for (const response of [page, bundle]) {
+      for (const response of [page, bundle, style]) {
         expect(response.status).toBe(200)
         expect(response.headers.get('cache-control')).toBe('no-store')
         expect(response.headers.get('content-security-policy')).toContain("script-src 'self'")
@@ -44,6 +45,8 @@ for (const [runtime, entry] of [['node', builtCli], ['bun', sourceCli]] as const
       expect(await page.text()).toContain('src="/workbench.js"')
       expect(bundle.headers.get('content-type')).toContain('javascript')
       expect(await bundle.text()).toContain('X-ClickHouse-User')
+      expect(style.headers.get('content-type')).toContain('text/css')
+      expect(await style.text()).toContain('.result-grid')
       expect(post.status).toBe(405)
       expect(post.headers.get('allow')).toBe('GET')
       expect(unknown.status).toBe(404)
