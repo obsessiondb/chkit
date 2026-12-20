@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
 import { Effect } from 'effect'
 
-import { decodeResult, endpointUrl, exportQuery, query, request } from '../ui/client.js'
-import { checkEntry, matches, parseLibrary } from '../ui/library.js'
-import { compareColumns, readTables } from '../ui/project.js'
+import { decodeResult, endpointUrl, exportQuery, query, request } from '../client.js'
+import { checkEntry, matches, parseLibrary } from '../library.js'
+import { compareColumns, readTables } from '../project.js'
 
 test('browser connections require HTTPS or local HTTP and reject credentials, parameters and fragments', () => {
   for (const url of ['http://localhost:8123', 'http://127.0.0.1:8123', 'https://example.test/clickhouse']) {

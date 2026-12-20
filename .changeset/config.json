@@ -5,6 +5,7 @@
   "fixed": [
     [
       "chkit",
+      "@chkit/ui",
       "create-chkit",
       "@chkit/core",
       "@chkit/clickhouse",

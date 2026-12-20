@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { canRerun, checkBinary, compareValues, fittedWidths, receivedText } from '../ui/grid.js'
+import { canRerun, checkBinary, compareValues, fittedWidths, receivedText } from '../grid.js'
 
 test('CSV quotes headers, separators and newlines, and guards formula-like cells', () => {
   const result = {

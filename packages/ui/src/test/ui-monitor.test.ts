@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { Effect } from 'effect'
 
-import { cancelRun, telemetry } from '../ui/monitor.js'
+import { cancelRun, telemetry } from '../monitor.js'
 
 const id = '81c951cf-a40a-49ab-af5e-2b35cb44001b'
 const receipt = ['kill_status', 'query_id', 'user']

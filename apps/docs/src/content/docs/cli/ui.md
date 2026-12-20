@@ -5,12 +5,13 @@ sidebar:
   order: 15
 ---
 
-The TypeScript CLI serves a local Workbench that connects to ClickHouse directly from the browser.
+Start the same local SQL Workbench through the TypeScript CLI or the standalone `@chkit/ui` package. The browser connects directly to ClickHouse.
 
 ## Synopsis
 
 ```sh
 chkit ui [--port <port>]
+bunx @chkit/ui [--port <port>]
 ```
 
 ## Flags
@@ -92,7 +93,15 @@ chkit ui
 chkit ui --port 4173
 ```
 
-**Run from the chkit repository**
+**Run without installing chkit**
+
+After `@chkit/ui` is published to npm, run the standalone command from any directory.
+
+```sh
+bunx @chkit/ui --port 4173
+```
+
+**Run from the chkit repository after `bun install` and `bun run build`**
 
 ```sh
 bun run chkit ui --port 4173

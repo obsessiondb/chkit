@@ -120,8 +120,9 @@ The [ObsessionDB](https://obsessiondb.com) team builds and maintains chkit. Conn
 
 ### Browser workbench
 
-Run `chkit ui --port 4173` and open the printed loopback URL. From this
-repository, run `bun run chkit ui --port 4173`. Omit the port to use a free one.
+Run `chkit ui --port 4173` and open the printed loopback URL. Once `@chkit/ui`
+is published, `bunx @chkit/ui --port 4173` runs the same app without installing
+chkit. From a built checkout, run `bun run chkit ui --port 4173`. Omit the port to use a free one.
 The CLI serves static assets. The browser sends SQL and the credentials
 entered in the page directly to ClickHouse. Remote endpoints require HTTPS
 and must allow the printed origin and ClickHouse authentication headers via CORS.

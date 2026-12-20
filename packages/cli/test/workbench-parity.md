@@ -2,14 +2,14 @@
 
 Compare workflows against `obdb-platform@3962b40`. Console paths below start at
 `apps/console/src/features/workbench/`. Service paths start at
-`packages/feature-workbench-router/src/services/`. Local modules live in `packages/cli/src/ui/`.
+`packages/feature-workbench-router/src/services/`. Local modules live in `packages/ui/src/`.
 
 Run `chkit ui` in Chromium on a fixed loopback port with fresh browser storage.
 Use disposable ClickHouse data for writes, cancellation and query replay.
 
 ## Running the checks
 
-Build from the root with `bun run --cwd packages/cli build`. The normal CLI
+Build from the root with `bun run build`. The normal CLI and UI
 suite includes the `ui*.test.ts` transport, server, SQL, storage and grid tests.
 For the opt-in Playwright test use a disposable ClickHouse HTTP server bound
 only to `127.0.0.1:18123`. Allow the origin `http://127.0.0.1:18765`, POST,

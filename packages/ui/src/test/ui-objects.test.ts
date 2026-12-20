@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { type Change, type PreviewOptions, changePlan, previewSql } from '../ui/objects.js'
+import { type Change, type PreviewOptions, changePlan, previewSql } from '../objects.js'
 
 const connection = { database: 'db', endpoint: new URL('http://127.0.0.1:8123'), user: 'default', password: '' }
 const options: PreviewOptions = {

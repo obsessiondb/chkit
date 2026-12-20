@@ -334,8 +334,8 @@ async function run(): Promise<void> {
   }
 
   if (commandName === 'ui') {
-    const { cmdUi } = await import('../commands/ui.js')
-    await cmdUi(wantsHelp ? ['--help'] : argv.slice(1))
+    const { runWorkbench } = await import('@chkit/ui')
+    await runWorkbench(wantsHelp ? ['--help'] : argv.slice(1), 'chkit ui')
     return
   }
 

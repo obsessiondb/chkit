@@ -1,21 +1,21 @@
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { fileURLToPath } from 'node:url'
 
-export async function cmdUi(args: string[]): Promise<void> {
+export async function runWorkbench(args: readonly string[], command = 'bunx @chkit/ui'): Promise<void> {
+  const usage = `Usage: ${command} [--port <port>]`
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: chkit ui [--port <port>]\n\nServe a local browser-first SQL workbench.')
+    console.log(`${usage}\n\nServe a local browser-first SQL workbench.`)
     return
   }
   if (args.length && (args.length !== 2 || args[0] !== '--port' || !/^\d+$/.test(args[1] ?? '') || Number(args[1]) > 65535)) {
-    throw new Error('Usage: chkit ui [--port <port>]')
+    throw new Error(usage)
   }
   const port = args.length ? Number(args[1]) : 0
   const [bundle, style, page] = await Promise.all([
-    loadWorkbench(),
-    readFile(new URL('../ui/workbench.css', import.meta.url)),
-    readFile(new URL('../ui/index.html', import.meta.url)),
+    readFile(new URL('./workbench.js', import.meta.url)),
+    readFile(new URL('./workbench.css', import.meta.url)),
+    readFile(new URL('./index.html', import.meta.url)),
   ])
   const server = createServer((request, response) => {
     response.setHeader('Cache-Control', 'no-store')
@@ -40,16 +40,4 @@ export async function cmdUi(args: string[]): Promise<void> {
   await once(server, 'listening')
   const address = server.address()
   if (address && typeof address !== 'string') console.log(`CHKit Workbench: http://127.0.0.1:${address.port}/`)
-}
-
-async function loadWorkbench() {
-  // The installed Node CLI ships the bundle. `bun run chkit ui` runs directly from src.
-  if (!import.meta.url.endsWith('.ts')) return readFile(new URL('../ui/workbench.js', import.meta.url))
-  const result = await Bun.build({
-    entrypoints: [fileURLToPath(new URL('../ui/workbench.ts', import.meta.url))],
-    target: 'browser', conditions: ['production'], minify: true,
-  })
-  const bundle = result.outputs[0]
-  if (!result.success || !bundle) throw new AggregateError(result.logs, 'Failed to build the Workbench')
-  return bundle.text()
 }

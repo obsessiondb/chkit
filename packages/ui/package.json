@@ -1,0 +1,61 @@
+{
+  "name": "@chkit/ui",
+  "version": "0.2.0-beta.24",
+  "description": "Local SQL workbench for ClickHouse, served on loopback with direct browser connections",
+  "license": "MIT",
+  "author": "ObsessionDB",
+  "keywords": [
+    "clickhouse",
+    "sql",
+    "workbench",
+    "chkit"
+  ],
+  "homepage": "https://chkit.obsessiondb.com",
+  "bugs": {
+    "url": "https://github.com/obsessiondb/chkit/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/obsessiondb/chkit.git",
+    "directory": "packages/ui"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "chkit-ui": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && bun build src/workbench.ts --target=browser --conditions=production --minify --outfile=dist/workbench.js && cp src/index.html src/workbench.css dist/",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "biome lint src",
+    "test": "bun test src",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5",
+    "@types/bun": "^1.2.0",
+    "effect": "^4.2.1",
+    "sql-formatter": "15.7.3"
+  }
+}
