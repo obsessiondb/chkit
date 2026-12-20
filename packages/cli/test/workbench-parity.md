@@ -7,10 +7,47 @@ Compare workflows against `obdb-platform@3962b40`. Console paths below start at
 Run `chkit ui` in Chromium on a fixed loopback port with fresh browser storage.
 Use disposable ClickHouse data for writes, cancellation and query replay.
 
+## How the Workbench fits in the monorepo
+
+| Location | Responsibility |
+|---|---|
+| `packages/cli/src/bin/chkit.ts` | Dispatches `ui` before project config, plugin and migration loading. Dynamically imports `@chkit/ui` only for this command. |
+| `packages/ui/src/bin.ts` and `index.ts` | The single `chkit-ui` bin lets Bun resolve `bunx @chkit/ui`. Both launchers use `runWorkbench` for help, port validation and the loopback static server. |
+| `packages/ui/package.json` and `tsconfig.build.json` | TypeScript builds the server and bin. Bun bundles browser dependencies into one script. The package ships the script, HTML and CSS alongside the server. It has no runtime dependencies or CLI import. |
+| `packages/ui/src/workbench.ts` | Owns drafts, history, connection and the page's Effect scope. Closing the page interrupts active work, destroys CodeMirror and releases grid dialogs. SQL and credentials go straight to ClickHouse. |
+| `databases.ts`, `plan.ts`, `problems.ts` | Effect UI owns database reads and retry, plan expansion and copying, and failure inspection. The picker query service captures credentials outside its model and cache keys. User SQL runs only on explicit actions. |
+| `client.ts`, `catalog.ts`, `monitor.ts` | Effect transport, schema checks, tagged errors, interruptible catalog refreshes, query progress and cancellation receipts. |
+| `editor.ts`, `grid.ts`, `library.ts`, `objects.ts`, `project.ts` | Typed adapters for CodeMirror and the DOM grid, manual browser storage, table inspection, schema review and local files. These controls still use imperative browser APIs. |
+| `packages/ui/src/test/`, `packages/cli/src/test/ui.test.ts`, `packages/cli/test/workbench-browser.cjs` | Bun unit tests, Effect UI scenes, the packed Bun executable, CLI loopback behavior and the opt-in Chromium flow. |
+
+Turbo builds `@chkit/ui` before the CLI through the CLI's `workspace:*` dependency. The fixed group in `.changeset/config.json` and the pending `browser-workbench` changeset cover both launchers. The normal publisher in `scripts/manual-release.ts` enumerates public workspaces and resolves that dependency to the release version via `scripts/workspace-deps.ts`.
+
+For the first public release, follow the package-owner setup in `AGENTS.md` before the release PR is merged. The npm owner must bootstrap the package and configure GitHub Actions trusted publishing for `obsessiondb/chkit`, workflow `release-publish.yml`, environment `release`, with **Allow npm dist-tag**. Bare public `bunx @chkit/ui` needs a published version on `latest`. A successful local pack test does not establish npm ownership or publish anything.
+
+## Comparison with the old SQL workbench
+
+The comparison uses source at `obdb-platform@3962b40`. It does not assert runtime equivalence with a hosted deployment. The checks below describe the CHKit side.
+
+| Workflow | In CHKit UI | Difference and old source |
+|---|---|---|
+| Connection and restoration | Direct browser HTTP, manual connection, explicit local saves. Reload starts disconnected with a clean draft. | Intentional. The console uses a service proxy and automatically restores local tabs, selection and database per service. See `api/client.ts:18–33`, `state/store.ts:38–76` and `utils/storage.ts:116–154`. |
+| Tabs and navigation | Up to ten SQL drafts, one active run, separate dialogs for table and schema work. | No switching drafts during a run, URL-seeded SQL or navigation history for editor tabs. See `workbench-page.tsx:58–112`, `tabs/EditorTabs.tsx:131–155` and `state/tabs.ts:76–201`. |
+| Explorer and lineage | Search, local folders and tags, direct insert and startup dependencies, same-database links. | No shared colors and metadata, multi-table drag or multi-hop materialized-view graph. The old graph infers links from DDL. See `explorer/TreeView.tsx:124–208`, `workbench-metadata-service.ts:79–147` and `table-info-service.ts:246–373`. |
+| Editor and settings | CodeMirror, schema and type suggestions, local formatting, bounded per-draft options. | The old editor adds more FROM/JOIN context, comments and categorized functions. It searches server settings and suggests fixes. See `packages/ui-sql-editor/src/autocomplete.ts:308–352,425–458`, `sql/QueryEditor.tsx:56–80,332–352` and `settings-service.ts:15–25`. |
+| Validation and plans | Explicit validation, one explain request, collapsible nodes, raw output, copy and previous results. Failed SQL and settings stay inspectable. | No validation on typing or automatic fallback statement. Compare `packages/ui-sql-editor/src/CodeEditor.tsx:99–114`, `sql/QueryEditor.tsx:199–226` and `sql/ExplainResult.tsx:210–235,336–385`. |
+| Grid and preview | One local filter on received rows, keyboard inspection, sort, resize and paged preview. | No full type-specific operator set or URL-backed combinations of preview filters. See `utils/column-filters.ts:16–81`, `sql/ResultTable.tsx:11–44` and `table-info/PreviewSubTab.tsx:216–254`. |
+| Limits and download | Requests 5,000 rows and 4 MiB with overflow errors. Caps HTTP responses at 8 MiB. Text downloads reuse received data. Binary formats require explicit reruns. | The old service requests 50,000 rows and 10,000,000 bytes with partial output by default. Its download API reruns SQL. No UI caller of `downloadQueryResult` was found at this revision. See `query-service.ts:46–56,170–211,437–488` and `api/query.ts:59–80`. |
+| Monitoring | Progress, cancellation, selected log fields for recent runs, opt-in replica reads and cluster cancellation. | The old UI requests logs after a run, shows broader event fields and links into hosted monitoring. See `sql/QueryEditor.tsx:299–311,505–555`, `sql/QueryLogs.tsx:18–90` and `query-service.ts:251–301,336–431`. |
+| Schema review | One reviewed statement at a time, selected types and literal defaults. | No multi-edit ALTER batch or general default and partition expressions. See `table-editor/TableEditorTab.tsx:120–152` and `schema-service.ts:81–125,210–316`. |
+
 ## Running the checks
 
-Build from the root with `bun run build`. The normal CLI and UI
-suite includes the `ui*.test.ts` transport, server, SQL, storage and grid tests.
+Build from the root with `bun run build`. Run the focused suite with
+`bun test packages/ui/src/test packages/cli/src/test/ui.test.ts`.
+`standalone.test.ts` serves an npm tarball from a temporary loopback registry,
+runs bare `bunx @chkit/ui` from an empty directory with a cold cache and
+compares all three served assets with the build output.
+
 For the opt-in Playwright test use a disposable ClickHouse HTTP server bound
 only to `127.0.0.1:18123`. Allow the origin `http://127.0.0.1:18765`, POST,
 OPTIONS and the `x-clickhouse-user`, `x-clickhouse-key` and `content-type`
@@ -31,7 +68,8 @@ node packages/cli/test/workbench-browser.cjs
 
 The second command also cancels a query and verifies DDL refusal before
 connecting as the fixture's writable default user for CREATE TABLE,
-ADD COLUMN and binary reruns. It creates a unique `chkit_ui_ddl_fixture_*`
+ADD COLUMN and binary reruns. Set `CHKIT_WORKBENCH_FIXTURE_PASSWORD` if
+that user's password is nonempty. The test creates a unique `chkit_ui_ddl_fixture_*`
 table. Dispose of the fixture after testing. Never use a shared database.
 
 ## Verification record
@@ -39,12 +77,23 @@ table. Dispose of the fixture after testing. Never use a shared database.
 Checked items combine the Bun and Playwright coverage above with the focused
 Chromium checks for this branch. The disposable HTTP server used ClickHouse
 26.8. The local 26.3 test stack provided a single-node cluster with Keeper.
-Managed CI coverage was limited to the browser catalog and a bounded SELECT.
+Earlier managed CI coverage was limited to the browser catalog and a bounded SELECT.
+This pass used only disposable local ClickHouse targets.
 
 - The disposable browser run covered live previews, insert dependencies on a materialized view, journal reads and node cancellation. Separate tests exercised the remaining schema forms on unique disposable objects, including rename, type change, comment and drops.
-- Cluster reads and delayed logs worked on one local replica. The restricted account could not read across replicas. The server without Keeper left cluster cancellation unconfirmed. The Effect client on the Keeper stack confirmed interruption from the query log. A genuinely distributed service and failover remain unverified.
+- Cluster reads and delayed logs worked on one local replica. The restricted account could not read across replicas. The server without Keeper left cluster cancellation unconfirmed. The Effect client on the Keeper stack confirmed interruption from the query log. A separate two-server Chromium run passed the replica checks below. Failover, load-balanced routing and managed cluster privileges remain unverified.
 - Slow, denied and empty catalogs, a 500-database picker, cross-database label isolation and the snapshot cutoff used controlled responses. Clipboard verification checked the text passed to a stub. OS clipboard permissions vary.
-- The production bundle uses the experimental Effect HTML renderer for the plan tree and raw toggle. Compared with a text-only plan, this added about 174 kB minified. The CodeMirror state and DOM table controls stay outside that renderer. ClickHouse requests and monitoring use Effect independently.
+- The packaged consumer check installed the CLI and its internal dependencies from resolved tarballs outside the checkout. The installed Node CLI, `bun run chkit ui` and cold `bunx @chkit/ui` served identical assets. Each rejected a bad port, an occupied port and POST requests, and released its port on exit.
+- Chromium checked a failed statement after editing the draft and resetting settings, including a dropped response. Inspecting its SQL did not replay it. A simulated page exit interrupted both a pending query and its progress poll. Restarting on another port showed an empty library. Restarting on the same origin recovered only manually saved entries.
+- Real rows included adjacent UInt64 values above the safe integer range, Decimal128 values differing in the last fractional digit, SQL NULL, empty text, literal null markers and a dotted alias. Checks covered sorting, keyboard inspection, filtered clipboard content and all four local formats in original order.
+- The 390 px viewport check covered SQL wrapping, sidebar visibility, result paging, filtering, cell inspection and the export dialog. A delayed catalog response was released after the next refresh and could not replace current column suggestions.
+
+### Additional replica check
+
+1. Use a disposable one-shard, two-replica ClickHouse cluster with Keeper. The check used 26.8.34.13 with the `test/cluster` cluster, node and Keeper configuration. Bind the first node's HTTP port to loopback, allow the fixed UI origin through CORS and set the query log flush interval to 250 ms.
+2. Create a uniquely named `ReplicatedMergeTree` table with a `label String` column on `test_cluster`. Insert one synthetic row on the first replica and run `SYSTEM SYNC REPLICA` for the table on the second.
+3. In **Monitor → Replicas**, choose `test_cluster`. Run `SELECT hostName(), label FROM clusterAllReplicas('test_cluster', default.<table>)` with the fixture name substituted. Expect one copy on each of two distinct hosts.
+4. Replace `label` with `sleep(3)`, wait for cluster progress and cancel. Check the initial query ID and user on the cancellation request, then confirm exception 394 for that ID in **Query logs**. Dispose of the stack.
 
 ## Connect and browse
 
