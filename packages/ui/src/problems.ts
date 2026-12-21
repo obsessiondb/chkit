@@ -55,7 +55,7 @@ export function describeProblem(error: WorkbenchRequestError, id: string) {
     return {
       id,
       title: 'Execution status unknown',
-      hint: 'Check Monitor for this query ID before running again. The server may still be working.',
+      hint: 'Check Logs for this query ID before running again. The server may still be working.',
     }
   if (error.reason === 'InvalidResult')
     return {

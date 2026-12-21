@@ -3,124 +3,97 @@ import { Effect } from 'effect'
 import { type Connection, query, type Result, valueText } from './client.js'
 
 interface MonitorOptions {
-  dialog: HTMLDialogElement
+  scope?: string
   signal: AbortSignal
   current: () => Connection | undefined
 }
 
 interface LiveRun {
   connection: Connection
-  scope?: string
   stop: () => void
 }
 
-const views = ['Query logs', 'Database', 'CHKit journal', 'Replicas'] as const
-type View = (typeof views)[number]
 // A distributed DDL worker or remote shard can have a different currentUser().
 // Match the actual submitter as well as the page-generated execution ID.
 const ownRun = 'query_id = {target:String} AND is_initial_query = 1 AND user = {actor:String}'
 const safeCluster = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
-const journalName = '_chkit_migrations'
 
-export function setupMonitor({ dialog, current, signal }: MonitorOptions) {
-  let view: View = 'Query logs'
-  let scope: string | undefined
+export function setupMonitor({ current, signal, scope }: MonitorOptions) {
   const active = new Map<string, LiveRun>()
   const inlineLogs = new Set<() => void>()
-  const runs: { id: string; time: string }[] = []
-
-  const title = element('h2', 'Monitor')
-  title.id = 'monitor-title'
-  dialog.setAttribute('aria-labelledby', title.id)
-  const header = element('header')
-  header.append(
-    title,
-    button('Close', () => dialog.close())
-  )
-  const nav = element('div', '', 'toolbar')
-  const sections = views.map((name) =>
-    button(name, () => {
-      if (view === name) return
-      view = name
-      void load()
-    })
-  )
-  nav.append(...sections)
-  const toolbar = element('form', '', 'toolbar')
-  const execution = element('select')
-  execution.setAttribute('aria-label', 'Execution')
-  execution.onchange = () => {
-    void load()
-  }
-  const journal = element('input')
-  journal.setAttribute('aria-label', 'Journal table')
-  journal.autocomplete = 'off'
-  journal.value = journalName
-  journal.required = true
-  journal.maxLength = 128
-  journal.oninput = () => {
-    content.replaceChildren()
-    status.className = 'muted'
-    status.textContent = 'Press Refresh to load this journal.'
-  }
-  const panel = reportPanel()
-  const { refresh, hint, status, content } = panel
-  toolbar.onsubmit = (event) => {
-    event.preventDefault()
-    if (!refresh.disabled) void load(true)
-  }
-  const body = element('div', '', 'stack')
-  body.append(nav, toolbar, hint, status, content)
-  dialog.replaceChildren(header, body)
-  dialog.onclose = () => {
-    if (!dialog.open) panel.clear()
-  }
   signal.addEventListener('abort', reset, { once: true })
 
+  function reset() {
+    for (const task of active.values()) task.stop()
+    for (const dispose of inlineLogs) dispose()
+  }
+
   return {
-    open() {
-      if (!current()) return
-      view = runs.length ? 'Query logs' : 'Database'
-      execution.replaceChildren(...runs.map(({ id, time }) => new Option(`${time} · ${id}`, id)))
-      dialog.showModal()
-      void load()
-    },
     reset,
     logs(connection: Connection, id: string, container: HTMLElement) {
-      const report = reportPanel()
+      const controller = new AbortController()
       const root = element('div', '', 'stack')
       const actions = element('div', '', 'toolbar')
-      actions.append(element('strong', 'Query logs'), report.refresh)
-      root.append(actions, report.hint, report.status, report.content)
+      const refresh = element('button', 'Refresh')
+      const hint = element('p', '', 'muted')
+      const status = element('div', '', 'muted')
+      const content = element('div', '', 'stack')
+      status.setAttribute('role', 'status')
+      const source = scope ? `cluster ${scope}` : 'the connected node'
+      hint.textContent = `Query ${id} on ${source}. Logs may take a few seconds to appear. Refresh to check again.`
+      actions.append(element('strong', 'Query logs'), refresh)
+      root.append(actions, hint, status, content)
       container.replaceChildren(root)
-      report.refresh.onclick = () => void read(report, connection, 'Query logs', id, true)
-      void read(report, connection, 'Query logs', id, false)
+      refresh.onclick = () => void read(true)
+      void read(false)
       const dispose = () => {
         inlineLogs.delete(dispose)
-        report.refresh.onclick = null
-        report.clear()
+        controller.abort()
         root.remove()
       }
       inlineLogs.add(dispose)
       return dispose
+
+      async function read(refreshing: boolean) {
+        if (current() !== connection || signal.aborted || controller.signal.aborted) return
+        refresh.disabled = true
+        status.className = 'muted'
+        status.replaceChildren(spinner(refreshing ? 'Refreshing' : 'Loading query logs'))
+        try {
+          const result = await Effect.runPromise(
+            telemetry(connection, id, scope, 'logs').pipe(Effect.timeout('10 seconds')),
+            { signal: controller.signal }
+          )
+          if (controller.signal.aborted || current() !== connection) return
+          content.replaceChildren()
+          status.replaceChildren()
+          if (result.data.length) renderLog(content, result)
+          else
+            status.textContent =
+              'No entries visible yet. Logging may be disabled or the query may have run on another node.'
+        } catch (error) {
+          if (controller.signal.aborted || current() !== connection) return
+          status.className = 'error'
+          status.textContent = `Query logs unavailable. ${content.childElementCount ? 'Showing previous data. ' : ''}${String(error)}`
+        } finally {
+          if (!controller.signal.aborted) refresh.disabled = false
+        }
+      }
     },
     watch(connection: Connection, id: string, progress: HTMLElement) {
       if (current() !== connection || signal.aborted || active.has(id))
         throw new Error('Expected a new query on the current connection.')
       const controller = new AbortController()
       // The visible tab can change independently of the lifetime of each run.
-      const task = { connection, scope, stop }
-      active.set(id, task)
-      runs.unshift({ id, time: new Date().toLocaleTimeString() })
-      runs.length = Math.min(30, runs.length)
+      active.set(id, { connection, stop })
       progress.setAttribute('role', 'status')
       progress.hidden = false
       progress.replaceChildren(spinner('Waiting for query progress'))
       const memory: number[] = []
-      const sample = telemetry(connection, id, task.scope, 'progress').pipe(
+      const sample = telemetry(connection, id, scope, 'progress').pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            if (!controller.signal.aborted) showProgress(progress, result, memory, task.scope)
+            if (!controller.signal.aborted) showProgress(progress, result, memory, scope)
           })
         ),
         Effect.andThen(Effect.sleep('1 second')),
@@ -129,7 +102,7 @@ export function setupMonitor({ dialog, current, signal }: MonitorOptions) {
       )
       void Effect.runPromise(sample, { signal: controller.signal }).catch(() => {
         if (!controller.signal.aborted)
-          progress.textContent = `Live progress unavailable on ${task.scope ?? 'this node'}. Query still pending.`
+          progress.textContent = `Live progress unavailable on ${scope ?? 'this node'}. Query still pending.`
       })
       return stop
 
@@ -139,7 +112,6 @@ export function setupMonitor({ dialog, current, signal }: MonitorOptions) {
         active.delete(id)
         progress.hidden = true
         progress.replaceChildren()
-        if (!active.size && dialog.open && view === 'Replicas') void load(true)
       }
     },
     async cancel(connection: Connection, id: string) {
@@ -147,169 +119,9 @@ export function setupMonitor({ dialog, current, signal }: MonitorOptions) {
       if (current() !== connection || task?.connection !== connection) {
         throw new Error('Only an active query on this connection can be cancelled.')
       }
-      return Effect.runPromise(cancelRun(connection, id, task.scope), { signal })
+      return Effect.runPromise(cancelRun(connection, id, scope), { signal })
     },
   }
-
-  function reset() {
-    dialog.close()
-    panel.clear()
-    for (const task of active.values()) task.stop()
-    for (const dispose of inlineLogs) dispose()
-    scope = undefined
-    runs.length = 0
-    journal.value = journalName
-    execution.replaceChildren()
-  }
-
-  function load(refreshing = false) {
-    const connection = current()
-    if (!connection) return
-    const selected = view
-    for (const section of sections) section.setAttribute('aria-pressed', String(section.textContent === selected))
-    const target = execution.value
-    if (!refreshing) {
-      panel.clear()
-      toolbar.replaceChildren()
-      if (selected === 'Query logs' && target) toolbar.append(execution)
-      if (selected === 'CHKit journal') toolbar.append(journal)
-      toolbar.append(refresh)
-    }
-    if (selected === 'Replicas' && scope) {
-      const local = button('Use connected node', () => setScope())
-      local.disabled = active.size > 0
-      toolbar.replaceChildren(local, refresh)
-    }
-    return read(panel, connection, selected, target, refreshing)
-  }
-
-  async function read(
-    report: ReturnType<typeof reportPanel>,
-    connection: Connection,
-    selected: View,
-    target: string,
-    refreshing: boolean
-  ) {
-    if (current() !== connection || signal.aborted) return
-    const { hint, status, refresh, content } = report
-    const controller = report.begin()
-    const scopeLabel = scope ? `cluster ${scope}` : 'the connected node'
-    hint.textContent = {
-      'Query logs': `Search today’s and yesterday’s logs on ${scopeLabel} for ${
-        report === panel ? 'one of your last 30 runs' : target
-      }. Logs may take a few seconds to appear. Refresh to check again.`,
-      Database: 'Connected node · visible tables and views. Totals exclude objects with unknown sizes.',
-      'CHKit journal': `${connection.database} · latest 100 migration records on the connected node. Use chkit status in your project to compare local files.`,
-      Replicas: `Progress, logs and cancellation use ${scopeLabel}. Choosing a cluster sends monitoring reads and cancellation requests to all of its replicas. It does not change where SQL runs. Up to 100 clusters shown.`,
-    }[selected]
-    status.className = 'muted'
-    if (selected === 'Query logs' && !target) {
-      refresh.disabled = true
-      status.textContent = 'Run a query to inspect its execution.'
-      return
-    }
-    refresh.disabled = true
-    if (selected === 'CHKit journal') journal.disabled = true
-    content.querySelectorAll('button').forEach((control) => {
-      control.disabled = true
-    })
-    status.replaceChildren(spinner(refreshing ? 'Refreshing' : `Loading ${selected.toLowerCase()}`))
-    const program =
-      selected === 'Query logs'
-        ? telemetry(connection, target, scope, 'logs')
-        : diagnostics(connection, selected, journal.value)
-    try {
-      const result = await Effect.runPromise(program.pipe(Effect.timeout('10 seconds')), {
-        signal: controller.signal,
-      })
-      if (controller.signal.aborted || current() !== connection) return
-      content.replaceChildren()
-      status.replaceChildren()
-      if (!result.data.length) {
-        status.textContent =
-          selected === 'Query logs'
-            ? 'No entries visible yet. Logging may be disabled or the query may have run on another node.'
-            : 'No visible records.'
-      } else if (selected === 'Query logs') {
-        renderLog(content, result)
-      } else if (selected === 'Replicas') {
-        const { wrapper, rows, head } = grid(result)
-        head.append(element('th', 'Scope'))
-        for (const [index, row] of rows.entries()) {
-          const cluster = String(result.data[index]?.[0])
-          const choose = button(cluster === scope ? 'Selected' : 'Use cluster', () => setScope(cluster))
-          if (!safeCluster.test(cluster)) choose.textContent = 'Unsupported name'
-          choose.disabled = Boolean(active.size || cluster === scope || !safeCluster.test(cluster))
-          choose.setAttribute('aria-label', `${choose.textContent} ${cluster}`)
-          row.insertCell().append(choose)
-        }
-        content.append(wrapper)
-        if (active.size) status.textContent = 'Wait for all runs to finish before changing scope.'
-      } else {
-        content.append(grid(result).wrapper)
-      }
-    } catch (error) {
-      if (controller.signal.aborted || current() !== connection) return
-      status.className = 'error'
-      status.textContent = `${selected} unavailable. ${
-        content.childElementCount ? 'Showing previous data. ' : ''
-      }${String(error)}`
-    } finally {
-      if (!controller.signal.aborted) {
-        refresh.disabled = false
-        if (selected === 'CHKit journal') journal.disabled = false
-      }
-    }
-  }
-
-  function setScope(cluster?: string) {
-    if (active.size || (cluster !== undefined && !safeCluster.test(cluster))) return
-    scope = cluster
-    void load()
-  }
-}
-
-function reportPanel() {
-  let pending: AbortController | undefined
-  const status = element('div')
-  status.setAttribute('role', 'status')
-  const hint = element('p', '', 'muted')
-  const content = element('div', '', 'stack')
-  return {
-    refresh: element('button', 'Refresh'),
-    hint,
-    status,
-    content,
-    begin() {
-      pending?.abort()
-      pending = new AbortController()
-      return pending
-    },
-    clear() {
-      pending?.abort()
-      content.replaceChildren()
-      status.replaceChildren()
-      hint.textContent = ''
-    },
-  }
-}
-
-function diagnostics(c: Connection, view: Exclude<View, 'Query logs'>, journal: string) {
-  const sql = {
-    Database: `SELECT currentDatabase() AS database_name, version() AS version, timezone() AS time_zone,
-      count() AS objects, countIf(total_rows IS NULL) AS unknown_rows, sum(total_rows) AS rows,
-      countIf(total_bytes IS NULL) AS unknown_sizes, formatReadableSize(sum(total_bytes)) AS size
-      FROM system.tables WHERE database = currentDatabase()`,
-    'CHKit journal': `SELECT name, applied_at, migration_completed, chkit_version, checksum
-      FROM {journal:Identifier} FINAL WHERE NOT startsWith(name, '__chkit_migrate_')
-      ORDER BY applied_at DESC LIMIT 100`,
-    Replicas: `SELECT cluster, uniqExact(shard_num) AS shards, count() AS replicas, countIf(is_local) AS local_replicas
-      FROM system.clusters GROUP BY cluster ORDER BY cluster LIMIT 100`,
-  }[view]
-  return query(c, sql, undefined, {
-    max_execution_time: '5',
-    ...(view === 'CHKit journal' ? { param_journal: journal } : {}),
-  })
 }
 
 export function telemetry(c: Connection, id: string, scope: string | undefined, kind: 'progress' | 'logs') {
@@ -377,7 +189,7 @@ export function cancelRun(c: Connection, id: string, scope: string | undefined) 
         if (terminal) break
       }
     }
-    return yield* Effect.fail('No cancellation receipt for this query. Check Query logs before retrying.')
+    return yield* Effect.fail('No cancellation receipt for this query. Check Logs before retrying.')
   }).pipe(Effect.timeout('12 seconds'))
 }
 
@@ -462,7 +274,7 @@ function renderLog(container: HTMLElement, result: Result) {
     )
   }
   const details = element('details')
-  details.append(element('summary', 'Log entries'), grid(result).wrapper)
+  details.append(element('summary', 'Log entries'), grid(result))
   container.append(summary, details)
 }
 
@@ -472,13 +284,12 @@ function grid(result: Result) {
   const head = table.createTHead().insertRow()
   for (const column of result.meta) head.append(element('th', column.name))
   const body = table.createTBody()
-  const rows = result.data.map((values) => {
+  for (const values of result.data) {
     const row = body.insertRow()
     for (const value of values) row.insertCell().textContent = valueText(value)
-    return row
-  })
+  }
   wrapper.append(table)
-  return { wrapper, rows, head }
+  return wrapper
 }
 
 function size(raw: unknown) {
@@ -495,13 +306,6 @@ function spinner(label: string) {
   const line = element('span', `${label}… `)
   line.append(indicator)
   return line
-}
-
-function button(label: string, action: () => void) {
-  const control = element('button', label)
-  control.type = 'button'
-  control.onclick = action
-  return control
 }
 
 function element<Tag extends keyof HTMLElementTagNameMap>(tag: Tag, text = '', className = '') {

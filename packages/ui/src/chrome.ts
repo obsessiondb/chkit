@@ -1,5 +1,4 @@
 import {
-  Activity,
   Bookmark,
   ChevronRight,
   ChevronsUpDown,
@@ -28,7 +27,6 @@ import { find } from './dom.js'
 export function setupChrome(signal: AbortSignal) {
   createIcons({
     icons: {
-      Activity,
       Bookmark,
       ChevronRight,
       ChevronsUpDown,

@@ -41,7 +41,7 @@ The printed loopback URL always opens a blank connection form for manual entry. 
 
 Use a scoped account and HTTPS for remote endpoints. Local HTTP works on `127.0.0.1` and `localhost`. Keep credentials and parameters out of the endpoint URL. Credentials stay in page memory and SQL goes directly to ClickHouse. The endpoint must allow the printed origin, POST and OPTIONS, and the `X-ClickHouse-User` and `X-ClickHouse-Key` headers through CORS. Choose a fixed port if the endpoint allows a specific origin.
 
-Select the database name in the top bar to **Switch database**. The picker lists up to 500 visible databases. Filter these names locally. **Retry** repeats only the database listing. If access to `system.databases` is restricted, disconnect and enter the database manually. Connecting reads `system.tables`. Switching databases or disconnecting closes table and schema tabs and clears results and monitoring state. The Workbench asks before discarding edited schema drafts. SQL drafts and session history stay in this page until reload. Review qualified names and the active target before executing a restored draft.
+Select the database name in the top bar to **Switch database**. The picker lists up to 500 visible databases. Filter these names locally. **Retry** repeats only the database listing. If access to `system.databases` is restricted, disconnect and enter the database manually. Connecting reads `system.tables`. Switching databases or disconnecting closes table and schema tabs and clears query results and logs. The Workbench asks before discarding edited schema drafts. SQL drafts and session history stay in this page until reload. Review qualified names and the active target before executing a restored draft.
 
 ### Navigate the Workbench
 
@@ -68,7 +68,7 @@ Keep up to ten query tabs open. Each tab has its own text, undo history, setting
 
 **Validate** sends `EXPLAIN SYNTAX` for a SELECT or WITH statement. The first click on **Explain** requests the plan, actions and index details. Collapse plan branches, inspect the raw plan or switch between **Results** and **Explain** without another request. In **Explain**, the run shortcut requests a fresh plan. Select **Results** before running the SQL itself. **Copy plan** copies the entire raw plan, including collapsed branches. **View SQL** shows the statement and custom settings behind the displayed output.
 
-After an error, **View failed SQL** shows the submitted text and settings even if the draft has changed. **Query ID** identifies the execution in **Monitor**. Neither action runs SQL. If ClickHouse stops responding, check the query log before running the statement again. Leaving the page stops browser requests and polling. It does not confirm that ClickHouse stopped the query.
+After an error, **View failed SQL** shows the submitted text and settings even if the draft has changed. **Query ID** shows the identifier for that execution in `system.query_log`. Neither action runs SQL. If ClickHouse stops responding, check the query log before running the statement again. Leaving the page stops browser requests and polling. It does not confirm that ClickHouse stopped the query.
 
 **History** holds up to 30 statements of at most 65,536 characters in this page. Opening history or saved SQL creates a new draft without executing it. Reload clears credentials, history, drafts and results.
 
@@ -92,13 +92,13 @@ CSV and TSV prefix potential spreadsheet formulas with an apostrophe and write S
 
 A binary export requires reviewing the target and SQL and choosing **Run again and download**. A rerun may incur cost or return different data. If a limit is exceeded, narrow the statement before running again.
 
-### Monitor and cancel
+### Track and cancel a query
 
-Switch tabs while a query runs, or start a query in a different tab. **Logs** shows live progress from `system.processes` for that tab’s query ID and user. Select **Logs** after a run to fetch its execution summary. **Cancel** requests server-side cancellation for that tab alone. Wait for the run to finish before closing its tab, and for all runs to finish before switching databases, disconnecting, applying schema changes or changing replica scope. If cancellation is unconfirmed or the request times out, check the execution before retrying. Query execution can continue after a network failure.
+Switch tabs while a query runs, or start a query in a different tab. **Logs** shows live progress from `system.processes` for that tab’s query ID and user. After a run, select **Logs** to fetch the tab’s latest execution summary from today’s and yesterday’s entries in `system.query_log`. Logs may arrive late. Use **Refresh** to check again.
 
-**Monitor** shows execution summaries for this page's last 30 runs from today's and yesterday's `system.query_log`, visible database totals, and the latest 100 migration journal entries. Logs may arrive late. Use **Refresh** to retry. Enter a custom journal table name if the project uses one.
+**Cancel** requests server-side cancellation for the active tab’s running query. Wait for the run to finish before closing its tab, and for all runs to finish before switching databases, disconnecting or applying schema changes.
 
-By default, monitoring and cancellation use the connected node. Behind a load balancer, requests may reach different nodes. Selecting a cluster under **Replicas** opts into `clusterAllReplicas` reads and `KILL QUERY ON CLUSTER` for subsequent cancellations. These operations need server support and suitable privileges. A distributed task acknowledgement alone does not confirm cancellation.
+Progress, logs and cancellation use the connected node. Behind a load balancer, requests may reach different nodes. If cancellation is unconfirmed or a request times out, check the query ID on the server before retrying. Query execution can continue after a network failure.
 
 ### Review schema changes and project files
 

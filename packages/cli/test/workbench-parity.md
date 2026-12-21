@@ -39,7 +39,7 @@ The comparison uses source and the Workbench screenshot in `changelogs/assets/li
 | Validation and plans | Explicit validation, one explain request, collapsible nodes, raw output, copy and previous results. Failed SQL and settings stay inspectable. | No validation on typing, automatic fallback statement or execution on selecting Results. Compare `packages/ui-sql-editor/src/CodeEditor.tsx:99–114`, `sql/QueryEditor.tsx:199–226` and `sql/ExplainResult.tsx:210–235,336–385`. |
 | Grid and preview | One local filter on received rows, keyboard inspection, sort, resize and paged preview. | No full type-specific operator set or URL-backed combinations of preview filters. See `utils/column-filters.ts:16–81`, `sql/ResultTable.tsx:11–44` and `table-info/PreviewSubTab.tsx:216–254`. |
 | Limits and download | Requests 5,000 rows and 4 MiB with overflow errors. Caps HTTP responses at 8 MiB. Text downloads reuse received data. Binary formats require explicit reruns. | The old service requests 50,000 rows and 10,000,000 bytes with partial output by default. Its download API reruns SQL. No UI caller of `downloadQueryResult` was found at this revision. See `query-service.ts:46–56,170–211,437–488` and `api/query.ts:59–80`. |
-| Monitoring | Concurrent runs, per-tab live progress, cancellation and on-demand logs. Replica reads and cluster cancellation remain opt-in. Wait for a running tab to finish before closing it. | The old UI requests logs after a run, shows broader event fields and links into hosted monitoring. See `sql/QueryEditor.tsx:299–311,505–555`, `sql/QueryLogs.tsx:18–90` and `query-service.ts:251–301,336–431`. |
+| Query progress | Each tab shows progress and cancellation for its running query and on-demand logs for its latest execution. These requests use the connected node. Wait for a running tab to finish before closing it. | The old UI requests logs after a run, shows broader event fields and links into hosted monitoring. See `sql/QueryEditor.tsx:299–311,505–555`, `sql/QueryLogs.tsx:18–90` and `query-service.ts:251–301,336–431`. |
 | Schema review | One reviewed statement at a time, selected types and literal defaults. | No multi-edit ALTER batch or general default and partition expressions. See `table-editor/TableEditorTab.tsx:120–152` and `schema-service.ts:81–125,210–316`. |
 
 ## Running the checks
@@ -60,8 +60,8 @@ headers. The test starts the built Node CLI on that origin.
 After startup, seed `default.fixture_table (label String)` with one row containing
 `synthetic sample`. Provide a disposable `workbench` user with password
 `fixture-password`, `readonly=2` and SELECT access to the fixture and
-system metadata in the default and system databases. Leave the default
-journal absent. Use the existing Playwright installation or set
+system metadata in the default and system databases.
+Use the existing Playwright installation or set
 `CHKIT_WORKBENCH_PLAYWRIGHT_MODULE` and `CHKIT_WORKBENCH_CHROMIUM` to
 the module path and browser executable. Run from the repository root.
 
@@ -82,24 +82,18 @@ table. Dispose of the fixture after testing. Never use a shared database.
 
 Checked items combine the Bun and Playwright coverage above with the focused
 Chromium checks for this branch. The disposable HTTP server used ClickHouse
-26.8. The local 26.3 test stack provided a single-node cluster with Keeper.
+26.8.
 Earlier managed CI coverage was limited to the browser catalog and a bounded SELECT.
 This pass used only disposable local ClickHouse targets.
 
-- The disposable browser run covered live previews, insert dependencies on a materialized view, journal reads and node cancellation. Separate tests exercised the remaining schema forms on unique disposable objects, including rename, type change, comment and drops.
-- Cluster reads and delayed logs worked on one local replica. The restricted account could not read across replicas. The server without Keeper left cluster cancellation unconfirmed. The Effect client on the Keeper stack confirmed interruption from the query log. A separate two-server Chromium run passed the replica checks below. Failover, load-balanced routing and managed cluster privileges remain unverified.
+- The disposable browser run covered live previews, insert dependencies on a materialized view, per-tab logs and node cancellation. Separate tests exercised the remaining schema forms on unique disposable objects, including rename, type change, comment and drops.
+- The browser checks that the connected workspace has no Monitor button, tab or dialog. Both **Logs** and **Refresh** target the latest execution ID and user in the selected tab.
+- The transport tests in `ui-monitor.test.ts` exercise replica reads and cluster cancellation with synthetic responses. A distributed task acknowledgement alone cannot confirm cancellation. The Workbench has no cluster selector. Load-balanced routing and managed cluster privileges remain unverified.
 - Slow, denied and empty catalogs, a 500-database picker, cross-database label isolation and the snapshot cutoff used controlled responses. Clipboard verification checked the text passed to a stub. OS clipboard permissions vary.
 - The packaged consumer check installed the CLI and its internal dependencies from resolved tarballs outside the checkout. The installed Node CLI, `bun run chkit ui` and cold `bunx @chkit/ui` served identical assets. Each rejected a bad port, an occupied port and POST requests, and released its port on exit.
 - Chromium checked a failed statement after editing the draft and resetting settings, including a dropped response. Inspecting its SQL did not replay it. A simulated page exit interrupted both a pending query and its progress poll. Restarting on another port showed an empty library. Restarting on the same origin recovered only manually saved entries.
 - Real rows included adjacent UInt64 values above the safe integer range, Decimal128 values differing in the last fractional digit, SQL NULL, empty text, literal null markers and a dotted alias. Checks covered sorting, keyboard inspection, filtered clipboard content and all four local formats in original order.
 - The 390 px viewport check covered SQL wrapping, sidebar visibility, result paging, filtering, cell inspection and the export dialog. A delayed catalog response was released after the next refresh and could not replace current column suggestions.
-
-### Additional replica check
-
-1. Use a disposable one-shard, two-replica ClickHouse cluster with Keeper. The check used 26.8.34.13 with the `test/cluster` cluster, node and Keeper configuration. Bind the first node's HTTP port to loopback, allow the fixed UI origin through CORS and set the query log flush interval to 250 ms.
-2. Create a uniquely named `ReplicatedMergeTree` table with a `label String` column on `test_cluster`. Insert one synthetic row on the first replica and run `SYSTEM SYNC REPLICA` for the table on the second.
-3. In **Monitor → Replicas**, choose `test_cluster`. Run `SELECT hostName(), label FROM clusterAllReplicas('test_cluster', default.<table>)` with the fixture name substituted. Expect one copy on each of two distinct hosts.
-4. Replace `label` with `sleep(3)`, wait for cluster progress and cancel. Check the initial query ID and user on the cancellation request, then confirm exception 394 for that ID in **Query logs**. Dispose of the stack.
 
 ## Connect and browse
 
@@ -114,7 +108,7 @@ This pass used only disposable local ClickHouse targets.
 - [x] Switch drafts, resize panes, complete schema names, format SQL, undo, and run a selection or whole draft with Ctrl/⌘+Enter. Restore history without execution (`tabs/EditorTabs.tsx`, `sql/CodeEditor.tsx`, `sql/QueryEditor.tsx`).
 - [x] Apply and reset per-draft time, thread, memory, row and join-null settings. The searchable list is curated. The console’s `sql/SettingsPanel.tsx` searches a wider server catalog.
 - [x] Check that only explicit **Validate** sends `EXPLAIN SYNTAX`. Inspect the **Explain** tree and switch to raw output. `plan.ts` uses Effect HTML for this view. `client.ts` uses Effect for requests (`query-service.ts`, `sql/ExplainResult.tsx`).
-- [x] Check progress, throughput, memory trend, peak and estimated scan. Cancel only the active ID. Inspect delayed summaries and denied logs. Opt into replica scope separately and reject a cluster task acknowledgement alone as cancellation proof (`sql/LiveQueryStats.tsx`, `sql/QueryLogs.tsx`, `query-service.ts`).
+- [x] Check progress, throughput, memory trend, peak and estimated scan. Cancel only the active ID and verify that a concurrent run in another tab completes. Inspect delayed summaries and denied logs in the owning tab (`sql/LiveQueryStats.tsx`, `sql/QueryLogs.tsx`, `query-service.ts`).
 - [x] Resize and sort columns, filter received rows, inspect cells, switch to JSON and copy a page. Distinguish zero rows from zero matches and limit failures (`sql/ResultTable.tsx`).
 - [x] Export all received rows in original order as CSV, TSV, JSON or JSONEachRow without another request. Require separate confirmation for eligible read-only Parquet or Avro reruns. Check 5,000-row, 4 MiB result and 8 MiB response limits (`query-service.ts`, `grid.ts`).
 
@@ -122,5 +116,4 @@ This pass used only disposable local ClickHouse targets.
 
 - [x] Preview a database and a multi-column table with engine, keys, defaults and comments. Preview individual column edits. Check target confirmation for rename, type changes and drops. Editing a preview input must invalidate approval (`database-creator/DatabaseCreatorTab.tsx`, `table-creator/TableCreatorTab.tsx`, `table-editor/TableEditorTab.tsx`).
 - [x] Check read-only refusal and explicit apply on a disposable target. The form supports selected types and literal defaults. It applies one statement per review and leaves project files and the journal unchanged.
-- [x] In **Monitor**, inspect visible object totals and the latest 100 journal entries. Check missing or inaccessible journals and a custom journal name (`monitor.ts`).
 - [x] In **Project**, open a local SQL file without executing it. Compare a v1 snapshot’s tables in the active database by exact column name and type. Check missing or invisible tables, extra columns, invalid files and the 5,000-column cutoff (`project.ts`). Use `chkit drift` for full schema comparison.

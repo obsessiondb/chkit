@@ -43,7 +43,7 @@ const scope = Scope.makeUnsafe()
 const lifecycle = new AbortController()
 const takePassword = setupPrefill(connectionForm, lifecycle.signal)
 const hideDrawer = setupChrome(lifecycle.signal)
-const monitor = setupMonitor({ dialog: dialog('monitor-dialog'), current, signal: lifecycle.signal })
+const monitor = setupMonitor({ current, signal: lifecycle.signal })
 const project = setupProject(dialog('project-dialog'), current, openSql)
 const library = setupLibrary(dialog('library'), current, lifecycle.signal, (before, after, fromEditor) => {
   for (const draft of tabs.entries()) {
@@ -139,7 +139,7 @@ function controls() {
   for (const control of Array.from(connectionForm.elements)) control.toggleAttribute('disabled', connecting)
   switcher.setBusy(wait)
   button('disconnect').disabled = wait
-  for (const id of ['project', 'monitor', 'schema', 'new-query', 'refresh']) button(id).disabled = locked()
+  for (const id of ['project', 'schema', 'new-query', 'refresh']) button(id).disabled = locked()
   field('sidebar').inert = locked()
   field('welcome').inert = locked()
   field('start').hidden = !!connection
@@ -431,7 +431,6 @@ button('schema').onclick = button('create-table').onclick = () => openObject({ k
 button('create-database').onclick = () => openObject({ kind: 'createDatabase' })
 button('new-query').onclick = button('open-editor').onclick = () => openSql('')
 button('project').onclick = () => dialog('project-dialog').showModal()
-button('monitor').onclick = monitor.open
 button('save').onclick = save
 
 function splitter(id: string, side: boolean) {

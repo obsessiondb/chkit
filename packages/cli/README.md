@@ -131,7 +131,7 @@ The browser sends SQL and credentials directly to ClickHouse. Remote endpoints r
 and must allow the printed origin and ClickHouse authentication headers via CORS.
 
 Use the [Workbench](https://chkit.obsessiondb.com/cli/ui/) to browse and preview
-tables, edit and explain SQL, monitor your queries, export bounded results and
+tables, edit and explain SQL, track and cancel queries by tab, export bounded results and
 review schema changes. **Project** reads a selected snapshot or SQL file in the
 browser. Applying DDL in the Workbench leaves project files and the journal unchanged.
 

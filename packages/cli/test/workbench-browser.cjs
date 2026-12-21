@@ -95,6 +95,9 @@ async function connect(user) {
   await page.locator('#password').fill(password)
   await waitForCatalog(() => button('Connect').click())
   await button('Disconnect').waitFor()
+  assert.equal(await button('Monitor').count(), 0)
+  assert.equal(await tab('Monitor').count(), 0)
+  assert.equal(await page.locator('#monitor, #monitor-dialog').count(), 0)
   assert.equal(await page.locator('#connection').isHidden(), true)
   const target = await page.locator('#target').textContent()
   assert.ok(target.includes(user) && target.includes('127.0.0.1'))
@@ -526,6 +529,7 @@ async function checkGrid() {
   await page.route(`${fixture}/**`, (route) => route.abort('connectionreset'), { times: 1 })
   await run('SELECT 42 AS dropped_connection')
   await problems.getByText('Execution status unknown').waitFor()
+  assert.match(await problems.textContent(), /Check Logs/)
   const dropped = posts
   await button('View failed SQL', problems).click()
   assert.equal(await details.locator('pre').textContent(), 'SELECT 42 AS dropped_connection')
@@ -632,11 +636,17 @@ async function checkCancellation() {
   await tab('Sample count').click()
   await cell('1729').waitFor()
   await page.unroute(`${fixture}/**`, hold)
-  const [logs] = await Promise.all([
-    page.waitForRequest((request) => request.postData()?.includes('FROM system.query_log')),
-    button('Logs').click(),
-  ])
-  assert.equal(new URL(logs.url()).searchParams.get('param_target'), siblingId)
+  const log = page.locator('#log-view')
+  for (const action of [button('Logs'), button('Refresh', log)]) {
+    const [logs] = await Promise.all([
+      page.waitForRequest((request) => request.postData()?.includes('FROM system.query_log')),
+      action.click(),
+    ])
+    const params = new URL(logs.url()).searchParams
+    assert.equal(params.get('param_target'), siblingId)
+    assert.equal(params.get('param_actor'), 'workbench')
+    assert.ok((await log.textContent()).includes(siblingId))
+  }
   await button('Results').click()
   await tab('Long query').click()
   await status(/ClickHouse confirmed cancellation/)
@@ -860,16 +870,6 @@ async function checkWorkspace() {
   const oldHeight = (await page.locator('#sql').boundingBox()).height
   await handle.press('ArrowDown')
   assert.ok((await page.locator('#sql').boundingBox()).height > oldHeight)
-  await button('Monitor').click()
-  const monitor = page.locator('#monitor-dialog')
-  await button('Database', monitor).click()
-  await monitor.locator('table').waitFor()
-  await button('CHKit journal', monitor).click()
-  await monitor
-    .locator('[role=status]')
-    .filter({ hasText: /unavailable/ })
-    .waitFor()
-  await button('Close', monitor).click()
   await button('Project').click()
   const project = page.locator('#project-dialog')
   const file = (name, value) =>
