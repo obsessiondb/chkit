@@ -7,9 +7,15 @@ Once published to npm, the standalone command works outside a project.
 bunx @chkit/ui --port 4173
 ```
 
-Open the printed loopback URL. Omit the port for a free one. The
+Omit the port for a free one. The
 [chkit CLI](https://www.npmjs.com/package/chkit) runs the same server with
 `chkit ui`. Stop it with Ctrl+C and close or reload the page to clear the session.
+
+With `CLICKHOUSE_URL` or `CLICKHOUSE_HOST` set, the launcher opens a tab
+prefilled from that endpoint, `CLICKHOUSE_DB`, `CLICKHOUSE_USER` and
+`CLICKHOUSE_PASSWORD`. The URL takes precedence. A bare host uses HTTPS.
+Review the target and select **Connect**. Editing the target clears the
+password. Open the printed address for manual entry, or restart to prefill again.
 
 The browser sends credentials and SQL directly to ClickHouse. Use a scoped
 account and HTTPS for remote endpoints. Allow the printed origin through

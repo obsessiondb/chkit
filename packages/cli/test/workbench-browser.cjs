@@ -26,7 +26,9 @@ const status = (hasText) => page.locator('#status').filter({ hasText }).waitFor(
 const cell = (name, root = page.locator('#results')) => root.getByRole('cell', { name, exact: true })
 
 async function startCli(port) {
-  cli = spawn(process.execPath, ['packages/cli/dist/bin/chkit.js', 'ui', '--port', port])
+  cli = spawn(process.execPath, ['packages/cli/dist/bin/chkit.js', 'ui', '--port', port], {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME },
+  })
   const message = await new Promise((ok, bad) => {
     cli.stdout.once('data', (data) => ok(data.toString().trim()))
     cli.once('error', bad)

@@ -20,6 +20,7 @@ import { type Entry, matches, setupLibrary } from './library.js'
 import { setupMonitor } from './monitor.js'
 import { setupObjects } from './objects.js'
 import { planLayer, renderPlan } from './plan.js'
+import { setupPrefill } from './prefill.js'
 import { setupProject } from './project.js'
 
 const field = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
@@ -78,6 +79,7 @@ const connectionLabel = () =>
 // stop independently, while leaving the page interrupts every in-flight run.
 const scope = Scope.makeUnsafe()
 const lifecycle = new AbortController()
+const takePassword = setupPrefill(connectionForm, lifecycle.signal)
 const { editor, grid, problems, switcher, catalog, submit } = await Effect.runPromise(
   Effect.gen(function* () {
     yield* Layer.buildWithScope(planLayer, scope)
@@ -446,7 +448,7 @@ function resetDatabase() {
 function disconnect() {
   if (busy()) return
   connection = undefined
-  input('password').value = ''
+  connectionForm.reset()
   resetDatabase()
   chooseView('Tables')
   controls()
@@ -454,14 +456,10 @@ function disconnect() {
   input('endpoint').focus()
 }
 
-connectionForm.oninput = (event) => {
-  if (event.target === input('endpoint') || event.target === input('user')) input('password').value = ''
-}
 connectionForm.onsubmit = (event) => {
   event.preventDefault()
   if (busy()) return
-  const password = input('password').value
-  input('password').value = ''
+  const password = takePassword()
   try {
     const endpoint = endpointUrl(input('endpoint').value)
     void connect({ endpoint, database: input('database').value, user: input('user').value, password })

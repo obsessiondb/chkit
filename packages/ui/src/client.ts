@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { Context, Data, Effect, Schema } from 'effect'
+export { endpointUrl } from './connection.js'
 
 export interface Connection {
   endpoint: URL
@@ -119,23 +120,6 @@ export function decodeResult(body: string, allowEmpty: boolean): Result {
 
 export function valueText(value: unknown) {
   return value == null ? 'NULL' : typeof value === 'object' ? JSON.stringify(value) : String(value)
-}
-
-export function endpointUrl(value: string) {
-  const url = new URL(value)
-  if (
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    !(
-      url.protocol === 'https:' ||
-      (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))
-    )
-  ) {
-    throw new Error('Use HTTPS or local HTTP, without credentials or URL parameters.')
-  }
-  return url
 }
 
 export function quoteIdentifier(value: string) {

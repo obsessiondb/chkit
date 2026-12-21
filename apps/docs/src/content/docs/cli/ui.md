@@ -27,9 +27,19 @@ This command runs without a project. It does not read the project config or acce
 
 ### Connect
 
-Open the printed loopback URL. Enter the ClickHouse HTTP endpoint, database, user and password. Use a scoped account and HTTPS for remote endpoints. Local HTTP works on `127.0.0.1` and `localhost`. Keep credentials and parameters out of the endpoint URL.
+When the environment specifies a ClickHouse endpoint, both launchers open a prefilled tab in the default browser. Review the endpoint, database and user, then select **Connect**. The browser waits for this step before contacting ClickHouse.
 
-The CLI serves static assets. Credentials go from the browser to the endpoint and stay in page memory. The endpoint must allow the printed origin, POST and OPTIONS, and the `X-ClickHouse-User` and `X-ClickHouse-Key` headers through CORS. Choose a fixed port if the endpoint allows a specific origin.
+| Variable | Behavior |
+|----------|----------|
+| `CLICKHOUSE_URL` | HTTP endpoint. Takes precedence over `CLICKHOUSE_HOST`. |
+| `CLICKHOUSE_HOST` | Host with optional port. Uses HTTPS when `CLICKHOUSE_URL` is missing or blank. |
+| `CLICKHOUSE_DB` | Database. Defaults to `default`. |
+| `CLICKHOUSE_USER` | User. Defaults to `default`. |
+| `CLICKHOUSE_PASSWORD` | Password. Defaults to an empty password. |
+
+The printed loopback URL always opens a blank connection form for manual entry. Use it when neither endpoint variable is set or the launcher cannot open a browser. The automatic tab has 30 seconds to claim the connection once. After it loads, take as long as needed to review the target. Editing the endpoint, database or user clears the password. **Clear connection**, **Disconnect** and reload clear the form. Restart the command to prefill again.
+
+Use a scoped account and HTTPS for remote endpoints. Local HTTP works on `127.0.0.1` and `localhost`. Keep credentials and parameters out of the endpoint URL. Credentials stay in page memory and SQL goes directly to ClickHouse. The endpoint must allow the printed origin, POST and OPTIONS, and the `X-ClickHouse-User` and `X-ClickHouse-Key` headers through CORS. Choose a fixed port if the endpoint allows a specific origin.
 
 **Switch database** lists up to 500 visible databases. Filter these names locally. **Retry** repeats only the database listing. If access to `system.databases` is restricted, disconnect and enter the database manually. Connecting reads `system.tables`. A successful switch clears results and monitoring state while keeping SQL drafts and session history. Review qualified names and the active target before executing a restored draft.
 

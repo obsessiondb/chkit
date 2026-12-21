@@ -32,6 +32,10 @@
           </div>
           <label>Password<input id="password" type="password" autocomplete="off" /></label>
           <button class="primary" type="submit">Connect</button>
+          <small id="prefill" role="status" hidden>
+            <span></span>
+            <button type="reset" class="quiet">Clear connection</button>
+          </small>
           <small>Credentials go directly to ClickHouse. Reload to clear this session.</small>
           <output class="error" id="login-error"></output>
         </form>

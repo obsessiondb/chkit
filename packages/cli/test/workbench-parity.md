@@ -12,7 +12,8 @@ Use disposable ClickHouse data for writes, cancellation and query replay.
 | Location | Responsibility |
 |---|---|
 | `packages/cli/src/bin/chkit.ts` | Dispatches `ui` before project config, plugin and migration loading. Dynamically imports `@chkit/ui` only for this command. |
-| `packages/ui/src/bin.ts` and `index.ts` | The single `chkit-ui` bin lets Bun resolve `bunx @chkit/ui`. Both launchers use `runWorkbench` for help, port validation and the loopback static server. |
+| `packages/ui/src/bin.ts` and `index.ts` | The single `chkit-ui` bin lets Bun resolve `bunx @chkit/ui`. Both launchers use `runWorkbench` for help, port validation and the loopback server. |
+| `launch.ts`, `server.ts` and `prefill.ts` | A one-time launch opens a prefilled tab when a ClickHouse endpoint is set in the environment. The printed address always opens a manual connection. |
 | `packages/ui/package.json` and `tsconfig.build.json` | TypeScript builds the server and bin. Bun bundles browser dependencies into one script. The package ships the script, HTML and CSS alongside the server. It has no runtime dependencies or CLI import. |
 | `packages/ui/src/workbench.ts` | Owns drafts, history, connection and the page's Effect scope. Closing the page interrupts active work, destroys CodeMirror and releases grid dialogs. SQL and credentials go straight to ClickHouse. |
 | `databases.ts`, `plan.ts`, `problems.ts` | Effect UI owns database reads and retry, plan expansion and copying, and failure inspection. The picker query service captures credentials outside its model and cache keys. User SQL runs only on explicit actions. |
@@ -30,7 +31,7 @@ The comparison uses source at `obdb-platform@3962b40`. It does not assert runtim
 
 | Workflow | In CHKit UI | Difference and old source |
 |---|---|---|
-| Connection and restoration | Direct browser HTTP, manual connection, explicit local saves. Reload starts disconnected with a clean draft. | Intentional. The console uses a service proxy and automatically restores local tabs, selection and database per service. See `api/client.ts:18–33`, `state/store.ts:38–76` and `utils/storage.ts:116–154`. |
+| Connection and restoration | Direct browser HTTP, environment prefill or manual entry, explicit Connect and local saves. Reload starts disconnected with a clean draft. | Intentional. The console uses a service proxy and automatically restores local tabs, selection and database per service. See `api/client.ts:18–33`, `state/store.ts:38–76` and `utils/storage.ts:116–154`. |
 | Tabs and navigation | Up to ten SQL drafts, one active run, separate dialogs for table and schema work. | No switching drafts during a run, URL-seeded SQL or navigation history for editor tabs. See `workbench-page.tsx:58–112`, `tabs/EditorTabs.tsx:131–155` and `state/tabs.ts:76–201`. |
 | Explorer and lineage | Search, local folders and tags, direct insert and startup dependencies, same-database links. | No shared colors and metadata, multi-table drag or multi-hop materialized-view graph. The old graph infers links from DDL. See `explorer/TreeView.tsx:124–208`, `workbench-metadata-service.ts:79–147` and `table-info-service.ts:246–373`. |
 | Editor and settings | CodeMirror, schema and type suggestions, local formatting, bounded per-draft options. | The old editor adds more FROM/JOIN context, comments and categorized functions. It searches server settings and suggests fixes. See `packages/ui-sql-editor/src/autocomplete.ts:308–352,425–458`, `sql/QueryEditor.tsx:56–80,332–352` and `settings-service.ts:15–25`. |
@@ -48,7 +49,9 @@ Build from the root with `bun run build`. Run the focused suite with
 runs bare `bunx @chkit/ui` from an empty directory with a cold cache and
 compares all three served assets with the build output.
 
-For the opt-in Playwright test use a disposable ClickHouse HTTP server bound
+Run `node packages/cli/test/workbench-env.cjs` to check the environment handoff in Chromium with both built launchers. It uses synthetic credentials, intercepts the desktop opener and mocks ClickHouse. Both browser tests accept the Playwright and Chromium paths described below.
+
+For the opt-in Playwright test against ClickHouse use a disposable ClickHouse HTTP server bound
 only to `127.0.0.1:18123`. Allow the origin `http://127.0.0.1:18765`, POST,
 OPTIONS and the `x-clickhouse-user`, `x-clickhouse-key` and `content-type`
 headers. The test starts the built Node CLI on that origin.

@@ -8,10 +8,14 @@ import { createFixture } from './testkit.test'
 const builtCli = resolve(import.meta.dir, '../../dist/bin/chkit.js')
 const sourceCli = resolve(import.meta.dir, '../bin/chkit.ts')
 
+const manual = {
+  CLICKHOUSE_URL: '', CLICKHOUSE_HOST: '', CLICKHOUSE_DB: '', CLICKHOUSE_USER: '', CLICKHOUSE_PASSWORD: '',
+}
+
 for (const [runtime, entry] of [['node', builtCli], ['bun', sourceCli]] as const) {
   test(`${runtime}: ui serves only the loopback workbench without loading project config`, async () => {
     const fixture = await createFixture()
-    const isolated = createIsolatedCliEnv()
+    const isolated = createIsolatedCliEnv(manual)
     let server: Bun.Subprocess<'ignore', 'pipe', 'inherit'> | undefined
     try {
       await writeFile(fixture.configPath, "throw new Error('ui must not load this config')\n")
@@ -53,7 +57,7 @@ for (const [runtime, entry] of [['node', builtCli], ['bun', sourceCli]] as const
       expect(foreign.status).toBe(403)
 
       const conflict = spawnWithTimeout(['node', builtCli, 'ui', '--port', url.port], {
-        cwd: fixture.dir, env: { CHKIT_DEBUG: '0' }, timeoutMs: 5_000,
+        cwd: fixture.dir, env: { ...manual, CHKIT_DEBUG: '0' }, timeoutMs: 5_000,
       })
       expect(conflict.exitCode).toBe(1)
       expect(conflict.stderr.trim()).toMatch(/^[^\n]*EADDRINUSE[^\n]*$/)

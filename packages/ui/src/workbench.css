@@ -528,6 +528,12 @@
   #connection small {
     line-height: 1.45;
   }
+  #prefill {
+    overflow-wrap: anywhere;
+  }
+  #prefill button {
+    margin-top: 6px;
+  }
   #session {
     padding: 12px 12px 0;
   }
