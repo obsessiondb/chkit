@@ -21,6 +21,8 @@ let page
 let posts = 0
 
 const button = (name, root = page) => root.getByRole('button', { name, exact: true })
+const tab = (name) => page.locator('#tabs').getByRole('tab', { name, exact: true })
+const selectedTab = () => page.locator('#tabs [role=tab][aria-selected=true]')
 const editor = () => page.locator('#sql .cm-content')
 const status = (hasText) => page.locator('#status').filter({ hasText }).waitFor()
 const cell = (name, root = page.locator('#results')) => root.getByRole('cell', { name, exact: true })
@@ -56,6 +58,11 @@ async function run(statement) {
   await button('Run').click()
 }
 
+async function closeTab(name) {
+  await tab(name).hover()
+  await button(`Close ${name}`).click()
+}
+
 async function waitForCatalog(action) {
   const [response] = await Promise.all([
     page.waitForResponse((response) =>
@@ -67,42 +74,119 @@ async function waitForCatalog(action) {
   await response.finished()
 }
 
+async function checkDisconnected() {
+  await button('Connect').waitFor()
+  const form = await page.locator('#connection').boundingBox()
+  const { width, height } = page.viewportSize()
+  assert.ok(Math.abs(form.x + form.width / 2 - width / 2) <= 2)
+  assert.ok(Math.abs(form.y + form.height / 2 - height / 2) < 60)
+  assert.equal(await page.locator('#workspace').isHidden(), true)
+  assert.equal(await editor().isHidden(), true)
+  assert.equal(await button('Schema changes').isHidden(), true)
+  assert.equal(await page.locator('#password').inputValue(), '')
+}
+
 async function connect(user) {
+  await checkDisconnected()
   await page.locator('#endpoint').fill(fixture)
   await page.locator('#database').fill('default')
   await page.locator('#user').fill(user)
-  const password =
-    user === 'workbench' ? 'fixture-password' : process.env.CHKIT_WORKBENCH_FIXTURE_PASSWORD ?? ''
+  const password = user === 'workbench' ? 'fixture-password' : process.env.CHKIT_WORKBENCH_FIXTURE_PASSWORD ?? ''
   await page.locator('#password').fill(password)
   await waitForCatalog(() => button('Connect').click())
-  await page
-    .locator('#target')
-    .filter({ hasText: new RegExp(`^Connected as ${user}.*database default$`) })
-    .waitFor()
+  await button('Disconnect').waitFor()
+  assert.equal(await page.locator('#connection').isHidden(), true)
+  const target = await page.locator('#target').textContent()
+  assert.ok(target.includes(user) && target.includes('127.0.0.1'))
+  assert.match(await page.locator('#database-picker summary').textContent(), /default/)
   assert.equal(await page.locator('#password').inputValue(), '')
   await button('Tables').click()
   await button('fixture_table', page.locator('#tables')).waitFor()
 }
 
 async function checkDrafts() {
+  const welcome = button('Open SQL Editor')
+  const title = page.locator('#tabs input')
+  const before = posts
+  assert.equal((await page.locator('#sidebar').boundingBox()).width, 300)
+  await button('Create Database').click()
+  await page.locator('#schema-table').fill('preview_only')
+  await button('Preview change').click()
+  assert.equal(await page.locator('#schema-sql').textContent(), 'CREATE DATABASE `preview_only`')
+  await selectedTab().press('Delete')
+  await button('Create New Table').click()
+  await closeTab('New Table (default)')
+  await welcome.click()
+  assert.equal(await tab('Query 1').getAttribute('aria-selected'), 'true')
+  assert.equal((await editor().innerText()).trim(), '')
+  const paper = () => page.locator('#sql .cm-editor').evaluate((node) => getComputedStyle(node).backgroundColor)
+  const light = await paper()
+  const theme = page.locator('#theme')
+  await theme.click()
+  assert.equal(await theme.getAttribute('aria-pressed'), 'true')
+  assert.notEqual(await paper(), light)
+  await theme.click()
+  assert.equal(await paper(), light)
   await edit('SELECT 9 AS first_draft')
   await button('New query tab').click()
   assert.equal((await editor().innerText()).trim(), '')
   await edit('SELECT 8 AS second_draft')
-  await button('Query 1').click()
+  await tab('Query 2').press('ArrowLeft')
+  assert.equal(await tab('Query 1').getAttribute('aria-selected'), 'true')
   assert.equal(await editor().innerText(), 'SELECT 9 AS first_draft')
-  await button('Query 2').click()
+  await tab('Query 1').press('ArrowRight')
   assert.equal(await editor().innerText(), 'SELECT 8 AS second_draft')
-  await button('Close current tab').click()
+  await tab('Query 2').press('F2')
+  await title.fill('Discard')
+  await title.press('Escape')
+  await tab('Query 2').dblclick()
+  await title.fill('Scratch')
+  await title.press('Enter')
+  await tab('Scratch').press('Home')
+  await tab('Query 1').press('End')
+  assert.equal(await tab('Scratch').getAttribute('aria-selected'), 'true')
+  await page.goBack()
+  await tab('Query 1').and(selectedTab()).waitFor()
   assert.equal(await editor().innerText(), 'SELECT 9 AS first_draft')
+  await page.goForward()
+  await tab('Scratch').and(selectedTab()).waitFor()
+  assert.equal(await editor().innerText(), 'SELECT 8 AS second_draft')
+  await closeTab('Query 1')
+  assert.equal(await tab('Scratch').getAttribute('aria-selected'), 'true')
+  await tab('Scratch').press('Delete')
+  await welcome.waitFor()
+  assert.equal(await editor().isHidden(), true)
+  await page.locator('#tabs').dblclick()
+  await selectedTab().press('F2')
+  await title.fill('Orders')
+  await title.press('Enter')
+  await edit('SELECT 9 AS first_draft')
+  const history = await page.evaluate(() => JSON.stringify([location.href, window.history.state]))
+  assert.doesNotMatch(history, /Orders|first_draft|SELECT|fixture-password/)
+  assert.equal(posts, before, 'Draft navigation must not execute SQL')
 }
 
 async function checkTable() {
   const details = page.locator('#table-details')
-  const browse = () => button('fixture_table', page.locator('#tables')).click()
-  await browse()
+  const entries = page.locator('#tables')
+  const table = button('fixture_table', entries)
+  await button('Expand fixture_table columns').click()
+  await button('Insert label', entries).click()
+  assert.match(await editor().innerText(), /`label`/)
+  await edit('SELECT 9 AS first_draft')
+  assert.equal(await tab('Orders').getAttribute('aria-selected'), 'true')
+  await table.click()
+  assert.equal(await table.getAttribute('aria-pressed'), 'true')
+  assert.equal(await tab('fixture_table').getAttribute('aria-selected'), 'true')
   await button('label', details).waitFor()
   await cell('String', details).first().waitFor()
+  await button('Edit table', details).click()
+  assert.equal(await page.locator('#schema-table').inputValue(), 'fixture_table')
+  await page.locator('#schema-column').fill('pending_column')
+  await table.click()
+  await button('Edit table', details).click()
+  assert.equal(await page.locator('#schema-column').inputValue(), 'pending_column')
+  await closeTab('Edit fixture_table')
   await button('Definition', details).click()
   await details
     .locator('#definition')
@@ -125,22 +209,41 @@ async function checkTable() {
   await details.locator('#preview-value').fill('synthetic')
   await button('Apply filters', details).click()
   await cell('synthetic sample', preview).first().waitFor()
-  assert.equal(await editor().innerText(), 'SELECT 9 AS first_draft')
   const before = posts
+  await tab('Orders').click()
+  assert.equal(await editor().innerText(), 'SELECT 9 AS first_draft')
+  await table.click()
+  await table.click()
+  assert.equal(await tab('fixture_table').count(), 1)
+  assert.equal(await details.locator('#preview-value').inputValue(), 'synthetic')
+  assert.equal(await details.locator('#preview-sort').inputValue(), 'label')
   await button('Open SQL', details).click()
   assert.match(await editor().innerText(), /positionCaseInsensitiveUTF8[\s\S]*ORDER BY `label`/)
   assert.equal(posts, before)
-  await button('Close current tab').click()
+  await selectedTab().press('Delete')
+  assert.equal(await tab('fixture_table').getAttribute('aria-selected'), 'true')
+  await cell('synthetic sample', preview).first().waitFor()
+  await closeTab('fixture_table')
   assert.equal(await editor().innerText(), 'SELECT 9 AS first_draft')
-  await browse()
+  assert.equal(await table.getAttribute('aria-pressed'), 'false')
+  await table.click()
+  await button('label', details).waitFor()
   await button('Query table', details).click()
   assert.equal(await editor().innerText(), 'SELECT * FROM `default`.`fixture_table` LIMIT 100')
   await button('Run').click()
   await cell('synthetic sample').first().waitFor()
+  const after = posts
+  await tab('Orders').click()
+  assert.equal(await page.locator('#results table').count(), 0)
+  await page.goBack()
+  await cell('synthetic sample').first().waitFor()
+  assert.equal(posts, after, 'Revisiting a query restores its result without a replay')
 }
 
 async function previewCreate(table, column, database = 'default') {
   await button('Schema changes').click()
+  await tab(`New Table (${database})`).and(selectedTab()).waitFor()
+  await page.locator('#schema-pane').waitFor()
   assert.equal(await page.locator('#schema-apply').isDisabled(), true)
   assert.equal(await page.locator('#schema-sql').textContent(), '')
   await page.locator('#schema-table').fill(table)
@@ -172,8 +275,11 @@ async function checkDatabaseSwitch() {
   const switcher = page.locator('#database-picker summary')
   const databases = page.locator('#databases')
   const choose = (name) => button(name, databases)
-  const closeSchema = () => button('Close', page.locator('#schema-dialog')).click()
   await previewCreate('preview_only', 'first')
+  await tab('Orders').click()
+  await button('Schema changes').click()
+  assert.equal(await page.locator('#schema-table').inputValue(), 'preview_only')
+  assert.equal(await page.locator('#schema-column').inputValue(), 'first')
   await page.locator('#schema-column').fill('changed')
   assert.equal(await page.locator('#schema-apply').isDisabled(), true)
   await page.locator('#schema-action').selectOption('drop-column')
@@ -183,7 +289,7 @@ async function checkDatabaseSwitch() {
   assert.equal(await page.locator('#schema-apply').isDisabled(), true)
   await page.locator('#schema-confirm').fill('default.preview_only.changed')
   assert.equal(await page.locator('#schema-apply').isEnabled(), true)
-  await closeSchema()
+  await closeTab('New Table (default)')
   await edit('SELECT currentDatabase()')
 
   // Listing privileges and permission to use a specific database are independent.
@@ -223,32 +329,31 @@ async function checkDatabaseSwitch() {
   await choose('system').waitFor()
   await mockNext(/FROM system\.tables/, { status: 403, body: 'Database access denied' })
   await choose('system').click()
-  await status(/Still using default/)
+  await page
+    .locator('#catalog-note')
+    .filter({ hasText: /Still using default/ })
+    .waitFor()
   assert.equal(await page.locator('#database').inputValue(), 'default')
+  assert.equal(await tab('fixture_table').count(), 1)
   assert.equal(await button('fixture_table', page.locator('#tables')).isVisible(), true)
 
   await switcher.click()
   await waitForCatalog(() => choose('system').click())
-  await page
-    .locator('#target')
-    .filter({ hasText: /database system$/ })
-    .waitFor()
+  await switcher.filter({ hasText: /system/ }).waitFor()
   assert.equal(await page.locator('#database').inputValue(), 'system')
   assert.equal(await editor().innerText(), 'SELECT currentDatabase()')
   assert.equal(await page.locator('#table-details').isHidden(), true)
+  assert.equal(await tab('fixture_table').count(), 0)
   assert.equal(await page.locator('#results table').count(), 0)
   assert.equal(await page.locator('#tools').isHidden(), true)
   await button('columns', page.locator('#tables')).waitFor()
   await button('Run').click()
   await cell('system').waitFor()
   await previewCreate('preview_only', 'first', 'system')
-  await closeSchema()
+  await closeTab('New Table (system)')
   await switcher.click()
   await waitForCatalog(() => choose('default').click())
-  await page
-    .locator('#target')
-    .filter({ hasText: /database default$/ })
-    .waitFor()
+  await switcher.filter({ hasText: /default/ }).waitFor()
   await button('fixture_table', page.locator('#tables')).waitFor()
 }
 
@@ -363,7 +468,7 @@ async function checkGrid() {
   assert.equal(JSON.parse(lines[0]).number, '0')
   assert.equal(posts, before, 'Grid controls and received-data exports must not rerun SQL')
   await button('History').click()
-  const tabs = page.locator('#tabs button')
+  const tabs = page.locator('#tabs [role=tab]')
   const count = await tabs.count()
   await button(statement, page.locator('#tables')).click()
   assert.equal(await tabs.count(), count + 1)
@@ -419,15 +524,88 @@ async function checkGrid() {
   assert.equal(posts, dropped)
 }
 
-async function checkCancellationAndSchema() {
-  await run('SELECT sleep(3)')
+async function checkCancellation() {
+  // Hold a sibling in flight so a single global abort controller or stale
+  // progress target cannot accidentally satisfy the cancellation check.
+  const sibling = 'SELECT 1729 AS sibling_draft'
+  const slow = 'SELECT sleep(3)'
+  const release = Promise.withResolvers()
+  await button('New query tab').click()
+  await selectedTab().press('F2')
+  await page.locator('#tabs input').fill('Long query')
+  await page.locator('#tabs input').press('Enter')
+  await edit(slow)
+  await tab('Sample count').click()
+  const hold = async (route) => {
+    if (route.request().postData() === sibling) await release.promise
+    await route.fallback()
+  }
+  await page.route(`${fixture}/**`, hold)
+  const [pending] = await Promise.all([
+    page.waitForRequest((request) => request.postData() === sibling),
+    run(sibling),
+  ])
+  const siblingId = new URL(pending.url()).searchParams.get('query_id')
+  assert.ok(siblingId)
+  await tab('Long query').click()
+  const [running] = await Promise.all([
+    page.waitForRequest((request) => request.postData() === slow),
+    button('Run').click(),
+  ])
+  const id = new URL(running.url()).searchParams.get('query_id')
+  assert.ok(id && id !== siblingId)
+  await tab('Sample count').click()
+  assert.equal(await button('Close Sample count').isDisabled(), true)
+  assert.equal(await editor().innerText(), sibling)
+  await tab('Long query').click()
+  assert.equal(await button('Disconnect').isDisabled(), true)
   await page
     .locator('#progress')
     .filter({ hasText: /Running.+rows read/ })
     .waitFor({ timeout: 2300 })
+  // Only allow one KILL against the observed initial ID and user. Any other
+  // KILL falls through to the test's default deny rule.
+  const kill =
+    'KILL QUERY WHERE query_id = {target:String} AND is_initial_query = 1 AND user = {actor:String} SYNC FORMAT JSONCompactStrings'
+  let kills = 0
+  const allowCancel = (route) => {
+    const request = route.request()
+    const params = new URL(request.url()).searchParams
+    if (
+      !kills &&
+      request.postData() === kill &&
+      params.get('param_target') === id &&
+      params.get('param_actor') === 'workbench'
+    ) {
+      kills++
+      return route.continue()
+    }
+    return route.fallback()
+  }
+  await page.route(`${fixture}/**`, allowCancel)
   await button('Cancel query').click()
   await status(/ClickHouse confirmed cancellation/)
-  const closeSchema = () => button('Close', page.locator('#schema-dialog')).click()
+  assert.equal(kills, 1)
+  await page.unroute(`${fixture}/**`, allowCancel)
+  assert.equal(await button('Close Sample count').isDisabled(), true)
+  release.resolve()
+  await tab('Sample count').click()
+  await cell('1729').waitFor()
+  await page.unroute(`${fixture}/**`, hold)
+  const [logs] = await Promise.all([
+    page.waitForRequest((request) => request.postData()?.includes('FROM system.query_log')),
+    button('Logs').click(),
+  ])
+  assert.equal(new URL(logs.url()).searchParams.get('param_target'), siblingId)
+  await button('Results').click()
+  await tab('Long query').click()
+  await status(/ClickHouse confirmed cancellation/)
+  await closeTab('Long query')
+  await cell('1729').waitFor()
+}
+
+async function checkSchema() {
+  const closeSchema = () => closeTab('New Table (default)')
   const apply = () => button('Apply reviewed change').click()
   const confirmed = () =>
     page
@@ -443,9 +621,9 @@ async function checkCancellationAndSchema() {
   assert.equal(await page.locator('#schema-apply').isDisabled(), true)
   await closeSchema()
   await button('Disconnect').click()
-  assert.equal(await button('Run').isDisabled(), true)
-  assert.equal(await button('Schema changes').isDisabled(), true)
   await connect('default')
+  assert.equal(await editor().innerText(), 'SELECT 1729 AS sibling_draft')
+  assert.equal(await page.locator('#results table').count(), 0)
   await previewCreate(ddlTable, 'initial col')
   await apply()
   await confirmed()
@@ -512,15 +690,14 @@ async function checkPageHide() {
   }, statement)
   await run(statement)
   await page.waitForFunction(() => window.reads.length === 2)
-  assert.equal(await button('Run').isDisabled(), true)
-  assert.equal(await button('Run').getAttribute('aria-busy'), 'true')
+  assert.equal(await button('Run').isHidden(), true)
+  assert.equal(await button('Cancel query').isEnabled(), true)
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
   await page.waitForFunction(() => window.reads.every((signal) => signal.aborted))
   await editor().waitFor({ state: 'detached' })
   assert.equal(posts, before)
   await page.reload()
-  assert.equal(await editor().innerText(), 'SELECT 1 AS ready')
-  assert.equal(await button('Run').isDisabled(), true)
+  await checkDisconnected()
 }
 
 async function checkRestart() {
@@ -529,23 +706,19 @@ async function checkRestart() {
   await startCli('0')
   assert.notEqual(origin, app)
   await page.goto(origin)
-  await button('Saved').click()
-  await page
-    .locator('#tables')
-    .getByText(/Use Save SQL/)
-    .waitFor()
+  await checkDisconnected()
   assert.equal(await page.evaluate(() => localStorage.length), 0)
   await stopCli()
   await startCli('18765')
   await page.goto(app)
-  await button('Connect').waitFor()
-  assert.equal(await page.locator('#password').inputValue(), '')
-  assert.equal(await editor().innerText(), 'SELECT 1 AS ready')
-  assert.equal(await button('Run').isDisabled(), true)
+  await checkDisconnected()
+  assert.equal(posts, before, 'Restarting must never reconnect or execute saved SQL')
+  await connect('workbench')
+  await button('Open SQL Editor').waitFor()
+  assert.equal(await page.locator('#tabs [role=tab]').count(), 0)
   assert.equal(await page.locator('#results table').count(), 0)
   await button('History').click()
   await page.locator('#tables').getByText('No queries run in this session.').waitFor()
-  assert.equal(posts, before, 'Restarting must never reconnect or execute saved SQL')
 }
 
 async function checkWorkspace() {
@@ -555,6 +728,7 @@ async function checkWorkspace() {
   const entries = page.locator('#tables')
   const save = () => button('Save locally', library).click()
   const before = posts
+  await button('fixture_table', entries).hover()
   await button('Organize fixture_table', entries).click()
   await library.locator('#entry-folder').fill('App/Reporting')
   await library.locator('#entry-tags').fill('source')
@@ -619,13 +793,14 @@ async function checkWorkspace() {
   assert.equal(await page.evaluate(() => window.copiedPage), expected)
   await raw.click()
   assert.equal(await node.getAttribute('aria-expanded'), 'false')
-  await button('Back to results').click()
+  await button('Results').click()
   await status(/1 row received/)
   await button('View SQL').click()
   await page.locator('#statement pre').filter({ hasText: statement }).waitFor()
   await button('Close', page.locator('#statement')).click()
-  await button('View plan').click()
+  await button('Explain').click()
   await page.locator('#plan li').first().waitFor()
+  await button('Results').click()
   assert.equal(posts, planPosts)
   assert.equal(new URL(request.url()).searchParams.get('use_skip_indexes'), '1')
   await button('Settings (2)').click()
@@ -695,15 +870,17 @@ async function checkWorkspace() {
   assert.equal(await storage(), saved, 'Edits, query execution, snapshots and file opens must not auto-save')
   await checkPageHide()
   await checkRestart()
+  const restored = posts
   await button('Saved').click()
   await button(title, entries).click()
   assert.equal(await editor().innerText(), statement)
-  assert.equal(posts, beforeFile)
+  assert.equal(posts, restored)
+  await button(title, entries).hover()
   await button(`Organize ${title}`, entries).click()
   page.once('dialog', (d) => d.accept())
   await button('Remove', library).click()
   await entries.getByText(/Use Save SQL/).waitFor()
-  await connect('workbench')
+  await button('Tables').click()
   await page.fill('#search', 'folder:app tag:source')
   await button('fixture_table', entries).waitFor()
   await page.fill('#search', '')
@@ -723,7 +900,7 @@ async function checkSlowCatalog() {
   await button('fixture_table', entries).waitFor()
   await mockNext(/FROM system\.tables/, {
     status: 200,
-    json: { meta: [{ name: 'name', type: 'String' }], data: [], rows: 0 },
+    json: { meta: ['name', 'engine'].map((name) => ({ name, type: 'String' })), data: [], rows: 0 },
   })
   await refresh.click()
   await entries.getByText('No visible tables in this database.').waitFor()
@@ -774,8 +951,7 @@ async function checkSupersededSuggestions(refresh) {
 async function checkMobile() {
   await page.setViewportSize({ width: 390, height: 844 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
-  await button('Explorer').click()
-  assert.equal(await page.locator('#sidebar').isHidden(), true)
+  await page.locator('#sidebar').waitFor({ state: 'hidden' })
   assert.equal(await button('Explorer').getAttribute('aria-expanded'), 'false')
   await run("SELECT number, repeat('x', 500) AS long_text FROM numbers(120)")
   await status(/120 rows received/)
@@ -803,21 +979,42 @@ async function checkMobile() {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   assert.equal(posts, before, 'Navigating mobile results and closing export must stay local')
   await button('Explorer').click()
-  await button('fixture_table', page.locator('#tables')).waitFor()
+  await button('fixture_table', page.locator('#tables')).click()
+  await button('label', page.locator('#table-details')).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await tab('Sample count').click()
+  assert.equal(await page.getByLabel('Filter received rows').inputValue(), '119')
+  await cell('119').waitFor()
+  await closeTab('fixture_table')
+  assert.equal(await tab('Sample count').getAttribute('aria-selected'), 'true')
   await page.setViewportSize({ width: 1280, height: 800 })
 }
 
 async function checkInvalidConnection() {
   await button('Disconnect').click()
-  await mockNext(/FROM system\.tables/, { status: 200, json: {} })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await checkDisconnected()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  const pending = Promise.withResolvers()
+  await mockNext(/FROM system\.tables/, { status: 200, json: {} }, pending.promise)
   await page.locator('#endpoint').fill(fixture)
   await page.locator('#user').fill('workbench')
   await page.locator('#password').fill('unused')
   await button('Connect').click()
+  const connecting = page.locator('#connection button[type=submit][aria-busy=true]')
+  await connecting.waitFor()
+  assert.equal(await connecting.isDisabled(), true)
+  assert.equal(await page.locator('#workspace').isHidden(), true)
+  pending.resolve()
   await page.locator('#login-error').filter({ hasText: 'Unexpected result format' }).waitFor()
-  assert.equal(await page.locator('#password').inputValue(), '')
-  assert.equal(await button('Run').isDisabled(), true)
-  assert.equal(await button('Schema changes').isDisabled(), true)
+  await checkDisconnected()
+  await page.locator('#password').fill('fixture-password')
+  await waitForCatalog(() => button('Connect').click())
+  await editor().waitFor()
+  assert.equal(await page.locator('#results table').count(), 0)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await button('Disconnect').click()
+  await checkDisconnected()
 }
 
 async function main() {
@@ -844,8 +1041,7 @@ async function main() {
       if (/^(SELECT\s|SHOW CREATE |EXPLAIN (SYNTAX|PLAN) )/i.test(sql)) return route.continue()
       if (
         !readOnly &&
-        (sql.startsWith('KILL QUERY WHERE ') ||
-          sql.startsWith(`CREATE TABLE \`default\`.\`${ddlTable}\` (`) ||
+        (sql.startsWith(`CREATE TABLE \`default\`.\`${ddlTable}\` (`) ||
           sql.startsWith(`ALTER TABLE \`default\`.\`${ddlTable}\` ADD COLUMN `))
       )
         return route.continue()
@@ -854,8 +1050,10 @@ async function main() {
     return route.abort()
   })
   await page.goto(app)
-  await checkDrafts()
+  await checkDisconnected()
+  assert.equal(posts, 0)
   await connect('workbench')
+  await checkDrafts()
   await checkTable()
   await checkDatabaseSwitch()
   await checkGrid()
@@ -864,16 +1062,17 @@ async function main() {
   await checkSlowCatalog()
   await checkMobile()
   if (!readOnly) {
-    await checkCancellationAndSchema()
+    await checkCancellation()
+    await checkSchema()
     await checkBinaryExport()
   }
   await checkInvalidConnection()
   assert.deepEqual(exceptions, [])
   console.log(
-    'PASS: Chrome and ClickHouse, settings, plans, manual saves, clean restart, teardown, snapshot comparison, delayed catalog, typed completion, mobile, database picker, metadata, preview, lineage, drafts, history, bounded query, grid paging, exact numbers and nulls, CSV/TSV/JSON/JSONEachRow, errors without replay and schema previews' +
+    'PASS: Chrome and ClickHouse, connection screen, themes, tab keyboard navigation and browser history, settings, plans, manual saves, clean restart, teardown, snapshot comparison, delayed catalog, typed completion, mobile, database picker, metadata, preview, lineage, drafts, history, bounded query, grid paging, exact numbers and nulls, CSV/TSV/JSON/JSONEachRow, errors without replay and schema previews' +
       (readOnly
         ? ' (read-only)'
-        : ', progress, cancellation, scoped schema refusal/apply and Parquet/Avro reruns')
+        : ', concurrent runs, per-tab logs and cancellation, scoped schema refusal/apply and Parquet/Avro reruns')
   )
 }
 

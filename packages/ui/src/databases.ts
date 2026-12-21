@@ -57,6 +57,7 @@ export const DatabasePicker = Html.component({
           matches.map(([name]) =>
             h.button
               .key(name)
+              .attr('aria-label', name)
               .disabled(h.props.locked || name === h.props.current)
               .attr('aria-current', name === h.props.current ? 'true' : 'false')
               .on('click', Message.Chose({ name }))

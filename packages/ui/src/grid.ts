@@ -92,9 +92,9 @@ function save(content: BlobPart, ext: string, type: string) {
 function createExporter({ rerun, target }: GridOptions, notify: (message: string) => void) {
   const dialog = document.createElement('dialog')
   dialog.className = 'stack grid-dialog'
-  dialog.setAttribute('aria-labelledby', 'grid-export-title')
+  dialog.setAttribute('aria-label', 'Export results')
   dialog.innerHTML = `
-    <header><h2 id="grid-export-title">Export results</h2><button>Close</button></header>
+    <header><h2>Export results</h2><button>Close</button></header>
     <p class="grid-count"></p>
     <div class="toolbar"></div>
     <small class="muted">JSON preserves the ClickHouse response structure. CSV and TSV use \\N for NULL and prefix potential formulas with an apostrophe. TSV escapes tabs and line breaks. Files are limited to 16 MiB.</small>
@@ -335,8 +335,9 @@ function createTable(result: Result, available: number, sort: (index: number) =>
 function createInspector() {
   const dialog = document.createElement('dialog')
   dialog.className = 'stack grid-dialog'
-  dialog.setAttribute('aria-labelledby', 'grid-cell-title')
-  dialog.innerHTML = `<header><h2 id="grid-cell-title"></h2><button>Close</button></header><pre tabindex="0"></pre>`
+  const id = crypto.randomUUID()
+  dialog.setAttribute('aria-labelledby', id)
+  dialog.innerHTML = `<header><h2 id="${id}"></h2><button>Close</button></header><pre tabindex="0"></pre>`
   document.body.append(dialog)
   const title = find(dialog, 'h2')
   const text = find(dialog, 'pre')

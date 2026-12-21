@@ -1,448 +1,262 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
-import { find } from './dom.js'
 import { Effect, Exit, FiberSet, Layer, Scope } from 'effect'
 import { readTables, setupCatalog } from './catalog.js'
+import { setupChrome } from './chrome.js'
+import { type Connection, endpointUrl, request } from './client.js'
 import { setupPicker } from './databases.js'
-import { describeProblem, setupProblems } from './problems.js'
-import {
-  type Connection,
-  type Result,
-  type WorkbenchRequestError,
-  endpointUrl,
-  exportQuery,
-  query,
-  request,
-} from './client.js'
-import { type DraftState, setupEditor } from './editor.js'
-import { setupGrid } from './grid.js'
-import { type Entry, matches, setupLibrary } from './library.js'
+import { find } from './dom.js'
+import { setupEditor } from './editor.js'
+import { setupExplorer } from './explorer.js'
+import { type Entry, setupLibrary } from './library.js'
 import { setupMonitor } from './monitor.js'
-import { setupObjects } from './objects.js'
-import { planLayer, renderPlan } from './plan.js'
+import { type ObjectTarget, createObjectPane } from './objects.js'
+import { planLayer } from './plan.js'
 import { setupPrefill } from './prefill.js'
 import { setupProject } from './project.js'
+import { type Draft, setupQueries, resetOutput } from './queries.js'
+import { type Tab, setupTabs } from './tabs.js'
 
-const field = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+type ObjectTab = Tab & ObjectTarget & { pane: ReturnType<typeof createObjectPane> }
+type WorkspaceTab = Draft | ObjectTab
+const field = <T extends HTMLElement = HTMLElement>(id: string) => find<T>(document, `#${id}`)
 const input = (id: string) => field<HTMLInputElement>(id)
 const button = (id: string) => field<HTMLButtonElement>(id)
 const dialog = (id: string) => field<HTMLDialogElement>(id)
 const connectionForm = field<HTMLFormElement>('connection')
 const picker = field<HTMLDetailsElement>('database-picker')
-const databases = field('databases')
-const list = field('tables')
-const note = field('catalog-note')
-const search = input('search')
-const target = field('target')
-const status = field('status')
-const tabs = field('tabs')
-const cancel = button('cancel')
-const run = button('run')
-const progress = field('progress')
-const plan = field('plan')
-const history: Entry[] = []
-
+const historyEntries: Entry[] = []
 let connection: Connection | undefined
-let tables: string[] = []
-let view = 'Tables'
 let connecting = false
 let applying = false
-let active: Run | undefined
-
-interface Run {
-  id: string
-  connection: Connection
-  cancellation?: Promise<boolean>
-  warning?: string
-}
-interface Output {
-  result: Result
-  sql: string
-  settings: Record<string, string>
-  mode: 'Results' | 'Explain' | 'Validate'
-}
-interface Draft {
-  title: string
-  state: DraftState
-  settings: Record<string, string>
-  output?: Output
-  previous?: Output
-  problem?: { id: string; error: WorkbenchRequestError; sql: string; settings: Record<string, string> }
-  saved?: Entry
-}
-const busy = () => lifecycle.signal.aborted || !!active || connecting || applying
+let sequence = 0
+let lastDraft: Draft | undefined
 const current = () => connection
-const connectionLabel = () =>
-  connection ? `${connection.user} at ${connection.endpoint.origin} · database ${connection.database}` : ''
+const locked = () => lifecycle.signal.aborted || connecting || applying
+const busy = () => locked() || tabs.entries().some((tab) => tab.kind === 'query' && !!tab.run)
+const selectedDraft = (): Draft | undefined => {
+  const tab = tabs.current()
+  return tab?.kind === 'query' ? tab : undefined
+}
 
-// The page owns all external resources. Superseded catalog requests can
-// stop independently, while leaving the page interrupts every in-flight run.
 const scope = Scope.makeUnsafe()
 const lifecycle = new AbortController()
 const takePassword = setupPrefill(connectionForm, lifecycle.signal)
-const { editor, grid, problems, switcher, catalog, submit } = await Effect.runPromise(
-  Effect.gen(function* () {
-    yield* Layer.buildWithScope(planLayer, scope)
-    const editor = yield* setupEditor(field('sql'), {
-      execute: () => void execute('Results'),
-      save,
-      update: updateEditor,
-    })
-    const grid = yield* setupGrid({
-      root: field('results'),
-      tools: field('tools'),
-      target: connectionLabel,
-      rerun,
-    })
-    const problems = yield* setupProblems(field('problems'), () => {
-      if (selected.problem) inspectStatement(selected.problem)
-    })
-    const switcher = yield* setupPicker(picker, databases, current, (candidate) => void connect(candidate))
-    const catalog = yield* setupCatalog({
-      tables(names) {
-        tables = names
-        editor.complete(names)
-        renderList()
-      },
-      columns: (columns) => editor.complete(tables, columns),
-      status(message, loading) {
-        note.textContent = message
-        if (loading) note.setAttribute('aria-busy', 'true')
-        else note.removeAttribute('aria-busy')
-      },
-    })
-    const submit = yield* FiberSet.makeRuntimePromise()
-    return { editor, grid, switcher, problems, catalog, submit }
-  }).pipe(Scope.provide(scope))
-)
-let selected: Draft = { title: 'Query 1', state: editor.snapshot(), settings: {} }
-let sequence = 1
-const drafts = [selected]
+const hideDrawer = setupChrome(lifecycle.signal)
+const monitor = setupMonitor({ dialog: dialog('monitor-dialog'), current, signal: lifecycle.signal })
+const project = setupProject(dialog('project-dialog'), current, openSql)
 const library = setupLibrary(dialog('library'), current, lifecycle.signal, (before, after, fromEditor) => {
-  for (const draft of drafts) {
-    if ((before && draft.saved === before) || (fromEditor && draft === selected)) {
+  for (const draft of tabs.entries()) {
+    if (draft.kind !== 'query') continue
+    if ((before && draft.saved === before) || (fromEditor && draft === selectedDraft())) {
       draft.saved = after
       if (after) draft.title = after.name
     }
   }
-  renderTabs()
-  if (fromEditor) {
-    chooseView('Saved')
-    report('Saved in this browser on this port.')
-  } else renderList()
+  tabs.update()
+  if (fromEditor) explorer.choose('Saved')
+  else explorer.render()
 })
-const monitor = setupMonitor({
-  dialog: dialog('monitor-dialog'),
-  current,
-  progress,
-  signal: lifecycle.signal,
-})
-const objects = setupObjects({
-  detail: dialog('table-details'),
-  schema: dialog('schema-dialog'),
+const explorer = setupExplorer(field('sidebar'), {
+  library,
+  history: historyEntries,
   current,
   openSql,
-  apply,
-  insert: editor.insert,
+  insert,
+  openTable: (name) => openObject({ kind: 'table', name }),
 })
-const project = setupProject(dialog('project-dialog'), current, openSql)
+const { editor, switcher, catalog, submit, tabs, queries } = await Effect.runPromise(
+  Effect.gen(function* () {
+    yield* Layer.buildWithScope(planLayer, scope)
+    const tabs = yield* setupTabs<WorkspaceTab>(field('tabs'), {
+      locked: () => !connection || locked(),
+      changed,
+      release,
+      add: () => openSql(''),
+      running: (tab) => tab.kind === 'query' && !!tab.run,
+    })
+    const editor = yield* setupEditor(field('sql'), {
+      execute: () => queries.run(),
+      save,
+      update: () => queries.update(),
+      format: () => queries.format(),
+    })
+    const switcher = yield* setupPicker(
+      picker,
+      field('databases'),
+      current,
+      (candidate) => void connect(candidate)
+    )
+    let tables: string[] = []
+    const catalog = yield* setupCatalog({
+      tables(names) {
+        tables = [...names.keys()]
+        editor.complete(tables)
+        explorer.tables(names)
+      },
+      columns(columns) {
+        editor.complete(tables, columns)
+        explorer.columns(columns)
+      },
+      status: explorer.status,
+    })
+    const submit = yield* FiberSet.makeRuntimePromise()
+    const queries = yield* setupQueries({
+      editor,
+      monitor,
+      current,
+      selected: selectedDraft,
+      locked,
+      controls,
+      executed(statement) {
+        if (statement.length > 65536) return
+        historyEntries.unshift({ name: statement.slice(0, 120), folder: '', tags: [], sql: statement })
+        historyEntries.length = Math.min(historyEntries.length, 30)
+        explorer.render()
+      },
+      refresh: catalog.refresh,
+    })
+    return { editor, switcher, catalog, submit, tabs, queries }
+  }).pipe(Scope.provide(scope))
+)
 window.addEventListener(
   'pagehide',
   () => {
     lifecycle.abort()
     connection = undefined
-    monitor.reset()
-    objects.reset()
     project.reset()
-    history.length = drafts.length = 0
+    historyEntries.length = 0
     Effect.runFork(Scope.close(scope, Exit.void))
   },
   { once: true }
 )
-// A bfcache restore would otherwise resurrect inert controls and old credentials.
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) location.reload()
 })
 
-function report(message: string, error = false) {
-  status.textContent = message
-  status.dataset.error = String(error)
-  field('empty').hidden = !!message || !!selected.output || busy()
-}
-
-function updateEditor() {
-  const hasSelection = !!editor.selection()
-  find(run, 'span').textContent = hasSelection ? '▶  Run selection' : '▶  Run'
-  for (const control of [run, button('validate'), button('explain')]) {
-    control.disabled = !connection || busy() || !editor.statement().trim()
-  }
-  button('save').disabled = !editor.text().trim()
-}
-
 function controls() {
-  const locked = busy()
-  updateEditor()
-  for (const control of Array.from(connectionForm.elements)) control.toggleAttribute('disabled', locked)
-  switcher.setBusy(locked)
-  for (const id of ['project', 'schema', 'refresh', 'disconnect']) button(id).disabled = !connection || locked
-  button('settings').disabled = locked
-  button('previous-output').disabled = locked
-  button('monitor').disabled = !connection || connecting || applying
-  cancel.hidden = !active
-  cancel.disabled = !active || !!active.cancellation
-  connectionForm.hidden = !!connection
-  field('session').hidden = !connection
-  target.classList.toggle('online', !!connection)
-  target.title = target.textContent = connection ? `Connected as ${connectionLabel()}` : 'Not connected'
-  objects.setBusy(locked)
-  grid.setBusy(locked)
-  for (const control of list.querySelectorAll('button')) control.disabled = locked
-  renderTabs()
-}
-
-function action(name: string, click: () => void, label = name) {
-  const control = document.createElement('button')
-  control.textContent = name
-  control.setAttribute('aria-label', label)
-  control.onclick = click
-  return control
-}
-
-function renderTabs() {
-  const offset = tabs.scrollLeft
-  tabs.replaceChildren()
-  for (const draft of drafts) {
-    const tab = action(draft.title, () => switchTo(draft))
-    tab.title = draft.title
-    tab.setAttribute('aria-pressed', String(selected === draft))
-    tab.disabled = busy()
-    tabs.append(tab)
+  const wait = busy()
+  for (const control of Array.from(connectionForm.elements)) control.toggleAttribute('disabled', connecting)
+  switcher.setBusy(wait)
+  button('disconnect').disabled = wait
+  for (const id of ['project', 'monitor', 'schema', 'new-query', 'refresh']) button(id).disabled = locked()
+  field('sidebar').inert = locked()
+  field('welcome').inert = locked()
+  field('start').hidden = !!connection
+  for (const id of ['workspace', 'session', 'controls']) field(id).hidden = !connection
+  const target = field('target')
+  target.textContent = connection ? `${connection.user} @ ${connection.endpoint.host}` : ''
+  target.title = connection ? `Connected as ${connection.user} at ${connection.endpoint.href}` : ''
+  find(picker, 'span').textContent = connection?.database ?? ''
+  find(button('create-table'), 'small').textContent = `Create a table in ${connection?.database ?? ''}`
+  for (const tab of tabs.entries()) {
+    if (tab.kind !== 'query') tab.pane.setBusy(wait)
   }
-  const add = action('+', () => openSql(''), 'New query tab')
-  add.title = drafts.length >= 10 ? 'Close a tab first (10 maximum)' : 'New query tab'
-  add.className = 'add'
-  add.disabled = busy() || drafts.length >= 10
-  const rename = action(
-    'Rename',
-    () => {
-      const name = prompt('Query tab name', selected.title)?.trim()
-      if (name) {
-        selected.title = name.slice(0, 80)
-        renderTabs()
-      }
-    },
-    'Rename current tab'
-  )
-  const close = action(
-    '×',
-    () => {
-      const index = drafts.indexOf(selected)
-      const next = drafts[index - 1] ?? drafts[index + 1]
-      if (!next || busy()) return
-      drafts.splice(index, 1)
-      switchTo(next)
-    },
-    'Close current tab'
-  )
-  close.title = 'Close current tab'
-  close.disabled = drafts.length < 2 || busy()
-  tabs.append(add, rename, close)
-  tabs.scrollLeft = offset
-  const count = Object.keys(selected.settings).length
-  button('settings').textContent = count ? `Settings (${count})` : 'Settings'
+  tabs.update()
+  queries.update()
 }
 
-function switchTo(draft: Draft) {
-  if (busy() || selected === draft) return
-  selected.state = editor.snapshot()
-  selected = draft
-  editor.setState(draft.state)
-  renderTabs()
-  tabs.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  updateEditor()
-  showOutput()
+function release(tab: WorkspaceTab) {
+  if (tab.kind === 'query') {
+    resetOutput(tab)
+    if (lastDraft === tab) lastDraft = undefined
+  } else tab.pane.release()
+}
+
+function changed(next: WorkspaceTab | undefined, previous: WorkspaceTab | undefined) {
+  if (previous?.kind === 'query') previous.state = editor.snapshot()
+  const panel = field('panel')
+  if (next) {
+    panel.setAttribute('role', 'tabpanel')
+    panel.setAttribute('aria-labelledby', `tab-${next.id}`)
+  } else {
+    panel.removeAttribute('role')
+    panel.removeAttribute('aria-labelledby')
+  }
+  field('workspace-note').textContent = ''
+  field('welcome').hidden = !!next
+  field('query').hidden = next?.kind !== 'query'
+  const object = field('object')
+  object.hidden = !next || next.kind === 'query'
+  object.replaceChildren()
+  if (next?.kind === 'query') {
+    lastDraft = next
+    editor.setState(next.state)
+  } else if (next) object.append(next.pane.element)
+  else editor.setState(editor.state(''))
+  explorer.select(next && 'name' in next ? next.name : undefined)
+  queries.show()
+  controls()
 }
 
 function openSql(sql: string, saved?: Entry) {
-  if (busy() || drafts.length >= 10) {
-    report('Close a draft first. Up to 10 query tabs can be open.', true)
+  if (!connection || locked()) return false
+  if (tabs.entries().filter((tab) => tab.kind === 'query').length >= 10) {
+    field('workspace-note').textContent = 'Close a draft first. Up to 10 query tabs can be open.'
     return false
   }
-  const draft = { title: saved?.name ?? `Query ${++sequence}`, state: editor.state(sql), settings: {}, saved }
-  drafts.push(draft)
-  switchTo(draft)
-  if (sql) report('Opened in a new draft. Review the active connection before running.')
+  hideDrawer()
+  tabs.open({
+    kind: 'query',
+    id: crypto.randomUUID(),
+    title: saved?.name ?? `Query ${++sequence}`,
+    state: editor.state(sql),
+    settings: {},
+    saved,
+    pane: 'Results',
+  })
   return true
 }
 
-function save() {
-  if (editor.text().trim()) library.edit(selected.saved, editor.text())
-}
-
-function showOutput() {
-  plan.replaceChildren()
-  plan.hidden = true
-  grid.clear()
-  const output = selected.output
-  const previous = button('previous-output')
-  previous.hidden = !selected.previous
-  previous.textContent = selected.previous?.mode === 'Results' ? 'Back to results' : 'View plan'
-  previous.disabled = busy()
-  button('executed').hidden = !output
-  field('results-title').textContent = output?.mode ?? 'Results'
-  const failure = selected.problem
-  problems.setProps({ problem: failure ? describeProblem(failure.error, failure.id) : null })
-  if (failure) {
-    const message = failure.error.message
-    report(
-      /TOO_MANY_ROWS_OR_BYTES|Limit for result exceeded/i.test(message)
-        ? 'Result exceeded the 5,000-row or 4 MiB limit, or a tighter query setting. Narrow the query.'
-        : message,
-      true
+function openObject(target: ObjectTarget) {
+  if (!connection || locked()) return
+  const prior = tabs
+    .entries()
+    .find(
+      (tab) => tab.kind === target.kind && (!('name' in target) || ('name' in tab && tab.name === target.name))
     )
+  hideDrawer()
+  if (prior) {
+    tabs.open(prior)
     return
   }
-  if (!output) {
-    report('')
-    return
-  }
-  const { result, mode, sql } = output
-  if (mode === 'Results') grid.display(result, sql)
-  else {
-    plan.hidden = false
-    plan.append(renderPlan(result))
-  }
-  const stats = result.statistics
-  const elapsed =
-    stats && Number.isFinite(stats.elapsed)
-      ? `  ·  ${(stats.elapsed * 1000).toFixed(1)} ms  ·  ${stats.rows_read} ${
-          stats.rows_read === 1 ? 'row' : 'rows'
-        } read  ·  ${stats.bytes_read} B`
-      : ''
-  report(
-    (mode === 'Validate'
-      ? 'Syntax accepted. Rewritten SQL below.'
-      : mode === 'Explain'
-      ? 'Execution plan'
-      : result.meta.length
-      ? `${result.data.length} ${result.data.length === 1 ? 'row' : 'rows'} received`
-      : 'Statement completed.') + elapsed
-  )
+  const title =
+    target.kind === 'table'
+      ? target.name
+      : target.kind === 'edit'
+      ? `Edit ${target.name}`
+      : target.kind === 'createDatabase'
+      ? 'Create Database'
+      : `New Table (${connection.database})`
+  const pane = createObjectPane(target, { current, openSql, insert, openObject, apply })
+  const engine = target.kind === 'table' ? explorer.engine(target.name) : undefined
+  tabs.open({ ...target, engine, id: crypto.randomUUID(), title, pane })
 }
 
-function chooseView(next: string) {
-  view = next
-  search.value = ''
-  renderList()
+function insert(sql: string) {
+  if (locked()) return
+  if (lastDraft) tabs.open(lastDraft)
+  else if (!openSql('')) return
+  hideDrawer()
+  editor.insert(sql)
 }
 
-function renderList() {
-  list.replaceChildren()
-  for (const control of document.querySelectorAll<HTMLButtonElement>('#views button')) {
-    control.setAttribute('aria-pressed', String(control.textContent === view))
-  }
-  const catalog = view === 'Tables'
-  note.hidden = !catalog
-  button('refresh').hidden = !connection || !catalog
-  const c = connection
-  const entries = catalog
-    ? c
-      ? tables.map((name) => library.table(c, name))
-      : []
-    : view === 'Saved'
-    ? library.queries()
-    : history
-  const filtered = entries.filter((entry) => matches(entry, search.value))
-  const count = field('count')
-  const noun = catalog
-    ? entries.length === 1
-      ? 'table'
-      : 'tables'
-    : entries.length === 1
-    ? 'query'
-    : 'queries'
-  count.textContent = `${filtered.length} of ${entries.length} ${noun}${
-    catalog && tables.length === 500 ? ' · first 500' : ''
-  }`
-  if (!search.value && catalog)
-    count.textContent = tables.length === 500 ? 'First 500 tables' : `${tables.length} ${noun}`
-  if (catalog && !c) count.textContent = ''
-  if (!filtered.length && !(catalog && connecting)) {
-    const empty = document.createElement('p')
-    empty.textContent = entries.length
-      ? 'No matches. Change your search.'
-      : catalog
-      ? c
-        ? 'No visible tables in this database.'
-        : 'Connect to browse tables.'
-      : view === 'Saved'
-      ? 'Use Save SQL to keep a named query in this browser.'
-      : 'No queries run in this session.'
-    list.append(empty)
-  }
-  const folders = new Map<string, HTMLElement>()
-  for (const entry of filtered) {
-    let host = list
-    let path = ''
-    for (const part of entry.folder.split('/').filter(Boolean)) {
-      path += `/${part}`
-      let folder = folders.get(path)
-      if (!folder) {
-        const group = document.createElement('details')
-        group.open = true
-        const title = document.createElement('summary')
-        title.textContent = part
-        folder = document.createElement('div')
-        group.append(title, folder)
-        folders.set(path, folder)
-        host.append(group)
-      }
-      host = folder
-    }
-    const row = document.createElement('div')
-    row.className = 'item'
-    const open = action(entry.name, () => {
-      if (catalog) objects.showTable(entry.name)
-      else if (entry.sql) openSql(entry.sql, view === 'Saved' ? entry : undefined)
-    })
-    open.title = entry.name
-    open.dataset.icon = catalog ? '▦' : view === 'Saved' ? '◇' : '↶'
-    if (entry.tags.length) {
-      const tags = document.createElement('small')
-      tags.textContent = entry.tags.join(' · ')
-      open.append(tags)
-    }
-    row.append(open)
-    if (view !== 'History') {
-      const edit = action(
-        '···',
-        () => library.edit(entry, undefined, catalog ? entry.name : undefined),
-        `Organize ${entry.name}`
-      )
-      edit.title = 'Edit folder and tags'
-      row.append(edit)
-    }
-    host.append(row)
-  }
-  for (const control of list.querySelectorAll('button')) control.disabled = busy()
+function save() {
+  const draft = selectedDraft()
+  if (draft && editor.text().trim()) library.edit(draft.saved, editor.text())
 }
 
 function resetDatabase() {
   catalog.stop()
   switcher.reset()
-  objects.reset()
   monitor.reset()
-  for (const draft of drafts) {
-    draft.output = undefined
-    draft.previous = draft.problem = undefined
-  }
+  tabs.removeObjects()
+  for (const tab of tabs.entries()) if (tab.kind === 'query') resetOutput(tab)
   find(dialog('statement'), 'pre').textContent = ''
   find(dialog('statement'), 'output').textContent = ''
-  showOutput()
-  note.textContent = ''
-  note.removeAttribute('aria-busy')
-  tables = []
-  editor.complete(tables)
+  queries.show()
+  explorer.reset()
+  editor.complete([])
 }
 
 function disconnect() {
@@ -450,9 +264,7 @@ function disconnect() {
   connection = undefined
   connectionForm.reset()
   resetDatabase()
-  chooseView('Tables')
   controls()
-  report('Disconnected. Session drafts and history stay in this page until reload.')
   input('endpoint').focus()
 }
 
@@ -475,34 +287,31 @@ async function connect(candidate: Connection) {
   switcher.reset()
   field('login-error').textContent = ''
   controls()
-  renderList()
   const load = find(connectionForm, 'button')
   catalog.stop()
-  if (connection) chooseView('Tables')
-  const indicator = connection ? note : load
-  indicator.setAttribute('aria-busy', 'true')
-  indicator.textContent = connection ? 'Switching database…' : 'Connecting…'
+  if (connection) {
+    explorer.choose('Tables')
+    explorer.status('Switching database…', true)
+  } else {
+    load.setAttribute('aria-busy', 'true')
+    load.textContent = 'Connecting…'
+  }
   try {
     const names = await submit(readTables(candidate))
     resetDatabase()
     connection = candidate
     input('database').value = candidate.database
     catalog.populate(candidate, names)
-    chooseView('Tables')
-    report('')
   } catch (error) {
+    if (lifecycle.signal.aborted) return
     if (connection) {
-      note.removeAttribute('aria-busy')
-      note.textContent = 'Switch failed. Open the database list to retry.'
-      report(`Could not switch databases. Still using ${connection.database}. ${String(error)}`, true)
+      explorer.status(`Switch failed. Still using ${connection.database}. ${String(error)}`, false)
     } else field('login-error').textContent = String(error)
   } finally {
     connecting = false
     load.removeAttribute('aria-busy')
     load.textContent = 'Connect'
-    controls()
-    renderList()
-    if (!selected.output && status.dataset.error !== 'true') report('')
+    if (!lifecycle.signal.aborted) controls()
   }
 }
 
@@ -515,129 +324,8 @@ async function apply(c: Connection, sql: string) {
     catalog.refresh(c)
   } finally {
     applying = false
-    controls()
+    if (!lifecycle.signal.aborted) controls()
   }
-}
-
-function start(c: Connection, message: string) {
-  const task: Run = { id: crypto.randomUUID(), connection: c }
-  active = task
-  controls()
-  report(message)
-  run.setAttribute('aria-busy', 'true')
-  const stop = monitor.watch(c, task.id)
-  return {
-    task,
-    finish() {
-      stop()
-      if (lifecycle.signal.aborted) return
-      run.removeAttribute('aria-busy')
-      active = undefined
-      controls()
-      if (task.warning) report(`${status.textContent} · ${task.warning}`, true)
-    },
-  }
-}
-
-cancel.onclick = () => {
-  const task = active
-  if (!task || task.cancellation) return
-  cancel.disabled = true
-  report('Requesting query cancellation…')
-  task.cancellation = monitor.cancel(task.connection, task.id).catch((error) => {
-    task.warning = `Cancel not confirmed. ${String(error)}`
-    report(task.warning, true)
-    return false
-  })
-}
-
-async function execute(mode: Output['mode']) {
-  const c = connection
-  if (busy() || !c) return
-  editor.dismissCompletion()
-  const statement = editor.statement()
-  if (!statement.trim()) return
-  if (mode !== 'Results' && !/^\s*(SELECT|WITH)\b/i.test(statement)) {
-    report('Select a SELECT or WITH statement for this action.', true)
-    return
-  }
-  const sql =
-    mode === 'Results'
-      ? statement
-      : mode === 'Explain'
-      ? `EXPLAIN PLAN indexes=1, actions=1, json=1 ${statement}`
-      : `EXPLAIN SYNTAX ${statement}`
-  const draft = selected
-  if (mode === 'Results' && statement.length <= 65536) {
-    history.unshift({ name: statement.slice(0, 120), folder: '', tags: [], sql: statement })
-    history.length = Math.min(history.length, 30)
-    if (view === 'History') renderList()
-  }
-  if (mode === 'Results') draft.previous = undefined
-  else if (draft.output?.mode === 'Results') draft.previous = draft.output
-  draft.problem = undefined
-  draft.output = undefined
-  showOutput()
-  const { task, finish } = start(c, mode === 'Results' ? 'Running…' : 'Analyzing…')
-  const settings = draft.settings
-  try {
-    const outcome = await submit(query(c, sql, task.id, settings).pipe(Effect.result))
-    if (await task.cancellation) {
-      report('ClickHouse confirmed cancellation.')
-      return
-    }
-    if (outcome._tag === 'Failure') {
-      draft.problem = { id: task.id, error: outcome.failure, sql, settings }
-    } else {
-      draft.output = { result: outcome.success, mode, sql, settings }
-      if (mode === 'Results' && /^\s*(CREATE|ALTER|DROP|RENAME|ATTACH|DETACH|TRUNCATE)\b/i.test(sql))
-        catalog.refresh(c)
-    }
-    showOutput()
-  } catch (error) {
-    if (!lifecycle.signal.aborted) report(String(error), true)
-  } finally {
-    finish()
-  }
-}
-
-async function rerun(sql: string, format: string) {
-  const output = selected.output
-  if (busy() || !connection || !output || output.sql !== sql) throw new Error('Run the query first.')
-  const { task, finish } = start(connection, 'Running read-only export…')
-  try {
-    const bytes = await submit(exportQuery(task.connection, sql, task.id, format, output.settings))
-    if (await task.cancellation) throw new Error('ClickHouse confirmed cancellation.')
-    report(`Received ${bytes.length} bytes for export.`)
-    return bytes
-  } catch (error) {
-    await task.cancellation
-    report(String(error), true)
-    throw error
-  } finally {
-    finish()
-  }
-}
-
-button('previous-output').onclick = () => {
-  if (!selected.previous || busy()) return
-  const previous = selected.previous
-  selected.problem = undefined
-  selected.previous = selected.output
-  selected.output = previous
-  showOutput()
-}
-button('executed').onclick = () => {
-  if (selected.output) inspectStatement(selected.output)
-}
-
-function inspectStatement(output: Pick<Output, 'sql' | 'settings'>) {
-  const statement = dialog('statement')
-  find(statement, 'pre').textContent = output.sql
-  find(statement, 'output').textContent = Object.entries(output.settings)
-    .map(([name, value]) => `${name} = ${value}`)
-    .join(' · ')
-  statement.showModal()
 }
 
 const options = dialog('options')
@@ -702,7 +390,10 @@ settingsSearch.oninput = () => {
 optionsForm.onreset = () => {
   for (const row of extraSettings.querySelectorAll('label')) row.hidden = false
 }
+
 button('settings').onclick = () => {
+  const selected = selectedDraft()
+  if (!selected) return
   for (const control of optionsForm.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input,select'))
     control.value = selected.settings[control.name] ?? ''
   for (const row of extraSettings.querySelectorAll('label')) row.hidden = false
@@ -715,46 +406,32 @@ optionsForm.onsubmit = (event) => {
   new FormData(optionsForm).forEach((value, key) => {
     if (value) settings[key] = String(value)
   })
-  selected.settings = settings
-  renderTabs()
+  const selected = selectedDraft()
+  if (selected) selected.settings = settings
+  queries.update()
   options.close()
 }
 
 for (const control of document.querySelectorAll<HTMLButtonElement>('[data-close]'))
   control.onclick = () => control.closest('dialog')?.close()
-for (const control of document.querySelectorAll<HTMLButtonElement>('#views button'))
-  control.onclick = () => chooseView(control.textContent ?? '')
-search.oninput = renderList
 button('refresh').onclick = () => {
-  if (connection && !busy()) catalog.refresh(connection)
+  if (connection && !locked()) catalog.refresh(connection)
 }
 button('disconnect').onclick = disconnect
-button('schema').onclick = objects.showSchema
+button('schema').onclick = button('create-table').onclick = () => openObject({ kind: 'createTable' })
+button('create-database').onclick = () => openObject({ kind: 'createDatabase' })
+button('new-query').onclick = button('open-editor').onclick = () => openSql('')
 button('project').onclick = () => dialog('project-dialog').showModal()
 button('monitor').onclick = monitor.open
-button('format').onclick = () => {
-  try {
-    editor.format()
-  } catch {
-    report('Could not format this SQL. Check syntax and dialect.', true)
-  }
-}
 button('save').onclick = save
-button('explain').onclick = () => void execute('Explain')
-button('validate').onclick = () => void execute('Validate')
-run.onclick = () => void execute('Results')
-if (!navigator.platform.includes('Mac')) find(run, 'kbd').textContent = 'Ctrl ↵'
-button('toggle').onclick = () => {
-  const hidden = field('workspace').classList.toggle('collapsed')
-  button('toggle').setAttribute('aria-expanded', String(!hidden))
-}
+
 function splitter(id: string, side: boolean) {
   const handle = field(id)
-  const parent = side ? field('workspace') : find(document, 'main')
+  const parent = side ? field('workspace') : field('query')
   const size = () => (side ? field('sidebar').offsetWidth : field('sql').offsetHeight)
   const limits = () =>
     side
-      ? ([210, Math.max(210, Math.min(520, parent.clientWidth - 480))] as const)
+      ? ([200, Math.max(200, Math.min(560, parent.clientWidth - 480))] as const)
       : ([85, Math.max(85, parent.clientHeight - 290)] as const)
   function move(value: number) {
     const [min, max] = limits()
@@ -798,5 +475,4 @@ function splitter(id: string, side: boolean) {
 }
 splitter('side-handle', true)
 splitter('editor-handle', false)
-renderList()
 controls()

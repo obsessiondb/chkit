@@ -10,22 +10,10 @@ import {
 } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from '@codemirror/commands'
 import { SQLDialect, type SQLNamespace, MySQL, sql } from '@codemirror/lang-sql'
-import {
-  bracketMatching,
-  foldGutter,
-  foldKeymap,
-  HighlightStyle,
-  syntaxHighlighting,
-} from '@codemirror/language'
+import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState } from '@codemirror/state'
-import {
-  EditorView,
-  highlightActiveLine,
-  highlightActiveLineGutter,
-  keymap,
-  lineNumbers,
-} from '@codemirror/view'
+import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { clickhouse, formatDialect } from 'sql-formatter'
 
@@ -44,18 +32,20 @@ const dialect = SQLDialect.define({
 })
 
 const colors = HighlightStyle.define([
-  { tag: tags.keyword, color: '#b5a2ff' },
-  { tag: [tags.standard(tags.name), tags.typeName], color: '#7ec8fa' },
-  { tag: tags.string, color: '#aada92' },
-  { tag: tags.number, color: '#ffc47a' },
-  { tag: tags.comment, color: '#8994a4', fontStyle: 'italic' },
-  { tag: tags.operator, color: '#80d9ce' },
+  { tag: tags.keyword, color: 'var(--keyword)' },
+  { tag: tags.standard(tags.name), color: 'var(--builtin)' },
+  { tag: tags.typeName, color: 'var(--type)' },
+  { tag: tags.string, color: 'var(--string)' },
+  { tag: [tags.number, tags.null, tags.bool], color: 'var(--number)' },
+  { tag: tags.comment, color: 'var(--dim)', fontStyle: 'italic' },
+  { tag: tags.operator, color: 'var(--operator)' },
 ])
 
 interface EditorActions {
   execute: () => void
   save: () => void
   update: () => void
+  format: () => void
 }
 
 export type DraftState = EditorState
@@ -67,7 +57,7 @@ export function setupEditor(parent: HTMLElement, actions: EditorActions) {
   )
 }
 
-function createEditor(parent: HTMLElement, { execute, save, update }: EditorActions) {
+function createEditor(parent: HTMLElement, { execute, save, update, format }: EditorActions) {
   const language = new Compartment()
   const wrap = new Compartment()
   const narrow = matchMedia('(max-width: 700px)')
@@ -94,7 +84,6 @@ function createEditor(parent: HTMLElement, { execute, save, update }: EditorActi
           autocapitalize: 'off',
           autocorrect: 'off',
         }),
-        EditorView.theme({}, { dark: true }),
         wrap.of(wrapping()),
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -122,6 +111,14 @@ function createEditor(parent: HTMLElement, { execute, save, update }: EditorActi
               return true
             },
           },
+          {
+            key: 'Shift-Alt-f',
+            mac: 'Mod-Shift-f',
+            run: () => {
+              format()
+              return true
+            },
+          },
           ...completionKeymap,
           ...closeBracketsKeymap,
           ...defaultKeymap,
@@ -136,7 +133,7 @@ function createEditor(parent: HTMLElement, { execute, save, update }: EditorActi
       ],
     })
   }
-  const view = new EditorView({ parent, state: state('SELECT 1 AS ready') })
+  const view = new EditorView({ parent, state: state('') })
   const reconfigure = () =>
     view.dispatch({ effects: [language.reconfigure(languageSupport()), wrap.reconfigure(wrapping())] })
   const resize = () => view.dispatch({ effects: wrap.reconfigure(wrapping()) })

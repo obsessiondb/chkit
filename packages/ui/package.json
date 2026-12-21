@@ -39,7 +39,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && bun build src/workbench.ts --target=browser --conditions=production --minify --outfile=dist/workbench.js && cp src/index.html src/workbench.css dist/",
+    "build": "tsc -p tsconfig.build.json && bun build src/workbench.ts --target=browser --conditions=production --minify --outfile=dist/workbench.js && cp src/index.html src/workbench.css dist/ && cp ../../node_modules/lucide/LICENSE dist/lucide-LICENSE",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint src",
     "test": "bun test src",
@@ -56,6 +56,7 @@
     "@lezer/highlight": "^1.2.5",
     "@types/bun": "^1.2.0",
     "effect": "^4.2.1",
+    "lucide": "^1.94.0",
     "sql-formatter": "15.7.3"
   }
 }

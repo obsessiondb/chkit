@@ -9,114 +9,213 @@
   </head>
   <body>
     <header id="appbar">
-      <div id="mark" aria-hidden="true"><i></i><i></i><i></i></div>
-      <h1>CHKit <span>Workbench</span></h1>
-      <button type="button" id="toggle" aria-expanded="true" aria-controls="sidebar" title="Toggle sidebar">
-        Explorer
+      <svg id="mark" aria-hidden="true" viewBox="42 -2 110 106" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path
+          d="M126.136 0C134.126 0 140.558 5.42343 140.558 12.1611V60.8828C140.557 67.6203 134.126 73.043 126.136 73.043H68.2412C60.2509 73.043 53.8196 67.6203 53.8193 60.8828V12.1611C53.8193 5.42343 60.2508 0 68.2412 0H126.136ZM78.4062 18.2607C74.9371 18.2609 72.0801 20.3439 72.0801 22.873V47.6777C72.0804 50.2069 74.9372 54.7819 78.4062 54.7822H115.971C119.44 54.7822 122.297 50.207 122.297 47.6777V22.873C122.297 20.3438 119.44 18.2607 115.971 18.2607H78.4062Z"
+          fill="currentColor"
+        />
+        <path d="M141.144 87.8037H53.8193V101.739H141.144V87.8037Z" fill="currentColor" />
+      </svg>
+
+      <h1>ObsessionDB</h1>
+      <i data-lucide="chevron-right"></i>
+      <span class="product">CHKit Workbench</span>
+      <div id="session" hidden>
+        <i data-lucide="chevron-right"></i>
+        <span id="target" aria-live="polite"></span>
+        <i data-lucide="chevron-right"></i>
+        <details id="database-picker">
+          <summary aria-label="Switch database" title="Switch database">
+            <span></span><i data-lucide="chevrons-up-down"></i>
+          </summary>
+          <div id="databases"></div>
+        </details>
+      </div>
+      <div class="spacer"></div>
+      <nav id="controls" aria-label="Workspace" hidden>
+        <button
+          type="button"
+          id="toggle"
+          aria-expanded="true"
+          aria-controls="sidebar"
+          aria-label="Explorer"
+          title="Explorer"
+        >
+          <i data-lucide="panel-left"></i>
+        </button>
+        <button type="button" id="project" aria-label="Project" title="Project">
+          <i data-lucide="folder-open"></i>
+        </button>
+        <button type="button" id="monitor" aria-label="Monitor" title="Monitor">
+          <i data-lucide="activity"></i>
+        </button>
+        <button type="button" id="schema" aria-label="Schema changes" title="Schema changes">
+          <i data-lucide="table-properties"></i>
+        </button>
+        <button type="button" id="disconnect" aria-label="Disconnect" title="Disconnect">
+          <i data-lucide="unplug"></i>
+        </button>
+      </nav>
+      <button
+        type="button"
+        id="theme"
+        class="quiet"
+        title="Dark mode"
+        aria-label="Dark mode"
+        aria-pressed="false"
+      >
+        <i data-lucide="moon"></i><i data-lucide="sun"></i>
       </button>
-      <p id="target" aria-live="polite">Not connected</p>
-      <button type="button" id="project" disabled>Project</button
-      ><button type="button" id="monitor" disabled>Monitor</button
-      ><button type="button" id="schema" disabled>Schema changes</button>
     </header>
-    <div id="workspace">
-      <aside id="sidebar" aria-label="Explorer">
-        <form id="connection" autocomplete="off">
-          <h3>Connect to ClickHouse</h3>
-          <label
-            >HTTP endpoint<input id="endpoint" type="url" required placeholder="http://127.0.0.1:8123"
-          /></label>
-          <div class="pair">
-            <label>Database<input id="database" value="default" required /></label>
-            <label>User<input id="user" value="default" required /></label>
-          </div>
-          <label>Password<input id="password" type="password" autocomplete="off" /></label>
-          <button class="primary" type="submit">Connect</button>
-          <small id="prefill" role="status" hidden>
-            <span></span>
-            <button type="reset" class="quiet">Clear connection</button>
-          </small>
-          <small>Credentials go directly to ClickHouse. Reload to clear this session.</small>
-          <output class="error" id="login-error"></output>
-        </form>
-        <div id="session" hidden>
-          <details id="database-picker">
-            <summary>Switch database</summary>
-            <div id="databases"></div>
-          </details>
-          <button type="button" class="quiet" id="disconnect">Disconnect</button>
+    <div id="start">
+      <form id="connection" class="stack" autocomplete="off">
+        <div class="start-title">
+          <i data-lucide="database"></i>
+          <h2>Connect to ClickHouse</h2>
+          <p>Open a database in CHKit Workbench.</p>
         </div>
+        <label
+          >HTTP endpoint<input id="endpoint" type="url" required placeholder="http://127.0.0.1:8123"
+        /></label>
+        <div class="pair">
+          <label>Database<input id="database" value="default" required /></label>
+          <label>User<input id="user" value="default" required /></label>
+        </div>
+        <label>Password<input id="password" type="password" autocomplete="off" /></label>
+        <button class="primary" type="submit">Connect</button>
+        <small id="prefill" role="status" hidden
+          ><span></span><button type="reset" class="quiet">Clear connection</button></small
+        >
+        <output class="error" id="login-error"></output>
+        <small>Credentials go directly to ClickHouse. Reload to clear this session.</small>
+      </form>
+    </div>
+    <div id="workspace" hidden>
+      <aside id="sidebar" aria-label="Explorer">
         <div id="sidebar-head">
-          <div id="views" role="group" aria-label="Explorer view">
-            <button type="button">Tables</button><button type="button">Saved</button
-            ><button type="button">History</button>
-          </div>
-          <input
-            type="search"
-            id="search"
-            placeholder="Search, tag: or folder:"
-            aria-label="Search explorer"
-            autocomplete="off"
-          />
-          <div id="list-meta">
-            <span id="count"></span><button type="button" id="refresh" class="quiet" hidden>Refresh</button>
-          </div>
+          <label class="search"
+            ><i data-lucide="search"></i
+            ><input
+              type="search"
+              id="search"
+              placeholder="Search tables"
+              aria-label="Search explorer"
+              autocomplete="off"
+          /></label>
+          <button type="button" class="quiet" id="refresh" aria-label="Refresh" title="Refresh tables">
+            <i data-lucide="rotate-cw"></i>
+          </button>
         </div>
         <small id="storage-error" class="error"></small><small id="catalog-note" role="status"></small>
         <div id="tables"></div>
+        <div id="views" role="group" aria-label="Explorer view">
+          <button type="button">Tables</button><button type="button">Saved</button
+          ><button type="button">History</button>
+        </div>
       </aside>
       <div
         id="side-handle"
         class="handle"
         role="separator"
-        aria-valuenow="284"
-        aria-valuemin="210"
-        aria-valuemax="520"
+        aria-valuenow="300"
+        aria-valuemin="200"
+        aria-valuemax="560"
         aria-label="Resize sidebar"
         aria-orientation="vertical"
         tabindex="0"
       ></div>
+
       <main>
-        <div id="tabs" role="group" aria-label="Query drafts"></div>
-        <div id="sql"></div>
-        <div id="actions">
-          <button type="button" class="primary" id="run" aria-label="Run" disabled>
-            <span>▶ &nbsp;Run</span><kbd>⌘ ↵</kbd>
+        <div class="tab-bar">
+          <div id="tabs" role="tablist" aria-label="Open tabs"></div>
+          <button type="button" id="new-query" class="quiet" title="New query tab" aria-label="New query tab">
+            <i data-lucide="plus"></i>
           </button>
-          <button type="button" id="cancel" class="danger" hidden>Cancel query</button>
-          <button type="button" id="explain" disabled>Explain</button>
-          <button type="button" id="validate" class="quiet" disabled>Validate</button>
-          <button type="button" id="format" class="quiet">Format</button>
-          <div class="spacer"></div>
-          <button type="button" id="settings" class="quiet">Settings</button>
-          <button type="button" id="save">Save SQL</button>
         </div>
-        <div
-          id="editor-handle"
-          class="handle"
-          role="separator"
-          aria-valuenow="40"
-          aria-label="Resize editor"
-          aria-orientation="horizontal"
-          tabindex="0"
-        ></div>
-        <section id="output" aria-label="Query output">
-          <div class="results-bar">
-            <h3 id="results-title">Results</h3>
-            <button type="button" class="quiet" id="previous-output" hidden></button>
-            <button type="button" class="quiet" id="executed" hidden>View SQL</button><span class="spacer"></span>
-            <div class="toolbar" id="tools" hidden></div>
-          </div>
-          <output id="status" role="status" aria-live="polite"></output>
-          <div id="problems"></div>
-          <div id="progress" role="status" hidden></div>
-          <div id="empty">
-            <strong>Run a query to see results</strong
-            ><span>Use Ctrl or ⌘ + Enter to run the selection or the whole draft.</span>
-          </div>
-          <div id="results"></div>
-          <div id="plan" hidden></div>
-        </section>
+        <output id="workspace-note" class="error"></output>
+        <div id="panel">
+          <section id="welcome">
+            <div class="start-title">
+              <i data-lucide="database"></i>
+              <h2>Ready to get started?</h2>
+              <p>Choose an action below to begin working.</p>
+            </div>
+            <div class="choices">
+              <button type="button" id="create-database" aria-label="Create Database">
+                <i data-lucide="database"></i
+                ><span>Create Database<small>Create a database on this server</small></span>
+              </button>
+              <button type="button" id="open-editor" aria-label="Open SQL Editor">
+                <i data-lucide="code"></i><span>Open SQL Editor<small>Write and run SQL queries</small></span>
+              </button>
+              <button type="button" id="create-table" aria-label="Create New Table">
+                <i data-lucide="table-2"></i><span>Create New Table<small></small></span>
+              </button>
+            </div>
+          </section>
+          <section id="query" hidden>
+            <div class="editor">
+              <div id="sql"></div>
+              <button type="button" id="format" class="quiet" aria-label="Format" title="Format SQL">
+                <i data-lucide="wand-sparkles"></i>
+              </button>
+            </div>
+            <div id="actions">
+              <button type="button" id="results-tab" class="quiet">Results</button>
+              <button type="button" id="explain" class="quiet">Explain</button>
+              <button type="button" id="logs-tab" class="quiet">Logs</button>
+              <div class="spacer"></div>
+              <button type="button" id="validate" class="quiet" title="Validate syntax" aria-label="Validate">
+                <i data-lucide="list-checks"></i>
+              </button>
+              <button type="button" id="settings" class="quiet" title="Query settings" aria-label="Settings">
+                <i data-lucide="settings"></i><small hidden></small>
+              </button>
+              <button type="button" id="save" class="quiet" title="Save SQL" aria-label="Save SQL">
+                <i data-lucide="bookmark"></i>
+              </button>
+              <button type="button" id="copy" class="quiet" title="Copy query" aria-label="Copy query">
+                <i data-lucide="clipboard-copy"></i>
+              </button>
+              <button
+                type="button"
+                id="run"
+                class="primary"
+                title="Run SQL (Ctrl or ⌘ + Enter)"
+                aria-label="Run"
+                disabled
+              >
+                <span>Run</span><i data-lucide="play"></i>
+              </button>
+              <button type="button" id="cancel" class="danger" aria-label="Cancel query" hidden>
+                Cancel<i data-lucide="square"></i>
+              </button>
+            </div>
+            <div
+              id="editor-handle"
+              class="handle"
+              role="separator"
+              aria-valuenow="40"
+              aria-label="Resize editor"
+              aria-orientation="horizontal"
+              tabindex="0"
+            ></div>
+            <section id="output" aria-label="Query output">
+              <div class="results-bar">
+                <output id="status" role="status" aria-live="polite"></output>
+                <div class="spacer"></div>
+                <button type="button" id="executed" class="quiet" hidden>View SQL</button>
+                <div class="toolbar" id="tools" hidden></div>
+              </div>
+              <div id="problems"></div>
+              <div id="log-view"></div>
+              <div id="empty">Run a query to see results</div>
+              <div id="results"></div>
+              <div id="plan" hidden></div>
+            </section>
+          </section>
+          <div id="object" hidden></div>
+        </div>
       </main>
     </div>
     <dialog id="statement" class="stack" aria-labelledby="statement-title">
@@ -127,8 +226,6 @@
       <pre></pre>
       <output></output>
     </dialog>
-    <dialog id="table-details"></dialog>
-    <dialog id="schema-dialog"></dialog>
     <dialog id="monitor-dialog"></dialog>
     <dialog id="library" class="compact stack" aria-labelledby="entry-title">
       <header>
@@ -150,7 +247,7 @@
         <output class="error"></output>
         <div class="toolbar">
           <button type="submit" class="primary">Save locally</button
-          ><button id="entry-remove" type="button" class="danger">Remove</button>
+          ><button type="button" id="entry-remove" type="button" class="danger">Remove</button>
         </div>
       </form>
     </dialog>
@@ -173,7 +270,12 @@
             placeholder="30"
         /></label>
         <label
-          >Max threads (1–64)<input type="number" min="1" max="64" name="max_threads" placeholder="Server default"
+          >Max threads (1–64)<input
+            type="number"
+            min="1"
+            max="64"
+            name="max_threads"
+            placeholder="Server default"
         /></label>
         <label
           >Max memory in bytes (1–4,294,967,296)<input

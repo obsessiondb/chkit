@@ -108,12 +108,19 @@ async function checkLaunch(browser, [entry, ...args], action) {
       if (action === 'redirect') {
         return route.fulfill({ status: 307, headers: { location: `${home}forbidden` } })
       }
-      return route.fulfill({ json: { meta: [{ name: 'name', type: 'String' }], data: [], rows: 0 } })
+      return route.fulfill({
+        json: { meta: ['name', 'engine'].map((name) => ({ name, type: 'String' })), data: [], rows: 0 },
+      })
     })
     const masked = page.locator('#password[type="password"]')
     const connect = page.locator('#connection button[type=submit]')
+    const disconnected = async () => {
+      await connect.waitFor()
+      assert.equal(await page.locator('#workspace').isHidden(), true)
+      assert.equal(await page.locator('#sql .cm-content').isHidden(), true)
+    }
     await page.goto(home)
-    await page.locator('#sql .cm-content').waitFor()
+    await disconnected()
     assert.equal(await masked.inputValue(), '')
     assert.ok(!(await masked.getAttribute('placeholder')))
     assert.equal(await page.locator('#endpoint').inputValue(), '')
@@ -122,6 +129,7 @@ async function checkLaunch(browser, [entry, ...args], action) {
     await page.goto(launch.href)
     await page.locator('#password[placeholder="••••••••"]').waitFor()
     await page.locator('#prefill').filter({ hasText: endpoint }).waitFor()
+    await disconnected()
     assert.ok(page.url() === home)
     assert.equal(await page.locator('#endpoint').inputValue(), endpoint)
     assert.equal(await page.locator('#user').inputValue(), 'fixture_user')
@@ -133,7 +141,10 @@ async function checkLaunch(browser, [entry, ...args], action) {
     if (action === 'connect' || action === 'redirect') {
       await connect.click()
       if (action === 'connect') {
+        await page.getByText('No visible tables in this database.', { exact: true }).waitFor()
+        assert.equal(await connect.isHidden(), true)
         await page.getByRole('button', { name: 'Disconnect' }).click()
+        await disconnected()
       } else {
         await page
           .locator('#login-error')
@@ -173,12 +184,14 @@ async function checkLaunch(browser, [entry, ...args], action) {
       await page.getByRole('button', { name: 'Disconnect' }).waitFor()
       assert.deepEqual(attempts, action === 'connect' ? ['authenticated', 'empty'] : ['empty'])
     }
-    const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.cookie]))
+    const storage = await page.evaluate(() =>
+      JSON.stringify([localStorage, sessionStorage, document.cookie, history.state])
+    )
     for (const value of [password, launch.hash.slice(8)]) {
       assert.ok(!storage.includes(value) && !output.includes(value))
     }
     await page.reload()
-    await page.locator('#sql .cm-content').waitFor()
+    await disconnected()
     assert.equal(await masked.inputValue(), '')
     assert.ok(!(await masked.getAttribute('placeholder')))
     assert.equal(await page.locator('#endpoint').inputValue(), '')

@@ -1,20 +1,74 @@
 /// <reference lib="dom" />
 import { Effect } from 'effect'
+import {
+  Clock,
+  Code,
+  Cog,
+  Database,
+  Eye,
+  HardDrive,
+  type IconNode,
+  Layers,
+  List,
+  LoaderCircle,
+  Pencil,
+  RotateCw,
+  Table2,
+  Terminal,
+  WandSparkles,
+  Workflow,
+  createElement,
+} from 'lucide'
 import { type Connection, type Result, query, quoteIdentifier, request, valueText } from './client.js'
 
-interface ObjectActions {
-  detail: HTMLDialogElement
-  schema: HTMLDialogElement
+export type ObjectTarget =
+  | { kind: 'table'; name: string }
+  | { kind: 'edit'; name: string; column?: ExistingColumn }
+  | { kind: 'createTable' }
+  | { kind: 'createDatabase' }
+
+export interface ObjectActions {
   current: () => Connection | undefined
   openSql: (sql: string) => boolean
   insert: (sql: string) => void
+  openObject: (target: ObjectTarget) => void
   apply: (connection: Connection, sql: string) => Promise<void>
 }
 
-interface ExistingColumn {
+export interface ExistingColumn {
   name: string
   type: string
   comment: string
+}
+
+interface ObjectPane {
+  element: HTMLElement
+  release(): void
+  setBusy(value: boolean): void
+}
+
+export function createObjectPane(target: ObjectTarget, actions: ObjectActions): ObjectPane {
+  const c = actions.current()
+  const pane = element('section', '', 'object-pane')
+  pane.id = target.kind === 'table' ? 'table-details' : 'schema-pane'
+  if (!c) {
+    pane.append(element('p', 'Connect to ClickHouse to open this tab.', 'muted'))
+    return { element: pane, release() {}, setBusy() {} }
+  }
+  return target.kind === 'table'
+    ? tablePane(pane, c, target.name, actions)
+    : schemaBuilder(pane, c, target, actions)
+}
+
+function icon(shape: IconNode, size = 16) {
+  return createElement(shape, { width: size, height: size, 'aria-hidden': 'true' })
+}
+
+function iconButton(shape: IconNode, text: string, action: () => void, label = text) {
+  const control = button(text, action, 'quiet')
+  control.prepend(icon(shape))
+  control.setAttribute('aria-label', label)
+  return control
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') {
@@ -245,13 +299,18 @@ function preview(c: Connection, name: string, panel: HTMLElement, openSql: (sql:
         grid(
           'preview-grid',
           result.meta.map((col) => col.name),
-          rows.map((row) => row.map((cell) => (cell == null ? element('span', 'NULL', 'muted') : valueText(cell))))
+          rows.map((row) =>
+            row.map((cell) => (cell == null ? element('span', 'NULL', 'muted') : valueText(cell)))
+          )
         )
       )
-      if (!rows.length) data.append(element('p', shown.column ? 'No matching rows.' : 'No preview data.', 'muted'))
+      if (!rows.length)
+        data.append(element('p', shown.column ? 'No matching rows.' : 'No preview data.', 'muted'))
     } finally {
-      busy = false
-      sync()
+      if (!signal.aborted) {
+        busy = false
+        sync()
+      }
     }
   }
 }
@@ -313,235 +372,243 @@ function showLineage(result: Result, c: Connection, showTable: (name: string) =>
   return section
 }
 
-const views = ['Summary', 'Preview', 'Definition', 'Lineage'] as const
-type View = (typeof views)[number]
+const views = [
+  ['Summary', List],
+  ['Preview', Eye],
+  ['Definition', Code],
+  ['Lineage', Workflow],
+] as const
+type View = (typeof views)[number][0]
 
-export function setupObjects({ detail, schema, current, openSql, apply, insert }: ObjectActions) {
+function tablePane(detail: HTMLElement, c: Connection, name: string, actions: ObjectActions): ObjectPane {
   let controller: AbortController | undefined
-  let locked = false
-  let saving = false
-  let updateSchema = () => {}
-  let releaseSchema = () => {}
+  let released = false
+  let view: View = 'Summary'
+  const valid = () => !released && actions.current() === c
+  const header = element('header', '', 'object-header toolbar')
+  const title = element('h2', name)
+  title.id = 'table-title'
+  title.title = `${c.database}.${name}`
+  detail.setAttribute('aria-labelledby', title.id)
+  const status = element('output', '', 'object-status')
+  status.setAttribute('aria-live', 'polite')
+  const toolbar = element('div', '', 'object-tabs')
+  toolbar.setAttribute('role', 'group')
+  toolbar.setAttribute('aria-label', 'Table information tabs')
+  const panel = element('div', '', 'object-content stack')
+  const refresh = iconButton(RotateCw, 'Refresh', reload)
+  header.append(
+    icon(Table2, 20),
+    title,
+    iconButton(Terminal, 'Query', () => open(`SELECT * FROM ${qualified(c, name)} LIMIT 100`), 'Query table'),
+    iconButton(Pencil, 'Edit', () => edit(), 'Edit table'),
+    refresh
+  )
+  detail.append(header, toolbar, status, panel)
 
-  function clearDetail() {
-    controller?.abort()
-    detail.replaceChildren()
-  }
-  detail.onclose = () => {
-    if (!detail.open) clearDetail()
-  }
-  schema.oncancel = (event) => {
-    if (saving) event.preventDefault()
-  }
-  schema.onclose = () => {
-    if (!schema.open) {
-      releaseSchema()
-      schema.replaceChildren()
-      updateSchema = releaseSchema = () => {}
+  function open(sql: string) {
+    if (valid() && !actions.openSql(sql)) {
+      status.className = 'object-status error'
+      status.textContent = 'Could not open SQL. Close a query tab and try again.'
     }
   }
 
-  function showTable(name: string) {
-    const c = current()
-    if (!c || locked) return
-    clearDetail()
-    detail.setAttribute('aria-labelledby', 'table-title')
-    const header = element('header', '', 'toolbar')
-    const title = element('h2', `${c.database}.${name}`)
-    title.id = 'table-title'
-    const status = element('output')
-    status.setAttribute('aria-live', 'polite')
-    const open = (sql: string) => {
-      if (locked || current() !== c) return
-      // The editor only accepts focus once the modal releases its inert siblings.
-      detail.close()
-      if (!openSql(sql)) {
-        detail.showModal()
-        status.className = 'error'
-        status.textContent = 'Could not open SQL. Close a query tab and try again.'
-      }
-    }
-    const refresh = button('Refresh', () => {
-      void load()
-    })
-    header.append(
-      title,
-      button('Query table', () => open(`SELECT * FROM ${qualified(c, name)} LIMIT 100`), 'primary'),
-      button('Edit table', () => {
-        detail.close()
-        showSchema(name)
-      }),
-      refresh,
-      button('Close', () => detail.close())
-    )
-    const toolbar = element('div', '', 'toolbar')
-    const panel = element('div', '', 'stack')
-    detail.append(header, toolbar, status, panel)
+  function edit(column?: ExistingColumn) {
+    if (valid()) actions.openObject({ kind: 'edit', name, column })
+  }
 
-    const summary = async (signal: AbortSignal) => {
-      const options = { param_table: name, max_execution_time: '5' }
-      const [overview, fields] = await Promise.allSettled([
-        Effect.runPromise(query(c, summaryQuery, undefined, options), { signal }),
-        Effect.runPromise(query(c, columnsQuery, undefined, options), { signal }),
-      ])
-      if (signal.aborted) return
-      const section = element('div', '', 'stack')
-      if (overview.status === 'fulfilled') {
-        const row = overview.value.data[0]
-        if (row) {
-          const metrics = element('div', '', 'toolbar')
-          overview.value.meta.forEach(({ name }, i) => {
-            if (row[i] === '') return
-            const metric = element('div')
-            metric.append(element('small', name, 'muted'), element('div', String(row[i] ?? 'Unknown')))
-            metrics.append(metric)
-          })
-          section.append(metrics)
-        } else section.append(element('p', 'Table metadata is unavailable.'))
-      } else section.append(element('p', `Summary unavailable. ${overview.reason}`, 'error'))
-      if (fields.status === 'fulfilled') {
-        const rows = fields.value.data
-        const title =
-          rows.length > 500 ? 'First 500 columns' : `${rows.length} ${rows.length === 1 ? 'column' : 'columns'}`
-        section.append(element('h3', title))
-        if (rows.length) {
-          const body = rows.slice(0, 500).map(([field, type, kind, value, comment]) => {
-            const add = button(String(field), () => {
-              if (locked || current() !== c) return
-              detail.close()
-              insert(quoteIdentifier(String(field)))
-            })
-            add.title = 'Insert quoted name in editor'
-            const edit = button('Edit', () => {
-              if (locked || current() !== c) return
-              detail.close()
-              showSchema(name, { name: String(field), type: String(type), comment: String(comment ?? '') })
-            })
-            edit.setAttribute('aria-label', `Edit column ${field}`)
-            return [add, String(type), [kind, value].filter(Boolean).join(' '), String(comment ?? ''), edit]
-          })
-          section.append(
-            element('small', 'Select a column name to insert it in the current query.', 'muted'),
-            grid('columns', ['Column', 'Type', 'Default', 'Comment', 'Action'], body)
+  async function summary(signal: AbortSignal) {
+    const options = { param_table: name, max_execution_time: '5' }
+    const [overview, fields] = await Promise.allSettled([
+      Effect.runPromise(query(c, summaryQuery, undefined, options), { signal }),
+      Effect.runPromise(query(c, columnsQuery, undefined, options), { signal }),
+    ])
+    if (signal.aborted) return
+    const section = element('div', '', 'stack')
+    if (overview.status === 'fulfilled') showMetadata(section, overview.value)
+    else section.append(element('p', `Summary unavailable. ${overview.reason}`, 'error'))
+    if (fields.status === 'fulfilled') {
+      const rows = fields.value.data
+      const count =
+        rows.length > 500 ? 'First 500 columns' : `${rows.length} ${rows.length === 1 ? 'column' : 'columns'}`
+      section.append(element('h3', `Schema (${count})`))
+      if (rows.length) {
+        const body = rows.slice(0, 500).map(([field, type, kind, value, comment]) => {
+          const add = button(
+            String(field),
+            () => {
+              if (valid()) actions.insert(quoteIdentifier(String(field)))
+            },
+            'quiet'
           )
-        } else section.append(element('p', 'No visible columns.'))
-      } else section.append(element('p', `Columns unavailable. ${fields.reason}`, 'error'))
-      panel.replaceChildren(section)
-    }
-    const definition = async (signal: AbortSignal) => {
-      const sql = await Effect.runPromise(
-        request(c, 'SHOW CREATE TABLE {table:Identifier} FORMAT TSVRaw', {
-          param_table: name,
-          max_execution_time: '5',
-        }),
-        { signal }
-      )
-      if (signal.aborted) return
-      const code = element('pre', sql.trim() || 'No definition returned.')
-      code.id = 'definition'
-      panel.replaceChildren(code)
-      if (sql.trim()) panel.prepend(button('Open definition in editor', () => open(sql)))
-    }
-    const lineage = async (signal: AbortSignal) => {
-      const result = await Effect.runPromise(
-        query(c, lineageQuery, undefined, { param_table: name, max_execution_time: '5' }),
-        { signal }
-      )
-      if (!signal.aborted) panel.replaceChildren(showLineage(result, c, showTable))
-    }
-
-    let view: View = 'Summary'
-    let fetchView: (signal: AbortSignal, refresh: () => void) => Promise<void> = summary
-    async function load() {
-      if (locked || current() !== c) return
-      controller?.abort()
-      controller = new AbortController()
-      const { signal } = controller
-      refresh.disabled = true
-      status.setAttribute('aria-busy', 'true')
-      status.className = 'muted'
-      status.textContent = `Loading ${view.toLowerCase()}…`
-      try {
-        await fetchView(signal, () => {
-          void load()
+          add.title = 'Insert quoted name in editor'
+          const change = iconButton(
+            Pencil,
+            'Edit',
+            () => {
+              edit({ name: String(field), type: String(type), comment: String(comment ?? '') })
+            },
+            `Edit column ${field}`
+          )
+          return [
+            add,
+            element('code', String(type)),
+            [kind, value].filter(Boolean).join(' '),
+            String(comment ?? ''),
+            change,
+          ]
         })
-        if (!signal.aborted) status.textContent = ''
-      } catch (error) {
-        if (signal.aborted) return
-        status.className = 'error'
-        status.textContent = `${view} unavailable. ${String(error)}`
-        status.append(
-          button('Retry', () => {
-            void load()
-          })
+        section.append(
+          element('small', 'Select a column name to insert it in the current query.', 'muted'),
+          grid('columns', ['Column', 'Type', 'Default', 'Comment', 'Action'], body)
         )
-      } finally {
-        if (!signal.aborted) {
-          status.removeAttribute('aria-busy')
-          refresh.disabled = false
-        }
-      }
-    }
-    for (const choice of views) {
-      const tab = button(choice, () => {
-        if (view === choice) return
-        view = choice
-        toolbar.querySelectorAll('button').forEach((control) => {
-          control.setAttribute('aria-pressed', String(control === tab))
+      } else section.append(element('p', 'No visible columns.'))
+    } else section.append(element('p', `Columns unavailable. ${fields.reason}`, 'error'))
+    panel.replaceChildren(section)
+  }
+
+  async function definition(signal: AbortSignal) {
+    const sql = await Effect.runPromise(
+      request(c, 'SHOW CREATE TABLE {table:Identifier} FORMAT TSVRaw', {
+        param_table: name,
+        max_execution_time: '5',
+      }),
+      { signal }
+    )
+    if (signal.aborted) return
+    const code = element('pre', sql.trim() || 'No definition returned.')
+    code.id = 'definition'
+    panel.replaceChildren(code)
+    if (sql.trim()) panel.prepend(button('Open definition in editor', () => open(sql)))
+  }
+
+  async function lineage(signal: AbortSignal) {
+    const result = await Effect.runPromise(
+      query(c, lineageQuery, undefined, { param_table: name, max_execution_time: '5' }),
+      { signal }
+    )
+    if (!signal.aborted)
+      panel.replaceChildren(
+        showLineage(result, c, (table) => {
+          if (valid()) actions.openObject({ kind: 'table', name: table })
         })
-        panel.replaceChildren()
-        fetchView =
-          choice === 'Preview'
-            ? preview(c, name, panel, open)
-            : choice === 'Lineage'
-            ? lineage
-            : choice === 'Definition'
-            ? definition
-            : summary
-        void load()
-      })
-      tab.setAttribute('aria-pressed', String(choice === view))
-      toolbar.append(tab)
-    }
-    if (!detail.open) detail.showModal()
+      )
+  }
+
+  // Keep the preview filters, paging and SQL together when looking at another sub-tab.
+  const previewPanel = element('div', '', 'stack')
+  const loaders = {
+    Summary: summary,
+    Preview: preview(c, name, previewPanel, open),
+    Definition: definition,
+    Lineage: lineage,
+  }
+  function reload() {
     void load()
   }
 
-  function showSchema(existing = '', edit?: ExistingColumn) {
-    const c = current()
-    if (!c || locked || saving) return
-    releaseSchema()
-    const builder = schemaBuilder(schema, c, existing, edit, {
-      valid: () => current() === c && !locked && !saving && schema.open,
-      apply: async (sql: string) => {
-        saving = true
-        try {
-          await apply(c, sql)
-        } finally {
-          saving = false
-        }
-      },
-    })
-    updateSchema = builder.update
-    releaseSchema = builder.release
-    schema.showModal()
-    updateSchema()
+  async function load() {
+    if (!valid()) return
+    controller?.abort()
+    controller = new AbortController()
+    const { signal } = controller
+    refresh.disabled = true
+    status.setAttribute('aria-busy', 'true')
+    status.className = 'object-status muted'
+    status.replaceChildren(icon(LoaderCircle), `Loading ${view.toLowerCase()}…`)
+    try {
+      await loaders[view](signal, reload)
+      if (!signal.aborted) status.replaceChildren()
+    } catch (error) {
+      if (signal.aborted) return
+      status.className = 'object-status error'
+      status.replaceChildren(`${view} unavailable. ${String(error)}`, button('Retry', reload))
+    } finally {
+      if (!signal.aborted) {
+        status.removeAttribute('aria-busy')
+        refresh.disabled = false
+      }
+    }
   }
 
+  const controls = views.map(([choice, shape], index) => {
+    const tab = iconButton(shape, choice, () => {
+      if (view === choice) return
+      view = choice
+      toolbar.querySelectorAll('button').forEach((control) => {
+        control.setAttribute('aria-pressed', String(control === tab))
+      })
+      panel.replaceChildren()
+      if (choice === 'Preview') panel.append(previewPanel)
+      reload()
+    })
+    tab.setAttribute('aria-pressed', String(choice === view))
+    tab.onkeydown = (event) => {
+      const positions: Record<string, number> = {
+        ArrowLeft: (index + views.length - 1) % views.length,
+        ArrowRight: (index + 1) % views.length,
+        Home: 0,
+        End: views.length - 1,
+      }
+      const position = positions[event.key]
+      if (position === undefined) return
+      event.preventDefault()
+      controls[position]?.focus()
+      controls[position]?.click()
+    }
+    return tab
+  })
+  toolbar.append(...controls)
+  reload()
   return {
-    showTable,
-    showSchema: () => showSchema(),
-    setBusy(busy: boolean) {
-      locked = busy
-      updateSchema()
+    element: detail,
+    release() {
+      released = true
+      controller?.abort()
+      detail.replaceChildren()
     },
-    reset() {
-      clearDetail()
-      detail.close()
-      releaseSchema()
-      schema.close()
-    },
+    setBusy() {},
   }
+}
+
+function showMetadata(section: HTMLElement, result: Result) {
+  const row = result.data[0]
+  if (!row) {
+    section.append(element('p', 'Table metadata is unavailable.'))
+    return
+  }
+  const values = new Map(result.meta.map(({ name }, i) => [name, row[i]]))
+  const metrics = element('div', '', 'object-metrics')
+  function metric(key: string, title: string, shape: IconNode) {
+    const card = element('div')
+    const copy = element('div')
+    copy.append(element('small', title), element('strong', String(values.get(key) ?? 'Unknown')))
+    if (key === 'Disk' && values.get('Uncompressed')) {
+      copy.append(element('small', `${values.get('Uncompressed')} uncompressed`))
+    }
+    card.append(icon(shape, 20), copy)
+    metrics.append(card)
+  }
+  metric('Rows', 'Total rows', Layers)
+  metric('Disk', 'Total size', HardDrive)
+  metric('Engine', 'Engine', Cog)
+  metric('Modified', 'Last modified', Clock)
+  section.append(metrics)
+  const properties = element('div', '', 'object-properties')
+  for (const [key, title] of [
+    ['Partition', 'Partition key'],
+    ['Sorting', 'Sorting key'],
+    ['PrimaryKey', 'Primary key'],
+    ['Sampling', 'Sampling key'],
+    ['Comment', 'Comment'],
+  ] as const) {
+    const value = values.get(key)
+    if (!value) continue
+    const property = element('div')
+    property.append(element('small', title), element('code', String(value)))
+    properties.append(property)
+  }
+  if (properties.childElementCount) section.append(properties)
 }
 
 const actions = {
@@ -750,23 +817,24 @@ function columnInputs(index: number, edit: ExistingColumn | undefined, remove: (
 }
 
 function schemaBuilder(
-  dialog: HTMLDialogElement,
+  pane: HTMLElement,
   c: Connection,
-  existing: string,
-  edit: ExistingColumn | undefined,
-  callbacks: { valid: () => boolean; apply: (sql: string) => Promise<void> }
-) {
-  const header = element('header', '', 'toolbar')
-  const title = element('h2', 'Schema changes')
+  source: Exclude<ObjectTarget, { kind: 'table' }>,
+  callbacks: ObjectActions
+): ObjectPane {
+  const existing = source.kind === 'edit' ? source.name : ''
+  const edit = source.kind === 'edit' ? source.column : undefined
+  const databaseOnly = source.kind === 'createDatabase'
+  const header = element('header', '', 'object-header toolbar')
+  const title = element('h2')
   title.id = 'schema-heading'
-  dialog.setAttribute('aria-labelledby', title.id)
-  const close = button('Close', () => dialog.close())
-  header.append(title, close)
+  pane.setAttribute('aria-labelledby', title.id)
+  header.append(icon(databaseOnly ? Database : existing ? Pencil : WandSparkles, 20), title)
   const form = element('form', '', 'stack')
   form.id = 'schema-form'
   form.autocomplete = 'off'
   const controls = element('div', '', 'toolbar')
-  const action = select('schema-action', actions)
+  const action = select('schema-action', databaseOnly ? { database: actions.database } : actions)
   const table = input('schema-table', true)
   table.value = existing
   if (existing) action.value = edit ? 'rename' : 'add'
@@ -777,7 +845,8 @@ function schemaBuilder(
   const commentField = label('Table comment', tableComment)
   const newName = input('schema-new-name')
   const renameField = label('New name', newName)
-  controls.append(label('Action', action), tableField, engineField, commentField, renameField)
+  if (!databaseOnly) controls.append(label('Action', action))
+  controls.append(tableField, engineField, commentField, renameField)
   const rows = element('div', '', 'stack')
   const columns = new Set<ReturnType<typeof columnInputs>>()
   let sequence = 0
@@ -825,15 +894,18 @@ function schemaBuilder(
   status.setAttribute('aria-live', 'polite')
   const review = element('div', '', 'stack')
   review.append(code, warning, apply, status)
-  dialog.replaceChildren(header, target, scope, form, review)
+  const content = element('div', '', 'object-content stack')
+  content.append(target, scope, form, review)
+  pane.append(header, content)
 
   let plan: ReturnType<typeof changePlan> | undefined
   let pending = false
   let released = false
+  let locked = false
+  const valid = () => !released && !locked && !pending && callbacks.current() === c
   function update() {
-    const busy = pending || !callbacks.valid()
+    const busy = !valid()
     if (busy) plan = undefined
-    close.disabled = pending
     form.inert = busy
     preview.disabled = busy
     confirm.disabled = busy
@@ -849,6 +921,7 @@ function schemaBuilder(
   function configure() {
     invalidate()
     const mode = action.value
+    title.textContent = action.selectedOptions[0]?.textContent ?? 'Schema changes'
     tableField.replaceChildren(mode === 'database' ? 'Database name' : 'Table', table)
     engineField.hidden = commentField.hidden = add.hidden = mode !== 'create'
     add.disabled = columns.size >= 100
@@ -880,7 +953,7 @@ function schemaBuilder(
   confirm.oninput = update
   form.onsubmit = (event) => {
     event.preventDefault()
-    if (!callbacks.valid() || pending) return
+    if (!valid() || !pane.isConnected) return
     invalidate()
     try {
       plan = read()
@@ -901,7 +974,7 @@ function schemaBuilder(
   }
 
   async function submit() {
-    if (!callbacks.valid() || pending || !plan || (plan.confirm && confirm.value !== plan.confirm)) return
+    if (!valid() || !pane.isConnected || !plan || (plan.confirm && confirm.value !== plan.confirm)) return
     const sql = plan.sql
     if (sql !== read().sql) {
       invalidate()
@@ -912,7 +985,7 @@ function schemaBuilder(
     status.setAttribute('aria-busy', 'true')
     status.textContent = 'Applying reviewed change…'
     try {
-      await callbacks.apply(sql)
+      await callbacks.apply(c, sql)
       if (!released) status.textContent = 'Schema change applied. Refresh metadata to check the new definition.'
     } catch (error) {
       if (released) return
@@ -928,12 +1001,19 @@ function schemaBuilder(
       update()
     }
   }
-  add.click()
+  if (databaseOnly) configure()
+  else add.click()
   return {
-    update,
+    element: pane,
+    setBusy(value) {
+      locked = value
+      if (locked && plan) invalidate()
+      else update()
+    },
     release() {
       released = true
       invalidate()
+      pane.replaceChildren()
     },
   }
 }
