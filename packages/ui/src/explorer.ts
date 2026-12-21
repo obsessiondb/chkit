@@ -27,7 +27,7 @@ interface Actions {
 }
 
 export function tableIcon(engine?: string) {
-  return engine === 'MaterializedView' ? GitFork : engine === 'View' ? Share2 : Table2
+  return engine === 'MaterializedView' ? GitFork : engine === 'Distributed' ? Share2 : Table2
 }
 
 export function setupExplorer(root: HTMLElement, actions: Actions) {
@@ -184,6 +184,9 @@ export function setupExplorer(root: HTMLElement, actions: Actions) {
     render,
     choose,
     select,
+    historyChanged() {
+      if (view === 'History') render()
+    },
     engine: (name: string) => tables.get(name),
     tables(names: Map<string, string>) {
       tables = names

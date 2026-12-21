@@ -183,6 +183,15 @@ async function checkTable() {
   await button('Edit table', details).click()
   assert.equal(await page.locator('#schema-table').inputValue(), 'fixture_table')
   await page.locator('#schema-column').fill('pending_column')
+  const beforeDiscard = posts
+  page.once('dialog', (dialog) => dialog.dismiss())
+  await button('Disconnect').click()
+  assert.equal(await page.locator('#schema-column').inputValue(), 'pending_column')
+  assert.equal(posts, beforeDiscard)
+  await table.click()
+  await button('Edit column label', details).click()
+  assert.equal(await page.locator('#schema-column').inputValue(), 'label')
+  await closeTab('Edit fixture_table.label')
   await table.click()
   await button('Edit table', details).click()
   assert.equal(await page.locator('#schema-column').inputValue(), 'pending_column')
@@ -522,6 +531,37 @@ async function checkGrid() {
   assert.equal(await details.locator('pre').textContent(), 'SELECT 42 AS dropped_connection')
   await button('Close', details).click()
   assert.equal(posts, dropped)
+}
+
+async function checkUnconfirmedCancellation() {
+  const sql = 'SELECT 9 AS simulated_delay'
+  const response = Promise.withResolvers()
+  let attempts = 0
+  const simulated = async (route) => {
+    const request = route.request()
+    if (request.postData() === sql) {
+      await response.promise
+      return route.fulfill({ json: { meta: [{ name: 'simulated_delay', type: 'UInt8' }], data: [[9]], rows: 1 } })
+    }
+    if (request.postData()?.startsWith('KILL QUERY WHERE ')) {
+      attempts++
+      return route.fulfill({ status: 403, body: 'Access denied' })
+    }
+    return route.fallback()
+  }
+  await page.route(`${fixture}/**`, simulated)
+  await run(sql)
+  await button('Cancel query').click()
+  await status(/Cancel not confirmed/)
+  await button('New query tab').click()
+  await selectedTab().press('Delete')
+  await status(/Cancel not confirmed/)
+  assert.equal(await button('Cancel query').getAttribute('aria-busy'), 'false')
+  assert.equal(await button('Cancel query').isDisabled(), true)
+  response.resolve()
+  await cell('9').waitFor()
+  assert.equal(attempts, 1)
+  await page.unroute(`${fixture}/**`, simulated)
 }
 
 async function checkCancellation() {
@@ -978,6 +1018,15 @@ async function checkMobile() {
   await button('Close', dialog).click()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   assert.equal(posts, before, 'Navigating mobile results and closing export must stay local')
+  const target = await button('Run').boundingBox()
+  await button('Explorer').click()
+  assert.equal(await page.locator('main').evaluate((main) => main.inert), true)
+  await page.mouse.click(target.x + target.width - 6, target.y + target.height / 2)
+  await page.locator('#sidebar').waitFor({ state: 'hidden' })
+  assert.equal(posts, before, 'The mobile drawer must block clicks on the covered Run button')
+  await button('Explorer').click()
+  await page.keyboard.press('Escape')
+  assert.equal(await button('Explorer').evaluate((toggle) => toggle === document.activeElement), true)
   await button('Explorer').click()
   await button('fixture_table', page.locator('#tables')).click()
   await button('label', page.locator('#table-details')).waitFor()
@@ -1062,6 +1111,7 @@ async function main() {
   await checkSlowCatalog()
   await checkMobile()
   if (!readOnly) {
+    await checkUnconfirmedCancellation()
     await checkCancellation()
     await checkSchema()
     await checkBinaryExport()

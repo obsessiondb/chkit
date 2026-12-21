@@ -61,14 +61,30 @@ export function setupChrome(signal: AbortSignal) {
   }
   const workspace = find(document, '#workspace')
   const toggle = find(document, '#toggle')
+  const main = find(workspace, 'main')
   const narrow = matchMedia('(max-width: 700px)')
   function collapse(value: boolean) {
+    main.inert = narrow.matches && !value
     workspace.classList.toggle('collapsed', value)
     toggle.setAttribute('aria-expanded', String(!value))
   }
   collapse(narrow.matches)
   narrow.addEventListener('change', () => collapse(narrow.matches), { signal })
-  toggle.onclick = () => collapse(!workspace.classList.contains('collapsed'))
+  toggle.onclick = () => {
+    collapse(!workspace.classList.contains('collapsed'))
+    if (main.inert) find(workspace, '#search').focus()
+  }
+  workspace.addEventListener(
+    'click',
+    (event) => {
+      // When main is inert, a click on the dimmed area targets the workspace.
+      if (main.inert && event.target === workspace) {
+        collapse(true)
+        toggle.focus()
+      }
+    },
+    { signal }
+  )
   const picker = find<HTMLDetailsElement>(document, '#database-picker')
   document.addEventListener(
     'click',
@@ -84,7 +100,10 @@ export function setupChrome(signal: AbortSignal) {
       if (picker.open) {
         picker.open = false
         find(picker, 'summary').focus()
-      } else if (narrow.matches && !document.querySelector('dialog[open]')) collapse(true)
+      } else if (main.inert && !document.querySelector('dialog[open]')) {
+        collapse(true)
+        toggle.focus()
+      }
     },
     { signal }
   )

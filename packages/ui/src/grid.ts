@@ -275,6 +275,7 @@ function createTable(result: Result, available: number, sort: (index: number) =>
     button.title = `${name} · ${type ?? ''} · Sort, or use Shift + ← / → to resize`
     button.setAttribute('aria-label', `Sort by ${name}`)
     button.textContent = name
+    if (numeric.test(type ?? '')) button.style.textAlign = 'right'
     button.appendChild(document.createElement('small')).textContent = type ?? ''
     button.onclick = () => sort(i)
 

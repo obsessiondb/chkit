@@ -41,11 +41,22 @@ The printed loopback URL always opens a blank connection form for manual entry. 
 
 Use a scoped account and HTTPS for remote endpoints. Local HTTP works on `127.0.0.1` and `localhost`. Keep credentials and parameters out of the endpoint URL. Credentials stay in page memory and SQL goes directly to ClickHouse. The endpoint must allow the printed origin, POST and OPTIONS, and the `X-ClickHouse-User` and `X-ClickHouse-Key` headers through CORS. Choose a fixed port if the endpoint allows a specific origin.
 
-**Switch database** lists up to 500 visible databases. Filter these names locally. **Retry** repeats only the database listing. If access to `system.databases` is restricted, disconnect and enter the database manually. Connecting reads `system.tables`. A successful switch clears results and monitoring state while keeping SQL drafts and session history. Review qualified names and the active target before executing a restored draft.
+Select the database name in the top bar to **Switch database**. The picker lists up to 500 visible databases. Filter these names locally. **Retry** repeats only the database listing. If access to `system.databases` is restricted, disconnect and enter the database manually. Connecting reads `system.tables`. Switching databases or disconnecting closes table and schema tabs and clears results and monitoring state. The Workbench asks before discarding edited schema drafts. SQL drafts and session history stay in this page until reload. Review qualified names and the active target before executing a restored draft.
+
+### Navigate the Workbench
+
+After connecting, choose **Open SQL Editor**, **Create Database** or **Create New Table**. The same choices return when the last tab closes. The header shows the connected user, host and database. Use **Explorer** to hide the sidebar or open it on a small screen.
+
+- Select **+** or double-click empty space in the tab strip to open a blank query.
+- Double-click a tab title or focus it and press F2 to rename it. Enter saves the title and Escape discards the edit.
+- With a tab focused, use Left, Right, Home or End to switch tabs. Browser Back and Forward revisit open tabs in this page without rerunning SQL.
+- Select a tab’s close button or press Delete with the tab focused. Closing the active tab selects the tab to its left when available. Closing a tab discards its unsaved work.
 
 ### Browse tables
 
-Search the first 500 table names in the active database. Select a table to inspect its engine, size, keys and first 500 columns. Select a column to insert its quoted name in the current draft. **Query table** opens a sample query in a new draft.
+Search the first 500 table names in the active database. Expand the arrow beside a table to see columns from the completion catalog. Select the table name to open its own tab with the engine, size, keys and first 500 columns. Selecting it again returns to the same tab and preserves its current view.
+
+Select a column to insert its quoted name into the last active query or a new draft. **Query** opens a sample query in a new draft. **Edit** opens a separate schema tab for the table.
 
 - **Preview** fetches 50 rows per page plus one to detect the next page. Apply a filter and choose a unique sort key for consistent paging. **Open SQL** opens the displayed query without running it.
 - **Definition** requests `SHOW CREATE TABLE`.
@@ -53,9 +64,9 @@ Search the first 500 table names in the active database. Select a table to inspe
 
 ### Edit, run and save SQL
 
-Keep up to ten query tabs open. Press Ctrl+Enter or ⌘+Enter to run the selection or the whole draft. Press Ctrl+Space to see completions. The editor uses up to 5,000 visible columns and shows their ClickHouse types. Long lines wrap on small screens. **Format** runs locally. **Settings** sets per-draft limits and query options. The server may reject settings for a restricted account.
+Keep up to ten query tabs open. Each tab has its own text, undo history, settings, results and grid filters. Press Ctrl+Enter or ⌘+Enter to run the selection or the whole draft. Press Ctrl+Space to see completions. The editor uses up to 5,000 visible columns and shows their ClickHouse types. Long lines wrap on small screens. **Format** runs locally. **Settings** sets per-draft limits and query options. The server may reject settings for a restricted account.
 
-**Validate** sends `EXPLAIN SYNTAX` for a SELECT or WITH statement. **Explain** requests the plan, actions and index details. Collapse plan branches, inspect the raw plan or return to previous results without another request. **Copy plan** copies the entire raw plan, including collapsed branches. **View SQL** shows the statement and custom settings behind the displayed output.
+**Validate** sends `EXPLAIN SYNTAX` for a SELECT or WITH statement. The first click on **Explain** requests the plan, actions and index details. Collapse plan branches, inspect the raw plan or switch between **Results** and **Explain** without another request. In **Explain**, the run shortcut requests a fresh plan. Select **Results** before running the SQL itself. **Copy plan** copies the entire raw plan, including collapsed branches. **View SQL** shows the statement and custom settings behind the displayed output.
 
 After an error, **View failed SQL** shows the submitted text and settings even if the draft has changed. **Query ID** identifies the execution in **Monitor**. Neither action runs SQL. If ClickHouse stops responding, check the query log before running the statement again. Leaving the page stops browser requests and polling. It does not confirm that ClickHouse stopped the query.
 
@@ -83,7 +94,7 @@ A binary export requires reviewing the target and SQL and choosing **Run again a
 
 ### Monitor and cancel
 
-Live progress reads `system.processes` for the active query ID and user. **Cancel query** requests server-side cancellation. If cancellation is unconfirmed or the request times out, check the execution before retrying. Query execution can continue after a network failure.
+Switch tabs while a query runs, or start a query in a different tab. **Logs** shows live progress from `system.processes` for that tab’s query ID and user. Select **Logs** after a run to fetch its execution summary. **Cancel** requests server-side cancellation for that tab alone. Wait for the run to finish before closing its tab, and for all runs to finish before switching databases, disconnecting, applying schema changes or changing replica scope. If cancellation is unconfirmed or the request times out, check the execution before retrying. Query execution can continue after a network failure.
 
 **Monitor** shows execution summaries for this page's last 30 runs from today's and yesterday's `system.query_log`, visible database totals, and the latest 100 migration journal entries. Logs may arrive late. Use **Refresh** to retry. Enter a custom journal table name if the project uses one.
 

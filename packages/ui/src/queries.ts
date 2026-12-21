@@ -109,11 +109,17 @@ export function setupQueries({
       const task = draft?.run
       if (!draft || !task || task.cancellation) return
       cancel.disabled = true
+      cancel.setAttribute('aria-busy', 'true')
       draft.message = { text: 'Requesting query cancellation…', error: false }
       report(draft.message.text)
       task.cancellation = monitor.cancel(task.connection, task.id).catch((error) => {
         task.warning = `Cancel not confirmed. ${String(error)}`
-        if (selected() === draft) report(task.warning, true)
+        if (draft.run !== task) return false
+        draft.message = { text: task.warning, error: true }
+        if (selected() === draft) {
+          cancel.setAttribute('aria-busy', 'false')
+          report(task.warning, true)
+        }
         return false
       })
     }
@@ -148,9 +154,10 @@ export function setupQueries({
       run.hidden = !!draft?.run
       cancel.hidden = !draft?.run
       cancel.disabled = !draft?.run || !!draft.run.cancellation
-      cancel.setAttribute('aria-busy', String(!!draft?.run?.cancellation))
+      cancel.setAttribute('aria-busy', String(!!draft?.run?.cancellation && !draft.run.warning))
       const mode = draft?.pane === 'Explain' ? 'Explain' : 'Run'
       find(run, 'span').textContent = editor.selection() ? `${mode} selection` : mode
+      run.setAttribute('aria-label', mode === 'Explain' ? 'Run explain' : 'Run')
       run.title = `${mode} SQL (Ctrl or ⌘ + Enter)`
       button('explain').disabled = blocked || (blank && !draft?.Explain)
       button('validate').disabled = blocked || blank

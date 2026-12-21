@@ -17,6 +17,10 @@ prefilled from that endpoint, `CLICKHOUSE_DB`, `CLICKHOUSE_USER` and
 Review the target and select **Connect**. Editing the target clears the
 password. Open the printed address for manual entry, or restart to prefill again.
 
+After connecting, select **Open SQL Editor** or choose a table in Explorer.
+Query, table and schema tabs keep their own work while switching. Run SQL
+in separate tabs and use **Cancel** in the tab that owns the query.
+
 The browser sends credentials and SQL directly to ClickHouse. Use a scoped
 account and HTTPS for remote endpoints. Allow the printed origin through
 CORS. Saved SQL is plain text in browser storage for this origin. Reuse the

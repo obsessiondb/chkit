@@ -938,7 +938,19 @@
   }
   .result-table {
     table-layout: fixed;
-    min-width: 0;
+    min-width: 100%;
+  }
+  /* Leave fitted columns at their measured widths and extend row rules across the pane. */
+  .result-table thead tr::after {
+    content: "";
+    display: table-cell;
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    background: var(--background);
+  }
+  .result-table tbody tr {
+    box-shadow: inset 0 -1px var(--border);
   }
   .result-table th {
     padding: 0;

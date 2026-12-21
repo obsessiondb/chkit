@@ -26,6 +26,19 @@ test('a malformed catalog cannot commit an invalid selection or create made-up c
   expect(columns.reason).toBe('InvalidResult')
 })
 
+test('the explorer keeps table engines and dotted table names distinct', async () => {
+  const rows: [string, string][] = [
+    ['events.daily', 'MaterializedView'],
+    ['events', 'Distributed'],
+  ]
+  const tables = await Effect.runPromise(
+    readTables(connection).pipe(
+      Effect.provideService(BrowserTransport, catalogResponse(['name', 'engine'], rows))
+    )
+  )
+  expect([...tables]).toEqual(rows)
+})
+
 test('completions preserve dotted names, ClickHouse types and server column order', async () => {
   const rows = [
     ['events.daily', 'a.b', 'Nullable(UInt64)'],

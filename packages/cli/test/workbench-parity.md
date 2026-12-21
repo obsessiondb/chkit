@@ -16,6 +16,7 @@ Use disposable ClickHouse data for writes, cancellation and query replay.
 | `launch.ts`, `server.ts` and `prefill.ts` | A one-time launch opens a prefilled tab when a ClickHouse endpoint is set in the environment. The printed address always opens a manual connection. |
 | `packages/ui/package.json` and `tsconfig.build.json` | TypeScript builds the server and bin. Bun bundles browser dependencies into one script. The package ships the script, HTML and CSS alongside the server. It has no runtime dependencies or CLI import. |
 | `packages/ui/src/workbench.ts` | Owns drafts, history, connection and the page's Effect scope. Closing the page interrupts active work, destroys CodeMirror and releases grid dialogs. SQL and credentials go straight to ClickHouse. |
+| `chrome.ts`, `explorer.ts`, `tabs.ts`, `queries.ts` | Theme and sidebar controls, expandable columns, page-local navigation, per-draft execution, logs and grid lifetimes. |
 | `databases.ts`, `plan.ts`, `problems.ts` | Effect UI owns database reads and retry, plan expansion and copying, and failure inspection. The picker query service captures credentials outside its model and cache keys. User SQL runs only on explicit actions. |
 | `client.ts`, `catalog.ts`, `monitor.ts` | Effect transport, schema checks, tagged errors, interruptible catalog refreshes, query progress and cancellation receipts. |
 | `editor.ts`, `grid.ts`, `library.ts`, `objects.ts`, `project.ts` | Typed adapters for CodeMirror and the DOM grid, manual browser storage, table inspection, schema review and local files. These controls still use imperative browser APIs. |
@@ -27,18 +28,18 @@ For the first public release, follow the package-owner setup in `AGENTS.md` befo
 
 ## Comparison with the old SQL workbench
 
-The comparison uses source at `obdb-platform@3962b40`. It does not assert runtime equivalence with a hosted deployment. The checks below describe the CHKit side.
+The comparison uses source and the Workbench screenshot in `changelogs/assets/live-chat-support/workbench-error-help.png` at `obdb-platform@3962b40`. The console’s light palette, shared dark tokens, and SQL colors come from `packages/ui/src/styles/globals.css:78–167` and `packages/ui-sql-editor/src/editor-theme.ts:9–42,150–172`. CHKit starts in light mode and offers an in-memory dark toggle. The local header omits the hosted account rail. The checks below describe the CHKit side.
 
 | Workflow | In CHKit UI | Difference and old source |
 |---|---|---|
-| Connection and restoration | Direct browser HTTP, environment prefill or manual entry, explicit Connect and local saves. Reload starts disconnected with a clean draft. | Intentional. The console uses a service proxy and automatically restores local tabs, selection and database per service. See `api/client.ts:18–33`, `state/store.ts:38–76` and `utils/storage.ts:116–154`. |
-| Tabs and navigation | Up to ten SQL drafts, one active run, separate dialogs for table and schema work. | No switching drafts during a run, URL-seeded SQL or navigation history for editor tabs. See `workbench-page.tsx:58–112`, `tabs/EditorTabs.tsx:131–155` and `state/tabs.ts:76–201`. |
-| Explorer and lineage | Search, local folders and tags, direct insert and startup dependencies, same-database links. | No shared colors and metadata, multi-table drag or multi-hop materialized-view graph. The old graph infers links from DDL. See `explorer/TreeView.tsx:124–208`, `workbench-metadata-service.ts:79–147` and `table-info-service.ts:246–373`. |
-| Editor and settings | CodeMirror, schema and type suggestions, local formatting, bounded per-draft options. | The old editor adds more FROM/JOIN context, comments and categorized functions. It searches server settings and suggests fixes. See `packages/ui-sql-editor/src/autocomplete.ts:308–352,425–458`, `sql/QueryEditor.tsx:56–80,332–352` and `settings-service.ts:15–25`. |
-| Validation and plans | Explicit validation, one explain request, collapsible nodes, raw output, copy and previous results. Failed SQL and settings stay inspectable. | No validation on typing or automatic fallback statement. Compare `packages/ui-sql-editor/src/CodeEditor.tsx:99–114`, `sql/QueryEditor.tsx:199–226` and `sql/ExplainResult.tsx:210–235,336–385`. |
+| Connection and restoration | Direct browser HTTP, environment prefill or manual entry, explicit Connect and local saves. Reload starts at the connection form with no open tabs. | Intentional. The console uses a service proxy and automatically restores local tabs, selection and database per service. See `api/client.ts:18–33`, `state/store.ts:38–76` and `utils/storage.ts:116–154`. |
+| Tabs and navigation | Query, table, edit, create table and create database tabs. Reselect to focus, rename inline, use browser history and close to the left or welcome screen. | Up to ten SQL drafts. History holds opaque IDs for open tabs only. No URL-seeded SQL or persisted state. Changing databases closes object tabs and clears output. See `workbench-page.tsx:58–112`, `tabs/EditorTabs.tsx:131–155` and `state/tabs.ts:76–201`. |
+| Explorer and lineage | Expand columns separately from selecting a table. Search, local folders and tags, direct insert and startup dependencies, same-database links. | No shared colors and metadata, multi-table drag or multi-hop materialized-view graph. The old graph infers links from DDL. See `explorer/TreeView.tsx:124–208`, `workbench-metadata-service.ts:79–147` and `table-info-service.ts:246–373`. |
+| Editor and settings | CodeMirror, schema and type suggestions, local formatting, bounded per-draft options. | The local settings dialog replaces the console’s inline settings panel. The old editor adds more FROM/JOIN context, comments and categorized functions. It searches server settings and suggests fixes. See `packages/ui-sql-editor/src/autocomplete.ts:308–352,425–458`, `sql/QueryEditor.tsx:56–80,332–352` and `settings-service.ts:15–25`. |
+| Validation and plans | Explicit validation, one explain request, collapsible nodes, raw output, copy and previous results. Failed SQL and settings stay inspectable. | No validation on typing, automatic fallback statement or execution on selecting Results. Compare `packages/ui-sql-editor/src/CodeEditor.tsx:99–114`, `sql/QueryEditor.tsx:199–226` and `sql/ExplainResult.tsx:210–235,336–385`. |
 | Grid and preview | One local filter on received rows, keyboard inspection, sort, resize and paged preview. | No full type-specific operator set or URL-backed combinations of preview filters. See `utils/column-filters.ts:16–81`, `sql/ResultTable.tsx:11–44` and `table-info/PreviewSubTab.tsx:216–254`. |
 | Limits and download | Requests 5,000 rows and 4 MiB with overflow errors. Caps HTTP responses at 8 MiB. Text downloads reuse received data. Binary formats require explicit reruns. | The old service requests 50,000 rows and 10,000,000 bytes with partial output by default. Its download API reruns SQL. No UI caller of `downloadQueryResult` was found at this revision. See `query-service.ts:46–56,170–211,437–488` and `api/query.ts:59–80`. |
-| Monitoring | Progress, cancellation, selected log fields for recent runs, opt-in replica reads and cluster cancellation. | The old UI requests logs after a run, shows broader event fields and links into hosted monitoring. See `sql/QueryEditor.tsx:299–311,505–555`, `sql/QueryLogs.tsx:18–90` and `query-service.ts:251–301,336–431`. |
+| Monitoring | Concurrent runs, per-tab live progress, cancellation and on-demand logs. Replica reads and cluster cancellation remain opt-in. Wait for a running tab to finish before closing it. | The old UI requests logs after a run, shows broader event fields and links into hosted monitoring. See `sql/QueryEditor.tsx:299–311,505–555`, `sql/QueryLogs.tsx:18–90` and `query-service.ts:251–301,336–431`. |
 | Schema review | One reviewed statement at a time, selected types and literal defaults. | No multi-edit ALTER batch or general default and partition expressions. See `table-editor/TableEditorTab.tsx:120–152` and `schema-service.ts:81–125,210–316`. |
 
 ## Running the checks
@@ -56,7 +57,7 @@ only to `127.0.0.1:18123`. Allow the origin `http://127.0.0.1:18765`, POST,
 OPTIONS and the `x-clickhouse-user`, `x-clickhouse-key` and `content-type`
 headers. The test starts the built Node CLI on that origin.
 
-Seed `default.fixture_table (label String)` with one row containing
+After startup, seed `default.fixture_table (label String)` with one row containing
 `synthetic sample`. Provide a disposable `workbench` user with password
 `fixture-password`, `readonly=2` and SELECT access to the fixture and
 system metadata in the default and system databases. Leave the default
@@ -76,6 +77,8 @@ that user's password is nonempty. The test creates a unique `chkit_ui_ddl_fixtur
 table. Dispose of the fixture after testing. Never use a shared database.
 
 ## Verification record
+
+- The redesigned Chromium flow covers the centered form, desktop and 390 px layouts, light and dark themes, welcome actions, inline rename, keyboard navigation, Back and Forward, repeated Explorer selection, retained preview filters, schema drafts and result filters. It runs two queries in separate tabs, permits only one exact initial-ID and user cancellation, checks the other result and verifies its log request. The environment smoke checks both launchers with a synthetic one-use credential.
 
 Checked items combine the Bun and Playwright coverage above with the focused
 Chromium checks for this branch. The disposable HTTP server used ClickHouse

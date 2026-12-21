@@ -43,6 +43,7 @@ export interface ExistingColumn {
 
 interface ObjectPane {
   element: HTMLElement
+  readonly dirty?: boolean
   release(): void
   setBusy(value: boolean): void
 }
@@ -849,9 +850,11 @@ function schemaBuilder(
   controls.append(tableField, engineField, commentField, renameField)
   const rows = element('div', '', 'stack')
   const columns = new Set<ReturnType<typeof columnInputs>>()
+  let dirty = false
   let sequence = 0
   const add = button('Add another column', () => {
     if (columns.size >= 100) return
+    if (sequence) dirty = true
     const index = sequence++
     const row = columnInputs(index, index === 0 ? edit : undefined, () => {
       columns.delete(row)
@@ -948,8 +951,10 @@ function schemaBuilder(
     })
   }
   action.onchange = engine.onchange = configure
-  form.oninput = invalidate
-  form.onchange = invalidate
+  form.oninput = form.onchange = () => {
+    dirty = true
+    invalidate()
+  }
   confirm.oninput = update
   form.onsubmit = (event) => {
     event.preventDefault()
@@ -986,6 +991,7 @@ function schemaBuilder(
     status.textContent = 'Applying reviewed change…'
     try {
       await callbacks.apply(c, sql)
+      dirty = false
       if (!released) status.textContent = 'Schema change applied. Refresh metadata to check the new definition.'
     } catch (error) {
       if (released) return
@@ -1005,6 +1011,9 @@ function schemaBuilder(
   else add.click()
   return {
     element: pane,
+    get dirty() {
+      return dirty
+    },
     setBusy(value) {
       locked = value
       if (locked && plan) invalidate()

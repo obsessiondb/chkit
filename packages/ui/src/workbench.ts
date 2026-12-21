@@ -112,7 +112,7 @@ const { editor, switcher, catalog, submit, tabs, queries } = await Effect.runPro
         if (statement.length > 65536) return
         historyEntries.unshift({ name: statement.slice(0, 120), folder: '', tags: [], sql: statement })
         historyEntries.length = Math.min(historyEntries.length, 30)
-        explorer.render()
+        explorer.historyChanged()
       },
       refresh: catalog.refresh,
     })
@@ -210,11 +210,13 @@ function openSql(sql: string, saved?: Entry) {
 
 function openObject(target: ObjectTarget) {
   if (!connection || locked()) return
-  const prior = tabs
-    .entries()
-    .find(
-      (tab) => tab.kind === target.kind && (!('name' in target) || ('name' in tab && tab.name === target.name))
-    )
+  const prior = tabs.entries().find((tab) => {
+    if (target.kind !== tab.kind) return false
+    if (target.kind === 'edit' && tab.kind === 'edit') {
+      return target.name === tab.name && target.column?.name === tab.column?.name
+    }
+    return target.kind !== 'table' || (tab.kind === 'table' && tab.name === target.name)
+  })
   hideDrawer()
   if (prior) {
     tabs.open(prior)
@@ -224,7 +226,7 @@ function openObject(target: ObjectTarget) {
     target.kind === 'table'
       ? target.name
       : target.kind === 'edit'
-      ? `Edit ${target.name}`
+      ? `Edit ${target.name}${target.column ? `.${target.column.name}` : ''}`
       : target.kind === 'createDatabase'
       ? 'Create Database'
       : `New Table (${connection.database})`
@@ -259,8 +261,14 @@ function resetDatabase() {
   editor.complete([])
 }
 
+function discardSchemaDrafts() {
+  const dirty = tabs.entries().some((tab) => tab.kind !== 'query' && tab.pane.dirty)
+  return !dirty || confirm('Changing the connection closes schema tabs. Discard unapplied changes?')
+}
+
 function disconnect() {
-  if (busy()) return
+  if (busy() || !discardSchemaDrafts()) return
+  hideDrawer()
   connection = undefined
   connectionForm.reset()
   resetDatabase()
@@ -282,7 +290,8 @@ connectionForm.onsubmit = (event) => {
 }
 
 async function connect(candidate: Connection) {
-  if (busy()) return
+  if (busy() || (connection && !discardSchemaDrafts())) return
+  hideDrawer()
   connecting = true
   switcher.reset()
   field('login-error').textContent = ''
