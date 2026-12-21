@@ -58,7 +58,7 @@ Search the first 500 table names in the active database. Expand the arrow beside
 
 Select a column to insert its quoted name into the last active query or a new draft. **Query** opens a sample query in a new draft. **Edit** opens a separate schema tab for the table.
 
-- **Preview** fetches 50 rows per page plus one to detect the next page. Apply a filter and choose a unique sort key for consistent paging. **Open SQL** opens the displayed query without running it.
+- **Preview** fetches 50 rows per page plus one to detect the next page. Hover over a column header or tab to its **Sort and filter** button. Choose **Asc** or **Desc** to sort, or set a condition and select **Apply** to filter. One filter and one sort can be active at a time, even on different columns. Choose a unique sort key for consistent paging. **Open SQL** opens the displayed query without running it.
 - **Definition** requests `SHOW CREATE TABLE`.
 - **Lineage** shows up to 500 direct insert and startup dependencies visible in `system.tables`. Select a related object in the current database to follow the dependency. Availability depends on server version and privileges.
 

@@ -1,6 +1,14 @@
 /// <reference lib="dom" />
 import { Effect } from 'effect'
 import {
+  ArrowDownAZ,
+  ArrowDownWideNarrow,
+  ArrowUpAZ,
+  ArrowUpNarrowWide,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardCopy,
   Clock,
   Code,
   Cog,
@@ -10,13 +18,18 @@ import {
   type IconNode,
   Layers,
   List,
+  ListFilter,
   LoaderCircle,
   Pencil,
+  Play,
   RotateCw,
+  SlidersHorizontal,
+  SquareArrowOutUpRight,
   Table2,
   Terminal,
   WandSparkles,
   Workflow,
+  X,
   createElement,
 } from 'lucide'
 import { type Connection, type Result, query, quoteIdentifier, request, valueText } from './client.js'
@@ -139,7 +152,7 @@ function literal(text: string) {
 }
 
 const pageSize = 50
-const operators = {
+const operators: Record<string, string> = {
   contains: 'contains',
   equals: 'equals',
   starts: 'starts with',
@@ -195,94 +208,190 @@ export function previewSql(c: Connection, table: string, options: PreviewOptions
   return `${sql}\nLIMIT ${probe ? pageSize + 1 : pageSize}${offset ? ` OFFSET ${offset}` : ''}`
 }
 
-function preview(c: Connection, name: string, panel: HTMLElement, openSql: (sql: string) => void) {
-  const filters = element('form', '', 'toolbar')
-  filters.autocomplete = 'off'
-  const column = select('preview-column', { '': 'All rows' })
+function previewButton(shape: IconNode, title: string, action: () => void) {
+  const control = iconButton(shape, '', action, title)
+  control.title = title
+  return control
+}
+
+// One menu for the whole grid. Opening another column only changes the draft,
+// and a sort on one column can be combined with a filter on another.
+function previewMenu(apply: (options: PreviewOptions) => void) {
+  const menu = element('div', '', 'preview-menu')
+  menu.popover = 'auto'
+  menu.setAttribute('role', 'dialog')
+  const order = element('div', '', 'preview-order')
+  const fields = element('form', '', 'preview-fields')
+  fields.autocomplete = 'off'
+  const heading = element('span', 'Filter')
+  heading.prepend(icon(ListFilter, 12))
+  const condition = element('div', '', 'preview-condition')
   const comparison = select('preview-operator', operators)
+  comparison.setAttribute('aria-label', 'Condition')
+  comparison.autofocus = true
+  condition.append(comparison, icon(ChevronDown))
   const value = input('preview-value')
-  const sort = select('preview-sort', { '': 'Unsorted' })
-  const direction = select('preview-direction', ['ASC', 'DESC'])
-  const run = element('button', 'Apply filters')
-  filters.append(
-    label('Filter', column),
-    label('Condition', comparison),
-    label('Value', value),
-    label('Order by', sort),
-    label('Direction', direction),
-    run
-  )
-  const data = element('div')
-  const code = element('pre')
-  const details = element('details')
-  details.append(element('summary', 'Preview SQL'), code)
-  const controls = element('div', '', 'toolbar')
-  const range = element('span', '', 'muted')
-  const unsaved = element('small', 'Apply filters to update the rows and SQL.', 'muted')
-  const previous = button('Previous', () => move(-pageSize))
-  const next = button('Next', () => move(pageSize))
-  const editor = button('Open SQL', () => openSql(code.textContent ?? ''))
-  controls.append(previous, next, range, editor, unsaved)
-  controls.hidden = details.hidden = true
-  const hint = element(
-    'small',
-    'Choose a unique sort key for consistent paging. Text comparisons use the displayed string.',
-    'muted'
-  )
-  panel.append(filters, hint, controls, data, details)
+  value.setAttribute('aria-label', 'Value')
+  const actions = element('div', '', 'preview-apply')
+  const submit = element('button', 'Apply', 'primary')
+  submit.setAttribute('aria-label', 'Apply filters')
+  fields.append(heading, condition, value, actions)
+  menu.append(order, fields)
 
-  let shown: PreviewOptions | undefined
-  let more = false
-  let busy = false
-  function sync() {
-    const changed = shown && JSON.stringify({ ...shown, offset: 0 }) !== JSON.stringify(options())
-    unsaved.hidden = !changed
-    column.disabled = sort.disabled = run.disabled = busy || !shown
-    comparison.disabled = column.disabled || !column.value
-    value.disabled = comparison.disabled || ['empty', 'present'].includes(comparison.value)
-    direction.disabled = sort.disabled || !sort.value
-    previous.disabled = busy || !!changed || !shown?.offset
-    next.disabled = busy || !!changed || !more
-    editor.disabled = busy || !!changed || !shown
+  function updateValue() {
+    value.disabled = value.hidden = ['empty', 'present'].includes(comparison.value)
+    const numeric = ['gt', 'lt'].includes(comparison.value)
+    value.placeholder = numeric ? 'Enter number…' : 'Enter text…'
+    value.required = numeric
+    if (numeric) value.pattern = '-?[0-9]+([.][0-9]+)?'
+    else value.removeAttribute('pattern')
   }
+  comparison.onchange = updateValue
 
-  filters.oninput = filters.onchange = sync
-  function options(): PreviewOptions {
-    return {
-      column: column.value,
-      comparison: comparison.value,
-      value: value.value,
-      sort: sort.value,
-      descending: direction.value === 'DESC',
-      offset: 0,
+  function configure(column: string, shown: PreviewOptions) {
+    menu.setAttribute('aria-label', `Sort and filter ${column}`)
+    const filtered = shown.column === column
+    comparison.value = filtered ? shown.comparison : 'contains'
+    value.value = filtered ? shown.value : ''
+    updateValue()
+    order.replaceChildren()
+    for (const descending of [false, true]) {
+      const active = shown.sort === column && shown.descending === descending
+      const sort = iconButton(descending ? ArrowDownAZ : ArrowUpAZ, descending ? 'Desc' : 'Asc', () => {
+        apply({ ...shown, sort: active ? '' : column, descending: !active && descending, offset: 0 })
+      })
+      sort.setAttribute('aria-pressed', String(active))
+      order.append(sort)
+    }
+    actions.replaceChildren(submit)
+    if (filtered) actions.prepend(iconButton(X, 'Reset filter', () => apply(clearFilter(shown))))
+    fields.onsubmit = (event) => {
+      event.preventDefault()
+      apply({
+        ...shown,
+        column,
+        comparison: comparison.value,
+        value: value.disabled ? '' : value.value,
+        offset: 0,
+      })
     }
   }
 
-  let pending = options()
+  let trigger: HTMLButtonElement | undefined
+  menu.onbeforetoggle = (event) => {
+    trigger?.setAttribute('aria-expanded', String(event.newState === 'open'))
+    if (event.newState === 'closed') trigger = undefined
+  }
+  function attach(header: HTMLTableCellElement, shown: PreviewOptions) {
+    const column = header.textContent
+    if (!column) return
+    const sorted = shown.sort === column
+    const shape = sorted ? (shown.descending ? ArrowDownWideNarrow : ArrowUpNarrowWide) : SlidersHorizontal
+    const control = previewButton(shape, `Sort and filter ${column}`, () => {
+      if (trigger !== control) menu.hidePopover()
+      trigger = control
+      configure(column, shown)
+    })
+    control.setAttribute('aria-haspopup', 'dialog')
+    control.setAttribute('aria-expanded', 'false')
+    control.popoverTargetElement = menu
+    if (sorted) header.setAttribute('aria-sort', shown.descending ? 'descending' : 'ascending')
+    header.classList.toggle('filtered', shown.column === column)
+    header.append(control)
+  }
+  return { menu, attach }
+}
+
+function clearFilter(shown: PreviewOptions): PreviewOptions {
+  return { ...shown, column: '', comparison: 'contains', value: '', offset: 0 }
+}
+
+function preview(c: Connection, name: string, panel: HTMLElement, openSql: (sql: string) => void) {
+  const data = element('div', '', 'preview-data')
+  const code = element('pre')
+  const details = element('details')
+  details.append(
+    element('summary', 'Preview SQL'),
+    code,
+    element('small', 'Choose a unique sort key for consistent paging. Text comparisons use the displayed string.')
+  )
+  const controls = element('div', '', 'toolbar preview-toolbar')
+  const filter = element('span', '', 'preview-chip')
+  const actions = element('div', '', 'preview-actions')
+  const range = element('small')
+  range.setAttribute('aria-live', 'polite')
+  const previous = previewButton(ChevronLeft, 'Previous', () => move(-pageSize))
+  const next = previewButton(ChevronRight, 'Next', () => move(pageSize))
+  const run = previewButton(RotateCw, 'Refresh preview', () => {
+    if (shown) apply(shown)
+  })
+  const feedback = element('output', '', 'muted')
+  const copy = previewButton(ClipboardCopy, 'Copy query', async () => {
+    try {
+      await navigator.clipboard.writeText(code.textContent ?? '')
+      feedback.textContent = 'Query copied'
+    } catch {
+      feedback.textContent = 'Could not copy. Select the query in Preview SQL.'
+    }
+  })
+  const editor = previewButton(SquareArrowOutUpRight, 'Open SQL', () => openSql(code.textContent ?? ''))
+  actions.append(range, previous, next, run, copy, editor)
+  controls.append(filter, feedback, actions)
+  controls.hidden = details.hidden = true
+  const { menu, attach } = previewMenu(apply)
+  menu.oninput = () => {
+    editor.disabled = copy.disabled = true
+  }
+  menu.addEventListener('beforetoggle', (event) => {
+    if (event.newState === 'closed') editor.disabled = copy.disabled = false
+  })
+  panel.append(controls, data, details, menu)
+
+  let shown: PreviewOptions | undefined
+  let pending: PreviewOptions = {
+    column: '',
+    comparison: 'contains',
+    value: '',
+    sort: '',
+    descending: false,
+    offset: 0,
+  }
+  let more = false
+  let busy = false
   let refresh: () => void = () => {}
-  function move(delta: number) {
-    if (!shown || busy) return
-    pending = { ...shown, offset: shown.offset + delta }
-    refresh()
-  }
-  filters.onsubmit = (event) => {
-    event.preventDefault()
+  function apply(options: PreviewOptions) {
     if (busy) return
-    pending = options()
+    menu.hidePopover()
+    pending = options
     refresh()
   }
-  function updateColumns(control: HTMLSelectElement, result: Result) {
-    const selected = control.value
-    control.options.length = 1
-    for (const col of result.meta) control.add(new Option(col.name, col.name))
-    control.value = selected
-    if (control.selectedIndex === -1) control.selectedIndex = 0
+  function move(delta: number) {
+    if (shown) apply({ ...shown, offset: shown.offset + delta })
+  }
+
+  function showFilter(options: PreviewOptions) {
+    const { column, comparison, value } = options
+    filter.hidden = !column
+    filter.replaceChildren()
+    run.title = column ? 'Run with filters' : 'Refresh preview'
+    run.setAttribute('aria-label', run.title)
+    run.className = column ? 'primary' : 'quiet'
+    run.replaceChildren(icon(column ? Play : RotateCw, 14))
+    if (!column) return
+    const text = `${column} ${operators[comparison]} ${value}`.trimEnd()
+    const label = element('span', text)
+    label.title = text
+    filter.append(label, previewButton(X, 'Reset filter', () => apply(clearFilter(options))))
   }
 
   return async (signal: AbortSignal, retry: () => void) => {
     refresh = retry
     busy = true
-    sync()
+    feedback.textContent = ''
+    const focused = document.activeElement
+    const header = data.contains(focused) ? focused?.closest('th') : null
+    const action = controls.contains(focused) && focused instanceof HTMLButtonElement ? focused : null
+    controls.inert = data.inert = true
     try {
       const result = await Effect.runPromise(query(c, previewSql(c, name, pending, true)), { signal })
       if (signal.aborted) return
@@ -294,23 +403,29 @@ function preview(c: Connection, name: string, panel: HTMLElement, openSql: (sql:
       controls.hidden = details.hidden = false
       range.textContent = rows.length ? `Rows ${shown.offset + 1}–${shown.offset + rows.length}` : '0 rows'
       code.textContent = previewSql(c, name, shown)
-      updateColumns(column, result)
-      updateColumns(sort, result)
-      data.replaceChildren(
-        grid(
-          'preview-grid',
-          result.meta.map((col) => col.name),
-          rows.map((row) =>
-            row.map((cell) => (cell == null ? element('span', 'NULL', 'muted') : valueText(cell)))
-          )
+      showFilter(shown)
+      const table = grid(
+        'preview-grid',
+        result.meta.map((col) => col.name),
+        rows.map((row) =>
+          row.map((cell) => (cell == null ? element('span', 'NULL', 'muted') : valueText(cell)))
         )
       )
+      for (const cell of table.querySelectorAll('th')) attach(cell, shown)
+      const left = data.firstElementChild?.scrollLeft ?? 0
+      data.replaceChildren(table)
+      table.scrollLeft = left
       if (!rows.length)
         data.append(element('p', shown.column ? 'No matching rows.' : 'No preview data.', 'muted'))
     } finally {
       if (!signal.aborted) {
-        busy = false
-        sync()
+        busy = controls.inert = data.inert = false
+        previous.disabled = !shown?.offset
+        next.disabled = !more
+        if (document.activeElement === document.body && panel.isConnected) {
+          if (header) data.querySelectorAll<HTMLButtonElement>('th button')[header.cellIndex]?.focus()
+          if (action) (action.isConnected && !action.disabled ? action : run).focus()
+        }
       }
     }
   }
@@ -497,7 +612,7 @@ function tablePane(detail: HTMLElement, c: Connection, name: string, actions: Ob
   }
 
   // Keep the preview filters, paging and SQL together when looking at another sub-tab.
-  const previewPanel = element('div', '', 'stack')
+  const previewPanel = element('div', '', 'preview-panel')
   const loaders = {
     Summary: summary,
     Preview: preview(c, name, previewPanel, open),

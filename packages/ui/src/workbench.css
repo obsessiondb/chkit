@@ -1152,6 +1152,195 @@
   .object-content .stack > button, .object-content > button {
     justify-self: start;
   }
+  /* Table Preview keeps its controls next to the grid, even when it scrolls sideways. */
+  .object-content:has(> .preview-panel) {
+    padding: 8px 0;
+  }
+  .preview-toolbar, .preview-panel details {
+    padding: 0 16px;
+  }
+  .preview-toolbar {
+    margin-bottom: 8px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .preview-actions, .preview-chip, .preview-order, .preview-apply, .preview-fields > span {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .preview-actions {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .preview-actions button, .preview-chip button, #preview-grid th button {
+    width: 28px;
+    min-height: 28px;
+    padding: 0;
+  }
+  .preview-panel button svg {
+    width: 14px;
+    height: 14px;
+  }
+  .preview-chip {
+    gap: 4px;
+    max-width: 100%;
+    padding: 0 2px 0 9px;
+    background: var(--muted);
+    border-radius: 999px;
+  }
+  .preview-chip span {
+    max-width: 192px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .preview-chip button {
+    flex: none;
+    width: 24px;
+    min-height: 24px;
+    border-radius: 50%;
+  }
+  .preview-chip button:hover {
+    background: var(--input);
+  }
+  .preview-chip button svg, .preview-apply button svg {
+    width: 12px;
+    height: 12px;
+  }
+  .preview-data {
+    border-top: 1px solid var(--border);
+  }
+  .preview-data > p {
+    text-align: center;
+    padding: 36px 12px;
+  }
+  #preview-grid {
+    min-width: 100%;
+  }
+  #preview-grid th {
+    padding: 8px 16px;
+  }
+  #preview-grid td {
+    padding-inline: 16px;
+  }
+  #preview-grid th button {
+    width: 24px;
+    min-height: 24px;
+    margin-left: 4px;
+    vertical-align: middle;
+  }
+  #preview-grid th.filtered::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 4px;
+    vertical-align: middle;
+    background: var(--primary);
+    border-radius: 50%;
+  }
+  #preview-grid th:is([aria-sort], .filtered) button {
+    color: var(--foreground);
+  }
+  @media (hover: hover) and (min-width: 701px) {
+    #preview-grid th:not(:hover, :focus-within, .filtered, [aria-sort]) button[aria-expanded="false"] {
+      opacity: 0;
+    }
+  }
+  .preview-menu {
+    width: min(224px, 100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    padding: 0;
+    background: var(--card);
+    color: var(--foreground);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 4px 8px -1px #0002, 0 2px 4px -2px #0002;
+  }
+  @supports (position-area: bottom span-right) {
+    .preview-menu {
+      position-area: bottom;
+      justify-self: anchor-center;
+      position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+      inset: auto;
+      margin: 4px 8px;
+    }
+    @media (min-width: 480px) {
+      .preview-menu {
+        position-area: bottom span-right;
+        justify-self: auto;
+        margin-inline: 0;
+      }
+    }
+  }
+  .preview-order {
+    gap: 4px;
+    padding: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .preview-order button {
+    flex: 1;
+    color: inherit;
+    font-weight: 400;
+  }
+  .preview-order svg {
+    color: var(--dim);
+  }
+  .preview-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 12px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .preview-fields > span {
+    color: var(--dim);
+    font-weight: 500;
+    gap: 6px;
+  }
+  .preview-condition {
+    position: relative;
+  }
+  .preview-condition svg {
+    position: absolute;
+    top: 8px;
+    right: 12px;
+    color: var(--dim);
+    opacity: 0.6;
+    pointer-events: none;
+  }
+  .preview-fields :is(input, select) {
+    width: 100%;
+    min-height: 32px;
+    padding-block: 4px;
+    background: transparent;
+    font: 400 14px/20px ui-sans-serif, system-ui, sans-serif;
+  }
+  .preview-fields select {
+    appearance: none;
+    padding-right: 36px;
+  }
+  .dark .preview-fields :is(input, select) {
+    background: color-mix(in oklab, var(--input) 30%, transparent);
+  }
+  .dark .preview-fields select:hover {
+    background: color-mix(in oklab, var(--input) 50%, transparent);
+  }
+  .preview-apply {
+    padding-top: 4px;
+  }
+  .preview-apply button {
+    min-height: 28px;
+  }
+  .preview-apply button.quiet {
+    padding: 0;
+  }
+  .preview-apply .primary {
+    margin-left: auto;
+  }
   .object-metrics, .object-properties {
     display: grid;
     gap: 16px;
