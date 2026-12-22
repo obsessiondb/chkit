@@ -328,10 +328,21 @@ def _add_type_change_order(
     if all(satisfied(edge) for edge in edges):
         return
     lengths = [len(before) for before in prerequisites]
-    # The base order satisfies these, so they close no cycle. Sorted, like the
-    # edges below, so the hash seed doesn't change the prerequisite lists.
+    # A kept-read is safe to run after the type change when the base order
+    # closes no cycle at the change. When it does (#927), the kept MODIFY
+    # runs its old DEFAULT against the new type and fails; move it before
+    # the change in that table. Sorted, like the edges below, so the hash
+    # seed doesn't change the prerequisite lists.
+    base_cycling = _cycle_closing_tables(base, statements, ids, cycle_graphs)
     for one, other in sorted(kept):
-        first, second = (one, other) if position[one] < position[other] else (other, one)
+        type_change_table = _object_table(ids[other])
+        flip = type_change_table in base_cycling and _object_table(ids[one]) == type_change_table
+        if flip:
+            first, second = one, other
+        elif position[one] < position[other]:
+            first, second = one, other
+        else:
+            first, second = other, one
         if first != second:
             prerequisites[second].append(first)
 
@@ -343,7 +354,6 @@ def _add_type_change_order(
         chains.extend(zip(changed[1:], changed, strict=False))
     _add_acyclic(prerequisites, chains, sort_all())
     order = sort_all()
-    # ALTER's check for cyclic defaults also reads lambda parameters (#799).
     cycling = _cycle_closing_tables(order, statements, ids, cycle_graphs)
     if cycling:
         _revert_cycling_tables(prerequisites, lengths, ids, cycling)

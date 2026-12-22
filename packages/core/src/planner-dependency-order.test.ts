@@ -1391,6 +1391,40 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
+  // A MODIFY whose old and new DEFAULT both read the type-changed column `a`
+  // must run before `a` when the base order would close a temporary default
+  // cycle in the table (here `a` -> `b` -> `c` -> `a`): otherwise the old
+  // DEFAULT would still read the new type when MODIFY `a` runs (#927).
+  test('runs a kept-reads MODIFY before the type change when the base order closes a cycle (#927)', () => {
+    expect(
+      sqls(
+        [
+          t([
+            { name: 'a', type: 'String' },
+            { name: 'b', type: 'UInt64', default: { expression: 'c' } },
+            { name: 'c', type: 'UInt64', default: { expression: 'length(a)' } },
+            { name: 'x', type: 'UInt64', default: { expression: 'length(a)' } },
+          ]),
+        ],
+        [
+          t([
+            { name: 'a', type: 'UInt64', default: { expression: 'b' } },
+            { name: 'b', type: 'UInt64', default: { expression: 'z' } },
+            { name: 'c', type: 'UInt64', default: { expression: 'id' } },
+            { name: 'x', type: 'UInt64', default: { expression: 'length(toString(a))' } },
+            { name: 'z', type: 'UInt64' },
+          ]),
+        ]
+      )
+    ).toEqual([
+      'ALTER TABLE app.t MODIFY COLUMN `c` UInt64 DEFAULT id;',
+      'ALTER TABLE app.t MODIFY COLUMN `x` UInt64 DEFAULT length(toString(a));',
+      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT b;',
+      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64;',
+      'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT z;',
+    ])
+  })
+
   // `b` would wait for `a`, `z` for `b`, and `a` already waits for `z`: the
   // edge the sort already satisfies goes in, the other is left out.
   test('keeps the sorted order when two type-change edges conflict', () => {

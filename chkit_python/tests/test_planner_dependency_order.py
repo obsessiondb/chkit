@@ -2590,6 +2590,34 @@ def test_a_statement_whose_old_and_new_default_both_read_the_column_keeps_its_si
     ]
 
 
+# A MODIFY whose old and new DEFAULT both read the type-changed column `a`
+# must run before `a` when the base order would close a temporary default
+# cycle in the table (here `a` -> `b` -> `c` -> `a`): otherwise the old
+# DEFAULT would still read the new type when MODIFY `a` runs (#927).
+def test_runs_a_kept_reads_modify_before_the_type_change_when_the_base_order_closes_a_cycle() -> None:
+    assert _sqls(
+        [_t([
+            {"name": "a", "type": "String"},
+            {"name": "b", "type": "UInt64", "default": _expr("c")},
+            {"name": "c", "type": "UInt64", "default": _expr("length(a)")},
+            {"name": "x", "type": "UInt64", "default": _expr("length(a)")},
+        ])],
+        [_t([
+            {"name": "a", "type": "UInt64", "default": _expr("b")},
+            {"name": "b", "type": "UInt64", "default": _expr("z")},
+            {"name": "c", "type": "UInt64", "default": _expr("id")},
+            {"name": "x", "type": "UInt64", "default": _expr("length(toString(a))")},
+            {"name": "z", "type": "UInt64"},
+        ])],
+    ) == [
+        "ALTER TABLE app.t MODIFY COLUMN `c` UInt64 DEFAULT id;",
+        "ALTER TABLE app.t MODIFY COLUMN `x` UInt64 DEFAULT length(toString(a));",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT b;",
+        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64;",
+        "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT z;",
+    ]
+
+
 # `b` would wait for `a`, `z` for `b`, and `a` already waits for `z`: the
 # edge the sort already satisfies goes in, the other is left out.
 def test_keeps_the_sorted_order_when_two_type_change_edges_conflict() -> None:

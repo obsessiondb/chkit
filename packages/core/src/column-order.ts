@@ -220,9 +220,21 @@ function addTypeChangeOrder(
   const satisfied = (edge: [number, number]) => at(edge[1]) < at(edge[0])
   if (edges.every(satisfied)) return
   const lengths = prerequisites.map((before) => before.length)
-  // The base order satisfies these, so they close no cycle.
+  // ALTER's cyclic-default check also reads lambda parameters (#799).
+  const cycles = { reads: graphs.cycleReads, oldReads: graphs.oldCycleReads }
+  // A kept-read is safe to run after the type change when the base order
+  // closes no cycle at the change. When it does (#927), the kept MODIFY
+  // runs its old DEFAULT against the new type and fails; move it before
+  // the change in that table.
+  const baseCycling = cycleClosingTables(base, statements, ids, cycles)
   for (const [one, other] of kept) {
-    const [first, second] = at(one) < at(other) ? [one, other] : [other, one]
+    const typeChangeTable = objectTable(ids[other] ?? '')
+    const flip = baseCycling.has(typeChangeTable) && objectTable(ids[one] ?? '') === typeChangeTable
+    const [first, second] = flip
+      ? [one, other]
+      : at(one) < at(other)
+        ? [one, other]
+        : [other, one]
     if (first !== second) prerequisites[second]?.push(first)
   }
   // Waits on `target` through prerequisites, searched without recursion.
@@ -264,8 +276,6 @@ function addTypeChangeOrder(
     for (let i = 1; i < changed.length; i += 1) add([changed[i] ?? 0, changed[i - 1] ?? 0])
   }
   let order = sortAll()
-  // ALTER's check for cyclic defaults also reads lambda parameters (#799).
-  const cycles = { reads: graphs.cycleReads, oldReads: graphs.oldCycleReads }
   const cycling = cycleClosingTables(order, statements, ids, cycles)
   if (cycling.size > 0) {
     revertCyclingTables(prerequisites, lengths, ids, cycling)
