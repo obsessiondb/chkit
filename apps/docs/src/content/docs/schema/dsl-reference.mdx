@@ -262,6 +262,8 @@ export const daily = table({
 To infer columns, replace the array with `columns: 'infer'`. For new or edited queries, `generate`
 (including `--dryrun`) runs `DESCRIBE SELECT` against the configured ClickHouse connection.
 The source must already exist. Generation records concrete names and types in the snapshot and CREATE statement.
+Inferred loads select those names in order so a pending view reorder cannot swap values.
+Apply changes to source views and source columns before generating an inferred load against the new shape.
 Later runs reuse those columns offline across renames, formatting changes and SQL comments.
 `snapshot rebuild` describes the query again.
 Review the initial load with `chkit generate --dryrun --json`.

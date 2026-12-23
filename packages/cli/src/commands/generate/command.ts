@@ -228,8 +228,16 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     }).plan
   }
 
+  const scopedDefinitions = resolvedScope.enabled
+    ? buildScopedSnapshotDefinitions({
+        previousDefinitions,
+        nextDefinitions: definitions,
+        matchedTables: new Set(resolvedScope.matchedTables),
+        renameMappings: activeTableMappings,
+      })
+    : definitions
   try {
-    assertInitialLoadsSafe(plan.operations, remappedPreviousDefinitions, definitions, config.clickhouse?.cluster)
+    assertInitialLoadsSafe(plan.operations, remappedPreviousDefinitions, scopedDefinitions, config.clickhouse?.cluster)
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
@@ -286,14 +294,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     return 0
   }
 
-  const scopedDefinitions = resolvedScope.enabled
-    ? buildScopedSnapshotDefinitions({
-        previousDefinitions,
-        nextDefinitions: definitions,
-        matchedTables: new Set(resolvedScope.matchedTables),
-        renameMappings: activeTableMappings,
-      })
-    : definitions
   // A keep-mode cutover leaves the old table as <table>_previous: record it so
   // drift, check and the next generate treat it as managed.
   const artifactDefinitions = [

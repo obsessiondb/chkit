@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { planDiff, sql, table, toCreateSQL, view } from './index.js'
+import { assertInitialLoadsSafe, planDiff, sql, table, toCreateSQL, view } from './index.js'
 
 const base = { database: 'app', name: 'daily', engine: 'MergeTree', orderBy: ['id'] }
 const columns = [{ name: 'id', type: 'UInt64' }]
@@ -50,4 +50,21 @@ test('initial loads reject destructive source ALTERs and allow an updated view',
   expect(() => planDiff([source, via], [edited, indirect])).toThrow()
   const plan = planDiff([source, via], [source, edited, indirect])
   expect(plan.operations.slice(-2).map((op) => op.type)).toEqual(['create_view', 'create_table'])
+})
+
+test('inference requires stable upstream columns and views, including CREATE without DROP', () => {
+  const source = table({ ...base, columns })
+  const extended = { ...source, columns: [...columns, { name: 'amount', type: 'UInt64' }] }
+  const orders = view({ database: 'app', name: 'orders', as: 'SELECT id, amount FROM app.daily' })
+  const reordered = { ...orders, as: 'SELECT amount, id FROM app.daily' }
+  const archive = { ...extended, name: 'archive', inferredColumns: true as const, as: 'SELECT * FROM app.orders' }
+  expect(() => planDiff([source, orders], [extended, orders, archive])).toThrow()
+  const previous = [extended, orders]
+  const next = [extended, reordered, archive]
+  expect(() => planDiff(previous, next)).toThrow()
+  const operations = planDiff(previous, next, { deferInitialLoadValidation: true }).operations
+  const replace = operations.filter((op) => op.type !== 'drop_view')
+  expect(() => assertInitialLoadsSafe(replace, previous, next)).toThrow()
+  expect(toCreateSQL(archive)).toContain('SELECT `id`, `amount` FROM (\nSELECT * FROM app.orders\n)')
+  expect(toCreateSQL({ ...archive, inferredColumns: undefined })).toEndWith('AS\nSELECT * FROM app.orders;')
 })

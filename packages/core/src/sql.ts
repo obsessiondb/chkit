@@ -160,7 +160,13 @@ function renderTableSQL(def: TableDefinition): string {
     )
   }
   if (def.comment) clauses.push(`COMMENT ${commentLiteral(def.comment)}`)
-  if (def.as) clauses.push(`AS\n${def.as}`)
+  if (def.as) {
+    // Pending migrations may reorder SELECT * between DESCRIBE and execution.
+    const select = def.inferredColumns
+      ? `SELECT ${def.columns.map((column) => quoteIdentifier(column.name)).join(', ')} FROM (\n${def.as}\n)`
+      : def.as
+    clauses.push(`AS\n${select}`)
+  }
 
   return `CREATE TABLE IF NOT EXISTS ${renderQualifiedName(def.database, def.name)}\n(\n  ${body}\n) ENGINE = ${def.engine}\n${clauses.join('\n')};`
 }
