@@ -2,7 +2,7 @@ import process from 'node:process'
 
 import { loadSchemaDefinitions as loadSchemaDefinitionsFromCore } from '@chkit/core/schema-loader'
 import { configuredIndexGranularity, type CanonicalizeOptions, type ParsedFlags, type ResolvedChxConfig, type SchemaDefinition } from '@chkit/core'
-import type { PluginContext, PluginRuntime } from '../plugins.js'
+import type { PluginContext, PluginRuntime, TableScope } from '../plugins.js'
 import { debug } from './debug.js'
 import { resolveTableScope, tableKeysFromDefinitions } from './table-scope.js'
 
@@ -13,6 +13,7 @@ export interface LoadSchemaDefinitionsWithHooksInput {
   flags: ParsedFlags
   jsonMode: boolean
   tableSelector?: string
+  resolveScope?: (loaded: SchemaDefinition[]) => TableScope
   pinned?: SchemaDefinition[]
 }
 
@@ -39,13 +40,23 @@ export async function loadSchemaDefinitionsWithHooks(
     indexGranularity: configuredIndexGranularity(input.config),
     pinned: input.pinned,
   })
-  const scope = resolveTableScope(input.tableSelector, tableKeysFromDefinitions(loaded))
+  const scope = input.resolveScope?.(loaded) ?? resolveTableScope(input.tableSelector, tableKeysFromDefinitions(loaded))
+  const retained: SchemaDefinition[] = []
   const definitions = loaded.flatMap((def): SchemaDefinition[] => {
-    if (!scope.enabled || def.kind !== 'table' || !def.inferredColumns
+    if (!scope.enabled || def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0
       || scope.matchedTables.includes(`${def.database}.${def.name}`)) return [def]
     const previous = input.pinned?.find((entry) => entry.kind === 'table' && entry.database === def.database && entry.name === def.name)
-    if (!previous || previous.kind !== 'table') return []
-    return [structuredClone({ ...previous, columns: previous.inferredColumns ?? previous.columns })]
+    // Keep the pre-hook definition. Only borrow the raw columns for a query edited outside this scope.
+    if (previous?.kind !== 'table') return []
+    const raw = previous.inferredColumns
+    if (!raw) {
+      // A previously explicit table has only post-hook columns. Keep it out of the hooks.
+      retained.push(structuredClone(previous))
+      return []
+    }
+    def.inferredColumns = structuredClone(raw)
+    def.columns = structuredClone(raw)
+    return [def]
   })
   for (const def of definitions) {
     if (def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0) continue
@@ -64,7 +75,7 @@ export async function loadSchemaDefinitionsWithHooks(
       throw new Error(`${name}: cannot infer columns with DESCRIBE. ${advice} ${error instanceof Error ? error.message : error}`, { cause: error })
     }
   }
-  return deps.pluginRuntime.runOnSchemaLoaded({
+  const rewritten = await deps.pluginRuntime.runOnSchemaLoaded({
     command: input.command,
     config: input.config,
     tableScope: scope,
@@ -72,6 +83,7 @@ export async function loadSchemaDefinitionsWithHooks(
     jsonMode: input.jsonMode,
     definitions,
   })
+  return [...rewritten, ...retained]
 }
 
 export async function loadSchemaDefinitions(

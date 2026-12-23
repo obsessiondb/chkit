@@ -46,7 +46,7 @@ export async function generateMigrationArtifacts(
   const content = [
     ...header,
     '',
-    "import { assertViewReplacementSafe, extractExecutableStatementsWithComments } from '@chkit/core'",
+    "import { assertInitialLoadTargetAbsent, assertViewReplacementSafe, extractExecutableStatementsWithComments } from '@chkit/core'",
     '',
     'export interface MigrationEntry {',
     '  name: string',
@@ -107,10 +107,13 @@ export async function runMigrations(
       continue
     }
 
-    const statements = extractExecutableStatementsWithComments(migration.sql)
-    for (const { sql, commentBlocks } of statements) {
-      const manual = !commentBlocks.some(block => block.some(line => line.startsWith('-- operation:')))
-      await assertViewReplacementSafe(executor, sql, { manual })
+    // A missing journal row cannot distinguish a first run from a partial file.
+    for (const { sql, commentBlocks } of extractExecutableStatementsWithComments(migration.sql)) {
+      const marker = commentBlocks.flat().reverse().find(line => line.startsWith('-- operation:'))
+      if (marker?.startsWith('-- operation: create_table key=')) {
+        await assertInitialLoadTargetAbsent(sql, query => executor.query(query))
+      }
+      await assertViewReplacementSafe(executor, sql, { manual: !marker })
       await executor.command(sql)
     }
 

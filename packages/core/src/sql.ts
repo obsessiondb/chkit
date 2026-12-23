@@ -134,10 +134,24 @@ function splitLoadSettings(sql: string): [string, string] {
   for (const [i, token] of tokens.entries()) {
     if (token.text === '(') depth++
     if (token.text === ')') depth--
-    const name = tokens[i + 1]
-    if (depth === 0 && /^settings$/i.test(token.text) && name && identifierName(name) && tokens[i + 2]?.text === '=') {
-      start = token.start
+    if (depth !== 0) continue
+    // Settings before a set operator belong to that branch.
+    if (/^(union|except|intersect)$/i.test(token.text)) start = sql.length
+    if (!/^settings$/i.test(token.text)) continue
+    // A clause follows a complete expression. SELECT ALL starts one, BY ALL ends one.
+    const prev = tokens[i - 1]
+    const before = tokens[i - 2]?.text ?? ''
+    if (!prev || /^(select|distinct|with|from|join|as|by|where|and|or)$/i.test(prev.text)) continue
+    if (/^all$/i.test(prev.text) && /^select$/i.test(before)) continue
+    const wildcard = prev.text === '*' && /^(select|all|distinct|by|,|\.)$/i.test(before)
+    if (prev.kind === 'punctuation' && prev.text !== ')' && prev.text !== ']' && !wildcard) continue
+    let j = i + 1
+    let name = tokens[j]
+    while (name && identifierName(name) && tokens[j + 1]?.text === ',') {
+      j += 2
+      name = tokens[j]
     }
+    if (name && identifierName(name) && (j + 1 === tokens.length || tokens[j + 1]?.text === '=')) start = token.start
   }
   return [sql.slice(0, start).trimEnd(), sql.slice(start)]
 }
