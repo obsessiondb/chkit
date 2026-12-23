@@ -339,3 +339,33 @@ test('possible readers never jump ahead of a load and grouped years leave unrela
   expect(() => planDiff([source], [source, users, { ...copy, inferredColumns: columns }])).not.toThrow()
   expect(() => planDiff([source], [copy])).toThrow()
 })
+
+test('quoted engines and functions keep their load dependencies while strings stay literals', () => {
+  const source = table({ ...base, name: 'events_2023', columns })
+  const archive = { ...source, name: 'archive' }
+  for (const quote of ['"', '`']) {
+    const id = (name: string) => quote + name + quote
+    for (const engine of [
+      `${id('Merge')}('app', '^events_')`,
+      `${id('Buffer')}(app, events_2023, 1, 10, 100, 1, 100, 1, 100)`,
+      `${id('Distributed')}('cluster', 'app', 'events_2023')`,
+    ]) {
+      const via = table({ database: 'app', name: 'via', engine, columns })
+      const copy = { ...archive, as: 'SELECT id FROM app.via' }
+      expect(() => planDiff([source, via], [via, copy]), engine).toThrow()
+      expect(() => planDiff([source, via], [source, via, copy]), engine).not.toThrow()
+    }
+    for (const as of [
+      `SELECT id FROM ${id('merge')}('app', '^events_[0-9]{4}$')`,
+      `SELECT id FROM ${id('cluster')}('c', 'app', 'events_2023')`,
+      `SELECT id FROM ${id('remote')}('host', 'app', 'events_2023')`,
+      `SELECT 7 AS id WHERE ${id('in')}(7, ${id('events_2023')})`,
+      `SELECT ${id('joinGet')}('app.events_2023', 'id', 7) AS id`,
+    ]) {
+      expect(() => planDiff([source], [{ ...archive, as }]), as).toThrow()
+      expect(() => planDiff([source], [source, { ...archive, as }]), as).not.toThrow()
+    }
+  }
+  const as = "SELECT length('merge(''app'', ''^events_'')') AS id"
+  expect(() => planDiff([source], [{ ...archive, as }])).not.toThrow()
+})
