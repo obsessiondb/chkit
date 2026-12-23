@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import {
@@ -213,6 +213,8 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     await waitForTable(executor, database, 'partitioned')
     expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.partitioned`)).toEqual([{ n: 101 }])
     for (const [name, query, expected] of [
+      ['equality', 'SELECT settings id, n = 1 AS same FROM (SELECT toUInt64(7) AS settings, toUInt8(1) AS n)', [7]],
+      ['sorted', 'SELECT id FROM (SELECT number AS id, number % 2 AS settings FROM numbers(5)) ORDER BY settings DESC, id = 1', [0, 1, 2, 3, 4]],
       ['widened', 'SELECT toUInt8(1) AS id SETTINGS max_threads = 1 UNION ALL SELECT toUInt16(2) AS id', [1, 2]],
       ['grouped', 'SELECT number AS id FROM numbers(3) UNION ALL SELECT number AS id FROM numbers(10, 3) SETTINGS max_threads = 1 INTERSECT SELECT number AS id FROM numbers(11, 1)', [0, 1, 2, 11]],
       ['remaining', 'SELECT number AS id FROM numbers(3) SETTINGS max_threads = 1 EXCEPT SELECT toUInt64(1) AS id', [0, 2]],
@@ -223,6 +225,22 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       await waitForTable(executor, database, name)
       expect(await ids(`${database}.${name}`)).toEqual(expected.map((value) => ({ value })))
     }
+    for (const [name, projection] of [
+      ['first_column', "settings id, 'first' AS title"],
+      ['qualified_column', "s.settings id, 'first' AS title"],
+      ['later_column', "'first' AS title, settings id, 1 AS extra"],
+    ] as const) {
+      await write(true, `SELECT ${projection} FROM (SELECT toUInt64(7) AS settings) AS s`, name)
+      ok('generate', '--table', name)
+      ok('migrate', '--apply')
+      await waitForTable(executor, database, name)
+      expect(await executor.query(`SELECT toUInt32(id) AS id, title FROM ${database}.${name}`)).toEqual([{ id: 7, title: 'first' }])
+    }
+    await write(true, "WITH settings AS (SELECT toUInt64(7) AS n) SELECT s.n AS id, t.t AS title FROM settings s, (SELECT 'joined' AS t) t", 'joined')
+    ok('generate', '--table', 'joined')
+    ok('migrate', '--apply')
+    await waitForTable(executor, database, 'joined')
+    expect(await executor.query(`SELECT toUInt32(id) AS id, title FROM ${database}.joined`)).toEqual([{ id: 7, title: 'joined' }])
     await write(true, edited, 'hooked')
     const withHook = (await readFile(config, 'utf8')).replace('plugins: [', `plugins: [{ plugin: {
       manifest: { name: 'extra-column', apiVersion: 1 },
@@ -257,3 +275,91 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     await rm(cwd, { recursive: true, force: true })
   }
 }, 180_000)
+
+test('emitted Node runner requires an absent target for unjournaled generated loads', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'chkit-runner-'))
+  const database = `${createPrefix('runner')}db`
+  const executor = createLiveExecutor(getLiveEnv())
+  const config = join(cwd, 'clickhouse.config.ts')
+  const schema = join(cwd, 'schema.ts')
+  const target = `${database}.copy`
+  const source = `${database}.source`
+  const node = (args: string[]) => spawnWithTimeout(['node', ...args], { cwd })
+  const generate = () => {
+    const result = node([cli, 'generate', '--config', config, '--json'])
+    expect(result.exitCode, formatTestDiagnostic('generate', result)).toBe(0)
+  }
+  const run = (unknown = false) => node(['--experimental-strip-types', '--input-type=module', '-e', `
+    import { createLiveExecutor, getLiveEnv } from '${root}/packages/clickhouse/dist/e2e-testkit.js'
+    import { runMigrations } from './runner.ts'
+    const db = createLiveExecutor(getLiveEnv())
+    const query = db.query.bind(db)
+    if (${unknown}) db.query = sql => sql.startsWith('EXISTS TABLE') ? Promise.resolve([]) : query(sql)
+    try {
+      console.log(JSON.stringify(await runMigrations(db, { journalTable: '${database}.journal' })))
+    } finally { await db.close() }
+  `])
+  const apply = () => {
+    const result = run()
+    expect(result.exitCode, formatTestDiagnostic('runMigrations', result)).toBe(0)
+    return JSON.parse(result.stdout)
+  }
+  const ids = (table: string) => executor.query(`SELECT toUInt32(id) AS id FROM ${table} ORDER BY id`)
+  try {
+    await mkdir(join(cwd, 'node_modules/@chkit'), { recursive: true })
+    await symlink(join(root, 'packages/core'), join(cwd, 'node_modules/@chkit/core'), 'dir')
+    await writeFile(config, `
+      import { codegen } from '${root}/packages/plugin-codegen/src/index.ts'
+      export default {
+        schema: '${schema}', migrationsDir: './migrations',
+        plugins: [codegen({ emitMigrations: true, migrationsOutFile: './runner.ts' })],
+      }
+    `)
+    await writeFile(schema, `
+      import { table } from '${core}'
+      const fields = { database: '${database}', engine: 'MergeTree', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }] }
+      export const first = table({ ...fields, name: 'first', as: 'SELECT 7 AS id' })
+    `)
+    await executor.command(`CREATE DATABASE ${database}`)
+    await mkdir(join(cwd, 'migrations'))
+    await writeFile(join(cwd, 'migrations/000_manual.sql'), `CREATE TABLE IF NOT EXISTS ${database}.manual (id UInt64) ENGINE = MergeTree ORDER BY id AS SELECT 1 AS id;`)
+    await executor.command(`CREATE TABLE ${database}.manual (id UInt64) ENGINE = MergeTree ORDER BY id`)
+    await waitForTable(executor, database, 'manual')
+    generate()
+    await executor.command(`CREATE TABLE ${database}.first (id UInt64) ENGINE = MergeTree ORDER BY id`)
+    await waitForTable(executor, database, 'first')
+    expect(run().stderr).toContain('preserve the table')
+    await executor.command(`RENAME TABLE ${database}.first TO ${database}.original`)
+    await waitForTable(executor, database, 'original')
+    expect(apply().applied).toHaveLength(1)
+    expect(apply().skipped).toHaveLength(2)
+    await waitForTable(executor, database, 'first')
+    expect(await ids(`${database}.first`)).toEqual([{ id: 7 }])
+    expect(await ids(`${database}.manual`)).toEqual([])
+    await appendFile(schema, `export const copy = table({ ...fields, name: 'copy', as: 'SELECT id FROM ${source}' })`)
+    generate()
+    expect(run(true).stderr).toContain('Cannot confirm')
+    const failed = run()
+    expect(failed.exitCode).toBe(1)
+    expect(failed.stderr).toContain('source')
+    await executor.command(`CREATE TABLE IF NOT EXISTS ${target} (id UInt64) ENGINE = MergeTree ORDER BY id`)
+    await executor.command(`CREATE TABLE ${source} (id UInt64) ENGINE = MergeTree ORDER BY id`)
+    await waitForTable(executor, database, 'copy')
+    await waitForTable(executor, database, 'source')
+    await executor.command(`INSERT INTO ${source} VALUES (3), (8)`)
+    expect(run().stderr).toContain('preserve the table')
+    await executor.command(`INSERT INTO ${target} VALUES (99)`)
+    expect(run().stderr).toContain('preserve the table')
+    await executor.command(`RENAME TABLE ${target} TO ${database}.preserved`)
+    await waitForTable(executor, database, 'preserved')
+    expect(apply().applied).toHaveLength(1)
+    expect(apply().skipped).toHaveLength(3)
+    await waitForTable(executor, database, 'copy')
+    expect(await ids(target)).toEqual([{ id: 3 }, { id: 8 }])
+    expect(await ids(`${database}.preserved`)).toEqual([{ id: 99 }])
+  } finally {
+    await dropDatabase(executor, database)
+    await executor.close()
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 120_000)

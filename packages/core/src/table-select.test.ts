@@ -121,3 +121,11 @@ test('settings before a set operation stay inside the guarded SELECT', () => {
     expect(rendered).toEndWith(`= 0\n${settings};`)
   }
 })
+
+test('settings can be a column with an implicit alias', () => {
+  for (const projection of ['settings id, title', 's.settings id, title', 'title, settings id, v', 'DISTINCT settings id, v']) {
+    const as = `SELECT ${projection} FROM app.source AS s`
+    const def = { ...table({ ...base, columns, as }), inferredColumns: columns }
+    expect(toCreateSQL(def)).toContain(`FROM (\n${as}\n)\nWHERE throwIf`)
+  }
+})
