@@ -24,6 +24,7 @@ import { CLI_VERSION } from '../../runtime/version.js'
 import {
   buildScopedSnapshotDefinitions,
   filterPlanByTableScope,
+  includeRenamedTables,
   resolveTableScope,
   tableKeysFromDefinitions,
 } from '../../runtime/table-scope.js'
@@ -123,7 +124,19 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   const cliTableMappings = parseRenameTableMappings(f['--rename-table'] ?? [])
   const pinned = remapOldDefinitionsForTableRenames(snapshotDefinitions, cliTableMappings)
   const schemaDefinitions = await loadSchemaDefinitionsWithHooks(
-    { command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned },
+    {
+      command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned,
+      resolveScope(loaded) {
+        if (!tableSelector) return resolveTableScope(tableSelector, [])
+        const mappings = mergeTableMappings(collectSchemaRenameMappings(loaded).tableMappings, cliTableMappings)
+        const active = resolveActiveTableMappings(snapshotDefinitions, loaded, mappings)
+        const scope = resolveTableScope(tableSelector, [
+          ...tableKeysFromDefinitions(snapshotDefinitions), ...tableKeysFromDefinitions(loaded),
+        ])
+        const matchedTables = [...includeRenamedTables(scope.matchedTables, active)]
+        return { ...scope, matchedTables, matchCount: matchedTables.length }
+      },
+    },
     { pluginRuntime, pluginContext: ctx.pluginContext },
   )
 
@@ -222,18 +235,16 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     plan
   )
 
+  const selected = includeRenamedTables(resolvedScope.matchedTables, activeTableMappings)
   if (resolvedScope.enabled) {
-    plan = filterPlanByTableScope(plan, new Set(resolvedScope.matchedTables), {
-      renameMappings: activeTableMappings,
-    }).plan
+    plan = filterPlanByTableScope(plan, selected).plan
   }
 
   const scopedDefinitions = resolvedScope.enabled
     ? buildScopedSnapshotDefinitions({
         previousDefinitions,
         nextDefinitions: definitions,
-        matchedTables: new Set(resolvedScope.matchedTables),
-        renameMappings: activeTableMappings,
+        matchedTables: selected,
       })
     : definitions
   try {
@@ -274,7 +285,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     ...definitions.flatMap((def) => {
       if (def.kind !== 'table') return []
       const name = `${def.database}.${def.name}`
-      if (resolvedScope.enabled && !resolvedScope.matchedTables.includes(name)) return []
+      if (resolvedScope.enabled && !selected.has(name)) return []
       const previous = previousTables.get(name)
       return previous && !sameInitialSelect(previous.as, def.as)
         ? [`${name}: the initial SELECT changed. This updates snapshot metadata without reloading rows or rewriting migrations.`]

@@ -428,3 +428,87 @@ test('emitted Node runner requires an absent target for unjournaled generated lo
     await rm(cwd, { recursive: true, force: true })
   }
 }, 120_000)
+
+test('scoped inference follows both sides of a rename before pinning a query', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'chkit-rename-select-'))
+  const database = `${createPrefix('rename_select')}db`
+  const destination = `${database}_moved`
+  const env = getLiveEnv()
+  const executor = createLiveExecutor(env)
+  const config = join(cwd, 'clickhouse.config.ts')
+  const journal = createJournalTableName('rename_select')
+  const run = (...args: string[]) => spawnWithTimeout(['node', cli, ...args, '--config', config, '--json'], {
+    cwd, env: { CHKIT_JOURNAL_TABLE: journal },
+  })
+  const ok = (...args: string[]) => {
+    const result = run(...args)
+    expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(0)
+    return JSON.parse(result.stdout)
+  }
+  const configure = (live: boolean) => writeFile(config, `
+    export default { schema: './schema.ts', clickhouse: ${live ? JSON.stringify({
+      url: env.clickhouseUrl, database: env.clickhouseDatabase, username: env.clickhouseUser, password: env.clickhousePassword,
+    }) : 'undefined'} }
+  `)
+  const initial = 'SELECT toUInt64(7) AS id'
+  const tables = ['dsl', 'cli', 'explicit'].map((name) => ({
+    name: `old_${name}`, database, engine: 'MergeTree', orderBy: ['id'], as: initial,
+    columns: name === 'explicit' ? [{ name: 'id', type: 'UInt64' }] : 'infer',
+  }))
+  const schema = (definitions: object[]) => writeFile(join(cwd, 'schema.ts'), `
+    import { table } from '${core}'
+    export const definitions = ${JSON.stringify(definitions)}.map(def => table(def))
+  `)
+  try {
+    await configure(true)
+    await schema(tables)
+    ok('generate')
+    ok('migrate', '--apply')
+    await executor.command(`CREATE DATABASE ${destination}`)
+    for (const [i, prior] of tables.entries()) {
+      const name = `new_${i}`
+      const db = i === 1 ? destination : database
+      const from = `${database}.${prior.name}`
+      const to = `${db}.${name}`
+      const mapping = i === 1 ? ['--rename-table', `${from}=${to}`] : []
+      const selector = i === 0 ? prior.name : i === 1 ? `${database}.old_cl*` : from
+      const renamed = { ...prior, database: db, name, columns: 'infer',
+        renamedFrom: i === 1 ? undefined : { database, name: prior.name } }
+      const replace = (def: object) => schema(tables.map((item) => item === prior ? def : item))
+      await configure(false)
+      if (i < 2) {
+        await replace(renamed)
+        const stable = ok('generate', '--dryrun', '--table', selector, ...mapping)
+        expect(stable.operations.some((op: { type: string }) => op.type === 'alter_table_rename_table')).toBe(true)
+      }
+      const changed = { ...renamed, as: 'SELECT toUInt64(9) AS id, toUInt8(1) AS v' }
+      await replace(changed)
+      for (const selected of [selector, to]) {
+        const offline = run('generate', '--dryrun', '--table', selected, ...mapping)
+        expect(offline.exitCode).toBe(1)
+        expect(offline.stdout + offline.stderr).toContain('requires a ClickHouse connection')
+      }
+      const unrelated = i === 0 ? 'old_cli' : 'new_0'
+      expect(ok('generate', '--dryrun', '--table', unrelated, ...mapping).operations).toEqual([])
+      await configure(true)
+      const plan = ok('generate', '--dryrun', '--table', selector, ...mapping)
+      const operations = plan.operations.map((op: { type: string }) => op.type)
+      expect(operations).toContain('alter_table_rename_table')
+      expect(operations).toContain('alter_table_add_column')
+      expect(operations).not.toContain('drop_table')
+      expect(plan.warnings.join()).toContain('initial SELECT changed')
+      ok('generate', '--table', selector, ...mapping)
+      ok('migrate', '--apply')
+      await waitForColumn(executor, db, name, 'v')
+      expect(await executor.query(`SELECT toUInt32(id) AS id, v FROM ${to}`)).toEqual([{ id: 7, v: 0 }])
+      tables[i] = changed
+      await configure(false)
+      expect(ok('generate', '--dryrun')).toMatchObject({ operationCount: 0, warnings: [] })
+    }
+  } finally {
+    await dropDatabase(executor, database)
+    await dropDatabase(executor, destination)
+    await executor.close()
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 120_000)
