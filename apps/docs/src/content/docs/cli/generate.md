@@ -107,9 +107,20 @@ A dictionary rename emits a single `RENAME DICTIONARY IF EXISTS ... TO ...` stat
 
 Validation errors are raised for conflicting, chained, or cyclic rename mappings.
 
+### Extend a sorting key
+
+In TypeScript, append one new, non-nullable column without a default to `orderBy` and keep `primaryKey` fixed. If the old primary key was implicit, explicitly set `primaryKey` to the old `orderBy` so it stays fixed. On `MergeTree`, `ReplicatedMergeTree` and `SharedMergeTree`, a compatible extension generates one `caution` operation. ClickHouse requires both actions in the same statement.
+
+```sql
+ALTER TABLE app.events ADD COLUMN IF NOT EXISTS `seq` UInt64,
+  MODIFY ORDER BY (`tenant_id`, cityHash64(id), `seq`);
+```
+
+Existing rows read `0` for `seq`. Unrelated changes keep their own operations. Reordering the key, appending an existing column, changing the primary key or making another structural change still requires a rebuild.
+
 ### Zero-downtime cutover
 
-A change to a table's `engine`, `orderBy`, `primaryKey`, `partitionBy` or a [read-only setting](/schema/dsl-reference/#structural-vs-alterable-properties) such as `index_granularity` cannot be made with `ALTER`, so `generate` plans a `DROP TABLE` and a `CREATE TABLE`, which loses every row and needs `--allow-destructive`. With `--cutover db.table=key`, `generate` plans a zero-downtime cutover for that table instead: writers keep inserting into the table while chkit mirrors new inserts into a shadow table with the new definition, copies the existing rows, verifies the copy, and swaps the two tables with `EXCHANGE TABLES`.
+For a [structural change](/schema/dsl-reference/#structural-vs-alterable-properties) such as changing `index_granularity`, `generate` plans a `DROP TABLE` and a `CREATE TABLE`, which loses every row and needs `--allow-destructive`. With `--cutover db.table=key`, `generate` plans a zero-downtime cutover for that table instead: writers keep inserting into the table while chkit mirrors new inserts into a shadow table with the new definition, copies the existing rows, verifies the copy, and swaps the two tables with `EXCHANGE TABLES`.
 
 ```sh
 chkit generate --name events_by_user --cutover analytics.events=id

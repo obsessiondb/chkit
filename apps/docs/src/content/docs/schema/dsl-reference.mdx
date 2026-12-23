@@ -1371,7 +1371,7 @@ drop is `risk=caution` because it holds no rows.
 
 When a property changes, chkit determines whether the table can be altered in place or must be dropped and recreated.
 
-**Structural** (drop + recreate): `engine`, `primaryKey`, `orderBy`, `partitionBy`, `uniqueKey`, and the settings ClickHouse refuses to change on an existing table: `index_granularity`, `index_granularity_bytes`, `enable_mixed_granularity_parts`, `table_disk`, the `add_minmax_index_for_*` settings, and on ObsessionDB also `allow_tuple_element_aggregation` and `share_nested_offsets`
+**Structural** (drop + recreate): `engine`, `primaryKey`, `orderBy` (except [compatible TypeScript extensions](/cli/generate/#extend-a-sorting-key)), `partitionBy`, `uniqueKey`, and the settings ClickHouse refuses to change on an existing table: `index_granularity`, `index_granularity_bytes`, `enable_mixed_granularity_parts`, `table_disk`, the `add_minmax_index_for_*` settings, and on ObsessionDB also `allow_tuple_element_aggregation` and `share_nested_offsets`
 
 **Alterable** (ALTER in place): columns, indexes, projections, constraints, other settings, TTL, comment
 

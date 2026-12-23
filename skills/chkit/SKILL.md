@@ -315,7 +315,7 @@ Follow [the complete adoption guide](https://chkit.obsessiondb.com/getting-start
 
 When a property changes, chkit determines whether ALTER or DROP+CREATE is needed:
 
-- **Structural** (requires drop+recreate): `engine`, `primaryKey`, `orderBy`, `partitionBy`, `uniqueKey`
+- **Structural** (requires drop+recreate): `engine`, `primaryKey`, `orderBy` (except [compatible TypeScript extensions](https://chkit.obsessiondb.com/cli/generate/#extend-a-sorting-key)), `partitionBy`, `uniqueKey`
 - **Alterable** (ALTER in place): columns, indexes, projections, settings, TTL, comment
 
 Views and materialized views always use drop+recreate.

@@ -286,8 +286,11 @@ export function toCreateSQL(def: SchemaDefinition): string {
   return renderMaterializedViewSQL(def)
 }
 
-export function renderAlterAddColumn(def: TableDefinition, column: ColumnDefinition): string {
-  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD COLUMN IF NOT EXISTS ${renderColumn(column)};`
+export function renderAlterAddColumn(def: TableDefinition, column: ColumnDefinition, extendOrder = false): string {
+  const order = extendOrder
+    ? `, MODIFY ORDER BY (${renderKeyClauseColumns(def.orderBy, new Set(def.columns.map(col => col.name)))})`
+    : ''
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD COLUMN IF NOT EXISTS ${renderColumn(column)}${order};`
 }
 
 export function renderAlterModifyColumn(def: TableDefinition, column: ColumnDefinition): string {

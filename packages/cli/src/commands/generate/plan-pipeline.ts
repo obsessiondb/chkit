@@ -57,6 +57,14 @@ export function applySelectedRenameSuggestions(
     })
   }
 
+  // A grouped ADD also installs the sorting key. Replacing it with a rename
+  // would silently lose MODIFY ORDER BY, and ClickHouse needs a new column.
+  for (const op of plan.operations) {
+    if (operationKeysToRemove.has(op.key) && op.type === 'alter_table_add_column' && op.risk !== 'safe') {
+      throw new Error(`Cannot rename a column into the new sorting key (${op.key}). Add a new column instead.`)
+    }
+  }
+
   const operations = orderColumnStatements(
     mergeOperations(
       plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
