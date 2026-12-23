@@ -214,11 +214,12 @@ function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): 
   return candidates.filter((ref) => (!database || ref.database === database) && (!name || ref.name === name))
 }
 
-// The shared RE2/JS subset here has one optional digit run and no groups,
-// alternation or escapes. Only definite matches may determine CREATE order.
+// Restrict JS matching to a literal with one digit run or a single group
+// of literal alternatives. Everything else uses conservative matching below.
 function simpleMergePattern(pattern: string): RegExp | undefined {
-  if (!/^\^?[a-zA-Z0-9_]*(?:\[0-9\](?:\{\d{1,3}\}|[+*?])?)?\$?$/.test(pattern)) return undefined
-  return new RegExp(pattern)
+  const digits = /^\^?\w*(?:(?:\[0-9\]|\\d)(?:\{\d{1,3}\}|[+*?])?)?\$?$/
+  const alternatives = /^\^?\w*\(\w+(?:\|\w+)+\)\$?$/
+  return digits.test(pattern) || alternatives.test(pattern) ? new RegExp(pattern) : undefined
 }
 
 // ClickHouse uses RE2. Only narrow by a required literal, never run arbitrary
