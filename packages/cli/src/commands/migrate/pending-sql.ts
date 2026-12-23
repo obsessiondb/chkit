@@ -18,7 +18,7 @@ const MESSAGE =
 // Only return recognized keywords. Even a short SQL preview may contain credentials.
 const DDL = /^(?:(?:CREATE(?: OR REPLACE)?|REPLACE|DROP|RENAME) (?:TABLE|(?:MATERIALIZED )?VIEW|DICTIONARY|INDEX)|(?:DROP|RENAME) DATABASE|EXCHANGE (?:TABLES|DICTIONARIES))(?= |$)/
 const ALTER = /^ALTER TABLE (?:IF EXISTS )?\S+(?: \. \S+)? (?:ON CLUSTER \S+ )?/
-const ACTION = /^(?:(?:ADD|DROP) (?:COLUMN|INDEX|PROJECTION|CONSTRAINT)|MODIFY (?:COLUMN|SETTING|ORDER BY|QUERY|COMMENT|REFRESH)|(?:ALTER|RENAME|COMMENT) COLUMN|(?:MODIFY|REMOVE) (?:TTL|SAMPLE BY)|RESET SETTING)(?= |$)/
+const ACTION = /^(?:(?:ADD|DROP) (?:COLUMN|INDEX|PROJECTION|CONSTRAINT)|MODIFY (?:COLUMN|SETTING|ORDER BY|QUERY|COMMENT|REFRESH|SQL SECURITY|DEFINER)|(?:ALTER|RENAME|COMMENT) COLUMN|(?:MODIFY|REMOVE) (?:TTL|SAMPLE BY)|RESET SETTING)(?= |$)/
 
 /** Inspect the files before plugins run. A plugin can remove all statements on purpose. */
 export async function inspectPendingSql(migrationsDir: string, pending: readonly string[]) {

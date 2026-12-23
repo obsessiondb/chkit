@@ -116,6 +116,19 @@ test('ignores UDFs and database metadata but warns when a database change affect
   ])
 })
 
+test('warns on view security changes without printing the definer', async () => {
+  const schemaWarnings = await warningsFor([
+    'ALTER TABLE app.v MODIFY SQL SECURITY INVOKER;',
+    'ALTER TABLE app.v (MODIFY DEFINER = `private_user` SQL SECURITY DEFINER);',
+    "SELECT 'MODIFY SQL SECURITY INVOKER', 'MODIFY DEFINER = private_user';",
+  ])
+  expect(schemaWarnings.map(({ statement, operation }) => [statement, operation])).toEqual([
+    [1, 'MODIFY SQL SECURITY'],
+    [2, 'MODIFY DEFINER'],
+  ])
+  expect(JSON.stringify(schemaWarnings)).not.toContain('private_user')
+})
+
 async function warningsFor(lines: string[]) {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-schema-warnings-'))
   const migration = 'manual.sql'
