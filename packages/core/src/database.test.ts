@@ -105,6 +105,9 @@ test('Overlay reads follow the first matching local source, including before a d
       expect(keys).toContain('table:b.sales')
       expect(keys.indexOf('table:b.sales')).toBeLessThan(keys.indexOf('table:app.archive'))
     }
+    const move = { ...b, as: archive.as }
+    expect(() => planDiff(base, [overlay, via, move])).toThrow()
+    expect(() => planDiff(base, [...base, move])).not.toThrow()
     const inferred = { ...archive, inferredColumns: archive.columns }
     expect(() => planDiff(base, [...base, b, inferred])).toThrow()
     expect(() => planDiff([...base, b], [...base, b, inferred])).not.toThrow()

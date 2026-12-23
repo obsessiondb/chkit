@@ -39,11 +39,28 @@ const OBJECT_NAME_FUNCTION = /^(dictGet\w*|dictHas|dictIsIn|joinGet|joinGetOrNul
 // modifiers, not the start of a WITH list.
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
 
+function overlayMatches(sources: string[], snapshot: SchemaDefinition[]): Map<string, string> {
+  const matches = new Map<string, string>()
+  for (const source of sources) {
+    for (const object of snapshot) {
+      if (object.kind !== 'database' && object.database === source && !matches.has(object.name)) {
+        matches.set(object.name, definitionKey(object))
+      }
+    }
+  }
+  return matches
+}
+
 /**
  * Edges from every definition to the definitions it reads, restricted to the
  * given set. Expects canonical definitions (`canonicalizeDefinitions`).
  */
-export function buildDependencyGraph(definitions: SchemaDefinition[], purpose: 'order' | 'validate' = 'order'): DependencyGraph {
+export function buildDependencyGraph(
+  next: SchemaDefinition[],
+  purpose: 'order' | 'validate' = 'order',
+  previous: SchemaDefinition[] = [],
+): DependencyGraph {
+  const definitions = previous.length ? [...previous, ...next] : next
   const keysByName = new Map<string, string[]>()
   const objects = definitions.filter((def) => def.kind !== 'database')
   for (const def of objects) {
@@ -51,20 +68,18 @@ export function buildDependencyGraph(definitions: SchemaDefinition[], purpose: '
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
   }
 
-  // Overlay exposes the first matching object under the overlay database name.
-  // Validation supplies both snapshots, so a dropped source still wins over its fallback.
+  // A new first match can hide the source a load needs before it runs.
   const aliases: ObjectReference[] = []
   for (const def of definitions) {
     if (def.kind !== 'database' || !def.engine || engineName(def.engine) !== 'Overlay') continue
-    for (const token of significantTokens(def.engine).slice(2, -1)) {
-      const source = stringLiteralValue(token) ?? identifierName(token)
-      if (!source) continue
-      for (const object of objects) {
-        if (object.database !== source) continue
-        const alias = `${def.name}.${object.name}`
-        if (keysByName.has(alias)) continue
-        keysByName.set(alias, keysByName.get(`${source}.${object.name}`) ?? [])
-        aliases.push({ database: def.name, name: object.name })
+    const sources = significantTokens(def.engine).slice(2, -1)
+      .map((token) => stringLiteralValue(token) ?? identifierName(token))
+      .filter((source) => source !== undefined)
+    for (const snapshot of [previous, next]) {
+      for (const [name, key] of overlayMatches(sources, snapshot)) {
+        const alias = `${def.name}.${name}`
+        if (!keysByName.has(alias)) aliases.push({ database: def.name, name })
+        keysByName.set(alias, [...(keysByName.get(alias) ?? []), key])
       }
     }
   }
