@@ -32,6 +32,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### What drift compares
 
+- **Databases (TypeScript)** — `drift` checks [explicit declarations](/schema/dsl-reference/#databases) against `system.databases`, including empty databases. It compares the engine name only when specified. Engine arguments are outside this comparison.
 - **Objects:** every table, view, materialized view and dictionary in the snapshot exists in ClickHouse with the same kind. An object in the schema's databases that the snapshot does not list reports `extra_object`.
 - **Tables:** columns matched by name, with their type, default, default kind, comment and codec; the engine, `ORDER BY`, `PRIMARY KEY`, `PARTITION BY`, unique key and `TTL`; skip indexes, projections and constraints; and the settings the schema declares.
 - **Views and materialized views:** the query, and a materialized view's `TO` target; see [View and materialized view queries](#view-and-materialized-view-queries).
@@ -111,6 +112,7 @@ Column codecs are compared with `compression_codec` in `system.columns`. ClickHo
 
 | Code | Meaning |
 |------|---------|
+| `database_engine_mismatch` | A declared database has a different engine name (TypeScript) |
 | `missing_object` | Expected object not found in ClickHouse |
 | `extra_object` | Object in ClickHouse not in snapshot |
 | `kind_mismatch` | Object exists but is a different kind (e.g. table vs view) |

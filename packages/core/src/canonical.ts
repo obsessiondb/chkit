@@ -10,7 +10,7 @@ import type {
   ViewDefinition,
 } from './model.js'
 import { normalizeKeyColumns } from './key-clause.js'
-import { isSchemaDefinition } from './model.js'
+import { database, isSchemaDefinition } from './model.js'
 import { canonicalizeCodec } from './codec.js'
 import { canonicalizeConstraint } from './constraint.js'
 import { canonicalizeColumnDefault } from './column-default.js'
@@ -35,6 +35,7 @@ function sortByName<T extends { name: string }>(items: T[]): T[] {
 }
 
 function sortKind(kind: SchemaDefinition['kind']): number {
+  if (kind === 'database') return -1
   if (kind === 'table') return 0
   if (kind === 'view') return 1
   if (kind === 'materialized_view') return 2
@@ -250,6 +251,7 @@ function canonicalizeDictionary(def: DictionaryDefinition): DictionaryDefinition
 }
 
 export function canonicalizeDefinition(def: SchemaDefinition, options: CanonicalizeOptions = {}): SchemaDefinition {
+  if (def.kind === 'database') return database({ name: def.name.trim(), engine: def.engine?.trim() })
   if (def.kind === 'table') return canonicalizeTable(def, options)
   if (def.kind === 'view') return canonicalizeView(def)
   if (def.kind === 'dictionary') return canonicalizeDictionary(def)
@@ -257,6 +259,7 @@ export function canonicalizeDefinition(def: SchemaDefinition, options: Canonical
 }
 
 export function definitionKey(def: SchemaDefinition): string {
+  if (def.kind === 'database') return `database:${def.name}`
   return `${def.kind}:${def.database}.${def.name}`
 }
 
@@ -267,7 +270,12 @@ export function canonicalizeDefinitions(
   const dedup = new Map<string, SchemaDefinition>()
   for (const def of definitions) {
     const normalized = canonicalizeDefinition(def, options)
-    dedup.set(definitionKey(normalized), normalized)
+    const key = definitionKey(normalized)
+    const existing = dedup.get(key)
+    if (normalized.kind === 'database' && existing?.kind === 'database' && normalized.engine !== existing.engine) {
+      throw new Error(`Conflicting engine declarations for database ${normalized.name}`)
+    }
+    dedup.set(key, normalized)
   }
 
   return [...dedup.values()].sort((a, b) => {

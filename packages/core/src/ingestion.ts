@@ -1,4 +1,4 @@
-import { table, type ColumnDefinition, type TableDefinition } from './model.js'
+import { table, type DatabaseReference, type ColumnDefinition, type TableDefinition } from './model.js'
 
 export const BATCH_ID_COLUMN = '_chkit_batch_id'
 export const RUN_ID_COLUMN = '_chkit_run_id'
@@ -23,7 +23,7 @@ export const ingestionColumns: readonly ColumnDefinition[] = [
  * never requires re-fetching the source. Replays and overlapping windows
  * collapse to the latest ingested version of each id.
  */
-export function rawTable(input: { database: string; name: string; comment?: string }): TableDefinition {
+export function rawTable(input: { database: DatabaseReference; name: string; comment?: string }): TableDefinition {
   return table({
     database: input.database,
     name: input.name,

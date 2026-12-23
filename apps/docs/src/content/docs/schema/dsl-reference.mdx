@@ -7,7 +7,7 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Schema files export definitions using functions from `@chkit/core` (TypeScript) or `chkit` (Python, via [chkit-py](/python/overview/)). All exported definitions are collected when chkit loads schema files matched by the `schema` glob in your [configuration](/configuration/overview/). The two implementations share every field's semantics — pick your language once and the whole page follows.
+Schema files export definitions using functions from `@chkit/core` (TypeScript) or `chkit` (Python, via [chkit-py](/python/overview/)). All exported definitions are collected when chkit loads schema files matched by the `schema` glob in your [configuration](/configuration/overview/). The field tables use string database names. TypeScript also accepts [database references](#databases).
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -44,6 +44,24 @@ Groups definitions into a single array for export.
     Any module-level definition is also discovered automatically, including definitions nested in lists or tuples.
   </TabItem>
 </Tabs>
+
+## Databases
+
+In TypeScript, export a `database()` definition to create a database even when it has no tables. Include it in `schema()` or export it directly.
+
+```ts
+import { database, schema, view } from '@chkit/core'
+
+const app = database({ name: 'app' })
+const archive = database({ name: 'archive', engine: 'Atomic' })
+const recent = view({ database: app, name: 'recent', as: 'SELECT 1' })
+
+export default schema(app, archive, recent)
+```
+
+Omit `engine` to use the target's default. An explicit engine accepts a name or a ClickHouse engine expression with arguments. A `Replicated` database coordinates metadata changes across replicas. Each table's engine controls how its rows are stored and replicated.
+
+Every schema `database` field accepts a name or a definition, including `renamedFrom.database`, `to.database` and `refresh.dependsOn[].database`. A reference supplies only the name. Switching between `app` and `'app'` above leaves the snapshot and migration plan unchanged. Export the definition to apply its engine on creation.
 
 ## `table()`
 

@@ -48,8 +48,8 @@ import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
 import { assertSnapshotSettingKeys, assertValidDefinitions } from './validate.js'
-import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
-import { ChxValidationError } from './model.js'
+import { quoteIdentifier, renderQualifiedName } from './identifier.js'
+import { ChxValidationError, database } from './model.js'
 import { isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
 import {
@@ -63,9 +63,11 @@ function createMap(definitions: SchemaDefinition[]): Map<string, SchemaDefinitio
   return new Map(definitions.map((def) => [definitionKey(def), def]))
 }
 
+type DatabaseObject = Exclude<SchemaDefinition, { kind: 'database' }>
+
 function pushDropOperation(
   operations: MigrationOperation[],
-  def: SchemaDefinition,
+  def: DatabaseObject,
   risk: RiskLevel = 'danger'
 ): void {
   if (def.kind === 'table') {
@@ -105,7 +107,7 @@ function pushDropOperation(
 
 function pushCreateOperation(
   operations: MigrationOperation[],
-  def: SchemaDefinition,
+  def: DatabaseObject,
   risk: RiskLevel = 'safe'
 ): void {
   if (def.kind === 'table') {
@@ -140,19 +142,6 @@ function pushCreateOperation(
     key: definitionKey(def),
     risk,
     sql: toCreateSQL(def),
-  })
-}
-
-function pushCreateDatabaseOperation(
-  operations: MigrationOperation[],
-  database: string,
-  risk: RiskLevel = 'safe'
-): void {
-  operations.push( {
-    type: 'create_database',
-    key: `database:${database}`,
-    risk,
-    sql: `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(database)};`,
   })
 }
 
@@ -222,7 +211,7 @@ function isCommentOnlyChange(oldCol: ColumnDefinition, newCol: ColumnDefinition)
  * ALTER of the object in place: recreating a materialized view would lose the
  * rows its source receives in between.
  */
-function diffComment(oldDef: SchemaDefinition, newDef: SchemaDefinition): MigrationOperation[] {
+function diffComment(oldDef: DatabaseObject, newDef: DatabaseObject): MigrationOperation[] {
   if (oldDef.comment === newDef.comment) return []
   return [
     {
@@ -670,10 +659,11 @@ export function planDiff(
   const newMap = createMap(newCanonical)
   const operations: MigrationOperation[] = []
   const renameSuggestions: ColumnRenameSuggestion[] = []
+  const previousDatabases = new Set(oldCanonical.map((def) => def.database))
   const databasesToCreate = new Set<string>()
 
   for (const oldDef of oldCanonical) {
-    if (newMap.has(definitionKey(oldDef))) continue
+    if (oldDef.kind === 'database' || newMap.has(definitionKey(oldDef))) continue
     pushDropOperation(operations, oldDef, 'danger')
   }
 
@@ -714,7 +704,7 @@ export function planDiff(
       continue
     }
 
-    if (newDef.kind !== oldDef.kind) {
+    if (oldDef.kind !== 'database' && newDef.kind !== oldDef.kind) {
       pushDropOperation(operations, oldDef, 'danger')
     }
   }
@@ -724,12 +714,17 @@ export function planDiff(
     const oldDef = oldMap.get(key)
     if (oldDef && oldDef.kind === newDef.kind) continue
 
-    databasesToCreate.add(newDef.database)
+    if (newDef.kind === 'database') {
+      if (!previousDatabases.has(newDef.name)) databasesToCreate.add(newDef.name)
+      continue
+    }
+    if (!newMap.has(`database:${newDef.database}`)) databasesToCreate.add(newDef.database)
     pushCreateOperation(operations, newDef, 'safe')
   }
 
-  for (const database of [...databasesToCreate].sort((a, b) => compareCodePoints(a, b))) {
-    pushCreateDatabaseOperation(operations, database, 'safe')
+  for (const name of databasesToCreate) {
+    const key = `database:${name}`
+    operations.push({ type: 'create_database', key, risk: 'safe', sql: toCreateSQL(newMap.get(key) ?? database({ name })) })
   }
 
   const ordered = orderOperations(operations.sort(compareOperations), {

@@ -9,6 +9,7 @@ import {
   configuredIndexGranularity,
   planDiff,
   type PlannedCutover,
+  type SchemaDefinition,
 } from '@chkit/core'
 
 import { defineFlags, typedFlags, type ChxPluginCommand } from '../../plugins.js'
@@ -202,8 +203,8 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     return reportValidationError(error, jsonMode)
   }
 
-  plan = applyExplicitTableRenames(plan, activeTableMappings)
-  plan = applyExplicitDictionaryRenames(plan, activeDictionaryMappings)
+  plan = applyExplicitTableRenames(plan, activeTableMappings, definitions)
+  plan = applyExplicitDictionaryRenames(plan, activeDictionaryMappings, definitions)
   assertCliColumnMappingsResolvable(cliColumnMappings, plan, definitions)
   plan = applySelectedRenameSuggestions(plan, buildExplicitColumnRenameSuggestions(plan, columnMappings), {
     previous: remappedPreviousDefinitions,
@@ -251,7 +252,16 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   // post-pass, after all plan transforms (renames, plugins, scope filtering).
   plan = applyOnClusterToPlan(plan, config.clickhouse?.cluster)
 
+  const scopedDefinitions = resolvedScope.enabled
+    ? buildScopedSnapshotDefinitions({
+        previousDefinitions,
+        nextDefinitions: definitions,
+        matchedTables: new Set(resolvedScope.matchedTables),
+        renameMappings: activeTableMappings,
+      })
+    : definitions
   const warnings = [
+    ...databaseWarnings(previousDefinitions, scopedDefinitions),
     ...await collectMigrationDataCopyWarnings(migrationsDir),
     ...plan.operations.flatMap((op) => collectDataCopyWarnings(op.sql, op.key, op.type, op.mode)),
     // A plugin hook may leave definitions noncanonical; warn on what the planner sees, as chkit-py does.
@@ -266,14 +276,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     return 0
   }
 
-  const scopedDefinitions = resolvedScope.enabled
-    ? buildScopedSnapshotDefinitions({
-        previousDefinitions,
-        nextDefinitions: definitions,
-        matchedTables: new Set(resolvedScope.matchedTables),
-        renameMappings: activeTableMappings,
-      })
-    : definitions
   // A keep-mode cutover leaves the old table as <table>_previous: record it so
   // drift, check and the next generate treat it as managed.
   const artifactDefinitions = [
@@ -314,6 +316,19 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   emitGenerateApplyOutput(result, artifactDefinitions, plan, jsonMode, resolvedScope, warnings, cutoverSummaries)
   return 0
+}
+
+function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]): string[] {
+  const declarations = new Map(next.filter((def) => def.kind === 'database').map((def) => [def.name, def]))
+  return previous.flatMap((def) => {
+    if (def.kind !== 'database') return []
+    const current = declarations.get(def.name)
+    if (!current) return [`Removed declaration for database ${def.name}. The database will be kept.`]
+    if (current.engine !== def.engine) {
+      return [`Database ${def.name} changed its engine declaration. chkit cannot change an existing database engine. Check the target with chkit drift.`]
+    }
+    return []
+  })
 }
 
 /** Prints a schema or cutover validation failure; rethrows anything else. */

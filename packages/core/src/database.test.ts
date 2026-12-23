@@ -1,0 +1,60 @@
+import { expect, test } from 'bun:test'
+import {
+  applyOnClusterToPlan, createSnapshot, database, dictionary, materializedView, planDiff,
+  rawTable, schema, table, toCreateSQL, view, type DatabaseReference,
+} from './index.js'
+
+function objects(db: DatabaseReference) {
+  const target = { database: db, name: 'events' }
+  const renamedFrom = { database: db, name: 'old' }
+  return schema(
+    table({ ...target, renamedFrom, engine: 'Memory', columns: [{ name: 'id', type: 'UInt64' }] }),
+    rawTable({ database: db, name: 'raw' }),
+    view({ database: db, name: 'recent', as: 'SELECT * FROM app.events' }),
+    materializedView({
+      database: db, name: 'copy', to: target, as: 'SELECT 1 AS id',
+      refresh: { every: '1 HOUR', dependsOn: [{ database: db, name: 'source' }] },
+    }),
+    dictionary({
+      database: db, name: 'lookup', renamedFrom, attributes: [{ name: 'id', type: 'UInt64' }],
+      primaryKey: ['id'], layout: 'HASHED()', lifetime: '300', source: "CLICKHOUSE(TABLE 'events')",
+    }),
+  )
+}
+
+test('every database field lowers to a name, including nested references', () => {
+  const app = database({ name: 'app' })
+  const names = objects('app')
+  const refs = objects(app)
+  expect(refs).toEqual(names)
+  expect(createSnapshot([app, ...refs]).definitions).toEqual(createSnapshot([app, ...names]).definitions)
+  expect(planDiff(names, [app, ...refs]).operations).toEqual([])
+  expect(planDiff([app, ...refs], names).operations).toEqual([])
+  expect(planDiff([], names).operations.filter((op) => op.type === 'create_database')).toHaveLength(1)
+})
+
+test('one create per database precedes dependents, even with repeated exports and an empty database', () => {
+  const app = database({ name: 'app', engine: 'Atomic' })
+  const empty = database({ name: 'empty-db' })
+  const plan = planDiff([], [...objects(app), app, empty, app])
+  expect(plan.operations.slice(0, 2).map((op) => op.sql)).toEqual([
+    'CREATE DATABASE IF NOT EXISTS app ENGINE = Atomic;',
+    'CREATE DATABASE IF NOT EXISTS `empty-db`;',
+  ])
+  expect(plan.operations.filter((op) => op.type === 'create_database')).toHaveLength(2)
+  expect(applyOnClusterToPlan(plan, 'cluster').operations[0]?.sql)
+    .toBe("CREATE DATABASE IF NOT EXISTS app ON CLUSTER 'cluster' ENGINE = Atomic;")
+  expect(planDiff([app], [app, ...objects(app)]).operations.some((op) => op.type === 'create_database')).toBe(false)
+  expect(planDiff([app, empty, ...objects(app)], []).operations.every((op) => !op.sql.includes('DROP DATABASE'))).toBe(true)
+  expect(planDiff([empty], []).operations).toEqual([])
+})
+
+test('database engines preserve arguments and reject malformed or conflicting declarations', () => {
+  const engine = "Replicated('/path', '{shard}', '{replica}')"
+  expect(toCreateSQL(database({ name: 'app', engine }))).toBe(`CREATE DATABASE IF NOT EXISTS app ENGINE = ${engine};`)
+  for (const engine of ['', 'Atomic; DROP DATABASE app', 'Atomic -- comment', 'Replicated(']) {
+    expect(() => planDiff([], [database({ name: 'app', engine })])).toThrow()
+  }
+  expect(() => planDiff([], [database({ name: ' ' })])).toThrow()
+  expect(() => planDiff([], [database({ name: 'app' }), database({ name: 'app', engine })])).toThrow('Conflicting')
+})

@@ -39,6 +39,7 @@ const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
 export function buildDependencyGraph(definitions: SchemaDefinition[]): DependencyGraph {
   const keysByName = new Map<string, string[]>()
   for (const def of definitions) {
+    if (def.kind === 'database') continue
     const name = `${def.database}.${def.name}`
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
   }
@@ -129,6 +130,7 @@ export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
 }
 
 function definitionReferences(def: SchemaDefinition): ObjectReference[] {
+  if (def.kind === 'database') return []
   if (def.kind === 'view') return sqlReferences(def.as, def.database)
   if (def.kind === 'materialized_view') {
     return [...sqlReferences(def.as, def.database), def.to, ...(def.refresh?.dependsOn ?? [])]
