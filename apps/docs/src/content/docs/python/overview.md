@@ -51,6 +51,7 @@ Both implementations produce the same artifacts, so a project (or a team) can mi
 
 The schema/migration CLI and backfill engine share the TypeScript workflow. The following features are TypeScript-only. chkit-py reports a TypeScript-only command such as `chkit add` as `Unknown command` and exits 1.
 
+- [Manual schema change warnings in `chkit migrate`](/cli/migrate/#manual-schema-changes).
 - `chkit skills` proxy and the `create-chkit` scaffolder: use `chkit init` instead.
 - [chkit Sync (beta)](/sync/), including the Sync plugin and the `chkit sync`, `chkit add`, and `chkit registry` commands.
 - `deps.ts`-style dependency auto-install: install packages explicitly with `pip`.
