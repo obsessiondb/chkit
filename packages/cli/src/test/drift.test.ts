@@ -371,7 +371,7 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
-  test('index projections compare escaped bytes and distinguish a literal backslash', () => {
+  test('index projections compare escaped bytes without a canonicalizer', () => {
     const columns = [{ name: 's', type: 'String' }]
     const expected = table({
       database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: ['s'],
@@ -1455,7 +1455,7 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
     expect(compareTableShape(expected, actual, canonicalizer)?.reasonCodes).toContain('index_mismatch')
   })
 
-  test('collectTableSqlFragments gathers index, ttl, clause elements, and projection queries', () => {
+  test('collectTableSqlFragments gathers indexes, ttl, clause elements and both projection forms', () => {
     const expected = table({
       database: 'app',
       name: 'events',
@@ -1471,8 +1471,8 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
       ttl: 'ts + toIntervalDay(30)',
       indexes: [{ name: 'i', expression: 'cityHash64(a,b)', type: 'minmax', granularity: 1 }],
       projections: [
-        { name: 'p_sel', query: 'SELECT a, count() GROUP BY a' },
-        { name: 'p_idx', index: 'b', type: 'basic' },
+        { name: 'p_sel', query: 'SELECT a, count(*) GROUP BY a' },
+        { name: 'p_idx', index: 'b, length(a)*2+1', type: 'basic' },
       ],
     })
     const actual = {
@@ -1490,20 +1490,19 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
       ttl: 'ts + toIntervalDay(30)',
       projections: [
         { name: 'p_sel', query: 'SELECT a, count() GROUP BY a' },
-        { name: 'p_idx', index: 'b', type: 'basic' as const },
+        { name: 'p_idx', index: '(b, (length(a) * 2) + 1)', type: 'basic' as const },
       ],
     }
 
     const { expressions, queries } = collectTableSqlFragments(expected, actual)
-    // Index expressions and clause elements are collected as expressions...
     expect(expressions).toContain('cityHash64(a,b)')
     expect(expressions).toContain('cityHash64(a, b)')
     expect(expressions).toContain('toYYYYMM(ts)')
     expect(expressions).toContain('a')
     expect(expressions).toContain('b')
-    // ...SELECT projections as queries, and the index-only projection is not.
-    expect(queries).toContain('SELECT a, count() GROUP BY a')
-    expect(queries).not.toContain('b')
+    expect(expressions).toContain('(b, length(a)*2+1)')
+    expect(expressions).toContain('(b, (length(a) * 2) + 1)')
+    expect(queries).toEqual(['SELECT a, count(*) GROUP BY a', 'SELECT a, count() GROUP BY a'])
   })
   test('key columns reach the canonicalizer still quoted', () => {
     // Like ClickHouse, an unquoted `user--a` parses as `user` plus a comment, so

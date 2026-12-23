@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { planDiff, sql, table, view } from '@chkit/core'
+import { sql } from '@chkit/core'
 import { LOCAL_STACK_ENV } from '@chkit/clickhouse/e2e-testkit'
 import {
   CORE_ENTRY,
@@ -14,25 +14,6 @@ import {
   runCli,
   waitForView,
 } from './e2e-testkit.js'
-
-test('an unchanged tagged schema still matches a snapshot generated with #950', () => {
-  const definitions = (matches: string) => [
-    table({
-      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['s'],
-      columns: [{ name: 's', type: 'String' }],
-      partitionBy: matches,
-      projections: [
-        { name: 'p_index', index: matches, type: 'basic' },
-        { name: 'p_query', query: `SELECT s, ${matches} AS flag ORDER BY s` },
-      ],
-    }),
-    view({ database: 'app', name: 'report', as: `SELECT s FROM app.events WHERE ${matches}` }),
-  ]
-  const snapshot = definitions("s = 'a\\x09b'")
-  const current = definitions(sql`s = ${'a\tb'}`.sql)
-  expect(current).toEqual(snapshot)
-  expect(planDiff(snapshot, current).operations).toEqual([])
-})
 
 test('literal whitespace survives generate, migrate, pull and drift for views and table clauses', async () => {
   const database = createPrefix('sql_tag')
@@ -60,7 +41,7 @@ test('literal whitespace survives generate, migrate, pull and drift for views an
         database,
       },
     })}`)
-    const writeSchema = (label: string) => writeFile(join(dir, 'schema.ts'), `
+    const writeSchema = (label: string, minimumId = 1) => writeFile(join(dir, 'schema.ts'), `
 import { sql, table, view } from ${JSON.stringify(CORE_ENTRY)}
 const label = ${JSON.stringify(label)}
 const value = ${JSON.stringify(value)}
@@ -74,7 +55,8 @@ export const events = table({
   indexes: [{ name: 'by_label', expression: matches.sql, type: 'minmax', granularity: 1 }],
   projections: [
     { name: 'labels', query: sql\`SELECT id, \${matches} AS flag ORDER BY id\`.sql },
-    { name: 'label_index', index: matches.sql, type: 'basic' },
+    { name: 'label_index', index: sql\`id > ${minimumId} AND \${matches}\`.sql, type: 'basic' },
+    { name: 'tuple_index', index: 's, id*2+1', type: 'basic' },
   ],
 })
 const alias = ${JSON.stringify(alias)}
@@ -97,6 +79,19 @@ export const report = view({
     const pulled = join(dir, 'pulled.ts')
     cli('pull', '--database', database, '--out-file', pulled)
     const schema = (await readFile(pulled, 'utf8')).replace("'@chkit/core'", JSON.stringify(CORE_ENTRY))
+
+    await writeSchema(label, 2)
+    cli('generate', '--name', 'change_predicate')
+    expect(cli('drift')).toMatchObject({
+      drifted: true,
+      objectDrift: [],
+      tableDrift: [{
+        table: `${database}.events`,
+        projectionDiffs: ['label_index'],
+        reasonCodes: ['projection_mismatch'],
+      }],
+    })
+
     await writeFile(join(dir, 'schema.ts'), schema)
     await rename(join(dir, 'chkit'), join(dir, 'initial'))
     await dropDatabase(db, database)

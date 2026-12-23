@@ -2,4 +2,4 @@
 "chkit": patch
 ---
 
-`chkit drift` and `chkit check` now recognize equivalent escapes such as `\t` and `\x09` in index-only projections.
+`chkit drift` and `chkit check` no longer report drift when ClickHouse reformats an index-only projection or uses an equivalent escape such as `\t` for `\x09`.
