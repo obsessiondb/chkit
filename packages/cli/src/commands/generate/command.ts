@@ -327,7 +327,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
       configPath,
       jsonMode: false,
       tableScope: resolvedScope,
-      generatedDefinitions: schemaDefinitions,
       args: [],
       flags: {},
       print() {},

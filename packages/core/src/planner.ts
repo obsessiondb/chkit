@@ -798,18 +798,21 @@ export function assertInitialLoadsSafe(
   for (const op of operations) {
     if (op.type === 'drop_view' && recreatedViews.has(op.key)) continue
     if (op.type.startsWith('drop_')) changed.add(op.key)
-    if (op.type === 'alter_table_drop_column' || op.type === 'alter_table_modify_column') {
+    if (op.type === 'alter_table_drop_column' || (op.type === 'alter_table_modify_column' && op.risk !== 'safe')) {
       changed.add(op.key.replace(/:column:.*/s, ''))
     }
     if (op.type === 'alter_table_add_column' || op.type === 'alter_table_rename_column') {
       shapeChanges.add(op.key.replace(/:column(?:_rename)?:.*/s, ''))
     }
   }
-  const sources = buildDependencyGraph([...previous, ...next])
+  const definitions = [...previous, ...next]
+  const sources = buildDependencyGraph(definitions)
+  const indirect = new Set(definitions.filter((def) => def.kind === 'view' || def.kind === 'dictionary'
+    || (def.kind === 'table' && isDistributedEngine(def.engine))).map(definitionKey))
   for (const def of loads) {
     const reads = new Set(sources.get(definitionKey(def)))
     for (const source of reads) {
-      if (source.startsWith('view:')) {
+      if (indirect.has(source)) {
         for (const dependency of sources.get(source) ?? []) reads.add(dependency)
       }
     }

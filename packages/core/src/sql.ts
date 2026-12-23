@@ -12,6 +12,7 @@ import type {
   ViewDefinition,
   ViewSecurity,
 } from './model.js'
+import { stringLiteral } from './sql-literal.js'
 import { codecFingerprint, renderCodec } from './codec.js'
 import { nullableColumnType, renderDefault } from './column-default.js'
 import { constraintExpression, constraintKind, renderConstraint } from './constraint.js'
@@ -161,10 +162,15 @@ function renderTableSQL(def: TableDefinition): string {
   }
   if (def.comment) clauses.push(`COMMENT ${commentLiteral(def.comment)}`)
   if (def.as) {
-    // Pending migrations may reorder SELECT * between DESCRIBE and execution.
-    const select = def.inferredColumns
-      ? `SELECT ${def.columns.map((column) => quoteIdentifier(column.name)).join(', ')} FROM (\n${def.as}\n)`
-      : def.as
+    // The sources may have changed since DESCRIBE. Bind by name and
+    // check types before ClickHouse converts values to the target columns.
+    let select = def.as
+    if (def.inferredColumns) {
+      const names = def.inferredColumns.map((column) => quoteIdentifier(column.name))
+      const actual = names.map((name) => `toTypeName(${name})`).join(', ')
+      const expected = def.inferredColumns.map((column) => stringLiteral(column.type)).join(', ')
+      select = `SELECT ${names.join(', ')} FROM (\n${def.as}\n)\nWHERE throwIf([${actual}] != [${expected}], 'Inferred SELECT types changed. Check the source before retrying.') = 0`
+    }
     clauses.push(`AS\n${select}`)
   }
 

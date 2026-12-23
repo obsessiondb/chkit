@@ -31,6 +31,7 @@ table({ ...events, sampleBy: { sql: 'id' } })
 
 const destination = { ...ref, engine: 'MergeTree', orderBy: [] }
 table({ ...destination, as: body, columns: 'infer' })
+table({ ...events, as: sql`SELECT number AS id FROM numbers(2)`, columns: 'infer', sampleBy: key })
 table({ ...destination, as: 'SELECT 1 AS id', columns: [{ name: 'id', type: 'UInt8' }] })
 // @ts-expect-error Inference needs a SELECT.
 table({ ...destination, columns: 'infer' })

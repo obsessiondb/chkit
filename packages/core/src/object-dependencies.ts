@@ -1,3 +1,4 @@
+import { isDistributedEngine } from './engine.js'
 import { definitionKey } from './canonical.js'
 import { parseColumnDefault } from './column-default.js'
 import type { DictionaryDefinition, SchemaDefinition, TableDefinition } from './model.js'
@@ -44,11 +45,13 @@ export function buildDependencyGraph(definitions: SchemaDefinition[]): Dependenc
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
   }
 
+  // Distributed creation alone doesn't need its local table, but a load through it does.
+  const loading = definitions.some((def) => def.kind === 'table' && def.as)
   const graph = new Map<string, Set<string>>()
   for (const def of definitions) {
     const key = definitionKey(def)
     const edges = new Set<string>()
-    for (const ref of definitionReferences(def)) {
+    for (const ref of definitionReferences(def, loading)) {
       for (const target of keysByName.get(`${ref.database}.${ref.name}`) ?? []) {
         if (target !== key) edges.add(target)
       }
@@ -129,23 +132,31 @@ export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
   return inverted
 }
 
-function definitionReferences(def: SchemaDefinition): ObjectReference[] {
+function definitionReferences(def: SchemaDefinition, loading: boolean): ObjectReference[] {
   if (def.kind === 'database') return []
   if (def.kind === 'view') return sqlReferences(def.as, def.database)
   if (def.kind === 'materialized_view') {
     return [...sqlReferences(def.as, def.database), def.to, ...(def.refresh?.dependsOn ?? [])]
   }
-  if (def.kind === 'table') return tableReferences(def)
+  if (def.kind === 'table') return tableReferences(def, loading)
   return dictionarySourceReferences(def)
 }
 
 // Column default expressions, such as `{ expression: "dictGet('db.dict', 'name', id)" }`.
-function tableReferences(def: TableDefinition): ObjectReference[] {
+function tableReferences(def: TableDefinition, loading: boolean): ObjectReference[] {
   const defaults = def.columns.flatMap((column) => {
     if (column.default === undefined) return []
     const parsed = parseColumnDefault(column.default)
     return parsed.kind === 'expression' ? sqlReferences(parsed.sql, def.database) : []
   })
+  if (loading && isDistributedEngine(def.engine)) {
+    const tokens = significantTokens(def.engine)
+    const db = tokens[4]
+    const table = tokens[6]
+    const database = db && (stringLiteralValue(db) ?? identifierName(db))
+    const name = table && (stringLiteralValue(table) ?? identifierName(table))
+    if (database && name && tokens[3]?.text === ',' && tokens[5]?.text === ',') defaults.push({ database, name })
+  }
   return def.as ? [...defaults, ...sqlReferences(def.as, def.database)] : defaults
 }
 
