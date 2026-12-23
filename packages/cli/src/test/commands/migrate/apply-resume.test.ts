@@ -2008,3 +2008,32 @@ describe('applyMigration fire-and-forget async insert guard', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 })
+
+test('a sync initial load checks the destination after retry SQL and still blocks if present', async () => {
+  const cleanup = 'RENAME TABLE app.copy TO app.partial'
+  const sql = [
+    '-- operation: create_table key=table:app.copy risk=safe',
+    `-- before-retry: ${cleanup}`,
+    'CREATE TABLE IF NOT EXISTS app.copy (id UInt64) ENGINE = Memory AS SELECT 1 AS id;',
+  ].join('\n')
+  const dir = writeMigration(sql)
+  try {
+    const { store, writes } = createFakeStore(inProgressState(checksumSQL(sql), [
+      operation(0, 'failed', { type: 'create_table', key: 'table:app.copy' }),
+    ]))
+    const { db, commandCalls } = recordingDb()
+    db.query = async <T>(query: string) => {
+      expect(commandCalls).toEqual([cleanup])
+      expect(query).toBe('EXISTS TABLE app.copy')
+      return [{ result: 1 }] as T[]
+    }
+    await expect(applyMigration({
+      db, journalStore: store, pluginRuntime: fakePluginRuntime(), config: CONFIG,
+      tableScope: TABLE_SCOPE, flags: FLAGS, migrationsDir: dir, file: 'm.sql',
+    })).rejects.toThrow('preserve the table')
+    expect(commandCalls).toEqual([cleanup])
+    expect(writes).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

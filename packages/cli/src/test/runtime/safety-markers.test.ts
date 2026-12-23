@@ -526,3 +526,15 @@ describe('extractStatementOperations (#831)', () => {
     expect(findNonSelectBarriers(extractExecutableStatements(sql), extractStatementOperations(sql))).toEqual([])
   })
 })
+
+test('destructive retry cleanup on a marked initial SELECT requires approval', () => {
+  const load = (cleanup: string) => collectDestructiveOperations('m.sql', [
+    '-- operation: create_table key=table:app.copy risk=safe mode=async',
+    `-- before-retry: ${cleanup}`,
+    'CREATE TABLE IF NOT EXISTS app.copy ENGINE = Memory AS SELECT 1 AS id;',
+  ].join('\n'))
+  expect(load('DROP TABLE IF EXISTS app.copy SYNC')[0]?.type).toBe('drop_table')
+  expect(load('CREATE OR REPLACE TABLE app.copy AS app.other')[0]?.type).toBe('replace_table')
+  expect(load('RENAME TABLE app.copy TO app.preserved')).toEqual([])
+  expect(collectDestructiveOperations('m.sql', 'CREATE OR REPLACE TABLE app.copy ENGINE = Memory AS SELECT 1')).toEqual([])
+})
