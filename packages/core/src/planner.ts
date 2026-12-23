@@ -802,8 +802,12 @@ function createOrderGraph(next: SchemaDefinition[], old: ReadonlyMap<string, Sch
   // the final order after scoping and rejects unresolved cycles.
   const readers = invertDependencyGraph(graph)
   const result = new Map(order)
-  for (const def of loads) {
-    const key = definitionKey(def)
+  const paths = new Set(loads.map(definitionKey))
+  for (const key of paths) {
+    // A new view over Merge needs a matching table before its own CREATE.
+    for (const dependency of order.get(key) ?? []) {
+      if (!old.has(dependency)) paths.add(dependency)
+    }
     const downstream = reachable(readers, key)
     const prerequisites = new Set(order.get(key))
     for (const source of reads(key)) {
@@ -850,15 +854,16 @@ export function assertInitialLoadsSafe(
   for (const def of loads) {
     const load = definitionKey(def)
     const downstream = reachable(readers, load)
+    const required = reachable(order, load)
     const potentialReaders = reachable(possibleReaders, load)
     const loadAt = createOrder.get(load) ?? Infinity
     const source = [...reads(load)].find((key) => {
       if (key === load) return false
       if (changed.has(key)) return true
-      if (downstream.has(key) && !order.get(load)?.has(key)) return false
+      if (downstream.has(key) && !required.has(key)) return false
       const createdAt = createOrder.get(key)
       return (def.inferredColumns && shapeChanges.has(key))
-        || (createdAt !== undefined && (createdAt > loadAt || potentialReaders.has(key)))
+        || (createdAt !== undefined && (createdAt > loadAt || (potentialReaders.has(key) && !required.has(key))))
     })
     if (!cluster && !source) continue
     const target = renderQualifiedName(def.database, def.name)
