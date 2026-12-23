@@ -46,7 +46,7 @@ export async function generateMigrationArtifacts(
   const content = [
     ...header,
     '',
-    "import { extractExecutableStatements } from '@chkit/core'",
+    "import { assertViewReplacementSafe, extractExecutableStatements } from '@chkit/core'",
     '',
     'export interface MigrationEntry {',
     '  name: string',
@@ -109,6 +109,7 @@ export async function runMigrations(
 
     const statements = extractExecutableStatements(migration.sql)
     for (const statement of statements) {
+      await assertViewReplacementSafe(executor, statement)
       await executor.command(statement)
     }
 

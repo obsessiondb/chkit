@@ -39,6 +39,12 @@ Use `chkit migrate --json` to preview pending migrations without applying them. 
 
 In interactive mode (TTY), a plain `chkit migrate` prints the plan and prompts for confirmation before applying. In non-interactive mode (CI, piped input), it only reports the plan unless `--apply` is present. JSON mode suppresses the interactive prompt, so `--json` without `--apply` always previews.
 
+### View replacements
+
+The TypeScript CLI previews generated [view replacements](/schema/dsl-reference/#creation-modes) in `schemaWarnings`. Generation stays offline. Before each `CREATE OR REPLACE VIEW`, including retries, the CLI and newly generated TypeScript migration runners use the migration connection to check `EXISTS TABLE` and the engine in `system.tables`. Only an absent name or an ordinary `View` passes. Unreadable or inconsistent metadata stops the migration. The check cannot verify every host for `ON CLUSTER`, so chkit rejects that combination.
+
+Serialize DDL on the target. Another statement can change it between the check and the replacement. Running the SQL directly bypasses the check and ClickHouse can overwrite a populated table or materialized view. Use the updated TypeScript runner for these migrations. chkit-py does not perform this check.
+
 ### Manual schema changes
 
 Only the TypeScript CLI performs this check. chkit-py does not print the warning or include `schemaWarnings` in JSON output.

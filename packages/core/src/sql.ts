@@ -119,6 +119,11 @@ function renderIndexGranularity(idx: SkipIndexDefinition): number {
   return idx.granularity
 }
 
+function createVerb(def: SchemaDefinition, object: string): string {
+  if (def.kind === 'view' && def.createMode === 'orReplace') return 'CREATE OR REPLACE VIEW'
+  return `CREATE ${object}${def.createMode === 'strict' ? '' : ' IF NOT EXISTS'}`
+}
+
 function renderTableSQL(def: TableDefinition): string {
   const columns = def.columns.map(renderColumn)
   const indexes = (def.indexes ?? []).map(
@@ -160,7 +165,7 @@ function renderTableSQL(def: TableDefinition): string {
   }
   if (def.comment) clauses.push(`COMMENT ${commentLiteral(def.comment)}`)
 
-  return `CREATE TABLE IF NOT EXISTS ${renderQualifiedName(def.database, def.name)}\n(\n  ${body}\n) ENGINE = ${def.engine}\n${clauses.join('\n')};`
+  return `${createVerb(def, 'TABLE')} ${renderQualifiedName(def.database, def.name)}\n(\n  ${body}\n) ENGINE = ${def.engine}\n${clauses.join('\n')};`
 }
 
 // Before `AS`, where ClickHouse itself stores it: after the query, the parser
@@ -177,7 +182,7 @@ function renderViewSecurity({ sqlSecurity, definer }: ViewSecurity): string {
 }
 
 function renderViewSQL(def: ViewDefinition): string {
-  return `CREATE VIEW IF NOT EXISTS ${renderQualifiedName(def.database, def.name)}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${def.as};`
+  return `${createVerb(def, 'VIEW')} ${renderQualifiedName(def.database, def.name)}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${def.as};`
 }
 
 function renderRefreshSettings(settings: Record<string, string | number>): string {
@@ -213,7 +218,7 @@ function renderRefreshClause(refresh: MaterializedViewRefresh): string {
 }
 
 function renderMaterializedViewSQL(def: MaterializedViewDefinition): string {
-  const header = `CREATE MATERIALIZED VIEW IF NOT EXISTS ${renderQualifiedName(def.database, def.name)}`
+  const header = `${createVerb(def, 'MATERIALIZED VIEW')} ${renderQualifiedName(def.database, def.name)}`
   const refreshBlock = def.refresh ? `\n${renderRefreshClause(def.refresh)}` : ''
   const toClause = ` TO ${renderQualifiedName(def.to.database, def.to.name)}`
   const emptyClause = def.refresh?.empty ? ' EMPTY' : ''
@@ -256,7 +261,7 @@ function renderDictionarySettings(settings: Record<string, string | number>): st
 }
 
 export function renderDictionarySQL(def: DictionaryDefinition, replace = false): string {
-  const verb = replace ? 'CREATE OR REPLACE DICTIONARY' : 'CREATE DICTIONARY IF NOT EXISTS'
+  const verb = replace ? 'CREATE OR REPLACE DICTIONARY' : createVerb(def, 'DICTIONARY')
   const attrs = def.attributes.map(renderDictionaryAttribute).join(',\n  ')
   const columnNames = new Set(def.attributes.map((a) => a.name))
   const pk = renderKeyClauseColumns(def.primaryKey, columnNames)

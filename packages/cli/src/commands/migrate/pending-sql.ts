@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { extractExecutableStatementsWithComments, isTrivia, splitTopLevelComma, tokenizeSQL, type SQLToken } from '@chkit/core'
+import { isViewReplacement, VIEW_REPLACEMENT_WARNING, extractExecutableStatementsWithComments, isTrivia, splitTopLevelComma, tokenizeSQL, type SQLToken } from '@chkit/core'
 
 import { statementOperation } from '../../runtime/safety-markers.js'
 
@@ -28,7 +28,12 @@ export async function inspectPendingSql(migrationsDir: string, pending: readonly
       const statements = extractExecutableStatementsWithComments(sql)
       const warnings: SchemaWarning[] = []
       for (const [index, statement] of statements.entries()) {
-        if (statementOperation(statement)) continue
+        if (statementOperation(statement)) {
+          if (isViewReplacement(statement.sql)) {
+            warnings.push({ migration, statement: index + 1, operation: 'CREATE OR REPLACE VIEW', message: VIEW_REPLACEMENT_WARNING })
+          }
+          continue
+        }
         const operation = schemaOperation(statement.sql)
         if (operation) warnings.push({ migration, statement: index + 1, operation, message: MESSAGE })
       }

@@ -6,6 +6,7 @@ import {
 	compareCodePoints,
 	type ColumnDefinition,
 	isSyntheticEphemeralDefault,
+	isViewReplacement,
 	normalizeSQLFragment,
 	type ProjectionDefinition,
 	parseCodec,
@@ -1012,7 +1013,7 @@ export function createExecutorWithClient(
 			})
 			logProfiling(profiler, sql, result.query_id, result.summary)
 		} catch (error) {
-			if (isUnknownDatabaseError(error)) {
+			if (isUnknownDatabaseError(error) && !isViewReplacement(sql)) {
 				check?.()
 				let fallbackId: string | undefined
 				if (beforeAttempt) {

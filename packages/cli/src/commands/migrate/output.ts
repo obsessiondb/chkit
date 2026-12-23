@@ -140,10 +140,10 @@ export async function renderPlanText(input: {
 }
 
 export function renderSchemaWarnings(warnings: SchemaWarning[], log: (line: string) => void): void {
-  const first = warnings[0]
-  if (!first) return
-  log(`⚠ ${first.message}`)
-  for (const { migration, statement, operation } of warnings) {
+  let previous: string | undefined
+  for (const { migration, statement, operation, message } of warnings) {
+    if (previous !== message) log(`⚠ ${message}`)
+    previous = message
     log(`  - ${migration}, statement ${statement} (${operation})`)
   }
 }

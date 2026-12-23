@@ -12,7 +12,7 @@ import {
   type ClickHouseSettings,
   type QualifiedTable,
 } from '@chkit/clickhouse'
-import { extractLegacyExecutableStatements, statementFingerprint, type ResolvedChxConfig } from '@chkit/core'
+import { assertViewReplacementSafe, extractLegacyExecutableStatements, statementFingerprint, type ResolvedChxConfig } from '@chkit/core'
 
 import type { ParsedFlags, PluginRuntime, TableScope } from '../../plugins.js'
 import { debug } from '../../runtime/debug.js'
@@ -498,7 +498,10 @@ export async function applyMigration(input: {
       } else {
         if (input.queryTracker) {
           await input.queryTracker.command({ migration: file, statementIndex: i, forwardSQL: statement, beforeRetry: operation?.beforeRetry ?? null }, 'forward', statement, settings)
-        } else await db.command(statement, settings)
+        } else {
+          await assertViewReplacementSafe(db, statement)
+          await db.command(statement, settings)
+        }
       }
     } catch (error) {
       // Cleanup: an interrupted run records the outcome it saw (#816).

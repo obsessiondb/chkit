@@ -1,4 +1,5 @@
 import { type CanonicalizeOptions, canonicalizeDefinitions, definitionKey } from './canonical.js'
+import { VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
 import { viewSecurityChanged } from './view-security.js'
 import { compareCodePoints } from './order.js'
 import { diffByName, diffClauses, diffSettings } from './diff-primitives.js'
@@ -121,7 +122,8 @@ function pushCreateOperation(
     operations.push( {
       type: 'create_view',
       key: definitionKey(def),
-      risk,
+      risk: def.createMode === 'orReplace' ? 'caution' : risk,
+      ...(def.createMode === 'orReplace' ? { warning: VIEW_REPLACEMENT_WARNING } : {}),
       sql: toCreateSQL(def),
     })
     return
@@ -357,7 +359,7 @@ function dictionarySourceIsHidden(source: string): boolean {
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
   // The comment is compared on its own (diffComment), so changing only it
   // plans COMMENT, not a CREATE OR REPLACE.
-  const { comment: _comment, source, ...rest } = def
+  const { comment: _comment, createMode: _createMode, source, ...rest } = def
   const shape = { ...rest, lifetime: dictionaryLifetimeFingerprint(def.lifetime) }
   return omitSource ? shape : { ...shape, source }
 }
@@ -691,7 +693,7 @@ export function planDiff(
 
     if (newDef.kind === oldDef.kind && newDef.kind === 'view' && oldDef.kind === 'view') {
       if (newDef.as !== oldDef.as || viewSecurityChanged(oldDef, newDef)) {
-        pushDropOperation(operations, oldDef, 'caution')
+        if (newDef.createMode !== 'orReplace') pushDropOperation(operations, oldDef, 'caution')
         pushCreateOperation(operations, newDef, 'caution')
       } else {
         operations.push(...diffComment(oldDef, newDef))

@@ -38,11 +38,37 @@ describe('generateMigrationArtifacts', () => {
       expect(result.content).toContain("name: '20260325114021_init',")
       expect(result.content).toContain('CREATE TABLE IF NOT EXISTS app.users')
       expect(result.content).toContain('export const migrations: MigrationEntry[]')
-      expect(result.content).toContain("import { extractExecutableStatements } from '@chkit/core'")
+      expect(result.content).toContain("import { assertViewReplacementSafe, extractExecutableStatements } from '@chkit/core'")
       expect(result.content).toContain('export async function runMigrations(')
       expect(result.content).toContain('_chkit_migrations')
       expect(result.content).toContain('executor: MigrationExecutor')
       expect(result.content.endsWith('\n')).toBe(true)
+    })
+  })
+
+  test('the generated runner checks replacement targets again after failure', async () => {
+    await withTempDir(async (dir) => {
+      const sql = 'CREATE OR REPLACE VIEW app.v AS SELECT 1;'
+      await writeFile(join(dir, 'init.sql'), sql)
+      const { content } = await generateMigrationArtifacts({ migrationsDir: dir })
+      const file = join(dir, 'runner.ts')
+      await writeFile(file, content.replace('@chkit/core', import.meta.resolve('@chkit/core')))
+      const { runMigrations } = await import(file)
+      const commands: string[] = []
+      let engine = 'MergeTree'
+      const db = {
+        async command(statement: string) { commands.push(statement) },
+        async query(statement: string) {
+          if (statement.startsWith('EXISTS')) return [{ result: 1 }]
+          if (statement.includes('system.tables')) return [{ engine }]
+          return []
+        },
+      }
+      await expect(runMigrations(db)).rejects.toThrow('MergeTree')
+      expect(commands).not.toContain(sql)
+      engine = 'View'
+      await runMigrations(db)
+      expect(commands).toContain(sql)
     })
   })
 

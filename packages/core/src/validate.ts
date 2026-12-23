@@ -779,6 +779,11 @@ export function validateDefinitions(definitions: SchemaDefinition[]): Validation
     objectKeys.add(key)
 
     validateIdentifiers(def, issues)
+    const mode = def.createMode
+    if (mode !== undefined && mode !== 'ifNotExists' && mode !== 'strict' && !(def.kind === 'view' && mode === 'orReplace')) {
+      pushValidationIssue(issues, def, 'invalid_create_mode',
+        `Invalid createMode for ${def.database}.${def.name}. Use "ifNotExists" or "strict", or "orReplace" for an ordinary view.`)
+    }
     issues.push(...validateSettingKeys(def))
     if (def.kind === 'view' || def.kind === 'materialized_view') {
       validateViewSecurity(def, issues)
