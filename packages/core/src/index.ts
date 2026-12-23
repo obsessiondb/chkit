@@ -22,7 +22,7 @@ export {
   type CanonicalizeOptions,
 } from './canonical.js'
 export { effectiveViewSecurity } from './view-security.js'
-export { assertViewReplacementSafe, isViewReplacement, VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
+export { assertViewReplacementSafe, viewReplacementScope, VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
 export { planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'

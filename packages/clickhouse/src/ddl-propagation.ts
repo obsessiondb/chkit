@@ -1,4 +1,4 @@
-import { isViewReplacement, type MigrationOperationType } from '@chkit/core'
+import { viewReplacementScope, type MigrationOperationType } from '@chkit/core'
 import pRetry from 'p-retry'
 import { parseModifyColumnIntent, parseRenameColumn, type ColumnIntent } from './alter-column-statement.js'
 import type { ClickHouseExecutor } from './index.js'
@@ -458,7 +458,7 @@ export async function waitForDDLPropagation(
   const parsed = parseOperationKey(operationType, operationKey)
   if (!parsed) return // database-level ops or unrecognized keys — no wait needed
 
-  if (operationType === 'create_view' && options?.statement && isViewReplacement(options.statement)) {
+  if (operationType === 'create_view' && options?.statement && viewReplacementScope(options.statement)) {
     return waitForCatalogAgreement(executor, parsed.database, parsed.table, 'View', options)
   }
   switch (operationType) {

@@ -42,6 +42,8 @@ test('Node migrations replace a view, preserve dependents and guard each retry o
     const select = `SELECT id FROM ${source}`
     await schema(select)
     expect(cli(['generate']).warnings.join(' ')).toContain('overwrites')
+    expect(cli(['snapshot', 'rebuild', '--dryrun']).previous.changed).toEqual([])
+    expect(cli(['snapshot', 'rebuild']).written).toBe(false)
     expect(cli(['migrate']).schemaWarnings[0].operation).toBe('CREATE OR REPLACE VIEW')
     cli(apply)
     await db.command(`INSERT INTO ${source} VALUES (1), (20)`)

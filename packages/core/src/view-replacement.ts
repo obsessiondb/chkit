@@ -6,8 +6,15 @@ import { stringLiteral } from './sql-literal.js'
 export const VIEW_REPLACEMENT_WARNING =
   'CREATE OR REPLACE VIEW overwrites an existing ordinary view, even on first deployment. Avoid concurrent DDL between the target check and replacement.'
 
-export function isViewReplacement(sql: string): boolean {
-  return replacementTokens(sql) !== undefined
+export function viewReplacementScope(sql: string): 'cluster' | 'local' | undefined {
+  const tokens = replacementTokens(sql)
+  if (!tokens) return
+  return hasClusterClause(tokens) ? 'cluster' : 'local'
+}
+
+function hasClusterClause(tokens: SQLToken[]): boolean {
+  const afterName = tokens[5]?.text === '.' ? 7 : 5
+  return tokens[afterName]?.text.toUpperCase() === 'ON' && tokens[afterName + 1]?.text.toUpperCase() === 'CLUSTER'
 }
 
 // Inspect the SQL that will actually run. Plugin rewrites can change the target,
@@ -35,10 +42,9 @@ export async function assertViewReplacementSafe(
   const first = tokens[4] && identifierName(tokens[4])
   const name = qualified ? tokens[6] && identifierName(tokens[6]) : first
   if (!first || !name) throw new Error('Cannot verify CREATE OR REPLACE VIEW target.')
-  const afterName = qualified ? 7 : 5
-  if (tokens[afterName]?.text.toUpperCase() === 'ON') {
-    if (options?.manual && tokens[afterName + 1]?.text.toUpperCase() === 'CLUSTER') return
-    throw new Error('Cannot verify CREATE OR REPLACE VIEW on every ON CLUSTER host.')
+  if (hasClusterClause(tokens)) {
+    if (options?.manual) return
+    throw new Error('Cannot verify CREATE OR REPLACE VIEW on every ON CLUSTER host. For a hand-written migration, verify the target on each host before removing the "-- operation:" marker to run without this check.')
   }
 
   const database = qualified ? stringLiteral(first) : 'currentDatabase()'

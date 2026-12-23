@@ -27,8 +27,13 @@ describe('inspectPendingSql', () => {
 })
 
 test('manual cluster replacements warn that each host needs a target check', async () => {
-  const warnings = await warningsFor(['CREATE OR REPLACE VIEW app.v ON CLUSTER c AS SELECT 1;'])
+  const warnings = await warningsFor([
+    'CREATE OR REPLACE VIEW app.v ON /* comment */ CLUSTER c AS SELECT 1;',
+    "CREATE OR REPLACE VIEW app.v AS SELECT 'ON CLUSTER' AS label;",
+  ])
+  expect(warnings).toHaveLength(2)
   expect(warnings[0]?.message).toContain('Verify the target on every host')
+  expect(warnings[1]?.message).not.toContain('ON CLUSTER')
 })
 
 test('warns once per unmarked statement, including structural actions after maintenance', async () => {

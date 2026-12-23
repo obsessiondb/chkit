@@ -59,7 +59,7 @@ test('replacement checks the executable target, including quoted dots, and fails
   expect(queries[1]).toContain("database = 'a.b' AND name = 'x.y'")
   await expect(assertViewReplacementSafe({ query: async () => [] }, sql)).rejects.toThrow('unverified')
   const cluster = 'CREATE OR REPLACE VIEW app.v ON CLUSTER c AS SELECT 1'
-  await expect(assertViewReplacementSafe(db, cluster)).rejects.toThrow('ON CLUSTER')
+  await expect(assertViewReplacementSafe(db, cluster)).rejects.toThrow('-- operation:')
   await assertViewReplacementSafe(db, cluster, { manual: true })
   expect(queries).toHaveLength(2)
 })
