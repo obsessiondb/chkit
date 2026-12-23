@@ -456,3 +456,20 @@ def test_sql_udf_storage_preserves_arithmetic_and_body_drift() -> None:
         finally:
             client.execute(f"DROP VIEW IF EXISTS {database}.{view_name}")
             client.execute(f"DROP FUNCTION IF EXISTS {name}")
+
+
+def test_scalar_with_membership_preserves_set_and_operator_changes() -> None:
+    with _connect() as client:
+        for op in ("IN", "NOT IN"):
+            items = "[toUInt64(1), toUInt64(2)] AS picked_items"
+            query = f"WITH {items} SELECT number FROM numbers(4) WHERE number {op} picked_items"
+            stored = query.replace("IN picked_items", f"IN ({items})")
+            changed = query.replace("toUInt64(2)", "toUInt64(3)")
+            other = query.replace(op, "IN" if op == "NOT IN" else "NOT IN")
+            result = canonicalize_sql_fragments(
+                client, [query, stored, changed, other], wrap=False,
+                stored_query_pairs=[(q, stored) for q in (query, changed, other)],
+            )
+            assert result[query] == result[stored]
+            assert result[changed] != result[stored]
+            assert result[other] != result[stored]
