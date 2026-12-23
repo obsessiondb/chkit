@@ -6,24 +6,24 @@ Used by ``listTableDetails`` (live ClickHouse introspection) and by
 the future ``pull`` plugin to reconstruct a chkit schema from existing
 tables. Pure parser — no I/O, no Pydantic models, no side effects.
 
-The implementation matches the TS regex-based approach intentionally
-rather than reaching for a full SQL parser: ClickHouse DDL has a
-small, stable surface and an actual parser would carry far more
-dependencies than the eight clauses we care about.
+Clause boundaries come from the SQL lexer, not from regexes over the text:
+a keyword starts a clause only where ClickHouse reads one, so a column named
+``settings`` or ``ttl`` in ``ORDER BY settings`` stays a column (#918).
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Final
 
 from chkit.core.identifier import unquote_identifiers
 from chkit.core.key_clause import split_top_level_comma
 from chkit.core.model import TableConstraintDefinition
 from chkit.core.projection import normalize_projection_index
-from chkit.core.sql_lexer import js_regex, js_trim
+from chkit.core.sql_lexer import SQLToken, is_trivia, js_regex, js_trim, tokenize_sql
 from chkit.core.sql_normalizer import normalize_sql_fragment
-from chkit.core.sql_scan import find_quote_end, find_top_level_sql_pattern, is_quote_char
+from chkit.core.sql_scan import find_quote_end, is_quote_char
 
 __all__ = [
     "ProjectionDefinitionShape",
@@ -49,55 +49,7 @@ class ProjectionDefinitionShape:
     type: str | None = None
 
 
-_SETTINGS_RE = re.compile(r"\bSETTINGS\b", re.IGNORECASE)
-_SETTINGS_STOP = re.compile(r"\bCOMMENT\b|;", re.IGNORECASE)
-_TTL_RE = re.compile(r"\bTTL\b(.*?)(?:\bSETTINGS\b|;|$)", re.IGNORECASE | re.DOTALL)
 _ENGINE_AFTER_BODY_RE = re.compile(js_regex(r"\s*ENGINE\s*="), re.IGNORECASE)
-
-_ENGINE_START = re.compile(js_regex(r"\bENGINE\s*=\s*"), re.IGNORECASE)
-_ENGINE_STOP = re.compile(
-    js_regex(
-        r"\bPRIMARY\s+KEY\b|\bORDER\s+BY\b|\bPARTITION\s+BY\b|\bUNIQUE\s+KEY\b"
-        r"|\bSAMPLE\s+BY\b|\bTTL\b|\bSETTINGS\b|\bCOMMENT\b|;|$"
-    ),
-    re.IGNORECASE,
-)
-
-_PRIMARY_KEY_START = re.compile(js_regex(r"\bPRIMARY\s+KEY\b"), re.IGNORECASE)
-_PRIMARY_KEY_STOP = re.compile(
-    js_regex(
-        r"\bORDER\s+BY\b|\bPARTITION\s+BY\b|\bUNIQUE\s+KEY\b|\bSAMPLE\s+BY\b"
-        r"|\bTTL\b|\bSETTINGS\b|;|$"
-    ),
-    re.IGNORECASE,
-)
-
-_ORDER_BY_START = re.compile(js_regex(r"\bORDER\s+BY\b"), re.IGNORECASE)
-_ORDER_BY_STOP = re.compile(
-    js_regex(
-        r"\bPRIMARY\s+KEY\b|\bPARTITION\s+BY\b|\bUNIQUE\s+KEY\b|\bSAMPLE\s+BY\b"
-        r"|\bTTL\b|\bSETTINGS\b|;|$"
-    ),
-    re.IGNORECASE,
-)
-
-_PARTITION_BY_START = re.compile(js_regex(r"\bPARTITION\s+BY\b"), re.IGNORECASE)
-_PARTITION_BY_STOP = re.compile(
-    js_regex(
-        r"\bPRIMARY\s+KEY\b|\bORDER\s+BY\b|\bUNIQUE\s+KEY\b|\bSAMPLE\s+BY\b"
-        r"|\bTTL\b|\bSETTINGS\b|;|$"
-    ),
-    re.IGNORECASE,
-)
-
-_UNIQUE_KEY_START = re.compile(js_regex(r"\bUNIQUE\s+KEY\b"), re.IGNORECASE)
-_UNIQUE_KEY_STOP = re.compile(
-    js_regex(
-        r"\bPRIMARY\s+KEY\b|\bORDER\s+BY\b|\bPARTITION\s+BY\b|\bSAMPLE\s+BY\b"
-        r"|\bTTL\b|\bSETTINGS\b|;|$"
-    ),
-    re.IGNORECASE,
-)
 
 _PROJECTION_RE = re.compile(
     js_regex(
@@ -124,28 +76,135 @@ _INDEX_PROJECTION_RE = re.compile(
 )
 
 
+@dataclass(slots=True)
+class _TableClause:
+    kind: str
+    # Offset just past the clause keyword(s).
+    body_start: int
+    # Offset of the next clause keyword, the ``;``, or the end of the input.
+    body_end: int
+
+
+_TWO_WORD_CLAUSES: Final[dict[str, tuple[str, str]]] = {
+    "PRIMARY": ("KEY", "PRIMARY KEY"),
+    "ORDER": ("BY", "ORDER BY"),
+    "PARTITION": ("BY", "PARTITION BY"),
+    "UNIQUE": ("KEY", "UNIQUE KEY"),
+    "SAMPLE": ("BY", "SAMPLE BY"),
+}
+
+# Words after which an operand must follow, so a clause keyword there is a
+# column: ``ORDER BY a AND settings``.
+_OPERAND_FOLLOWS: Final[frozenset[str]] = frozenset(
+    {
+        "AND", "OR", "NOT", "XOR", "IN", "GLOBAL", "LIKE", "ILIKE", "IS", "BETWEEN",
+        "DIV", "MOD", "INTERVAL", "CASE", "WHEN", "THEN", "ELSE",
+    }
+)  # fmt: skip
+# The same inside a TTL clause: ``TTL d + INTERVAL 1 DAY DELETE WHERE settings = 1``.
+_TTL_OPERAND_FOLLOWS: Final[frozenset[str]] = frozenset({"WHERE", "SET", "TO", "DISK", "VOLUME"})
+
+
+def _word(token: SQLToken | None) -> str:
+    return token.text.upper() if token is not None and token.kind == "identifier" else ""
+
+
+def _clause_start(
+    word: str, token: SQLToken, nxt: SQLToken | None, has_clauses: bool
+) -> tuple[str, int, int] | None:
+    """The clause ``word`` opens as ``(kind, body start, extra tokens used)``, if any."""
+    pair = _TWO_WORD_CLAUSES.get(word)
+    if pair is not None and nxt is not None and _word(nxt) == pair[0]:
+        return pair[1], nxt.end, 1
+    if word == "ENGINE" and nxt is not None and nxt.text == "=":
+        return "ENGINE", nxt.end, 1
+    if word == "TTL" and has_clauses:
+        return "TTL", token.end, 0
+    if word == "SETTINGS" and nxt is not None and nxt.kind in ("identifier", "quoted_identifier"):
+        return "SETTINGS", token.end, 0
+    if word == "COMMENT" and nxt is not None and nxt.kind == "string":
+        return "COMMENT", token.end, 0
+    return None
+
+
+def _scan_table_clauses(options: str) -> list[_TableClause]:
+    """The table-level clauses of the text after the column list.
+
+    Read with the SQL lexer. A keyword starts a clause only where ClickHouse
+    reads one: at the top level, where an operand is not due (so ``ORDER BY
+    settings`` and ``ORDER BY a, ttl`` name columns), ``ENGINE`` before ``=``, a
+    two-word header with both words, ``SETTINGS`` before a name and ``COMMENT``
+    before a string literal (#918). Strings, quoted names and comments are never
+    keywords; a ``;`` ends the scan. Port of ``scanTableClauses`` in the TS.
+    """
+    # JavaScript whitespace the lexer reads as punctuation (U+FEFF) is not a token.
+    tokens = [t for t in tokenize_sql(options) if not is_trivia(t) and js_trim(t.text) != ""]
+    clauses: list[_TableClause] = []
+
+    def open_clause(kind: str, at: int, body_start: int) -> None:
+        if clauses:
+            clauses[-1].body_end = at
+        clauses.append(_TableClause(kind, body_start, len(options)))
+
+    depth = 0
+    operand_due = False
+    previous_word = ""
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if token.kind == "punctuation":
+            if token.text in ("(", "["):
+                depth += 1
+            elif token.text in (")", "]"):
+                depth = max(0, depth - 1)
+                operand_due = depth != 0
+            elif depth == 0:
+                if token.text == ";":
+                    if clauses:
+                        clauses[-1].body_end = token.start
+                    return clauses
+                operand_due = True
+            continue
+        if depth != 0:
+            continue
+        word = _word(token)
+        nxt = tokens[i] if i < len(tokens) else None
+        if word and not operand_due:
+            start = _clause_start(word, token, nxt, bool(clauses))
+            if start is not None:
+                kind, body_start, consumed = start
+                open_clause(kind, token.start, body_start)
+                operand_due = True
+                i += consumed
+                continue
+        in_ttl = bool(clauses) and clauses[-1].kind == "TTL"
+        operand_due = word in _OPERAND_FOLLOWS or (
+            in_ttl
+            and (word in _TTL_OPERAND_FOLLOWS or (word == "BY" and previous_word == "GROUP"))
+        )
+        previous_word = word
+    return clauses
+
+
 def _parse_clause(
     query: str | None,
-    start_pattern: re.Pattern[str],
-    stop_pattern: re.Pattern[str],
+    kind: str,
     preserve_whitespace: bool = False,
 ) -> str | None:
-    """Slice between ``start_pattern`` and the first ``stop_pattern`` hit."""
+    """Slice the body of the first ``kind`` clause after the column list."""
     if not query:
         return None
     # Table-level clauses (ENGINE, ORDER BY, PRIMARY KEY, ...) only appear
     # after the column list. Searching the whole query would match a keyword
     # inside the body — e.g. the `ORDER BY` of a projection's SELECT — and
-    # swallow the real clause plus everything up to the next stop keyword
+    # swallow the real clause plus everything up to the next clause
     # (issue #190).
     options = _extract_table_options(query)
-    start = find_top_level_sql_pattern(options, start_pattern)
-    if start is None:
+    clause = next((c for c in _scan_table_clauses(options) if c.kind == kind), None)
+    if clause is None:
         return None
-    after = options[start.end() :]
-    stop = find_top_level_sql_pattern(after, stop_pattern)
-    raw = after[: stop.start()] if stop is not None else after
-    raw = js_trim(raw)
+    raw = js_trim(options[clause.body_start : clause.body_end])
     if not raw:
         return None
     return raw if preserve_whitespace else normalize_sql_fragment(raw)
@@ -205,15 +264,7 @@ def _extract_table_options(query: str) -> str:
 
 def parse_settings_from_create_table_query(query: str | None) -> dict[str, str]:
     """Extract ``SETTINGS k=v, k=v`` as a dict (last write wins)."""
-    if not query:
-        return {}
-    options = _extract_table_options(query)
-    match = find_top_level_sql_pattern(options, _SETTINGS_RE)
-    if match is None:
-        return {}
-    tail = options[match.end() :]
-    stop = find_top_level_sql_pattern(tail, _SETTINGS_STOP)
-    raw = js_trim(tail[: stop.start()] if stop is not None else tail)
+    raw = _parse_clause(query, "SETTINGS", preserve_whitespace=True)
     if not raw:
         return {}
     out: dict[str, str] = {}
@@ -230,35 +281,27 @@ def parse_settings_from_create_table_query(query: str | None) -> dict[str, str]:
 
 
 def parse_ttl_from_create_table_query(query: str | None) -> str | None:
-    if not query:
-        return None
-    match = _TTL_RE.search(_extract_table_options(query))
-    if match is None:
-        return None
-    raw = js_trim(match.group(1))
-    if not raw:
-        return None
-    return normalize_sql_fragment(raw)
+    return _parse_clause(query, "TTL")
 
 
 def parse_engine_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, _ENGINE_START, _ENGINE_STOP, preserve_whitespace=True)
+    return _parse_clause(query, "ENGINE", preserve_whitespace=True)
 
 
 def parse_primary_key_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, _PRIMARY_KEY_START, _PRIMARY_KEY_STOP)
+    return _parse_clause(query, "PRIMARY KEY")
 
 
 def parse_order_by_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, _ORDER_BY_START, _ORDER_BY_STOP)
+    return _parse_clause(query, "ORDER BY")
 
 
 def parse_partition_by_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, _PARTITION_BY_START, _PARTITION_BY_STOP)
+    return _parse_clause(query, "PARTITION BY")
 
 
 def parse_unique_key_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, _UNIQUE_KEY_START, _UNIQUE_KEY_STOP)
+    return _parse_clause(query, "UNIQUE KEY")
 
 
 def parse_projections_from_create_table_query(
