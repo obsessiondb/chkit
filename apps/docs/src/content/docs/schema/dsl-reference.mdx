@@ -84,7 +84,7 @@ export default schema(app, archive, recent)
 
 Omit `engine` to use the target's default. An explicit engine accepts a name or a ClickHouse engine expression with arguments. A `Replicated` database coordinates metadata changes across replicas. Each table's engine controls how its rows are stored and replicated.
 
-For MySQL, PostgreSQL and S3, use a named collection such as `PostgreSQL(my_collection)` to keep passwords and secret access keys out of version control. `generate` warns about inline credentials, which appear in plain text in the snapshot and generated SQL.
+For MySQL, PostgreSQL, S3, `Remote` and `RemoteSecure`, `generate` warns about inline credentials. Passwords and secret access keys appear in plain text in the snapshot and generated SQL. Use a named collection such as `PostgreSQL(my_collection)` where supported.
 
 Omit `clickhouse.cluster` when declaring a `Replicated` database. ClickHouse rejects `ON CLUSTER` for objects inside it, so `generate` rejects this combination before writing a migration. chkit creates the database only on the connected server. Create it on each remaining replica with the same Keeper path and a distinct replica identity.
 
@@ -330,13 +330,15 @@ Review the initial load with `chkit generate --dryrun --json`.
 Generate the load before dropping or replacing its source, changing its TTL or dropping or modifying source columns.
 A TTL change can delete expired rows before the load reads them.
 chkit rejects these changes in the same plan. Use `generate --table app.daily` to generate the load separately.
-The check follows declared sources through views, dictionaries, `Distributed`, `Buffer`, `Merge`,
+The check includes tables used as sets in `IN` predicates. It follows declared sources through views, dictionaries, `Distributed`, `Buffer`, `Merge`,
 `merge()`, `cluster()`, `clusterAllReplicas()`, `remote()` and `remoteSecure()`.
 Unqualified names in an initial SELECT or view bind to the connection database at creation, which can differ from the destination.
 Offline planning considers matching names in every database. Qualify source names to narrow the check.
 The planner compares remote names with local definitions and uses required literal text in Merge patterns
 to narrow the candidates. Dynamic names or complex patterns can also block unrelated changes.
-It cannot inspect external schemas or resolve arbitrary SQL. For those sources, apply and verify
+The planner creates possible sources first unless they depend on the load. When the order remains
+ambiguous, generate and apply the source and load separately.
+The planner cannot inspect external schemas or resolve arbitrary SQL such as `loop()` and `mergeTreeIndex()` reads. For those sources, apply and verify
 the archive before generating any source changes.
 
 With `clickhouse.cluster` set, chkit rejects initial loads because every replica would run the SELECT.

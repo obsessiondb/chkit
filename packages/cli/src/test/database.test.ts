@@ -114,14 +114,17 @@ test('offline generation warns about inline database credentials without repeati
     export const bucket = database({ name: 'bucket', engine: "S3('https://example.invalid', 'key', 'test,secret')" })
     export const override = database({ name: 'override', engine: "S3(collection, secret_access_key = 'test,secret')" })
     export const named = database({ name: 'named', engine: 'S3(collection)' })
+    export const proxy = database({ name: 'proxy', engine: "Remote('host', 'app', 'svc', 'test,secret')" })
+    export const secure = database({ name: 'secure', engine: "RemoteSecure('host', 'app', 'svc', 'test,secret')" })
+    export const publicDb = database({ name: 'public_db', engine: "Remote('host', 'app', 'svc')" })
     export const unsigned = database({ name: 'unsigned', engine: "S3('https://example.invalid', NOSIGN)" })`)
   try {
     const args = ['generate', '--config', fixture.configPath, '--json']
     const result = runCli(args)
     expect(result.exitCode, formatTestDiagnostic('generate', result)).toBe(0)
     const { warnings } = JSON.parse(result.stdout)
-    expect(warnings).toHaveLength(4)
-    for (const name of ['pg', 'my', 'bucket', 'override']) {
+    expect(warnings).toHaveLength(6)
+    for (const name of ['pg', 'my', 'bucket', 'override', 'proxy', 'secure']) {
       expect(warnings).toContainEqual(expect.stringContaining(`Database ${name} contains inline credentials`))
     }
     expect(warnings.join(' ')).toContain('named collection')

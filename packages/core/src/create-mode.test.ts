@@ -47,6 +47,22 @@ test('orReplace updates the complete view in one operation and warns on first cr
   expect(planDiff([old], [{ ...next, createMode: 'strict' }]).operations.map(op => op.type)).toEqual(['drop_view', 'create_view'])
 })
 
+test('explicit loads through unchanged views and Merge tables follow a changed view', () => {
+  const events = table({ ...target, columns, engine: 'MergeTree', orderBy: ['id'] })
+  const outer = view({ database: 'app', name: 'outer_v', as: 'SELECT id FROM app.recent' })
+  const merged = table({ database: 'app', name: 'merged', columns, engine: "Merge('app', '^recent$')" })
+  for (const createMode of [undefined, 'strict', 'orReplace'] as const) {
+    const recent = view({ ...query, createMode })
+    const updated = view({ ...recent, as: `${query.as} WHERE id > 10` })
+    for (const source of [outer, merged]) {
+      const load = table({ ...events, name: 'a_load', as: `SELECT id FROM app.${source.name}` })
+      const plan = planDiff([events, recent, source], [events, updated, source, load])
+      const creates = plan.operations.filter(op => op.type === 'create_table' || op.type === 'create_view')
+      expect(creates.map(op => op.key)).toEqual(['view:app.recent', 'table:app.a_load'])
+    }
+  }
+})
+
 test('replacement checks the executable target, including quoted dots, and fails closed', async () => {
   const sql = 'create /* comment */ or replace view `a.b`.`x.y` AS SELECT 1'
   const queries: string[] = []

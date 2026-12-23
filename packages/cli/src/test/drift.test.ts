@@ -34,8 +34,11 @@ import {
   summarizeDriftReasons,
 } from '../commands/drift/compare.js'
 
-test('strict drift checks connector engines without enumerating their remote tables', async () => {
-  const engines = ['MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL']
+test('strict drift checks database engines without enumerating mirrored tables', async () => {
+  const engines = [
+    'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
+    'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+  ]
   const remote = engines.map((engine) => database({ name: engine.toLowerCase(), engine }))
   const catalog: string[][] = []
   const db = {
@@ -52,7 +55,7 @@ test('strict drift checks connector engines without enumerating their remote tab
   } as unknown as ClickHouseExecutor
   const drift = (definitions: typeof remote) =>
     buildDriftPayload({ check: { failOnExtraObjects: true } }, '/tmp/meta', createSnapshot(definitions), undefined, db)
-  expect(await drift(remote)).toMatchObject({ drifted: false, actualCount: 4, extra: [] })
+  expect(await drift(remote)).toMatchObject({ drifted: false, actualCount: remote.length, extra: [] })
   expect(await drift([database({ name: 'mysql', engine: 'Atomic' }), database({ name: 'missing' })])).toMatchObject({
     drifted: true, extra: [], missing: ['database:missing'],
     objectDrift: expect.arrayContaining([expect.objectContaining({ code: 'database_engine_mismatch' })]),
