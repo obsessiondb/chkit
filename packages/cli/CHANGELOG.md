@@ -1,5 +1,12 @@
 # chkit
 
+## 0.2.0-beta.25
+
+### Patch Changes
+
+- 4222bf0: View drift checks now recognize exact same-scope scalar `WITH` expansions in `IN` and `NOT IN` while still reporting changed filters.
+- Updated dependencies: `@chkit/core@0.2.0-beta.25`, `@chkit/clickhouse@0.2.0-beta.25`, `@chkit/codegen@0.2.0-beta.25`
+
 ## 0.2.0-beta.24
 
 ### Patch Changes
