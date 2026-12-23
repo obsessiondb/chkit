@@ -405,11 +405,15 @@ test('named prerequisites take precedence over possible reverse reads across Mer
     .toEqual(['view:app.recent', 'table:archive.events'])
 })
 
-test('a new Merge view waits for its first matching load and that load’s own view', () => {
-  const seed = view({ database: 'app', name: 'z_seed', as: 'SELECT toUInt64(7) AS id' })
-  const source = table({ ...base, name: 'events_2023', columns, as: 'SELECT id FROM app.z_seed' })
-  const via = view({ database: 'app', name: 'a_all', as: "SELECT id FROM merge('app', '^events_')" })
-  const copy = { ...source, name: 'events_total', as: 'SELECT id FROM app.a_all' }
-  expect(planDiff([], [seed, source, via, copy]).operations.slice(-4).map((op) => op.key))
-    .toEqual(['view:app.z_seed', 'table:app.events_2023', 'view:app.a_all', 'table:app.events_total'])
+test('a new Merge view waits for the first matching load with or without a final archive', () => {
+  const seed = view({ database: 'app', name: 'z_seed', as: 'SELECT toUInt64(77) AS id' })
+  const source = table({ ...base, name: 'events_2024_01', columns, as: 'SELECT id FROM app.z_seed' })
+  const copy = { ...source, name: 'events_total', as: 'SELECT id FROM app.a_list' }
+  for (const pattern of ['^events_', '^events_20', '^events_(2023_12|2024_01)$', '^events_\\\\d{4}_\\\\d{2}$']) {
+    const via = view({ database: 'app', name: 'a_list', as: `SELECT id FROM merge('app', '${pattern}')` })
+    const expected = ['view:app.z_seed', 'table:app.events_2024_01', 'view:app.a_list']
+    expect(planDiff([], [seed, source, via]).operations.slice(-3).map((op) => op.key), pattern).toEqual(expected)
+    expect(planDiff([], [seed, source, via, copy]).operations.slice(-4).map((op) => op.key), pattern)
+      .toEqual([...expected, 'table:app.events_total'])
+  }
 })
