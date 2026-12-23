@@ -42,8 +42,13 @@ test('a cross-database rename creates the declared destination with its engine f
     const initial = runCli(args)
     expect(initial.exitCode, formatTestDiagnostic('initial generate', initial)).toBe(0)
     const renamed = schema.replace('export const events', `export const archive = database({ name: 'archive', engine: 'Atomic' })
+export const all = database({ name: 'all', engine: 'Overlay(archive)' })
 export const events`).replace('database: app,', "database: archive, renamedFrom: { database: app, name: 'events' },")
     await writeFile(fixture.schemaPath, renamed)
+    const full = runCli([...args, '--dryrun'])
+    expect(full.exitCode, formatTestDiagnostic('full rename preview', full)).toBe(0)
+    expect(JSON.parse(full.stdout).operations.slice(0, 2).map((op: { key: string }) => op.key))
+      .toEqual(['database:archive', 'database:all'])
     const preview = runCli([...args, '--dryrun', '--table', 'app.events'])
     expect(preview.exitCode, formatTestDiagnostic('rename preview', preview)).toBe(0)
     expect(JSON.parse(preview.stdout).operations.map((op: { sql: string }) => op.sql)).toEqual([

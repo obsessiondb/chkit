@@ -6,9 +6,8 @@ import type {
   SchemaDefinition,
 } from '@chkit/core'
 import {
-  alterRank,
   columnRenameKey,
-  compareCodePoints,
+  operationKeyComparator,
   isColumnStatement,
   orderColumnStatements,
   quoteIdentifier,
@@ -55,7 +54,8 @@ export function applySelectedRenameSuggestions(
   const operations = orderColumnStatements(
     mergeOperations(
       plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-      renameOperations
+      renameOperations,
+      definitions.next
     ),
     definitions,
     selectedSuggestions
@@ -127,7 +127,8 @@ export function applyExplicitTableRenames(
 
   const operations = mergeOperations(
     plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-    extraOperations
+    extraOperations,
+    definitions
   )
 
   return {
@@ -160,7 +161,8 @@ export function applyExplicitDictionaryRenames(
 
   const operations = mergeOperations(
     plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-    extraOperations
+    extraOperations,
+    definitions
   )
 
   return {
@@ -241,7 +243,12 @@ export function assertCliColumnMappingsResolvable(
  * key-order positions in the planner's order, which is dependency-aware (#681,
  * #745); `applySelectedRenameSuggestions` orders them again with its renames.
  */
-function mergeOperations(kept: MigrationOperation[], added: MigrationOperation[]): MigrationOperation[] {
+function mergeOperations(
+  kept: MigrationOperation[],
+  added: MigrationOperation[],
+  definitions: SchemaDefinition[]
+): MigrationOperation[] {
+  const compareKeys = operationKeyComparator(definitions)
   const planned = kept.filter(isColumnStatement)
   const isPlanned = (operation: MigrationOperation) => isColumnStatement(operation) && !added.includes(operation)
   const merged = [...kept, ...added]
@@ -253,11 +260,7 @@ function mergeOperations(kept: MigrationOperation[], added: MigrationOperation[]
       const rankOrder = rank - rankOperation(b.operation)
       if (rankOrder !== 0) return rankOrder
       if (rank === DROP_RANK || rank === CREATE_RANK) return a.index - b.index
-      return (
-        alterRank(a.operation) - alterRank(b.operation) ||
-        compareCodePoints(a.operation.key, b.operation.key) ||
-        a.index - b.index
-      )
+      return compareKeys(a.operation, b.operation) || a.index - b.index
     })
     .map(({ operation }) => (isPlanned(operation) ? (planned[next++] ?? operation) : operation))
 }

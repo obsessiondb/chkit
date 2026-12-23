@@ -753,7 +753,9 @@ export function planDiff(
     operations.push({ type: 'create_database', key, risk: 'safe', sql: toCreateSQL(newMap.get(key) ?? database({ name })) })
   }
 
-  const ordered = orderOperations(operations.sort(compareOperations), {
+  const compareKeys = operationKeyComparator(newCanonical)
+  operations.sort((a, b) => operationRank(a) - operationRank(b) || compareKeys(a, b))
+  const ordered = orderOperations(operations, {
     drop: invertDependencyGraph(buildDependencyGraph(oldCanonical)),
     create: createOrderGraph(newCanonical, oldMap),
     previous: oldCanonical,
@@ -902,8 +904,17 @@ function operationRank(op: MigrationOperation): number {
 
 // The sort is stable, so operations that share a key keep the order diffTables
 // pushed them in: a column's REMOVE DEFAULT before its MODIFY COLUMN.
-function compareOperations(a: MigrationOperation, b: MigrationOperation): number {
-  return operationRank(a) - operationRank(b) || alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
+export function operationKeyComparator(definitions: SchemaDefinition[]) {
+  // Overlay requires its source databases to exist, including ones created implicitly.
+  const overlays = new Set(definitions
+    .filter((def) => def.kind === 'database' && engineName(def.engine ?? '') === 'Overlay')
+    .map(definitionKey))
+  return (a: MigrationOperation, b: MigrationOperation) => {
+    if (a.type === 'create_database' && b.type === 'create_database') {
+      return Number(overlays.has(a.key)) - Number(overlays.has(b.key)) || compareCodePoints(a.key, b.key)
+    }
+    return alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
+  }
 }
 
 export function alterRank(op: MigrationOperation): number {
