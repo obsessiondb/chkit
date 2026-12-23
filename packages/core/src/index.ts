@@ -115,7 +115,7 @@ export {
   extractLegacyExecutableStatements,
   type ExecutableStatementWithComments,
 } from './sql-splitter.js'
-export { assertInitialLoadTargetAbsent } from './initial-load.js'
+export { assertInitialLoadTargetAbsent, isInitialLoadStatement } from './initial-load.js'
 export { statementFingerprint } from './sql-fingerprint.js'
 export { parseJsonEachRow, parseJsonEachRowLine, roundTripNumber } from './exact-json.js'
 export { t } from './clickhouse-type.js'
