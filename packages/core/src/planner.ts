@@ -751,7 +751,7 @@ export function planDiff(
 
   const ordered = orderOperations(operations.sort(compareOperations), {
     drop: invertDependencyGraph(buildDependencyGraph(oldCanonical)),
-    create: createOrderGraph(newCanonical, oldMap),
+    create: createOrderGraph(newCanonical, operations),
     previous: oldCanonical,
     next: newCanonical,
   })
@@ -793,13 +793,14 @@ function possibleLoadSources(definitions: SchemaDefinition[]) {
 }
 
 // Prefer possible sources before new loads, but never reverse a definite dependency.
-function createOrderGraph(next: SchemaDefinition[], old: ReadonlyMap<string, SchemaDefinition>): DependencyGraph {
+function createOrderGraph(next: SchemaDefinition[], operations: MigrationOperation[]): DependencyGraph {
   const order = buildDependencyGraph(next)
-  if (!next.some((def) => def.kind === 'table' && def.as)) return order
-  // A new Merge view needs inputs even when no load consumes the view.
-  const paths = next.filter((def) =>
-    (def.kind === 'view' || def.kind === 'materialized_view' || (def.kind === 'table' && def.as))
-    && !old.has(definitionKey(def))
+  const loads = new Set(next.filter((def) => def.kind === 'table' && def.as).map(definitionKey))
+  if (!loads.size) return order
+  // Recreated views need the same inputs as new ones. Recreated tables never reload.
+  for (const op of operations) if (op.type === 'drop_table') loads.delete(op.key)
+  const paths = operations.filter((op) =>
+    op.type === 'create_view' || op.type === 'create_materialized_view' || (op.type === 'create_table' && loads.has(op.key))
   )
   if (!paths.length) return order
   const { graph, reads } = possibleLoadSources(next)
@@ -807,8 +808,7 @@ function createOrderGraph(next: SchemaDefinition[], old: ReadonlyMap<string, Sch
   // the final order after scoping and rejects unresolved cycles.
   const readers = invertDependencyGraph(graph)
   const result = new Map(order)
-  for (const def of paths) {
-    const key = definitionKey(def)
+  for (const { key } of paths) {
     const downstream = reachable(readers, key)
     const prerequisites = new Set(order.get(key))
     for (const source of reads(key)) {

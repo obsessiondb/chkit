@@ -405,15 +405,23 @@ test('named prerequisites take precedence over possible reverse reads across Mer
     .toEqual(['view:app.recent', 'table:archive.events'])
 })
 
-test('a new Merge view waits for the first matching load with or without a final archive', () => {
+test('a new or recreated Merge view waits for the first matching load with or without a final archive', () => {
   const seed = view({ database: 'app', name: 'z_seed', as: 'SELECT toUInt64(77) AS id' })
   const source = table({ ...base, name: 'events_2024_01', columns, as: 'SELECT id FROM app.z_seed' })
   const copy = { ...source, name: 'events_total', as: 'SELECT id FROM app.a_list' }
   for (const pattern of ['^events_', '^events_20', '^events_(2023_12|2024_01)$', '^events_\\\\d{4}_\\\\d{2}$']) {
     const via = view({ database: 'app', name: 'a_list', as: `SELECT id FROM merge('app', '${pattern}')` })
     const expected = ['view:app.z_seed', 'table:app.events_2024_01', 'view:app.a_list']
-    expect(planDiff([], [seed, source, via]).operations.slice(-3).map((op) => op.key), pattern).toEqual(expected)
-    expect(planDiff([], [seed, source, via, copy]).operations.slice(-4).map((op) => op.key), pattern)
-      .toEqual([...expected, 'table:app.events_total'])
+    const original = { ...via, as: 'SELECT toUInt64(11) AS id' }
+    for (const previous of [[], [original]]) {
+      expect(planDiff(previous, [seed, source, via]).operations.slice(-3).map((op) => op.key), pattern).toEqual(expected)
+      expect(planDiff(previous, [seed, source, via, copy]).operations.slice(-4).map((op) => op.key), pattern)
+        .toEqual([...expected, 'table:app.events_total'])
+    }
+    const sink = table({ ...base, name: 'sink', columns })
+    const mv = materializedView({ database: 'app', name: 'a_mv', as: via.as, refresh: { every: '1 HOUR' }, to: { database: 'app', name: sink.name } })
+    const plan = planDiff([sink, { ...mv, as: original.as }], [sink, seed, source, mv])
+    expect(plan.operations.slice(-3).map((op) => op.key), pattern)
+      .toEqual(['view:app.z_seed', 'table:app.events_2024_01', 'materialized_view:app.a_mv'])
   }
 })
