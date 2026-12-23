@@ -80,13 +80,26 @@ Useful flags:
 
 Exit codes: 0 (success), 1 (runtime error), 2 (config error).
 
+## Repair whitespace after an older pull
+
+In TypeScript, `pull` now escapes whitespace in quoted identifiers and literals in view queries and table expressions. An older pull may have recorded `'a b'` where ClickHouse stores `'a  b'`. After upgrading `chkit`, `@chkit/core` and `@chkit/plugin-pull` together, `drift` can expose that difference.
+
+:::caution
+Use this repair only when **every target sharing the snapshot already has the intended spacing**. Pulling again updates the schema but leaves the old snapshot in place, so `drift` still reports the mismatch. Running `chkit generate` at that point can plan a `DROP TABLE` for a changed `partitionBy` or recreate a view that is already correct.
+:::
+
+1. **Check before pulling.** Start with a clean working tree and the full schema. Require zero operations from `chkit generate --dryrun` and confirm that `chkit snapshot rebuild --dryrun` reads the existing snapshot and reports no differences. On each target, confirm the configured server and databases, run `chkit status` and require no pending migrations or checksum mismatches. Compare `chkit drift` with `SHOW CREATE TABLE` for the affected tables and views. Stop if targets disagree, a difference is unrelated to whitespace, or a live object needs changing.
+2. **Review a separate pull.** Use the original database selection and a new file outside the schema glob, for example `chkit pull --database analytics --out-file ./review/pulled.ts`. Compare it with the existing schema. Copy only the verified whitespace corrections into the tracked definitions. Preserve any hand-written code.
+3. **Preview the whole snapshot.** Run `chkit snapshot rebuild --dryrun` again. Proceed only if it lists exactly the reviewed objects as changed, with no additions or removals. Run [`chkit snapshot rebuild`](/cli/snapshot/) and inspect the schema and snapshot diffs for unrelated changes. Do not generate or apply a migration for this metadata repair.
+4. **Verify the live objects.** Require clean `chkit drift` on each target and zero operations from `chkit generate --dryrun`. A zero-operation plan alone only confirms that the schema matches the rebuilt snapshot. Commit both files together after verification.
+
+Rebuilding leaves existing migration files unchanged. Replaying them on an empty database can still produce `'a b'` and fail the drift check. Keep applied files intact. Test a fresh replay separately and plan a forward migration for any database that needs an actual schema change.
+
 ## Generated output format
 
 The output is a schema module that imports the chkit builders and exports the pulled definitions.
 
 Column defaults come back as the SQL that ClickHouse stores, written as an expression (`{ expression: "now64(3)" }`), so a string default keeps its SQL quotes: `{ expression: "'web'" }`. Pull keeps the [`defaultKind`](/schema/dsl-reference/#defaultkind-optional) of `MATERIALIZED`, `ALIAS`, and `EPHEMERAL` columns next to it: `{ defaultKind: "MATERIALIZED", default: { expression: "toDate(ts)" } }`. A pulled default works like a hand-written one; see [`default`](/schema/dsl-reference/#default-string--number--boolean--sqlexpression-optional). Upgrade `chkit` together with `@chkit/plugin-pull`: chkit 0.2.0-beta.8 and older cannot read the `{ expression }` form.
-
-In TypeScript, `pull` escapes repeated spaces in quoted names and string literals in view queries and table clauses such as `partitionBy` and `ttl`. If an older pull collapsed those spaces and `drift` now reports a mismatch, pull again and review the updated expressions before generating a migration.
 
 Comments of tables, columns, views, materialized views and dictionaries come from `system.tables.comment` and `system.columns.comment`, which ClickHouse has already decoded, so the pulled `comment` is exactly the stored text. A `comment` that contains `AS` leaves the pulled `as` query unchanged.
 
