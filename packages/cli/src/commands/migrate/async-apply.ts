@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as defaultSleep } from 'node:timers/promises'
 
 import { type ClickHouseExecutor, type ClickHouseSettings, isSubmitNotSentError, type QueryStatus } from '@chkit/clickhouse'
+import { assertViewReplacementSafe } from '@chkit/core'
 
 import { debug } from '../../runtime/debug.js'
 import {
@@ -334,6 +335,7 @@ export async function applyAsyncStatement(input: AsyncApplyInput): Promise<Async
     stateAfterStart = await journalStore.readMigrationState(migrationName)
     input.signal?.throwIfAborted()
     await input.queryTracker?.recordAsync({ migration: migrationName, statementIndex, forwardSQL: sql, beforeRetry }, attemptQueryId)
+    await assertViewReplacementSafe(db, sql)
     // Ctrl-C before the submit: provably not sent.
     input.signal?.throwIfAborted()
   } catch (error) {

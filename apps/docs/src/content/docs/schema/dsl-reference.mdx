@@ -7,7 +7,7 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Schema files export definitions using functions from `@chkit/core` (TypeScript) or `chkit` (Python, via [chkit-py](/python/overview/)). All exported definitions are collected when chkit loads schema files matched by the `schema` glob in your [configuration](/configuration/overview/). The two implementations share every field's semantics — pick your language once and the whole page follows.
+Schema files export definitions using functions from `@chkit/core` (TypeScript) or `chkit` (Python, via [chkit-py](/python/overview/)). All exported definitions are collected when chkit loads schema files matched by the `schema` glob in your [configuration](/configuration/overview/). The field tables use string database names. TypeScript also accepts [database references](#databases).
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -23,7 +23,7 @@ Schema files export definitions using functions from `@chkit/core` (TypeScript) 
 </Tabs>
 
 :::note[Python calling conventions]
-The Python DSL accepts both the TypeScript camelCase names and snake_case equivalents everywhere — `primary_key` or `primaryKey`, `renamed_from` or `renamedFrom`, `maxRows` or `max_rows` — so examples port with their keys unchanged. Because `as` is a Python keyword, `view()` and `materialized_view()` take the SELECT body as `as_`. Columns, indexes, projections, and attributes accept plain dicts (validated on entry) or model instances (`ColumnDefinition`, `SkipIndexSet`, ...). Field tables on this page use the camelCase names.
+The Python DSL accepts both the TypeScript camelCase names and snake_case equivalents for shared fields — `primary_key` or `primaryKey`, `renamed_from` or `renamedFrom`, `maxRows` or `max_rows` — so examples port with their keys unchanged. Because `as` is a Python keyword, `view()` and `materialized_view()` take the SELECT body as `as_`. Columns, indexes, projections, and attributes accept plain dicts (validated on entry) or model instances (`ColumnDefinition`, `SkipIndexSet`, ...). Field tables on this page use the camelCase names.
 :::
 
 ## `schema()`
@@ -44,6 +44,51 @@ Groups definitions into a single array for export.
     Any module-level definition is also discovered automatically, including definitions nested in lists or tuples.
   </TabItem>
 </Tabs>
+
+## Creation modes
+
+In TypeScript, set `createMode` on each `table()`, `view()`, `materializedView()` or `dictionary()`. The default, `'ifNotExists'`, adds `IF NOT EXISTS`. Use `'strict'` to let ClickHouse reject an existing name. Changing the mode alone generates no SQL. Dictionary updates keep their existing replacement behavior.
+
+A strict create fails when replayed against an object it already created. The generated TypeScript `runMigrations` restarts a failed file at its first statement. Use the default mode for files that need to run again. Before retrying a strict create, inspect any existing object and preserve its data.
+
+Only ordinary views accept `'orReplace'`. On first definition and on a query or security change, chkit generates one `CREATE OR REPLACE VIEW` without a separate drop. Changes to source rows need no migration.
+
+```ts
+import { view } from '@chkit/core'
+
+export const recent = view({
+  database: 'app',
+  name: 'recent',
+  createMode: 'orReplace',
+  as: 'SELECT id FROM app.events WHERE id > 10',
+})
+```
+
+:::caution
+Even the first migration overwrites an existing ordinary view, including one outside the schema. Review the generated SQL and [replacement checks](/cli/migrate/#view-replacements) before applying.
+:::
+
+## Databases
+
+In TypeScript, export a `database()` definition to create a database even when it has no tables. Include it in `schema()` or export it directly. Projects sharing a snapshot with chkit-py must keep using string names without declarations because chkit-py cannot read database definitions.
+
+```ts
+import { database, schema, view } from '@chkit/core'
+
+const app = database({ name: 'app' })
+const archive = database({ name: 'archive', engine: 'Atomic' })
+const recent = view({ database: app, name: 'recent', as: 'SELECT 1' })
+
+export default schema(app, archive, recent)
+```
+
+Omit `engine` to use the target's default. An explicit engine accepts a name or a ClickHouse engine expression with arguments. A `Replicated` database coordinates metadata changes across replicas. Each table's engine controls how its rows are stored and replicated.
+
+Omit `clickhouse.cluster` when declaring a `Replicated` database. ClickHouse rejects `ON CLUSTER` for objects inside it, so `generate` rejects this combination before writing a migration. chkit creates the database only on the connected server. Create it on each remaining replica with the same Keeper path and a distinct replica identity.
+
+On ClickHouse 26.3, a table declared with bare `ReplicatedMergeTree` can report `engine_mismatch` immediately after migration and fail `chkit check`. ClickHouse fills in the default Keeper path and replica name, and drift compares those arguments with the bare declaration. This also affects tables in `Atomic` databases.
+
+Every schema `database` field accepts a name or a definition, including `renamedFrom.database`, `to.database` and `refresh.dependsOn[].database`. A reference supplies only the name. Switching between `app` and `'app'` above leaves the snapshot and migration plan unchanged. Export the definition to apply its engine on creation.
 
 ## `table()`
 
@@ -161,7 +206,7 @@ Creates a table definition.
 |-------|------|-------------|
 | `database` | `string` | ClickHouse database name |
 | `name` | `string` | Table name |
-| `columns` | `ColumnDefinition[]` | Column definitions (see [Columns](#columns)) |
+| `columns` | `ColumnDefinition[]` or `'infer'` | [Columns](#columns) or [inference from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `engine` | `string` | Engine clause, e.g. `'MergeTree'`, `'ReplacingMergeTree(ver)'` |
 | `orderBy` | `string[]` | ORDER BY columns or expressions, e.g. `['toStartOfHour(ts)', 'id']` |
 
@@ -177,7 +222,9 @@ and column defaults. Its setting strings are escaped SQL literals.
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `as` | `string` or `SQLFragment` | [Initial load from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `primaryKey` | `string[]` | Primary key columns or expressions, e.g. `['toDate(ts)', 'id']`; defaults to `orderBy` when omitted |
+| `sampleBy` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) | [MergeTree sampling key](#sampling-in-typescript) (TypeScript only) |
 | `partitionBy` | `string` | Partition expression, e.g. `'toYYYYMM(created_at)'` |
 | `uniqueKey` | `string[]` | Unique key columns |
 | `ttl` | `string` | TTL expression, e.g. `'created_at + INTERVAL 90 DAY'` |
@@ -208,6 +255,76 @@ Write expressions in ClickHouse's **canonical form**, because ClickHouse rewrite
 
 Plain function chains like `toStartOfHour(ts)`, `toDate(ts)`, and arithmetic (`a + 1`, `h % 8`) round-trip unchanged.
 :::
+
+### Sampling in TypeScript
+
+Projects sharing snapshots with chkit-py must omit `sampleBy`. The Python CLI rejects snapshots containing this TypeScript-only field, including snapshots generated after a pull.
+
+Set `sampleBy` to one unsigned integer expression in the primary key. If the table omits `primaryKey`, the expression must appear in `orderBy`. chkit checks membership and direct column types (UInt8 through UInt64). ClickHouse checks the result type of SQL expressions.
+
+For existing tables, chkit respects `compatibility_allow_sampling_expression_not_in_primary_key = 1` for membership and `check_sample_column_is_correct = 0` for type checks. Use the same expression spelling in both keys when possible. Offline validation compares SQL tokens and recognizes simple arithmetic such as `id % 8` and `modulo(id, 8)` but cannot prove arbitrary expressions equivalent.
+
+```ts
+import { sql, table } from '@chkit/core'
+
+const key = sql`cityHash64(${sql.id('id')})`
+export const events = table({
+  database: 'analytics',
+  name: 'events',
+  engine: 'MergeTree',
+  columns: [{ name: 'id', type: 'UInt64' }],
+  orderBy: [key.sql, 'id'],
+  sampleBy: key,
+})
+```
+
+`SELECT count() FROM analytics.events SAMPLE 0.5` selects roughly half the rows when the key spans its unsigned range evenly. A sequential ID can put every row in the same half. Use `sampleBy: 'id'` for an already evenly distributed ID.
+
+Adding or changing `sampleBy` generates `MODIFY SAMPLE BY`. Removing a tracked key generates `REMOVE SAMPLE BY`. Neither operation changes the primary key. Changing `primaryKey` or `orderBy` separately can recreate the table.
+
+### Initial load from a SELECT
+
+In TypeScript, set `as` to a SQL string or an `sql` fragment to load rows when the migration creates the table.
+With explicit columns, `chkit generate` runs offline even if the source table is new in the same migration.
+List the columns in SELECT order and qualify source tables with their database.
+
+```ts
+import { sql, table } from '@chkit/core'
+
+export const daily = table({
+  database: 'app',
+  name: 'daily',
+  engine: 'MergeTree',
+  orderBy: ['day'],
+  columns: [
+    { name: 'day', type: 'Date' },
+    { name: 'hits', type: 'UInt64' },
+  ],
+  as: sql`SELECT toDate(ts) AS day, count() AS hits FROM app.events GROUP BY day`,
+})
+```
+
+To infer columns, replace the array with `columns: 'infer'`. For new or edited queries, `generate`
+(including `--dryrun`) runs `DESCRIBE SELECT` against the configured ClickHouse connection.
+The source must already exist. Generation records concrete names and types in the snapshot and CREATE statement.
+Later runs reuse those columns offline across renames, formatting changes and SQL comments.
+`snapshot rebuild` describes the query again.
+Review the initial load with `chkit generate --dryrun --json`.
+
+Generate the load before dropping or replacing its source or dropping or modifying source columns.
+chkit rejects these changes in the same plan. Use `generate --table app.daily` to generate the load separately.
+With `clickhouse.cluster` set, chkit rejects initial loads because every replica would run the SELECT.
+Create the table first and load it separately.
+
+A later query edit warns once when generated and updates the snapshot. A dry run leaves that warning pending.
+Column changes still go through normal migration planning. Replaying migrations on a fresh database
+runs the original query against the data available at that point. Use a separate backfill to change existing rows.
+
+A failed or interrupted load can leave a table with missing or partial data. If the destination still
+exists, both automatic resume and `migrate --apply --retry <migration>` stop before running the CREATE
+again. Inspect the rows, fix the source, and preserve the destination under a different name with
+`RENAME TABLE` before running `migrate --apply` again. The first attempt skips an existing destination by default.
+Set [`createMode: 'strict'`](#creation-modes) to fail instead, with either explicit or inferred columns.
 
 ### Distributed tables
 
@@ -1127,7 +1244,7 @@ Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with
 
 ### Interpolating schema SQL in TypeScript
 
-Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `as` in `view()` or `materializedView()`. Both also accept plain SQL strings and return definitions with a string `as`.
+Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` in `table()` or to `as` in `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
 
 ```ts
 import { sql, view } from '@chkit/core'
@@ -1351,6 +1468,7 @@ chkit validates schema definitions and throws a `ChxValidationError` if any issu
 - **Default looks like an expression** (`column_default_looks_like_expression`) -- the plain string default of a `DEFAULT` or `EPHEMERAL` column starts with a function call, such as `'now64(3)'`, and the column type cannot hold a string; use `{ expression: 'now64(3)' }` (see [`default`](#default-string--number--boolean--sqlexpression-optional))
 - **Plain string expression** (`column_expression_requires_fn`) -- a `MATERIALIZED` or `ALIAS` column has a plain string `default`, which renders as a quoted literal instead of SQL; use `{ expression: 'toDate(ts)' }`, or `{ expression: "'text'" }` for a constant string (see [`defaultKind`](#defaultkind-optional))
 - **Invalid default** (`column_default_invalid`) -- `default` is an object other than `{ expression: string }`, an expression that keeps the legacy prefix, such as `{ expression: 'fn:now()' }`, or an expression with an unterminated string, quoted identifier, or block comment, such as `{ expression: 'now() /* set on insert' }`, or with a `#` that starts no comment, such as `{ expression: 'now() #' }`
+- **Invalid sampling key** (`invalid_sampling_key`) -- an empty [sampling expression](#sampling-in-typescript), unsupported engine, missing primary key entry, missing column or invalid direct column type (TypeScript)
 - **Key on an engine without sort order** (`engine_unsupported_clause`) -- `partitionBy`, `primaryKey`, or `orderBy` is set on an engine that rejects them, such as `Distributed`, `Memory`, or `Null` (see [Distributed tables](#distributed-tables))
 - **Unstored column in a key** (`column_kind_not_stored`) -- an `ALIAS` or `EPHEMERAL` column is named directly in `orderBy`, `primaryKey`, `partitionBy` or an engine argument, or an `EPHEMERAL` column is a skip index expression
 - **EPHEMERAL column in a projection** (`column_ephemeral_in_projection`) -- a projection reads an `EPHEMERAL` column
@@ -1373,7 +1491,7 @@ When a property changes, chkit determines whether the table can be altered in pl
 
 **Structural** (drop + recreate): `engine`, `primaryKey`, `orderBy` (except [compatible TypeScript extensions](/cli/generate/#extend-a-sorting-key)), `partitionBy`, `uniqueKey`, and the settings ClickHouse refuses to change on an existing table: `index_granularity`, `index_granularity_bytes`, `enable_mixed_granularity_parts`, `table_disk`, the `add_minmax_index_for_*` settings, and on ObsessionDB also `allow_tuple_element_aggregation` and `share_nested_offsets`
 
-**Alterable** (ALTER in place): columns, indexes, projections, constraints, other settings, TTL, comment
+**Alterable** (ALTER in place): columns, indexes, projections, constraints, other settings, TTL, `sampleBy` (TypeScript), comment
 
 A MergeTree table that does not declare `index_granularity` is treated as having the server's default, the value ClickHouse stores for it: 8192, or [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) when the server uses another. `CREATE TABLE` writes `SETTINGS index_granularity = 8192`, and a schema with or without it plans nothing. Setting values compare by value: `8192` and `"8192"`, `2.0` and `2.`, `1e6` and `1000000` are the same, and `true` and `false` equal `1` and `0`. Numbers compare exactly, so two large integers that differ only past the 15th digit are different values.
 
@@ -1386,7 +1504,7 @@ What `chkit pull` reads back plans nothing against the schema it came from:
 
 The `auto_minmax_index_*` skip indexes ClickHouse creates for the `add_minmax_index_for_*` settings are not part of the schema.
 
-Views and materialized views use drop + recreate when the query or security policy changes, or when a materialized view's `TO` target or refresh mode changes. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT` in place; see [Comments](#comments).
+Except for [ordinary views with `orReplace`](#creation-modes), views and materialized views use drop + recreate when the query or security policy changes, or when a materialized view's `TO` target or refresh mode changes. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT` in place; see [Comments](#comments).
 
 Dictionaries have no ALTER for their definition: any change to `attributes`, `primaryKey`, `layout`, `lifetime`, or `source` (including a password change) renders as a single `CREATE OR REPLACE DICTIONARY` (`risk=caution`), which carries the new `comment`. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT`. A `source` still carrying the `[HIDDEN]` introspection placeholder is excluded from the diff entirely (see [Credentials in `source`](#credentials-in-source)). Removing a dictionary from schema emits `DROP DICTIONARY` (`risk=danger`, requires `--allow-destructive`).
 

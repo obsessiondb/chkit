@@ -1,4 +1,5 @@
 import type { MigrationPlan } from './model-types.js'
+import { viewReplacementScope } from './view-replacement.js'
 
 // DDL statement prefixes where `ON CLUSTER` goes immediately after the object
 // reference that follows the prefix. Anything not matched here (or by the
@@ -122,6 +123,10 @@ export function applyOnClusterToPlan(
   cluster: string | undefined,
 ): MigrationPlan {
   if (!cluster) return plan
+  const replacement = plan.operations.find((op) => viewReplacementScope(op.sql))
+  if (replacement) {
+    throw new Error(`${replacement.key}: createMode "orReplace" cannot verify the target on every ON CLUSTER host. Use strict or ifNotExists.`)
+  }
   const clause = onClusterClause(cluster)
   return {
     ...plan,

@@ -117,6 +117,30 @@ const TABLE_SCOPE = { enabled: false } as unknown as TableScope
 const FLAGS = {} as ParsedFlags
 
 describe('applyMigration sync resume (#6)', () => {
+  test('a hidden initial-load destination blocks a retry before CREATE or journal progress', async () => {
+    const statement = 'CREATE TABLE IF NOT EXISTS app.copy (id UInt64) ENGINE = Memory AS SELECT 1 AS id;'
+    const sql = `-- operation: create_table key=table:app.copy risk=safe\n${statement}\n`
+    const dir = writeMigration(sql)
+    const { store, writes, appended } = createFakeStore(inProgressState(checksumSQL(sql), [
+      operation(0, 'failed', { type: 'create_table', key: 'table:app.copy' }),
+    ]))
+    const { db, commandCalls } = recordingDb()
+    const reads: string[] = []
+    db.query = async <T>(query: string) => {
+      reads.push(query)
+      return (query.startsWith('EXISTS TABLE') ? [{ result: 1 }] : []) as T[]
+    }
+    await expect(applyMigration({
+      db, journalStore: store, pluginRuntime: fakePluginRuntime(), config: CONFIG,
+      tableScope: TABLE_SCOPE, flags: FLAGS, migrationsDir: dir, file: 'm.sql',
+    })).rejects.toThrow('preserve the table')
+    expect(reads).toEqual(['EXISTS TABLE app.copy'])
+    expect(commandCalls).toEqual([])
+    expect(writes).toEqual([])
+    expect(appended).toEqual([])
+    rmSync(dir, { recursive: true, force: true })
+  })
+
   test('skips a completed statement on re-run after a partial failure', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'chkit-apply-resume-'))
     writeFileSync(

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import type { ClickHouseExecutor, ClickHouseSettings } from '@chkit/clickhouse'
-import { identifierName, isTrivia, quoteIdentifier, statementFingerprint, tokenizeSQL, type SQLToken } from '@chkit/core'
+import { assertViewReplacementSafe, identifierName, isTrivia, quoteIdentifier, statementFingerprint, tokenizeSQL, type SQLToken } from '@chkit/core'
 
 import type { RecoveryObligation } from './cancellation.js'
 
@@ -25,6 +25,7 @@ export interface QueryIdentity {
 }
 
 export interface QueryContext {
+  manual?: boolean
   migration: string
   statementIndex: number
   forwardSQL: string
@@ -169,16 +170,17 @@ export function createQueryTracker(input: {
       const sent: ClickHouseSettings | undefined = recovery ? { ...settings, async_insert: 0 } : settings
       // Checked before the statement is sent only: once it ran, its outcome is recorded.
       await command(sql, () => { lock.assertHeld(); input.signal?.throwIfAborted() }, async () => {
+        const queryId = randomUUID()
         if (!untracked) {
           try {
-            const intent = await record(context, phase, sql, randomUUID(), undefined, settings)
+            const intent = await record(context, phase, sql, queryId, undefined, settings)
             physicalTarget = intent.target
-            return intent.queryId
           } catch (error) {
             await markUntracked(error)
           }
         }
-        return randomUUID()
+        await assertViewReplacementSafe(db, sql, { manual: context.manual === true })
+        return queryId
       }, sent)
       lock.assertHeld()
       if (phase === 'compensation' && recovery) {

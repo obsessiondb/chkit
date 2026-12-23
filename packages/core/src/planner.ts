@@ -1,4 +1,5 @@
 import { type CanonicalizeOptions, canonicalizeDefinitions, definitionKey } from './canonical.js'
+import { VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
 import { viewSecurityChanged } from './view-security.js'
 import { compareCodePoints } from './order.js'
 import { diffByName, diffClauses, diffSettings } from './diff-primitives.js'
@@ -19,7 +20,6 @@ import type {
 } from './model.js'
 import {
   columnTypeFingerprint,
-  renderKeyClauseColumns,
   renderAlterAddColumn,
   renderAlterAddConstraint,
   renderAlterAddIndex,
@@ -33,6 +33,8 @@ import {
   renderAlterModifyComment,
   renderAlterModifyRefresh,
   renderAlterModifySetting,
+  renderAlterModifySampleBy,
+  renderKeyClauseColumns,
   renderAlterModifyTTL,
   renderAlterRemoveCodec,
   renderAlterRemoveColumnComment,
@@ -46,12 +48,13 @@ import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { orderColumnStatements } from './column-order.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
 import { constraintKind } from './constraint.js'
+import { samplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
 import { assertSnapshotSettingKeys, assertValidDefinitions } from './validate.js'
-import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
-import { ChxValidationError } from './model.js'
+import { quoteIdentifier, renderQualifiedName } from './identifier.js'
+import { ChxValidationError, database } from './model.js'
 import { dottedNames } from './column-reads.js'
 import { keyClauseFingerprint, splitTopLevelComma } from './key-clause.js'
 import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
@@ -69,9 +72,11 @@ function createMap(definitions: SchemaDefinition[]): Map<string, SchemaDefinitio
   return new Map(definitions.map((def) => [definitionKey(def), def]))
 }
 
+type DatabaseObject = Exclude<SchemaDefinition, { kind: 'database' }>
+
 function pushDropOperation(
   operations: MigrationOperation[],
-  def: SchemaDefinition,
+  def: DatabaseObject,
   risk: RiskLevel = 'danger'
 ): void {
   if (def.kind === 'table') {
@@ -111,7 +116,7 @@ function pushDropOperation(
 
 function pushCreateOperation(
   operations: MigrationOperation[],
-  def: SchemaDefinition,
+  def: DatabaseObject,
   risk: RiskLevel = 'safe'
 ): void {
   if (def.kind === 'table') {
@@ -120,6 +125,9 @@ function pushCreateOperation(
       key: definitionKey(def),
       risk,
       sql: toCreateSQL(def),
+      ...(def.as ? {
+        warning: `${def.database}.${def.name} loads rows once with CREATE TABLE AS SELECT.`,
+      } : {}),
     })
     return
   }
@@ -127,7 +135,8 @@ function pushCreateOperation(
     operations.push( {
       type: 'create_view',
       key: definitionKey(def),
-      risk,
+      risk: def.createMode === 'orReplace' ? 'caution' : risk,
+      ...(def.createMode === 'orReplace' ? { warning: VIEW_REPLACEMENT_WARNING } : {}),
       sql: toCreateSQL(def),
     })
     return
@@ -146,19 +155,6 @@ function pushCreateOperation(
     key: definitionKey(def),
     risk,
     sql: toCreateSQL(def),
-  })
-}
-
-function pushCreateDatabaseOperation(
-  operations: MigrationOperation[],
-  database: string,
-  risk: RiskLevel = 'safe'
-): void {
-  operations.push( {
-    type: 'create_database',
-    key: `database:${database}`,
-    risk,
-    sql: `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(database)};`,
   })
 }
 
@@ -261,7 +257,7 @@ function isCommentOnlyChange(oldCol: ColumnDefinition, newCol: ColumnDefinition)
  * ALTER of the object in place: recreating a materialized view would lose the
  * rows its source receives in between.
  */
-function diffComment(oldDef: SchemaDefinition, newDef: SchemaDefinition): MigrationOperation[] {
+function diffComment(oldDef: DatabaseObject, newDef: DatabaseObject): MigrationOperation[] {
   if (oldDef.comment === newDef.comment) return []
   return [
     {
@@ -396,7 +392,7 @@ function dictionarySourceIsHidden(source: string): boolean {
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
   // The comment is compared on its own (diffComment), so changing only it
   // plans COMMENT, not a CREATE OR REPLACE.
-  const { comment: _comment, source, ...rest } = def
+  const { comment: _comment, createMode: _createMode, source, ...rest } = def
   const shape = { ...rest, lifetime: dictionaryLifetimeFingerprint(def.lifetime) }
   return omitSource ? shape : { ...shape, source }
 }
@@ -477,7 +473,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
           type: 'create_table',
           key: definitionKey(newDef),
           risk: 'safe',
-          sql: toCreateSQL(newDef),
+          sql: toCreateSQL({ ...newDef, as: undefined }),
         },
       ],
       renameSuggestions: [],
@@ -673,6 +669,17 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     })
   }
 
+  const samplingKey = (def: TableDefinition) => def.sampleBy &&
+    samplingFingerprint(renderKeyClauseColumns([def.sampleBy], new Set(def.columns.map(column => column.name))))
+  if (samplingKey(oldDef) !== samplingKey(newDef)) {
+    ops.push({
+      type: 'alter_table_modify_sample_by',
+      key: `table:${newDef.database}.${newDef.name}:sample_by`,
+      risk: 'caution',
+      sql: renderAlterModifySampleBy(newDef),
+    })
+  }
+
   if ((oldDef.ttl ?? '') !== (newDef.ttl ?? '')) {
     ops.push( {
       type: 'alter_table_modify_ttl',
@@ -699,20 +706,30 @@ function constraintWarning(def: TableDefinition, constraint: TableConstraintDefi
 export function planDiff(
   oldDefinitions: SchemaDefinition[],
   newDefinitions: SchemaDefinition[],
-  options: CanonicalizeOptions = {}
+  options: CanonicalizeOptions & { cluster?: string; deferInitialLoadValidation?: boolean } = {}
 ): MigrationPlan {
   for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
   const newCanonical = canonicalizeDefinitions(newDefinitions, options)
   assertValidDefinitions(newCanonical)
+  if (options.cluster) {
+    const replicated = newCanonical.find((def) => def.kind === 'database' && engineName(def.engine ?? '') === 'Replicated')
+    if (replicated) {
+      throw new ChxValidationError([{
+        code: 'invalid_database_engine', kind: 'database', database: replicated.name, name: replicated.name,
+        message: `Database ${replicated.name} uses Replicated, which rejects ON CLUSTER for its objects. Remove clickhouse.cluster or use a different database engine.`,
+      }])
+    }
+  }
   const oldMap = createMap(oldCanonical)
   const newMap = createMap(newCanonical)
   const operations: MigrationOperation[] = []
   const renameSuggestions: ColumnRenameSuggestion[] = []
+  const previousDatabases = new Set(oldCanonical.map((def) => def.database))
   const databasesToCreate = new Set<string>()
 
   for (const oldDef of oldCanonical) {
-    if (newMap.has(definitionKey(oldDef))) continue
+    if (oldDef.kind === 'database' || newMap.has(definitionKey(oldDef))) continue
     pushDropOperation(operations, oldDef, 'danger')
   }
 
@@ -730,7 +747,7 @@ export function planDiff(
 
     if (newDef.kind === oldDef.kind && newDef.kind === 'view' && oldDef.kind === 'view') {
       if (newDef.as !== oldDef.as || viewSecurityChanged(oldDef, newDef)) {
-        pushDropOperation(operations, oldDef, 'caution')
+        if (newDef.createMode !== 'orReplace') pushDropOperation(operations, oldDef, 'caution')
         pushCreateOperation(operations, newDef, 'caution')
       } else {
         operations.push(...diffComment(oldDef, newDef))
@@ -753,7 +770,7 @@ export function planDiff(
       continue
     }
 
-    if (newDef.kind !== oldDef.kind) {
+    if (oldDef.kind !== 'database' && newDef.kind !== oldDef.kind) {
       pushDropOperation(operations, oldDef, 'danger')
     }
   }
@@ -762,15 +779,22 @@ export function planDiff(
     const key = definitionKey(newDef)
     const oldDef = oldMap.get(key)
     if (oldDef && oldDef.kind === newDef.kind) continue
-
-    databasesToCreate.add(newDef.database)
+    if (newDef.kind === 'database') {
+      if (!previousDatabases.has(newDef.name)) databasesToCreate.add(newDef.name)
+      continue
+    }
+    if (!newMap.has(`database:${newDef.database}`)) databasesToCreate.add(newDef.database)
     pushCreateOperation(operations, newDef, 'safe')
   }
 
-  for (const database of [...databasesToCreate].sort((a, b) => compareCodePoints(a, b))) {
-    pushCreateDatabaseOperation(operations, database, 'safe')
+  for (const name of databasesToCreate) {
+    const key = `database:${name}`
+    operations.push({ type: 'create_database', key, risk: 'safe', sql: toCreateSQL(newMap.get(key) ?? database({ name })) })
   }
 
+  if (!options.deferInitialLoadValidation) {
+    assertInitialLoadsSafe(operations, oldCanonical, newCanonical, options.cluster)
+  }
   const ordered = orderOperations(operations.sort(compareOperations), {
     drop: invertDependencyGraph(buildDependencyGraph(oldCanonical)),
     create: buildDependencyGraph(newCanonical),
@@ -793,6 +817,51 @@ export function planDiff(
       if (fromOrder !== 0) return fromOrder
       return compareCodePoints(a.to, b.to)
     }),
+  }
+}
+
+// The CLI checks the final operations after rename selection and --table filtering.
+export function assertInitialLoadsSafe(
+  operations: MigrationOperation[],
+  previous: SchemaDefinition[],
+  next: SchemaDefinition[],
+  cluster?: string,
+): void {
+  const created = new Set(operations.filter((op) => op.type === 'create_table').map((op) => op.key))
+  const old = createMap(previous)
+  const loads = next.filter((def) => def.kind === 'table' && def.as && created.has(definitionKey(def)) && !old.has(definitionKey(def)))
+  if (!loads.length) return
+
+  const recreatedViews = new Set(operations.filter((op) => op.type === 'create_view').map((op) => op.key))
+  const changed = new Set<string>()
+  const columns = new Set<string>()
+  for (const op of operations) {
+    if (op.type === 'drop_view' && recreatedViews.has(op.key)) continue
+    if (op.type.startsWith('drop_')) changed.add(op.key)
+    if (op.type === 'alter_table_drop_column' || op.type === 'alter_table_modify_column') columns.add(op.key)
+  }
+  for (const def of previous) {
+    if (def.kind !== 'table') continue
+    const key = definitionKey(def)
+    if (def.columns.some((col) => columns.has(`${key}:column:${col.name}`))) changed.add(key)
+  }
+  const sources = buildDependencyGraph([...previous, ...next])
+  for (const def of loads) {
+    const reads = new Set(sources.get(definitionKey(def)))
+    for (const source of reads) {
+      if (source.startsWith('view:')) {
+        for (const dependency of sources.get(source) ?? []) reads.add(dependency)
+      }
+    }
+    const source = [...reads].find((key) => changed.has(key))
+    if (!cluster && !source) continue
+    const target = renderQualifiedName(def.database, def.name)
+    throw new ChxValidationError([{
+      code: 'invalid_table_select', kind: 'table', database: def.database, name: def.name,
+      message: source
+        ? `${target} reads ${source}, which this migration drops or modifies before the load. Generate the load and source change in separate migrations.`
+        : `${target} cannot load with CREATE TABLE AS SELECT ON CLUSTER because each replica would insert rows. Create the table and load the data separately.`,
+    }])
   }
 }
 

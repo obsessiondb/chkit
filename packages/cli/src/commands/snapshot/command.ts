@@ -39,6 +39,6 @@ async function cmdSnapshot(ctx: ChxPluginCommandContext): Promise<number> {
 
   return runSnapshotRebuild(
     { dryrun: f['--dryrun'] === true, jsonMode: f['--json'] === true },
-    { config: ctx.config, configPath: ctx.configPath, flags: ctx.flags, pluginRuntime: ctx.pluginRuntime },
+    { config: ctx.config, configPath: ctx.configPath, flags: ctx.flags, pluginRuntime: ctx.pluginRuntime, pluginContext: ctx.pluginContext },
   )
 }

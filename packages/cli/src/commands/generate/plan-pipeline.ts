@@ -11,7 +11,8 @@ import {
   isColumnStatement,
   orderColumnStatements,
   quoteIdentifier,
-  renderIdentifier,
+  database,
+  toCreateSQL,
   renderQualifiedName,
   splitTopLevelComma,
   type ColumnStatementDefinitions,
@@ -95,33 +96,46 @@ export function applySelectedRenameSuggestions(
   }
 }
 
-export function applyExplicitTableRenames(
+function renameDatabaseOperations(
   plan: MigrationPlan,
-  mappings: TableRenameMapping[]
-): MigrationPlan {
-  if (mappings.length === 0) return plan
-
-  const operationKeysToRemove = new Set<string>()
+  mappings: TableRenameMapping[] | DictionaryRenameMapping[],
+  definitions: SchemaDefinition[]
+): MigrationOperation[] {
   const extraOperations: MigrationOperation[] = []
+  const declarations = new Map(definitions.filter((def) => def.kind === 'database').map((def) => [def.name, def]))
   const createDatabaseOps = new Set(
     plan.operations.filter((operation) => operation.type === 'create_database').map((operation) => operation.key)
   )
 
   for (const mapping of mappings) {
+    if (mapping.oldDatabase === mapping.newDatabase) continue
+    const name = mapping.newDatabase
+    const key = `database:${name}`
+    if (createDatabaseOps.has(key)) continue
+    extraOperations.push({
+      type: 'create_database',
+      key,
+      risk: 'safe',
+      sql: toCreateSQL(declarations.get(name) ?? database({ name })),
+    })
+    createDatabaseOps.add(key)
+  }
+  return extraOperations
+}
+
+export function applyExplicitTableRenames(
+  plan: MigrationPlan,
+  mappings: TableRenameMapping[],
+  definitions: SchemaDefinition[] = []
+): MigrationPlan {
+  if (mappings.length === 0) return plan
+
+  const operationKeysToRemove = new Set<string>()
+  const extraOperations = renameDatabaseOperations(plan, mappings, definitions)
+
+  for (const mapping of mappings) {
     operationKeysToRemove.add(`table:${mapping.oldDatabase}.${mapping.oldName}`)
     operationKeysToRemove.add(`table:${mapping.newDatabase}.${mapping.newName}`)
-    if (mapping.oldDatabase !== mapping.newDatabase) {
-      const dbKey = `database:${mapping.newDatabase}`
-      if (!createDatabaseOps.has(dbKey)) {
-        extraOperations.push({
-          type: 'create_database',
-          key: dbKey,
-          risk: 'safe',
-          sql: `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(mapping.newDatabase)};`,
-        })
-        createDatabaseOps.add(dbKey)
-      }
-    }
     extraOperations.push({
       type: 'alter_table_rename_table',
       key: `table:${mapping.newDatabase}.${mapping.newName}:rename_table`,
@@ -144,31 +158,17 @@ export function applyExplicitTableRenames(
 
 export function applyExplicitDictionaryRenames(
   plan: MigrationPlan,
-  mappings: DictionaryRenameMapping[]
+  mappings: DictionaryRenameMapping[],
+  definitions: SchemaDefinition[] = []
 ): MigrationPlan {
   if (mappings.length === 0) return plan
 
   const operationKeysToRemove = new Set<string>()
-  const extraOperations: MigrationOperation[] = []
-  const createDatabaseOps = new Set(
-    plan.operations.filter((operation) => operation.type === 'create_database').map((operation) => operation.key)
-  )
+  const extraOperations = renameDatabaseOperations(plan, mappings, definitions)
 
   for (const mapping of mappings) {
     operationKeysToRemove.add(`dictionary:${mapping.oldDatabase}.${mapping.oldName}`)
     operationKeysToRemove.add(`dictionary:${mapping.newDatabase}.${mapping.newName}`)
-    if (mapping.oldDatabase !== mapping.newDatabase) {
-      const dbKey = `database:${mapping.newDatabase}`
-      if (!createDatabaseOps.has(dbKey)) {
-        extraOperations.push({
-          type: 'create_database',
-          key: dbKey,
-          risk: 'safe',
-          sql: `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(mapping.newDatabase)};`,
-        })
-        createDatabaseOps.add(dbKey)
-      }
-    }
     extraOperations.push({
       type: 'rename_dictionary',
       key: `dictionary:${mapping.newDatabase}.${mapping.newName}:rename_dictionary`,

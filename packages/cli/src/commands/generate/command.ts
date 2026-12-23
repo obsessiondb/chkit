@@ -2,13 +2,16 @@ import { join } from 'node:path'
 import { generateArtifacts, generateEmptyMigration } from '@chkit/codegen'
 import {
   applyOnClusterToPlan,
+  assertInitialLoadsSafe,
   assertSnapshotSettingKeys,
+  sameInitialSelect,
   canonicalizeDefinitions,
   ChxValidationError,
   collectDefinitionWarnings,
   configuredIndexGranularity,
   planDiff,
   type PlannedCutover,
+  type SchemaDefinition,
 } from '@chkit/core'
 
 import { defineFlags, typedFlags, type ChxPluginCommand } from '../../plugins.js'
@@ -116,15 +119,17 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   // What a MergeTree table that does not declare index_granularity gets.
   const indexGranularity = configuredIndexGranularity(config)
 
+  const { migrationsDir, metaDir } = dirs
+  const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
+  const cliTableMappings = parseRenameTableMappings(f['--rename-table'] ?? [])
+  const pinned = remapOldDefinitionsForTableRenames(snapshotDefinitions, cliTableMappings)
   const schemaDefinitions = await loadSchemaDefinitionsWithHooks(
-    { command: 'generate', config, configPath, flags, jsonMode, tableSelector },
-    { pluginRuntime },
+    { command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned },
+    { pluginRuntime, pluginContext: ctx.pluginContext },
   )
 
-  const renameTableValues = f['--rename-table'] ?? []
   const renameColumnValues = f['--rename-column'] ?? []
   const renameDictionaryValues = f['--rename-dictionary'] ?? []
-  const cliTableMappings = parseRenameTableMappings(renameTableValues)
   const cliColumnMappings = parseRenameColumnMappings(renameColumnValues)
   const cliDictionaryMappings = parseRenameDictionaryMappings(renameDictionaryValues)
   const schemaMappings = collectSchemaRenameMappings(schemaDefinitions)
@@ -132,8 +137,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   const columnMappings = mergeColumnMappings(schemaMappings.columnMappings, cliColumnMappings)
   const dictionaryMappings = mergeDictionaryMappings(schemaMappings.dictionaryMappings, cliDictionaryMappings)
 
-  const { migrationsDir, metaDir } = dirs
-  const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
   try {
     for (const def of snapshotDefinitions) assertSnapshotSettingKeys(def, join(metaDir, 'snapshot.json'))
   } catch (error) {
@@ -197,13 +200,15 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   let plan: ReturnType<typeof planDiff>
   try {
-    plan = planDiff(remappedPreviousDefinitions, definitions, { indexGranularity })
+    plan = planDiff(remappedPreviousDefinitions, definitions, {
+      indexGranularity, cluster: config.clickhouse?.cluster, deferInitialLoadValidation: true,
+    })
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
 
-  plan = applyExplicitTableRenames(plan, activeTableMappings)
-  plan = applyExplicitDictionaryRenames(plan, activeDictionaryMappings)
+  plan = applyExplicitTableRenames(plan, activeTableMappings, definitions)
+  plan = applyExplicitDictionaryRenames(plan, activeDictionaryMappings, definitions)
   assertCliColumnMappingsResolvable(cliColumnMappings, plan, definitions)
   plan = applySelectedRenameSuggestions(plan, buildExplicitColumnRenameSuggestions(plan, columnMappings), {
     previous: remappedPreviousDefinitions,
@@ -224,6 +229,12 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     plan = filterPlanByTableScope(plan, new Set(resolvedScope.matchedTables), {
       renameMappings: activeTableMappings,
     }).plan
+  }
+
+  try {
+    assertInitialLoadsSafe(plan.operations, remappedPreviousDefinitions, definitions, config.clickhouse?.cluster)
+  } catch (error) {
+    return reportValidationError(error, jsonMode)
   }
 
   // A cutover replaces the DROP + CREATE of a structural change with a
@@ -251,7 +262,28 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   // post-pass, after all plan transforms (renames, plugins, scope filtering).
   plan = applyOnClusterToPlan(plan, config.clickhouse?.cluster)
 
+  const scopedDefinitions = resolvedScope.enabled
+    ? buildScopedSnapshotDefinitions({
+        previousDefinitions,
+        nextDefinitions: definitions,
+        matchedTables: new Set(resolvedScope.matchedTables),
+        renameMappings: activeTableMappings,
+      })
+    : definitions
+  const previousTables = new Map(remappedPreviousDefinitions
+    .filter((def) => def.kind === 'table')
+    .map((def) => [`${def.database}.${def.name}`, def]))
   const warnings = [
+    ...databaseWarnings(previousDefinitions, scopedDefinitions),
+    ...definitions.flatMap((def) => {
+      if (def.kind !== 'table') return []
+      const name = `${def.database}.${def.name}`
+      if (resolvedScope.enabled && !resolvedScope.matchedTables.includes(name)) return []
+      const previous = previousTables.get(name)
+      return previous && !sameInitialSelect(previous.as, def.as)
+        ? [`${name}: the initial SELECT changed. This updates snapshot metadata without reloading rows or rewriting migrations.`]
+        : []
+    }),
     ...await collectMigrationDataCopyWarnings(migrationsDir),
     ...plan.operations.flatMap((op) => collectDataCopyWarnings(op.sql, op.key, op.type, op.mode)),
     // A plugin hook may leave definitions noncanonical; warn on what the planner sees, as chkit-py does.
@@ -266,14 +298,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     return 0
   }
 
-  const scopedDefinitions = resolvedScope.enabled
-    ? buildScopedSnapshotDefinitions({
-        previousDefinitions,
-        nextDefinitions: definitions,
-        matchedTables: new Set(resolvedScope.matchedTables),
-        renameMappings: activeTableMappings,
-      })
-    : definitions
   // A keep-mode cutover leaves the old table as <table>_previous: record it so
   // drift, check and the next generate treat it as managed.
   const artifactDefinitions = [
@@ -303,6 +327,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
       configPath,
       jsonMode: false,
       tableScope: resolvedScope,
+      generatedDefinitions: schemaDefinitions,
       args: [],
       flags: {},
       print() {},
@@ -314,6 +339,22 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   emitGenerateApplyOutput(result, artifactDefinitions, plan, jsonMode, resolvedScope, warnings, cutoverSummaries)
   return 0
+}
+
+function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]): string[] {
+  const known = new Set(previous.map((def) => def.database))
+  const before = new Map(previous.filter((def) => def.kind === 'database').map((def) => [def.name, def.engine]))
+  const after = new Map(next.filter((def) => def.kind === 'database').map((def) => [def.name, def.engine]))
+  const warnings: string[] = []
+  for (const name of before.keys()) {
+    if (!after.has(name)) warnings.push(`Removed declaration for database ${name}. The database will be kept.`)
+  }
+  for (const [name, engine] of after) {
+    if (known.has(name) && before.get(name) !== engine) {
+      warnings.push(`Database ${name} already exists in the snapshot. Changing its engine declaration does not change the database or earlier migrations. Check the target with chkit drift.`)
+    }
+  }
+  return warnings
 }
 
 /** Prints a schema or cutover validation failure; rethrows anything else. */

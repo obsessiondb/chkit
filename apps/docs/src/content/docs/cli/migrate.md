@@ -39,6 +39,14 @@ Use `chkit migrate --json` to preview pending migrations without applying them. 
 
 In interactive mode (TTY), a plain `chkit migrate` prints the plan and prompts for confirmation before applying. In non-interactive mode (CI, piped input), it only reports the plan unless `--apply` is present. JSON mode suppresses the interactive prompt, so `--json` without `--apply` always previews.
 
+### View replacements
+
+The TypeScript CLI previews generated [view replacements](/schema/dsl-reference/#creation-modes) in `schemaWarnings`. Generation stays offline. Before each generated `CREATE OR REPLACE VIEW`, including retries, the CLI and newly generated TypeScript migration runners use the migration connection to check `EXISTS TABLE` and the engine in `system.tables`. Only an absent name or an ordinary `View` passes. Unreadable or inconsistent metadata stops the migration. The check cannot verify every host for `ON CLUSTER`, so generation rejects that combination and identifies the affected view.
+
+Unmarked manual `CREATE OR REPLACE VIEW` statements get the same check on a single server. Put `DEFINER` and `SQL SECURITY` after the view name and quote names containing dots with backticks. The check rejects security clauses before `VIEW` and three-part names. Existing unmarked manual `ON CLUSTER` statements run without the target check. The CLI warns before running them. Verify the object on every host before replaying that SQL.
+
+Serialize DDL on the target. Another statement can change it between the check and the replacement. Running the SQL directly bypasses the check and ClickHouse can overwrite a populated table or materialized view. Use the updated TypeScript runner for these migrations. chkit-py does not perform this check.
+
 ### Manual schema changes
 
 Only the TypeScript CLI performs this check. chkit-py does not print the warning or include `schemaWarnings` in JSON output.
@@ -47,7 +55,7 @@ Manual SQL can change ClickHouse without updating the snapshot that `chkit gener
 
 The check looks for common `CREATE`, `DROP`, `RENAME` and structural `ALTER` statements in selected files, including [`generate --empty`](/cli/generate/#empty-mode) migrations. For example, `ADD COLUMN`, `MODIFY TTL`, `MODIFY SAMPLE BY` and `REMOVE SAMPLE BY` trigger warnings. Inserts, backfills and materializing an existing index, projection or TTL do not. Each statement gets at most one warning, for the first recognized change.
 
-The schema DSL and snapshot do not store `SAMPLE BY`, so `chkit drift` cannot detect a missing or changed sampling key. If chkit recreates a table that needs sampling, reapply the key in a new manual migration after the recreation, for example `ALTER TABLE analytics.events MODIFY SAMPLE BY id` when `id` is the intended key.
+For existing TypeScript projects, run `chkit drift` before recreating a table. An older snapshot can omit a live sampling key. Review a separate `chkit pull` and copy the intended [`sampleBy`](/schema/dsl-reference/#sampling-in-typescript) into the schema. Check `chkit generate --dryrun`, then generate and apply the migration to track the key. Offline generation leaves an undeclared key alone on an unchanged table, but a replacement table only includes declared keys.
 
 The scan ignores user-defined functions, `CREATE DATABASE` and `ALTER DATABASE`. It warns on `DROP DATABASE` and `RENAME DATABASE` because they can remove or move tracked tables.
 

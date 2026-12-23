@@ -32,8 +32,9 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### What drift compares
 
+- **Databases (TypeScript)** — `drift` checks [explicit declarations](/schema/dsl-reference/#databases) against `system.databases`, including empty databases. It compares the engine name only when specified. Engine arguments are outside this comparison.
 - **Objects:** every table, view, materialized view and dictionary in the snapshot exists in ClickHouse with the same kind. An object in the schema's databases that the snapshot does not list reports `extra_object`.
-- **Tables:** columns matched by name, with their type, default, default kind, comment and codec; the engine, `ORDER BY`, `PRIMARY KEY`, `PARTITION BY`, unique key and `TTL`; skip indexes, projections and constraints; and the settings the schema declares.
+- **Tables:** columns matched by name, with their type, default, default kind, comment and codec; the engine, `ORDER BY`, `PRIMARY KEY`, `PARTITION BY`, unique key, `SAMPLE BY` (TypeScript) and `TTL`; skip indexes, projections and constraints; and the settings the schema declares.
 - **Views and materialized views:** the query, and a materialized view's `TO` target; see [View and materialized view queries](#view-and-materialized-view-queries).
 - **Dictionaries:** the attributes, primary key, `RANGE`, `SOURCE`, `LAYOUT`, `LIFETIME` and settings; see [Dictionary definitions](#dictionary-definitions).
 - **Comments:** the comment of every table, view, materialized view and dictionary, compared with `system.tables.comment`. A changed comment reports `comment_mismatch` with the schema's comment in `expected` and the live one in `actual`. A changed column comment reports `changed_column`.
@@ -111,6 +112,7 @@ Column codecs are compared with `compression_codec` in `system.columns`. ClickHo
 
 | Code | Meaning |
 |------|---------|
+| `database_engine_mismatch` | A declared database has a different engine name (TypeScript) |
 | `missing_object` | Expected object not found in ClickHouse |
 | `extra_object` | Object in ClickHouse not in snapshot |
 | `kind_mismatch` | Object exists but is a different kind (e.g. table vs view) |
@@ -136,6 +138,7 @@ Column codecs are compared with `compression_codec` in `system.columns`. ClickHo
 | `engine_mismatch` | Table engine differs (after normalization). A `Shared*` engine matches the same engine without the prefix, and a `Replicated*` engine in the schema matches the `Shared*` engine that ObsessionDB and ClickHouse Cloud store it as, which drops the Keeper path and replica name |
 | `primary_key_mismatch` | Primary key expression differs |
 | `order_by_mismatch` | ORDER BY expression differs |
+| `sample_by_mismatch` | Missing, changed or [undeclared sampling key](/cli/migrate/#manual-schema-changes) (TypeScript) |
 | `partition_by_mismatch` | PARTITION BY expression differs |
 | `unique_key_mismatch` | Unique key expression differs |
 | `projection_mismatch` | Projection definition differs |
@@ -206,6 +209,7 @@ Use [`chkit check`](/cli/check/) with `failOnDrift` to enforce drift-free state 
       "primaryKeyMismatch": false,
       "orderByMismatch": false,
       "uniqueKeyMismatch": false,
+      "sampleByMismatch": false,
       "partitionByMismatch": false,
       "projectionDiffs": [],
       "constraintDiffs": []

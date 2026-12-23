@@ -72,7 +72,7 @@ export function translateDatasource(file: Datafile, database: string): Translati
 
   reasons.push(...envSubstitutions(file))
   if (file.vars.get('ENGINE_SAMPLING_KEY')) {
-    reasons.push(`ENGINE_SAMPLING_KEY (SAMPLE BY ${file.vars.get('ENGINE_SAMPLING_KEY')}): the chkit table DSL has no SAMPLE BY`)
+    reasons.push(`ENGINE_SAMPLING_KEY (SAMPLE BY ${file.vars.get('ENGINE_SAMPLING_KEY')}): declare sampleBy manually in the TypeScript table`)
   }
   for (const { command, line } of file.unsupported) reasons.push(`${command} (line ${line}) is not evaluated by the importer`)
   if (reasons.length > 0) return { ok: false, reasons }
