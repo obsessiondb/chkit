@@ -85,7 +85,7 @@ test('a direction or a single tuple in the existing key cannot be extended in pl
   expect(plan.operations.map(op => op.type)).toEqual(['alter_table_add_column'])
 })
 
-test('ClickHouse rejects adding seq UInt64 DEFAULT 7 to ORDER BY (id, seq) in place (code 36)', () => {
+test('a default on the new sorting column keeps the rebuild, and the CREATE keeps the default', () => {
   const old = table({ database: 'app', name: 'events', columns: [id], engine: 'MergeTree', primaryKey: ['id'], orderBy: ['id'] })
   const next = { ...old, columns: [id, { ...seq, default: 7 }], orderBy: ['id', 'seq'] }
   expect(planDiff([old], [next]).operations).toMatchObject([
