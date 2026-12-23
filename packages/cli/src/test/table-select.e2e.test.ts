@@ -1,0 +1,132 @@
+import { expect, test } from 'bun:test'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  createJournalTableName, createLiveExecutor, createPrefix, dropDatabase,
+  formatTestDiagnostic, getLiveEnv, waitForTable, waitForColumn,
+} from './e2e-testkit.js'
+import { spawnWithTimeout } from './spawn-cli.js'
+
+const root = join(import.meta.dir, '../../../..')
+const cli = join(root, 'packages/cli/dist/bin/chkit.js')
+const core = join(root, 'packages/core/dist/index.js')
+
+test('initial SELECT is ordered, pinned and replayed only from the original migration', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'chkit-select-'))
+  const database = `${createPrefix('ctas')}db`
+  const env = getLiveEnv()
+  const executor = createLiveExecutor(env)
+  const config = join(cwd, 'clickhouse.config.ts')
+  const schema = join(cwd, 'schema.ts')
+  const configure = (live: boolean) => {
+    const connection = {
+      url: env.clickhouseUrl, database: env.clickhouseDatabase,
+      username: env.clickhouseUser, password: env.clickhousePassword,
+    }
+    return writeFile(config, `
+      import { codegen } from '${root}/packages/plugin-codegen/src/index.ts'
+      export default {
+        schema: '${schema}',
+        clickhouse: ${live ? JSON.stringify(connection) : 'undefined'},
+        plugins: [codegen({ outFile: './types.ts' })],
+      }
+    `)
+  }
+  const write = (infer: boolean, query: string, name = 'a_copy') => writeFile(schema, `
+    import { table, sql } from '${core}'
+    const fields = { database: '${database}', engine: 'MergeTree', orderBy: ['id'] }
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    export const source = table({ ...fields, name: 'z_source', columns, as: sql\`SELECT number AS id FROM numbers(3)\` })
+    export const copy = table({ ...fields, name: '${name}', columns: ${infer ? "'infer'" : 'columns'}, as: ${JSON.stringify(query)} })
+  `)
+  let journal = createJournalTableName('ctas')
+  const run = (...args: string[]) => spawnWithTimeout(['node', cli, ...args, '--config', config, '--json'], {
+    cwd, env: { CHKIT_JOURNAL_TABLE: journal },
+  })
+  const ok = (...args: string[]) => {
+    const result = run(...args)
+    expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(0)
+    return JSON.parse(result.stdout)
+  }
+  const rows = () => executor.query(`SELECT toUInt32(id) AS value FROM ${database}.a_copy ORDER BY id`)
+  const original = `SELECT id FROM ${database}.z_source WHERE id < 2`
+  const edited = `SELECT id FROM ${database}.z_source WHERE id > 0`
+  try {
+    await configure(false)
+    await write(true, original)
+    const offline = run('generate')
+    expect(offline.exitCode).toBe(1)
+    expect(offline.stdout + offline.stderr).toContain('requires a ClickHouse connection')
+    await configure(true)
+    await executor.command(`CREATE DATABASE ${database}`)
+    const missing = run('generate')
+    expect(missing.exitCode).toBe(1)
+    expect(missing.stdout + missing.stderr).toContain('z_source')
+    await configure(false)
+    await write(false, original)
+    const preview = ok('generate', '--dryrun')
+    expect(preview.operations.slice(-2).map((op: { key: string }) => op.key)).toEqual([
+      `table:${database}.z_source`, `table:${database}.a_copy`,
+    ])
+    expect(preview.operations.at(-1).sql).toContain(original)
+    const { migrationFile, snapshotFile } = ok('generate')
+    const history = await readFile(migrationFile, 'utf8')
+    const before = await readFile(snapshotFile, 'utf8')
+    await configure(true)
+    ok('migrate', '--apply')
+    await waitForTable(executor, database, 'a_copy')
+    expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
+    expect(ok('drift').drifted).toBe(false)
+    await write(true, edited)
+    expect(ok('generate', '--dryrun').warnings.join()).toContain('initial SELECT changed')
+    expect(await readFile(snapshotFile, 'utf8')).toBe(before)
+    const change = ok('generate')
+    expect(change.migrationFile).toBeNull()
+    expect(change.warnings.join()).toContain('initial SELECT changed')
+    const pinned = JSON.parse(await readFile(snapshotFile, 'utf8')).definitions[0]
+    expect(pinned.as).toBe(edited)
+    expect(pinned.columns).toMatchObject([{ name: 'id', type: 'UInt64' }])
+    expect(pinned.inferColumns).toBeUndefined()
+    expect(ok('generate')).toMatchObject({ operationCount: 0, warnings: [] })
+    const saved = await readFile(snapshotFile, 'utf8')
+    await write(true, `SELECT id FROM ${database}.missing`)
+    expect(run('generate').exitCode).toBe(1)
+    expect(await readFile(snapshotFile, 'utf8')).toBe(saved)
+    await write(true, edited)
+    expect(await readFile(migrationFile, 'utf8')).toBe(history)
+    ok('migrate', '--apply')
+    expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
+    await dropDatabase(executor, database)
+    journal = createJournalTableName('replay')
+    ok('migrate', '--apply')
+    await waitForTable(executor, database, 'a_copy')
+    expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
+    expect(ok('drift').drifted).toBe(false)
+    await write(true, `SELECT id, toUInt8(1) AS extra FROM ${database}.z_source`)
+    expect(ok('generate', '--dryrun').operations[0].sql).toContain('ADD COLUMN')
+    await executor.command(`ALTER TABLE ${database}.a_copy ADD COLUMN unexpected UInt8`)
+    await waitForColumn(executor, database, 'a_copy', 'unexpected')
+    expect(ok('drift').drifted).toBe(true)
+    const initial = `SELECT id, toString(id) AS label FROM ${database}.z_source`
+    await write(true, initial, 'b_new')
+    const inferred = ok('generate', '--table', 'b_new')
+    expect(await readFile(inferred.migrationFile, 'utf8')).toContain('`label` String')
+    expect(await readFile(join(cwd, 'types.ts'), 'utf8')).toContain('label')
+    ok('migrate', '--apply')
+    await waitForTable(executor, database, 'b_new')
+    expect(await executor.query(`SELECT label FROM ${database}.b_new ORDER BY id`)).toEqual([
+      { label: '0' }, { label: '1' }, { label: '2' },
+    ])
+    await write(false, `SELECT id FROM ${database}.missing`, 'failed_load')
+    ok('generate', '--table', 'failed_load')
+    const failed = run('migrate', '--apply')
+    expect(failed.exitCode).toBe(1)
+    expect(failed.stdout + failed.stderr).toContain('missing')
+    expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
+  } finally {
+    await dropDatabase(executor, database)
+    await executor.close()
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 180_000)

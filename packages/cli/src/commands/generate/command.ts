@@ -118,7 +118,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   const schemaDefinitions = await loadSchemaDefinitionsWithHooks(
     { command: 'generate', config, configPath, flags, jsonMode, tableSelector },
-    { pluginRuntime },
+    { pluginRuntime, pluginContext: ctx.pluginContext },
   )
 
   const renameTableValues = f['--rename-table'] ?? []
@@ -251,7 +251,19 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   // post-pass, after all plan transforms (renames, plugins, scope filtering).
   plan = applyOnClusterToPlan(plan, config.clickhouse?.cluster)
 
+  const previousTables = new Map(remappedPreviousDefinitions
+    .filter((def) => def.kind === 'table')
+    .map((def) => [`${def.database}.${def.name}`, def]))
   const warnings = [
+    ...definitions.flatMap((def) => {
+      if (def.kind !== 'table') return []
+      const name = `${def.database}.${def.name}`
+      if (resolvedScope.enabled && !resolvedScope.matchedTables.includes(name)) return []
+      const previous = previousTables.get(name)
+      return previous && previous.as !== def.as
+        ? [`${name}: the initial SELECT changed. This updates snapshot metadata without reloading rows or rewriting migrations.`]
+        : []
+    }),
     ...await collectMigrationDataCopyWarnings(migrationsDir),
     ...plan.operations.flatMap((op) => collectDataCopyWarnings(op.sql, op.key, op.type, op.mode)),
     // A plugin hook may leave definitions noncanonical; warn on what the planner sees, as chkit-py does.

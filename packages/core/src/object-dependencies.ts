@@ -139,11 +139,12 @@ function definitionReferences(def: SchemaDefinition): ObjectReference[] {
 
 // Column default expressions, such as `{ expression: "dictGet('db.dict', 'name', id)" }`.
 function tableReferences(def: TableDefinition): ObjectReference[] {
-  return def.columns.flatMap((column) => {
+  const defaults = def.columns.flatMap((column) => {
     if (column.default === undefined) return []
     const parsed = parseColumnDefault(column.default)
     return parsed.kind === 'expression' ? sqlReferences(parsed.sql, def.database) : []
   })
+  return def.as ? [...defaults, ...sqlReferences(def.as, def.database)] : defaults
 }
 
 // SOURCE(CLICKHOUSE(... TABLE 't' DB 'd' ...)) or SOURCE(CLICKHOUSE(... QUERY '...' ...)).

@@ -161,7 +161,7 @@ Creates a table definition.
 |-------|------|-------------|
 | `database` | `string` | ClickHouse database name |
 | `name` | `string` | Table name |
-| `columns` | `ColumnDefinition[]` | Column definitions (see [Columns](#columns)) |
+| `columns` | `ColumnDefinition[]` or `'infer'` | [Columns](#columns) or [inference from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `engine` | `string` | Engine clause, e.g. `'MergeTree'`, `'ReplacingMergeTree(ver)'` |
 | `orderBy` | `string[]` | ORDER BY columns or expressions, e.g. `['toStartOfHour(ts)', 'id']` |
 
@@ -177,6 +177,7 @@ and column defaults. Its setting strings are escaped SQL literals.
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `as` | `string` or `SQLFragment` | [Initial load from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `primaryKey` | `string[]` | Primary key columns or expressions, e.g. `['toDate(ts)', 'id']`; defaults to `orderBy` when omitted |
 | `partitionBy` | `string` | Partition expression, e.g. `'toYYYYMM(created_at)'` |
 | `uniqueKey` | `string[]` | Unique key columns |
@@ -208,6 +209,40 @@ Write expressions in ClickHouse's **canonical form**, because ClickHouse rewrite
 
 Plain function chains like `toStartOfHour(ts)`, `toDate(ts)`, and arithmetic (`a + 1`, `h % 8`) round-trip unchanged.
 :::
+
+### Initial load from a SELECT
+
+In TypeScript, set `as` to a SQL string or an `sql` fragment to load rows when the migration creates the table.
+With explicit columns, `chkit generate` runs offline even if the source table is new in the same migration.
+List the columns in SELECT order and qualify source tables with their database.
+
+```ts
+import { sql, table } from '@chkit/core'
+
+export const daily = table({
+  database: 'app',
+  name: 'daily',
+  engine: 'MergeTree',
+  orderBy: ['day'],
+  columns: [
+    { name: 'day', type: 'Date' },
+    { name: 'hits', type: 'UInt64' },
+  ],
+  as: sql`SELECT toDate(ts) AS day, count() AS hits FROM app.events GROUP BY day`,
+})
+```
+
+To infer columns, replace the array with `columns: 'infer'`. Both `generate` (including `--dryrun`) and
+`snapshot rebuild` then run `DESCRIBE SELECT` against the configured ClickHouse connection.
+The source must already exist. Generation records concrete names and types in the snapshot and CREATE statement.
+Review the initial load with `chkit generate --dryrun --json`.
+
+A later query edit warns once when generated and updates the snapshot. A dry run leaves that warning pending.
+Column changes still go through normal migration planning. Replaying migrations on a fresh database
+runs the original query against the data available at that point. Use a separate backfill to change existing rows.
+
+If the SELECT fails during migration, inspect the destination before retrying. ClickHouse 26.3 can leave
+a table behind, and `CREATE TABLE IF NOT EXISTS` skips the load if the table already exists.
 
 ### Distributed tables
 

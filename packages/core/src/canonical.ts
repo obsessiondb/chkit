@@ -100,12 +100,13 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     ? sortByName(def.constraints).map(canonicalizeConstraint)
     : undefined
 
+  // An inferred name may itself contain a comma. Split key lists only once the columns are known.
   const columnNames = new Set(def.columns.map((column) => column.name.trim()))
-  const orderBy = normalizeKeyColumns(def.orderBy, columnNames)
+  const orderBy = def.inferColumns ? def.orderBy : normalizeKeyColumns(def.orderBy, columnNames)
   // ClickHouse derives the primary key from ORDER BY when PRIMARY KEY is
   // omitted. Mirror that so a table with `orderBy` but no `primaryKey` is
   // valid instead of crashing on `undefined.flatMap`.
-  const primaryKey = normalizeKeyColumns(def.primaryKey, columnNames)
+  const primaryKey = def.inferColumns ? def.primaryKey : normalizeKeyColumns(def.primaryKey, columnNames)
 
   return {
     ...def,
@@ -121,7 +122,7 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     columns: def.columns.map(canonicalizeColumn),
     primaryKey: primaryKey.length > 0 ? primaryKey : orderBy,
     orderBy,
-    uniqueKey: def.uniqueKey ? normalizeKeyColumns(def.uniqueKey, columnNames) : undefined,
+    uniqueKey: def.uniqueKey && !def.inferColumns ? normalizeKeyColumns(def.uniqueKey, columnNames) : def.uniqueKey,
     partitionBy: normalizeOptionalClause(def.partitionBy),
     ttl: normalizeOptionalClause(def.ttl),
     settings,

@@ -132,7 +132,7 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
             const checkMode = flags['--check'] === true
             const configDir = resolve(configPath, '..')
             const outFile = resolve(configDir, effectiveOptions.outFile)
-            const definitions = await loadSchemaDefinitions(config.schema, { cwd: configDir })
+            const definitions = await loadSchemaDefinitions(config.schema, { cwd: configDir, metaDir: config.metaDir })
             const generated = generateTypeArtifacts({
               definitions,
               options: effectiveOptions,
@@ -252,7 +252,7 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
       async onCheck({ config: appConfig, configPath, options: effectiveOptions }) {
         const configDir = resolve(configPath, '..')
         const outFile = resolve(configDir, effectiveOptions.outFile)
-        const definitions = await loadSchemaDefinitions(appConfig.schema, { cwd: configDir })
+        const definitions = await loadSchemaDefinitions(appConfig.schema, { cwd: configDir, metaDir: appConfig.metaDir })
         const generated = generateTypeArtifacts({
           definitions,
           options: effectiveOptions,

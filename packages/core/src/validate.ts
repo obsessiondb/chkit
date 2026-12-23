@@ -264,6 +264,9 @@ export function assertSnapshotSettingKeys(def: SchemaDefinition, path = 'chkit/m
 }
 
 function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]): void {
+  if (def.inferColumns || (def.as !== undefined && !def.columns.length)) {
+    pushValidationIssue(issues, def, 'invalid_table_select', `Table ${def.database}.${def.name} requires explicit columns or inference during generate.`)
+  }
   const kafka = isKafkaEngine(def.engine)
   if (kafka) {
     for (const field of ['primaryKey', 'orderBy', 'uniqueKey', 'partitionBy', 'ttl', 'indexes', 'projections', 'constraints'] as const) {

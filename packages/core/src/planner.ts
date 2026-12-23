@@ -114,6 +114,7 @@ function pushCreateOperation(
       key: definitionKey(def),
       risk,
       sql: toCreateSQL(def),
+      ...(def.as ? { warning: `${def.database}.${def.name} loads rows once with CREATE TABLE AS SELECT.` } : {}),
     })
     return
   }
@@ -437,7 +438,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
           type: 'create_table',
           key: definitionKey(newDef),
           risk: 'safe',
-          sql: toCreateSQL(newDef),
+          sql: toCreateSQL({ ...newDef, as: undefined }),
         },
       ],
       renameSuggestions: [],

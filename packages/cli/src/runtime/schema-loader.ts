@@ -2,7 +2,7 @@ import process from 'node:process'
 
 import { loadSchemaDefinitions as loadSchemaDefinitionsFromCore } from '@chkit/core/schema-loader'
 import { configuredIndexGranularity, type CanonicalizeOptions, type ParsedFlags, type ResolvedChxConfig, type SchemaDefinition } from '@chkit/core'
-import type { PluginRuntime } from '../plugins.js'
+import type { PluginContext, PluginRuntime } from '../plugins.js'
 import { debug } from './debug.js'
 import { resolveTableScope, tableKeysFromDefinitions } from './table-scope.js'
 
@@ -24,7 +24,7 @@ export interface LoadSchemaDefinitionsWithHooksInput {
  */
 export async function loadSchemaDefinitionsWithHooks(
   input: LoadSchemaDefinitionsWithHooksInput,
-  deps: { pluginRuntime: PluginRuntime },
+  deps: { pluginRuntime: PluginRuntime; pluginContext: PluginContext },
 ): Promise<SchemaDefinition[]> {
   await deps.pluginRuntime.runOnConfigLoaded({
     command: input.command,
@@ -37,6 +37,23 @@ export async function loadSchemaDefinitionsWithHooks(
   const definitions = await loadSchemaDefinitions(input.config.schema, {
     indexGranularity: configuredIndexGranularity(input.config),
   })
+  for (const def of definitions) {
+    if (def.kind !== 'table' || !def.inferColumns) continue
+    const name = `${def.database}.${def.name}`
+    if (!def.as) throw new Error(`${name}: columns: 'infer' requires an as query`)
+    const advice = 'Use explicit columns to generate offline or with a new source table.'
+    if (!deps.pluginContext.hasExecutor) {
+      throw new Error(`${name}: columns: 'infer' requires a ClickHouse connection. ${advice}`)
+    }
+    try {
+      const rows = await deps.pluginContext.executor.query<{ name: string; type: string }>(`DESCRIBE ${def.as}`)
+      if (!rows.length) throw new Error('DESCRIBE returned no columns')
+      def.columns = rows.map(({ name, type }) => ({ name, type }))
+      delete def.inferColumns
+    } catch (error) {
+      throw new Error(`${name}: cannot infer columns with DESCRIBE. ${advice} ${error instanceof Error ? error.message : error}`, { cause: error })
+    }
+  }
   return deps.pluginRuntime.runOnSchemaLoaded({
     command: input.command,
     config: input.config,

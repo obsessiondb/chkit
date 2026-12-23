@@ -43,7 +43,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 Definitions are compared in canonical form. SQL fragments such as a view's `as` lose their comments and have each run of whitespace collapsed to one space, so editing a comment or re-indenting a query does not produce a migration. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
 
-If there are no differences, no migration file is created.
+If there are no differences, no migration file is created. Editing only a TypeScript table's [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) updates the snapshot without generating SQL.
 
 ### Operation order
 

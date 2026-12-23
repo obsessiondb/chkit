@@ -1,4 +1,4 @@
-import { materializedView, p, query, sql, type SQLFragment, view } from '../src/index.js'
+import { materializedView, p, query, sql, type SQLFragment, table, view } from '../src/index.js'
 
 const ref = { database: 'app', name: 'events' }
 export const filter: SQLFragment = sql`${sql.id('city')} = ${"Xi'an"}`
@@ -19,3 +19,11 @@ sql`${p.string('city')}`
 sql`${query`SELECT 1`}`
 // @ts-expect-error query still accepts only its own interpolation types
 query`SELECT ${filter}`
+
+const destination = { ...ref, engine: 'MergeTree', orderBy: [] }
+table({ ...destination, as: body, columns: 'infer' })
+table({ ...destination, as: 'SELECT 1 AS id', columns: [{ name: 'id', type: 'UInt8' }] })
+// @ts-expect-error Inference needs a SELECT.
+table({ ...destination, columns: 'infer' })
+// @ts-expect-error A query with runtime parameters cannot initialize a table.
+table({ ...destination, columns: 'infer', as: query`SELECT 1` })
