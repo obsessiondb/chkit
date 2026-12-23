@@ -107,12 +107,12 @@ export function wrapExecutorWithDebug(
         () => executor.queryStatus(queryId, options),
       )
     },
-    listSchemaObjects() {
+    listSchemaObjects(databases?: string[]) {
       debug('clickhouse', 'listSchemaObjects')
       return trace(
         'listSchemaObjects',
         (objects) => `${objects.length} objects`,
-        () => executor.listSchemaObjects(),
+        () => executor.listSchemaObjects(databases),
       )
     },
     listTableDetails(databases: string[]) {

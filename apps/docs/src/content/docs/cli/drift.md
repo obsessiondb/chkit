@@ -32,7 +32,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### What drift compares
 
-- **Databases (TypeScript)** — `drift` checks [explicit declarations](/schema/dsl-reference/#databases) against `system.databases`, including empty databases. It compares the engine name only when specified. Engine arguments are outside this comparison.
+- **Databases (TypeScript)** — `drift` checks [explicit declarations](/schema/dsl-reference/#databases) against `system.databases`, including empty databases. It compares the engine name only when specified. Engine arguments are outside this comparison. Declaring a MySQL or PostgreSQL database, including a materialized variant, does not make its remote tables extra objects.
 - **Objects:** every table, view, materialized view and dictionary in the snapshot exists in ClickHouse with the same kind. An object in the schema's databases that the snapshot does not list reports `extra_object`.
 - **Tables:** columns matched by name, with their type, default, default kind, comment and codec; the engine, `ORDER BY`, `PRIMARY KEY`, `PARTITION BY`, unique key, `SAMPLE BY` (TypeScript) and `TTL`; skip indexes, projections and constraints; and the settings the schema declares.
 - **Views and materialized views:** the query, and a materialized view's `TO` target; see [View and materialized view queries](#view-and-materialized-view-queries).
