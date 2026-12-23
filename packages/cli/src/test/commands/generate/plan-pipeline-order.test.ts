@@ -546,10 +546,11 @@ describe('plan-pipeline quotes the database it creates for a cross-database rena
 
 test('an explicit rename cannot replace an ADD that extends ORDER BY', () => {
   const id = { name: 'id', type: 'UInt64' }
-  const previous = [table({
+  const original = table({
     database: 'app', name: 't', engine: 'MergeTree', primaryKey: ['id'], orderBy: ['id'],
     columns: [id, { ...id, name: 'old' }],
-  })]
+  })
+  const previous = [original]
   const next = [table({
     database: 'app', name: 't', engine: 'MergeTree', primaryKey: ['id'], orderBy: ['id', 'seq'],
     columns: [id, { ...id, name: 'seq', renamedFrom: 'old' }],
@@ -562,7 +563,7 @@ test('an explicit rename cannot replace an ADD that extends ORDER BY', () => {
   for (const suggestions of [selected, metadata]) {
     expect(() => applySelectedRenameSuggestions(plan, suggestions, { previous, next })).toThrow('remove its renamedFrom or --rename-column mapping')
   }
-  const stale = planDiff([{ ...previous[0]!, columns: [id] }], next)
+  const stale = planDiff([{ ...original, columns: [id] }], next)
   expect(stale.operations.map(addsSortingColumn)).toEqual([true])
 })
 

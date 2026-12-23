@@ -3,13 +3,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { LOCAL_STACK_ENV } from '@chkit/clickhouse/e2e-testkit'
-import { createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, waitForColumn, waitForTable } from './e2e-testkit.js'
+import { createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, getLiveEnv, waitForColumn, waitForRows, waitForTable } from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
 
 test('Node CLI extends a populated sorting key in place and replays the migrations from scratch', async () => {
   const database = createPrefix('sort_key')
-  const db = createLiveExecutor(LOCAL_STACK_ENV)
+  const env = getLiveEnv()
+  const db = createLiveExecutor(env)
+  const engine = process.env.CHKIT_E2E_TARGET === 'obsessiondb' ? 'SharedMergeTree' : 'MergeTree'
   const dir = await mkdtemp(join(tmpdir(), 'chkit-sort-key-'))
   const cli = (...args: string[]) => {
     const result = spawnWithTimeout(['node', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--json'], { cwd: dir })
@@ -19,7 +20,7 @@ test('Node CLI extends a populated sorting key in place and replays the migratio
   const schema = join(dir, 'schema.ts')
   const writeSchema = (extended: boolean) => writeFile(schema, `
 export const events = {
-  kind: 'table', database: '${database}', name: 'events', engine: 'MergeTree()',
+  kind: 'table', database: '${database}', name: 'events', engine: '${engine}()',
   columns: [
     { name: 'tenant', type: 'UInt32' }, { name: 'id', type: 'UInt32' },
     ${extended ? "{ name: 'seq', type: 'UInt64' }" : ''}
@@ -32,8 +33,8 @@ export const events = {
     await writeFile(join(dir, 'clickhouse.config.ts'), `export default ${JSON.stringify({
       schema, outDir: join(dir, 'chkit'),
       clickhouse: {
-        url: LOCAL_STACK_ENV.clickhouseUrl, username: LOCAL_STACK_ENV.clickhouseUser,
-        password: LOCAL_STACK_ENV.clickhousePassword, database,
+        url: env.clickhouseUrl, username: env.clickhouseUser,
+        password: env.clickhousePassword, database,
       },
     })}`)
     await writeSchema(false)
@@ -57,7 +58,11 @@ export const events = {
     await waitForColumn(db, database, 'events', 'seq')
     expect(await keys()).toEqual(expected)
     await db.command(`INSERT INTO ${database}.events VALUES (1, 7, 2), (1, 7, 1)`)
-    expect(await db.query(`SELECT tenant, id, toUInt32(seq) AS n FROM ${database}.events ORDER BY tenant, cityHash64(id), seq`)).toEqual([
+    const rows = await waitForRows(db,
+      `SELECT tenant, id, toUInt32(seq) AS n FROM ${database}.events ORDER BY tenant, cityHash64(id), seq`,
+      result => result.length === 4
+    )
+    expect(rows).toEqual([
       { tenant: 1, id: 7, n: 0 }, { tenant: 1, id: 7, n: 1 }, { tenant: 1, id: 7, n: 2 }, { tenant: 2, id: 8, n: 0 },
     ])
     expect(cli('generate', '--dryrun').operationCount).toBe(0)
@@ -67,6 +72,7 @@ export const events = {
     await dropDatabase(db, database)
     await db.command(`CREATE DATABASE ${database}`)
     expect(cli('migrate', '--execute').applied).toHaveLength(2)
+    await waitForColumn(db, database, 'events', 'seq')
     expect(await keys()).toEqual(expected)
     expect(cli('drift')).toMatchObject({ drifted: false, tableDrift: [] })
   } finally {
