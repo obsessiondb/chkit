@@ -760,7 +760,9 @@ export function collectViewSqlQueries(
 ): string[] {
   // Formatting the schema's query would log its secret in `system.query_log`.
   if (actual.query.includes(HIDDEN_SECRET)) return []
-  return [normalizeSQLFragment(expected.as), normalizeSQLFragment(actual.query)]
+  // ClickHouse expands escapes such as \x20. Collapsing the stored query's
+  // whitespace would change the literal before the formatter compares it.
+  return [normalizeSQLFragment(expected.as), actual.query.trim()]
 }
 
 /**
@@ -796,7 +798,7 @@ export function compareViewShape(
   }
   if (canonicalizer && !actual.query.includes(HIDDEN_SECRET)) {
     const expectedQuery = canonicalizer.query(normalizeSQLFragment(expected.as))
-    const actualQuery = canonicalizer.query(normalizeSQLFragment(actual.query))
+    const actualQuery = canonicalizer.query(actual.query.trim())
     if (expectedQuery && actualQuery) {
       const expectedShape = stripDatabaseQualifier(expectedQuery, currentDatabase)
       const actualShape = stripDatabaseQualifier(actualQuery, currentDatabase)

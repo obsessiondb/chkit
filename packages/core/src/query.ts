@@ -5,6 +5,7 @@ import { quoteIdentifier } from './identifier.js'
 import { splitTopLevelComma } from './key-clause.js'
 import type { DictionaryDefinition, MaterializedViewDefinition, TableDefinition, ViewDefinition } from './model-types.js'
 import { type NamedParam, paramDefault, paramName, paramType } from './query-param.js'
+import { isTemplate, templateText } from './sql-template.js'
 import { tokenizeSQL } from './sql-lexer.js'
 
 /** The part of a `@clickhouse/client` client that queries use. */
@@ -329,17 +330,8 @@ function epochParts(value: unknown): { seconds: number; fraction: string } | und
   return { seconds: Date.parse(value.replace(/\.\d+/, '')) / 1000, fraction: /\.(\d+)/.exec(value)?.[1] ?? '' }
 }
 
-function isTemplate(value: TemplateStringsArray | QueryOptions<z.ZodType | undefined>): value is TemplateStringsArray {
-  return Array.isArray(value) && 'raw' in value
-}
-
 function isObjectRef(value: unknown): value is QueryObjectRef {
   if (typeof value !== 'object' || value === null) return false
   const ref = value as Partial<QueryObjectRef>
   return OBJECT_KINDS.has(ref.kind) && typeof ref.database === 'string' && typeof ref.name === 'string'
-}
-
-/** Cooked template text, or the raw text where an invalid escape such as \d leaves it undefined. */
-function templateText(strings: TemplateStringsArray, index: number): string {
-  return strings[index] ?? strings.raw[index] ?? ''
 }
