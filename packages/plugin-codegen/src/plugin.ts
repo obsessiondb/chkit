@@ -137,7 +137,9 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
             const checkMode = flags['--check'] === true
             const configDir = resolve(configPath, '..')
             const outFile = resolve(configDir, effectiveOptions.outFile)
-            const definitions = (await loadSchemaDefinitions(config.schema, { cwd: configDir, metaDir: config.metaDir }))
+            const definitions = (await loadSchemaDefinitions(config.schema, {
+              cwd: configDir, metaDir: config.metaDir, useLastColumns: tableScope?.enabled,
+            }))
               .filter((def) => !tableScope?.enabled || !unresolvedColumns([def]))
             const missing = unresolvedColumns(definitions)
             if (missing) throw new Error(missing)

@@ -130,8 +130,8 @@ test('settings can be a column with an implicit alias', () => {
   }
 })
 
-test('an ALL grouping or ordering can end the query before insert settings', () => {
-  for (const clause of ['GROUP BY ALL', 'ORDER BY ALL', 'ORDER BY ALL DESC']) {
+test('ALL and wildcard clauses can end the query before insert settings', () => {
+  for (const clause of ['GROUP BY ALL', 'ORDER BY ALL', 'ORDER BY ALL DESC', 'GROUP BY *', 'ORDER BY *', 'LIMIT 1 BY *']) {
     const query = `SELECT id FROM app.source ${clause}`
     for (const settings of ['SETTINGS use_query_cache', 'SETTINGS use_query_cache, enable_reads_from_query_cache', 'SETTINGS max_partitions_per_insert_block = 500']) {
       const as = `${query} ${settings}`
