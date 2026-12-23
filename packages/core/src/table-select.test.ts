@@ -230,3 +230,34 @@ test('initial loads follow unqualified reads through views across databases', ()
     expect(() => planDiff([source, other, via], [other, via, archive]), as).not.toThrow()
   }
 })
+
+test('possible matches do not reverse dependencies in view or load chains', () => {
+  const existing = table({ ...base, name: 'events_2023', columns })
+  const loaded = table({ ...base, name: 'archive', columns, as: 'SELECT 1 AS id' })
+  const previous = [existing, loaded]
+  const query = "SELECT id FROM merge('app', '^events_[0-9]{4}$')"
+  for (const as of [query, "SELECT * FROM clusterAllReplicas('default', merge('system', '^query_log'))"]) {
+    const yearly = view({ database: 'app', name: 'yearly_events', as })
+    const daily = view({ database: 'app', name: 'events_daily', as: 'SELECT * FROM app.yearly_events' })
+    const next = [...previous, daily, yearly]
+    const names = (a: typeof next, b: typeof next) =>
+      planDiff(a, b).operations.filter((op) => op.key.startsWith('view:')).map((op) => op.key)
+    expect(names(previous, next)).toEqual(['view:app.yearly_events', 'view:app.events_daily'])
+    expect(names(next, previous)).toEqual(['view:app.events_daily', 'view:app.yearly_events'])
+  }
+  const local = view({ database: 'app', name: 'yearly_events', as: 'SELECT id FROM events_2023' })
+  const foreign = view({ database: 'aa', name: 'events_2023', as: 'SELECT id FROM app.yearly_events' })
+  expect(planDiff(previous, [...previous, local, foreign]).operations.slice(-2).map((op) => op.key))
+    .toEqual(['view:app.yearly_events', 'view:aa.events_2023'])
+  const added = { ...loaded, name: 'events_2024' }
+  const yearly = { ...loaded, name: 'a_yearly', as: query }
+  const total = { ...loaded, name: 'events_total', as: 'SELECT id FROM app.a_yearly' }
+  const chain = planDiff(previous, [...previous, { ...yearly, name: 'yearly' }, { ...total, as: 'SELECT id FROM app.yearly' }])
+  expect(chain.operations.slice(-2).map((op) => op.key)).toEqual(['table:app.yearly', 'table:app.events_total'])
+  const ordered = planDiff(previous, [...previous, total, yearly, added])
+  expect(ordered.operations.filter((op) => op.type === 'create_table').map((op) => op.key))
+    .toEqual(['table:app.events_2024', 'table:app.a_yearly', 'table:app.events_total'])
+  const uncertain = { ...yearly, as: "SELECT * FROM merge('app', '^events_(2023|2024)$')" }
+  expect(() => planDiff(previous, [...previous, uncertain, added])).toThrow()
+  expect(() => planDiff(previous, [...previous, uncertain])).not.toThrow()
+})
