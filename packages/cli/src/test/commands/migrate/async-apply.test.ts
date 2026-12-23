@@ -2214,3 +2214,45 @@ describe('applyAsyncStatement recovery through the journal store', () => {
     })
   }
 })
+
+describe('async initial loads', () => {
+  const load = {
+    ...BASE_INPUT, operationType: 'create_table', operationKey: 'table:app.copy',
+    sql: 'CREATE TABLE IF NOT EXISTS app.copy (id UInt64) ENGINE = Memory AS SELECT 1 AS id',
+    beforeRetry: 'RENAME TABLE app.copy TO app.partial', log: () => {}, now: FIXED_NOW,
+  }
+  const prior = (status: OperationState['status']) => freshStateWith({
+    operationIndex: 0, operationKey: load.operationKey, operationType: load.operationType,
+    status, queryId: QUERY_ID, startedAt: '2026-05-26 10:00:00.000',
+    finishedAt: status === 'started' ? null : '2026-05-26 10:05:00.000',
+    lastError: status === 'started' ? ATTEMPT_RECORD_MARKER : '', attemptFenced: true,
+  })
+
+  test.each(['first', 'failed'])('checks absence after any compensation before a %s submission', async (attempt) => {
+    const { db, sleep, commandCalls, submitCalls } = createFakeExecutor([{ status: 'unknown' }])
+    const { store, writes } = createFakeJournalStore(attempt === 'first' ? null : prior('failed'))
+    const query = db.query.bind(db)
+    const calls: string[] = []
+    db.query = async <T>(sql: string) => {
+      if (!sql.startsWith('EXISTS TABLE')) return query<T>(sql)
+      calls.push(...commandCalls.map((c) => c.sql), sql)
+      return [{ result: 1 }] as T[]
+    }
+    await expect(applyAsyncStatement({ ...load, db, journalStore: store, sleep })).rejects.toThrow('preserve the table')
+    expect(calls).toEqual([...(attempt === 'first' ? [] : [load.beforeRetry]), 'EXISTS TABLE app.copy'])
+    expect(submitCalls).toEqual([])
+    expect(writes).toEqual([])
+  })
+
+  test.each(['started', 'completed'] as const)('leaves a %s load alone', async (status) => {
+    const { db, sleep, commandCalls, submitCalls, events } = createFakeExecutor([
+      { status: 'running', writtenRows: 1 }, { status: 'finished', writtenRows: 1, durationMs: 100 },
+    ])
+    const { store } = createFakeJournalStore(prior(status))
+    const result = await applyAsyncStatement({ ...load, db, journalStore: store, sleep })
+    expect(result.kind).toBe(status === 'started' ? 'completed' : 'skipped')
+    expect(events.some((event) => event.includes('EXISTS TABLE'))).toBe(false)
+    expect(commandCalls).toEqual([])
+    expect(submitCalls).toEqual([])
+  })
+})

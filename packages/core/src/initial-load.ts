@@ -9,7 +9,11 @@ export async function assertInitialLoadTargetAbsent(
 ): Promise<void> {
   const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
   if (!tokens.some((token, i) => /^as$/i.test(token.text) && /^(select|with)$/i.test(tokens[i + 1]?.text ?? ''))) return
-  const start = tokens[2]?.text.toUpperCase() === 'IF' ? 5 : 2
+  const prefix = (words: string[]) => words.every((word, index) => tokens[index]?.text.toUpperCase() === word)
+  let start = -1
+  if (prefix(['CREATE', 'OR', 'REPLACE', 'TABLE'])) start = 4
+  else if (prefix(['CREATE', 'TABLE', 'IF', 'NOT', 'EXISTS'])) start = 5
+  else if (prefix(['CREATE', 'TABLE'])) start = 2
   const database = tokens[start]
   const table = tokens[start + 2]
   const dbName = database && identifierName(database)

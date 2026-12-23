@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { assertInitialLoadsSafe, dictionary, materializedView, planDiff, sql, table, toCreateSQL, view } from './index.js'
+import { assertInitialLoadTargetAbsent, assertInitialLoadsSafe, dictionary, materializedView, planDiff, sql, table, toCreateSQL, view } from './index.js'
 
 const base = { database: 'app', name: 'daily', engine: 'MergeTree', orderBy: ['id'] }
 const columns = [{ name: 'id', type: 'UInt64' }]
@@ -432,4 +432,15 @@ test('spreading an inferred table keeps inference only when its columns stay pen
   expect(explicit.inferredColumns).toBeUndefined()
   expect(toCreateSQL(explicit)).toEndWith('AS\nSELECT number AS id FROM numbers(3);')
   expect(table({ ...daily, name: 'inferred' }).inferredColumns).toEqual([])
+})
+
+test('marked CREATE OR REPLACE loads require absence even with quoted names', async () => {
+  const sql = 'CREATE /* edit */ OR REPLACE TABLE `my db`."copy" (id UInt32) ENGINE = Memory AS SELECT 1 AS id'
+  const reads: string[] = []
+  await assertInitialLoadTargetAbsent(sql, async (query) => {
+    reads.push(query)
+    return [{ result: 0 }]
+  })
+  expect(reads).toEqual(['EXISTS TABLE `my db`.copy'])
+  await expect(assertInitialLoadTargetAbsent(sql, async () => [{ result: 1 }])).rejects.toThrow('preserve the table')
 })

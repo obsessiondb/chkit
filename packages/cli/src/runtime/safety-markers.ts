@@ -429,7 +429,19 @@ export function collectDestructiveOperations(migration: string, sql: string): De
   const operations: DestructiveOperationMarker[] = []
   for (const { statement, type, marker } of statements) {
     if (marker !== undefined) {
-      if (!marker.risk.startsWith('danger')) continue
+      if (!marker.risk.startsWith('danger')) {
+        // A hand-added cleanup on a generated load can destroy the very table
+        // that the destination check protects. Gate it with the migration.
+        if (marker.type !== 'create_table' || !marker.beforeRetry || !/\bAS\s+(SELECT|WITH)\b/i.test(codeText(statement))) continue
+        const cleanup = marker.beforeRetry
+        const kind = classifyDestructiveStatement(cleanup)
+          ?? (/\bREPLACE\s+TABLE\b/i.test(codeText(cleanup)) ? 'replace_table' : null)
+        if (kind) operations.push({
+          migration, type: kind, key: objectNames(cleanup), risk: 'danger',
+          ...describeDestructiveOperation(kind), summary: `before-retry: ${cleanup}`,
+        })
+        continue
+      }
       const recreate = marker.type === 'drop_table' && createdTableKeys.has(marker.key)
       operations.push({
         migration,

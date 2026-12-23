@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as defaultSleep } from 'node:timers/promises'
 
-import { type ClickHouseExecutor, type ClickHouseSettings, isSubmitNotSentError, type QueryStatus } from '@chkit/clickhouse'
-import { assertViewReplacementSafe } from '@chkit/core'
+import { type ClickHouseExecutor, type ClickHouseSettings, isSubmitNotSentError, type QueryStatus, STRICT_CONTROL_SETTINGS } from '@chkit/clickhouse'
+import { assertInitialLoadTargetAbsent, assertViewReplacementSafe } from '@chkit/core'
 
 import { debug } from '../../runtime/debug.js'
 import {
@@ -288,6 +288,10 @@ export async function applyAsyncStatement(input: AsyncApplyInput): Promise<Async
     }
   } else {
     log(`  ${operationType}: submitting async (query_id=${attemptQueryId})`)
+  }
+
+  if (operationType === 'create_table') {
+    await assertInitialLoadTargetAbsent(sql, (query) => db.query(query, STRICT_CONTROL_SETTINGS))
   }
 
   // The attempt's start on the server clock, which also stamps query_log,
