@@ -91,8 +91,8 @@ const events = table({
 export default schema(events)
 ```
 
-Required table fields: `database`, `name`, `columns`, `engine`, `primaryKey`, `orderBy`.
-Optional: `partitionBy`, `uniqueKey`, `ttl`, `settings`, `indexes`, `projections`, `comment`, `renamedFrom`.
+Required MergeTree fields: `database`, `name`, `columns`, `engine`, `orderBy`.
+Optional: `primaryKey` (defaults to `orderBy`), `sampleBy` (an unsigned primary key expression as a string or `sql` fragment, TypeScript only), `partitionBy`, `uniqueKey`, `ttl`, `settings`, `indexes`, `projections`, `comment`, `renamedFrom`.
 
 ### Column defaults
 
@@ -316,7 +316,7 @@ Follow [the complete adoption guide](https://chkit.obsessiondb.com/getting-start
 When a property changes, chkit determines whether ALTER or DROP+CREATE is needed:
 
 - **Structural** (requires drop+recreate): `engine`, `primaryKey`, `orderBy`, `partitionBy`, `uniqueKey`
-- **Alterable** (ALTER in place): columns, indexes, projections, settings, TTL, comment
+- **Alterable** (ALTER in place): columns, indexes, projections, settings, TTL, `sampleBy`, comment
 
 Views and materialized views always use drop+recreate.
 

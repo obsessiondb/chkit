@@ -38,6 +38,7 @@ import {
   findMatchingParen,
   isTrivia,
   keyClauseFingerprint,
+  samplingFingerprint,
   stringLiteralValue,
   type ColumnDefinition,
   type DictionaryDefinition,
@@ -473,7 +474,11 @@ function normalizeProjectionShape(
 // (#558). One pair of parentheses around the whole clause is dropped. A
 // canonicalizer sees each element while its names are still quoted, since
 // unquoted, `user--id` would read as `user` followed by a comment.
-function normalizeClause(value: string | undefined, canonicalizer?: SqlCanonicalizer): string {
+function normalizeClause(
+  value: string | undefined,
+  canonicalizer?: SqlCanonicalizer,
+  fingerprint = keyClauseFingerprint
+): string {
   if (!value) return ''
   const sql = normalizeSQLFragment(value, { escapeQuotedWhitespace: true })
   const canonical = canonicalizer
@@ -481,7 +486,7 @@ function normalizeClause(value: string | undefined, canonicalizer?: SqlCanonical
         .map((element) => canonicalizeExpression(element, canonicalizer))
         .join(', ')
     : sql
-  const tokens = keyClauseFingerprint(canonical)
+  const tokens = fingerprint(canonical)
   // Tokens are joined by single spaces, and only a `)` token ends in ` )`.
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
 }
@@ -700,8 +705,8 @@ export function compareTableShape(
   const expectedUniqueKey = normalizeClause(clauses.uniqueKey[0], canonicalizer)
   const actualUniqueKey = normalizeClause(clauses.uniqueKey[1], canonicalizer)
   const uniqueKeyMismatch = expectedUniqueKey !== actualUniqueKey
-  const sampleByMismatch = normalizeClause(clauses.sampleBy[0], canonicalizer) !==
-    normalizeClause(clauses.sampleBy[1], canonicalizer)
+  const sampleByMismatch = normalizeClause(clauses.sampleBy[0], canonicalizer, samplingFingerprint) !==
+    normalizeClause(clauses.sampleBy[1], canonicalizer, samplingFingerprint)
   const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer)
   const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
   const partitionByMismatch = expectedPartitionBy !== actualPartitionBy

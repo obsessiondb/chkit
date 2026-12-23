@@ -77,6 +77,9 @@ test('Node CLI preserves sampling through creation, drift, removal and adoption'
     await waitForKey('id')
     const mismatch = [{ sampleByMismatch: true, reasonCodes: ['sample_by_mismatch'] }]
     expect(drift()).toMatchObject(mismatch)
+    const check = run('check', '--table', `${database}.${name}`)
+    expect(check.exitCode).toBe(1)
+    expect(JSON.parse(check.stdout).drifted).toBe(true)
     expect(cli('generate').operationCount).toBe(0)
     await writeSchema("sampleBy: 'id'")
     migrate(4)

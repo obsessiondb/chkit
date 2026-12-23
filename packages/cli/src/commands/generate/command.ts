@@ -2,7 +2,9 @@ import { join } from 'node:path'
 import { generateArtifacts, generateEmptyMigration } from '@chkit/codegen'
 import {
   applyOnClusterToPlan,
+  assertInitialLoadsSafe,
   assertSnapshotSettingKeys,
+  sameInitialSelect,
   canonicalizeDefinitions,
   ChxValidationError,
   collectDefinitionWarnings,
@@ -118,15 +120,15 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   const { migrationsDir, metaDir } = dirs
   const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
+  const cliTableMappings = parseRenameTableMappings(f['--rename-table'] ?? [])
+  const pinned = remapOldDefinitionsForTableRenames(snapshotDefinitions, cliTableMappings)
   const schemaDefinitions = await loadSchemaDefinitionsWithHooks(
-    { command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned: snapshotDefinitions },
+    { command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned },
     { pluginRuntime, pluginContext: ctx.pluginContext },
   )
 
-  const renameTableValues = f['--rename-table'] ?? []
   const renameColumnValues = f['--rename-column'] ?? []
   const renameDictionaryValues = f['--rename-dictionary'] ?? []
-  const cliTableMappings = parseRenameTableMappings(renameTableValues)
   const cliColumnMappings = parseRenameColumnMappings(renameColumnValues)
   const cliDictionaryMappings = parseRenameDictionaryMappings(renameDictionaryValues)
   const schemaMappings = collectSchemaRenameMappings(schemaDefinitions)
@@ -197,7 +199,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   let plan: ReturnType<typeof planDiff>
   try {
-    plan = planDiff(remappedPreviousDefinitions, definitions, { indexGranularity, cluster: config.clickhouse?.cluster })
+    plan = planDiff(remappedPreviousDefinitions, definitions, { indexGranularity, deferInitialLoadValidation: true })
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
@@ -224,6 +226,12 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     plan = filterPlanByTableScope(plan, new Set(resolvedScope.matchedTables), {
       renameMappings: activeTableMappings,
     }).plan
+  }
+
+  try {
+    assertInitialLoadsSafe(plan.operations, remappedPreviousDefinitions, definitions, config.clickhouse?.cluster)
+  } catch (error) {
+    return reportValidationError(error, jsonMode)
   }
 
   // A cutover replaces the DROP + CREATE of a structural change with a
@@ -260,7 +268,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
       const name = `${def.database}.${def.name}`
       if (resolvedScope.enabled && !resolvedScope.matchedTables.includes(name)) return []
       const previous = previousTables.get(name)
-      return previous && previous.as !== def.as
+      return previous && !sameInitialSelect(previous.as, def.as)
         ? [`${name}: the initial SELECT changed. This updates snapshot metadata without reloading rows or rewriting migrations.`]
         : []
     }),

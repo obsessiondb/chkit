@@ -176,6 +176,15 @@ export function table(input: KafkaTableInput | KeylessTableInput | TableInput | 
   return Object.defineProperty(definition, 'column', { value: column }) as TableDefinition & TableColumns
 }
 
+export function sameInitialSelect(a: string | undefined, b: string | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const code = (sql: string) => tokenizeSQL(sql).filter((token) => !isTrivia(token))
+  const left = code(a)
+  const right = code(b)
+  return left.length === right.length && left.every((token, i) => token.text === right[i]?.text)
+}
+
 function initialSelect(sql: string): string {
   const tokens = tokenizeSQL(sql)
   const code = tokens.filter((token) => !isTrivia(token))
