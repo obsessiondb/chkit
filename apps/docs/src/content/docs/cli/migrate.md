@@ -39,6 +39,20 @@ Use `chkit migrate --json` to preview pending migrations without applying them. 
 
 In interactive mode (TTY), a plain `chkit migrate` prints the plan and prompts for confirmation before applying. In non-interactive mode (CI, piped input), it only reports the plan unless `--apply` is present. JSON mode suppresses the interactive prompt, so `--json` without `--apply` always previews.
 
+### Manual schema changes
+
+Only the TypeScript CLI performs this check. chkit-py does not print the warning or include `schemaWarnings` in JSON output.
+
+Manual SQL can change ClickHouse without updating the snapshot that `chkit generate` uses for its next diff. When a pending file contains a likely schema change, `chkit migrate` warns before confirmation or execution. Check the indicated statement against the schema definitions and `metaDir/snapshot.json`. After applying, use [`chkit drift`](/cli/drift/) to check the live schema. The warning alone never blocks a migration, changes its exit code, or edits the snapshot. Destructive operations still require approval.
+
+The check looks for common `CREATE`, `DROP`, `RENAME` and structural `ALTER` statements in selected files, including [`generate --empty`](/cli/generate/#empty-mode) migrations. For example, `ADD COLUMN`, `MODIFY TTL`, `MODIFY SAMPLE BY` and `REMOVE SAMPLE BY` trigger warnings. Inserts, backfills and materializing an existing index, projection or TTL do not. Each statement gets at most one warning, for the first recognized change.
+
+The schema DSL and snapshot do not store `SAMPLE BY`, so `chkit drift` cannot detect a missing or changed sampling key. If chkit recreates a table that needs sampling, reapply the key in a new manual migration after the recreation, for example `ALTER TABLE analytics.events MODIFY SAMPLE BY id` when `id` is the intended key.
+
+The scan ignores user-defined functions, `CREATE DATABASE` and `ALTER DATABASE`. It warns on `DROP DATABASE` and `RENAME DATABASE` because they can remove or move tracked tables.
+
+This is a best-effort scan of the file before plugin rewrites. It trusts each parseable `-- operation:` marker, so edits that retain the marker and uncommon SQL forms can go undetected. It scans the whole pending file even on resume. It does not compare SQL with the snapshot or prove that drift exists.
+
 ### CI / non-interactive detection
 
 The CLI detects non-interactive contexts when any of these conditions are true:
@@ -448,6 +462,28 @@ chkit migrate --abandon 20260929001110_funnel-model.sql --apply
   "mode": "plan",
   "scope": { "enabled": false },
   "pending": ["20260604104251_add_column.sql", "20260604105133_create_index.sql"]
+}
+```
+
+### Manual SQL warnings
+
+`chkit migrate --json` and `chkit migrate --apply --json` include `schemaWarnings` only when the scan finds a possible schema change. Before execution, `--apply --json` also prints the advice and planned locations to stderr, so they remain visible if a statement fails and stdout contains only the error envelope. The field also appears on empty-file and destructive-operation blocks when applicable. The statement number counts executable statements from 1 within the file. The operation contains only recognized keywords.
+
+```json
+{
+  "command": "migrate",
+  "schemaVersion": 1,
+  "mode": "plan",
+  "scope": { "enabled": false, "matchedTables": [], "matchCount": 0 },
+  "pending": ["20260604104251_manual.sql"],
+  "schemaWarnings": [
+    {
+      "migration": "20260604104251_manual.sql",
+      "statement": 2,
+      "operation": "ADD COLUMN",
+      "message": "Manual SQL may cause schema drift. Check that the schema definitions and snapshot reflect the intended change."
+    }
+  ]
 }
 ```
 

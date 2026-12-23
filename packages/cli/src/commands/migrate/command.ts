@@ -33,7 +33,7 @@ import { applyMigration } from './apply.js'
 import { markReport, markUnderLock, readStoppedStatement, renderMarkText, type MarkTarget } from './mark-outcome.js'
 import { findPendingNonSelectBarriers } from './barrier.js'
 import { scanDestructive } from './destructive.js'
-import { findEmptyMigrations } from './empty.js'
+import { inspectPendingSql, type SchemaWarning } from './pending-sql.js'
 import { emptyMigrationsError, journalChangedError, MigrateError, nonSelectBarrierError } from './errors.js'
 import { assertNotInterrupted, withInterrupt, type InterruptLock } from './interrupt.js'
 import { acquireMigrateLock, guardExecutor, migrateLockDisabled, type LockTarget, type MigrateLock } from './lock.js'
@@ -53,6 +53,7 @@ import {
   renderMigrationLog,
   renderPlanOnlyNotice,
   renderPlanText,
+  renderSchemaWarnings,
   type MigrateMode,
 } from './output.js'
 import {
@@ -176,6 +177,7 @@ interface ScopeResolution {
 
 /** What this run would apply, resolved before any gate. */
 interface PendingPlan extends ScopeResolution {
+  schemaWarnings: SchemaWarning[] | undefined
   emptyMigrations: string[]
   retry: RetryResolution | undefined
 }
@@ -220,7 +222,7 @@ async function cmdMigrate(runCtx: ChxPluginCommandContext): Promise<undefined | 
   const planExit = await renderPlan(ctx, plan)
   if (planExit !== undefined) return planExit
 
-  const emptyExit = runEmptyMigrationGate(ctx, plan.emptyMigrations)
+  const emptyExit = runEmptyMigrationGate(ctx, plan)
   if (emptyExit !== undefined) return emptyExit
 
   await runBarrierGate(ctx, plan.pending)
@@ -228,7 +230,7 @@ async function cmdMigrate(runCtx: ChxPluginCommandContext): Promise<undefined | 
   const confirmExit = await runConfirmGate(ctx)
   if (confirmExit !== undefined) return confirmExit
 
-  const destructiveExit = await runDestructiveGate(ctx, plan.pending)
+  const destructiveExit = await runDestructiveGate(ctx, plan)
   if (destructiveExit !== undefined) return destructiveExit
 
   return applyPending(ctx, plan)
@@ -566,7 +568,7 @@ async function runChecksumGate(ctx: MigrateContext): Promise<number | undefined>
 async function resolvePendingPlan(ctx: MigrateContext): Promise<PendingPlan> {
   const { migrationsDir, retryTarget, journalStore, appliedNames, pluginRuntime } = ctx
   const scope = await resolvePendingScope(ctx)
-  const emptyMigrations = await findEmptyMigrations(migrationsDir, scope.pending)
+  const { emptyMigrations, schemaWarnings } = await inspectPendingSql(migrationsDir, scope.pending)
   const pluginsRewriteStatements = pluginRuntime.plugins.some((item) => item.plugin.hooks?.onBeforeApply !== undefined)
   const retry =
     retryTarget === undefined
@@ -582,7 +584,7 @@ async function resolvePendingPlan(ctx: MigrateContext): Promise<PendingPlan> {
           },
           { journalStore },
         )
-  return { ...scope, emptyMigrations, retry }
+  return { ...scope, emptyMigrations, schemaWarnings: schemaWarnings.length ? schemaWarnings : undefined, retry }
 }
 
 /** Resolve the table scope and filter the pending set by it. */
@@ -607,29 +609,31 @@ export async function renderNothingPending(ctx: Pick<MigrateContext, 'jsonMode' 
 /** Render the pending plan (JSON early-return in plan mode, text otherwise). */
 async function renderPlan(ctx: MigrateContext, plan: PendingPlan): Promise<number | undefined> {
   const { jsonMode, executeRequested, mode, tableScope, migrationsDir } = ctx
-  const { pending, undeterminedScope, emptyMigrations, retry } = plan
 
   if (jsonMode && !executeRequested) {
-    emitPlanJson({ mode, scope: tableScope, pending, undeterminedScope, emptyMigrations, retry })
+    emitPlanJson({ mode, scope: tableScope, ...plan })
     return 0
   }
 
   if (!jsonMode) {
-    await renderPlanText({ migrationsDir, scope: tableScope, undeterminedScope, pending, emptyMigrations, retry })
+    await renderPlanText({ migrationsDir, scope: tableScope, ...plan })
+  }
+  if (plan.schemaWarnings) {
+    renderSchemaWarnings(plan.schemaWarnings, jsonMode ? console.error : console.log)
   }
 
   return undefined
 }
 
 /** Gate: refuse to apply pending files without executable statements; a plan-only run just warns. */
-function runEmptyMigrationGate(ctx: MigrateContext, emptyMigrations: string[]): number | undefined {
+function runEmptyMigrationGate(ctx: MigrateContext, { emptyMigrations, schemaWarnings }: PendingPlan): number | undefined {
   const { executeRequested, jsonMode, mode, tableScope } = ctx
   if (emptyMigrations.length === 0) return undefined
   // A JSON plan already returned from renderPlan, so jsonMode here means --apply.
   const applyPossible = executeRequested || (!jsonMode && !isBackgroundOrCI())
   if (!applyPossible) return undefined
   if (jsonMode) {
-    emitEmptyMigrationsBlockedJson({ mode, scope: tableScope, emptyMigrations })
+    emitEmptyMigrationsBlockedJson({ mode, scope: tableScope, emptyMigrations, schemaWarnings })
     return 1
   }
   throw emptyMigrationsError(emptyMigrations)
@@ -667,7 +671,7 @@ async function runConfirmGate(ctx: MigrateContext): Promise<number | undefined> 
 }
 
 /** Gate 3: block destructive migrations unless allowed, confirmed, or forced. */
-async function runDestructiveGate(ctx: MigrateContext, pending: string[]): Promise<number | undefined> {
+async function runDestructiveGate(ctx: MigrateContext, { pending, schemaWarnings }: PendingPlan): Promise<number | undefined> {
   const { migrationsDir, allowDestructive, config, jsonMode, tableScope } = ctx
   const destructive = await scanDestructive(migrationsDir, pending)
   const destructiveAllowed = allowDestructive || config.safety?.allowDestructive === true
@@ -676,7 +680,7 @@ async function runDestructiveGate(ctx: MigrateContext, pending: string[]): Promi
     const error =
       'Blocked destructive migration execution. Re-run with --allow-destructive or set safety.allowDestructive=true after review.'
     if (jsonMode) {
-      emitDestructiveBlockedJson({ scope: tableScope, error, destructive })
+      emitDestructiveBlockedJson({ scope: tableScope, error, destructive, schemaWarnings })
       return 3
     }
 
@@ -744,7 +748,7 @@ async function replanUnderLock(ctx: MigrateContext, plan: PendingPlan): Promise<
 
 async function applyPlan(ctx: MigrateContext, plan: PendingPlan): Promise<number> {
   const { jsonMode, migrationsDir, db, journalStore, pluginRuntime, config, tableScope, flags, settings } = ctx
-  const { pending, undeterminedScope, retry } = plan
+  const { pending, undeterminedScope, retry, schemaWarnings } = plan
   // Progress lines go to stderr in --json mode, so stdout stays one JSON document.
   const log = jsonMode ? (line: string) => console.error(line) : (line: string) => console.log(line)
 
@@ -773,7 +777,7 @@ async function applyPlan(ctx: MigrateContext, plan: PendingPlan): Promise<number
 
   await ctx.completeRecovery?.()
   if (jsonMode) {
-    emitApplySummaryJson({ scope: tableScope, applied: appliedNow, undeterminedScope, retry })
+    emitApplySummaryJson({ scope: tableScope, applied: appliedNow, undeterminedScope, retry, schemaWarnings })
     return 0
   }
 

@@ -5,6 +5,7 @@ import {
   isTrivia,
   quoteIdentifier,
   tokenizeSQL,
+  type ExecutableStatementWithComments,
   type SQLToken,
 } from '@chkit/core'
 
@@ -109,22 +110,24 @@ export function extractMigrationOperationSummaries(sql: string): MigrationOperat
  * `-- before-retry:` line follows it in the same run of comment lines.
  */
 export function extractStatementOperations(sql: string): Array<MigrationOperationSummary | undefined> {
-  return extractExecutableStatementsWithComments(sql).map(({ commentBlocks }) => {
-    for (let b = commentBlocks.length - 1; b >= 0; b--) {
-      const block = commentBlocks[b] ?? []
-      let at = block.length - 1
-      while (at >= 0 && !block[at]?.startsWith('-- operation:')) at--
-      if (at === -1) continue
-      const beforeRetryLine = block.slice(at + 1).find((line) => line.startsWith(BEFORE_RETRY_PREFIX))
-      let beforeRetry: string | null = null
-      if (beforeRetryLine !== undefined) {
-        beforeRetry = stripTrailingSemicolon(beforeRetryLine.slice(BEFORE_RETRY_PREFIX.length).trim())
-        if (beforeRetry === '') beforeRetry = null
-      }
-      return parseOperationLine((block[at] ?? '').replace(/^-- operation:\s*/, ''), beforeRetry) ?? undefined
+  return extractExecutableStatementsWithComments(sql).map(statementOperation)
+}
+
+export function statementOperation({ commentBlocks }: ExecutableStatementWithComments): MigrationOperationSummary | undefined {
+  for (let b = commentBlocks.length - 1; b >= 0; b--) {
+    const block = commentBlocks[b] ?? []
+    let at = block.length - 1
+    while (at >= 0 && !block[at]?.startsWith('-- operation:')) at--
+    if (at === -1) continue
+    const beforeRetryLine = block.slice(at + 1).find((line) => line.startsWith(BEFORE_RETRY_PREFIX))
+    let beforeRetry: string | null = null
+    if (beforeRetryLine !== undefined) {
+      beforeRetry = stripTrailingSemicolon(beforeRetryLine.slice(BEFORE_RETRY_PREFIX.length).trim())
+      if (beforeRetry === '') beforeRetry = null
     }
-    return undefined
-  })
+    return parseOperationLine((block[at] ?? '').replace(/^-- operation:\s*/, ''), beforeRetry) ?? undefined
+  }
+  return undefined
 }
 
 export interface NonSelectBarrier {

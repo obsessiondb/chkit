@@ -79,6 +79,13 @@ describe('@chkit/cli table-scope unmarked migrations e2e (#36)', () => {
         'utf8',
       )
 
+      const excluded = '20990101000002_other.sql'
+      await writeFile(
+        join(migrationsDir, excluded),
+        `-- operation: create_table key=table:${database}.${prefix}_other risk=safe\n` +
+          `SELECT 1; ALTER TABLE ${prefix}_other ADD COLUMN x UInt64;\n`,
+      )
+
       // Scope to the generated table. The hand-written migration has no markers,
       // so its target table is undetermined — it must still be applied (and
       // reported), not silently dropped.
@@ -86,9 +93,13 @@ describe('@chkit/cli table-scope unmarked migrations e2e (#36)', () => {
       expect(migrate.exitCode).toBe(0)
 
       const payload = JSON.parse(migrate.stdout) as {
+        schemaWarnings: unknown[]
         applied?: Array<{ name: string }>
         undeterminedMigrations?: string[]
       }
+      expect(payload.schemaWarnings).toEqual([
+        expect.objectContaining({ migration: handMigration, statement: 1, operation: 'CREATE TABLE' }),
+      ])
       expect(payload.undeterminedMigrations).toContain(handMigration)
       expect((payload.applied ?? []).map((entry) => entry.name)).toContain(handMigration)
 
