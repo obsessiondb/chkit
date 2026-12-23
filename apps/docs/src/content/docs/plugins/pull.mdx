@@ -99,6 +99,8 @@ Rebuilding leaves existing migration files unchanged. Replaying them on an empty
 
 The output is a schema module that imports the chkit builders and exports the pulled definitions.
 
+In TypeScript, the [`sql` tag](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) writes a tab as `\x09`, while ClickHouse can return `\t`. Both represent the same byte. Keep the original spelling when reviewing a separate pull. Replacing an expression with an equivalent spelling can still cause `chkit generate --dryrun` to report changes, including a table drop for `partitionBy`.
+
 Column defaults come back as the SQL that ClickHouse stores, written as an expression (`{ expression: "now64(3)" }`), so a string default keeps its SQL quotes: `{ expression: "'web'" }`. Pull keeps the [`defaultKind`](/schema/dsl-reference/#defaultkind-optional) of `MATERIALIZED`, `ALIAS`, and `EPHEMERAL` columns next to it: `{ defaultKind: "MATERIALIZED", default: { expression: "toDate(ts)" } }`. A pulled default works like a hand-written one; see [`default`](/schema/dsl-reference/#default-string--number--boolean--sqlexpression-optional). Upgrade `chkit` together with `@chkit/plugin-pull`: chkit 0.2.0-beta.8 and older cannot read the `{ expression }` form.
 
 Comments of tables, columns, views, materialized views and dictionaries come from `system.tables.comment` and `system.columns.comment`, which ClickHouse has already decoded, so the pulled `comment` is exactly the stored text. A `comment` that contains `AS` leaves the pulled `as` query unchanged.

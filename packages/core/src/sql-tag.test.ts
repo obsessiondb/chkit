@@ -19,6 +19,11 @@ test('scalar literals retain their SQL types and large integers stay exact', () 
   }
 })
 
+test('keeps control characters in hex for existing schema snapshots', () => {
+  expect(sql`s = ${'a\tb'}`.sql).toBe("s = 'a\\x09b'")
+  expect(sql`${'\n\r\f\0\b'}`.sql).toBe("'\\x0a\\x0d\\x0c\\x00\\x08'")
+})
+
 test('view factories lower fragments to strings before snapshotting', () => {
   const ref = { database: 'app', name: 'v' }
   const as = sql`SELECT /* internal */ ${'a  b\n'} AS label`

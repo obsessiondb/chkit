@@ -67,7 +67,9 @@ By default ClickHouse stores `n Nested(x UInt32)` flattened, as `n.x Array(UInt3
 
 ### Expression normalization
 
-ClickHouse rewrites SQL expressions when it stores them — it spaces argument separators and operators, adds precedence parentheses, and rewrites `INTERVAL 5 YEAR` to `toIntervalYear(5)`. So a column default, skip index, `PARTITION BY`, `ORDER BY`, or `TTL` expression written as `cityHash64(a,b)` is stored as `cityHash64(a, b)`. To avoid reporting these as drift, `drift` normalizes expressions through ClickHouse's own formatter before comparing, so equivalent expressions match regardless of spelling. This includes the expression of a [full-text index](/schema/dsl-reference/#full-text-indexes), so `NOT a AND b` matches the stored `(NOT a) AND b`; its tokenizer and other parameters are compared one by one. When the connected server can't format an expression, comparison falls back to plain text matching.
+ClickHouse rewrites SQL expressions when it stores them — it spaces argument separators and operators, adds precedence parentheses, and rewrites `INTERVAL 5 YEAR` to `toIntervalYear(5)`. So a column default, skip index, `PARTITION BY`, `ORDER BY`, or `TTL` expression written as `cityHash64(a,b)` is stored as `cityHash64(a, b)`. To avoid reporting these as drift, `drift` normalizes expressions through ClickHouse's own formatter before comparing, so equivalent expressions match regardless of spelling. This includes the expression of a [full-text index](/schema/dsl-reference/#full-text-indexes), so `NOT a AND b` matches the stored `(NOT a) AND b`; its tokenizer and other parameters are compared one by one. When the connected server can't format an expression, chkit compares it as written, so a difference in spacing or parentheses can show up as drift.
+
+For [index-only projections](/schema/dsl-reference/#projections), `drift` formats the whole expression, including tuple keys. For example, `id*2+1` matches `(id * 2) + 1`. Even if the formatter is unavailable, `'\x09'` and `'\t'` both mean a tab, while `'\\t'` means a backslash followed by `t`.
 
 ### View and materialized view queries
 

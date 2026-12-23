@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -15,7 +15,7 @@ import {
   waitForView,
 } from './e2e-testkit.js'
 
-test('literal whitespace survives generate, migrate and drift for views and table clauses', async () => {
+test('literal whitespace survives generate, migrate, pull and drift for views and table clauses', async () => {
   const database = createPrefix('sql_tag')
   const db = createLiveExecutor(LOCAL_STACK_ENV)
   const dir = await mkdtemp(join(tmpdir(), 'chkit-sql-tag-'))
@@ -41,7 +41,7 @@ test('literal whitespace survives generate, migrate and drift for views and tabl
         database,
       },
     })}`)
-    const writeSchema = (label: string) => writeFile(join(dir, 'schema.ts'), `
+    const writeSchema = (label: string, minimumId = 1) => writeFile(join(dir, 'schema.ts'), `
 import { sql, table, view } from ${JSON.stringify(CORE_ENTRY)}
 const label = ${JSON.stringify(label)}
 const value = ${JSON.stringify(value)}
@@ -53,7 +53,11 @@ export const events = table({
   ttl: sql\`ts + toIntervalDay(if(\${matches}, 2, 1))\`.sql,
   constraints: [{ name: 'label_check', check: matches.sql }],
   indexes: [{ name: 'by_label', expression: matches.sql, type: 'minmax', granularity: 1 }],
-  projections: [{ name: 'labels', query: sql\`SELECT id, \${matches} AS flag ORDER BY id\`.sql }],
+  projections: [
+    { name: 'labels', query: sql\`SELECT id, \${matches} AS flag ORDER BY id\`.sql },
+    { name: 'label_index', index: sql\`id > ${minimumId} AND \${matches}\`.sql, type: 'basic' },
+    { name: 'tuple_index', index: 's, id*2+1', type: 'basic' },
+  ],
 })
 const alias = ${JSON.stringify(alias)}
 const projection = sql\`\${value} AS \${sql.id(alias)}, \${label} AS label\`
@@ -61,7 +65,7 @@ export const report = view({
   database: '${database}', name: 'report', as: sql\`SELECT \${projection}\`,
 })
 `)
-    const label = "a  b'; --"
+    const label = "a  b'; --\t\n\r\f\0\b\\n\\x20"
     await writeSchema(label)
     cli('generate', '--name', 'initial')
     cli('migrate', '--execute')
@@ -70,6 +74,36 @@ export const report = view({
     expect(cli('generate', '--dryrun')).toMatchObject({ operationCount: 0 })
     expect(cli('drift')).toMatchObject({ drifted: false, objectDrift: [], tableDrift: [] })
 
+    const ddl = () => db.query(`SHOW CREATE TABLE ${database}.events`)
+    const original = await ddl()
+    const pulled = join(dir, 'pulled.ts')
+    cli('pull', '--database', database, '--out-file', pulled)
+    const schema = (await readFile(pulled, 'utf8')).replace("'@chkit/core'", JSON.stringify(CORE_ENTRY))
+
+    await writeSchema(label, 2)
+    cli('generate', '--name', 'change_predicate')
+    expect(cli('drift')).toMatchObject({
+      drifted: true,
+      objectDrift: [],
+      tableDrift: [{
+        table: `${database}.events`,
+        projectionDiffs: ['label_index'],
+        reasonCodes: ['projection_mismatch'],
+      }],
+    })
+
+    await writeFile(join(dir, 'schema.ts'), schema)
+    await rename(join(dir, 'chkit'), join(dir, 'initial'))
+    await dropDatabase(db, database)
+    await db.command(`CREATE DATABASE ${database}`)
+    cli('generate', '--name', 'from_pull')
+    cli('migrate', '--execute')
+    await waitForView(db, database, 'report')
+    expect(await ddl()).toEqual(original)
+    expect(await db.query(`SELECT * FROM ${database}.report`)).toEqual([{ [alias]: value, label }])
+    expect(cli('drift')).toMatchObject({ drifted: false, objectDrift: [], tableDrift: [] })
+    expect(cli('generate', '--dryrun')).toMatchObject({ operationCount: 0 })
+
     await writeSchema(label.replace('  ', ' '))
     cli('generate', '--name', 'one_space')
     expect(cli('drift')).toMatchObject({
@@ -77,6 +111,7 @@ export const report = view({
       objectDrift: [{ object: `${database}.report`, code: 'query_mismatch' }],
       tableDrift: [{
         table: `${database}.events`,
+        projectionDiffs: ['label_index', 'labels'],
         reasonCodes: expect.arrayContaining([
           'partition_by_mismatch', 'ttl_mismatch', 'constraint_mismatch', 'index_mismatch', 'projection_mismatch',
         ]),

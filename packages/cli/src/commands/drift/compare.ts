@@ -452,8 +452,9 @@ function normalizeProjectionShape(
   canonicalizer?: SqlCanonicalizer
 ): string {
   if (isIndexProjection(projection)) {
+    const expression = canonicalizeExpression(normalizeProjectionIndex(projection.index), canonicalizer)
     return [
-      `index=${normalizeProjectionIndex(projection.index)}`,
+      `index=${sqlExpressionFingerprint(expression)}`,
       `type=${projection.type.trim()}`,
     ].join('|')
   }
@@ -633,7 +634,8 @@ export function collectTableSqlFragments(
     if (clause) expressions.push(...clauseElements(normalizeSQLFragment(clause, { escapeQuotedWhitespace: true })))
   }
   for (const projection of [...(expected.projections ?? []), ...actual.projections]) {
-    if (!isIndexProjection(projection)) queries.push(normalizeSQLFragment(projection.query))
+    if (isIndexProjection(projection)) expressions.push(normalizeProjectionIndex(projection.index))
+    else queries.push(normalizeSQLFragment(projection.query))
   }
 
   return { expressions, queries }
