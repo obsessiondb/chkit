@@ -755,9 +755,11 @@ export function planDiff(
     operations.push({ type: 'create_database', key, risk: 'safe', sql: toCreateSQL(newMap.get(key) ?? database({ name })) })
   }
 
-  const ordered = orderOperations(operations.sort(compareOperations), {
+  const compareKeys = operationKeyComparator(newCanonical)
+  operations.sort((a, b) => operationRank(a) - operationRank(b) || compareKeys(a, b))
+  const ordered = orderOperations(operations, {
     drop: invertDependencyGraph(buildDependencyGraph(oldCanonical)),
-    create: createOrderGraph(newCanonical, oldMap),
+    create: createOrderGraph(newCanonical, operations),
     previous: oldCanonical,
     next: newCanonical,
   })
@@ -799,17 +801,22 @@ function possibleLoadSources(definitions: SchemaDefinition[]) {
 }
 
 // Prefer possible sources before new loads, but never reverse a definite dependency.
-function createOrderGraph(next: SchemaDefinition[], old: ReadonlyMap<string, SchemaDefinition>): DependencyGraph {
+function createOrderGraph(next: SchemaDefinition[], operations: MigrationOperation[]): DependencyGraph {
   const order = buildDependencyGraph(next)
-  const loads = next.filter((def) => def.kind === 'table' && def.as && !old.has(definitionKey(def)))
-  if (!loads.length) return order
+  const loads = new Set(next.filter((def) => def.kind === 'table' && def.as).map(definitionKey))
+  if (!loads.size) return order
+  // Recreated views need the same inputs as new ones. Recreated tables never reload.
+  for (const op of operations) if (op.type === 'drop_table') loads.delete(op.key)
+  const paths = operations.filter((op) =>
+    op.type === 'create_view' || op.type === 'create_materialized_view' || (op.type === 'create_table' && loads.has(op.key))
+  )
+  if (!paths.length) return order
   const { graph, reads } = possibleLoadSources(next)
   // A possible reader cannot safely move ahead of the load. Validation checks
   // the final order after scoping and rejects unresolved cycles.
   const readers = invertDependencyGraph(graph)
   const result = new Map(order)
-  for (const def of loads) {
-    const key = definitionKey(def)
+  for (const { key } of paths) {
     const downstream = reachable(readers, key)
     const prerequisites = new Set(order.get(key))
     for (const source of reads(key)) {
@@ -856,15 +863,16 @@ export function assertInitialLoadsSafe(
   for (const def of loads) {
     const load = definitionKey(def)
     const downstream = reachable(readers, load)
+    const required = reachable(order, load)
     const potentialReaders = reachable(possibleReaders, load)
     const loadAt = createOrder.get(load) ?? Infinity
     const source = [...reads(load)].find((key) => {
       if (key === load) return false
       if (changed.has(key)) return true
-      if (downstream.has(key) && !order.get(load)?.has(key)) return false
+      if (downstream.has(key) && !required.has(key)) return false
       const createdAt = createOrder.get(key)
       return (def.inferredColumns && shapeChanges.has(key))
-        || (createdAt !== undefined && (createdAt > loadAt || potentialReaders.has(key)))
+        || (createdAt !== undefined && (createdAt > loadAt || (potentialReaders.has(key) && !required.has(key))))
     })
     if (!cluster && !source) continue
     const target = renderQualifiedName(def.database, def.name)
@@ -898,8 +906,17 @@ function operationRank(op: MigrationOperation): number {
 
 // The sort is stable, so operations that share a key keep the order diffTables
 // pushed them in: a column's REMOVE DEFAULT before its MODIFY COLUMN.
-function compareOperations(a: MigrationOperation, b: MigrationOperation): number {
-  return operationRank(a) - operationRank(b) || alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
+export function operationKeyComparator(definitions: SchemaDefinition[]) {
+  // Overlay requires its source databases to exist, including ones created implicitly.
+  const overlays = new Set(definitions
+    .filter((def) => def.kind === 'database' && engineName(def.engine ?? '') === 'Overlay')
+    .map(definitionKey))
+  return (a: MigrationOperation, b: MigrationOperation) => {
+    if (a.type === 'create_database' && b.type === 'create_database') {
+      return Number(overlays.has(a.key)) - Number(overlays.has(b.key)) || compareCodePoints(a.key, b.key)
+    }
+    return alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
+  }
 }
 
 export function alterRank(op: MigrationOperation): number {

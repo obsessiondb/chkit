@@ -1,5 +1,6 @@
 import { definitionKey } from './canonical.js'
 import { parseColumnDefault } from './column-default.js'
+import { engineName } from './engine.js'
 import type { DictionaryDefinition, SchemaDefinition, TableDefinition } from './model.js'
 import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 
@@ -50,9 +51,27 @@ export function buildDependencyGraph(definitions: SchemaDefinition[], purpose: '
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
   }
 
+  // Overlay exposes the first matching object under the overlay database name.
+  // Validation supplies both snapshots, so a dropped source still wins over its fallback.
+  const aliases: ObjectReference[] = []
+  for (const def of definitions) {
+    if (def.kind !== 'database' || !def.engine || engineName(def.engine) !== 'Overlay') continue
+    for (const token of significantTokens(def.engine).slice(2, -1)) {
+      const source = stringLiteralValue(token) ?? identifierName(token)
+      if (!source) continue
+      for (const object of objects) {
+        if (object.database !== source) continue
+        const alias = `${def.name}.${object.name}`
+        if (keysByName.has(alias)) continue
+        keysByName.set(alias, keysByName.get(`${source}.${object.name}`) ?? [])
+        aliases.push({ database: def.name, name: object.name })
+      }
+    }
+  }
+
   // Engine creation alone doesn't need its backing tables, but a load through it does.
   const sources = objects.some((def) => def.kind === 'table' && def.as)
-    ? { definitions: objects, conservative: purpose === 'validate' } : undefined
+    ? { definitions: [...objects, ...aliases], conservative: purpose === 'validate' } : undefined
   const graph = new Map<string, Set<string>>()
   for (const def of definitions) {
     const key = definitionKey(def)
@@ -203,9 +222,10 @@ function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): 
     const single = args.length === 1
     const pattern = single ? database : name
     const exact = pattern === undefined ? undefined : simpleMergePattern(pattern)
-    if (!sources.conservative && (single || !database || !exact)) return []
+    // Merge discovers tables at execution. A name match alone does not require
+    // a future reader of this load to exist before it.
     const matches = exact ? (value: string) => exact.test(value) : mergeMatcher(pattern)
-    return sources.definitions.filter((ref) => (single || !database || ref.database === database) && matches(ref.name))
+    return candidates.filter((ref) => (single || !database || ref.database === database) && matches(ref.name))
   }
   if (offset && kind !== 'distributed') {
     if (!database) return candidates
