@@ -6,6 +6,7 @@ import type {
   SchemaDefinition,
 } from '@chkit/core'
 import {
+  alterRank,
   columnRenameKey,
   compareCodePoints,
   isColumnStatement,
@@ -22,13 +23,6 @@ import type { ColumnRenameMapping, DictionaryRenameMapping, TableRenameMapping }
 // dependency-aware (#231); the classes this pipeline adds to sort by key.
 const DROP_RANK = 0
 const CREATE_RANK = 4
-// As in planDiff, these drops run before every other ALTER: a skip index,
-// constraint or projection that reads a column blocks its DROP COLUMN (#747).
-const DEPENDENT_DROPS: ReadonlySet<MigrationOperation['type']> = new Set([
-  'alter_table_drop_index',
-  'alter_table_drop_constraint',
-  'alter_table_drop_projection',
-])
 
 /**
  * Replaces each selected (DROP, ADD) column pair with a RENAME COLUMN, then
@@ -274,10 +268,6 @@ function rankOperation(op: MigrationOperation): number {
   if (op.type === 'alter_table_rename_table' || op.type === 'rename_dictionary') return 2
   if (op.type.startsWith('alter_')) return 3
   return CREATE_RANK
-}
-
-function alterRank(op: MigrationOperation): number {
-  return DEPENDENT_DROPS.has(op.type) ? 0 : 1
 }
 
 function summarizeRisk(operations: MigrationOperation[]): Record<RiskLevel, number> {
