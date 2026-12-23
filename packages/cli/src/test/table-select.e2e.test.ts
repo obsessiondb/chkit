@@ -223,6 +223,22 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       await waitForTable(executor, database, name)
       expect(await ids(`${database}.${name}`)).toEqual(expected.map((value) => ({ value })))
     }
+    for (const [name, projection] of [
+      ['first_column', "settings id, 'first' AS title"],
+      ['qualified_column', "s.settings id, 'first' AS title"],
+      ['later_column', "'first' AS title, settings id, 1 AS extra"],
+    ] as const) {
+      await write(true, `SELECT ${projection} FROM (SELECT toUInt64(7) AS settings) AS s`, name)
+      ok('generate', '--table', name)
+      ok('migrate', '--apply')
+      await waitForTable(executor, database, name)
+      expect(await executor.query(`SELECT toUInt32(id) AS id, title FROM ${database}.${name}`)).toEqual([{ id: 7, title: 'first' }])
+    }
+    await write(true, "WITH settings AS (SELECT toUInt64(7) AS n) SELECT s.n AS id, t.t AS title FROM settings s, (SELECT 'joined' AS t) t", 'joined')
+    ok('generate', '--table', 'joined')
+    ok('migrate', '--apply')
+    await waitForTable(executor, database, 'joined')
+    expect(await executor.query(`SELECT toUInt32(id) AS id, title FROM ${database}.joined`)).toEqual([{ id: 7, title: 'joined' }])
     await write(true, edited, 'hooked')
     const withHook = (await readFile(config, 'utf8')).replace('plugins: [', `plugins: [{ plugin: {
       manifest: { name: 'extra-column', apiVersion: 1 },

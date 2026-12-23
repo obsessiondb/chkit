@@ -133,9 +133,16 @@ function splitLoadSettings(sql: string): [string, string] {
     // Settings before a set operator belong to that branch.
     if (/^(union|except|intersect)$/i.test(token.text)) start = sql.length
     if (!/^settings$/i.test(token.text)) continue
-    const name = tokens[i + 1]
-    const after = tokens[i + 2]?.text
-    if (name && identifierName(name) && (after === '=' || after === ',')) start = token.start
+    // In "SELECT settings id, ..." settings is a column with an implicit alias.
+    const previous = tokens[i - 1]?.text ?? ''
+    if (/^(select|distinct|all|with|from|join|as|by|,|\.)$/i.test(previous)) continue
+    let j = i + 1
+    let name = tokens[j]
+    while (name && identifierName(name) && tokens[j + 1]?.text === ',') {
+      j += 2
+      name = tokens[j]
+    }
+    if (name && identifierName(name) && tokens[j + 1]?.text === '=') start = token.start
   }
   return [sql.slice(0, start).trimEnd(), sql.slice(start)]
 }
