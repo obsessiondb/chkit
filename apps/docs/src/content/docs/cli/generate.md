@@ -124,7 +124,7 @@ ALTER TABLE app.events ADD COLUMN IF NOT EXISTS `seq` UInt64,
   MODIFY ORDER BY (`tenant_id`, cityHash64(id), `seq`);
 ```
 
-Existing rows read `0` for `seq`. Unrelated changes keep their own operations. Keys with an explicit sort direction or a single tuple expression do not qualify. Reordering the key, appending an existing column, changing the primary key or making another structural change still requires a rebuild.
+Existing rows read `0` for `seq`. Declaring `seq UInt64 DEFAULT 7` instead requires a rebuild because ClickHouse rejects a default on a new sorting column in this `ALTER` (error 36). Unrelated changes keep their own operations. Keys with an explicit sort direction or a single tuple expression do not qualify. Reordering the key, appending an existing column, changing the primary key or making another structural change still requires a rebuild.
 
 ### Zero-downtime cutover
 
