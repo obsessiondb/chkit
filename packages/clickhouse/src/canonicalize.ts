@@ -2,6 +2,7 @@ import { isTrivia, tokenizeSQL } from '@chkit/core'
 
 import type { ClickHouseExecutor } from './index.js'
 import { expandSQLUDFs, parseSQLUDF, type SQLUDF } from './sql-udf.js'
+import { foldWithAliases } from './with-alias.js'
 
 function quoteLiteral(value: string): string {
   return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`
@@ -254,8 +255,9 @@ async function normalizeStoredQueryPairs(
     const normalized = new Map<string, string>()
     const explained = new Map<string, string>()
     for (const [canonical, expanded] of candidates) {
-      const value = formatted.get(expanded)
-      if (!value) continue
+      const query = formatted.get(expanded)
+      if (!query) continue
+      const value = foldWithAliases(query)
       normalized.set(canonical, value)
       if (!hasWithClause(value) || explained.has(value)) continue
       try {

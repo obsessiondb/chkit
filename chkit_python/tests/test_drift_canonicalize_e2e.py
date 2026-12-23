@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from chkit.cli.commands.drift_compare import compare_table_shape
 from chkit.cli.commands.drift_payload import build_drift_payload
 from chkit.clickhouse.canonicalize import canonicalize_sql_fragments
@@ -456,3 +458,33 @@ def test_sql_udf_storage_preserves_arithmetic_and_body_drift() -> None:
         finally:
             client.execute(f"DROP VIEW IF EXISTS {database}.{view_name}")
             client.execute(f"DROP FUNCTION IF EXISTS {name}")
+
+
+@pytest.mark.parametrize("query", [
+    "WITH [1, 2] AS a SELECT number FROM numbers(4) WHERE number IN a",
+    "WITH (1, 2) AS a SELECT number FROM numbers(4) WHERE number NOT IN a",
+    "WITH [1, 2] AS a SELECT number FROM numbers(4) UNION ALL SELECT number FROM numbers(4) WHERE number IN a",
+    "WITH [1, 2] AS a SELECT * EXCEPT (x) FROM (SELECT number, number AS x FROM numbers(4)) WHERE number IN a",
+])
+def test_scalar_with_membership_preserves_set_and_operator_changes(query: str) -> None:
+    with _connect() as client:
+        name = create_prefix("scalar_with") + "view"
+        database = client.database
+        try:
+            client.execute(f"CREATE VIEW {database}.{name} AS {query}")
+            wait_for_view(client, database, name)
+            stored = str(client.query(
+                "SELECT as_select FROM system.tables "
+                f"WHERE database='{database}' AND name='{name}'"
+            ).rows[0]["as_select"])
+            changed = query.replace("1, 2", "1, 3")
+            other = query.replace("NOT IN", "IN") if "NOT IN" in query else query.replace(" IN ", " NOT IN ")
+            result = canonicalize_sql_fragments(
+                client, [query, stored, changed, other], wrap=False,
+                stored_query_pairs=[(q, stored) for q in (query, changed, other)],
+            )
+            assert result[query] == result[stored]
+            assert result[changed] != result[stored]
+            assert result[other] != result[stored]
+        finally:
+            client.execute(f"DROP VIEW IF EXISTS {database}.{name} SYNC")
