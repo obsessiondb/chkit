@@ -137,12 +137,24 @@ export function databaseKeyFromOperationKey(operationKey: string): string | null
   return operationKey.slice('database:'.length)
 }
 
+export function includeRenamedTables(matchedTables: readonly string[], mappings: TableRenameMapping[]): Set<string> {
+  const selectedTables = new Set(matchedTables)
+  for (const mapping of mappings) {
+    const oldKey = tableKey(mapping.oldDatabase, mapping.oldName)
+    const newKey = tableKey(mapping.newDatabase, mapping.newName)
+    if (selectedTables.has(oldKey) || selectedTables.has(newKey)) {
+      selectedTables.add(oldKey)
+      selectedTables.add(newKey)
+    }
+  }
+  return selectedTables
+}
+
 export function filterPlanByTableScope(
   plan: MigrationPlan,
-  matchedTables: ReadonlySet<string>,
-  options: { renameMappings?: TableRenameMapping[] } = {}
+  selectedTables: ReadonlySet<string>,
 ): TableScopeFilterResult {
-  if (matchedTables.size === 0) {
+  if (selectedTables.size === 0) {
     return {
       plan: {
         operations: [],
@@ -150,16 +162,6 @@ export function filterPlanByTableScope(
         riskSummary: { safe: 0, caution: 0, danger: 0 },
       },
       omittedOperationCount: plan.operations.length,
-    }
-  }
-
-  const selectedTables = new Set(matchedTables)
-  for (const mapping of options.renameMappings ?? []) {
-    const oldKey = tableKey(mapping.oldDatabase, mapping.oldName)
-    const newKey = tableKey(mapping.newDatabase, mapping.newName)
-    if (selectedTables.has(oldKey) || selectedTables.has(newKey)) {
-      selectedTables.add(oldKey)
-      selectedTables.add(newKey)
     }
   }
 
@@ -200,19 +202,9 @@ export function buildScopedSnapshotDefinitions(input: {
   previousDefinitions: SchemaDefinition[]
   nextDefinitions: SchemaDefinition[]
   matchedTables: ReadonlySet<string>
-  renameMappings?: TableRenameMapping[]
 }): SchemaDefinition[] {
-  if (input.matchedTables.size === 0) return input.previousDefinitions
-
-  const selectedTables = new Set(input.matchedTables)
-  for (const mapping of input.renameMappings ?? []) {
-    const oldKey = tableKey(mapping.oldDatabase, mapping.oldName)
-    const newKey = tableKey(mapping.newDatabase, mapping.newName)
-    if (selectedTables.has(oldKey) || selectedTables.has(newKey)) {
-      selectedTables.add(oldKey)
-      selectedTables.add(newKey)
-    }
-  }
+  const selectedTables = input.matchedTables
+  if (selectedTables.size === 0) return input.previousDefinitions
 
   const selectedDatabases = new Set([...selectedTables].map((value) => value.split('.')[0]))
   function selected(definition: SchemaDefinition) {

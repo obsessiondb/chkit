@@ -12,6 +12,8 @@ import {
   type Snapshot,
   type TableConstraintDefinition,
   type TableInput,
+  createSnapshot,
+  database,
   dictionary,
   materializedView,
   parseCodec,
@@ -31,6 +33,39 @@ import {
   type SqlCanonicalizer,
   summarizeDriftReasons,
 } from '../commands/drift/compare.js'
+
+test('strict drift checks database engines without enumerating mirrored tables', async () => {
+  const engines = [
+    'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
+    'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+  ]
+  const remote = engines.map((engine) => database({ name: engine.toLowerCase(), engine }))
+  const catalog: string[][] = []
+  const db = {
+    query: async (sql: string) => {
+      expect(sql).toContain('FROM system.databases')
+      return [...remote, { name: 'local', engine: 'Atomic' }]
+        .filter(({ name }) => sql.includes(`'${name}'`))
+    },
+    listSchemaObjects: async (databases: string[]) => {
+      catalog.push(databases)
+      return [...remote.map(({ name }) => ({ kind: 'table', database: name, name: 'users' })),
+        { kind: 'table', database: 'local', name: 'stray' }]
+    },
+  } as unknown as ClickHouseExecutor
+  const drift = (definitions: typeof remote) =>
+    buildDriftPayload({ check: { failOnExtraObjects: true } }, '/tmp/meta', createSnapshot(definitions), undefined, db)
+  expect(await drift(remote)).toMatchObject({ drifted: false, actualCount: remote.length, extra: [] })
+  expect(await drift([database({ name: 'mysql', engine: 'Atomic' }), database({ name: 'missing' })])).toMatchObject({
+    drifted: true, extra: [], missing: ['database:missing'],
+    objectDrift: expect.arrayContaining([expect.objectContaining({ code: 'database_engine_mismatch' })]),
+  })
+  expect(catalog).toEqual([])
+  expect(await drift([...remote, database({ name: 'local' })])).toMatchObject({
+    drifted: true, extra: ['table:local.stray'],
+  })
+  expect(catalog).toEqual([['local']])
+})
 
 describe('@chkit/cli drift comparer', () => {
   test('emits missing_object reason code when expected object is absent', () => {

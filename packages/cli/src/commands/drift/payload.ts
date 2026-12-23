@@ -123,6 +123,12 @@ export function computeDrifted(input: {
   )
 }
 
+// A declaration manages the database itself, not objects mirrored from another catalog.
+const MIRRORED_DATABASE_ENGINES = new Set([
+  'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
+  'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+])
+
 export async function buildDriftPayload(
   config: ChxConfig,
   metaDir: string,
@@ -141,9 +147,17 @@ export async function buildDriftPayload(
     if (def.kind === 'database') return !selectedDatabases || selectedDatabases.has(def.name)
     return !selectedTables || def.kind !== 'table' || selectedTables.has(`${def.database}.${def.name}`)
   })
+  const declarations = expected.filter((def) => def.kind === 'database')
+  const expectedObjects = expected.filter((def) => def.kind !== 'database')
+  const expectedDatabases = new Set(expectedObjects.map((def) => def.database))
+  let liveDatabases: Map<string, string>
   let actualObjects: SchemaObjectRef[]
   try {
-    actualObjects = await db.listSchemaObjects()
+    liveDatabases = await listDatabaseEngines(db, declarations.map((def) => def.name))
+    for (const [name, engine] of liveDatabases) {
+      if (!MIRRORED_DATABASE_ENGINES.has(engine)) expectedDatabases.add(name)
+    }
+    actualObjects = expectedDatabases.size ? await db.listSchemaObjects([...expectedDatabases]) : []
   } catch (error) {
     if (isUnknownDatabaseError(error)) {
       const allExpected = expected.map((def) => def.kind === 'database' ? definitionKey(def) : `${def.database}.${def.name}`)
@@ -164,10 +178,6 @@ export async function buildDriftPayload(
     }
     throw error
   }
-  const declarations = expected.filter((def) => def.kind === 'database')
-  const liveDatabases = await listDatabaseEngines(db, declarations.map((def) => def.name))
-  const expectedObjects = expected.filter((def) => def.kind !== 'database')
-  const expectedDatabases = new Set(expected.map((def) => def.database))
   const actualInScope = actualObjects.filter((item) => expectedDatabases.has(item.database))
 
   const { missing, extra, kindMismatches, objectDrift } = compareSchemaObjects(
@@ -191,7 +201,7 @@ export async function buildDriftPayload(
   const expectedTableMap = new Map(
     expectedTables.map((table) => [`${table.database}.${table.name}`, table])
   )
-  const actualTables = await db.listTableDetails([...expectedDatabases])
+  const actualTables = expectedTables.length ? await db.listTableDetails([...expectedDatabases]) : []
   const pairs = actualTables.flatMap((actual) => {
     const expected = expectedTableMap.get(`${actual.database}.${actual.name}`)
     return expected ? [{ expected, actual }] : []
