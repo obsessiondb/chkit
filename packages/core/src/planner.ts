@@ -795,19 +795,20 @@ function possibleLoadSources(definitions: SchemaDefinition[]) {
 // Prefer possible sources before new loads, but never reverse a definite dependency.
 function createOrderGraph(next: SchemaDefinition[], old: ReadonlyMap<string, SchemaDefinition>): DependencyGraph {
   const order = buildDependencyGraph(next)
-  const loads = next.filter((def) => def.kind === 'table' && def.as && !old.has(definitionKey(def)))
-  if (!loads.length) return order
+  if (!next.some((def) => def.kind === 'table' && def.as)) return order
+  // A new Merge view needs inputs even when no load consumes the view.
+  const paths = next.filter((def) =>
+    (def.kind === 'view' || def.kind === 'materialized_view' || (def.kind === 'table' && def.as))
+    && !old.has(definitionKey(def))
+  )
+  if (!paths.length) return order
   const { graph, reads } = possibleLoadSources(next)
   // A possible reader cannot safely move ahead of the load. Validation checks
   // the final order after scoping and rejects unresolved cycles.
   const readers = invertDependencyGraph(graph)
   const result = new Map(order)
-  const paths = new Set(loads.map(definitionKey))
-  for (const key of paths) {
-    // A new view over Merge needs a matching table before its own CREATE.
-    for (const dependency of order.get(key) ?? []) {
-      if (!old.has(dependency)) paths.add(dependency)
-    }
+  for (const def of paths) {
+    const key = definitionKey(def)
     const downstream = reachable(readers, key)
     const prerequisites = new Set(order.get(key))
     for (const source of reads(key)) {
