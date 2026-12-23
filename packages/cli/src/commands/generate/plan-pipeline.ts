@@ -66,7 +66,7 @@ export function applySelectedRenameSuggestions(
   // would silently lose MODIFY ORDER BY, and ClickHouse needs a new column.
   for (const op of plan.operations) {
     if (operationKeysToRemove.has(op.key) && addsSortingColumn(op)) {
-      throw new Error(`Cannot rename a column into the new sorting key (${op.key}). Add a new column instead.`)
+      throw new Error(`Cannot rename a column into the new sorting key (${op.key}). To add it as a new column, remove its renamedFrom or --rename-column mapping.`)
     }
   }
 

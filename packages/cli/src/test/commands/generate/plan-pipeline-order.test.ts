@@ -560,7 +560,7 @@ test('an explicit rename cannot replace an ADD that extends ORDER BY', () => {
   ])
   const metadata = buildExplicitColumnRenameSuggestions(plan, collectSchemaRenameMappings(next).columnMappings)
   for (const suggestions of [selected, metadata]) {
-    expect(() => applySelectedRenameSuggestions(plan, suggestions, { previous, next })).toThrow('new sorting key')
+    expect(() => applySelectedRenameSuggestions(plan, suggestions, { previous, next })).toThrow('remove its renamedFrom or --rename-column mapping')
   }
   const stale = planDiff([{ ...previous[0]!, columns: [id] }], next)
   expect(stale.operations.map(addsSortingColumn)).toEqual([true])

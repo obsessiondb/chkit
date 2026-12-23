@@ -41,16 +41,17 @@ Use the [CLI Reference](/cli/overview/) for shared commands, flags, exit codes, 
 
 ## Interoperability with TypeScript chkit
 
-Both implementations produce the same artifacts, so a project (or a team) can mix them:
+Both implementations share snapshot and journal formats. Check the [TypeScript-only features](#differences-from-the-typescript-version) before switching planners.
 
 - **Snapshots**: models serialize with the same camelCase JSON field names as `@chkit/core`, so `chkit/meta/snapshot.json` is readable by either implementation.
 - **Journal**: migrations are recorded in the same ClickHouse `_chkit_migrations` table with the same schema and checksums.
-- **SQL**: the planner and renderer emit the same DDL statements for the same schema, including `ON CLUSTER` stamping when `clickhouse.cluster` is set.
+- **SQL** — Both planners add `ON CLUSTER` when `clickhouse.cluster` is set. Generated DDL can differ for TypeScript-only features.
 
 ## Differences from the TypeScript version
 
 The schema/migration CLI and backfill engine share the TypeScript workflow. The following features are TypeScript-only. chkit-py reports a TypeScript-only command such as `chkit add` as `Unknown command` and exits 1.
 
+- [Extending a sorting key in place](/cli/generate/#extend-a-sorting-key). For the same change, chkit-py plans `DROP TABLE` and `CREATE TABLE`, which loses existing rows if applied.
 - [Manual schema change warnings in `chkit migrate`](/cli/migrate/#manual-schema-changes).
 - `chkit skills` proxy and the `create-chkit` scaffolder: use `chkit init` instead.
 - [chkit Sync (beta)](/sync/), including the Sync plugin and the `chkit sync`, `chkit add`, and `chkit registry` commands.
