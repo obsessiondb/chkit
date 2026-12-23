@@ -81,7 +81,18 @@ ClickHouse rewrites SQL expressions when it stores them — it spaces argument s
 
 For a single table TTL expiry rule, the TypeScript CLI treats a final `DELETE` or a `DELETE` immediately before `WHERE` as optional. For example, `ts + INTERVAL 1 DAY DELETE WHERE active = 0` matches `ts + toIntervalDay(1) WHERE active = 0`. A different interval, predicate, action or rule order still reports `ttl_mismatch`.
 
-A TTL with multiple rules can still report `ttl_mismatch` for equivalent spellings. Copy the TTL from `SHOW CREATE TABLE` into the schema, for example `ts + toIntervalDay(1) TO VOLUME 'default', ts + toIntervalDay(2)`.
+A TTL with multiple rules can still report `ttl_mismatch` for equivalent spellings. Use `SHOW CREATE TABLE` to check the stored rule order and syntax, for example `ts + toIntervalDay(1) TO VOLUME 'default', ts + toIntervalDay(2)`.
+
+:::caution[Preserve whitespace in TTL predicates]
+Raw TTL strings collapse repeated spaces even inside quotes, which can change which rows expire. In TypeScript, [interpolate the value with `sql`](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) from `@chkit/core` and use `.sql` for `ttl`. This example preserves both spaces in the label.
+
+```ts
+const label = 'past  DELETE'
+const ttl = sql`ts + INTERVAL 1 DAY DELETE WHERE label = ${label}`.sql
+```
+
+Inspect the predicate in the generated `MODIFY TTL` statement before applying the migration. Here the literal should read `'past\x20\x20DELETE'`.
+:::
 
 For [index-only projections](/schema/dsl-reference/#projections), `drift` formats the whole expression, including tuple keys. For example, `id*2+1` matches `(id * 2) + 1`. Even if the formatter is unavailable, `'\x09'` and `'\t'` both mean a tab, while `'\\t'` means a backslash followed by `t`.
 
