@@ -425,3 +425,11 @@ test('a new or recreated Merge view waits for the first matching load with or wi
       .toEqual(['view:app.z_seed', 'table:app.events_2024_01', 'materialized_view:app.a_mv'])
   }
 })
+
+test('spreading an inferred table keeps inference only when its columns stay pending', () => {
+  const daily = table({ ...base, columns: 'infer', as: 'SELECT number AS id FROM numbers(3)' })
+  const explicit = table({ ...daily, name: 'explicit', columns })
+  expect(explicit.inferredColumns).toBeUndefined()
+  expect(toCreateSQL(explicit)).toEndWith('AS\nSELECT number AS id FROM numbers(3);')
+  expect(table({ ...daily, name: 'inferred' }).inferredColumns).toEqual([])
+})

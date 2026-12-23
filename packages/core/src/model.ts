@@ -156,7 +156,6 @@ export function table(input: KafkaTableInput | KeylessTableInput | TableInput | 
   const definition: TableDefinition = {
     ...input,
     as: as === undefined ? undefined : initialSelect(schemaSQL(as)),
-    ...(columns === 'infer' ? { inferredColumns: [] } : {}),
     columns: declared.map((column) => ({
       ...column,
       type: typeof column.type === 'string' ? column.type : clickhouseType(column.type),
@@ -166,6 +165,8 @@ export function table(input: KafkaTableInput | KeylessTableInput | TableInput | 
     orderBy: input.orderBy ?? [],
     kind: 'table',
   }
+  if (columns === 'infer') definition.inferredColumns = []
+  else if (declared.length) delete definition.inferredColumns
   const column = (name: string) => {
     const type = declared.find((candidate) => candidate.name === name)?.type
     if (type === undefined || typeof type === 'string') {

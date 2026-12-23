@@ -296,11 +296,19 @@ A later query edit warns once when generated and updates the snapshot. A dry run
 Column changes still go through normal migration planning. Replaying migrations on a fresh database
 runs the original query against the data available at that point. Use a separate backfill to change existing rows.
 
-A failed or interrupted load can leave a table with missing or partial data. If the destination still
-exists, both automatic resume and `migrate --apply --retry <migration>` stop before running the CREATE
-again. Inspect the rows, fix the source, and preserve the destination under a different name with
-`RENAME TABLE` before running `migrate --apply` again. The first attempt keeps the usual
-`IF NOT EXISTS` behavior and skips a destination that already exists.
+Before each pending generated load, including the first attempt, `migrate --apply` runs
+`EXISTS TABLE` on the migration connection. It stops unless the destination is confirmed absent.
+The default SQL still contains `IF NOT EXISTS`. This check prevents an existing destination
+from silently skipping the copy. Ordinary creates and manual SQL keep their existing behavior.
+
+A failed or interrupted load can leave missing or partial data. Inspect any existing destination
+and preserve it under a different name with `RENAME TABLE`. chkit never removes or reloads it automatically.
+
+- To resume the original migration, fix the source and run `migrate --apply` or
+  `migrate --apply --retry <migration>`. Completed statements stay completed.
+- If you [abandon and regenerate](/cli/migrate/#abandoning-a-failed-migration) the migration to fix the query,
+  preserve **every** existing load destination the new file will create, including those that loaded
+  successfully. The new file has its own journal history. Apply it and verify the copied rows.
 
 ### Distributed tables
 
