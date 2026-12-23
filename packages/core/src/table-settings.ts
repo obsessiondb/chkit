@@ -1,3 +1,4 @@
+import { stringLiteral } from './sql-literal.js'
 import { isMergeTreeEngine } from './engine.js'
 import type { SkipIndexDefinition } from './model.js'
 
@@ -200,8 +201,4 @@ export function readonlySettingsExpectedSQL(keys: readonly string[], settings: R
  */
 function normalizedSettingSQL(value: string): string {
   return `multiIf(lower(${value}) = 'true', '1', lower(${value}) = 'false', '0', ifNull(toString(toFloat64OrNull(${value})), ${value}))`
-}
-
-function stringLiteral(value: string): string {
-  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 }

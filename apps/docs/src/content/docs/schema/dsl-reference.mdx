@@ -872,7 +872,7 @@ Creates a view definition.
 |-------|------|----------|-------------|
 | `database` | `string` | yes | Database name |
 | `name` | `string` | yes | View name |
-| `as` | `string` | yes | SELECT query; may span lines and contain comments (see [SQL fragments](#sql-fragments)) |
+| `as` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) (TypeScript) | yes | SELECT query; may span lines and contain comments (see [SQL fragments](#sql-fragments)) |
 | `comment` | `string` | no | View comment |
 | `sqlSecurity` | `'DEFINER'`, `'INVOKER'`, or `'NONE'` | no | Execution privileges. See [View security](#view-security). |
 | `definer` | `string` | no | ClickHouse user name or `CURRENT_USER` |
@@ -914,7 +914,7 @@ Creates a materialized view definition. In Python the factory is `materialized_v
 | `name` | `string` | yes | Materialized view name |
 | `to` | `{ database: string; name: string }` | yes | Target table for the view |
 | `refresh` | `MaterializedViewRefresh` | no | Refresh schedule — see [Refreshable materialized views](/schema/refreshable-views/) |
-| `as` | `string` | yes | SELECT query; may span lines and contain comments (see [SQL fragments](#sql-fragments)) |
+| `as` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) (TypeScript) | yes | SELECT query; may span lines and contain comments (see [SQL fragments](#sql-fragments)) |
 | `comment` | `string` | no | View comment |
 | `sqlSecurity` | `'DEFINER'` or `'NONE'` | no | Execution privileges. See [View security](#view-security). |
 | `definer` | `string` | no | ClickHouse user name or `CURRENT_USER` |
@@ -1124,6 +1124,41 @@ Before chkit compares a fragment, stores it in `snapshot.json`, or writes it int
 Editing the text of a comment does not produce a migration, and neither does adding or removing a comment that whitespace separates from the rest of the SQL. Whitespace inside string literals collapses too: each run of spaces, tabs, or newlines inside a literal becomes one space.
 
 Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with a separate parser that keeps whitespace inside string literals and recognizes only `--` and non-nested `/* */` comments.
+
+### Interpolating schema SQL in TypeScript
+
+Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `as` in `view()` or `materializedView()`. Both also accept plain SQL strings and return definitions with a string `as`.
+
+```ts
+import { sql, view } from '@chkit/core'
+
+const city = "Xi'an"
+const source = sql`${sql.id('app')}.${sql.id('events')}`
+const filter = sql`city = ${city}`
+
+export const cityEvents = view({
+  database: 'app',
+  name: 'city_events',
+  as: sql`SELECT id FROM ${source} WHERE ${filter}`,
+})
+```
+
+- Interpolate a value without surrounding quotes. Strings become ClickHouse string literals, including strings that look like SQL. Interpolated spaces, tabs and newlines survive schema normalization. Template text follows the [usual whitespace rules](#sql-fragments).
+- `sql` also accepts booleans, `null`, finite numbers and `bigint` values in the Int64 or UInt64 range. Integer `number` values must be safe integers. It rejects `undefined`, arrays, dates and arbitrary objects.
+- `sql.id(name)` quotes one identifier, including any dots in the name. Use a separate call for each part of a qualified name. Empty names and ASCII control characters are rejected.
+- Nest fragments to compose SQL. Add parentheses in the template where needed. The fragment’s `.sql` property is plain text. Interpolating it again quotes it as a string. Use `.sql` for string fields such as `partitionBy`, `ttl`, constraint expressions, index expressions and projection queries.
+
+JavaScript processes backslashes in the template before `sql` sees them. Write `\\d` to send `\d` to ClickHouse. A single `\d` in the template becomes `d`. This expression returns `1` on ClickHouse.
+
+```ts
+import { sql } from '@chkit/core'
+
+const digits = sql`SELECT match('12', '^\\d+$') AS digits`
+```
+
+Keep template text and plain SQL fields trusted. Interpolate only whole values, names or fragments outside quotes, heredocs and comments. The tag rejects interpolation inside those regions, curly quote delimiters and statement separators. It does not validate SQL grammar or permissions.
+
+Schema values appear in snapshots and migrations. Keep secrets out of them. For values supplied when a query runs, use [`query` and `p`](/schema/queries/).
 
 ## Type system reference
 

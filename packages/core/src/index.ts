@@ -1,3 +1,4 @@
+export { sql, type SQLFragment } from './sql-tag.js'
 export * from './flags.js'
 export * from './model.js'
 export { withLogFields, type LogFields, type Logger } from './logger.js'

@@ -1,5 +1,7 @@
 import { isDistributedEngine, normalizeDistributedEngine } from './engine.js'
 import { isKafkaEngine, normalizeKafkaEngine } from './kafka.js'
+import { isQuoteChar } from './sql-scan.js'
+import { escapeWhitespace } from './sql-literal.js'
 import { type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import { textExpressionFingerprint, textSQLFingerprint } from './text-index-sql.js'
 
@@ -35,7 +37,8 @@ export function isSyntheticEphemeralDefault(expression: string): boolean {
  * `source`/`layout`/`lifetime`, or the same clauses read back from ClickHouse.
  *
  * Comments are dropped and every run of whitespace becomes one space, inside
- * string literals too. Comments must go before the newlines do: a `--`, `//`,
+ * string literals too. When reading stored SQL, escape the whitespace in
+ * quotes before it can collapse. Comments must go before the newlines do: a `--`, `//`,
  * `# ` or `#!` comment ends at its newline, so on a single line it would swallow
  * the rest of the fragment and the `;` the renderer appends after it (#232).
  * Comment syntax is ClickHouse's, from the shared lexer: markers inside string
@@ -48,7 +51,9 @@ export function isSyntheticEphemeralDefault(expression: string): boolean {
  * whitespace collapse would, and the result is stable: normalizing it again
  * changes nothing.
  */
-export function normalizeSQLFragment(value: string): string {
+export function normalizeSQLFragment(value: string, options: { escapeQuotedWhitespace: true }): string
+export function normalizeSQLFragment(value: string): string
+export function normalizeSQLFragment(value: string, options?: { escapeQuotedWhitespace: true }): string {
   let out = ''
   let separator = ''
   let afterBareHash = false
@@ -61,7 +66,9 @@ export function normalizeSQLFragment(value: string): string {
       continue
     }
     if (out !== '') out += separator
-    out += token.text.replace(/\s+/g, ' ')
+    out += options?.escapeQuotedWhitespace && isQuoteChar(token.text[0])
+      ? escapeWhitespace(token.text)
+      : token.text.replace(/\s+/g, ' ')
     separator = ''
     afterBareHash = token.kind === 'punctuation' && token.text === '#'
   }

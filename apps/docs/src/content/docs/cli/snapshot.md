@@ -43,13 +43,13 @@ The report lists each entry that differs by its key: `+` added, `-` removed, `~`
 Config functions (`defineConfig((env) => ...)`) and plugin hooks receive `command: 'snapshot'` during a rebuild. A config or plugin that only acts when the command is `generate` makes the rebuilt snapshot differ from the one `generate` writes, so treat `snapshot` like `generate`.
 
 :::caution
-A rebuilt snapshot records every schema definition as already migrated. `chkit generate` diffs against the snapshot, so it never writes a migration for a change that a rebuild absorbed. Rebuild only when every schema change already has a migration file.
+A rebuilt snapshot records every schema definition as already migrated. `chkit generate` diffs against the snapshot, so it never writes a migration for a change that a rebuild absorbed. Rebuild only when every schema change already has a migration file. The [older pull whitespace repair](/plugins/pull/#repair-whitespace-after-an-older-pull) is a metadata-only exception when every target already has the intended schema.
 :::
 
 ### Before you rebuild
 
 - **Every branch is fully generated.** On each branch, `chkit generate --dryrun` reports 0 operations before you merge or rebase. Then every schema change on either branch has a migration file.
-- **Generate after upgrading chkit.** A new chkit version can store a definition in a different canonical form and plan a repair migration for it. Run `chkit generate` and commit its migration before you rebuild; a rebuild would absorb the repair.
+- **Check for upgrade repairs.** A new chkit version can plan a migration to repair a changed definition. Generate and commit any necessary migration before rebuilding. For [whitespace lost by an older pull](/plugins/pull/#repair-whitespace-after-an-older-pull), first verify that every target is already correct and follow the linked procedure without generating a migration.
 
 ### When not to rebuild
 
@@ -59,7 +59,7 @@ A rebuilt snapshot records every schema definition as already migrated. `chkit g
 
 ### Review the result
 
-`chkit generate --dryrun` reports 0 operations right after a rebuild by construction, so it does not check the result. Review the report instead: every listed entry must come from a migration file of one of the branches. After a conflict, compare the rebuilt file with both sides before you commit it. During a merge the other side is `MERGE_HEAD`; during a rebase it is `REBASE_HEAD`, the commit being replayed:
+`chkit generate --dryrun` reports 0 operations right after a rebuild by construction, so it does not check the result. Review the report. When resolving a branch conflict, every listed entry must come from a migration file of one of the branches. Compare the rebuilt file with both sides before you commit it. During a merge the other side is `MERGE_HEAD`; during a rebase it is `REBASE_HEAD`, the commit being replayed:
 
 ```sh
 git diff HEAD -- chkit/meta/snapshot.json

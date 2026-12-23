@@ -19,6 +19,7 @@ import {
   type DictionaryDefinition,
   type FlagMapping,
   normalizeEngine,
+  normalizeSQLFragment,
   isKafkaEngine,
   parseKafkaSettings,
   type ResolvedChxConfig,
@@ -462,7 +463,7 @@ function mapIntrospectedObjectToDefinition(introspected: IntrospectedObject): Sc
         kind: 'view',
         database: introspected.database,
         name: introspected.name,
-        as: introspected.as,
+        as: normalizeSQLFragment(introspected.as, { escapeQuotedWhitespace: true }),
         ...(introspected.comment ? { comment: introspected.comment } : {}),
       }
     }
@@ -486,7 +487,7 @@ function mapIntrospectedObjectToDefinition(introspected: IntrospectedObject): Sc
       database: introspected.database,
       name: introspected.name,
       to: introspected.to,
-      as: introspected.as,
+      as: normalizeSQLFragment(introspected.as, { escapeQuotedWhitespace: true }),
       ...(introspected.refresh ? { refresh: introspected.refresh } : {}),
       ...(introspected.comment ? { comment: introspected.comment } : {}),
     }

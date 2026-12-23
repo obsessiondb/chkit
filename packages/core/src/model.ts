@@ -17,6 +17,7 @@ import type {
   ValidationIssue,
   ViewDefinition,
 } from './model-types.js'
+import { type SQLFragment, schemaSQL } from './sql-tag.js'
 import { DEFAULT_INDEX_GRANULARITY } from './table-settings.js'
 
 export * from './model-types.js'
@@ -167,14 +168,18 @@ export function table(input: KafkaTableInput | KeylessTableInput | TableInput): 
   return Object.defineProperty(definition, 'column', { value: column }) as TableDefinition & TableColumns
 }
 
-export function view(input: Omit<ViewDefinition, 'kind'>): ViewDefinition {
-  return { ...input, kind: 'view' }
+type ViewInput<T extends ViewDefinition | MaterializedViewDefinition> = Omit<T, 'kind' | 'as'> & {
+  as: string | SQLFragment
+}
+
+export function view(input: ViewInput<ViewDefinition>): ViewDefinition {
+  return { ...input, as: schemaSQL(input.as), kind: 'view' }
 }
 
 export function materializedView(
-  input: Omit<MaterializedViewDefinition, 'kind'>
+  input: ViewInput<MaterializedViewDefinition>
 ): MaterializedViewDefinition {
-  return { ...input, kind: 'materialized_view' }
+  return { ...input, as: schemaSQL(input.as), kind: 'materialized_view' }
 }
 
 export function dictionary(

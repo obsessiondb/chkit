@@ -496,7 +496,7 @@ export function normalizeIndexFromSystemRow(
 	row: SystemSkippingIndexRow,
 ): SkipIndexDefinition {
 	const parsed = parseIndexType(row.type)
-	const expression = parsed.type === 'text' ? normalizeTextIndexSQL(row.expr) : normalizeSQLFragment(row.expr)
+	const expression = parsed.type === 'text' ? normalizeTextIndexSQL(row.expr) : normalizeSQLFragment(row.expr, { escapeQuotedWhitespace: true })
 	return {
 		name: row.name,
 		// ObsessionDB keeps the parentheses chkit renders around the expression

@@ -31,7 +31,7 @@ function parseClauseFromCreateTableQuery(
   const stop = findTopLevelSQLPattern(afterClause, stopPattern)
   const raw = (stop ? afterClause.slice(0, stop.index) : afterClause).trim()
   if (!raw) return undefined
-  return preserveWhitespace ? raw : normalizeSQLFragment(raw)
+  return preserveWhitespace ? raw : normalizeSQLFragment(raw, { escapeQuotedWhitespace: true })
 }
 
 /**
@@ -111,11 +111,7 @@ export function parseSettingsFromCreateTableQuery(createTableQuery: string | und
 }
 
 export function parseTTLFromCreateTableQuery(createTableQuery: string | undefined): string | undefined {
-  if (!createTableQuery) return undefined
-  const ttlMatch = extractTableOptions(createTableQuery).match(/\bTTL\b([\s\S]*?)(?:\bSETTINGS\b|;|$)/i)
-  const raw = ttlMatch?.[1]?.trim()
-  if (!raw) return undefined
-  return normalizeSQLFragment(raw)
+  return parseClauseFromCreateTableQuery(createTableQuery, /\bTTL\b/i, /\bSETTINGS\b|;|$/i)
 }
 
 export function parseEngineFromCreateTableQuery(createTableQuery: string | undefined): string | undefined {
@@ -192,7 +188,7 @@ export function parseProjectionsFromCreateTableQuery(
     )
     if (!match) continue
     const name = unquoteIdentifiers(match[1] ?? '').trim()
-    const query = normalizeSQLFragment((match[2] ?? '').trim())
+    const query = normalizeSQLFragment((match[2] ?? '').trim(), { escapeQuotedWhitespace: true })
     if (!name || !query) continue
     projections.push({ name, query })
   }
@@ -212,7 +208,7 @@ export function parseConstraintsFromCreateTableQuery(
     )
     if (!match) continue
     const name = unquoteIdentifiers(match[1] ?? '').trim()
-    const expression = normalizeSQLFragment(match[3] ?? '')
+    const expression = normalizeSQLFragment(match[3] ?? '', { escapeQuotedWhitespace: true })
     if (!name || !expression) continue
     constraints.push(
       (match[2] ?? '').toUpperCase() === 'CHECK' ? { name, check: expression } : { name, assume: expression }

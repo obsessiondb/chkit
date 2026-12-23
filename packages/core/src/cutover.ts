@@ -1,3 +1,4 @@
+import { stringLiteral } from './sql-literal.js'
 import { canonicalizeDefinition, definitionKey } from './canonical.js'
 import { assertSnapshotSettingKeys } from './validate.js'
 import { engineName } from './engine.js'
@@ -1216,10 +1217,6 @@ function withoutRename(def: TableDefinition): TableDefinition {
 
 function quoteColumn(name: string): string {
   return `\`${name.replace(/\\/g, '\\\\').replace(/`/g, '\\`')}\``
-}
-
-function stringLiteral(value: string): string {
-  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 }
 
 function escapeRegex(value: string): string {
