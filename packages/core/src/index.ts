@@ -22,7 +22,7 @@ export {
   type CanonicalizeOptions,
 } from './canonical.js'
 export { effectiveViewSecurity } from './view-security.js'
-export { planDiff } from './planner.js'
+export { alterRank, planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 export { columnRenameKey, type ColumnRename } from './column-reads.js'

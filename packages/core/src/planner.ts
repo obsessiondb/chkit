@@ -796,7 +796,12 @@ function compareOperations(a: MigrationOperation, b: MigrationOperation): number
   return operationRank(a) - operationRank(b) || alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
 }
 
-function alterRank(op: MigrationOperation): number {
+export function alterRank(op: MigrationOperation): number {
+  if (op.key.endsWith(':setting:compatibility_allow_sampling_expression_not_in_primary_key') ||
+      op.key.endsWith(':setting:check_sample_column_is_correct')) {
+    if (op.type === 'alter_table_modify_setting') return 0
+    if (op.type === 'alter_table_reset_setting') return 2
+  }
   return DEPENDENT_DROPS.has(op.type) ? 0 : 1
 }
 
