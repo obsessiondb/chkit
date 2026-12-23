@@ -267,7 +267,8 @@ export interface TableDefinition {
   name: string
   renamedFrom?: { database?: string; name: string }
   as?: string
-  inferredColumns?: true
+  /** DESCRIBE output before schema hooks. */
+  inferredColumns?: ColumnDefinition[]
   columns: ColumnDefinition[]
   engine: string
   primaryKey: string[]

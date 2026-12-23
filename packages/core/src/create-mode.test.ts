@@ -64,11 +64,25 @@ test('replacement checks the executable target, including quoted dots, and fails
   expect(queries).toHaveLength(2)
 })
 
-test('manual view replacements fail closed for ambiguous names and security before VIEW', async () => {
-  const db = { async query(): Promise<never[]> { throw new Error('unexpected lookup') } }
-  for (const clause of ['SQL SECURITY INVOKER', 'DEFINER = default SQL SECURITY DEFINER']) {
-    await expect(assertViewReplacementSafe(db, `CREATE OR REPLACE ${clause} VIEW app.t AS SELECT 1`, { manual: true })).rejects.toThrow('after the view name')
+test('manual security clauses preserve view checks and materialized view replay', async () => {
+  for (const clause of ['SQL SECURITY INVOKER', 'DEFINER = default SQL SECURITY DEFINER', "DEFINER user@'host'"]) {
+    const sql = `CREATE OR REPLACE ${clause} VIEW app.t AS SELECT 1`
+    for (const engine of [undefined, 'View', 'MergeTree']) {
+      const db = { async query<T>(statement: string): Promise<T[]> {
+        if (statement === 'EXISTS TABLE `app`.`t`') return JSON.parse(engine ? '[{"result":1}]' : '[{"result":0}]')
+        return engine ? [{ engine } as T] : []
+      } }
+      const check = assertViewReplacementSafe(db, sql, { manual: true })
+      if (engine === 'MergeTree') await expect(check).rejects.toThrow('found MergeTree')
+      else await check
+    }
   }
+  const db = { async query(): Promise<never[]> { throw new Error('unexpected lookup') } }
+  await assertViewReplacementSafe(db, 'CREATE OR REPLACE DEFINER = default SQL SECURITY DEFINER MATERIALIZED VIEW app.mv TO app.dst AS SELECT * FROM app.src')
+})
+
+test('manual view replacements reject ambiguous names and recognize UUID before ON CLUSTER', async () => {
+  const db = { async query(): Promise<never[]> { throw new Error('unexpected lookup') } }
   await expect(assertViewReplacementSafe(db, 'CREATE OR REPLACE VIEW app.x.v AS SELECT 1')).rejects.toThrow('backticks')
   const cluster = "CREATE OR REPLACE VIEW app.v UUID '00000000-0000-4000-8000-000000000001' ON CLUSTER c AS SELECT 1"
   await expect(assertViewReplacementSafe(db, cluster)).rejects.toThrow('ON CLUSTER')

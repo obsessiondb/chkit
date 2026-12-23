@@ -27,3 +27,12 @@ test('does not synthesize a Kafka primary key', () => {
   expect(table?.primaryKey).toBeUndefined()
   expect(table?.orderBy).toBeUndefined()
 })
+
+test('only the MergeTree target owns the sampling key reported through an Alias', () => {
+  const [alias, target] = buildIntrospectedTables([
+    { database: 'app', name: 'alias', engine: 'Alias', sampling_key: 'id' },
+    { database: 'app', name: 'events', engine: 'ReplicatedMergeTree', sampling_key: 'id' },
+  ], [], [])
+  expect(alias?.sampleBy).toBeUndefined()
+  expect(target?.sampleBy).toBe('id')
+})

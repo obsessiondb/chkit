@@ -231,7 +231,6 @@ export type ChxOnBeforePluginCommandResult =
   | { handled: false }
 
 export interface ChxPluginCommandContext<TOptions = Record<string, unknown>> {
-  generatedDefinitions?: SchemaDefinition[]
   pluginName: string
   config: ResolvedChxConfig
   configPath: string

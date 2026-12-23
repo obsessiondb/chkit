@@ -79,3 +79,52 @@ test('matches equivalent arithmetic and split entries while preserving quoted co
   expect(toCreateSQL(split)).toContain('SAMPLE BY cityHash64(id, "user-id")')
   expect(toCreateSQL({ ...split, sampleBy: 'a, b' })).toContain('SAMPLE BY `a, b`')
 })
+
+test('integer display widths preserve signedness for direct sampling columns', () => {
+  const sampled = (type: string) => table({
+    ...base, columns: [{ name: 'id', type }], orderBy: ['id'], sampleBy: 'id',
+  })
+  for (const type of [
+    'INT(11) UNSIGNED', 'INT(4) UNSIGNED', 'BIGINT(20) UNSIGNED', 'UInt64(16)',
+    'YEAR(8)', 'TINYINT(1) UNSIGNED', 'BIT(1)', 'SET(77)', 'int ( 4 ) unsigned',
+  ]) {
+    expect(planDiff([], [sampled(type)]).operations.at(-1)?.sql).toContain('SAMPLE BY `id`')
+  }
+  for (const type of ['INT(11)', 'INT(4) SIGNED', 'BIGINT(20)', 'Int64(16)', 'TINYINT(1)', 'UInt128(16)']) {
+    expect(validateDefinitions([sampled(type)]).map(issue => issue.code)).toContain('invalid_sampling_key')
+  }
+})
+
+test('compares arithmetic with a function operand and keeps its arguments significant', () => {
+  const events = table({ ...base, orderBy: ['modulo(intHash32(id), 8)'], sampleBy: 'intHash32(id) % 8' })
+  expect(planDiff([events], [{ ...events, sampleBy: 'modulo(intHash32(id), 8)' }]).operations).toEqual([])
+  expect(() => toCreateSQL({ ...events, sampleBy: 'intHash32(id) % 9' })).toThrow()
+  expect(() => toCreateSQL({ ...events, sampleBy: 'intHash64(id) % 8' })).toThrow()
+})
+
+test('enables required settings before sampling and removes sampling before its column', () => {
+  const before = table({ ...base, orderBy: ['id'] })
+  const outside = table({
+    ...base, orderBy: ['id'], sampleBy: 'user-id',
+    settings: { compatibility_allow_sampling_expression_not_in_primary_key: 1 },
+  })
+  expect(planDiff([before], [outside]).operations.map(op => op.type)).toEqual([
+    'alter_table_modify_setting', 'alter_table_modify_sample_by',
+  ])
+  const after = table({ ...base, orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }] })
+  expect(planDiff([outside], [after]).operations.map(op => op.type)).toEqual([
+    'alter_table_modify_sample_by', 'alter_table_drop_column', 'alter_table_reset_setting',
+  ])
+  expect(planDiff([outside], [{ ...after, sampleBy: 'id' }]).operations.map(op => op.sql)).toEqual([
+    'ALTER TABLE app.events MODIFY SAMPLE BY `id`;',
+    'ALTER TABLE app.events DROP COLUMN IF EXISTS `user-id`;',
+    'ALTER TABLE app.events RESET SETTING compatibility_allow_sampling_expression_not_in_primary_key;',
+  ])
+  const replacement = table({
+    ...base, orderBy: ['id'], columns: [...after.columns, { name: 'v', type: 'UInt32' }],
+    sampleBy: 'intHash32(v)', settings: outside.settings,
+  })
+  expect(planDiff([outside], [replacement]).operations.map(op => op.type)).toEqual([
+    'alter_table_add_column', 'alter_table_modify_sample_by', 'alter_table_drop_column',
+  ])
+})

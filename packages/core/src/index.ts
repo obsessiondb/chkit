@@ -23,7 +23,7 @@ export {
 } from './canonical.js'
 export { effectiveViewSecurity } from './view-security.js'
 export { assertViewReplacementSafe, viewReplacementScope, VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
-export { assertInitialLoadsSafe, planDiff } from './planner.js'
+export { alterRank, assertInitialLoadsSafe, planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 export { columnRenameKey, type ColumnRename } from './column-reads.js'

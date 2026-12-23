@@ -25,9 +25,25 @@ function replacementTarget(sql: string): ReplacementTarget | undefined {
   }
   const word = () => next()?.text.toUpperCase()
   if (word() !== 'CREATE' || word() !== 'OR' || word() !== 'REPLACE') return
-  const kind = word()
-  if (kind === 'SQL' || kind === 'DEFINER') {
-    return { scope: 'unsupported', reason: 'Put DEFINER and SQL SECURITY after the view name so chkit can verify the replacement target.' }
+  let kind = word()
+  const securityPrefix = kind === 'SQL' || kind === 'DEFINER'
+  while (kind === 'SQL' || kind === 'DEFINER') {
+    if (kind === 'SQL') {
+      if (word() !== 'SECURITY') break
+      next()
+      kind = word()
+    } else {
+      // DEFINER [=] user[@host]
+      if (next()?.text === '=') next()
+      kind = word()
+      if (kind === '@') {
+        next()
+        kind = word()
+      }
+    }
+  }
+  if (securityPrefix && kind !== 'VIEW' && kind !== 'MATERIALIZED') {
+    return { scope: 'unsupported', reason: 'Cannot verify the view replacement after the security clause.' }
   }
   if (kind !== 'VIEW') return
   const first = next()

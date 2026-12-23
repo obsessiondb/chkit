@@ -31,7 +31,7 @@ While the file has conflict markers, `generate`, `migrate` (except `migrate --ab
 
 ### Rebuild
 
-`chkit snapshot rebuild` writes the snapshot that `chkit generate` would write for your current schema definitions. It never writes a migration file and never connects to ClickHouse.
+`chkit snapshot rebuild` writes the snapshot that `chkit generate` would write for your current schema definitions. It never writes a migration file. In TypeScript it only connects to ClickHouse for `columns: 'infer'` when the previous snapshot has no matching column list for the query.
 
 1. Loads the config and schema definitions and runs the `onConfigLoaded` and `onSchemaLoaded` plugin hooks, like `generate`. A schema file that does not load, for example one that still has conflict markers, stops the command before anything is written.
 2. Validates the definitions. A validation error stops the command before anything is written.
