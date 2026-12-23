@@ -842,7 +842,8 @@ export function assertValidDefinitions(definitions: SchemaDefinition[]): void {
  * A refreshable materialized view without APPEND whose target is `Replicated*`
  * also only warns: ClickHouse refuses it in a non-replicated database (Atomic),
  * but ObsessionDB, ClickHouse Cloud and Replicated databases accept it, and
- * chkit cannot see the database engine offline.
+ * the server default is unknown offline. A declared Replicated view database
+ * needs no warning.
  */
 export function collectDefinitionWarnings(definitions: SchemaDefinition[]): ValidationIssue[] {
   const issues: ValidationIssue[] = []
@@ -880,6 +881,8 @@ function warnReplaceRefreshOfReplicatedTarget(
       other.kind === 'table' && other.database === def.to.database && other.name === def.to.name
   )
   if (!target || !REPLICATED_ENGINE_PATTERN.test(target.engine)) return
+  if (definitions.some((other) => other.kind === 'database' && other.name === def.database &&
+    engineName(other.engine ?? '') === 'Replicated')) return
   pushValidationIssue(
     issues,
     def,

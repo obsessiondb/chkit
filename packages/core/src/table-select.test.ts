@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { assertInitialLoadsSafe, dictionary, planDiff, sql, table, toCreateSQL, view } from './index.js'
+import { assertInitialLoadsSafe, dictionary, materializedView, planDiff, sql, table, toCreateSQL, view } from './index.js'
 
 const base = { database: 'app', name: 'daily', engine: 'MergeTree', orderBy: ['id'] }
 const columns = [{ name: 'id', type: 'UInt64' }]
@@ -86,4 +86,26 @@ test('loads follow dictionary and Distributed sources and allow source comments'
     expect(() => planDiff(previous, [changed, lookup, distributed, copy])).toThrow()
     expect(planDiff(previous, [commented, lookup, distributed, copy]).operations.at(-1)?.type).toBe('create_table')
   }
+})
+
+test('loads reject source TTL changes, materialized target conversions and dictionary replacements', () => {
+  const source = table({ ...base, columns: [...columns, { name: 'ts', type: 'DateTime' }] })
+  const copy = table({ ...base, name: 'archive', columns, as: 'SELECT id FROM app.daily' })
+  expect(() => planDiff([source], [{ ...source, ttl: 'ts + INTERVAL 30 DAY' }, copy])).toThrow()
+  const mv = materializedView({ database: 'app', name: 'mv', as: 'SELECT * FROM app.events', to: { database: 'app', name: 'daily' } })
+  const changed = { ...source, columns: [...columns, { name: 'ts', type: 'UInt32' }] }
+  expect(() => planDiff([source, mv], [changed, mv, { ...copy, as: 'SELECT ts AS id FROM app.mv' }])).toThrow()
+  const lookup = dictionary({
+    database: 'app', name: 'lookup', attributes: source.columns, primaryKey: ['id'],
+    source: "CLICKHOUSE(DB 'app' TABLE 'daily')", layout: 'FLAT()', lifetime: '0',
+  })
+  const inferred = { ...copy, inferredColumns: columns, as: "SELECT dictGet('app.lookup', 'ts', 1) AS id" }
+  expect(() => planDiff([source, lookup], [source, { ...lookup, attributes: changed.columns }, inferred])).toThrow()
+})
+
+test('only outer load settings move past the inferred type guard', () => {
+  const as = "SELECT id FROM (SELECT 1 AS id SETTINGS max_threads = 1) SETTINGS /* outer */ max_partitions_per_insert_block = 500"
+  const def = { ...table({ ...base, columns, as }), inferredColumns: columns }
+  expect(toCreateSQL(def)).toContain('SELECT 1 AS id SETTINGS max_threads = 1)')
+  expect(toCreateSQL(def)).toEndWith("= 0\nSETTINGS /* outer */ max_partitions_per_insert_block = 500;")
 })

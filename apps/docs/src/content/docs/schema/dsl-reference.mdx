@@ -84,7 +84,13 @@ export default schema(app, archive, recent)
 
 Omit `engine` to use the target's default. An explicit engine accepts a name or a ClickHouse engine expression with arguments. A `Replicated` database coordinates metadata changes across replicas. Each table's engine controls how its rows are stored and replicated.
 
+For MySQL and PostgreSQL, use a named collection such as `PostgreSQL(my_collection)` to keep passwords out of version control. `generate` warns about inline passwords, which appear in plain text in the snapshot and generated SQL.
+
 Omit `clickhouse.cluster` when declaring a `Replicated` database. ClickHouse rejects `ON CLUSTER` for objects inside it, so `generate` rejects this combination before writing a migration. chkit creates the database only on the connected server. Create it on each remaining replica with the same Keeper path and a distinct replica identity.
+
+:::caution[Pin migration commands to one replica]
+Without `clickhouse.cluster`, migration journal rows stay local to the connected server, even in a `Replicated` database. Run `status`, `check` and `migrate` against the same replica every time. Avoid load-balanced endpoints. Another replica can report applied migrations as pending and run them again, duplicating data.
+:::
 
 On ClickHouse 26.3, a table declared with bare `ReplicatedMergeTree` can report `engine_mismatch` immediately after migration and fail `chkit check`. ClickHouse fills in the default Keeper path and replica name, and drift compares those arguments with the bare declaration. This also affects tables in `Atomic` databases.
 
@@ -222,6 +228,7 @@ and column defaults. Its setting strings are escaped SQL literals.
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `createMode` | `'ifNotExists'` or `'strict'` | [Creation mode](#creation-modes) (TypeScript only) |
 | `as` | `string` or `SQLFragment` | [Initial load from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `primaryKey` | `string[]` | Primary key columns or expressions, e.g. `['toDate(ts)', 'id']`; defaults to `orderBy` when omitted |
 | `sampleBy` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) | [MergeTree sampling key](#sampling-in-typescript) (TypeScript only) |
@@ -320,7 +327,8 @@ Later runs reuse those columns offline across renames, formatting changes and SQ
 `snapshot rebuild` uses the same pinned columns. It describes the query only if it cannot reuse a pin.
 Review the initial load with `chkit generate --dryrun --json`.
 
-Generate the load before dropping or replacing its source or dropping or modifying source columns.
+Generate the load before dropping or replacing its source, changing its TTL or dropping or modifying source columns.
+A TTL change can delete expired rows before the load reads them.
 chkit rejects these changes in the same plan. Use `generate --table app.daily` to generate the load separately.
 With `clickhouse.cluster` set, chkit rejects initial loads because every replica would run the SELECT.
 Create the table first and load it separately.
@@ -998,6 +1006,7 @@ Creates a view definition.
 |-------|------|----------|-------------|
 | `database` | `string` | yes | Database name |
 | `name` | `string` | yes | View name |
+| `createMode` | `'ifNotExists'`, `'strict'` or `'orReplace'` | no | [Creation mode](#creation-modes) (TypeScript only) |
 | `as` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) (TypeScript) | yes | SELECT query; may span lines and contain comments (see [SQL fragments](#sql-fragments)) |
 | `comment` | `string` | no | View comment |
 | `sqlSecurity` | `'DEFINER'`, `'INVOKER'`, or `'NONE'` | no | Execution privileges. See [View security](#view-security). |
@@ -1038,6 +1047,7 @@ Creates a materialized view definition. In Python the factory is `materialized_v
 |-------|------|----------|-------------|
 | `database` | `string` | yes | Database name |
 | `name` | `string` | yes | Materialized view name |
+| `createMode` | `'ifNotExists'` or `'strict'` | no | [Creation mode](#creation-modes) (TypeScript only) |
 | `to` | `{ database: string; name: string }` | yes | Target table for the view |
 | `refresh` | `MaterializedViewRefresh` | no | Refresh schedule — see [Refreshable materialized views](/schema/refreshable-views/) |
 | `as` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) (TypeScript) | yes | SELECT query; may span lines and contain comments (see [SQL fragments](#sql-fragments)) |
@@ -1177,6 +1187,7 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `createMode` | `'ifNotExists'` or `'strict'` | [Creation mode](#creation-modes) (TypeScript only) |
 | `range` | `{ min: string; max: string }` | `RANGE(MIN ... MAX ...)` — required by `RANGE_HASHED` / `COMPLEX_KEY_RANGE_HASHED` layouts. Both `min` and `max` must name declared attributes |
 | `settings` | `Record<string, string \| number>` | Raw `SETTINGS(...)` key/value pairs, e.g. `{ dictionary_use_async_executor: 1 }` |
 | `comment` | `string` | Dictionary comment |

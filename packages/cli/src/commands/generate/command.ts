@@ -9,6 +9,8 @@ import {
   ChxValidationError,
   collectDefinitionWarnings,
   configuredIndexGranularity,
+  engineName,
+  splitTopLevelComma,
   planDiff,
   type PlannedCutover,
   type SchemaDefinition,
@@ -340,6 +342,15 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   return 0
 }
 
+function hasDatabasePassword(engine: string): boolean {
+  if (!/^(Materialized)?(MySQL|PostgreSQL)$/i.test(engineName(engine))) return false
+  const open = engine.indexOf('(')
+  if (open === -1) return false
+  const args = splitTopLevelComma(engine.slice(open + 1, engine.lastIndexOf(')')))
+  return args.some((arg) => /^password\s*=/i.test(arg)) ||
+    (args.length >= 4 && !args.some((arg) => /^\w+\s*=/.test(arg)) && args[3] !== "''")
+}
+
 function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]): string[] {
   const known = new Set(previous.map((def) => def.database))
   const before = new Map(previous.filter((def) => def.kind === 'database').map((def) => [def.name, def.engine]))
@@ -349,7 +360,11 @@ function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]
     if (!after.has(name)) warnings.push(`Removed declaration for database ${name}. The database will be kept.`)
   }
   for (const [name, engine] of after) {
-    if (known.has(name) && before.get(name) !== engine) {
+    if (before.get(name) === engine) continue
+    if (engine && hasDatabasePassword(engine)) {
+      warnings.push(`Database ${name} has an inline password. The snapshot and any generated CREATE DATABASE SQL store it in plain text. Use a named collection instead.`)
+    }
+    if (known.has(name)) {
       warnings.push(`Database ${name} already exists in the snapshot. Changing its engine declaration does not change the database or earlier migrations. Check the target with chkit drift.`)
     }
   }

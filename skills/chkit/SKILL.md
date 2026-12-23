@@ -61,6 +61,8 @@ export default defineConfig(({ command }) => ({
 
 Schema files are TypeScript files that export definitions using functions from `@chkit/core`.
 
+Export `database({ name, engine })` to declare a database, including an empty one. Omit `engine` for the server default. Schema `database` fields accept the declaration or its name. Keep string names without declarations when sharing snapshots with chkit-py. For a `Replicated` database, omit `clickhouse.cluster` and pin migration commands to one replica because the journal rows are local.
+
 ### Tables
 
 ```ts
