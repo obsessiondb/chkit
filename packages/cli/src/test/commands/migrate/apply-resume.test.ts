@@ -117,11 +117,11 @@ const TABLE_SCOPE = { enabled: false } as unknown as TableScope
 const FLAGS = {} as ParsedFlags
 
 describe('applyMigration sync resume (#6)', () => {
-  test('a hidden initial-load destination blocks a retry before CREATE or journal progress', async () => {
+  test.each(['first attempt', 'retry'])('a hidden initial-load destination blocks %s before CREATE or journal progress', async (attempt) => {
     const statement = 'CREATE TABLE IF NOT EXISTS app.copy (id UInt64) ENGINE = Memory AS SELECT 1 AS id;'
     const sql = `-- operation: create_table key=table:app.copy risk=safe\n${statement}\n`
     const dir = writeMigration(sql)
-    const { store, writes, appended } = createFakeStore(inProgressState(checksumSQL(sql), [
+    const { store, writes, appended } = createFakeStore(attempt === 'first attempt' ? null : inProgressState(checksumSQL(sql), [
       operation(0, 'failed', { type: 'create_table', key: 'table:app.copy' }),
     ]))
     const { db, commandCalls } = recordingDb()
