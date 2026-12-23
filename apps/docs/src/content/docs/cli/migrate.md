@@ -47,7 +47,7 @@ Manual SQL can change ClickHouse without updating the snapshot that `chkit gener
 
 The check looks for common `CREATE`, `DROP`, `RENAME` and structural `ALTER` statements in selected files, including [`generate --empty`](/cli/generate/#empty-mode) migrations. For example, `ADD COLUMN`, `MODIFY TTL`, `MODIFY SAMPLE BY` and `REMOVE SAMPLE BY` trigger warnings. Inserts, backfills and materializing an existing index, projection or TTL do not. Each statement gets at most one warning, for the first recognized change.
 
-The schema DSL and snapshot do not store `SAMPLE BY`, so `chkit drift` cannot detect a missing or changed sampling key. If chkit recreates a table that needs sampling, reapply the key in a new manual migration after the recreation, for example `ALTER TABLE analytics.events MODIFY SAMPLE BY id` when `id` is the intended key.
+For existing TypeScript projects, run `chkit drift` before recreating a table. An older snapshot can omit a live sampling key. Review a separate `chkit pull` and copy the intended [`sampleBy`](/schema/dsl-reference/#sampling-in-typescript) into the schema. Check `chkit generate --dryrun`, then generate and apply the migration to track the key. Offline generation leaves an undeclared key alone on an unchanged table, but a replacement table only includes declared keys.
 
 The scan ignores user-defined functions, `CREATE DATABASE` and `ALTER DATABASE`. It warns on `DROP DATABASE` and `RENAME DATABASE` because they can remove or move tracked tables.
 

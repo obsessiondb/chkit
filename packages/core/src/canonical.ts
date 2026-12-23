@@ -17,6 +17,7 @@ import { canonicalizeColumnDefault } from './column-default.js'
 import { canonicalizeProjection } from './projection.js'
 import { withDefaultIndexGranularity, withoutAutoMinmaxIndexes } from './table-settings.js'
 import { canonicalizeTextIndex } from './text-index.js'
+import { stripWrappingParens } from './sql-scan.js'
 import { normalizeEngine, normalizeSQLFragment } from './sql-normalizer.js'
 import { canonicalizeVectorIndex } from './vector-index.js'
 import { compareCodePoints } from './order.js'
@@ -83,6 +84,13 @@ function normalizeOptionalClause(value: string | undefined): string | undefined 
   return normalizeSQLFragment(value) || undefined
 }
 
+export function normalizeSamplingExpression(value: string, columns: ReadonlySet<string>): string {
+  if (columns.has(value.trim())) return value.trim()
+  let sql = normalizeSQLFragment(value, { escapeQuotedWhitespace: true })
+  for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) sql = inner
+  return sql
+}
+
 function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): TableDefinition {
   const declaredSettings = withDefaultIndexGranularity(def.engine, def.settings, options.indexGranularity)
   const settings = declaredSettings
@@ -101,12 +109,13 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     : undefined
 
   // An inferred name may itself contain a comma. Split key lists only once the columns are known.
+  const pending = def.inferredColumns && !def.columns.length
   const columnNames = new Set(def.columns.map((column) => column.name.trim()))
-  const orderBy = def.inferColumns ? def.orderBy : normalizeKeyColumns(def.orderBy, columnNames)
+  const orderBy = pending ? def.orderBy : normalizeKeyColumns(def.orderBy, columnNames)
   // ClickHouse derives the primary key from ORDER BY when PRIMARY KEY is
   // omitted. Mirror that so a table with `orderBy` but no `primaryKey` is
   // valid instead of crashing on `undefined.flatMap`.
-  const primaryKey = def.inferColumns ? def.primaryKey : normalizeKeyColumns(def.primaryKey, columnNames)
+  const primaryKey = pending ? def.primaryKey : normalizeKeyColumns(def.primaryKey, columnNames)
 
   return {
     ...def,
@@ -122,7 +131,8 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     columns: def.columns.map(canonicalizeColumn),
     primaryKey: primaryKey.length > 0 ? primaryKey : orderBy,
     orderBy,
-    uniqueKey: def.uniqueKey && !def.inferColumns ? normalizeKeyColumns(def.uniqueKey, columnNames) : def.uniqueKey,
+    uniqueKey: def.uniqueKey && !pending ? normalizeKeyColumns(def.uniqueKey, columnNames) : def.uniqueKey,
+    sampleBy: pending || def.sampleBy === undefined ? def.sampleBy : normalizeSamplingExpression(def.sampleBy, columnNames),
     partitionBy: normalizeOptionalClause(def.partitionBy),
     ttl: normalizeOptionalClause(def.ttl),
     settings,

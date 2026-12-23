@@ -20,6 +20,15 @@ sql`${query`SELECT 1`}`
 // @ts-expect-error query still accepts only its own interpolation types
 query`SELECT ${filter}`
 
+const key = sql`cityHash64(${sql.id('id')})`
+const events = { ...ref, engine: 'MergeTree', columns: [{ name: 'id', type: 'UInt64' }], orderBy: [key.sql] }
+export const sample: string | undefined = table({ ...events, sampleBy: key }).sampleBy
+table({ ...events, sampleBy: key.sql })
+// @ts-expect-error a runnable query is not a sampling expression
+table({ ...events, sampleBy: query`SELECT 1` })
+// @ts-expect-error only sql fragments carry the brand
+table({ ...events, sampleBy: { sql: 'id' } })
+
 const destination = { ...ref, engine: 'MergeTree', orderBy: [] }
 table({ ...destination, as: body, columns: 'infer' })
 table({ ...destination, as: 'SELECT 1 AS id', columns: [{ name: 'id', type: 'UInt8' }] })

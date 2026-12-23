@@ -156,11 +156,12 @@ export function table(input: KafkaTableInput | KeylessTableInput | TableInput | 
   const definition: TableDefinition = {
     ...input,
     as: as === undefined ? undefined : initialSelect(schemaSQL(as)),
-    ...(columns === 'infer' ? { inferColumns: true } : {}),
+    ...(columns === 'infer' ? { inferredColumns: true } : {}),
     columns: declared.map((column) => ({
       ...column,
       type: typeof column.type === 'string' ? column.type : clickhouseType(column.type),
     })),
+    sampleBy: input.sampleBy === undefined ? undefined : schemaSQL(input.sampleBy),
     primaryKey: input.primaryKey ?? input.orderBy ?? [],
     orderBy: input.orderBy ?? [],
     kind: 'table',

@@ -1,4 +1,6 @@
 import { type CanonicalizeOptions, canonicalizeDefinitions, definitionKey } from './canonical.js'
+import { stringLiteral } from './sql-literal.js'
+import { STRICT_READ_SETTINGS } from './read-settings.js'
 import { viewSecurityChanged } from './view-security.js'
 import { compareCodePoints } from './order.js'
 import { diffByName, diffClauses, diffSettings } from './diff-primitives.js'
@@ -31,6 +33,7 @@ import {
   renderAlterModifyComment,
   renderAlterModifyRefresh,
   renderAlterModifySetting,
+  renderAlterModifySampleBy,
   renderAlterModifyTTL,
   renderAlterRemoveCodec,
   renderAlterRemoveColumnComment,
@@ -114,7 +117,10 @@ function pushCreateOperation(
       key: definitionKey(def),
       risk,
       sql: toCreateSQL(def),
-      ...(def.as ? { warning: `${def.database}.${def.name} loads rows once with CREATE TABLE AS SELECT.` } : {}),
+      ...(def.as ? {
+        warning: `${def.database}.${def.name} loads rows once with CREATE TABLE AS SELECT.`,
+        beforeRetry: initialLoadGuard(def),
+      } : {}),
     })
     return
   }
@@ -155,6 +161,23 @@ function pushCreateDatabaseOperation(
     risk,
     sql: `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(database)};`,
   })
+}
+
+function droppedLoadSource(key: string, sources: DependencyGraph | undefined, dropped: Set<string>): string | undefined {
+  const reads = new Set(sources?.get(key))
+  for (const source of reads) {
+    if (dropped.has(source)) return source
+    if (source.startsWith('view:')) {
+      for (const next of sources?.get(source) ?? []) reads.add(next)
+    }
+  }
+  return undefined
+}
+
+function initialLoadGuard(def: TableDefinition): string {
+  const target = renderQualifiedName(def.database, def.name)
+  const message = `${target} exists after an earlier load attempt. Inspect its rows and preserve the table under another name before retrying the initial SELECT.`
+  return `SELECT throwIf(count() > 0, ${stringLiteral(message)}) FROM system.tables WHERE database = ${stringLiteral(def.database)} AND name = ${stringLiteral(def.name)} SETTINGS ${STRICT_READ_SETTINGS}`
 }
 
 function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition): boolean {
@@ -635,6 +658,16 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     })
   }
 
+  const samplingKey = (def: TableDefinition) => def.sampleBy && keyFingerprint(def, [def.sampleBy])
+  if (samplingKey(oldDef) !== samplingKey(newDef)) {
+    ops.push({
+      type: 'alter_table_modify_sample_by',
+      key: `table:${newDef.database}.${newDef.name}:sample_by`,
+      risk: 'caution',
+      sql: renderAlterModifySampleBy(newDef),
+    })
+  }
+
   if ((oldDef.ttl ?? '') !== (newDef.ttl ?? '')) {
     ops.push( {
       type: 'alter_table_modify_ttl',
@@ -661,7 +694,7 @@ function constraintWarning(def: TableDefinition, constraint: TableConstraintDefi
 export function planDiff(
   oldDefinitions: SchemaDefinition[],
   newDefinitions: SchemaDefinition[],
-  options: CanonicalizeOptions = {}
+  options: CanonicalizeOptions & { cluster?: string } = {}
 ): MigrationPlan {
   for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
@@ -720,10 +753,26 @@ export function planDiff(
     }
   }
 
+  const dropped = new Set(operations.filter((op) => op.type.startsWith('drop_')).map((op) => op.key))
+  const sources = dropped.size && newCanonical.some((def) => def.kind === 'table' && def.as && !oldMap.has(definitionKey(def)))
+    ? buildDependencyGraph([...oldCanonical, ...newCanonical])
+    : undefined
   for (const newDef of newCanonical) {
     const key = definitionKey(newDef)
     const oldDef = oldMap.get(key)
     if (oldDef && oldDef.kind === newDef.kind) continue
+    if (newDef.kind === 'table' && newDef.as) {
+      const target = renderQualifiedName(newDef.database, newDef.name)
+      const source = droppedLoadSource(key, sources, dropped)
+      if (options.cluster || source) {
+        throw new ChxValidationError([{
+          code: 'invalid_table_select', kind: 'table', database: newDef.database, name: newDef.name,
+          message: source
+            ? `${target} reads ${source}, which this migration drops. Generate the load and the drop in separate migrations.`
+            : `${target} cannot load with CREATE TABLE AS SELECT ON CLUSTER because each replica would insert rows. Create the table and load the data separately.`,
+        }])
+      }
+    }
 
     databasesToCreate.add(newDef.database)
     pushCreateOperation(operations, newDef, 'safe')

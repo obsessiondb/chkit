@@ -13,6 +13,7 @@ export interface LoadSchemaDefinitionsWithHooksInput {
   flags: ParsedFlags
   jsonMode: boolean
   tableSelector?: string
+  pinned?: SchemaDefinition[]
 }
 
 /**
@@ -34,11 +35,19 @@ export async function loadSchemaDefinitionsWithHooks(
     flags: input.flags,
   })
 
-  const definitions = await loadSchemaDefinitions(input.config.schema, {
+  const loaded = await loadSchemaDefinitions(input.config.schema, {
     indexGranularity: configuredIndexGranularity(input.config),
+    pinned: input.pinned,
+  })
+  const scope = resolveTableScope(input.tableSelector, tableKeysFromDefinitions(loaded))
+  const definitions = loaded.flatMap((def): SchemaDefinition[] => {
+    if (!scope.enabled || def.kind !== 'table' || !def.inferredColumns
+      || scope.matchedTables.includes(`${def.database}.${def.name}`)) return [def]
+    const previous = input.pinned?.find((entry) => entry.kind === 'table' && entry.database === def.database && entry.name === def.name)
+    return previous ? [structuredClone(previous)] : []
   })
   for (const def of definitions) {
-    if (def.kind !== 'table' || !def.inferColumns) continue
+    if (def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0) continue
     const name = `${def.database}.${def.name}`
     if (!def.as) throw new Error(`${name}: columns: 'infer' requires an as query`)
     const advice = 'Use explicit columns to generate offline or with a new source table.'
@@ -49,7 +58,6 @@ export async function loadSchemaDefinitionsWithHooks(
       const rows = await deps.pluginContext.executor.query<{ name: string; type: string }>(`DESCRIBE ${def.as}`)
       if (!rows.length) throw new Error('DESCRIBE returned no columns')
       def.columns = rows.map(({ name, type }) => ({ name, type }))
-      delete def.inferColumns
     } catch (error) {
       throw new Error(`${name}: cannot infer columns with DESCRIBE. ${advice} ${error instanceof Error ? error.message : error}`, { cause: error })
     }
@@ -57,7 +65,7 @@ export async function loadSchemaDefinitionsWithHooks(
   return deps.pluginRuntime.runOnSchemaLoaded({
     command: input.command,
     config: input.config,
-    tableScope: resolveTableScope(input.tableSelector, tableKeysFromDefinitions(definitions)),
+    tableScope: scope,
     flags: input.flags,
     jsonMode: input.jsonMode,
     definitions,
@@ -66,7 +74,7 @@ export async function loadSchemaDefinitionsWithHooks(
 
 export async function loadSchemaDefinitions(
   schemaGlobs: string | string[],
-  options: CanonicalizeOptions = {},
+  options: CanonicalizeOptions & { pinned?: SchemaDefinition[] } = {},
 ): Promise<SchemaDefinition[]> {
   const globs = Array.isArray(schemaGlobs) ? schemaGlobs : [schemaGlobs]
   debug('schema', `loading definitions from globs: [${globs.join(', ')}] (cwd: ${process.cwd()})`)

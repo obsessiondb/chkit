@@ -116,8 +116,10 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   // What a MergeTree table that does not declare index_granularity gets.
   const indexGranularity = configuredIndexGranularity(config)
 
+  const { migrationsDir, metaDir } = dirs
+  const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
   const schemaDefinitions = await loadSchemaDefinitionsWithHooks(
-    { command: 'generate', config, configPath, flags, jsonMode, tableSelector },
+    { command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned: snapshotDefinitions },
     { pluginRuntime, pluginContext: ctx.pluginContext },
   )
 
@@ -132,8 +134,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   const columnMappings = mergeColumnMappings(schemaMappings.columnMappings, cliColumnMappings)
   const dictionaryMappings = mergeDictionaryMappings(schemaMappings.dictionaryMappings, cliDictionaryMappings)
 
-  const { migrationsDir, metaDir } = dirs
-  const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
   try {
     for (const def of snapshotDefinitions) assertSnapshotSettingKeys(def, join(metaDir, 'snapshot.json'))
   } catch (error) {
@@ -197,7 +197,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   let plan: ReturnType<typeof planDiff>
   try {
-    plan = planDiff(remappedPreviousDefinitions, definitions, { indexGranularity })
+    plan = planDiff(remappedPreviousDefinitions, definitions, { indexGranularity, cluster: config.clickhouse?.cluster })
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
@@ -315,6 +315,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
       configPath,
       jsonMode: false,
       tableScope: resolvedScope,
+      generatedDefinitions: schemaDefinitions,
       args: [],
       flags: {},
       print() {},

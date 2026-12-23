@@ -13,6 +13,7 @@ export interface SchemaLoaderOptions extends CanonicalizeOptions {
   cwd?: string
   /** Read inferred table columns from the last generated snapshot. */
   metaDir?: string
+  pinned?: SchemaDefinition[]
 }
 
 /** Where Bun's parser reports an error (`BuildMessage.position`). */
@@ -38,22 +39,25 @@ export async function loadSchemaDefinitions(
     modules.flatMap((mod) => collectDefinitionsFromModule(mod, canonical)),
     canonical
   )
-  if (options.metaDir && definitions.some((def) => def.kind === 'table' && def.inferColumns)) {
-    const path = resolve(options.cwd ?? process.cwd(), options.metaDir, 'snapshot.json')
-    const snapshot: Snapshot = JSON.parse(await readFile(path, 'utf8'))
-    const tables = new Map(snapshot.definitions.filter((def) => def.kind === 'table')
-      .map((def) => [definitionKey(def), def]))
-    for (const def of definitions) {
-      if (def.kind !== 'table' || !def.inferColumns) continue
-      const pinned = tables.get(definitionKey(def))
-      if (!pinned || pinned.as !== def.as) {
-        throw new Error(`Run chkit generate to infer columns for ${def.database}.${def.name}.`)
-      }
-      def.columns = pinned.columns
-      delete def.inferColumns
-    }
+  if (!definitions.some((def) => def.kind === 'table' && def.inferredColumns)) return definitions
+  const previous = options.pinned ?? (options.metaDir ? await readPinnedDefinitions(options) : [])
+  const tables = new Map(previous.filter((def) => def.kind === 'table').map((def) => [definitionKey(def), def]))
+  for (const def of definitions) {
+    if (def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0) continue
+    const pinned = tables.get(definitionKey(def))
+    if (!pinned?.inferredColumns || pinned.as !== def.as) continue
+    def.columns = structuredClone(pinned.columns)
   }
   return definitions
+}
+
+async function readPinnedDefinitions(options: SchemaLoaderOptions): Promise<SchemaDefinition[]> {
+  const path = resolve(options.cwd ?? process.cwd(), options.metaDir ?? '', 'snapshot.json')
+  const raw = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  return raw === undefined ? [] : (JSON.parse(raw) as Snapshot).definitions
 }
 
 /** Load configured entry/schema modules so plugins can inspect their exported definitions. */

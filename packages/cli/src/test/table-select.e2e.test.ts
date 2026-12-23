@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import {
   createJournalTableName, createLiveExecutor, createPrefix, dropDatabase,
   formatTestDiagnostic, getLiveEnv, waitForTable, waitForColumn,
@@ -55,6 +55,9 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
   try {
     await configure(false)
     await write(true, original)
+    const codegen = run('codegen')
+    expect(codegen.exitCode).toBe(1)
+    expect(codegen.stdout + codegen.stderr).toContain('Run chkit generate to infer columns')
     const offline = run('generate')
     expect(offline.exitCode).toBe(1)
     expect(offline.stdout + offline.stderr).toContain('requires a ClickHouse connection')
@@ -87,10 +90,15 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     const pinned = JSON.parse(await readFile(snapshotFile, 'utf8')).definitions[0]
     expect(pinned.as).toBe(edited)
     expect(pinned.columns).toMatchObject([{ name: 'id', type: 'UInt64' }])
-    expect(pinned.inferColumns).toBeUndefined()
+    expect(pinned.inferredColumns).toBe(true)
+    await configure(false)
     expect(ok('generate')).toMatchObject({ operationCount: 0, warnings: [] })
+    await configure(true)
     const saved = await readFile(snapshotFile, 'utf8')
     await write(true, `SELECT id FROM ${database}.missing`)
+    const check = run('check')
+    expect(check.stdout).toContain('codegen_unresolved_columns')
+    expect(JSON.parse(check.stdout).drifted).toBe(false)
     expect(run('generate').exitCode).toBe(1)
     expect(await readFile(snapshotFile, 'utf8')).toBe(saved)
     await write(true, edited)
@@ -110,6 +118,9 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(ok('drift').drifted).toBe(true)
     const initial = `SELECT id, toString(id) AS label FROM ${database}.z_source`
     await write(true, initial, 'b_new')
+    await appendFile(schema, `
+      export const later = table({ ...fields, name: 'later', columns: 'infer', as: 'SELECT id FROM ${database}.missing' })
+    `)
     const inferred = ok('generate', '--table', 'b_new')
     expect(await readFile(inferred.migrationFile, 'utf8')).toContain('`label` String')
     expect(await readFile(join(cwd, 'types.ts'), 'utf8')).toContain('label')
@@ -119,10 +130,31 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       { label: '0' }, { label: '1' }, { label: '2' },
     ])
     await write(false, `SELECT id FROM ${database}.missing`, 'failed_load')
-    ok('generate', '--table', 'failed_load')
+    const load = ok('generate', '--table', 'failed_load')
     const failed = run('migrate', '--apply')
     expect(failed.exitCode).toBe(1)
     expect(failed.stdout + failed.stderr).toContain('missing')
+    const destination = `${database}.failed_load`
+    // 26.3 leaves the destination after this failure. Other versions can remove it.
+    await executor.command(`CREATE TABLE IF NOT EXISTS ${destination} (id UInt64) ENGINE = MergeTree ORDER BY id`)
+    await waitForTable(executor, database, 'failed_load')
+    await executor.command(`INSERT INTO ${destination} VALUES (99)`)
+    await executor.command(`CREATE TABLE ${database}.missing (id UInt64) ENGINE = MergeTree ORDER BY id`)
+    await waitForTable(executor, database, 'missing')
+    await executor.command(`INSERT INTO ${database}.missing VALUES (7), (8)`)
+    const retry = ['--retry', basename(load.migrationFile)]
+    for (const args of [[], retry]) {
+      const blocked = run('migrate', '--apply', ...args)
+      expect(blocked.exitCode, formatTestDiagnostic('blocked retry', blocked)).toBe(1)
+      expect(blocked.stdout + blocked.stderr).toContain('preserve the table')
+    }
+    await executor.command(`RENAME TABLE ${destination} TO ${database}.preserved`)
+    await waitForTable(executor, database, 'preserved')
+    ok('migrate', '--apply', ...retry)
+    ok('migrate', '--apply')
+    const ids = (name: string) => executor.query(`SELECT toUInt32(id) AS value FROM ${name} ORDER BY id`)
+    expect(await ids(destination)).toEqual([{ value: 7 }, { value: 8 }])
+    expect(await ids(`${database}.preserved`)).toEqual([{ value: 99 }])
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
   } finally {
     await dropDatabase(executor, database)

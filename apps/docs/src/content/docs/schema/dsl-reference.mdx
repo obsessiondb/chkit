@@ -23,7 +23,7 @@ Schema files export definitions using functions from `@chkit/core` (TypeScript) 
 </Tabs>
 
 :::note[Python calling conventions]
-The Python DSL accepts both the TypeScript camelCase names and snake_case equivalents everywhere — `primary_key` or `primaryKey`, `renamed_from` or `renamedFrom`, `maxRows` or `max_rows` — so examples port with their keys unchanged. Because `as` is a Python keyword, `view()` and `materialized_view()` take the SELECT body as `as_`. Columns, indexes, projections, and attributes accept plain dicts (validated on entry) or model instances (`ColumnDefinition`, `SkipIndexSet`, ...). Field tables on this page use the camelCase names.
+The Python DSL accepts both the TypeScript camelCase names and snake_case equivalents for shared fields — `primary_key` or `primaryKey`, `renamed_from` or `renamedFrom`, `maxRows` or `max_rows` — so examples port with their keys unchanged. Because `as` is a Python keyword, `view()` and `materialized_view()` take the SELECT body as `as_`. Columns, indexes, projections, and attributes accept plain dicts (validated on entry) or model instances (`ColumnDefinition`, `SkipIndexSet`, ...). Field tables on this page use the camelCase names.
 :::
 
 ## `schema()`
@@ -179,6 +179,7 @@ and column defaults. Its setting strings are escaped SQL literals.
 |-------|------|-------------|
 | `as` | `string` or `SQLFragment` | [Initial load from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `primaryKey` | `string[]` | Primary key columns or expressions, e.g. `['toDate(ts)', 'id']`; defaults to `orderBy` when omitted |
+| `sampleBy` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) | [MergeTree sampling key](#sampling-in-typescript) (TypeScript only) |
 | `partitionBy` | `string` | Partition expression, e.g. `'toYYYYMM(created_at)'` |
 | `uniqueKey` | `string[]` | Unique key columns |
 | `ttl` | `string` | TTL expression, e.g. `'created_at + INTERVAL 90 DAY'` |
@@ -210,6 +211,28 @@ Write expressions in ClickHouse's **canonical form**, because ClickHouse rewrite
 Plain function chains like `toStartOfHour(ts)`, `toDate(ts)`, and arithmetic (`a + 1`, `h % 8`) round-trip unchanged.
 :::
 
+### Sampling in TypeScript
+
+Set `sampleBy` to one unsigned integer expression in the primary key. If the table omits `primaryKey`, the expression must appear in `orderBy`. chkit checks membership and direct column types (UInt8 through UInt64). ClickHouse checks the result type of SQL expressions.
+
+```ts
+import { sql, table } from '@chkit/core'
+
+const key = sql`cityHash64(${sql.id('id')})`
+export const events = table({
+  database: 'analytics',
+  name: 'events',
+  engine: 'MergeTree',
+  columns: [{ name: 'id', type: 'UInt64' }],
+  orderBy: [key.sql, 'id'],
+  sampleBy: key,
+})
+```
+
+`SELECT count() FROM analytics.events SAMPLE 0.5` selects roughly half the rows when the key spans its unsigned range evenly. A sequential ID can put every row in the same half. Use `sampleBy: 'id'` for an already evenly distributed ID.
+
+Adding or changing `sampleBy` generates `MODIFY SAMPLE BY`. Removing a tracked key generates `REMOVE SAMPLE BY`. Neither operation changes the primary key. Changing `primaryKey` or `orderBy` separately can recreate the table.
+
 ### Initial load from a SELECT
 
 In TypeScript, set `as` to a SQL string or an `sql` fragment to load rows when the migration creates the table.
@@ -232,17 +255,25 @@ export const daily = table({
 })
 ```
 
-To infer columns, replace the array with `columns: 'infer'`. Both `generate` (including `--dryrun`) and
-`snapshot rebuild` then run `DESCRIBE SELECT` against the configured ClickHouse connection.
+To infer columns, replace the array with `columns: 'infer'`. For new or edited queries, `generate`
+(including `--dryrun`) runs `DESCRIBE SELECT` against the configured ClickHouse connection.
 The source must already exist. Generation records concrete names and types in the snapshot and CREATE statement.
+Later runs reuse those columns offline while the query stays unchanged. `snapshot rebuild` describes the query again.
 Review the initial load with `chkit generate --dryrun --json`.
+
+Generate the load before any migration that drops or replaces its source. chkit rejects a combined plan.
+With `clickhouse.cluster` set, chkit rejects initial loads because every replica would run the SELECT.
+Create the table first and load it separately.
 
 A later query edit warns once when generated and updates the snapshot. A dry run leaves that warning pending.
 Column changes still go through normal migration planning. Replaying migrations on a fresh database
 runs the original query against the data available at that point. Use a separate backfill to change existing rows.
 
-If the SELECT fails during migration, inspect the destination before retrying. ClickHouse 26.3 can leave
-a table behind, and `CREATE TABLE IF NOT EXISTS` skips the load if the table already exists.
+A failed or interrupted load can leave a table with missing or partial data. If the destination still
+exists, both automatic resume and `migrate --apply --retry <migration>` stop before running the CREATE
+again. Inspect the rows, fix the source, and preserve the destination under a different name with
+`RENAME TABLE` before running `migrate --apply` again. The first attempt keeps the usual
+`IF NOT EXISTS` behavior and skips a destination that already exists.
 
 ### Distributed tables
 
@@ -1162,7 +1193,7 @@ Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with
 
 ### Interpolating schema SQL in TypeScript
 
-Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `as` in `view()` or `materializedView()`. Both also accept plain SQL strings and return definitions with a string `as`.
+Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` in `table()` or to `as` in `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
 
 ```ts
 import { sql, view } from '@chkit/core'
@@ -1408,7 +1439,7 @@ When a property changes, chkit determines whether the table can be altered in pl
 
 **Structural** (drop + recreate): `engine`, `primaryKey`, `orderBy`, `partitionBy`, `uniqueKey`, and the settings ClickHouse refuses to change on an existing table: `index_granularity`, `index_granularity_bytes`, `enable_mixed_granularity_parts`, `table_disk`, the `add_minmax_index_for_*` settings, and on ObsessionDB also `allow_tuple_element_aggregation` and `share_nested_offsets`
 
-**Alterable** (ALTER in place): columns, indexes, projections, constraints, other settings, TTL, comment
+**Alterable** (ALTER in place): columns, indexes, projections, constraints, other settings, TTL, `sampleBy` (TypeScript), comment
 
 A MergeTree table that does not declare `index_granularity` is treated as having the server's default, the value ClickHouse stores for it: 8192, or [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) when the server uses another. `CREATE TABLE` writes `SETTINGS index_granularity = 8192`, and a schema with or without it plans nothing. Setting values compare by value: `8192` and `"8192"`, `2.0` and `2.`, `1e6` and `1000000` are the same, and `true` and `false` equal `1` and `0`. Numbers compare exactly, so two large integers that differ only past the 15th digit are different values.
 

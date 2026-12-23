@@ -116,6 +116,9 @@ function renderTableDefinition(definition: TableDefinition, variableName: string
   if (definition.partitionBy) {
     lines.push(`  partitionBy: ${renderString(definition.partitionBy)},`)
   }
+  if (definition.sampleBy) {
+    lines.push(`  sampleBy: ${renderString(definition.sampleBy)},`)
+  }
   if (definition.ttl) {
     lines.push(`  ttl: ${renderString(definition.ttl)},`)
   }

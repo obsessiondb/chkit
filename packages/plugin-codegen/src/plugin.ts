@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
-import { createPluginRunner, withFactoryDefaults } from '@chkit/core'
+import { createPluginRunner, type SchemaDefinition, withFactoryDefaults } from '@chkit/core'
 import { loadSchemaDefinitions } from '@chkit/core/schema-loader'
 
 import type {
@@ -18,6 +18,11 @@ import { CODEGEN_FLAGS, CODEGEN_FLAG_MAP, CodegenSchema } from './options.js'
 import { generateTypeArtifacts } from './generators/type-artifacts.js'
 import { generateIngestArtifacts } from './generators/ingest-artifacts.js'
 import { generateMigrationArtifacts } from './generators/migration-artifacts.js'
+
+function unresolvedColumns(definitions: SchemaDefinition[]): string | undefined {
+  const missing = definitions.find((def) => def.kind === 'table' && def.inferredColumns && !def.columns.length)
+  return missing ? `Run chkit generate to infer columns for ${missing.database}.${missing.name}.` : undefined
+}
 
 async function writeAtomic(targetPath: string, content: string): Promise<void> {
   await mkdir(dirname(targetPath), { recursive: true })
@@ -128,11 +133,13 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
         run: runCommand({
           command: 'codegen',
           label: 'Codegen',
-          fn: async ({ flags, jsonMode, print, options: effectiveOptions, config, configPath }) => {
+          fn: async ({ flags, jsonMode, print, options: effectiveOptions, config, configPath, generatedDefinitions }) => {
             const checkMode = flags['--check'] === true
             const configDir = resolve(configPath, '..')
             const outFile = resolve(configDir, effectiveOptions.outFile)
-            const definitions = await loadSchemaDefinitions(config.schema, { cwd: configDir, metaDir: config.metaDir })
+            const definitions = generatedDefinitions ?? await loadSchemaDefinitions(config.schema, { cwd: configDir, metaDir: config.metaDir })
+            const missing = unresolvedColumns(definitions)
+            if (missing) throw new Error(missing)
             const generated = generateTypeArtifacts({
               definitions,
               options: effectiveOptions,
@@ -253,6 +260,12 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
         const configDir = resolve(configPath, '..')
         const outFile = resolve(configDir, effectiveOptions.outFile)
         const definitions = await loadSchemaDefinitions(appConfig.schema, { cwd: configDir, metaDir: appConfig.metaDir })
+        const missing = unresolvedColumns(definitions)
+        if (missing) {
+          return { plugin: 'codegen', evaluated: true, ok: false, findings: [
+            { code: 'codegen_unresolved_columns', message: missing, severity: 'error' },
+          ] }
+        }
         const generated = generateTypeArtifacts({
           definitions,
           options: effectiveOptions,
