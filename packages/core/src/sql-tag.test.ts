@@ -40,6 +40,14 @@ test('rejects non-literals and invalid identifiers at runtime', () => {
   }
 })
 
+test('reports the one-based interpolation position without printing the SQL or values', () => {
+  expect(() => sql`SELECT ${1} -${-1}`).toThrow('sql interpolation 2')
+  expect(() => sql`SELECT ${'secret'}, 'prefix ${'private'}'`).toThrow(
+    /^sql interpolation 2 is inside a quote, comment or token$/
+  )
+  expect(() => sql`SELECT ${true}, ${null}, ${NaN}`).toThrow('sql interpolation 3')
+})
+
 test('rejects interpolation in quotes, heredocs, nested comments and across token boundaries', () => {
   const x = "x'; --"
   for (const build of [

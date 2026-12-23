@@ -52,7 +52,7 @@ test('pull then generate plans nothing on a database chkit migrated', async () =
   )
   await writeFile(
     schemaPath,
-    `import { schema, table, view, materializedView, dictionary } from '${CORE_ENTRY}'
+    `import { schema, sql, table, view, materializedView, dictionary } from '${CORE_ENTRY}'
 
 const db = '${database}'
 const dict = (name: string, lifetime: string) => dictionary({
@@ -122,7 +122,7 @@ export default schema(
       { name: 'a, b', type: 'String' }, { name: 'a b', type: 'String' }, { name: 'ab', type: 'String' },
     ],
   }),
-  view({ database: db, name: 'recent', as: 'SELECT id, n FROM ${database}.events' }),
+  view({ database: db, name: 'recent', as: sql\`SELECT id, n, \${'a  b'} AS label FROM ${database}.events\` }),
   materializedView({
     database: db, name: 'daily_mv', to: { database: db, name: 'daily' },
     as: 'SELECT toDate(received_at) AS day, count() AS c FROM ${database}.events GROUP BY day',

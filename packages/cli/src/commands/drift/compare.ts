@@ -471,7 +471,7 @@ function normalizeProjectionShape(
 // unquoted, `user--id` would read as `user` followed by a comment.
 function normalizeClause(value: string | undefined, canonicalizer?: SqlCanonicalizer): string {
   if (!value) return ''
-  const sql = normalizeSQLFragment(value)
+  const sql = normalizeSQLFragment(value, { escapeQuotedWhitespace: true })
   const canonical = canonicalizer
     ? clauseElements(sql)
         .map((element) => canonicalizeExpression(element, canonicalizer))
@@ -630,7 +630,7 @@ export function collectTableSqlFragments(
     if (ttl) expressions.push(normalizeSQLFragment(ttl))
   }
   for (const clause of Object.values(tableClauses(expected, actual)).flat()) {
-    if (clause) expressions.push(...clauseElements(normalizeSQLFragment(clause)))
+    if (clause) expressions.push(...clauseElements(normalizeSQLFragment(clause, { escapeQuotedWhitespace: true })))
   }
   for (const projection of [...(expected.projections ?? []), ...actual.projections]) {
     if (!isIndexProjection(projection)) queries.push(normalizeSQLFragment(projection.query))
