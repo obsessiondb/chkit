@@ -123,6 +123,12 @@ export function computeDrifted(input: {
   )
 }
 
+// A declaration manages the database itself, not objects mirrored from another catalog.
+const MIRRORED_DATABASE_ENGINES = new Set([
+  'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
+  'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+])
+
 export async function buildDriftPayload(
   config: ChxConfig,
   metaDir: string,
@@ -148,9 +154,8 @@ export async function buildDriftPayload(
   let actualObjects: SchemaObjectRef[]
   try {
     liveDatabases = await listDatabaseEngines(db, declarations.map((def) => def.name))
-    // Declaring a connector does not put the remote server's tables under management.
     for (const [name, engine] of liveDatabases) {
-      if (!/^(Materialized)?(MySQL|PostgreSQL)$/.test(engine)) expectedDatabases.add(name)
+      if (!MIRRORED_DATABASE_ENGINES.has(engine)) expectedDatabases.add(name)
     }
     actualObjects = expectedDatabases.size ? await db.listSchemaObjects([...expectedDatabases]) : []
   } catch (error) {

@@ -61,7 +61,7 @@ export default schema(app, archive, recent)
 
 Omit `engine` to use the target's default. An explicit engine accepts a name or a ClickHouse engine expression with arguments. A `Replicated` database coordinates metadata changes across replicas. Each table's engine controls how its rows are stored and replicated.
 
-For MySQL, PostgreSQL and S3, use a named collection such as `PostgreSQL(my_collection)` to keep passwords and secret access keys out of version control. `generate` warns about inline credentials, which appear in plain text in the snapshot and generated SQL.
+For MySQL, PostgreSQL, S3, `Remote` and `RemoteSecure`, `generate` warns about inline credentials. Passwords and secret access keys appear in plain text in the snapshot and generated SQL. Use a named collection such as `PostgreSQL(my_collection)` where supported.
 
 Omit `clickhouse.cluster` when declaring a `Replicated` database. ClickHouse rejects `ON CLUSTER` for objects inside it, so `generate` rejects this combination before writing a migration. chkit creates the database only on the connected server. Create it on each remaining replica with the same Keeper path and a distinct replica identity.
 
