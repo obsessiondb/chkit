@@ -294,6 +294,9 @@ export async function applyAsyncStatement(input: AsyncApplyInput): Promise<Async
     await assertInitialLoadTargetAbsent(sql, (query) => db.query(query, STRICT_CONTROL_SETTINGS))
   }
 
+  // Refuse collisions before preparing an attempt. Recheck after the journal writes.
+  await assertViewReplacementSafe(db, sql)
+
   // The attempt's start on the server clock, which also stamps query_log,
   // read before the attempt is journaled and submitted.
   const startedAt = isoWithoutZone(new Date(serverNowMs))

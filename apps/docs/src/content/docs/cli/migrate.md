@@ -43,6 +43,8 @@ In interactive mode (TTY), a plain `chkit migrate` prints the plan and prompts f
 
 The TypeScript CLI previews generated [view replacements](/schema/dsl-reference/#creation-modes) in `schemaWarnings`. Generation stays offline. Before each generated `CREATE OR REPLACE VIEW`, including retries, the CLI and newly generated TypeScript migration runners use the migration connection to check `EXISTS TABLE` and the engine in `system.tables`. Only an absent name or an ordinary `View` passes. Unreadable or inconsistent metadata stops the migration. The check cannot verify every host for `ON CLUSTER`, so generation rejects that combination and identifies the affected view.
 
+The CLI checks the target before recording a new sync or async attempt and again just before submission. If the first check refuses a collision, rename the conflicting object and apply again. That refusal alone does not trigger `-- before-retry:` SQL. Destructive cleanup such as `DROP TABLE` on a marked replacement requires `--allow-destructive`, even when the view itself has only a caution warning.
+
 On a single server, the check also covers manual statements starting with `CREATE OR REPLACE` for ordinary views, including `DEFINER` and `SQL SECURITY` before `VIEW`. Quote names containing dots with backticks. The check rejects three-part names. Replacements nested inside `EXECUTE AS` or after `PARALLEL WITH` bypass the check and can overwrite populated tables.
 
 Existing unmarked manual `ON CLUSTER` statements run without the target check. The CLI warns before running them. Verify the object on every host before replaying that SQL.

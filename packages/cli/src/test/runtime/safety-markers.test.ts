@@ -543,3 +543,14 @@ test('destructive retry cleanup on a marked initial SELECT requires approval', (
   expect(load('RENAME TABLE app.copy TO app.preserved')).toEqual([])
   expect(collectDestructiveOperations('m.sql', 'CREATE OR REPLACE TABLE app.copy ENGINE = Memory AS SELECT 1')).toEqual([])
 })
+
+test.each(['sync', 'async'])('destructive cleanup on a marked %s view replacement requires approval', (mode) => {
+  const replace = (cleanup: string) => collectDestructiveOperations('m.sql', [
+    `-- operation: create_view key=view:app.v risk=caution mode=${mode}`,
+    `-- before-retry: ${cleanup}`,
+    'CREATE OR REPLACE VIEW app.v AS SELECT 1 AS id;',
+  ].join('\n'))
+  expect(replace('DROP TABLE IF EXISTS app.v SYNC')[0]).toMatchObject({ type: 'drop_table', key: 'app.v' })
+  expect(replace('TRUNCATE app.v')[0]?.type).toBe('truncate_table')
+  expect(replace('RENAME TABLE app.v TO app.saved')).toEqual([])
+})

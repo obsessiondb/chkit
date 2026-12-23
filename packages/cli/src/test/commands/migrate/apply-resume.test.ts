@@ -2037,3 +2037,32 @@ test('a sync initial load checks the destination after retry SQL and still block
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test.each([false, true])('sync view checks the target before journaling and before sending (late collision: %s)', async (late) => {
+  const dir = writeMigration([
+    '-- operation: create_view key=view:app.v risk=caution',
+    '-- before-retry: DROP TABLE IF EXISTS app.v SYNC',
+    'CREATE OR REPLACE VIEW app.v AS SELECT 1;',
+  ].join('\n'))
+  try {
+    const { store, writes } = createFakeStore()
+    const { db, commandCalls } = recordingDb()
+    db.query = async <T>(sql: string) => {
+      const collision = !late || writes.length > 0
+      if (sql.startsWith('EXISTS TABLE')) return [{ result: Number(collision) }] as T[]
+      return (collision ? [{ engine: 'MergeTree' }] : []) as T[]
+    }
+    const apply = () => applyMigration({
+      db, journalStore: store, pluginRuntime: fakePluginRuntime(), config: CONFIG,
+      tableScope: TABLE_SCOPE, flags: FLAGS, migrationsDir: dir, file: 'm.sql',
+    })
+    await expect(apply()).rejects.toThrow('MergeTree')
+    if (!late) {
+      await expect(apply()).rejects.toThrow('MergeTree')
+      expect(writes).toEqual([])
+    }
+    expect(commandCalls).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

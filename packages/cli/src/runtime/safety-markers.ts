@@ -6,6 +6,7 @@ import {
   isTrivia,
   quoteIdentifier,
   tokenizeSQL,
+  viewReplacementScope,
   type ExecutableStatementWithComments,
   type SQLToken,
 } from '@chkit/core'
@@ -431,10 +432,10 @@ export function collectDestructiveOperations(migration: string, sql: string): De
   for (const { statement, type, marker } of statements) {
     if (marker !== undefined) {
       if (!marker.risk.startsWith('danger')) {
-        // A hand-added cleanup on a generated load can destroy the very table
-        // that the destination check protects. Gate it with the migration.
-        if (marker.type !== 'create_table' || !marker.beforeRetry || !isInitialLoadStatement(statement)) continue
         const cleanup = marker.beforeRetry
+        if (!cleanup) continue
+        const load = marker.type === 'create_table' && isInitialLoadStatement(statement)
+        if (!load && !viewReplacementScope(statement)) continue
         const code = codeText(cleanup)
         const classified = classifyDestructiveStatement(cleanup)
         const kind = classified

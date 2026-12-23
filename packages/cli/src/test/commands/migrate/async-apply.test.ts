@@ -2256,3 +2256,27 @@ describe('async initial loads', () => {
     expect(submitCalls).toEqual([])
   })
 })
+
+test.each([false, true])('async view checks the target before preparing and before submitting (late collision: %s)', async (late) => {
+  const { db, sleep, commandCalls, submitCalls } = createFakeExecutor([{ status: 'unknown' }, { status: 'unknown' }])
+  const { store, writes } = createFakeJournalStore(null)
+  const query = db.query.bind(db)
+  db.query = async <T>(sql: string) => {
+    const collision = !late || writes.length > 0
+    if (sql.startsWith('EXISTS TABLE')) return [{ result: Number(collision) }] as T[]
+    if (sql.startsWith('SELECT engine FROM system.tables')) return (collision ? [{ engine: 'MergeTree' }] : []) as T[]
+    return query<T>(sql)
+  }
+  const apply = () => applyAsyncStatement({
+    ...BASE_INPUT, db, journalStore: store, sleep, log: () => {}, now: FIXED_NOW,
+    operationType: 'create_view', operationKey: 'view:app.v',
+    sql: 'CREATE OR REPLACE VIEW app.v AS SELECT 1', beforeRetry: 'DROP TABLE IF EXISTS app.v SYNC',
+  })
+  await expect(apply()).rejects.toThrow('MergeTree')
+  if (!late) {
+    await expect(apply()).rejects.toThrow('MergeTree')
+    expect(writes).toEqual([])
+  }
+  expect(commandCalls).toEqual([])
+  expect(submitCalls).toEqual([])
+})

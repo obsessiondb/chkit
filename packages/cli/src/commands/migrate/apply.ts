@@ -484,12 +484,15 @@ export async function applyMigration(input: {
         throw statementError({ file, index: i, total: statements.length, statement, error })
       }
     }
-    if (operation?.type === 'create_table') {
-      try {
+    const manual = !operation && statement === parsedStatements[i]
+    // A refused target must not arm before-retry SQL. Check again just before sending.
+    try {
+      if (operation?.type === 'create_table') {
         await assertInitialLoadTargetAbsent(statement, (sql) => db.query(sql, STRICT_CONTROL_SETTINGS))
-      } catch (error) {
-        throw statementError({ file, index: i, total: statements.length, statement, error })
       }
+      await assertViewReplacementSafe(db, statement, { manual })
+    } catch (error) {
+      throw statementError({ file, index: i, total: statements.length, statement, error })
     }
     const swapped = operation ? swappedTables(operation.type, operation.key, statement) : undefined
     if (swapped) {
@@ -507,7 +510,6 @@ export async function applyMigration(input: {
       if (operation?.mode === 'barrier') {
         await waitForInsertBarrier(db, statement, { cluster: config.clickhouse?.cluster, settings, log })
       } else {
-        const manual = !operation && statement === parsedStatements[i]
         if (input.queryTracker) {
           await input.queryTracker.command({ migration: file, statementIndex: i, forwardSQL: statement, beforeRetry: operation?.beforeRetry ?? null, manual }, 'forward', statement, settings)
         } else {
