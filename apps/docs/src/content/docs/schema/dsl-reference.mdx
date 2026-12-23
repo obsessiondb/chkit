@@ -314,7 +314,9 @@ chkit passes the `type` string through to ClickHouse verbatim — it does not re
 See the ClickHouse [data types reference](https://clickhouse.com/docs/sql-reference/data-types) for the complete alias list.
 
 :::caution
-**Prefer the native type.** chkit compares column types literally. A column declared as `BIGINT` is created as `Int64`, but [`chkit drift`](/cli/drift/) and [`chkit check`](/cli/check/) then compare your declared `BIGINT` against the live `Int64` and report a permanent `changed_column` drift — failing `chkit check --strict` on every run. The [codegen plugin](/plugins/codegen/) likewise recognizes only native names (see [Type system reference](#type-system-reference)) — an alias raises `codegen_unsupported_type`, or emits `unknown` when `failOnUnsupportedType` is `false`. Use the native ClickHouse type (`Int64`, not `BIGINT`) unless you have a specific reason not to.
+**Prefer the native type.** The TypeScript CLI [resolves aliases during live drift checks](/cli/drift/#column-type-aliases), so `BIGINT` matches `Int64`. The Python CLI still reports `changed_column` for this pair and fails `chkit check --strict`.
+
+The [codegen plugin](/plugins/codegen/) expects [native type names](#type-system-reference). An unsupported alias raises `codegen_unsupported_type` or emits `unknown` when `failOnUnsupportedType` is `false`.
 :::
 
 ### `nullable` (boolean, optional)
