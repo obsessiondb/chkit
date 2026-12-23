@@ -150,6 +150,7 @@ function renderTableSQL(def: TableDefinition): string {
   if (def.uniqueKey && def.uniqueKey.length > 0) {
     clauses.push(`UNIQUE KEY (${renderKeyClauseColumns(def.uniqueKey, columnNames)})`)
   }
+  if (def.sampleBy) clauses.push(`SAMPLE BY ${renderKeyClauseColumns([def.sampleBy], columnNames)}`)
   if (def.ttl) clauses.push(`TTL ${def.ttl}`)
   if (def.settings && Object.keys(def.settings).length > 0) {
     clauses.push(
@@ -371,6 +372,12 @@ export function renderAlterModifySetting(
 
 export function renderAlterResetSetting(def: TableDefinition, key: string): string {
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} RESET SETTING ${key};`
+}
+
+export function renderAlterModifySampleBy(def: TableDefinition): string {
+  const columns = new Set(def.columns.map((column) => column.name))
+  const action = def.sampleBy ? `MODIFY SAMPLE BY ${renderKeyClauseColumns([def.sampleBy], columns)}` : 'REMOVE SAMPLE BY'
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ${action};`
 }
 
 export function renderAlterModifyTTL(def: TableDefinition, ttl: string | undefined): string {

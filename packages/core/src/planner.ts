@@ -31,6 +31,7 @@ import {
   renderAlterModifyComment,
   renderAlterModifyRefresh,
   renderAlterModifySetting,
+  renderAlterModifySampleBy,
   renderAlterModifyTTL,
   renderAlterRemoveCodec,
   renderAlterRemoveColumnComment,
@@ -631,6 +632,16 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
       key: `table:${newDef.database}.${newDef.name}:setting:${change.key}`,
       risk: 'caution',
       sql: renderAlterModifySetting(newDef, change.key, change.value),
+    })
+  }
+
+  const samplingKey = (def: TableDefinition) => def.sampleBy && keyFingerprint(def, [def.sampleBy])
+  if (samplingKey(oldDef) !== samplingKey(newDef)) {
+    ops.push({
+      type: 'alter_table_modify_sample_by',
+      key: `table:${newDef.database}.${newDef.name}:sample_by`,
+      risk: 'caution',
+      sql: renderAlterModifySampleBy(newDef),
     })
   }
 

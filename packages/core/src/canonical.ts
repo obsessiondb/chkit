@@ -17,6 +17,7 @@ import { canonicalizeColumnDefault } from './column-default.js'
 import { canonicalizeProjection } from './projection.js'
 import { withDefaultIndexGranularity, withoutAutoMinmaxIndexes } from './table-settings.js'
 import { canonicalizeTextIndex } from './text-index.js'
+import { stripWrappingParens } from './sql-scan.js'
 import { normalizeEngine, normalizeSQLFragment } from './sql-normalizer.js'
 import { canonicalizeVectorIndex } from './vector-index.js'
 import { compareCodePoints } from './order.js'
@@ -83,6 +84,13 @@ function normalizeOptionalClause(value: string | undefined): string | undefined 
   return normalizeSQLFragment(value) || undefined
 }
 
+export function normalizeSamplingExpression(value: string, columns: ReadonlySet<string>): string {
+  if (columns.has(value.trim())) return value.trim()
+  let sql = normalizeSQLFragment(value, { escapeQuotedWhitespace: true })
+  for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) sql = inner
+  return sql
+}
+
 function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): TableDefinition {
   const declaredSettings = withDefaultIndexGranularity(def.engine, def.settings, options.indexGranularity)
   const settings = declaredSettings
@@ -122,6 +130,7 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     primaryKey: primaryKey.length > 0 ? primaryKey : orderBy,
     orderBy,
     uniqueKey: def.uniqueKey ? normalizeKeyColumns(def.uniqueKey, columnNames) : undefined,
+    sampleBy: def.sampleBy === undefined ? undefined : normalizeSamplingExpression(def.sampleBy, columnNames),
     partitionBy: normalizeOptionalClause(def.partitionBy),
     ttl: normalizeOptionalClause(def.ttl),
     settings,

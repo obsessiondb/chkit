@@ -554,6 +554,7 @@ describe('@chkit/plugin-pull schema command', () => {
           name: 'users',
           engine: 'MergeTree()',
           primaryKey: '(id)',
+          sampleBy: 'id',
           orderBy: '(id)',
           columns: [
             { name: 'id', type: 'UInt64' },
@@ -628,6 +629,7 @@ describe('@chkit/plugin-pull schema command', () => {
     expect(payload.dryrun).toBe(true)
     expect(payload.definitionCount).toBe(1)
     expect(payload.tableCount).toBe(1)
+    expect(payload.content).toContain('sampleBy: "id"')
     expect(payload.content).toContain('const app_users = table({')
     expect(payload.content).toContain(`default: { expression: "''" }`)
     // Introspected expressions of every kind keep their defaultKind (#216) and
