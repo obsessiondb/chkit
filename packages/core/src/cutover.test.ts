@@ -149,6 +149,13 @@ describe('planCutover', () => {
     ])
   })
 
+  test('strict creation keeps every internal cutover table retryable', () => {
+    const { operations } = plan({ newDef: { ...NEW, createMode: 'strict' } })
+    const creates = operations.filter(op => op.type === 'create_table')
+    expect(creates).toHaveLength(3)
+    for (const op of creates) expect(op.sql).toStartWith('CREATE TABLE IF NOT EXISTS ')
+  })
+
   test('creates the shadow with the new layout and the snapshot AS the table, as the server stores it (#524)', () => {
     // chkit-py's test_cutover.py asserts the same.
     const { operations } = plan()

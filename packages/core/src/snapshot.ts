@@ -5,6 +5,6 @@ export function createSnapshot(definitions: SchemaDefinition[], options: Canonic
   return {
     version: 1,
     generatedAt: new Date().toISOString(),
-    definitions: canonicalizeDefinitions(definitions, options),
+    definitions: canonicalizeDefinitions(definitions, options).map(({ createMode: _mode, ...definition }) => definition),
   }
 }

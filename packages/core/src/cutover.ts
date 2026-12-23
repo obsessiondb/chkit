@@ -1211,7 +1211,7 @@ function withPlainQuotes(type: string): string {
 }
 
 function withoutRename(def: TableDefinition): TableDefinition {
-  const { renamedFrom: _renamedFrom, retainedBy: _retainedBy, ...rest } = def
+  const { renamedFrom: _renamedFrom, retainedBy: _retainedBy, createMode: _mode, ...rest } = def
   return rest
 }
 

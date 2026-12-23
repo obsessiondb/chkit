@@ -26,6 +26,11 @@ describe('inspectPendingSql', () => {
   })
 })
 
+test('manual cluster replacements warn that each host needs a target check', async () => {
+  const warnings = await warningsFor(['CREATE OR REPLACE VIEW app.v ON CLUSTER c AS SELECT 1;'])
+  expect(warnings[0]?.message).toContain('Verify the target on every host')
+})
+
 test('warns once per unmarked statement, including structural actions after maintenance', async () => {
   const schemaWarnings = await warningsFor([
     '-- operation: create_table key=table:db.t risk=safe',

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
-  applyOnClusterToPlan, assertViewReplacementSafe, dictionary, materializedView, planDiff,
+  applyOnClusterToPlan, assertViewReplacementSafe, createSnapshot, dictionary, materializedView, planDiff,
   table, toCreateSQL, validateDefinitions, view,
 } from './index.js'
 
@@ -16,6 +16,7 @@ test('creation policy changes no stored object and strict omits only the guard',
     dictionary({ ...target, attributes: columns, primaryKey: ['id'], source: 'CLICKHOUSE(TABLE events)', layout: 'HASHED()', lifetime: '60' }),
   ]) {
     const strict = { ...def, createMode: 'strict' as const }
+    expect(createSnapshot([strict]).definitions).toEqual(createSnapshot([def]).definitions)
     const sql = toCreateSQL(def)
     expect(sql).toContain(' IF NOT EXISTS ')
     expect(toCreateSQL({ ...def, createMode: 'ifNotExists' })).toBe(sql)
@@ -30,6 +31,7 @@ test('creation policy changes no stored object and strict omits only the guard',
 test('orReplace updates the complete view in one operation and warns on first creation too', () => {
   const old = view(query)
   const next = view({ ...query, as: `${query.as} WHERE id > 10`, createMode: 'orReplace', comment: 'filtered', sqlSecurity: 'INVOKER' })
+  expect(createSnapshot([next]).definitions[0]).not.toHaveProperty('createMode')
   for (const previous of [[], [old]]) {
     const plan = planDiff(previous, [next])
     const changes = plan.operations.filter(op => op.type !== 'create_database')
@@ -38,7 +40,7 @@ test('orReplace updates the complete view in one operation and warns on first cr
       type: 'create_view', risk: 'caution', warning: expect.stringContaining('overwrites'),
       sql: "CREATE OR REPLACE VIEW app.recent SQL SECURITY INVOKER COMMENT 'filtered' AS\nSELECT id FROM app.events WHERE id > 10;",
     })
-    expect(() => applyOnClusterToPlan(plan, 'cluster')).toThrow('ON CLUSTER')
+    expect(() => applyOnClusterToPlan(plan, 'cluster')).toThrow('view:app.recent')
   }
   expect(planDiff([next], [next]).operations).toEqual([])
   expect(planDiff([old], [view({ ...query, createMode: 'orReplace' })]).operations).toEqual([])
@@ -56,5 +58,8 @@ test('replacement checks the executable target, including quoted dots, and fails
   expect(queries[0]).toBe('EXISTS TABLE `a.b`.`x.y`')
   expect(queries[1]).toContain("database = 'a.b' AND name = 'x.y'")
   await expect(assertViewReplacementSafe({ query: async () => [] }, sql)).rejects.toThrow('unverified')
-  await expect(assertViewReplacementSafe(db, 'CREATE OR REPLACE VIEW app.v ON CLUSTER c AS SELECT 1')).rejects.toThrow('ON CLUSTER')
+  const cluster = 'CREATE OR REPLACE VIEW app.v ON CLUSTER c AS SELECT 1'
+  await expect(assertViewReplacementSafe(db, cluster)).rejects.toThrow('ON CLUSTER')
+  await assertViewReplacementSafe(db, cluster, { manual: true })
+  expect(queries).toHaveLength(2)
 })

@@ -25,6 +25,7 @@ export interface QueryIdentity {
 }
 
 export interface QueryContext {
+  manual?: boolean
   migration: string
   statementIndex: number
   forwardSQL: string
@@ -178,7 +179,7 @@ export function createQueryTracker(input: {
             await markUntracked(error)
           }
         }
-        await assertViewReplacementSafe(db, sql)
+        await assertViewReplacementSafe(db, sql, { manual: context.manual === true })
         return queryId
       }, sent)
       lock.assertHeld()

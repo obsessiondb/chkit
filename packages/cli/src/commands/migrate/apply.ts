@@ -496,10 +496,11 @@ export async function applyMigration(input: {
       if (operation?.mode === 'barrier') {
         await waitForInsertBarrier(db, statement, { cluster: config.clickhouse?.cluster, settings, log })
       } else {
+        const manual = !operation && statement === parsedStatements[i]
         if (input.queryTracker) {
-          await input.queryTracker.command({ migration: file, statementIndex: i, forwardSQL: statement, beforeRetry: operation?.beforeRetry ?? null }, 'forward', statement, settings)
+          await input.queryTracker.command({ migration: file, statementIndex: i, forwardSQL: statement, beforeRetry: operation?.beforeRetry ?? null, manual }, 'forward', statement, settings)
         } else {
-          await assertViewReplacementSafe(db, statement)
+          await assertViewReplacementSafe(db, statement, { manual })
           await db.command(statement, settings)
         }
       }

@@ -35,7 +35,12 @@ export async function inspectPendingSql(migrationsDir: string, pending: readonly
           continue
         }
         const operation = schemaOperation(statement.sql)
-        if (operation) warnings.push({ migration, statement: index + 1, operation, message: MESSAGE })
+        if (operation) {
+          const message = operation === 'CREATE OR REPLACE VIEW'
+            ? `${MESSAGE} Manual ON CLUSTER replacements bypass the target check and can overwrite tables. Verify the target on every host.`
+            : MESSAGE
+          warnings.push({ migration, statement: index + 1, operation, message })
+        }
       }
       return { migration, empty: statements.length === 0, warnings }
     }),

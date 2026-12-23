@@ -49,6 +49,8 @@ Groups definitions into a single array for export.
 
 In TypeScript, set `createMode` on each `table()`, `view()`, `materializedView()` or `dictionary()`. The default, `'ifNotExists'`, adds `IF NOT EXISTS`. Use `'strict'` to let ClickHouse reject an existing name. Changing the mode alone generates no SQL. Dictionary updates keep their existing replacement behavior.
 
+A strict create fails when replayed against an object it already created. The generated TypeScript `runMigrations` restarts a failed file at its first statement. Use the default mode for files that need to run again. Before retrying a strict create, inspect any existing object and preserve its data.
+
 Only ordinary views accept `'orReplace'`. On first definition and on a query or security change, chkit generates one `CREATE OR REPLACE VIEW` without a separate drop. Changes to source rows need no migration.
 
 ```ts

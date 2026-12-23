@@ -41,7 +41,9 @@ In interactive mode (TTY), a plain `chkit migrate` prints the plan and prompts f
 
 ### View replacements
 
-The TypeScript CLI previews generated [view replacements](/schema/dsl-reference/#creation-modes) in `schemaWarnings`. Generation stays offline. Before each `CREATE OR REPLACE VIEW`, including retries, the CLI and newly generated TypeScript migration runners use the migration connection to check `EXISTS TABLE` and the engine in `system.tables`. Only an absent name or an ordinary `View` passes. Unreadable or inconsistent metadata stops the migration. The check cannot verify every host for `ON CLUSTER`, so chkit rejects that combination.
+The TypeScript CLI previews generated [view replacements](/schema/dsl-reference/#creation-modes) in `schemaWarnings`. Generation stays offline. Before each generated `CREATE OR REPLACE VIEW`, including retries, the CLI and newly generated TypeScript migration runners use the migration connection to check `EXISTS TABLE` and the engine in `system.tables`. Only an absent name or an ordinary `View` passes. Unreadable or inconsistent metadata stops the migration. The check cannot verify every host for `ON CLUSTER`, so generation rejects that combination and identifies the affected view.
+
+Unmarked manual `CREATE OR REPLACE VIEW` statements get the same check on a single server. Existing manual `ON CLUSTER` statements run without it. The CLI warns before running them. Verify the object on every host before replaying that SQL.
 
 Serialize DDL on the target. Another statement can change it between the check and the replacement. Running the SQL directly bypasses the check and ClickHouse can overwrite a populated table or materialized view. Use the updated TypeScript runner for these migrations. chkit-py does not perform this check.
 

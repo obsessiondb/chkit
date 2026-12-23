@@ -123,8 +123,9 @@ export function applyOnClusterToPlan(
   cluster: string | undefined,
 ): MigrationPlan {
   if (!cluster) return plan
-  if (plan.operations.some((op) => isViewReplacement(op.sql))) {
-    throw new Error('createMode "orReplace" cannot verify the target on every ON CLUSTER host. Use strict or ifNotExists.')
+  const replacement = plan.operations.find((op) => isViewReplacement(op.sql))
+  if (replacement) {
+    throw new Error(`${replacement.key}: createMode "orReplace" cannot verify the target on every ON CLUSTER host. Use strict or ifNotExists.`)
   }
   const clause = onClusterClause(cluster)
   return {

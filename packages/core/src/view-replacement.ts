@@ -27,6 +27,7 @@ function replacementTokens(sql: string): SQLToken[] | undefined {
 export async function assertViewReplacementSafe(
   db: { query<T>(sql: string): Promise<T[]> },
   sql: string,
+  options?: { manual: boolean },
 ): Promise<void> {
   const tokens = replacementTokens(sql)
   if (!tokens) return
@@ -34,7 +35,9 @@ export async function assertViewReplacementSafe(
   const first = tokens[4] && identifierName(tokens[4])
   const name = qualified ? tokens[6] && identifierName(tokens[6]) : first
   if (!first || !name) throw new Error('Cannot verify CREATE OR REPLACE VIEW target.')
-  if (tokens[qualified ? 7 : 5]?.text.toUpperCase() === 'ON') {
+  const afterName = qualified ? 7 : 5
+  if (tokens[afterName]?.text.toUpperCase() === 'ON') {
+    if (options?.manual && tokens[afterName + 1]?.text.toUpperCase() === 'CLUSTER') return
     throw new Error('Cannot verify CREATE OR REPLACE VIEW on every ON CLUSTER host.')
   }
 
