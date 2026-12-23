@@ -21,9 +21,9 @@ test('unproven expansions stay distinct', () => {
 
 test('folds only the exact membership operand before syntax analysis', () => {
   const scalar = '[toUInt64(1), toUInt64(2)] AS picked_items'
-  const query = `WITH ${scalar} SELECT item_id FROM sample_source WHERE item_id IN picked_items`
-  expect(foldWithAliases(query.replace('IN picked_items', `IN (${scalar})`))).toBe(query)
-  const branch = 'WITH (1, 2) AS a SELECT * EXCEPT (y) FROM t WHERE x NOT IN a'
-  const stored = branch.replace('IN a', 'IN ((1, 2) AS a)')
+  const query = `WITH ${scalar} SELECT item_id FROM sample_source WHERE item_id IN (picked_items)`
+  expect(foldWithAliases(query.replace('IN (picked_items)', `IN (${scalar})`))).toBe(query)
+  const branch = 'WITH (1, 2) AS a SELECT * EXCEPT (y) FROM t WHERE x NOT IN (a)'
+  const stored = branch.replace('IN (a)', 'IN ((1, 2) AS a)')
   expect(foldWithAliases(`${stored} UNION ALL ${stored}`)).toBe(`${branch} UNION ALL ${branch}`)
 })
