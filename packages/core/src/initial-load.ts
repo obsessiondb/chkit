@@ -20,6 +20,6 @@ export async function assertInitialLoadTargetAbsent(
   const target = renderQualifiedName(dbName, name)
   const rows = await query(`EXISTS TABLE ${target}`)
   if (rows.length !== 1 || rows[0]?.result !== 0) {
-    throw new Error(`Cannot confirm ${target} is absent for the initial SELECT. Inspect its rows and preserve the table under another name before retrying the initial SELECT.`)
+    throw new Error(`Cannot confirm ${target} is absent for the initial SELECT. Inspect its rows and preserve the table under another name before applying the initial SELECT.`)
   }
 }

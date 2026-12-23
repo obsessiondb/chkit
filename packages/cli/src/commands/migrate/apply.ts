@@ -469,7 +469,7 @@ export async function applyMigration(input: {
       resolved = await resolveAsyncAttemptBeforeSync({ db, journalStore, file, state: stateBefore, op: priorAttempt, fingerprint: identity.fingerprint, sql: statement, operationType: identity.type, log, known: editResolved.get(i) })
       if (resolved === 'completed') continue
     }
-    if (priorAttempt && resolved !== 'unsent' && operation?.type === 'create_table') {
+    if (operation?.type === 'create_table') {
       try {
         await assertInitialLoadTargetAbsent(statement, (sql) => db.query(sql, STRICT_CONTROL_SETTINGS))
       } catch (error) {

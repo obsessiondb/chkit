@@ -512,3 +512,68 @@ test('scoped inference follows both sides of a rename before pinning a query', a
     await rm(cwd, { recursive: true, force: true })
   }
 }, 120_000)
+
+test('a regenerated load must find an absent destination even under a new filename', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'chkit-reload-'))
+  const database = `${createPrefix('reload')}db`
+  const env = getLiveEnv()
+  const executor = createLiveExecutor(env)
+  const config = join(cwd, 'clickhouse.config.ts')
+  const schema = join(cwd, 'schema.ts')
+  const journal = createJournalTableName('reload')
+  const run = (...args: string[]) => spawnWithTimeout(['node', cli, ...args, '--config', config, '--json'], {
+    cwd, env: { CHKIT_JOURNAL_TABLE: journal },
+  })
+  const ok = (...args: string[]) => {
+    const result = run(...args)
+    expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(0)
+    return JSON.parse(result.stdout)
+  }
+  const initial = `
+    import { table } from '${core}'
+    const fields = { database: '${database}', engine: 'MergeTree', orderBy: ['id'] }
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const daily = table({ ...fields, name: 'daily', columns: 'infer', as: 'SELECT number AS id FROM numbers(3)' })
+    export const inferred = table({ ...daily, name: 'inferred' })
+    export const explicit = table({ ...daily, name: 'explicit', columns })
+  `
+  const target = `${database}.copy`
+  const ids = (name: string) => executor.query(`SELECT toUInt32(id) AS value FROM ${database}.${name} ORDER BY id`)
+  const rows = [{ value: 0 }, { value: 1 }, { value: 2 }]
+  try {
+    await writeFile(config, `export default { schema: './schema.ts', clickhouse: ${JSON.stringify({
+      url: env.clickhouseUrl, database: env.clickhouseDatabase, username: env.clickhouseUser, password: env.clickhousePassword,
+    })} }`)
+    await writeFile(schema, initial)
+    const { snapshotFile } = ok('generate')
+    const snapshot = await readFile(snapshotFile)
+    ok('migrate', '--apply')
+    expect(await ids('explicit')).toEqual(rows)
+    expect(await ids('inferred')).toEqual(rows)
+    await appendFile(schema, `export const copy = table({ ...fields, name: 'copy', columns, as: 'SELECT id FROM ${database}.missing' })`)
+    const failed = ok('generate', '--name', 'original')
+    expect(run('migrate', '--apply').exitCode).toBe(1)
+    await executor.command(`CREATE TABLE IF NOT EXISTS ${target} (id UInt64) ENGINE = MergeTree ORDER BY id`)
+    await waitForTable(executor, database, 'copy')
+    await executor.command(`INSERT INTO ${target} VALUES (99)`)
+    ok('migrate', '--abandon', basename(failed.migrationFile), '--apply')
+    await rm(failed.migrationFile)
+    await writeFile(snapshotFile, snapshot)
+    await writeFile(schema, initial + "export const copy = table({ ...daily, name: 'copy', columns })")
+    const fixed = ok('generate', '--name', 'repaired')
+    expect(fixed.migrationFile).not.toBe(failed.migrationFile)
+    const blocked = run('migrate', '--apply')
+    expect(blocked.exitCode).toBe(1)
+    expect(blocked.stdout + blocked.stderr).toContain('preserve the table')
+    expect(await ids('copy')).toEqual([{ value: 99 }])
+    await executor.command(`RENAME TABLE ${target} TO ${database}.preserved`)
+    await waitForTable(executor, database, 'preserved')
+    ok('migrate', '--apply')
+    ok('migrate', '--apply')
+    expect(await ids('copy')).toEqual(rows)
+    expect(await ids('preserved')).toEqual([{ value: 99 }])
+  } finally {
+    await dropDatabase(executor, database)
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 120_000)

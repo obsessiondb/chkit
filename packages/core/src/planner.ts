@@ -794,8 +794,9 @@ function reachable(graph: DependencyGraph, start: string, through?: ReadonlySet<
   return found
 }
 
-function possibleLoadSources(definitions: SchemaDefinition[]) {
-  const graph = buildDependencyGraph(definitions, 'validate')
+function possibleLoadSources(next: SchemaDefinition[], previous: SchemaDefinition[] = []) {
+  const graph = buildDependencyGraph(next, 'validate', previous)
+  const definitions = [...previous, ...next]
   const indirect = new Set(definitions.filter((def) => def.kind !== 'table' || isIndirectLoadEngine(def.engine)).map(definitionKey))
   return { graph, reads: (load: string) => reachable(graph, load, indirect) }
 }
@@ -856,7 +857,7 @@ export function assertInitialLoadsSafe(
       shapeChanges.add(op.key.replace(/:column(?:_rename)?:.*/s, ''))
     }
   }
-  const { graph, reads } = possibleLoadSources([...previous, ...next])
+  const { graph, reads } = possibleLoadSources(next, previous)
   const possibleReaders = invertDependencyGraph(graph)
   const order = buildDependencyGraph(next)
   const readers = invertDependencyGraph(order)
