@@ -453,7 +453,7 @@ function normalizeProjectionShape(
 ): string {
   if (isIndexProjection(projection)) {
     return [
-      `index=${normalizeProjectionIndex(projection.index)}`,
+      `index=${sqlExpressionFingerprint(normalizeProjectionIndex(projection.index))}`,
       `type=${projection.type.trim()}`,
     ].join('|')
   }

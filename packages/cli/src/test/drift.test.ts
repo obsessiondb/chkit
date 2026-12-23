@@ -371,6 +371,20 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
+  test('index projections compare escaped bytes and distinguish a literal backslash', () => {
+    const columns = [{ name: 's', type: 'String' }]
+    const expected = table({
+      database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: ['s'],
+      projections: [{ name: 'p', index: "s = '\\x09\\x0a\\x0d\\x0c\\x00\\x08'", type: 'basic' }],
+    })
+    const compare = (index: string) => compareTableShape(expected, {
+      engine: 'MergeTree()', columns, primaryKey: 's', orderBy: 's', settings: {}, indexes: [],
+      projections: [{ name: 'p', index, type: 'basic' }],
+    })
+    expect(compare("s = '\\t\\n\\r\\f\\0\\b'")).toBeNull()
+    expect(compare("s = '\\\\t\\n\\r\\f\\0\\b'")?.projectionDiffs).toEqual(['p'])
+  })
+
   // chkit renders `INDEX name (expr)` and ClickHouse keeps the parentheses in
   // system.data_skipping_indices.expr, so a freshly applied index read back as
   // drift.

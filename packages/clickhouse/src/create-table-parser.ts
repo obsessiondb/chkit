@@ -176,7 +176,9 @@ export function parseProjectionsFromCreateTableQuery(
     )
     if (indexMatch) {
       const name = unquoteIdentifiers(indexMatch[1] ?? '').trim()
-      const index = normalizeProjectionIndex(indexMatch[2] ?? '')
+      const index = normalizeProjectionIndex(
+        normalizeSQLFragment(indexMatch[2] ?? '', { escapeQuotedWhitespace: true })
+      )
       const type = (indexMatch[3] ?? '').trim()
       if (!name || !index || !type) continue
       projections.push({ name, index, type })

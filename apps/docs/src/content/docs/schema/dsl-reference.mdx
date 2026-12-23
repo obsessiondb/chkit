@@ -1146,7 +1146,7 @@ export const cityEvents = view({
 - Interpolate a value without surrounding quotes. Strings become ClickHouse string literals, including strings that look like SQL. Interpolated spaces, tabs and newlines survive schema normalization. Template text follows the [usual whitespace rules](#sql-fragments).
 - `sql` also accepts booleans, `null`, finite numbers and `bigint` values in the Int64 or UInt64 range. Integer `number` values must be safe integers. It rejects `undefined`, arrays, dates and arbitrary objects.
 - `sql.id(name)` quotes one identifier, including any dots in the name. Use a separate call for each part of a qualified name. Empty names and ASCII control characters are rejected.
-- Nest fragments to compose SQL. Add parentheses in the template where needed. The fragment’s `.sql` property is plain text. Interpolating it again quotes it as a string. Use `.sql` for string fields such as `partitionBy`, `ttl`, constraint expressions, index expressions and projection queries.
+- Nest fragments to compose SQL. Add parentheses in the template where needed. The fragment’s `.sql` property is plain text. Interpolating it again quotes it as a string. Use `.sql` for string fields such as `partitionBy`, `ttl`, constraint expressions, index expressions and both `query` and `index` on projections.
 
 JavaScript processes backslashes in the template before `sql` sees them. Write `\\d` to send `\d` to ClickHouse. A single `\d` in the template becomes `d`. This expression returns `1` on ClickHouse.
 
