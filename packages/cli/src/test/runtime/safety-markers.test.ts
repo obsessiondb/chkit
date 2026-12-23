@@ -528,13 +528,18 @@ describe('extractStatementOperations (#831)', () => {
 })
 
 test('destructive retry cleanup on a marked initial SELECT requires approval', () => {
-  const load = (cleanup: string) => collectDestructiveOperations('m.sql', [
+  const load = (cleanup: string, query = 'SELECT 1 AS id') => collectDestructiveOperations('m.sql', [
     '-- operation: create_table key=table:app.copy risk=safe mode=async',
     `-- before-retry: ${cleanup}`,
-    'CREATE TABLE IF NOT EXISTS app.copy ENGINE = Memory AS SELECT 1 AS id;',
+    `CREATE TABLE IF NOT EXISTS app.copy ENGINE = Memory AS ${query};`,
   ].join('\n'))
   expect(load('DROP TABLE IF EXISTS app.copy SYNC')[0]?.type).toBe('drop_table')
   expect(load('CREATE OR REPLACE TABLE app.copy AS app.other')[0]?.type).toBe('replace_table')
+  for (const query of ['SELECT 1 AS id', '(SELECT 1 AS id)', 'FROM numbers(1) SELECT number AS id']) {
+    for (const cleanup of ['/* retry */ TRUNCATE app.copy', 'TRUNCATE TABLE app.copy']) {
+      expect(load(cleanup, query)[0]).toMatchObject({ type: 'truncate_table', key: 'app.copy' })
+    }
+  }
   expect(load('RENAME TABLE app.copy TO app.preserved')).toEqual([])
   expect(collectDestructiveOperations('m.sql', 'CREATE OR REPLACE TABLE app.copy ENGINE = Memory AS SELECT 1')).toEqual([])
 })

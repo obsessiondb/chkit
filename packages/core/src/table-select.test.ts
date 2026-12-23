@@ -444,3 +444,18 @@ test('marked CREATE OR REPLACE loads require absence even with quoted names', as
   expect(reads).toEqual(['EXISTS TABLE `my db`.copy'])
   await expect(assertInitialLoadTargetAbsent(sql, async () => [{ result: 1 }])).rejects.toThrow('preserve the table')
 })
+
+test('only a top-level load checks the destination of a marked create', async () => {
+  const create = 'CREATE TABLE IF NOT EXISTS app.copy (id UInt64) ENGINE = Memory'
+  const existing = async () => [{ result: 1 }]
+  for (const query of ['(SELECT 1)', '((SELECT 1) UNION ALL (SELECT 2))', 'FROM numbers(1) SELECT number', '(WITH 1 AS n SELECT n)']) {
+    await expect(assertInitialLoadTargetAbsent(`${create} AS /* edit */ ${query}`, existing)).rejects.toThrow('preserve the table')
+  }
+  for (const definition of [
+    'id UInt64 ALIAS (SELECT 1)',
+    'id UInt64, PROJECTION p (WITH 1 AS n SELECT id + n)',
+    "id UInt64 COMMENT 'AS FROM t SELECT id'",
+  ]) {
+    await assertInitialLoadTargetAbsent(create.replace('id UInt64', definition), existing)
+  }
+})
