@@ -38,13 +38,15 @@ test('strict drift checks database engines without enumerating mirrored tables',
   const engines = [
     'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
     'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+    'Backup', 'Overlay', 'Filesystem', 'HDFS', 'S3', 'URL', 'DataLakeCatalog',
   ]
   const remote = engines.map((engine) => database({ name: engine.toLowerCase(), engine }))
+  const local = { name: 'local', engine: 'Atomic' }
   const catalog: string[][] = []
   const db = {
     query: async (sql: string) => {
       expect(sql).toContain('FROM system.databases')
-      return [...remote, { name: 'local', engine: 'Atomic' }]
+      return [...remote, local]
         .filter(({ name }) => sql.includes(`'${name}'`))
     },
     listSchemaObjects: async (databases: string[]) => {
@@ -61,10 +63,13 @@ test('strict drift checks database engines without enumerating mirrored tables',
     objectDrift: expect.arrayContaining([expect.objectContaining({ code: 'database_engine_mismatch' })]),
   })
   expect(catalog).toEqual([])
-  expect(await drift([...remote, database({ name: 'local' })])).toMatchObject({
-    drifted: true, extra: ['table:local.stray'],
-  })
-  expect(catalog).toEqual([['local']])
+  for (const engine of ['Atomic', 'Memory', 'Ordinary', 'Replicated', 'Shared', 'Unknown']) {
+    local.engine = engine
+    expect(await drift([...remote, database({ name: 'local' })])).toMatchObject({
+      drifted: true, extra: ['table:local.stray'],
+    })
+    expect(catalog.pop()).toEqual(['local'])
+  }
 })
 
 describe('@chkit/cli drift comparer', () => {
