@@ -289,7 +289,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
     const found = [
       qualifiedReference(tokens, i),
       objectNameArgument(tokens, i, ownDatabase),
-      scope.query ? unqualifiedTableTarget(tokens, i, ownDatabase, scopes) : undefined,
+      unqualifiedTableTarget(tokens, i, ownDatabase, scopes),
     ]
     for (const reference of found) {
       if (reference) references.push(reference)
@@ -379,6 +379,22 @@ function objectNameArgument(tokens: SQLToken[], i: number, ownDatabase: string):
   return name !== undefined && (after === ',' || after === ')') ? { database: ownDatabase, name } : undefined
 }
 
+// x IN ((t)) and in(x, t) can both read a table as a set.
+function membershipTarget(tokens: SQLToken[], at: number): number {
+  let target = at + 1
+  if (tokens[target]?.text === '(') {
+    for (let i = target + 1; i < tokens.length && tokens[i]?.text !== ')'; i++) {
+      if (tokens[i]?.text === '(') i = closingParenthesis(tokens, i)
+      else if (tokens[i]?.text === ',') {
+        target = i + 1
+        break
+      }
+    }
+  }
+  while (tokens[target]?.text === '(') target++
+  return target
+}
+
 // `FROM name` / `JOIN name` in query context. Skips `ARRAY JOIN expr`,
 // `x IS [NOT] DISTINCT FROM y`, qualified names (found as pairs), table
 // functions (`numbers(10)`) and CTE names declared at this level or above.
@@ -392,17 +408,20 @@ function unqualifiedTableTarget(
   const keyword = token?.kind === 'identifier' ? token.text.toLowerCase() : ''
   const previous = tokens[i - 1]?.text.toLowerCase()
   const scope = scopes.at(-1)
+  const membership = !ownDatabase && /^(global)?(not)?in$/.test(keyword)
+  if (!scope?.query && !membership) return undefined
   if (scope && !ownDatabase) {
     if (keyword === 'from' && previous !== 'distinct') scope.inFrom = true
     if (/^(prewhere|where|group|having|window|qualify|order|limit|settings|union|except|intersect|select)$/.test(keyword)
       || (keyword === 'join' && previous === 'array')) scope.inFrom = false
   }
-  if (keyword !== 'from' && keyword !== 'join' && !(scope?.inFrom && token?.text === ',')) return undefined
+  if (!membership && keyword !== 'from' && keyword !== 'join' && !(scope?.inFrom && token?.text === ',')) return undefined
   if (keyword === 'join' && previous === 'array') return undefined
   if (keyword === 'from' && previous === 'distinct') return undefined
-  const next = tokens[i + 1]
+  const index = membership ? membershipTarget(tokens, i) : i + 1
+  const next = tokens[index]
   const target = next ? identifierName(next) : undefined
-  const after = tokens[i + 2]?.text
+  const after = tokens[index + 1]?.text
   if (target === undefined || after === '.' || after === '(') return undefined
   if (scopes.some((scope) => scope.cteNames.has(target))) return undefined
   return { database: ownDatabase, name: target }

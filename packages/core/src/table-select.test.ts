@@ -261,3 +261,33 @@ test('possible matches do not reverse dependencies in view or load chains', () =
   expect(() => planDiff(previous, [...previous, uncertain, added])).toThrow()
   expect(() => planDiff(previous, [...previous, uncertain])).not.toThrow()
 })
+
+test('membership checks protect unqualified table sets without adding speculative order edges', () => {
+  const source = table({ ...base, name: 'cohort', columns: [{ name: 'val', type: 'Float64' }], orderBy: ['tuple()'] })
+  const changed = { ...source, columns: [{ name: 'val', type: 'Int64' }] }
+  const archive = table({ ...base, database: 'other', columns })
+  for (const predicate of [
+    '1.75 IN cohort', '1.75 GLOBAL IN `cohort`', '1.25 NOT IN "cohort"', '1.25 GLOBAL NOT IN cohort',
+    '1.75 IN app.cohort', '1.75 IN ((cohort))', 'in(toFloat64(1.75), cohort)', 'globalNotIn(1.25, (cohort))',
+  ]) {
+    const as = `SELECT toUInt64(7) AS id WHERE (${predicate})`
+    const via = view({ database: 'other', name: 'via', as })
+    for (const query of [as, 'SELECT id FROM other.via']) {
+      const copy = { ...archive, as: query }
+      expect(() => planDiff([source, via], [changed, via, copy]), predicate).toThrow()
+      expect(() => planDiff([source, via], [via, copy]), predicate).toThrow()
+      expect(() => planDiff([source, via], [source, via, copy]), predicate).not.toThrow()
+    }
+  }
+  for (const as of [
+    'WITH cohort AS (SELECT 1.75) SELECT 7 AS id WHERE 1.75 IN cohort',
+    'SELECT 7 AS id WHERE 1.75 IN other.cohort', 'SELECT 7 AS id WHERE 1.75 IN (1.75, 2)',
+  ]) {
+    expect(() => planDiff([source], [changed, { ...archive, as }]), as).not.toThrow()
+  }
+  const loaded = { ...archive, as: 'SELECT 1 AS id' }
+  const via = view({ database: 'other', name: 'via', as: 'SELECT 7 AS id WHERE 1.75 IN cohort' })
+  const dependent = view({ database: 'app', name: 'cohort', as: 'SELECT id FROM other.via' })
+  expect(planDiff([loaded], [loaded, dependent, via]).operations.slice(-2).map((op) => op.key))
+    .toEqual(['view:other.via', 'view:app.cohort'])
+})
