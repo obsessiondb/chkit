@@ -129,10 +129,13 @@ function splitLoadSettings(sql: string): [string, string] {
   for (const [i, token] of tokens.entries()) {
     if (token.text === '(') depth++
     if (token.text === ')') depth--
+    if (depth !== 0) continue
+    // Settings before a set operator belong to that branch.
+    if (/^(union|except|intersect)$/i.test(token.text)) start = sql.length
+    if (!/^settings$/i.test(token.text)) continue
     const name = tokens[i + 1]
-    if (depth === 0 && /^settings$/i.test(token.text) && name && identifierName(name) && tokens[i + 2]?.text === '=') {
-      start = token.start
-    }
+    const after = tokens[i + 2]?.text
+    if (name && identifierName(name) && (after === '=' || after === ',')) start = token.start
   }
   return [sql.slice(0, start).trimEnd(), sql.slice(start)]
 }

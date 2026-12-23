@@ -206,12 +206,23 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
     await appendFile(schema, `
       export const partitioned = table({ ...fields, name: 'partitioned', columns: 'infer', partitionBy: 'id',
-        as: 'SELECT number AS id FROM numbers(101) SETTINGS max_partitions_per_insert_block = 500' })
+        as: 'SELECT number AS id FROM numbers(101) SETTINGS use_query_cache, max_partitions_per_insert_block = 500' })
     `)
     ok('generate', '--table', 'partitioned')
     ok('migrate', '--apply')
     await waitForTable(executor, database, 'partitioned')
     expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.partitioned`)).toEqual([{ n: 101 }])
+    for (const [name, query, expected] of [
+      ['widened', 'SELECT toUInt8(1) AS id SETTINGS max_threads = 1 UNION ALL SELECT toUInt16(2) AS id', [1, 2]],
+      ['grouped', 'SELECT number AS id FROM numbers(3) UNION ALL SELECT number AS id FROM numbers(10, 3) SETTINGS max_threads = 1 INTERSECT SELECT number AS id FROM numbers(11, 1)', [0, 1, 2, 11]],
+      ['remaining', 'SELECT number AS id FROM numbers(3) SETTINGS max_threads = 1 EXCEPT SELECT toUInt64(1) AS id', [0, 2]],
+    ] as const) {
+      await write(true, query, name)
+      ok('generate', '--table', name)
+      ok('migrate', '--apply')
+      await waitForTable(executor, database, name)
+      expect(await ids(`${database}.${name}`)).toEqual(expected.map((value) => ({ value })))
+    }
     await write(true, edited, 'hooked')
     const withHook = (await readFile(config, 'utf8')).replace('plugins: [', `plugins: [{ plugin: {
       manifest: { name: 'extra-column', apiVersion: 1 },
@@ -232,7 +243,10 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     await configure(true)
     await orders('id, 1.75 AS amount')
     ok('generate')
-    await appendFile(schema, archive.replaceAll('archive', 'prices'))
+    await appendFile(schema, `
+      export const prices = table({ ...fields, name: 'prices', columns: 'infer',
+        as: 'SELECT toInt32(0) AS id SETTINGS max_threads = 1 UNION ALL SELECT amount AS id FROM ${database}.orders' })
+    `)
     ok('generate')
     const mismatch = run('migrate', '--apply', '--allow-destructive')
     expect(mismatch.exitCode, formatTestDiagnostic('changed result type', mismatch)).toBe(1)

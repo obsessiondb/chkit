@@ -109,3 +109,15 @@ test('only outer load settings move past the inferred type guard', () => {
   expect(toCreateSQL(def)).toContain('SELECT 1 AS id SETTINGS max_threads = 1)')
   expect(toCreateSQL(def)).toEndWith("= 0\nSETTINGS /* outer */ max_partitions_per_insert_block = 500;")
 })
+
+test('settings before a set operation stay inside the guarded SELECT', () => {
+  for (const operator of ['UNION ALL', 'EXCEPT', 'INTERSECT']) {
+    const as = `SELECT 1 AS id SETTINGS max_threads = 1 ${operator} SELECT 2 AS id`
+    const def = { ...table({ ...base, columns, as }), inferredColumns: columns }
+    expect(toCreateSQL(def)).toContain(`FROM (\n${as}\n)\nWHERE throwIf`)
+    const settings = 'SETTINGS use_query_cache, max_partitions_per_insert_block = 500'
+    const rendered = toCreateSQL({ ...def, as: `${as} ${settings}` })
+    expect(rendered).toContain(`FROM (\n${as}\n)\nWHERE throwIf`)
+    expect(rendered).toEndWith(`= 0\n${settings};`)
+  }
+})
