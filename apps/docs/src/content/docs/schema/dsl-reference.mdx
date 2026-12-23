@@ -285,6 +285,7 @@ Adding or changing `sampleBy` generates `MODIFY SAMPLE BY`. Removing a tracked k
 ### Initial load from a SELECT
 
 In TypeScript, set `as` to a SQL string or an `sql` fragment to load rows when the migration creates the table.
+chkit-py cannot read snapshots containing a table with `as`. Omit it when sharing snapshots with Python.
 With explicit columns, `chkit generate` runs offline even if the source table is new in the same migration.
 List the columns in SELECT order and qualify source tables with their database.
 
@@ -307,8 +308,16 @@ export const daily = table({
 To infer columns, replace the array with `columns: 'infer'`. For new or edited queries, `generate`
 (including `--dryrun`) runs `DESCRIBE SELECT` against the configured ClickHouse connection.
 The source must already exist. Generation records concrete names and types in the snapshot and CREATE statement.
+Inferred loads select those names in order so a pending view reorder cannot swap values.
+If a selected type has changed, the load fails before ClickHouse can silently convert values.
+ClickHouse versions can report different types for the same query, including `Nullable(String)` and
+`LowCardinality(Nullable(String))`. On the replay host, compare `DESCRIBE SELECT` for the inner query
+with the names and types in the migration. Restore the expected source types or use a compatible
+ClickHouse version, then follow the retry steps below. For an intentional conversion, declare explicit
+columns before generating the original migration. Explicit loads bind by position and allow conversions.
+Apply changes to source views and source columns before generating an inferred load against the new shape.
 Later runs reuse those columns offline across renames, formatting changes and SQL comments.
-`snapshot rebuild` describes the query again.
+`snapshot rebuild` uses the same pinned columns. It describes the query only if it cannot reuse a pin.
 Review the initial load with `chkit generate --dryrun --json`.
 
 Generate the load before dropping or replacing its source or dropping or modifying source columns.
@@ -1244,7 +1253,7 @@ Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with
 
 ### Interpolating schema SQL in TypeScript
 
-Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` in `table()` or to `as` in `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
+Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` in `table()` or to `as` in `table()`, `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
 
 ```ts
 import { sql, view } from '@chkit/core'

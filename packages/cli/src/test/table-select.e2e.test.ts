@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import {
   createJournalTableName, createLiveExecutor, createPrefix, dropDatabase,
-  formatTestDiagnostic, getLiveEnv, waitForTable, waitForColumn,
+  formatTestDiagnostic, getLiveEnv, waitForTable, waitForColumn, waitForView,
 } from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
 
@@ -90,14 +90,18 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     const pinned = JSON.parse(await readFile(snapshotFile, 'utf8')).definitions[0]
     expect(pinned.as).toBe(edited)
     expect(pinned.columns).toMatchObject([{ name: 'id', type: 'UInt64' }])
-    expect(pinned.inferredColumns).toBe(true)
+    expect(pinned.inferredColumns).toEqual([{ name: 'id', type: 'UInt64' }])
     await configure(false)
     expect(ok('generate')).toMatchObject({ operationCount: 0, warnings: [] })
+    expect(ok('snapshot', 'rebuild').written).toBe(false)
     const formatted = edited.replace(' FROM ', ' /* same source */ \n FROM ')
     await write(true, formatted)
     expect(ok('generate', '--dryrun')).toMatchObject({ operationCount: 0, warnings: [] })
     await write(true, formatted, 'renamed', 'a_copy')
     expect(ok('generate', '--dryrun').operations[0].type).toBe('alter_table_rename_table')
+    ok('generate', '--table', 'z_source')
+    expect(await readFile(join(cwd, 'types.ts'), 'utf8')).toContain('Renamed')
+    ok('codegen', '--check')
     await write(true, formatted, 'renamed')
     expect(ok('generate', '--dryrun', '--rename-table', `${database}.a_copy=${database}.renamed`).operations[0].type).toBe('alter_table_rename_table')
     await write(false, `SELECT id FROM ${database}.a_copy`, 'replacement')
@@ -126,6 +130,37 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(ok('drift').drifted).toBe(false)
     await write(true, `SELECT id, toUInt8(1) AS extra FROM ${database}.z_source`)
     expect(ok('generate', '--dryrun').operations[0].sql).toContain('ADD COLUMN')
+    await write(true, `SELECT * FROM ${database}.z_source`, 'wider')
+    const wider = await readFile(schema, 'utf8')
+    await writeFile(schema, wider.replace("name: 'z_source', columns,", "name: 'z_source', columns: [...columns, { name: 'amount', type: 'UInt64' }],"))
+    expect(run('generate', '--dryrun').stdout).toContain('separate migrations')
+    const orders = async (projection: string) => {
+      await write(true, edited)
+      await appendFile(schema, `
+        import { view } from '${core}'
+        export const orders = view({ database: fields.database, name: 'orders',
+          as: 'SELECT ${projection} FROM (SELECT 30 AS id, 1250 AS amount)' })
+      `)
+    }
+    const archive = `export const archive = table({ ...fields, name: 'archive',
+      sampleBy: sql\`id\`, columns: 'infer', as: 'SELECT * FROM ${database}.orders' })`
+    await orders('id, amount')
+    ok('generate')
+    ok('migrate', '--apply')
+    await waitForView(executor, database, 'orders')
+    await orders('amount, id')
+    await appendFile(schema, archive)
+    expect(run('generate', '--dryrun').stdout).toContain('separate migrations')
+    expect(ok('generate', '--dryrun', '--table', 'archive').operations.at(-1).type).toBe('create_table')
+    // Leave the reordered view pending so DESCRIBE still reports id first.
+    await orders('amount, id')
+    ok('generate')
+    await appendFile(schema, archive)
+    ok('generate')
+    ok('migrate', '--apply', '--allow-destructive')
+    await waitForTable(executor, database, 'archive')
+    expect(await executor.query(`SELECT id, amount FROM ${database}.archive`)).toEqual([{ id: 30, amount: 1250 }])
+    expect(ok('drift').drifted).toBe(false)
     await executor.command(`ALTER TABLE ${database}.a_copy ADD COLUMN unexpected UInt8`)
     await waitForColumn(executor, database, 'a_copy', 'unexpected')
     expect(ok('drift').drifted).toBe(true)
@@ -169,6 +204,31 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(await ids(destination)).toEqual([{ value: 7 }, { value: 8 }])
     expect(await ids(`${database}.preserved`)).toEqual([{ value: 99 }])
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
+    await write(true, edited, 'hooked')
+    const withHook = (await readFile(config, 'utf8')).replace('plugins: [', `plugins: [{ plugin: {
+      manifest: { name: 'extra-column', apiVersion: 1 },
+      hooks: { onSchemaLoaded({ definitions }) {
+        for (const def of definitions) def.columns.push({
+          name: 'computed', type: 'UInt64', defaultKind: 'MATERIALIZED', default: { expression: 'id + 1' }
+        })
+      } }
+    } }, `)
+    await writeFile(config, withHook)
+    ok('generate', '--table', 'hooked')
+    expect(ok('generate', '--table', 'hooked', '--dryrun').operations).toEqual([])
+    expect(await readFile(join(cwd, 'types.ts'), 'utf8')).not.toContain('computed')
+    ok('codegen', '--check')
+    ok('migrate', '--apply')
+    await waitForTable(executor, database, 'hooked')
+    expect(await executor.query(`SELECT toUInt32(computed) AS value FROM ${database}.hooked ORDER BY id`)).toEqual([{ value: 2 }, { value: 3 }])
+    await configure(true)
+    await orders('id, 1.75 AS amount')
+    ok('generate')
+    await appendFile(schema, archive.replaceAll('archive', 'prices'))
+    ok('generate')
+    const mismatch = run('migrate', '--apply', '--allow-destructive')
+    expect(mismatch.exitCode, formatTestDiagnostic('changed result type', mismatch)).toBe(1)
+    expect(mismatch.stdout + mismatch.stderr).toContain('Inferred SELECT types changed')
   } finally {
     await dropDatabase(executor, database)
     await executor.close()

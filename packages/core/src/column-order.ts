@@ -7,8 +7,8 @@ import {
   columnRenameKey,
   objectTable,
   renameObjectId,
-  tableTtlReads,
-  ttlObjectId,
+  columnStatementReads,
+  tableExpressionId,
 } from './column-reads.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import type { MigrationOperation, TableDefinition } from './model.js'
@@ -16,14 +16,14 @@ import { type DependencyGraph, orderByDependencies } from './object-dependencies
 import { compareCodePoints } from './order.js'
 import { columnTypeFingerprint } from './sql.js'
 
-// The table TTL statement (MODIFY or REMOVE TTL) sorts with the column
-// statements: it reads columns that are added and dropped (#769).
+// Table TTL and sampling expressions can read columns that are added or dropped.
 const COLUMN_STATEMENTS: ReadonlySet<MigrationOperation['type']> = new Set([
   'alter_table_add_column',
   'alter_table_modify_column',
   'alter_table_drop_column',
   'alter_table_rename_column',
   'alter_table_modify_ttl',
+  'alter_table_modify_sample_by',
 ])
 
 export function isColumnStatement(op: MigrationOperation): boolean {
@@ -32,15 +32,15 @@ export function isColumnStatement(op: MigrationOperation): boolean {
 
 /**
  * Orders the column statements (ADD, MODIFY, DROP and RENAME COLUMN) and the
- * table TTL statement of every table in one dependency sort, from their key
+ * table TTL and sampling statements of every table in one dependency sort, from their key
  * order (#681, #745, #746, #758, #769, #775):
  * - an ADD or MODIFY whose new DEFAULT, MATERIALIZED or ALIAS expression, or
- *   a table TTL that reads column X runs after the ADD of X or the RENAME to X;
+ *   a table expression that reads column X runs after the ADD of X or the RENAME to X;
  * - a DROP of X runs after the MODIFY or DROP of every column whose old
- *   expression reads X, and after the TTL change when the old TTL reads X,
+ *   expression reads X, and after a table expression change when the old expression reads X,
  *   since ClickHouse refuses to drop a column something still reads. A RENAME
  *   away from X needs no such wait: ClickHouse rewrites the expressions and
- *   the TTL that read X to the new name;
+ *   the table expressions that read X to the new name;
  * - a MODIFY whose new expression would close a cycle with an old expression
  *   runs after the MODIFY that removes that old read (`cycleReleases`);
  * - a MODIFY that changes the type of X runs after the statements that stop
@@ -59,13 +59,11 @@ export function orderColumnStatements(
   definitions: ColumnStatementDefinitions,
   renames: readonly ColumnRename[]
 ): MigrationOperation[] {
-  const reads = columnDefaultReads(definitions.next, false, columnObjectId)
-  const oldReads = columnDefaultReads(definitions.previous, false, columnObjectId)
+  const reads = columnStatementReads(definitions.next)
+  const oldReads = columnStatementReads(definitions.previous)
   // ALTER's check for cyclic defaults also reads lambda parameters (#799).
   const cycleReads = columnDefaultReads(definitions.next, true, columnObjectId)
   const oldCycleReads = columnDefaultReads(definitions.previous, true, columnObjectId)
-  const ttlReads = tableTtlReads(definitions.next)
-  const oldTtlReads = tableTtlReads(definitions.previous)
   const renamedTo = new Map(renames.map((rename) => [renameObjectId(rename), columnObjectId(rename.database, rename.table, rename.to)]))
   const statements = operations
     .filter(isColumnStatement)
@@ -90,11 +88,8 @@ export function orderColumnStatements(
     const renamed = renamedTo.get(id)
     if (op.type === 'alter_table_rename_column' && renamed !== undefined) append(providers, renamed, index)
     if (op.type === 'alter_table_modify_column') append(modifies, id, index)
-    if (op.type === 'alter_table_modify_column' || op.type === 'alter_table_drop_column') {
+    if (op.type !== 'alter_table_add_column' && op.type !== 'alter_table_rename_column') {
       for (const read of oldReads.get(id) ?? []) append(releasers, read, index)
-    }
-    if (op.type === 'alter_table_modify_ttl') {
-      for (const read of oldTtlReads.get(id) ?? []) append(releasers, read, index)
     }
   })
 
@@ -103,11 +98,8 @@ export function orderColumnStatements(
   const prerequisites = statements.map((op, index) => {
     const id = ids[index] ?? ''
     const found = new Set<number>()
-    if (op.type === 'alter_table_add_column' || op.type === 'alter_table_modify_column') {
+    if (op.type !== 'alter_table_drop_column' && op.type !== 'alter_table_rename_column') {
       for (const read of reads.get(id) ?? []) for (const other of providers.get(read) ?? []) found.add(other)
-    }
-    if (op.type === 'alter_table_modify_ttl') {
-      for (const read of ttlReads.get(id) ?? []) for (const other of providers.get(read) ?? []) found.add(other)
     }
     if (op.type === 'alter_table_drop_column') {
       for (const other of releasers.get(id) ?? []) found.add(other)
@@ -126,8 +118,6 @@ export function orderColumnStatements(
   addTypeChangeOrder(prerequisites, statements, ids, operations, modifies, definitions, renames, {
     reads,
     oldReads,
-    ttlReads,
-    oldTtlReads,
     cycleReads,
     oldCycleReads,
   })
@@ -144,7 +134,7 @@ export function orderColumnStatements(
  * against the current one (code 43): `MODIFY COLUMN a UInt64` fails while
  * `b DEFAULT length(a)` stands, and `b DEFAULT a + 1` fails while `a` is
  * still a String. So the MODIFY of X runs after the ADD, MODIFY or DROP of
- * every column, and the TTL change, whose old expression reads X and whose
+ * every column, and table expression changes, whose old expression reads X and whose
  * new one doesn't, and before every statement whose new expression reads X
  * and whose old one doesn't. They can't tell which types an expression
  * accepts, so the rest keeps the order of the sort without them (`base`): a
@@ -176,8 +166,6 @@ function addTypeChangeOrder(
   graphs: {
     reads: DependencyGraph
     oldReads: DependencyGraph
-    ttlReads: DependencyGraph
-    oldTtlReads: DependencyGraph
     cycleReads: DependencyGraph
     oldCycleReads: DependencyGraph
   }
@@ -197,10 +185,9 @@ function addTypeChangeOrder(
   const kept: Array<[number, number]> = []
   statements.forEach((op, index) => {
     if (op.type === 'alter_table_rename_column') return
-    const ttl = op.type === 'alter_table_modify_ttl'
     const id = ids[index] ?? ''
-    const before = (ttl ? graphs.oldTtlReads : graphs.oldReads).get(id) ?? new Set<string>()
-    const after = (ttl ? graphs.ttlReads : graphs.reads).get(id) ?? new Set<string>()
+    const before = graphs.oldReads.get(id) ?? new Set<string>()
+    const after = graphs.reads.get(id) ?? new Set<string>()
     for (const read of new Set([...before, ...after])) {
       const change = changes.get(read)
       if (change === undefined) continue
@@ -435,14 +422,19 @@ function statementObjectIds(
         matches,
       })
     }
-    add('ttl', `table:${def.database}.${def.name}:ttl`, { id: ttlObjectId(def.database, def.name), matches })
+    for (const kind of ['ttl', 'sample_by'] as const) {
+      add(kind, `table:${def.database}.${def.name}:${kind}`, { id: tableExpressionId(kind, def.database, def.name), matches })
+    }
   }
   for (const rename of renames) {
     const sql = `ALTER TABLE ${renderQualifiedName(rename.database, rename.table)} RENAME COLUMN IF EXISTS ${quoteIdentifier(rename.from)} TO ${quoteIdentifier(rename.to)};`
     add('rename', columnRenameKey(rename), { id: renameObjectId(rename), matches: (other) => other === sql })
   }
-  const kindOf = (op: MigrationOperation) =>
-    op.type === 'alter_table_modify_ttl' ? 'ttl' : op.type === 'alter_table_rename_column' ? 'rename' : 'column'
+  const kindOf = (op: MigrationOperation) => {
+    if (op.type === 'alter_table_modify_ttl') return 'ttl'
+    if (op.type === 'alter_table_modify_sample_by') return 'sample_by'
+    return op.type === 'alter_table_rename_column' ? 'rename' : 'column'
+  }
   return statements.map((op) => {
     const slot = JSON.stringify([kindOf(op), op.key])
     const found = candidates.get(slot) ?? []

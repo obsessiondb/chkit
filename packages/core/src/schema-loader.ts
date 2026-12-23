@@ -47,7 +47,8 @@ export async function loadSchemaDefinitions(
     const from = def.renamedFrom
     const pinned = tables.get(definitionKey(def)) ?? (from && tables.get(`table:${from.database ?? def.database}.${from.name}`))
     if (!pinned?.inferredColumns || !sameInitialSelect(pinned.as, def.as)) continue
-    def.columns = structuredClone(pinned.columns)
+    def.inferredColumns = structuredClone(pinned.inferredColumns)
+    def.columns = structuredClone(pinned.inferredColumns)
   }
   return definitions
 }

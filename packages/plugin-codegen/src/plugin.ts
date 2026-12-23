@@ -133,11 +133,12 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
         run: runCommand({
           command: 'codegen',
           label: 'Codegen',
-          fn: async ({ flags, jsonMode, print, options: effectiveOptions, config, configPath, generatedDefinitions }) => {
+          fn: async ({ flags, jsonMode, print, options: effectiveOptions, config, configPath, tableScope }) => {
             const checkMode = flags['--check'] === true
             const configDir = resolve(configPath, '..')
             const outFile = resolve(configDir, effectiveOptions.outFile)
-            const definitions = generatedDefinitions ?? await loadSchemaDefinitions(config.schema, { cwd: configDir, metaDir: config.metaDir })
+            const definitions = (await loadSchemaDefinitions(config.schema, { cwd: configDir, metaDir: config.metaDir }))
+              .filter((def) => !tableScope?.enabled || !unresolvedColumns([def]))
             const missing = unresolvedColumns(definitions)
             if (missing) throw new Error(missing)
             const generated = generateTypeArtifacts({

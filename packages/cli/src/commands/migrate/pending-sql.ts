@@ -35,7 +35,7 @@ export async function inspectPendingSql(migrationsDir: string, pending: readonly
         if (!operation) continue
         let message = marked ? VIEW_REPLACEMENT_WARNING : MESSAGE
         if (replacement === 'unsupported') {
-          message = 'Cannot verify this view replacement. Quote dotted identifiers and put security clauses after the view name.'
+          message = 'Cannot verify this view replacement. Check the security clauses and quote dotted identifiers.'
         } else if (replacement === 'cluster' && !marked) {
           message = `${MESSAGE} Manual ON CLUSTER replacements bypass the target check and can overwrite tables. Verify the target on every host.`
         }

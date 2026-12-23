@@ -181,7 +181,7 @@ export function table(input: KafkaTableInput | KeylessTableInput | TableInput | 
     ...input,
     ...objectLocation(input),
     as: as === undefined ? undefined : initialSelect(schemaSQL(as)),
-    ...(columns === 'infer' ? { inferredColumns: true } : {}),
+    ...(columns === 'infer' ? { inferredColumns: [] } : {}),
     columns: declared.map((column) => ({
       ...column,
       type: typeof column.type === 'string' ? column.type : clickhouseType(column.type),

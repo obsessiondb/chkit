@@ -140,17 +140,18 @@ export function plainFacts(
   return { plain, uncertain }
 }
 
-/**
- * Table TTL id → ids of the table's columns the TTL names, read with the
- * same rules as a column's default expression (`dottedNames`).
- */
-export function tableTtlReads(definitions: SchemaDefinition[]): DependencyGraph {
-  const graph = new Map<string, Set<string>>()
+/** Columns read by defaults, table TTLs and sampling expressions. */
+export function columnStatementReads(definitions: SchemaDefinition[]): DependencyGraph {
+  const graph = new Map(columnDefaultReads(definitions, false, columnObjectId))
   for (const def of definitions) {
-    if (def.kind !== 'table' || def.ttl === undefined) continue
+    if (def.kind !== 'table' || (def.ttl === undefined && def.sampleBy === undefined)) continue
     const names = new Set(def.columns.map((column) => column.name))
-    const read = new Set(dottedNames(def.ttl, names).map((name) => columnObjectId(def.database, def.name, name)))
-    graph.set(ttlObjectId(def.database, def.name), read)
+    for (const [kind, expression] of [['ttl', def.ttl], ['sample_by', def.sampleBy]] as const) {
+      if (expression === undefined) continue
+      const columns = kind === 'sample_by' && names.has(expression) ? [expression] : dottedNames(expression, names)
+      graph.set(tableExpressionId(kind, def.database, def.name),
+        new Set(columns.map(name => columnObjectId(def.database, def.name, name))))
+    }
   }
   return graph
 }
@@ -563,8 +564,8 @@ export function columnObjectId(database: string, table: string, column: string):
   return JSON.stringify(['column', database, table, column])
 }
 
-export function ttlObjectId(database: string, table: string): string {
-  return JSON.stringify(['ttl', database, table])
+export function tableExpressionId(kind: 'ttl' | 'sample_by', database: string, table: string): string {
+  return JSON.stringify([kind, database, table])
 }
 
 export function renameObjectId(rename: ColumnRename): string {

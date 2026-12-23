@@ -791,37 +791,40 @@ export function assertInitialLoadsSafe(
 ): void {
   const created = new Set(operations.filter((op) => op.type === 'create_table').map((op) => op.key))
   const old = createMap(previous)
-  const loads = next.filter((def) => def.kind === 'table' && def.as && created.has(definitionKey(def)) && !old.has(definitionKey(def)))
+  const loads = next.filter((def): def is TableDefinition => def.kind === 'table' && def.as !== undefined && created.has(definitionKey(def)) && !old.has(definitionKey(def)))
   if (!loads.length) return
 
   const recreatedViews = new Set(operations.filter((op) => op.type === 'create_view').map((op) => op.key))
   const changed = new Set<string>()
-  const columns = new Set<string>()
+  const shapeChanges = new Set([...created, ...recreatedViews])
   for (const op of operations) {
     if (op.type === 'drop_view' && recreatedViews.has(op.key)) continue
     if (op.type.startsWith('drop_')) changed.add(op.key)
-    if (op.type === 'alter_table_drop_column' || op.type === 'alter_table_modify_column') columns.add(op.key)
+    if (op.type === 'alter_table_drop_column' || (op.type === 'alter_table_modify_column' && op.risk !== 'safe')) {
+      changed.add(op.key.replace(/:column:.*/s, ''))
+    }
+    if (op.type === 'alter_table_add_column' || op.type === 'alter_table_rename_column') {
+      shapeChanges.add(op.key.replace(/:column(?:_rename)?:.*/s, ''))
+    }
   }
-  for (const def of previous) {
-    if (def.kind !== 'table') continue
-    const key = definitionKey(def)
-    if (def.columns.some((col) => columns.has(`${key}:column:${col.name}`))) changed.add(key)
-  }
-  const sources = buildDependencyGraph([...previous, ...next])
+  const definitions = [...previous, ...next]
+  const sources = buildDependencyGraph(definitions)
+  const indirect = new Set(definitions.filter((def) => def.kind === 'view' || def.kind === 'dictionary'
+    || (def.kind === 'table' && isDistributedEngine(def.engine))).map(definitionKey))
   for (const def of loads) {
     const reads = new Set(sources.get(definitionKey(def)))
     for (const source of reads) {
-      if (source.startsWith('view:')) {
+      if (indirect.has(source)) {
         for (const dependency of sources.get(source) ?? []) reads.add(dependency)
       }
     }
-    const source = [...reads].find((key) => changed.has(key))
+    const source = [...reads].find((key) => changed.has(key) || (def.inferredColumns && shapeChanges.has(key)))
     if (!cluster && !source) continue
     const target = renderQualifiedName(def.database, def.name)
     throw new ChxValidationError([{
       code: 'invalid_table_select', kind: 'table', database: def.database, name: def.name,
       message: source
-        ? `${target} reads ${source}, which this migration drops or modifies before the load. Generate the load and source change in separate migrations.`
+        ? `${target} reads ${source}, which this migration changes before the load. Generate the load and source change in separate migrations. Apply source changes before inferring new columns.`
         : `${target} cannot load with CREATE TABLE AS SELECT ON CLUSTER because each replica would insert rows. Create the table and load the data separately.`,
     }])
   }
@@ -852,7 +855,12 @@ function compareOperations(a: MigrationOperation, b: MigrationOperation): number
   return operationRank(a) - operationRank(b) || alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
 }
 
-function alterRank(op: MigrationOperation): number {
+export function alterRank(op: MigrationOperation): number {
+  if (op.key.endsWith(':setting:compatibility_allow_sampling_expression_not_in_primary_key') ||
+      op.key.endsWith(':setting:check_sample_column_is_correct')) {
+    if (op.type === 'alter_table_modify_setting') return 0
+    if (op.type === 'alter_table_reset_setting') return 2
+  }
   return DEPENDENT_DROPS.has(op.type) ? 0 : 1
 }
 

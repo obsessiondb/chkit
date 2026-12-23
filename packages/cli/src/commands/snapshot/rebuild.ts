@@ -50,9 +50,11 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
   const snapshotFile = join(metaDir, 'snapshot.json')
   const indexGranularity = configuredIndexGranularity(deps.config)
 
+  const previousDefinitions = await readRetainedSource(metaDir, indexGranularity)
   const loaded = await loadSchemaDefinitionsWithHooks(
     {
       command: 'snapshot',
+      pinned: previousDefinitions,
       config: deps.config,
       configPath: deps.configPath,
       flags: deps.flags,
@@ -66,7 +68,7 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
   // A table that a keep-mode cutover retained is declared in the snapshot only,
   // so the rebuild keeps it, as `generate` does.
   const definitions = carryRetainedDefinitions({
-    previousDefinitions: await readRetainedSource(metaDir, indexGranularity),
+    previousDefinitions,
     definitions: canonicalizeDefinitions(loaded, { indexGranularity }),
     dropRetained: [],
   })
