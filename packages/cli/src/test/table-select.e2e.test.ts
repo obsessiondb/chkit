@@ -204,15 +204,24 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(await ids(destination)).toEqual([{ value: 7 }, { value: 8 }])
     expect(await ids(`${database}.preserved`)).toEqual([{ value: 99 }])
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
-    await appendFile(schema, `
-      export const partitioned = table({ ...fields, name: 'partitioned', columns: 'infer', partitionBy: 'id',
-        as: 'SELECT number AS id FROM numbers(101) SETTINGS use_query_cache, max_partitions_per_insert_block = 500' })
-    `)
-    ok('generate', '--table', 'partitioned')
-    ok('migrate', '--apply')
-    await waitForTable(executor, database, 'partitioned')
-    expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.partitioned`)).toEqual([{ n: 101 }])
+    for (const [name, clause] of [
+      ['partitioned', 'GROUP BY ALL'],
+      ['ordered', 'ORDER BY ALL'],
+      ['descending', 'ORDER BY ALL DESC'],
+    ] as const) {
+      await appendFile(schema, `
+        export const ${name} = table({ ...fields, name: '${name}', columns: 'infer', partitionBy: 'id',
+          as: 'SELECT number AS id FROM numbers(101) ${clause} SETTINGS use_query_cache, max_partitions_per_insert_block = 500' })
+      `)
+      ok('generate', '--table', name)
+      ok('migrate', '--apply')
+      await waitForTable(executor, database, name)
+      expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.${name}`)).toEqual([{ n: 101 }])
+    }
     for (const [name, query, expected] of [
+      ['bare', 'SELECT toUInt64(7) AS id SETTINGS use_query_cache, enable_reads_from_query_cache', [7]],
+      ['arithmetic', 'SELECT a + settings id, n = 1 AS same FROM (SELECT 2 AS a, 5 AS settings, 1 AS n)', [7]],
+      ['all_columns', 'SELECT ALL settings id, n = 1 AS same FROM (SELECT 7 AS settings, 1 AS n)', [7]],
       ['equality', 'SELECT settings id, n = 1 AS same FROM (SELECT toUInt64(7) AS settings, toUInt8(1) AS n)', [7]],
       ['sorted', 'SELECT id FROM (SELECT number AS id, number % 2 AS settings FROM numbers(5)) ORDER BY settings DESC, id = 1', [0, 1, 2, 3, 4]],
       ['widened', 'SELECT toUInt8(1) AS id SETTINGS max_threads = 1 UNION ALL SELECT toUInt16(2) AS id', [1, 2]],
