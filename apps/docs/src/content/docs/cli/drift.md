@@ -63,7 +63,7 @@ Column types are compared as rendered SQL types, in the spacing ClickHouse store
 
 ### Column type aliases
 
-The TypeScript CLI reads `system.data_type_families` once per live table comparison across all matched tables in `drift` and [`check`](/cli/check/#drift-evaluation). On stock ClickHouse, `Boolean` matches `Bool`, `BIGINT` matches `Int64`, and `VARCHAR` matches `String`. ClickHouse discards display widths in aliases such as `VARCHAR(255)` and `INT(11)`, so these match `String` and `Int32`. Stored arguments and signedness still matter. For example, `FixedString(12)` differs from `FixedString(13)`, and `INT(11) UNSIGNED` differs from `Int32`.
+The TypeScript CLI reads `system.data_type_families` once per live table comparison across all matched tables in `drift` and [`check`](/cli/check/#drift-evaluation). On stock ClickHouse, `Boolean` matches `Bool`, `BIGINT` matches `Int64`, and `VARCHAR` matches `String`. ClickHouse discards display widths such as `VARCHAR(255)`, `Int32(11)` and `FLOAT(10,2)`, so these match `String`, `Int32` and `Float32`. Bare `Decimal` and its aliases default to `Decimal(10, 0)`, and `Decimal(P)` matches `Decimal(P, 0)`. Stored arguments and signedness still matter. For example, `FixedString(12)` differs from `FixedString(13)`, and `INT(11) UNSIGNED` differs from `Int32`.
 
 If the server denies access, chkit warns and compares types without resolving aliases. Equivalent spellings can then report `changed_column`. The warning appears in `drift --json` as `warning` and in `check --json` under `warnings`. Offline commands such as `generate` do not query the registry.
 

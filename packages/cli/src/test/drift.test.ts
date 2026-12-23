@@ -1961,7 +1961,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
   })
 
   test('reads aliases once per comparison on the supplied server and warns on denial', async () => {
-    const types = [
+    const matching = [
       ['Array(Nullable(bigint))', 'Array(Nullable(Int64))'],
       ['Tuple(BIGINT VARCHAR, `VARCHAR` Boolean)', 'Tuple(BIGINT String, VARCHAR Bool)'],
       ['BIGINT UNSIGNED', 'UInt64'],
@@ -1969,17 +1969,27 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['VARCHAR(255)', 'String'],
       ['Array(VARCHAR(20))', 'Array(String)'],
       ['BIGINT(11) UNSIGNED', 'UInt64'],
+      ['Decimal', 'Decimal(10, 0)'],
+      ['Decimal(15)', 'Decimal(15, 0)'],
+      ['Nullable(NUMERIC(15))', 'Nullable(Decimal(15, 0))'],
+      ['UInt32(11)', 'UInt32'],
+      ['String(9)', 'String'],
+      ['Int32(11)', 'Int32'],
+      ['Float64(23)', 'Float64'],
+    ] as const
+    const changed = [
+      ['Array(BIGINT)', 'Array(Int32)'],
       ['exact', 'Int64'],
       ['Tuple(`BIGINT` String)', 'Tuple(`Int64` String)'],
       ['Tuple(BIGINT String)', 'Tuple(Int64 String)'],
       ["Enum8('BIGINT'=1)", "Enum8('Int64'=1)"],
       ['AggregateFunction(BIGINT, BIGINT)', 'AggregateFunction(Int64, Int64)'],
-      ['Array(BIGINT)', 'Array(Int32)'],
       ['Nullable(BIGINT)', 'Int64'],
       ['BIGINT(11) UNSIGNED', 'Int64'],
       ['FixedString(12)', 'FixedString(13)'],
       ['Decimal(10, 2)', 'Decimal(10, 3)'],
     ] as const
+    const types = [...matching, ...changed]
     const columns = (side: 0 | 1) => types.map((pair, index) => ({ name: `c${index}`, type: pair[side] }))
     const definitions = ['one', 'two'].map((name) =>
       table({ database: 'app', name, columns: columns(0), engine: 'MergeTree()', orderBy: [] }))
@@ -1996,7 +2006,8 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
           lookups.push(sql)
           if (!target) throw new Error('access denied')
           return [
-            ...['Tuple', 'Array', 'Nullable', 'AggregateFunction'].map((name) => ({ name, alias_to: '', case_insensitive: 0 })),
+            ...['Tuple', 'Array', 'Nullable', 'AggregateFunction', 'Decimal', 'UInt32', 'String', 'Int32', 'Float64'].map((name) => ({ name, alias_to: '', case_insensitive: 0 })),
+            { name: 'NUMERIC', alias_to: 'Decimal', case_insensitive: 1 },
             { name: 'BIGINT', alias_to: target, case_insensitive: 1 },
             { name: 'BIGINT UNSIGNED', alias_to: 'UInt64', case_insensitive: 1 },
             { name: 'VARCHAR', alias_to: 'String', case_insensitive: 1 },
@@ -2012,10 +2023,10 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
     const first = await compare('Int64')
     expect(first.warning).toBeUndefined()
     expect(first.tableDrift).toHaveLength(2)
-    for (const item of first.tableDrift) expect(item.changedColumns).toEqual(columns(0).slice(7).map((c) => c.name).sort())
+    for (const item of first.tableDrift) expect(item.changedColumns).toEqual(columns(0).slice(matching.length).map((c) => c.name).sort())
     const second = await compare('Int32')
     expect(second.tableDrift[0]?.changedColumns).toContain('c0')
-    expect(second.tableDrift[0]?.changedColumns).not.toContain('c12')
+    expect(second.tableDrift[0]?.changedColumns).not.toContain(`c${matching.length}`)
     const denied = await compare()
     expect(denied.warning).toContain('system.data_type_families')
     expect(denied.tableDrift[0]?.changedColumns).toHaveLength(types.length)

@@ -37,6 +37,11 @@ export default schema(table({
     { name: 'tag', type: 'VARCHAR' },
     { name: 'label', type: 'VARCHAR(255)' },
     { name: 'size', type: 'INT(11) UNSIGNED' },
+    { name: 'ratio', type: 'FLOAT(10,2)' },
+    { name: 'amount', type: 'NUMERIC(10,2)' },
+    { name: 'price', type: 'DEC' },
+    { name: 'total', type: 'FIXED(18)' },
+    { name: 'counted', type: 'UInt64(16)' },
     { name: 'values', type: 'Array(Nullable(BIGINT))' },
   ],
   ttl: "ts + INTERVAL 1 DAY DELETE WHERE tag = 'DELETE WHERE'",
@@ -57,12 +62,13 @@ export default schema(table({
     await waitForRows<{ id: string }>(db, `SELECT toString(id) AS id FROM ${object} ORDER BY id`,
       (rows) => rows.map((row) => row.id).join(',') === '2,3', 'expired matching row removed')
 
-    await db.command(`ALTER TABLE ${object} MODIFY COLUMN id Int32, MODIFY TTL ts + INTERVAL 1 DAY WHERE tag = 'keep'`)
+    await db.command(`ALTER TABLE ${object} MODIFY COLUMN id Int32, MODIFY COLUMN price Decimal(11,0),
+      MODIFY COLUMN total Decimal(18,1), MODIFY TTL ts + INTERVAL 1 DAY WHERE tag = 'keep'`)
     await waitForRows<{ create_table_query: string }>(db,
       `SELECT create_table_query FROM system.tables WHERE database = '${database}' AND name = '${name}'`,
       (rows) => rows[0]?.create_table_query.includes("'keep'") === true, 'changed TTL predicate')
     expect(run(['drift', ...scope])).toMatchObject({
-      drifted: true, tableDrift: [{ changedColumns: ['id'], ttlMismatch: true }],
+      drifted: true, tableDrift: [{ changedColumns: ['id', 'price', 'total'], ttlMismatch: true }],
     })
     expect(run(['check', '--strict', ...scope], 1)).toMatchObject({ failedChecks: ['schema_drift'] })
   } finally {

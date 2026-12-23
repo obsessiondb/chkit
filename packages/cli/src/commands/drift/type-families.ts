@@ -27,11 +27,13 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
     const open = tokens.find((token) => token.text === '(')
     const name = type.slice(0, open?.start).trim().replace(/\s+/g, ' ')
     // ClickHouse discards display widths but keeps the sign in INT(11) UNSIGNED.
-    const width = open && /^\(\s*\d+\s*\)(?:\s+(UNSIGNED|SIGNED))?$/i.exec(type.slice(open.start))
-    const key = width?.[1] ? `${name} ${width[1]}` : name
+    const numeric = open && /^\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)(?:\s+(UNSIGNED|SIGNED))?$/i.exec(type.slice(open.start))
+    const [, precision, scale, sign] = numeric ?? []
+    const key = sign ? `${name} ${sign}` : name
     const family = exact.get(key) ?? insensitive.get(key.toLowerCase())
     if (!family) return type
-    if (!open || (width && family !== key && /^(String|U?Int\d+|B?Float\d+)$/.test(family))) return family
+    if (family === 'Decimal' && (!open || numeric)) return `Decimal(${precision ?? 10}, ${scale ?? 0})`
+    if (!open || (numeric && /^(String|U?Int\d+|B?Float\d+)$/.test(family))) return family
     if (!type.endsWith(')') || !CONTAINERS.has(family)) return family + type.slice(open.start)
 
     const args = splitTopLevelComma(type.slice(open.end, -1)).map((arg, index) => {
