@@ -6,29 +6,46 @@ import { stringLiteral } from './sql-literal.js'
 export const VIEW_REPLACEMENT_WARNING =
   'CREATE OR REPLACE VIEW overwrites an existing ordinary view, even on first deployment. Avoid concurrent DDL between the target check and replacement.'
 
-export function viewReplacementScope(sql: string): 'cluster' | 'local' | undefined {
-  const tokens = replacementTokens(sql)
-  if (!tokens) return
-  return hasClusterClause(tokens) ? 'cluster' : 'local'
+export function viewReplacementScope(sql: string): 'cluster' | 'local' | 'unsupported' | undefined {
+  return replacementTarget(sql)?.scope
 }
 
-function hasClusterClause(tokens: SQLToken[]): boolean {
-  const afterName = tokens[5]?.text === '.' ? 7 : 5
-  return tokens[afterName]?.text.toUpperCase() === 'ON' && tokens[afterName + 1]?.text.toUpperCase() === 'CLUSTER'
-}
+type ReplacementTarget =
+  | { scope: 'local' | 'cluster'; database?: string; name: string }
+  | { scope: 'unsupported'; reason: string }
 
 // Inspect the SQL that will actually run. Plugin rewrites can change the target,
 // and operation keys cannot distinguish dots in database and object names.
-function replacementTokens(sql: string): SQLToken[] | undefined {
-  const prefix = ['CREATE', 'OR', 'REPLACE', 'VIEW']
-  const tokens: SQLToken[] = []
-  for (const token of sqlTokens(sql)) {
-    if (isTrivia(token)) continue
-    if (tokens.length < prefix.length && token.text.toUpperCase() !== prefix[tokens.length]) return
-    tokens.push(token)
-    if (tokens.length === 9) break
+function replacementTarget(sql: string): ReplacementTarget | undefined {
+  const tokens = sqlTokens(sql)
+  function next(): SQLToken | undefined {
+    for (let item = tokens.next(); !item.done; item = tokens.next()) {
+      if (!isTrivia(item.value)) return item.value
+    }
   }
-  return tokens.length >= prefix.length ? tokens : undefined
+  const word = () => next()?.text.toUpperCase()
+  if (word() !== 'CREATE' || word() !== 'OR' || word() !== 'REPLACE') return
+  const kind = word()
+  if (kind === 'SQL' || kind === 'DEFINER') {
+    return { scope: 'unsupported', reason: 'Put DEFINER and SQL SECURITY after the view name so chkit can verify the replacement target.' }
+  }
+  if (kind !== 'VIEW') return
+  const first = next()
+  let following = next()
+  const qualified = following?.text === '.'
+  const last = qualified ? next() : first
+  if (qualified) following = next()
+  const database = qualified && first ? identifierName(first) : undefined
+  const name = last && identifierName(last)
+  if (!name || (qualified && !database) || following?.text === '.') {
+    return { scope: 'unsupported', reason: 'Cannot verify CREATE OR REPLACE VIEW target. Quote names containing dots with backticks.' }
+  }
+  if (following?.text.toUpperCase() === 'UUID') {
+    next()
+    following = next()
+  }
+  const cluster = following?.text.toUpperCase() === 'ON' && word() === 'CLUSTER'
+  return { scope: cluster ? 'cluster' : 'local', database, name }
 }
 
 export async function assertViewReplacementSafe(
@@ -36,19 +53,17 @@ export async function assertViewReplacementSafe(
   sql: string,
   options?: { manual: boolean },
 ): Promise<void> {
-  const tokens = replacementTokens(sql)
-  if (!tokens) return
-  const qualified = tokens[5]?.text === '.'
-  const first = tokens[4] && identifierName(tokens[4])
-  const name = qualified ? tokens[6] && identifierName(tokens[6]) : first
-  if (!first || !name) throw new Error('Cannot verify CREATE OR REPLACE VIEW target.')
-  if (hasClusterClause(tokens)) {
+  const replacement = replacementTarget(sql)
+  if (!replacement) return
+  if (replacement.scope === 'unsupported') throw new Error(replacement.reason)
+  if (replacement.scope === 'cluster') {
     if (options?.manual) return
     throw new Error('Cannot verify CREATE OR REPLACE VIEW on every ON CLUSTER host. For a hand-written migration, verify the target on each host before removing the "-- operation:" marker to run without this check.')
   }
 
-  const database = qualified ? stringLiteral(first) : 'currentDatabase()'
-  const target = (qualified ? `${quoteIdentifier(first)}.` : '') + quoteIdentifier(name)
+  const { database: dbName, name } = replacement
+  const database = dbName ? stringLiteral(dbName) : 'currentDatabase()'
+  const target = (dbName ? `${quoteIdentifier(dbName)}.` : '') + quoteIdentifier(name)
   // system.tables may silently hide an existing object from this user.
   const exists = await db.query<{ result: number }>(`EXISTS TABLE ${target}`)
   const rows = await db.query<{ engine: string }>(

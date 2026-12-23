@@ -4,12 +4,14 @@ import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import {
   assertServerIndexGranularity,
+  listDatabaseEngines,
   type ClickHouseExecutor,
   createClickHouseExecutor,
   type IntrospectedTable,
 } from '@chkit/clickhouse'
 import {
   canonicalizeDefinitions,
+  database,
   type ChxInlinePluginRegistration,
   compareCodePoints,
   configuredIndexGranularity,
@@ -375,7 +377,14 @@ async function pullSchema(input: {
     : await introspectWithExecutor(db as ClickHouseExecutor, selectedDatabases)
   const introspected = introspection.objects.filter(isPulledObject)
 
-  const definitions = canonicalizeDefinitions(introspected.map(mapIntrospectedObjectToDefinition), {
+  const pulled = introspected.map(mapIntrospectedObjectToDefinition)
+  if (db && !customIntrospector && input.options.databases.length > 0) {
+    const populated = new Set(objects.map((object) => object.database))
+    const empty = selectedDatabases.filter((name) => !populated.has(name))
+    const existing = await listDatabaseEngines(db, empty)
+    for (const name of existing.keys()) pulled.push(database({ name }))
+  }
+  const definitions = canonicalizeDefinitions(pulled, {
     indexGranularity: configuredIndexGranularity(input.config),
   })
   // ObsessionDB reports the engine as Shared*, which canonicalization strips.
@@ -445,6 +454,7 @@ function mapIntrospectedTableToDefinition(table: IntrospectedTable): TableDefini
     primaryKey: splitTopLevelCommaSeparated(table.primaryKey),
     orderBy: splitTopLevelCommaSeparated(table.orderBy),
     ...(table.uniqueKey ? { uniqueKey: splitTopLevelCommaSeparated(table.uniqueKey) } : {}),
+    ...(table.sampleBy ? { sampleBy: table.sampleBy } : {}),
     ...(table.partitionBy ? { partitionBy: table.partitionBy } : {}),
     ...(table.ttl ? { ttl: table.ttl } : {}),
     ...(Object.keys(table.settings).length > 0 ? { settings: isKafkaEngine(table.engine ?? '') ? parseKafkaSettings(table.settings) : table.settings } : {}),

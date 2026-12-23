@@ -4,6 +4,7 @@ import { setTimeout as defaultSleep } from 'node:timers/promises'
 
 import {
   assertNoFireAndForgetAsyncInserts,
+  STRICT_CONTROL_SETTINGS,
   parseExchangeTables,
   waitForDDLPropagation,
   waitForExchange,
@@ -12,7 +13,10 @@ import {
   type ClickHouseSettings,
   type QualifiedTable,
 } from '@chkit/clickhouse'
-import { assertViewReplacementSafe, extractLegacyExecutableStatements, statementFingerprint, type ResolvedChxConfig } from '@chkit/core'
+import {
+  assertViewReplacementSafe, extractLegacyExecutableStatements, identifierName, isTrivia, renderQualifiedName,
+  statementFingerprint, tokenizeSQL, type ResolvedChxConfig,
+} from '@chkit/core'
 
 import type { ParsedFlags, PluginRuntime, TableScope } from '../../plugins.js'
 import { debug } from '../../runtime/debug.js'
@@ -465,6 +469,13 @@ export async function applyMigration(input: {
       resolved = await resolveAsyncAttemptBeforeSync({ db, journalStore, file, state: stateBefore, op: priorAttempt, fingerprint: identity.fingerprint, sql: statement, operationType: identity.type, log, known: editResolved.get(i) })
       if (resolved === 'completed') continue
     }
+    if (priorAttempt && resolved !== 'unsent' && operation?.type === 'create_table') {
+      try {
+        await guardInitialLoadRetry(db, statement)
+      } catch (error) {
+        throw statementError({ file, index: i, total: statements.length, statement, error })
+      }
+    }
     // An async attempt that was never sent ran nothing: no before-retry SQL.
     if (priorAttempt !== undefined && operation?.beforeRetry && resolved !== 'unsent') {
       try {
@@ -570,6 +581,26 @@ export async function applyMigration(input: {
   })
 
   return entry
+}
+
+// A failed CREATE AS SELECT can leave a partial table on 26.3. IF NOT EXISTS
+// would silently skip the load. Row policies can hide it from system.tables.
+async function guardInitialLoadRetry(db: ClickHouseExecutor, statement: string): Promise<void> {
+  const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
+  if (!tokens.some((token, i) => /^as$/i.test(token.text) && /^(select|with)$/i.test(tokens[i + 1]?.text ?? ''))) return
+  const start = tokens[2]?.text.toUpperCase() === 'IF' ? 5 : 2
+  const database = tokens[start]
+  const table = tokens[start + 2]
+  const dbName = database && identifierName(database)
+  const name = table && identifierName(table)
+  if (!dbName || !name || tokens[start + 1]?.text !== '.') {
+    throw new Error('Cannot identify the destination of the initial SELECT. Inspect the table before retrying.')
+  }
+  const target = renderQualifiedName(dbName, name)
+  const rows = await db.query<{ result: number }>(`EXISTS TABLE ${target}`, STRICT_CONTROL_SETTINGS)
+  if (rows.length !== 1 || rows[0]?.result !== 0) {
+    throw new Error(`Cannot confirm ${target} is absent after an earlier load attempt. Inspect its rows and preserve the table under another name before retrying the initial SELECT.`)
+  }
 }
 
 const CUTOVER_START_KEY = /^table:([^.]+)\.(.+):cutover:start$/

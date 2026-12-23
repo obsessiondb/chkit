@@ -39,6 +39,7 @@ const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
 export function buildDependencyGraph(definitions: SchemaDefinition[]): DependencyGraph {
   const keysByName = new Map<string, string[]>()
   for (const def of definitions) {
+    if (def.kind === 'database') continue
     const name = `${def.database}.${def.name}`
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
   }
@@ -129,6 +130,7 @@ export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
 }
 
 function definitionReferences(def: SchemaDefinition): ObjectReference[] {
+  if (def.kind === 'database') return []
   if (def.kind === 'view') return sqlReferences(def.as, def.database)
   if (def.kind === 'materialized_view') {
     return [...sqlReferences(def.as, def.database), def.to, ...(def.refresh?.dependsOn ?? [])]
@@ -139,11 +141,12 @@ function definitionReferences(def: SchemaDefinition): ObjectReference[] {
 
 // Column default expressions, such as `{ expression: "dictGet('db.dict', 'name', id)" }`.
 function tableReferences(def: TableDefinition): ObjectReference[] {
-  return def.columns.flatMap((column) => {
+  const defaults = def.columns.flatMap((column) => {
     if (column.default === undefined) return []
     const parsed = parseColumnDefault(column.default)
     return parsed.kind === 'expression' ? sqlReferences(parsed.sql, def.database) : []
   })
+  return def.as ? [...defaults, ...sqlReferences(def.as, def.database)] : defaults
 }
 
 // SOURCE(CLICKHOUSE(... TABLE 't' DB 'd' ...)) or SOURCE(CLICKHOUSE(... QUERY '...' ...)).

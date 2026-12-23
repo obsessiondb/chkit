@@ -28,19 +28,18 @@ export async function inspectPendingSql(migrationsDir: string, pending: readonly
       const statements = extractExecutableStatementsWithComments(sql)
       const warnings: SchemaWarning[] = []
       for (const [index, statement] of statements.entries()) {
-        if (statementOperation(statement)) {
-          if (viewReplacementScope(statement.sql)) {
-            warnings.push({ migration, statement: index + 1, operation: 'CREATE OR REPLACE VIEW', message: VIEW_REPLACEMENT_WARNING })
-          }
-          continue
+        const replacement = viewReplacementScope(statement.sql)
+        const marked = statementOperation(statement)
+        if (marked && !replacement) continue
+        const operation = replacement ? 'CREATE OR REPLACE VIEW' : schemaOperation(statement.sql)
+        if (!operation) continue
+        let message = marked ? VIEW_REPLACEMENT_WARNING : MESSAGE
+        if (replacement === 'unsupported') {
+          message = 'Cannot verify this view replacement. Quote dotted identifiers and put security clauses after the view name.'
+        } else if (replacement === 'cluster' && !marked) {
+          message = `${MESSAGE} Manual ON CLUSTER replacements bypass the target check and can overwrite tables. Verify the target on every host.`
         }
-        const operation = schemaOperation(statement.sql)
-        if (operation) {
-          const message = operation === 'CREATE OR REPLACE VIEW' && viewReplacementScope(statement.sql) === 'cluster'
-            ? `${MESSAGE} Manual ON CLUSTER replacements bypass the target check and can overwrite tables. Verify the target on every host.`
-            : MESSAGE
-          warnings.push({ migration, statement: index + 1, operation, message })
-        }
+        warnings.push({ migration, statement: index + 1, operation, message })
       }
       return { migration, empty: statements.length === 0, warnings }
     }),

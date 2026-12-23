@@ -23,7 +23,7 @@ export {
 } from './canonical.js'
 export { effectiveViewSecurity } from './view-security.js'
 export { assertViewReplacementSafe, viewReplacementScope, VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
-export { planDiff } from './planner.js'
+export { assertInitialLoadsSafe, planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 export { columnRenameKey, type ColumnRename } from './column-reads.js'
@@ -75,6 +75,7 @@ export {
   sqlExpressionFingerprint,
 } from './sql-normalizer.js'
 export { columnCodecFingerprint, columnTypeFingerprint, renderColumnType, renderDictionarySQL, renderKeyClauseColumns, toCreateSQL } from './sql.js'
+export { samplingFingerprint } from './sampling-key.js'
 export { STRICT_READ_SETTINGS } from './read-settings.js'
 export { applyOnClusterToPlan, onClusterClause } from './on-cluster.js'
 export {

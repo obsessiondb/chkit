@@ -63,3 +63,14 @@ test('replacement checks the executable target, including quoted dots, and fails
   await assertViewReplacementSafe(db, cluster, { manual: true })
   expect(queries).toHaveLength(2)
 })
+
+test('manual view replacements fail closed for ambiguous names and security before VIEW', async () => {
+  const db = { async query(): Promise<never[]> { throw new Error('unexpected lookup') } }
+  for (const clause of ['SQL SECURITY INVOKER', 'DEFINER = default SQL SECURITY DEFINER']) {
+    await expect(assertViewReplacementSafe(db, `CREATE OR REPLACE ${clause} VIEW app.t AS SELECT 1`, { manual: true })).rejects.toThrow('after the view name')
+  }
+  await expect(assertViewReplacementSafe(db, 'CREATE OR REPLACE VIEW app.x.v AS SELECT 1')).rejects.toThrow('backticks')
+  const cluster = "CREATE OR REPLACE VIEW app.v UUID '00000000-0000-4000-8000-000000000001' ON CLUSTER c AS SELECT 1"
+  await expect(assertViewReplacementSafe(db, cluster)).rejects.toThrow('ON CLUSTER')
+  await assertViewReplacementSafe(db, cluster, { manual: true })
+})

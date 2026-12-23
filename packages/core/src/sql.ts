@@ -15,7 +15,7 @@ import type {
 import { codecFingerprint, renderCodec } from './codec.js'
 import { nullableColumnType, renderDefault } from './column-default.js'
 import { constraintExpression, constraintKind, renderConstraint } from './constraint.js'
-import { quoteIdentifier, renderQualifiedName } from './identifier.js'
+import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
 import { isMergeTreeEngine, supportsSortOrder } from './engine.js'
 import { isKafkaEngine, renderKafkaSetting } from './kafka.js'
 import { isPlainColumnReference, keyClauseFingerprint, normalizeKeyColumns } from './key-clause.js'
@@ -119,7 +119,7 @@ function renderIndexGranularity(idx: SkipIndexDefinition): number {
   return idx.granularity
 }
 
-function createVerb(def: SchemaDefinition, object: string): string {
+function createVerb(def: Exclude<SchemaDefinition, { kind: 'database' }>, object: string): string {
   if (def.kind === 'view' && def.createMode === 'orReplace') return 'CREATE OR REPLACE VIEW'
   return `CREATE ${object}${def.createMode === 'strict' ? '' : ' IF NOT EXISTS'}`
 }
@@ -155,6 +155,7 @@ function renderTableSQL(def: TableDefinition): string {
   if (def.uniqueKey && def.uniqueKey.length > 0) {
     clauses.push(`UNIQUE KEY (${renderKeyClauseColumns(def.uniqueKey, columnNames)})`)
   }
+  if (def.sampleBy) clauses.push(`SAMPLE BY ${renderKeyClauseColumns([def.sampleBy], columnNames)}`)
   if (def.ttl) clauses.push(`TTL ${def.ttl}`)
   if (def.settings && Object.keys(def.settings).length > 0) {
     clauses.push(
@@ -164,6 +165,7 @@ function renderTableSQL(def: TableDefinition): string {
     )
   }
   if (def.comment) clauses.push(`COMMENT ${commentLiteral(def.comment)}`)
+  if (def.as) clauses.push(`AS\n${def.as}`)
 
   return `${createVerb(def, 'TABLE')} ${renderQualifiedName(def.database, def.name)}\n(\n  ${body}\n) ENGINE = ${def.engine}\n${clauses.join('\n')};`
 }
@@ -285,6 +287,10 @@ export function renderDictionarySQL(def: DictionaryDefinition, replace = false):
 
 export function toCreateSQL(def: SchemaDefinition): string {
   assertValidDefinitions([def])
+  if (def.kind === 'database') {
+    const engine = def.engine ? ` ENGINE = ${def.engine}` : ''
+    return `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(def.name)}${engine};`
+  }
   if (def.kind === 'table') return renderTableSQL(def)
   if (def.kind === 'view') return renderViewSQL(def)
   if (def.kind === 'dictionary') return renderDictionarySQL(def)
@@ -313,7 +319,7 @@ export function renderAlterRemoveColumnComment(def: TableDefinition, columnName:
  * Sets the comment of a table, view, materialized view or dictionary in place
  * (`''` removes it), so a comment change never recreates the object.
  */
-export function renderAlterModifyComment(def: SchemaDefinition): string {
+export function renderAlterModifyComment(def: Exclude<SchemaDefinition, { kind: 'database' }>): string {
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY COMMENT ${commentLiteral(def.comment ?? '')};`
 }
 
@@ -376,6 +382,12 @@ export function renderAlterModifySetting(
 
 export function renderAlterResetSetting(def: TableDefinition, key: string): string {
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} RESET SETTING ${key};`
+}
+
+export function renderAlterModifySampleBy(def: TableDefinition): string {
+  const columns = new Set(def.columns.map((column) => column.name))
+  const action = def.sampleBy ? `MODIFY SAMPLE BY ${renderKeyClauseColumns([def.sampleBy], columns)}` : 'REMOVE SAMPLE BY'
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ${action};`
 }
 
 export function renderAlterModifyTTL(def: TableDefinition, ttl: string | undefined): string {

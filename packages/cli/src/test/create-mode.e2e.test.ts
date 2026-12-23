@@ -25,8 +25,12 @@ test('Node migrations replace a view, preserve dependents and guard each retry o
     return JSON.parse(result.stdout)
   }
   const schema = (as: string, mode = 'orReplace') => writeFile(join(dir, 'schema.ts'), `
-    import { table, view } from '${join(import.meta.dir, '../../../core/dist/index.js')}'
-    const database = '${database}'
+    import { database as declareDatabase, table, view } from '${join(import.meta.dir, '../../../core/dist/index.js')}'
+    const database = declareDatabase({ name: '${database}' })
+    const load = { database, engine: 'MergeTree', orderBy: ['id'], createMode: 'strict',
+      as: 'SELECT toUInt32(number) AS id FROM numbers(2)' }
+    export const explicit = table({ ...load, name: 'explicit_load', columns: [{ name: 'id', type: 'UInt32' }] })
+    export const inferred = table({ ...load, name: 'inferred_load', columns: 'infer' })
     export const events = table({ database, name: 'events', columns: [{ name: 'id', type: 'UInt32' }],
       engine: 'MergeTree', orderBy: ['id'], createMode: 'strict' })
     export const recent = view({ database, name: 'recent', createMode: '${mode}', as: '${as}' })
@@ -41,11 +45,17 @@ test('Node migrations replace a view, preserve dependents and guard each retry o
     }`)
     const select = `SELECT id FROM ${source}`
     await schema(select)
-    expect(cli(['generate']).warnings.join(' ')).toContain('overwrites')
+    const initial = cli(['generate'])
+    expect(initial.warnings.join(' ')).toContain('overwrites')
+    const sql = await readFile(initial.migrationFile, 'utf8')
+    for (const name of ['explicit_load', 'inferred_load']) expect(sql).toContain(`CREATE TABLE ${database}.${name}`)
     expect(cli(['snapshot', 'rebuild', '--dryrun']).previous.changed).toEqual([])
     expect(cli(['snapshot', 'rebuild']).written).toBe(false)
     expect(cli(['migrate']).schemaWarnings[0].operation).toBe('CREATE OR REPLACE VIEW')
     cli(apply)
+    for (const name of ['explicit_load', 'inferred_load']) {
+      expect(await read(`${database}.${name}`)).toEqual([{ id: 0 }, { id: 1 }])
+    }
     await db.command(`INSERT INTO ${source} VALUES (1), (20)`)
     const dependent = `${database}.dependent`
     expect(await read(dependent)).toEqual([{ id: 1 }, { id: 20 }])
