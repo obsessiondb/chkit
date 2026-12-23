@@ -208,6 +208,9 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       ['partitioned', 'GROUP BY ALL'],
       ['ordered', 'ORDER BY ALL'],
       ['descending', 'ORDER BY ALL DESC'],
+      ['wild_order', 'ORDER BY *'],
+      ['wild_group', 'GROUP BY *'],
+      ['wild_limit', 'LIMIT 1 BY *'],
     ] as const) {
       await appendFile(schema, `
         export const ${name} = table({ ...fields, name: '${name}', columns: 'infer', partitionBy: 'id',
@@ -220,6 +223,7 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     }
     for (const [name, query, expected] of [
       ['bare', 'SELECT toUInt64(7) AS id SETTINGS use_query_cache, enable_reads_from_query_cache', [7]],
+      ['product', 'SELECT a * settings id, n = 1 AS same FROM (SELECT 3 AS a, 5 AS settings, 1 AS n)', [15]],
       ['arithmetic', 'SELECT a + settings id, n = 1 AS same FROM (SELECT 2 AS a, 5 AS settings, 1 AS n)', [7]],
       ['all_columns', 'SELECT ALL settings id, n = 1 AS same FROM (SELECT 7 AS settings, 1 AS n)', [7]],
       ['equality', 'SELECT settings id, n = 1 AS same FROM (SELECT toUInt64(7) AS settings, toUInt8(1) AS n)', [7]],
@@ -251,15 +255,19 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     await waitForTable(executor, database, 'joined')
     expect(await executor.query(`SELECT toUInt32(id) AS id, title FROM ${database}.joined`)).toEqual([{ id: 7, title: 'joined' }])
     await write(true, edited, 'hooked')
-    const withHook = (await readFile(config, 'utf8')).replace('plugins: [', `plugins: [{ plugin: {
+    const withHook = (text: string) => text.replace('plugins: [', `plugins: [{ plugin: {
       manifest: { name: 'extra-column', apiVersion: 1 },
       hooks: { onSchemaLoaded({ definitions }) {
-        for (const def of definitions) def.columns.push({
-          name: 'computed', type: 'UInt64', defaultKind: 'MATERIALIZED', default: { expression: 'id + 1' }
-        })
+        const table = definitions.find(def => def.name === 'hooked')
+        if (!table) return
+        if (table.columns.length !== 1 || table.indexes?.length || table.projections?.length || table.constraints?.length) throw new Error('expected raw definition')
+        table.columns.push({ name: 'computed', type: 'UInt64', defaultKind: 'MATERIALIZED', default: { expression: 'id + 1' } })
+        table.indexes = [{ name: 'by_id', expression: 'id', type: 'minmax', granularity: 1 }]
+        table.projections = [{ name: 'project_id', query: 'SELECT id ORDER BY id' }]
+        table.constraints = [{ name: 'positive', check: 'id > 0' }]
       } }
     } }, `)
-    await writeFile(config, withHook)
+    await writeFile(config, withHook(await readFile(config, 'utf8')))
     ok('generate', '--table', 'hooked')
     expect(ok('generate', '--table', 'hooked', '--dryrun').operations).toEqual([])
     expect(await readFile(join(cwd, 'types.ts'), 'utf8')).not.toContain('computed')
@@ -267,6 +275,35 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     ok('migrate', '--apply')
     await waitForTable(executor, database, 'hooked')
     expect(await executor.query(`SELECT toUInt32(computed) AS value FROM ${database}.hooked ORDER BY id`)).toEqual([{ value: 2 }, { value: 3 }])
+    const hookedEntry = async () => JSON.stringify(JSON.parse(await readFile(snapshotFile, 'utf8')).definitions
+      .find((def: { name: string }) => def.name === 'hooked'))
+    const beforeScope = await hookedEntry()
+    expect(beforeScope).toContain('by_id')
+    await configure(false)
+    await writeFile(config, withHook(await readFile(config, 'utf8')))
+    for (const query of [edited, `SELECT id FROM ${database}.gone`]) {
+      await write(true, query, 'hooked')
+      await appendFile(schema, `export const other = table({ ...fields, name: 'other', columns, comment: '${query}' })`)
+      expect(ok('generate', '--table', 'other').operationCount).toBeGreaterThan(0)
+      expect(await hookedEntry()).toBe(beforeScope)
+      const types = await readFile(join(cwd, 'types.ts'), 'utf8')
+      expect(types).toContain('Hooked')
+      expect(types).not.toContain('computed')
+    }
+    await write(false, edited, 'hooked')
+    ok('generate', '--table', 'hooked')
+    const explicitEntry = await hookedEntry()
+    expect(explicitEntry).not.toContain('inferredColumns')
+    const priorRow = (await readFile(join(cwd, 'types.ts'), 'utf8')).match(/export type \w*HookedRow = \{[^}]+\}/)?.[0]
+    expect(priorRow).toContain('id:')
+    await write(true, `SELECT id FROM ${database}.gone`, 'hooked')
+    await appendFile(schema, `export const other = table({ ...fields, name: 'other', columns: [...columns, { name: 'added', type: 'UInt8' }] })`)
+    ok('generate', '--table', 'other')
+    expect(await hookedEntry()).toBe(explicitEntry)
+    const scopedTypes = await readFile(join(cwd, 'types.ts'), 'utf8')
+    expect(scopedTypes).toContain('Hooked')
+    expect(scopedTypes).toContain('added')
+    expect(scopedTypes).toContain(priorRow ?? '')
     await configure(true)
     await orders('id, 1.75 AS amount')
     ok('generate')

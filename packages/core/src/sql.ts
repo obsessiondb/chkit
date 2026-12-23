@@ -138,7 +138,7 @@ function splitLoadSettings(sql: string): [string, string] {
     const before = tokens[i - 2]?.text ?? ''
     if (!prev || /^(select|distinct|with|from|join|as|by|where|and|or)$/i.test(prev.text)) continue
     if (/^all$/i.test(prev.text) && /^select$/i.test(before)) continue
-    const wildcard = prev.text === '*' && /^(select|all|distinct|,|\.)$/i.test(before)
+    const wildcard = prev.text === '*' && /^(select|all|distinct|by|,|\.)$/i.test(before)
     if (prev.kind === 'punctuation' && prev.text !== ')' && prev.text !== ']' && !wildcard) continue
     let j = i + 1
     let name = tokens[j]
