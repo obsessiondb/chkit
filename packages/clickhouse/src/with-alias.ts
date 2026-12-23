@@ -64,10 +64,8 @@ export function foldWithAliases(sql: string): string {
       if (current.commas === current.rhsIndex && first && last && first.start >= cursor) {
         const name = identifierName(last)
         if (name !== undefined && current.bindings.get(name) === sql.slice(first.start, last.end)) {
-          const open = stack.at(-1)?.args.at(-1)
-          const infix = current.rhsIndex === 0 && open
-          output += sql.slice(cursor, infix ? open.start : first.start) + last.text
-          cursor = infix ? token.end : last.end
+          output += sql.slice(cursor, first.start) + last.text
+          cursor = last.end
         }
       }
       const parent = stack.pop()

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import { canonicalizeSqlFragments } from './canonicalize.js'
-import { createLiveExecutor, getLiveEnv } from './e2e-testkit.js'
+import { createLiveExecutor, getLiveEnv, waitForView } from './e2e-testkit.js'
 
 describe('canonicalizeSqlFragments e2e', () => {
   test('a name that is a SELECT modifier stays part of the expression', async () => {
@@ -128,3 +128,40 @@ test('shared tuple UDF queries retain literal inputs and compare independently o
     await executor.close()
   }
 }, 60_000)
+
+for (const op of ['IN', 'NOT IN']) {
+  test(`parameterized views preserve scalar WITH membership and detect changed ${op} filters`, async () => {
+    const env = getLiveEnv()
+    const executor = createLiveExecutor(env)
+    const database = env.clickhouseDatabase
+    const name = `scalar_with_${crypto.randomUUID().replaceAll('-', '')}`
+    const query = `WITH [1, 2] AS a SELECT number FROM numbers(4) WHERE number ${op} a AND number = {p:UInt64}`
+    try {
+      await executor.command(`CREATE VIEW ${database}.${name} AS ${query}`)
+      await waitForView(executor, database, name)
+      const rows = await executor.query<{ as_select: string }>(
+        `SELECT as_select FROM system.tables WHERE database='${database}' AND name='${name}'`
+      )
+      const stored = rows[0]?.as_select
+      if (!stored) throw new Error('Missing stored view query')
+      const changes = [
+        query.replace('1, 2', '1, 3'),
+        query.replace(op, op === 'IN' ? 'NOT IN' : 'IN'),
+        query.replace('{p:', '{q:'),
+      ]
+      const map = await canonicalizeSqlFragments(executor, [query, stored, ...changes], {
+        wrap: false,
+        storedQueryPairs: [query, ...changes].map(sql => [sql, stored]),
+      })
+      expect(map.get(stored)).toBeDefined()
+      expect(map.get(query)).toBe(map.get(stored))
+      for (const changed of changes) {
+        expect(map.get(changed)).toBeDefined()
+        expect(map.get(changed)).not.toBe(map.get(stored))
+      }
+    } finally {
+      await executor.command(`DROP VIEW IF EXISTS ${database}.${name} SYNC`)
+      await executor.close()
+    }
+  }, 60_000)
+}

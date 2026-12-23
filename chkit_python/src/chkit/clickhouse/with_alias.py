@@ -75,10 +75,8 @@ def fold_with_aliases(sql: str) -> str:
             if not stack:
                 return sql
             if current.matches(sql, cursor):
-                infix = current.rhs_index == 0
-                start = stack[-1].args[-1].start if infix else args[0].start
-                output.extend((sql[cursor:start], args[-1].text))
-                cursor = token.end if infix else args[-1].end
+                output.extend((sql[cursor:args[0].start], args[-1].text))
+                cursor = args[-1].end
             current = stack.pop()
             current.args.append(token)
         else:
