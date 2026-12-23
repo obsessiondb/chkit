@@ -1954,6 +1954,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['f(ts DELETE)', 'f(ts)'],
       ["ts TO VOLUME 'DELETE'", 'ts'],
       ['ts GROUP BY id SET tag = DELETE', 'ts GROUP BY id SET tag ='],
+      // Multi-rule TTLs still need the stored spelling, even for an equivalent expiry.
       ["ts TO DISK 'a', later DELETE", "ts TO DISK 'a', later"],
       ["ts TO DISK 'a', later", "later, ts TO DISK 'a'"],
     ] as const) expect(differs(left, right)).toBe(true)
@@ -1965,6 +1966,9 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['Tuple(BIGINT VARCHAR, `VARCHAR` Boolean)', 'Tuple(BIGINT String, VARCHAR Bool)'],
       ['BIGINT UNSIGNED', 'UInt64'],
       ['Exact', 'Int64'],
+      ['VARCHAR(255)', 'String'],
+      ['Array(VARCHAR(20))', 'Array(String)'],
+      ['BIGINT(11) UNSIGNED', 'UInt64'],
       ['exact', 'Int64'],
       ['Tuple(`BIGINT` String)', 'Tuple(`Int64` String)'],
       ['Tuple(BIGINT String)', 'Tuple(Int64 String)'],
@@ -1972,7 +1976,8 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['AggregateFunction(BIGINT, BIGINT)', 'AggregateFunction(Int64, Int64)'],
       ['Array(BIGINT)', 'Array(Int32)'],
       ['Nullable(BIGINT)', 'Int64'],
-      ['VARCHAR(12)', 'String(13)'],
+      ['BIGINT(11) UNSIGNED', 'Int64'],
+      ['FixedString(12)', 'FixedString(13)'],
       ['Decimal(10, 2)', 'Decimal(10, 3)'],
     ] as const
     const columns = (side: 0 | 1) => types.map((pair, index) => ({ name: `c${index}`, type: pair[side] }))
@@ -2007,10 +2012,10 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
     const first = await compare('Int64')
     expect(first.warning).toBeUndefined()
     expect(first.tableDrift).toHaveLength(2)
-    for (const item of first.tableDrift) expect(item.changedColumns).toEqual(columns(0).slice(4).map((c) => c.name).sort())
+    for (const item of first.tableDrift) expect(item.changedColumns).toEqual(columns(0).slice(7).map((c) => c.name).sort())
     const second = await compare('Int32')
     expect(second.tableDrift[0]?.changedColumns).toContain('c0')
-    expect(second.tableDrift[0]?.changedColumns).not.toContain('c9')
+    expect(second.tableDrift[0]?.changedColumns).not.toContain('c12')
     const denied = await compare()
     expect(denied.warning).toContain('system.data_type_families')
     expect(denied.tableDrift[0]?.changedColumns).toHaveLength(types.length)

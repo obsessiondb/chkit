@@ -35,6 +35,8 @@ export default schema(table({
     { name: 'id', type: 'BIGINT' },
     { name: 'active', type: 'Boolean' },
     { name: 'tag', type: 'VARCHAR' },
+    { name: 'label', type: 'VARCHAR(255)' },
+    { name: 'size', type: 'INT(11) UNSIGNED' },
     { name: 'values', type: 'Array(Nullable(BIGINT))' },
   ],
   ttl: "ts + INTERVAL 1 DAY DELETE WHERE tag = 'DELETE WHERE'",
@@ -48,7 +50,7 @@ export default schema(table({
     expect(run(['drift', ...scope])).toMatchObject({ drifted: false, tableDrift: [] })
     expect(run(['check', '--strict', ...scope])).toMatchObject({ ok: true, drifted: false })
 
-    await db.command(`INSERT INTO ${object} SELECT now() - INTERVAL 2 DAY, 1, true, 'DELETE WHERE', [1]
+    await db.command(`INSERT INTO ${object} (ts, id, active, tag, values) SELECT now() - INTERVAL 2 DAY, 1, true, 'DELETE WHERE', [1]
       UNION ALL SELECT now() - INTERVAL 2 DAY, 2, false, 'keep', [2]
       UNION ALL SELECT now(), 3, true, 'DELETE WHERE', [3]`)
     await db.command(`ALTER TABLE ${object} MATERIALIZE TTL`)
