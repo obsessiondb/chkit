@@ -32,6 +32,7 @@ import {
   renderAlterModifyRefresh,
   renderAlterModifySetting,
   renderAlterModifySampleBy,
+  renderKeyClauseColumns,
   renderAlterModifyTTL,
   renderAlterRemoveCodec,
   renderAlterRemoveColumnComment,
@@ -45,6 +46,7 @@ import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { orderColumnStatements } from './column-order.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
 import { constraintKind } from './constraint.js'
+import { samplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
@@ -635,7 +637,8 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     })
   }
 
-  const samplingKey = (def: TableDefinition) => def.sampleBy && keyFingerprint(def, [def.sampleBy])
+  const samplingKey = (def: TableDefinition) => def.sampleBy &&
+    samplingFingerprint(renderKeyClauseColumns([def.sampleBy], new Set(def.columns.map(column => column.name))))
   if (samplingKey(oldDef) !== samplingKey(newDef)) {
     ops.push({
       type: 'alter_table_modify_sample_by',

@@ -1,7 +1,8 @@
 import { constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
-import { definitionKey, normalizeSamplingExpression } from './canonical.js'
+import { samplingKeyProblem } from './sampling-key.js'
+import { definitionKey } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
   LEGACY_EXPRESSION_PREFIX,
@@ -15,11 +16,11 @@ import {
   storesUnparsableLiteralAsNull,
   trimExpression,
 } from './column-default.js'
-import { describeInvalidIdentifier, quoteIdentifier } from './identifier.js'
-import { isPlainColumnReference, keyClauseFingerprint, normalizeKeyColumns, splitTopLevelComma } from './key-clause.js'
+import { describeInvalidIdentifier } from './identifier.js'
+import { isPlainColumnReference, normalizeKeyColumns, splitTopLevelComma } from './key-clause.js'
 import { isIndexProjection, normalizeProjectionIndex } from './projection.js'
 import { stripWrappingParens } from './sql-scan.js'
-import { engineName, isMergeTreeEngine, supportsSortOrder } from './engine.js'
+import { engineName, supportsSortOrder } from './engine.js'
 import { isKafkaEngine } from './kafka.js'
 import { type SQLToken, identifierName, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
 import { normalizeSQLFragment } from './sql-normalizer.js'
@@ -439,34 +440,6 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
     pushValidationIssue(issues, def, 'invalid_sampling_key', `Table ${def.database}.${def.name} sampleBy ${problem}`)
   }
   validateUnstoredColumnReferences(def, columnSet, issues)
-}
-
-function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<string>): string | undefined {
-  if (def.sampleBy === undefined) return undefined
-  if (!isMergeTreeEngine(def.engine)) return 'requires a MergeTree-family engine'
-  const expression = normalizeSamplingExpression(def.sampleBy, columns)
-  if (!expression) return 'requires a nonempty expression'
-  const fingerprint = (value: string) => keyClauseFingerprint(
-    columns.has(value) ? quoteIdentifier(value) : normalizeSamplingExpression(value, columns)
-  )
-  const sample = fingerprint(expression)
-  const primaryKey = normalizeKeyColumns(def.primaryKey, columns)
-  const keys = primaryKey.length ? primaryKey : normalizeKeyColumns(def.orderBy, columns)
-  if (!keys.some((key) => fingerprint(key) === sample)) {
-    return 'must be an element of primaryKey (or orderBy when primaryKey is omitted)'
-  }
-
-  const tokens = tokenizeSQL(expression)
-  const name = columns.has(expression) ? expression :
-    tokens.length === 1 && tokens[0] ? identifierName(tokens[0]) : undefined
-  if (name === undefined) return undefined
-  const column = def.columns.find((item) => item.name === name)
-  if (!column) return `references missing column "${name}"`
-  const type = normalizeSQLFragment(column.type)
-  if (column.nullable || !/^(?:UInt(?:8|16|32|64)|Bool(?:ean)?|BIT|SET|YEAR|(?:(?:TINYINT|SMALLINT|MEDIUMINT|INT1|INT|INTEGER|BIGINT) )?UNSIGNED)$/i.test(type)) {
-    return `requires an unsigned integer (UInt8 through UInt64), got ${column.type} for "${name}"`
-  }
-  return undefined
 }
 
 /**

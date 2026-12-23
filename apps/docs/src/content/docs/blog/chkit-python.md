@@ -84,7 +84,7 @@ Everything from the last post carries over. The guardrails: risk-tagged plans, t
 
 A second implementation is only useful if the two never disagree. chkit-py and chkit share their artifacts:
 
-- **The snapshot** (`chkit/meta/snapshot.json`) serializes with identical JSON shapes. A snapshot written by the TypeScript CLI is read by the Python CLI, and vice versa.
+- **The snapshot** (`chkit/meta/snapshot.json`) works across both CLIs for shared schema fields. Projects sharing snapshots must omit the TypeScript-only [`sampleBy`](/schema/dsl-reference/#sampling-in-typescript) field.
 - **The journal** is the same `_chkit_migrations` table in ClickHouse, same schema, same SHA-256 checksums.
 - **The SQL**: both planners render the same DDL for the same definitions, statement for statement, down to how ClickHouse normalizes projection index parentheses.
 

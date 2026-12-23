@@ -207,6 +207,7 @@ Use [`chkit check`](/cli/check/) with `failOnDrift` to enforce drift-free state 
       "primaryKeyMismatch": false,
       "orderByMismatch": false,
       "uniqueKeyMismatch": false,
+      "sampleByMismatch": false,
       "partitionByMismatch": false,
       "projectionDiffs": [],
       "constraintDiffs": []
