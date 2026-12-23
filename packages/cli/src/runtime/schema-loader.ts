@@ -44,7 +44,8 @@ export async function loadSchemaDefinitionsWithHooks(
     if (!scope.enabled || def.kind !== 'table' || !def.inferredColumns
       || scope.matchedTables.includes(`${def.database}.${def.name}`)) return [def]
     const previous = input.pinned?.find((entry) => entry.kind === 'table' && entry.database === def.database && entry.name === def.name)
-    return previous ? [structuredClone(previous)] : []
+    if (!previous || previous.kind !== 'table') return []
+    return [structuredClone({ ...previous, columns: previous.inferredColumns ?? previous.columns })]
   })
   for (const def of definitions) {
     if (def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0) continue
@@ -57,7 +58,8 @@ export async function loadSchemaDefinitionsWithHooks(
     try {
       const rows = await deps.pluginContext.executor.query<{ name: string; type: string }>(`DESCRIBE ${def.as}`)
       if (!rows.length) throw new Error('DESCRIBE returned no columns')
-      def.columns = rows.map(({ name, type }) => ({ name, type }))
+      def.inferredColumns = rows.map(({ name, type }) => ({ name, type }))
+      def.columns = structuredClone(def.inferredColumns)
     } catch (error) {
       throw new Error(`${name}: cannot infer columns with DESCRIBE. ${advice} ${error instanceof Error ? error.message : error}`, { cause: error })
     }

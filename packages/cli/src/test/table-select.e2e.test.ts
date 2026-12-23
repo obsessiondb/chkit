@@ -90,14 +90,18 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     const pinned = JSON.parse(await readFile(snapshotFile, 'utf8')).definitions[0]
     expect(pinned.as).toBe(edited)
     expect(pinned.columns).toMatchObject([{ name: 'id', type: 'UInt64' }])
-    expect(pinned.inferredColumns).toBe(true)
+    expect(pinned.inferredColumns).toEqual([{ name: 'id', type: 'UInt64' }])
     await configure(false)
     expect(ok('generate')).toMatchObject({ operationCount: 0, warnings: [] })
+    expect(ok('snapshot', 'rebuild').written).toBe(false)
     const formatted = edited.replace(' FROM ', ' /* same source */ \n FROM ')
     await write(true, formatted)
     expect(ok('generate', '--dryrun')).toMatchObject({ operationCount: 0, warnings: [] })
     await write(true, formatted, 'renamed', 'a_copy')
     expect(ok('generate', '--dryrun').operations[0].type).toBe('alter_table_rename_table')
+    ok('generate', '--table', 'z_source')
+    expect(await readFile(join(cwd, 'types.ts'), 'utf8')).toContain('Renamed')
+    ok('codegen', '--check')
     await write(true, formatted, 'renamed')
     expect(ok('generate', '--dryrun', '--rename-table', `${database}.a_copy=${database}.renamed`).operations[0].type).toBe('alter_table_rename_table')
     await write(false, `SELECT id FROM ${database}.a_copy`, 'replacement')
@@ -139,7 +143,7 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       `)
     }
     const archive = `export const archive = table({ ...fields, name: 'archive',
-      columns: 'infer', as: 'SELECT * FROM ${database}.orders' })`
+      sampleBy: sql\`id\`, columns: 'infer', as: 'SELECT * FROM ${database}.orders' })`
     await orders('id, amount')
     ok('generate')
     ok('migrate', '--apply')
@@ -200,6 +204,31 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(await ids(destination)).toEqual([{ value: 7 }, { value: 8 }])
     expect(await ids(`${database}.preserved`)).toEqual([{ value: 99 }])
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
+    await write(true, edited, 'hooked')
+    const withHook = (await readFile(config, 'utf8')).replace('plugins: [', `plugins: [{ plugin: {
+      manifest: { name: 'extra-column', apiVersion: 1 },
+      hooks: { onSchemaLoaded({ definitions }) {
+        for (const def of definitions) def.columns.push({
+          name: 'computed', type: 'UInt64', defaultKind: 'MATERIALIZED', default: { expression: 'id + 1' }
+        })
+      } }
+    } }, `)
+    await writeFile(config, withHook)
+    ok('generate', '--table', 'hooked')
+    expect(ok('generate', '--table', 'hooked', '--dryrun').operations).toEqual([])
+    expect(await readFile(join(cwd, 'types.ts'), 'utf8')).not.toContain('computed')
+    ok('codegen', '--check')
+    ok('migrate', '--apply')
+    await waitForTable(executor, database, 'hooked')
+    expect(await executor.query(`SELECT toUInt32(computed) AS value FROM ${database}.hooked ORDER BY id`)).toEqual([{ value: 2 }, { value: 3 }])
+    await configure(true)
+    await orders('id, 1.75 AS amount')
+    ok('generate')
+    await appendFile(schema, archive.replaceAll('archive', 'prices'))
+    ok('generate')
+    const mismatch = run('migrate', '--apply', '--allow-destructive')
+    expect(mismatch.exitCode, formatTestDiagnostic('changed result type', mismatch)).toBe(1)
+    expect(mismatch.stdout + mismatch.stderr).toContain('Inferred SELECT types changed')
   } finally {
     await dropDatabase(executor, database)
     await executor.close()
