@@ -61,7 +61,7 @@ export default schema(app, archive, recent)
 
 Omit `engine` to use the target's default. An explicit engine accepts a name or a ClickHouse engine expression with arguments. A `Replicated` database coordinates metadata changes across replicas. Each table's engine controls how its rows are stored and replicated.
 
-For MySQL, PostgreSQL, S3, `Remote` and `RemoteSecure`, `generate` warns about inline credentials. Passwords and secret access keys appear in plain text in the snapshot and generated SQL. Use a named collection such as `PostgreSQL(my_collection)` where supported.
+`generate` warns about inline credentials in MySQL, PostgreSQL, `Remote`, `RemoteSecure` and S3, including S3 destinations inside `Backup`. Passwords and secret access keys appear in plain text in the snapshot and generated SQL. Use a named collection such as `PostgreSQL(my_collection)` where supported.
 
 On ClickHouse versions that support [Overlay](https://clickhouse.com/docs/reference/engines/database-engines/overlay), chkit creates overlay databases after the other databases in the migration, including those created implicitly for tables. When a load reads through an Overlay, chkit follows the first matching object in the declared source order. Archive data in a separate migration before dropping that source.
 

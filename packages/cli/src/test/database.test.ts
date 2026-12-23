@@ -122,14 +122,18 @@ test('offline generation warns about inline database credentials without repeati
     export const proxy = database({ name: 'proxy', engine: "Remote('host', 'app', 'svc', 'test,secret')" })
     export const secure = database({ name: 'secure', engine: "RemoteSecure('host', 'app', 'svc', 'test,secret')" })
     export const publicDb = database({ name: 'public_db', engine: "Remote('host', 'app', 'svc')" })
+    export const backup = database({ name: 'backup', engine: "Backup('app', S3('https://example.invalid', 'key', 'test,secret'))" })
+    export const backupNamed = database({ name: 'backup_named', engine: "Backup('app', S3(collection, 'path'))" })
+    export const backupDisk = database({ name: 'backup_disk', engine: "Backup('app', Disk('backups', 'path'))" })
+    export const backupUnsigned = database({ name: 'backup_unsigned', engine: "Backup('app', S3('https://example.invalid', NOSIGN))" })
     export const unsigned = database({ name: 'unsigned', engine: "S3('https://example.invalid', NOSIGN)" })`)
   try {
     const args = ['generate', '--config', fixture.configPath, '--json']
     const result = runCli(args)
     expect(result.exitCode, formatTestDiagnostic('generate', result)).toBe(0)
     const { warnings } = JSON.parse(result.stdout)
-    expect(warnings).toHaveLength(6)
-    for (const name of ['pg', 'my', 'bucket', 'override', 'proxy', 'secure']) {
+    expect(warnings).toHaveLength(7)
+    for (const name of ['pg', 'my', 'bucket', 'override', 'proxy', 'secure', 'backup']) {
       expect(warnings).toContainEqual(expect.stringContaining(`Database ${name} contains inline credentials`))
     }
     expect(warnings.join(' ')).toContain('named collection')
