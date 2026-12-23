@@ -31,12 +31,15 @@ test('migrate reports manual schema changes in preview and apply without changin
     expect(plan.stdout).not.toContain('private-value')
     const text = migrate(project, [])
     expect(text.exitCode, formatTestDiagnostic('text preview', text)).toBe(0)
-    expect(text.stdout).toContain(`${migration}, statement 2 (ADD COLUMN): Manual SQL may cause schema drift`)
+    expect(text.stdout).toContain(`${migration}, statement 2 (ADD COLUMN)`)
+    expect(text.stdout).toContain('Manual SQL may cause schema drift')
     expect(text.stdout).not.toContain('private-value')
 
     const applied = migrate(project, ['--apply', '--json'])
     expect(parseJson(applied)).toMatchObject({ mode: 'execute', applied: [{ name: migration, checksum }], schemaWarnings: [warning] })
     expect(applied.stdout).not.toContain('private-value')
+    expect(applied.stderr).toContain(`${migration}, statement 2 (ADD COLUMN)`)
+    expect(applied.stderr).not.toContain('private-value')
     await waitForColumn(executor, database, table, 'label')
     await waitForJournal(project, migration, (row) => row.completed === 1 && row.checksum === checksum)
     expect(await snapshot.exists()).toBe(false)
@@ -46,7 +49,7 @@ test('migrate reports manual schema changes in preview and apply without changin
     await writeMigration(project, alter, `ALTER TABLE ${target} ADD COLUMN flag UInt8;`)
     const appliedText = migrate(project, ['--apply'])
     expect(appliedText.exitCode, formatTestDiagnostic('text apply', appliedText)).toBe(0)
-    expect(appliedText.stdout).toContain(`${alter}, statement 1 (ADD COLUMN): Manual SQL may cause schema drift`)
+    expect(appliedText.stdout).toContain(`${alter}, statement 1 (ADD COLUMN)`)
     await waitForJournal(project, alter, (row) => row.completed === 1)
 
     const drop = '20990101000002_drop.sql'
@@ -66,6 +69,35 @@ test('migrate reports manual schema changes in preview and apply without changin
       destructiveMigrations: [drop],
       schemaWarnings: [{ migration: drop, statement: 1, operation: 'DROP TABLE' }],
     })
+  } finally {
+    await dropProject(project, { views: [], tables: [table] })
+  }
+}, TIMEOUT_MS)
+
+test('a partial JSON apply keeps one error document and reports schema warnings on stderr', async () => {
+  const project = await createProject('partial_warning')
+  const { database, executor, prefix } = project
+  const table = `${prefix}_events`
+  const target = `${quoteIdent(database)}.${quoteIdent(table)}`
+  const migration = '20990101000000_partial.sql'
+  try {
+    await createTable(executor, database, table)
+    await writeMigration(project, migration, [
+      `ALTER TABLE ${target} ADD COLUMN a UInt8;`,
+      `INSERT INTO ${quoteIdent(database)}.${quoteIdent(`${prefix}_missing`)} SELECT 1;`,
+      `ALTER TABLE ${target} ADD COLUMN b UInt8;`,
+    ].join('\n'))
+    const result = migrate(project, ['--apply', '--json'])
+    expect(result.exitCode, formatTestDiagnostic('partial apply', result)).toBe(1)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      command: 'migrate',
+      ok: false,
+      error: { message: expect.stringContaining('statement 2 of 3') },
+    })
+    expect(result.stderr.match(/Manual SQL may cause schema drift/g)).toHaveLength(1)
+    expect(result.stderr).toContain(`${migration}, statement 1 (ADD COLUMN)`)
+    expect(result.stderr).toContain(`${migration}, statement 3 (ADD COLUMN)`)
+    await waitForColumn(executor, database, table, 'a')
   } finally {
     await dropProject(project, { views: [], tables: [table] })
   }

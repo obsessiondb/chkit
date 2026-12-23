@@ -27,9 +27,7 @@ describe('inspectPendingSql', () => {
 })
 
 test('warns once per unmarked statement, including structural actions after maintenance', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'chkit-schema-warnings-'))
-  const migration = 'mixed.sql'
-  await writeFile(join(dir, migration), [
+  const schemaWarnings = await warningsFor([
     '-- operation: create_table key=table:db.t risk=safe',
     'CREATE TABLE db.t (id UInt64) ENGINE = MergeTree ORDER BY id;',
     "INSERT INTO db.t SELECT 1 WHERE '; DROP TABLE t' != '';",
@@ -47,11 +45,7 @@ test('warns once per unmarked statement, including structural actions after main
     'DROP MATERIALIZED VIEW v;',
     'RENAME TABLE db.t TO db.u;',
     'CREATE VIEW v AS SELECT 1;',
-  ].join('\n'))
-
-  const { schemaWarnings } = await inspectPendingSql(dir, [migration]).finally(() =>
-    rm(dir, { recursive: true, force: true }),
-  )
+  ])
   expect(schemaWarnings.map(({ statement, operation }) => [statement, operation])).toEqual([
     [8, 'ADD COLUMN'],
     [10, 'MODIFY TTL'],
@@ -62,3 +56,55 @@ test('warns once per unmarked statement, including structural actions after main
   ])
   expect(JSON.stringify(schemaWarnings)).not.toContain('secret')
 })
+
+test('warns on sampling key changes, including after a maintenance action', async () => {
+  const schemaWarnings = await warningsFor([
+    'ALTER TABLE app.events MODIFY SAMPLE BY id;',
+    'ALTER TABLE app.events REMOVE SAMPLE BY;',
+    'ALTER TABLE app.events MATERIALIZE INDEX i, modify sample /* key */ by id;',
+    'ALTER TABLE app.events MATERIALIZE TTL, REMOVE SAMPLE BY;',
+    'ALTER TABLE app.events (MODIFY SAMPLE BY `id`);',
+    'ALTER TABLE app.events (MATERIALIZE INDEX i), (REMOVE SAMPLE BY);',
+    'ALTER TABLE app.events MATERIALIZE INDEX `i, REMOVE SAMPLE BY`;',
+    '-- operation: sql_statement key=table:app.events risk=safe',
+    'ALTER TABLE app.events MODIFY SAMPLE BY id;',
+    '-- operation: sql_statement key=table:app.events risk=caution',
+    'ALTER TABLE app.events (REMOVE SAMPLE BY);',
+    '-- operation: create_table key=table:app.events risk=safe',
+    'CREATE TABLE app.events (id UInt64) ENGINE = MergeTree ORDER BY id SAMPLE BY id;',
+  ])
+  expect(schemaWarnings.map(({ statement, operation }) => [statement, operation])).toEqual([
+    [1, 'MODIFY SAMPLE BY'],
+    [2, 'REMOVE SAMPLE BY'],
+    [3, 'MODIFY SAMPLE BY'],
+    [4, 'REMOVE SAMPLE BY'],
+    [5, 'MODIFY SAMPLE BY'],
+    [6, 'REMOVE SAMPLE BY'],
+  ])
+})
+
+test('recognizes formatted ALTER actions and ALTER COLUMN without flagging formatted maintenance', async () => {
+  const schemaWarnings = await warningsFor([
+    'ALTER TABLE t (ADD COLUMN `x` UInt8), (DROP COLUMN y);',
+    'ALTER TABLE t (MATERIALIZE INDEX i), (DROP COLUMN y);',
+    'ALTER TABLE t ALTER COLUMN x TYPE UInt32;',
+    'ALTER TABLE t (UPDATE x = plus(x, 1) WHERE 1), (MATERIALIZE INDEX i);',
+  ])
+  expect(schemaWarnings.map(({ statement, operation }) => [statement, operation])).toEqual([
+    [1, 'ADD COLUMN'],
+    [2, 'DROP COLUMN'],
+    [3, 'ALTER COLUMN'],
+  ])
+})
+
+async function warningsFor(lines: string[]) {
+  const dir = await mkdtemp(join(tmpdir(), 'chkit-schema-warnings-'))
+  const migration = 'manual.sql'
+  try {
+    await writeFile(join(dir, migration), lines.join('\n'))
+    const { schemaWarnings } = await inspectPendingSql(dir, [migration])
+    return schemaWarnings
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}

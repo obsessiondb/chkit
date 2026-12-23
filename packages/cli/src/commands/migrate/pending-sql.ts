@@ -18,7 +18,7 @@ const MESSAGE =
 // Only return recognized keywords. Even a short SQL preview may contain credentials.
 const DDL = /^(?:(?:CREATE(?: OR REPLACE)?|REPLACE|DROP|RENAME) (?:TABLE|DATABASE|(?:MATERIALIZED )?VIEW|DICTIONARY|INDEX|FUNCTION)|EXCHANGE (?:TABLES|DICTIONARIES))(?= |$)/
 const ALTER = /^ALTER (?:TABLE|DATABASE) (?:IF EXISTS )?\S+(?: \. \S+)? (?:ON CLUSTER \S+ )?/
-const ACTION = /^(?:(?:ADD|DROP) (?:COLUMN|INDEX|PROJECTION|CONSTRAINT)|MODIFY (?:COLUMN|TTL|SETTING|ORDER BY|QUERY|COMMENT|REFRESH)|(?:RENAME|COMMENT) COLUMN|REMOVE TTL|RESET SETTING)(?= |$)/
+const ACTION = /^(?:(?:ADD|DROP) (?:COLUMN|INDEX|PROJECTION|CONSTRAINT)|MODIFY (?:COLUMN|SETTING|ORDER BY|QUERY|COMMENT|REFRESH)|(?:ALTER|RENAME|COMMENT) COLUMN|(?:MODIFY|REMOVE) (?:TTL|SAMPLE BY)|RESET SETTING)(?= |$)/
 
 /** Inspect the files before plugins run. A plugin can remove all statements on purpose. */
 export async function inspectPendingSql(migrationsDir: string, pending: readonly string[]) {
@@ -51,7 +51,8 @@ function schemaOperation(sql: string): string | undefined {
   const alter = ALTER.exec(code)
   if (!alter) return undefined
   for (const action of splitTopLevelComma(code.slice(alter[0].length))) {
-    const change = ACTION.exec(action)?.[0]
+    // ClickHouse's formatter wraps each action in parentheses.
+    const change = ACTION.exec(action.replace(/^\( /, ''))?.[0]
     if (change) return change
   }
   return undefined

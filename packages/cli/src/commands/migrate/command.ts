@@ -53,6 +53,7 @@ import {
   renderMigrationLog,
   renderPlanOnlyNotice,
   renderPlanText,
+  renderSchemaWarnings,
   type MigrateMode,
 } from './output.js'
 import {
@@ -616,6 +617,9 @@ async function renderPlan(ctx: MigrateContext, plan: PendingPlan): Promise<numbe
 
   if (!jsonMode) {
     await renderPlanText({ migrationsDir, scope: tableScope, ...plan })
+  }
+  if (plan.schemaWarnings) {
+    renderSchemaWarnings(plan.schemaWarnings, jsonMode ? console.error : console.log)
   }
 
   return undefined

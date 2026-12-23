@@ -43,7 +43,7 @@ In interactive mode (TTY), a plain `chkit migrate` prints the plan and prompts f
 
 Manual SQL can change ClickHouse without updating the snapshot that `chkit generate` uses for its next diff. When a pending file contains a likely schema change, `chkit migrate` warns before confirmation or execution. Check the indicated statement against the schema definitions and `metaDir/snapshot.json`. After applying, use [`chkit drift`](/cli/drift/) to check the live schema. The warning alone never blocks a migration, changes its exit code, or edits the snapshot. Destructive operations still require approval.
 
-The check looks for common `CREATE`, `DROP`, `RENAME` and structural `ALTER` statements in selected files, including [`generate --empty`](/cli/generate/#empty-mode) migrations. For example, `ADD COLUMN` and `MODIFY TTL` trigger warnings. Inserts, backfills and materializing an existing index, projection or TTL do not. Each statement gets at most one warning, for the first recognized change.
+The check looks for common `CREATE`, `DROP`, `RENAME` and structural `ALTER` statements in selected files, including [`generate --empty`](/cli/generate/#empty-mode) migrations. For example, `ADD COLUMN`, `MODIFY TTL`, `MODIFY SAMPLE BY` and `REMOVE SAMPLE BY` trigger warnings. Inserts, backfills and materializing an existing index, projection or TTL do not. Each statement gets at most one warning, for the first recognized change.
 
 This is a best-effort scan of the file before plugin rewrites. It trusts each parseable `-- operation:` marker, so edits that retain the marker and uncommon SQL forms can go undetected. It scans the whole pending file even on resume. It does not compare SQL with the snapshot or prove that drift exists.
 
@@ -461,7 +461,7 @@ chkit migrate --abandon 20260929001110_funnel-model.sql --apply
 
 ### Manual SQL warnings
 
-`chkit migrate --json` and `chkit migrate --apply --json` include `schemaWarnings` only when the scan finds a possible schema change. The field also appears on empty-file and destructive-operation blocks when applicable. The statement number counts executable statements from 1 within the file. The operation contains only recognized keywords.
+`chkit migrate --json` and `chkit migrate --apply --json` include `schemaWarnings` only when the scan finds a possible schema change. Before execution, `--apply --json` also prints the advice and planned locations to stderr, so they remain visible if a statement fails and stdout contains only the error envelope. The field also appears on empty-file and destructive-operation blocks when applicable. The statement number counts executable statements from 1 within the file. The operation contains only recognized keywords.
 
 ```json
 {

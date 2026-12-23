@@ -103,7 +103,6 @@ export function emitPlanJson(input: {
 }
 
 export async function renderPlanText(input: {
-  schemaWarnings?: SchemaWarning[]
   migrationsDir: string
   scope: TableScope
   undeterminedScope: string[]
@@ -131,9 +130,6 @@ export async function renderPlanText(input: {
     const meta = extractMigrationMetadata(sql)
     if (meta.log) console.log(`    ${meta.log}`)
   }
-  for (const warning of input.schemaWarnings ?? []) {
-    console.log(`⚠ ${warning.migration}, statement ${warning.statement} (${warning.operation}): ${warning.message}`)
-  }
   if (emptyMigrations.length > 0) {
     console.log(
       `⚠ ${emptyMigrations.length} pending migration(s) contain no executable statements. ` +
@@ -141,6 +137,15 @@ export async function renderPlanText(input: {
     )
   }
   renderRetryNotice(retry)
+}
+
+export function renderSchemaWarnings(warnings: SchemaWarning[], log: (line: string) => void): void {
+  const first = warnings[0]
+  if (!first) return
+  log(`⚠ ${first.message}`)
+  for (const { migration, statement, operation } of warnings) {
+    log(`  - ${migration}, statement ${statement} (${operation})`)
+  }
 }
 
 export function renderPlanOnlyNotice(): void {
