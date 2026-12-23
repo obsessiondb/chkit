@@ -65,6 +65,10 @@ For MySQL and PostgreSQL, use a named collection such as `PostgreSQL(my_collecti
 
 Omit `clickhouse.cluster` when declaring a `Replicated` database. ClickHouse rejects `ON CLUSTER` for objects inside it, so `generate` rejects this combination before writing a migration. chkit creates the database only on the connected server. Create it on each remaining replica with the same Keeper path and a distinct replica identity.
 
+:::caution[Pin migration commands to one replica]
+Without `clickhouse.cluster`, migration journal rows stay local to the connected server, even in a `Replicated` database. Run `status`, `check` and `migrate` against the same replica every time. Avoid load-balanced endpoints. Another replica can report applied migrations as pending and run them again, duplicating data.
+:::
+
 On ClickHouse 26.3, a table declared with bare `ReplicatedMergeTree` can report `engine_mismatch` immediately after migration and fail `chkit check`. ClickHouse fills in the default Keeper path and replica name, and drift compares those arguments with the bare declaration. This also affects tables in `Atomic` databases.
 
 Every schema `database` field accepts a name or a definition, including `renamedFrom.database`, `to.database` and `refresh.dependsOn[].database`. A reference supplies only the name. Switching between `app` and `'app'` above leaves the snapshot and migration plan unchanged. Export the definition to apply its engine on creation.
