@@ -1,14 +1,32 @@
 import { renderQualifiedName } from './identifier.js'
 import { identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
 
+function initialLoadTokens(statement: string) {
+  const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
+  let depth = 0
+  for (const [i, token] of tokens.entries()) {
+    if (token.text === '(') depth++
+    if (token.text === ')') depth--
+    if (depth !== 0 || !/^as$/i.test(token.text)) continue
+    let next = i + 1
+    while (tokens[next]?.text === '(') next++
+    if (/^(select|with|from)$/i.test(tokens[next]?.text ?? '')) return tokens
+  }
+  return undefined
+}
+
+export function isInitialLoadStatement(statement: string): boolean {
+  return initialLoadTokens(statement) !== undefined
+}
+
 // A failed CREATE AS SELECT can leave a partial table on 26.3. IF NOT EXISTS
 // would silently skip the load. Row policies can hide it from system.tables.
 export async function assertInitialLoadTargetAbsent(
   statement: string,
   query: (sql: string) => Promise<Array<{ result: number }>>,
 ): Promise<void> {
-  const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
-  if (!tokens.some((token, i) => /^as$/i.test(token.text) && /^(select|with)$/i.test(tokens[i + 1]?.text ?? ''))) return
+  const tokens = initialLoadTokens(statement)
+  if (!tokens) return
   const prefix = (words: string[]) => words.every((word, index) => tokens[index]?.text.toUpperCase() === word)
   let start = -1
   if (prefix(['CREATE', 'OR', 'REPLACE', 'TABLE'])) start = 4

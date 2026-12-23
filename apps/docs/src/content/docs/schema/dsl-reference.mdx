@@ -360,6 +360,9 @@ from silently skipping the copy. Ordinary creates and manual SQL keep their exis
 The check also covers generated loads edited to use `mode=async` or `CREATE OR REPLACE TABLE`.
 On a retry, any [before-retry SQL](/cli/migrate/#abandoning-a-failed-migration) runs before this check.
 Destructive cleanup such as `DROP TABLE` on a load requires destructive migration approval.
+Retry cleanup must leave the destination absent. Use `RENAME TABLE IF EXISTS` to preserve its rows,
+or `DROP TABLE IF EXISTS` only if you intend to discard them. `TRUNCATE TABLE` deletes the rows
+but leaves the table in place, so the retry still stops.
 A blocked first attempt records no submission, so retry cleanup cannot run on its account.
 
 A failed or interrupted load can leave missing or partial data. Inspect any existing destination
