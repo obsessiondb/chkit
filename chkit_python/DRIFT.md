@@ -1613,3 +1613,10 @@ two settings from the URL. General URL parameter support is tracked in [#462](ht
 
 The TypeScript-only plugin is now `@chkit/plugin-sync`, with the `chkit sync`
 command and `sync()` registration. chkit-py has no counterpart to rename.
+
+### Manual SQL schema warnings ([#951](https://github.com/obsessiondb/chkit/pull/951))
+
+The TypeScript CLI warns about possible schema drift from pending manual SQL
+during `migrate` preview and apply. chkit-py checks for empty files but does
+not emit this advisory or the `schemaWarnings` JSON field. A future port
+should keep the warning independent of the migration safety checks.

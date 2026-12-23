@@ -97,6 +97,25 @@ test('recognizes formatted ALTER actions and ALTER COLUMN without flagging forma
   ])
 })
 
+test('ignores UDFs and database metadata but warns when a database change affects its tables', async () => {
+  const schemaWarnings = await warningsFor([
+    'CREATE FUNCTION double_it AS x -> x * 2;',
+    'CREATE OR REPLACE FUNCTION double_it AS x -> x + x;',
+    'DROP FUNCTION IF EXISTS double_it;',
+    'CREATE DATABASE IF NOT EXISTS app;',
+    'ALTER DATABASE app MODIFY SETTING disk = \'default\';',
+    'ALTER DATABASE app MODIFY COMMENT \'app data\';',
+    'ALTER TABLE app.events MODIFY COMMENT \'events\';',
+    'RENAME DATABASE app TO archived;',
+    'DROP DATABASE IF EXISTS archived;',
+  ])
+  expect(schemaWarnings.map(({ statement, operation }) => [statement, operation])).toEqual([
+    [7, 'MODIFY COMMENT'],
+    [8, 'RENAME DATABASE'],
+    [9, 'DROP DATABASE'],
+  ])
+})
+
 async function warningsFor(lines: string[]) {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-schema-warnings-'))
   const migration = 'manual.sql'
