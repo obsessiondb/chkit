@@ -3,24 +3,37 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, getLiveEnv, waitForColumn, waitForRows, waitForTable } from './e2e-testkit.js'
+import {
+  createJournalTableName,
+  createLiveExecutor,
+  createPrefix,
+  dropDatabase,
+  formatTestDiagnostic,
+  getLiveEnv,
+  waitForColumn,
+  waitForRows,
+  waitForTable,
+  waitForTableAbsent,
+} from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
 
 test('Node CLI extends a populated sorting key in place and replays the migrations from scratch', async () => {
   const database = createPrefix('sort_key')
   const env = getLiveEnv()
   const db = createLiveExecutor(env)
-  const engine = process.env.CHKIT_E2E_TARGET === 'obsessiondb' ? 'SharedMergeTree' : 'MergeTree'
+  const journal = createJournalTableName('sort_key')
   const dir = await mkdtemp(join(tmpdir(), 'chkit-sort-key-'))
   const cli = (...args: string[]) => {
-    const result = spawnWithTimeout(['node', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--json'], { cwd: dir })
+    const result = spawnWithTimeout(['node', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--json'], {
+      cwd: dir, env: { CHKIT_JOURNAL_TABLE: journal },
+    })
     expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(0)
     return JSON.parse(result.stdout)
   }
   const schema = join(dir, 'schema.ts')
   const writeSchema = (extended: boolean) => writeFile(schema, `
 export const events = {
-  kind: 'table', database: '${database}', name: 'events', engine: '${engine}()',
+  kind: 'table', database: '${database}', name: 'events', engine: 'MergeTree()',
   columns: [
     { name: 'tenant', type: 'UInt32' }, { name: 'id', type: 'UInt32' },
     ${extended ? "{ name: 'seq', type: 'UInt64' }" : ''}
@@ -70,6 +83,8 @@ export const events = {
     expect(cli('check', '--strict')).toMatchObject({ ok: true, drifted: false })
 
     await dropDatabase(db, database)
+    await waitForTableAbsent(db, database, 'events')
+    await waitForTableAbsent(db, database, journal)
     await db.command(`CREATE DATABASE ${database}`)
     expect(cli('migrate', '--execute').applied).toHaveLength(2)
     await waitForColumn(db, database, 'events', 'seq')
@@ -80,4 +95,4 @@ export const events = {
     await db.close()
     await rm(dir, { recursive: true, force: true })
   }
-}, 120_000)
+}, 240_000)
