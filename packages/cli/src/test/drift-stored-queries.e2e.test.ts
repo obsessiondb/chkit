@@ -14,7 +14,7 @@ import {
 	runCliWithRetry,
 } from './e2e-testkit.js'
 
-test('fresh UNION CTE and SQL UDF views pass strict check; semantic changes and user tables fail', async () => {
+test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check; semantic changes and user tables fail', async () => {
 	const env = getLiveEnv()
 	const db = createLiveExecutor(env)
 	const database = createPrefix('stored_queries')
@@ -49,7 +49,7 @@ test('fresh UNION CTE and SQL UDF views pass strict check; semantic changes and 
 			`import { schema, table, view, materializedView } from '${CORE_ENTRY}'
 export default schema(
   ...['sample_source', 'sample_target'].map(name => table({ database: '${database}', name, engine: 'MergeTree()', orderBy: ['item_id'], columns: [{ name: 'item_id', type: 'UInt64' }] })),
-  materializedView({ database: '${database}', name: 'sample_filter', to: { database: '${database}', name: 'sample_target' }, as: 'WITH [toUInt64(1), toUInt64(2)] AS picked_items SELECT item_id FROM sample_source WHERE item_id IN picked_items' }),
+  materializedView({ database: '${database}', name: 'sample_filter', to: { database: '${database}', name: 'sample_target' }, as: 'WITH [1, 2] AS picked_items SELECT item_id FROM sample_source WHERE item_id IN picked_items' }),
   view({ database: '${database}', name: 'queue', as: ${JSON.stringify(union)} }),
   view({ database: '${database}', name: 'ai', as: ${JSON.stringify(ai)} }),
   table({ database: '${database}', name: 'target', engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }] }),

@@ -53,13 +53,13 @@ def fold_with_aliases(sql: str) -> str:
             continue
         word = token.text.upper() if token.kind == "identifier" else ""
         args = current.args
-        if word == "WITH" and not args:
+        if word == "WITH" and all(arg.text.upper() in ("ALL", "DISTINCT") for arg in args):
             current = _Frame(declaring=True)
         elif current.declaring and (word == "SELECT" or token.text == ","):
             current.bind(sql)
             current.declaring = word != "SELECT"
             current.args = [] if current.declaring else [token]
-        elif word in ("UNION", "EXCEPT", "INTERSECT", "SELECT"):
+        elif word in ("UNION", "INTERSECT", "SELECT"):
             current = _Frame()
         elif token.text == ">" and args and args[-1].text == "-":
             current.bindings = {}
@@ -72,11 +72,13 @@ def fold_with_aliases(sql: str) -> str:
             current = _Frame(bindings, current.membership_rhs(token))
             args.append(token)
         elif token.text in (")", "]", "}"):
-            if current.matches(sql, cursor):
-                output.extend((sql[cursor:args[0].start], args[-1].text))
-                cursor = args[-1].end
             if not stack:
                 return sql
+            if current.matches(sql, cursor):
+                infix = current.rhs_index == 0
+                start = stack[-1].args[-1].start if infix else args[0].start
+                output.extend((sql[cursor:start], args[-1].text))
+                cursor = token.end if infix else args[-1].end
             current = stack.pop()
             current.args.append(token)
         else:

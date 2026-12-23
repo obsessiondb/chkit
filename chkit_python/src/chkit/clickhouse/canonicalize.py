@@ -267,7 +267,7 @@ def _normalize_stored_query_pairs(
         for canonical, expanded in candidates.items():
             value = formatted.get(expanded)
             if value:
-                normalized[canonical] = value
+                normalized[canonical] = fold_with_aliases(value)
         explained = _explain_with_queries(client, normalized.values())
         syntax = _format_fragments(
             client, list(dict.fromkeys(explained.values())),
@@ -276,7 +276,7 @@ def _normalize_stored_query_pairs(
         for canonical, value in normalized.items():
             explanation = explained.get(value)
             if explanation:
-                normalized[canonical] = fold_with_aliases(syntax.get(explanation, value))
+                normalized[canonical] = syntax.get(explanation, value)
         for raw, canonical in original.items():
             if canonical in normalized:
                 result[raw] = normalized[canonical]

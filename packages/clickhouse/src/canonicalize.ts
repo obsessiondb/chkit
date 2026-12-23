@@ -255,8 +255,9 @@ async function normalizeStoredQueryPairs(
     const normalized = new Map<string, string>()
     const explained = new Map<string, string>()
     for (const [canonical, expanded] of candidates) {
-      const value = formatted.get(expanded)
-      if (!value) continue
+      const query = formatted.get(expanded)
+      if (!query) continue
+      const value = foldWithAliases(query)
       normalized.set(canonical, value)
       if (!hasWithClause(value) || explained.has(value)) continue
       try {
@@ -270,7 +271,7 @@ async function normalizeStoredQueryPairs(
     const syntax = await formatFragments(executor, [...new Set(explained.values())], 'formatQuerySingleLineOrNull(fragment)', null, registry)
     for (const [canonical, value] of normalized) {
       const explanation = explained.get(value)
-      if (explanation) normalized.set(canonical, foldWithAliases(syntax.get(explanation) ?? value))
+      if (explanation) normalized.set(canonical, syntax.get(explanation) ?? value)
     }
     for (const [raw, canonical] of original) {
       const value = normalized.get(canonical)

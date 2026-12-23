@@ -34,14 +34,14 @@ export function foldWithAliases(sql: string): string {
     if (isTrivia(token)) continue
     const word = token.kind === 'identifier' ? token.text.toUpperCase() : ''
     const args = current.args
-    if (word === 'WITH' && !args.length) {
+    if (word === 'WITH' && args.every(arg => ['ALL', 'DISTINCT'].includes(arg.text.toUpperCase()))) {
       current = frame(new Map())
       current.declaring = true
     } else if (current.declaring && (word === 'SELECT' || token.text === ',')) {
       bind(sql, current.bindings, args)
       current.declaring = word !== 'SELECT'
       current.args = current.declaring ? [] : [token]
-    } else if (['UNION', 'EXCEPT', 'INTERSECT'].includes(word) || word === 'SELECT') {
+    } else if (['UNION', 'INTERSECT', 'SELECT'].includes(word)) {
       current = frame(new Map())
     } else if (token.text === '>' && args.at(-1)?.text === '-') {
       current.bindings = new Map()
@@ -64,8 +64,10 @@ export function foldWithAliases(sql: string): string {
       if (current.commas === current.rhsIndex && first && last && first.start >= cursor) {
         const name = identifierName(last)
         if (name !== undefined && current.bindings.get(name) === sql.slice(first.start, last.end)) {
-          output += sql.slice(cursor, first.start) + last.text
-          cursor = last.end
+          const open = stack.at(-1)?.args.at(-1)
+          const infix = current.rhsIndex === 0 && open
+          output += sql.slice(cursor, infix ? open.start : first.start) + last.text
+          cursor = infix ? token.end : last.end
         }
       }
       const parent = stack.pop()
