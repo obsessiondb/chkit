@@ -1936,6 +1936,86 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
 })
 
 describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
+  test('only a single expiry action has an optional DELETE', () => {
+    const differs = (expected: string, actual: string) => compareTableShape(
+      table({ database: 'app', name: 'events', columns: [], engine: 'MergeTree()', orderBy: [], ttl: expected }),
+      { engine: 'MergeTree()', columns: [], settings: {}, indexes: [], projections: [], ttl: actual }
+    )?.ttlMismatch ?? false
+    expect(differs('ts + INTERVAL 2 DAY delete /* expiry */', 'ts + INTERVAL 2 DAY')).toBe(false)
+    const expiry = "if(tag = 'DELETE, WHERE', ts, other)"
+    const predicate = "WHERE `DELETE` = 'DELETE WHERE'"
+    expect(differs(`${expiry} DELETE ${predicate}`, `${expiry} ${predicate}`)).toBe(false)
+    for (const [left, right] of [
+      ['ts + INTERVAL 1 DAY DELETE', 'ts + INTERVAL 2 DAY'],
+      ['ts DELETE WHERE enabled', 'ts'],
+      ["ts WHERE tag = 'DELETE  WHERE'", "ts WHERE tag = 'DELETE WHERE'"],
+      ['ts WHERE flag = DELETE', 'ts WHERE flag ='],
+      ['`ts DELETE`', '`ts`'],
+      ['f(ts DELETE)', 'f(ts)'],
+      ["ts TO VOLUME 'DELETE'", 'ts'],
+      ['ts GROUP BY id SET tag = DELETE', 'ts GROUP BY id SET tag ='],
+      ["ts TO DISK 'a', later DELETE", "ts TO DISK 'a', later"],
+      ["ts TO DISK 'a', later", "later, ts TO DISK 'a'"],
+    ] as const) expect(differs(left, right)).toBe(true)
+  })
+
+  test('reads aliases once per comparison on the supplied server and warns on denial', async () => {
+    const types = [
+      ['Array(Nullable(bigint))', 'Array(Nullable(Int64))'],
+      ['Tuple(BIGINT VARCHAR, `VARCHAR` Boolean)', 'Tuple(BIGINT String, VARCHAR Bool)'],
+      ['BIGINT UNSIGNED', 'UInt64'],
+      ['Exact', 'Int64'],
+      ['exact', 'Int64'],
+      ['Tuple(`BIGINT` String)', 'Tuple(`Int64` String)'],
+      ['Tuple(BIGINT String)', 'Tuple(Int64 String)'],
+      ["Enum8('BIGINT'=1)", "Enum8('Int64'=1)"],
+      ['AggregateFunction(BIGINT, BIGINT)', 'AggregateFunction(Int64, Int64)'],
+      ['Array(BIGINT)', 'Array(Int32)'],
+      ['Nullable(BIGINT)', 'Int64'],
+      ['VARCHAR(12)', 'String(13)'],
+      ['Decimal(10, 2)', 'Decimal(10, 3)'],
+    ] as const
+    const columns = (side: 0 | 1) => types.map((pair, index) => ({ name: `c${index}`, type: pair[side] }))
+    const definitions = ['one', 'two'].map((name) =>
+      table({ database: 'app', name, columns: columns(0), engine: 'MergeTree()', orderBy: [] }))
+    const snapshot: Snapshot = { version: 1, generatedAt: '', definitions }
+    async function compare(target?: string) {
+      const lookups: string[] = []
+      const db = {
+        listSchemaObjects: async () => definitions,
+        listTableDetails: async () => definitions.map((def) => ({
+          ...def, columns: columns(1), settings: {}, indexes: [], projections: [],
+        })),
+        query: async (sql: string) => {
+          if (!sql.includes('system.data_type_families')) return []
+          lookups.push(sql)
+          if (!target) throw new Error('access denied')
+          return [
+            ...['Tuple', 'Array', 'Nullable', 'AggregateFunction'].map((name) => ({ name, alias_to: '', case_insensitive: 0 })),
+            { name: 'BIGINT', alias_to: target, case_insensitive: 1 },
+            { name: 'BIGINT UNSIGNED', alias_to: 'UInt64', case_insensitive: 1 },
+            { name: 'VARCHAR', alias_to: 'String', case_insensitive: 1 },
+            { name: 'boolean', alias_to: 'Bool', case_insensitive: 1 },
+            { name: 'Exact', alias_to: 'Int64', case_insensitive: 0 },
+          ]
+        },
+      } as unknown as ClickHouseExecutor
+      const payload = await buildDriftPayload({}, '/tmp/meta', snapshot, undefined, db)
+      expect(lookups).toEqual(['SELECT name, alias_to, case_insensitive FROM system.data_type_families'])
+      return payload
+    }
+    const first = await compare('Int64')
+    expect(first.warning).toBeUndefined()
+    expect(first.tableDrift).toHaveLength(2)
+    for (const item of first.tableDrift) expect(item.changedColumns).toEqual(columns(0).slice(4).map((c) => c.name).sort())
+    const second = await compare('Int32')
+    expect(second.tableDrift[0]?.changedColumns).toContain('c0')
+    expect(second.tableDrift[0]?.changedColumns).not.toContain('c9')
+    const denied = await compare()
+    expect(denied.warning).toContain('system.data_type_families')
+    expect(denied.tableDrift[0]?.changedColumns).toHaveLength(types.length)
+  })
+
   test('compares a column type in the spacing ClickHouse stores, quotes as written', () => {
     const pairs: Array<[string, string]> = [
       ['Decimal(10,2)', 'Decimal(10, 2)'],

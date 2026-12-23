@@ -599,6 +599,27 @@ function enginesMatch(expected: string | undefined, actual: string | undefined):
   return shared !== undefined && normalizeEngine(shared) === normalizeEngine(actual)
 }
 
+function ttlExpression(ttl: string | undefined): string {
+  const sql = normalizeSQLFragment(ttl ?? '', { escapeQuotedWhitespace: true })
+  let depth = 0
+  let where: SQLToken | undefined
+  let last: SQLToken | undefined
+  for (const token of tokenizeSQL(sql)) {
+    if (isTrivia(token)) continue
+    if (token.text === '(' || token.text === '[') depth++
+    if (token.text === ')' || token.text === ']') depth--
+    if (depth !== 0) continue
+    if (token.text === ',') return sql
+    if (where) continue
+    if (/^(TO|GROUP|RECOMPRESS)$/i.test(token.text)) return sql
+    if (/^WHERE$/i.test(token.text)) where = token
+    else last = token
+  }
+  if (!last || !/^DELETE$/i.test(last.text) || !last.start) return sql
+  const expiry = sql.slice(0, last.start).trimEnd()
+  return where ? `${expiry} ${sql.slice(where.start)}` : expiry
+}
+
 /**
  * Every SQL fragment `compareTableShape` will look up in a `SqlCanonicalizer`,
  * at the exact granularity it looks them up (whole expressions for column
@@ -628,7 +649,7 @@ export function collectTableSqlFragments(
     expressions.push(normalizeSQLFragment(constraintExpression(constraint)))
   }
   for (const ttl of [expected.ttl, actual.ttl]) {
-    if (ttl) expressions.push(normalizeSQLFragment(ttl))
+    if (ttl) expressions.push(ttlExpression(ttl))
   }
   for (const clause of Object.values(tableClauses(expected, actual)).flat()) {
     if (clause) expressions.push(...clauseElements(normalizeSQLFragment(clause, { escapeQuotedWhitespace: true })))
@@ -646,13 +667,16 @@ export function compareTableShape(
   actual: ActualTableShape,
   canonicalizer?: SqlCanonicalizer,
   /** `clickhouse.indexGranularity`, for a live table that does not show index_granularity. */
-  indexGranularity: number = DEFAULT_INDEX_GRANULARITY
+  indexGranularity: number = DEFAULT_INDEX_GRANULARITY,
+  resolveType?: (type: string) => string
 ): TableDriftDetail | null {
   const columnDiff = diffByName(
     storedColumns(expected.columns, actual.columns),
     liveColumns(actual),
     (column: ColumnDefinition) => column.name,
-    (column: ColumnDefinition) => normalizeColumnShape(column, canonicalizer)
+    (column: ColumnDefinition) => normalizeColumnShape(
+      resolveType ? { ...column, type: resolveType(column.type) } : column, canonicalizer
+    )
   )
   const missingColumns = columnDiff.missing
   const extraColumns = columnDiff.extra
@@ -675,14 +699,8 @@ export function compareTableShape(
   )
   const indexDiffs = diffNamedShapeMaps(expectedIndexes, actualIndexes)
 
-  const expectedTTL = canonicalizeExpression(
-    expected.ttl ? normalizeSQLFragment(expected.ttl) : '',
-    canonicalizer
-  )
-  const actualTTL = canonicalizeExpression(
-    actual.ttl ? normalizeSQLFragment(actual.ttl) : '',
-    canonicalizer
-  )
+  const expectedTTL = canonicalizeExpression(ttlExpression(expected.ttl), canonicalizer)
+  const actualTTL = canonicalizeExpression(ttlExpression(actual.ttl), canonicalizer)
   const ttlMismatch = expectedTTL !== actualTTL
 
   const engineMismatch = !enginesMatch(expected.engine, actual.engine)
