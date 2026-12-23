@@ -753,9 +753,6 @@ export function planDiff(
     operations.push({ type: 'create_database', key, risk: 'safe', sql: toCreateSQL(newMap.get(key) ?? database({ name })) })
   }
 
-  if (!options.deferInitialLoadValidation) {
-    assertInitialLoadsSafe(operations, oldCanonical, newCanonical, options.cluster)
-  }
   const ordered = orderOperations(operations.sort(compareOperations), {
     drop: invertDependencyGraph(buildDependencyGraph(oldCanonical)),
     create: buildDependencyGraph(newCanonical),
@@ -763,6 +760,9 @@ export function planDiff(
     next: newCanonical,
   })
 
+  if (!options.deferInitialLoadValidation) {
+    assertInitialLoadsSafe(ordered, oldCanonical, newCanonical, options.cluster)
+  }
   const riskSummary: Record<RiskLevel, number> = { safe: 0, caution: 0, danger: 0 }
   for (const operation of ordered) {
     riskSummary[operation.risk] = (riskSummary[operation.risk] ?? 0) + 1
@@ -796,7 +796,9 @@ export function assertInitialLoadsSafe(
   const recreatedViews = new Set(operations.filter((op) => op.type === 'create_view').map((op) => op.key))
   const changed = new Set<string>()
   const shapeChanges = new Set([...created, ...recreatedViews])
-  for (const op of operations) {
+  const createOrder = new Map<string, number>()
+  for (const [index, op] of operations.entries()) {
+    if (op.type.startsWith('create_')) createOrder.set(op.key, index)
     if (op.type === 'drop_view' && recreatedViews.has(op.key)) continue
     if (op.type.startsWith('drop_')) changed.add(op.key)
     if (op.type === 'alter_table_modify_ttl') changed.add(op.key.replace(/:ttl$/, ''))
@@ -809,7 +811,7 @@ export function assertInitialLoadsSafe(
     }
   }
   const definitions = [...previous, ...next]
-  const sources = buildDependencyGraph(definitions)
+  const sources = buildDependencyGraph(definitions, 'validate')
   const indirect = new Set(definitions.filter((def) => def.kind !== 'table' || isIndirectLoadEngine(def.engine)).map(definitionKey))
   for (const def of loads) {
     const reads = new Set(sources.get(definitionKey(def)))
@@ -818,13 +820,16 @@ export function assertInitialLoadsSafe(
         for (const dependency of sources.get(source) ?? []) reads.add(dependency)
       }
     }
-    const source = [...reads].find((key) => changed.has(key) || (def.inferredColumns && shapeChanges.has(key)))
+    const loadAt = createOrder.get(definitionKey(def)) ?? Infinity
+    const source = [...reads].find((key) =>
+      changed.has(key) || (def.inferredColumns && shapeChanges.has(key)) || (createOrder.get(key) ?? -1) > loadAt
+    )
     if (!cluster && !source) continue
     const target = renderQualifiedName(def.database, def.name)
     throw new ChxValidationError([{
       code: 'invalid_table_select', kind: 'table', database: def.database, name: def.name,
       message: source
-        ? `${target} reads ${source}, which this migration changes before the load. Generate the load and source change in separate migrations. Apply source changes before inferring new columns.`
+        ? `${target} reads ${source}, which this migration changes or may create too late. Generate the load and source change in separate migrations. Apply source changes before inferring new columns.`
         : `${target} cannot load with CREATE TABLE AS SELECT ON CLUSTER because each replica would insert rows. Create the table and load the data separately.`,
     }])
   }
