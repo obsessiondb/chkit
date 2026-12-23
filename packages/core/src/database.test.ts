@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
-  applyOnClusterToPlan, createSnapshot, database, dictionary, materializedView, planDiff,
+  applyOnClusterToPlan, collectDefinitionWarnings, createSnapshot, database, dictionary, materializedView, planDiff,
   rawTable, schema, table, toCreateSQL, view, type DatabaseReference,
 } from './index.js'
 
@@ -59,4 +59,20 @@ test('database engines preserve arguments and reject malformed or conflicting de
   expect(() => planDiff([], [database({ name: 'app' }), database({ name: 'app', engine })])).toThrow('server default and Replicated')
   expect(() => planDiff([], [database({ name: 'app', engine }), database({ name: 'app', engine: 'Replicated()' })]))
     .toThrow('different expressions for Replicated')
+})
+
+test('only the refreshable view database determines whether replace mode warns', () => {
+  const replicated = "Replicated('/path', '{shard}', '{replica}')"
+  const target = table({
+    database: 'app', name: 'events', engine: 'ReplicatedMergeTree', orderBy: ['id'],
+    columns: [{ name: 'id', type: 'UInt64' }],
+  })
+  const refresh = materializedView({
+    database: 'views', name: 'copy', to: target, as: 'SELECT 1 AS id', refresh: { every: '1 HOUR' },
+  })
+  const warnings = (engine: string) => collectDefinitionWarnings([
+    refresh, target, database({ name: 'app', engine: replicated }), database({ name: 'views', engine }),
+  ])
+  expect(warnings('Atomic').map((issue) => issue.code)).toEqual(['refresh_append_required_for_replicated_target'])
+  expect(warnings(replicated)).toEqual([])
 })
