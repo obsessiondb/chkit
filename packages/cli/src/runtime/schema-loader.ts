@@ -2,7 +2,7 @@ import process from 'node:process'
 
 import { loadSchemaDefinitions as loadSchemaDefinitionsFromCore } from '@chkit/core/schema-loader'
 import { configuredIndexGranularity, type CanonicalizeOptions, type ParsedFlags, type ResolvedChxConfig, type SchemaDefinition } from '@chkit/core'
-import type { PluginContext, PluginRuntime } from '../plugins.js'
+import type { PluginContext, PluginRuntime, TableScope } from '../plugins.js'
 import { debug } from './debug.js'
 import { resolveTableScope, tableKeysFromDefinitions } from './table-scope.js'
 
@@ -13,6 +13,7 @@ export interface LoadSchemaDefinitionsWithHooksInput {
   flags: ParsedFlags
   jsonMode: boolean
   tableSelector?: string
+  resolveScope?: (loaded: SchemaDefinition[]) => TableScope
   pinned?: SchemaDefinition[]
 }
 
@@ -39,7 +40,7 @@ export async function loadSchemaDefinitionsWithHooks(
     indexGranularity: configuredIndexGranularity(input.config),
     pinned: input.pinned,
   })
-  const scope = resolveTableScope(input.tableSelector, tableKeysFromDefinitions(loaded))
+  const scope = input.resolveScope?.(loaded) ?? resolveTableScope(input.tableSelector, tableKeysFromDefinitions(loaded))
   const retained: SchemaDefinition[] = []
   const definitions = loaded.flatMap((def): SchemaDefinition[] => {
     if (!scope.enabled || def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0

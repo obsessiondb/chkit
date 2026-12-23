@@ -15,7 +15,7 @@ export interface SchemaLoaderOptions extends CanonicalizeOptions {
   metaDir?: string
   pinned?: SchemaDefinition[]
   /** Scoped codegen keeps the last generated columns outside the selection. */
-  useLastColumns?: boolean
+  selectedTables?: ReadonlySet<string>
 }
 
 /** Where Bun's parser reports an error (`BuildMessage.position`). */
@@ -49,7 +49,8 @@ export async function loadSchemaDefinitions(
     const from = def.renamedFrom
     const pinned = tables.get(definitionKey(def)) ?? (from && tables.get(`table:${from.database ?? def.database}.${from.name}`))
     if (!pinned) continue
-    if (!options.useLastColumns && (!pinned.inferredColumns || !sameInitialSelect(pinned.as, def.as))) continue
+    const outsideScope = options.selectedTables && !options.selectedTables.has(`${def.database}.${def.name}`)
+    if (!outsideScope && (!pinned.inferredColumns || !sameInitialSelect(pinned.as, def.as))) continue
     const columns = pinned.inferredColumns ?? pinned.columns
     def.inferredColumns = structuredClone(columns)
     def.columns = structuredClone(columns)

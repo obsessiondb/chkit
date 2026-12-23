@@ -19,6 +19,18 @@ import { generateTypeArtifacts } from './generators/type-artifacts.js'
 import { generateIngestArtifacts } from './generators/ingest-artifacts.js'
 import { generateMigrationArtifacts } from './generators/migration-artifacts.js'
 
+async function loadCodegenDefinitions(
+  config: CodegenPluginCommandContext['config'],
+  cwd: string,
+  scope: CodegenPluginCommandContext['tableScope'],
+): Promise<SchemaDefinition[]> {
+  const selectedTables = scope?.enabled ? new Set(scope.matchedTables) : undefined
+  const definitions = await loadSchemaDefinitions(config.schema, { cwd, metaDir: config.metaDir, selectedTables })
+  // A new inferred table outside this scope has no previous type to emit.
+  return definitions.filter((def) => !selectedTables || def.kind !== 'table' || !def.inferredColumns
+    || def.columns.length > 0 || selectedTables.has(`${def.database}.${def.name}`))
+}
+
 function unresolvedColumns(definitions: SchemaDefinition[]): string | undefined {
   const missing = definitions.find((def) => def.kind === 'table' && def.inferredColumns && !def.columns.length)
   return missing ? `Run chkit generate to infer columns for ${missing.database}.${missing.name}.` : undefined
@@ -137,10 +149,7 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
             const checkMode = flags['--check'] === true
             const configDir = resolve(configPath, '..')
             const outFile = resolve(configDir, effectiveOptions.outFile)
-            const definitions = (await loadSchemaDefinitions(config.schema, {
-              cwd: configDir, metaDir: config.metaDir, useLastColumns: tableScope?.enabled,
-            }))
-              .filter((def) => !tableScope?.enabled || !unresolvedColumns([def]))
+            const definitions = await loadCodegenDefinitions(config, configDir, tableScope)
             const missing = unresolvedColumns(definitions)
             if (missing) throw new Error(missing)
             const generated = generateTypeArtifacts({
@@ -259,10 +268,10 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
       onConfigLoaded() {
         // Validation happens at command dispatch via command.optionsSchema.
       },
-      async onCheck({ config: appConfig, configPath, options: effectiveOptions }) {
+      async onCheck({ config: appConfig, configPath, options: effectiveOptions, tableScope }) {
         const configDir = resolve(configPath, '..')
         const outFile = resolve(configDir, effectiveOptions.outFile)
-        const definitions = await loadSchemaDefinitions(appConfig.schema, { cwd: configDir, metaDir: appConfig.metaDir })
+        const definitions = await loadCodegenDefinitions(appConfig, configDir, tableScope)
         const missing = unresolvedColumns(definitions)
         if (missing) {
           return { plugin: 'codegen', evaluated: true, ok: false, findings: [
