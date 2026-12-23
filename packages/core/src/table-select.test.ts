@@ -258,7 +258,9 @@ test('possible matches do not reverse dependencies in view or load chains', () =
   expect(ordered.operations.filter((op) => op.type === 'create_table').map((op) => op.key))
     .toEqual(['table:app.events_2024', 'table:app.a_yearly', 'table:app.events_total'])
   const uncertain = { ...yearly, as: "SELECT * FROM merge('app', '^events_(2023|2024)$')" }
-  expect(() => planDiff(previous, [...previous, uncertain, added])).toThrow()
+  expect(planDiff(previous, [...previous, uncertain, added]).operations.slice(-2).map((op) => op.key))
+    .toEqual(['table:app.events_2024', 'table:app.a_yearly'])
+  expect(() => planDiff(previous, [...previous, uncertain, { ...uncertain, name: 'second' }])).toThrow()
   expect(() => planDiff(previous, [...previous, uncertain])).not.toThrow()
 })
 
@@ -268,6 +270,7 @@ test('membership checks protect unqualified table sets without adding speculativ
   const archive = table({ ...base, database: 'other', columns })
   for (const predicate of [
     '1.75 IN cohort', '1.75 GLOBAL IN `cohort`', '1.25 NOT IN "cohort"', '1.25 GLOBAL NOT IN cohort',
+    'nullIn(1.75, cohort)', 'notNullIn(1.25, cohort)', 'globalNullIn(1.75, cohort)', 'globalNotNullIn(1.25, cohort)',
     '1.75 IN app.cohort', '1.75 IN ((cohort))', 'in(toFloat64(1.75), cohort)', 'globalNotIn(1.25, (cohort))',
   ]) {
     const as = `SELECT toUInt64(7) AS id WHERE (${predicate})`
@@ -290,4 +293,22 @@ test('membership checks protect unqualified table sets without adding speculativ
   const dependent = view({ database: 'app', name: 'cohort', as: 'SELECT id FROM other.via' })
   expect(planDiff([loaded], [loaded, dependent, via]).operations.slice(-2).map((op) => op.key))
     .toEqual(['view:other.via', 'view:app.cohort'])
+})
+
+test('possible sources yield to downstream views and exclude the load itself', () => {
+  const source = table({ ...base, name: 'events_2023', columns })
+  const archive = { ...source, name: 'all_events', as: "SELECT id FROM merge('app', '^events_\\\\d{4}$')" }
+  const daily = view({ database: 'app', name: 'events_daily', as: 'SELECT id FROM app.all_events' })
+  const sink = { ...source, name: 'events_agg' }
+  const mv = materializedView({
+    database: 'app', name: 'events_capture', as: daily.as, to: { database: 'app', name: sink.name },
+  })
+  const created = planDiff([source], [source, archive, daily, sink, mv]).operations.map((op) => op.key)
+  expect(created.indexOf('table:app.events_agg')).toBeLessThan(created.indexOf('table:app.all_events'))
+  expect(created.indexOf('table:app.all_events')).toBeLessThan(created.indexOf('view:app.events_daily'))
+  expect(created.indexOf('table:app.all_events')).toBeLessThan(created.indexOf('materialized_view:app.events_capture'))
+  const via = view({ database: 'app', name: 'v_all', as: "SELECT id FROM merge('app', '^events_')" })
+  const inferred = { ...source, name: 'events_all', as: 'SELECT id FROM app.v_all', inferredColumns: columns }
+  expect(() => planDiff([source, via], [source, via, inferred])).not.toThrow()
+  expect(() => planDiff([source, via], [via, inferred])).toThrow()
 })

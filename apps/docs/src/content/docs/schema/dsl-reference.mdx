@@ -312,8 +312,8 @@ Unqualified names in an initial SELECT or view bind to the connection database a
 Offline planning considers matching names in every database. Qualify source names to narrow the check.
 The planner compares remote names with local definitions and uses required literal text in Merge patterns
 to narrow the candidates. Dynamic names or complex patterns can also block unrelated changes.
-Only definite matches determine creation order. If a possible source would be created after the load,
-generate and apply that source first.
+The planner creates possible sources first unless they depend on the load. When the order remains
+ambiguous, generate and apply the source and load separately.
 The planner cannot inspect external schemas or resolve arbitrary SQL such as `loop()` and `mergeTreeIndex()` reads. For those sources, apply and verify
 the archive before generating any source changes.
 

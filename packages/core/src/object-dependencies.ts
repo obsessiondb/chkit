@@ -410,7 +410,7 @@ function unqualifiedTableTarget(
   const keyword = token?.kind === 'identifier' ? token.text.toLowerCase() : ''
   const previous = tokens[i - 1]?.text.toLowerCase()
   const scope = scopes.at(-1)
-  const membership = !ownDatabase && /^(global)?(not)?in$/.test(keyword)
+  const membership = !ownDatabase && /^(global)?(not)?(null)?in$/.test(keyword)
   if (!scope?.query && !membership) return undefined
   if (scope && !ownDatabase) {
     if (keyword === 'from' && previous !== 'distinct') scope.inFrom = true
