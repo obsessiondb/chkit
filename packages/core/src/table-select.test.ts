@@ -141,3 +141,92 @@ test('ALL and wildcard clauses can end the query before insert settings', () => 
     }
   }
 })
+
+test('indirect loads protect matching sources until a separate migration', () => {
+  const fields = [...columns, { name: 'v', type: 'Float64' }]
+  const source = table({ ...base, name: 'events_2023', columns: fields })
+  const changed = { ...source, columns: [...columns, { name: 'v', type: 'Int64' }] }
+  const unrelated = [{ ...source, name: 'orders' }, { ...source, database: 'elsewhere' }]
+  const archive = table({ ...base, name: 'archive', columns: fields })
+  for (const target of [
+    "merge('app', '^events_')", "merge(app, '^events_[0-9]+$')",
+    "cluster('c', 'app', 'events_2023')", 'clusterAllReplicas(c, app, events_2023)',
+    "remote('host', 'app', 'events_2023', 'user')", "remoteSecure('host', 'app.events_2023')",
+    "cluster('c', app.events_2023)",
+    "Merge('app', '^events_')", "Buffer('app', 'events_2023', 1, 10, 100, 1, 100, 1, 100)",
+    'Buffer(app, events_2023, 1, 10, 100, 1, 100, 1, 100)',
+  ]) {
+    const via = /^(Merge|Buffer)/.test(target)
+      ? [table({ database: 'app', name: 'via', engine: target, columns: fields })] : []
+    const copy = { ...archive, as: `SELECT * FROM ${via.length ? 'app.via' : target}` }
+    const previous = [source, ...via]
+    const loaded = [...previous, copy]
+    expect(() => planDiff(previous, [...via, copy]), target).toThrow()
+    expect(() => planDiff(previous, [changed, ...via, copy]), target).toThrow()
+    expect(planDiff([...previous, ...unrelated], loaded).operations.at(-1)?.type).toBe('create_table')
+    expect(planDiff(previous, loaded).operations.at(-1)?.type).toBe('create_table')
+    expect(planDiff(loaded, [...via, copy]).operations[0]?.type).toBe('drop_table')
+    expect(planDiff(loaded, [changed, ...via, copy]).operations[0]?.type).toBe('alter_table_modify_column')
+  }
+  for (const pattern of ["'(?i)^EVENTS_'", "'^other|events'", "concat('events', '_')", "'^events_2024?'"]) {
+    const copy = { ...archive, as: `SELECT * FROM merge('app', ${pattern})` }
+    expect(() => planDiff([source], [copy])).toThrow()
+  }
+})
+
+test('implicit and dynamic database selectors include possible matches behind views', () => {
+  const source = table({ ...base, name: 'events_2023', columns })
+  for (const target of [
+    "merge('^events_')", "merge(currentDatabase(), '^events_')",
+    "merge(REGEXP('^app$'), '^events_')", "merge('app', '^events_[0-9]{4}$')",
+    "cluster('c', 'app.events_2023')",
+  ]) {
+    const via = view({ database: 'app', name: 'via', as: `SELECT * FROM ${target}` })
+    const copy = table({ ...base, columns, as: 'SELECT * FROM app.via' })
+    expect(() => planDiff([source, via], [via, copy]), target).toThrow()
+    expect(() => planDiff([source, via], [source, via, copy]), target).not.toThrow()
+  }
+})
+
+test('unqualified loads use the connection database even with a different destination', () => {
+  const source = table({ ...base, columns })
+  const other = { ...source, database: 'other' }
+  const archive = { ...other, name: 'archive' }
+  for (const as of [
+    'SELECT * FROM daily', 'SELECT * FROM (SELECT * FROM daily)',
+    'SELECT id FROM numbers(1), daily', 'SELECT id FROM numbers(1) JOIN daily ON number = id',
+    "SELECT * FROM merge('^daily$')", "SELECT * FROM merge(currentDatabase(), '^daily$')",
+  ]) {
+    expect(() => planDiff([source, other], [other, { ...archive, as }]), as).toThrow()
+  }
+  for (const as of [
+    'SELECT * FROM other.daily', 'WITH daily AS (SELECT 1 AS id) SELECT id FROM daily',
+    "SELECT * FROM merge('other', '^daily$')",
+  ]) {
+    expect(() => planDiff([source, other], [other, { ...archive, as }]), as).not.toThrow()
+  }
+})
+
+test('initial loads follow unqualified reads through views across databases', () => {
+  const source = table({ ...base, columns: [...columns, { name: 'v', type: 'Float64' }] })
+  const changed = { ...source, columns: [...columns, { name: 'v', type: 'Int64' }] }
+  const other = { ...source, database: 'other' }
+  const archive = { ...other, name: 'archive', as: 'SELECT * FROM other.via' }
+  for (const as of [
+    'SELECT * FROM daily', 'SELECT * FROM (SELECT * FROM daily)',
+    'SELECT id,v FROM numbers(1), daily', 'WITH x AS (SELECT * FROM daily) SELECT * FROM x',
+  ]) {
+    const fields = { database: 'other', name: 'via', as }
+    for (const via of [view(fields), materializedView({ ...fields, to: { database: 'other', name: 'sink' } })]) {
+      const previous = [source, other, via]
+      expect(() => planDiff(previous, [other, via, archive]), as).toThrow()
+      expect(() => planDiff(previous, [changed, other, via, archive]), as).toThrow()
+      expect(() => planDiff(previous, [changed, other, via]), as).not.toThrow()
+      expect(() => planDiff(previous, [...previous, archive]), as).not.toThrow()
+    }
+  }
+  for (const as of ['SELECT * FROM other.daily', 'WITH daily AS (SELECT 7 AS id, 1.75 AS v) SELECT * FROM daily']) {
+    const via = view({ database: 'other', name: 'via', as })
+    expect(() => planDiff([source, other, via], [other, via, archive]), as).not.toThrow()
+  }
+})

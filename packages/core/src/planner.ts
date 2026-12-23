@@ -57,6 +57,7 @@ import { engineName, isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
 import {
   buildDependencyGraph,
+  isIndirectLoadEngine,
   invertDependencyGraph,
   orderByDependencies,
   type DependencyGraph,
@@ -809,7 +810,7 @@ export function assertInitialLoadsSafe(
   }
   const definitions = [...previous, ...next]
   const sources = buildDependencyGraph(definitions)
-  const indirect = new Set(definitions.filter((def) => def.kind !== 'table' || isDistributedEngine(def.engine)).map(definitionKey))
+  const indirect = new Set(definitions.filter((def) => def.kind !== 'table' || isIndirectLoadEngine(def.engine)).map(definitionKey))
   for (const def of loads) {
     const reads = new Set(sources.get(definitionKey(def)))
     for (const source of reads) {
