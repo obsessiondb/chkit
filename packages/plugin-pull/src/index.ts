@@ -454,6 +454,7 @@ function mapIntrospectedTableToDefinition(table: IntrospectedTable): TableDefini
     primaryKey: splitTopLevelCommaSeparated(table.primaryKey),
     orderBy: splitTopLevelCommaSeparated(table.orderBy),
     ...(table.uniqueKey ? { uniqueKey: splitTopLevelCommaSeparated(table.uniqueKey) } : {}),
+    ...(table.sampleBy ? { sampleBy: table.sampleBy } : {}),
     ...(table.partitionBy ? { partitionBy: table.partitionBy } : {}),
     ...(table.ttl ? { ttl: table.ttl } : {}),
     ...(Object.keys(table.settings).length > 0 ? { settings: isKafkaEngine(table.engine ?? '') ? parseKafkaSettings(table.settings) : table.settings } : {}),

@@ -9,6 +9,7 @@ import type {
   TableDefinition,
   ViewDefinition,
 } from './model.js'
+import { engineName } from './engine.js'
 import { normalizeKeyColumns } from './key-clause.js'
 import { database, isSchemaDefinition } from './model.js'
 import { canonicalizeCodec } from './codec.js'
@@ -17,6 +18,7 @@ import { canonicalizeColumnDefault } from './column-default.js'
 import { canonicalizeProjection } from './projection.js'
 import { withDefaultIndexGranularity, withoutAutoMinmaxIndexes } from './table-settings.js'
 import { canonicalizeTextIndex } from './text-index.js'
+import { stripWrappingParens } from './sql-scan.js'
 import { normalizeEngine, normalizeSQLFragment } from './sql-normalizer.js'
 import { canonicalizeVectorIndex } from './vector-index.js'
 import { compareCodePoints } from './order.js'
@@ -84,6 +86,13 @@ function normalizeOptionalClause(value: string | undefined): string | undefined 
   return normalizeSQLFragment(value) || undefined
 }
 
+export function normalizeSamplingExpression(value: string, columns: ReadonlySet<string>): string {
+  if (columns.has(value.trim())) return value.trim()
+  let sql = normalizeSQLFragment(value, { escapeQuotedWhitespace: true })
+  for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) sql = inner
+  return sql
+}
+
 function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): TableDefinition {
   const declaredSettings = withDefaultIndexGranularity(def.engine, def.settings, options.indexGranularity)
   const settings = declaredSettings
@@ -101,12 +110,14 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     ? sortByName(def.constraints).map(canonicalizeConstraint)
     : undefined
 
+  // An inferred name may itself contain a comma. Split key lists only once the columns are known.
+  const pending = def.inferredColumns && !def.columns.length
   const columnNames = new Set(def.columns.map((column) => column.name.trim()))
-  const orderBy = normalizeKeyColumns(def.orderBy, columnNames)
+  const orderBy = pending ? def.orderBy : normalizeKeyColumns(def.orderBy, columnNames)
   // ClickHouse derives the primary key from ORDER BY when PRIMARY KEY is
   // omitted. Mirror that so a table with `orderBy` but no `primaryKey` is
   // valid instead of crashing on `undefined.flatMap`.
-  const primaryKey = normalizeKeyColumns(def.primaryKey, columnNames)
+  const primaryKey = pending ? def.primaryKey : normalizeKeyColumns(def.primaryKey, columnNames)
 
   return {
     ...def,
@@ -122,7 +133,8 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     columns: def.columns.map(canonicalizeColumn),
     primaryKey: primaryKey.length > 0 ? primaryKey : orderBy,
     orderBy,
-    uniqueKey: def.uniqueKey ? normalizeKeyColumns(def.uniqueKey, columnNames) : undefined,
+    uniqueKey: def.uniqueKey && !pending ? normalizeKeyColumns(def.uniqueKey, columnNames) : def.uniqueKey,
+    sampleBy: pending || def.sampleBy === undefined ? def.sampleBy : normalizeSamplingExpression(def.sampleBy, columnNames),
     partitionBy: normalizeOptionalClause(def.partitionBy),
     ttl: normalizeOptionalClause(def.ttl),
     settings,
@@ -273,7 +285,11 @@ export function canonicalizeDefinitions(
     const key = definitionKey(normalized)
     const existing = dedup.get(key)
     if (normalized.kind === 'database' && existing?.kind === 'database' && normalized.engine !== existing.engine) {
-      throw new Error(`Conflicting engine declarations for database ${normalized.name}`)
+      const describe = (engine?: string) => engine === undefined ? 'server default' : engineName(engine) || 'invalid engine'
+      const first = describe(existing.engine)
+      const second = describe(normalized.engine)
+      const conflict = first === second ? `different expressions for ${first}` : `${first} and ${second}`
+      throw new Error(`Conflicting engine declarations for database ${normalized.name}: ${conflict}`)
     }
     dedup.set(key, normalized)
   }

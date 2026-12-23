@@ -56,5 +56,7 @@ test('database engines preserve arguments and reject malformed or conflicting de
     expect(() => planDiff([], [database({ name: 'app', engine })])).toThrow()
   }
   expect(() => planDiff([], [database({ name: ' ' })])).toThrow()
-  expect(() => planDiff([], [database({ name: 'app' }), database({ name: 'app', engine })])).toThrow('Conflicting')
+  expect(() => planDiff([], [database({ name: 'app' }), database({ name: 'app', engine })])).toThrow('server default and Replicated')
+  expect(() => planDiff([], [database({ name: 'app', engine }), database({ name: 'app', engine: 'Replicated()' })]))
+    .toThrow('different expressions for Replicated')
 })

@@ -1,15 +1,19 @@
 import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import process from 'node:process'
 
 import fg from 'fast-glob'
 
-import { type CanonicalizeOptions, canonicalizeDefinitions, collectDefinitionsFromModule } from './canonical.js'
+import { type CanonicalizeOptions, canonicalizeDefinitions, collectDefinitionsFromModule, definitionKey } from './canonical.js'
 import { hasConflictMarkers } from './conflict-markers.js'
-import type { SchemaDefinition } from './model.js'
+import type { SchemaDefinition, Snapshot } from './model.js'
 import { importModuleFile } from './ts-import.js'
 
 export interface SchemaLoaderOptions extends CanonicalizeOptions {
   cwd?: string
+  /** Read inferred table columns from the last generated snapshot. */
+  metaDir?: string
+  pinned?: SchemaDefinition[]
 }
 
 /** Where Bun's parser reports an error (`BuildMessage.position`). */
@@ -31,10 +35,29 @@ export async function loadSchemaDefinitions(
 ): Promise<SchemaDefinition[]> {
   const modules = await loadDefinitionModules(schemaGlobs, options)
   const canonical = { indexGranularity: options.indexGranularity }
-  return canonicalizeDefinitions(
+  const definitions = canonicalizeDefinitions(
     modules.flatMap((mod) => collectDefinitionsFromModule(mod, canonical)),
     canonical
   )
+  if (!definitions.some((def) => def.kind === 'table' && def.inferredColumns)) return definitions
+  const previous = options.pinned ?? (options.metaDir ? await readPinnedDefinitions(options) : [])
+  const tables = new Map(previous.filter((def) => def.kind === 'table').map((def) => [definitionKey(def), def]))
+  for (const def of definitions) {
+    if (def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0) continue
+    const pinned = tables.get(definitionKey(def))
+    if (!pinned?.inferredColumns || pinned.as !== def.as) continue
+    def.columns = structuredClone(pinned.columns)
+  }
+  return definitions
+}
+
+async function readPinnedDefinitions(options: SchemaLoaderOptions): Promise<SchemaDefinition[]> {
+  const path = resolve(options.cwd ?? process.cwd(), options.metaDir ?? '', 'snapshot.json')
+  const raw = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  return raw === undefined ? [] : (JSON.parse(raw) as Snapshot).definitions
 }
 
 /** Load configured entry/schema modules so plugins can inspect their exported definitions. */

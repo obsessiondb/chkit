@@ -9,6 +9,7 @@ import type {
   DatabaseDefinition,
   DatabaseReference,
   DictionaryDefinition,
+  InferredTableInput,
   KafkaTableInput,
   KeylessTableInput,
   MaterializedViewDefinition,
@@ -21,6 +22,7 @@ import type {
   ValidationIssue,
   ViewDefinition,
 } from './model-types.js'
+import { isTrivia, tokenizeSQL } from './sql-lexer.js'
 import { type SQLFragment, schemaSQL } from './sql-tag.js'
 import { DEFAULT_INDEX_GRANULARITY } from './table-settings.js'
 
@@ -171,26 +173,46 @@ function objectLocation({ database, renamedFrom }: SchemaObjectInput) {
 export function table<const C extends ColumnInput>(input: KafkaTableInput<C>): TableDefinition & TableColumns<C>
 export function table<const C extends ColumnInput>(input: KeylessTableInput<C>): TableDefinition & TableColumns<C>
 export function table<const C extends ColumnInput>(input: TableInput<C>): TableDefinition & TableColumns<C>
-export function table(input: KafkaTableInput | KeylessTableInput | TableInput): TableDefinition & TableColumns {
+export function table(input: InferredTableInput): TableDefinition
+export function table(input: KafkaTableInput | KeylessTableInput | TableInput | InferredTableInput): TableDefinition {
+  const { as, columns } = input
+  const declared = columns === 'infer' ? [] : columns
   const definition: TableDefinition = {
     ...input,
     ...objectLocation(input),
-    columns: input.columns.map((column) => ({
+    as: as === undefined ? undefined : initialSelect(schemaSQL(as)),
+    ...(columns === 'infer' ? { inferredColumns: true } : {}),
+    columns: declared.map((column) => ({
       ...column,
       type: typeof column.type === 'string' ? column.type : clickhouseType(column.type),
     })),
+    sampleBy: input.sampleBy === undefined ? undefined : schemaSQL(input.sampleBy),
     primaryKey: input.primaryKey ?? input.orderBy ?? [],
     orderBy: input.orderBy ?? [],
     kind: 'table',
   }
   const column = (name: string) => {
-    const type = input.columns.find((candidate) => candidate.name === name)?.type
+    const type = declared.find((candidate) => candidate.name === name)?.type
     if (type === undefined || typeof type === 'string') {
       throw new Error(`${definition.database}.${input.name} has no column "${name}" with a t type`)
     }
     return type
   }
   return Object.defineProperty(definition, 'column', { value: column }) as TableDefinition & TableColumns
+}
+
+function initialSelect(sql: string): string {
+  const tokens = tokenizeSQL(sql)
+  const code = tokens.filter((token) => !isTrivia(token))
+  if (code.at(-1)?.text === ';') code.pop()
+  const first = code[0]
+  if (!first || !/^(select|with)$/i.test(first.text)
+    || !code.some((token) => /^select$/i.test(token.text))
+    || code.some((token) => token.text === ';')
+    || tokens.some((token) => !token.terminated)) {
+    throw new Error('table.as requires one SELECT query')
+  }
+  return sql.slice(first.start, code.at(-1)?.end)
 }
 
 type ViewInput<T extends ViewDefinition | MaterializedViewDefinition> = Omit<T, 'kind' | 'as' | 'database' | 'to' | 'refresh'> & {

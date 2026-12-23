@@ -87,6 +87,7 @@ type TableDriftReasonCode =
   | 'engine_mismatch'
   | 'primary_key_mismatch'
   | 'order_by_mismatch'
+  | 'sample_by_mismatch'
   | 'partition_by_mismatch'
   | 'unique_key_mismatch'
   | 'projection_mismatch'
@@ -148,6 +149,7 @@ interface ActualTableShape {
   primaryKey?: string
   orderBy?: string
   uniqueKey?: string
+  sampleBy?: string
   partitionBy?: string
   projections: ProjectionDefinition[]
   constraints?: TableConstraintDefinition[]
@@ -166,6 +168,7 @@ export interface TableDriftDetail {
   primaryKeyMismatch: boolean
   orderByMismatch: boolean
   uniqueKeyMismatch: boolean
+  sampleByMismatch: boolean
   partitionByMismatch: boolean
   projectionDiffs: string[]
   constraintDiffs: string[]
@@ -510,6 +513,7 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
     ],
     orderBy: [renderKeyClauseColumns(expected.orderBy, columnNames), actual.orderBy],
     uniqueKey: [renderKeyClauseColumns(expected.uniqueKey ?? [], columnNames), actual.uniqueKey],
+    sampleBy: [expected.sampleBy && renderKeyClauseColumns([expected.sampleBy], columnNames), actual.sampleBy],
     partitionBy: [expected.partitionBy, actual.partitionBy],
   } satisfies Record<string, [string | undefined, string | undefined]>
 }
@@ -697,6 +701,8 @@ export function compareTableShape(
   const expectedUniqueKey = normalizeClause(clauses.uniqueKey[0], canonicalizer)
   const actualUniqueKey = normalizeClause(clauses.uniqueKey[1], canonicalizer)
   const uniqueKeyMismatch = expectedUniqueKey !== actualUniqueKey
+  const sampleByMismatch = normalizeClause(clauses.sampleBy[0], canonicalizer) !==
+    normalizeClause(clauses.sampleBy[1], canonicalizer)
   const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer)
   const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
   const partitionByMismatch = expectedPartitionBy !== actualPartitionBy
@@ -731,6 +737,7 @@ export function compareTableShape(
   if (primaryKeyMismatch) reasonCodes.push('primary_key_mismatch')
   if (orderByMismatch) reasonCodes.push('order_by_mismatch')
   if (uniqueKeyMismatch) reasonCodes.push('unique_key_mismatch')
+  if (sampleByMismatch) reasonCodes.push('sample_by_mismatch')
   if (partitionByMismatch) reasonCodes.push('partition_by_mismatch')
   if (projectionDiffs.length > 0) reasonCodes.push('projection_mismatch')
   if (constraintDiffs.length > 0) reasonCodes.push('constraint_mismatch')
@@ -750,6 +757,7 @@ export function compareTableShape(
     primaryKeyMismatch,
     orderByMismatch,
     uniqueKeyMismatch,
+    sampleByMismatch,
     partitionByMismatch,
     projectionDiffs,
     constraintDiffs,

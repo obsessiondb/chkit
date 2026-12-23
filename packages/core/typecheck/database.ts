@@ -10,3 +10,6 @@ export const destination: string = materializedView({ ...target, to: target, as:
 view({ database: rawTable(target), name: 'recent', as: 'SELECT 1' })
 // @ts-expect-error database names are required
 database({})
+export const inferred: string = table({
+  ...target, engine: 'MergeTree', columns: 'infer', as: sql`SELECT 1 AS id`, orderBy: ['id'], sampleBy: sql`id`,
+}).database

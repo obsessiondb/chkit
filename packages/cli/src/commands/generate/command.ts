@@ -117,9 +117,11 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   // What a MergeTree table that does not declare index_granularity gets.
   const indexGranularity = configuredIndexGranularity(config)
 
+  const { migrationsDir, metaDir } = dirs
+  const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
   const schemaDefinitions = await loadSchemaDefinitionsWithHooks(
-    { command: 'generate', config, configPath, flags, jsonMode, tableSelector },
-    { pluginRuntime },
+    { command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned: snapshotDefinitions },
+    { pluginRuntime, pluginContext: ctx.pluginContext },
   )
 
   const renameTableValues = f['--rename-table'] ?? []
@@ -133,8 +135,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   const columnMappings = mergeColumnMappings(schemaMappings.columnMappings, cliColumnMappings)
   const dictionaryMappings = mergeDictionaryMappings(schemaMappings.dictionaryMappings, cliDictionaryMappings)
 
-  const { migrationsDir, metaDir } = dirs
-  const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
   try {
     for (const def of snapshotDefinitions) assertSnapshotSettingKeys(def, join(metaDir, 'snapshot.json'))
   } catch (error) {
@@ -198,7 +198,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   let plan: ReturnType<typeof planDiff>
   try {
-    plan = planDiff(remappedPreviousDefinitions, definitions, { indexGranularity })
+    plan = planDiff(remappedPreviousDefinitions, definitions, { indexGranularity, cluster: config.clickhouse?.cluster })
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
@@ -260,8 +260,20 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
         renameMappings: activeTableMappings,
       })
     : definitions
+  const previousTables = new Map(remappedPreviousDefinitions
+    .filter((def) => def.kind === 'table')
+    .map((def) => [`${def.database}.${def.name}`, def]))
   const warnings = [
     ...databaseWarnings(previousDefinitions, scopedDefinitions),
+    ...definitions.flatMap((def) => {
+      if (def.kind !== 'table') return []
+      const name = `${def.database}.${def.name}`
+      if (resolvedScope.enabled && !resolvedScope.matchedTables.includes(name)) return []
+      const previous = previousTables.get(name)
+      return previous && previous.as !== def.as
+        ? [`${name}: the initial SELECT changed. This updates snapshot metadata without reloading rows or rewriting migrations.`]
+        : []
+    }),
     ...await collectMigrationDataCopyWarnings(migrationsDir),
     ...plan.operations.flatMap((op) => collectDataCopyWarnings(op.sql, op.key, op.type, op.mode)),
     // A plugin hook may leave definitions noncanonical; warn on what the planner sees, as chkit-py does.
@@ -305,6 +317,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
       configPath,
       jsonMode: false,
       tableScope: resolvedScope,
+      generatedDefinitions: schemaDefinitions,
       args: [],
       flags: {},
       print() {},
@@ -319,16 +332,19 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 }
 
 function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]): string[] {
-  const declarations = new Map(next.filter((def) => def.kind === 'database').map((def) => [def.name, def]))
-  return previous.flatMap((def) => {
-    if (def.kind !== 'database') return []
-    const current = declarations.get(def.name)
-    if (!current) return [`Removed declaration for database ${def.name}. The database will be kept.`]
-    if (current.engine !== def.engine) {
-      return [`Database ${def.name} changed its engine declaration. chkit cannot change an existing database engine. Check the target with chkit drift.`]
+  const known = new Set(previous.map((def) => def.database))
+  const before = new Map(previous.filter((def) => def.kind === 'database').map((def) => [def.name, def.engine]))
+  const after = new Map(next.filter((def) => def.kind === 'database').map((def) => [def.name, def.engine]))
+  const warnings: string[] = []
+  for (const name of before.keys()) {
+    if (!after.has(name)) warnings.push(`Removed declaration for database ${name}. The database will be kept.`)
+  }
+  for (const [name, engine] of after) {
+    if (known.has(name) && before.get(name) !== engine) {
+      warnings.push(`Database ${name} already exists in the snapshot. Changing its engine declaration does not change the database or earlier migrations. Check the target with chkit drift.`)
     }
-    return []
-  })
+  }
+  return warnings
 }
 
 /** Prints a schema or cutover validation failure; rethrows anything else. */

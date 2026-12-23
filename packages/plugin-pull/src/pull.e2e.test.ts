@@ -207,7 +207,7 @@ describe('@chkit/plugin-pull live env e2e', () => {
 
       try {
         await executor.command(
-          `CREATE TABLE ${quoteIdent(targetDatabase)}.${quoteIdent(eventsTable)} (id UInt64, source String, received_at DateTime64(3) DEFAULT now64(3), ts DateTime CODEC(Delta, ZSTD)) ENGINE = MergeTree() PARTITION BY toYYYYMM(received_at) PRIMARY KEY (id) ORDER BY (id) SETTINGS index_granularity = 8192`
+          `CREATE TABLE ${quoteIdent(targetDatabase)}.${quoteIdent(eventsTable)} (id UInt64, source String, received_at DateTime64(3) DEFAULT now64(3), ts DateTime CODEC(Delta, ZSTD)) ENGINE = MergeTree() PARTITION BY toYYYYMM(received_at) PRIMARY KEY (id) ORDER BY (id) SAMPLE BY id SETTINGS index_granularity = 8192`
         )
 
         // Wait for table to be visible before creating dependent objects
@@ -310,6 +310,7 @@ describe('@chkit/plugin-pull live env e2e', () => {
           return definition
         }
         const events = pulledTable(eventsTable)
+        expect(toCreateSQL(events)).toContain('SAMPLE BY `id`')
         expect(events.columns.find((column) => column.name === 'received_at')?.default).toBe('fn:now64(3)')
         expect(toCreateSQL(events)).toContain('`received_at` DateTime64(3) DEFAULT now64(3)')
         const accounts = pulledTable(accountsTable)

@@ -149,6 +149,7 @@ describe('@chkit/cli drift comparer', () => {
           primaryKeyMismatch: false,
           orderByMismatch: false,
           uniqueKeyMismatch: false,
+          sampleByMismatch: false,
           partitionByMismatch: false,
           projectionDiffs: [],
         },

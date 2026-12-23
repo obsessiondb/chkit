@@ -54,3 +54,54 @@ export const events`).replace('database: app,', "database: archive, renamedFrom:
     await rm(fixture.dir, { recursive: true, force: true })
   }
 }, 30000)
+
+test('first explicit engine on an implicit database warns once without rewriting history', async () => {
+  const fixture = await createFixture(schema.replace('export const app', 'const app'))
+  const args = ['generate', '--config', fixture.configPath, '--json']
+  try {
+    const initial = runCli(args)
+    expect(initial.exitCode, formatTestDiagnostic('implicit database', initial)).toBe(0)
+    await writeFile(fixture.schemaPath, schema)
+    const adoption = runCli(args)
+    expect(adoption.exitCode, formatTestDiagnostic('declare engine', adoption)).toBe(0)
+    expect(JSON.parse(adoption.stdout)).toMatchObject({
+      migrationFile: null,
+      warnings: [expect.stringContaining('Database app already exists in the snapshot')],
+    })
+    expect(JSON.parse(runCli(args).stdout).warnings).toEqual([])
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test('offline generation rejects Replicated databases with ON CLUSTER before writing SQL', async () => {
+  const fixture = await createFixture(schema.replace("'Atomic'", `"Replicated('/path', '{shard}', '{replica}')"`))
+  try {
+    const config = await readFile(fixture.configPath, 'utf8')
+    await writeFile(fixture.configPath, config.replace('export default {', "export default { clickhouse: { url: 'http://127.0.0.1:1', cluster: 'cluster' },"))
+    const result = runCli(['generate', '--config', fixture.configPath, '--json'])
+    expect(result.exitCode, formatTestDiagnostic('Replicated with cluster', result)).toBe(1)
+    expect(result.stdout).toContain('rejects ON CLUSTER')
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test('scoped generation warns for both a removed database and an edited initial SELECT', async () => {
+  const initial = schema.replace("engine: 'Memory'", "engine: 'Memory', as: 'SELECT 1 AS id'")
+  const fixture = await createFixture(initial)
+  const args = ['generate', '--config', fixture.configPath, '--json', '--table', 'app.events']
+  try {
+    const first = runCli(args)
+    expect(first.exitCode, formatTestDiagnostic('initial load', first)).toBe(0)
+    await writeFile(fixture.schemaPath, initial.replace('export const app', 'const app').replace('SELECT 1', 'SELECT 2'))
+    const changed = runCli(args)
+    expect(changed.exitCode, formatTestDiagnostic('edited load', changed)).toBe(0)
+    expect(JSON.parse(changed.stdout)).toMatchObject({
+      migrationFile: null,
+      warnings: [expect.stringContaining('database app'), expect.stringContaining('initial SELECT changed')],
+    })
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 30000)

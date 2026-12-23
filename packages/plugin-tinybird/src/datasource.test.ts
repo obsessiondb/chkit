@@ -154,7 +154,7 @@ describe('translateDatasource', () => {
     expect(datasource([...SCHEMA, 'ENGINE "Join"'])).toEqual({ ok: false, reasons: ['engine Join is not one Tinybird supports'] })
     expect(datasource([...SCHEMA, 'ENGINE "MergeTree"', 'ENGINE_SORTING_KEY "intHash32(id)"', 'ENGINE_SAMPLING_KEY "intHash32(id)"'])).toEqual({
       ok: false,
-      reasons: ['ENGINE_SAMPLING_KEY (SAMPLE BY intHash32(id)): the chkit table DSL has no SAMPLE BY'],
+      reasons: ['ENGINE_SAMPLING_KEY (SAMPLE BY intHash32(id)): declare sampleBy manually in the TypeScript table'],
     })
     expect(datasource([...SCHEMA, 'ENGINE "MergeTree"', 'ENGINE_TTL "ts + toIntervalDay($DAYS)"'])).toEqual({
       ok: false,

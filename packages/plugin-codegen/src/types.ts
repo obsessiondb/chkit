@@ -16,6 +16,7 @@ import type { CodegenOptions, PluginConfig } from './options.js'
 export type CodegenPluginOptions = PluginConfig
 
 export interface CodegenPluginCommandContext {
+  generatedDefinitions?: import('@chkit/core').SchemaDefinition[]
   args: string[]
   flags: ParsedFlags
   jsonMode: boolean

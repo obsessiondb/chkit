@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 
+import type { SQLFragment } from './sql-tag.js'
 import type { Logger } from './logger.js'
 
 export type PrimitiveColumnType =
@@ -257,18 +258,19 @@ export interface SchemaObjectInput {
   renamedFrom?: { database?: DatabaseReference; name: string }
 }
 
-type TableInputBase = Omit<TableDefinition, keyof SchemaObjectInput> & SchemaObjectInput
-
 export interface TableDefinition {
   kind: 'table'
   database: string
   name: string
   renamedFrom?: { database?: string; name: string }
+  as?: string
+  inferredColumns?: true
   columns: ColumnDefinition[]
   engine: string
   primaryKey: string[]
   orderBy: string[]
   uniqueKey?: string[]
+  sampleBy?: string
   partitionBy?: string
   ttl?: string
   settings?: Record<string, string | number | boolean>
@@ -299,20 +301,30 @@ export interface TableColumns<C extends ColumnInput = ColumnInput> {
 
 type TypedColumnName<C> = C extends { name: infer N extends string; type: z.ZodType } ? N : never
 
+type TableFields = Omit<TableDefinition, keyof SchemaObjectInput | 'as' | 'inferredColumns'> &
+  SchemaObjectInput & { as?: string | SQLFragment }
+
+export type InferredTableInput = (Omit<TableInput, 'columns'> | Omit<KeylessTableInput, 'columns'>) & {
+  as: string | SQLFragment
+  columns: 'infer'
+}
+
 /** Omitted primary keys inherit ORDER BY, matching ClickHouse MergeTree semantics. */
-export type TableInput<C extends ColumnInput = ColumnInput> = Omit<TableInputBase, 'kind' | 'primaryKey' | 'retainedBy' | 'columns'> & {
+export type TableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields, 'kind' | 'sampleBy' | 'primaryKey' | 'retainedBy' | 'columns'> & {
   columns: C[]
+  sampleBy?: string | SQLFragment
   primaryKey?: string[]
 }
 
 /** Kafka queues do not have MergeTree sorting/storage clauses. */
-export type KafkaTableInput<C extends ColumnInput = ColumnInput> = Omit<TableInputBase,
-  'kind' | 'retainedBy' | 'columns' | 'engine' | 'primaryKey' | 'orderBy' | 'partitionBy' | 'uniqueKey' | 'ttl' | 'indexes' | 'projections' | 'constraints'
+export type KafkaTableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields,
+  'kind' | 'retainedBy' | 'columns' | 'engine' | 'primaryKey' | 'orderBy' | 'sampleBy' | 'partitionBy' | 'uniqueKey' | 'ttl' | 'indexes' | 'projections' | 'constraints'
 > & {
   columns: C[]
   engine: 'Kafka' | `Kafka(${string})`
   primaryKey?: never
   orderBy?: never
+  sampleBy?: never
   partitionBy?: never
   uniqueKey?: never
   ttl?: never
@@ -339,13 +351,14 @@ export type KeylessTableEngine =
   | `Join(${string})`
 
 /** A table on a `KeylessTableEngine`, e.g. a Distributed table over a local table. */
-export type KeylessTableInput<C extends ColumnInput = ColumnInput> = Omit<TableInputBase,
-  'kind' | 'retainedBy' | 'columns' | 'engine' | 'primaryKey' | 'orderBy' | 'partitionBy'
+export type KeylessTableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields,
+  'kind' | 'retainedBy' | 'columns' | 'engine' | 'primaryKey' | 'orderBy' | 'sampleBy' | 'partitionBy'
 > & {
   columns: C[]
   engine: KeylessTableEngine
   primaryKey?: []
   orderBy?: []
+  sampleBy?: never
   partitionBy?: never
 }
 
@@ -566,6 +579,7 @@ export type MigrationOperationType =
   | 'alter_table_drop_index'
   | 'alter_table_drop_projection'
   | 'alter_table_reset_setting'
+  | 'alter_table_modify_sample_by'
   | 'alter_table_modify_ttl'
   | 'alter_table_modify_comment'
   | 'alter_table_add_constraint'
@@ -627,6 +641,7 @@ export interface MigrationPlan {
 
 export type ValidationIssueCode =
   | 'invalid_database_engine'
+  | 'invalid_table_select'
   | 'invalid_view_security'
   | 'kafka_unsupported_clause'
   | 'engine_unsupported_clause'
@@ -647,6 +662,7 @@ export type ValidationIssueCode =
   | 'duplicate_projection_name'
   | 'projection_ambiguous_kind'
   | 'projection_empty_index'
+  | 'invalid_sampling_key'
   | 'primary_key_missing_column'
   | 'order_by_missing_column'
   | 'refresh_requires_every_or_after'
