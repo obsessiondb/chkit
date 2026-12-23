@@ -278,6 +278,15 @@ Review the initial load with `chkit generate --dryrun --json`.
 Generate the load before dropping or replacing its source, changing its TTL or dropping or modifying source columns.
 A TTL change can delete expired rows before the load reads them.
 chkit rejects these changes in the same plan. Use `generate --table app.daily` to generate the load separately.
+The check follows declared sources through views, dictionaries, `Distributed`, `Buffer`, `Merge`,
+`merge()`, `cluster()`, `clusterAllReplicas()`, `remote()` and `remoteSecure()`.
+An unqualified initial SELECT reads from the connection database, which can differ from the destination.
+Offline planning considers matching names in every database. Qualify source names to narrow the check.
+The planner compares remote names with local definitions and uses required literal text in Merge patterns
+to narrow the candidates. Dynamic names or complex patterns can also block unrelated changes.
+It cannot inspect external schemas or resolve arbitrary SQL. For those sources, apply and verify
+the archive before generating any source changes.
+
 With `clickhouse.cluster` set, chkit rejects initial loads because every replica would run the SELECT.
 Create the table first and load it separately.
 
