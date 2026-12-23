@@ -200,6 +200,7 @@
     "rename-target-database-quoting",
     "replica-consistent-migrate",
     "rmv-replace-shared-target",
+    "scalar-with-in",
     "shared-plugin-command-runner",
     "slack-independent-raw-messages",
     "slack-raw-registry",
