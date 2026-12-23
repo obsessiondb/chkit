@@ -10,11 +10,13 @@ import {
 } from '@chkit/core'
 
 import {
+  addsSortingColumn,
   applyExplicitDictionaryRenames,
   applyExplicitTableRenames,
   applySelectedRenameSuggestions,
   buildExplicitColumnRenameSuggestions,
 } from '../../../commands/generate/plan-pipeline.js'
+import { collectSchemaRenameMappings } from '../../../commands/generate/rename-mappings.js'
 
 function op(type: MigrationOperation['type'], key: string): MigrationOperation {
   return { type, key, risk: 'safe', sql: `-- ${type} ${key}` }
@@ -550,11 +552,23 @@ test('an explicit rename cannot replace an ADD that extends ORDER BY', () => {
   })]
   const next = [table({
     database: 'app', name: 't', engine: 'MergeTree', primaryKey: ['id'], orderBy: ['id', 'seq'],
-    columns: [id, { ...id, name: 'seq' }],
+    columns: [id, { ...id, name: 'seq', renamedFrom: 'old' }],
   })]
   const plan = planDiff(previous, next)
   const selected = buildExplicitColumnRenameSuggestions(plan, [
     { database: 'app', table: 't', from: 'old', to: 'seq', source: 'cli' },
   ])
-  expect(() => applySelectedRenameSuggestions(plan, selected, { previous, next })).toThrow('new sorting key')
+  const metadata = buildExplicitColumnRenameSuggestions(plan, collectSchemaRenameMappings(next).columnMappings)
+  for (const suggestions of [selected, metadata]) {
+    expect(() => applySelectedRenameSuggestions(plan, suggestions, { previous, next })).toThrow('new sorting key')
+  }
+  const stale = planDiff([{ ...previous[0]!, columns: [id] }], next)
+  expect(stale.operations.map(addsSortingColumn)).toEqual([true])
+})
+
+test('a caution ADD with a quoted comment is still a standalone column', () => {
+  expect(addsSortingColumn({
+    type: 'alter_table_add_column', key: 'table:app.t:column:seq', risk: 'caution',
+    sql: "ALTER TABLE app.t ADD COLUMN seq UInt64 COMMENT 'example, MODIFY ORDER BY (id, seq)';",
+  })).toBe(false)
 })

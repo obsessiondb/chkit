@@ -57,7 +57,6 @@ test('incompatible sorting changes retain the destructive recreation guard', () 
     { ...extended, columns: [tenant, id, { ...seq, nullable: true }] },
     { ...extended, columns: [tenant, id, { ...seq, type: 'Nullable(UInt64)' }] },
     { ...extended, columns: [tenant, id, { ...seq, defaultKind: 'MATERIALIZED' as const, default: { expression: 'id' } }] },
-    { ...extended, columns: [tenant, id, { ...seq, renamedFrom: 'old' }] },
     { ...extended, partitionBy: 'tenant' },
     { ...extended, settings: { index_granularity: 4096 } },
     { ...extended, engine: 'ReplacingMergeTree' },
@@ -74,4 +73,14 @@ test('an implicit primary key must be pinned to its original columns', () => {
   expect(planDiff([old], [next]).operations.map(op => op.type)).toEqual(['drop_table', 'create_table'])
   const pinned = { ...next, primaryKey: old.orderBy }
   expect(planDiff([old], [pinned]).operations.map(op => op.type)).toEqual(['alter_table_add_column'])
+})
+
+test('a direction or a single tuple in the existing key cannot be extended in place', () => {
+  for (const orderBy of [['tenant', 'id DESC'], ['tenant', 'cityHash64(id)asc'], ['tenant ASC', 'id'], ['(tenant, id)'], ['tuple(tenant, id)']]) {
+    const plan = planDiff([{ ...events, orderBy }], [{ ...extended, orderBy: [...orderBy, 'seq'] }])
+    expect(plan.operations.map(op => op.type)).toEqual(['drop_table', 'create_table'])
+  }
+  const orderBy = ['tenant', "cityHash64('x DESC, y', id)"]
+  const plan = planDiff([{ ...events, orderBy }], [{ ...extended, orderBy: [...orderBy, 'seq'] }])
+  expect(plan.operations.map(op => op.type)).toEqual(['alter_table_add_column'])
 })

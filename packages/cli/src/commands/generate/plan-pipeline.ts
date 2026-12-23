@@ -13,6 +13,7 @@ import {
   quoteIdentifier,
   renderIdentifier,
   renderQualifiedName,
+  splitTopLevelComma,
   type ColumnStatementDefinitions,
 } from '@chkit/core'
 
@@ -29,6 +30,10 @@ const DEPENDENT_DROPS: ReadonlySet<MigrationOperation['type']> = new Set([
   'alter_table_drop_constraint',
   'alter_table_drop_projection',
 ])
+
+export function addsSortingColumn(op: MigrationOperation): boolean {
+  return op.type === 'alter_table_add_column' && splitTopLevelComma(op.sql).some(action => action.startsWith('MODIFY ORDER BY ('))
+}
 
 /**
  * Replaces each selected (DROP, ADD) column pair with a RENAME COLUMN, then
@@ -60,7 +65,7 @@ export function applySelectedRenameSuggestions(
   // A grouped ADD also installs the sorting key. Replacing it with a rename
   // would silently lose MODIFY ORDER BY, and ClickHouse needs a new column.
   for (const op of plan.operations) {
-    if (operationKeysToRemove.has(op.key) && op.type === 'alter_table_add_column' && op.risk !== 'safe') {
+    if (operationKeysToRemove.has(op.key) && addsSortingColumn(op)) {
       throw new Error(`Cannot rename a column into the new sorting key (${op.key}). Add a new column instead.`)
     }
   }

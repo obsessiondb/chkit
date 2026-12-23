@@ -53,7 +53,8 @@ import { assertSnapshotSettingKeys, assertValidDefinitions } from './validate.js
 import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError } from './model.js'
 import { dottedNames } from './column-reads.js'
-import { keyClauseFingerprint } from './key-clause.js'
+import { keyClauseFingerprint, splitTopLevelComma } from './key-clause.js'
+import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
 import { identifierName, tokenizeSQL } from './sql-lexer.js'
 import { engineName, isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
@@ -173,11 +174,19 @@ function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): C
   const added = newDef.columns.find(column =>
     !oldColumns.has(column.name) && keyClauseFingerprint(quoteIdentifier(column.name)) === suffix
   )
-  if (!added || added.renamedFrom || added.defaultKind || added.default !== undefined) return
+  if (!added || added.defaultKind || added.default !== undefined) return
   if (added.nullable || tokenizeSQL(added.type).some(token => ['Nullable', 'Nested'].includes(identifierName(token) ?? ''))) return
 
   const names = new Set([...oldColumns.keys(), ...next.keys()])
   const prefix = renderKeyClauseColumns(oldDef.orderBy, new Set(oldColumns.keys()))
+  // MODIFY ORDER BY cannot parse directions. A single tuple becomes a
+  // nested key when another item follows it.
+  if (findTopLevelSQLPattern(prefix, /^(?:asc|desc)(?:ending)?\s*(?:,|$)/i)) return
+  if (splitTopLevelComma(prefix).length === 1) {
+    let part = prefix
+    while (stripWrappingParens(part) !== part) part = stripWrappingParens(part)
+    if (splitTopLevelComma(part).length > 1 || /^tuple\s*\(/i.test(part)) return
+  }
   for (const name of dottedNames(prefix, names)) {
     const before = oldColumns.get(name)
     const after = next.get(name)
