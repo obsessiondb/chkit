@@ -203,9 +203,10 @@ function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): 
     const single = args.length === 1
     const pattern = single ? database : name
     const exact = pattern === undefined ? undefined : simpleMergePattern(pattern)
-    if (!sources.conservative && (single || !database || !exact)) return []
+    // Merge discovers tables at execution. A name match alone does not require
+    // a future reader of this load to exist before it.
     const matches = exact ? (value: string) => exact.test(value) : mergeMatcher(pattern)
-    return sources.definitions.filter((ref) => (single || !database || ref.database === database) && matches(ref.name))
+    return candidates.filter((ref) => (single || !database || ref.database === database) && matches(ref.name))
   }
   if (offset && kind !== 'distributed') {
     if (!database) return candidates

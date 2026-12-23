@@ -369,3 +369,47 @@ test('quoted engines and functions keep their load dependencies while strings st
   const as = "SELECT length('merge(''app'', ''^events_'')') AS id"
   expect(() => planDiff([source], [{ ...archive, as }])).not.toThrow()
 })
+
+test('named prerequisites take precedence over possible reverse reads across Merge patterns', () => {
+  for (const [name, pattern] of [
+    ['events_2023', '^events_2023$'], ['events_2023', '^events_[0-9]{4}$'],
+    ['events_2023', '^events_(2023|2024)$'], ['events_2023_01', '^events_\\\\d{4}_\\\\d{2}$'],
+    ['events_2023', '^events_'],
+  ] as const) {
+    const source = table({ ...base, name, columns })
+    const as = `SELECT id FROM merge('app', '${pattern}')`
+    const first = { ...source, name: 'all_events', as }
+    const via = view({ database: 'app', name: 'v_all', as })
+    for (const prefix of ['app.', '']) {
+      const total = { ...source, name: 'events_total', as: `SELECT id FROM ${prefix}all_events` }
+      const reader = view({ database: 'app', name: 'events_reader', as: total.as })
+      const overView = { ...total, as: `SELECT id FROM ${prefix}v_all` }
+      const cases = [
+        { objects: [total, first], expected: ['table:app.all_events', 'table:app.events_total'] },
+        { objects: [overView, via], expected: ['view:app.v_all', 'table:app.events_total'] },
+        { objects: [reader, first], expected: ['table:app.all_events', 'view:app.events_reader'] },
+      ]
+      for (const { objects, expected } of cases) {
+        const plan = planDiff([source], [source, ...objects])
+        expect(plan.operations.slice(-2).map((op) => op.key), pattern).toEqual(expected)
+        expect(() => planDiff([source], objects), pattern).toThrow()
+      }
+      const cycle = { ...first, as: `SELECT id FROM ${prefix}events_total` }
+      expect(() => planDiff([source], [source, cycle, total]), pattern).toThrow()
+    }
+  }
+  const local = table({ ...base, name: 'events', columns })
+  const via = view({ database: 'app', name: 'recent', as: 'SELECT id FROM events' })
+  const archive = { ...local, database: 'archive', as: 'SELECT id FROM app.recent' }
+  expect(planDiff([local], [local, via, archive]).operations.slice(-2).map((op) => op.key))
+    .toEqual(['view:app.recent', 'table:archive.events'])
+})
+
+test('a new Merge view waits for its first matching load and that load’s own view', () => {
+  const seed = view({ database: 'app', name: 'z_seed', as: 'SELECT toUInt64(7) AS id' })
+  const source = table({ ...base, name: 'events_2023', columns, as: 'SELECT id FROM app.z_seed' })
+  const via = view({ database: 'app', name: 'a_all', as: "SELECT id FROM merge('app', '^events_')" })
+  const copy = { ...source, name: 'events_total', as: 'SELECT id FROM app.a_all' }
+  expect(planDiff([], [seed, source, via, copy]).operations.slice(-4).map((op) => op.key))
+    .toEqual(['view:app.z_seed', 'table:app.events_2023', 'view:app.a_all', 'table:app.events_total'])
+})
