@@ -356,10 +356,12 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 function hasDatabaseCredentials(engine: string): boolean {
   const name = engineName(engine)
   const s3 = /^S3$/i.test(name)
-  if (!s3 && !/^((Materialized)?(MySQL|PostgreSQL)|Remote(Secure)?)$/i.test(name)) return false
+  const backup = /^Backup$/i.test(name)
+  if (!s3 && !backup && !/^((Materialized)?(MySQL|PostgreSQL)|Remote(Secure)?)$/i.test(name)) return false
   const open = engine.indexOf('(')
   if (open === -1) return false
   const args = splitTopLevelComma(engine.slice(open + 1, engine.lastIndexOf(')')))
+  if (backup) return hasDatabaseCredentials(args[1] ?? '')
   if (args.some((arg) => /^(password|secret_access_key)\s*=/i.test(arg))) return true
   if (args.some((arg) => /^\w+\s*=/.test(arg))) return false
   if (s3 && /^'?NOSIGN'?$/i.test(args[1] ?? '')) return false

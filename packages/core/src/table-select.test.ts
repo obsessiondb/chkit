@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { assertInitialLoadsSafe, dictionary, materializedView, planDiff, sql, table, toCreateSQL, view } from './index.js'
+import { assertInitialLoadTargetAbsent, assertInitialLoadsSafe, dictionary, materializedView, planDiff, sql, table, toCreateSQL, view } from './index.js'
 
 const base = { database: 'app', name: 'daily', engine: 'MergeTree', orderBy: ['id'] }
 const columns = [{ name: 'id', type: 'UInt64' }]
@@ -260,7 +260,8 @@ test('possible matches do not reverse dependencies in view or load chains', () =
   const uncertain = { ...yearly, as: "SELECT * FROM merge('app', '^events_(2023|2024)$')" }
   expect(planDiff(previous, [...previous, uncertain, added]).operations.slice(-2).map((op) => op.key))
     .toEqual(['table:app.events_2024', 'table:app.a_yearly'])
-  expect(() => planDiff(previous, [...previous, uncertain, { ...uncertain, name: 'second' }])).toThrow()
+  const cyclic = { ...uncertain, name: 'events_a', as: "SELECT * FROM merge('app', '^events_.*')" }
+  expect(() => planDiff(previous, [...previous, cyclic, { ...cyclic, name: 'events_b' }])).toThrow()
   expect(() => planDiff(previous, [...previous, uncertain])).not.toThrow()
 })
 
@@ -304,11 +305,157 @@ test('possible sources yield to downstream views and exclude the load itself', (
     database: 'app', name: 'events_capture', as: daily.as, to: { database: 'app', name: sink.name },
   })
   const created = planDiff([source], [source, archive, daily, sink, mv]).operations.map((op) => op.key)
-  expect(created.indexOf('table:app.events_agg')).toBeLessThan(created.indexOf('table:app.all_events'))
+  expect(created.indexOf('table:app.events_agg')).toBeLessThan(created.indexOf('materialized_view:app.events_capture'))
   expect(created.indexOf('table:app.all_events')).toBeLessThan(created.indexOf('view:app.events_daily'))
   expect(created.indexOf('table:app.all_events')).toBeLessThan(created.indexOf('materialized_view:app.events_capture'))
   const via = view({ database: 'app', name: 'v_all', as: "SELECT id FROM merge('app', '^events_')" })
   const inferred = { ...source, name: 'events_all', as: 'SELECT id FROM app.v_all', inferredColumns: columns }
   expect(() => planDiff([source, via], [source, via, inferred])).not.toThrow()
   expect(() => planDiff([source, via], [via, inferred])).toThrow()
+})
+
+test('possible readers never jump ahead of a load and grouped years leave unrelated tables alone', () => {
+  const source = table({ ...base, name: 'events_2023', columns })
+  const archive = { ...source, name: 'active_users', as: "SELECT id FROM merge('app', '^events_\\\\d{4}$')" }
+  const grouped = "SELECT id FROM merge('app', '^events_(2023|2024)$')"
+  for (const as of [
+    'SELECT id FROM app.events_2023 WHERE id IN active_users',
+    "SELECT id FROM merge('app', '^active_(users|x)$')", grouped,
+  ]) {
+    const via = view({ database: 'app', name: 'events_active', as })
+    expect(planDiff([source], [source, archive, via]).operations.slice(-2).map((op) => op.key))
+      .toEqual(['table:app.active_users', 'view:app.events_active'])
+  }
+  const broad = { ...archive, as: "SELECT * FROM merge('app', '^events_.*')" }
+  for (const as of ['SELECT id FROM app.events_2023 WHERE id IN active_users', "SELECT id FROM merge('app', '^active_.*')"]) {
+    const via = view({ database: 'app', name: 'events_active', as })
+    expect(() => planDiff([source], [source, broad, via])).toThrow()
+    const independent = view({ database: 'app', name: 'events_other', as: grouped })
+    expect(() => planDiff([source], [source, broad, via, independent])).toThrow()
+  }
+  const users = { ...source, name: 'users' }
+  const copy = { ...archive, as: grouped }
+  expect(() => planDiff([source, users], [source, copy])).not.toThrow()
+  expect(() => planDiff([source], [source, users, { ...copy, inferredColumns: columns }])).not.toThrow()
+  expect(() => planDiff([source], [copy])).toThrow()
+})
+
+test('quoted engines and functions keep their load dependencies while strings stay literals', () => {
+  const source = table({ ...base, name: 'events_2023', columns })
+  const archive = { ...source, name: 'archive' }
+  for (const quote of ['"', '`']) {
+    const id = (name: string) => quote + name + quote
+    for (const engine of [
+      `${id('Merge')}('app', '^events_')`,
+      `${id('Buffer')}(app, events_2023, 1, 10, 100, 1, 100, 1, 100)`,
+      `${id('Distributed')}('cluster', 'app', 'events_2023')`,
+    ]) {
+      const via = table({ database: 'app', name: 'via', engine, columns })
+      const copy = { ...archive, as: 'SELECT id FROM app.via' }
+      expect(() => planDiff([source, via], [via, copy]), engine).toThrow()
+      expect(() => planDiff([source, via], [source, via, copy]), engine).not.toThrow()
+    }
+    for (const as of [
+      `SELECT id FROM ${id('merge')}('app', '^events_[0-9]{4}$')`,
+      `SELECT id FROM ${id('cluster')}('c', 'app', 'events_2023')`,
+      `SELECT id FROM ${id('remote')}('host', 'app', 'events_2023')`,
+      `SELECT 7 AS id WHERE ${id('in')}(7, ${id('events_2023')})`,
+      `SELECT ${id('joinGet')}('app.events_2023', 'id', 7) AS id`,
+    ]) {
+      expect(() => planDiff([source], [{ ...archive, as }]), as).toThrow()
+      expect(() => planDiff([source], [source, { ...archive, as }]), as).not.toThrow()
+    }
+  }
+  const as = "SELECT length('merge(''app'', ''^events_'')') AS id"
+  expect(() => planDiff([source], [{ ...archive, as }])).not.toThrow()
+})
+
+test('named prerequisites take precedence over possible reverse reads across Merge patterns', () => {
+  for (const [name, pattern] of [
+    ['events_2023', '^events_2023$'], ['events_2023', '^events_[0-9]{4}$'],
+    ['events_2023', '^events_(2023|2024)$'], ['events_2023_01', '^events_\\\\d{4}_\\\\d{2}$'],
+    ['events_2023', '^events_'],
+  ] as const) {
+    const source = table({ ...base, name, columns })
+    const as = `SELECT id FROM merge('app', '${pattern}')`
+    const first = { ...source, name: 'all_events', as }
+    const via = view({ database: 'app', name: 'v_all', as })
+    for (const prefix of ['app.', '']) {
+      const total = { ...source, name: 'events_total', as: `SELECT id FROM ${prefix}all_events` }
+      const reader = view({ database: 'app', name: 'events_reader', as: total.as })
+      const overView = { ...total, as: `SELECT id FROM ${prefix}v_all` }
+      const cases = [
+        { objects: [total, first], expected: ['table:app.all_events', 'table:app.events_total'] },
+        { objects: [overView, via], expected: ['view:app.v_all', 'table:app.events_total'] },
+        { objects: [reader, first], expected: ['table:app.all_events', 'view:app.events_reader'] },
+      ]
+      for (const { objects, expected } of cases) {
+        const plan = planDiff([source], [source, ...objects])
+        expect(plan.operations.slice(-2).map((op) => op.key), pattern).toEqual(expected)
+        expect(() => planDiff([source], objects), pattern).toThrow()
+      }
+      const cycle = { ...first, as: `SELECT id FROM ${prefix}events_total` }
+      expect(() => planDiff([source], [source, cycle, total]), pattern).toThrow()
+    }
+  }
+  const local = table({ ...base, name: 'events', columns })
+  const via = view({ database: 'app', name: 'recent', as: 'SELECT id FROM events' })
+  const archive = { ...local, database: 'archive', as: 'SELECT id FROM app.recent' }
+  expect(planDiff([local], [local, via, archive]).operations.slice(-2).map((op) => op.key))
+    .toEqual(['view:app.recent', 'table:archive.events'])
+})
+
+test('a new or recreated Merge view waits for the first matching load with or without a final archive', () => {
+  const seed = view({ database: 'app', name: 'z_seed', as: 'SELECT toUInt64(77) AS id' })
+  const source = table({ ...base, name: 'events_2024_01', columns, as: 'SELECT id FROM app.z_seed' })
+  const copy = { ...source, name: 'events_total', as: 'SELECT id FROM app.a_list' }
+  for (const pattern of ['^events_', '^events_20', '^events_(2023_12|2024_01)$', '^events_\\\\d{4}_\\\\d{2}$']) {
+    const via = view({ database: 'app', name: 'a_list', as: `SELECT id FROM merge('app', '${pattern}')` })
+    const expected = ['view:app.z_seed', 'table:app.events_2024_01', 'view:app.a_list']
+    const original = { ...via, as: 'SELECT toUInt64(11) AS id' }
+    for (const previous of [[], [original]]) {
+      expect(planDiff(previous, [seed, source, via]).operations.slice(-3).map((op) => op.key), pattern).toEqual(expected)
+      expect(planDiff(previous, [seed, source, via, copy]).operations.slice(-4).map((op) => op.key), pattern)
+        .toEqual([...expected, 'table:app.events_total'])
+    }
+    const sink = table({ ...base, name: 'sink', columns })
+    const mv = materializedView({ database: 'app', name: 'a_mv', as: via.as, refresh: { every: '1 HOUR' }, to: { database: 'app', name: sink.name } })
+    const plan = planDiff([sink, { ...mv, as: original.as }], [sink, seed, source, mv])
+    expect(plan.operations.slice(-3).map((op) => op.key), pattern)
+      .toEqual(['view:app.z_seed', 'table:app.events_2024_01', 'materialized_view:app.a_mv'])
+  }
+})
+
+test('spreading an inferred table keeps inference only when its columns stay pending', () => {
+  const daily = table({ ...base, columns: 'infer', as: 'SELECT number AS id FROM numbers(3)' })
+  const explicit = table({ ...daily, name: 'explicit', columns })
+  expect(explicit.inferredColumns).toBeUndefined()
+  expect(toCreateSQL(explicit)).toEndWith('AS\nSELECT number AS id FROM numbers(3);')
+  expect(table({ ...daily, name: 'inferred' }).inferredColumns).toEqual([])
+})
+
+test('marked CREATE OR REPLACE loads require absence even with quoted names', async () => {
+  const sql = 'CREATE /* edit */ OR REPLACE TABLE `my db`."copy" (id UInt32) ENGINE = Memory AS SELECT 1 AS id'
+  const reads: string[] = []
+  await assertInitialLoadTargetAbsent(sql, async (query) => {
+    reads.push(query)
+    return [{ result: 0 }]
+  })
+  expect(reads).toEqual(['EXISTS TABLE `my db`.copy'])
+  await expect(assertInitialLoadTargetAbsent(sql, async () => [{ result: 1 }])).rejects.toThrow('preserve the table')
+})
+
+test('only a top-level load checks the destination of a marked create', async () => {
+  const create = 'CREATE TABLE IF NOT EXISTS app.copy (id UInt64) ENGINE = Memory'
+  const existing = async () => [{ result: 1 }]
+  for (const query of ['(SELECT 1)', '((SELECT 1) UNION ALL (SELECT 2))', 'FROM numbers(1) SELECT number', '(WITH 1 AS n SELECT n)']) {
+    await expect(assertInitialLoadTargetAbsent(`${create} AS /* edit */ ${query}`, existing)).rejects.toThrow('preserve the table')
+  }
+  for (const definition of [
+    'id UInt64 ALIAS (SELECT 1)',
+    'id UInt64, PROJECTION p (WITH 1 AS n SELECT id + n)',
+    "id UInt64 COMMENT 'AS FROM t SELECT id'",
+  ]) {
+    await assertInitialLoadTargetAbsent(create.replace('id UInt64', definition), existing)
+  }
 })

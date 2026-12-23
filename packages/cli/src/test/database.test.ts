@@ -42,8 +42,13 @@ test('a cross-database rename creates the declared destination with its engine f
     const initial = runCli(args)
     expect(initial.exitCode, formatTestDiagnostic('initial generate', initial)).toBe(0)
     const renamed = schema.replace('export const events', `export const archive = database({ name: 'archive', engine: 'Atomic' })
+export const all = database({ name: 'all', engine: 'Overlay(archive)' })
 export const events`).replace('database: app,', "database: archive, renamedFrom: { database: app, name: 'events' },")
     await writeFile(fixture.schemaPath, renamed)
+    const full = runCli([...args, '--dryrun'])
+    expect(full.exitCode, formatTestDiagnostic('full rename preview', full)).toBe(0)
+    expect(JSON.parse(full.stdout).operations.slice(0, 2).map((op: { key: string }) => op.key))
+      .toEqual(['database:archive', 'database:all'])
     const preview = runCli([...args, '--dryrun', '--table', 'app.events'])
     expect(preview.exitCode, formatTestDiagnostic('rename preview', preview)).toBe(0)
     expect(JSON.parse(preview.stdout).operations.map((op: { sql: string }) => op.sql)).toEqual([
@@ -117,14 +122,18 @@ test('offline generation warns about inline database credentials without repeati
     export const proxy = database({ name: 'proxy', engine: "Remote('host', 'app', 'svc', 'test,secret')" })
     export const secure = database({ name: 'secure', engine: "RemoteSecure('host', 'app', 'svc', 'test,secret')" })
     export const publicDb = database({ name: 'public_db', engine: "Remote('host', 'app', 'svc')" })
+    export const backup = database({ name: 'backup', engine: "Backup('app', S3('https://example.invalid', 'key', 'test,secret'))" })
+    export const backupNamed = database({ name: 'backup_named', engine: "Backup('app', S3(collection, 'path'))" })
+    export const backupDisk = database({ name: 'backup_disk', engine: "Backup('app', Disk('backups', 'path'))" })
+    export const backupUnsigned = database({ name: 'backup_unsigned', engine: "Backup('app', S3('https://example.invalid', NOSIGN))" })
     export const unsigned = database({ name: 'unsigned', engine: "S3('https://example.invalid', NOSIGN)" })`)
   try {
     const args = ['generate', '--config', fixture.configPath, '--json']
     const result = runCli(args)
     expect(result.exitCode, formatTestDiagnostic('generate', result)).toBe(0)
     const { warnings } = JSON.parse(result.stdout)
-    expect(warnings).toHaveLength(6)
-    for (const name of ['pg', 'my', 'bucket', 'override', 'proxy', 'secure']) {
+    expect(warnings).toHaveLength(7)
+    for (const name of ['pg', 'my', 'bucket', 'override', 'proxy', 'secure', 'backup']) {
       expect(warnings).toContainEqual(expect.stringContaining(`Database ${name} contains inline credentials`))
     }
     expect(warnings.join(' ')).toContain('named collection')

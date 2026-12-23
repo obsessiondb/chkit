@@ -49,6 +49,18 @@ test('one create per database precedes dependents, even with repeated exports an
   expect(planDiff([empty], []).operations).toEqual([])
 })
 
+test('overlays follow explicit and implicit sources before object creation', () => {
+  const defs = [
+    database({ name: 'a_overlay', engine: "Overlay('z_source', 'y_source')" }),
+    database({ name: 'z_source' }),
+    table({ database: 'y_source', name: 'sales', engine: 'Memory', columns: [{ name: 'id', type: 'UInt64' }] }),
+    database({ name: 'b_overlay', engine: 'Overlay(z_source)' }),
+  ]
+  expect(planDiff([], defs).operations.map((op) => op.key)).toEqual([
+    'database:y_source', 'database:z_source', 'database:a_overlay', 'database:b_overlay', 'table:y_source.sales',
+  ])
+})
+
 test('database engines preserve arguments and reject malformed or conflicting declarations', () => {
   const engine = "Replicated('/path', '{shard}', '{replica}')"
   expect(toCreateSQL(database({ name: 'app', engine }))).toBe(`CREATE DATABASE IF NOT EXISTS app ENGINE = ${engine};`)
@@ -75,4 +87,34 @@ test('only the refreshable view database determines whether replace mode warns',
   ])
   expect(warnings('Atomic').map((issue) => issue.code)).toEqual(['refresh_append_required_for_replicated_target'])
   expect(warnings(replicated)).toEqual([])
+})
+
+test('Overlay reads follow the first matching local source, including before a drop', () => {
+  const overlay = database({ name: 'a_all', engine: "Overlay('b', c)" })
+  const fields = { engine: 'Memory', columns: [{ name: 'id', type: 'UInt64' }] }
+  const b = table({ ...fields, database: 'b', name: 'sales', as: 'SELECT toUInt64(42) AS id' })
+  const c = table({ ...fields, database: 'c', name: 'sales', as: 'SELECT toUInt64(17) AS id' })
+  const via = view({ database: 'app', name: 'recent', as: 'SELECT id FROM a_all.sales' })
+  const other = table({ ...fields, database: 'b', name: 'other' })
+  for (const from of ['a_all.sales', 'app.recent', "merge('a_all', '^sales$')"]) {
+    const archive = table({ ...fields, database: 'app', name: 'archive', as: `SELECT id FROM ${from}` })
+    const base = [overlay, via, c]
+    const next = [...base, b, archive]
+    for (const previous of [[], base]) {
+      const keys = planDiff(previous, next).operations.map((op) => op.key)
+      expect(keys).toContain('table:b.sales')
+      expect(keys.indexOf('table:b.sales')).toBeLessThan(keys.indexOf('table:app.archive'))
+    }
+    const move = { ...b, as: archive.as }
+    expect(() => planDiff(base, [overlay, via, move])).toThrow()
+    expect(() => planDiff(base, [...base, move])).not.toThrow()
+    const inferred = { ...archive, inferredColumns: archive.columns }
+    expect(() => planDiff(base, [...base, b, inferred])).toThrow()
+    expect(() => planDiff([...base, b], [...base, b, inferred])).not.toThrow()
+    for (const load of [archive, inferred]) {
+      expect(() => planDiff([...base, b], [...base, load])).toThrow()
+    }
+    expect(() => planDiff([...base, b, other], [overlay, via, b, archive])).not.toThrow()
+    expect(() => planDiff(next, [...base, archive])).not.toThrow()
+  }
 })

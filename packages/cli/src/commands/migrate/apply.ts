@@ -469,13 +469,6 @@ export async function applyMigration(input: {
       resolved = await resolveAsyncAttemptBeforeSync({ db, journalStore, file, state: stateBefore, op: priorAttempt, fingerprint: identity.fingerprint, sql: statement, operationType: identity.type, log, known: editResolved.get(i) })
       if (resolved === 'completed') continue
     }
-    if (priorAttempt && resolved !== 'unsent' && operation?.type === 'create_table') {
-      try {
-        await assertInitialLoadTargetAbsent(statement, (sql) => db.query(sql, STRICT_CONTROL_SETTINGS))
-      } catch (error) {
-        throw statementError({ file, index: i, total: statements.length, statement, error })
-      }
-    }
     // An async attempt that was never sent ran nothing: no before-retry SQL.
     if (priorAttempt !== undefined && operation?.beforeRetry && resolved !== 'unsent') {
       try {
@@ -487,6 +480,13 @@ export async function applyMigration(input: {
           queryTracker: input.queryTracker,
           queryContext: { migration: file, statementIndex: i, forwardSQL: statement, beforeRetry: operation.beforeRetry },
         })
+      } catch (error) {
+        throw statementError({ file, index: i, total: statements.length, statement, error })
+      }
+    }
+    if (operation?.type === 'create_table') {
+      try {
+        await assertInitialLoadTargetAbsent(statement, (sql) => db.query(sql, STRICT_CONTROL_SETTINGS))
       } catch (error) {
         throw statementError({ file, index: i, total: statements.length, statement, error })
       }

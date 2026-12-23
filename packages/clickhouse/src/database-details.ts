@@ -7,7 +7,9 @@ export async function listDatabaseEngines(
 ): Promise<Map<string, string>> {
   if (!names.length) return new Map()
   const rows = await db.query<{ name: string; engine: string }>(
-    `SELECT name, engine FROM system.databases WHERE name IN (${names.map(stringLiteral).join(', ')})`
+    // HDFS reports S3 in engine. Keep the full engine expression on the server.
+    `SELECT name, if(engine = 'S3' AND startsWith(engine_full, 'HDFS('), 'HDFS', engine) AS engine
+     FROM system.databases WHERE name IN (${names.map(stringLiteral).join(', ')})`
   )
   return new Map(rows.map(({ name, engine }) => [name, engine]))
 }

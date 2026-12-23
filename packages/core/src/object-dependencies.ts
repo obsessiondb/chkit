@@ -1,6 +1,6 @@
-import { engineName } from './engine.js'
 import { definitionKey } from './canonical.js'
 import { parseColumnDefault } from './column-default.js'
+import { engineName } from './engine.js'
 import type { DictionaryDefinition, SchemaDefinition, TableDefinition } from './model.js'
 import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 
@@ -39,11 +39,28 @@ const OBJECT_NAME_FUNCTION = /^(dictGet\w*|dictHas|dictIsIn|joinGet|joinGetOrNul
 // modifiers, not the start of a WITH list.
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
 
+function overlayMatches(sources: string[], snapshot: SchemaDefinition[]): Map<string, string> {
+  const matches = new Map<string, string>()
+  for (const source of sources) {
+    for (const object of snapshot) {
+      if (object.kind !== 'database' && object.database === source && !matches.has(object.name)) {
+        matches.set(object.name, definitionKey(object))
+      }
+    }
+  }
+  return matches
+}
+
 /**
  * Edges from every definition to the definitions it reads, restricted to the
  * given set. Expects canonical definitions (`canonicalizeDefinitions`).
  */
-export function buildDependencyGraph(definitions: SchemaDefinition[], purpose: 'order' | 'validate' = 'order'): DependencyGraph {
+export function buildDependencyGraph(
+  next: SchemaDefinition[],
+  purpose: 'order' | 'validate' = 'order',
+  previous: SchemaDefinition[] = [],
+): DependencyGraph {
+  const definitions = previous.length ? [...previous, ...next] : next
   const keysByName = new Map<string, string[]>()
   const objects = definitions.filter((def) => def.kind !== 'database')
   for (const def of objects) {
@@ -51,9 +68,25 @@ export function buildDependencyGraph(definitions: SchemaDefinition[], purpose: '
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
   }
 
+  // A new first match can hide the source a load needs before it runs.
+  const aliases: ObjectReference[] = []
+  for (const def of definitions) {
+    if (def.kind !== 'database' || !def.engine || engineName(def.engine) !== 'Overlay') continue
+    const sources = significantTokens(def.engine).slice(2, -1)
+      .map((token) => stringLiteralValue(token) ?? identifierName(token))
+      .filter((source) => source !== undefined)
+    for (const snapshot of [previous, next]) {
+      for (const [name, key] of overlayMatches(sources, snapshot)) {
+        const alias = `${def.name}.${name}`
+        if (!keysByName.has(alias)) aliases.push({ database: def.name, name })
+        keysByName.set(alias, [...(keysByName.get(alias) ?? []), key])
+      }
+    }
+  }
+
   // Engine creation alone doesn't need its backing tables, but a load through it does.
   const sources = objects.some((def) => def.kind === 'table' && def.as)
-    ? { definitions: objects, conservative: purpose === 'validate' } : undefined
+    ? { definitions: [...objects, ...aliases], conservative: purpose === 'validate' } : undefined
   const graph = new Map<string, Set<string>>()
   for (const def of definitions) {
     const key = definitionKey(def)
@@ -171,13 +204,17 @@ function selectReferences(sql: string, database: string, sources?: LoadSources):
   )
 }
 
+function identifier(token: SQLToken | undefined): string {
+  return token ? identifierName(token) ?? '' : ''
+}
+
 export function isIndirectLoadEngine(engine: string): boolean {
-  return /^(Distributed|Merge|Buffer)$/i.test(engineName(engine))
+  return /^(Distributed|Merge|Buffer)$/i.test(identifier(significantTokens(engine)[0]))
 }
 
 // Only inspect the source arguments. Unknown expressions widen the candidate set.
 function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): ObjectReference[] {
-  const kind = tokens[at]?.text.toLowerCase()
+  const kind = identifier(tokens[at]).toLowerCase()
   const merge = kind === 'merge'
   const offset = merge || kind === 'buffer' ? 0 : 1
   const args: (string | undefined)[] = []
@@ -200,9 +237,10 @@ function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): 
     const single = args.length === 1
     const pattern = single ? database : name
     const exact = pattern === undefined ? undefined : simpleMergePattern(pattern)
-    if (!sources.conservative && (single || !database || !exact)) return []
+    // Merge discovers tables at execution. A name match alone does not require
+    // a future reader of this load to exist before it.
     const matches = exact ? (value: string) => exact.test(value) : mergeMatcher(pattern)
-    return sources.definitions.filter((ref) => (single || !database || ref.database === database) && matches(ref.name))
+    return candidates.filter((ref) => (single || !database || ref.database === database) && matches(ref.name))
   }
   if (offset && kind !== 'distributed') {
     if (!database) return candidates
@@ -216,11 +254,12 @@ function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): 
   return candidates.filter((ref) => (!database || ref.database === database) && (!name || ref.name === name))
 }
 
-// The shared RE2/JS subset here has one optional digit run and no groups,
-// alternation or escapes. Only definite matches may determine CREATE order.
+// Restrict JS matching to a literal with one digit run or a single group
+// of literal alternatives. Everything else uses conservative matching below.
 function simpleMergePattern(pattern: string): RegExp | undefined {
-  if (!/^\^?[a-zA-Z0-9_]*(?:\[0-9\](?:\{\d{1,3}\}|[+*?])?)?\$?$/.test(pattern)) return undefined
-  return new RegExp(pattern)
+  const digits = /^\^?\w*(?:(?:\[0-9\]|\\d)(?:\{\d{1,3}\}|[+*?])?)?\$?$/
+  const alternatives = /^\^?\w*\(\w+(?:\|\w+)+\)\$?$/
+  return digits.test(pattern) || alternatives.test(pattern) ? new RegExp(pattern) : undefined
 }
 
 // ClickHouse uses RE2. Only narrow by a required literal, never run arbitrary
@@ -239,7 +278,7 @@ function mergeMatcher(pattern = ''): (name: string) => boolean {
 // SOURCE(CLICKHOUSE(... TABLE 't' DB 'd' ...)) or SOURCE(CLICKHOUSE(... QUERY '...' ...)).
 function dictionarySourceReferences(def: DictionaryDefinition, sources?: LoadSources): ObjectReference[] {
   const tokens = significantTokens(def.source)
-  if (!/^clickhouse$/i.test(tokens[0]?.text ?? '') || tokens[1]?.text !== '(') return []
+  if (!/^clickhouse$/i.test(identifier(tokens[0])) || tokens[1]?.text !== '(') return []
   const params = new Map<string, string>()
   for (let i = 2; i + 1 < tokens.length; i += 1) {
     const key = tokens[i]
@@ -285,7 +324,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
       continue
     }
     trackWithList(tokens, i, scope)
-    if (sources && tokens[i + 1]?.text === '(' && /^(merge|cluster(AllReplicas)?|remote(Secure)?)$/i.test(text ?? '')) {
+    if (sources && tokens[i + 1]?.text === '(' && /^(merge|cluster(AllReplicas)?|remote(Secure)?)$/i.test(identifier(tokens[i]))) {
       references.push(...indirectSources(tokens, i, sources))
     }
     const found = [
@@ -371,7 +410,7 @@ function qualifiedReference(tokens: SQLToken[], i: number): ObjectReference | un
 // qualified `db.dict` is found as a pair.
 function objectNameArgument(tokens: SQLToken[], i: number, ownDatabase: string): ObjectReference | undefined {
   const token = tokens[i]
-  if (token?.kind !== 'identifier' || !OBJECT_NAME_FUNCTION.test(token.text)) return undefined
+  if (!OBJECT_NAME_FUNCTION.test(identifier(token))) return undefined
   const argument = tokens[i + 2]
   if (tokens[i + 1]?.text !== '(' || !argument) return undefined
   const value = stringLiteralValue(argument)
@@ -410,7 +449,8 @@ function unqualifiedTableTarget(
   const keyword = token?.kind === 'identifier' ? token.text.toLowerCase() : ''
   const previous = tokens[i - 1]?.text.toLowerCase()
   const scope = scopes.at(-1)
-  const membership = !ownDatabase && /^(global)?(not)?(null)?in$/.test(keyword)
+  const membership = !ownDatabase && (keyword === 'in' ||
+    (tokens[i + 1]?.text === '(' && /^(global)?(not)?(null)?in$/i.test(identifier(token))))
   if (!scope?.query && !membership) return undefined
   if (scope && !ownDatabase) {
     if (keyword === 'from' && previous !== 'distinct') scope.inFrom = true

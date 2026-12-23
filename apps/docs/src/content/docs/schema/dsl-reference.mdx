@@ -49,7 +49,9 @@ Groups definitions into a single array for export.
 
 In TypeScript, set `createMode` on each `table()`, `view()`, `materializedView()` or `dictionary()`. The default, `'ifNotExists'`, adds `IF NOT EXISTS`. Use `'strict'` to let ClickHouse reject an existing name. Changing the mode alone generates no SQL. Dictionary updates keep their existing replacement behavior.
 
-A strict create fails when replayed against an object it already created. The generated TypeScript [`runMigrations`](/plugins/codegen/#runtime-migration-module) restarts a failed file at its first statement. Inspect existing objects and preserve their data before retrying. For an interrupted [initial load](#initial-load-from-a-select), `IF NOT EXISTS` cannot tell whether all rows loaded.
+A plain create in the default mode skips an existing object. For a generated [initial load](#initial-load-from-a-select), the CLI and generated runner check that the destination is absent immediately before executing the statement, even on the first attempt with `'ifNotExists'`. An existing table could contain a partial load.
+
+A strict create fails when replayed against an object it already created. The generated TypeScript [`runMigrations`](/plugins/codegen/#runtime-migration-module) restarts a failed file at its first statement. Inspect existing objects and preserve their data before retrying.
 
 Only ordinary views accept `'orReplace'`. On first definition and on a query or security change, chkit generates one `CREATE OR REPLACE VIEW` without a separate drop. Changes to source rows need no migration.
 
@@ -84,7 +86,9 @@ export default schema(app, archive, recent)
 
 Omit `engine` to use the target's default. An explicit engine accepts a name or a ClickHouse engine expression with arguments. A `Replicated` database coordinates metadata changes across replicas. Each table's engine controls how its rows are stored and replicated.
 
-For MySQL, PostgreSQL, S3, `Remote` and `RemoteSecure`, `generate` warns about inline credentials. Passwords and secret access keys appear in plain text in the snapshot and generated SQL. Use a named collection such as `PostgreSQL(my_collection)` where supported.
+`generate` warns about inline credentials in MySQL, PostgreSQL, `Remote`, `RemoteSecure` and S3, including S3 destinations inside `Backup`. Passwords and secret access keys appear in plain text in the snapshot and generated SQL. Use a named collection such as `PostgreSQL(my_collection)` where supported.
+
+On ClickHouse versions that support [Overlay](https://clickhouse.com/docs/reference/engines/database-engines/overlay), chkit creates overlay databases after the other databases in the migration, including those created implicitly for tables. When a load reads through an Overlay, chkit follows the first matching object in the declared source order. Archive data in a separate migration before dropping that source.
 
 Omit `clickhouse.cluster` when declaring a `Replicated` database. ClickHouse rejects `ON CLUSTER` for objects inside it, so `generate` rejects this combination before writing a migration. chkit creates the database only on the connected server. Create it on each remaining replica with the same Keeper path and a distinct replica identity.
 
@@ -348,11 +352,27 @@ A later query edit warns once when generated and updates the snapshot. A dry run
 Column changes still go through normal migration planning. Replaying migrations on a fresh database
 runs the original query against the data available at that point. Use a separate backfill to change existing rows.
 
-A failed or interrupted load can leave a table with missing or partial data. If the destination still
-exists, both automatic resume and `migrate --apply --retry <migration>` stop before running the CREATE
-again. Inspect the rows, fix the source, and preserve the destination under a different name with
-`RENAME TABLE` before running `migrate --apply` again. The first attempt skips an existing destination by default.
-Set [`createMode: 'strict'`](#creation-modes) to fail instead, with either explicit or inferred columns.
+Before each pending generated load, including the first attempt, `migrate --apply` runs
+`EXISTS TABLE` on the migration connection. It stops unless the destination is confirmed absent.
+The default SQL still contains `IF NOT EXISTS`. This check prevents an existing destination
+from silently skipping the copy. Ordinary creates and manual SQL keep their existing behavior.
+
+The check also covers generated loads edited to use `mode=async` or `CREATE OR REPLACE TABLE`.
+On a retry, any [before-retry SQL](/cli/migrate/#abandoning-a-failed-migration) runs before this check.
+Destructive cleanup such as `DROP TABLE` on a load requires destructive migration approval.
+Retry cleanup must leave the destination absent. Use `RENAME TABLE IF EXISTS` to preserve its rows,
+or `DROP TABLE IF EXISTS` only if you intend to discard them. `TRUNCATE TABLE` deletes the rows
+but leaves the table in place, so the retry still stops.
+A blocked first attempt records no submission, so retry cleanup cannot run on its account.
+
+A failed or interrupted load can leave missing or partial data. Inspect any existing destination
+and preserve it under a different name with `RENAME TABLE`. chkit never removes or reloads it automatically.
+
+- To resume the original migration, fix the source and run `migrate --apply` or
+  `migrate --apply --retry <migration>`. Completed statements stay completed.
+- If you [abandon and regenerate](/cli/migrate/#abandoning-a-failed-migration) the migration to fix the query,
+  preserve **every** existing load destination the new file will create, including those that loaded
+  successfully. The new file has its own journal history. Apply it and verify the copied rows.
 
 ### Distributed tables
 

@@ -23,7 +23,7 @@ export {
 } from './canonical.js'
 export { effectiveViewSecurity } from './view-security.js'
 export { assertViewReplacementSafe, viewReplacementScope, VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
-export { alterRank, assertInitialLoadsSafe, planDiff } from './planner.js'
+export { alterRank, assertInitialLoadsSafe, operationKeyComparator, planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 export { columnRenameKey, type ColumnRename } from './column-reads.js'
@@ -116,7 +116,7 @@ export {
   extractLegacyExecutableStatements,
   type ExecutableStatementWithComments,
 } from './sql-splitter.js'
-export { assertInitialLoadTargetAbsent } from './initial-load.js'
+export { assertInitialLoadTargetAbsent, isInitialLoadStatement } from './initial-load.js'
 export { statementFingerprint } from './sql-fingerprint.js'
 export { parseJsonEachRow, parseJsonEachRowLine, roundTripNumber } from './exact-json.js'
 export { t } from './clickhouse-type.js'

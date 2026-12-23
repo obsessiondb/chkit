@@ -127,6 +127,7 @@ export function computeDrifted(input: {
 const MIRRORED_DATABASE_ENGINES = new Set([
   'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
   'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+  'Backup', 'Overlay', 'Filesystem', 'HDFS', 'S3', 'URL', 'DataLakeCatalog',
 ])
 
 export async function buildDriftPayload(
