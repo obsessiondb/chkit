@@ -280,7 +280,7 @@ A TTL change can delete expired rows before the load reads them.
 chkit rejects these changes in the same plan. Use `generate --table app.daily` to generate the load separately.
 The check follows declared sources through views, dictionaries, `Distributed`, `Buffer`, `Merge`,
 `merge()`, `cluster()`, `clusterAllReplicas()`, `remote()` and `remoteSecure()`.
-An unqualified initial SELECT reads from the connection database, which can differ from the destination.
+Unqualified names in an initial SELECT or view bind to the connection database at creation, which can differ from the destination.
 Offline planning considers matching names in every database. Qualify source names to narrow the check.
 The planner compares remote names with local definitions and uses required literal text in Merge patterns
 to narrow the candidates. Dynamic names or complex patterns can also block unrelated changes.

@@ -133,9 +133,9 @@ export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
 }
 
 function definitionReferences(def: SchemaDefinition, sources?: ObjectReference[]): ObjectReference[] {
-  if (def.kind === 'view') return sqlReferences(def.as, def.database, sources)
+  if (def.kind === 'view') return selectReferences(def.as, def.database, sources)
   if (def.kind === 'materialized_view') {
-    return [...sqlReferences(def.as, def.database, sources), def.to, ...(def.refresh?.dependsOn ?? [])]
+    return [...selectReferences(def.as, def.database, sources), def.to, ...(def.refresh?.dependsOn ?? [])]
   }
   if (def.kind === 'table') return tableReferences(def, sources)
   return dictionarySourceReferences(def, sources)
@@ -151,13 +151,16 @@ function tableReferences(def: TableDefinition, sources?: ObjectReference[]): Obj
   if (sources && isIndirectLoadEngine(def.engine)) {
     defaults.push(...indirectSources(significantTokens(def.engine), 0, sources))
   }
-  if (!def.as || !sources) return defaults
-  // An initial SELECT runs in the connection database, which may differ from the
-  // destination and is unknown during offline planning.
-  const reads = sqlReferences(def.as, '', sources).flatMap((ref) =>
+  return def.as ? [...defaults, ...selectReferences(def.as, def.database, sources)] : defaults
+}
+
+// Initial SELECTs and view bodies bind unqualified names in the connection
+// database at creation. Offline load planning doesn't know that database.
+function selectReferences(sql: string, database: string, sources?: ObjectReference[]): ObjectReference[] {
+  if (!sources) return sqlReferences(sql, database)
+  return sqlReferences(sql, '', sources).flatMap((ref) =>
     ref.database ? [ref] : sources.filter((source) => source.name === ref.name)
   )
-  return [...defaults, ...reads]
 }
 
 export function isIndirectLoadEngine(engine: string): boolean {

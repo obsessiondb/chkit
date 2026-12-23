@@ -206,3 +206,27 @@ test('unqualified loads use the connection database even with a different destin
     expect(() => planDiff([source, other], [other, { ...archive, as }]), as).not.toThrow()
   }
 })
+
+test('initial loads follow unqualified reads through views across databases', () => {
+  const source = table({ ...base, columns: [...columns, { name: 'v', type: 'Float64' }] })
+  const changed = { ...source, columns: [...columns, { name: 'v', type: 'Int64' }] }
+  const other = { ...source, database: 'other' }
+  const archive = { ...other, name: 'archive', as: 'SELECT * FROM other.via' }
+  for (const as of [
+    'SELECT * FROM daily', 'SELECT * FROM (SELECT * FROM daily)',
+    'SELECT id,v FROM numbers(1), daily', 'WITH x AS (SELECT * FROM daily) SELECT * FROM x',
+  ]) {
+    const fields = { database: 'other', name: 'via', as }
+    for (const via of [view(fields), materializedView({ ...fields, to: { database: 'other', name: 'sink' } })]) {
+      const previous = [source, other, via]
+      expect(() => planDiff(previous, [other, via, archive]), as).toThrow()
+      expect(() => planDiff(previous, [changed, other, via, archive]), as).toThrow()
+      expect(() => planDiff(previous, [changed, other, via]), as).not.toThrow()
+      expect(() => planDiff(previous, [...previous, archive]), as).not.toThrow()
+    }
+  }
+  for (const as of ['SELECT * FROM other.daily', 'WITH daily AS (SELECT 7 AS id, 1.75 AS v) SELECT * FROM daily']) {
+    const via = view({ database: 'other', name: 'via', as })
+    expect(() => planDiff([source, other, via], [other, via, archive]), as).not.toThrow()
+  }
+})
