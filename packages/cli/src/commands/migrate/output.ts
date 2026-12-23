@@ -10,6 +10,7 @@ import { statusBeforeAbandon, type AbandonReport } from './abandon.js'
 import { previewStatement } from './apply.js'
 import type { DestructiveScan } from './destructive.js'
 import { EMPTY_MIGRATIONS_SUMMARY } from './errors.js'
+import type { SchemaWarning } from './pending-sql.js'
 import type { RetryResolution } from './retry.js'
 
 export type MigrateMode = 'plan' | 'execute'
@@ -80,6 +81,7 @@ export function emitNoPending(input: {
 }
 
 export function emitPlanJson(input: {
+  schemaWarnings?: SchemaWarning[]
   mode: MigrateMode
   scope: TableScope
   pending: string[]
@@ -90,6 +92,7 @@ export function emitPlanJson(input: {
   emitJson('migrate', {
     mode: input.mode,
     scope: input.scope,
+    schemaWarnings: input.schemaWarnings,
     pending: input.pending,
     ...(input.undeterminedScope.length > 0
       ? { undeterminedMigrations: input.undeterminedScope }
@@ -100,6 +103,7 @@ export function emitPlanJson(input: {
 }
 
 export async function renderPlanText(input: {
+  schemaWarnings?: SchemaWarning[]
   migrationsDir: string
   scope: TableScope
   undeterminedScope: string[]
@@ -127,6 +131,9 @@ export async function renderPlanText(input: {
     const meta = extractMigrationMetadata(sql)
     if (meta.log) console.log(`    ${meta.log}`)
   }
+  for (const warning of input.schemaWarnings ?? []) {
+    console.log(`⚠ ${warning.migration}, statement ${warning.statement} (${warning.operation}): ${warning.message}`)
+  }
   if (emptyMigrations.length > 0) {
     console.log(
       `⚠ ${emptyMigrations.length} pending migration(s) contain no executable statements. ` +
@@ -141,6 +148,7 @@ export function renderPlanOnlyNotice(): void {
 }
 
 export function emitDestructiveBlockedJson(input: {
+  schemaWarnings?: SchemaWarning[]
   scope: TableScope
   error: string
   destructive: DestructiveScan
@@ -148,6 +156,7 @@ export function emitDestructiveBlockedJson(input: {
   emitJson('migrate', {
     mode: 'execute',
     scope: input.scope,
+    schemaWarnings: input.schemaWarnings,
     error: input.error,
     destructiveMigrations: input.destructive.migrations,
     destructiveOperations: input.destructive.operations,
@@ -165,6 +174,7 @@ export function renderApplied(file: string): void {
 }
 
 export function emitApplySummaryJson(input: {
+  schemaWarnings?: SchemaWarning[]
   scope: TableScope
   applied: MigrationJournalEntry[]
   undeterminedScope: string[]
@@ -173,6 +183,7 @@ export function emitApplySummaryJson(input: {
   emitJson('migrate', {
     mode: 'execute',
     scope: input.scope,
+    schemaWarnings: input.schemaWarnings,
     applied: input.applied,
     ...(input.undeterminedScope.length > 0
       ? { undeterminedMigrations: input.undeterminedScope }
@@ -186,6 +197,7 @@ export function renderApplySummary(): void {
 }
 
 export function emitEmptyMigrationsBlockedJson(input: {
+  schemaWarnings?: SchemaWarning[]
   mode: MigrateMode
   scope: TableScope
   emptyMigrations: string[]
@@ -193,6 +205,7 @@ export function emitEmptyMigrationsBlockedJson(input: {
   emitJson('migrate', {
     mode: input.mode,
     scope: input.scope,
+    schemaWarnings: input.schemaWarnings,
     error: EMPTY_MIGRATIONS_SUMMARY,
     emptyMigrations: input.emptyMigrations,
   })
