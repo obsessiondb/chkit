@@ -2,7 +2,7 @@ import { isMergeTreeEngine } from './engine.js'
 import { quoteIdentifier } from './identifier.js'
 import { keyClauseFingerprint, normalizeKeyColumns, splitTopLevelComma } from './key-clause.js'
 import type { TableDefinition } from './model-types.js'
-import { identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, sqlTokens, tokenizeSQL } from './sql-lexer.js'
 import { normalizeSQLFragment } from './sql-normalizer.js'
 import { stripWrappingParens } from './sql-scan.js'
 import { settingValueFingerprint } from './table-settings.js'
@@ -39,7 +39,9 @@ export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<st
   const column = def.columns.find((item) => item.name === name)
   if (!column) return `references missing column "${name}"`
   if (settingValueFingerprint(def.settings?.check_sample_column_is_correct ?? 1) === '0') return undefined
+  // ClickHouse ignores integer display widths, including before UNSIGNED.
   const type = normalizeSQLFragment(column.type)
+    .replace(/^(\w+)\s*\(\s*\d+\s*\)\s*(UNSIGNED)?$/i, '$1 $2').trim()
   if (column.nullable || !/^(?:UInt(?:8|16|32|64)|Bool(?:ean)?|BIT|SET|YEAR|(?:(?:TINYINT|SMALLINT|MEDIUMINT|INT1|INT|INTEGER|BIGINT) )?UNSIGNED)$/i.test(type)) {
     return `requires an unsigned integer (UInt8 through UInt64), got ${column.type} for "${name}"`
   }
@@ -52,11 +54,19 @@ const arithmetic = new Map([['%', 'modulo'], ['+', 'plus'], ['-', 'minus'], ['*'
 
 export function samplingFingerprint(key: string): string {
   const sql = normalizeSamplingExpression(key)
-  const tokens = tokenizeSQL(sql).filter(token => !isTrivia(token))
-  const [left, operator, right] = tokens
-  const fn = operator && arithmetic.get(operator.text)
-  if (tokens.length === 3 && left && fn && right) {
-    return keyClauseFingerprint(`${fn}(${left.text}, ${right.text})`)
+  let depth = 0
+  let operator: { at: number; fn: string } | undefined
+  for (const token of sqlTokens(sql)) {
+    if (token.kind !== 'punctuation') continue
+    if (token.text === '(') depth++
+    if (token.text === ')') depth--
+    const fn = arithmetic.get(token.text)
+    if (depth !== 0 || !fn) continue
+    // Leave precedence and unary operators to ClickHouse.
+    if (operator || token.start === 0) return keyClauseFingerprint(sql)
+    operator = { at: token.start, fn }
   }
-  return keyClauseFingerprint(sql)
+  if (!operator) return keyClauseFingerprint(sql)
+  const { at, fn } = operator
+  return keyClauseFingerprint(`${fn}(${sql.slice(0, at)}, ${sql.slice(at + 1)})`)
 }

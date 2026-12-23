@@ -231,8 +231,16 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     }).plan
   }
 
+  const scopedDefinitions = resolvedScope.enabled
+    ? buildScopedSnapshotDefinitions({
+        previousDefinitions,
+        nextDefinitions: definitions,
+        matchedTables: new Set(resolvedScope.matchedTables),
+        renameMappings: activeTableMappings,
+      })
+    : definitions
   try {
-    assertInitialLoadsSafe(plan.operations, remappedPreviousDefinitions, definitions, config.clickhouse?.cluster)
+    assertInitialLoadsSafe(plan.operations, remappedPreviousDefinitions, scopedDefinitions, config.clickhouse?.cluster)
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
@@ -262,14 +270,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   // post-pass, after all plan transforms (renames, plugins, scope filtering).
   plan = applyOnClusterToPlan(plan, config.clickhouse?.cluster)
 
-  const scopedDefinitions = resolvedScope.enabled
-    ? buildScopedSnapshotDefinitions({
-        previousDefinitions,
-        nextDefinitions: definitions,
-        matchedTables: new Set(resolvedScope.matchedTables),
-        renameMappings: activeTableMappings,
-      })
-    : definitions
   const previousTables = new Map(remappedPreviousDefinitions
     .filter((def) => def.kind === 'table')
     .map((def) => [`${def.database}.${def.name}`, def]))
