@@ -342,13 +342,18 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   return 0
 }
 
-function hasDatabasePassword(engine: string): boolean {
-  if (!/^(Materialized)?(MySQL|PostgreSQL)$/i.test(engineName(engine))) return false
+function hasDatabaseCredentials(engine: string): boolean {
+  const name = engineName(engine)
+  const s3 = /^S3$/i.test(name)
+  if (!s3 && !/^(Materialized)?(MySQL|PostgreSQL)$/i.test(name)) return false
   const open = engine.indexOf('(')
   if (open === -1) return false
   const args = splitTopLevelComma(engine.slice(open + 1, engine.lastIndexOf(')')))
-  return args.some((arg) => /^password\s*=/i.test(arg)) ||
-    (args.length >= 4 && !args.some((arg) => /^\w+\s*=/.test(arg)) && args[3] !== "''")
+  if (args.some((arg) => /^(password|secret_access_key)\s*=/i.test(arg))) return true
+  if (args.some((arg) => /^\w+\s*=/.test(arg))) return false
+  if (s3 && /^'?NOSIGN'?$/i.test(args[1] ?? '')) return false
+  const secret = args[s3 ? 2 : 3]
+  return secret !== undefined && secret !== "''"
 }
 
 function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]): string[] {
@@ -361,8 +366,8 @@ function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]
   }
   for (const [name, engine] of after) {
     if (before.get(name) === engine) continue
-    if (engine && hasDatabasePassword(engine)) {
-      warnings.push(`Database ${name} has an inline password. The snapshot and any generated CREATE DATABASE SQL store it in plain text. Use a named collection instead.`)
+    if (engine && hasDatabaseCredentials(engine)) {
+      warnings.push(`Database ${name} contains inline credentials. The snapshot and any generated CREATE DATABASE SQL store them in plain text. Use a named collection instead.`)
     }
     if (known.has(name)) {
       warnings.push(`Database ${name} already exists in the snapshot. Changing its engine declaration does not change the database or earlier migrations. Check the target with chkit drift.`)

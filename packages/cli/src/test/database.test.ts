@@ -106,17 +106,24 @@ test('scoped generation warns for both a removed database and an edited initial 
   }
 }, 30000)
 
-test('offline generation warns about inline database passwords without repeating the secret', async () => {
+test('offline generation warns about inline database credentials without repeating the secret', async () => {
   const fixture = await createFixture(`import { database } from '${CORE_ENTRY}'
     export const pg = database({ name: 'pg', engine: "PostgreSQL('host', 'app', 'svc', 'test,secret')" })
     export const my = database({ name: 'my', engine: "MySQL(collection, password = 'test,secret')" })
-    export const safe = database({ name: 'safe', engine: 'PostgreSQL(collection)' })`)
+    export const safe = database({ name: 'safe', engine: 'PostgreSQL(collection)' })
+    export const bucket = database({ name: 'bucket', engine: "S3('https://example.invalid', 'key', 'test,secret')" })
+    export const override = database({ name: 'override', engine: "S3(collection, secret_access_key = 'test,secret')" })
+    export const named = database({ name: 'named', engine: 'S3(collection)' })
+    export const unsigned = database({ name: 'unsigned', engine: "S3('https://example.invalid', NOSIGN)" })`)
   try {
     const args = ['generate', '--config', fixture.configPath, '--json']
     const result = runCli(args)
     expect(result.exitCode, formatTestDiagnostic('generate', result)).toBe(0)
     const { warnings } = JSON.parse(result.stdout)
-    expect(warnings).toHaveLength(2)
+    expect(warnings).toHaveLength(4)
+    for (const name of ['pg', 'my', 'bucket', 'override']) {
+      expect(warnings).toContainEqual(expect.stringContaining(`Database ${name} contains inline credentials`))
+    }
     expect(warnings.join(' ')).toContain('named collection')
     expect(warnings.join(' ')).not.toContain('test,secret')
     expect(JSON.parse(runCli(args).stdout).warnings).toEqual([])
