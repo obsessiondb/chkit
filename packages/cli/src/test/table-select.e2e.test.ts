@@ -19,9 +19,9 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
   const executor = createLiveExecutor(env)
   const config = join(cwd, 'clickhouse.config.ts')
   const schema = join(cwd, 'schema.ts')
-  const configure = (live: boolean) => {
+  const configure = (live: boolean, cluster?: string) => {
     const connection = {
-      url: env.clickhouseUrl, database: env.clickhouseDatabase,
+      cluster, url: env.clickhouseUrl, database: env.clickhouseDatabase,
       username: env.clickhouseUser, password: env.clickhousePassword,
     }
     return writeFile(config, `
@@ -33,12 +33,12 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       }
     `)
   }
-  const write = (infer: boolean, query: string, name = 'a_copy') => writeFile(schema, `
+  const write = (infer: boolean, query: string, name = 'a_copy', renamedFrom?: string) => writeFile(schema, `
     import { table, sql } from '${core}'
     const fields = { database: '${database}', engine: 'MergeTree', orderBy: ['id'] }
     const columns = [{ name: 'id', type: 'UInt64' }]
     export const source = table({ ...fields, name: 'z_source', columns, as: sql\`SELECT number AS id FROM numbers(3)\` })
-    export const copy = table({ ...fields, name: '${name}', columns: ${infer ? "'infer'" : 'columns'}, as: ${JSON.stringify(query)} })
+    export const copy = table({ ...fields, name: '${name}', renamedFrom: ${renamedFrom ? JSON.stringify({ name: renamedFrom }) : 'undefined'}, columns: ${infer ? "'infer'" : 'columns'}, as: ${JSON.stringify(query)} })
   `)
   let journal = createJournalTableName('ctas')
   const run = (...args: string[]) => spawnWithTimeout(['node', cli, ...args, '--config', config, '--json'], {
@@ -93,6 +93,19 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(pinned.inferredColumns).toBe(true)
     await configure(false)
     expect(ok('generate')).toMatchObject({ operationCount: 0, warnings: [] })
+    const formatted = edited.replace(' FROM ', ' /* same source */ \n FROM ')
+    await write(true, formatted)
+    expect(ok('generate', '--dryrun')).toMatchObject({ operationCount: 0, warnings: [] })
+    await write(true, formatted, 'renamed', 'a_copy')
+    expect(ok('generate', '--dryrun').operations[0].type).toBe('alter_table_rename_table')
+    await write(true, formatted, 'renamed')
+    expect(ok('generate', '--dryrun', '--rename-table', `${database}.a_copy=${database}.renamed`).operations[0].type).toBe('alter_table_rename_table')
+    await write(false, `SELECT id FROM ${database}.a_copy`, 'replacement')
+    expect(run('generate', '--dryrun').stdout).toContain('separate migrations')
+    expect(ok('generate', '--dryrun', '--table', 'replacement').operations.at(-1).type).toBe('create_table')
+    await configure(true, 'cluster')
+    expect(ok('generate', '--dryrun', '--table', 'z_source').operations).toMatchObject([{ type: 'create_database' }])
+    expect(run('generate', '--dryrun', '--table', 'replacement').stdout).toContain('ON CLUSTER')
     await configure(true)
     const saved = await readFile(snapshotFile, 'utf8')
     await write(true, `SELECT id FROM ${database}.missing`)

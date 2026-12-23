@@ -372,6 +372,19 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
+  test('sampling compares equivalent operators without hiding a changed divisor', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const expected = table({
+      database: 'app', name: 'events', engine: 'MergeTree()', columns,
+      orderBy: ['modulo(id, 8)'], sampleBy: 'id % 8',
+    })
+    const compare = (sampleBy: string) => compareTableShape(expected, {
+      engine: 'MergeTree()', columns, orderBy: 'modulo(id, 8)', sampleBy, settings: {}, indexes: [], projections: [],
+    })
+    expect(compare('modulo(`id`, 8)')).toBeNull()
+    expect(compare('modulo(id, 9)')?.reasonCodes).toEqual(['sample_by_mismatch'])
+  })
+
   test('index projections compare escaped bytes without a canonicalizer', () => {
     const columns = [{ name: 's', type: 'String' }]
     const expected = table({

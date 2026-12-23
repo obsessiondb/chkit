@@ -6,7 +6,7 @@ import fg from 'fast-glob'
 
 import { type CanonicalizeOptions, canonicalizeDefinitions, collectDefinitionsFromModule, definitionKey } from './canonical.js'
 import { hasConflictMarkers } from './conflict-markers.js'
-import type { SchemaDefinition, Snapshot } from './model.js'
+import { sameInitialSelect, type SchemaDefinition, type Snapshot } from './model.js'
 import { importModuleFile } from './ts-import.js'
 
 export interface SchemaLoaderOptions extends CanonicalizeOptions {
@@ -44,8 +44,9 @@ export async function loadSchemaDefinitions(
   const tables = new Map(previous.filter((def) => def.kind === 'table').map((def) => [definitionKey(def), def]))
   for (const def of definitions) {
     if (def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0) continue
-    const pinned = tables.get(definitionKey(def))
-    if (!pinned?.inferredColumns || pinned.as !== def.as) continue
+    const from = def.renamedFrom
+    const pinned = tables.get(definitionKey(def)) ?? (from && tables.get(`table:${from.database ?? def.database}.${from.name}`))
+    if (!pinned?.inferredColumns || !sameInitialSelect(pinned.as, def.as)) continue
     def.columns = structuredClone(pinned.columns)
   }
   return definitions

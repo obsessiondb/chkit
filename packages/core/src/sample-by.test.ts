@@ -56,3 +56,26 @@ test('sampling keeps significant whitespace in a pulled key expression', () => {
   expect(planDiff([events], [{ ...events, sampleBy: key }]).operations).toEqual([])
   expect(() => planDiff([events], [{ ...events, sampleBy: "cityHash64(id, 'a b')" }])).toThrow()
 })
+
+test('respects independent ClickHouse sampling settings on pulled tables', () => {
+  const outside = table({ ...base, orderBy: ['id'], sampleBy: 'intHash32(id)' })
+  const signed = table({ ...base, columns: [{ name: 'id', type: 'Int64' }], orderBy: ['id'], sampleBy: 'id' })
+  const allowOutside = { compatibility_allow_sampling_expression_not_in_primary_key: '1' }
+  const disableType = { check_sample_column_is_correct: '0' }
+  expect(toCreateSQL({ ...outside, settings: allowOutside })).toContain('SAMPLE BY intHash32(id)')
+  expect(toCreateSQL({ ...signed, settings: disableType })).toContain('SAMPLE BY `id`')
+  expect(() => toCreateSQL({ ...outside, settings: disableType })).toThrow()
+  expect(() => toCreateSQL({ ...signed, settings: allowOutside })).toThrow()
+})
+
+test('matches equivalent arithmetic and split entries while preserving quoted commas', () => {
+  const mod = table({ ...base, orderBy: ['modulo(id, 8)'], sampleBy: 'id % 8' })
+  expect(planDiff([mod], [{ ...mod, sampleBy: 'modulo(id, 8)' }]).operations).toEqual([])
+  expect(() => toCreateSQL({ ...mod, sampleBy: 'id % 9' })).toThrow()
+  const split = table({
+    ...base, columns: [...base.columns, { name: 'a, b', type: 'UInt64' }],
+    orderBy: ['a, b', 'cityHash64(id', '`user-id`)'], sampleBy: 'cityHash64(id, "user-id")',
+  })
+  expect(toCreateSQL(split)).toContain('SAMPLE BY cityHash64(id, "user-id")')
+  expect(toCreateSQL({ ...split, sampleBy: 'a, b' })).toContain('SAMPLE BY `a, b`')
+})

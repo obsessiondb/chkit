@@ -34,3 +34,20 @@ test('a new load cannot run on every replica or read a dropped or recreated tabl
   expect(() => planDiff([source, via], [via, { ...copy, as: 'SELECT id FROM app.via' }])).toThrow()
   expect(planDiff([source, copy], [copy]).operations.map((op) => op.type)).toEqual(['drop_table'])
 })
+
+test('initial loads reject destructive source ALTERs and allow an updated view', () => {
+  const source = table({ ...base, columns })
+  const withValue = table({ ...base, columns: [...columns, { name: 'v', type: 'Float64' }] })
+  const converted = table({ ...base, columns: [...columns, { name: 'v', type: 'Int64' }] })
+  const copy = table({ ...base, name: 'copy', columns, as: 'SELECT v AS id FROM app.daily' })
+  expect(() => planDiff([withValue], [source, copy])).toThrow()
+  expect(() => planDiff([withValue], [converted, copy])).toThrow()
+  expect(planDiff([source], [withValue, copy]).operations[0]?.type).toBe('alter_table_add_column')
+  const via = view({ database: 'app', name: 'via', as: 'SELECT id FROM app.daily' })
+  const edited = { ...via, as: 'SELECT id FROM app.daily WHERE id > 0' }
+  const indirect = { ...copy, as: 'SELECT id FROM app.via' }
+  expect(() => planDiff([source, via], [source, indirect])).toThrow()
+  expect(() => planDiff([source, via], [edited, indirect])).toThrow()
+  const plan = planDiff([source, via], [source, edited, indirect])
+  expect(plan.operations.slice(-2).map((op) => op.type)).toEqual(['create_view', 'create_table'])
+})
