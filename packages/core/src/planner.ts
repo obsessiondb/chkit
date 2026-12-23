@@ -793,7 +793,7 @@ function reachable(graph: DependencyGraph, start: string, through?: ReadonlySet<
 function possibleLoadSources(definitions: SchemaDefinition[]) {
   const graph = buildDependencyGraph(definitions, 'validate')
   const indirect = new Set(definitions.filter((def) => def.kind !== 'table' || isIndirectLoadEngine(def.engine)).map(definitionKey))
-  return (load: string) => reachable(graph, load, indirect)
+  return { graph, reads: (load: string) => reachable(graph, load, indirect) }
 }
 
 // Prefer possible sources before new loads, but never reverse a definite dependency.
@@ -801,14 +801,16 @@ function createOrderGraph(next: SchemaDefinition[], old: ReadonlyMap<string, Sch
   const order = buildDependencyGraph(next)
   const loads = next.filter((def) => def.kind === 'table' && def.as && !old.has(definitionKey(def)))
   if (!loads.length) return order
-  const readers = invertDependencyGraph(order)
-  const sources = possibleLoadSources(next)
+  const { graph, reads } = possibleLoadSources(next)
+  // A possible reader cannot safely move ahead of the load. Validation checks
+  // the final order after scoping and rejects unresolved cycles.
+  const readers = invertDependencyGraph(graph)
   const result = new Map(order)
   for (const def of loads) {
     const key = definitionKey(def)
     const downstream = reachable(readers, key)
     const prerequisites = new Set(order.get(key))
-    for (const source of sources(key)) {
+    for (const source of reads(key)) {
       if (source !== key && !downstream.has(source)) prerequisites.add(source)
     }
     result.set(key, prerequisites)
@@ -845,18 +847,22 @@ export function assertInitialLoadsSafe(
       shapeChanges.add(op.key.replace(/:column(?:_rename)?:.*/s, ''))
     }
   }
-  const sources = possibleLoadSources([...previous, ...next])
+  const { graph, reads } = possibleLoadSources([...previous, ...next])
+  const possibleReaders = invertDependencyGraph(graph)
   const order = buildDependencyGraph(next)
   const readers = invertDependencyGraph(order)
   for (const def of loads) {
     const load = definitionKey(def)
     const downstream = reachable(readers, load)
+    const potentialReaders = reachable(possibleReaders, load)
     const loadAt = createOrder.get(load) ?? Infinity
-    const source = [...sources(load)].find((key) => {
+    const source = [...reads(load)].find((key) => {
       if (key === load) return false
       if (changed.has(key)) return true
       if (downstream.has(key) && !order.get(load)?.has(key)) return false
-      return (def.inferredColumns && shapeChanges.has(key)) || (createOrder.get(key) ?? -1) > loadAt
+      const createdAt = createOrder.get(key)
+      return (def.inferredColumns && shapeChanges.has(key))
+        || (createdAt !== undefined && (createdAt > loadAt || potentialReaders.has(key)))
     })
     if (!cluster && !source) continue
     const target = renderQualifiedName(def.database, def.name)

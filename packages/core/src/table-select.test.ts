@@ -260,7 +260,8 @@ test('possible matches do not reverse dependencies in view or load chains', () =
   const uncertain = { ...yearly, as: "SELECT * FROM merge('app', '^events_(2023|2024)$')" }
   expect(planDiff(previous, [...previous, uncertain, added]).operations.slice(-2).map((op) => op.key))
     .toEqual(['table:app.events_2024', 'table:app.a_yearly'])
-  expect(() => planDiff(previous, [...previous, uncertain, { ...uncertain, name: 'second' }])).toThrow()
+  const cyclic = { ...uncertain, name: 'events_a', as: "SELECT * FROM merge('app', '^events_.*')" }
+  expect(() => planDiff(previous, [...previous, cyclic, { ...cyclic, name: 'events_b' }])).toThrow()
   expect(() => planDiff(previous, [...previous, uncertain])).not.toThrow()
 })
 
@@ -304,11 +305,67 @@ test('possible sources yield to downstream views and exclude the load itself', (
     database: 'app', name: 'events_capture', as: daily.as, to: { database: 'app', name: sink.name },
   })
   const created = planDiff([source], [source, archive, daily, sink, mv]).operations.map((op) => op.key)
-  expect(created.indexOf('table:app.events_agg')).toBeLessThan(created.indexOf('table:app.all_events'))
+  expect(created.indexOf('table:app.events_agg')).toBeLessThan(created.indexOf('materialized_view:app.events_capture'))
   expect(created.indexOf('table:app.all_events')).toBeLessThan(created.indexOf('view:app.events_daily'))
   expect(created.indexOf('table:app.all_events')).toBeLessThan(created.indexOf('materialized_view:app.events_capture'))
   const via = view({ database: 'app', name: 'v_all', as: "SELECT id FROM merge('app', '^events_')" })
   const inferred = { ...source, name: 'events_all', as: 'SELECT id FROM app.v_all', inferredColumns: columns }
   expect(() => planDiff([source, via], [source, via, inferred])).not.toThrow()
   expect(() => planDiff([source, via], [via, inferred])).toThrow()
+})
+
+test('possible readers never jump ahead of a load and grouped years leave unrelated tables alone', () => {
+  const source = table({ ...base, name: 'events_2023', columns })
+  const archive = { ...source, name: 'active_users', as: "SELECT id FROM merge('app', '^events_\\\\d{4}$')" }
+  const grouped = "SELECT id FROM merge('app', '^events_(2023|2024)$')"
+  for (const as of [
+    'SELECT id FROM app.events_2023 WHERE id IN active_users',
+    "SELECT id FROM merge('app', '^active_(users|x)$')", grouped,
+  ]) {
+    const via = view({ database: 'app', name: 'events_active', as })
+    expect(planDiff([source], [source, archive, via]).operations.slice(-2).map((op) => op.key))
+      .toEqual(['table:app.active_users', 'view:app.events_active'])
+  }
+  const broad = { ...archive, as: "SELECT * FROM merge('app', '^events_.*')" }
+  for (const as of ['SELECT id FROM app.events_2023 WHERE id IN active_users', "SELECT id FROM merge('app', '^active_.*')"]) {
+    const via = view({ database: 'app', name: 'events_active', as })
+    expect(() => planDiff([source], [source, broad, via])).toThrow()
+    const independent = view({ database: 'app', name: 'events_other', as: grouped })
+    expect(() => planDiff([source], [source, broad, via, independent])).toThrow()
+  }
+  const users = { ...source, name: 'users' }
+  const copy = { ...archive, as: grouped }
+  expect(() => planDiff([source, users], [source, copy])).not.toThrow()
+  expect(() => planDiff([source], [source, users, { ...copy, inferredColumns: columns }])).not.toThrow()
+  expect(() => planDiff([source], [copy])).toThrow()
+})
+
+test('quoted engines and functions keep their load dependencies while strings stay literals', () => {
+  const source = table({ ...base, name: 'events_2023', columns })
+  const archive = { ...source, name: 'archive' }
+  for (const quote of ['"', '`']) {
+    const id = (name: string) => quote + name + quote
+    for (const engine of [
+      `${id('Merge')}('app', '^events_')`,
+      `${id('Buffer')}(app, events_2023, 1, 10, 100, 1, 100, 1, 100)`,
+      `${id('Distributed')}('cluster', 'app', 'events_2023')`,
+    ]) {
+      const via = table({ database: 'app', name: 'via', engine, columns })
+      const copy = { ...archive, as: 'SELECT id FROM app.via' }
+      expect(() => planDiff([source, via], [via, copy]), engine).toThrow()
+      expect(() => planDiff([source, via], [source, via, copy]), engine).not.toThrow()
+    }
+    for (const as of [
+      `SELECT id FROM ${id('merge')}('app', '^events_[0-9]{4}$')`,
+      `SELECT id FROM ${id('cluster')}('c', 'app', 'events_2023')`,
+      `SELECT id FROM ${id('remote')}('host', 'app', 'events_2023')`,
+      `SELECT 7 AS id WHERE ${id('in')}(7, ${id('events_2023')})`,
+      `SELECT ${id('joinGet')}('app.events_2023', 'id', 7) AS id`,
+    ]) {
+      expect(() => planDiff([source], [{ ...archive, as }]), as).toThrow()
+      expect(() => planDiff([source], [source, { ...archive, as }]), as).not.toThrow()
+    }
+  }
+  const as = "SELECT length('merge(''app'', ''^events_'')') AS id"
+  expect(() => planDiff([source], [{ ...archive, as }])).not.toThrow()
 })
