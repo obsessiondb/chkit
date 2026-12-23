@@ -204,6 +204,14 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(await ids(destination)).toEqual([{ value: 7 }, { value: 8 }])
     expect(await ids(`${database}.preserved`)).toEqual([{ value: 99 }])
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
+    await appendFile(schema, `
+      export const partitioned = table({ ...fields, name: 'partitioned', columns: 'infer', partitionBy: 'id',
+        as: 'SELECT number AS id FROM numbers(101) SETTINGS max_partitions_per_insert_block = 500' })
+    `)
+    ok('generate', '--table', 'partitioned')
+    ok('migrate', '--apply')
+    await waitForTable(executor, database, 'partitioned')
+    expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.partitioned`)).toEqual([{ n: 101 }])
     await write(true, edited, 'hooked')
     const withHook = (await readFile(config, 'utf8')).replace('plugins: [', `plugins: [{ plugin: {
       manifest: { name: 'extra-column', apiVersion: 1 },

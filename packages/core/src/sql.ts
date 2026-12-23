@@ -12,6 +12,7 @@ import type {
   ViewDefinition,
   ViewSecurity,
 } from './model.js'
+import { identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
 import { stringLiteral } from './sql-literal.js'
 import { codecFingerprint, renderCodec } from './codec.js'
 import { nullableColumnType, renderDefault } from './column-default.js'
@@ -120,6 +121,22 @@ function renderIndexGranularity(idx: SkipIndexDefinition): number {
   return idx.granularity
 }
 
+// Insert settings must be on the outer SELECT. Leave nested queries alone.
+function splitLoadSettings(sql: string): [string, string] {
+  const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
+  let depth = 0
+  let start = sql.length
+  for (const [i, token] of tokens.entries()) {
+    if (token.text === '(') depth++
+    if (token.text === ')') depth--
+    const name = tokens[i + 1]
+    if (depth === 0 && /^settings$/i.test(token.text) && name && identifierName(name) && tokens[i + 2]?.text === '=') {
+      start = token.start
+    }
+  }
+  return [sql.slice(0, start).trimEnd(), sql.slice(start)]
+}
+
 function renderTableSQL(def: TableDefinition): string {
   const columns = def.columns.map(renderColumn)
   const indexes = (def.indexes ?? []).map(
@@ -166,10 +183,12 @@ function renderTableSQL(def: TableDefinition): string {
     // check types before ClickHouse converts values to the target columns.
     let select = def.as
     if (def.inferredColumns) {
+      const [query, settings] = splitLoadSettings(def.as)
       const names = def.inferredColumns.map((column) => quoteIdentifier(column.name))
       const actual = names.map((name) => `toTypeName(${name})`).join(', ')
       const expected = def.inferredColumns.map((column) => stringLiteral(column.type)).join(', ')
-      select = `SELECT ${names.join(', ')} FROM (\n${def.as}\n)\nWHERE throwIf([${actual}] != [${expected}], 'Inferred SELECT types changed. Check the source before retrying.') = 0`
+      select = `SELECT ${names.join(', ')} FROM (\n${query}\n)\nWHERE throwIf([${actual}] != [${expected}], 'Inferred SELECT types changed. Check the source before retrying.') = 0`
+      if (settings) select += `\n${settings}`
     }
     clauses.push(`AS\n${select}`)
   }
