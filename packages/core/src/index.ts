@@ -73,6 +73,7 @@ export {
   isSyntheticEphemeralDefault,
   normalizeEngine,
   normalizeSQLFragment,
+  normalizeStoredSQL,
   sqlExpressionFingerprint,
 } from './sql-normalizer.js'
 export { columnCodecFingerprint, columnTypeFingerprint, renderColumnType, renderDictionarySQL, renderKeyClauseColumns, toCreateSQL } from './sql.js'
@@ -108,7 +109,7 @@ export {
   parseCodec,
   renderCodec,
 } from './codec.js'
-export { assertSnapshotSettingKeys, assertValidDefinitions, collectDefinitionWarnings, validateDefinitions } from './validate.js'
+export { assertSnapshotSettingKeys, assertValidDefinitions, collectDefinitionWarnings, validateDefinitions, validateTTLChanges } from './validate.js'
 export { createPluginRunner, wrapPluginRun, type PluginRunContext } from './plugin-error.js'
 export {
   splitSqlStatements,

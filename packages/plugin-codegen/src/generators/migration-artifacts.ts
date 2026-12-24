@@ -11,7 +11,7 @@ import { normalizeCodegenOptions } from '../options.js'
 import { renderHeader } from './shared.js'
 
 function escapeTemplateLiteral(sql: string): string {
-  return sql.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')
+  return sql.replace(/\\/g, '\\\\').replace(/\r/g, '\\r').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')
 }
 
 function renderMigrationsArray(migrations: ReadonlyArray<{ name: string; sql: string }>): string {

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   buildFunctionRegistry,
   canonicalizeSqlFragments,
+  createSqlFormatter,
   normalizeFunctionNames,
   type FunctionRegistryRow,
 } from './canonicalize.js'
@@ -50,6 +51,32 @@ function fakeExecutor(
 }
 
 describe('canonicalizeSqlFragments', () => {
+  test('reads the function registry once per formatter, lazily, including when access is denied', async () => {
+    let reads = 0
+    const warnings: unknown[] = []
+    const executor = {
+      async query(sql: string) {
+        if (sql.includes('system.functions')) {
+          if (++reads === 1) throw new Error('denied')
+          return TEST_REGISTRY_ROWS
+        }
+        return [{ formatted: formatted([sql.includes('SELECT 0, ') ? 'SELECT 0, FLOOR(x)' : 'SELECT FLOOR(x)']) }]
+      },
+    } as unknown as ClickHouseExecutor
+    for (const name of ['FLOOR', 'floor']) {
+      const format = createSqlFormatter(executor, error => warnings.push(error))
+      const before = reads
+      await format(['  '], { wrap: true })
+      expect(reads).toBe(before)
+      const expressions = await format(['FLOOR(x)'], { wrap: true })
+      const queries = await format(['SELECT FLOOR(x)'], { wrap: false })
+      expect(expressions.get('FLOOR(x)')).toBe(`${name}(x)`)
+      expect(queries.get('SELECT FLOOR(x)')).toBe(`SELECT ${name}(x)`)
+      expect(reads).toBe(before + 1)
+    }
+    expect(warnings).toHaveLength(1)
+  })
+
   test('strips the SELECT wrapper and maps each fragment to its canonical form', async () => {
     const capture: { sql?: string } = {}
     const executor = fakeExecutor(['SELECT 0, cityHash64(a, b)', 'SELECT 0, (n * 2) + 1'], capture)

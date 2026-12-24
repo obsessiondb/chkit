@@ -504,6 +504,39 @@ describe('@chkit/cli snapshot rebuild', () => {
     }
   })
 
+  test('checks the old TTL on a rename, preferring an existing destination over a stale hint', async () => {
+    const events = (location: string, label: string) =>
+      `const events = table({ ${location}, engine: 'MergeTree', orderBy: ['ts'],
+        columns: [{ name: 'ts', type: 'DateTime' }, { name: 'label', type: 'String' }],
+        ttl: "ts + INTERVAL 1 DAY DELETE WHERE label = '${label}'" })`
+    const initial = events("database: 'app', name: 'events'", 'A B')
+    const fixture = await createFixture(schemaSource([USERS, initial], ['events', 'users']))
+    const rename = (location: string) => writeFile(fixture.schemaPath, schemaSource([events(location, 'A  B')], ['events']))
+    try {
+      expect(chkit(fixture, ['generate']).exitCode).toBe(0)
+      const snapshot = await readFile(snapshotPath(fixture), 'utf8')
+      for (const location of [
+        "database: 'app', name: 'archive', renamedFrom: { name: 'events' }",
+        "database: 'logs', name: 'archive', renamedFrom: { database: 'app', name: 'events' }",
+      ]) {
+        await rename(location)
+        const result = chkit(fixture, ['snapshot', 'rebuild', '--json'])
+        expect(result.exitCode).toBe(1)
+        expect(JSON.parse(result.stdout).issues).toMatchObject([{ code: 'ambiguous_ttl_whitespace', name: 'archive' }])
+        expect(await readFile(snapshotPath(fixture), 'utf8')).toBe(snapshot)
+      }
+      for (const location of [
+        "database: 'app', name: 'archive', renamedFrom: { name: 'missing' }",
+        "database: 'app', name: 'users', renamedFrom: { name: 'events' }",
+      ]) {
+        await rename(location)
+        expect(chkit(fixture, ['snapshot', 'rebuild', '--dryrun']).exitCode).toBe(0)
+      }
+    } finally {
+      await rm(fixture.dir, { recursive: true, force: true })
+    }
+  })
+
   test('reports the same column default and column kind issues as generate', async () => {
     const fixture = await createFixture(schemaSource([UNSTORED], ['unstored']))
     try {

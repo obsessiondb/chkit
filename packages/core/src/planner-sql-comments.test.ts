@@ -37,6 +37,70 @@ const appView = (name: string, as: string) => view({ database: 'app', name, as }
 // comments kept.
 const legacyNormalize = (sql: string) => sql.replace(/\s+/g, ' ').trim()
 
+describe('stored SQL literal whitespace', () => {
+  const ttl = (value: string) => events({ ttl: `ts + INTERVAL 1 DAY DELETE WHERE name = ${value}` })
+
+  test.each([
+    ["'A  B'", "'A B'"],
+    ["'a\\'  b''c'", "'a\\' b''c'"],
+    ['$$A  B$$', '$$A B$$'],
+    ['$tag$A\tB$tag$', '$tag$A B$tag$'],
+    ['‘A  B’', '‘A B’'],
+    ['`A  B`', '`A B`'],
+    ['"A  B"', '"A B"'],
+    ['“A  B”', '“A B”'],
+  ])('retains %s and detects the legacy spelling', (raw, collapsed) => {
+    const query = `SELECT ${raw} AS s`
+    const definitions = [ttl(raw), appView('v', `SELECT -- note\n  ${raw} AS s`),
+      materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'agg' }, as: query })]
+    const snapshot = canonicalizeDefinitions(definitions)
+    expect(snapshot).toMatchObject([{ ttl: ttl(raw).ttl }, { as: query }, { as: query }])
+    expect(planDiff(snapshot, definitions).operations).toEqual([])
+    expect(() => planDiff([ttl(collapsed)], [ttl(raw)])).toThrow()
+    expect(operationTypes(planDiff([ttl(raw)], [ttl(collapsed)]))).toEqual(['alter_table_modify_ttl'])
+    expect(operationTypes(planDiff([appView('v', `SELECT ${collapsed} AS s`)], [appView('v', query)])))
+      .toEqual(['drop_view', 'create_view'])
+  })
+
+  test('guards newly expanded values even alongside deliberate edits to retention', () => {
+    const previous = ttl("'A B'")
+    const next = (rule: string) => events({ ttl: rule })
+    for (const rule of [
+      "ts + INTERVAL 7 DAY DELETE WHERE name = 'A  B'",
+      "ts + INTERVAL 1 DAY DELETE WHERE name = 'A  B', ts + INTERVAL 7 DAY DELETE",
+      "ts + INTERVAL 7 DAY DELETE WHERE lower(name) = 'A  B'",
+    ]) {
+      expect(() => planDiff([previous], [next(rule)])).toThrow()
+    }
+    for (const [before, after] of [
+      [previous, next("ts + INTERVAL 7 DAY DELETE WHERE name = 'A B'")],
+      [previous, ttl("'C  D'")],
+      [previous, ttl("'A\\x20\\x20B'")],
+      [ttl("'A B' OR name = 'A  B'"), ttl("'A  B'")],
+      [ttl("'old' /* 'A B' */"), ttl("'A  B'")],
+    ] as const) {
+      expect(operationTypes(planDiff([before], [after]))).toEqual(['alter_table_modify_ttl'])
+    }
+  })
+
+  test('comment markers, separators and escapes in every quote form stay inside the statement', () => {
+    const value = "$q$a;--  b\n\\t$q$"
+    const query = `SELECT ${value}, ‘it's;--  \\t’ AS “c;--  d”, 'a  b' /* gone */ AS \`x  y\``
+    const plan = planDiff([ttl("'old'")], [ttl(value), appView('v', query)])
+    expect(sqlOf(plan, 'alter_table_modify_ttl')).toEndWith(`WHERE name = ${value};`)
+    expect(extractExecutableStatements(renderMigrationBody(plan))).toEqual(plan.operations.map(op => op.sql))
+    expect(sqlOf(plan, 'create_view')).toContain(`${value}, 'it\\'s;--  \\\\t' AS \`c;--  d\`, 'a  b' AS \`x  y\``)
+  })
+
+  test('leaves incomplete and invalid SQL intact for ClickHouse to diagnose', () => {
+    const invalid = planDiff([], [appView('v', 'SELECT x‘41’, b‘01’')])
+    expect(sqlOf(invalid, 'create_view')).toEndWith("SELECT x '41', b '01';")
+    for (const text of ["'a  b", "‘a  b", '/* a  b', "'\\xZZ  b'", "'a  b  ", '#\n, 2']) {
+      expect(canonicalizeDefinitions([appView('v', `SELECT ${text}`)])[0]).toMatchObject({ as: `SELECT ${text}` })
+    }
+  })
+})
+
 describe('planDiff with SQL comments in fragments (#232)', () => {
   test('issue repro: the view renders as one complete statement', () => {
     const plan = planDiff([], [view({ database: 'brain', name: 'meeting_company', as: ISSUE_AS })])

@@ -649,6 +649,7 @@ export interface MigrationPlan {
 export type ValidationIssueCode =
   | 'invalid_database_engine'
   | 'invalid_table_select'
+  | 'ambiguous_ttl_whitespace'
   | 'invalid_view_security'
   | 'kafka_unsupported_clause'
   | 'engine_unsupported_clause'

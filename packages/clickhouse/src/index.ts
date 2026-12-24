@@ -359,7 +359,7 @@ export {
 	parseTTLFromCreateTableQuery,
 	parseUniqueKeyFromCreateTableQuery,
 } from './create-table-parser.js'
-export { canonicalizeSqlFragments } from './canonicalize.js'
+export { canonicalizeSqlFragments, createSqlFormatter } from './canonicalize.js'
 export { listNonTableRows, listViewDetails, parseMaterializedViewTarget, type IntrospectedView } from './view-details.js'
 export { listDatabaseEngines } from './database-details.js'
 export { listDictionaryDetails, type IntrospectedDictionary } from './dictionary-details.js'

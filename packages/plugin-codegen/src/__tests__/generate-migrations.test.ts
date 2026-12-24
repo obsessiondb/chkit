@@ -197,6 +197,14 @@ describe('generateMigrationArtifacts', () => {
     })
   })
 
+  test('a template literal must not normalize a heredoc CRLF to LF', async () => {
+    await withTempDir(async (migrationsDir) => {
+      await writeFile(join(migrationsDir, 'view.sql'), 'CREATE VIEW v AS SELECT $q$A\r\nB$q$ AS s;')
+      const { content } = await generateMigrationArtifacts({ migrationsDir })
+      expect(content).toContain('$q$A\\r\nB$q$')
+    })
+  })
+
   test('dollar braces in SQL are escaped', async () => {
     await withTempDir(async (dir) => {
       const migrationsDir = join(dir, 'migrations')
