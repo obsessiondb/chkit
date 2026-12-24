@@ -17,6 +17,7 @@ import { inProgressChecksumMismatchError, MigrateError } from './errors.js'
 import { asCleanup } from './interrupt.js'
 import { asyncWithoutLockAccepted, migrateLockDisabled } from './lock.js'
 import { assertCompletedStatement, hasStatementProgress } from './recovery.js'
+import { checkViewBeforeSend, clearRefusedAttempt, UnsentViewReplacement } from './view-replacement.js'
 import type { QueryTracker } from './query-intents.js'
 
 const POLL_INTERVAL_MS = 5_000
@@ -342,10 +343,14 @@ export async function applyAsyncStatement(input: AsyncApplyInput): Promise<Async
     stateAfterStart = await journalStore.readMigrationState(migrationName)
     input.signal?.throwIfAborted()
     await input.queryTracker?.recordAsync({ migration: migrationName, statementIndex, forwardSQL: sql, beforeRetry }, attemptQueryId)
-    await assertViewReplacementSafe(db, sql)
+    await checkViewBeforeSend(db, sql)
     // Ctrl-C before the submit: provably not sent.
     input.signal?.throwIfAborted()
   } catch (error) {
+    if (error instanceof UnsentViewReplacement) {
+      await clearRefusedAttempt(journalStore, migrationName, migrationChecksum, attemptRecord(ATTEMPT_RECORD_MARKER), error)
+      throw error.cause
+    }
     await backToPrepared(error)
     throw error
   }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as defaultSleep } from 'node:timers/promises'
@@ -15,7 +16,7 @@ import {
 } from '@chkit/clickhouse'
 import {
   assertInitialLoadTargetAbsent, assertViewReplacementSafe, extractLegacyExecutableStatements,
-  statementFingerprint, type ResolvedChxConfig,
+  statementFingerprint, type ResolvedChxConfig, viewReplacementScope,
 } from '@chkit/core'
 
 import type { ParsedFlags, PluginRuntime, TableScope } from '../../plugins.js'
@@ -36,6 +37,7 @@ import {
   type MigrationOperationSummary,
 } from '../../runtime/safety-markers.js'
 import { CLI_VERSION } from '../../runtime/version.js'
+import { checkViewBeforeSend, clearRefusedAttempt, UnsentViewReplacement } from './view-replacement.js'
 import type { QueryContext, QueryTracker } from './query-intents.js'
 import {
   applyAsyncStatement,
@@ -503,9 +505,9 @@ export async function applyMigration(input: {
       }
     }
     const baseState = stateBefore ?? freshMigrationState(file, migrationChecksum)
-    await journalStore.writeMigrationState(
-      upsertOperation(baseState, syncOperationState(i, identity, 'started'), Date.now),
-    )
+    const marker = viewReplacementScope(statement) ? `view replacement attempt ${randomUUID()}` : ''
+    const attempt = syncOperationState(i, identity, 'started', marker)
+    await journalStore.writeMigrationState(upsertOperation(baseState, attempt, Date.now))
     try {
       if (operation?.mode === 'barrier') {
         await waitForInsertBarrier(db, statement, { cluster: config.clickhouse?.cluster, settings, log })
@@ -513,11 +515,16 @@ export async function applyMigration(input: {
         if (input.queryTracker) {
           await input.queryTracker.command({ migration: file, statementIndex: i, forwardSQL: statement, beforeRetry: operation?.beforeRetry ?? null, manual }, 'forward', statement, settings)
         } else {
-          await assertViewReplacementSafe(db, statement, { manual })
+          await checkViewBeforeSend(db, statement, manual)
           await db.command(statement, settings)
         }
       }
     } catch (error) {
+      if (error instanceof UnsentViewReplacement) {
+        await clearRefusedAttempt(journalStore, file, migrationChecksum, attempt, error)
+        if (error.cause === input.signal?.reason && input.signal?.aborted) throw error.cause
+        throw statementError({ file, index: i, total: statements.length, statement, error: error.cause })
+      }
       // Cleanup: an interrupted run records the outcome it saw (#816).
       await asCleanup(async () => {
         const stateOnError = (await journalStore.readMigrationState(file)) ?? baseState
