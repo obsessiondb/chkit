@@ -196,8 +196,9 @@ function splitLoadSettings(sql: string): [string, string] {
     const beforeSettings = next === 'settings' && tokens[i + 2]?.text.toLowerCase() !== 'end'
     afterValue = endsLoadExpression(token, previous, afterValue, beforeSettings || LOAD_KEY_CLAUSE.test(next) ? clause : '')
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
-      // WITH FILL FROM and IS [NOT] DISTINCT FROM stay in the current expression.
-      if (word === 'from' && previous === 'fill' && clause === 'with') continue
+      // WITH FILL stays in the key list. Only a FROM after SELECT can end the projection.
+      if (word === 'with' && clause === 'by') continue
+      if (word === 'from' && clause !== 'select') continue
       if (word === 'from' && previous === 'distinct' && /^(is|not)$/i.test(tokens[i - 2]?.text ?? '')) continue
       clause = word
     }

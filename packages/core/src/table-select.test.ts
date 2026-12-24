@@ -176,6 +176,7 @@ test('word operators consume settings as an operand before an implicit alias', (
     'SELECT id FROM t then GROUP BY settings, id',
     'SELECT 7 then LIMIT 1 BY settings',
     'SELECT id FROM t ORDER BY a WITH FILL FROM 1 TO 3, b AND settings DESC',
+    'WITH 1 AS n FROM t SELECT settings id',
     'WITH 1 AS settings SELECT 1 AS id LIMIT 1 BY settings, id = 1',
     'WITH 1 AS settings SELECT 0 OR settings id',
     'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id',
@@ -244,8 +245,8 @@ test('keyword operands end an expression before insert settings', () => {
   }
 })
 
-test('ALL and wildcard clauses can end the query before insert settings', () => {
-  for (const clause of ['GROUP BY ALL', 'ORDER BY ALL', 'ORDER BY ALL DESC', 'GROUP BY *', 'ORDER BY *', 'LIMIT 1 BY *']) {
+test('key clauses can end the query before insert settings', () => {
+  for (const clause of ['GROUP BY ALL', 'ORDER BY ALL', 'ORDER BY ALL DESC', 'GROUP BY *', 'ORDER BY *', 'LIMIT 1 BY *', 'ORDER BY id WITH FILL, from', 'ORDER BY id WITH FILL FROM 1 TO 3, from']) {
     const query = `SELECT id FROM app.source ${clause}`
     for (const settings of ['SETTINGS use_query_cache', 'SETTINGS use_query_cache, enable_reads_from_query_cache', 'SETTINGS max_partitions_per_insert_block = 500']) {
       const as = `${query} ${settings}`
