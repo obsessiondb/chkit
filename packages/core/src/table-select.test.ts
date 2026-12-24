@@ -137,6 +137,8 @@ test('insert settings follow implicit table and projection aliases', () => {
     ...sources.map((alias) => `SELECT id FROM (SELECT id FROM app.transfers) ${alias}`),
     ...sources.map((alias) => `SELECT x.number AS id FROM numbers(128) x, numbers(1) ${alias}`),
     'SELECT 1 AS distinct FROM numbers(1) and',
+    'SELECT * EXCEPT (v) FROM app.transfers then',
+    'SELECT * EXCEPT (v), 7 then',
     'WITH 1 AS `order` SELECT order by',
     'WITH 1 AS `group` SELECT group by',
   ]) {

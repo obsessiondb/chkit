@@ -182,17 +182,18 @@ function splitLoadSettings(sql: string): [string, string] {
     if (depth !== 0) continue
 
     const word = token.text.toLowerCase()
+    const next = tokens[i + 1]?.text.toLowerCase() ?? ''
     // Settings before a set operator belong to that branch.
     if (/^(union|except|intersect)$/.test(word)) {
       start = sql.length
-      clause = ''
+      // A column exclusion like * EXCEPT (v) stays in the projection.
+      if (/^(all|distinct|select|with)$/.test(next)) clause = ''
     }
     const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
     const settings = afterValue && word === 'settings'
     if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
     // An implicit alias can also end the list before a key clause.
     // THEN settings END keeps the operand inside its CASE expression.
-    const next = tokens[i + 1]?.text.toLowerCase() ?? ''
     const beforeSettings = next === 'settings' && tokens[i + 2]?.text.toLowerCase() !== 'end'
     afterValue = endsLoadExpression(token, previous, afterValue, beforeSettings || LOAD_KEY_CLAUSE.test(next) ? clause : '')
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
