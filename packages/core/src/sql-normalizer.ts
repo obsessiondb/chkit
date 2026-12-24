@@ -56,9 +56,15 @@ export function normalizeSQLFragment(value: string, options?: { escapeQuotedWhit
     : text.replace(/\s+/g, ' ')).trim()
 }
 
-/** Normalize separators in TTLs and stored queries without rewriting any token. */
-export function normalizeStoredSQL(value: string): string {
-  return normalizeTokens(value, (text) => text)
+/** Preserve token bytes. Only drift's text fallback needs the table reader's escaped spelling. */
+export function normalizeStoredSQL(value: string, options: { escapeQuotedWhitespace: true }): string
+export function normalizeStoredSQL(value: string): string
+export function normalizeStoredSQL(value: string, options?: { escapeQuotedWhitespace: true }): string {
+  return normalizeTokens(value, (text) => {
+    // A backslash before raw whitespace could consume the new escape.
+    if (!options?.escapeQuotedWhitespace || !isQuoteChar(text[0]) || /\\[\s\p{Cc}]/u.test(text)) return text
+    return escapeWhitespace(text)
+  })
 }
 
 function normalizeTokens(value: string, render: (text: string) => string): string {

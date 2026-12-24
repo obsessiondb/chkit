@@ -62,6 +62,27 @@ describe('stored SQL literal whitespace', () => {
       .toEqual(['drop_view', 'create_view'])
   })
 
+  test('guards newly expanded values even alongside deliberate edits to retention', () => {
+    const previous = ttl("'A B'")
+    const next = (rule: string) => events({ ttl: rule })
+    for (const rule of [
+      "ts + INTERVAL 7 DAY DELETE WHERE name = 'A  B'",
+      "ts + INTERVAL 1 DAY DELETE WHERE name = 'A  B', ts + INTERVAL 7 DAY DELETE",
+      "ts + INTERVAL 7 DAY DELETE WHERE lower(name) = 'A  B'",
+    ]) {
+      expect(() => planDiff([previous], [next(rule)])).toThrow()
+    }
+    for (const [before, after] of [
+      [previous, next("ts + INTERVAL 7 DAY DELETE WHERE name = 'A B'")],
+      [previous, ttl("'C  D'")],
+      [previous, ttl("'A\\x20\\x20B'")],
+      [ttl("'A B' OR name = 'A  B'"), ttl("'A  B'")],
+      [ttl("'old' /* 'A B' */"), ttl("'A  B'")],
+    ] as const) {
+      expect(operationTypes(planDiff([before], [after]))).toEqual(['alter_table_modify_ttl'])
+    }
+  })
+
   test('comment markers, separators and escapes in every quote form stay inside the statement', () => {
     const value = "$q$a;--  b\n\\t$q$"
     const query = `SELECT ${value}, ‘it's;--  \\t’ AS “c;--  d”, 'a  b' /* gone */ AS \`x  y\``

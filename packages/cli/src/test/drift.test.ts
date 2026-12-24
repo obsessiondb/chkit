@@ -2013,6 +2013,10 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
     const expiry = "if(tag = 'DELETE, WHERE', ts, other)"
     const predicate = "WHERE `DELETE` = 'DELETE WHERE'"
     expect(differs(`${expiry} DELETE ${predicate}`, `${expiry} ${predicate}`)).toBe(false)
+    const rules = (label: string) => `ts WHERE label = ${label}, later TO VOLUME 'default'`
+    expect(differs(rules("'A  B'"), rules("'A\\x20\\x20B'"))).toBe(false)
+    expect(differs(rules("'A\\  B'"), rules("'A\\\\x20\\x20B'"))).toBe(true)
+    expect(differs(rules("$$A  B$$"), rules("$$A B$$"))).toBe(true)
     for (const [left, right] of [
       ['ts + INTERVAL 1 DAY DELETE', 'ts + INTERVAL 2 DAY'],
       ['ts DELETE WHERE enabled', 'ts'],

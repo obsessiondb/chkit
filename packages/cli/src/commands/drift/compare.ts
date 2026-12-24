@@ -631,6 +631,11 @@ function ttlExpression(ttl: string | undefined): string {
   return where ? `${expiry} ${sql.slice(where.start)}` : expiry
 }
 
+function normalizeTTL(ttl: string | undefined, canonicalizer?: SqlCanonicalizer): string {
+  const sql = ttlExpression(ttl)
+  return canonicalizer?.expression(sql) ?? normalizeStoredSQL(sql, { escapeQuotedWhitespace: true })
+}
+
 /**
  * Every SQL fragment `compareTableShape` will look up in a `SqlCanonicalizer`,
  * at the exact granularity it looks them up (whole expressions for column
@@ -710,8 +715,8 @@ export function compareTableShape(
   )
   const indexDiffs = diffNamedShapeMaps(expectedIndexes, actualIndexes)
 
-  const expectedTTL = canonicalizeExpression(ttlExpression(expected.ttl), canonicalizer)
-  const actualTTL = canonicalizeExpression(ttlExpression(actual.ttl), canonicalizer)
+  const expectedTTL = normalizeTTL(expected.ttl, canonicalizer)
+  const actualTTL = normalizeTTL(actual.ttl, canonicalizer)
   const ttlMismatch = expectedTTL !== actualTTL
 
   const engineMismatch = !enginesMatch(expected.engine, actual.engine)

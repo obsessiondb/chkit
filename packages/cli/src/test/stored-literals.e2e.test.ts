@@ -22,13 +22,14 @@ test('TTL and view literals survive generation, migration and pull, including ad
     expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(code)
     return JSON.parse(result.stdout)
   }
-  const write = (literal: string) => writeFile(fixture.schemaPath, `
+  const write = (literal: string, days = 1) => writeFile(fixture.schemaPath, `
     import { table, view, sql } from '${CORE_ENTRY}'
     const base = { database: '${database}', engine: 'MergeTree', orderBy: ['ts'],
       columns: [{name: 'ts', type: 'DateTime'}, {name: 'label', type: 'String'}] }
-    const expiry = "ts + INTERVAL 1 DAY DELETE WHERE label = "
-    export const events = table({ ...base, name: 'events', ttl: expiry + "'A  B'" })
-    export const legacy = table({ ...base, name: 'legacy', ttl: expiry + ${literal} })
+    export const events = table({ ...base, name: 'events', ttl: "ts + INTERVAL 1 DAY DELETE WHERE label = 'A  B'" })
+    export const legacy = table({ ...base, name: 'legacy', ttl: "ts + INTERVAL ${days} DAY DELETE WHERE label = " + ${literal} })
+    export const rules = table({ ...base, name: 'rules',
+      ttl: "ts + toIntervalDay(1) WHERE label = 'A  B', ts + toIntervalDay(2) WHERE label = 'x'" })
     export const labels = view({ database: '${database}', name: 'labels',
       as: "SELECT 'A  B' AS s, $$A  B$$ AS h, $tag$A\\tB$tag$ AS t, ‘a;--  b’ AS “two  words”" })
   `)
@@ -46,6 +47,8 @@ test('TTL and view literals survive generation, migration and pull, including ad
     const snapshot = await readFile(snapshotFile, 'utf8')
     const applied = run(['migrate', '--apply']).applied[0]
     await waitForTable(db, database, 'events')
+    await waitForTable(db, database, 'legacy')
+    await waitForTable(db, database, 'rules')
     await waitForView(db, database, 'labels')
     await checkRows('events')
     expect(await db.query(`SELECT hex(s) AS s, hex(h) AS h, hex(t) AS t, hex(\`two  words\`) AS u FROM ${database}.labels`))
@@ -53,12 +56,16 @@ test('TTL and view literals survive generation, migration and pull, including ad
     expect(run(['drift']).drifted).toBe(false)
 
     await write(`"'A  B'"`)
+    expect(run(['generate', '--dryrun'], 1).issues[0].code).toBe('ambiguous_ttl_whitespace')
+    await write(`"'A  B'"`, 7)
     expect(run(['generate', '--dryrun', '--table', 'events']).operationCount).toBe(0)
     for (const args of [['generate', '--dryrun'], ['generate', '--table', 'legacy'], ['generate'], ['snapshot', 'rebuild']]) {
       const issue = run(args, 1).issues[0]
       expect(issue.code).toBe('ambiguous_ttl_whitespace')
       expect(issue.message).toContain("'A B'")
       expect(issue.message).toContain("'A  B'")
+      expect(issue.message).toContain('INTERVAL 7 DAY')
+      expect(issue.message).toContain('.sql')
     }
     expect(await readFile(snapshotFile, 'utf8')).toBe(snapshot)
     expect(await readdir(dirname(migrationFile))).toEqual([applied.name])

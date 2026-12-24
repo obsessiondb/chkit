@@ -47,7 +47,9 @@ If there are no differences, no migration file is created. Editing only a TypeSc
 
 ### Review TTL whitespace after upgrading
 
-Older TypeScript versions of chkit could store `'A B'` in a TTL when the schema said `'A  B'`. Changing that predicate can immediately expire different rows. When collapsing whitespace in the new TTL exactly reproduces the snapshot, `generate` and `snapshot rebuild` stop before writing files. Run `chkit generate --dryrun --json` to see both rules in the `ambiguous_ttl_whitespace` issue.
+Older versions of chkit could store `'A B'` in a TypeScript TTL when the schema said `'A  B'`. Correcting the predicate can immediately expire different rows. If a new quoted value or identifier would match one in the snapshot after collapsing whitespace, `generate` and `snapshot rebuild` stop before writing files. This also applies when you change the interval or add a rule. An exact value already present in the TTL needs no confirmation.
+
+Run `chkit generate --dryrun --json` to see the old and new TTLs in the `ambiguous_ttl_whitespace` issue.
 
 Compare the rules with `SHOW CREATE TABLE` on each target. To keep the deployed rule, use its original one-space value in the schema. To adopt the two-space value, [interpolate it](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) or use explicit ClickHouse escapes.
 
@@ -59,6 +61,8 @@ const ttl = sql`ts + INTERVAL 1 DAY DELETE WHERE label = ${label}`.sql
 ```
 
 Run `chkit generate` and review the new `MODIFY TTL` before applying it. The example emits `'A\x20\x20B'`. Leave applied SQL files intact.
+
+Check the preview for views too. If the snapshot lost whitespace in a view query, `generate` plans to drop and recreate the view. For a materialized view, pause writes to its source during the replacement or account for inserts that miss the target in that interval. Review which rows the corrected query will select.
 
 ### Operation order
 

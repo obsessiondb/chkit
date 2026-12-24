@@ -23,7 +23,7 @@ import { stripWrappingParens } from './sql-scan.js'
 import { engineName, supportsSortOrder } from './engine.js'
 import { isKafkaEngine } from './kafka.js'
 import { type SQLToken, identifierName, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
-import { normalizeSQLFragment, normalizeStoredSQL } from './sql-normalizer.js'
+import { normalizeSQLFragment } from './sql-normalizer.js'
 import { textSQLTokens } from './text-index-sql.js'
 import type {
   ColumnDefaultKind,
@@ -786,6 +786,16 @@ function validDatabaseEngine(engine: string): boolean {
   return depth === 0
 }
 
+// An interval or another rule can change in the same edit as the affected predicate.
+function hasAmbiguousQuotedWhitespace(previous: string, next: string): boolean {
+  if (previous === next) return false
+  const quoted = (sql: string) => tokenizeSQL(sql)
+    .filter(token => token.kind === 'string' || token.kind === 'quoted_identifier')
+    .map(token => token.text)
+  const known = new Set(quoted(previous))
+  return quoted(next).some(text => !known.has(text) && known.has(text.replace(/\s+/g, ' ')))
+}
+
 /** A snapshot with collapsed whitespace cannot tell us which rows should expire. */
 export function validateTTLChanges(previous: SchemaDefinition[], next: SchemaDefinition[]): ValidationIssue[] {
   const before = new Map(previous.filter(def => def.kind === 'table').map(def => [definitionKey(def), def]))
@@ -795,14 +805,9 @@ export function validateTTLChanges(previous: SchemaDefinition[], next: SchemaDef
     // Snapshot rebuild sees the original names. A completed rename can leave a stale hint.
     const from = def.renamedFrom
     const prior = before.get(definitionKey(def)) ?? (from && before.get(`table:${from.database ?? def.database}.${from.name}`))
-    const previousTTL = prior?.ttl
-    if (!previousTTL || previousTTL === def.ttl) continue
-    // Plugin hooks can leave either side noncanonical.
-    const old = normalizeStoredSQL(previousTTL)
-    const ttl = normalizeStoredSQL(def.ttl)
-    if (ttl === old || normalizeSQLFragment(ttl) !== old) continue
+    if (!prior?.ttl || !hasAmbiguousQuotedWhitespace(prior.ttl, def.ttl)) continue
     pushValidationIssue(issues, def, 'ambiguous_ttl_whitespace',
-      `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the TTL from ${JSON.stringify(old)} to ${JSON.stringify(ttl)} may expire different rows. Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.`)
+      `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the TTL from ${JSON.stringify(prior.ttl)} to ${JSON.stringify(def.ttl)} may expire different rows. Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.`)
   }
   return issues
 }
