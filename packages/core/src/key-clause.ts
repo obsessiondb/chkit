@@ -111,20 +111,19 @@ function partitionKeyTokens(key: string): SQLToken[] {
   // Older servers omit the tuple constructor. Keep each item intact for the token comparison.
   if (tokens[0]?.text !== 'tuple' || tokens[1]?.text !== '(' || tokens.at(-1)?.text !== ')') return tokens
   const column = (t?: SQLToken) => t && (t.kind === 'quoted_identifier' || isBarePartitionColumn(t))
-  let hasColumn = false
   let start = 2
   for (let i = start; i < tokens.length; i++) {
     if (i !== tokens.length - 1 && tokens[i]?.text !== ',') continue
     const [a, b, c, d] = tokens.slice(start, i)
     const size = i - start
     start = i + 1
-    if (size === 1 && column(a)) hasColumn = true
-    else if (size === 3 && column(a) && b?.text === '%' && c?.kind === 'number' && /^[1-9]\d*$/.test(c.text)) continue
-    else if (size === 4 && a && isBarePartitionColumn(a) && a.text.toLowerCase() !== 'tuple' &&
+    if (size === 1 && column(a)) continue
+    if (size === 3 && column(a) && b?.text === '%' && c?.kind === 'number' && /^[1-9]\d*$/.test(c.text)) continue
+    if (size === 4 && a && isBarePartitionColumn(a) && a.text.toLowerCase() !== 'tuple' &&
       b?.text === '(' && column(c) && d?.text === ')') continue
-    else return tokens
+    return tokens
   }
-  return hasColumn && tokens.some(t => t.text === ',') ? tokens.slice(1) : tokens
+  return tokens.some(t => t.text === ',') ? tokens.slice(1) : tokens
 }
 
 function isPartitionOperand(tokens: SQLToken[], i: number): boolean {
