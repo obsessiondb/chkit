@@ -18,7 +18,7 @@ import {
   type ColumnStatementDefinitions,
 } from '@chkit/core'
 
-import type { ColumnRenameMapping, DictionaryRenameMapping, TableRenameMapping } from './rename-mappings.js'
+import { type ActiveRename, type ColumnRenameMapping, rejectCombinedRename } from './rename-mappings.js'
 
 // Drops and object creates keep the order planDiff gave them, which is
 // dependency-aware (#231); the classes this pipeline adds to sort by key.
@@ -92,7 +92,7 @@ export function applySelectedRenameSuggestions(
 
 function renameDatabaseOperations(
   plan: MigrationPlan,
-  mappings: TableRenameMapping[] | DictionaryRenameMapping[],
+  mappings: ActiveRename[],
   definitions: SchemaDefinition[]
 ): MigrationOperation[] {
   const extraOperations: MigrationOperation[] = []
@@ -117,72 +117,35 @@ function renameDatabaseOperations(
   return extraOperations
 }
 
-export function applyExplicitTableRenames(
+export function applyExplicitRenames(
   plan: MigrationPlan,
-  mappings: TableRenameMapping[],
+  mappings: ActiveRename[],
   definitions: SchemaDefinition[] = []
 ): MigrationPlan {
   if (mappings.length === 0) return plan
 
-  const operationKeysToRemove = new Set<string>()
+  // planDiff already compared the source at its new name. A CREATE here is a real replacement.
+  const creates = new Set(plan.operations
+    .filter(op => op.type === 'create_table' || op.type === 'create_dictionary')
+    .map(op => op.key))
   const extraOperations = renameDatabaseOperations(plan, mappings, definitions)
-
   for (const mapping of mappings) {
-    operationKeysToRemove.add(`table:${mapping.oldDatabase}.${mapping.oldName}`)
-    operationKeysToRemove.add(`table:${mapping.newDatabase}.${mapping.newName}`)
+    const { kind, newDatabase, newName, oldDatabase, oldName } = mapping
+    const key = `${kind}:${newDatabase}.${newName}`
+    if (mapping.selected && creates.has(key)) {
+      const action = kind === 'table' ? 'a table rebuild' : 'a dictionary replacement'
+      rejectCombinedRename(mapping, `the change requires ${action}`, 'make the structural change')
+    }
     extraOperations.push({
-      type: 'alter_table_rename_table',
-      key: `table:${mapping.newDatabase}.${mapping.newName}:rename_table`,
+      type: kind === 'table' ? 'alter_table_rename_table' : 'rename_dictionary',
+      key: `${key}:rename_${kind}`,
       risk: 'caution',
-      sql: `RENAME TABLE IF EXISTS ${renderQualifiedName(mapping.oldDatabase, mapping.oldName)} TO ${renderQualifiedName(mapping.newDatabase, mapping.newName)};`,
+      sql: `RENAME ${kind.toUpperCase()} IF EXISTS ${renderQualifiedName(oldDatabase, oldName)} TO ${renderQualifiedName(newDatabase, newName)};`,
     })
   }
 
-  const operations = mergeOperations(
-    plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-    extraOperations,
-    definitions
-  )
-
-  return {
-    operations,
-    riskSummary: summarizeRisk(operations),
-    renameSuggestions: plan.renameSuggestions,
-  }
-}
-
-export function applyExplicitDictionaryRenames(
-  plan: MigrationPlan,
-  mappings: DictionaryRenameMapping[],
-  definitions: SchemaDefinition[] = []
-): MigrationPlan {
-  if (mappings.length === 0) return plan
-
-  const operationKeysToRemove = new Set<string>()
-  const extraOperations = renameDatabaseOperations(plan, mappings, definitions)
-
-  for (const mapping of mappings) {
-    operationKeysToRemove.add(`dictionary:${mapping.oldDatabase}.${mapping.oldName}`)
-    operationKeysToRemove.add(`dictionary:${mapping.newDatabase}.${mapping.newName}`)
-    extraOperations.push({
-      type: 'rename_dictionary',
-      key: `dictionary:${mapping.newDatabase}.${mapping.newName}:rename_dictionary`,
-      risk: 'caution',
-      sql: `RENAME DICTIONARY IF EXISTS ${renderQualifiedName(mapping.oldDatabase, mapping.oldName)} TO ${renderQualifiedName(mapping.newDatabase, mapping.newName)};`,
-    })
-  }
-
-  const operations = mergeOperations(
-    plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-    extraOperations,
-    definitions
-  )
-
-  return {
-    operations,
-    riskSummary: summarizeRisk(operations),
-    renameSuggestions: plan.renameSuggestions,
-  }
+  const operations = mergeOperations(plan.operations, extraOperations, definitions)
+  return { ...plan, operations, riskSummary: summarizeRisk(operations) }
 }
 
 export function buildExplicitColumnRenameSuggestions(

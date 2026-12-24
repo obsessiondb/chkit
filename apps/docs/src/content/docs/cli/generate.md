@@ -115,6 +115,16 @@ A dictionary rename emits a single `RENAME DICTIONARY IF EXISTS ... TO ...` stat
 
 Validation errors are raised for conflicting, chained, or cyclic rename mappings.
 
+In TypeScript, use two migrations to reuse a table or dictionary name. For example, to rename `events` to `events_old` and create a new `events`, first generate and apply the rename alone. Then remove `renamedFrom` or omit the rename flag, add the replacement with its optional initial `SELECT`, and generate the second migration.
+
+The same sequence applies when the renamed table needs a rebuild or the dictionary needs `CREATE OR REPLACE`. Changes such as `ADD COLUMN` and `MODIFY TTL` can still accompany a rename. Selecting either table name with `--table` checks the entire rename. If a view takes the old name or must be dropped to free the new one, omit `--table` so the migration includes the view change.
+
+If the destination already exists, keep both objects in the schema and verify the intended source. Choose an unused destination or move the existing object first. For example, suppose a table or dictionary named `events_new` should take the name `events`.
+
+1. Keep `events_new` unchanged and rename `events` to an unused name such as `events_old`. Generate, review and apply this migration.
+2. Verify that the original `events` is now `events_old`. Remove `renamedFrom` from `events_old` or omit the flag for that completed move. Otherwise `generate` rejects the two mappings as a chain.
+3. Keep `events_old` and generate the rename from `events_new` to `events`. Review and apply this second migration.
+
 ### Extend a sorting key
 
 In TypeScript, append one new, non-nullable column without a default to `orderBy` and keep `primaryKey` fixed. If the old primary key was implicit, explicitly set `primaryKey` to the old `orderBy` so it stays fixed. On `MergeTree`, `ReplicatedMergeTree` and `SharedMergeTree`, a compatible extension generates one `caution` operation. ClickHouse requires both actions in the same statement.
@@ -135,7 +145,7 @@ chkit generate --name events_by_user --cutover analytics.events=id
 ```
 
 - The value after `=` names the columns that identify a row (a unique key). No `INSERT` may reuse an existing key until the migration completes; the copy tells copied rows from mirrored rows by it.
-- The migration keeps the old table as `<table>_previous` (`--cutover-old keep`), recorded in the snapshot as retained: `drift`, `check` and the next `generate` treat it as managed, without it appearing in your schema files. Drop it later with `--drop-retained analytics.events_previous`, a normal destructive change. With `--cutover-old drop` the migration drops it (a `danger` operation).
+- The migration keeps the old table as `<table>_previous` (`--cutover-old keep`), recorded in the snapshot as retained: `drift`, `check` and the next `generate` treat it as managed, without it appearing in your schema files. Drop it later with `--drop-retained analytics.events_previous`, a normal destructive change. With `--cutover-old drop` the migration drops it (a `danger` operation). To rename the retained table in TypeScript, pass `--drop-retained` together with its rename mapping. This generates a rename and keeps the rows.
 - With `--cutover-copy backfill` the migration stops at the copy check; `chkit plugin backfill plan --cutover analytics.events` copies the rows, then `chkit migrate --apply` verifies and swaps.
 - The verify compares every copied row with the original by a hash. ClickHouse can write aggregate states such as `uniq`, `groupUniqArray` or `sumMap` in another byte order when it copies them, so the verify ignores the byte order of those states.
 - The swap is an `exchange_tables` operation with risk `caution`; it does not need `--allow-destructive`.
