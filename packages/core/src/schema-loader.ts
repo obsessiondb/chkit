@@ -4,7 +4,7 @@ import process from 'node:process'
 
 import fg from 'fast-glob'
 
-import { type CanonicalizeOptions, canonicalizeDefinitions, collectDefinitionsFromModule, definitionKey } from './canonical.js'
+import { type CanonicalizeOptions, canonicalizeDefinitions, collectDefinitionsFromModule, definitionKey, previousTable } from './canonical.js'
 import { hasConflictMarkers } from './conflict-markers.js'
 import { sameInitialSelect, type SchemaDefinition, type Snapshot } from './model.js'
 import { importModuleFile } from './ts-import.js'
@@ -46,8 +46,7 @@ export async function loadSchemaDefinitions(
   const tables = new Map(previous.filter((def) => def.kind === 'table').map((def) => [definitionKey(def), def]))
   for (const def of definitions) {
     if (def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0) continue
-    const from = def.renamedFrom
-    const pinned = tables.get(definitionKey(def)) ?? (from && tables.get(`table:${from.database ?? def.database}.${from.name}`))
+    const pinned = previousTable(tables, def)
     if (!pinned) continue
     const outsideScope = options.selectedTables && !options.selectedTables.has(`${def.database}.${def.name}`)
     if (!outsideScope && (!pinned.inferredColumns || !sameInitialSelect(pinned.as, def.as))) continue

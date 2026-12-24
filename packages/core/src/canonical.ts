@@ -261,6 +261,12 @@ export function definitionKey(def: SchemaDefinition): string {
   return `${def.kind}:${def.database}.${def.name}`
 }
 
+/** A completed rename can leave a stale renamedFrom, so the current name wins. */
+export function previousTable(tables: ReadonlyMap<string, TableDefinition>, def: TableDefinition): TableDefinition | undefined {
+  const from = def.renamedFrom
+  return tables.get(definitionKey(def)) ?? (from && tables.get(`table:${from.database ?? def.database}.${from.name}`))
+}
+
 export function canonicalizeDefinitions(
   definitions: SchemaDefinition[],
   options: CanonicalizeOptions = {}

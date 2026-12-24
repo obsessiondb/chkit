@@ -2,7 +2,7 @@ import { constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
 import { samplingKeyProblem } from './sampling-key.js'
-import { definitionKey } from './canonical.js'
+import { definitionKey, previousTable } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
   LEGACY_EXPRESSION_PREFIX,
@@ -802,9 +802,7 @@ export function validateQuotedWhitespaceChanges(previous: SchemaDefinition[], ne
   const issues: ValidationIssue[] = []
   for (const def of next) {
     if (def.kind !== 'table') continue
-    // Snapshot rebuild sees the original names. A completed rename can leave a stale hint.
-    const from = def.renamedFrom
-    const prior = before.get(definitionKey(def)) ?? (from && before.get(`table:${from.database ?? def.database}.${from.name}`))
+    const prior = previousTable(before, def)
     if (!prior) continue
     for (const field of ['ttl', 'partitionBy'] as const) {
       const old = prior[field]
