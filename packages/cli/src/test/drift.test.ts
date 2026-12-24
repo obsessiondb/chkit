@@ -1449,6 +1449,25 @@ describe('@chkit/cli drift comparer: a quoted key column holding a comma or spac
     expect(compareTableShape(schema, live, canonicalizer)).toBeNull()
   })
 
+  test('key bindings survive formatter rewrites and cannot collide with a real column', () => {
+    const formatter = {
+      expression: (sql: string) => sql.replaceAll('`', '')
+        .replace(/(\w+) BETWEEN 1 AND 5/, '($1 >= 1) AND ($1 <= 5)')
+        .replace('isNotNull(id)', 'id IS NOT NULL'),
+      query: () => null,
+    }
+    for (const [input, stored] of [
+      ['if(`true` BETWEEN 1 AND 5, 1, 0)', 'if((`true` >= 1) AND (`true` <= 5), 1, 0)'],
+      ['if(isNotNull(id), `true`, 0)', 'if(id IS NOT NULL, `true`, 0)'],
+    ] as const) {
+      const schema = expected([input])
+      expect(compareTableShape(schema, actual(stored), formatter)).toBeNull()
+      for (const replacement of ['true', '__chkit_true', '"__chkit_true"', '`__chkit_\\x74rue`']) {
+        expect(compareTableShape(schema, actual(stored.replaceAll('`true`', replacement)), formatter)?.orderByMismatch).toBe(true)
+      }
+    }
+  })
+
   test('unique key comparisons retain the server’s bare name spelling', () => {
     const schema = { ...expected(['id']), uniqueKey: ['true'] }
     expect(compareTableShape(schema, { ...actual('id'), uniqueKey: '(true)' })).toBeNull()

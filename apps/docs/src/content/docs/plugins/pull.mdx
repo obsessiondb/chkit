@@ -255,7 +255,7 @@ If you do this, be aware of the consequence: `chkit pull` has no way to detect t
 
 ## Current limits
 
-- In TypeScript, older ClickHouse releases can omit quotes around key columns named `true`, `false`, `inf`, `infinity` or `nan`. If a repeated name makes it impossible to tell which occurrence reads the column, `pull` stops before overwriting the output file. `drift` warns about the affected keys and continues comparing other fields, and `check --strict` fails. Check the original DDL for the intended expression.
+- In TypeScript, older ClickHouse releases can omit quotes around key columns named `true`, `false`, `inf`, `infinity` or `nan`. If a repeated name makes it impossible to tell which occurrence reads the column, `pull` stops before overwriting the output file. `drift` warns about the affected keys and continues comparing other fields, and `check` fails unless `check.failOnDrift` is disabled. Check the original DDL for the intended expression.
 - Materialized views without a `TO` clause (with an inner table) are skipped with a warning, and so is their `.inner_id.*` table.
 - Dictionaries whose `create_table_query` can't be parsed (attributes, primary key, or `SOURCE`/`LAYOUT`/`LIFETIME` missing) are skipped.
 - XML-config dictionaries (not created via DDL) are not introspected.

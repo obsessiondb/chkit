@@ -23,6 +23,7 @@ import {
   constraintExpression,
   constraintKind,
   identifierName,
+  quoteIdentifier,
   normalizeEngine as coreNormalizeEngine,
   isKafkaEngine,
   parseKafkaSettings,
@@ -504,8 +505,37 @@ function clauseElements(sql: string): string[] {
   return splitTopLevelComma(wrapped?.[1] ?? sql)
 }
 
-/** The key/partition clauses compared for a table, schema side vs live side. */
+// Give quoted literal names a distinct spelling before formatting. ClickHouse
+// can drop their quotes and duplicate an operand when expanding BETWEEN.
 function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
+  const clauses = rawTableClauses(expected, actual)
+  for (const key of ['primaryKey', 'orderBy', 'sampleBy', 'partitionBy'] as const) {
+    const pair = clauses[key]
+    if (actual.ambiguousKeys?.includes(key) || !pair.some(sql => sql && /[`"“]/.test(sql))) continue
+    const sides = pair.map(sql => tokenizeSQL(sql ?? ''))
+    const used = new Set(sides.flat().map(identifierName))
+    for (const column of expected.columns) used.add(column.name)
+    for (const column of actual.columns) used.add(column.name)
+    for (const [index, tokens] of sides.entries()) {
+      let previous = ''
+      pair[index] = tokens.map(token => {
+        if (isTrivia(token)) return token.text
+        const qualified = previous === '.'
+        previous = token.text
+        if (qualified || token.kind !== 'quoted_identifier') return token.text
+        const name = identifierName(token)
+        if (!name || !/^(true|false|inf|infinity|nan)$/i.test(name)) return token.text
+        let alias = `__chkit_${name}`
+        while (used.has(alias)) alias = `_${alias}`
+        return quoteIdentifier(alias)
+      }).join('')
+    }
+  }
+  return clauses
+}
+
+/** The key/partition clauses compared for a table, schema side vs live side. */
+function rawTableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // ClickHouse derives PRIMARY KEY from ORDER BY when it is omitted, then omits
   // it from SHOW CREATE — so a table with only ORDER BY reports no primary key.
   // Mirror that on both sides (as canonical.ts does for the schema), else every
@@ -528,18 +558,6 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
   } satisfies Record<string, [string | undefined, string | undefined]>
 }
 
-function literalColumns(sql = ''): string {
-  // Formatting can drop quotes around names like `true`. Keep their position
-  // among literal words so swapping a column and a constant remains visible.
-  if (!/[`"“]/.test(sql)) return ''
-  const names = tokenizeSQL(sql).filter(token => !isTrivia(token)).flatMap((token, i, all) => {
-    const name = identifierName(token)
-    if (!name || !LITERAL_NAMES.has(name.toLowerCase()) || all[i - 1]?.text === '.') return []
-    return [token.kind === 'quoted_identifier' ? name : null]
-  })
-  return names.some(Boolean) ? JSON.stringify(names) : ''
-}
-
 // Keywords the server rewrites in engine arguments: `is null` reads back as
 // `IS NULL`, `TRUE` as `true`. A bare `true`, `false` or `null` is always a literal.
 const ENGINE_LITERAL_KEYWORDS = new Set(['null', 'true', 'false'])
@@ -549,7 +567,7 @@ const ENGINE_OPERATOR_KEYWORDS = new Set(['and', 'or', 'not', 'is', 'in', 'like'
 const ENGINE_PREFIX_KEYWORDS = new Set(['not', 'distinct'])
 // Names the server keeps quoted because they read back as a literal when bare
 // (writeProbablyQuotedStringImpl): `true` is a Bool, `` `true` `` a column.
-const LITERAL_NAMES = new Set(['null', 'true', 'false', 'inf', 'infinity', 'nan'])
+const ENGINE_LITERAL_NAMES = new Set(['null', 'true', 'false', 'inf', 'infinity', 'nan'])
 // Keywords the server quotes as names from some version on: 26.3 writes a
 // `cube` column bare, later versions `` `cube` ``.
 const ENGINE_KEYWORD_NAMES = new Set(['distinct', 'all', 'some', 'table', 'select', 'cube', 'rollup', 'recursive'])
@@ -594,7 +612,7 @@ function unquoteEngineName(token: SQLToken, previous: SQLToken | undefined, next
   if (next?.text === '(') return { ...token, kind: 'identifier', text: name }
   const lower = name.toLowerCase()
   const keepsQuotes =
-    LITERAL_NAMES.has(lower) || (ENGINE_KEYWORD_NAMES.has(lower) && (endsOperand(previous) || startsOperand(next)))
+    ENGINE_LITERAL_NAMES.has(lower) || (ENGINE_KEYWORD_NAMES.has(lower) && (endsOperand(previous) || startsOperand(next)))
   return keepsQuotes ? { ...token, text: `\`${name}\`` } : { ...token, text: name }
 }
 
@@ -761,20 +779,6 @@ export function compareTableShape(
   const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
   const partitionByMismatch = expectedPartitionBy !== actualPartitionBy
 
-  // UNIQUE KEY has no membership metadata. For ambiguous keys retain the
-  // ordinary comparison and report the uncertainty separately.
-  const bindingChanged = (key: Exclude<keyof typeof clauses, 'uniqueKey'>) => {
-    const [left, right] = clauses[key]
-    return !actual.ambiguousKeys?.includes(key) && literalColumns(left) !== literalColumns(right)
-  }
-  const keys = {
-    primaryKeyMismatch: primaryKeyMismatch || bindingChanged('primaryKey'),
-    orderByMismatch: orderByMismatch || bindingChanged('orderBy'),
-    uniqueKeyMismatch,
-    sampleByMismatch: sampleByMismatch || bindingChanged('sampleBy'),
-    partitionByMismatch: partitionByMismatch || bindingChanged('partitionBy'),
-  }
-
   const expectedProjections = new Map(
     (expected.projections ?? []).map((projection) => [
       projection.name,
@@ -802,11 +806,11 @@ export function compareTableShape(
   if (indexDiffs.length > 0) reasonCodes.push('index_mismatch')
   if (ttlMismatch) reasonCodes.push('ttl_mismatch')
   if (engineMismatch) reasonCodes.push('engine_mismatch')
-  if (keys.primaryKeyMismatch) reasonCodes.push('primary_key_mismatch')
-  if (keys.orderByMismatch) reasonCodes.push('order_by_mismatch')
-  if (keys.uniqueKeyMismatch) reasonCodes.push('unique_key_mismatch')
-  if (keys.sampleByMismatch) reasonCodes.push('sample_by_mismatch')
-  if (keys.partitionByMismatch) reasonCodes.push('partition_by_mismatch')
+  if (primaryKeyMismatch) reasonCodes.push('primary_key_mismatch')
+  if (orderByMismatch) reasonCodes.push('order_by_mismatch')
+  if (uniqueKeyMismatch) reasonCodes.push('unique_key_mismatch')
+  if (sampleByMismatch) reasonCodes.push('sample_by_mismatch')
+  if (partitionByMismatch) reasonCodes.push('partition_by_mismatch')
   if (projectionDiffs.length > 0) reasonCodes.push('projection_mismatch')
   if (constraintDiffs.length > 0) reasonCodes.push('constraint_mismatch')
 
@@ -822,7 +826,11 @@ export function compareTableShape(
     indexDiffs,
     ttlMismatch,
     engineMismatch,
-    ...keys,
+    primaryKeyMismatch,
+    orderByMismatch,
+    uniqueKeyMismatch,
+    sampleByMismatch,
+    partitionByMismatch,
     projectionDiffs,
     constraintDiffs,
   }
