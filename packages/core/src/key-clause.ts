@@ -132,6 +132,11 @@ function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): bo
   return quotedFingerprint(quoted) === nameFingerprint(bare, false)
 }
 
+function literalWord(text: string): string | undefined {
+  const word = text.toLowerCase()
+  if (LITERAL_WORDS.has(word)) return word === 'infinity' ? 'inf' : word
+}
+
 export function samePartitionBy(left = '', right = ''): boolean {
   return sameStoredSQL(left, right, 'partition')
 }
@@ -160,6 +165,16 @@ export function sameStoredSQL(left: string, right: string, context: 'partition' 
       const bytes = quotedFingerprint(token)
       if (bytes === undefined || bytes !== quotedFingerprint(other)) return false
       if (kind === 'string') hasLiteral = true
+      continue
+    }
+    if (context === 'partition' && kind === 'identifier' && text !== other.text) {
+      const word = literalWord(text)
+      if (word === undefined || word !== literalWord(other.text)) return false
+      // Only a whole argument can change spelling, never a name or alias.
+      const previous = before[i - 1]?.text
+      const next = before[i + 1]?.text
+      if (previous && previous !== '(' && previous !== ',') return false
+      if (next && next !== ')' && next !== ',') return false
       continue
     }
     if (text !== other.text || text === ';' || kind.endsWith('_comment')) return false
@@ -221,9 +236,9 @@ function fingerprint(sql: string, mode: 'public' | 'stored' | 'planned' | 'membe
       // Older servers can report a quoted column bare. Only offline planning
       // has both original spellings and can distinguish it from a literal.
       if ((mode === 'planned' || mode === 'membership') && !qualified && token.kind === 'identifier') {
-        const word = token.text.toLowerCase()
-        if (LITERAL_WORDS.has(word)) {
-          parts.push(word === 'infinity' ? 'inf' : word)
+        const word = literalWord(token.text)
+        if (word !== undefined) {
+          parts.push(word)
           canCastByValue = false
           continue
         }
