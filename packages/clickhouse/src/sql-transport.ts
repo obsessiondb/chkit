@@ -7,7 +7,7 @@ export class SQLDecodingError extends Error {}
 
 // ClickHouse prints literal bytes in SQL. Carry invalid UTF-8 through JSON as hex.
 export function storedSQL(column:
-  | 'create_table_query' | 'as_select' | 'primary_key' | 'sampling_key'
+  | 'create_table_query' | 'as_select' | 'primary_key' | 'sampling_key' | 'partition_key' | 'sorting_key'
   | 'type' | 'default_expression' | 'compression_codec' | 'expr' | 'type_full'
   | 'f'): string {
   return `(isValidUTF8(${column}), if(isValidUTF8(${column}), ${column}, hex(${column})))`

@@ -492,7 +492,16 @@ function normalizeClause(
     : sql
   const tokens = fingerprint(canonical)
   // Tokens are joined by single spaces, and only a `)` token ends in ` )`.
-  return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
+  const normalized = tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
+  // Formatting can drop quotes around names like `true`. Keep their position
+  // among literal words so swapping a column and a constant remains visible.
+  if (!/[`"“]/.test(sql)) return normalized
+  const names = tokenizeSQL(sql).filter(token => !isTrivia(token)).flatMap((token, i, all) => {
+    const name = identifierName(token)
+    if (!name || !LITERAL_NAMES.has(name.toLowerCase()) || all[i - 1]?.text === '.') return []
+    return [token.kind === 'quoted_identifier' ? name : null]
+  })
+  return names.some(Boolean) ? JSON.stringify([normalized, names]) : normalized
 }
 
 /** The elements of a key/partition clause, canonicalized one by one so a
@@ -535,7 +544,7 @@ const ENGINE_OPERATOR_KEYWORDS = new Set(['and', 'or', 'not', 'is', 'in', 'like'
 const ENGINE_PREFIX_KEYWORDS = new Set(['not', 'distinct'])
 // Names the server keeps quoted because they read back as a literal when bare
 // (writeProbablyQuotedStringImpl): `true` is a Bool, `` `true` `` a column.
-const ENGINE_LITERAL_NAMES = new Set(['null', 'true', 'false', 'inf', 'infinity', 'nan'])
+const LITERAL_NAMES = new Set(['null', 'true', 'false', 'inf', 'infinity', 'nan'])
 // Keywords the server quotes as names from some version on: 26.3 writes a
 // `cube` column bare, later versions `` `cube` ``.
 const ENGINE_KEYWORD_NAMES = new Set(['distinct', 'all', 'some', 'table', 'select', 'cube', 'rollup', 'recursive'])
@@ -580,7 +589,7 @@ function unquoteEngineName(token: SQLToken, previous: SQLToken | undefined, next
   if (next?.text === '(') return { ...token, kind: 'identifier', text: name }
   const lower = name.toLowerCase()
   const keepsQuotes =
-    ENGINE_LITERAL_NAMES.has(lower) || (ENGINE_KEYWORD_NAMES.has(lower) && (endsOperand(previous) || startsOperand(next)))
+    LITERAL_NAMES.has(lower) || (ENGINE_KEYWORD_NAMES.has(lower) && (endsOperand(previous) || startsOperand(next)))
   return keepsQuotes ? { ...token, text: `\`${name}\`` } : { ...token, text: name }
 }
 

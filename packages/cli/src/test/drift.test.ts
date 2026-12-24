@@ -1424,15 +1424,27 @@ describe('@chkit/cli drift comparer: a quoted key column holding a comma or spac
     expect(compareTableShape(schema, live, canonicalizer)).toBeNull()
   })
 
-  test('a column named null drifts against the NULL literal, a column named true does not', () => {
-    // ClickHouse always quotes a column named null, and writes one named true bare.
+  test('a column named null drifts against the NULL literal but a qualified null is a name', () => {
     expect(compareTableShape(expected(['id', 'if(`null` = 1, id, 0)']), actual('id, if(NULL = 1, id, 0)'))?.reasonCodes).toEqual([
       'primary_key_mismatch',
       'order_by_mismatch',
     ])
-    expect(compareTableShape(expected(['id', 'if(`true` = 1, id, 0)']), actual('id, if(true = 1, id, 0)'))).toBeNull()
     // A null after a dot is the null map of a Nullable column, which ClickHouse quotes.
     expect(compareTableShape(expected(['id', 'if(a.null, 0, 1)']), actual('id, if(a.`null`, 0, 1)'))).toBeNull()
+  })
+
+  test.each(['true', 'false', 'inf', 'infinity', 'nan'])('a column named %s stays distinct when formatting drops quotes', name => {
+    const key = (args: string) => `cityHash64(id, ${args})`
+    const column = `\`${name}\``
+    const formatter = { expression: (sql: string) => sql.replaceAll('`', ''), query: () => null }
+    for (const [a, b] of [[column, name], [name, column], [`${column}, ${name}`, `${name}, ${column}`]] as const) {
+      const schema = { ...expected([key(a)]), sampleBy: key(a), partitionBy: key(a) }
+      const live = (value: string) => ({ ...actual(key(value)), sampleBy: key(value), partitionBy: key(value) })
+      expect(compareTableShape(schema, live(a), formatter)).toBeNull()
+      expect(compareTableShape(schema, live(b), formatter)?.reasonCodes).toEqual([
+        'primary_key_mismatch', 'order_by_mismatch', 'sample_by_mismatch', 'partition_by_mismatch',
+      ])
+    }
   })
 
   test('an expression split across entries or spaced differently reads clean', () => {

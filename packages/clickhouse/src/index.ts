@@ -23,6 +23,7 @@ import {
 import { type BaseQueryParams, type ClickHouseSettings, ClickHouseLogLevel, createClient, ResultSet } from '@clickhouse/client'
 import { getLogger } from '@logtape/logtape'
 import { parseJsonResult } from './exact-json.js'
+import { keyReader, type KeyColumn } from './key-columns.js'
 import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 import {
@@ -296,15 +297,16 @@ export interface SystemTableRow {
 	name: string
 	engine: string
 	create_table_query?: string
+	partition_key?: string
+	sorting_key?: string
 	primary_key?: string
 	sampling_key?: string
 	comment?: string
 }
 
-export interface SystemColumnRow {
+export interface SystemColumnRow extends KeyColumn {
 	database: string
 	table: string
-	name: string
 	type: string
 	default_kind?: string
 	default_expression?: string
@@ -549,6 +551,7 @@ export function buildIntrospectedTables(
 			const columnRows = (columnsByTable.get(key) ?? []).sort(
 				(a, b) => a.position - b.position,
 			)
+			const readKey = keyReader(key, columnRows)
 			const indexRows = (indexesByTable.get(key) ?? []).filter(
 				(index) => !isServerGeneratedIndex(index.name, row.create_table_query),
 			)
@@ -556,13 +559,11 @@ export function buildIntrospectedTables(
 				database: row.database,
 				name: row.name,
 					engine: parseEngineFromCreateTableQuery(row.create_table_query) ?? row.engine,
-				sampleBy: isMergeTreeEngine(row.engine) ? row.sampling_key || undefined : undefined,
-				primaryKey: parsePrimaryKeyFromCreateTableQuery(row.create_table_query) ?? (row.primary_key || undefined),
-				orderBy: parseOrderByFromCreateTableQuery(row.create_table_query),
+				sampleBy: isMergeTreeEngine(row.engine) ? readKey('sampling', row.sampling_key || undefined) : undefined,
+				primaryKey: readKey('primary', parsePrimaryKeyFromCreateTableQuery(row.create_table_query) ?? (row.primary_key || undefined), row.primary_key),
+				orderBy: readKey('sorting', parseOrderByFromCreateTableQuery(row.create_table_query), row.sorting_key),
 				uniqueKey: parseUniqueKeyFromCreateTableQuery(row.create_table_query),
-				partitionBy: parsePartitionByFromCreateTableQuery(
-					row.create_table_query,
-				),
+				partitionBy: readKey('partition', parsePartitionByFromCreateTableQuery(row.create_table_query), row.partition_key),
 				columns: columnRows.map(normalizeColumnFromSystemRow),
 				settings: parseSettingsFromCreateTableQuery(row.create_table_query),
 				indexes: indexRows.map(normalizeIndexFromSystemRow),
@@ -1453,8 +1454,9 @@ WHERE is_temporary = 0${scope}
 			const quotedDatabases = databases
 				.map((dbName) => `'${dbName.replace(/'/g, "''")}'`)
 				.join(', ')
-			const tables = await this.query<SystemTableRow & { ddl: StoredSQL; pk: StoredSQL; sample: StoredSQL }>(
+			const tables = await this.query<SystemTableRow & { ddl: StoredSQL; part: StoredSQL; sort: StoredSQL; pk: StoredSQL; sample: StoredSQL }>(
 				`SELECT database, name, engine, comment,
+       ${storedSQL('partition_key')} AS part, ${storedSQL('sorting_key')} AS sort,
        ${storedSQL('primary_key')} AS pk, ${storedSQL('sampling_key')} AS sample,
        ${storedSQL('create_table_query')} AS ddl
 FROM system.tables
@@ -1463,6 +1465,7 @@ WHERE is_temporary = 0
 			)
 			const columns = await this.query<Omit<SystemColumnRow, 'type'> & { column_type: StoredSQL; value: StoredSQL; codec: StoredSQL }>(
 				`SELECT database, table, name, default_kind, comment, position,
+       is_in_partition_key, is_in_sorting_key, is_in_primary_key, is_in_sampling_key,
        ${storedSQL('type')} AS column_type, ${storedSQL('default_expression')} AS value,
        ${storedSQL('compression_codec')} AS codec
 FROM system.columns
@@ -1475,12 +1478,14 @@ FROM system.data_skipping_indices
 WHERE database IN (${quotedDatabases})`,
 			)
 
-			const details = tables.flatMap(({ ddl, pk, sample, ...row }) => {
+			const details = tables.flatMap(({ ddl, part, sort, pk, sample, ...row }) => {
 				const name = `${row.database}.${row.name}`
 				if (inferSchemaKindFromEngine(row.engine) !== 'table' || (qualifiedNames && !qualifiedNames.has(name))) return []
 				return [{
 					...row,
 					create_table_query: decodeSQL(ddl, `CREATE TABLE ${name}`),
+					partition_key: decodeSQL(part, `partition key of ${name}`),
+					sorting_key: decodeSQL(sort, `sorting key of ${name}`),
 					primary_key: decodeSQL(pk, `primary key of ${name}`),
 					sampling_key: decodeSQL(sample, `sampling key of ${name}`),
 				}]
