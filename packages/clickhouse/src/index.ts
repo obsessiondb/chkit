@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import { Readable } from 'node:stream'
+import { buffer } from 'node:stream/consumers'
 import {
 	AUTO_MINMAX_INDEX_PREFIX,
 	type ChxConfig,
@@ -209,6 +210,8 @@ export interface ClickHouseExecutor {
 	 *  beyond 2^53, a Decimal with more than 15 digits) arrives as a string of
 	 *  its digits. */
 	query<T>(sql: string, settings?: ClickHouseSettings): Promise<T[]>
+	/** Read the single SQL column of EXPLAIN SYNTAX without JSON UTF-8 substitution. */
+	explainSyntax?(query: string): Promise<string>
 	/** Rows as `query` decodes them, in batches as the response arrives, so a
 	 *  large result is never held whole. */
 	queryBatches?<T>(sql: string, settings?: ClickHouseSettings): AsyncIterable<T[]>
@@ -996,6 +999,20 @@ export function createExecutorWithClient(
 		return (await settingsChangeableOnce()) ? { ...PROGRESS_SETTINGS, ...settings } : settings
 	}
 
+	async function execRead(sql: string, format: 'JSONEachRow' | 'TabSeparatedRaw', settings?: ClickHouseSettings) {
+		const clickhouseSettings = await readSettings(settings)
+		const statement = sql.trim()
+		let end = statement.length
+		while (statement[end - 1] === ';') end--
+		const result = await client.exec({
+			query: `${statement.slice(0, end)} \nFORMAT ${format}`,
+			http_headers: { 'X-DDL': '1' },
+			...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
+		})
+		assertStreamedQuerySucceeded({ response_headers: result.response_headers, query_id: result.query_id, sql })
+		return result
+	}
+
 	async function command(sql: string, settings?: ClickHouseSettings, check?: () => void, beforeAttempt?: () => Promise<string>): Promise<void> {
 		const { query_id: _ignored, ...trackedSettings } = settings ?? {}
 		const commandSettings = writeSettings(beforeAttempt ? trackedSettings : settings)
@@ -1141,24 +1158,22 @@ export function createExecutorWithClient(
 				wrapConnectionError(error, config.url, config.username)
 			}
 		},
+		async explainSyntax(query: string): Promise<string> {
+			const sql = `EXPLAIN SYNTAX oneline=1 ${query}`
+			try {
+				const result = await execRead(sql, 'TabSeparatedRaw')
+				const text = decodeSQL(await buffer(result.stream), 'EXPLAIN SYNTAX')
+				logProfiling(profiler, sql, result.query_id, parseSummaryFromHeaders(result.response_headers))
+				return text.trim()
+			} catch (error) {
+				wrapConnectionError(error, config.url, config.username)
+			}
+		},
 		async *queryBatches<T>(sql: string, settings?: ClickHouseSettings): AsyncGenerator<T[]> {
 			try {
-				const clickhouseSettings = await readSettings(settings)
-				const statement = sql.trim()
-				let end = statement.length
-				while (statement[end - 1] === ';') end--
 				// exec, not query: the client's JSONEachRow stream() drops a final
 				// row without a trailing newline, the case query() handles too.
-				const result = await client.exec({
-					query: `${statement.slice(0, end)} \nFORMAT JSONEachRow`,
-					http_headers: { 'X-DDL': '1' },
-					...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
-				})
-				assertStreamedQuerySucceeded({
-					response_headers: result.response_headers,
-					query_id: result.query_id,
-					sql,
-				})
+				const result = await execRead(sql, 'JSONEachRow', settings)
 				const decoder = new TextDecoder()
 				let pending = ''
 				for await (const chunk of result.stream) {

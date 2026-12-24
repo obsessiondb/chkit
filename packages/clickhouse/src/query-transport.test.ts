@@ -75,6 +75,7 @@ describe('query JSONEachRow transport', () => {
     }), async (executor) => {
       await expect(executor.query('SELECT id FROM app.events')).rejects.toThrow('Code: 241.')
       await expect(streamRows(executor, 'SELECT id FROM app.events')).rejects.toThrow('Code: 241.')
+      await expect(executor.explainSyntax?.('SELECT 1')).rejects.toThrow('Code: 241.')
     })
   })
 })

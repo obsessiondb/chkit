@@ -288,15 +288,15 @@ async function normalizeStoredQueryPairs(
       normalized.set(canonical, value)
       if (!hasWithClause(value) || explained.has(value)) continue
       try {
-        const statement = `EXPLAIN SYNTAX oneline=1 ${value}`
-        const rows = await executor.query<{ explain: string }>(statement)
-        let text = rows.map((row) => row.explain).join('\n').trim()
-        // Only ambiguous JSON needs a subquery, which requires CREATE TEMPORARY TABLE.
-        if (text.includes('\uFFFD')) {
-          const raw = await executor.query<{ sql: StoredSQL }>(`SELECT ${storedSQL('explain')} AS sql FROM (${statement})`)
-          text = raw.map((row) => decodeSQL(row.sql, 'EXPLAIN SYNTAX')).join('\n').trim()
+        if (executor.explainSyntax) {
+          const text = await executor.explainSyntax(value)
+          if (text) explained.set(value, text)
+          continue
         }
-        if (text) explained.set(value, text)
+        // A custom executor's JSON cannot distinguish replacement characters from invalid bytes.
+        const rows = await executor.query<{ explain: string }>(`EXPLAIN SYNTAX oneline=1 ${value}`)
+        const text = rows.map((row) => row.explain).join('\n').trim()
+        if (text && !text.includes('\uFFFD')) explained.set(value, text)
       } catch {
         // The valid scalar expansion remains usable when analysis is unavailable.
       }

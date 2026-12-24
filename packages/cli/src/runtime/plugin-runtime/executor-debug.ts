@@ -31,6 +31,7 @@ export function wrapExecutorWithDebug(
   executor: ClickHouseExecutor,
 ): ClickHouseExecutor {
   if (!isDebugEnabled()) return executor
+  const explainSyntax = executor.explainSyntax?.bind(executor)
   const queryJson = executor.queryJson?.bind(executor)
 
   const systemTableSource = executor.systemTableSource?.bind(executor)
@@ -69,6 +70,9 @@ export function wrapExecutorWithDebug(
       debug('clickhouse', `query: ${truncate(sql)}`)
       return trace('query', (rows) => `${rows.length} rows`, () => executor.query<T>(sql, settings))
     },
+    ...(explainSyntax ? {
+      explainSyntax: (query: string) => trace('EXPLAIN SYNTAX', null, () => explainSyntax(query)),
+    } : {}),
     ...(queryJson
       ? {
           queryJson<T extends Record<string, unknown>>(sql: string, settings?: ClickHouseSettings) {

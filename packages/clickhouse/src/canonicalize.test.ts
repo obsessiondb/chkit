@@ -272,7 +272,7 @@ describe('canonicalizeSqlFragments', () => {
   })
 })
 
-test('unavailable storage analysis retains both formatted sides of a mismatch', async () => {
+test.each(['unavailable', 'ambiguous'])('%s storage analysis retains both formatted sides of a mismatch', async (kind) => {
   const expected = 'WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL SELECT x FROM c'
   const actual = 'WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL WITH c AS (SELECT 1 AS x) SELECT x FROM c'
   let attempts = 0
@@ -281,6 +281,7 @@ test('unavailable storage analysis retains both formatted sides of a mismatch', 
   executor.query = async <T>(sql: string): Promise<T[]> => {
     if (sql.startsWith('EXPLAIN SYNTAX')) {
       attempts += 1
+      if (kind === 'ambiguous') return [{ explain: "SELECT '�'" }] as unknown as T[]
       throw new Error('analysis unavailable')
     }
     return query<T>(sql)

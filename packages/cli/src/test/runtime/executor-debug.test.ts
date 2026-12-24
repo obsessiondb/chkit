@@ -27,6 +27,7 @@ const executor = {
     return record('commandGuarded', Promise.resolve())(sql, settings)
   },
   query: record('query', Promise.resolve([])),
+  explainSyntax: record('explainSyntax', Promise.resolve('SELECT 1')),
   queryJson: record('queryJson', Promise.resolve({ data: [], meta: [], rows: 0 })),
   insert: record('insert', Promise.resolve()),
   submit: record('submit', Promise.resolve('qid')),
@@ -41,6 +42,7 @@ const executor = {
 const wrapped = wrapExecutorWithDebug(executor)
 await wrapped.command('C', { s_command: 1 })
 await wrapped.query('Q', { s_query: 2 })
+await wrapped.explainSyntax('SELECT 1')
 await wrapped.queryJson('QJ', { s_query_json: 3 })
 await wrapped.insert({ table: 't', values: [{ a: 1 }], compressed: true })
 await wrapped.submit('S', 'id-1', { s_submit: 4 }, { s_submit_options: 6 })
@@ -78,6 +80,7 @@ describe('wrapExecutorWithDebug', () => {
       calls: [
         ['command', 'C', { s_command: 1 }],
         ['query', 'Q', { s_query: 2 }],
+        ['explainSyntax', 'SELECT 1'],
         ['queryJson', 'QJ', { s_query_json: 3 }],
         ['insert', { table: 't', values: [{ a: 1 }], compressed: true }],
         // The submit's options (its abort signal, #767) reach the executor too.

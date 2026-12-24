@@ -9,14 +9,15 @@ export class SQLDecodingError extends Error {}
 export function storedSQL(column:
   | 'create_table_query' | 'as_select' | 'primary_key' | 'sampling_key'
   | 'type' | 'default_expression' | 'compression_codec' | 'expr' | 'type_full'
-  | 'f' | 'explain'): string {
+  | 'f'): string {
   return `(isValidUTF8(${column}), if(isValidUTF8(${column}), ${column}, hex(${column})))`
 }
 
-export function decodeSQL([valid, text]: StoredSQL, source: string): string {
-  if (valid) return text
+export function decodeSQL(value: StoredSQL | Buffer, source: string): string {
+  if (Array.isArray(value) && value[0]) return value[1]
+  const bytes = Array.isArray(value) ? Buffer.from(value[1], 'hex') : value
+  if (isUtf8(bytes)) return bytes.toString()
   // One character per byte keeps the lexer's offsets in the original buffer.
-  const bytes = Buffer.from(text, 'hex')
   let sql = ''
   let start = 0
   for (const token of tokenizeSQL(bytes.toString('latin1'))) {
@@ -32,7 +33,7 @@ export function decodeSQL([valid, text]: StoredSQL, source: string): string {
         i += width - 1
         continue
       }
-      sql += `${bytes.toString('utf8', start, i)}\\x${text.slice(i * 2, i * 2 + 2)}`
+      sql += `${bytes.toString('utf8', start, i)}\\x${byte.toString(16).toUpperCase()}`
       start = i + 1
     }
   }
