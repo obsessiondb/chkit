@@ -41,9 +41,24 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 3. Computes a diff between old and new definitions using `planDiff()` from `@chkit/core`
 4. Produces an ordered list of SQL operations (see [Operation order](/cli/generate/#operation-order))
 
-Definitions are compared in canonical form. SQL fragments such as a view's `as` lose their comments and have each run of whitespace collapsed to one space, so editing a comment or re-indenting a query does not produce a migration. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
+In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries and TTLs. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
 
 If there are no differences, no migration file is created. Editing only a TypeScript table's [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) updates the snapshot without generating SQL.
+
+### Review TTL whitespace after upgrading
+
+Older TypeScript versions of chkit could store `'A B'` in a TTL when the schema said `'A  B'`. Changing that predicate can immediately expire different rows. When collapsing whitespace in the new TTL exactly reproduces the snapshot, `generate` and `snapshot rebuild` stop before writing files. Run `chkit generate --dryrun --json` to see both rules in the `ambiguous_ttl_whitespace` issue.
+
+Compare the rules with `SHOW CREATE TABLE` on each target. To keep the deployed rule, use its original one-space value in the schema. To adopt the two-space value, [interpolate it](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) or use explicit ClickHouse escapes.
+
+```ts
+import { sql } from '@chkit/core'
+
+const label = 'A  B'
+const ttl = sql`ts + INTERVAL 1 DAY DELETE WHERE label = ${label}`.sql
+```
+
+Run `chkit generate` and review the new `MODIFY TTL` before applying it. The example emits `'A\x20\x20B'`. Leave applied SQL files intact.
 
 ### Operation order
 

@@ -1724,6 +1724,13 @@ describe('@chkit/cli drift: view and materialized view queries (#382)', () => {
     expect(compareViewShape(dailyRevenue, live, 'app', canonicalizer)).toEqual([])
   })
 
+  test('quoted whitespace survives query collection and comparison', () => {
+    const expected = { ...dailyRevenue, as: 'SELECT  $$A  B$$ AS s' }
+    const live = { query: 'SELECT $$A B$$ AS s' }
+    expect(collectViewSqlQueries(expected, live)).toEqual(['SELECT $$A  B$$ AS s', live.query])
+    expect(compareViewShape(expected, live, 'app', canonicalizer)).toMatchObject([{ code: 'query_mismatch' }])
+  })
+
   test('a qualifier for another database is kept, so a changed source database drifts', () => {
     const live = { query: 'SELECT day, sum(amount) AS revenue FROM other.orders GROUP BY day' }
     expect(compareViewShape(dailyRevenue, live, 'app', canonicalizer)).toEqual([
@@ -2010,6 +2017,9 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['ts + INTERVAL 1 DAY DELETE', 'ts + INTERVAL 2 DAY'],
       ['ts DELETE WHERE enabled', 'ts'],
       ["ts WHERE tag = 'DELETE  WHERE'", "ts WHERE tag = 'DELETE WHERE'"],
+      ['ts WHERE tag = $$A  B$$', 'ts WHERE tag = $$A B$$'],
+      ['ts WHERE tag = $q$A\tB$q$', 'ts WHERE tag = $q$A B$q$'],
+      ['ts WHERE tag = ‘A  B’', 'ts WHERE tag = ‘A B’'],
       ['ts WHERE flag = DELETE', 'ts WHERE flag ='],
       ['`ts DELETE`', '`ts`'],
       ['f(ts DELETE)', 'f(ts)'],

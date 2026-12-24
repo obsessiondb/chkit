@@ -52,7 +52,7 @@ import { samplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
-import { assertSnapshotSettingKeys, assertValidDefinitions } from './validate.js'
+import { assertSnapshotSettingKeys, assertValidDefinitions, validateTTLChanges } from './validate.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
 import { dottedNames } from './column-reads.js'
@@ -802,7 +802,10 @@ export function planDiff(
     next: newCanonical,
   })
 
+  // The CLI validates the selected tables after applying --table and renames.
   if (!options.deferInitialLoadValidation) {
+    const ttlIssues = validateTTLChanges(oldCanonical, newCanonical)
+    if (ttlIssues.length) throw new ChxValidationError(ttlIssues)
     assertInitialLoadsSafe(ordered, oldCanonical, newCanonical, options.cluster)
   }
   const riskSummary: Record<RiskLevel, number> = { safe: 0, caution: 0, danger: 0 }

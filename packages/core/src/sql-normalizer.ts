@@ -32,10 +32,7 @@ export function isSyntheticEphemeralDefault(expression: string): boolean {
 }
 
 /**
- * Canonical one-line form of a SQL fragment: a view or materialized view `as`,
- * `partitionBy`, `ttl`, a skip index expression, a projection, a dictionary
- * `source`/`layout`/`lifetime`, or the same clauses read back from ClickHouse.
- *
+ * Legacy one-line form for fragments such as partitionBy and skip indexes.
  * Comments are dropped and every run of whitespace becomes one space, inside
  * string literals too. When reading stored SQL, escape the whitespace in
  * quotes before it can collapse. Comments must go before the newlines do: a `--`, `//`,
@@ -54,6 +51,17 @@ export function isSyntheticEphemeralDefault(expression: string): boolean {
 export function normalizeSQLFragment(value: string, options: { escapeQuotedWhitespace: true }): string
 export function normalizeSQLFragment(value: string): string
 export function normalizeSQLFragment(value: string, options?: { escapeQuotedWhitespace: true }): string {
+  return normalizeTokens(value, (text) => options?.escapeQuotedWhitespace && isQuoteChar(text[0])
+    ? escapeWhitespace(text)
+    : text.replace(/\s+/g, ' ')).trim()
+}
+
+/** Normalize separators in TTLs and stored queries without rewriting any token. */
+export function normalizeStoredSQL(value: string): string {
+  return normalizeTokens(value, (text) => text)
+}
+
+function normalizeTokens(value: string, render: (text: string) => string): string {
   let out = ''
   let separator = ''
   let afterBareHash = false
@@ -66,14 +74,11 @@ export function normalizeSQLFragment(value: string, options?: { escapeQuotedWhit
       continue
     }
     if (out !== '') out += separator
-    out += options?.escapeQuotedWhitespace && isQuoteChar(token.text[0])
-      ? escapeWhitespace(token.text)
-      : token.text.replace(/\s+/g, ' ')
+    out += render(token.text)
     separator = ''
     afterBareHash = token.kind === 'punctuation' && token.text === '#'
   }
-  // An unterminated string or block comment at the end can still end in a space.
-  return out.trim()
+  return out
 }
 
 /**

@@ -12,9 +12,9 @@ import {
   type SchemaDefinition,
   type TableDefinition,
 } from './model.js'
-import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL } from './sql.js'
+import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL, withPlainQuotes } from './sql.js'
 import { splitTopLevelComma } from './key-clause.js'
-import { identifierName, isTrivia, sqlTokens, type SQLToken, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import {
   DEFAULT_INDEX_GRANULARITY,
   declaredReadonlySettings,
@@ -1190,24 +1190,6 @@ function canonicalTable(def: TableDefinition, indexGranularity: number): TableDe
     isNestedType(column.type) ? { ...column, type: withPlainQuotes(column.type) } : column
   )
   return { ...canonical, columns }
-}
-
-/**
- * A type with its “names” in backticks and its ‘strings’ in single quotes, the
- * quotes all of chkit's SQL readers and the migration splitter know.
- */
-function withPlainQuotes(type: string): string {
-  let out = ''
-  for (const token of sqlTokens(type)) {
-    const quote = token.terminated ? token.text[0] : undefined
-    let text = token.text
-    if (quote === '“') text = quoteColumn(identifierName(token) ?? '')
-    else if (quote === '‘') text = stringLiteral(stringLiteralValue(token) ?? '')
-    // A space keeps two quoted names apart: `x``UInt8` would read as one.
-    if (out.endsWith('`') && text.startsWith('`')) out += ' '
-    out += text
-  }
-  return out
 }
 
 function withoutRename(def: TableDefinition): TableDefinition {

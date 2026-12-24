@@ -23,7 +23,7 @@ import { stripWrappingParens } from './sql-scan.js'
 import { engineName, supportsSortOrder } from './engine.js'
 import { isKafkaEngine } from './kafka.js'
 import { type SQLToken, identifierName, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
-import { normalizeSQLFragment } from './sql-normalizer.js'
+import { normalizeSQLFragment, normalizeStoredSQL } from './sql-normalizer.js'
 import { textSQLTokens } from './text-index-sql.js'
 import type {
   ColumnDefaultKind,
@@ -784,6 +784,24 @@ function validDatabaseEngine(engine: string): boolean {
     if (token.text === ')') depth--
   }
   return depth === 0
+}
+
+/** A snapshot with collapsed whitespace cannot tell us which rows should expire. */
+export function validateTTLChanges(previous: SchemaDefinition[], next: SchemaDefinition[]): ValidationIssue[] {
+  const before = new Map(previous.filter(def => def.kind === 'table').map(def => [definitionKey(def), def.ttl]))
+  const issues: ValidationIssue[] = []
+  for (const def of next) {
+    if (def.kind !== 'table' || !def.ttl) continue
+    const previousTTL = before.get(definitionKey(def))
+    if (!previousTTL || previousTTL === def.ttl) continue
+    // Plugin hooks can leave either side noncanonical.
+    const old = normalizeStoredSQL(previousTTL)
+    const ttl = normalizeStoredSQL(def.ttl)
+    if (ttl === old || normalizeSQLFragment(ttl) !== old) continue
+    pushValidationIssue(issues, def, 'ambiguous_ttl_whitespace',
+      `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the TTL from ${JSON.stringify(old)} to ${JSON.stringify(ttl)} may expire different rows. Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.`)
+  }
+  return issues
 }
 
 export function validateDefinitions(definitions: SchemaDefinition[]): ValidationIssue[] {

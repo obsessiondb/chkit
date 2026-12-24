@@ -9,6 +9,7 @@ import {
   configuredIndexGranularity,
   createSnapshot,
   validateDefinitions,
+  validateTTLChanges,
   type ParsedFlags,
   type ResolvedChxConfig,
   type SchemaDefinition,
@@ -74,7 +75,7 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
   })
 
   // Same validation and error contract as `chkit generate` (planDiff validates the new definitions).
-  const issues = validateDefinitions(definitions)
+  const issues = [...validateDefinitions(definitions), ...validateTTLChanges(previousDefinitions, definitions)]
   if (issues.length > 0) {
     if (input.jsonMode) {
       emitJson('snapshot', { error: 'validation_failed', issues })
