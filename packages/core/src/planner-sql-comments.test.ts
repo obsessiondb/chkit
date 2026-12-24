@@ -5,7 +5,7 @@ import { dictionary, materializedView, table, view } from './model.js'
 import type { MigrationPlan, TableDefinition } from './model.js'
 import { planDiff } from './planner.js'
 import { extractExecutableStatements } from './sql-splitter.js'
-import { validateDefinitions } from './validate.js'
+import { validateDefinitions, validateQuotedWhitespaceChanges } from './validate.js'
 
 // The view SQL from issue #232: a `--` comment with an apostrophe between CTEs.
 const ISSUE_AS = [
@@ -98,6 +98,96 @@ describe('stored SQL literal whitespace', () => {
     for (const text of ["'a  b", "‘a  b", '/* a  b', "'\\xZZ  b'", "'a  b  ", '#\n, 2']) {
       expect(canonicalizeDefinitions([appView('v', `SELECT ${text}`)])[0]).toMatchObject({ as: `SELECT ${text}` })
     }
+  })
+
+  test.each(["'A  B'", "'A\tB'", "'A\nB'", '$$A  B$$', '$q$A\tB$q$', '‘a;--  b’', "'A\\x20\\x20B'"])(
+    'preserves %s in checks, indexes, projections and dictionary sources',
+    (literal) => {
+      const definitions = (value: string) => [
+        events({
+          constraints: [{ name: 'c', check: `name  != /* note */ ${value}` }],
+          indexes: [{ name: 'i', type: 'minmax', expression: `name = ${value}`, granularity: 1 }],
+          projections: [
+            { name: 'p', query: `SELECT id, name = ${value} AS matched ORDER BY id` },
+            { name: 'pi', index: `(id, name = ${value})`, type: 'basic' },
+          ],
+        }),
+        dictionary({
+          database: 'app', name: 'names', attributes: [{ name: 'id', type: 'UInt64' }],
+          primaryKey: ['id'], source: `CLICKHOUSE(QUERY ${value})`, layout: 'HASHED()', lifetime: '0',
+        }),
+      ]
+      const current = definitions(literal)
+      const rendered = literal.startsWith('‘') ? "'a;--  b'" : literal
+      expect(planDiff(canonicalizeDefinitions(current), current).operations).toEqual([])
+      for (const previous of [[], definitions("'old'")]) {
+        const plan = planDiff(previous, current)
+        const statements = extractExecutableStatements(renderMigrationBody(plan))
+        expect(statements).toEqual(plan.operations.map(op => op.sql))
+        const sql = statements.join('\n')
+        expect(sql).toContain(`CHECK name != ${rendered}`)
+        expect(sql).toContain(`(name = ${rendered}) TYPE minmax`)
+        expect(sql).toContain(`SELECT id, name = ${rendered} AS matched`)
+        expect(sql).toContain(`INDEX (id, name = ${rendered}) TYPE basic`)
+        expect(sql).toContain(`SOURCE(CLICKHOUSE(QUERY ${rendered}))`)
+      }
+    }
+  )
+
+  test('only an existing constraint with the same name needs whitespace review', () => {
+    const before = events({ constraints: [{ name: 'c', assume: "name != 'A B'" }] })
+    const next = (assume: string, name = 'c') => events({ constraints: [{ name, assume }] })
+    const updated = next("lower(name) != 'A  B'")
+    expect(validateQuotedWhitespaceChanges([before], [updated])).toMatchObject([{ code: 'ambiguous_constraint_whitespace' }])
+    expect(() => planDiff([before], [updated])).toThrow()
+    for (const current of [next("name != 'C  D'"), next("name != 'A\\x20\\x20B'"), next("name != 'A  B'", 'new')]) {
+      expect(operationTypes(planDiff([before], [current]))).toContain('alter_table_add_constraint')
+    }
+  })
+
+  test('equivalent escapes keep genuine operations and their risk levels', () => {
+    const rows = (value: string, extra: Partial<TableDefinition> = {}) => events({
+      constraints: [{ name: 'ck', check: `name != ${value}` }],
+      indexes: [{ name: 'i', type: 'minmax', expression: `name = ${value}`, granularity: 1 }],
+      projections: [{ name: 'p', query: `SELECT id, name = ${value} AS matched ORDER BY id` }],
+      ...extra,
+    })
+    const file = (path: string, lifetime = '0') => dictionary({
+      database: 'app', name: 'names', attributes: [{ name: 'id', type: 'UInt64' }],
+      primaryKey: ['id'], source: `FILE(PATH '${path}.csv' FORMAT 'CSV')`, layout: 'HASHED()', lifetime,
+    })
+    const old = [rows("'A\\x20\\x20B'"), file('A\\x20\\x20B')]
+    const raw = [rows("'A  B'"), file('A  B')]
+    const create = planDiff([], raw)
+    expect(operationTypes(create)).toEqual(['create_database', 'create_table', 'create_dictionary'])
+    expect(create.operations.every(op => op.risk === 'safe')).toBe(true)
+    expect(sqlOf(create, 'create_dictionary')).toContain("FILE(PATH 'A  B.csv' FORMAT 'CSV')")
+    expect(planDiff(old, raw).operations).toEqual([])
+    const changed = planDiff(old, [rows("'A B'"), file('A B')])
+    expect(changed.operations).toHaveLength(7)
+    expect(changed.operations.every(op => op.risk === 'caution')).toBe(true)
+    const assume = rows("'A  B'", { constraints: [{ name: 'ck', assume: "name != 'A  B'" }] })
+    const adjacent = planDiff(old, [assume, file('A  B', '60')])
+    expect(operationTypes(adjacent)).toEqual(['alter_table_drop_constraint', 'alter_table_add_constraint', 'create_dictionary'])
+    expect(adjacent.operations.every(op => op.risk === 'caution')).toBe(true)
+    expect(sqlOf(adjacent, 'alter_table_add_constraint')).toContain('ASSUME')
+    expect(sqlOf(adjacent, 'create_dictionary')).toContain('LIFETIME(60)')
+    expect(operationTypes(planDiff([file('A B')], [file('A\\x20\\x20B')]))).toEqual(['create_dictionary'])
+    expect(() => planDiff([file('A B')], [file('A  B', '60')])).toThrow()
+    const preview = (value: string) => rows(value, { constraints: [] })
+    expect(operationTypes(planDiff([preview("'A B'")], [preview("'A  B'")])).sort()).toEqual([
+      'alter_table_add_index', 'alter_table_add_projection', 'alter_table_drop_index', 'alter_table_drop_projection',
+    ])
+  })
+
+  test('different token contexts compare conservatively', () => {
+    const select = (expression: string) => events({ projections: [{ name: 'p', query: `SELECT ${expression} AS s` }] })
+    for (const expression of ["name != 'a  b'", "name ! = 'a  b'", "name = x'61'", "name = 'a' '  b'"]) {
+      expect(operationTypes(planDiff([select("name = 'a\\x20\\x20b'")], [select(expression)])))
+        .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
+    }
+    expect(operationTypes(planDiff([select("`n\\x61me` = 'a\\x20\\x20b'")], [select("`name` = 'a  b'")])))
+      .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
   })
 })
 

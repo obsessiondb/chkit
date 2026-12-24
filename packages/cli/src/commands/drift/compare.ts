@@ -383,7 +383,7 @@ function renderIndexTypeFingerprint(index: SkipIndexDefinition): string {
     case 'vector_similarity':
       return renderVectorIndexType(index)
     case 'raw':
-      return normalizeSQLFragment(index.rawType)
+      return normalizeStoredSQL(index.rawType)
     case 'minmax':
       return 'minmax'
     case 'set':
@@ -405,7 +405,7 @@ function renderIndexTypeFingerprint(index: SkipIndexDefinition): string {
 // the shared lexer so `(a) + (b)` and the parentheses inside a string, quoted
 // name or heredoc (`$$)$$`) stay intact.
 function indexExpressionBase(index: SkipIndexDefinition): string {
-  let expression = normalizeSQLFragment(index.expression)
+  let expression = normalizeStoredSQL(index.expression)
   for (;;) {
     const tokens = tokenizeSQL(expression).filter((token) => !isTrivia(token))
     const first = tokens[0]
@@ -450,7 +450,7 @@ function normalizeIndexShape(index: SkipIndexDefinition, canonicalizer?: SqlCano
 // `(s IN ('a', 'b')) AND (((id + 1) * 2) > 0)`, so both sides go through the
 // canonicalizer.
 function normalizeConstraintShape(constraint: TableConstraintDefinition, canonicalizer?: SqlCanonicalizer): string {
-  const expression = canonicalizeExpression(normalizeSQLFragment(constraintExpression(constraint)), canonicalizer)
+  const expression = canonicalizeExpression(normalizeStoredSQL(constraintExpression(constraint)), canonicalizer)
   return `${constraintKind(constraint)} ${expression}`
 }
 
@@ -465,7 +465,7 @@ function normalizeProjectionShape(
       `type=${projection.type.trim()}`,
     ].join('|')
   }
-  const base = normalizeSQLFragment(projection.query)
+  const base = normalizeStoredSQL(projection.query)
   return `query=${canonicalizer?.query(base) ?? base}`
 }
 
@@ -664,7 +664,7 @@ export function collectTableSqlFragments(
     if (index.type !== 'text') expressions.push(renderIndexTypeFingerprint(index))
   }
   for (const constraint of [...(expected.constraints ?? []), ...(actual.constraints ?? [])]) {
-    expressions.push(normalizeSQLFragment(constraintExpression(constraint)))
+    expressions.push(normalizeStoredSQL(constraintExpression(constraint)))
   }
   for (const ttl of [expected.ttl, actual.ttl]) {
     if (ttl) expressions.push(ttlExpression(ttl))
@@ -674,7 +674,7 @@ export function collectTableSqlFragments(
   }
   for (const projection of [...(expected.projections ?? []), ...actual.projections]) {
     if (isIndexProjection(projection)) expressions.push(normalizeProjectionIndex(projection.index))
-    else queries.push(normalizeSQLFragment(projection.query))
+    else queries.push(normalizeStoredSQL(projection.query))
   }
 
   return { expressions, queries }

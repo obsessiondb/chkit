@@ -1,6 +1,6 @@
 import { quoteIdentifier } from './identifier.js'
 import type { TableConstraintDefinition } from './model-types.js'
-import { normalizeSQLFragment } from './sql-normalizer.js'
+import { normalizeStoredSQL } from './sql-normalizer.js'
 
 export type ConstraintKind = 'CHECK' | 'ASSUME'
 
@@ -18,7 +18,7 @@ export function constraintExpression(constraint: TableConstraintDefinition): str
 }
 
 export function canonicalizeConstraint(constraint: TableConstraintDefinition): TableConstraintDefinition {
-  const expression = normalizeSQLFragment(constraintExpression(constraint))
+  const expression = normalizeStoredSQL(constraintExpression(constraint))
   return constraintKind(constraint) === 'CHECK'
     ? { name: constraint.name, check: expression }
     : { name: constraint.name, assume: expression }
@@ -31,6 +31,6 @@ export function constraintProblem(constraint: TableConstraintDefinition): string
   if (check !== undefined && assume !== undefined) return 'sets both "check" and "assume"; use one'
   const expression = check ?? assume
   if (expression === undefined) return 'needs a "check" or "assume" expression'
-  if (normalizeSQLFragment(expression) === '') return 'has an empty expression'
+  if (normalizeStoredSQL(expression) === '') return 'has an empty expression'
   return undefined
 }

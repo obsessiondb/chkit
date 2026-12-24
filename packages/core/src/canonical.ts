@@ -19,7 +19,7 @@ import { canonicalizeProjection } from './projection.js'
 import { withDefaultIndexGranularity, withoutAutoMinmaxIndexes } from './table-settings.js'
 import { canonicalizeTextIndex } from './text-index.js'
 import { normalizeSamplingExpression } from './sampling-key.js'
-import { normalizeEngine, normalizeSQLFragment, normalizeStoredSQL } from './sql-normalizer.js'
+import { normalizeEngine, normalizeStoredSQL } from './sql-normalizer.js'
 import { canonicalizeVectorIndex } from './vector-index.js'
 import { compareCodePoints } from './order.js'
 
@@ -70,13 +70,10 @@ function canonicalizeColumn(column: ColumnDefinition): ColumnDefinition {
 function canonicalizeIndex(index: SkipIndexDefinition): SkipIndexDefinition {
   if (index.type === 'text') return canonicalizeTextIndex(index)
   if (index.type === 'vector_similarity') return canonicalizeVectorIndex(index)
-  if (index.type === 'raw') {
-    return { ...index, expression: normalizeSQLFragment(index.expression), rawType: normalizeSQLFragment(index.rawType) }
-  }
-  return {
-    ...index,
-    expression: normalizeSQLFragment(index.expression),
-  }
+  const expression = normalizeStoredSQL(index.expression)
+  return index.type === 'raw'
+    ? { ...index, expression, rawType: normalizeStoredSQL(index.rawType) }
+    : { ...index, expression }
 }
 
 function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): TableDefinition {
@@ -237,9 +234,9 @@ function canonicalizeDictionary(def: DictionaryDefinition): DictionaryDefinition
       def.primaryKey,
       new Set(def.attributes.map((attribute) => attribute.name.trim()))
     ),
-    source: normalizeSQLFragment(def.source),
-    layout: normalizeSQLFragment(def.layout),
-    lifetime: normalizeSQLFragment(def.lifetime),
+    source: normalizeStoredSQL(def.source),
+    layout: normalizeStoredSQL(def.layout),
+    lifetime: normalizeStoredSQL(def.lifetime),
     range: def.range
       ? { min: def.range.min.trim(), max: def.range.max.trim() }
       : undefined,
@@ -262,9 +259,12 @@ export function definitionKey(def: SchemaDefinition): string {
 }
 
 /** A completed rename can leave a stale renamedFrom, so the current name wins. */
-export function previousTable(tables: ReadonlyMap<string, TableDefinition>, def: TableDefinition): TableDefinition | undefined {
+export function previousDefinition<T extends SchemaDefinition>(
+  definitions: ReadonlyMap<string, T>,
+  def: TableDefinition | DictionaryDefinition
+): T | undefined {
   const from = def.renamedFrom
-  return tables.get(definitionKey(def)) ?? (from && tables.get(`table:${from.database ?? def.database}.${from.name}`))
+  return definitions.get(definitionKey(def)) ?? (from && definitions.get(`${def.kind}:${from.database ?? def.database}.${from.name}`))
 }
 
 export function canonicalizeDefinitions(

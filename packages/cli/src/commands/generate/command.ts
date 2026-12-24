@@ -214,11 +214,21 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   debug('generate', `previous snapshot: ${previousDefinitions.length} definitions, current: ${definitions.length} definitions`)
 
+  const selected = includeRenamedTables(resolvedScope.matchedTables, activeTableMappings)
+  const scopedDefinitions = resolvedScope.enabled
+    ? buildScopedSnapshotDefinitions({
+        previousDefinitions,
+        nextDefinitions: definitions,
+        matchedTables: selected,
+      })
+    : definitions
   let plan: ReturnType<typeof planDiff>
   try {
     plan = planDiff(remappedPreviousDefinitions, definitions, {
       indexGranularity, cluster: config.clickhouse?.cluster, deferInitialLoadValidation: true,
     })
+    const whitespaceIssues = validateQuotedWhitespaceChanges(remappedPreviousDefinitions, scopedDefinitions)
+    if (whitespaceIssues.length) throw new ChxValidationError(whitespaceIssues)
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
@@ -241,21 +251,11 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     plan
   )
 
-  const selected = includeRenamedTables(resolvedScope.matchedTables, activeTableMappings)
   if (resolvedScope.enabled) {
     plan = filterPlanByTableScope(plan, selected).plan
   }
 
-  const scopedDefinitions = resolvedScope.enabled
-    ? buildScopedSnapshotDefinitions({
-        previousDefinitions,
-        nextDefinitions: definitions,
-        matchedTables: selected,
-      })
-    : definitions
   try {
-    const whitespaceIssues = validateQuotedWhitespaceChanges(remappedPreviousDefinitions, scopedDefinitions)
-    if (whitespaceIssues.length) throw new ChxValidationError(whitespaceIssues)
     assertInitialLoadsSafe(plan.operations, remappedPreviousDefinitions, scopedDefinitions, config.clickhouse?.cluster)
   } catch (error) {
     return reportValidationError(error, jsonMode)

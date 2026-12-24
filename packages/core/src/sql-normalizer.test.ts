@@ -148,7 +148,7 @@ describe('normalizeSQLFragment', () => {
   })
 })
 
-test('unlexable expressions fall back to their normalizeSQLFragment text', () => {
+test('unlexable expressions retain quoted whitespace in the fallback', () => {
   for (const value of ["$$it's", 'concat(a', 'a; b', '/* open', "'\\xZZ'"]) {
     expect(sqlExpressionFingerprint(value)).toBe(JSON.stringify(value))
   }
@@ -156,6 +156,7 @@ test('unlexable expressions fall back to their normalizeSQLFragment text', () =>
   // The fallback drops comments, not only whitespace.
   expect(sqlExpressionFingerprint('concat(a -- note\n, b')).toBe(JSON.stringify('concat(a , b'))
   expect(sqlExpressionFingerprint('concat(a')).not.toBe(sqlExpressionFingerprint('concat(a)'))
+  expect(sqlExpressionFingerprint("s = 'A  B\\xZZ'")).not.toBe(sqlExpressionFingerprint("s = 'A B\\xZZ'"))
 })
 
 test('heredocs fingerprint like the literal ClickHouse 26.3 stores for them', () => {

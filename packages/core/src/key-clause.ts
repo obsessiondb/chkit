@@ -66,7 +66,7 @@ export function isPlainColumnReference(token: string): boolean {
 
 // Ignore spacing around punctuation but retain boundaries between words or
 // operator characters. The lexer reads != and ! = as the same two characters.
-function partitionTokens(sql: string): SQLToken[] {
+function comparisonTokens(sql: string): SQLToken[] {
   const operator = (t: SQLToken) => t.kind === 'punctuation' && !'()[]{},'.includes(t.text)
   return tokenizeSQL(sql).filter((token, i, tokens) => {
     if (token.kind !== 'whitespace') return true
@@ -83,9 +83,14 @@ function quotedFingerprint(token: SQLToken): string | undefined {
 }
 
 export function samePartitionBy(left = '', right = ''): boolean {
+  return sameStoredSQL(left, right, true)
+}
+
+/** Only partition keys also compare the bytes of differently spelled quoted names. */
+export function sameStoredSQL(left: string, right: string, compareIdentifiers = false): boolean {
   if (left === right) return true
-  const before = partitionTokens(left)
-  const after = partitionTokens(right)
+  const before = comparisonTokens(left)
+  const after = comparisonTokens(right)
   if (before.length !== after.length) return false
   const brackets: string[] = []
   let hasQuoted = false
@@ -93,7 +98,7 @@ export function samePartitionBy(left = '', right = ''): boolean {
     const other = after[i]
     if (!other || !token.terminated || !other.terminated || token.kind !== other.kind) return false
     const { kind, text } = token
-    if (kind === 'string' || kind === 'quoted_identifier') {
+    if (kind === 'string' || (compareIdentifiers && kind === 'quoted_identifier')) {
       hasQuoted = true
       // x'41' and b'01' are not ordinary strings. Reject other joined tokens too.
       for (const adjacent of [before[i - 1], before[i + 1]]) {

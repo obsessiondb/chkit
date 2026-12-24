@@ -47,7 +47,8 @@ import {
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { orderColumnStatements } from './column-order.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
-import { constraintKind } from './constraint.js'
+import { constraintExpression, constraintKind } from './constraint.js'
+import { isIndexProjection } from './projection.js'
 import { samplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
@@ -56,7 +57,7 @@ import { assertSnapshotSettingKeys, assertValidDefinitions, validateQuotedWhites
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
 import { dottedNames } from './column-reads.js'
-import { keyClauseFingerprint, samePartitionBy, splitTopLevelComma } from './key-clause.js'
+import { keyClauseFingerprint, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
 import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
 import { identifierName, tokenizeSQL } from './sql-lexer.js'
 import { engineName, isDistributedEngine } from './engine.js'
@@ -429,7 +430,7 @@ function diffDictionary(
   oldDef: DictionaryDefinition,
   newDef: DictionaryDefinition
 ): MigrationOperation[] {
-  const omitSource = dictionarySourceIsHidden(newDef.source)
+  const omitSource = dictionarySourceIsHidden(newDef.source) || sameStoredSQL(oldDef.source, newDef.source)
   const unchanged =
     shapeKey(dictionaryComparisonShape(oldDef, omitSource)) === shapeKey(dictionaryComparisonShape(newDef, omitSource))
   if (unchanged) return diffComment(oldDef, newDef)
@@ -595,7 +596,8 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.constraints ?? [],
     newDef.constraints ?? [],
     (constraint) => constraint.name,
-    (left, right) => shapeKey(left) === shapeKey(right)
+    (left, right) => constraintKind(left) === constraintKind(right)
+      && sameStoredSQL(constraintExpression(left), constraintExpression(right))
   )
   const addConstraint = (constraint: TableConstraintDefinition): MigrationOperation => ({
     type: 'alter_table_add_constraint',
@@ -618,7 +620,9 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.projections ?? [],
     newDef.projections ?? [],
     (projection) => projection.name,
-    (left, right) => shapeKey(left) === shapeKey(right)
+    (left, right) => isIndexProjection(left)
+      ? isIndexProjection(right) && left.type === right.type && sameStoredSQL(left.index, right.index)
+      : !isIndexProjection(right) && sameStoredSQL(left.query, right.query)
   )
   for (const projection of projectionDiff.added) {
     ops.push( {

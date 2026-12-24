@@ -64,6 +64,21 @@ Run `chkit generate` and review the new `MODIFY TTL` before applying it. The exa
 
 Check the preview for views too. If the snapshot lost whitespace in a view query, `generate` plans to drop and recreate the view. For a materialized view, pause writes to its source during the replacement or account for inserts that miss the target in that interval. Review which rows the corrected query will select.
 
+### Constraints and dictionary sources after upgrading
+
+In TypeScript, a space can change which rows a `CHECK` accepts, which condition ClickHouse trusts for an `ASSUME`, or which file a dictionary reads. If a newly quoted value would match an older snapshot value after collapsing whitespace, `generate` and `snapshot rebuild` stop before writing. The check applies to the same named constraint or dictionary `SOURCE`, even during a rename or a lifetime edit. The issues are `ambiguous_constraint_whitespace` and `ambiguous_dictionary_source_whitespace`. The latter omits the source because it can contain credentials.
+
+Compare the applied migration with the live definition. Keep the stored spelling in the schema to retain its behavior. To choose two spaces explicitly, use ClickHouse escapes or interpolate the value.
+
+```ts
+import { sql } from '@chkit/core'
+
+const check = sql`s != ${'A  B'}`.sql
+const source = sql`FILE(PATH ${'/var/lib/clickhouse/user_files/A  B.csv'} FORMAT 'CSV')`.sql
+```
+
+Review `chkit generate --dryrun` before generating a migration. Keep a dictionary rename and a source change in separate migrations. The preview also shows any skip indexes or projections that need to be dropped and added again. When only the spelling of a supported string escape changes and the surrounding tokens match, these definitions need no replacement.
+
 ### Partition literals after a pull
 
 TypeScript preserves whitespace inside quoted `partitionBy` values. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Unsupported expressions and escapes compare as written.

@@ -1227,7 +1227,7 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
 | `renamedFrom` | `{ database?: string; name: string }` | Previous identity for rename tracking |
 
 :::note
-`source`, `layout`, and `lifetime` are **raw strings**, not a typed sub-DSL — chkit passes them to ClickHouse inside `SOURCE(...)`, `LAYOUT(...)`, and `LIFETIME(...)` respectively, after removing comments and collapsing whitespace (see [SQL fragments](#sql-fragments)). There is no key/layout coupling validation or required-parameter checking (e.g. `size_in_cells` for `HASHED`); ClickHouse validates the DDL when it's applied.
+`source`, `layout`, and `lifetime` are **raw strings**. chkit passes them to ClickHouse inside `SOURCE(...)`, `LAYOUT(...)`, and `LIFETIME(...)` respectively, after removing comments and collapsing whitespace between tokens (see [SQL fragments](#sql-fragments)). ClickHouse validates the key, layout and required parameters when it applies the DDL.
 :::
 
 ### Dictionary attributes
@@ -1270,7 +1270,7 @@ ClickHouse has no `ALTER DICTIONARY` — every structural change to a dictionary
 
 ## SQL fragments
 
-Several fields hold ClickHouse SQL that chkit copies into the DDL it generates: `as` on views and materialized views, `partitionBy` and `ttl` on tables, skip index `expression`, projection `query` and `index`, and dictionary `source`, `layout`, and `lifetime`. These fields accept SQL that spans several lines and contains comments:
+chkit copies ClickHouse SQL from several fields into the DDL it generates. These include `as` on views and materialized views, `partitionBy` and `ttl` on tables, constraint `check` and `assume`, skip index `expression`, projection `query` and `index`, and dictionary `source`, `layout`, and `lifetime`. These fields accept SQL that spans several lines and contains comments.
 
 ```ts
 import { view } from '@chkit/core'
@@ -1291,7 +1291,7 @@ const meetingCompany = view({
 
 Before chkit compares a fragment, stores it in `snapshot.json`, or writes it into a migration, it removes the comments and collapses whitespace between tokens to one space. Comment syntax follows ClickHouse: `--`, `//`, `#!`, and `#` followed by a space start a comment that runs to the end of the line, and `/* */` comments can nest. Comment markers inside string literals (`'--'`) and quoted identifiers are text and stay in place. An unterminated block comment or string literal is left as written, so ClickHouse reports it when the migration runs.
 
-Editing the text of a comment does not produce a migration, and neither does adding or removing a comment that whitespace separates from the rest of the SQL. In TypeScript, [`partitionBy`](/cli/generate/#partition-literals-after-a-pull), `ttl` and the `as` query of a view or materialized view preserve whitespace inside string literals, heredocs and quoted identifiers. [Review existing TTLs after upgrading](/cli/generate/#review-ttl-whitespace-after-upgrading). Other fragments in this section still collapse whitespace inside literals.
+Editing a comment or adding one between tokens already separated by whitespace produces no migration. In TypeScript these fragments preserve whitespace inside string literals, heredocs and quoted identifiers. After upgrading, review [TTLs and views](/cli/generate/#review-ttl-whitespace-after-upgrading), [constraints and dictionary sources](/cli/generate/#constraints-and-dictionary-sources-after-upgrading) and [partition keys](/cli/generate/#partition-literals-after-a-pull).
 
 Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with a separate parser that keeps whitespace inside string literals and recognizes only `--` and non-nested `/* */` comments.
 

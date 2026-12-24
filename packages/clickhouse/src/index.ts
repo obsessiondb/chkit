@@ -8,7 +8,7 @@ import {
 	isMergeTreeEngine,
 	isSyntheticEphemeralDefault,
 	viewReplacementScope,
-	normalizeSQLFragment,
+	normalizeStoredSQL,
 	type ProjectionDefinition,
 	parseCodec,
 	type SkipIndexDefinition,
@@ -435,7 +435,7 @@ function parseIndexType(value: string): ParsedIndexShape {
 	const match = value.match(/^(\w+)\((.*)\)$/s)
 	const baseName = match?.[1] ?? value.trim()
 	const args = match?.[2]
-	const raw = { type: 'raw', rawType: normalizeSQLFragment(value) } as const
+	const raw = { type: 'raw', rawType: normalizeStoredSQL(value) } as const
 	const numbers = args === undefined ? [] : splitArgs(args)
 	const numeric = (count: number) => args !== undefined && numbers.length === count
 
@@ -501,7 +501,7 @@ export function normalizeIndexFromSystemRow(
 	row: SystemSkippingIndexRow,
 ): SkipIndexDefinition {
 	const parsed = parseIndexType(row.type)
-	const expression = parsed.type === 'text' ? normalizeTextIndexSQL(row.expr) : normalizeSQLFragment(row.expr, { escapeQuotedWhitespace: true })
+	const expression = parsed.type === 'text' ? normalizeTextIndexSQL(row.expr) : normalizeStoredSQL(row.expr)
 	return {
 		name: row.name,
 		// ObsessionDB keeps the parentheses chkit renders around the expression

@@ -1,8 +1,8 @@
-import { constraintProblem } from './constraint.js'
+import { constraintExpression, constraintKind, constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
 import { samplingKeyProblem } from './sampling-key.js'
-import { definitionKey, previousTable } from './canonical.js'
+import { definitionKey, previousDefinition } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
   LEGACY_EXPRESSION_PREFIX,
@@ -17,13 +17,13 @@ import {
   trimExpression,
 } from './column-default.js'
 import { describeInvalidIdentifier } from './identifier.js'
-import { isPlainColumnReference, normalizeKeyColumns, samePartitionBy, splitTopLevelComma } from './key-clause.js'
+import { isPlainColumnReference, normalizeKeyColumns, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
 import { isIndexProjection, normalizeProjectionIndex } from './projection.js'
 import { stripWrappingParens } from './sql-scan.js'
 import { engineName, supportsSortOrder } from './engine.js'
 import { isKafkaEngine } from './kafka.js'
 import { type SQLToken, identifierName, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
-import { normalizeSQLFragment } from './sql-normalizer.js'
+import { normalizeStoredSQL } from './sql-normalizer.js'
 import { textSQLTokens } from './text-index-sql.js'
 import type {
   ColumnDefaultKind,
@@ -356,7 +356,7 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
           `Vector similarity index "${index.name}": ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    if (index.type === 'raw' && (typeof index.rawType !== 'string' || normalizeSQLFragment(index.rawType) === '')) {
+    if (index.type === 'raw' && (typeof index.rawType !== 'string' || normalizeStoredSQL(index.rawType) === '')) {
       pushValidationIssue(issues, def, 'raw_index_invalid_type',
         `Table ${def.database}.${def.name} raw index "${index.name}" needs a non-empty rawType, e.g. "sparse_grams(3, 100, 512, 1, 3, 0)"`)
     }
@@ -512,17 +512,17 @@ function validateUnstoredColumnReferences(
   // Fragments are read without their comments, as canonicalization stores them
   // (#232), so raw definitions (toCreateSQL) and canonical ones (planDiff)
   // check the same fragment text.
-  check('partitionBy', splitTopLevelComma(stripWrappingParens(normalizeSQLFragment(def.partitionBy ?? ''))))
+  check('partitionBy', splitTopLevelComma(stripWrappingParens(normalizeStoredSQL(def.partitionBy ?? ''))))
   check('engine', engineArguments(def.engine))
   // ClickHouse indexes an ALIAS column by its expression, but not an EPHEMERAL one.
   for (const index of def.indexes ?? []) {
-    check(`index "${index.name}"`, [normalizeSQLFragment(index.expression)], ['EPHEMERAL'])
+    check(`index "${index.name}"`, [normalizeStoredSQL(index.expression)], ['EPHEMERAL'])
   }
 
   for (const projection of def.projections ?? []) {
     let tokens: string[]
     try {
-      tokens = textSQLTokens(normalizeSQLFragment(isIndexProjection(projection) ? projection.index : projection.query))
+      tokens = textSQLTokens(normalizeStoredSQL(isIndexProjection(projection) ? projection.index : projection.query))
     } catch {
       continue
     }
@@ -786,9 +786,9 @@ function validDatabaseEngine(engine: string): boolean {
   return depth === 0
 }
 
-// An interval or another rule can change in the same edit as the affected predicate.
+// Other parts of the clause can change in the same edit as the affected token.
 function hasAmbiguousQuotedWhitespace(previous: string, next: string): boolean {
-  if (previous === next) return false
+  if (previous === next || !/\s{2}|[^\S ]/.test(next)) return false
   const quoted = (sql: string) => tokenizeSQL(sql)
     .filter(token => token.kind === 'string' || token.kind === 'quoted_identifier')
     .map(token => token.text)
@@ -796,14 +796,35 @@ function hasAmbiguousQuotedWhitespace(previous: string, next: string): boolean {
   return quoted(next).some(text => !known.has(text) && known.has(text.replace(/\s+/g, ' ')))
 }
 
+const WHITESPACE_REMEDY = 'Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.'
+
 /** A snapshot with collapsed whitespace cannot tell us which bytes were intended. */
 export function validateQuotedWhitespaceChanges(previous: SchemaDefinition[], next: SchemaDefinition[]): ValidationIssue[] {
-  const before = new Map(previous.filter(def => def.kind === 'table').map(def => [definitionKey(def), def]))
+  const before = new Map(previous.map(def => [definitionKey(def), def]))
   const issues: ValidationIssue[] = []
   for (const def of next) {
-    if (def.kind !== 'table') continue
-    const prior = previousTable(before, def)
-    if (!prior) continue
+    if (def.kind === 'dictionary') {
+      const prior = previousDefinition(before, def)
+      if (prior?.kind === 'dictionary' && hasAmbiguousQuotedWhitespace(prior.source, def.source)
+        && !sameStoredSQL(prior.source, def.source)) {
+        // SOURCE can contain credentials, including inside a URL or query.
+        pushValidationIssue(issues, def, 'ambiguous_dictionary_source_whitespace',
+          `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace in dictionary SOURCE. ${WHITESPACE_REMEDY}`)
+      }
+      continue
+    }
+    if (def.kind !== 'table' || (!def.ttl && !def.partitionBy && !def.constraints?.length)) continue
+    const prior = previousDefinition(before, def)
+    if (prior?.kind !== 'table') continue
+    for (const constraint of def.constraints ?? []) {
+      const old = prior.constraints?.find(item => item.name === constraint.name)
+      if (!old) continue
+      const previousExpression = constraintExpression(old)
+      const expression = constraintExpression(constraint)
+      if (!hasAmbiguousQuotedWhitespace(previousExpression, expression) || sameStoredSQL(previousExpression, expression)) continue
+      pushValidationIssue(issues, def, 'ambiguous_constraint_whitespace',
+        `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace in ${constraintKind(constraint)} constraint "${constraint.name}". ${WHITESPACE_REMEDY}`)
+    }
     for (const field of ['ttl', 'partitionBy'] as const) {
       const old = prior[field]
       const value = def[field]
@@ -813,7 +834,7 @@ export function validateQuotedWhitespaceChanges(previous: SchemaDefinition[], ne
       const change = ttl ? 'TTL' : 'partition key'
       const risk = ttl ? 'expire different rows' : 'drop the table and its rows'
       pushValidationIssue(issues, def, ttl ? 'ambiguous_ttl_whitespace' : 'ambiguous_partition_whitespace',
-        `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the ${change} from ${JSON.stringify(old)} to ${JSON.stringify(value)} may ${risk}. Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.`)
+        `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the ${change} from ${JSON.stringify(old)} to ${JSON.stringify(value)} may ${risk}. ${WHITESPACE_REMEDY}`)
     }
   }
   return issues
