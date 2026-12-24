@@ -33,3 +33,10 @@ test('an unflagged subcolumn root can lose quotes, a tuple field cannot be the r
   readKey('partitionBy', "tupleElement(true, 'a')", 'true /* root */ .a')
   expect(ambiguousKeys).toEqual(['partitionBy'])
 })
+
+test('ORDER BY tuple() leaves an omitted primary key undefined', () => {
+  const { readKey, ambiguousKeys } = keyReader([{ name: 'true' }])
+  expect(readKey('orderBy', 'tuple()', '')).toBe('tuple()')
+  expect(readKey('primaryKey', undefined, '')).toBeUndefined()
+  expect(ambiguousKeys).toEqual([])
+})

@@ -50,7 +50,8 @@ export function keyReader(columns: KeyColumn[]) {
       }
       replacements.set(index, quoteIdentifier(name))
     }
-    let result = ddl ?? ''
+    if (ddl === undefined) return undefined
+    let result = ddl
     for (const [index, token] of [...target.entries()].reverse()) {
       const replacement = replacements.get(index)
       if (replacement) result = result.slice(0, token.start) + replacement + result.slice(token.end)
