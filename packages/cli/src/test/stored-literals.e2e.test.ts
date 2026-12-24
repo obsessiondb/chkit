@@ -29,7 +29,7 @@ test('TTL and view literals survive generation, migration and pull, including ad
     export const events = table({ ...base, name: 'events', ttl: "ts + INTERVAL 1 DAY DELETE WHERE label = 'A  B'" })
     export const legacy = table({ ...base, name: 'legacy', ttl: "ts + INTERVAL ${days} DAY DELETE WHERE label = " + ${literal} })
     export const rules = table({ ...base, name: 'rules',
-      ttl: "ts + toIntervalDay(1) WHERE label = 'A  B', ts + toIntervalDay(2) WHERE label = 'x'" })
+      ttl: "ts + INTERVAL 1 DAY DELETE WHERE label = 'A  B', ts + INTERVAL 2 DAY DELETE WHERE label = 'x'" })
     export const labels = view({ database: '${database}', name: 'labels',
       as: "SELECT 'A  B' AS s, $$A  B$$ AS h, $tag$A\\tB$tag$ AS t, ‘a;--  b’ AS “two  words”" })
   `)

@@ -1529,7 +1529,7 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
       primaryKey: ['a'],
       orderBy: ['a', 'b'],
       partitionBy: 'toYYYYMM(ts)',
-      ttl: 'ts + toIntervalDay(30)',
+      ttl: "ts + INTERVAL 2 DAY DELETE WHERE a = '\\xFF'",
       indexes: [{ name: 'i', expression: 'cityHash64(a,b)', type: 'minmax', granularity: 1 }],
       projections: [
         { name: 'p_sel', query: 'SELECT a, count(*) GROUP BY a' },
@@ -1548,7 +1548,7 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
       settings: {},
       indexes: [{ name: 'i', expression: 'cityHash64(a, b)', type: 'minmax' as const, granularity: 1 }],
       partitionBy: 'toYYYYMM(ts)',
-      ttl: 'ts + toIntervalDay(30)',
+      ttl: "ts + toIntervalDay(2) WHERE a = '\\xFF'",
       projections: [
         { name: 'p_sel', query: 'SELECT a, count() GROUP BY a' },
         { name: 'p_idx', index: '(b, (length(a) * 2) + 1)', type: 'basic' as const },
@@ -1563,7 +1563,15 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
     expect(expressions).toContain('b')
     expect(expressions).toContain('(b, length(a)*2+1)')
     expect(expressions).toContain('(b, (length(a) * 2) + 1)')
-    expect(queries).toEqual(['SELECT a, count(*) GROUP BY a', 'SELECT a, count() GROUP BY a'])
+    const source = "ALTER TABLE t MODIFY TTL ts + INTERVAL 2 DAY DELETE WHERE a = '\\xFF'"
+    const stored = "ALTER TABLE t MODIFY TTL ts + toIntervalDay(2) WHERE a = '\\xFF'"
+    expect(expressions).not.toContain(expected.ttl)
+    expect(queries).toEqual([
+      source, stored,
+      'SELECT a, count(*) GROUP BY a', 'SELECT a, count() GROUP BY a',
+    ])
+    const formatter = { ...canonicalizer, query: (sql: string) => sql === source ? stored : sql }
+    expect(compareTableShape(expected, actual, formatter)?.ttlMismatch ?? false).toBe(false)
   })
   test('key columns reach the canonicalizer still quoted', () => {
     // Like ClickHouse, an unquoted `user--a` parses as `user` plus a comment, so
@@ -2004,7 +2012,7 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
 })
 
 describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
-  test('only a single expiry action has an optional DELETE', () => {
+  test('without a formatter only a single expiry action has an optional DELETE', () => {
     const differs = (expected: string, actual: string) => compareTableShape(
       table({ database: 'app', name: 'events', columns: [], engine: 'MergeTree()', orderBy: [], ttl: expected }),
       { engine: 'MergeTree()', columns: [], settings: {}, indexes: [], projections: [], ttl: actual }
@@ -2029,7 +2037,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['f(ts DELETE)', 'f(ts)'],
       ["ts TO VOLUME 'DELETE'", 'ts'],
       ['ts GROUP BY id SET tag = DELETE', 'ts GROUP BY id SET tag ='],
-      // Multi-rule TTLs still need the stored spelling, even for an equivalent expiry.
+      // No local rule splitting, even for an equivalent expiry.
       ["ts TO DISK 'a', later DELETE", "ts TO DISK 'a', later"],
       ["ts TO DISK 'a', later", "later, ts TO DISK 'a'"],
     ] as const) expect(differs(left, right)).toBe(true)

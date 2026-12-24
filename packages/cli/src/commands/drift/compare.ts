@@ -610,8 +610,15 @@ function enginesMatch(expected: string | undefined, actual: string | undefined):
   return shared !== undefined && normalizeEngine(shared) === normalizeEngine(actual)
 }
 
-function ttlExpression(ttl: string | undefined): string {
-  const sql = normalizeStoredSQL(ttl ?? '')
+// Only the server knows whether a comma separates TTL rules, GROUP BY keys or
+// SET assignments. Format the whole clause as a statement, including a single
+// expiry, so binary string literals take the same path as stored queries.
+function ttlQuery(ttl: string): string {
+  return `ALTER TABLE t MODIFY TTL ${normalizeStoredSQL(ttl)}`
+}
+
+function ttlFallback(ttl: string | undefined): string {
+  const sql = normalizeStoredSQL(ttl ?? '', { escapeQuotedWhitespace: true })
   let depth = 0
   let where: SQLToken | undefined
   let last: SQLToken | undefined
@@ -631,18 +638,22 @@ function ttlExpression(ttl: string | undefined): string {
   return where ? `${expiry} ${sql.slice(where.start)}` : expiry
 }
 
-function normalizeTTL(ttl: string | undefined, canonicalizer?: SqlCanonicalizer): string {
-  const sql = ttlExpression(ttl)
-  return canonicalizer?.expression(sql) ?? normalizeStoredSQL(sql, { escapeQuotedWhitespace: true })
+function ttlMatches(expected: string | undefined, actual: string | undefined, canonicalizer?: SqlCanonicalizer): boolean {
+  if (expected === actual) return true
+  if (canonicalizer && expected && actual) {
+    const left = canonicalizer.query(ttlQuery(expected))
+    const right = canonicalizer.query(ttlQuery(actual))
+    if (left && right) return left === right
+  }
+  return ttlFallback(expected) === ttlFallback(actual)
 }
 
 /**
  * Every SQL fragment `compareTableShape` will look up in a `SqlCanonicalizer`,
  * at the exact granularity it looks them up (whole expressions for column
- * defaults and index/ttl, per-element for key/partition clauses, whole query
- * for SELECT projections).
- * The drift command collects these across all compared tables, formats them in
- * one round-trip, and hands back a map-backed canonicalizer.
+ * defaults and indexes, per-element for key/partition clauses, whole query
+ * for SELECT projections and TTLs). The drift command batches them across
+ * tables and hands back a map-backed canonicalizer.
  */
 export function collectTableSqlFragments(
   expected: TableDefinition,
@@ -665,7 +676,7 @@ export function collectTableSqlFragments(
     expressions.push(normalizeSQLFragment(constraintExpression(constraint)))
   }
   for (const ttl of [expected.ttl, actual.ttl]) {
-    if (ttl) expressions.push(ttlExpression(ttl))
+    if (ttl) queries.push(ttlQuery(ttl))
   }
   for (const clause of Object.values(tableClauses(expected, actual)).flat()) {
     if (clause) expressions.push(...clauseElements(normalizeSQLFragment(clause, { escapeQuotedWhitespace: true })))
@@ -715,9 +726,7 @@ export function compareTableShape(
   )
   const indexDiffs = diffNamedShapeMaps(expectedIndexes, actualIndexes)
 
-  const expectedTTL = normalizeTTL(expected.ttl, canonicalizer)
-  const actualTTL = normalizeTTL(actual.ttl, canonicalizer)
-  const ttlMismatch = expectedTTL !== actualTTL
+  const ttlMismatch = !ttlMatches(expected.ttl, actual.ttl, canonicalizer)
 
   const engineMismatch = !enginesMatch(expected.engine, actual.engine)
   const clauses = tableClauses(expected, actual)

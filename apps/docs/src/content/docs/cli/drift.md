@@ -80,9 +80,11 @@ By default ClickHouse stores `n Nested(x UInt32)` flattened, as `n.x Array(UInt3
 
 ClickHouse rewrites SQL expressions when it stores them — it spaces argument separators and operators, adds precedence parentheses, and rewrites `INTERVAL 5 YEAR` to `toIntervalYear(5)`. So a column default, skip index, `PARTITION BY`, `ORDER BY`, or `TTL` expression written as `cityHash64(a,b)` is stored as `cityHash64(a, b)`. To avoid reporting these as drift, `drift` normalizes expressions through ClickHouse's own formatter before comparing, so equivalent expressions match regardless of spelling. This includes the expression of a [full-text index](/schema/dsl-reference/#full-text-indexes), so `NOT a AND b` matches the stored `(NOT a) AND b`; its tokenizer and other parameters are compared one by one. When the connected server can't format an expression, chkit compares it as written, so a difference in spacing or parentheses can show up as drift.
 
-For a single table TTL expiry rule, the TypeScript CLI treats a final `DELETE` or a `DELETE` immediately before `WHERE` as optional. For example, `ts + INTERVAL 1 DAY DELETE WHERE active = 0` matches `ts + toIntervalDay(1) WHERE active = 0`. A different interval, predicate, action or rule order still reports `ttl_mismatch`.
+ClickHouse can omit `DELETE` at the end of a table TTL rule or immediately before `WHERE`. For example, the TypeScript CLI matches `ts + INTERVAL 1 DAY DELETE WHERE active = 0` with `ts + toIntervalDay(1) WHERE active = 0`.
 
-A TTL with multiple rules can still report `ttl_mismatch` for equivalent spellings. Use `SHOW CREATE TABLE` to check the stored rule order and syntax, for example `ts + toIntervalDay(1) TO VOLUME 'default', ts + toIntervalDay(2)`.
+In the TypeScript CLI, `drift` and `check` ask ClickHouse to format the whole TTL, including lists of rules. For example, `ts + INTERVAL 1 DAY TO VOLUME 'default', ts + INTERVAL 2 DAY DELETE` matches `ts + toIntervalDay(1) TO VOLUME 'default', ts + toIntervalDay(2)`. Changes to rule order, intervals, destinations, codecs, grouping or predicates still report `ttl_mismatch`.
+
+If formatting fails, or if you use chkit-py, equivalent rule lists can still report `ttl_mismatch`. Compare the spelling and order with `SHOW CREATE TABLE`.
 
 In TypeScript, TTL predicates preserve whitespace inside quoted literals and heredocs. If the snapshot predates this fix, [review the TTL before generating a migration](/cli/generate/#review-ttl-whitespace-after-upgrading).
 
