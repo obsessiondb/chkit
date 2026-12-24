@@ -325,6 +325,8 @@ function stripGeneratedAliases(query: string, explained: string): string {
   let result = ''
   let start = 0
   for (const [i, token] of tokens.entries()) {
+    // A scalar placeholder omits the subquery body. Compare the formatted input instead.
+    if (token.text === '__scalarSubqueryResult' && tokens[i + 1]?.text === '(') return query
     const close = tokens[i - 2]
     if (close?.text !== ')' || tokens[i - 1]?.text !== 'AS' || tokens[i + 1]?.text !== ')') continue
     if (!/^_subquery\d+$/.test(token.text) || names.has(token.text)) continue

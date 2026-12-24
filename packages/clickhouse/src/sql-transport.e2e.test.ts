@@ -187,3 +187,16 @@ test('EXPLAIN SYNTAX preserves bytes when ClickHouse repeats a CTE across UNION 
     await db.close()
   }
 }, 60_000)
+
+test('EXPLAIN placeholders cannot hide changes inside scalar subqueries', async () => {
+  const db = createLiveExecutor(getLiveEnv())
+  try {
+    const select = (fn: string) =>
+      `WITH c AS (SELECT number AS id FROM numbers(3)) SELECT id FROM c WHERE id > (SELECT ${fn}(number) FROM numbers(2))`
+    const pair = [select('max'), select('min')] as const
+    const result = await canonicalizeSqlFragments(db, pair, { wrap: false, storedQueryPairs: [pair] })
+    expect(new Set(result.values()).size).toBe(2)
+  } finally {
+    await db.close()
+  }
+}, 60_000)
