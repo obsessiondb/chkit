@@ -22,7 +22,7 @@ import {
 import { type ClickHouseSettings, ClickHouseLogLevel, createClient } from '@clickhouse/client'
 import { getLogger } from '@logtape/logtape'
 import { parseJsonResult } from './exact-json.js'
-import { decodeTableDDL } from './table-ddl.js'
+import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 import {
 	acquireSendSlot,
@@ -220,7 +220,7 @@ export interface ClickHouseExecutor {
 		params: ClickHouseInsertParams<T>,
 	): Promise<void>
 	listSchemaObjects(databases?: string[]): Promise<SchemaObjectRef[]>
-	listTableDetails(databases: string[]): Promise<IntrospectedTable[]>
+	listTableDetails(databases: string[], qualifiedNames?: ReadonlySet<string>): Promise<IntrospectedTable[]>
 
 	/** Submit a query asynchronously. ClickHouse accepts the query and processes it server-side.
 	 *  Returns immediately without waiting for completion.
@@ -360,7 +360,7 @@ export {
 	parseUniqueKeyFromCreateTableQuery,
 } from './create-table-parser.js'
 export { canonicalizeSqlFragments } from './canonicalize.js'
-export { listViewDetails, parseMaterializedViewTarget, type IntrospectedView } from './view-details.js'
+export { listNonTableRows, listViewDetails, parseMaterializedViewTarget, type IntrospectedView } from './view-details.js'
 export { listDatabaseEngines } from './database-details.js'
 export { listDictionaryDetails, type IntrospectedDictionary } from './dictionary-details.js'
 export {
@@ -1437,16 +1437,16 @@ WHERE is_temporary = 0${scope}
 			}
 			return out
 		},
-		async listTableDetails(databases: string[]): Promise<IntrospectedTable[]> {
+		async listTableDetails(databases: string[], qualifiedNames?: ReadonlySet<string>): Promise<IntrospectedTable[]> {
 			if (databases.length === 0) return []
 
 			const quotedDatabases = databases
 				.map((dbName) => `'${dbName.replace(/'/g, "''")}'`)
 				.join(', ')
-			const tables = await this.query<SystemTableRow & { ddl: string; valid_utf8: number }>(
-				`SELECT database, name, engine, primary_key, sampling_key, comment,
-       isValidUTF8(create_table_query) AS valid_utf8,
-       if(valid_utf8, create_table_query, hex(create_table_query)) AS ddl
+			const tables = await this.query<SystemTableRow & { ddl: StoredSQL; pk: StoredSQL; sample: StoredSQL }>(
+				`SELECT database, name, engine, comment,
+       ${storedSQL('primary_key')} AS pk, ${storedSQL('sampling_key')} AS sample,
+       ${storedSQL('create_table_query')} AS ddl
 FROM system.tables
 WHERE is_temporary = 0
   AND database IN (${quotedDatabases})`,
@@ -1462,12 +1462,17 @@ FROM system.data_skipping_indices
 WHERE database IN (${quotedDatabases})`,
 			)
 
-			return buildIntrospectedTables(tables.map((row) => ({
-				...row,
-				create_table_query: row.valid_utf8 || inferSchemaKindFromEngine(row.engine) !== 'table'
-					? row.ddl
-					: decodeTableDDL(row.ddl, `${row.database}.${row.name}`),
-			})), columns, indexes)
+			const details = tables.flatMap(({ ddl, pk, sample, ...row }) => {
+				const name = `${row.database}.${row.name}`
+				if (inferSchemaKindFromEngine(row.engine) !== 'table' || (qualifiedNames && !qualifiedNames.has(name))) return []
+				return [{
+					...row,
+					create_table_query: decodeSQL(ddl, `CREATE TABLE ${name}`),
+					primary_key: decodeSQL(pk, `primary key of ${name}`),
+					sampling_key: decodeSQL(sample, `sampling key of ${name}`),
+				}]
+			})
+			return buildIntrospectedTables(details, columns, indexes)
 		},
 	}
 }

@@ -115,12 +115,12 @@ export function wrapExecutorWithDebug(
         () => executor.listSchemaObjects(databases),
       )
     },
-    listTableDetails(databases: string[]) {
+    listTableDetails(databases, ...rest) {
       debug('clickhouse', `listTableDetails for databases: [${databases.join(', ')}]`)
       return trace(
         'listTableDetails',
         (tables) => `${tables.length} tables`,
-        () => executor.listTableDetails(databases),
+        () => executor.listTableDetails(databases, ...rest),
       )
     },
     async close(): Promise<void> {

@@ -1,6 +1,7 @@
 import { isTrivia, tokenizeSQL } from '@chkit/core'
 
 import type { ClickHouseExecutor } from './index.js'
+import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
 import { expandSQLUDFs, parseSQLUDF, type SQLUDF } from './sql-udf.js'
 import { foldWithAliases } from './with-alias.js'
 
@@ -156,8 +157,8 @@ export function normalizeFunctionNames(sql: string, registry: FunctionRegistry):
  * batched into a single query using `formatQuerySingleLineOrNull`, which yields
  * NULL for a fragment it can't parse rather than failing the whole batch — those
  * are simply left out of the map so the caller falls back to string comparison.
- * So is a result that is not valid UTF-8 (a literal such as '\xff'): the client
- * would decode its bytes to U+FFFD, and two different literals would match.
+ * Scalar expressions with invalid UTF-8 also fall back to string comparison.
+ * Views require a formatted query for comparison, so preserve their bytes.
  *
  * Returns a map from the input fragment to its ClickHouse-canonical form. A
  * fragment missing from the map (unparseable, or an empty input) has no entry.
@@ -218,14 +219,16 @@ async function formatFragments(
   const result = new Map<string, string>()
   for (const batch of batchFragments(unique)) {
     const arrayLiteral = batch.map(quoteLiteral).join(', ')
-    const rows = await executor.query<{ formatted: Array<string | null> }>(
-      `SELECT arrayMap(f -> if(isValidUTF8(f), f, NULL), arrayMap(fragment -> ${formatCall}, [${arrayLiteral}])) AS formatted`
+    const transport = prefix ? 'if(isValidUTF8(f), f, NULL)' : storedSQL('f')
+    const rows = await executor.query<{ formatted: Array<string | null | StoredSQL | [null, null]> }>(
+      `SELECT arrayMap(f -> ${transport}, arrayMap(fragment -> ${formatCall}, [${arrayLiteral}])) AS formatted`
     )
     const formatted = rows[0]?.formatted ?? []
     for (let i = 0; i < batch.length; i += 1) {
       const raw = batch[i]
-      const value = formatted[i]
-      if (raw === undefined || value == null) continue
+      const field = formatted[i]
+      if (raw === undefined || field == null || field[0] === null) continue
+      const value = typeof field === 'string' ? field : decodeSQL(field, 'formatted query')
       const canonical = prefix ? stripPrefix(value, prefix) : value.trim()
       if (canonical) result.set(raw, normalizeFunctionNames(canonical, registry))
     }

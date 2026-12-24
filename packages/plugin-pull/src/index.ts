@@ -5,6 +5,7 @@ import { z } from 'zod'
 import {
   assertServerIndexGranularity,
   listDatabaseEngines,
+  listNonTableRows,
   type ClickHouseExecutor,
   createClickHouseExecutor,
   type IntrospectedTable,
@@ -542,21 +543,6 @@ function summarizeSkippedObjects(
 function splitTopLevelCommaSeparated(input: string | undefined): string[] {
   if (!input) return []
   return splitTopLevelComma(input).map(stripWrappingParens)
-}
-
-async function listNonTableRows(
-  db: ReturnType<typeof createClickHouseExecutor>,
-  databases: string[]
-): Promise<SystemTableRow[]> {
-  if (databases.length === 0) return []
-  const quotedDatabases = databases.map((dbName) => `'${dbName.replace(/'/g, "''")}'`).join(', ')
-  return db.query<SystemTableRow>(
-    `SELECT database, name, engine, create_table_query, comment
-FROM system.tables
-WHERE is_temporary = 0
-  AND database IN (${quotedDatabases})
-  AND engine IN ('View', 'MaterializedView', 'Dictionary')`
-  )
 }
 
 export const __testUtils = {

@@ -200,11 +200,12 @@ export async function buildDriftPayload(
     }
   }
 
+  const managed = new Set(expectedObjects.map((def) => `${def.database}.${def.name}`))
   const expectedTables = expectedObjects.filter((def) => def.kind === 'table')
   const expectedTableMap = new Map(
     expectedTables.map((table) => [`${table.database}.${table.name}`, table])
   )
-  const actualTables = expectedTables.length ? await db.listTableDetails([...expectedDatabases]) : []
+  const actualTables = expectedTables.length ? await db.listTableDetails([...expectedDatabases], managed) : []
   const pairs = actualTables.flatMap((actual) => {
     const expected = expectedTableMap.get(`${actual.database}.${actual.name}`)
     return expected ? [{ expected, actual }] : []
@@ -217,7 +218,7 @@ export async function buildDriftPayload(
       )
       .map((def) => [`${def.kind}:${def.database}.${def.name}`, def])
   )
-  const actualViews = expectedViewMap.size > 0 ? await listViewDetails(db, [...expectedDatabases]) : []
+  const actualViews = expectedViewMap.size > 0 ? await listViewDetails(db, [...expectedDatabases], managed) : []
   const viewPairs = actualViews.flatMap((actual) => {
     const expected = expectedViewMap.get(`${actual.kind}:${actual.database}.${actual.name}`)
     return expected ? [{ expected, actual }] : []
