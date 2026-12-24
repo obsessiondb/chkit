@@ -788,11 +788,14 @@ function validDatabaseEngine(engine: string): boolean {
 
 /** A snapshot with collapsed whitespace cannot tell us which rows should expire. */
 export function validateTTLChanges(previous: SchemaDefinition[], next: SchemaDefinition[]): ValidationIssue[] {
-  const before = new Map(previous.filter(def => def.kind === 'table').map(def => [definitionKey(def), def.ttl]))
+  const before = new Map(previous.filter(def => def.kind === 'table').map(def => [definitionKey(def), def]))
   const issues: ValidationIssue[] = []
   for (const def of next) {
     if (def.kind !== 'table' || !def.ttl) continue
-    const previousTTL = before.get(definitionKey(def))
+    // Snapshot rebuild sees the original names. A completed rename can leave a stale hint.
+    const from = def.renamedFrom
+    const prior = before.get(definitionKey(def)) ?? (from && before.get(`table:${from.database ?? def.database}.${from.name}`))
+    const previousTTL = prior?.ttl
     if (!previousTTL || previousTTL === def.ttl) continue
     // Plugin hooks can leave either side noncanonical.
     const old = normalizeStoredSQL(previousTTL)
