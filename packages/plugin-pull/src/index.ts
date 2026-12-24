@@ -443,6 +443,9 @@ function innerStorageWarning(row: SystemTableRow): string[] {
 }
 
 function mapIntrospectedTableToDefinition(table: IntrospectedTable): TableDefinition {
+  if (table.ambiguousKeys?.length) {
+    throw new Error(`Cannot distinguish columns from literals in ${table.database}.${table.name} (${table.ambiguousKeys.join(', ')}).`)
+  }
   return {
     kind: 'table',
     database: table.database,

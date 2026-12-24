@@ -34,6 +34,31 @@ import {
   summarizeDriftReasons,
 } from '../commands/drift/compare.js'
 
+test('ambiguous keys warn without hiding other differences or exposing expressions', async () => {
+  const schema = ['a', 'b'].map(name => table({
+    name, database: 'app', engine: 'MergeTree',
+    columns: [{ name: 'id', type: 'UInt64' }, { name: 'true', type: 'UInt8' }],
+    orderBy: ['id'], partitionBy: "cityHash64('private', `true`, true)",
+  }))
+  const live = schema.map(({ database, name, engine, columns }) => ({
+    database, name, engine, columns, orderBy: 'id', settings: {}, indexes: [], projections: [],
+    partitionBy: "cityHash64('private', true, true)", ambiguousKeys: ['partitionBy'],
+  }))
+  const db = {
+    listSchemaObjects: async () => schema,
+    listTableDetails: async () => live,
+    query: async () => [],
+  } as unknown as ClickHouseExecutor
+  const drift = () => buildDriftPayload({}, '/tmp/meta', createSnapshot(schema), undefined, db)
+  const before = await drift()
+  expect(before.drifted).toBe(true)
+  expect(before.tableDrift).toEqual([])
+  expect(before.warning).toContain('app.a.partitionBy, app.b.partitionBy')
+  expect(before.warning).not.toContain('private')
+  for (const item of live) item.columns = [...item.columns, { name: 'more', type: 'UInt8' }]
+  expect((await drift()).tableDrift.map(item => item.extraColumns)).toEqual([['more'], ['more']])
+})
+
 test('one bounded warning names owners of unreadable SQL without revealing queries', async () => {
   const names = ['good', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth']
   const objects = names.map((name) => ({ database: 'app', name, kind: 'view' }))
@@ -1422,6 +1447,11 @@ describe('@chkit/cli drift comparer: a quoted key column holding a comma or spac
     expect(compareTableShape(schema, live)).toBeNull()
     const canonicalizer: SqlCanonicalizer = { expression: (fragment) => fragment, query: () => null }
     expect(compareTableShape(schema, live, canonicalizer)).toBeNull()
+  })
+
+  test('unique key comparisons retain the server’s bare name spelling', () => {
+    const schema = { ...expected(['id']), uniqueKey: ['true'] }
+    expect(compareTableShape(schema, { ...actual('id'), uniqueKey: '(true)' })).toBeNull()
   })
 
   test('a column named null drifts against the NULL literal but a qualified null is a name', () => {

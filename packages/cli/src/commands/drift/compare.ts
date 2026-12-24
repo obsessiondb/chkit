@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer'
 import {
+  type IntrospectedTable,
   parseAttributeListTextFromCreateDictionaryQuery,
   parseDictionaryPrimaryKeyFromCreateDictionaryQuery,
   parseDictionaryRangeFromCreateDictionaryQuery,
@@ -145,6 +146,7 @@ interface ActualDictionaryShape {
 }
 
 interface ActualTableShape {
+  ambiguousKeys?: IntrospectedTable['ambiguousKeys']
   columns: ColumnDefinition[]
   settings: Record<string, string>
   indexes: SkipIndexDefinition[]
@@ -492,16 +494,7 @@ function normalizeClause(
     : sql
   const tokens = fingerprint(canonical)
   // Tokens are joined by single spaces, and only a `)` token ends in ` )`.
-  const normalized = tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
-  // Formatting can drop quotes around names like `true`. Keep their position
-  // among literal words so swapping a column and a constant remains visible.
-  if (!/[`"“]/.test(sql)) return normalized
-  const names = tokenizeSQL(sql).filter(token => !isTrivia(token)).flatMap((token, i, all) => {
-    const name = identifierName(token)
-    if (!name || !LITERAL_NAMES.has(name.toLowerCase()) || all[i - 1]?.text === '.') return []
-    return [token.kind === 'quoted_identifier' ? name : null]
-  })
-  return names.some(Boolean) ? JSON.stringify([normalized, names]) : normalized
+  return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
 }
 
 /** The elements of a key/partition clause, canonicalized one by one so a
@@ -533,6 +526,18 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
     sampleBy: [expected.sampleBy && renderKeyClauseColumns([expected.sampleBy], columnNames), actual.sampleBy],
     partitionBy: [expected.partitionBy, actual.partitionBy],
   } satisfies Record<string, [string | undefined, string | undefined]>
+}
+
+function literalColumns(sql = ''): string {
+  // Formatting can drop quotes around names like `true`. Keep their position
+  // among literal words so swapping a column and a constant remains visible.
+  if (!/[`"“]/.test(sql)) return ''
+  const names = tokenizeSQL(sql).filter(token => !isTrivia(token)).flatMap((token, i, all) => {
+    const name = identifierName(token)
+    if (!name || !LITERAL_NAMES.has(name.toLowerCase()) || all[i - 1]?.text === '.') return []
+    return [token.kind === 'quoted_identifier' ? name : null]
+  })
+  return names.some(Boolean) ? JSON.stringify(names) : ''
 }
 
 // Keywords the server rewrites in engine arguments: `is null` reads back as
@@ -756,6 +761,20 @@ export function compareTableShape(
   const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
   const partitionByMismatch = expectedPartitionBy !== actualPartitionBy
 
+  // UNIQUE KEY has no membership metadata. For ambiguous keys retain the
+  // ordinary comparison and report the uncertainty separately.
+  const bindingChanged = (key: Exclude<keyof typeof clauses, 'uniqueKey'>) => {
+    const [left, right] = clauses[key]
+    return !actual.ambiguousKeys?.includes(key) && literalColumns(left) !== literalColumns(right)
+  }
+  const keys = {
+    primaryKeyMismatch: primaryKeyMismatch || bindingChanged('primaryKey'),
+    orderByMismatch: orderByMismatch || bindingChanged('orderBy'),
+    uniqueKeyMismatch,
+    sampleByMismatch: sampleByMismatch || bindingChanged('sampleBy'),
+    partitionByMismatch: partitionByMismatch || bindingChanged('partitionBy'),
+  }
+
   const expectedProjections = new Map(
     (expected.projections ?? []).map((projection) => [
       projection.name,
@@ -783,11 +802,11 @@ export function compareTableShape(
   if (indexDiffs.length > 0) reasonCodes.push('index_mismatch')
   if (ttlMismatch) reasonCodes.push('ttl_mismatch')
   if (engineMismatch) reasonCodes.push('engine_mismatch')
-  if (primaryKeyMismatch) reasonCodes.push('primary_key_mismatch')
-  if (orderByMismatch) reasonCodes.push('order_by_mismatch')
-  if (uniqueKeyMismatch) reasonCodes.push('unique_key_mismatch')
-  if (sampleByMismatch) reasonCodes.push('sample_by_mismatch')
-  if (partitionByMismatch) reasonCodes.push('partition_by_mismatch')
+  if (keys.primaryKeyMismatch) reasonCodes.push('primary_key_mismatch')
+  if (keys.orderByMismatch) reasonCodes.push('order_by_mismatch')
+  if (keys.uniqueKeyMismatch) reasonCodes.push('unique_key_mismatch')
+  if (keys.sampleByMismatch) reasonCodes.push('sample_by_mismatch')
+  if (keys.partitionByMismatch) reasonCodes.push('partition_by_mismatch')
   if (projectionDiffs.length > 0) reasonCodes.push('projection_mismatch')
   if (constraintDiffs.length > 0) reasonCodes.push('constraint_mismatch')
 
@@ -803,11 +822,7 @@ export function compareTableShape(
     indexDiffs,
     ttlMismatch,
     engineMismatch,
-    primaryKeyMismatch,
-    orderByMismatch,
-    uniqueKeyMismatch,
-    sampleByMismatch,
-    partitionByMismatch,
+    ...keys,
     projectionDiffs,
     constraintDiffs,
   }

@@ -211,10 +211,12 @@ export async function buildDriftPayload(
     expectedTables.map((table) => [`${table.database}.${table.name}`, table])
   )
   const actualTables = expectedTables.length ? await db.listTableDetails([...expectedDatabases], managed) : []
+  const ambiguous = new Set<string>()
   const pairs = actualTables.flatMap((actual) => {
     const object = `${actual.database}.${actual.name}`
     const expected = expectedTableMap.get(object)
     if (!expected) return []
+    for (const field of actual.ambiguousKeys ?? []) ambiguous.add(`${object}.${field}`)
     const fragments = collectTableSqlFragments(expected, actual)
     addFragments(expressions, object, fragments.expressions)
     addFragments(queries, object, fragments.queries)
@@ -282,13 +284,17 @@ export async function buildDriftPayload(
 
   debug('drift', `comparison: missing=${missing.length}, extra=${extra.length}, kindMismatches=${kindMismatches.length}, objectDrift=${objectDrift.length}, tableDrift=${tableDrift.length}, viewDrift=${objectShapeDrift.length}`)
 
-  if (unreadable.size) {
-    const names = [...unreadable].slice(0, 5).map((name) => name.length > 80 ? `${name.slice(0, 80)}…` : name)
-    const more = unreadable.size - names.length
-    const message = `Cannot compare ${names.join(', ')}${more ? ` and ${more} more` : ''}: invalid UTF-8 outside a single-quoted literal.`
+  for (const [affected, reason] of [
+    [ambiguous, 'ClickHouse omitted quotes around ambiguous key columns'],
+    [unreadable, 'invalid UTF-8 outside a single-quoted literal'],
+  ] as const) {
+    if (!affected.size) continue
+    const names = [...affected].slice(0, 5).map((name) => name.length > 80 ? `${name.slice(0, 80)}…` : name)
+    const more = affected.size - names.length
+    const message = `Cannot compare ${names.join(', ')}${more ? ` and ${more} more` : ''}: ${reason}.`
     warning = [message, warning].filter(Boolean).join(' ')
   }
-  const drifted = unreadable.size > 0 || computeDrifted({
+  const drifted = ambiguous.size > 0 || unreadable.size > 0 || computeDrifted({
     missingCount: missing.length,
     kindMismatchCount: kindMismatches.length,
     tableDriftCount: tableDrift.length,

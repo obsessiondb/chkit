@@ -23,7 +23,7 @@ import {
 import { type BaseQueryParams, type ClickHouseSettings, ClickHouseLogLevel, createClient, ResultSet } from '@clickhouse/client'
 import { getLogger } from '@logtape/logtape'
 import { parseJsonResult } from './exact-json.js'
-import { keyReader, type KeyColumn } from './key-columns.js'
+import { keyReader, type KeyColumn, type KeyField } from './key-columns.js'
 import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 import {
@@ -325,6 +325,7 @@ export interface SystemSkippingIndexRow {
 }
 
 export interface IntrospectedTable {
+	ambiguousKeys?: KeyField[]
 	database: string
 	name: string
 	engine?: string
@@ -551,7 +552,7 @@ export function buildIntrospectedTables(
 			const columnRows = (columnsByTable.get(key) ?? []).sort(
 				(a, b) => a.position - b.position,
 			)
-			const readKey = keyReader(key, columnRows)
+			const { readKey, ambiguousKeys } = keyReader(columnRows)
 			const indexRows = (indexesByTable.get(key) ?? []).filter(
 				(index) => !isServerGeneratedIndex(index.name, row.create_table_query),
 			)
@@ -559,11 +560,12 @@ export function buildIntrospectedTables(
 				database: row.database,
 				name: row.name,
 					engine: parseEngineFromCreateTableQuery(row.create_table_query) ?? row.engine,
-				sampleBy: isMergeTreeEngine(row.engine) ? readKey('sampling', row.sampling_key || undefined) : undefined,
-				primaryKey: readKey('primary', parsePrimaryKeyFromCreateTableQuery(row.create_table_query) ?? (row.primary_key || undefined), row.primary_key),
-				orderBy: readKey('sorting', parseOrderByFromCreateTableQuery(row.create_table_query), row.sorting_key),
+				sampleBy: isMergeTreeEngine(row.engine) ? readKey('sampleBy', row.sampling_key || undefined) : undefined,
+				primaryKey: readKey('primaryKey', parsePrimaryKeyFromCreateTableQuery(row.create_table_query) ?? (row.primary_key || undefined), row.primary_key),
+				orderBy: readKey('orderBy', parseOrderByFromCreateTableQuery(row.create_table_query), row.sorting_key),
 				uniqueKey: parseUniqueKeyFromCreateTableQuery(row.create_table_query),
-				partitionBy: readKey('partition', parsePartitionByFromCreateTableQuery(row.create_table_query), row.partition_key),
+				partitionBy: readKey('partitionBy', parsePartitionByFromCreateTableQuery(row.create_table_query), row.partition_key),
+				...(ambiguousKeys.length && { ambiguousKeys }),
 				columns: columnRows.map(normalizeColumnFromSystemRow),
 				settings: parseSettingsFromCreateTableQuery(row.create_table_query),
 				indexes: indexRows.map(normalizeIndexFromSystemRow),
