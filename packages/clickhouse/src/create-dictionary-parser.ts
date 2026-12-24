@@ -192,10 +192,11 @@ function consumeQuotedOrBareValue(text: string, isDefault = false): { value: str
     const value = token && stringLiteralValue(token)
     if (!token || value === undefined) throw new Error('Malformed dictionary literal')
     const rest = trimmed.slice(token.end)
+    // Dictionary settings are rendered with backslashes as written.
+    if (!isDefault) return { value: token.text.slice(1, -1).replace(/\\'|''/g, "'"), rest }
     // Preserve byte literals as SQL. A literal starting with fn: would
     // otherwise be interpreted as an expression by renderDefault too.
-    if (literalDefaultFingerprint(token.text) === undefined || (isDefault && value.startsWith('fn:'))) {
-      if (!isDefault) throw new Error('Unsupported byte escape in dictionary setting')
+    if (literalDefaultFingerprint(token.text) === undefined || value.startsWith('fn:')) {
       return { value: `fn:${token.text}`, rest }
     }
     return { value, rest }

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 
 import { renderDefault } from '@chkit/core'
 
-import { parseDictionaryAttributesFromCreateDictionaryQuery } from './create-dictionary-parser.js'
+import { parseDictionaryAttributesFromCreateDictionaryQuery, parseDictionarySettingsFromCreateDictionaryQuery } from './create-dictionary-parser.js'
 import { listDictionaryDetails } from './dictionary-details.js'
 import { canonicalizeSqlFragments } from './canonicalize.js'
 import { createLiveExecutor, createPrefix, dropDatabase, getLiveEnv, waitForDictionary, waitForTable, waitForView } from './e2e-testkit.js'
@@ -151,11 +151,15 @@ test('dictionary defaults replay binary bytes separately from literal backslashe
   try {
     await db.command(`CREATE DATABASE ${database}`)
     await db.command(`CREATE DICTIONARY ${database}.d (id UInt64, ${attributes.join(', ')})
-      PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0)`)
+      PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0)
+      SETTINGS(format_csv_null_representation = '\\\\N', format_custom_field_delimiter = '\\xFF')`)
     await waitForDictionary(db, database, 'd')
     const [dictionary] = await listDictionaryDetails(db, [database])
     const [row] = await listNonTableRows(db, [database])
     expect(dictionary?.createQuery).toBe(row?.create_table_query)
+    expect(parseDictionarySettingsFromCreateDictionaryQuery(row?.create_table_query)).toEqual({
+      format_csv_null_representation: '\\\\N', format_custom_field_delimiter: '\\xFF',
+    })
     const parsed = parseDictionaryAttributesFromCreateDictionaryQuery(row?.create_table_query)
     const defaults = parsed.slice(1).map((attribute) => renderDefault(attribute.default ?? ''))
     expect(await db.query(`SELECT arrayMap(x -> hex(x), [${defaults.join(', ')}]) AS bytes`)).toEqual([{

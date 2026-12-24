@@ -279,7 +279,7 @@ test('unavailable storage analysis retains both formatted sides of a mismatch', 
   const executor = fakeExecutor([expected, actual], {})
   const query = executor.query.bind(executor)
   executor.query = async <T>(sql: string): Promise<T[]> => {
-    if (sql.includes('EXPLAIN SYNTAX')) {
+    if (sql.startsWith('EXPLAIN SYNTAX')) {
       attempts += 1
       throw new Error('analysis unavailable')
     }
