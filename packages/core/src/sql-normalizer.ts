@@ -61,8 +61,8 @@ export function normalizeStoredSQL(value: string, options: { escapeQuotedWhitesp
 export function normalizeStoredSQL(value: string): string
 export function normalizeStoredSQL(value: string, options?: { escapeQuotedWhitespace: true }): string {
   return normalizeTokens(value, (text) => {
-    // A backslash before raw whitespace could consume the new escape.
-    if (!options?.escapeQuotedWhitespace || !isQuoteChar(text[0]) || /\\[\s\p{Cc}]/u.test(text)) return text
+    // Only an unpaired backslash before raw whitespace can consume the new escape.
+    if (!options?.escapeQuotedWhitespace || !isQuoteChar(text[0]) || /(?:^|[^\\])(?:\\\\)*\\[\s\p{Cc}]/u.test(text)) return text
     return escapeWhitespace(text)
   })
 }

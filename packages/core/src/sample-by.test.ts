@@ -57,6 +57,23 @@ test('sampling keeps significant whitespace in a pulled key expression', () => {
   expect(() => planDiff([events], [{ ...events, sampleBy: "cityHash64(id, 'a b')" }])).toThrow()
 })
 
+test('sample keys escape whitespace only after paired backslashes', () => {
+  const key = (body: string) => `cityHash64(id, 'A${body}B')`
+  for (const gap of ['  ', '\t']) {
+    const escaped = gap === '\t' ? '\\x09' : '\\x20\\x20'
+    for (const count of [0, 1, 2, 3]) {
+      const slashes = '\\'.repeat(count)
+      const raw = key(slashes + gap)
+      const stored = key(slashes + (count % 2 ? gap : escaped))
+      const events = table({ ...base, orderBy: [raw], sampleBy: raw })
+      expect(planDiff([], [events]).operations.at(-1)?.sql).toContain(`SAMPLE BY ${stored}\n`)
+      expect(planDiff([events], [{ ...events, sampleBy: stored }]).operations).toEqual([])
+      expect(planDiff([], [{ ...events, orderBy: [stored], primaryKey: [stored] }]).operations.at(-1)?.type).toBe('create_table')
+      expect(() => planDiff([], [{ ...events, sampleBy: key(' ') }])).toThrow()
+    }
+  }
+})
+
 test('respects independent ClickHouse sampling settings on pulled tables', () => {
   const outside = table({ ...base, orderBy: ['id'], sampleBy: 'intHash32(id)' })
   const signed = table({ ...base, columns: [{ name: 'id', type: 'Int64' }], orderBy: ['id'], sampleBy: 'id' })

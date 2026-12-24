@@ -523,7 +523,7 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // Render expected keys as chkit emits them so declared column names (which may
   // contain commas or backticks) are compared as single identifiers.
   const columnNames = new Set(expected.columns.map((column) => column.name))
-  const key = (value?: string) => normalizeSQLFragment(value ?? '', { escapeQuotedWhitespace: true })
+  const key = (value?: string) => normalizeStoredSQL(value ?? '', { escapeQuotedWhitespace: true })
   const pair = (left?: string, right?: string): [string, string] => [key(left), key(right)]
   return {
     primaryKey: pair(

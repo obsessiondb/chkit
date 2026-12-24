@@ -419,6 +419,21 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
+  test('the formatter receives the same sampling and sort key bytes as CREATE', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const raw = "cityHash64(id, 'A\\  B')"
+    const stored = "cityHash64(id, 'A\\\\  B')"
+    const expected = table({ database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: [raw], sampleBy: raw })
+    const live = { engine: 'MergeTree()', columns, orderBy: stored, sampleBy: stored, settings: {}, indexes: [], projections: [] }
+    const canonicalizer: SqlCanonicalizer = {
+      expression: sql => sql === raw ? "cityHash64(id, 'A\\\\\\x20\\x20B')" : sql,
+      query: () => null,
+    }
+    expect(compareTableShape(expected, live, canonicalizer)).toBeNull()
+    expect(compareTableShape(expected, { ...live, sampleBy: "cityHash64(id, 'A B')" }, canonicalizer)?.reasonCodes)
+      .toEqual(['sample_by_mismatch'])
+  })
+
   test('sampling compares equivalent operators without hiding a changed divisor', () => {
     const columns = [{ name: 'id', type: 'UInt64' }]
     const expected = table({
