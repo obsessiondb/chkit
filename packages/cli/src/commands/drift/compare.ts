@@ -30,6 +30,7 @@ import {
   nestedFields,
   normalizeProjectionIndex,
   normalizeSQLFragment,
+  normalizeStoredSQL,
   renderDefault,
   renderDictionarySQL,
   renderKeyClauseColumns,
@@ -609,8 +610,15 @@ function enginesMatch(expected: string | undefined, actual: string | undefined):
   return shared !== undefined && normalizeEngine(shared) === normalizeEngine(actual)
 }
 
-function ttlExpression(ttl: string | undefined): string {
-  const sql = normalizeSQLFragment(ttl ?? '', { escapeQuotedWhitespace: true })
+// Only the server knows whether a comma separates TTL rules, GROUP BY keys or
+// SET assignments. Format the whole clause as a statement, including a single
+// expiry, so binary string literals take the same path as stored queries.
+function ttlQuery(ttl: string): string {
+  return `ALTER TABLE t MODIFY TTL ${normalizeStoredSQL(ttl)}`
+}
+
+function ttlFallback(ttl: string | undefined): string {
+  const sql = normalizeStoredSQL(ttl ?? '', { escapeQuotedWhitespace: true })
   let depth = 0
   let where: SQLToken | undefined
   let last: SQLToken | undefined
@@ -630,13 +638,22 @@ function ttlExpression(ttl: string | undefined): string {
   return where ? `${expiry} ${sql.slice(where.start)}` : expiry
 }
 
+function ttlMatches(expected: string | undefined, actual: string | undefined, canonicalizer?: SqlCanonicalizer): boolean {
+  if (expected === actual) return true
+  if (canonicalizer && expected && actual) {
+    const left = canonicalizer.query(ttlQuery(expected))
+    const right = canonicalizer.query(ttlQuery(actual))
+    if (left && right) return left === right
+  }
+  return ttlFallback(expected) === ttlFallback(actual)
+}
+
 /**
  * Every SQL fragment `compareTableShape` will look up in a `SqlCanonicalizer`,
  * at the exact granularity it looks them up (whole expressions for column
- * defaults and index/ttl, per-element for key/partition clauses, whole query
- * for SELECT projections).
- * The drift command collects these across all compared tables, formats them in
- * one round-trip, and hands back a map-backed canonicalizer.
+ * defaults and indexes, per-element for key/partition clauses, whole query
+ * for SELECT projections and TTLs). The drift command batches them across
+ * tables and hands back a map-backed canonicalizer.
  */
 export function collectTableSqlFragments(
   expected: TableDefinition,
@@ -659,7 +676,7 @@ export function collectTableSqlFragments(
     expressions.push(normalizeSQLFragment(constraintExpression(constraint)))
   }
   for (const ttl of [expected.ttl, actual.ttl]) {
-    if (ttl) expressions.push(ttlExpression(ttl))
+    if (ttl) queries.push(ttlQuery(ttl))
   }
   for (const clause of Object.values(tableClauses(expected, actual)).flat()) {
     if (clause) expressions.push(...clauseElements(normalizeSQLFragment(clause, { escapeQuotedWhitespace: true })))
@@ -709,9 +726,7 @@ export function compareTableShape(
   )
   const indexDiffs = diffNamedShapeMaps(expectedIndexes, actualIndexes)
 
-  const expectedTTL = canonicalizeExpression(ttlExpression(expected.ttl), canonicalizer)
-  const actualTTL = canonicalizeExpression(ttlExpression(actual.ttl), canonicalizer)
-  const ttlMismatch = expectedTTL !== actualTTL
+  const ttlMismatch = !ttlMatches(expected.ttl, actual.ttl, canonicalizer)
 
   const engineMismatch = !enginesMatch(expected.engine, actual.engine)
   const clauses = tableClauses(expected, actual)
@@ -796,7 +811,7 @@ export function collectViewSqlQueries(
   if (actual.query.includes(HIDDEN_SECRET)) return []
   // ClickHouse expands escapes such as \x20. Collapsing the stored query's
   // whitespace would change the literal before the formatter compares it.
-  return [normalizeSQLFragment(expected.as), actual.query.trim()]
+  return [normalizeStoredSQL(expected.as), actual.query.trim()]
 }
 
 /**
@@ -831,7 +846,7 @@ export function compareViewShape(
     }
   }
   if (canonicalizer && !actual.query.includes(HIDDEN_SECRET)) {
-    const expectedQuery = canonicalizer.query(normalizeSQLFragment(expected.as))
+    const expectedQuery = canonicalizer.query(normalizeStoredSQL(expected.as))
     const actualQuery = canonicalizer.query(actual.query.trim())
     if (expectedQuery && actualQuery) {
       const expectedShape = stripDatabaseQualifier(expectedQuery, currentDatabase)

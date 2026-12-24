@@ -12,7 +12,7 @@ import type {
   ViewDefinition,
   ViewSecurity,
 } from './model.js'
-import { identifierName, isTrivia, tokenizeSQL, type SQLToken } from './sql-lexer.js'
+import { identifierName, isTrivia, sqlTokens, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 import { stringLiteral } from './sql-literal.js'
 import { codecFingerprint, renderCodec } from './codec.js'
 import { nullableColumnType, renderDefault } from './column-default.js'
@@ -26,6 +26,27 @@ import { normalizeSQLFragment, sqlExpressionFingerprint } from './sql-normalizer
 import { TEXT_INDEX_GRANULARITY, renderTextIndexType } from './text-index.js'
 import { assertValidDefinitions } from './validate.js'
 import { renderVectorIndexType, vectorIndexGranularity } from './vector-index.js'
+
+// The migration splitter understands straight quotes. A semicolon or -- inside
+// a ClickHouse Unicode quote must reach it as part of a single token.
+export function withPlainQuotes(sql: string): string {
+  if (!/[‘“]/.test(sql)) return sql
+  let out = ''
+  for (const token of sqlTokens(sql)) {
+    const quote = token.terminated ? token.text[0] : undefined
+    let text = token.text
+    if (quote === '“') text = quoteIdentifier(identifierName(token) ?? '')
+    else if (quote === '‘') {
+      // Do not turn x‘41’ or b‘01’ into hex or binary literals.
+      if (/[xb]$/i.test(out)) out += ' '
+      text = stringLiteral(stringLiteralValue(token) ?? '')
+    }
+    // A space keeps two quoted tokens apart: `x``UInt8` would read as one.
+    if ((out.endsWith('`') && text.startsWith('`')) || (out.endsWith("'") && text.startsWith("'"))) out += ' '
+    out += text
+  }
+  return out
+}
 
 /**
  * A comment as a ClickHouse string literal. ClickHouse reads backslash escapes
@@ -207,7 +228,7 @@ function renderTableSQL(def: TableDefinition): string {
     clauses.push(`UNIQUE KEY (${renderKeyClauseColumns(def.uniqueKey, columnNames)})`)
   }
   if (def.sampleBy) clauses.push(`SAMPLE BY ${renderKeyClauseColumns([def.sampleBy], columnNames)}`)
-  if (def.ttl) clauses.push(`TTL ${def.ttl}`)
+  if (def.ttl) clauses.push(`TTL ${withPlainQuotes(def.ttl)}`)
   if (def.settings && Object.keys(def.settings).length > 0) {
     clauses.push(
       `SETTINGS ${Object.entries(def.settings)
@@ -248,7 +269,7 @@ function renderViewSecurity({ sqlSecurity, definer }: ViewSecurity): string {
 }
 
 function renderViewSQL(def: ViewDefinition): string {
-  return `${createVerb(def, 'VIEW')} ${renderQualifiedName(def.database, def.name)}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${def.as};`
+  return `${createVerb(def, 'VIEW')} ${renderQualifiedName(def.database, def.name)}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${withPlainQuotes(def.as)};`
 }
 
 function renderRefreshSettings(settings: Record<string, string | number>): string {
@@ -288,7 +309,7 @@ function renderMaterializedViewSQL(def: MaterializedViewDefinition): string {
   const refreshBlock = def.refresh ? `\n${renderRefreshClause(def.refresh)}` : ''
   const toClause = ` TO ${renderQualifiedName(def.to.database, def.to.name)}`
   const emptyClause = def.refresh?.empty ? ' EMPTY' : ''
-  return `${header}${refreshBlock}${toClause}${emptyClause}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${def.as};`
+  return `${header}${refreshBlock}${toClause}${emptyClause}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${withPlainQuotes(def.as)};`
 }
 
 /**
@@ -461,5 +482,5 @@ export function renderAlterModifyTTL(def: TableDefinition, ttl: string | undefin
   if (ttl === undefined) {
     return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} REMOVE TTL;`
   }
-  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY TTL ${ttl};`
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY TTL ${withPlainQuotes(ttl)};`
 }
