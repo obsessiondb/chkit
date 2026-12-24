@@ -35,8 +35,7 @@ import {
 import { detectExperimentalCodecWarnings } from './codec-warnings.js'
 import { detectDictionaryPasswordWarnings } from './dictionary-password-warnings.js'
 import {
-  applyExplicitDictionaryRenames,
-  applyExplicitTableRenames,
+  applyExplicitRenames,
   applySelectedRenameSuggestions,
   assertCliColumnMappingsResolvable,
   buildExplicitColumnRenameSuggestions,
@@ -45,19 +44,16 @@ import {
   assertCliDictionaryMappingsResolvable,
   assertCliTableMappingsResolvable,
   assertNoConflictingColumnMappings,
-  assertNoConflictingDictionaryMappings,
-  assertNoConflictingTableMappings,
+  assertNoConflictingObjectMappings,
+  assertRenameEndpoints,
   collectSchemaRenameMappings,
   mergeColumnMappings,
-  mergeDictionaryMappings,
-  mergeTableMappings,
+  mergeObjectMappings,
   parseRenameColumnMappings,
   parseRenameDictionaryMappings,
   parseRenameTableMappings,
-  remapOldDefinitionsForDictionaryRenames,
-  remapOldDefinitionsForTableRenames,
-  resolveActiveDictionaryMappings,
-  resolveActiveTableMappings,
+  remapOldDefinitions,
+  resolveActiveRenames,
 } from './rename-mappings.js'
 import { emitGenerateApplyOutput, emitGenerateEmptyOutput, emitGeneratePlanOutput } from './output.js'
 import { applyCutovers, carryRetainedDefinitions, resolveCutoverFlags, summarizeCutover } from './cutover.js'
@@ -126,17 +122,20 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   const { migrationsDir, metaDir } = dirs
   const snapshotDefinitions = (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
   const cliTableMappings = parseRenameTableMappings(f['--rename-table'] ?? [])
-  const pinned = remapOldDefinitionsForTableRenames(snapshotDefinitions, cliTableMappings)
+  const pinned = remapOldDefinitions('table', snapshotDefinitions, cliTableMappings)
   const schemaDefinitions = await loadSchemaDefinitionsWithHooks(
     {
       command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned,
       resolveScope(loaded) {
-        if (!tableSelector) return resolveTableScope(tableSelector, [])
-        const mappings = mergeTableMappings(collectSchemaRenameMappings(loaded).tableMappings, cliTableMappings)
-        const active = resolveActiveTableMappings(snapshotDefinitions, loaded, mappings)
+        // Catch ambiguous renames before DESCRIBE, then validate the final plugin definitions below.
+        const needsInference = loaded.some(def => def.kind === 'table' && def.inferredColumns && !def.columns.length)
+        if (!tableSelector && !needsInference) return resolveTableScope(tableSelector, [])
+        const mappings = mergeObjectMappings(collectSchemaRenameMappings(loaded).tableMappings, cliTableMappings)
         const scope = resolveTableScope(tableSelector, [
           ...tableKeysFromDefinitions(snapshotDefinitions), ...tableKeysFromDefinitions(loaded),
         ])
+        const active = resolveActiveRenames('table', snapshotDefinitions, loaded, mappings, scope)
+        if (needsInference) assertRenameEndpoints(snapshotDefinitions, loaded, active, scope)
         const matchedTables = [...includeRenamedTables(scope.matchedTables, active)]
         return { ...scope, matchedTables, matchCount: matchedTables.length }
       },
@@ -149,9 +148,9 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   const cliColumnMappings = parseRenameColumnMappings(renameColumnValues)
   const cliDictionaryMappings = parseRenameDictionaryMappings(renameDictionaryValues)
   const schemaMappings = collectSchemaRenameMappings(schemaDefinitions)
-  const tableMappings = mergeTableMappings(schemaMappings.tableMappings, cliTableMappings)
+  const tableMappings = mergeObjectMappings(schemaMappings.tableMappings, cliTableMappings)
   const columnMappings = mergeColumnMappings(schemaMappings.columnMappings, cliColumnMappings)
-  const dictionaryMappings = mergeDictionaryMappings(schemaMappings.dictionaryMappings, cliDictionaryMappings)
+  const dictionaryMappings = mergeObjectMappings(schemaMappings.dictionaryMappings, cliDictionaryMappings)
 
   try {
     for (const def of snapshotDefinitions) assertSnapshotSettingKeys(def, join(metaDir, 'snapshot.json'))
@@ -195,20 +194,19 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     return 0
   }
 
-  assertNoConflictingTableMappings(tableMappings)
+  assertNoConflictingObjectMappings('table', tableMappings)
   assertNoConflictingColumnMappings(columnMappings)
-  assertNoConflictingDictionaryMappings(dictionaryMappings)
+  assertNoConflictingObjectMappings('dictionary', dictionaryMappings)
   assertCliTableMappingsResolvable(cliTableMappings, previousDefinitions, definitions)
   assertCliDictionaryMappingsResolvable(cliDictionaryMappings, previousDefinitions, definitions)
 
-  const activeTableMappings = resolveActiveTableMappings(previousDefinitions, definitions, tableMappings)
-  const activeDictionaryMappings = resolveActiveDictionaryMappings(
-    previousDefinitions,
-    definitions,
-    dictionaryMappings
-  )
-  const remappedPreviousDefinitions = remapOldDefinitionsForDictionaryRenames(
-    remapOldDefinitionsForTableRenames(previousDefinitions, activeTableMappings),
+  const activeTableMappings = resolveActiveRenames('table', previousDefinitions, definitions, tableMappings, resolvedScope)
+  const activeDictionaryMappings = resolveActiveRenames('dictionary', previousDefinitions, definitions, dictionaryMappings, resolvedScope)
+  const renames = [...activeTableMappings, ...activeDictionaryMappings]
+  assertRenameEndpoints(previousDefinitions, definitions, renames, resolvedScope)
+  const remappedPreviousDefinitions = remapOldDefinitions(
+    'dictionary',
+    remapOldDefinitions('table', previousDefinitions, activeTableMappings),
     activeDictionaryMappings
   )
 
@@ -233,8 +231,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     return reportValidationError(error, jsonMode)
   }
 
-  plan = applyExplicitTableRenames(plan, activeTableMappings, definitions)
-  plan = applyExplicitDictionaryRenames(plan, activeDictionaryMappings, definitions)
+  plan = applyExplicitRenames(plan, renames, definitions)
   assertCliColumnMappingsResolvable(cliColumnMappings, plan, definitions)
   plan = applySelectedRenameSuggestions(plan, buildExplicitColumnRenameSuggestions(plan, columnMappings), {
     previous: remappedPreviousDefinitions,
