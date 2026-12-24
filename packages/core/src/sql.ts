@@ -150,6 +150,7 @@ function createVerb(def: Exclude<SchemaDefinition, { kind: 'database' }>, object
 const LOAD_CLAUSE = /^(with|from|join|where|prewhere|having|qualify|on)$/
 const LOAD_KEY_CLAUSE = /^(order|group|limit)$/
 const LOAD_SET_OPERATOR = /^(union|except|intersect)$/
+const LOAD_BRANCH_START = /^(all|distinct|select|with|from)$/
 
 // At an operand position * is a wildcard and a binary operator word can
 // be a column name. After a value both need another operand.
@@ -193,14 +194,16 @@ function splitLoadSettings(sql: string): [string, string] {
         continue
       }
       start = sql.length
-      if (/^(all|distinct|select|with|from)$/.test(next)) clause = ''
+      if (LOAD_BRANCH_START.test(next)) clause = ''
     }
     const settings = afterValue && word === 'settings'
     if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
     // An implicit alias can also end the list before a key clause or set operator.
     // THEN settings END keeps the operand inside its CASE expression.
-    const beforeSettings = next === 'settings' && tokens[i + 2]?.text.toLowerCase() !== 'end'
-    const beforeClause = beforeSettings || LOAD_KEY_CLAUSE.test(next) || LOAD_SET_OPERATOR.test(next)
+    const following = tokens[i + 2]?.text.toLowerCase() ?? ''
+    const beforeSettings = next === 'settings' && following !== 'end'
+    const beforeSet = LOAD_SET_OPERATOR.test(next) && LOAD_BRANCH_START.test(following)
+    const beforeClause = beforeSettings || beforeSet || LOAD_KEY_CLAUSE.test(next)
     afterValue = endsLoadExpression(token, previous, afterValue, beforeClause ? clause : '')
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
       // WITH FILL stays in the key list. Only a FROM after SELECT can end the projection.

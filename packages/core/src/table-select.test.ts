@@ -182,6 +182,7 @@ test('word operators consume settings as an operand before an implicit alias', (
     'SELECT 7 then LIMIT 1 BY settings',
     'SELECT id FROM t ORDER BY a WITH FILL FROM 1 TO 3, b AND settings DESC',
     'WITH 1 AS n FROM t SELECT settings id',
+    ...['union', 'except', 'intersect'].map((column) => `WITH 1 AS settings FROM u JOIN u AS b USING (v) SELECT ${column} OR settings id`),
     'WITH 1 AS settings SELECT 7 then UNION ALL SELECT settings id',
     'SELECT 7 then EXCEPT FROM t SELECT settings id',
     'SELECT 7 then INTERSECT FROM t SELECT settings id',
