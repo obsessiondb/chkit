@@ -891,8 +891,11 @@ async function execRead(client: ClickHouseClient, sql: string, format: ReadForma
 	const statement = sql.trim()
 	let end = statement.length
 	while (statement[end - 1] === ';') end--
-	const { default_format: _format, ...clickhouse_settings } = options.clickhouse_settings ?? {}
-	const result = await client.exec({ ...options, clickhouse_settings, query: `${statement.slice(0, end)} \nFORMAT ${format}` })
+	if (options.clickhouse_settings?.default_format !== undefined) {
+		const { default_format: _format, ...settings } = options.clickhouse_settings
+		options = { ...options, clickhouse_settings: settings }
+	}
+	const result = await client.exec({ ...options, query: `${statement.slice(0, end)} \nFORMAT ${format}` })
 	try {
 		assertStreamedQuerySucceeded({ response_headers: result.response_headers, query_id: result.query_id, sql })
 		return result
@@ -907,11 +910,6 @@ async function readResult<F extends ReadFormat>(
 	request: BaseQueryParams & { query: string; format: F },
 ) {
 	const { query, format, ...options } = request
-	if (typeof client.exec !== 'function') {
-		const result = await client.query(request)
-		assertStreamedQuerySucceeded({ response_headers: result.response_headers, query_id: result.query_id, sql: query })
-		return result
-	}
 	const result = await execRead(client, query, format, options)
 	return ResultSet.instance({ ...result, format, log_error: () => {} })
 }
