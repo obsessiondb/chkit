@@ -206,28 +206,14 @@ export function buildScopedSnapshotDefinitions(input: {
   const selectedTables = input.matchedTables
   if (selectedTables.size === 0) return input.previousDefinitions
 
-  const result = new Map<string, SchemaDefinition>()
-  for (const definition of input.previousDefinitions) {
-    result.set(`${definition.kind}:${definition.database}.${definition.name}`, definition)
+  const selectedDatabases = new Set([...selectedTables].map((value) => value.split('.')[0]))
+  function selected(definition: SchemaDefinition) {
+    if (definition.kind === 'database') return selectedDatabases.has(definition.name)
+    return definition.kind === 'table' && selectedTables.has(tableKey(definition.database, definition.name))
   }
 
-  for (const [key, definition] of [...result.entries()]) {
-    if (definition.kind !== 'table') continue
-    const currentTableKey = tableKey(definition.database, definition.name)
-    if (!selectedTables.has(currentTableKey)) continue
-
-    const stillExists = input.nextDefinitions.some(
-      (item) => item.kind === 'table' && tableKey(item.database, item.name) === currentTableKey
-    )
-    if (!stillExists) result.delete(key)
-  }
-
-  for (const definition of input.nextDefinitions) {
-    if (definition.kind !== 'table') continue
-    const currentTableKey = tableKey(definition.database, definition.name)
-    if (!selectedTables.has(currentTableKey)) continue
-    result.set(`${definition.kind}:${definition.database}.${definition.name}`, definition)
-  }
-
-  return [...result.values()]
+  return [
+    ...input.previousDefinitions.filter((def) => !selected(def)),
+    ...input.nextDefinitions.filter(selected),
+  ]
 }

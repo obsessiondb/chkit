@@ -7,7 +7,7 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Schema files export definitions using functions from `@chkit/core` (TypeScript) or `chkit` (Python, via [chkit-py](/python/overview/)). All exported definitions are collected when chkit loads schema files matched by the `schema` glob in your [configuration](/configuration/overview/). The two implementations share every field's semantics — pick your language once and the whole page follows.
+Schema files export definitions using functions from `@chkit/core` (TypeScript) or `chkit` (Python, via [chkit-py](/python/overview/)). All exported definitions are collected when chkit loads schema files matched by the `schema` glob in your [configuration](/configuration/overview/). The field tables use string database names. TypeScript also accepts [database references](#databases).
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -44,6 +44,36 @@ Groups definitions into a single array for export.
     Any module-level definition is also discovered automatically, including definitions nested in lists or tuples.
   </TabItem>
 </Tabs>
+
+## Databases
+
+In TypeScript, export a `database()` definition to create a database even when it has no tables. Include it in `schema()` or export it directly. Projects sharing a snapshot with chkit-py must keep using string names without declarations because chkit-py cannot read database definitions.
+
+```ts
+import { database, schema, view } from '@chkit/core'
+
+const app = database({ name: 'app' })
+const archive = database({ name: 'archive', engine: 'Atomic' })
+const recent = view({ database: app, name: 'recent', as: 'SELECT 1' })
+
+export default schema(app, archive, recent)
+```
+
+Omit `engine` to use the target's default. An explicit engine accepts a name or a ClickHouse engine expression with arguments. A `Replicated` database coordinates metadata changes across replicas. Each table's engine controls how its rows are stored and replicated.
+
+`generate` warns about inline credentials in MySQL, PostgreSQL, `Remote`, `RemoteSecure` and S3, including S3 destinations inside `Backup`. Passwords and secret access keys appear in plain text in the snapshot and generated SQL. Use a named collection such as `PostgreSQL(my_collection)` where supported.
+
+On ClickHouse versions that support [Overlay](https://clickhouse.com/docs/reference/engines/database-engines/overlay), chkit creates overlay databases after the other databases in the migration, including those created implicitly for tables. When a load reads through an Overlay, chkit follows the first matching object in the declared source order. Archive data in a separate migration before dropping that source.
+
+Omit `clickhouse.cluster` when declaring a `Replicated` database. ClickHouse rejects `ON CLUSTER` for objects inside it, so `generate` rejects this combination before writing a migration. chkit creates the database only on the connected server. Create it on each remaining replica with the same Keeper path and a distinct replica identity.
+
+:::caution[Pin migration commands to one replica]
+Without `clickhouse.cluster`, migration journal rows stay local to the connected server, even in a `Replicated` database. Run `status`, `check` and `migrate` against the same replica every time. Avoid load-balanced endpoints. Another replica can report applied migrations as pending and run them again, duplicating data.
+:::
+
+On ClickHouse 26.3, a table declared with bare `ReplicatedMergeTree` can report `engine_mismatch` immediately after migration and fail `chkit check`. ClickHouse fills in the default Keeper path and replica name, and drift compares those arguments with the bare declaration. This also affects tables in `Atomic` databases.
+
+Every schema `database` field accepts a name or a definition, including `renamedFrom.database`, `to.database` and `refresh.dependsOn[].database`. A reference supplies only the name. Switching between `app` and `'app'` above leaves the snapshot and migration plan unchanged. Export the definition to apply its engine on creation.
 
 ## `table()`
 

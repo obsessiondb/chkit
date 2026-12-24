@@ -244,6 +244,20 @@ export type TableConstraintDefinition =
 // biome-ignore lint/suspicious/noEmptyInterface: must be an interface for declaration merging by plugins
 export interface TablePlugins {}
 
+export interface DatabaseDefinition {
+  kind: 'database'
+  database: string
+  name: string
+  engine?: string
+}
+
+export type DatabaseReference = string | DatabaseDefinition
+
+export interface SchemaObjectInput {
+  database: DatabaseReference
+  renamedFrom?: { database?: DatabaseReference; name: string }
+}
+
 export interface TableDefinition {
   kind: 'table'
   database: string
@@ -288,7 +302,8 @@ export interface TableColumns<C extends ColumnInput = ColumnInput> {
 
 type TypedColumnName<C> = C extends { name: infer N extends string; type: z.ZodType } ? N : never
 
-type TableFields = Omit<TableDefinition, 'as' | 'inferredColumns'> & { as?: string | SQLFragment }
+type TableFields = Omit<TableDefinition, keyof SchemaObjectInput | 'as' | 'inferredColumns'> &
+  SchemaObjectInput & { as?: string | SQLFragment }
 
 export type InferredTableInput = (Omit<TableInput, 'columns'> | Omit<KeylessTableInput, 'columns'>) & {
   as: string | SQLFragment
@@ -417,6 +432,7 @@ export interface DictionaryDefinition {
 }
 
 export type SchemaDefinition =
+  | DatabaseDefinition
   | TableDefinition
   | ViewDefinition
   | MaterializedViewDefinition
@@ -625,6 +641,7 @@ export interface MigrationPlan {
 }
 
 export type ValidationIssueCode =
+  | 'invalid_database_engine'
   | 'invalid_table_select'
   | 'invalid_view_security'
   | 'kafka_unsupported_clause'

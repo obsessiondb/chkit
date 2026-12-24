@@ -244,7 +244,7 @@ function quotedSettingName(key: string): string | undefined {
 }
 
 function validateSettingKeys(def: SchemaDefinition, snapshotPath?: string): ValidationIssue[] {
-  if (def.kind === 'view') return []
+  if (def.kind === 'view' || def.kind === 'database') return []
   const settings = def.kind === 'materialized_view' ? def.refresh?.settings : def.settings
   const issues: ValidationIssue[] = []
   for (const key of Object.keys(settings ?? {})) {
@@ -716,6 +716,7 @@ function validateDictionaryDefinition(def: DictionaryDefinition, issues: Validat
 }
 
 function collectIdentifiers(def: SchemaDefinition): Array<{ label: string; name: string }> {
+  if (def.kind === 'database') return [{ label: 'database name', name: def.name }]
   const identifiers = [
     { label: 'database name', name: def.database },
     { label: 'name', name: def.name },
@@ -764,10 +765,25 @@ function validateIdentifiers(def: SchemaDefinition, issues: ValidationIssue[]): 
         issues,
         def,
         'invalid_identifier',
-        `${def.kind} ${JSON.stringify(def.database)}.${JSON.stringify(def.name)} ${label} ${JSON.stringify(name)} ${problem}`
+        def.kind === 'database' ? `Database name ${JSON.stringify(name)} ${problem}` :
+          `${def.kind} ${JSON.stringify(def.database)}.${JSON.stringify(def.name)} ${label} ${JSON.stringify(name)} ${problem}`
       )
     }
   }
+}
+
+function validDatabaseEngine(engine: string): boolean {
+  const tokens = tokenizeSQL(engine).filter((token) => token.kind !== 'whitespace')
+  if (tokens[0]?.kind !== 'identifier') return false
+  let depth = 0
+  for (const [index, token] of tokens.entries()) {
+    if (index === 0) continue
+    if (!token.terminated || token.text === ';' || token.kind.endsWith('_comment')) return false
+    if (depth === 0 && (index !== 1 || token.text !== '(')) return false
+    if (token.text === '(') depth++
+    if (token.text === ')') depth--
+  }
+  return depth === 0
 }
 
 export function validateDefinitions(definitions: SchemaDefinition[]): ValidationIssue[] {
@@ -787,6 +803,10 @@ export function validateDefinitions(definitions: SchemaDefinition[]): Validation
     objectKeys.add(key)
 
     validateIdentifiers(def, issues)
+    if (def.kind === 'database' && def.engine !== undefined && !validDatabaseEngine(def.engine)) {
+      pushValidationIssue(issues, def, 'invalid_database_engine',
+        `Database ${def.name} requires an engine name with optional arguments. Omit engine for the server default.`)
+    }
     issues.push(...validateSettingKeys(def))
     if (def.kind === 'view' || def.kind === 'materialized_view') {
       validateViewSecurity(def, issues)
@@ -817,7 +837,8 @@ export function assertValidDefinitions(definitions: SchemaDefinition[]): void {
  * A refreshable materialized view without APPEND whose target is `Replicated*`
  * also only warns: ClickHouse refuses it in a non-replicated database (Atomic),
  * but ObsessionDB, ClickHouse Cloud and Replicated databases accept it, and
- * chkit cannot see the database engine offline.
+ * the server default is unknown offline. A declared Replicated view database
+ * needs no warning.
  */
 export function collectDefinitionWarnings(definitions: SchemaDefinition[]): ValidationIssue[] {
   const issues: ValidationIssue[] = []
@@ -855,6 +876,8 @@ function warnReplaceRefreshOfReplicatedTarget(
       other.kind === 'table' && other.database === def.to.database && other.name === def.to.name
   )
   if (!target || !REPLICATED_ENGINE_PATTERN.test(target.engine)) return
+  if (definitions.some((other) => other.kind === 'database' && other.name === def.database &&
+    engineName(other.engine ?? '') === 'Replicated')) return
   pushValidationIssue(
     issues,
     def,

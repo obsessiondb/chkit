@@ -9,8 +9,11 @@ import {
   ChxValidationError,
   collectDefinitionWarnings,
   configuredIndexGranularity,
+  engineName,
+  splitTopLevelComma,
   planDiff,
   type PlannedCutover,
+  type SchemaDefinition,
 } from '@chkit/core'
 
 import { defineFlags, typedFlags, type ChxPluginCommand } from '../../plugins.js'
@@ -212,13 +215,15 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   let plan: ReturnType<typeof planDiff>
   try {
-    plan = planDiff(remappedPreviousDefinitions, definitions, { indexGranularity, deferInitialLoadValidation: true })
+    plan = planDiff(remappedPreviousDefinitions, definitions, {
+      indexGranularity, cluster: config.clickhouse?.cluster, deferInitialLoadValidation: true,
+    })
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
 
-  plan = applyExplicitTableRenames(plan, activeTableMappings)
-  plan = applyExplicitDictionaryRenames(plan, activeDictionaryMappings)
+  plan = applyExplicitTableRenames(plan, activeTableMappings, definitions)
+  plan = applyExplicitDictionaryRenames(plan, activeDictionaryMappings, definitions)
   assertCliColumnMappingsResolvable(cliColumnMappings, plan, definitions)
   plan = applySelectedRenameSuggestions(plan, buildExplicitColumnRenameSuggestions(plan, columnMappings), {
     previous: remappedPreviousDefinitions,
@@ -282,6 +287,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     .filter((def) => def.kind === 'table')
     .map((def) => [`${def.database}.${def.name}`, def]))
   const warnings = [
+    ...databaseWarnings(previousDefinitions, scopedDefinitions),
     ...definitions.flatMap((def) => {
       if (def.kind !== 'table') return []
       const name = `${def.database}.${def.name}`
@@ -345,6 +351,42 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   emitGenerateApplyOutput(result, artifactDefinitions, plan, jsonMode, resolvedScope, warnings, cutoverSummaries)
   return 0
+}
+
+function hasDatabaseCredentials(engine: string): boolean {
+  const name = engineName(engine)
+  const s3 = /^S3$/i.test(name)
+  const backup = /^Backup$/i.test(name)
+  if (!s3 && !backup && !/^((Materialized)?(MySQL|PostgreSQL)|Remote(Secure)?)$/i.test(name)) return false
+  const open = engine.indexOf('(')
+  if (open === -1) return false
+  const args = splitTopLevelComma(engine.slice(open + 1, engine.lastIndexOf(')')))
+  if (backup) return hasDatabaseCredentials(args[1] ?? '')
+  if (args.some((arg) => /^(password|secret_access_key)\s*=/i.test(arg))) return true
+  if (args.some((arg) => /^\w+\s*=/.test(arg))) return false
+  if (s3 && /^'?NOSIGN'?$/i.test(args[1] ?? '')) return false
+  const secret = args[s3 ? 2 : 3]
+  return secret !== undefined && secret !== "''"
+}
+
+function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]): string[] {
+  const known = new Set(previous.map((def) => def.database))
+  const before = new Map(previous.filter((def) => def.kind === 'database').map((def) => [def.name, def.engine]))
+  const after = new Map(next.filter((def) => def.kind === 'database').map((def) => [def.name, def.engine]))
+  const warnings: string[] = []
+  for (const name of before.keys()) {
+    if (!after.has(name)) warnings.push(`Removed declaration for database ${name}. The database will be kept.`)
+  }
+  for (const [name, engine] of after) {
+    if (before.get(name) === engine) continue
+    if (engine && hasDatabaseCredentials(engine)) {
+      warnings.push(`Database ${name} contains inline credentials. The snapshot and any generated CREATE DATABASE SQL store them in plain text. Use a named collection instead.`)
+    }
+    if (known.has(name)) {
+      warnings.push(`Database ${name} already exists in the snapshot. Changing its engine declaration does not change the database or earlier migrations. Check the target with chkit drift.`)
+    }
+  }
+  return warnings
 }
 
 /** Prints a schema or cutover validation failure; rethrows anything else. */

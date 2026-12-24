@@ -1,5 +1,6 @@
 import { definitionKey } from './canonical.js'
 import { parseColumnDefault } from './column-default.js'
+import { engineName } from './engine.js'
 import type { DictionaryDefinition, SchemaDefinition, TableDefinition } from './model.js'
 import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 
@@ -38,20 +39,54 @@ const OBJECT_NAME_FUNCTION = /^(dictGet\w*|dictHas|dictIsIn|joinGet|joinGetOrNul
 // modifiers, not the start of a WITH list.
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
 
+function overlayMatches(sources: string[], snapshot: SchemaDefinition[]): Map<string, string> {
+  const matches = new Map<string, string>()
+  for (const source of sources) {
+    for (const object of snapshot) {
+      if (object.kind !== 'database' && object.database === source && !matches.has(object.name)) {
+        matches.set(object.name, definitionKey(object))
+      }
+    }
+  }
+  return matches
+}
+
 /**
  * Edges from every definition to the definitions it reads, restricted to the
  * given set. Expects canonical definitions (`canonicalizeDefinitions`).
  */
-export function buildDependencyGraph(definitions: SchemaDefinition[], purpose: 'order' | 'validate' = 'order'): DependencyGraph {
+export function buildDependencyGraph(
+  next: SchemaDefinition[],
+  purpose: 'order' | 'validate' = 'order',
+  previous: SchemaDefinition[] = [],
+): DependencyGraph {
+  const definitions = previous.length ? [...previous, ...next] : next
   const keysByName = new Map<string, string[]>()
-  for (const def of definitions) {
+  const objects = definitions.filter((def) => def.kind !== 'database')
+  for (const def of objects) {
     const name = `${def.database}.${def.name}`
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
   }
 
+  // A new first match can hide the source a load needs before it runs.
+  const aliases: ObjectReference[] = []
+  for (const def of definitions) {
+    if (def.kind !== 'database' || !def.engine || engineName(def.engine) !== 'Overlay') continue
+    const sources = significantTokens(def.engine).slice(2, -1)
+      .map((token) => stringLiteralValue(token) ?? identifierName(token))
+      .filter((source) => source !== undefined)
+    for (const snapshot of [previous, next]) {
+      for (const [name, key] of overlayMatches(sources, snapshot)) {
+        const alias = `${def.name}.${name}`
+        if (!keysByName.has(alias)) aliases.push({ database: def.name, name })
+        keysByName.set(alias, [...(keysByName.get(alias) ?? []), key])
+      }
+    }
+  }
+
   // Engine creation alone doesn't need its backing tables, but a load through it does.
-  const sources = definitions.some((def) => def.kind === 'table' && def.as)
-    ? { definitions, conservative: purpose === 'validate' } : undefined
+  const sources = objects.some((def) => def.kind === 'table' && def.as)
+    ? { definitions: [...objects, ...aliases], conservative: purpose === 'validate' } : undefined
   const graph = new Map<string, Set<string>>()
   for (const def of definitions) {
     const key = definitionKey(def)
@@ -138,6 +173,7 @@ export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
 }
 
 function definitionReferences(def: SchemaDefinition, sources?: LoadSources): ObjectReference[] {
+  if (def.kind === 'database') return []
   if (def.kind === 'view') return selectReferences(def.as, def.database, sources)
   if (def.kind === 'materialized_view') {
     return [...selectReferences(def.as, def.database, sources), def.to, ...(def.refresh?.dependsOn ?? [])]

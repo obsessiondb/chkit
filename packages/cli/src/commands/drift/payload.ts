@@ -4,6 +4,7 @@ import {
   canonicalizeSqlFragments,
   isUnknownDatabaseError,
   listDictionaryDetails,
+  listDatabaseEngines,
   listViewDetails,
   type ClickHouseExecutor,
   type IntrospectedTable,
@@ -12,6 +13,8 @@ import {
 import {
   compareCodePoints,
   configuredIndexGranularity,
+  definitionKey,
+  engineName,
   type ChxConfig,
   type DictionaryDefinition,
   type MaterializedViewDefinition,
@@ -122,6 +125,13 @@ export function computeDrifted(input: {
   )
 }
 
+// A declaration manages the database itself, not objects mirrored from another catalog.
+const MIRRORED_DATABASE_ENGINES = new Set([
+  'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
+  'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+  'Backup', 'Overlay', 'Filesystem', 'HDFS', 'S3', 'URL', 'DataLakeCatalog',
+])
+
 export async function buildDriftPayload(
   config: ChxConfig,
   metaDir: string,
@@ -135,18 +145,25 @@ export async function buildDriftPayload(
   const db = executor
 
   debug('drift', `building drift payload — expected: ${snapshot.definitions.length} definitions`)
+  const selectedDatabases = selectedTables && new Set([...selectedTables].map((key) => key.split('.')[0]))
+  const expected = snapshot.definitions.filter((def) => {
+    if (def.kind === 'database') return !selectedDatabases || selectedDatabases.has(def.name)
+    return !selectedTables || def.kind !== 'table' || selectedTables.has(`${def.database}.${def.name}`)
+  })
+  const declarations = expected.filter((def) => def.kind === 'database')
+  const expectedObjects = expected.filter((def) => def.kind !== 'database')
+  const expectedDatabases = new Set(expectedObjects.map((def) => def.database))
+  let liveDatabases: Map<string, string>
   let actualObjects: SchemaObjectRef[]
   try {
-    actualObjects = await db.listSchemaObjects()
+    liveDatabases = await listDatabaseEngines(db, declarations.map((def) => def.name))
+    for (const [name, engine] of liveDatabases) {
+      if (!MIRRORED_DATABASE_ENGINES.has(engine)) expectedDatabases.add(name)
+    }
+    actualObjects = expectedDatabases.size ? await db.listSchemaObjects([...expectedDatabases]) : []
   } catch (error) {
     if (isUnknownDatabaseError(error)) {
-      const allExpected = snapshot.definitions
-        .filter((def) => {
-          if (!selectedTables) return true
-          if (def.kind !== 'table') return true
-          return selectedTables.has(`${def.database}.${def.name}`)
-        })
-        .map((def) => `${def.database}.${def.name}`)
+      const allExpected = expected.map((def) => def.kind === 'database' ? definitionKey(def) : `${def.database}.${def.name}`)
       return {
         scope,
         snapshotFile: join(metaDir, 'snapshot.json'),
@@ -164,19 +181,6 @@ export async function buildDriftPayload(
     }
     throw error
   }
-  const expectedObjects = snapshot.definitions
-    .filter((def) => {
-      if (!selectedTables) return true
-      if (def.kind !== 'table') return true
-      return selectedTables.has(`${def.database}.${def.name}`)
-    })
-    .map((def) => ({
-      kind: def.kind,
-      database: def.database,
-      name: def.name,
-      comment: def.comment,
-    }))
-  const expectedDatabases = new Set(expectedObjects.map((def) => def.database))
   const actualInScope = actualObjects.filter((item) => expectedDatabases.has(item.database))
 
   const { missing, extra, kindMismatches, objectDrift } = compareSchemaObjects(
@@ -184,15 +188,23 @@ export async function buildDriftPayload(
     actualInScope
   )
 
-  const expectedTables = snapshot.definitions.filter((def): def is TableDefinition => {
-    if (def.kind !== 'table') return false
-    if (!selectedTables) return true
-    return selectedTables.has(`${def.database}.${def.name}`)
-  })
+  const databaseDrift: ObjectDriftDetail[] = []
+  for (const declaration of declarations) {
+    const object = definitionKey(declaration)
+    const actual = liveDatabases.get(declaration.name)
+    if (!actual) {
+      missing.push(object)
+      objectDrift.push({ code: 'missing_object', object })
+    } else if (declaration.engine && engineName(declaration.engine) !== actual) {
+      databaseDrift.push({ code: 'database_engine_mismatch', object, expected: engineName(declaration.engine), actual })
+    }
+  }
+
+  const expectedTables = expectedObjects.filter((def) => def.kind === 'table')
   const expectedTableMap = new Map(
     expectedTables.map((table) => [`${table.database}.${table.name}`, table])
   )
-  const actualTables = await db.listTableDetails([...expectedDatabases])
+  const actualTables = expectedTables.length ? await db.listTableDetails([...expectedDatabases]) : []
   const pairs = actualTables.flatMap((actual) => {
     const expected = expectedTableMap.get(`${actual.database}.${actual.name}`)
     return expected ? [{ expected, actual }] : []
@@ -250,6 +262,7 @@ export async function buildDriftPayload(
     .filter((item): item is NonNullable<typeof item> => item !== null)
     .sort((a, b) => compareCodePoints(a.table, b.table))
   const objectShapeDrift = [
+    ...databaseDrift,
     ...viewPairs.flatMap(({ expected, actual }) =>
       compareViewShape(expected, actual, currentDatabase ?? '', canonicalizer)
     ),
@@ -271,8 +284,8 @@ export async function buildDriftPayload(
   return {
     scope,
     snapshotFile: join(metaDir, 'snapshot.json'),
-    expectedCount: expectedObjects.length,
-    actualCount: actualInScope.length,
+    expectedCount: expected.length,
+    actualCount: actualInScope.length + liveDatabases.size,
     drifted,
     ...(warning && { warning }),
     missing,

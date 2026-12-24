@@ -94,6 +94,14 @@ The `--table` flag limits operations to tables matching a selector:
 
 An empty match set emits a warning and produces no output.
 
+In TypeScript, scoped generation includes [database declarations](/schema/dsl-reference/#databases) for matched tables and preserves other databases in the snapshot.
+
+### Database creation
+
+An explicit TypeScript declaration creates a database once before its dependents. Adding a declaration for a database already represented by objects in the snapshot requires no SQL. Adding or changing an explicit engine in this case warns because chkit leaves the existing database and earlier migrations unchanged.
+
+Removing a declaration warns and updates the snapshot on the next `generate`, even if objects remain. Neither removing a declaration nor removing the final table generates `DROP DATABASE`. Removing tables still plans their individual drops.
+
 ### Rename workflow
 
 chkit detects potential renames through two mechanisms:
@@ -155,7 +163,7 @@ The one exception: a dictionary whose `source` still carries ClickHouse's `[HIDD
 
 With `--dryrun`, the command prints the migration plan (operations with risk levels and SQL) without writing any files. Useful for previewing changes before committing.
 
-Plans for objects in a database include a `create_database` operation (`CREATE DATABASE IF NOT EXISTS`, risk `safe`), so a single new table reports `operationCount: 2` — the `create_database` plus the `create_table`. The `CREATE DATABASE` is idempotent and a no-op if the database already exists.
+For implicit databases, plans that create objects include a `create_database` operation (`CREATE DATABASE IF NOT EXISTS`, risk `safe`), so a single new table reports `operationCount: 2` — the `create_database` plus the `create_table`. The `CREATE DATABASE` is idempotent and a no-op if the database already exists.
 
 ### Empty mode
 

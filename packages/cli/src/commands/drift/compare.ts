@@ -95,6 +95,7 @@ type TableDriftReasonCode =
   | 'constraint_mismatch'
 
 type ObjectDriftReasonCode =
+  | 'database_engine_mismatch'
   | 'missing_object'
   | 'extra_object'
   | 'kind_mismatch'

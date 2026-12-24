@@ -21,7 +21,7 @@ import {
 import { type ClickHouseSettings, ClickHouseLogLevel, createClient } from '@clickhouse/client'
 import { getLogger } from '@logtape/logtape'
 import { parseJsonResult } from './exact-json.js'
-import { allReplicas, resolveReplicaFanout } from './replicas.js'
+import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 import {
 	acquireSendSlot,
 	createAdmissionAgent,
@@ -217,7 +217,7 @@ export interface ClickHouseExecutor {
 	insert<T extends Record<string, unknown>>(
 		params: ClickHouseInsertParams<T>,
 	): Promise<void>
-	listSchemaObjects(): Promise<SchemaObjectRef[]>
+	listSchemaObjects(databases?: string[]): Promise<SchemaObjectRef[]>
 	listTableDetails(databases: string[]): Promise<IntrospectedTable[]>
 
 	/** Submit a query asynchronously. ClickHouse accepts the query and processes it server-side.
@@ -359,6 +359,7 @@ export {
 } from './create-table-parser.js'
 export { canonicalizeSqlFragments } from './canonicalize.js'
 export { listViewDetails, parseMaterializedViewTarget, type IntrospectedView } from './view-details.js'
+export { listDatabaseEngines } from './database-details.js'
 export { listDictionaryDetails, type IntrospectedDictionary } from './dictionary-details.js'
 export {
 	parseAttributeListTextFromCreateDictionaryQuery,
@@ -1404,18 +1405,20 @@ SETTINGS skip_unavailable_shards = ${skipUnavailable}`,
 				controlClient?.close(),
 			])
 		},
-		async listSchemaObjects(): Promise<SchemaObjectRef[]> {
+		async listSchemaObjects(databases?: string[]): Promise<SchemaObjectRef[]> {
+			if (databases?.length === 0) return []
+			const scope = databases ? ` AND database IN (${databases.map(stringLiteral).join(', ')})` : ''
 			const rows = await this.query<SystemTableRow>(
 				`SELECT database, name, engine, comment
 FROM system.tables
-WHERE is_temporary = 0
+WHERE is_temporary = 0${scope}
   AND database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')
   AND NOT startsWith(name, '_chkit_')
   AND (database, name) NOT IN (
     SELECT database, arrayJoin([
       concat('.inner_id.', toString(uuid)),
       concat('.tmp.inner_id.', toString(uuid))
-    ]) FROM system.tables WHERE engine = 'MaterializedView'
+    ]) FROM system.tables WHERE engine = 'MaterializedView'${scope}
   )`,
 			)
 
