@@ -38,17 +38,27 @@ test('pull and replay preserve mixed aggregate state versions in a fresh databas
       filtered AggregateFunction(0, uniqIf, UInt64, UInt8),
       optional AggregateFunction(0, uniqOrNull, UInt64),
       nested Array(AggregateFunction(0, uniq, UInt64)),
+      mixed Tuple(a Array(AggregateFunction(0, groupConcat(';'), String)), b Map(UInt16, AggregateFunction(0, uniq, UInt64))),
+      deterministic AggregateFunction(0, quantileDeterministicIf(0.5), UInt64, UInt64, UInt8),
+      arrays AggregateFunction(0, sumMapIf, Array(UInt8), Array(UInt64), UInt8),
+      by_key AggregateFunction(sumMap, Map(UInt8, UInt64)),
+      limited AggregateFunction(groupConcat(',', 3), String),
       exact AggregateFunction(uniqExact, UInt64),
       label Enum8('AggregateFunction(uniq, UInt64)' = 1)
     ) ENGINE = MergeTree ORDER BY id`)
     await waitForTable(db, source, 'states')
     const original = await columns(source)
-    expect(original).toHaveLength(10)
+    expect(original).toHaveLength(15)
     run('pull', '--database', source, '--out-file', fixture.schemaPath, '--force')
     const pulled = await readFile(fixture.schemaPath, 'utf8')
-    for (const fn of ['uniq, UInt64', 'uniqIf, UInt64, UInt8', 'uniqOrNull, UInt64']) {
+    for (const fn of [
+      'uniq, UInt64', 'uniqIf, UInt64, UInt8', 'uniqOrNull, UInt64', "groupConcat(';'), String",
+      'quantileDeterministicIf(0.5), UInt64, UInt64, UInt8', 'sumMapIf, Array(UInt8), Array(UInt64), UInt8',
+    ]) {
       expect(pulled).toContain(`AggregateFunction(0, ${fn})`)
     }
+    expect(pulled).toContain('AggregateFunction(sumMap, Map(UInt8, UInt64))')
+    expect(pulled).toContain("AggregateFunction(groupConcat(',', 3), String)")
     expect(pulled).toContain('AggregateFunction(uniqExact, UInt64)')
     await writeFile(fixture.schemaPath, pulled.replace("'@chkit/core'", JSON.stringify(CORE_ENTRY)).replaceAll(source, target))
     run('generate')

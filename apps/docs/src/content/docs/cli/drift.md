@@ -76,7 +76,11 @@ If the server denies access, chkit warns and compares types without resolving al
 
 ### Aggregate state versions
 
-ClickHouse omits version zero in stored `AggregateFunction` types. The TypeScript CLI checks the server's default for `uniq` in the same query as the type registry. On a server that defaults to version 1, `AggregateFunction(uniq, UInt64)` in the schema matches stored `AggregateFunction(1, uniq, UInt64)`. To declare version zero, use `AggregateFunction(0, uniq, UInt64)`. The same rule applies to combinators such as `uniqIf` and `uniqOrNull`.
+ClickHouse omits version zero in stored `AggregateFunction` types. In a schema, omitting the version selects the server's default. On a server that defaults to version 1, `AggregateFunction(uniq, UInt64)` matches stored `AggregateFunction(1, uniq, UInt64)`.
+
+A `uniq` column created with version zero on ClickHouse 26.3 keeps that version after an upgrade to 26.12. The schema and `SHOW CREATE TABLE` can look identical while `drift` reports `changed_column`. To keep the stored format, declare `AggregateFunction(0, uniq, UInt64)`. The generated `MODIFY COLUMN` makes that version explicit without rewriting the data.
+
+The TypeScript CLI checks the defaults for `uniq`, deterministic quantiles, `groupConcat` and mapped arrays in the type registry query. It also recognizes combinators such as `uniqIf`. The signature matters. For example, on 26.12, `groupConcat(';')` defaults to version 1, while `groupConcat` and `groupConcat(',', 3)` use version zero. `sumMap` with array inputs uses version 1, while `sumMap` with a `Map` input uses version zero.
 
 ### Nested columns
 

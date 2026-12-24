@@ -1,5 +1,5 @@
 import { parseIntegerLiteral } from './codec-integer.js'
-import { identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 import { findMatchingParen, findQuoteEnd } from './sql-scan.js'
 
 export function parseTypeInteger(raw: string): bigint | undefined {
@@ -36,27 +36,62 @@ export function parseEnum(entries: string[]): { width: 1 | 2; members: EnumMembe
   return { width: fitsInt8 ? 1 : 2, members }
 }
 
-// Only uniq and its combinators inherit the uniq state version. uniqExact,
-// uniqCombined and the other distinct-count functions have their own formats.
-const UNIQ_STATE = /^uniq(?:If|OrNull|OrDefault|Array|ForEach|Map|Tuple|Distinct|State|Merge|ArgMin|ArgMax|Resample)*$/
+export type AggregateVersions = Record<'uniq' | 'groupConcat' | 'quantile' | 'mappedArrays', number>
 
-export function pinUniqVersion(type: string, version: 0 | 1): string {
-  if (!type.includes('AggregateFunction') || !type.includes('uniq')) return type
+export function storedAggregateFunction(fn: string): string {
+  return fn.replace(/^group_concat/i, 'groupConcat')
+    .replace(/^medianDeterministic/, 'quantileDeterministic')
+    .replace(/^(sum|min|max)MappedArrays/, '$1Map')
+}
+
+const STATE = /^(?:uniq|groupConcat|quantiles?Deterministic|sumMap(?:Filtered)?(?:WithOverflow)?|minMap|maxMap)/
+const COMBINATORS = /^(?:If|OrNull|OrDefault|Array|ForEach|Map|Tuple|Distinct|State|Merge|ArgMin|ArgMax|Resample)*$/
+
+function stateFamily(tokens: SQLToken[], index: number, close: number): keyof AggregateVersions | undefined {
+  const fn = tokens[index]
+  const fullName = fn ? storedAggregateFunction(identifierName(fn) ?? '') : ''
+  const name = STATE.exec(fullName)?.[0]
+  if (!name || !COMBINATORS.test(fullName.slice(name.length))) return undefined
+  if (name === 'uniq') return name
+  if (name.startsWith('quantile')) return 'quantile'
+  if (name === 'groupConcat') {
+    // Only a nonempty delimiter without a limit changes the state format.
+    const delimiter = tokens[index + 2]
+    return tokens[index + 1]?.text === '(' && delimiter && stringLiteralValue(delimiter) && tokens[index + 3]?.text === ')'
+      ? name : undefined
+  }
+  // sumMap on a Map is the ordinary sum function with the Map combinator.
+  let arrays = false
+  for (let i = index + 1; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (!token || token.start >= close) break
+    if (tokens[i + 1]?.text !== '(') continue
+    if (token.text === 'Map') return undefined
+    if (token.text === 'Array') arrays = true
+  }
+  return arrays ? 'mappedArrays' : undefined
+}
+
+export function pinAggregateVersions(type: string, versions: AggregateVersions | 'stored'): string {
+  if (!type.includes('AggregateFunction')) return type
   const tokens = tokenizeSQL(type).filter((token) => !isTrivia(token))
   let result = ''
   let start = 0
   let end = 0
   for (const [i, token] of tokens.entries()) {
-    if (token.start < end || token.text !== 'AggregateFunction') continue
+    if (token.text !== 'AggregateFunction') continue
     const open = tokens[i + 1]
     const fn = tokens[i + 2]
     if (open?.text !== '(' || !fn) continue
-    // The default applies to the outer state, not states inside its argument types.
     const close = findMatchingParen(type, open.start)
     if (close === undefined) return type
-    end = close
-    if (!UNIQ_STATE.test(identifierName(fn) ?? '')) continue
-    result += `${type.slice(start, fn.start)}${version}, `
+    const nested = token.start < end
+    if (!nested) end = close
+    const family = stateFamily(tokens, i + 2, close)
+    // Only mapped arrays inherit version one inside another aggregate's argument types.
+    if (!family || (nested && family !== 'mappedArrays')) continue
+    if (versions !== 'stored' && versions[family] !== 1) continue
+    result += `${type.slice(start, fn.start)}${versions === 'stored' ? 0 : 1}, `
     start = fn.start
   }
   return result + type.slice(start)

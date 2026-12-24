@@ -1,17 +1,24 @@
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 import { isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
-import { parseEnum, parseTypeInteger, pinUniqVersion } from '@chkit/core/internal/type-arguments'
+import {
+  type AggregateVersions, parseEnum, parseTypeInteger, pinAggregateVersions, storedAggregateFunction,
+} from '@chkit/core/internal/type-arguments'
 
 interface TypeFamily {
   name: string
   alias_to: string
   case_insensitive: number
-  uniq_state: string
+  state_versions: AggregateVersions
 }
 
 export async function loadTypeResolver(db: ClickHouseExecutor) {
   const families = await db.query<TypeFamily>(`SELECT name, alias_to, case_insensitive,
-    (SELECT toTypeName(uniqState(toUInt64(1))) FROM system.one) AS uniq_state
+    (SELECT map(
+      'uniq', startsWith(toTypeName(uniqState(toUInt64(1))), 'AggregateFunction(1,'),
+      'quantile', startsWith(toTypeName(quantileDeterministicState(1, 1)), 'AggregateFunction(1,'),
+      'groupConcat', startsWith(toTypeName(groupConcatState(';')('x')), 'AggregateFunction(1,'),
+      'mappedArrays', startsWith(toTypeName(sumMapState([1], [1])), 'AggregateFunction(1,')
+    ) FROM system.one) AS state_versions
     FROM system.data_type_families`)
   if (!families.length) throw new Error('Empty type family registry')
   const exact = new Map<string, string>()
@@ -59,14 +66,14 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
       : undefined
     const namedFields = family === 'Tuple' || family === 'Nested'
     const resolved = args.map((arg, i) => {
-      if (aggregate && i === 0) return arg.replace(/\(\s*\)$/, '')
+      if (aggregate && i === 0) return storedAggregateFunction(arg).replace(/\(\s*\)$/, '')
       return resolve(arg, namedFields)
     })
     if (version) resolved.unshift(version)
     return `${family}(${resolved.join(', ')})`
   }
-  const uniqDefaultsToOne = families[0]?.uniq_state === 'AggregateFunction(1, uniq, UInt64)'
-  return (type: string) => resolve(uniqDefaultsToOne ? pinUniqVersion(type, 1) : type)
+  const versions = families[0]?.state_versions
+  return (type: string) => resolve(versions ? pinAggregateVersions(type, versions) : type)
 }
 
 const DECIMAL_PRECISION = new Map([

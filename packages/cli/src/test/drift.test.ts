@@ -2049,12 +2049,16 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       const prefix = version ? '1, ' : ''
       const resolve = await loadTypeResolver({
         query: async () => ['AggregateFunction', 'Array', 'Tuple'].map((name) => ({
-          name, alias_to: '', case_insensitive: 0, uniq_state: `AggregateFunction(${prefix}uniq, UInt64)`,
+          name, alias_to: '', case_insensitive: 0,
+          state_versions: { uniq: version, groupConcat: version, quantile: version, mappedArrays: 1 },
         })),
       } as unknown as ClickHouseExecutor)
       const differs = (type: string, live: string) =>
         compareColumn({ name: 'c', type }, { name: 'c', type: live }, resolve) !== null
-      for (const fn of ['uniq, UInt64', 'uniqIf, UInt64, UInt8', 'uniqOrNull, UInt64']) {
+      for (const fn of [
+        'uniq, UInt64', 'uniqIf, UInt64, UInt8', 'uniqOrNull, UInt64', "groupConcat(';'), String",
+        'quantileDeterministicIf(0.5), UInt64, UInt64, UInt8', 'quantilesDeterministic(0.2, 0.8), UInt64, UInt64',
+      ]) {
         const implicit = `AggregateFunction(${fn})`
         const one = `AggregateFunction(1, ${fn})`
         expect(differs(implicit, implicit)).toBe(version === 1)
@@ -2063,12 +2067,33 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
         expect(differs(`AggregateFunction(0, ${fn})`, one)).toBe(true)
         expect(differs(`AggregateFunction(2, ${fn})`, one)).toBe(true)
       }
+      for (const fn of [
+        'sumMapIf, Array(UInt8), Array(UInt64), UInt8', 'minMap, Tuple(Array(UInt8), Array(UInt64))',
+        'maxMap, Array(UInt8), Array(UInt64)', 'sumMapWithOverflow, Array(UInt8), Array(UInt64)',
+      ]) {
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(false)
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(true)
+      }
+      for (const fn of [
+        'sumMap, Map(UInt8, UInt64)', 'sumMapIf, Map(UInt8, UInt64), UInt8', "groupConcat(''), String",
+        'groupConcat, String', "groupConcat(',', 3), String",
+      ]) {
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(false)
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(true)
+      }
       expect(resolve('Array(AggregateFunction(uniqArrayIf, Array(UInt64), UInt8))'))
         .toBe(`Array(AggregateFunction(${prefix}uniqArrayIf, Array(UInt64), UInt8))`)
       expect(resolve('AggregateFunction(uniqMerge, AggregateFunction(uniq, UInt64))'))
         .toBe(`AggregateFunction(${prefix}uniqMerge, AggregateFunction(uniq, UInt64))`)
+      expect(resolve('AggregateFunction(sumMapMerge, AggregateFunction(sumMap, Array(UInt8), Array(UInt64)))'))
+        .toBe('AggregateFunction(1, sumMapMerge, AggregateFunction(1, sumMap, Array(UInt8), Array(UInt64)))')
       expect(resolve('AggregateFunction(uniqExact, UInt64)')).toBe('AggregateFunction(uniqExact, UInt64)')
       expect(resolve('AggregateFunction(uniq(), UInt64)')).toBe(`AggregateFunction(${prefix}uniq, UInt64)`)
+      expect(resolve("AggregateFunction(GROUP_CONCAT(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
+      expect(resolve('AggregateFunction(0, medianDeterministic, UInt64, UInt64)'))
+        .toBe('AggregateFunction(quantileDeterministic, UInt64, UInt64)')
+      expect(resolve('AggregateFunction(sumMappedArrays, Array(UInt8), Array(UInt64))'))
+        .toBe('AggregateFunction(1, sumMap, Array(UInt8), Array(UInt64))')
       expect(resolve('AggregateFunction(0, quantile(0.5), UInt64)')).toBe('AggregateFunction(quantile(0.5), UInt64)')
       expect(differs('AggregateFunction(0, quantile(0.5), UInt64)', 'AggregateFunction(quantile(0.75), UInt64)')).toBe(true)
       expect(differs('AggregateFunction(1, sum, UInt64)', 'AggregateFunction(1, max, UInt64)')).toBe(true)
