@@ -15,7 +15,6 @@ import { join } from 'node:path'
 
 import { resolveReplicaFanoutOrThrow, type ClickHouseExecutor } from '@chkit/clickhouse'
 
-import type { TableDriftDetail } from '../commands/drift/compare.js'
 import { isoWithoutZone } from '../commands/migrate/async-apply.js'
 import { createJournalStore, type MigrationRowState } from '../runtime/journal-store.js'
 import {
@@ -309,29 +308,22 @@ function storedColumns(target: CutoverTarget, project: CutoverProject): Promise<
   )
 }
 
-function nestedDrift(project: CutoverProject, table: string): TableDriftDetail {
-  const payload = JSON.parse(expectOk(cli(project, ['drift', '--table', table, '--json']), 'drift').stdout) as { tableDrift: TableDriftDetail[] }
-  const detail = payload.tableDrift.find((item) => item.table === table)
-  // Drift compares the stored leaves (#867). ClickHouse stores the `y z` leaf's
-  // Decimal64(2) as Decimal(18, 2), which drift does not equate yet.
-  if (!detail || JSON.stringify([detail.reasonCodes, detail.missingColumns, detail.extraColumns, detail.changedColumns]) !==
-      JSON.stringify([['changed_column'], [], [], ['n.y z']])) {
-    throw new Error(`unexpected Nested drift: ${JSON.stringify(payload)}`)
-  }
-  return detail
+function assertNoNestedDrift(project: CutoverProject, table: string): void {
+  const payload = JSON.parse(expectOk(cli(project, ['drift', '--table', table, '--json']), 'drift').stdout) as { drifted: boolean; tableDrift: unknown[] }
+  if (payload.drifted !== false || payload.tableDrift.length) throw new Error(`unexpected Nested drift: ${JSON.stringify(payload)}`)
 }
 
 async function seedNested(target: CutoverTarget, project: CutoverProject) {
   const table = `${target.database}.${project.table}`
   const columns = await storedColumns(target, project)
-  const drift = nestedDrift(project, table)
+  assertNoNestedDrift(project, table)
   const half = NESTED_HISTORIC_ROWS / 2
   const first = target.writers[0]
   const second = target.writers.at(-1) ?? first
   await first.command(insertNestedSQL(table, project.historic, half, 'nested-historic'))
   await second.command(insertNestedSQL(table, project.historic + half, half, 'nested-historic'))
   project.historic += NESTED_HISTORIC_ROWS
-  return { columns, drift }
+  return columns
 }
 
 async function assertNestedRows(
@@ -354,13 +346,10 @@ async function assertNestedRows(
     throw new Error(`Nested rows: expected ${expected} valid rows, found ${JSON.stringify(counts)}`)
   }
   const columns = await storedColumns(target, project)
-  if (JSON.stringify(columns) !== JSON.stringify(before.columns)) {
-    throw new Error(`stored columns after cutover: ${JSON.stringify(columns)}; before: ${JSON.stringify(before.columns)}`)
+  if (JSON.stringify(columns) !== JSON.stringify(before)) {
+    throw new Error(`stored columns after cutover: ${JSON.stringify(columns)}; before: ${JSON.stringify(before)}`)
   }
-  const drift = nestedDrift(project, `${target.database}.${project.table}`)
-  if (JSON.stringify(drift) !== JSON.stringify(before.drift)) {
-    throw new Error(`Nested drift changed after cutover: ${JSON.stringify(drift)}`)
-  }
+  assertNoNestedDrift(project, `${target.database}.${project.table}`)
 }
 
 /** A cutover's change: the new sort key and settings, and the layout `layouts` reports after it. */
@@ -392,7 +381,7 @@ async function sortingKeys(target: CutoverTarget, project: CutoverProject): Prom
 }
 
 /** check (no pending migration, no drift) and generate --dryrun report nothing to do. */
-function assertChkitClean(project: CutoverProject, nested = false): void {
+function assertChkitClean(project: CutoverProject): void {
   const check = cli(project, ['check', '--json'])
   const payload = JSON.parse(check.stdout) as { pendingCount: number; driftEvaluated: boolean; drifted: boolean; failedChecks: string[] }
   const plan = JSON.parse(expectOk(cli(project, ['generate', '--dryrun', '--json']), 'generate --dryrun').stdout) as { operationCount: number }
@@ -404,7 +393,7 @@ function assertChkitClean(project: CutoverProject, nested = false): void {
     failedChecks: payload.failedChecks,
     operations: plan.operationCount,
   }
-  if (JSON.stringify(summary) !== JSON.stringify({ check: nested ? 1 : 0, pending: 0, driftEvaluated: true, drifted: nested, failedChecks: nested ? ['schema_drift'] : [], operations: 0 })) {
+  if (JSON.stringify(summary) !== JSON.stringify({ check: 0, pending: 0, driftEvaluated: true, drifted: false, failedChecks: [], operations: 0 })) {
     throw new Error(`chkit not clean after the cutover: ${JSON.stringify(summary)}\n${formatTestDiagnostic('check', check)}`)
   }
 }
@@ -479,7 +468,7 @@ export async function runKeepScenario(target: CutoverTarget, label: string, nest
       throw new Error(`old table after the cutover: ${JSON.stringify(previous)}`)
     }
     if (before) await assertNestedRows(target, project, before, NESTED_HISTORIC_ROWS + report.nestedRows)
-    assertChkitClean(project, nested)
+    assertChkitClean(project)
   } finally {
     await dropCutoverProject(target, project)
   }
@@ -533,7 +522,7 @@ export async function runBackfillScenario(target: CutoverTarget, label: string, 
       throw new Error(`only the cut-over table may remain, found ${JSON.stringify(keys)}`)
     }
     if (before) await assertNestedRows(target, project, before, NESTED_HISTORIC_ROWS + report.nestedRows + BATCH_ROWS)
-    assertChkitClean(project, nested)
+    assertChkitClean(project)
   } finally {
     await dropCutoverProject(target, project)
   }
@@ -800,7 +789,6 @@ export async function runStoredSpellingScenario(target: CutoverTarget, label: st
     if (keys[project.table] !== 'user_id, id') throw new Error(`layouts after the cutover: ${JSON.stringify(keys)}`)
     const [count] = await rows<{ total: number | string }>(target, `SELECT count() AS total FROM ${target.rowsOf(project.table)}`)
     if (Number(count?.total) !== project.historic) throw new Error(`the new table must hold the ${project.historic} rows, found ${JSON.stringify(count)}`)
-    // No assertChkitClean: chkit drift reports Decimal64(2) against the stored Decimal(18, 2) on its own.
   } finally {
     await dropCutoverProject(target, project)
   }

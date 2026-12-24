@@ -2032,6 +2032,9 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['BIGINT(11) UNSIGNED', 'UInt64'],
       ['Decimal', 'Decimal(10, 0)'],
       ['Decimal(15)', 'Decimal(15, 0)'],
+      ['Nullable(Decimal32(0))', 'Nullable(Decimal(9, 0))'],
+      ["Array(Enum('a, b'=127,'x  y'=-128))", "Array(Enum8('x  y' = -128, 'a, b' = 127))"],
+      ["Enum('x'=-129)", "Enum16('x' = -129)"],
       ['Nullable(NUMERIC(15))', 'Nullable(Decimal(15, 0))'],
       ['UInt32(11)', 'UInt32'],
       ['String(9)', 'String'],
@@ -2049,6 +2052,19 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['BIGINT(11) UNSIGNED', 'Int64'],
       ['FixedString(12)', 'FixedString(13)'],
       ['Decimal(10, 2)', 'Decimal(10, 3)'],
+      ['Decimal32(2)', 'Decimal(8, 2)'],
+      ['Decimal32(2)', 'Decimal(9, 3)'],
+      ['Decimal32(2, 0)', 'Decimal(9, 2)'],
+      ['Tuple(px Decimal32(2))', 'Tuple(PX Decimal(9, 2))'],
+      ['Array(Decimal32(2))', 'Array(Decimal(18, 2))'],
+      ['Nullable(Decimal32(2))', 'Decimal(9, 2)'],
+      ["Enum('ok'=1)", "Enum16('ok'=1)"],
+      ["Enum('ok'=1)", "Enum8('OK'=1)"],
+      ["Enum('a  b'=1)", "Enum8('a b'=1)"],
+      ["Enum('ok'=1,'off'=2)", "Enum8('off'=1,'ok'=2)"],
+      ["Enum('ok')", "Enum8('ok'=1)"],
+      ["Enum('ok'=1,,'off'=2)", "Enum8('ok'=1,'off'=2)"],
+      ["Enum('ok'=1,'off'=1)", "Enum8('off'=1)"],
     ] as const
     const types = [...matching, ...changed]
     const columns = (side: 0 | 1) => types.map((pair, index) => ({ name: `c${index}`, type: pair[side] }))
@@ -2067,7 +2083,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
           lookups.push(sql)
           if (!target) throw new Error('access denied')
           return [
-            ...['Tuple', 'Array', 'Nullable', 'AggregateFunction', 'Decimal', 'UInt32', 'String', 'Int32', 'Float64'].map((name) => ({ name, alias_to: '', case_insensitive: 0 })),
+            ...['Tuple', 'Array', 'Nullable', 'AggregateFunction', 'Decimal', 'Decimal32', 'Enum', 'UInt32', 'String', 'Int32', 'Float64'].map((name) => ({ name, alias_to: '', case_insensitive: 0 })),
             { name: 'NUMERIC', alias_to: 'Decimal', case_insensitive: 1 },
             { name: 'BIGINT', alias_to: target, case_insensitive: 1 },
             { name: 'BIGINT UNSIGNED', alias_to: 'UInt64', case_insensitive: 1 },

@@ -1,5 +1,5 @@
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
-import { isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
+import { findQuoteEnd, isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
 
 interface TypeFamily {
   name: string
@@ -28,11 +28,19 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
     const name = type.slice(0, open?.start).trim().replace(/\s+/g, ' ')
     // ClickHouse discards display widths but keeps the sign in INT(11) UNSIGNED.
     const numeric = open && /^\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)(?:\s+(UNSIGNED|SIGNED))?$/i.exec(type.slice(open.start))
-    const [, precision, scale, sign] = numeric ?? []
+    const [, first, second, sign] = numeric ?? []
     const key = sign ? `${name} ${sign}` : name
     const family = exact.get(key) ?? insensitive.get(key.toLowerCase())
     if (!family) return type
-    if (family === 'Decimal' && (!open || numeric)) return `Decimal(${precision ?? 10}, ${scale ?? 0})`
+    if (family === 'Decimal' && (!open || numeric)) return `Decimal(${first ?? 10}, ${second ?? 0})`
+    const precision = DECIMAL_PRECISION.get(family)
+    if (precision && first && !second && !sign && Number(first) <= precision) return `Decimal(${precision}, ${first})`
+    if (family === 'Enum' && open && type.endsWith(')')) {
+      const entries = splitTopLevelComma(type.slice(open.end, -1))
+      // splitTopLevelComma drops empty entries.
+      if (entries.length !== tokens.filter((token) => token.text === ',').length + 1) return type
+      return storedEnum(entries) ?? type
+    }
     if (!open || (numeric && /^(String|U?Int\d+|B?Float\d+)$/.test(family))) return family
     if (!type.endsWith(')') || !CONTAINERS.has(family)) return family + type.slice(open.start)
 
@@ -43,6 +51,28 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
     return `${family}(${args.join(', ')})`
   }
   return resolve
+}
+
+const DECIMAL_PRECISION = new Map([
+  ['Decimal32', 9], ['Decimal64', 18], ['Decimal128', 38], ['Decimal256', 76],
+])
+
+// Only infer a width for explicit assignments. Keep quoted labels intact for columnTypeFingerprint.
+function storedEnum(entries: string[]): string | undefined {
+  const labels = new Map<number, string>()
+  for (const entry of entries) {
+    if (!entry.startsWith("'")) return undefined
+    const end = findQuoteEnd(entry, 0, "'") + 1
+    const match = /^\s*=\s*(-?\d+)$/.exec(entry.slice(end))
+    if (!match) return undefined
+    const value = Number(match[1])
+    if (value < -32768 || value > 32767 || labels.has(value)) return undefined
+    labels.set(value, entry.slice(0, end))
+  }
+  if (new Set(labels.values()).size !== labels.size) return undefined
+  const values = [...labels.keys()].sort((a, b) => a - b)
+  const width = values.every((value) => value >= -128 && value <= 127) ? 8 : 16
+  return `Enum${width}(${values.map((value) => `${labels.get(value)} = ${value}`).join(', ')})`
 }
 
 // Other families take values (e.g. enum labels, time zones or JSON paths).
