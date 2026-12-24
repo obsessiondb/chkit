@@ -1,5 +1,5 @@
 import { EXPRESSION_KEYWORDS, LITERAL_WORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
-import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
 import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
 import { QUOTED_IDENTIFIERS, sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
 
@@ -99,18 +99,36 @@ function unwrapPartitionKey(key: string): string {
   return sql
 }
 
+function isBarePartitionColumn(token: SQLToken): boolean {
+  if (token.kind !== 'identifier' || !isPlainColumnReference(token.text)) return false
+  const lower = token.text.toLowerCase()
+  // DATE and TIMESTAMP start typed literals only before a string, excluded by the column boundaries below.
+  return lower === 'date' || lower === 'timestamp' || (!QUOTED_IDENTIFIERS.has(lower) && !EXPRESSION_KEYWORDS.has(lower))
+}
+
+function partitionKeyTokens(key: string): SQLToken[] {
+  const tokens = comparisonTokens(unwrapPartitionKey(key))
+  // Older servers store tuple(id, s) as (id, s). Only peel the name for a complete column list.
+  if (tokens[0]?.text !== 'tuple' || tokens[1]?.text !== '(' || tokens.at(-1)?.text !== ')') return tokens
+  const args = tokens.slice(2, -1)
+  if (args.length < 3 || args.length % 2 === 0) return tokens
+  const columns = args.every((token, i) =>
+    i % 2 === 1 ? token.text === ',' : token.kind === 'quoted_identifier' || isBarePartitionColumn(token)
+  )
+  return columns ? tokens.slice(1) : tokens
+}
+
 function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): boolean {
   const token = tokens[i]
   const [bare, quoted] = token?.kind === 'identifier' ? [token, other] : [other, token]
-  if (bare.kind !== 'identifier' || quoted?.kind !== 'quoted_identifier' || !isPlainColumnReference(bare.text)) return false
-  const lower = bare.text.toLowerCase()
-  if (QUOTED_IDENTIFIERS.has(lower) || EXPRESSION_KEYWORDS.has(lower)) return false
+  if (quoted?.kind !== 'quoted_identifier' || !isBarePartitionColumn(bare)) return false
   const prev = tokens[i - 1]
   const next = tokens[i + 1]
   if (prev && !'(,+-*/%=<>!'.includes(prev.text)) return false
   if (next && !'),+-*/%=<>!'.includes(next.text)) return false
   // In dateDiff(day, ...), day is a unit while a quoted day can read a column.
-  if (prev?.text === '(' && SPECIAL_ARGUMENT_FUNCTIONS.has(tokens[i - 2]?.text.toLowerCase() ?? '')) return false
+  const caller = prev?.text === '(' && tokens[i - 2]
+  if (caller && SPECIAL_ARGUMENT_FUNCTIONS.has(identifierName(caller)?.toLowerCase() ?? '')) return false
   return quotedFingerprint(quoted) === nameFingerprint(bare, false)
 }
 
@@ -120,8 +138,9 @@ export function samePartitionBy(left = '', right = ''): boolean {
 
 export function sameStoredSQL(left: string, right: string, context: 'partition' | 'expression' | 'literal' = 'expression'): boolean {
   if (left === right) return true
-  const before = comparisonTokens(context === 'partition' ? unwrapPartitionKey(left) : left)
-  const after = comparisonTokens(context === 'partition' ? unwrapPartitionKey(right) : right)
+  const tokens = context === 'partition' ? partitionKeyTokens : comparisonTokens
+  const before = tokens(left)
+  const after = tokens(right)
   if (before.length !== after.length) return false
   const brackets: string[] = []
   let hasLiteral = false

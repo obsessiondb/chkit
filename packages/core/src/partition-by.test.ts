@@ -131,6 +131,8 @@ test('pull can remove redundant quotes from an ordinary partition column', () =>
   for (const [source, pulled] of [
     ['`s`', 's'], ['(`id`, s)', '(id, s)'], ['(`id` % 4)', 'id % 4'],
     ['toYYYYMM(`ts`)', 'toYYYYMM(ts)'], ['toYYYYMM("ts")', 'toYYYYMM(ts)'],
+    ['toYYYYMM(`date`)', 'toYYYYMM(date)'], ['(`date`, id)', '(date, id)'],
+    ['toYYYYMM("timestamp")', 'toYYYYMM(timestamp)'], ['tuple(`Date`, id)', '(Date, id)'],
     ['length(`\\x73`)', 'length(s)'], ['if(`id`>0,-1,0)', 'if(id > 0, -1, 0)'],
   ] as const) {
     expect(planDiff([events(source)], [events(pulled)]).operations).toEqual([])
@@ -139,20 +141,59 @@ test('pull can remove redundant quotes from an ordinary partition column', () =>
 })
 
 test('partition quote removal keeps literal words, syntax and genuine changes distinct', () => {
-  for (const word of ['true', 'FALSE', 'NULL', 'Inf', 'infinity', 'NaN', 'not', 'date', 'interval', 'case', 'select']) {
+  for (const word of ['true', 'FALSE', 'NULL', 'Inf', 'infinity', 'NaN', 'not', 'interval', 'case', 'select']) {
     expect(samePartitionBy(quoteIdentifier(word), word)).toBe(false)
     expect(planDiff([events(quoteIdentifier(word))], [events(word)]).operations[0]?.risk).toBe('danger')
+  }
+  for (const word of ['DATE', 'timestamp']) {
+    for (const space of ['', ' ']) {
+      const literal = `${space}'2024-01-01'`
+      expect(samePartitionBy(word + literal, quoteIdentifier(word) + literal)).toBe(false)
+    }
+  }
+  for (const caller of ['dateDiff', '`dateDiff`', '"date_add"', '`timestampAdd`', '`\\x64ateDiff`']) {
+    const unit = events(`${caller}(day, a, b)`)
+    const column = events(`${caller}(\`day\`, a, b)`)
+    expect(planDiff([unit], [column]).operations[0]?.risk).toBe('danger')
+    expect(planDiff([column], [unit]).operations[0]?.risk).toBe('danger')
   }
   for (const [source, changed] of [
     ['`s`', 'S'], ['`id`', "'id'"], ['`a.b`', 'a.b'], ['`id`', 'id + 1'],
     ['`length`(s)', 'length(s)'], ['toYYYYMM(`ts`)', 'toYear(ts)'],
-    ['dateDiff(`day`, a, b)', 'dateDiff(day, a, b)'], ['`not` + 1', 'not + 1'],
+    ['`not` + 1', 'not + 1'],
     ['`id`::String', 'id::String'],
   ] as const) {
     expect(planDiff([events(source)], [events(changed)]).operations[0]?.risk, source).toBe('danger')
     expect(samePartitionBy(changed, source)).toBe(false)
   }
   expect(samePartitionBy('`id` /* key */', 'id /* key */')).toBe(false)
+})
+
+test('only complete partition tuples of multiple columns can lose the constructor on pull', () => {
+  for (const [source, pulled] of [
+    ['tuple(id, s)', '(id, s)'],
+    ['tuple(`id`, `s`)', '(id, s)'],
+    ['tuple("id", s, S)', '(id,s,S)'],
+  ] as const) {
+    expect(planDiff([events(source)], [events(pulled)]).operations).toEqual([])
+    expect(planDiff([events(pulled)], [events(source)]).operations).toEqual([])
+    expect(createSnapshot([events(source)]).definitions).toMatchObject([{ partitionBy: source }])
+  }
+  for (const args of [
+    '', 'id', 'id,', 'id,s,', 'id,,s', '[id,s]', '(id,s)', '(id),s', 'id, (s)',
+    '1,2', "'a,b'", 'id, true', 'id, s::String', 'id, length(s)', 'id, /* key */ s',
+  ]) {
+    expect(samePartitionBy(`tuple(${args})`, `(${args})`)).toBe(false)
+  }
+  for (const [source, changed] of [
+    ['tuple(id,s)', '(s,id)'], ['tuple(id,s)', '(id,S)'], ['tuple(id,s)', 'id,s'],
+    ['tuple(id,s)', '(id,s) + 1'], ['tuple(id,s) + 1', '(id,s) + 1'],
+    ['f(tuple(id,s))', 'f((id,s))'], ['tuple(id,s)::String', '(id,s)::String'],
+    ['Tuple(id,s)', '(id,s)'], ['`tuple`(id,s)', '(id,s)'],
+  ] as const) {
+    expect(planDiff([events(source)], [events(changed)]).operations[0]?.risk).toBe('danger')
+    expect(samePartitionBy(changed, source)).toBe(false)
+  }
 })
 
 test('partition text must be representable in UTF-8 before planning', () => {
