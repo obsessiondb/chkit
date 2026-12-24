@@ -343,7 +343,7 @@ function diffMaterializedView(
   const hasNewRefresh = newDef.refresh !== undefined
 
   const structuralChange =
-    !sameStoredSQL(oldDef.as, newDef.as, 'literal') ||
+    !sameStoredSQL(oldDef.as, newDef.as) ||
     newDef.to.database !== oldDef.to.database ||
     newDef.to.name !== oldDef.to.name ||
     viewSecurityChanged(oldDef, newDef) ||
@@ -741,7 +741,7 @@ export function planDiff(
     }
 
     if (newDef.kind === oldDef.kind && newDef.kind === 'view' && oldDef.kind === 'view') {
-      if (!sameStoredSQL(oldDef.as, newDef.as, 'literal') || viewSecurityChanged(oldDef, newDef)) {
+      if (!sameStoredSQL(oldDef.as, newDef.as) || viewSecurityChanged(oldDef, newDef)) {
         if (newDef.createMode !== 'orReplace') pushDropOperation(operations, oldDef, 'caution')
         pushCreateOperation(operations, newDef, 'caution')
       } else {

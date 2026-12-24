@@ -63,12 +63,15 @@ describe('stored SQL literal whitespace', () => {
       .toEqual(['drop_view', 'create_view'])
   })
 
-  test('a pulled literal spelling preserves both views without hiding structural edits', () => {
+  test('a pulled query preserves both views without hiding structural edits', () => {
     const views = (as: string) => [
       appView('v', as),
       materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'sink' }, as }),
     ] as const
     const query = (value: string) => `SELECT id, val FROM app.src WHERE val = '${value}'`
+    const compact = 'SELECT id,val FROM app.src WHERE id>0'
+    const pulled = 'SELECT id, val FROM app.src WHERE id > 0'
+    expect(planDiff([...views(compact)], [...views(pulled)]).operations).toEqual([])
     const before = views(query('a\\x09b'))
     const [v, mv] = views(query('a\\tb'))
     expect(planDiff([...before], [v, mv]).operations).toEqual([])
@@ -84,7 +87,9 @@ describe('stored SQL literal whitespace', () => {
     for (const [left, right] of [
       [v.as, query('a\\nb')], [v.as, query('a  b')], [v.as, query('a\\\\tb')],
       ["SELECT ('a\\x09b',1)::String", "SELECT ('a\\tb',1)::String"],
-      ["SELECT '\\q'", "SELECT '\\\\q'"], ['SELECT id+1', 'SELECT id + 1'],
+      ["SELECT '\\q'", "SELECT '\\\\q'"], [compact, compact.replace('>0', '>1')],
+      [compact, compact.replace('id>0', '(id>0)')], [compact, compact.replace('id>0', '`id`>0')],
+      ['SELECT id!=0', 'SELECT id! =0'],
     ] as const) {
       const ops = planDiff([...views(left)], [...views(right)]).operations
       expect(ops.map(op => op.type).sort()).toEqual(['create_materialized_view', 'create_view', 'drop_materialized_view', 'drop_view'])
