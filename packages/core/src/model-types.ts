@@ -249,6 +249,9 @@ export interface TableDefinition {
   database: string
   name: string
   renamedFrom?: { database?: string; name: string }
+  as?: string
+  /** DESCRIBE output before schema hooks. */
+  inferredColumns?: ColumnDefinition[]
   columns: ColumnDefinition[]
   engine: string
   primaryKey: string[]
@@ -285,15 +288,22 @@ export interface TableColumns<C extends ColumnInput = ColumnInput> {
 
 type TypedColumnName<C> = C extends { name: infer N extends string; type: z.ZodType } ? N : never
 
+type TableFields = Omit<TableDefinition, 'as' | 'inferredColumns'> & { as?: string | SQLFragment }
+
+export type InferredTableInput = (Omit<TableInput, 'columns'> | Omit<KeylessTableInput, 'columns'>) & {
+  as: string | SQLFragment
+  columns: 'infer'
+}
+
 /** Omitted primary keys inherit ORDER BY, matching ClickHouse MergeTree semantics. */
-export type TableInput<C extends ColumnInput = ColumnInput> = Omit<TableDefinition, 'kind' | 'sampleBy' | 'primaryKey' | 'retainedBy' | 'columns'> & {
+export type TableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields, 'kind' | 'sampleBy' | 'primaryKey' | 'retainedBy' | 'columns'> & {
   columns: C[]
   sampleBy?: string | SQLFragment
   primaryKey?: string[]
 }
 
 /** Kafka queues do not have MergeTree sorting/storage clauses. */
-export type KafkaTableInput<C extends ColumnInput = ColumnInput> = Omit<TableDefinition,
+export type KafkaTableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields,
   'kind' | 'retainedBy' | 'columns' | 'engine' | 'primaryKey' | 'orderBy' | 'sampleBy' | 'partitionBy' | 'uniqueKey' | 'ttl' | 'indexes' | 'projections' | 'constraints'
 > & {
   columns: C[]
@@ -327,7 +337,7 @@ export type KeylessTableEngine =
   | `Join(${string})`
 
 /** A table on a `KeylessTableEngine`, e.g. a Distributed table over a local table. */
-export type KeylessTableInput<C extends ColumnInput = ColumnInput> = Omit<TableDefinition,
+export type KeylessTableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields,
   'kind' | 'retainedBy' | 'columns' | 'engine' | 'primaryKey' | 'orderBy' | 'sampleBy' | 'partitionBy'
 > & {
   columns: C[]
@@ -615,6 +625,7 @@ export interface MigrationPlan {
 }
 
 export type ValidationIssueCode =
+  | 'invalid_table_select'
   | 'invalid_view_security'
   | 'kafka_unsupported_clause'
   | 'engine_unsupported_clause'

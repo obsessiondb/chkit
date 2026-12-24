@@ -4,6 +4,7 @@ import { setTimeout as defaultSleep } from 'node:timers/promises'
 
 import {
   assertNoFireAndForgetAsyncInserts,
+  STRICT_CONTROL_SETTINGS,
   parseExchangeTables,
   waitForDDLPropagation,
   waitForExchange,
@@ -12,7 +13,10 @@ import {
   type ClickHouseSettings,
   type QualifiedTable,
 } from '@chkit/clickhouse'
-import { extractLegacyExecutableStatements, statementFingerprint, type ResolvedChxConfig } from '@chkit/core'
+import {
+  assertInitialLoadTargetAbsent, extractLegacyExecutableStatements,
+  statementFingerprint, type ResolvedChxConfig,
+} from '@chkit/core'
 
 import type { ParsedFlags, PluginRuntime, TableScope } from '../../plugins.js'
 import { debug } from '../../runtime/debug.js'
@@ -476,6 +480,13 @@ export async function applyMigration(input: {
           queryTracker: input.queryTracker,
           queryContext: { migration: file, statementIndex: i, forwardSQL: statement, beforeRetry: operation.beforeRetry },
         })
+      } catch (error) {
+        throw statementError({ file, index: i, total: statements.length, statement, error })
+      }
+    }
+    if (operation?.type === 'create_table') {
+      try {
+        await assertInitialLoadTargetAbsent(statement, (sql) => db.query(sql, STRICT_CONTROL_SETTINGS))
       } catch (error) {
         throw statementError({ file, index: i, total: statements.length, statement, error })
       }

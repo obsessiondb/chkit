@@ -57,6 +57,7 @@ import { isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
 import {
   buildDependencyGraph,
+  isIndirectLoadEngine,
   invertDependencyGraph,
   orderByDependencies,
   type DependencyGraph,
@@ -117,6 +118,9 @@ function pushCreateOperation(
       key: definitionKey(def),
       risk,
       sql: toCreateSQL(def),
+      ...(def.as ? {
+        warning: `${def.database}.${def.name} loads rows once with CREATE TABLE AS SELECT.`,
+      } : {}),
     })
     return
   }
@@ -440,7 +444,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
           type: 'create_table',
           key: definitionKey(newDef),
           risk: 'safe',
-          sql: toCreateSQL(newDef),
+          sql: toCreateSQL({ ...newDef, as: undefined }),
         },
       ],
       renameSuggestions: [],
@@ -674,7 +678,7 @@ function constraintWarning(def: TableDefinition, constraint: TableConstraintDefi
 export function planDiff(
   oldDefinitions: SchemaDefinition[],
   newDefinitions: SchemaDefinition[],
-  options: CanonicalizeOptions = {}
+  options: CanonicalizeOptions & { cluster?: string; deferInitialLoadValidation?: boolean } = {}
 ): MigrationPlan {
   for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
@@ -737,7 +741,6 @@ export function planDiff(
     const key = definitionKey(newDef)
     const oldDef = oldMap.get(key)
     if (oldDef && oldDef.kind === newDef.kind) continue
-
     databasesToCreate.add(newDef.database)
     pushCreateOperation(operations, newDef, 'safe')
   }
@@ -748,11 +751,14 @@ export function planDiff(
 
   const ordered = orderOperations(operations.sort(compareOperations), {
     drop: invertDependencyGraph(buildDependencyGraph(oldCanonical)),
-    create: buildDependencyGraph(newCanonical),
+    create: createOrderGraph(newCanonical, operations),
     previous: oldCanonical,
     next: newCanonical,
   })
 
+  if (!options.deferInitialLoadValidation) {
+    assertInitialLoadsSafe(ordered, oldCanonical, newCanonical, options.cluster)
+  }
   const riskSummary: Record<RiskLevel, number> = { safe: 0, caution: 0, danger: 0 }
   for (const operation of ordered) {
     riskSummary[operation.risk] = (riskSummary[operation.risk] ?? 0) + 1
@@ -768,6 +774,106 @@ export function planDiff(
       if (fromOrder !== 0) return fromOrder
       return compareCodePoints(a.to, b.to)
     }),
+  }
+}
+
+function reachable(graph: DependencyGraph, start: string, through?: ReadonlySet<string>): Set<string> {
+  const found = new Set(graph.get(start))
+  for (const key of found) {
+    if (through && !through.has(key)) continue
+    for (const next of graph.get(key) ?? []) found.add(next)
+  }
+  return found
+}
+
+function possibleLoadSources(definitions: SchemaDefinition[]) {
+  const graph = buildDependencyGraph(definitions, 'validate')
+  const indirect = new Set(definitions.filter((def) => def.kind !== 'table' || isIndirectLoadEngine(def.engine)).map(definitionKey))
+  return { graph, reads: (load: string) => reachable(graph, load, indirect) }
+}
+
+// Prefer possible sources before new loads, but never reverse a definite dependency.
+function createOrderGraph(next: SchemaDefinition[], operations: MigrationOperation[]): DependencyGraph {
+  const order = buildDependencyGraph(next)
+  const loads = new Set(next.filter((def) => def.kind === 'table' && def.as).map(definitionKey))
+  if (!loads.size) return order
+  // Recreated views need the same inputs as new ones. Recreated tables never reload.
+  for (const op of operations) if (op.type === 'drop_table') loads.delete(op.key)
+  const paths = operations.filter((op) =>
+    op.type === 'create_view' || op.type === 'create_materialized_view' || (op.type === 'create_table' && loads.has(op.key))
+  )
+  if (!paths.length) return order
+  const { graph, reads } = possibleLoadSources(next)
+  // A possible reader cannot safely move ahead of the load. Validation checks
+  // the final order after scoping and rejects unresolved cycles.
+  const readers = invertDependencyGraph(graph)
+  const result = new Map(order)
+  for (const { key } of paths) {
+    const downstream = reachable(readers, key)
+    const prerequisites = new Set(order.get(key))
+    for (const source of reads(key)) {
+      if (source !== key && !downstream.has(source)) prerequisites.add(source)
+    }
+    result.set(key, prerequisites)
+  }
+  return result
+}
+
+// The CLI checks the final operations after rename selection and --table filtering.
+export function assertInitialLoadsSafe(
+  operations: MigrationOperation[],
+  previous: SchemaDefinition[],
+  next: SchemaDefinition[],
+  cluster?: string,
+): void {
+  const created = new Set(operations.filter((op) => op.type === 'create_table').map((op) => op.key))
+  const old = createMap(previous)
+  const loads = next.filter((def): def is TableDefinition => def.kind === 'table' && def.as !== undefined && created.has(definitionKey(def)) && !old.has(definitionKey(def)))
+  if (!loads.length) return
+
+  const recreatedViews = new Set(operations.filter((op) => op.type === 'create_view').map((op) => op.key))
+  const changed = new Set<string>()
+  const shapeChanges = new Set([...created, ...recreatedViews])
+  const createOrder = new Map<string, number>()
+  for (const [index, op] of operations.entries()) {
+    if (op.type.startsWith('create_')) createOrder.set(op.key, index)
+    if (op.type === 'drop_view' && recreatedViews.has(op.key)) continue
+    if (op.type.startsWith('drop_')) changed.add(op.key)
+    if (op.type === 'alter_table_modify_ttl') changed.add(op.key.replace(/:ttl$/, ''))
+    if (op.type === 'create_dictionary' || op.type === 'create_materialized_view') shapeChanges.add(op.key)
+    if (op.type === 'alter_table_drop_column' || (op.type === 'alter_table_modify_column' && op.risk !== 'safe')) {
+      changed.add(op.key.replace(/:column:.*/s, ''))
+    }
+    if (op.type === 'alter_table_add_column' || op.type === 'alter_table_rename_column') {
+      shapeChanges.add(op.key.replace(/:column(?:_rename)?:.*/s, ''))
+    }
+  }
+  const { graph, reads } = possibleLoadSources([...previous, ...next])
+  const possibleReaders = invertDependencyGraph(graph)
+  const order = buildDependencyGraph(next)
+  const readers = invertDependencyGraph(order)
+  for (const def of loads) {
+    const load = definitionKey(def)
+    const downstream = reachable(readers, load)
+    const required = reachable(order, load)
+    const potentialReaders = reachable(possibleReaders, load)
+    const loadAt = createOrder.get(load) ?? Infinity
+    const source = [...reads(load)].find((key) => {
+      if (key === load) return false
+      if (changed.has(key)) return true
+      if (downstream.has(key) && !required.has(key)) return false
+      const createdAt = createOrder.get(key)
+      return (def.inferredColumns && shapeChanges.has(key))
+        || (createdAt !== undefined && (createdAt > loadAt || (potentialReaders.has(key) && !required.has(key))))
+    })
+    if (!cluster && !source) continue
+    const target = renderQualifiedName(def.database, def.name)
+    throw new ChxValidationError([{
+      code: 'invalid_table_select', kind: 'table', database: def.database, name: def.name,
+      message: source
+        ? `${target} reads ${source}, which this migration changes or may create too late. Generate the load and source change in separate migrations. Apply source changes before inferring new columns.`
+        : `${target} cannot load with CREATE TABLE AS SELECT ON CLUSTER because each replica would insert rows. Create the table and load the data separately.`,
+    }])
   }
 }
 

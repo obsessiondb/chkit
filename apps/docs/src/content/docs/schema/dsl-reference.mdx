@@ -161,7 +161,7 @@ Creates a table definition.
 |-------|------|-------------|
 | `database` | `string` | ClickHouse database name |
 | `name` | `string` | Table name |
-| `columns` | `ColumnDefinition[]` | Column definitions (see [Columns](#columns)) |
+| `columns` | `ColumnDefinition[]` or `'infer'` | [Columns](#columns) or [inference from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `engine` | `string` | Engine clause, e.g. `'MergeTree'`, `'ReplacingMergeTree(ver)'` |
 | `orderBy` | `string[]` | ORDER BY columns or expressions, e.g. `['toStartOfHour(ts)', 'id']` |
 
@@ -177,6 +177,7 @@ and column defaults. Its setting strings are escaped SQL literals.
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `as` | `string` or `SQLFragment` | [Initial load from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `primaryKey` | `string[]` | Primary key columns or expressions, e.g. `['toDate(ts)', 'id']`; defaults to `orderBy` when omitted |
 | `sampleBy` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) | [MergeTree sampling key](#sampling-in-typescript) (TypeScript only) |
 | `partitionBy` | `string` | Partition expression, e.g. `'toYYYYMM(created_at)'` |
@@ -235,6 +236,87 @@ export const events = table({
 `SELECT count() FROM analytics.events SAMPLE 0.5` selects roughly half the rows when the key spans its unsigned range evenly. A sequential ID can put every row in the same half. Use `sampleBy: 'id'` for an already evenly distributed ID.
 
 Adding or changing `sampleBy` generates `MODIFY SAMPLE BY`. Removing a tracked key generates `REMOVE SAMPLE BY`. Neither operation changes the primary key. Changing `primaryKey` or `orderBy` separately can recreate the table.
+
+### Initial load from a SELECT
+
+In TypeScript, set `as` to a SQL string or an `sql` fragment to load rows when the migration creates the table.
+chkit-py cannot read snapshots containing a table with `as`. Omit it when sharing snapshots with Python.
+With explicit columns, `chkit generate` runs offline even if the source table is new in the same migration.
+List the columns in SELECT order and qualify source tables with their database.
+
+```ts
+import { sql, table } from '@chkit/core'
+
+export const daily = table({
+  database: 'app',
+  name: 'daily',
+  engine: 'MergeTree',
+  orderBy: ['day'],
+  columns: [
+    { name: 'day', type: 'Date' },
+    { name: 'hits', type: 'UInt64' },
+  ],
+  as: sql`SELECT toDate(ts) AS day, count() AS hits FROM app.events GROUP BY day`,
+})
+```
+
+To infer columns, replace the array with `columns: 'infer'`. For new or edited queries, `generate`
+(including `--dryrun`) runs `DESCRIBE SELECT` against the configured ClickHouse connection.
+The source must already exist. Generation records concrete names and types in the snapshot and CREATE statement.
+Inferred loads select those names in order so a pending view reorder cannot swap values.
+If a selected type has changed, the load fails before ClickHouse can silently convert values.
+ClickHouse versions can report different types for the same query, including `Nullable(String)` and
+`LowCardinality(Nullable(String))`. On the replay host, compare `DESCRIBE SELECT` for the inner query
+with the names and types in the migration. Restore the expected source types or use a compatible
+ClickHouse version, then follow the retry steps below. For an intentional conversion, declare explicit
+columns before generating the original migration. Explicit loads bind by position and allow conversions.
+Apply changes to source views and source columns before generating an inferred load against the new shape.
+Later runs reuse those columns offline across renames, formatting changes and SQL comments.
+`snapshot rebuild` uses the same pinned columns. It describes the query only if it cannot reuse a pin.
+Review the initial load with `chkit generate --dryrun --json`.
+
+Generate the load before dropping or replacing its source, changing its TTL or dropping or modifying source columns.
+A TTL change can delete expired rows before the load reads them.
+chkit rejects these changes in the same plan. Use `generate --table app.daily` to generate the load separately.
+The check includes tables used as sets in `IN` predicates. It follows declared sources through views, dictionaries, `Distributed`, `Buffer`, `Merge`,
+`merge()`, `cluster()`, `clusterAllReplicas()`, `remote()` and `remoteSecure()`.
+Unqualified names in an initial SELECT or view bind to the connection database at creation, which can differ from the destination.
+Offline planning considers matching names in every database. Qualify source names to narrow the check.
+The planner compares remote names with local definitions and uses required literal text in Merge patterns
+to narrow the candidates. Dynamic names or complex patterns can also block unrelated changes.
+The planner creates possible sources first unless they depend on the load. When the order remains
+ambiguous, generate and apply the source and load separately.
+The planner cannot inspect external schemas or resolve arbitrary SQL such as `loop()` and `mergeTreeIndex()` reads. For those sources, apply and verify
+the archive before generating any source changes.
+
+With `clickhouse.cluster` set, chkit rejects initial loads because every replica would run the SELECT.
+Create the table first and load it separately.
+
+A later query edit warns once when generated and updates the snapshot. A dry run leaves that warning pending.
+Column changes still go through normal migration planning. Replaying migrations on a fresh database
+runs the original query against the data available at that point. Use a separate backfill to change existing rows.
+
+Before each pending generated load, including the first attempt, `migrate --apply` runs
+`EXISTS TABLE` on the migration connection. It stops unless the destination is confirmed absent.
+The default SQL still contains `IF NOT EXISTS`. This check prevents an existing destination
+from silently skipping the copy. Ordinary creates and manual SQL keep their existing behavior.
+
+The check also covers generated loads edited to use `mode=async` or `CREATE OR REPLACE TABLE`.
+On a retry, any [before-retry SQL](/cli/migrate/#abandoning-a-failed-migration) runs before this check.
+Destructive cleanup such as `DROP TABLE` on a load requires destructive migration approval.
+Retry cleanup must leave the destination absent. Use `RENAME TABLE IF EXISTS` to preserve its rows,
+or `DROP TABLE IF EXISTS` only if you intend to discard them. `TRUNCATE TABLE` deletes the rows
+but leaves the table in place, so the retry still stops.
+A blocked first attempt records no submission, so retry cleanup cannot run on its account.
+
+A failed or interrupted load can leave missing or partial data. Inspect any existing destination
+and preserve it under a different name with `RENAME TABLE`. chkit never removes or reloads it automatically.
+
+- To resume the original migration, fix the source and run `migrate --apply` or
+  `migrate --apply --retry <migration>`. Completed statements stay completed.
+- If you [abandon and regenerate](/cli/migrate/#abandoning-a-failed-migration) the migration to fix the query,
+  preserve **every** existing load destination the new file will create, including those that loaded
+  successfully. The new file has its own journal history. Apply it and verify the copied rows.
 
 ### Distributed tables
 
@@ -1156,7 +1238,7 @@ Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with
 
 ### Interpolating schema SQL in TypeScript
 
-Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` in `table()` or to `as` in `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
+Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` in `table()` or to `as` in `table()`, `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
 
 ```ts
 import { sql, view } from '@chkit/core'

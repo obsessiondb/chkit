@@ -437,7 +437,7 @@ function buildOperations(input: {
   return operations
 }
 
-function createCutoverTableSQL(def: TableDefinition): string {
+function createCutoverTableSQL({ as: _as, ...def }: TableDefinition): string {
   if (!hasNestedColumns(def)) return toCreateSQL(def)
   return toCreateSQL({ ...def, settings: { ...def.settings, flatten_nested: 1 } })
 }

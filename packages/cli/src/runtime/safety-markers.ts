@@ -2,6 +2,7 @@ import {
   extractExecutableStatements,
   extractExecutableStatementsWithComments,
   identifierName,
+  isInitialLoadStatement,
   isTrivia,
   quoteIdentifier,
   tokenizeSQL,
@@ -429,7 +430,26 @@ export function collectDestructiveOperations(migration: string, sql: string): De
   const operations: DestructiveOperationMarker[] = []
   for (const { statement, type, marker } of statements) {
     if (marker !== undefined) {
-      if (!marker.risk.startsWith('danger')) continue
+      if (!marker.risk.startsWith('danger')) {
+        // A hand-added cleanup on a generated load can destroy the very table
+        // that the destination check protects. Gate it with the migration.
+        if (marker.type !== 'create_table' || !marker.beforeRetry || !isInitialLoadStatement(statement)) continue
+        const cleanup = marker.beforeRetry
+        const code = codeText(cleanup)
+        const classified = classifyDestructiveStatement(cleanup)
+        const kind = classified
+          ?? (/\bREPLACE\s+TABLE\b/i.test(code) ? 'replace_table' : null)
+          ?? (/^\s*TRUNCATE\b/i.test(code) ? 'truncate_table' : null)
+        if (!kind) continue
+        const key = kind === 'truncate_table' && !classified
+          ? nameAfter(tokenizeSQL(cleanup).filter((token) => !isTrivia(token)), (word) => word === 'TRUNCATE')
+          : objectNames(cleanup)
+        operations.push({
+          migration, type: kind, key: key ?? 'unknown', risk: 'danger',
+          ...describeDestructiveOperation(kind), summary: `before-retry: ${cleanup}`,
+        })
+        continue
+      }
       const recreate = marker.type === 'drop_table' && createdTableKeys.has(marker.key)
       operations.push({
         migration,

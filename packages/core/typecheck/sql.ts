@@ -28,3 +28,12 @@ table({ ...events, sampleBy: key.sql })
 table({ ...events, sampleBy: query`SELECT 1` })
 // @ts-expect-error only sql fragments carry the brand
 table({ ...events, sampleBy: { sql: 'id' } })
+
+const destination = { ...ref, engine: 'MergeTree', orderBy: [] }
+table({ ...destination, as: body, columns: 'infer' })
+table({ ...events, as: sql`SELECT number AS id FROM numbers(2)`, columns: 'infer', sampleBy: key })
+table({ ...destination, as: 'SELECT 1 AS id', columns: [{ name: 'id', type: 'UInt8' }] })
+// @ts-expect-error Inference needs a SELECT.
+table({ ...destination, columns: 'infer' })
+// @ts-expect-error A query with runtime parameters cannot initialize a table.
+table({ ...destination, columns: 'infer', as: query`SELECT 1` })

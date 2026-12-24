@@ -209,6 +209,19 @@ The generated file exports:
 - **`migrations`** — an array of `MigrationEntry` objects, each containing a `name` and the raw `sql` string.
 - **`runMigrations(executor, options?)`** — applies pending migrations against a provided executor, tracking progress in a `_chkit_migrations` journal table.
 
+### Initial loads and restarts
+
+The runner records completed files only. For a generated [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select),
+it cannot distinguish a first attempt from a restart after a partial load. It requires `EXISTS TABLE` to confirm
+the destination is absent before running that statement in any unrecorded file. If the destination exists,
+inspect its rows and preserve it under another name before retrying. The CLI checks each pending load too,
+and skips individual statements it already recorded as completed. Manual SQL is unchanged.
+
+If a later statement fails, preserve **every** destination created by an initial load in that file,
+including tables that finished loading. Rename each one before restarting. The runner starts the
+file again and loads those tables again. Use `chkit generate --table` to put each load in its own
+migration so that a later failure leaves earlier completed loads alone.
+
 ### MigrationExecutor interface
 
 The `runMigrations` function accepts any object that satisfies the `MigrationExecutor` interface:
