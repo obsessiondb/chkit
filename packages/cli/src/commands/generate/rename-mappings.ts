@@ -23,31 +23,20 @@ export interface ColumnRenameMapping {
 }
 
 export function parseRenameTableMappings(values: string[]): ObjectRenameMapping[] {
-  return values.map((mapping) => {
-    const [fromRaw, toRaw, ...rest] = mapping.split('=').map((part) => part.trim())
-    if (!fromRaw || !toRaw || rest.length > 0) {
-      throw new Error(
-        `Invalid --rename-table mapping "${mapping}". Expected format: old_db.old_table=new_db.new_table`
-      )
-    }
-    const from = parseQualifiedName(fromRaw)
-    const to = parseQualifiedName(toRaw)
-    return {
-      oldDatabase: from.database,
-      oldName: from.name,
-      newDatabase: to.database,
-      newName: to.name,
-      source: 'cli',
-    }
-  })
+  return parseObjectMappings('table', values)
 }
 
 export function parseRenameDictionaryMappings(values: string[]): ObjectRenameMapping[] {
+  return parseObjectMappings('dictionary', values)
+}
+
+function parseObjectMappings(kind: ActiveRename['kind'], values: string[]): ObjectRenameMapping[] {
   return values.map((mapping) => {
     const [fromRaw, toRaw, ...rest] = mapping.split('=').map((part) => part.trim())
     if (!fromRaw || !toRaw || rest.length > 0) {
+      const example = kind === 'table' ? 'old_db.old_table=new_db.new_table' : 'old_db.old_dict=new_db.new_dict'
       throw new Error(
-        `Invalid --rename-dictionary mapping "${mapping}". Expected format: old_db.old_dict=new_db.new_dict`
+        `Invalid --rename-${kind} mapping "${mapping}". Expected format: ${example}`
       )
     }
     const from = parseQualifiedName(fromRaw)
@@ -187,8 +176,10 @@ export function rejectCombinedRename(mapping: ActiveRename, reason: string, chan
   )
 }
 
-function occupied(definitions: SchemaDefinition[], database: string, name: string): boolean {
-  return definitions.some(def => def.kind !== 'database' && def.database === database && def.name === name)
+function objectExists(definitions: SchemaDefinition[], database: string, name: string, kind?: ActiveRename['kind']): boolean {
+  return definitions.some(def =>
+    def.kind !== 'database' && (!kind || def.kind === kind) && def.database === database && def.name === name
+  )
 }
 
 export function resolveActiveRenames(
@@ -198,11 +189,10 @@ export function resolveActiveRenames(
   mappings: ObjectRenameMapping[],
   scope: TableScope
 ): ActiveRename[] {
-  const exists = kind === 'table' ? tableExists : dictionaryExists
   const active: ActiveRename[] = []
   for (const mapping of mappings) {
-    if (!exists(previous, mapping.oldDatabase, mapping.oldName) ||
-        !exists(next, mapping.newDatabase, mapping.newName)) continue
+    if (!objectExists(previous, mapping.oldDatabase, mapping.oldName, kind)) continue
+    if (!objectExists(next, mapping.newDatabase, mapping.newName, kind)) continue
 
     const from = `${mapping.oldDatabase}.${mapping.oldName}`
     const to = `${mapping.newDatabase}.${mapping.newName}`
@@ -216,14 +206,14 @@ export function assertRenameEndpoints(previous: SchemaDefinition[], next: Schema
   for (const mapping of mappings) {
     if (!mapping.selected) continue
     const from = `${mapping.oldDatabase}.${mapping.oldName}`
-    if (occupied(previous, mapping.newDatabase, mapping.newName)) {
+    if (objectExists(previous, mapping.newDatabase, mapping.newName)) {
       const to = `${mapping.newDatabase}.${mapping.newName}`
       throw new Error(
         `Cannot rename ${mapping.kind} ${from} to ${to} because ${to} already exists in the previous snapshot. ` +
         'Remove the stale rename hint or choose an unused destination.'
       )
     }
-    if (occupied(next, mapping.oldDatabase, mapping.oldName)) {
+    if (objectExists(next, mapping.oldDatabase, mapping.oldName)) {
       rejectCombinedRename(mapping, `the schema reuses ${from}`, `add the replacement at ${from}`)
     }
   }
@@ -280,52 +270,36 @@ export function assertNoConflictingColumnMappings(mappings: ColumnRenameMapping[
 }
 
 export function assertCliTableMappingsResolvable(
-  cliMappings: ObjectRenameMapping[],
-  previousDefinitions: SchemaDefinition[],
-  nextDefinitions: SchemaDefinition[]
+  mappings: ObjectRenameMapping[],
+  previous: SchemaDefinition[],
+  next: SchemaDefinition[]
 ): void {
-  for (const mapping of cliMappings) {
-    const hasOld = tableExists(previousDefinitions, mapping.oldDatabase, mapping.oldName)
-    const hasNew = tableExists(nextDefinitions, mapping.newDatabase, mapping.newName)
-    if (hasOld && hasNew) continue
-    if (!hasOld && !hasNew) {
-      throw new Error(
-        `--rename-table mapping "${mapping.oldDatabase}.${mapping.oldName}=${mapping.newDatabase}.${mapping.newName}" is invalid: source table is missing from previous snapshot and target table is missing from current schema.`
-      )
-    }
-    if (!hasOld) {
-      throw new Error(
-        `--rename-table mapping "${mapping.oldDatabase}.${mapping.oldName}=${mapping.newDatabase}.${mapping.newName}" is invalid: source table is missing from previous snapshot.`
-      )
-    }
-    throw new Error(
-      `--rename-table mapping "${mapping.oldDatabase}.${mapping.oldName}=${mapping.newDatabase}.${mapping.newName}" is invalid: target table is missing from current schema.`
-    )
-  }
+  assertCliObjectMappingsResolvable('table', mappings, previous, next)
 }
 
 export function assertCliDictionaryMappingsResolvable(
-  cliMappings: ObjectRenameMapping[],
-  previousDefinitions: SchemaDefinition[],
-  nextDefinitions: SchemaDefinition[]
+  mappings: ObjectRenameMapping[],
+  previous: SchemaDefinition[],
+  next: SchemaDefinition[]
 ): void {
-  for (const mapping of cliMappings) {
-    const hasOld = dictionaryExists(previousDefinitions, mapping.oldDatabase, mapping.oldName)
-    const hasNew = dictionaryExists(nextDefinitions, mapping.newDatabase, mapping.newName)
-    if (hasOld && hasNew) continue
-    if (!hasOld && !hasNew) {
+  assertCliObjectMappingsResolvable('dictionary', mappings, previous, next)
+}
+
+function assertCliObjectMappingsResolvable(
+  kind: ActiveRename['kind'],
+  mappings: ObjectRenameMapping[],
+  previous: SchemaDefinition[],
+  next: SchemaDefinition[]
+): void {
+  for (const { oldDatabase, oldName, newDatabase, newName } of mappings) {
+    const missing: string[] = []
+    if (!objectExists(previous, oldDatabase, oldName, kind)) missing.push(`source ${kind} is missing from previous snapshot`)
+    if (!objectExists(next, newDatabase, newName, kind)) missing.push(`target ${kind} is missing from current schema`)
+    if (missing.length) {
       throw new Error(
-        `--rename-dictionary mapping "${mapping.oldDatabase}.${mapping.oldName}=${mapping.newDatabase}.${mapping.newName}" is invalid: source dictionary is missing from previous snapshot and target dictionary is missing from current schema.`
+        `--rename-${kind} mapping "${oldDatabase}.${oldName}=${newDatabase}.${newName}" is invalid: ${missing.join(' and ')}.`
       )
     }
-    if (!hasOld) {
-      throw new Error(
-        `--rename-dictionary mapping "${mapping.oldDatabase}.${mapping.oldName}=${mapping.newDatabase}.${mapping.newName}" is invalid: source dictionary is missing from previous snapshot.`
-      )
-    }
-    throw new Error(
-      `--rename-dictionary mapping "${mapping.oldDatabase}.${mapping.oldName}=${mapping.newDatabase}.${mapping.newName}" is invalid: target dictionary is missing from current schema.`
-    )
   }
 }
 
@@ -349,17 +323,4 @@ function parseQualifiedName(input: string): { database: string; name: string } {
     throw new Error(`Invalid object reference "${input}". Expected format: database.name`)
   }
   return { database, name }
-}
-
-function tableExists(definitions: SchemaDefinition[], database: string, name: string): boolean {
-  return definitions.some(
-    (definition) => definition.kind === 'table' && definition.database === database && definition.name === name
-  )
-}
-
-function dictionaryExists(definitions: SchemaDefinition[], database: string, name: string): boolean {
-  return definitions.some(
-    (definition) =>
-      definition.kind === 'dictionary' && definition.database === database && definition.name === name
-  )
 }
