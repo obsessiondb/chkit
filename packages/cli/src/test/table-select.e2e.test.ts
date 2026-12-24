@@ -63,7 +63,12 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(offline.stdout + offline.stderr).toContain('requires a ClickHouse connection')
     await configure(true)
     await executor.command(`CREATE DATABASE ${database}`)
-    const missing = run('generate')
+    const missing = spawnWithTimeout(['node', cli, 'generate', '--config', config, '--json'], {
+      cwd, env: { CHKIT_JOURNAL_TABLE: journal, CHKIT_DEBUG: '1' },
+    })
+    // ClickHouse 24.3 requires parentheses around the inference query.
+    expect(missing.stderr.match(/query: DESCRIBE /g)).toHaveLength(1)
+    expect(missing.stderr).toContain(`DESCRIBE (${original}`)
     expect(missing.exitCode).toBe(1)
     expect(missing.stdout + missing.stderr).toContain('z_source')
     await configure(false)

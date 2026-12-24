@@ -149,6 +149,7 @@ function createVerb(def: Exclude<SchemaDefinition, { kind: 'database' }>, object
 
 const LOAD_CLAUSE = /^(with|from|join|where|prewhere|having|qualify|on)$/
 const LOAD_KEY_CLAUSE = /^(order|group|limit)$/
+const LOAD_SET_OPERATOR = /^(union|except|intersect)$/
 
 // At an operand position * is a wildcard and a binary operator word can
 // be a column name. After a value both need another operand.
@@ -185,7 +186,7 @@ function splitLoadSettings(sql: string): [string, string] {
     const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
     const next = tokens[i + 1]?.text.toLowerCase() ?? ''
     // Settings before a set operator belong to that branch.
-    if (afterValue && /^(union|except|intersect)$/.test(word)) {
+    if (afterValue && LOAD_SET_OPERATOR.test(word)) {
       // After a wildcard, EXCEPT consumes a column name (even "from") or a list.
       if (word === 'except' && clause === 'select' && previous === '*') {
         afterValue = false
@@ -196,10 +197,11 @@ function splitLoadSettings(sql: string): [string, string] {
     }
     const settings = afterValue && word === 'settings'
     if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
-    // An implicit alias can also end the list before a key clause.
+    // An implicit alias can also end the list before a key clause or set operator.
     // THEN settings END keeps the operand inside its CASE expression.
     const beforeSettings = next === 'settings' && tokens[i + 2]?.text.toLowerCase() !== 'end'
-    afterValue = endsLoadExpression(token, previous, afterValue, beforeSettings || LOAD_KEY_CLAUSE.test(next) ? clause : '')
+    const beforeClause = beforeSettings || LOAD_KEY_CLAUSE.test(next) || LOAD_SET_OPERATOR.test(next)
+    afterValue = endsLoadExpression(token, previous, afterValue, beforeClause ? clause : '')
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
       // WITH FILL stays in the key list. Only a FROM after SELECT can end the projection.
       if (word === 'with' && clause === 'by') continue
