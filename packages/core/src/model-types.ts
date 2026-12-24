@@ -651,6 +651,7 @@ export type ValidationIssueCode =
   | 'invalid_table_select'
   | 'ambiguous_ttl_whitespace'
   | 'ambiguous_partition_whitespace'
+  | 'invalid_partition_unicode'
   | 'ambiguous_constraint_whitespace'
   | 'ambiguous_dictionary_source_whitespace'
   | 'ambiguous_dictionary_layout_whitespace'

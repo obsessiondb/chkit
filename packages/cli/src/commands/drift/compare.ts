@@ -501,6 +501,12 @@ function normalizeClause(
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
 }
 
+function partitionFingerprint(sql: string): string {
+  // If the formatter left a shorthand cast intact, its whitespace can be data.
+  if (sql.includes('::') && tokenizeSQL(sql).some(t => t.text === ':' && sql[t.end] === ':')) return sql
+  return keyClauseFingerprint(sql)
+}
+
 /** The elements of a key/partition clause, canonicalized one by one so a
  *  function expression (`cityHash64(a,b)`) matches ClickHouse's spelling. */
 function clauseElements(sql: string): string[] {
@@ -742,8 +748,8 @@ export function compareTableShape(
   const uniqueKeyMismatch = expectedUniqueKey !== actualUniqueKey
   const sampleByMismatch = normalizeClause(clauses.sampleBy[0], canonicalizer, samplingFingerprint) !==
     normalizeClause(clauses.sampleBy[1], canonicalizer, samplingFingerprint)
-  const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer)
-  const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
+  const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer, partitionFingerprint)
+  const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer, partitionFingerprint)
   const partitionByMismatch = expectedPartitionBy !== actualPartitionBy && !samePartitionBy(...clauses.partitionBy)
 
   const expectedProjections = new Map(

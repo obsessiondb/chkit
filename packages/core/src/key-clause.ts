@@ -73,7 +73,11 @@ function comparisonTokens(sql: string): SQLToken[] {
     const left = tokens[i - 1]
     const right = tokens[i + 1]
     if (!left || !right || (left.kind === 'string' && right.kind === 'string')) return false
-    return (left.kind !== 'punctuation' && right.kind !== 'punctuation') || (operator(left) && operator(right))
+    // A trailing dot can belong to a number. A minus after an operator
+    // starts a new token (the lexer already recognizes -- as a comment).
+    if (left.kind === 'number' && right.text === '.') return true
+    if (operator(left) && operator(right)) return right.text !== '-'
+    return left.kind !== 'punctuation' && right.kind !== 'punctuation'
   })
 }
 
@@ -109,6 +113,8 @@ export function sameStoredSQL(left: string, right: string, partition = false): b
       continue
     }
     if (text !== other.text || text === ';' || kind.endsWith('_comment')) return false
+    // ClickHouse 26.3 can cast the source spelling itself, e.g. ( 1 )::String.
+    if (text === ':' && before[i + 1]?.text === ':') return false
     if (text === '$' || text === '#' || (kind === 'identifier' && text.includes('$'))) return false
     if ('([{'.includes(text)) brackets.push(text)
     if (')]}'.includes(text) && brackets.pop() !== { ')': '(', ']': '[', '}': '{' }[text]) return false

@@ -65,10 +65,25 @@ test('unquoted partition keys ignore punctuation spacing but keep token boundari
     ['id%4', 'id % 4', 'id % 5'],
     ['id%4', 'id % 4', 'id + 4'],
     ['id!=4', 'id != 4', 'id ! = 4'],
+    ['id>-1', 'id > -1', 'id > 1'],
+    ['id%-4', 'id % -4', 'id % -5'],
+    ['if(id=-1,0,1)', 'if(id = -1, 0, 1)', 'if(id = 1, 0, 1)'],
+    ['(id!=-1,s)', '(id != -1, s)', '(id ! = -1, s)'],
     ['id IN(1,2)', 'id IN (1, 2)', 'idIN(1,2)'],
   ] as const) {
     expect(planDiff([events(source)], [events(pulled)]).operations).toEqual([])
     expect(planDiff([events(source)], [events(changed)]).operations[0]?.risk).toBe('danger')
+  }
+})
+
+test('spacing can change a decimal point or become data in a ClickHouse shorthand cast', () => {
+  for (const [left, right] of [
+    ['1.-id', '1 .-id'],
+    ['s = (1)::String', 's = ( 1 )::String'],
+    ['s = [1]::String', 's = [ 1 ]::String'],
+    ['s = (1,2)::String', 's = ( 1 , 2 )::String'],
+  ] as const) {
+    expect(planDiff([events(left)], [events(right)]).operations[0]?.risk).toBe('danger')
   }
 })
 
@@ -91,14 +106,23 @@ test('quoted partition names compare by bytes and keep case and token kind', () 
     expect(planDiff([old], [events(name)]).operations[0]?.risk).toBe('danger')
   }
   expect(planDiff([events('`s`')], [events('s')]).operations[0]?.risk).toBe('danger')
-  expect(planDiff([events('`\ud800`')], [events('`�`')]).operations[0]?.risk).toBe('danger')
+})
+
+test('partition text must be representable in UTF-8 before planning', () => {
+  const old = events('toYYYYMM(`d�`)')
+  for (const sql of ['toYYYYMM(`d\ud800`)', "s = '\udfff'", "s = '\\t\ud800'"]) {
+    expect(() => planDiff([old], [events(sql)])).toThrow(ChxValidationError)
+  }
+  for (const sql of ['toYYYYMM(`d😀`)', 'toYYYYMM(`d�`)', "s = '\\xFF'"]) {
+    expect(planDiff([], [events(sql)]).operations.at(-1)?.sql).toContain(`PARTITION BY ${sql}`)
+  }
 })
 
 test('unsupported or malformed partition expressions fall back to exact comparison', () => {
   for (const sql of [
     "s = '\\t", "s = '\\t\\x0'", "s = '\\t\\xZZ'", "s = '\\t\\q'", "s = '\\t\\u0041'",
     "s = '\\t' 'suffix'", "s = '\\t' $", "s = b'\\t'", "s = '\\t'name", "s IN ('\\t', 'z']", "if(s = '\\t', '\\xQQ', 'z')",
-    "s = '\\t\ud800'", "s = $$\\t$$", "s = ‘\\t’", "s = x'\\t'", "(s = '\\t'", "s = '\\t';",
+    "s = $$\\t$$", "s = ‘\\t’", "s = x'\\t'", "(s = '\\t'", "s = '\\t';",
     "`a\\xZZ` = '\\t'", "`a\\q` = '\\t'", "`a\\N` = '\\t'", "`a\\ b` = '\\t'",
   ]) {
     const old = events(sql)

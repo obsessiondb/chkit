@@ -89,7 +89,9 @@ Review `chkit generate --dryrun` before generating a migration. Keep a dictionar
 
 ### Partition literals after a pull
 
-TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. Identifier case, operator spelling and parentheses still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Unsupported expressions and escapes compare as written.
+TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. Identifier case, operator spelling and parentheses still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Shorthand casts (`::`), unsupported expressions and unknown escapes compare as written.
+
+A lone UTF-16 surrogate in `partitionBy` would become U+FFFD in the migration file. Both `generate` and `snapshot rebuild` stop with `invalid_partition_unicode` before writing files. Use valid Unicode or write the intended bytes as ClickHouse escapes.
 
 Older versions could turn `'A  B'` into `'A B'`. If collapsing whitespace in a new quoted value would match a snapshot value, even alongside other edits, `generate` and `snapshot rebuild` stop and show both expressions in the `ambiguous_partition_whitespace` issue. Check the applied SQL and the live table. To keep the old behavior, use the snapshot spelling. To choose two spaces explicitly, use the `sql` tag or write `'A\x20\x20B'` in SQL. Review `generate --dryrun` before proceeding. A real partition change can drop the table and its rows.
 

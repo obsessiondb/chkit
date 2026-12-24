@@ -188,6 +188,8 @@ describe('stored SQL literal whitespace', () => {
     }
     expect(operationTypes(planDiff([select("`n\\x61me` = 'a\\x20\\x20b'")], [select("`name` = 'a  b'")])))
       .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
+    expect(operationTypes(planDiff([select("( 1 )::String = '1'")], [select("(1)::String = '1'")])))
+      .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
   })
 
   test('a redacted dictionary source leaves the layout and lifetime independent', () => {

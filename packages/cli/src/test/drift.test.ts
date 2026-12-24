@@ -1021,6 +1021,10 @@ describe('@chkit/cli drift comparer', () => {
       }
     )
     const compare = (left: string, right: string) => compareSQL(`s = '${left}'`, `s = '${right}'`)
+    for (const value of ['( 1 )', '[ 1 ]', '( 1 , 2 )']) {
+      const expr = `s = ${value}::String`
+      expect(compareSQL(expr, expr.replace(value, value.replaceAll(' ', '')))?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
     for (const expr of ["s != 'A  B'", "s IN ('A  B', 'C')", "(s = 'A  B', id % 4)"]) {
       expect(compareSQL(expr, expr.replace('  ', '\\x20\\x20'))).toBeNull()
       expect(compareSQL(expr, expr.replace('  ', ' '))?.reasonCodes).toEqual(['partition_by_mismatch'])

@@ -1,4 +1,5 @@
 import { type SQLToken, stringLiteralValue, UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
+import { UNPAIRED_SURROGATE } from './sql-literal.js'
 
 // A small lexer for text-index SQL fragments, not a SQL grammar. Keep literals
 // opaque to whitespace/parenthesis handling and canonicalize their byte escapes.
@@ -39,7 +40,7 @@ const SUPPORTED_LITERAL_BODY = /^(?:[^\\]|\\(?:x[\da-fA-F]{2}|[0abefnrtv\\'"`/=]
 
 export function supportsQuotedBytes(token: SQLToken): boolean {
   // TextEncoder would turn an unpaired surrogate into the bytes of U+FFFD.
-  if (!token.terminated || /[\uD800-\uDFFF]/u.test(token.text)) return false
+  if (!token.terminated || UNPAIRED_SURROGATE.test(token.text)) return false
   return /^[‘“$]/.test(token.text) || SUPPORTED_LITERAL_BODY.test(token.text.slice(1, -1))
 }
 

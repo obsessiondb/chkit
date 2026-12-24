@@ -24,6 +24,7 @@ import { engineName, supportsSortOrder } from './engine.js'
 import { isKafkaEngine } from './kafka.js'
 import { type SQLToken, identifierName, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
 import { normalizeStoredSQL } from './sql-normalizer.js'
+import { UNPAIRED_SURROGATE } from './sql-literal.js'
 import { textSQLTokens } from './text-index-sql.js'
 import type {
   ColumnDefaultKind,
@@ -265,6 +266,10 @@ export function assertSnapshotSettingKeys(def: SchemaDefinition, path = 'chkit/m
 }
 
 function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]): void {
+  if (def.partitionBy && UNPAIRED_SURROGATE.test(def.partitionBy)) {
+    pushValidationIssue(issues, def, 'invalid_partition_unicode',
+      `Table ${def.database}.${def.name} has an unpaired UTF-16 surrogate in partitionBy. Use well-formed Unicode or explicit ClickHouse byte escapes.`)
+  }
   if ((def.inferredColumns || def.as !== undefined) && !def.columns.length) {
     pushValidationIssue(issues, def, 'invalid_table_select', `Table ${def.database}.${def.name} requires explicit columns or inference during generate.`)
   }
