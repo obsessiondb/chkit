@@ -2,12 +2,68 @@ import { expect, test } from 'bun:test'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { canonicalizeSqlFragments } from '@chkit/clickhouse'
+import { table } from '@chkit/core'
+import { collectTableSqlFragments, compareTableShape } from '../commands/drift/compare.js'
+
 import { createFixture } from './drift-fixture.js'
 import {
   CORE_ENTRY, createJournalTableName, createLiveExecutor, createPrefix, formatTestDiagnostic,
   getLiveEnv, quoteIdent, waitForRows, waitForTable,
 } from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
+
+test('the server formats a whole TTL list without losing targets, predicates, codecs or order', async () => {
+  const move = "ts + INTERVAL 1 DAY TO VOLUME 'default', ts + INTERVAL 2 DAY DELETE"
+  const stored = "ts + toIntervalDay(1) TO VOLUME 'default', ts + toIntervalDay(2)"
+  const compress = 'ts + INTERVAL 1 DAY RECOMPRESS CODEC(ZSTD(1)), ts + INTERVAL 2 DAY DELETE WHERE '
+  const conditional = 'ts + toIntervalDay(1) RECOMPRESS CODEC(ZSTD(1)), ts + toIntervalDay(2) WHERE '
+  const group = 'ts + INTERVAL 1 DAY GROUP BY id, y SET a = sum(a), b = min(b), ts + INTERVAL 2 DAY DELETE'
+  const filtered = (label: string) => `ts + toIntervalDay(1) WHERE label = ${label}, ts + toIntervalDay(2) TO VOLUME 'default'`
+  const pairs = [
+    [move, stored, true],
+    [`${stored} DELETE`, stored, true],
+    [`${compress}label = 'x'`, `${conditional}label = 'x'`, true],
+    [`${compress}label = $q$A,  B$q$`, `${conditional}label = 'A,  B'`, true],
+    [filtered("'A\tB'"), filtered("'A\\tB'"), true],
+    [filtered("'A\nB'"), filtered("'A\\nB'"), true],
+    [filtered("'A\\\\  B'"), filtered("'A\\\\\\x20\\x20B'"), true],
+    [filtered("$$A  B$$"), filtered("'A\\x20\\x20B'"), true],
+    [filtered("'A  B\\xZZ'"), filtered("'A B\\xZZ'"), false],
+    ["ts + INTERVAL 2 DAY DELETE WHERE label = '\\xEF\\xBF\\xBD'", "ts + toIntervalDay(2) WHERE label = '�'", true],
+    ["ts + INTERVAL 2 DAY DELETE WHERE label = '\\xFF'", "ts + toIntervalDay(2) WHERE label = '\\xFE'", false],
+    ["ts + INTERVAL 2 DAY DELETE WHERE label = '\\xFF'", "ts + toIntervalDay(2) WHERE label = '�'", false],
+    [move, stored.replace('default', 'archive'), false],
+    [move, stored.replace('VOLUME', 'DISK'), false],
+    [move, stored.replace('Day(2)', 'Day(3)'), false],
+    [move, "ts + toIntervalDay(2), ts + toIntervalDay(1) TO VOLUME 'default'", false],
+    [`${compress}label = 'x'`, `${conditional}label = 'y'`, false],
+    [`${compress}label = 'x'`, `${conditional.replace('ZSTD(1)', 'ZSTD(2)')}label = 'x'`, false],
+    [`${compress}label = $$A,  B$$`, `${conditional}label = 'A, B'`, false],
+    [`${compress}label = "A,  B"`, `${conditional}label = "A, B"`, false],
+    [group, group.replace('id, y', 'id'), false],
+    [group, group.replace('min(b)', 'max(b)'), false],
+    [move, `${stored} WHERE (`, false],
+  ] as const
+  const cases = pairs.map(([sql, ttl, equal]) => ({
+    expected: table({ database: 'app', name: 'events', columns: [], engine: 'MergeTree()', orderBy: [], ttl: sql }),
+    actual: { engine: 'MergeTree()', columns: [], settings: {}, indexes: [], projections: [], ttl },
+    equal,
+  }))
+  const db = createLiveExecutor(getLiveEnv())
+  try {
+    const queries = cases.flatMap(({ expected, actual }) => collectTableSqlFragments(expected, actual).queries)
+    const formatted = await canonicalizeSqlFragments(db, queries, { wrap: false })
+    for (const { expected, actual, equal } of cases) {
+      const drift = compareTableShape(expected, actual, {
+        expression: () => null, query: sql => formatted.get(sql) ?? null,
+      })
+      expect(drift?.ttlMismatch ?? false, `${expected.ttl} vs ${actual.ttl}`).toBe(!equal)
+    }
+  } finally {
+    await db.close()
+  }
+}, 60_000)
 
 test('expiry with DELETE and type aliases round-trip, but predicate and width changes drift', async () => {
   const live = getLiveEnv()

@@ -136,6 +136,19 @@ export function normalizeFunctionNames(sql: string, registry: FunctionRegistry):
   return out
 }
 
+interface FormatOptions {
+  wrap: boolean
+  storedQueryPairs?: ReadonlyArray<readonly [string, string]>
+}
+
+/** Share one lazy registry across the expression and query batches of a single drift check. */
+export function createSqlFormatter(executor: ClickHouseExecutor, onRegistryUnavailable?: (error: unknown) => void) {
+  let registry: Promise<FunctionRegistry> | undefined
+  const getRegistry = () => registry ??= loadFunctionRegistry(executor, onRegistryUnavailable)
+  return (fragments: readonly string[], options: FormatOptions) =>
+    canonicalize(executor, fragments, options, getRegistry)
+}
+
 /**
  * Canonicalize SQL fragments through ClickHouse's own formatter, so a schema
  * fragment can be compared against what ClickHouse actually stores. The server
@@ -150,7 +163,7 @@ export function normalizeFunctionNames(sql: string, registry: FunctionRegistry):
  *
  * `wrap` distinguishes a scalar expression (wrapped as `SELECT 0, <expr>`, prefix
  * stripped back off; after `0,` a leading `all` or `distinct` column is not read
- * as the SELECT modifier) from a full `SELECT` query (formatted as-is). A scalar
+ * as the SELECT modifier) from a full statement (formatted as-is). A scalar
  * that does not parse there (a bare `from` column) is retried as `SELECT <expr>`.
  * Formatting is
  * batched into a single query using `formatQuerySingleLineOrNull`, which yields
@@ -162,19 +175,24 @@ export function normalizeFunctionNames(sql: string, registry: FunctionRegistry):
  * Returns a map from the input fragment to its ClickHouse-canonical form. A
  * fragment missing from the map (unparseable, or an empty input) has no entry.
  */
-export async function canonicalizeSqlFragments(
+export function canonicalizeSqlFragments(
   executor: ClickHouseExecutor,
   fragments: readonly string[],
-  options: {
-    wrap: boolean
-    storedQueryPairs?: ReadonlyArray<readonly [string, string]>
-    onRegistryUnavailable?: (error: unknown) => void
-  }
+  options: FormatOptions & { onRegistryUnavailable?: (error: unknown) => void }
+): Promise<Map<string, string>> {
+  return createSqlFormatter(executor, options.onRegistryUnavailable)(fragments, options)
+}
+
+async function canonicalize(
+  executor: ClickHouseExecutor,
+  fragments: readonly string[],
+  options: FormatOptions,
+  getRegistry: () => Promise<FunctionRegistry>
 ): Promise<Map<string, string>> {
   const unique = [...new Set(fragments.map((fragment) => fragment.trim()).filter((f) => f.length > 0))]
   if (unique.length === 0) return new Map()
 
-  const registry = await loadFunctionRegistry(executor, options.onRegistryUnavailable)
+  const registry = await getRegistry()
   if (!options.wrap) {
     const result = await formatFragments(executor, unique, `formatQuerySingleLineOrNull(fragment)`, null, registry)
     await normalizeStoredQueryPairs(executor, options.storedQueryPairs ?? [], result, registry)
