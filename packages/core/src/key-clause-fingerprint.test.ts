@@ -96,6 +96,8 @@ describe('@chkit/core planner: key parts that collide when joined (#558)', () =>
     for (const key of ["s = 'a b'", "s = 'a\\\\tb'"]) {
       expect(planDiff([rows(before)], [rows(['id', key])]).operations[0]?.type).toBe('drop_table')
     }
+    expect(planDiff([rows(['ts::Date'])], [rows(['`ts`::Date'])]).operations).toEqual([])
+    expect(planDiff([rows(['toYYYYMM(ts::Date)'])], [rows(['toYYYYMM( ts::Date )'])]).operations).toEqual([])
     expect(planDiff([rows(['ts::Date'])], [rows(["CAST(ts, 'Date')"])]).operations[0]?.type).toBe('drop_table')
   })
 

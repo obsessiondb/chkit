@@ -83,7 +83,7 @@ function comparisonTokens(sql: string): SQLToken[] {
 }
 
 function quotedFingerprint(token: SQLToken): string | undefined {
-  if (token.kind === 'string') return sqlStringLiteralFingerprint(token)
+  if (token.kind === 'string') return keyLiteral(token)
   return supportsQuotedBytes(token) ? nameFingerprint(token, false) : undefined
 }
 
@@ -165,17 +165,21 @@ function keyLiteral(token: SQLToken): string | undefined {
 
 function fingerprint(sql: string, compareStrings: boolean): string {
   const parts: string[] = []
+  let canCastByValue = false
   for (const token of sqlTokens(sql)) {
     if (isTrivia(token)) continue
-    if (compareStrings && token.text === ':' && sql[token.end] === ':') return JSON.stringify(sql)
+    // A cast of a number, tuple or array can depend on its source spelling.
+    if (compareStrings && !canCastByValue && token.text === ':' && sql[token.end] === ':') return JSON.stringify(sql)
     if (compareStrings && token.kind === 'string') {
       // Joined forms like x'41' are not ordinary SQL strings.
-      if (/[a-zA-Z0-9_$]/.test(sql[token.start - 1] ?? '')) return JSON.stringify(sql)
-      const literal = keyLiteral(token)
-      if (literal === undefined) return JSON.stringify(sql)
-      parts.push(literal)
+      const joined = /[a-zA-Z0-9_$]/.test(sql[token.start - 1] ?? '')
+      const literal = joined ? undefined : keyLiteral(token)
+      canCastByValue = literal !== undefined
+      parts.push(literal ?? JSON.stringify([joined, token.text]))
     } else {
-      parts.push(nameFingerprint(token, parts.at(-1) === '.') ?? token.text)
+      const name = nameFingerprint(token, parts.at(-1) === '.')
+      canCastByValue = name !== undefined
+      parts.push(name ?? token.text)
     }
   }
   return parts.join(' ')

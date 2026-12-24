@@ -501,9 +501,13 @@ function normalizeClause(
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
 }
 
+function hasShorthandCast(sql: string): boolean {
+  return sql.includes('::') && tokenizeSQL(sql).some(t => t.text === ':' && sql[t.end] === ':')
+}
+
 function keyFingerprint(sql: string): string {
   // If the formatter left a shorthand cast intact, its whitespace can be data.
-  if (sql.includes('::') && tokenizeSQL(sql).some(t => t.text === ':' && sql[t.end] === ':')) return sql
+  if (hasShorthandCast(sql)) return sql
   return keyClauseFingerprint(sql)
 }
 
@@ -523,7 +527,7 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // Render expected keys as chkit emits them so declared column names (which may
   // contain commas or backticks) are compared as single identifiers.
   const columnNames = new Set(expected.columns.map((column) => column.name))
-  const key = (value = '') => value.includes('::') ? value : normalizeStoredSQL(value, { escapeQuotedWhitespace: true })
+  const key = (value = '') => hasShorthandCast(value) ? value : normalizeStoredSQL(value, { escapeQuotedWhitespace: true })
   const pair = (left?: string, right?: string): [string, string] => [key(left), key(right)]
   return {
     primaryKey: pair(

@@ -74,6 +74,19 @@ test('sample keys preserve whitespace after paired and unpaired backslashes', ()
   }
 })
 
+test('sampling and sorting keep name and spacing equivalence beside casts and opaque strings', () => {
+  for (const [order, sampleBy] of [
+    ['cityHash64(id::String)', 'cityHash64(`id`::String)'],
+    ['cityHash64(id::String)', '(cityHash64(id::String))'],
+    ["cityHash64(id, '::')", "(cityHash64(id,   '::'))"],
+    ["cityHash64(id, '\\d')", "cityHash64( `id`, '\\d' )"],
+    ["cityHash64(id, x'41')", "cityHash64( id, x'41' )"],
+  ] as const) {
+    const events = table({ ...base, orderBy: [order], sampleBy: order })
+    expect(planDiff([events], [{ ...events, sampleBy }]).operations).toEqual([])
+  }
+})
+
 test('adopting stored key literals preserves the table and sampling key', () => {
   const sampled = (literal: string) => {
     const key = `cityHash64(id, ${literal})`
@@ -85,6 +98,7 @@ test('adopting stored key literals preserves the table and sampling key', () => 
   equivalent("'A\\  B'", "'A\\\\\\x20\\x20B'")
   equivalent("'A\\\\  B'", "'A\\\\\\x20\\x20B'")
   equivalent("'A\\\tB'", "'A\tB'")
+  equivalent("'A  B'::String", "'A\\x20\\x20B'::String")
   for (const control of ['\t', '\n', '\v', '\f', '\r']) {
     equivalent(`'A\\${control}B'`, `'A\\x0${control.charCodeAt(0).toString(16)}B'`)
   }
@@ -94,6 +108,8 @@ test('adopting stored key literals preserves the table and sampling key', () => 
     ["'\\q'", "'\\\\q'"], ["x'41'", "x'\\x34\\x31'"],
     ["('A  B',1)::String", "('A\\x20\\x20B',1)::String"],
     ["['A  B']::String", "['A\\x20\\x20B']::String"],
+    ["x'41'", "x '41'"], ["b'01'", "b'\\x30\\x31'"],
+    ["-1::String", "- 1::String"], ["toString( id )::String", "toString(id)::String"],
     ['(1,  2)::String', '(1, 2)::String'],
   ] as const) {
     const previous = sampled(before)

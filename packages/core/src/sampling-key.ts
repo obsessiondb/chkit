@@ -10,8 +10,8 @@ import { settingValueFingerprint } from './table-settings.js'
 export function normalizeSamplingExpression(value: string, columns?: ReadonlySet<string>): string {
   if (columns?.has(value.trim())) return value.trim()
   // ClickHouse can cast the exact tuple or array spelling to String.
-  if (value.includes('::')) return stripSQLComments(value)
-  let sql = normalizeStoredSQL(value)
+  const cast = value.includes('::') && tokenizeSQL(value).some(t => t.text === ':' && value[t.end] === ':')
+  let sql = cast ? stripSQLComments(value) : normalizeStoredSQL(value)
   for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) sql = inner
   return sql
 }
