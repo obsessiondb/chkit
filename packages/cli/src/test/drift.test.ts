@@ -2057,7 +2057,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
           }))
         },
       } as unknown as ClickHouseExecutor, [{ columns: [
-        { name: 'c', type: `Array(AggregateFunction(${prefix}groupConcatIf(';'), String, UInt8))` },
+        { name: 'c', type: `Array(AggregateFunction(${prefix}string_aggOrNullTuple(';'), Tuple(String, String)))` },
       ] }])
       expect(queries).toHaveLength(1)
       expect(queries[0]).toContain('groupConcatState')
@@ -2065,6 +2065,8 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
         compareColumn({ name: 'c', type }, { name: 'c', type: live }, resolve) !== null
       for (const fn of [
         'uniq, UInt64', 'uniqIf, UInt64, UInt8', 'uniqOrNull, UInt64', "groupConcat(';'), String",
+        "groupConcatResample('),(', -3, 10, 2), String, Int64",
+        "string_aggResampleTuple(';', 0, 10, 1), Tuple(String, String), Tuple(Int64, Int64)",
         'quantileDeterministicIf(0.5), UInt64, UInt64, UInt8', 'quantilesDeterministic(0.2, 0.8), UInt64, UInt64',
       ]) {
         const implicit = `AggregateFunction(${fn})`
@@ -2080,6 +2082,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
         'maxMap, Array(UInt8), Array(UInt64)', 'sumMapWithOverflow, Array(UInt8), Array(UInt64)',
         'sumMapSimpleState, Array(UInt8), Array(UInt64)', 'sumMapArgMax, Array(UInt8), Array(UInt64), Map(UInt8, UInt8)',
         'sumMapFilteredMap([1, 2]), Map(UInt16, Tuple(Array(UInt8), Array(UInt64)))',
+        'sumMappedArraysTuple, Tuple(Array(UInt8), Array(UInt64)), Tuple(Array(UInt8), Array(UInt64))',
       ]) {
         expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(false)
         expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(true)
@@ -2088,6 +2091,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
         'sumMap, Map(UInt8, UInt64)', 'sumMapIf, Map(UInt8, UInt64), UInt8', "groupConcat(''), String",
         'sumMapForEach, Array(Map(UInt16, UInt64))', 'sumMapArgMax, Map(UInt8, UInt64), Array(UInt8)',
         'groupConcat, String', "groupConcat(',', 3), String",
+        "groupConcatResample(';', 3, 0, 10, 1), String, UInt64", "groupConcatResample('', 0, 10, 1), String, UInt64",
       ]) {
         expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(false)
         expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(true)
@@ -2102,6 +2106,8 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       expect(resolve('AggregateFunction(uniq(), UInt64)')).toBe(`AggregateFunction(${prefix}uniq, UInt64)`)
       expect(resolve("AggregateFunction(GROUP_CONCAT(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
       expect(resolve("AggregateFunction(string_agg(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
+      expect(resolve("AggregateFunction(string_aggTuple(';'), Tuple(String, String))"))
+        .toBe(`AggregateFunction(${prefix}groupConcatTuple(';'), Tuple(String, String))`)
       expect(resolve("AggregateFunction(0, STRING_AGGIf(';'), String, UInt8)"))
         .toBe("AggregateFunction(groupConcatIf(';'), String, UInt8)")
       expect(resolve('AggregateFunction(0, medianDeterministic, UInt64, UInt64)'))

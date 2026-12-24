@@ -1,7 +1,7 @@
 import type { ClickHouseExecutor, IntrospectedTable } from '@chkit/clickhouse'
 import { isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
 import {
-  type AggregateVersions, parseEnum, parseTypeInteger, pinAggregateVersions, storedAggregateFunction,
+  aggregateFunctionNames, type AggregateVersions, parseEnum, parseTypeInteger, pinAggregateVersions,
 } from '@chkit/core/internal/type-arguments'
 
 interface TypeFamily {
@@ -15,8 +15,9 @@ export async function loadTypeResolver(db: ClickHouseExecutor, tables: Pick<Intr
   // Older servers reject the entire query if it mentions groupConcatState.
   // Only stored, parameterized groupConcat states can need this probe.
   const probeGroupConcat = tables.some(({ columns }) => columns.some(({ type }) => {
-    if (!type.includes('groupConcat')) return false
-    return tokenizeSQL(type).some(({ text, end }) => text.startsWith('groupConcat') && type[end] === '(')
+    if (!type.includes('AggregateFunction')) return false
+    return tokenizeSQL(type).some(({ text, end }) =>
+      type[end] === '(' && aggregateFunctionNames(text).canonical.startsWith('groupConcat'))
   }))
   const families = await db.query<TypeFamily>(`SELECT name, alias_to, case_insensitive,
     (SELECT map(
@@ -72,7 +73,7 @@ export async function loadTypeResolver(db: ClickHouseExecutor, tables: Pick<Intr
       : undefined
     const namedFields = family === 'Tuple' || family === 'Nested'
     const resolved = args.map((arg, i) => {
-      if (aggregate && i === 0) return storedAggregateFunction(arg).replace(/\(\s*\)$/, '')
+      if (aggregate && i === 0) return aggregateFunctionNames(arg).stored.replace(/\(\s*\)$/, '')
       return resolve(arg, namedFields)
     })
     if (version) resolved.unshift(version)

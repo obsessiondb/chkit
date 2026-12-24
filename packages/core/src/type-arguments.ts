@@ -1,4 +1,5 @@
 import { parseIntegerLiteral } from './codec-integer.js'
+import { splitTopLevelComma } from './key-clause.js'
 import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 import { findMatchingParen, findQuoteEnd } from './sql-scan.js'
 
@@ -38,18 +39,22 @@ export function parseEnum(entries: string[]): { width: 1 | 2; members: EnumMembe
 
 export type AggregateVersions = Record<'uniq' | 'groupConcat' | 'quantile' | 'mappedArrays', number>
 
-export function storedAggregateFunction(fn: string): string {
-  return fn.replace(/^(?:group_concat|string_agg)/i, 'groupConcat')
+export function aggregateFunctionNames(fn: string) {
+  const canonical = fn.replace(/^(?:group_concat|string_agg)/i, 'groupConcat')
     .replace(/^medianDeterministic/, 'quantileDeterministic')
     .replace(/^(sum|min|max)MappedArrays/, '$1Map')
+  // Tuple resolves direct aliases but keeps inner names such as string_aggIf and sumMappedArrays.
+  const inner = /^(\w+)Tuple/.exec(canonical)?.[1]
+  const stored = inner && inner !== 'groupConcat' && inner !== 'quantileDeterministic' ? fn : canonical
+  return { canonical, stored }
 }
 
 const STATE = /^(?:uniq|groupConcat|quantiles?Deterministic|sumMap(?:Filtered)?(?:WithOverflow)?|minMap|maxMap)/
 const COMBINATORS = /^(?:If|OrNull|OrDefault|Array|ForEach|Map|Tuple|Distinct|State|SimpleState|Merge|ArgMin|ArgMax|Resample)*$/
 
-function stateFamily(tokens: SQLToken[], index: number, close: number): keyof AggregateVersions | undefined {
+function stateFamily(type: string, tokens: SQLToken[], index: number, close: number): keyof AggregateVersions | undefined {
   const fn = tokens[index]
-  const fullName = fn ? storedAggregateFunction(identifierName(fn) ?? '') : ''
+  const fullName = fn ? aggregateFunctionNames(identifierName(fn) ?? '').canonical : ''
   const name = STATE.exec(fullName)?.[0]
   if (!name) return undefined
   const suffix = fullName.slice(name.length)
@@ -57,10 +62,14 @@ function stateFamily(tokens: SQLToken[], index: number, close: number): keyof Ag
   if (name === 'uniq') return name
   if (name.startsWith('quantile')) return 'quantile'
   if (name === 'groupConcat') {
-    // Only a nonempty delimiter without a limit changes the state format.
+    const open = tokens[index + 1]
     const delimiter = tokens[index + 2]
-    return tokens[index + 1]?.text === '(' && delimiter && stringLiteralValue(delimiter) && tokens[index + 3]?.text === ')'
-      ? name : undefined
+    if (open?.text !== '(' || !delimiter || !stringLiteralValue(delimiter)) return undefined
+    const end = findMatchingParen(type, open.start)
+    if (end === undefined) return undefined
+    // Each Resample adds start, stop and step. Any extra argument is a groupConcat limit.
+    const resamples = suffix.match(/Resample/g)?.length ?? 0
+    return splitTopLevelComma(type.slice(open.end, end)).length === 1 + 3 * resamples ? name : undefined
   }
   // Skip outer combinators' containers. The first input decides between mapped
   // arrays and the Map combinator, regardless of a later ArgMax ordering key.
@@ -89,7 +98,7 @@ export function pinAggregateVersions(type: string, versions: AggregateVersions |
     if (close === undefined) return type
     const nested = token.start < end
     if (!nested) end = close
-    const family = stateFamily(tokens, i + 2, close)
+    const family = stateFamily(type, tokens, i + 2, close)
     // Only mapped arrays inherit version one inside another aggregate's argument types.
     if (!family || (nested && family !== 'mappedArrays')) continue
     if (versions !== 'stored' && versions[family] !== 1) continue
