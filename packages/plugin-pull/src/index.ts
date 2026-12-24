@@ -32,6 +32,7 @@ import {
   type TableDefinition,
   withFactoryDefaults,
 } from '@chkit/core'
+import { pinUniqVersion } from '@chkit/core/internal/type-arguments'
 export { renderSchemaFile } from './render-schema.js'
 import { renderSchemaFile } from './render-schema.js'
 import {
@@ -449,6 +450,8 @@ function mapIntrospectedTableToDefinition(table: IntrospectedTable): TableDefini
     engine: normalizeEngine(table.engine ?? 'MergeTree()'),
     columns: table.columns.map((column) => ({
       ...column,
+      // Stored types omit version zero, which newer servers would replay as one.
+      type: pinUniqVersion(column.type, 0),
       default: normalizeDefault(column.default),
     })),
     primaryKey: splitTopLevelCommaSeparated(table.primaryKey),

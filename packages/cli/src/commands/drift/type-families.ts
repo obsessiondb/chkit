@@ -1,15 +1,18 @@
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 import { isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
-import { parseEnum, parseTypeInteger } from '@chkit/core/internal/type-arguments'
+import { parseEnum, parseTypeInteger, pinUniqVersion } from '@chkit/core/internal/type-arguments'
 
 interface TypeFamily {
   name: string
   alias_to: string
   case_insensitive: number
+  uniq_state: string
 }
 
 export async function loadTypeResolver(db: ClickHouseExecutor) {
-  const families = await db.query<TypeFamily>('SELECT name, alias_to, case_insensitive FROM system.data_type_families')
+  const families = await db.query<TypeFamily>(`SELECT name, alias_to, case_insensitive,
+    (SELECT toTypeName(uniqState(toUInt64(1))) FROM system.one) AS uniq_state
+    FROM system.data_type_families`)
   if (!families.length) throw new Error('Empty type family registry')
   const exact = new Map<string, string>()
   const insensitive = new Map<string, string>()
@@ -48,13 +51,22 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
     if (!open || (numeric && /^(String|U?Int\d+|B?Float\d+)$/.test(family))) return family
     if (!type.endsWith(')') || !CONTAINERS.has(family)) return family + type.slice(open.start)
 
-    const args = splitTopLevelComma(type.slice(open.end, -1)).map((arg, index) => {
-      if (index === 0 && (family === 'AggregateFunction' || family === 'SimpleAggregateFunction')) return arg
-      return resolve(arg, family === 'Tuple' || family === 'Nested')
+    const args = splitTopLevelComma(type.slice(open.end, -1))
+    const aggregate = family === 'AggregateFunction' || family === 'SimpleAggregateFunction'
+    // Only a zero version disappears. The function itself is never a type alias.
+    const version = family === 'AggregateFunction' && args[0] && /^\d+$/.test(args[0])
+      ? args.shift()?.replace(/^0+/, '')
+      : undefined
+    const namedFields = family === 'Tuple' || family === 'Nested'
+    const resolved = args.map((arg, i) => {
+      if (aggregate && i === 0) return arg.replace(/\(\s*\)$/, '')
+      return resolve(arg, namedFields)
     })
-    return `${family}(${args.join(', ')})`
+    if (version) resolved.unshift(version)
+    return `${family}(${resolved.join(', ')})`
   }
-  return resolve
+  const uniqDefaultsToOne = families[0]?.uniq_state === 'AggregateFunction(1, uniq, UInt64)'
+  return (type: string) => resolve(uniqDefaultsToOne ? pinUniqVersion(type, 1) : type)
 }
 
 const DECIMAL_PRECISION = new Map([

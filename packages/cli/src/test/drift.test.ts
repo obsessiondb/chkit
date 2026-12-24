@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import { diffNamedShapeMaps, diffSettings } from '../commands/drift/diff.js'
+import { loadTypeResolver } from '../commands/drift/type-families.js'
 import { buildDriftPayload } from '../commands/drift/payload.js'
 
 import {
@@ -1215,7 +1216,7 @@ describe('@chkit/cli drift comparer', () => {
   })
 })
 
-function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition) {
+function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition, resolveType?: (type: string) => string) {
   return compareTableShape(table({
     database: 'app',
     name: 'events',
@@ -1228,7 +1229,7 @@ function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition) {
     settings: {},
     indexes: [],
     projections: [],
-  })
+  }, undefined, undefined, resolveType)
 }
 
 describe('@chkit/cli drift comparer with Nested columns', () => {
@@ -2043,6 +2044,38 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
     ] as const) expect(differs(left, right)).toBe(true)
   })
 
+  test('only declared aggregate states inherit the server version', async () => {
+    for (const version of [0, 1]) {
+      const prefix = version ? '1, ' : ''
+      const resolve = await loadTypeResolver({
+        query: async () => ['AggregateFunction', 'Array', 'Tuple'].map((name) => ({
+          name, alias_to: '', case_insensitive: 0, uniq_state: `AggregateFunction(${prefix}uniq, UInt64)`,
+        })),
+      } as unknown as ClickHouseExecutor)
+      const differs = (type: string, live: string) =>
+        compareColumn({ name: 'c', type }, { name: 'c', type: live }, resolve) !== null
+      for (const fn of ['uniq, UInt64', 'uniqIf, UInt64, UInt8', 'uniqOrNull, UInt64']) {
+        const implicit = `AggregateFunction(${fn})`
+        const one = `AggregateFunction(1, ${fn})`
+        expect(differs(implicit, implicit)).toBe(version === 1)
+        expect(differs(implicit, one)).toBe(version === 0)
+        expect(differs(`AggregateFunction(0, ${fn})`, implicit)).toBe(false)
+        expect(differs(`AggregateFunction(0, ${fn})`, one)).toBe(true)
+        expect(differs(`AggregateFunction(2, ${fn})`, one)).toBe(true)
+      }
+      expect(resolve('Array(AggregateFunction(uniqArrayIf, Array(UInt64), UInt8))'))
+        .toBe(`Array(AggregateFunction(${prefix}uniqArrayIf, Array(UInt64), UInt8))`)
+      expect(resolve('AggregateFunction(uniqMerge, AggregateFunction(uniq, UInt64))'))
+        .toBe(`AggregateFunction(${prefix}uniqMerge, AggregateFunction(uniq, UInt64))`)
+      expect(resolve('AggregateFunction(uniqExact, UInt64)')).toBe('AggregateFunction(uniqExact, UInt64)')
+      expect(resolve('AggregateFunction(uniq(), UInt64)')).toBe(`AggregateFunction(${prefix}uniq, UInt64)`)
+      expect(resolve('AggregateFunction(0, quantile(0.5), UInt64)')).toBe('AggregateFunction(quantile(0.5), UInt64)')
+      expect(differs('AggregateFunction(0, quantile(0.5), UInt64)', 'AggregateFunction(quantile(0.75), UInt64)')).toBe(true)
+      expect(differs('AggregateFunction(1, sum, UInt64)', 'AggregateFunction(1, max, UInt64)')).toBe(true)
+      expect(differs('AggregateFunction(1, uniq, UInt64)', 'AggregateFunction(1, uniq, UInt32)')).toBe(true)
+    }
+  })
+
   test('reads aliases once per comparison on the supplied server and warns on denial', async () => {
     const matching = [
       ['Array(Nullable(bigint))', 'Array(Nullable(Int64))'],
@@ -2161,7 +2194,8 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
         },
       } as unknown as ClickHouseExecutor
       const payload = await buildDriftPayload({}, '/tmp/meta', snapshot, undefined, db)
-      expect(lookups).toEqual(['SELECT name, alias_to, case_insensitive FROM system.data_type_families'])
+      expect(lookups).toHaveLength(1)
+      expect(lookups[0]).toContain('toTypeName(uniqState(toUInt64(1)))')
       return payload
     }
     const first = await compare('Int64')

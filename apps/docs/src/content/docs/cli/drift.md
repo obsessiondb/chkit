@@ -74,6 +74,10 @@ ClickHouse assigns enum labels without a value consecutive numbers, starting at 
 
 If the server denies access, chkit warns and compares types without resolving aliases. Equivalent spellings can then report `changed_column`. The warning appears in `drift --json` as `warning` and in `check --json` under `warnings`. Offline commands such as `generate` do not query the registry.
 
+### Aggregate state versions
+
+ClickHouse omits version zero in stored `AggregateFunction` types. The TypeScript CLI checks the server's default for `uniq` in the same query as the type registry. On a server that defaults to version 1, `AggregateFunction(uniq, UInt64)` in the schema matches stored `AggregateFunction(1, uniq, UInt64)`. To declare version zero, use `AggregateFunction(0, uniq, UInt64)`. The same rule applies to combinators such as `uniqIf` and `uniqOrNull`.
+
 ### Nested columns
 
 By default ClickHouse stores `n Nested(x UInt32)` flattened, as `n.x Array(UInt32)`. `drift` compares those `n.x` columns with the declared fields, so the column lists in its output name `n.x`, not `n`. A `Nested` column stored as one column (`flatten_nested = 0`) is compared as declared, and one with none of its fields left reports `n` as missing.

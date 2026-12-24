@@ -1,5 +1,6 @@
 import { parseIntegerLiteral } from './codec-integer.js'
-import { findQuoteEnd } from './sql-scan.js'
+import { identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
+import { findMatchingParen, findQuoteEnd } from './sql-scan.js'
 
 export function parseTypeInteger(raw: string): bigint | undefined {
   return parseIntegerLiteral(raw.trim().replace(/^([+-])\s+/, '$1'))
@@ -33,4 +34,30 @@ export function parseEnum(entries: string[]): { width: 1 | 2; members: EnumMembe
     previous = value
   }
   return { width: fitsInt8 ? 1 : 2, members }
+}
+
+// Only uniq and its combinators inherit the uniq state version. uniqExact,
+// uniqCombined and the other distinct-count functions have their own formats.
+const UNIQ_STATE = /^uniq(?:If|OrNull|OrDefault|Array|ForEach|Map|Tuple|Distinct|State|Merge|ArgMin|ArgMax|Resample)*$/
+
+export function pinUniqVersion(type: string, version: 0 | 1): string {
+  if (!type.includes('AggregateFunction') || !type.includes('uniq')) return type
+  const tokens = tokenizeSQL(type).filter((token) => !isTrivia(token))
+  let result = ''
+  let start = 0
+  let end = 0
+  for (const [i, token] of tokens.entries()) {
+    if (token.start < end || token.text !== 'AggregateFunction') continue
+    const open = tokens[i + 1]
+    const fn = tokens[i + 2]
+    if (open?.text !== '(' || !fn) continue
+    // The default applies to the outer state, not states inside its argument types.
+    const close = findMatchingParen(type, open.start)
+    if (close === undefined) return type
+    end = close
+    if (!UNIQ_STATE.test(identifierName(fn) ?? '')) continue
+    result += `${type.slice(start, fn.start)}${version}, `
+    start = fn.start
+  }
+  return result + type.slice(start)
 }
