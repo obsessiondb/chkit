@@ -251,6 +251,8 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       ['division', 'WITH 2 AS settings SELECT 7 DIV settings id, n = 1 AS same FROM (SELECT 1 AS n)', [3]],
       ['negated_order', 'WITH 1 AS settings SELECT 1 AS id ORDER BY NOT settings DESC, id = 1', [1]],
       ['negated_second', 'WITH 1 AS settings SELECT 1 AS id ORDER BY id, NOT settings DESC, id = 1', [1]],
+      ['case_else', 'SELECT number AS id FROM (SELECT number, number % 2 AS settings FROM numbers(64)) WHERE CASE WHEN number % 2 = 0 THEN 1 ELSE settings END', Array.from({ length: 64 }, (_, i) => i)],
+      ['trailing_comma', 'WITH settings AS (SELECT 1 AS id, 2 AS value) SELECT id, value, FROM settings s', [1]],
       ['negated_clause', 'WITH 1 AS settings SELECT NOT settings id SETTINGS use_query_cache, max_threads = 1', [0]],
       ['product', 'SELECT a * settings id, n = 1 AS same FROM (SELECT 3 AS a, 5 AS settings, 1 AS n)', [15]],
       ['arithmetic', 'SELECT a + settings id, n = 1 AS same FROM (SELECT 2 AS a, 5 AS settings, 1 AS n)', [7]],
@@ -272,6 +274,11 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       grouped: 'SELECT number AS id, number AS from FROM numbers(128) GROUP BY id, from',
       ordered: 'SELECT number AS id, number AS on FROM numbers(128) ORDER BY id, on',
       limited: 'SELECT number AS id, number AS from FROM numbers(128) LIMIT 1 BY id, from',
+      cte: 'WITH `on` AS (SELECT number AS id FROM numbers(128)) SELECT * FROM on',
+      filtered: 'SELECT number AS id FROM (SELECT number, 1 AS `on` FROM numbers(128)) WHERE on',
+      compared: 'SELECT number AS id FROM (SELECT number, 1 AS `from` FROM numbers(128)) WHERE 1 = from',
+      logical: 'SELECT number AS id FROM (SELECT number, 1 AS `on` FROM numbers(128)) WHERE number < 128 AND on',
+      product: 'SELECT number AS id FROM (SELECT number, 1 AS `from` FROM numbers(128)) ORDER BY 2 * from',
     }
     for (const [name, query] of Object.entries(partitioned)) {
       await appendFile(schema, `

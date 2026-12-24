@@ -148,6 +148,12 @@ test('word operators consume settings as an operand before an implicit alias', (
     'WITH 1 AS settings SELECT 1 AS id ORDER BY id, NOT settings DESC, id = 1',
     'WITH 1 AS settings SELECT 1 AS id GROUP BY id, NOT settings',
     'WITH 1 AS settings SELECT 1 AS n, NOT settings id',
+    'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN 0 THEN 1 ELSE settings END',
+    'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN 1 THEN settings END',
+    'WITH `on` AS (SELECT number AS id FROM numbers(128)) SELECT * FROM on',
+    'SELECT id, value, FROM settings FINAL',
+    'SELECT id, value, /* keep */ FROM settings s',
+    'SELECT id FROM settings GROUP BY id UNION ALL SELECT id, FROM settings s',
     'SELECT 1 AS id UNION ALL WITH 1 AS settings SELECT NOT settings id',
     'SELECT 1 AS not',
     'WITH 1 AS div SELECT div',
@@ -172,6 +178,19 @@ test('operator and clause words can name a table or sort key before SETTINGS', (
       `SELECT number AS id, number AS ${name} FROM numbers(128) ORDER BY id, ${name}`,
       `SELECT number AS id, number AS ${name} FROM numbers(128) GROUP BY id, ${name}`,
     ]) {
+      const as = `${query} ${settings}`
+      const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
+      expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
+      expect(rendered).toEndWith(`= 0\n${settings};`)
+    }
+  }
+})
+
+test('keyword operands end an expression before insert settings', () => {
+  const settings = 'SETTINGS max_partitions_per_insert_block = 500'
+  for (const word of ['from', 'on', 'by', 'as', 'where', 'select', 'with', 'distinct', 'join', 'prewhere', 'having', 'qualify', 'settings']) {
+    for (const prefix of ['WHERE', 'WHERE 1 =', 'WHERE number < 128 AND', 'ORDER BY 2 *']) {
+      const query = `SELECT number AS id FROM (SELECT number, 1 AS \`${word}\` FROM numbers(128)) ${prefix} ${word}`
       const as = `${query} ${settings}`
       const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
       expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
