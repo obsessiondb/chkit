@@ -320,14 +320,14 @@ test('scalar restoration keeps the body bound to its alias across server rewrite
   }
 })
 
-test('direct scalar projections accept repeated identical bindings and reject conflicting ones', async () => {
-  const branch = 'WITH (SELECT max(id) FROM t) AS m SELECT m AS x'
-  const placeholder = 'WITH __scalarSubqueryResult(0) AS m SELECT __scalarSubqueryResult(0) AS x'
+test.each(['SELECT', 'SELECT id,', 'SELECT DISTINCT'])('%s accepts identical scalar projections and rejects conflicts', async (prefix) => {
+  const branch = `WITH (SELECT max(id) FROM t) AS m ${prefix} m AS x`
+  const placeholder = `WITH __scalarSubqueryResult(0) AS m ${prefix} __scalarSubqueryResult(0) AS x`
   const explained = `${placeholder} INTERSECT ALL ${placeholder}`
   const expected = `${branch} INTERSECT ALL ${branch}`
-  expect(await analyze(`${branch} INTERSECT SELECT m AS x`, explained)).toBe(expected)
+  expect(await analyze(`${branch} INTERSECT ${prefix} m AS x`, explained)).toBe(expected)
   expect(await analyze(`${branch} INTERSECT ${branch}`, explained)).toBe(expected)
-  for (const second of [branch.replace('max', 'min'), 'SELECT n AS x', 'SELECT plus(m, 1) AS x']) {
+  for (const second of [branch.replace('max', 'min'), `${prefix} n AS x`, `${prefix} plus(m, 1) AS x`]) {
     const input = `${branch} INTERSECT ${second}`
     expect(await analyze(input, explained)).toBe(input)
   }

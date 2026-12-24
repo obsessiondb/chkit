@@ -359,7 +359,8 @@ function restoreScalars(query: string, explained: string): string | undefined {
         const name = tokens[i + 1]?.text === '(' ? previous : tokens[i + 1]
         const alias = name && identifierName(name)
         if (!alias || !previous) continue
-        const reference = tokens[i - 2]?.text === 'SELECT' ? identifierName(previous) : undefined
+        const direct = ['SELECT', 'DISTINCT', ','].includes(tokens[i - 2]?.text ?? '')
+        const reference = direct ? identifierName(previous) : undefined
         const binding = scalar?.end === i - 1 ? scalar : reference ? { sql: previous.text, reference } : undefined
         // ClickHouse may copy a declaration to several branches. A different
         // definition or an unrelated use of the same alias rules out substitution.
