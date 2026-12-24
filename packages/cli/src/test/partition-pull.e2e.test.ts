@@ -121,6 +121,36 @@ export const events = table({
   }
 }, 120_000)
 
+test('a lone surrogate in partitionBy cannot replace a valid snapshot or write a migration', async () => {
+  const source = (key: string) => `import { table } from '${CORE_ENTRY}'
+    export const events = table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'],
+      columns: [{ name: 'id', type: 'UInt32' }, { name: 'd�', type: 'DateTime' }],
+      partitionBy: ${JSON.stringify(key)},
+    })`
+  const fixture = await createFixture(source('toYYYYMM(`d�`)'))
+  const args = ['--config', fixture.configPath, '--json']
+  try {
+    const generated = runCli(['generate', ...args])
+    expect(generated.exitCode, formatTestDiagnostic('generate', generated)).toBe(0)
+    const { snapshotFile, migrationFile } = JSON.parse(generated.stdout)
+    const snapshot = await readFile(snapshotFile, 'utf8')
+    const migration = await readFile(migrationFile, 'utf8')
+    const files = await readdir(fixture.migrationsDir)
+    await writeFile(fixture.schemaPath, source('toYYYYMM(`d\ud800`)'))
+    for (const command of [['generate', '--dryrun'], ['generate'], ['snapshot', 'rebuild']]) {
+      const result = runCli([...command, ...args])
+      expect(result.exitCode, formatTestDiagnostic(command.join(' '), result)).toBe(1)
+      expect(JSON.parse(result.stdout).issues).toMatchObject([{ code: 'invalid_partition_unicode' }])
+    }
+    expect(await readFile(snapshotFile, 'utf8')).toBe(snapshot)
+    expect(await readFile(migrationFile, 'utf8')).toBe(migration)
+    expect(await readdir(fixture.migrationsDir)).toEqual(files)
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 60_000)
+
 test('legacy collapsed partition whitespace requires review before writing artifacts', async () => {
   const source = (label: string, name = 'events') => `import { table } from '${CORE_ENTRY}'
     export const events = table({

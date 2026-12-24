@@ -1,5 +1,7 @@
 const utf8 = new TextEncoder()
 
+export const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u
+
 export function stringLiteral(value: string): string {
   return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 }

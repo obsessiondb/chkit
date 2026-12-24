@@ -651,6 +651,7 @@ export type ValidationIssueCode =
   | 'invalid_table_select'
   | 'ambiguous_ttl_whitespace'
   | 'ambiguous_partition_whitespace'
+  | 'invalid_partition_unicode'
   | 'invalid_view_security'
   | 'kafka_unsupported_clause'
   | 'engine_unsupported_clause'
