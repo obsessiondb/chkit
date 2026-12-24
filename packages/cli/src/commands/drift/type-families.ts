@@ -1,5 +1,6 @@
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
-import { findQuoteEnd, isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
+import { isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
+import { parseEnum } from '@chkit/core/internal/enum'
 
 interface TypeFamily {
   name: string
@@ -34,12 +35,12 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
     if (!family) return type
     if (family === 'Decimal' && (!open || numeric)) return `Decimal(${first ?? 10}, ${second ?? 0})`
     const precision = DECIMAL_PRECISION.get(family)
-    if (precision && first && !second && !sign && Number(first) <= precision) return `Decimal(${precision}, ${first})`
-    if (family === 'Enum' && open && type.endsWith(')')) {
+    if (precision && first && !second && !sign && Number(first) <= precision) return `Decimal(${precision}, ${Number(first)})`
+    if (open && (family === 'Enum' || family === 'Enum8' || family === 'Enum16') && type.endsWith(')')) {
       const entries = splitTopLevelComma(type.slice(open.end, -1))
       // splitTopLevelComma drops empty entries.
       if (entries.length !== tokens.filter((token) => token.text === ',').length + 1) return type
-      return storedEnum(entries) ?? type
+      return storedEnum(family, entries) ?? type
     }
     if (!open || (numeric && /^(String|U?Int\d+|B?Float\d+)$/.test(family))) return family
     if (!type.endsWith(')') || !CONTAINERS.has(family)) return family + type.slice(open.start)
@@ -54,25 +55,26 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
 }
 
 const DECIMAL_PRECISION = new Map([
-  ['Decimal32', 9], ['Decimal64', 18], ['Decimal128', 38], ['Decimal256', 76],
+  ['Decimal32', 9], ['Decimal64', 18], ['Decimal128', 38], ['Decimal256', 76], ['Decimal512', 153],
 ])
 
-// Only infer a width for explicit assignments. Keep quoted labels intact for columnTypeFingerprint.
-function storedEnum(entries: string[]): string | undefined {
-  const labels = new Map<number, string>()
-  for (const entry of entries) {
-    if (!entry.startsWith("'")) return undefined
-    const end = findQuoteEnd(entry, 0, "'") + 1
-    const match = /^\s*=\s*(-?\d+)$/.exec(entry.slice(end))
-    if (!match) return undefined
-    const value = Number(match[1])
-    if (value < -32768 || value > 32767 || labels.has(value)) return undefined
-    labels.set(value, entry.slice(0, end))
+function storedEnum(family: string, entries: string[]): string | undefined {
+  const parsed = parseEnum(entries)
+  if (!parsed) return undefined
+  const { members, width } = parsed
+  if (family === 'Enum8' && width !== 1) return undefined
+  // Only the first label may differ in whether it supplies a value.
+  if (members.some((member, i) => i > 1 && member.implicit !== members[1]?.implicit)) return undefined
+  const labels = new Set<string>()
+  const values = new Set<bigint>()
+  for (const { label, value } of members) {
+    if (value < -32768n || value > 32767n || labels.has(label) || values.has(value)) return undefined
+    labels.add(label)
+    values.add(value)
   }
-  if (new Set(labels.values()).size !== labels.size) return undefined
-  const values = [...labels.keys()].sort((a, b) => a - b)
-  const width = values.every((value) => value >= -128 && value <= 127) ? 8 : 16
-  return `Enum${width}(${values.map((value) => `${labels.get(value)} = ${value}`).join(', ')})`
+  const stored = family === 'Enum' ? `Enum${width * 8}` : family
+  members.sort((a, b) => Number(a.value - b.value))
+  return `${stored}(${members.map(({ label, value }) => `${label} = ${value}`).join(', ')})`
 }
 
 // Other families take values (e.g. enum labels, time zones or JSON paths).

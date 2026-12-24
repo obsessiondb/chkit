@@ -51,6 +51,9 @@ export default schema(table({
     { name: 'quote', type: 'Tuple(px Decimal32(2),t UInt32)' },
     { name: 'small', type: "Enum('ok'=1,'off'=2)" },
     { name: 'wide', type: "Enum('ok'=128,'off'=-1)" },
+    { name: 'steps', type: "Array(Enum('new'=0x7E,'ready','done'))" },
+    { name: 'forced', type: "Enum16('idle'=3,'ok'=1)" },
+    { name: 'padded', type: 'Nullable(Decimal64(02))' },
   ],
   ttl: "ts + INTERVAL 1 DAY DELETE WHERE tag = 'DELETE WHERE'",
 }))

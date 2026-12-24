@@ -1,6 +1,5 @@
-import { parseIntegerLiteral } from './codec-integer.js'
+import { parseEnum } from './enum-type.js'
 import { splitTopLevelComma } from './key-clause.js'
-import { findQuoteEnd } from './sql-scan.js'
 import { tokenizeSQL } from './sql-lexer.js'
 
 /**
@@ -143,7 +142,7 @@ function leafType(type: string): CodecValueType | undefined {
   if (/^Enum16\s*\(/.test(type)) return { type, family: 'enum', width: 2 }
   const enumeration = type.match(/^Enum\s*\(([\s\S]*)\)$/)
   if (enumeration?.[1] !== undefined) {
-    const width = enumWidth(enumeration[1])
+    const width = parseEnum(splitTopLevelComma(enumeration[1]))?.width
     return width === undefined ? undefined : { type, family: 'enum', width }
   }
   const simple = SIMPLE_TYPES[type]
@@ -172,29 +171,6 @@ function decimalWidth(precision: number): number {
   if (precision <= 18) return 8
   if (precision <= 38) return 16
   return 32
-}
-
-function enumWidth(argumentsText: string): number | undefined {
-  let previous = 0n
-  let fitsInt8 = true
-  const entries = splitTopLevelComma(argumentsText)
-  if (entries.length === 0) return undefined
-  for (const entry of entries) {
-    // A quoted label, then nothing or `= value`. Scanned, not matched with a
-    // regex, so a long run of whitespace cannot backtrack.
-    if (!entry.startsWith("'")) return undefined
-    const labelEnd = findQuoteEnd(entry, 0, "'")
-    if (labelEnd >= entry.length) return undefined
-    const rest = entry.slice(labelEnd + 1).trim()
-    if (rest !== '' && !rest.startsWith('=')) return undefined
-    const literal = rest === '' ? previous + 1n : parseIntegerLiteral(rest.slice(1).trim().replace(/^([+-])\s+/, '$1'))
-    if (literal === undefined) return undefined
-    // ClickHouse's integer AST reads UInt64 literals as signed Enum values.
-    const value = BigInt.asIntN(64, literal)
-    fitsInt8 = fitsInt8 && value >= -128n && value <= 127n
-    previous = value
-  }
-  return fitsInt8 ? 1 : 2
 }
 
 /** `a UInt8` or `` `a b` UInt8 `` in a named Tuple is the element type `UInt8`. */

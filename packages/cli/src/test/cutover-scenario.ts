@@ -789,6 +789,7 @@ export async function runStoredSpellingScenario(target: CutoverTarget, label: st
     if (keys[project.table] !== 'user_id, id') throw new Error(`layouts after the cutover: ${JSON.stringify(keys)}`)
     const [count] = await rows<{ total: number | string }>(target, `SELECT count() AS total FROM ${target.rowsOf(project.table)}`)
     if (Number(count?.total) !== project.historic) throw new Error(`the new table must hold the ${project.historic} rows, found ${JSON.stringify(count)}`)
+    assertChkitClean(project)
   } finally {
     await dropCutoverProject(target, project)
   }

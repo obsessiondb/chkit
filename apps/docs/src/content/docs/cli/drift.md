@@ -68,9 +68,9 @@ The TypeScript CLI reads `system.data_type_families` once per live table compari
 
 ClickHouse discards display widths such as `VARCHAR(255)`, `Int32(11)` and `FLOAT(10,2)`, so these match `String`, `Int32` and `Float32`. Bare `Decimal` and its aliases default to `Decimal(10, 0)`, and `Decimal(P)` matches `Decimal(P, 0)`. Stored arguments and signedness still matter. For example, `FixedString(12)` differs from `FixedString(13)`, and `INT(11) UNSIGNED` differs from `Int32`.
 
-`Decimal32`, `Decimal64`, `Decimal128` and `Decimal256` match stored `Decimal` types with precision 9, 18, 38 and 76 respectively and the same scale. For example, `Array(Decimal64(4))` matches `Array(Decimal(18, 4))`.
+`Decimal32`, `Decimal64`, `Decimal128` and `Decimal256` match stored `Decimal` types with precision 9, 18, 38 and 76 respectively and the same scale. On servers that register `Decimal512`, it matches precision 153. For example, `Array(Decimal64(4))` matches `Array(Decimal(18, 4))`.
 
-For `Enum` labels with explicit decimal integer values, chkit compares the stored width and numeric order. For example, `Enum('ok'=128,'off'=-1)` matches `Enum16('off' = -1, 'ok' = 128)`. Changes to a label, its value or the width still report drift. For implicit values, use the stored form from `SHOW CREATE TABLE`.
+ClickHouse assigns enum labels without a value consecutive numbers, starting at 1 unless the first label sets another value. For example, `Enum('new'=126, 'ready', 'done')` matches `Enum16('new'=126, 'ready'=127, 'done'=128)`. The CLI compares labels in numeric order and preserves an explicit `Enum8` or `Enum16` width. Changes to a label, its value or the width still report drift.
 
 If the server denies access, chkit warns and compares types without resolving aliases. Equivalent spellings can then report `changed_column`. The warning appears in `drift --json` as `warning` and in `check --json` under `warnings`. Offline commands such as `generate` do not query the registry.
 

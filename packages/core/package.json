@@ -30,6 +30,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./internal/enum": {
+      "source": "./src/enum-type.ts",
+      "types": "./dist/enum-type.d.ts",
+      "default": "./dist/enum-type.js"
+    },
     "./schema-loader": {
       "source": "./src/schema-loader.ts",
       "types": "./dist/schema-loader.d.ts",
