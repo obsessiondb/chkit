@@ -88,13 +88,11 @@ export function samePartitionBy(left = '', right = ''): boolean {
   const after = partitionTokens(right)
   if (before.length !== after.length) return false
   const brackets: string[] = []
-  let hasQuoted = false
   for (const [i, token] of before.entries()) {
     const other = after[i]
     if (!other || !token.terminated || !other.terminated || token.kind !== other.kind) return false
     const { kind, text } = token
     if (kind === 'string' || kind === 'quoted_identifier') {
-      hasQuoted = true
       // x'41' and b'01' are not ordinary strings. Reject other joined tokens too.
       for (const adjacent of [before[i - 1], before[i + 1]]) {
         if (adjacent && adjacent.kind !== 'whitespace' && adjacent.kind !== 'punctuation') return false
@@ -108,7 +106,7 @@ export function samePartitionBy(left = '', right = ''): boolean {
     if ('([{'.includes(text)) brackets.push(text)
     if (')]}'.includes(text) && brackets.pop() !== { ')': '(', ']': '[', '}': '{' }[text]) return false
   }
-  return hasQuoted && brackets.length === 0
+  return brackets.length === 0
 }
 
 /**
