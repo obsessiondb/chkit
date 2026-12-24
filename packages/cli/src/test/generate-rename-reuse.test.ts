@@ -63,10 +63,35 @@ test('a previous target blocks a rename, but a hint without a previous source st
     await writeFile(fixture.schemaPath, [schema, target, original].join('\n'))
     const add = generate('--migration-id', '20260101000001')
     expect(add.exitCode, formatTestDiagnostic('inactive hint', add)).toBe(0)
+    expect(JSON.parse(generate('--dryrun').stdout).operations).toEqual([])
+    expect(generate('--rename-table', 'app.events=app.events_old').stderr).toContain('already exists')
     await writeFile(fixture.schemaPath, schema + target)
     const collision = generate()
     expect(collision.exitCode).toBe(1)
     expect(collision.stderr).toContain('app.events_old already exists')
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test('a new schema hint cannot rename onto an existing table even if both names remain', async () => {
+  const target = "export const archive = table({ ...fields, name: 'events_old' })"
+  const fixture = await createFixture([schema, original, target].join('\n'))
+  const generate = () => runCli(['generate', '--config', fixture.configPath, '--json'])
+  try {
+    const init = generate()
+    expect(init.exitCode, formatTestDiagnostic('init', init)).toBe(0)
+    const { snapshotFile } = JSON.parse(init.stdout)
+    const before = await readFile(snapshotFile, 'utf8')
+    await writeFile(fixture.schemaPath, [schema,
+      "export const archive = table({ ...fields, name: 'events_old', renamedFrom: { name: 'events' } })",
+      "export const events = table({ ...fields, name: 'events', as: 'SELECT 42 AS id' })",
+    ].join('\n'))
+    const collision = generate()
+    expect(collision.exitCode).toBe(1)
+    expect(collision.stderr).toContain('app.events_old already exists')
+    expect(await readFile(snapshotFile, 'utf8')).toBe(before)
+    expect(await readdir(fixture.migrationsDir)).toHaveLength(1)
   } finally {
     await rm(fixture.dir, { recursive: true, force: true })
   }
@@ -137,6 +162,64 @@ test('a rename can include column and TTL alters, but a rebuild needs a separate
       { type: 'alter_table_rename_table' },
       { sql: expect.stringContaining('ALTER TABLE app.events_old ADD COLUMN') },
       { sql: expect.stringContaining('ALTER TABLE app.events_old MODIFY TTL') },
+    ])
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test.each(['create', 'drop'])('keeps a dependent view %s ordered around an unscoped table rename', async (action) => {
+  const alias = (name: string, source: string) => `import { view } from '${CORE_ENTRY}'
+    export const alias = view({ database: 'app', name: '${name}', as: 'SELECT id FROM app.${source}' })`
+  const fixture = await createFixture([schema, original, action === 'drop' ? alias('events_raw', 'events') : ''].join('\n'))
+  const generate = (...args: string[]) => runCli(['generate', '--config', fixture.configPath, '--json', ...args])
+  try {
+    const init = generate()
+    expect(init.exitCode, formatTestDiagnostic('init', init)).toBe(0)
+    const { snapshotFile } = JSON.parse(init.stdout)
+    const before = await readFile(snapshotFile, 'utf8')
+    await writeFile(fixture.schemaPath, [
+      schema,
+      "export const raw = table({ ...fields, name: 'events_raw', renamedFrom: { name: 'events' } })",
+      action === 'create' ? alias('events', 'events_raw') : '',
+    ].join('\n'))
+    for (const name of ['events', 'events_raw']) {
+      const result = generate('--table', name)
+      expect(result.exitCode).toBe(1)
+      expect(result.stderr).toContain('without --table')
+    }
+    expect(await readFile(snapshotFile, 'utf8')).toBe(before)
+    expect(await readdir(fixture.migrationsDir)).toHaveLength(1)
+    const plan = generate('--dryrun')
+    expect(plan.exitCode, formatTestDiagnostic('view and rename', plan)).toBe(0)
+    const rename = { type: 'alter_table_rename_table' }
+    expect(JSON.parse(plan.stdout).operations).toMatchObject(action === 'create'
+      ? [{ type: 'create_database' }, rename, { type: 'create_view' }]
+      : [{ type: 'drop_view' }, rename])
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test('a retained source needs --drop-retained with the rename mapping', async () => {
+  const fixture = await createFixture(schema + original)
+  const generate = (...args: string[]) => runCli(['generate', '--config', fixture.configPath, '--json', ...args])
+  try {
+    expect(generate('--migration-id', '20260101000000').exitCode).toBe(0)
+    const changed = "export const events = table({ ...fields, name: 'events', partitionBy: 'id % 2' })"
+    await writeFile(fixture.schemaPath, schema + changed)
+    const cutover = generate('--migration-id', '20260101000001', '--cutover', 'app.events=id')
+    expect(cutover.exitCode, formatTestDiagnostic('cutover', cutover)).toBe(0)
+    await writeFile(fixture.schemaPath, [schema, changed,
+      "export const archive = table({ ...fields, name: 'events_archive', renamedFrom: { name: 'events_previous' } })",
+    ].join('\n'))
+    const retained = generate()
+    expect(retained.exitCode).toBe(1)
+    expect(retained.stderr).toContain('--drop-retained app.events_previous')
+    const plan = generate('--dryrun', '--drop-retained', 'app.events_previous')
+    expect(plan.exitCode, formatTestDiagnostic('rename retained', plan)).toBe(0)
+    expect(JSON.parse(plan.stdout).operations).toMatchObject([
+      { sql: 'RENAME TABLE IF EXISTS app.events_previous TO app.events_archive;' },
     ])
   } finally {
     await rm(fixture.dir, { recursive: true, force: true })

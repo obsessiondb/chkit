@@ -176,8 +176,8 @@ export function rejectCombinedRename(mapping: ActiveRename, reason: string, chan
   )
 }
 
-function objectExists(definitions: SchemaDefinition[], database: string, name: string, kind?: ActiveRename['kind']): boolean {
-  return definitions.some(def =>
+function findObject(definitions: SchemaDefinition[], database: string, name: string, kind?: ActiveRename['kind']) {
+  return definitions.find(def =>
     def.kind !== 'database' && (!kind || def.kind === kind) && def.database === database && def.name === name
   )
 }
@@ -191,8 +191,14 @@ export function resolveActiveRenames(
 ): ActiveRename[] {
   const active: ActiveRename[] = []
   for (const mapping of mappings) {
-    if (!objectExists(previous, mapping.oldDatabase, mapping.oldName, kind)) continue
-    if (!objectExists(next, mapping.newDatabase, mapping.newName, kind)) continue
+    if (!findObject(previous, mapping.oldDatabase, mapping.oldName, kind)) continue
+    if (!findObject(next, mapping.newDatabase, mapping.newName, kind)) continue
+    // Only a hint already recorded on the destination can outlive a completed rename.
+    const prior = findObject(previous, mapping.newDatabase, mapping.newName, kind)
+    const hint = prior?.kind === kind ? prior.renamedFrom : undefined
+    if (mapping.source === 'schema' && hint?.name === mapping.oldName &&
+        (hint.database ?? mapping.newDatabase) === mapping.oldDatabase &&
+        findObject(next, mapping.oldDatabase, mapping.oldName, kind)) continue
 
     const from = `${mapping.oldDatabase}.${mapping.oldName}`
     const to = `${mapping.newDatabase}.${mapping.newName}`
@@ -202,18 +208,33 @@ export function resolveActiveRenames(
   return active
 }
 
-export function assertRenameEndpoints(previous: SchemaDefinition[], next: SchemaDefinition[], mappings: ActiveRename[]): void {
+export function assertRenameEndpoints(
+  previous: SchemaDefinition[],
+  next: SchemaDefinition[],
+  mappings: ActiveRename[],
+  scope: TableScope
+): void {
   for (const mapping of mappings) {
     if (!mapping.selected) continue
     const from = `${mapping.oldDatabase}.${mapping.oldName}`
-    if (objectExists(previous, mapping.newDatabase, mapping.newName)) {
-      const to = `${mapping.newDatabase}.${mapping.newName}`
+    const to = `${mapping.newDatabase}.${mapping.newName}`
+    const destination = findObject(previous, mapping.newDatabase, mapping.newName)
+    const replacement = findObject(next, mapping.oldDatabase, mapping.oldName)
+    if (scope.enabled && [destination, replacement].some(def => def?.kind === 'view' || def?.kind === 'materialized_view')) {
+      throw new Error(`Cannot rename ${from} to ${to} with --table. Generate without --table to include the view change.`)
+    }
+    if (destination?.kind === 'table' || destination?.kind === 'dictionary') {
       throw new Error(
         `Cannot rename ${mapping.kind} ${from} to ${to} because ${to} already exists in the previous snapshot. ` +
         'Remove the stale rename hint or choose an unused destination.'
       )
     }
-    if (objectExists(next, mapping.oldDatabase, mapping.oldName)) {
+    if (replacement?.kind === 'table' && replacement.retainedBy) {
+      throw new Error(
+        `A cutover retained ${from}. To rename it to ${to}, keep the rename mapping and pass --drop-retained ${from}.`
+      )
+    }
+    if (replacement?.kind === 'table' || replacement?.kind === 'dictionary') {
       rejectCombinedRename(mapping, `the schema reuses ${from}`, `add the replacement at ${from}`)
     }
   }
@@ -293,8 +314,8 @@ function assertCliObjectMappingsResolvable(
 ): void {
   for (const { oldDatabase, oldName, newDatabase, newName } of mappings) {
     const missing: string[] = []
-    if (!objectExists(previous, oldDatabase, oldName, kind)) missing.push(`source ${kind} is missing from previous snapshot`)
-    if (!objectExists(next, newDatabase, newName, kind)) missing.push(`target ${kind} is missing from current schema`)
+    if (!findObject(previous, oldDatabase, oldName, kind)) missing.push(`source ${kind} is missing from previous snapshot`)
+    if (!findObject(next, newDatabase, newName, kind)) missing.push(`target ${kind} is missing from current schema`)
     if (missing.length) {
       throw new Error(
         `--rename-${kind} mapping "${oldDatabase}.${oldName}=${newDatabase}.${newName}" is invalid: ${missing.join(' and ')}.`

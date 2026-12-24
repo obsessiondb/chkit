@@ -134,7 +134,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
           ...tableKeysFromDefinitions(snapshotDefinitions), ...tableKeysFromDefinitions(loaded),
         ])
         const active = resolveActiveRenames('table', snapshotDefinitions, loaded, mappings, scope)
-        if (needsInference) assertRenameEndpoints(snapshotDefinitions, loaded, active)
+        if (needsInference) assertRenameEndpoints(snapshotDefinitions, loaded, active, scope)
         const matchedTables = [...includeRenamedTables(scope.matchedTables, active)]
         return { ...scope, matchedTables, matchCount: matchedTables.length }
       },
@@ -202,7 +202,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   const activeTableMappings = resolveActiveRenames('table', previousDefinitions, definitions, tableMappings, resolvedScope)
   const activeDictionaryMappings = resolveActiveRenames('dictionary', previousDefinitions, definitions, dictionaryMappings, resolvedScope)
   const renames = [...activeTableMappings, ...activeDictionaryMappings]
-  assertRenameEndpoints(previousDefinitions, definitions, renames)
+  assertRenameEndpoints(previousDefinitions, definitions, renames, resolvedScope)
   const remappedPreviousDefinitions = remapOldDefinitions(
     'dictionary',
     remapOldDefinitions('table', previousDefinitions, activeTableMappings),
