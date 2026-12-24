@@ -102,6 +102,8 @@ A changed query reports `query_mismatch` and a changed target `target_mismatch`,
 
 `ORDER BY`, `PRIMARY KEY`, the unique key and `PARTITION BY` are compared token by token with the clauses ClickHouse stores, ignoring whitespace, comments, one pair of parentheses around the whole clause, and how a name is quoted (`` `a\x41` `` and `aA` are the same column; a bare `NULL` is the literal, not a column named `null`). A quoted name keeps its commas and spaces: a key on a column named `a, b` is not the key on columns `a` and `b`, and a column named `a b` is not `ab`.
 
+For TypeScript `PARTITION BY` expressions, whitespace inside quoted values counts. If the server cannot format the expression, `drift` and `check` use the same [literal comparison as `generate`](/cli/generate/#partition-literals-after-a-pull).
+
 ### Dictionary definitions
 
 Each dictionary in the snapshot is compared with the statement ClickHouse stores for it (`create_table_query` in `system.tables`). The attributes, primary key, `RANGE`, `LAYOUT`, `LIFETIME` and settings go through ClickHouse's own formatter first, so `Decimal(10,2)` matches the stored `Decimal(10, 2)`, `LIFETIME(300)` matches `LIFETIME(MIN 0 MAX 300)`, and `hashed(shards 4)` matches `HASHED(SHARDS 4)`. Settings are compared without regard to their order. When the server can't format the dictionary, these clauses are not compared.

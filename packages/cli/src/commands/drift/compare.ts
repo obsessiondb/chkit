@@ -39,6 +39,7 @@ import {
   findMatchingParen,
   isTrivia,
   keyClauseFingerprint,
+  samePartitionBy,
   samplingFingerprint,
   stringLiteralValue,
   type ColumnDefinition,
@@ -477,12 +478,11 @@ function normalizeProjectionShape(
 // canonicalizer sees each element while its names are still quoted, since
 // unquoted, `user--id` would read as `user` followed by a comment.
 function normalizeClause(
-  value: string | undefined,
+  sql: string,
   canonicalizer?: SqlCanonicalizer,
   fingerprint = keyClauseFingerprint
 ): string {
-  if (!value) return ''
-  const sql = normalizeSQLFragment(value, { escapeQuotedWhitespace: true })
+  if (!sql) return ''
   const canonical = canonicalizer
     ? clauseElements(sql)
         .map((element) => canonicalizeExpression(element, canonicalizer))
@@ -509,19 +509,21 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // Render expected keys as chkit emits them so declared column names (which may
   // contain commas or backticks) are compared as single identifiers.
   const columnNames = new Set(expected.columns.map((column) => column.name))
+  const key = (value?: string) => normalizeSQLFragment(value ?? '', { escapeQuotedWhitespace: true })
+  const pair = (left?: string, right?: string): [string, string] => [key(left), key(right)]
   return {
-    primaryKey: [
+    primaryKey: pair(
       renderKeyClauseColumns(
         expected.primaryKey.length > 0 ? expected.primaryKey : expected.orderBy,
         columnNames
       ),
       actual.primaryKey ?? actual.orderBy,
-    ],
-    orderBy: [renderKeyClauseColumns(expected.orderBy, columnNames), actual.orderBy],
-    uniqueKey: [renderKeyClauseColumns(expected.uniqueKey ?? [], columnNames), actual.uniqueKey],
-    sampleBy: [expected.sampleBy && renderKeyClauseColumns([expected.sampleBy], columnNames), actual.sampleBy],
-    partitionBy: [expected.partitionBy, actual.partitionBy],
-  } satisfies Record<string, [string | undefined, string | undefined]>
+    ),
+    orderBy: pair(renderKeyClauseColumns(expected.orderBy, columnNames), actual.orderBy),
+    uniqueKey: pair(renderKeyClauseColumns(expected.uniqueKey ?? [], columnNames), actual.uniqueKey),
+    sampleBy: pair(expected.sampleBy && renderKeyClauseColumns([expected.sampleBy], columnNames), actual.sampleBy),
+    partitionBy: [normalizeStoredSQL(expected.partitionBy ?? ''), normalizeStoredSQL(actual.partitionBy ?? '')],
+  } satisfies Record<string, [string, string]>
 }
 
 // Keywords the server rewrites in engine arguments: `is null` reads back as
@@ -668,7 +670,7 @@ export function collectTableSqlFragments(
     if (ttl) expressions.push(ttlExpression(ttl))
   }
   for (const clause of Object.values(tableClauses(expected, actual)).flat()) {
-    if (clause) expressions.push(...clauseElements(normalizeSQLFragment(clause, { escapeQuotedWhitespace: true })))
+    if (clause) expressions.push(...clauseElements(clause))
   }
   for (const projection of [...(expected.projections ?? []), ...actual.projections]) {
     if (isIndexProjection(projection)) expressions.push(normalizeProjectionIndex(projection.index))
@@ -734,7 +736,7 @@ export function compareTableShape(
     normalizeClause(clauses.sampleBy[1], canonicalizer, samplingFingerprint)
   const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer)
   const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
-  const partitionByMismatch = expectedPartitionBy !== actualPartitionBy
+  const partitionByMismatch = expectedPartitionBy !== actualPartitionBy && !samePartitionBy(...clauses.partitionBy)
 
   const expectedProjections = new Map(
     (expected.projections ?? []).map((projection) => [

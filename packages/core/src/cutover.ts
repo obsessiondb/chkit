@@ -13,7 +13,7 @@ import {
   type TableDefinition,
 } from './model.js'
 import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL, withPlainQuotes } from './sql.js'
-import { splitTopLevelComma } from './key-clause.js'
+import { samePartitionBy, splitTopLevelComma } from './key-clause.js'
 import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import {
   DEFAULT_INDEX_GRANULARITY,
@@ -860,7 +860,7 @@ function assertCutoverSupported(input: {
     engineName(oldDef.engine) !== engineName(newDef.engine) ||
     keyFingerprint(oldDef, oldDef.orderBy) !== keyFingerprint(newDef, newDef.orderBy) ||
     keyFingerprint(oldDef, oldDef.primaryKey) !== keyFingerprint(newDef, newDef.primaryKey) ||
-    (oldDef.partitionBy ?? '') !== (newDef.partitionBy ?? '') ||
+    !samePartitionBy(oldDef.partitionBy, newDef.partitionBy) ||
     readonlySettings(oldDef) !== readonlySettings(newDef)
   if (!layoutChanged) {
     problems.push(

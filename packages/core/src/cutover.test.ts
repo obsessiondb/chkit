@@ -916,6 +916,12 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
     expect(messages(() => plan({ oldDef, newDef, options: { cluster: 'c2' } }))).toEqual([expect.stringContaining('only the engine arguments change')])
   })
 
+  test('an equivalent partition literal cannot distinguish cutover layouts', () => {
+    const oldDef = events({ partitionBy: "payload = '\\x09'" })
+    const newDef = events({ partitionBy: "payload = '\\t'" })
+    expect(messages(() => plan({ oldDef, newDef }))).toEqual([expect.stringContaining('only the engine arguments change')])
+  })
+
   test('keys that differ only in spelling, as the planner compares them', () => {
     // chkit-py's test_cutover.py asserts the same.
     const oldDef = events({ engine: "ReplicatedMergeTree('/t/{uuid}', '{replica}')", primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] })

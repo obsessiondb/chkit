@@ -52,11 +52,11 @@ import { samplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
-import { assertSnapshotSettingKeys, assertValidDefinitions, validateTTLChanges } from './validate.js'
+import { assertSnapshotSettingKeys, assertValidDefinitions, validateQuotedWhitespaceChanges } from './validate.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
 import { dottedNames } from './column-reads.js'
-import { keyClauseFingerprint, splitTopLevelComma } from './key-clause.js'
+import { keyClauseFingerprint, samePartitionBy, splitTopLevelComma } from './key-clause.js'
 import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
 import { identifierName, tokenizeSQL } from './sql-lexer.js'
 import { engineName, isDistributedEngine } from './engine.js'
@@ -193,6 +193,7 @@ function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): C
 }
 
 function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition, addition?: ColumnDefinition): boolean {
+  if (!samePartitionBy(oldDef.partitionBy, newDef.partitionBy)) return true
   return diffClauses([
     { oldValue: oldDef.engine, newValue: newDef.engine },
     {
@@ -203,7 +204,6 @@ function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition,
       oldValue: keyFingerprint(oldDef, oldDef.orderBy),
       newValue: keyFingerprint(newDef, addition ? newDef.orderBy.slice(0, -1) : newDef.orderBy),
     },
-    { oldValue: oldDef.partitionBy ?? '', newValue: newDef.partitionBy ?? '' },
     {
       oldValue: keyFingerprint(oldDef, oldDef.uniqueKey),
       newValue: keyFingerprint(newDef, newDef.uniqueKey),
@@ -804,8 +804,8 @@ export function planDiff(
 
   // The CLI validates the selected tables after applying --table and renames.
   if (!options.deferInitialLoadValidation) {
-    const ttlIssues = validateTTLChanges(oldCanonical, newCanonical)
-    if (ttlIssues.length) throw new ChxValidationError(ttlIssues)
+    const whitespaceIssues = validateQuotedWhitespaceChanges(oldCanonical, newCanonical)
+    if (whitespaceIssues.length) throw new ChxValidationError(whitespaceIssues)
     assertInitialLoadsSafe(ordered, oldCanonical, newCanonical, options.cluster)
   }
   const riskSummary: Record<RiskLevel, number> = { safe: 0, caution: 0, danger: 0 }

@@ -17,7 +17,7 @@ import {
   trimExpression,
 } from './column-default.js'
 import { describeInvalidIdentifier } from './identifier.js'
-import { isPlainColumnReference, normalizeKeyColumns, splitTopLevelComma } from './key-clause.js'
+import { isPlainColumnReference, normalizeKeyColumns, samePartitionBy, splitTopLevelComma } from './key-clause.js'
 import { isIndexProjection, normalizeProjectionIndex } from './projection.js'
 import { stripWrappingParens } from './sql-scan.js'
 import { engineName, supportsSortOrder } from './engine.js'
@@ -796,18 +796,27 @@ function hasAmbiguousQuotedWhitespace(previous: string, next: string): boolean {
   return quoted(next).some(text => !known.has(text) && known.has(text.replace(/\s+/g, ' ')))
 }
 
-/** A snapshot with collapsed whitespace cannot tell us which rows should expire. */
-export function validateTTLChanges(previous: SchemaDefinition[], next: SchemaDefinition[]): ValidationIssue[] {
+/** A snapshot with collapsed whitespace cannot tell us which bytes were intended. */
+export function validateQuotedWhitespaceChanges(previous: SchemaDefinition[], next: SchemaDefinition[]): ValidationIssue[] {
   const before = new Map(previous.filter(def => def.kind === 'table').map(def => [definitionKey(def), def]))
   const issues: ValidationIssue[] = []
   for (const def of next) {
-    if (def.kind !== 'table' || !def.ttl) continue
+    if (def.kind !== 'table') continue
     // Snapshot rebuild sees the original names. A completed rename can leave a stale hint.
     const from = def.renamedFrom
     const prior = before.get(definitionKey(def)) ?? (from && before.get(`table:${from.database ?? def.database}.${from.name}`))
-    if (!prior?.ttl || !hasAmbiguousQuotedWhitespace(prior.ttl, def.ttl)) continue
-    pushValidationIssue(issues, def, 'ambiguous_ttl_whitespace',
-      `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the TTL from ${JSON.stringify(prior.ttl)} to ${JSON.stringify(def.ttl)} may expire different rows. Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.`)
+    if (!prior) continue
+    for (const field of ['ttl', 'partitionBy'] as const) {
+      const old = prior[field]
+      const value = def[field]
+      if (!old || !value || !hasAmbiguousQuotedWhitespace(old, value)) continue
+      if (field === 'partitionBy' && samePartitionBy(old, value)) continue
+      const ttl = field === 'ttl'
+      const change = ttl ? 'TTL' : 'partition key'
+      const risk = ttl ? 'expire different rows' : 'drop the table and its rows'
+      pushValidationIssue(issues, def, ttl ? 'ambiguous_ttl_whitespace' : 'ambiguous_partition_whitespace',
+        `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the ${change} from ${JSON.stringify(old)} to ${JSON.stringify(value)} may ${risk}. Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.`)
+    }
   }
   return issues
 }

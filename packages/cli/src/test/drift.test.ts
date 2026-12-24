@@ -1008,6 +1008,35 @@ describe('@chkit/cli drift comparer', () => {
     expect(result.projectionDiffs).toEqual(['p_fresh', 'p_recent'])
   })
 
+  test('partition bytes compare without the server formatter', () => {
+    const expected = table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'],
+      columns: [{ name: 'id', type: 'UInt32' }, { name: 's', type: 'String' }],
+    })
+    const compareSQL = (left: string, right: string) => compareTableShape(
+      { ...expected, partitionBy: left },
+      {
+        columns: expected.columns, engine: expected.engine, orderBy: 'id',
+        partitionBy: right, settings: {}, indexes: [], projections: [],
+      }
+    )
+    const compare = (left: string, right: string) => compareSQL(`s = '${left}'`, `s = '${right}'`)
+    expect(compareSQL("s = 'A  B'", 's = $$A  B$$')).toBeNull()
+    for (const sql of ['s = ‘A  B’', 's = $$A  B$$', 's = $tag$A  B$tag$']) {
+      expect(compareSQL(sql, sql.replace('  ', ' '))?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+    expect(compare('\\x09', '\\t')).toBeNull()
+    expect(compare('\\xff', '\\xFF')).toBeNull()
+    expect(compare('\\xEF\\xBF\\xBD', '�')).toBeNull()
+    for (const [left, right] of [
+      ['\\t', '\\\\t'], ['\\t', '\\n'], ['\\0', '\\xFF'], ['\\xFF', '�'], ['\\xFF', '\\xEF\\xBF\\xBD'],
+      ['\\xFF', 'ÿ'], ['\\t\\xQ0', '\\x09\\xQ0'],
+    ] as const) {
+      expect(compare(left, right)?.reasonCodes).toEqual(['partition_by_mismatch'])
+      expect(compare(right, left)?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+  })
+
   test('emits partition_by_mismatch when partition clause differs', () => {
     const expected = table({
       database: 'app',

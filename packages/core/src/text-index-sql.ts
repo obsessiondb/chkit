@@ -1,4 +1,4 @@
-import { UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
+import { type SQLToken, stringLiteralValue, UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
 
 // A small lexer for text-index SQL fragments, not a SQL grammar. Keep literals
 // opaque to whitespace/parenthesis handling and canonicalize their byte escapes.
@@ -34,6 +34,21 @@ const QUOTED_IDENTIFIERS = new Set([
   'top',
   'values',
 ])
+
+const SUPPORTED_LITERAL_BODY = /^(?:[^\\]|\\(?:x[\da-fA-F]{2}|[0abefnrtv\\'"`/=]))*$/
+
+/** Compare a complete SQL string by bytes only for verified escape spellings. */
+export function sqlStringLiteralFingerprint(token: SQLToken): string | undefined {
+  if (token.kind !== 'string' || !token.terminated) return undefined
+  // TextEncoder would turn an unpaired surrogate into the bytes of U+FFFD.
+  if (/[\uD800-\uDFFF]/u.test(token.text)) return undefined
+  if (!token.text.startsWith("'")) {
+    const raw = stringLiteralValue(token)
+    return raw === undefined ? undefined : literalFromBytes(UTF8.encode(raw))
+  }
+  const body = token.text.slice(1, -1)
+  return SUPPORTED_LITERAL_BODY.test(body) ? stringLiteral(body) : undefined
+}
 
 /** A string literal's body as the canonical literal of the bytes ClickHouse reads from it. */
 export function stringLiteral(body: string): string {

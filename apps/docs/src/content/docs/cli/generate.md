@@ -41,7 +41,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 3. Computes a diff between old and new definitions using `planDiff()` from `@chkit/core`
 4. Produces an ordered list of SQL operations (see [Operation order](/cli/generate/#operation-order))
 
-In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries and TTLs. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
+In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries, TTLs and partition keys. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
 
 If there are no differences, no migration file is created. Editing only a TypeScript table's [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) updates the snapshot without generating SQL.
 
@@ -63,6 +63,12 @@ const ttl = sql`ts + INTERVAL 1 DAY DELETE WHERE label = ${label}`.sql
 Run `chkit generate` and review the new `MODIFY TTL` before applying it. The example emits `'A\x20\x20B'`. Leave applied SQL files intact.
 
 Check the preview for views too. If the snapshot lost whitespace in a view query, `generate` plans to drop and recreate the view. For a materialized view, pause writes to its source during the replacement or account for inserts that miss the target in that interval. Review which rows the corrected query will select.
+
+### Partition literals after a pull
+
+TypeScript preserves whitespace inside quoted `partitionBy` values. In simple equality comparisons, tuples and function calls, `generate` compares string literals by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Unsupported expressions and escapes compare as written.
+
+Older versions could turn `'A  B'` into `'A B'`. If collapsing whitespace in a new quoted value would match a snapshot value, even alongside other edits, `generate` and `snapshot rebuild` stop and show both expressions in the `ambiguous_partition_whitespace` issue. Check the applied SQL and the live table. To keep the old behavior, use the snapshot spelling. To choose two spaces explicitly, use the `sql` tag or write `'A\x20\x20B'` in SQL. Review `generate --dryrun` before proceeding. A real partition change can drop the table and its rows.
 
 ### Operation order
 

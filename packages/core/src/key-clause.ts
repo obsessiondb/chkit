@@ -1,5 +1,5 @@
 import { isTrivia, type SQLToken, sqlTokens } from './sql-lexer.js'
-import { stringLiteral } from './text-index-sql.js'
+import { sqlStringLiteralFingerprint, stringLiteral } from './text-index-sql.js'
 
 /**
  * Split on commas outside parentheses. The input is read with the SQL lexer, so
@@ -62,6 +62,50 @@ const PLAIN_COLUMN_REFERENCE = /^[A-Za-z_][A-Za-z0-9_]*$/
  */
 export function isPlainColumnReference(token: string): boolean {
   return PLAIN_COLUMN_REFERENCE.test(token)
+}
+
+// Only compare literal bytes in the same expression. The general expression
+// fingerprint also rewrites identifiers, parentheses and malformed input.
+export function samePartitionBy(left = '', right = ''): boolean {
+  if (left === right) return true
+  const before = partitionTokens(left)
+  return before !== undefined && before === partitionTokens(right)
+}
+
+function partitionTokens(sql: string): string | undefined {
+  const parts: string[] = []
+  let depth = 0
+  let needsOperand = true
+  let canCall = false
+  let hasLiteral = false
+  for (const token of sqlTokens(sql)) {
+    const { kind, text, terminated } = token
+    if (!terminated) return undefined
+    if (kind === 'whitespace' && /^[ \t\r\n]+$/.test(text)) continue
+    let part = text
+    if (text === '(' && (needsOperand || canCall)) {
+      depth++
+      needsOperand = true
+    } else if (text === ')' && !needsOperand && depth > 0) {
+      depth--
+    } else if (!needsOperand && (text === '=' || (text === ',' && depth > 0))) {
+      needsOperand = true
+    } else if (needsOperand && kind === 'string') {
+      const literal = sqlStringLiteralFingerprint(token)
+      if (literal === undefined) return undefined
+      hasLiteral = true
+      part = literal
+      needsOperand = false
+    } else if (needsOperand && (kind === 'identifier' || kind === 'number' || kind === 'quoted_identifier')) {
+      if (text.includes('\\') || text.includes('$')) return undefined
+      needsOperand = false
+    } else {
+      return undefined
+    }
+    parts.push(part)
+    canCall = kind === 'identifier'
+  }
+  return hasLiteral && depth === 0 && !needsOperand ? JSON.stringify(parts) : undefined
 }
 
 /**

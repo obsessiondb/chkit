@@ -216,7 +216,7 @@ function renderTableSQL(def: TableDefinition): string {
   // keys they set.
   if (supportsSortOrder(def.engine)) {
     const mergeTree = isMergeTreeEngine(def.engine)
-    if (def.partitionBy) clauses.push(`PARTITION BY ${def.partitionBy}`)
+    if (def.partitionBy) clauses.push(`PARTITION BY ${withPlainQuotes(def.partitionBy)}`)
     if (mergeTree || def.primaryKey.length > 0) {
       clauses.push(`PRIMARY KEY (${renderKeyClauseColumns(def.primaryKey, columnNames)})`)
     }

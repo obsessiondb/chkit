@@ -1,0 +1,92 @@
+import { expect, test } from 'bun:test'
+import { ChxValidationError, createSnapshot, planDiff, table } from './index.js'
+
+const events = (partitionBy: string) => table({
+  database: 'app', name: 'events', engine: 'MergeTree', orderBy: ['id'],
+  columns: [{ name: 'id', type: 'UInt32' }, { name: 's', type: 'String' }],
+  partitionBy,
+})
+
+test('partition literals compare by bytes in either direction', () => {
+  const groups = [
+    ['a\\x09b', 'a\\tb'],
+    ['a\\\\tb', 'a\\x5Ctb'],
+    ['a\\nb', 'a\\x0Ab'],
+    ['\\0', '\\x00'],
+    ['\\xFF', '\\xff'],
+    ['\\xFE'],
+    ['�', '\\xEF\\xBF\\xBD'],
+    ['ÿ', '\\xC3\\xBF'],
+    ['☃', '\\xE2\\x98\\x83'],
+    ["it''s", "it\\'s", "it\\x27s"],
+  ]
+  const cases = groups.flatMap(group => group.map(body => ({ group, def: events(`s = '${body}'`) })))
+  for (const from of cases) {
+    for (const to of cases) {
+      const { operations } = planDiff([from.def], [to.def])
+      if (from.group === to.group) {
+        expect(operations).toEqual([])
+      } else {
+        expect(operations).toMatchObject([{ type: 'drop_table', risk: 'danger' }, { type: 'create_table' }])
+        expect(operations[1]?.sql).toContain(`PARTITION BY ${to.def.partitionBy}`)
+      }
+    }
+  }
+})
+
+test('the entire partition expression must match, including other literals and identifier case', () => {
+  const before = events("if(s = '\\x09', 'a', 'b')")
+  expect(planDiff([before], [events("if(s = '\\t', 'a', 'b')")]).operations).toEqual([])
+  for (const after of ["if(s = '\\t', 'b', 'a')", "if(S = '\\t', 'a', 'b')", "if(s = '\\t', 'a', 'b') + 1"]) {
+    expect(planDiff([before], [events(after)]).operations[0]).toMatchObject({ type: 'drop_table', risk: 'danger' })
+  }
+})
+
+test('unsupported or malformed partition expressions fall back to exact comparison', () => {
+  for (const sql of [
+    "s = '\\t", "s = '\\t\\x0'", "s = '\\t\\xZZ'", "s = '\\t\\q'", "s = '\\t\\u0041'",
+    "s = '\\t\ud800'", "s = $$\\t$$", "s = ‘\\t’", "s = x'\\t'", "(s = '\\t'", "s = '\\t';",
+  ]) {
+    const old = events(sql)
+    expect(planDiff([old], [old]).operations).toEqual([])
+    expect(planDiff([old], [events(sql.replace('\\t', '\\x09'))]).operations[0]).toMatchObject({
+      type: 'drop_table', risk: 'danger',
+    })
+  }
+})
+
+test('partition comparisons preserve spaces and read heredocs and curly quotes literally', () => {
+  const two = events("s = 'A  B'")
+  const single = events("s = 'A B'")
+  const escaped = events(String.raw`s = 'A\x20\x20B'`)
+  expect(createSnapshot([two]).definitions).toMatchObject([{ partitionBy: two.partitionBy }])
+  expect(planDiff([], [two]).operations.at(-1)?.sql).toContain("PARTITION BY s = 'A  B'")
+  expect(planDiff([single], [escaped]).operations[0]?.risk).toBe('danger')
+  expect(() => planDiff([single], [two])).toThrow(ChxValidationError)
+  for (const sql of ["'A  B'", '‘A  B’', '$$A  B$$', '$tag$A  B$tag$']) {
+    const raw = events(`s = ${sql}`)
+    expect(planDiff([raw], [escaped]).operations).toEqual([])
+    expect(planDiff([raw], [single]).operations[0]?.risk).toBe('danger')
+  }
+  for (const sql of ["'\t'", '‘\t’', '$$\t$$', '$tag$\t$tag$']) {
+    expect(planDiff([events(`s = ${sql}`)], [events("s = '\\t'")]).operations).toEqual([])
+  }
+  for (const sql of ['‘\\t’', '$$\\t$$', '$tag$\\t$tag$']) {
+    const raw = events(`s = ${sql}`)
+    expect(planDiff([raw], [events("s = '\\\\t'")]).operations).toEqual([])
+    expect(planDiff([raw], [events("s = '\\t'")]).operations[0]?.risk).toBe('danger')
+  }
+})
+
+test('a surrounding edit cannot hide a legacy partition correction', () => {
+  const before = events("s = 'A B'")
+  const after = events("if(s = 'A  B', 1, 0)")
+  expect(() => planDiff([before], [after])).toThrow(ChxValidationError)
+
+  const explicit = events("if(s = 'A\\x20\\x20B', 1, 0)")
+  expect(planDiff([before], [explicit]).operations[0]?.risk).toBe('danger')
+
+  const escaped = events("if(s = 'A B', 'A\\x20\\x20B', 'other')")
+  const raw = events("if(s = 'A B', 'A  B', 'other')")
+  expect(planDiff([escaped], [raw]).operations).toEqual([])
+})
