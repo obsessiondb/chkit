@@ -319,13 +319,17 @@ async function normalizeStoredQueryPairs(
 // ClickHouse 24.3 assigns a fresh number to an unnamed IN subquery on
 // every EXPLAIN. Keep any name the input declares or references.
 function stripGeneratedAliases(query: string, explained: string): string {
-  if (!explained.includes(' AS _subquery') && !explained.includes('__scalarSubqueryResult')) return explained
+  if (explained.includes('__scalarSubqueryResult')) {
+    const restored = restoreScalars(query, explained)
+    if (restored === undefined) return repeatExplainedWith(query, explained)
+    explained = restored
+  }
+  if (!explained.includes(' AS _subquery')) return explained
   const names = new Set(tokenizeSQL(query).map(identifierName))
   const tokens = tokenizeSQL(explained).filter((token) => !isTrivia(token))
   let result = ''
   let start = 0
   for (const [i, token] of tokens.entries()) {
-    if (token.text === '__scalarSubqueryResult' && tokens[i + 1]?.text === '(') return repeatExplainedWith(query, explained)
     const close = tokens[i - 2]
     if (close?.text !== ')' || tokens[i - 1]?.text !== 'AS' || tokens[i + 1]?.text !== ')') continue
     if (!/^_subquery\d+$/.test(token.text) || names.has(token.text)) continue
@@ -333,6 +337,52 @@ function stripGeneratedAliases(query: string, explained: string): string {
     start = token.end
   }
   return result + explained.slice(start)
+}
+
+// Older servers replace scalar subqueries with typed placeholders. Restore only
+// direct SELECT groups with a unique alias, and account for every authored body.
+function restoreScalars(query: string, explained: string): string | undefined {
+  const output = tokenizeSQL(explained).filter((token) => !isTrivia(token))
+  if (!output.some((token, i) => token.text === '__scalarSubqueryResult' && output[i + 1]?.text === '(')) return explained
+  const input = tokenizeSQL(query).filter((token) => !isTrivia(token))
+  const bodies = new Map<string, string>()
+  const declarations = new Map<string, number>()
+  const used = new Set<string>()
+  let result = ''
+  let start = 0
+  for (const tokens of [input, output]) {
+    const stack: number[] = []
+    for (const [i, token] of tokens.entries()) {
+      if (token.text === '(') stack.push(i)
+      if (tokens === input && token.text === 'AS') {
+        const name = tokens[i + 1]?.text === '(' ? tokens[i - 1] : tokens[i + 1]
+        const alias = name && identifierName(name)
+        if (alias) declarations.set(alias, (declarations.get(alias) ?? 0) + 1)
+      }
+      if (token.text !== ')') continue
+      const index = stack.pop()
+      if (index === undefined) return undefined
+      const before = tokens[index - 1]
+      const name = tokens[i + 2]
+      const alias = tokens[i + 1]?.text === 'AS' && name ? identifierName(name) : undefined
+      if (tokens === input) {
+        const first = tokens[index + 1]?.text
+        if (first !== 'SELECT' && first !== 'WITH') continue
+        if (before && ['AS', 'FROM', 'JOIN'].includes(before.text)) continue
+        const open = tokens[index]
+        if (!open || !alias || !before || !['WITH', 'SELECT', ','].includes(before.text)) return undefined
+        bodies.set(alias, query.slice(open.start, token.end))
+      } else if (before?.text === '__scalarSubqueryResult') {
+        if (!alias || declarations.get(alias) !== 1 || /^_subquery\d+$/.test(alias)) return undefined
+        const body = bodies.get(alias)
+        if (!body || before.start < start) return undefined
+        result += explained.slice(start, before.start) + body
+        start = token.end
+        used.add(alias)
+      }
+    }
+  }
+  return used.size === bodies.size ? result + explained.slice(start) : undefined
 }
 
 // A scalar placeholder loses its body. Mirror only the WITH copies the server

@@ -308,9 +308,36 @@ test.each([
   expect(await analyze(input, explained)).toBe(keep ? explained : input)
 })
 
-test('a scalar placeholder only repeats the original WITH at matching top-level UNION boundaries', async () => {
-  const original = 'WITH (SELECT max(id) FROM t) AS m '
-  const stored = 'WITH __scalarSubqueryResult(0) AS m '
+test('scalar restoration keeps the body bound to its alias across server rewrites', async () => {
+  const placeholder = '__scalarSubqueryResult(0)'
+  const select = (a: string, b: string) => `WITH ${a} AS x, ${b} AS y SELECT x, y, '${placeholder} AS x'`
+  const max = '(SELECT max(id) FROM t)'
+  const min = '(SELECT min(id) FROM t)'
+  const branch = select(placeholder, placeholder)
+  const explained = `${branch} EXCEPT ALL ${branch}`
+  for (const input of [select(max, min), select(min, max)]) {
+    expect(await analyze(`${input} EXCEPT SELECT x, y, '${placeholder} AS x'`, explained)).toBe(`${input} EXCEPT ALL ${input}`)
+  }
+})
+
+test('ambiguous or missing scalar bodies keep the full formatted input', async () => {
+  const explained = 'WITH __scalarSubqueryResult(0) AS m SELECT m'
+  const scalar = 'WITH (SELECT max(id) FROM t) AS m'
+  for (const input of [
+    'WITH tuple(1) AS m SELECT m',
+    'WITH f(SELECT 1) AS m SELECT m',
+    'WITH (SELECT 1) + 1 AS m SELECT m',
+    `${scalar} SELECT (SELECT min(id) FROM t) AS other, m`,
+    `${scalar} SELECT m, (SELECT min(id) FROM t)`,
+    `${scalar} SELECT m UNION ALL WITH (SELECT min(id) FROM t) AS m SELECT m`,
+    `${scalar} SELECT m FROM (SELECT 1 AS \`m\`)`,
+    `${scalar} SELECT m FROM (WITH m AS (SELECT 1) SELECT * FROM m)`,
+  ]) expect(await analyze(input, explained)).toBe(input)
+})
+
+test('an unnamed scalar placeholder only repeats the original WITH at matching top-level UNION boundaries', async () => {
+  const original = 'WITH c AS (SELECT max(id) FROM t) '
+  const stored = 'WITH c AS (SELECT __scalarSubqueryResult(0)) '
   const arm = "SELECT m, 'UNION ALL SELECT m'"
   const chain = (first: string, second = '', third = '') =>
     `${first}${arm} UNION ALL ${second}${arm} UNION DISTINCT ${third}${arm}`

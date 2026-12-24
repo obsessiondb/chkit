@@ -202,3 +202,21 @@ test('EXPLAIN placeholders cannot hide changes inside scalar subqueries', async 
     await db.close()
   }
 }, 60_000)
+
+test('EXPLAIN preserves a quoted scalar alias shared across EXCEPT', async () => {
+  const db = createLiveExecutor(getLiveEnv())
+  try {
+    const pairs = ['max', 'min'].map((fn) => {
+      const prefix = `WITH (SELECT ${fn}(number) FROM numbers(4)) AS \`dotted.m\` `
+      const first = `${prefix}SELECT number FROM numbers(4) WHERE number < \`dotted.m\` EXCEPT ALL `
+      const second = 'SELECT number FROM numbers(4) WHERE number = `dotted.m`'
+      return [first + second, first + prefix + second] as const
+    })
+    const result = await canonicalizeSqlFragments(db, pairs.flat(), { wrap: false, storedQueryPairs: pairs })
+    expect(result.size).toBe(4)
+    for (const [expected, actual] of pairs) expect(result.get(expected)).toBe(result.get(actual))
+    expect(new Set(result.values()).size).toBe(2)
+  } finally {
+    await db.close()
+  }
+}, 60_000)
