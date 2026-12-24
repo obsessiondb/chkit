@@ -128,7 +128,7 @@ function endsLoadExpression(token: SQLToken, previous: string, afterValue: boole
   if (token.kind === 'punctuation') return word === ')' || word === ']' || (word === '*' && !afterValue)
   if (token.kind !== 'identifier') return true
   if (!afterValue && (previous === '.' || previous === 'as')) return true
-  if (!afterValue && previous === 'by') return word !== 'not'
+  if (!afterValue && (previous === 'by' || previous === ',')) return word !== 'not'
   if (word === 'all') return previous !== 'select'
   if (/^(select|distinct|with|from|join|as|by|where|prewhere|having|qualify|on|not)$/.test(word)) return false
   if (/^(and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)) return !afterValue && previous !== 'not'

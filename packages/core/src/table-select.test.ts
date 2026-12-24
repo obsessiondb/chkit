@@ -145,6 +145,9 @@ test('word operators consume settings as an operand before an implicit alias', (
     "WITH 'a' AS settings SELECT 'a' NOT ILIKE settings id",
     "WITH 'a' AS settings SELECT 'a' REGEXP settings id",
     'WITH 1 AS settings SELECT 1 AS id ORDER BY NOT settings DESC, id = 1',
+    'WITH 1 AS settings SELECT 1 AS id ORDER BY id, NOT settings DESC, id = 1',
+    'WITH 1 AS settings SELECT 1 AS id GROUP BY id, NOT settings',
+    'WITH 1 AS settings SELECT 1 AS n, NOT settings id',
     'SELECT 1 AS id UNION ALL WITH 1 AS settings SELECT NOT settings id',
     'SELECT 1 AS not',
     'WITH 1 AS div SELECT div',
@@ -162,10 +165,12 @@ test('word operators consume settings as an operand before an implicit alias', (
 
 test('operator and clause words can name a table or sort key before SETTINGS', () => {
   const settings = 'SETTINGS max_partitions_per_insert_block=188'
-  for (const name of ['div', 'like', 'and', 'or', 'by', 'as', 'where', 'select']) {
+  for (const name of ['div', 'like', 'and', 'or', 'by', 'as', 'where', 'select', 'from', 'on']) {
     for (const query of [
       `SELECT number AS id FROM numbers(128) AS ${name}`,
       `SELECT number AS id, number AS ${name} FROM numbers(128) ORDER BY ${name}`,
+      `SELECT number AS id, number AS ${name} FROM numbers(128) ORDER BY id, ${name}`,
+      `SELECT number AS id, number AS ${name} FROM numbers(128) GROUP BY id, ${name}`,
     ]) {
       const as = `${query} ${settings}`
       const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
