@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { MigrationPlan } from '@chkit/core'
 
 import {
-  applyExplicitTableRenames,
+  applyExplicitRenames,
   buildExplicitColumnRenameSuggestions,
 } from '../../commands/generate/plan-pipeline.js'
 
@@ -14,8 +14,8 @@ const EMPTY_RISK = { safe: 0, caution: 0, danger: 0 }
 describe('rename SQL idempotency', () => {
   test('explicit table rename emits RENAME TABLE IF EXISTS', () => {
     const plan: MigrationPlan = { operations: [], riskSummary: EMPTY_RISK, renameSuggestions: [] }
-    const result = applyExplicitTableRenames(plan, [
-      { oldDatabase: 'app', oldName: 'users', newDatabase: 'app', newName: 'customers', source: 'cli' },
+    const result = applyExplicitRenames(plan, [
+      { kind: 'table', selected: true, oldDatabase: 'app', oldName: 'users', newDatabase: 'app', newName: 'customers', source: 'cli' },
     ])
     const op = result.operations.find((o) => o.type === 'alter_table_rename_table')
     expect(op?.sql).toBe('RENAME TABLE IF EXISTS app.users TO app.customers;')

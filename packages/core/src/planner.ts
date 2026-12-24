@@ -393,7 +393,7 @@ function dictionarySourceIsHidden(source: string): boolean {
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
   // The comment is compared on its own (diffComment), so changing only it
   // plans COMMENT, not a CREATE OR REPLACE.
-  const { comment: _comment, createMode: _createMode, source, ...rest } = def
+  const { comment: _comment, createMode: _createMode, renamedFrom: _renamedFrom, source, ...rest } = def
   const shape = { ...rest, lifetime: dictionaryLifetimeFingerprint(def.lifetime) }
   return omitSource ? shape : { ...shape, source }
 }
