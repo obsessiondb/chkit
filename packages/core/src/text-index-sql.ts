@@ -1,3 +1,4 @@
+import { LITERAL_WORDS } from './expression-keywords.js'
 import { type SQLToken, stringLiteralValue, UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
 import { UNPAIRED_SURROGATE } from './sql-literal.js'
 
@@ -19,13 +20,8 @@ const UTF8 = new TextEncoder()
 // Literal names and ambiguous keywords must remain identifiers when compared.
 // Match ClickHouse's writeProbablyQuotedStringImpl (src/IO/WriteHelpers.cpp),
 // including NULL, which its isValidIdentifier helper excludes separately.
-const QUOTED_IDENTIFIERS = new Set([
-  'null',
-  'true',
-  'false',
-  'inf',
-  'infinity',
-  'nan',
+export const QUOTED_IDENTIFIERS: ReadonlySet<string> = new Set([
+  ...LITERAL_WORDS,
   'distinct',
   'all',
   'some',
