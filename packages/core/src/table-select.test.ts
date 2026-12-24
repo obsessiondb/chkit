@@ -130,6 +130,75 @@ test('settings can be a column with an implicit alias', () => {
   }
 })
 
+test('word operators consume settings as an operand before an implicit alias', () => {
+  for (const query of [
+    'WITH 1 AS settings SELECT NOT settings id',
+    'WITH 1 AS settings SELECT NOT /* keep */ NOT settings id',
+    'WITH 1 AS settings SELECT 1 AND settings id, n = 1 AS same FROM (SELECT 1 AS n)',
+    'WITH 1 AS settings SELECT 0 OR settings id',
+    'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id',
+    'WITH 1 AS settings SELECT 1 NOT IN settings id',
+    'WITH 1 AS settings SELECT 1 BETWEEN 0 AND settings id',
+    'WITH 3 AS settings SELECT 10 DIV settings id',
+    'WITH 3 AS settings SELECT 10 MOD settings id',
+    "WITH 'a' AS settings SELECT 'a' LIKE settings id",
+    "WITH 'a' AS settings SELECT 'a' NOT ILIKE settings id",
+    "WITH 'a' AS settings SELECT 'a' REGEXP settings id",
+    'WITH 1 AS settings SELECT 1 AS id ORDER BY NOT settings DESC, id = 1',
+    'WITH 1 AS settings SELECT 1 AS id ORDER BY id, NOT settings DESC, id = 1',
+    'WITH 1 AS settings SELECT 1 AS id GROUP BY id, NOT settings',
+    'WITH 1 AS settings SELECT 1 AS n, NOT settings id',
+    'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN 0 THEN 1 ELSE settings END',
+    'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN 1 THEN settings END',
+    'WITH `on` AS (SELECT number AS id FROM numbers(128)) SELECT * FROM on',
+    'SELECT id, value, FROM settings FINAL',
+    'SELECT id, value, /* keep */ FROM settings s',
+    'SELECT id FROM settings GROUP BY id UNION ALL SELECT id, FROM settings s',
+    'SELECT 1 AS id UNION ALL WITH 1 AS settings SELECT NOT settings id',
+    'SELECT 1 AS not',
+    'WITH 1 AS div SELECT div',
+    'SELECT s.mod FROM (SELECT 1 AS mod) AS s',
+  ]) {
+    const def = { ...table({ ...base, columns, as: query }), inferredColumns: columns }
+    const wrapped = `FROM (\n${query}\n)\nWHERE throwIf`
+    expect(toCreateSQL(def)).toContain(wrapped)
+    const settings = 'SETTINGS /* keep */ use_query_cache, max_partitions_per_insert_block = 500'
+    const rendered = toCreateSQL({ ...def, as: `${query} ${settings}` })
+    expect(rendered).toContain(wrapped)
+    expect(rendered).toEndWith(`= 0\n${settings};`)
+  }
+})
+
+test('operator and clause words can name a table or sort key before SETTINGS', () => {
+  const settings = 'SETTINGS max_partitions_per_insert_block=188'
+  for (const name of ['div', 'like', 'and', 'or', 'by', 'as', 'where', 'select', 'from', 'on']) {
+    for (const query of [
+      `SELECT number AS id FROM numbers(128) AS ${name}`,
+      `SELECT number AS id, number AS ${name} FROM numbers(128) ORDER BY ${name}`,
+      `SELECT number AS id, number AS ${name} FROM numbers(128) ORDER BY id, ${name}`,
+      `SELECT number AS id, number AS ${name} FROM numbers(128) GROUP BY id, ${name}`,
+    ]) {
+      const as = `${query} ${settings}`
+      const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
+      expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
+      expect(rendered).toEndWith(`= 0\n${settings};`)
+    }
+  }
+})
+
+test('keyword operands end an expression before insert settings', () => {
+  const settings = 'SETTINGS max_partitions_per_insert_block = 500'
+  for (const word of ['from', 'on', 'by', 'as', 'where', 'select', 'with', 'distinct', 'join', 'prewhere', 'having', 'qualify', 'settings']) {
+    for (const prefix of ['WHERE', 'WHERE 1 =', 'WHERE number < 128 AND', 'ORDER BY 2 *']) {
+      const query = `SELECT number AS id FROM (SELECT number, 1 AS \`${word}\` FROM numbers(128)) ${prefix} ${word}`
+      const as = `${query} ${settings}`
+      const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
+      expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
+      expect(rendered).toEndWith(`= 0\n${settings};`)
+    }
+  }
+})
+
 test('ALL and wildcard clauses can end the query before insert settings', () => {
   for (const clause of ['GROUP BY ALL', 'ORDER BY ALL', 'ORDER BY ALL DESC', 'GROUP BY *', 'ORDER BY *', 'LIMIT 1 BY *']) {
     const query = `SELECT id FROM app.source ${clause}`

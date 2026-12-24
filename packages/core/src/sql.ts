@@ -12,7 +12,7 @@ import type {
   ViewDefinition,
   ViewSecurity,
 } from './model.js'
-import { identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 import { stringLiteral } from './sql-literal.js'
 import { codecFingerprint, renderCodec } from './codec.js'
 import { nullableColumnType, renderDefault } from './column-default.js'
@@ -126,32 +126,51 @@ function createVerb(def: Exclude<SchemaDefinition, { kind: 'database' }>, object
   return `CREATE ${object}${def.createMode === 'strict' ? '' : ' IF NOT EXISTS'}`
 }
 
+// At an operand position * is a wildcard and a binary operator word can
+// be a column name. After a value both need another operand.
+function endsLoadExpression(token: SQLToken, previous: string, afterValue: boolean): boolean {
+  const word = token.text.toLowerCase()
+  if (token.kind === 'punctuation') return word === ')' || word === ']' || (word === '*' && !afterValue)
+  if (token.kind !== 'identifier') return true
+  if (!afterValue && previous) {
+    if (previous === '.' || previous === 'as') return true
+    if (previous === 'select' && (word === 'all' || word === 'distinct')) return false
+    if (previous === 'not' && /^(in|like|ilike|between)$/.test(word)) return false
+    return word !== 'not'
+  }
+  if (/^(select|with|from|join|as|by|where|prewhere|having|qualify|on|when|then|else)$/.test(word)) return false
+  return !/^(not|and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)
+}
+
 // Insert settings must be on the outer SELECT. Leave nested queries alone.
 function splitLoadSettings(sql: string): [string, string] {
   const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
   let depth = 0
   let start = sql.length
+  let afterValue = false
+  let inKeys = false
   for (const [i, token] of tokens.entries()) {
-    if (token.text === '(') depth++
-    if (token.text === ')') depth--
+    if (token.text === '(' || token.text === '[') depth++
+    if (token.text === ')' || token.text === ']') depth--
     if (depth !== 0) continue
     // Settings before a set operator belong to that branch.
     if (/^(union|except|intersect)$/i.test(token.text)) start = sql.length
-    if (!/^settings$/i.test(token.text)) continue
-    // A clause follows a complete expression. SELECT ALL starts one, BY ALL ends one.
-    const prev = tokens[i - 1]
-    const before = tokens[i - 2]?.text ?? ''
-    if (!prev || /^(select|distinct|with|from|join|as|by|where|and|or)$/i.test(prev.text)) continue
-    if (/^all$/i.test(prev.text) && /^select$/i.test(before)) continue
-    const wildcard = prev.text === '*' && /^(select|all|distinct|by|,|\.)$/i.test(before)
-    if (prev.kind === 'punctuation' && prev.text !== ')' && prev.text !== ']' && !wildcard) continue
+    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
+    const clause = afterValue && /^settings$/i.test(token.text)
+    afterValue = endsLoadExpression(token, previous, afterValue)
+    if (!afterValue && /^(by|select)$/i.test(token.text)) inKeys = /^by$/i.test(token.text)
+    if (!clause) continue
     let j = i + 1
     let name = tokens[j]
     while (name && identifierName(name) && tokens[j + 1]?.text === ',') {
       j += 2
       name = tokens[j]
     }
-    if (name && identifierName(name) && (j + 1 === tokens.length || tokens[j + 1]?.text === '=')) start = token.start
+    if (!name || !identifierName(name)) continue
+    // SELECT permits a trailing comma before FROM settings [alias].
+    // In a key list the same comma introduces a column named from.
+    if (!inKeys && previous === 'from' && tokens[i - 2]?.text === ',' && j + 1 === tokens.length) continue
+    if (j + 1 === tokens.length || tokens[j + 1]?.text === '=') start = token.start
   }
   return [sql.slice(0, start).trimEnd(), sql.slice(start)]
 }

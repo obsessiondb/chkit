@@ -2257,26 +2257,46 @@ describe('async initial loads', () => {
   })
 })
 
-test.each([false, true])('async view checks the target before preparing and before submitting (late collision: %s)', async (late) => {
-  const { db, sleep, commandCalls, submitCalls } = createFakeExecutor([{ status: 'unknown' }, { status: 'unknown' }])
-  const { store, writes } = createFakeJournalStore(null)
+test.each(['early', 'collision', 'metadata', 'superseded'])('async view retry without a declared cluster: %s', async (fault) => {
+  const { db, sleep, commandCalls, submitCalls } = createFakeExecutor([
+    { status: 'unknown' }, { status: 'unknown' }, { status: 'unknown' },
+    { status: 'finished', writtenRows: 0, durationMs: 1 },
+  ])
+  const { store, writes } = createFakeJournalStore(null, { everyCopy: false })
   const query = db.query.bind(db)
+  let failing = true
   db.query = async <T>(sql: string) => {
-    const collision = !late || writes.length > 0
-    if (sql.startsWith('EXISTS TABLE')) return [{ result: Number(collision) }] as T[]
-    if (sql.startsWith('SELECT engine FROM system.tables')) return (collision ? [{ engine: 'MergeTree' }] : []) as T[]
-    return query<T>(sql)
+    if (sql.startsWith('EXISTS TABLE')) return [{ result: 1 }] as T[]
+    if (!sql.startsWith('SELECT engine FROM system.tables')) return query<T>(sql)
+    const state = writes.at(-1)
+    const current = state?.operations[0]
+    if (failing && (fault === 'early' || current)) {
+      if (fault === 'metadata') throw new Error('read failed')
+      if (fault === 'superseded' && state && current) {
+        await store.writeMigrationState({ ...state, operations: [{ ...current, queryId: 'another attempt' }] })
+      }
+      return [{ engine: 'MergeTree' }] as T[]
+    }
+    return [{ engine: 'View' }] as T[]
   }
   const apply = () => applyAsyncStatement({
     ...BASE_INPUT, db, journalStore: store, sleep, log: () => {}, now: FIXED_NOW,
     operationType: 'create_view', operationKey: 'view:app.v',
-    sql: 'CREATE OR REPLACE VIEW app.v AS SELECT 1', beforeRetry: 'DROP TABLE IF EXISTS app.v SYNC',
+    sql: 'CREATE OR REPLACE VIEW app.v AS SELECT 1', beforeRetry: 'INSERT INTO tracker VALUES (1)',
   })
-  await expect(apply()).rejects.toThrow('MergeTree')
-  if (!late) {
-    await expect(apply()).rejects.toThrow('MergeTree')
-    expect(writes).toEqual([])
+  if (fault === 'superseded') {
+    await expect(apply()).rejects.toThrow('no longer identifies this attempt')
+    expect(writes.at(-1)?.operations[0]?.queryId).toBe('another attempt')
+    return
   }
-  expect(commandCalls).toEqual([])
+  for (let i = 0; i < 2; i++) {
+    await expect(apply()).rejects.toThrow(fault === 'metadata' ? 'read failed' : 'MergeTree')
+    expect(await store.readStoredOperation('m.sql', 0)).toBeUndefined()
+  }
+  if (fault === 'early') expect(writes).toEqual([])
   expect(submitCalls).toEqual([])
+  failing = false
+  expect((await apply()).kind).toBe('completed')
+  expect(submitCalls).toHaveLength(1)
+  expect(commandCalls).toEqual([])
 })

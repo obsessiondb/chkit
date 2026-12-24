@@ -240,8 +240,20 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       await waitForTable(executor, database, name)
       expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.${name}`)).toEqual([{ n: 101 }])
     }
-    for (const [name, query, expected] of [
+    const expressions = [
       ['bare', 'SELECT toUInt64(7) AS id SETTINGS use_query_cache, enable_reads_from_query_cache', [7]],
+      ['negated', 'WITH 1 AS settings SELECT NOT settings id', [0]],
+      ['negated_alias', 'SELECT NOT settings id, n=1 AS yes FROM (SELECT 0 AS settings,1 AS n)', [1]],
+      ['negated_union', 'SELECT 1 AS id UNION ALL WITH 1 AS settings SELECT NOT settings id', [0, 1]],
+      ['membership', 'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id', [1]],
+      ['pattern', "WITH 'abc' AS settings SELECT 'abc' LIKE settings id", [1]],
+      ['comparison', "WITH 'a' AS settings SELECT 'a' NOT ILIKE settings id", [0]],
+      ['division', 'WITH 2 AS settings SELECT 7 DIV settings id, n = 1 AS same FROM (SELECT 1 AS n)', [3]],
+      ['negated_order', 'WITH 1 AS settings SELECT 1 AS id ORDER BY NOT settings DESC, id = 1', [1]],
+      ['negated_second', 'WITH 1 AS settings SELECT 1 AS id ORDER BY id, NOT settings DESC, id = 1', [1]],
+      ['case_else', 'SELECT number AS id FROM (SELECT number, number % 2 AS settings FROM numbers(64)) WHERE CASE WHEN number % 2 = 0 THEN 1 ELSE settings END', Array.from({ length: 64 }, (_, i) => i)],
+      ['trailing_comma', 'WITH settings AS (SELECT 1 AS id, 2 AS value) SELECT id, value, FROM settings s', [1]],
+      ['negated_clause', 'WITH 1 AS settings SELECT NOT settings id SETTINGS use_query_cache, max_threads = 1', [0]],
       ['product', 'SELECT a * settings id, n = 1 AS same FROM (SELECT 3 AS a, 5 AS settings, 1 AS n)', [15]],
       ['arithmetic', 'SELECT a + settings id, n = 1 AS same FROM (SELECT 2 AS a, 5 AS settings, 1 AS n)', [7]],
       ['all_columns', 'SELECT ALL settings id, n = 1 AS same FROM (SELECT 7 AS settings, 1 AS n)', [7]],
@@ -250,12 +262,40 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       ['widened', 'SELECT toUInt8(1) AS id SETTINGS max_threads = 1 UNION ALL SELECT toUInt16(2) AS id', [1, 2]],
       ['grouped', 'SELECT number AS id FROM numbers(3) UNION ALL SELECT number AS id FROM numbers(10, 3) SETTINGS max_threads = 1 INTERSECT SELECT number AS id FROM numbers(11, 1)', [0, 1, 2, 11]],
       ['remaining', 'SELECT number AS id FROM numbers(3) SETTINGS max_threads = 1 EXCEPT SELECT toUInt64(1) AS id', [0, 2]],
-    ] as const) {
-      await write(true, query, name)
-      ok('generate', '--table', name)
-      ok('migrate', '--apply')
+    ] as const
+    for (const [name, query] of expressions) {
+      await appendFile(schema, `
+        export const expr_${name} = table({ ...fields, name: 'expr_${name}', columns: 'infer', as: ${JSON.stringify(query)} })
+      `)
+    }
+    const partitioned = {
+      div: 'SELECT number AS id FROM numbers(128) AS div',
+      like: 'SELECT number AS id, number AS like FROM numbers(128) ORDER BY like',
+      grouped: 'SELECT number AS id, number AS from FROM numbers(128) GROUP BY id, from',
+      ordered: 'SELECT number AS id, number AS on FROM numbers(128) ORDER BY id, on',
+      limited: 'SELECT number AS id, number AS from FROM numbers(128) LIMIT 1 BY id, from',
+      cte: 'WITH `on` AS (SELECT number AS id FROM numbers(128)) SELECT * FROM on',
+      filtered: 'SELECT number AS id FROM (SELECT number, 1 AS `on` FROM numbers(128)) WHERE on',
+      compared: 'SELECT number AS id FROM (SELECT number, 1 AS `from` FROM numbers(128)) WHERE 1 = from',
+      logical: 'SELECT number AS id FROM (SELECT number, 1 AS `on` FROM numbers(128)) WHERE number < 128 AND on',
+      product: 'SELECT number AS id FROM (SELECT number, 1 AS `from` FROM numbers(128)) ORDER BY 2 * from',
+    }
+    for (const [name, query] of Object.entries(partitioned)) {
+      await appendFile(schema, `
+        export const keys_${name} = table({ ...fields, name: 'expr_keys_${name}', columns: 'infer', partitionBy: 'id',
+          as: '${query} SETTINGS max_partitions_per_insert_block=188' })
+      `)
+    }
+    ok('generate', '--table', 'expr_*')
+    ok('migrate', '--apply')
+    for (const key of Object.keys(partitioned)) {
+      const name = `expr_keys_${key}`
       await waitForTable(executor, database, name)
-      expect(await ids(`${database}.${name}`)).toEqual(expected.map((value) => ({ value })))
+      expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.${name}`)).toEqual([{ n: 128 }])
+    }
+    for (const [name, , expected] of expressions) {
+      await waitForTable(executor, database, `expr_${name}`)
+      expect(await ids(`${database}.expr_${name}`), name).toEqual(expected.map((value) => ({ value })))
     }
     for (const [name, projection] of [
       ['first_column', "settings id, 'first' AS title"],

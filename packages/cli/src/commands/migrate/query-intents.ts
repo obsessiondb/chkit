@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 
 import type { ClickHouseExecutor, ClickHouseSettings } from '@chkit/clickhouse'
-import { assertViewReplacementSafe, identifierName, isTrivia, quoteIdentifier, statementFingerprint, tokenizeSQL, type SQLToken } from '@chkit/core'
+import { identifierName, isTrivia, quoteIdentifier, statementFingerprint, tokenizeSQL, type SQLToken } from '@chkit/core'
 
 import type { RecoveryObligation } from './cancellation.js'
 
 import { CLI_VERSION } from '../../runtime/version.js'
 import { MigrateError } from './errors.js'
 import type { LockTarget, MigrateLock } from './lock.js'
+import { checkViewBeforeSend } from './view-replacement.js'
 import { plainSettingValue } from './settings.js'
 
 export const QUERY_INTENT_PREFIX = '__chkit_migrate_query__/'
@@ -179,7 +180,7 @@ export function createQueryTracker(input: {
             await markUntracked(error)
           }
         }
-        await assertViewReplacementSafe(db, sql, { manual: context.manual === true })
+        await checkViewBeforeSend(db, sql, context.manual)
         return queryId
       }, sent)
       lock.assertHeld()
