@@ -72,7 +72,9 @@ ClickHouse stores `ts::Date` and `CAST(ts AS Date)` as `CAST(ts, 'Date')`. Keep 
 
 A lone UTF-16 surrogate in `partitionBy` would become U+FFFD in the migration file. Both `generate` and `snapshot rebuild` stop with `invalid_partition_unicode` before writing files. Use valid Unicode or write the intended bytes as ClickHouse escapes.
 
-If an older snapshot kept a lone surrogate but the applied key contains `�` (U+FFFD), use `�` in the schema. For this correction or to adopt the stored `CAST` spelling, first confirm that `partitionBy` matches the live key in `SHOW CREATE TABLE` and that there are no other pending schema edits. Only then run [`chkit snapshot rebuild`](/cli/snapshot/) before `chkit generate --dryrun`. Do not apply a proposed `DROP TABLE` for either spelling change.
+If an older snapshot kept a lone surrogate but the applied key contains `�` (U+FFFD), use `�` in the schema. For this correction or to adopt the stored `CAST` spelling, do not apply a proposed `DROP TABLE`.
+
+Rebuilding changes the baseline for every target sharing the snapshot. On each target, confirm that `partitionBy` matches the live key in `SHOW CREATE TABLE` and that there are no other pending schema edits. Only then run [`chkit snapshot rebuild`](/cli/snapshot/) once and require a clean [`chkit drift`](/cli/drift/) on every target. After a rebuild, `chkit generate --dryrun` compares the schema with the snapshot just written from it. Zero operations can hide a missing migration.
 
 Older versions could turn `'A  B'` into `'A B'`. If collapsing whitespace in a new quoted value would match a snapshot value, even alongside other edits, `generate` and `snapshot rebuild` stop and show both expressions in the `ambiguous_partition_whitespace` issue. Check the applied SQL and the live table. To keep the old behavior, use the snapshot spelling. To choose two spaces explicitly, use the `sql` tag or write `'A\x20\x20B'` in SQL. Review `generate --dryrun` before proceeding. A real partition change can drop the table and its rows.
 
