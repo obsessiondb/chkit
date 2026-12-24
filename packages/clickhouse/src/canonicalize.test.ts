@@ -305,6 +305,27 @@ test.each([
     `WITH c AS (SELECT 1 AS id) SELECT ${column} FROM c WHERE id IN ((SELECT 1)${suffix})`
   const input = select(alias)
   const explained = select(' AS _subquery42')
+  expect(await analyze(input, explained)).toBe(keep ? explained : input)
+})
+
+test('a scalar placeholder only repeats the original WITH at matching top-level UNION boundaries', async () => {
+  const original = 'WITH (SELECT max(id) FROM t) AS m '
+  const stored = 'WITH __scalarSubqueryResult(0) AS m '
+  const arm = "SELECT m, 'UNION ALL SELECT m'"
+  const chain = (first: string, second = '', third = '') =>
+    `${first}${arm} UNION ALL ${second}${arm} UNION DISTINCT ${third}${arm}`
+  const input = chain(original)
+  const explained = chain(stored, stored, stored)
+  expect(await analyze(input, explained)).toBe(chain(original, original, original))
+  expect(await analyze(input, chain(stored, '', stored))).toBe(chain(original, '', original))
+  expect(await analyze(input, chain(stored, stored.replace('0', '1'), stored))).toBe(chain(original, '', original))
+  expect(await analyze(input, explained.replace('DISTINCT', 'ALL'))).toBe(input)
+  expect(await analyze(input, explained.split(' UNION DISTINCT')[0] ?? '')).toBe(input)
+  const changed = original.replace('max', 'min')
+  expect(await analyze(chain(original, changed), explained)).toBe(chain(original, changed, original))
+})
+
+async function analyze(input: string, explained: string) {
   const reply = [input]
   const executor = fakeExecutor(reply, {})
   executor.explainSyntax = async () => {
@@ -312,5 +333,5 @@ test.each([
     return explained
   }
   const result = await canonicalizeSqlFragments(executor, [input], { wrap: false, storedQueryPairs: [[input, input]] })
-  expect(result.get(input)).toBe(keep ? explained : input)
-})
+  return result.get(input)
+}

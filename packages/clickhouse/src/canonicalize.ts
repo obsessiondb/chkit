@@ -1,4 +1,4 @@
-import { identifierName, isTrivia, tokenizeSQL } from '@chkit/core'
+import { findTopLevelSQLPattern, identifierName, isTrivia, tokenizeSQL } from '@chkit/core'
 
 import type { ClickHouseExecutor } from './index.js'
 import { decodeSQL, SQLDecodingError, storedSQL, type StoredSQL } from './sql-transport.js'
@@ -325,8 +325,7 @@ function stripGeneratedAliases(query: string, explained: string): string {
   let result = ''
   let start = 0
   for (const [i, token] of tokens.entries()) {
-    // A scalar placeholder omits the subquery body. Compare the formatted input instead.
-    if (token.text === '__scalarSubqueryResult' && tokens[i + 1]?.text === '(') return query
+    if (token.text === '__scalarSubqueryResult' && tokens[i + 1]?.text === '(') return repeatExplainedWith(query, explained)
     const close = tokens[i - 2]
     if (close?.text !== ')' || tokens[i - 1]?.text !== 'AS' || tokens[i + 1]?.text !== ')') continue
     if (!/^_subquery\d+$/.test(token.text) || names.has(token.text)) continue
@@ -334,6 +333,33 @@ function stripGeneratedAliases(query: string, explained: string): string {
     start = token.end
   }
   return result + explained.slice(start)
+}
+
+// A scalar placeholder loses its body. Mirror only the WITH copies the server
+// made, using the original clause so each scalar stays bound to its own alias.
+function repeatExplainedWith(query: string, explained: string): string {
+  if (!query.startsWith('WITH ') || !explained.startsWith('WITH ')) return query
+  const select = findTopLevelSQLPattern(query, /^SELECT /)
+  const storedSelect = findTopLevelSQLPattern(explained, /^SELECT /)
+  if (!select || !storedSelect) return query
+  const prefix = query.slice(0, select.index)
+  const storedStart = explained.slice(0, storedSelect.index + storedSelect.length)
+  const union = /^UNION (?:ALL|DISTINCT) /
+  let input = query
+  let result = ''
+  while (true) {
+    const left = findTopLevelSQLPattern(input, union)
+    const right = findTopLevelSQLPattern(explained, union)
+    if (!left && !right) return result + input
+    if (!left || !right) return query
+    const end = left.index + left.length
+    const storedEnd = right.index + right.length
+    if (input.slice(left.index, end) !== explained.slice(right.index, storedEnd)) return query
+    result += input.slice(0, end)
+    input = input.slice(end)
+    explained = explained.slice(storedEnd)
+    if (input.startsWith('SELECT ') && explained.startsWith(storedStart)) result += prefix
+  }
 }
 
 function hasWithClause(sql: string): boolean {
