@@ -122,6 +122,24 @@ test('settings before a set operation stay inside the guarded SELECT', () => {
   }
 })
 
+test('insert settings follow implicit table and projection aliases', () => {
+  const limit = 'max_partitions_per_insert_block = 500'
+  const aliases = ['when', 'then', 'by', 'select']
+  const sources = [...aliases, 'and', 'or', 'regexp', 'div', 'mod', 'in', 'AS then', 'AS when', 'AS else', '`then`', '`when`', '`else`']
+  for (const query of [
+    ...aliases.map((alias) => `SELECT 7 ${alias}`),
+    ...sources.map((alias) => `SELECT id FROM app.transfers ${alias}`),
+    ...sources.map((alias) => `SELECT id FROM (SELECT id FROM app.transfers) ${alias}`),
+  ]) {
+    for (const settings of [`SETTINGS ${limit}`, `SETTINGS use_query_cache, ${limit}`, 'SETTINGS use_query_cache']) {
+      const as = `${query} ${settings}`
+      const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
+      expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
+      expect(rendered).toEndWith(`= 0\n${settings};`)
+    }
+  }
+})
+
 test('settings can be a column with an implicit alias', () => {
   for (const projection of ['settings id, title', 's.settings id, title', 'title, settings id, v', 'DISTINCT settings id, v', 'ALL settings id, n = 1 AS x', 'a + settings id, n = 1 AS x', 'a * settings id, n = 1 AS x']) {
     const as = `SELECT ${projection} FROM app.source AS s`
@@ -135,6 +153,7 @@ test('word operators consume settings as an operand before an implicit alias', (
     'WITH 1 AS settings SELECT NOT settings id',
     'WITH 1 AS settings SELECT NOT /* keep */ NOT settings id',
     'WITH 1 AS settings SELECT 1 AND settings id, n = 1 AS same FROM (SELECT 1 AS n)',
+    'WITH 1 AS settings SELECT 1 AS id WHERE id AND settings = 1',
     'WITH 1 AS settings SELECT 0 OR settings id',
     'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id',
     'WITH 1 AS settings SELECT 1 NOT IN settings id',
@@ -149,7 +168,10 @@ test('word operators consume settings as an operand before an implicit alias', (
     'WITH 1 AS settings SELECT 1 AS id GROUP BY id, NOT settings',
     'WITH 1 AS settings SELECT 1 AS n, NOT settings id',
     'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN 0 THEN 1 ELSE settings END',
+    'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN 0 THEN 1 ELSE settings END = 1',
     'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN 1 THEN settings END',
+    'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN settings THEN settings /* keep */ END = 1',
+    'WITH 1 AS settings SELECT 1 AS id ORDER BY CASE WHEN settings THEN settings END, id = 1',
     'WITH `on` AS (SELECT number AS id FROM numbers(128)) SELECT * FROM on',
     'SELECT id, value, FROM settings FINAL',
     'SELECT id, value, /* keep */ FROM settings s',

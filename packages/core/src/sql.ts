@@ -149,7 +149,7 @@ function createVerb(def: Exclude<SchemaDefinition, { kind: 'database' }>, object
 
 // At an operand position * is a wildcard and a binary operator word can
 // be a column name. After a value both need another operand.
-function endsLoadExpression(token: SQLToken, previous: string, afterValue: boolean): boolean {
+function endsLoadExpression(token: SQLToken, previous: string, afterValue: boolean, prefix: string): boolean {
   const word = token.text.toLowerCase()
   if (token.kind === 'punctuation') return word === ')' || word === ']' || (word === '*' && !afterValue)
   if (token.kind !== 'identifier') return true
@@ -159,7 +159,10 @@ function endsLoadExpression(token: SQLToken, previous: string, afterValue: boole
     if (previous === 'not' && /^(in|like|ilike|between)$/.test(word)) return false
     return word !== 'not'
   }
-  if (/^(select|with|from|join|as|by|where|prewhere|having|qualify|on|when|then|else)$/.test(word)) return false
+  if (/^(with|from|join|as|where|prewhere|having|qualify|on|else)$/.test(word)) return false
+  // Operator words can alias a table source. In a projection they take an operand.
+  if (prefix === 'from' || prefix === 'join') return true
+  if (/^(select|by|when|then)$/.test(word)) return prefix === 'select'
   return !/^(not|and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)
 }
 
@@ -169,16 +172,21 @@ function splitLoadSettings(sql: string): [string, string] {
   let depth = 0
   let start = sql.length
   let afterValue = false
+  let prefix = ''
   let inKeys = false
   for (const [i, token] of tokens.entries()) {
+    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
+    // Keep the word before a qualified name, function call or subquery.
+    if (depth === 0 && !afterValue && previous !== '.') prefix = previous
     if (token.text === '(' || token.text === '[') depth++
     if (token.text === ')' || token.text === ']') depth--
     if (depth !== 0) continue
     // Settings before a set operator belong to that branch.
     if (/^(union|except|intersect)$/i.test(token.text)) start = sql.length
-    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
     const clause = afterValue && /^settings$/i.test(token.text)
-    afterValue = endsLoadExpression(token, previous, afterValue)
+    const ends = endsLoadExpression(token, previous, afterValue, prefix)
+    if (afterValue && token.kind === 'identifier') prefix = ''
+    afterValue = ends
     if (!afterValue && /^(by|select)$/i.test(token.text)) inKeys = /^by$/i.test(token.text)
     if (!clause) continue
     let j = i + 1
