@@ -68,7 +68,7 @@ The TypeScript CLI reads `system.data_type_families` once per live table compari
 
 ClickHouse discards display widths such as `VARCHAR(255)`, `Int32(11)` and `FLOAT(10,2)`, so these match `String`, `Int32` and `Float32`. Bare `Decimal` and its aliases default to `Decimal(10, 0)`, and `Decimal(P)` matches `Decimal(P, 0)`. Stored arguments and signedness still matter. For example, `FixedString(12)` differs from `FixedString(13)`, and `INT(11) UNSIGNED` differs from `Int32`.
 
-`Decimal32`, `Decimal64`, `Decimal128` and `Decimal256` match stored `Decimal` types with precision 9, 18, 38 and 76 respectively and the same scale. On servers that register `Decimal512`, it matches precision 153. For example, `Array(Decimal64(4))` matches `Array(Decimal(18, 4))`.
+`Decimal32`, `Decimal64`, `Decimal128` and `Decimal256` match stored `Decimal` types with precision 9, 18, 38 and 76 respectively and the same scale. On servers that register `Decimal512`, it matches precision 153. The CLI compares precision and scale by integer value. For example, `Array(Decimal64(0x2))` matches `Array(Decimal(18, 2))`, and `NUMERIC(010, +02)` matches `Decimal(10, 2)`.
 
 ClickHouse assigns enum labels without a value consecutive numbers, starting at 1 unless the first label sets another value. For example, `Enum('new'=126, 'ready', 'done')` matches `Enum16('new'=126, 'ready'=127, 'done'=128)`. The CLI compares labels in numeric order and preserves an explicit `Enum8` or `Enum16` width. Changes to a label, its value or the width still report drift.
 

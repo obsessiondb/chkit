@@ -1,4 +1,4 @@
-import { parseEnum } from './enum-type.js'
+import { parseEnum } from './type-arguments.js'
 import { splitTopLevelComma } from './key-clause.js'
 import { tokenizeSQL } from './sql-lexer.js'
 

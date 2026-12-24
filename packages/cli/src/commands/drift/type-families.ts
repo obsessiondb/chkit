@@ -1,6 +1,6 @@
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 import { isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
-import { parseEnum } from '@chkit/core/internal/enum'
+import { parseEnum, parseTypeInteger } from '@chkit/core/internal/type-arguments'
 
 interface TypeFamily {
   name: string
@@ -19,6 +19,8 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
     if (case_insensitive) insensitive.set(name.toLowerCase(), canonical)
   }
 
+  const maxPrecision = exact.has('Decimal512') ? 153n : 76n
+
   function resolve(type: string, named = false): string {
     const tokens = tokenizeSQL(type).filter((token) => !isTrivia(token))
     const [field, next] = tokens
@@ -28,19 +30,20 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
     const open = tokens.find((token) => token.text === '(')
     const name = type.slice(0, open?.start).trim().replace(/\s+/g, ' ')
     // ClickHouse discards display widths but keeps the sign in INT(11) UNSIGNED.
-    const numeric = open && /^\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)(?:\s+(UNSIGNED|SIGNED))?$/i.exec(type.slice(open.start))
-    const [, first, second, sign] = numeric ?? []
+    const numeric = open && /^\(\s*\d+\s*(?:,\s*\d+\s*)?\)(?:\s+(UNSIGNED|SIGNED))?$/i.exec(type.slice(open.start))
+    const sign = numeric?.[1]
     const key = sign ? `${name} ${sign}` : name
     const family = exact.get(key) ?? insensitive.get(key.toLowerCase())
     if (!family) return type
-    if (family === 'Decimal' && (!open || numeric)) return `Decimal(${first ?? 10}, ${second ?? 0})`
-    const precision = DECIMAL_PRECISION.get(family)
-    if (precision && first && !second && !sign && Number(first) <= precision) return `Decimal(${precision}, ${Number(first)})`
-    if (open && (family === 'Enum' || family === 'Enum8' || family === 'Enum16') && type.endsWith(')')) {
+    if (family === 'Decimal' && !open) return 'Decimal(10, 0)'
+    const fixedPrecision = DECIMAL_PRECISION.get(family)
+    const decimal = family === 'Decimal' || fixedPrecision !== undefined
+    if (open && type.endsWith(')') && (decimal || family === 'Enum' || family === 'Enum8' || family === 'Enum16')) {
       const entries = splitTopLevelComma(type.slice(open.end, -1))
-      // splitTopLevelComma drops empty entries.
-      if (entries.length !== tokens.filter((token) => token.text === ',').length + 1) return type
-      return storedEnum(family, entries) ?? type
+      // ClickHouse permits a trailing comma. The splitter also drops invalid empty arguments.
+      const commas = tokens.filter((token) => token.text === ',').length
+      if (commas && entries.length !== (tokens.at(-2)?.text === ',' ? commas : commas + 1)) return type
+      return (decimal ? storedDecimal(entries, fixedPrecision, maxPrecision) : storedEnum(family, entries)) ?? type
     }
     if (!open || (numeric && /^(String|U?Int\d+|B?Float\d+)$/.test(family))) return family
     if (!type.endsWith(')') || !CONTAINERS.has(family)) return family + type.slice(open.start)
@@ -55,8 +58,17 @@ export async function loadTypeResolver(db: ClickHouseExecutor) {
 }
 
 const DECIMAL_PRECISION = new Map([
-  ['Decimal32', 9], ['Decimal64', 18], ['Decimal128', 38], ['Decimal256', 76], ['Decimal512', 153],
+  ['Decimal32', 9n], ['Decimal64', 18n], ['Decimal128', 38n], ['Decimal256', 76n], ['Decimal512', 153n],
 ])
+
+function storedDecimal(entries: string[], fixedPrecision: bigint | undefined, maxPrecision: bigint): string | undefined {
+  if (fixedPrecision ? entries.length !== 1 : entries.length > 2) return undefined
+  const precision = fixedPrecision ?? parseTypeInteger(entries[0] ?? '10')
+  if (precision === undefined || precision < 1n || precision > maxPrecision) return undefined
+  const scale = parseTypeInteger(entries[fixedPrecision ? 0 : 1] ?? '0')
+  if (scale === undefined || scale < 0n || scale > precision) return undefined
+  return `Decimal(${precision}, ${scale})`
+}
 
 function storedEnum(family: string, entries: string[]): string | undefined {
   const parsed = parseEnum(entries)
