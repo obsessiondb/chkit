@@ -127,12 +127,14 @@ function endsLoadExpression(token: SQLToken, previous: string, afterValue: boole
   const word = token.text.toLowerCase()
   if (token.kind === 'punctuation') return word === ')' || word === ']' || (word === '*' && !afterValue)
   if (token.kind !== 'identifier') return true
-  if (!afterValue && (previous === '.' || previous === 'as')) return true
-  if (!afterValue && previous === 'by') return word !== 'not'
-  if (word === 'all') return previous !== 'select'
-  if (/^(select|distinct|with|from|join|as|by|where|prewhere|having|qualify|on|not)$/.test(word)) return false
-  if (/^(and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)) return !afterValue && previous !== 'not'
-  return true
+  if (!afterValue && previous) {
+    if (previous === '.' || previous === 'as') return true
+    if (previous === 'select' && (word === 'all' || word === 'distinct')) return false
+    if (previous === 'not' && /^(in|like|ilike|between)$/.test(word)) return false
+    return word !== 'not'
+  }
+  if (/^(select|with|from|join|as|by|where|prewhere|having|qualify|on|when|then|else)$/.test(word)) return false
+  return !/^(not|and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)
 }
 
 // Insert settings must be on the outer SELECT. Leave nested queries alone.
@@ -141,14 +143,17 @@ function splitLoadSettings(sql: string): [string, string] {
   let depth = 0
   let start = sql.length
   let afterValue = false
+  let inKeys = false
   for (const [i, token] of tokens.entries()) {
     if (token.text === '(' || token.text === '[') depth++
     if (token.text === ')' || token.text === ']') depth--
     if (depth !== 0) continue
     // Settings before a set operator belong to that branch.
     if (/^(union|except|intersect)$/i.test(token.text)) start = sql.length
+    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
     const clause = afterValue && /^settings$/i.test(token.text)
-    afterValue = endsLoadExpression(token, tokens[i - 1]?.text.toLowerCase() ?? '', afterValue)
+    afterValue = endsLoadExpression(token, previous, afterValue)
+    if (!afterValue && /^(by|select)$/i.test(token.text)) inKeys = /^by$/i.test(token.text)
     if (!clause) continue
     let j = i + 1
     let name = tokens[j]
@@ -156,7 +161,11 @@ function splitLoadSettings(sql: string): [string, string] {
       j += 2
       name = tokens[j]
     }
-    if (name && identifierName(name) && (j + 1 === tokens.length || tokens[j + 1]?.text === '=')) start = token.start
+    if (!name || !identifierName(name)) continue
+    // SELECT permits a trailing comma before FROM settings [alias].
+    // In a key list the same comma introduces a column named from.
+    if (!inKeys && previous === 'from' && tokens[i - 2]?.text === ',' && j + 1 === tokens.length) continue
+    if (j + 1 === tokens.length || tokens[j + 1]?.text === '=') start = token.start
   }
   return [sql.slice(0, start).trimEnd(), sql.slice(start)]
 }
