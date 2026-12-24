@@ -139,6 +139,9 @@ test('insert settings follow implicit table and projection aliases', () => {
     'SELECT 1 AS distinct FROM numbers(1) and',
     'SELECT * EXCEPT (v) FROM app.transfers then',
     'SELECT * EXCEPT (v), 7 then',
+    'WITH 1 AS n FROM app.transfers SELECT * EXCEPT from',
+    'SELECT * EXCEPT from FROM app.transfers then',
+    ...['union', 'except', 'intersect'].map((alias) => `SELECT v AS ${alias} FROM app.transfers then`),
     'WITH 1 AS `order` SELECT order by',
     'WITH 1 AS `group` SELECT group by',
   ]) {
@@ -179,6 +182,7 @@ test('word operators consume settings as an operand before an implicit alias', (
     'SELECT 7 then LIMIT 1 BY settings',
     'SELECT id FROM t ORDER BY a WITH FILL FROM 1 TO 3, b AND settings DESC',
     'WITH 1 AS n FROM t SELECT settings id',
+    ...['UNION', 'EXCEPT', 'INTERSECT'].map((op) => `SELECT id FROM a ${op} FROM b SELECT settings id`),
     'WITH 1 AS settings SELECT 1 AS id LIMIT 1 BY settings, id = 1',
     'WITH 1 AS settings SELECT 0 OR settings id',
     'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id',

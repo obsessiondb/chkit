@@ -182,14 +182,18 @@ function splitLoadSettings(sql: string): [string, string] {
     if (depth !== 0) continue
 
     const word = token.text.toLowerCase()
+    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
     const next = tokens[i + 1]?.text.toLowerCase() ?? ''
     // Settings before a set operator belong to that branch.
-    if (/^(union|except|intersect)$/.test(word)) {
+    if (afterValue && /^(union|except|intersect)$/.test(word)) {
+      // After a wildcard, EXCEPT consumes a column name (even "from") or a list.
+      if (word === 'except' && clause === 'select' && previous === '*') {
+        afterValue = false
+        continue
+      }
       start = sql.length
-      // A column exclusion like * EXCEPT (v) stays in the projection.
-      if (/^(all|distinct|select|with)$/.test(next)) clause = ''
+      if (/^(all|distinct|select|with|from)$/.test(next)) clause = ''
     }
-    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
     const settings = afterValue && word === 'settings'
     if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
     // An implicit alias can also end the list before a key clause.
