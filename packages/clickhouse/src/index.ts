@@ -22,6 +22,7 @@ import {
 import { type ClickHouseSettings, ClickHouseLogLevel, createClient } from '@clickhouse/client'
 import { getLogger } from '@logtape/logtape'
 import { parseJsonResult } from './exact-json.js'
+import { decodeTableDDL } from './table-ddl.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 import {
 	acquireSendSlot,
@@ -1442,8 +1443,10 @@ WHERE is_temporary = 0${scope}
 			const quotedDatabases = databases
 				.map((dbName) => `'${dbName.replace(/'/g, "''")}'`)
 				.join(', ')
-			const tables = await this.query<SystemTableRow>(
-				`SELECT database, name, engine, create_table_query, primary_key, sampling_key, comment
+			const tables = await this.query<SystemTableRow & { ddl: string; valid_utf8: number }>(
+				`SELECT database, name, engine, primary_key, sampling_key, comment,
+       isValidUTF8(create_table_query) AS valid_utf8,
+       if(valid_utf8, create_table_query, hex(create_table_query)) AS ddl
 FROM system.tables
 WHERE is_temporary = 0
   AND database IN (${quotedDatabases})`,
@@ -1459,7 +1462,12 @@ FROM system.data_skipping_indices
 WHERE database IN (${quotedDatabases})`,
 			)
 
-			return buildIntrospectedTables(tables, columns, indexes)
+			return buildIntrospectedTables(tables.map((row) => ({
+				...row,
+				create_table_query: row.valid_utf8 || inferSchemaKindFromEngine(row.engine) !== 'table'
+					? row.ddl
+					: decodeTableDDL(row.ddl, `${row.database}.${row.name}`),
+			})), columns, indexes)
 		},
 	}
 }
