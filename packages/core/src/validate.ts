@@ -2,7 +2,7 @@ import { constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
 import { samplingKeyProblem } from './sampling-key.js'
-import { definitionKey } from './canonical.js'
+import { definitionKey, previousTable } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
   LEGACY_EXPRESSION_PREFIX,
@@ -802,9 +802,7 @@ export function validateTTLChanges(previous: SchemaDefinition[], next: SchemaDef
   const issues: ValidationIssue[] = []
   for (const def of next) {
     if (def.kind !== 'table' || !def.ttl) continue
-    // Snapshot rebuild sees the original names. A completed rename can leave a stale hint.
-    const from = def.renamedFrom
-    const prior = before.get(definitionKey(def)) ?? (from && before.get(`table:${from.database ?? def.database}.${from.name}`))
+    const prior = previousTable(before, def)
     if (!prior?.ttl || !hasAmbiguousQuotedWhitespace(prior.ttl, def.ttl)) continue
     pushValidationIssue(issues, def, 'ambiguous_ttl_whitespace',
       `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the TTL from ${JSON.stringify(prior.ttl)} to ${JSON.stringify(def.ttl)} may expire different rows. Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.`)
