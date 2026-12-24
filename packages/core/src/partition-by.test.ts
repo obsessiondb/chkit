@@ -65,10 +65,25 @@ test('unquoted partition keys ignore punctuation spacing but keep token boundari
     ['id%4', 'id % 4', 'id % 5'],
     ['id%4', 'id % 4', 'id + 4'],
     ['id!=4', 'id != 4', 'id ! = 4'],
+    ['id>-1', 'id > -1', 'id > 1'],
+    ['id%-4', 'id % -4', 'id % -5'],
+    ['if(id=-1,0,1)', 'if(id = -1, 0, 1)', 'if(id = 1, 0, 1)'],
+    ['(id!=-1,s)', '(id != -1, s)', '(id ! = -1, s)'],
     ['id IN(1,2)', 'id IN (1, 2)', 'idIN(1,2)'],
   ] as const) {
     expect(planDiff([events(source)], [events(pulled)]).operations).toEqual([])
     expect(planDiff([events(source)], [events(changed)]).operations[0]?.risk).toBe('danger')
+  }
+})
+
+test('spacing can change a decimal point or become data in a ClickHouse shorthand cast', () => {
+  for (const [left, right] of [
+    ['1.-id', '1 .-id'],
+    ['s = (1)::String', 's = ( 1 )::String'],
+    ['s = [1]::String', 's = [ 1 ]::String'],
+    ['s = (1,2)::String', 's = ( 1 , 2 )::String'],
+  ] as const) {
+    expect(planDiff([events(left)], [events(right)]).operations[0]?.risk).toBe('danger')
   }
 })
 
