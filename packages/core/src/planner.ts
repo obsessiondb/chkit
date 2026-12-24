@@ -49,7 +49,7 @@ import { orderColumnStatements } from './column-order.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
 import { constraintExpression, constraintKind } from './constraint.js'
 import { isIndexProjection } from './projection.js'
-import { samplingFingerprint } from './sampling-key.js'
+import { plannedSamplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
@@ -206,8 +206,8 @@ function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition,
       newValue: keyFingerprint(newDef, addition ? newDef.orderBy.slice(0, -1) : newDef.orderBy),
     },
     {
-      oldValue: keyFingerprint(oldDef, oldDef.uniqueKey),
-      newValue: keyFingerprint(newDef, newDef.uniqueKey),
+      oldValue: keyFingerprint(oldDef, oldDef.uniqueKey, 'stored'),
+      newValue: keyFingerprint(newDef, newDef.uniqueKey, 'stored'),
     },
     // ClickHouse refuses to change or reset these on an existing table (#466).
     {
@@ -665,7 +665,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
   }
 
   const samplingKey = (def: TableDefinition) => def.sampleBy &&
-    samplingFingerprint(renderKeyClauseColumns([def.sampleBy], new Set(def.columns.map(column => column.name))))
+    plannedSamplingFingerprint(renderKeyClauseColumns([def.sampleBy], new Set(def.columns.map(column => column.name))))
   if (samplingKey(oldDef) !== samplingKey(newDef)) {
     ops.push({
       type: 'alter_table_modify_sample_by',

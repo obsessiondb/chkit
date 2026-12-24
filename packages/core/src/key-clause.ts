@@ -1,4 +1,4 @@
-import { EXPRESSION_KEYWORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
+import { EXPRESSION_KEYWORDS, LITERAL_WORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
 import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
 import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
 import { QUOTED_IDENTIFIERS, sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
@@ -165,13 +165,13 @@ export function sameStoredSQL(left: string, right: string, context: 'partition' 
  * must already be quoted, or it reads as `user - id`.
  */
 export function keyClauseFingerprint(sql: string): string {
-  return fingerprint(sql, false)
+  return fingerprint(sql, 'public')
 }
 
 // Keep the public key fingerprint compatible with chkit-py. Planning can
 // additionally compare the spelling ClickHouse chose for a stored string.
-export function storedKeyFingerprint(sql: string): string {
-  return fingerprint(sql, true)
+export function storedKeyFingerprint(sql: string, mode: 'stored' | 'planned' = 'stored'): string {
+  return fingerprint(sql, mode)
 }
 
 function keyLiteral(token: SQLToken): string | undefined {
@@ -183,7 +183,8 @@ function keyLiteral(token: SQLToken): string | undefined {
   return sqlStringLiteralFingerprint({ ...token, text })
 }
 
-function fingerprint(sql: string, compareStrings: boolean): string {
+function fingerprint(sql: string, mode: 'public' | 'stored' | 'planned'): string {
+  const compareStrings = mode !== 'public'
   const parts: string[] = []
   let canCastByValue = false
   for (const token of sqlTokens(sql)) {
@@ -197,7 +198,18 @@ function fingerprint(sql: string, compareStrings: boolean): string {
       canCastByValue = literal !== undefined
       parts.push(literal ?? JSON.stringify([joined, token.text]))
     } else {
-      const name = nameFingerprint(token, parts.at(-1) === '.')
+      const qualified = parts.at(-1) === '.'
+      // Older servers can report a quoted column bare. Only offline planning
+      // has both original spellings and can distinguish it from a literal.
+      if (mode === 'planned' && !qualified && token.kind === 'identifier') {
+        const word = token.text.toLowerCase()
+        if (LITERAL_WORDS.has(word)) {
+          parts.push(word === 'infinity' ? 'inf' : word)
+          canCastByValue = false
+          continue
+        }
+      }
+      const name = nameFingerprint(token, qualified)
       canCastByValue = name !== undefined
       parts.push(name ?? token.text)
     }

@@ -108,9 +108,9 @@ export function renderKeyClauseColumns(
  * reading as columns `a` and `b` (#558). The planner and the cutover compare
  * keys through it, so they agree on whether a key changed.
  */
-export function keyFingerprint(def: TableDefinition, keys: string[] | undefined): string {
+export function keyFingerprint(def: TableDefinition, keys: string[] | undefined, mode: 'stored' | 'planned' = 'planned'): string {
   const columnNames = new Set(def.columns.map((column) => column.name))
-  return storedKeyFingerprint(renderKeyClauseColumns(keys ?? [], columnNames))
+  return storedKeyFingerprint(renderKeyClauseColumns(keys ?? [], columnNames), mode)
 }
 
 function renderIndexType(idx: SkipIndexDefinition): string {

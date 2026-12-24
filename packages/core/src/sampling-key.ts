@@ -28,8 +28,8 @@ export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<st
     // Rejoin a function split across entries without splitting a column named `a, b`.
     const quote = (key: string) => columns.has(key) ? quoteIdentifier(key) : key
     const keys = splitTopLevelComma(entries.map(quote).join(', '))
-    const sample = samplingFingerprint(quote(expression))
-    if (!keys.some((key) => samplingFingerprint(key) === sample)) {
+    const sample = plannedSamplingFingerprint(quote(expression))
+    if (!keys.some((key) => plannedSamplingFingerprint(key) === sample)) {
       return 'must be an element of primaryKey (or orderBy when primaryKey is omitted)'
     }
   }
@@ -55,21 +55,29 @@ export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<st
 const arithmetic = new Map([['%', 'modulo'], ['+', 'plus'], ['-', 'minus'], ['*', 'multiply'], ['/', 'divide']])
 
 export function samplingFingerprint(key: string): string {
+  return storedKeyFingerprint(samplingExpression(key))
+}
+
+export function plannedSamplingFingerprint(key: string): string {
+  return storedKeyFingerprint(samplingExpression(key), 'planned')
+}
+
+function samplingExpression(key: string): string {
   const sql = normalizeSamplingExpression(key)
   let depth = 0
   let operator: { at: number; fn: string } | undefined
   for (const token of sqlTokens(sql)) {
     if (token.kind !== 'punctuation') continue
-    if (token.text === ':' && sql[token.end] === ':') return storedKeyFingerprint(sql)
+    if (token.text === ':' && sql[token.end] === ':') return sql
     if (token.text === '(') depth++
     if (token.text === ')') depth--
     const fn = arithmetic.get(token.text)
     if (depth !== 0 || !fn) continue
     // Leave precedence and unary operators to ClickHouse.
-    if (operator || token.start === 0) return storedKeyFingerprint(sql)
+    if (operator || token.start === 0) return sql
     operator = { at: token.start, fn }
   }
-  if (!operator) return storedKeyFingerprint(sql)
+  if (!operator) return sql
   const { at, fn } = operator
-  return storedKeyFingerprint(`${fn}(${sql.slice(0, at)}, ${sql.slice(at + 1)})`)
+  return `${fn}(${sql.slice(0, at)}, ${sql.slice(at + 1)})`
 }
