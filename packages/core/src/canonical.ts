@@ -19,7 +19,7 @@ import { canonicalizeProjection } from './projection.js'
 import { withDefaultIndexGranularity, withoutAutoMinmaxIndexes } from './table-settings.js'
 import { canonicalizeTextIndex } from './text-index.js'
 import { normalizeSamplingExpression } from './sampling-key.js'
-import { normalizeEngine, normalizeSQLFragment } from './sql-normalizer.js'
+import { normalizeEngine, normalizeSQLFragment, normalizeStoredSQL } from './sql-normalizer.js'
 import { canonicalizeVectorIndex } from './vector-index.js'
 import { compareCodePoints } from './order.js'
 
@@ -79,13 +79,6 @@ function canonicalizeIndex(index: SkipIndexDefinition): SkipIndexDefinition {
   }
 }
 
-// A clause that is only comments is no clause: `ttl: '-- ts + INTERVAL 1 DAY'`
-// must render `REMOVE TTL`, not `MODIFY TTL ;`.
-function normalizeOptionalClause(value: string | undefined): string | undefined {
-  if (!value) return undefined
-  return normalizeSQLFragment(value) || undefined
-}
-
 function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): TableDefinition {
   const declaredSettings = withDefaultIndexGranularity(def.engine, def.settings, options.indexGranularity)
   const settings = declaredSettings
@@ -128,8 +121,8 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     orderBy,
     uniqueKey: def.uniqueKey && !pending ? normalizeKeyColumns(def.uniqueKey, columnNames) : def.uniqueKey,
     sampleBy: pending || def.sampleBy === undefined ? def.sampleBy : normalizeSamplingExpression(def.sampleBy, columnNames),
-    partitionBy: normalizeOptionalClause(def.partitionBy),
-    ttl: normalizeOptionalClause(def.ttl),
+    partitionBy: normalizeSQLFragment(def.partitionBy ?? '') || undefined,
+    ttl: normalizeStoredSQL(def.ttl ?? '') || undefined,
     settings,
     indexes,
     projections,
@@ -143,7 +136,7 @@ function canonicalizeView(def: ViewDefinition): ViewDefinition {
     ...def,
     database: def.database.trim(),
     name: def.name.trim(),
-    as: normalizeSQLFragment(def.as),
+    as: normalizeStoredSQL(def.as),
     comment: canonicalizeComment(def.comment),
   }
 }
@@ -204,7 +197,7 @@ function canonicalizeMaterializedView(def: MaterializedViewDefinition): Material
       database: def.to.database.trim(),
       name: def.to.name.trim(),
     },
-    as: normalizeSQLFragment(def.as),
+    as: normalizeStoredSQL(def.as),
     comment: canonicalizeComment(def.comment),
   }
   const refresh = canonicalizeRefresh(def.refresh)
@@ -266,6 +259,12 @@ export function canonicalizeDefinition(def: SchemaDefinition, options: Canonical
 export function definitionKey(def: SchemaDefinition): string {
   if (def.kind === 'database') return `database:${def.name}`
   return `${def.kind}:${def.database}.${def.name}`
+}
+
+/** A completed rename can leave a stale renamedFrom, so the current name wins. */
+export function previousTable(tables: ReadonlyMap<string, TableDefinition>, def: TableDefinition): TableDefinition | undefined {
+  const from = def.renamedFrom
+  return tables.get(definitionKey(def)) ?? (from && tables.get(`table:${from.database ?? def.database}.${from.name}`))
 }
 
 export function canonicalizeDefinitions(

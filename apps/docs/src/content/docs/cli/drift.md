@@ -84,16 +84,7 @@ For a single table TTL expiry rule, the TypeScript CLI treats a final `DELETE` o
 
 A TTL with multiple rules can still report `ttl_mismatch` for equivalent spellings. Use `SHOW CREATE TABLE` to check the stored rule order and syntax, for example `ts + toIntervalDay(1) TO VOLUME 'default', ts + toIntervalDay(2)`.
 
-:::caution[Preserve whitespace in TTL predicates]
-Raw TTL strings collapse repeated spaces even inside quotes, which can change which rows expire. In TypeScript, [interpolate the value with `sql`](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) from `@chkit/core` and use `.sql` for `ttl`. This example preserves both spaces in the label.
-
-```ts
-const label = 'past  DELETE'
-const ttl = sql`ts + INTERVAL 1 DAY DELETE WHERE label = ${label}`.sql
-```
-
-Inspect the predicate in the generated `MODIFY TTL` statement before applying the migration. Here the literal should read `'past\x20\x20DELETE'`.
-:::
+In TypeScript, TTL predicates preserve whitespace inside quoted literals and heredocs. If the snapshot predates this fix, [review the TTL before generating a migration](/cli/generate/#review-ttl-whitespace-after-upgrading).
 
 For [index-only projections](/schema/dsl-reference/#projections), `drift` formats the whole expression, including tuple keys. For example, `id*2+1` matches `(id * 2) + 1`. Even if the formatter is unavailable, `'\x09'` and `'\t'` both mean a tab, while `'\\t'` means a backslash followed by `t`.
 

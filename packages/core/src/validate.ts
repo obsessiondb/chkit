@@ -2,7 +2,7 @@ import { constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
 import { samplingKeyProblem } from './sampling-key.js'
-import { definitionKey } from './canonical.js'
+import { definitionKey, previousTable } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
   LEGACY_EXPRESSION_PREFIX,
@@ -784,6 +784,30 @@ function validDatabaseEngine(engine: string): boolean {
     if (token.text === ')') depth--
   }
   return depth === 0
+}
+
+// An interval or another rule can change in the same edit as the affected predicate.
+function hasAmbiguousQuotedWhitespace(previous: string, next: string): boolean {
+  if (previous === next) return false
+  const quoted = (sql: string) => tokenizeSQL(sql)
+    .filter(token => token.kind === 'string' || token.kind === 'quoted_identifier')
+    .map(token => token.text)
+  const known = new Set(quoted(previous))
+  return quoted(next).some(text => !known.has(text) && known.has(text.replace(/\s+/g, ' ')))
+}
+
+/** A snapshot with collapsed whitespace cannot tell us which rows should expire. */
+export function validateTTLChanges(previous: SchemaDefinition[], next: SchemaDefinition[]): ValidationIssue[] {
+  const before = new Map(previous.filter(def => def.kind === 'table').map(def => [definitionKey(def), def]))
+  const issues: ValidationIssue[] = []
+  for (const def of next) {
+    if (def.kind !== 'table' || !def.ttl) continue
+    const prior = previousTable(before, def)
+    if (!prior?.ttl || !hasAmbiguousQuotedWhitespace(prior.ttl, def.ttl)) continue
+    pushValidationIssue(issues, def, 'ambiguous_ttl_whitespace',
+      `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the TTL from ${JSON.stringify(prior.ttl)} to ${JSON.stringify(def.ttl)} may expire different rows. Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.`)
+  }
+  return issues
 }
 
 export function validateDefinitions(definitions: SchemaDefinition[]): ValidationIssue[] {

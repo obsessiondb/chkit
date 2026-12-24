@@ -3,6 +3,7 @@ import { generateArtifacts, generateEmptyMigration } from '@chkit/codegen'
 import {
   applyOnClusterToPlan,
   assertInitialLoadsSafe,
+  validateTTLChanges,
   assertSnapshotSettingKeys,
   sameInitialSelect,
   canonicalizeDefinitions,
@@ -250,6 +251,8 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
       })
     : definitions
   try {
+    const ttlIssues = validateTTLChanges(remappedPreviousDefinitions, scopedDefinitions)
+    if (ttlIssues.length) throw new ChxValidationError(ttlIssues)
     assertInitialLoadsSafe(plan.operations, remappedPreviousDefinitions, scopedDefinitions, config.clickhouse?.cluster)
   } catch (error) {
     return reportValidationError(error, jsonMode)

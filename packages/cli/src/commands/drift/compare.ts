@@ -30,6 +30,7 @@ import {
   nestedFields,
   normalizeProjectionIndex,
   normalizeSQLFragment,
+  normalizeStoredSQL,
   renderDefault,
   renderDictionarySQL,
   renderKeyClauseColumns,
@@ -610,7 +611,7 @@ function enginesMatch(expected: string | undefined, actual: string | undefined):
 }
 
 function ttlExpression(ttl: string | undefined): string {
-  const sql = normalizeSQLFragment(ttl ?? '', { escapeQuotedWhitespace: true })
+  const sql = normalizeStoredSQL(ttl ?? '')
   let depth = 0
   let where: SQLToken | undefined
   let last: SQLToken | undefined
@@ -628,6 +629,11 @@ function ttlExpression(ttl: string | undefined): string {
   if (!last || !/^DELETE$/i.test(last.text) || !last.start) return sql
   const expiry = sql.slice(0, last.start).trimEnd()
   return where ? `${expiry} ${sql.slice(where.start)}` : expiry
+}
+
+function normalizeTTL(ttl: string | undefined, canonicalizer?: SqlCanonicalizer): string {
+  const sql = ttlExpression(ttl)
+  return canonicalizer?.expression(sql) ?? normalizeStoredSQL(sql, { escapeQuotedWhitespace: true })
 }
 
 /**
@@ -709,8 +715,8 @@ export function compareTableShape(
   )
   const indexDiffs = diffNamedShapeMaps(expectedIndexes, actualIndexes)
 
-  const expectedTTL = canonicalizeExpression(ttlExpression(expected.ttl), canonicalizer)
-  const actualTTL = canonicalizeExpression(ttlExpression(actual.ttl), canonicalizer)
+  const expectedTTL = normalizeTTL(expected.ttl, canonicalizer)
+  const actualTTL = normalizeTTL(actual.ttl, canonicalizer)
   const ttlMismatch = expectedTTL !== actualTTL
 
   const engineMismatch = !enginesMatch(expected.engine, actual.engine)
@@ -796,7 +802,7 @@ export function collectViewSqlQueries(
   if (actual.query.includes(HIDDEN_SECRET)) return []
   // ClickHouse expands escapes such as \x20. Collapsing the stored query's
   // whitespace would change the literal before the formatter compares it.
-  return [normalizeSQLFragment(expected.as), actual.query.trim()]
+  return [normalizeStoredSQL(expected.as), actual.query.trim()]
 }
 
 /**
@@ -831,7 +837,7 @@ export function compareViewShape(
     }
   }
   if (canonicalizer && !actual.query.includes(HIDDEN_SECRET)) {
-    const expectedQuery = canonicalizer.query(normalizeSQLFragment(expected.as))
+    const expectedQuery = canonicalizer.query(normalizeStoredSQL(expected.as))
     const actualQuery = canonicalizer.query(actual.query.trim())
     if (expectedQuery && actualQuery) {
       const expectedShape = stripDatabaseQualifier(expectedQuery, currentDatabase)
