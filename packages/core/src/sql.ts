@@ -204,16 +204,19 @@ function splitLoadSettings(sql: string): [string, string] {
     const following = tokens[i + 2]?.text.toLowerCase() ?? ''
     const beforeSettings = next === 'settings' && following !== 'end'
     const beforeSet = LOAD_SET_OPERATOR.test(next) && LOAD_BRANCH_START.test(following)
-    const beforeClause = beforeSettings || beforeSet || LOAD_KEY_CLAUSE.test(next)
+    const beforeProjection = clause === 'from-first' && next === 'select'
+    const beforeClause = beforeSettings || beforeSet || beforeProjection || LOAD_KEY_CLAUSE.test(next)
     afterValue = endsLoadExpression(token, previous, afterValue, beforeClause ? clause : '')
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
       // WITH FILL stays in the key list. Only a FROM after SELECT can end the projection.
       if (word === 'with' && clause === 'by') continue
-      if (word === 'from' && (!clause || clause === 'with')) clause = 'from-first'
-      if (word === 'from' && clause !== 'select') continue
       if (word === 'from' && previous === 'distinct' && /^(is|not)$/i.test(tokens[i - 2]?.text ?? '')) continue
-      // A JOIN before the projection still needs to recognize SELECT as a clause.
-      if (word === 'join' && clause === 'from-first') continue
+      // Before SELECT, ON takes operands and the next JOIN resumes the source list.
+      if ((!clause || clause === 'with' || clause === 'from-first') && /^(from|join|on)$/.test(word)) {
+        clause = word === 'on' ? '' : 'from-first'
+        continue
+      }
+      if (word === 'from' && clause !== 'select') continue
       clause = word === 'join' ? 'from' : word
     }
     if (!settings) continue
