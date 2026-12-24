@@ -189,6 +189,24 @@ describe('stored SQL literal whitespace', () => {
     expect(operationTypes(planDiff([select("`n\\x61me` = 'a\\x20\\x20b'")], [select("`name` = 'a  b'")])))
       .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
   })
+
+  test('punctuation spacing alone is relaxed only in partition keys', () => {
+    const definitions = (gap: string) => [
+      events({
+        partitionBy: `id${gap}>${gap}0`,
+        constraints: [{ name: 'ck', check: `id${gap}>${gap}0` }],
+        projections: [{ name: 'p', query: `SELECT id,${gap}name ORDER BY id` }],
+      }),
+      dictionary({
+        database: 'app', name: 'names', attributes: [{ name: 'id', type: 'UInt64' }],
+        primaryKey: ['id'], source: `NULL${gap}()`, layout: 'HASHED()', lifetime: '0',
+      }),
+    ]
+    expect(operationTypes(planDiff(definitions(''), definitions(' '))).sort()).toEqual([
+      'alter_table_add_constraint', 'alter_table_add_projection', 'alter_table_drop_constraint',
+      'alter_table_drop_projection', 'create_dictionary',
+    ])
+  })
 })
 
 describe('planDiff with SQL comments in fragments (#232)', () => {

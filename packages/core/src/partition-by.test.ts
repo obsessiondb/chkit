@@ -57,6 +57,21 @@ test('only the literal may change in a matching partition expression', () => {
   }
 })
 
+test('unquoted partition keys ignore punctuation spacing but keep token boundaries and grouping', () => {
+  for (const [source, pulled, changed] of [
+    ['(id,s)', '(id, s)', '(s, id)'],
+    ['(toYYYYMM(ts),id)', '(toYYYYMM(ts), id)', '(toYYYYMM(ts), ID)'],
+    ['toYYYYMM( ts )', 'toYYYYMM(ts)', '(toYYYYMM(ts))'],
+    ['id%4', 'id % 4', 'id % 5'],
+    ['id%4', 'id % 4', 'id + 4'],
+    ['id!=4', 'id != 4', 'id ! = 4'],
+    ['id IN(1,2)', 'id IN (1, 2)', 'idIN(1,2)'],
+  ] as const) {
+    expect(planDiff([events(source)], [events(pulled)]).operations).toEqual([])
+    expect(planDiff([events(source)], [events(changed)]).operations[0]?.risk).toBe('danger')
+  }
+})
+
 test('quoted partition names compare by bytes and keep case and token kind', () => {
   for (const [raw, escaped] of [
     ['`d  t`', '`d\\x20\\x20t`'],

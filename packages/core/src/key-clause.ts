@@ -86,26 +86,26 @@ export function samePartitionBy(left = '', right = ''): boolean {
   return sameStoredSQL(left, right, true)
 }
 
-/** Only partition keys also compare the bytes of differently spelled quoted names. */
-export function sameStoredSQL(left: string, right: string, compareIdentifiers = false): boolean {
+/** Outside partition keys, only relax spelling for SQL with a verified string literal. */
+export function sameStoredSQL(left: string, right: string, partition = false): boolean {
   if (left === right) return true
   const before = comparisonTokens(left)
   const after = comparisonTokens(right)
   if (before.length !== after.length) return false
   const brackets: string[] = []
-  let hasQuoted = false
+  let hasLiteral = false
   for (const [i, token] of before.entries()) {
     const other = after[i]
     if (!other || !token.terminated || !other.terminated || token.kind !== other.kind) return false
     const { kind, text } = token
-    if (kind === 'string' || (compareIdentifiers && kind === 'quoted_identifier')) {
-      hasQuoted = true
+    if (kind === 'string' || (partition && kind === 'quoted_identifier')) {
       // x'41' and b'01' are not ordinary strings. Reject other joined tokens too.
       for (const adjacent of [before[i - 1], before[i + 1]]) {
         if (adjacent && adjacent.kind !== 'whitespace' && adjacent.kind !== 'punctuation') return false
       }
       const bytes = quotedFingerprint(token)
       if (bytes === undefined || bytes !== quotedFingerprint(other)) return false
+      if (kind === 'string') hasLiteral = true
       continue
     }
     if (text !== other.text || text === ';' || kind.endsWith('_comment')) return false
@@ -113,7 +113,7 @@ export function sameStoredSQL(left: string, right: string, compareIdentifiers = 
     if ('([{'.includes(text)) brackets.push(text)
     if (')]}'.includes(text) && brackets.pop() !== { ')': '(', ']': '[', '}': '{' }[text]) return false
   }
-  return hasQuoted && brackets.length === 0
+  return (partition || hasLiteral) && brackets.length === 0
 }
 
 /**
