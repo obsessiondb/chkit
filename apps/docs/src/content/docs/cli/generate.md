@@ -119,7 +119,11 @@ In TypeScript, use two migrations to reuse a table or dictionary name. For examp
 
 The same sequence applies when the renamed table needs a rebuild or the dictionary needs `CREATE OR REPLACE`. Changes such as `ADD COLUMN` and `MODIFY TTL` can still accompany a rename. Selecting either table name with `--table` checks the entire rename. If a view takes the old name or must be dropped to free the new one, omit `--table` so the migration includes the view change.
 
-If the destination already exists, keep both objects in the schema and verify the intended source. Choose an unused destination or move the existing object first. For example, to rename `events_new` to `events`, keep `events_new` unchanged while you rename `events` to an unused name such as `events_old`. Review and apply that migration before generating the rename from `events_new` to `events`. Remove a rename hint only after confirming it is stale.
+If the destination already exists, keep both objects in the schema and verify the intended source. Choose an unused destination or move the existing object first. For example, suppose a table or dictionary named `events_new` should take the name `events`.
+
+1. Keep `events_new` unchanged and rename `events` to an unused name such as `events_old`. Generate, review and apply this migration.
+2. Verify that the original `events` is now `events_old`. Remove `renamedFrom` from `events_old` or omit the flag for that completed move. Otherwise `generate` rejects the two mappings as a chain.
+3. Keep `events_old` and generate the rename from `events_new` to `events`. Review and apply this second migration.
 
 ### Extend a sorting key
 
