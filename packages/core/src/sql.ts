@@ -166,7 +166,8 @@ function endsLoadExpression(token: SQLToken, previous: string, afterValue: boole
   }
   if (LOAD_CLAUSE.test(word) || word === 'as' || word === 'else') return false
   // Operator words can alias a table source. In a projection they take an operand.
-  if (aliasList === 'from' || aliasList === 'join') return true
+  if (aliasList === 'from') return true
+  if (aliasList === 'from-first') return word !== 'select'
   if (/^(select|by|when|then)$/.test(word)) return aliasList === 'select'
   return !/^(not|and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)
 }
@@ -208,9 +209,12 @@ function splitLoadSettings(sql: string): [string, string] {
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
       // WITH FILL stays in the key list. Only a FROM after SELECT can end the projection.
       if (word === 'with' && clause === 'by') continue
+      if (word === 'from' && (!clause || clause === 'with')) clause = 'from-first'
       if (word === 'from' && clause !== 'select') continue
       if (word === 'from' && previous === 'distinct' && /^(is|not)$/i.test(tokens[i - 2]?.text ?? '')) continue
-      clause = word
+      // A JOIN before the projection still needs to recognize SELECT as a clause.
+      if (word === 'join' && clause === 'from-first') continue
+      clause = word === 'join' ? 'from' : word
     }
     if (!settings) continue
     let j = i + 1
