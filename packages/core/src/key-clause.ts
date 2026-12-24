@@ -99,12 +99,28 @@ function unwrapPartitionKey(key: string): string {
   return sql
 }
 
+function isBarePartitionColumn(token: SQLToken): boolean {
+  if (token.kind !== 'identifier' || !isPlainColumnReference(token.text)) return false
+  const lower = token.text.toLowerCase()
+  return !QUOTED_IDENTIFIERS.has(lower) && !EXPRESSION_KEYWORDS.has(lower)
+}
+
+function partitionKeyTokens(key: string): SQLToken[] {
+  const tokens = partitionTokens(unwrapPartitionKey(key))
+  // Older servers store tuple(id, s) as (id, s). Only peel the name for a complete column list.
+  if (tokens[0]?.text !== 'tuple' || tokens[1]?.text !== '(' || tokens.at(-1)?.text !== ')') return tokens
+  const args = tokens.slice(2, -1)
+  if (args.length < 3 || args.length % 2 === 0) return tokens
+  const columns = args.every((token, i) =>
+    i % 2 === 1 ? token.text === ',' : token.kind === 'quoted_identifier' || isBarePartitionColumn(token)
+  )
+  return columns ? tokens.slice(1) : tokens
+}
+
 function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): boolean {
   const token = tokens[i]
   const [bare, quoted] = token?.kind === 'identifier' ? [token, other] : [other, token]
-  if (bare.kind !== 'identifier' || quoted?.kind !== 'quoted_identifier' || !isPlainColumnReference(bare.text)) return false
-  const lower = bare.text.toLowerCase()
-  if (QUOTED_IDENTIFIERS.has(lower) || EXPRESSION_KEYWORDS.has(lower)) return false
+  if (quoted?.kind !== 'quoted_identifier' || !isBarePartitionColumn(bare)) return false
   const prev = tokens[i - 1]
   const next = tokens[i + 1]
   if (prev && !'(,+-*/%=<>!'.includes(prev.text)) return false
@@ -116,8 +132,8 @@ function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): bo
 
 export function samePartitionBy(left = '', right = ''): boolean {
   if (left === right) return true
-  const before = partitionTokens(unwrapPartitionKey(left))
-  const after = partitionTokens(unwrapPartitionKey(right))
+  const before = partitionKeyTokens(left)
+  const after = partitionKeyTokens(right)
   if (before.length !== after.length) return false
   const brackets: string[] = []
   for (const [i, token] of before.entries()) {

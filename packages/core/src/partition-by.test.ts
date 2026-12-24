@@ -155,6 +155,33 @@ test('partition quote removal keeps literal words, syntax and genuine changes di
   expect(samePartitionBy('`id` /* key */', 'id /* key */')).toBe(false)
 })
 
+test('only complete partition tuples of multiple columns can lose the constructor on pull', () => {
+  for (const [source, pulled] of [
+    ['tuple(id, s)', '(id, s)'],
+    ['tuple(`id`, `s`)', '(id, s)'],
+    ['tuple("id", s, S)', '(id,s,S)'],
+  ] as const) {
+    expect(planDiff([events(source)], [events(pulled)]).operations).toEqual([])
+    expect(planDiff([events(pulled)], [events(source)]).operations).toEqual([])
+    expect(createSnapshot([events(source)]).definitions).toMatchObject([{ partitionBy: source }])
+  }
+  for (const args of [
+    '', 'id', 'id,', 'id,s,', 'id,,s', '[id,s]', '(id,s)', '(id),s', 'id, (s)',
+    '1,2', "'a,b'", 'id, true', 'id, s::String', 'id, length(s)', 'id, /* key */ s',
+  ]) {
+    expect(samePartitionBy(`tuple(${args})`, `(${args})`)).toBe(false)
+  }
+  for (const [source, changed] of [
+    ['tuple(id,s)', '(s,id)'], ['tuple(id,s)', '(id,S)'], ['tuple(id,s)', 'id,s'],
+    ['tuple(id,s)', '(id,s) + 1'], ['tuple(id,s) + 1', '(id,s) + 1'],
+    ['f(tuple(id,s))', 'f((id,s))'], ['tuple(id,s)::String', '(id,s)::String'],
+    ['Tuple(id,s)', '(id,s)'], ['`tuple`(id,s)', '(id,s)'],
+  ] as const) {
+    expect(planDiff([events(source)], [events(changed)]).operations[0]?.risk).toBe('danger')
+    expect(samePartitionBy(changed, source)).toBe(false)
+  }
+})
+
 test('partition text must be representable in UTF-8 before planning', () => {
   const old = events('toYYYYMM(`d�`)')
   for (const sql of ['toYYYYMM(`d\ud800`)', "s = '\udfff'", "s = '\\t\ud800'"]) {
