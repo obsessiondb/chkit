@@ -319,7 +319,7 @@ async function normalizeStoredQueryPairs(
 // ClickHouse 24.3 assigns a fresh number to an unnamed IN subquery on
 // every EXPLAIN. Keep any name the input declares or references.
 function stripGeneratedAliases(query: string, explained: string): string {
-  if (!explained.includes(' AS _subquery')) return explained
+  if (!explained.includes(' AS _subquery') && !explained.includes('__scalarSubqueryResult')) return explained
   const names = new Set(tokenizeSQL(query).map(identifierName))
   const tokens = tokenizeSQL(explained).filter((token) => !isTrivia(token))
   let result = ''

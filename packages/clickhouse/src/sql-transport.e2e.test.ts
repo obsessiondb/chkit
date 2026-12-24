@@ -193,9 +193,11 @@ test('EXPLAIN placeholders cannot hide changes inside scalar subqueries', async 
   try {
     const select = (fn: string) =>
       `WITH c AS (SELECT number AS id FROM numbers(3)) SELECT id FROM c WHERE id > (SELECT ${fn}(number) FROM numbers(2))`
-    const pair = [select('max'), select('min')] as const
-    const result = await canonicalizeSqlFragments(db, pair, { wrap: false, storedQueryPairs: [pair] })
-    expect(new Set(result.values()).size).toBe(2)
+    const aliased = (fn: string) =>
+      `WITH c AS (SELECT number AS id FROM numbers(3)) SELECT id, (SELECT ${fn}(number) FROM numbers(2)) AS m FROM c`
+    const pairs = [select, aliased].map((query) => [query('max'), query('min')] as const)
+    const result = await canonicalizeSqlFragments(db, pairs.flat(), { wrap: false, storedQueryPairs: pairs })
+    expect(new Set(result.values()).size).toBe(4)
   } finally {
     await db.close()
   }
