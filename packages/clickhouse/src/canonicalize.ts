@@ -141,17 +141,9 @@ interface FormatOptions {
   storedQueryPairs?: ReadonlyArray<readonly [string, string]>
 }
 
-/** Share one lazy registry across the expression and query batches of a single drift check. */
-export function createSqlFormatter(executor: ClickHouseExecutor, onRegistryUnavailable?: (error: unknown) => void) {
-  let registry: Promise<FunctionRegistry> | undefined
-  const getRegistry = () => registry ??= loadFunctionRegistry(executor, onRegistryUnavailable)
-  return (fragments: readonly string[], options: FormatOptions) =>
-    canonicalize(executor, fragments, options, getRegistry)
-}
-
 /**
- * Canonicalize SQL fragments through ClickHouse's own formatter, so a schema
- * fragment can be compared against what ClickHouse actually stores. The server
+ * Create a formatter for one drift check. Its expression and query batches
+ * share one function registry, loaded on the first nonempty batch. The server
  * rewrites expressions on the way in — spacing, operator precedence parens,
  * `INTERVAL n UNIT` → `toIntervalUnit(n)` — which no local string normalizer can
  * reproduce (#195). Function-call names are then resolved through the server's
@@ -159,22 +151,28 @@ export function createSqlFormatter(executor: ClickHouseExecutor, onRegistryUnava
  * aliases on write but the formatter does not (#729).
  *
  * `storedQueryPairs` additionally analyzes differing view queries through the
- * server storage rewrite path; unavailable analysis retains both formatted forms.
+ * server storage rewrite path. Unavailable analysis retains both formatted forms.
  *
  * `wrap` distinguishes a scalar expression (wrapped as `SELECT 0, <expr>`, prefix
  * stripped back off; after `0,` a leading `all` or `distinct` column is not read
  * as the SELECT modifier) from a full statement (formatted as-is). A scalar
  * that does not parse there (a bare `from` column) is retried as `SELECT <expr>`.
- * Formatting is
- * batched into a single query using `formatQuerySingleLineOrNull`, which yields
+ * Each batch uses `formatQuerySingleLineOrNull`, which yields
  * NULL for a fragment it can't parse rather than failing the whole batch — those
  * are simply left out of the map so the caller falls back to string comparison.
  * So is a result that is not valid UTF-8 (a literal such as '\xff'): the client
  * would decode its bytes to U+FFFD, and two different literals would match.
  *
- * Returns a map from the input fragment to its ClickHouse-canonical form. A
- * fragment missing from the map (unparseable, or an empty input) has no entry.
+ * Each call maps nonempty, successfully formatted fragments to their canonical SQL.
  */
+export function createSqlFormatter(executor: ClickHouseExecutor, onRegistryUnavailable?: (error: unknown) => void) {
+  let registry: Promise<FunctionRegistry> | undefined
+  const getRegistry = () => registry ??= loadFunctionRegistry(executor, onRegistryUnavailable)
+  return (fragments: readonly string[], options: FormatOptions) =>
+    canonicalize(executor, fragments, options, getRegistry)
+}
+
+/** Format a single batch. Use {@link createSqlFormatter} to share the registry across batches. */
 export function canonicalizeSqlFragments(
   executor: ClickHouseExecutor,
   fragments: readonly string[],
