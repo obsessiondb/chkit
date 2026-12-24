@@ -102,7 +102,11 @@ A changed query reports `query_mismatch` and a changed target `target_mismatch`,
 
 ### Keys and partition
 
-`ORDER BY`, `PRIMARY KEY`, the unique key and `PARTITION BY` are compared token by token with the clauses ClickHouse stores, ignoring whitespace, comments, one pair of parentheses around the whole clause, and how a name is quoted (`` `a\x41` `` and `aA` are the same column; a bare `NULL` is the literal, not a column named `null`). A quoted name keeps its commas and spaces: a key on a column named `a, b` is not the key on columns `a` and `b`, and a column named `a b` is not `ab`.
+`ORDER BY`, `PRIMARY KEY`, the unique key and `PARTITION BY` are compared token by token. Whitespace, comments and one pair of parentheses around the whole clause are ignored. Equivalent identifier spellings such as `` `a\x41` `` and `aA` match. Quoted names keep their commas and spaces, so `` `a, b` `` is one column and `` `a b` `` differs from `ab`. Bare `NULL` is a literal.
+
+In TypeScript, partition, sorting, primary and sampling keys distinguish a quoted column such as `` `true` `` from the constants `true`, `false`, `inf`, `infinity` and `nan`. Unique keys lack column membership metadata, so their comparison still ignores identifier quoting. If ClickHouse drops quotes and chkit cannot identify the column reliably, `drift` warns about the affected keys and continues other comparisons. `check` fails by default.
+
+ClickHouse 24.3, 25.3 and 26.3 can reinterpret a column as a constant when reloading a table. For example, after `DETACH` and `ATTACH`, `` cityHash64(id, `true`) `` can become `cityHash64(id, true)`, changing partition routing for new rows. With an unchanged schema file, `drift` can report a mismatch even when `generate` plans nothing. Check the original DDL and data distribution before adopting the live definition. Prefer a column name that cannot be read as a constant. ClickHouse 26.12 preserved the quotes in this case.
 
 ### Dictionary definitions
 

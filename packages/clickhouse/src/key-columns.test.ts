@@ -23,3 +23,13 @@ test('only an unambiguous occurrence can be repaired', () => {
   expect(read('partitionBy', 'cityHash64(true, true)')).toBe('cityHash64(true, true)')
   expect(ambiguousKeys).toEqual(['partitionBy'])
 })
+
+test('an unflagged subcolumn root can lose quotes, a tuple field cannot be the root', () => {
+  const { readKey, ambiguousKeys } = keyReader([{ name: 'true', is_in_primary_key: 1 }])
+  expect(readKey('orderBy', 't.true', 't. /* field */ true')).toBe('t.true')
+  expect(readKey('sampleBy', '`true`.a')).toBe('`true`.a')
+  expect(readKey('primaryKey', 'tupleElement(true, 1)', 'true.1')).toBe('tupleElement(`true`, 1)')
+  expect(ambiguousKeys).toEqual([])
+  readKey('partitionBy', "tupleElement(true, 'a')", 'true /* root */ .a')
+  expect(ambiguousKeys).toEqual(['partitionBy'])
+})
