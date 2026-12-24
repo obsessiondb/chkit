@@ -199,6 +199,7 @@ function splitLoadSettings(sql: string): [string, string] {
     }
     const settings = afterValue && word === 'settings'
     if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
+    if (word === ',' && clause === 'on') clause = 'from'
     // An implicit alias can also end the list before a key clause or set operator.
     // THEN settings END keeps the operand inside its CASE expression.
     const following = tokens[i + 2]?.text.toLowerCase() ?? ''
@@ -216,7 +217,8 @@ function splitLoadSettings(sql: string): [string, string] {
         clause = word === 'on' ? '' : 'from-first'
         continue
       }
-      if (word === 'from' && clause !== 'select') continue
+      // A comma cannot start a source, as in * EXCEPT from, expr.
+      if (word === 'from' && (clause !== 'select' || next === ',')) continue
       clause = word === 'join' ? 'from' : word
     }
     if (!settings) continue
