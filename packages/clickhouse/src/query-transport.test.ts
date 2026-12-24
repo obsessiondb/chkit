@@ -8,6 +8,30 @@ import {
 type TransportRequest = { sql: string; url: URL; headers: Headers }
 
 describe('query JSONEachRow transport', () => {
+  test('reads send FORMAT only in SQL and preserve the server error code without retries', async () => {
+    const error = 'Code: 60. DB::Exception: Table app.journal does not exist. (UNKNOWN_TABLE)'
+    await withTransport(() => new Response(error, { status: 404 }), async (executor, requests) => {
+      const sql = 'SELECT * FROM app.journal;'
+      const framed = { default_format: 'JSONStrings' } as const
+      for (const read of [
+        () => executor.query(sql),
+        () => executor.query(sql, framed),
+        () => executor.queryJson?.(sql, framed),
+        () => executor.queryControl?.(sql, 6000, { settings: framed }),
+        () => streamRows(executor, sql),
+      ]) {
+        await expect(read()).rejects.toMatchObject({ code: '60' })
+      }
+      expect(requests.map(({ sql }) => sql.trim().split('FORMAT ')[1])).toEqual([
+        'JSONEachRow', 'JSONStrings', 'JSON', 'JSONStrings', 'JSONEachRow',
+      ])
+      for (const { url } of requests) {
+        expect(url.searchParams.has('default_format')).toBe(false)
+        expect(url.searchParams.get('wait_end_of_query')).toBe('1')
+      }
+    })
+  })
+
   test.each([
     ['one row without a trailing newline', '{"id":1}', [{ id: 1 }]],
     ['one row with a trailing newline', '{"id":1}\n', [{ id: 1 }]],

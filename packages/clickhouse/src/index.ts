@@ -20,7 +20,7 @@ import {
 	parseJsonEachRow,
 	stripWrappingParens,
 } from '@chkit/core'
-import { type ClickHouseSettings, ClickHouseLogLevel, createClient } from '@clickhouse/client'
+import { type BaseQueryParams, type ClickHouseSettings, ClickHouseLogLevel, createClient, ResultSet } from '@clickhouse/client'
 import { getLogger } from '@logtape/logtape'
 import { parseJsonResult } from './exact-json.js'
 import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
@@ -882,10 +882,44 @@ function writeSettings(settings: ClickHouseSettings | undefined): ClickHouseSett
 	return withDurableInsertSettings({ ...PROGRESS_SETTINGS, ...settings })
 }
 
+// Client 1.26 sends default_format in the URL. With wait_end_of_query=1,
+// ClickHouse 24.3 can then return an empty error body, losing the server code.
+// Put FORMAT in the SQL and keep the driver's ResultSet decoding and close().
+type ReadFormat = 'JSON' | 'JSONStrings' | 'JSONEachRow'
+
+async function execRead(client: ClickHouseClient, sql: string, format: ReadFormat | 'TabSeparatedRaw', options: BaseQueryParams) {
+	const statement = sql.trim()
+	let end = statement.length
+	while (statement[end - 1] === ';') end--
+	const { default_format: _format, ...clickhouse_settings } = options.clickhouse_settings ?? {}
+	const result = await client.exec({ ...options, clickhouse_settings, query: `${statement.slice(0, end)} \nFORMAT ${format}` })
+	try {
+		assertStreamedQuerySucceeded({ response_headers: result.response_headers, query_id: result.query_id, sql })
+		return result
+	} catch (error) {
+		result.stream.destroy()
+		throw error
+	}
+}
+
+async function readResult<F extends ReadFormat>(
+	client: ClickHouseClient,
+	request: BaseQueryParams & { query: string; format: F },
+) {
+	const { query, format, ...options } = request
+	if (typeof client.exec !== 'function') {
+		const result = await client.query(request)
+		assertStreamedQuerySucceeded({ response_headers: result.response_headers, query_id: result.query_id, sql: query })
+		return result
+	}
+	const result = await execRead(client, query, format, options)
+	return ResultSet.instance({ ...result, format, log_error: () => {} })
+}
+
 // A readonly = 1 user cannot change any setting: ClickHouse rejects a query
 // that carries one with READONLY (164). readonly = 2 allows them.
 async function canChangeSettings(client: ClickHouseClient): Promise<boolean> {
-	const result = await client.query({
+	const result = await readResult(client, {
 		query: "SELECT getSetting('readonly') AS readonly",
 		format: 'JSONEachRow',
 	})
@@ -993,24 +1027,12 @@ export function createExecutorWithClient(
 		})
 		return settingsChangeable
 	}
-	async function readSettings(
-		settings?: ClickHouseSettings,
-	): Promise<ClickHouseSettings | undefined> {
-		return (await settingsChangeableOnce()) ? { ...PROGRESS_SETTINGS, ...settings } : settings
-	}
-
-	async function execRead(sql: string, format: 'JSONEachRow' | 'TabSeparatedRaw', settings?: ClickHouseSettings) {
-		const clickhouseSettings = await readSettings(settings)
-		const statement = sql.trim()
-		let end = statement.length
-		while (statement[end - 1] === ';') end--
-		const result = await client.exec({
-			query: `${statement.slice(0, end)} \nFORMAT ${format}`,
+	async function readOptions(settings?: ClickHouseSettings): Promise<BaseQueryParams> {
+		const clickhouseSettings = (await settingsChangeableOnce()) ? { ...PROGRESS_SETTINGS, ...settings } : settings
+		return {
 			http_headers: { 'X-DDL': '1' },
 			...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
-		})
-		assertStreamedQuerySucceeded({ response_headers: result.response_headers, query_id: result.query_id, sql })
-		return result
+		}
 	}
 
 	async function command(sql: string, settings?: ClickHouseSettings, check?: () => void, beforeAttempt?: () => Promise<string>): Promise<void> {
@@ -1108,14 +1130,13 @@ export function createExecutorWithClient(
 						assertStreamedQuerySucceeded({ response_headers: written.response_headers, query_id: written.query_id, sql })
 						return []
 					}
-					const response = await activeClient.query({
+					const response = await readResult(activeClient, {
 						query: sql, format: 'JSONStrings', abort_signal: controller.signal,
 						...(options?.queryId ? { query_id: options.queryId } : {}),
 						clickhouse_settings: settings,
 					})
 					result = response
 					if (expired) { response.close(); throw new Error('Cancellation deadline expired') }
-					assertStreamedQuerySucceeded({ response_headers: response.response_headers, query_id: response.query_id, sql })
 					const { data: rows } = await response.json<T>()
 					consumed = true
 					return rows
@@ -1124,24 +1145,11 @@ export function createExecutorWithClient(
 		},
 		async query<T>(sql: string, settings?: ClickHouseSettings): Promise<T[]> {
 			try {
-				const { default_format, ...querySettings } = settings ?? {}
-				const framed = default_format === 'JSONStrings'
-				const clickhouseSettings = await readSettings(framed ? querySettings : settings)
-				const result = await client.query({
+				const framed = settings?.default_format === 'JSONStrings'
+				const result = await readResult(client, {
 					query: sql,
 					format: framed ? 'JSONStrings' : 'JSONEachRow',
-					http_headers: { 'X-DDL': '1' },
-					...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
-				})
-				// Check headers before decoding the body. With
-				// send_progress_in_http_headers=1, ClickHouse can return HTTP 200
-				// then append a plain-text exception block after partial JSON
-				// rows — JSON parsing would throw before we ever read the
-				// exception-code header.
-				assertStreamedQuerySucceeded({
-					response_headers: result.response_headers,
-					query_id: result.query_id,
-					sql,
+					...(await readOptions(settings)),
 				})
 				// The client's JSONEachRow decoder drops the final row when the
 				// response ends without a newline. Decode every nonempty line,
@@ -1161,7 +1169,7 @@ export function createExecutorWithClient(
 		async explainSyntax(query: string): Promise<string> {
 			const sql = `EXPLAIN SYNTAX oneline=1 ${query}`
 			try {
-				const result = await execRead(sql, 'TabSeparatedRaw')
+				const result = await execRead(client, sql, 'TabSeparatedRaw', await readOptions())
 				const text = decodeSQL(await buffer(result.stream), 'EXPLAIN SYNTAX')
 				logProfiling(profiler, sql, result.query_id, parseSummaryFromHeaders(result.response_headers))
 				return text.trim()
@@ -1173,7 +1181,7 @@ export function createExecutorWithClient(
 			try {
 				// exec, not query: the client's JSONEachRow stream() drops a final
 				// row without a trailing newline, the case query() handles too.
-				const result = await execRead(sql, 'JSONEachRow', settings)
+				const result = await execRead(client, sql, 'JSONEachRow', await readOptions(settings))
 				const decoder = new TextDecoder()
 				let pending = ''
 				for await (const chunk of result.stream) {
@@ -1200,18 +1208,7 @@ export function createExecutorWithClient(
 			settings?: ClickHouseSettings,
 		): Promise<ClickHouseJsonQueryResult<T>> {
 			try {
-				const clickhouseSettings = await readSettings(settings)
-				const result = await client.query({
-					query: sql,
-					format: 'JSON',
-					http_headers: { 'X-DDL': '1' },
-					...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
-				})
-				assertStreamedQuerySucceeded({
-					response_headers: result.response_headers,
-					query_id: result.query_id,
-					sql,
-				})
+				const result = await readResult(client, { query: sql, format: 'JSON', ...(await readOptions(settings)) })
 				const payload = parseJsonResult<T>(await result.text())
 				logProfiling(
 					profiler,
@@ -1352,7 +1349,7 @@ export function createExecutorWithClient(
 			const skipUnavailable = options?.everyReplica ? 0 : 1
 			try {
 				const processesFrom = from('processes')
-				const running = await client.query({
+				const running = await readResult(client, {
 					query: `SELECT read_rows, read_bytes, written_rows, written_bytes, elapsed FROM ${processesFrom} WHERE user = currentUser() AND query_id = {qid:String} SETTINGS skip_unavailable_shards = ${skipUnavailable}`,
 					query_params: { qid: queryId },
 					format: 'JSONStrings',
@@ -1393,7 +1390,7 @@ export function createExecutorWithClient(
 				// With ExceptionBeforeStart, every entry of the id is read: a
 				// rejected duplicate delivery logs one early, which must not hide
 				// the QueryFinish of the attempt that ran (#767).
-				const log = await client.query({
+				const log = await readResult(client, {
 					query: `SELECT type, written_rows, written_bytes, query_duration_ms, exception, exception_code, toString(serverUUID()) AS server, toString(event_time_microseconds) AS event_at
 FROM ${queryLogFrom}
 WHERE user = currentUser()
