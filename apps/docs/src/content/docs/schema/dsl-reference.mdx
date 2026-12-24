@@ -23,7 +23,7 @@ Schema files export definitions using functions from `@chkit/core` (TypeScript) 
 </Tabs>
 
 :::note[Python calling conventions]
-The Python DSL accepts both the TypeScript camelCase names and snake_case equivalents everywhere — `primary_key` or `primaryKey`, `renamed_from` or `renamedFrom`, `maxRows` or `max_rows` — so examples port with their keys unchanged. Because `as` is a Python keyword, `view()` and `materialized_view()` take the SELECT body as `as_`. Columns, indexes, projections, and attributes accept plain dicts (validated on entry) or model instances (`ColumnDefinition`, `SkipIndexSet`, ...). Field tables on this page use the camelCase names.
+The Python DSL accepts both the TypeScript camelCase names and snake_case equivalents for shared fields — `primary_key` or `primaryKey`, `renamed_from` or `renamedFrom`, `maxRows` or `max_rows` — so examples port with their keys unchanged. Because `as` is a Python keyword, `view()` and `materialized_view()` take the SELECT body as `as_`. Columns, indexes, projections, and attributes accept plain dicts (validated on entry) or model instances (`ColumnDefinition`, `SkipIndexSet`, ...). Field tables on this page use the camelCase names.
 :::
 
 ## `schema()`
@@ -178,6 +178,7 @@ and column defaults. Its setting strings are escaped SQL literals.
 | Field | Type | Description |
 |-------|------|-------------|
 | `primaryKey` | `string[]` | Primary key columns or expressions, e.g. `['toDate(ts)', 'id']`; defaults to `orderBy` when omitted |
+| `sampleBy` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) | [MergeTree sampling key](#sampling-in-typescript) (TypeScript only) |
 | `partitionBy` | `string` | Partition expression, e.g. `'toYYYYMM(created_at)'` |
 | `uniqueKey` | `string[]` | Unique key columns |
 | `ttl` | `string` | TTL expression, e.g. `'created_at + INTERVAL 90 DAY'` |
@@ -208,6 +209,32 @@ Write expressions in ClickHouse's **canonical form**, because ClickHouse rewrite
 
 Plain function chains like `toStartOfHour(ts)`, `toDate(ts)`, and arithmetic (`a + 1`, `h % 8`) round-trip unchanged.
 :::
+
+### Sampling in TypeScript
+
+Projects sharing snapshots with chkit-py must omit `sampleBy`. The Python CLI rejects snapshots containing this TypeScript-only field, including snapshots generated after a pull.
+
+Set `sampleBy` to one unsigned integer expression in the primary key. If the table omits `primaryKey`, the expression must appear in `orderBy`. chkit checks membership and direct column types (UInt8 through UInt64). ClickHouse checks the result type of SQL expressions.
+
+For existing tables, chkit respects `compatibility_allow_sampling_expression_not_in_primary_key = 1` for membership and `check_sample_column_is_correct = 0` for type checks. Use the same expression spelling in both keys when possible. Offline validation compares SQL tokens and recognizes simple arithmetic such as `id % 8` and `modulo(id, 8)` but cannot prove arbitrary expressions equivalent.
+
+```ts
+import { sql, table } from '@chkit/core'
+
+const key = sql`cityHash64(${sql.id('id')})`
+export const events = table({
+  database: 'analytics',
+  name: 'events',
+  engine: 'MergeTree',
+  columns: [{ name: 'id', type: 'UInt64' }],
+  orderBy: [key.sql, 'id'],
+  sampleBy: key,
+})
+```
+
+`SELECT count() FROM analytics.events SAMPLE 0.5` selects roughly half the rows when the key spans its unsigned range evenly. A sequential ID can put every row in the same half. Use `sampleBy: 'id'` for an already evenly distributed ID.
+
+Adding or changing `sampleBy` generates `MODIFY SAMPLE BY`. Removing a tracked key generates `REMOVE SAMPLE BY`. Neither operation changes the primary key. Changing `primaryKey` or `orderBy` separately can recreate the table.
 
 ### Distributed tables
 
@@ -1129,7 +1156,7 @@ Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with
 
 ### Interpolating schema SQL in TypeScript
 
-Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `as` in `view()` or `materializedView()`. Both also accept plain SQL strings and return definitions with a string `as`.
+Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` in `table()` or to `as` in `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
 
 ```ts
 import { sql, view } from '@chkit/core'
@@ -1353,6 +1380,7 @@ chkit validates schema definitions and throws a `ChxValidationError` if any issu
 - **Default looks like an expression** (`column_default_looks_like_expression`) -- the plain string default of a `DEFAULT` or `EPHEMERAL` column starts with a function call, such as `'now64(3)'`, and the column type cannot hold a string; use `{ expression: 'now64(3)' }` (see [`default`](#default-string--number--boolean--sqlexpression-optional))
 - **Plain string expression** (`column_expression_requires_fn`) -- a `MATERIALIZED` or `ALIAS` column has a plain string `default`, which renders as a quoted literal instead of SQL; use `{ expression: 'toDate(ts)' }`, or `{ expression: "'text'" }` for a constant string (see [`defaultKind`](#defaultkind-optional))
 - **Invalid default** (`column_default_invalid`) -- `default` is an object other than `{ expression: string }`, an expression that keeps the legacy prefix, such as `{ expression: 'fn:now()' }`, or an expression with an unterminated string, quoted identifier, or block comment, such as `{ expression: 'now() /* set on insert' }`, or with a `#` that starts no comment, such as `{ expression: 'now() #' }`
+- **Invalid sampling key** (`invalid_sampling_key`) -- an empty [sampling expression](#sampling-in-typescript), unsupported engine, missing primary key entry, missing column or invalid direct column type (TypeScript)
 - **Key on an engine without sort order** (`engine_unsupported_clause`) -- `partitionBy`, `primaryKey`, or `orderBy` is set on an engine that rejects them, such as `Distributed`, `Memory`, or `Null` (see [Distributed tables](#distributed-tables))
 - **Unstored column in a key** (`column_kind_not_stored`) -- an `ALIAS` or `EPHEMERAL` column is named directly in `orderBy`, `primaryKey`, `partitionBy` or an engine argument, or an `EPHEMERAL` column is a skip index expression
 - **EPHEMERAL column in a projection** (`column_ephemeral_in_projection`) -- a projection reads an `EPHEMERAL` column
@@ -1375,7 +1403,7 @@ When a property changes, chkit determines whether the table can be altered in pl
 
 **Structural** (drop + recreate): `engine`, `primaryKey`, `orderBy`, `partitionBy`, `uniqueKey`, and the settings ClickHouse refuses to change on an existing table: `index_granularity`, `index_granularity_bytes`, `enable_mixed_granularity_parts`, `table_disk`, the `add_minmax_index_for_*` settings, and on ObsessionDB also `allow_tuple_element_aggregation` and `share_nested_offsets`
 
-**Alterable** (ALTER in place): columns, indexes, projections, constraints, other settings, TTL, comment
+**Alterable** (ALTER in place): columns, indexes, projections, constraints, other settings, TTL, `sampleBy` (TypeScript), comment
 
 A MergeTree table that does not declare `index_granularity` is treated as having the server's default, the value ClickHouse stores for it: 8192, or [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) when the server uses another. `CREATE TABLE` writes `SETTINGS index_granularity = 8192`, and a schema with or without it plans nothing. Setting values compare by value: `8192` and `"8192"`, `2.0` and `2.`, `1e6` and `1000000` are the same, and `true` and `false` equal `1` and `0`. Numbers compare exactly, so two large integers that differ only past the 15th digit are different values.
 

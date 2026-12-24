@@ -1,6 +1,7 @@
 import { constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
+import { samplingKeyProblem } from './sampling-key.js'
 import { definitionKey } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
@@ -434,6 +435,10 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
     }
   }
 
+  const problem = samplingKeyProblem(def, columnSet)
+  if (problem) {
+    pushValidationIssue(issues, def, 'invalid_sampling_key', `Table ${def.database}.${def.name} sampleBy ${problem}`)
+  }
   validateUnstoredColumnReferences(def, columnSet, issues)
 }
 

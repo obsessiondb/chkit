@@ -127,7 +127,7 @@ Translated param types: `String`, `Int8`–`Int64`, `UInt8`–`UInt64`, `Float32
 
 ### Not translated
 
-- `ENGINE_SAMPLING_KEY`: the chkit table DSL has no `SAMPLE BY`. Pipes that read such a datasource are not translated either.
+- `ENGINE_SAMPLING_KEY`: the importer skips this datasource. Declare [`sampleBy`](/schema/dsl-reference/#sampling-in-typescript) manually. Pipes that read such a datasource are not translated either.
 - Templated SQL in materialized and copy pipes, reads of Tinybird service datasources (`tinybird.*`) and of other workspaces.
 - Ingestion (Events API, Kafka consumers, connectors, JSONPaths at runtime), tokens, sinks and connection files. Kafka and connector datasources still translate as tables.
 - Datafiles `tb build` does not read: deeper than the scan depth (`maxDepth`, 3 by default), under a top-level entry whose name starts with `vendor` (other workspaces' datasources), or hidden. Each is listed as skipped with the reason.

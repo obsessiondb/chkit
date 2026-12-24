@@ -38,6 +38,7 @@ import {
   findMatchingParen,
   isTrivia,
   keyClauseFingerprint,
+  samplingFingerprint,
   stringLiteralValue,
   type ColumnDefinition,
   type DictionaryDefinition,
@@ -87,6 +88,7 @@ type TableDriftReasonCode =
   | 'engine_mismatch'
   | 'primary_key_mismatch'
   | 'order_by_mismatch'
+  | 'sample_by_mismatch'
   | 'partition_by_mismatch'
   | 'unique_key_mismatch'
   | 'projection_mismatch'
@@ -147,6 +149,7 @@ interface ActualTableShape {
   primaryKey?: string
   orderBy?: string
   uniqueKey?: string
+  sampleBy?: string
   partitionBy?: string
   projections: ProjectionDefinition[]
   constraints?: TableConstraintDefinition[]
@@ -165,6 +168,7 @@ export interface TableDriftDetail {
   primaryKeyMismatch: boolean
   orderByMismatch: boolean
   uniqueKeyMismatch: boolean
+  sampleByMismatch: boolean
   partitionByMismatch: boolean
   projectionDiffs: string[]
   constraintDiffs: string[]
@@ -470,7 +474,11 @@ function normalizeProjectionShape(
 // (#558). One pair of parentheses around the whole clause is dropped. A
 // canonicalizer sees each element while its names are still quoted, since
 // unquoted, `user--id` would read as `user` followed by a comment.
-function normalizeClause(value: string | undefined, canonicalizer?: SqlCanonicalizer): string {
+function normalizeClause(
+  value: string | undefined,
+  canonicalizer?: SqlCanonicalizer,
+  fingerprint = keyClauseFingerprint
+): string {
   if (!value) return ''
   const sql = normalizeSQLFragment(value, { escapeQuotedWhitespace: true })
   const canonical = canonicalizer
@@ -478,7 +486,7 @@ function normalizeClause(value: string | undefined, canonicalizer?: SqlCanonical
         .map((element) => canonicalizeExpression(element, canonicalizer))
         .join(', ')
     : sql
-  const tokens = keyClauseFingerprint(canonical)
+  const tokens = fingerprint(canonical)
   // Tokens are joined by single spaces, and only a `)` token ends in ` )`.
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
 }
@@ -509,6 +517,7 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
     ],
     orderBy: [renderKeyClauseColumns(expected.orderBy, columnNames), actual.orderBy],
     uniqueKey: [renderKeyClauseColumns(expected.uniqueKey ?? [], columnNames), actual.uniqueKey],
+    sampleBy: [expected.sampleBy && renderKeyClauseColumns([expected.sampleBy], columnNames), actual.sampleBy],
     partitionBy: [expected.partitionBy, actual.partitionBy],
   } satisfies Record<string, [string | undefined, string | undefined]>
 }
@@ -714,6 +723,8 @@ export function compareTableShape(
   const expectedUniqueKey = normalizeClause(clauses.uniqueKey[0], canonicalizer)
   const actualUniqueKey = normalizeClause(clauses.uniqueKey[1], canonicalizer)
   const uniqueKeyMismatch = expectedUniqueKey !== actualUniqueKey
+  const sampleByMismatch = normalizeClause(clauses.sampleBy[0], canonicalizer, samplingFingerprint) !==
+    normalizeClause(clauses.sampleBy[1], canonicalizer, samplingFingerprint)
   const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer)
   const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
   const partitionByMismatch = expectedPartitionBy !== actualPartitionBy
@@ -748,6 +759,7 @@ export function compareTableShape(
   if (primaryKeyMismatch) reasonCodes.push('primary_key_mismatch')
   if (orderByMismatch) reasonCodes.push('order_by_mismatch')
   if (uniqueKeyMismatch) reasonCodes.push('unique_key_mismatch')
+  if (sampleByMismatch) reasonCodes.push('sample_by_mismatch')
   if (partitionByMismatch) reasonCodes.push('partition_by_mismatch')
   if (projectionDiffs.length > 0) reasonCodes.push('projection_mismatch')
   if (constraintDiffs.length > 0) reasonCodes.push('constraint_mismatch')
@@ -767,6 +779,7 @@ export function compareTableShape(
     primaryKeyMismatch,
     orderByMismatch,
     uniqueKeyMismatch,
+    sampleByMismatch,
     partitionByMismatch,
     projectionDiffs,
     constraintDiffs,

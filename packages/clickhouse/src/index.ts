@@ -5,6 +5,7 @@ import {
 	type ChxConfig,
 	compareCodePoints,
 	type ColumnDefinition,
+	isMergeTreeEngine,
 	isSyntheticEphemeralDefault,
 	normalizeSQLFragment,
 	type ProjectionDefinition,
@@ -291,6 +292,7 @@ export interface SystemTableRow {
 	engine: string
 	create_table_query?: string
 	primary_key?: string
+	sampling_key?: string
 	comment?: string
 }
 
@@ -320,6 +322,7 @@ export interface IntrospectedTable {
 	name: string
 	engine?: string
 	primaryKey?: string
+	sampleBy?: string
 	orderBy?: string
 	uniqueKey?: string
 	partitionBy?: string
@@ -547,6 +550,7 @@ export function buildIntrospectedTables(
 				database: row.database,
 				name: row.name,
 					engine: parseEngineFromCreateTableQuery(row.create_table_query) ?? row.engine,
+				sampleBy: isMergeTreeEngine(row.engine) ? row.sampling_key || undefined : undefined,
 				primaryKey: parsePrimaryKeyFromCreateTableQuery(row.create_table_query) ?? (row.primary_key || undefined),
 				orderBy: parseOrderByFromCreateTableQuery(row.create_table_query),
 				uniqueKey: parseUniqueKeyFromCreateTableQuery(row.create_table_query),
@@ -1435,7 +1439,7 @@ WHERE is_temporary = 0
 				.map((dbName) => `'${dbName.replace(/'/g, "''")}'`)
 				.join(', ')
 			const tables = await this.query<SystemTableRow>(
-				`SELECT database, name, engine, create_table_query, primary_key, comment
+				`SELECT database, name, engine, create_table_query, primary_key, sampling_key, comment
 FROM system.tables
 WHERE is_temporary = 0
   AND database IN (${quotedDatabases})`,

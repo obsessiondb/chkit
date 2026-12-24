@@ -1,4 +1,4 @@
-import { materializedView, p, query, sql, type SQLFragment, view } from '../src/index.js'
+import { materializedView, p, query, sql, type SQLFragment, table, view } from '../src/index.js'
 
 const ref = { database: 'app', name: 'events' }
 export const filter: SQLFragment = sql`${sql.id('city')} = ${"Xi'an"}`
@@ -19,3 +19,12 @@ sql`${p.string('city')}`
 sql`${query`SELECT 1`}`
 // @ts-expect-error query still accepts only its own interpolation types
 query`SELECT ${filter}`
+
+const key = sql`cityHash64(${sql.id('id')})`
+const events = { ...ref, engine: 'MergeTree', columns: [{ name: 'id', type: 'UInt64' }], orderBy: [key.sql] }
+export const sample: string | undefined = table({ ...events, sampleBy: key }).sampleBy
+table({ ...events, sampleBy: key.sql })
+// @ts-expect-error a runnable query is not a sampling expression
+table({ ...events, sampleBy: query`SELECT 1` })
+// @ts-expect-error only sql fragments carry the brand
+table({ ...events, sampleBy: { sql: 'id' } })

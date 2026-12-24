@@ -17,6 +17,7 @@ import { canonicalizeColumnDefault } from './column-default.js'
 import { canonicalizeProjection } from './projection.js'
 import { withDefaultIndexGranularity, withoutAutoMinmaxIndexes } from './table-settings.js'
 import { canonicalizeTextIndex } from './text-index.js'
+import { normalizeSamplingExpression } from './sampling-key.js'
 import { normalizeEngine, normalizeSQLFragment } from './sql-normalizer.js'
 import { canonicalizeVectorIndex } from './vector-index.js'
 import { compareCodePoints } from './order.js'
@@ -122,6 +123,7 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     primaryKey: primaryKey.length > 0 ? primaryKey : orderBy,
     orderBy,
     uniqueKey: def.uniqueKey ? normalizeKeyColumns(def.uniqueKey, columnNames) : undefined,
+    sampleBy: def.sampleBy === undefined ? undefined : normalizeSamplingExpression(def.sampleBy, columnNames),
     partitionBy: normalizeOptionalClause(def.partitionBy),
     ttl: normalizeOptionalClause(def.ttl),
     settings,

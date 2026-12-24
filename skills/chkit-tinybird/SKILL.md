@@ -141,7 +141,7 @@ Handle each group with the user. Write replacements in your own files (`tinybird
 | Endpoint with `Array()`, `column()` or `Boolean()` | Write the query by hand: `column(x)` maps to `p.identifier`, arrays to an `Array(T)` param, starting from the plugin's output for the rest of the SQL as above. |
 | A param with different defaults at different sites | Tinybird applies each site's default. Ask which default the callers rely on (search their calls for the param); give the chkit query that default, after telling the user which callers that changes. |
 | Copy pipe with `@on-demand` or a cron ClickHouse cannot match | The report's `copyFallbacks` hold the exact SELECT and target. Run `INSERT INTO <target> <select>` from a scheduler the user picks (cron, CI, an orchestrator), or, only if the user accepts the different timing, a refreshable materialized view on a nearby `REFRESH EVERY` schedule. |
-| `ENGINE_SAMPLING_KEY` | The chkit table DSL has no `SAMPLE BY`. Ask whether sampling is used; if not, drop it and import a copy without it. Otherwise keep the table out of chkit and manage it with raw SQL. |
+| `ENGINE_SAMPLING_KEY` | The importer skips this datasource. Define the table manually with `sampleBy` and keep the sampling expression in its primary key. |
 | `INCLUDE` or `$VAR` / `${VAR}` substitution | Tinybird resolves these at build time. Make a copy of the project with includes inlined and variables replaced by the values the user gives, and import the copy. |
 | Reads `tinybird.*` service datasources or other workspaces | No equivalent in plain ClickHouse. Rewrite against `system.*` tables or the other workspace's imported tables, or drop it. |
 

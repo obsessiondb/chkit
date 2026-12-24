@@ -31,6 +31,8 @@ import {
   renderAlterModifyComment,
   renderAlterModifyRefresh,
   renderAlterModifySetting,
+  renderAlterModifySampleBy,
+  renderKeyClauseColumns,
   renderAlterModifyTTL,
   renderAlterRemoveCodec,
   renderAlterRemoveColumnComment,
@@ -44,6 +46,7 @@ import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { orderColumnStatements } from './column-order.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
 import { constraintKind } from './constraint.js'
+import { samplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
@@ -634,6 +637,17 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     })
   }
 
+  const samplingKey = (def: TableDefinition) => def.sampleBy &&
+    samplingFingerprint(renderKeyClauseColumns([def.sampleBy], new Set(def.columns.map(column => column.name))))
+  if (samplingKey(oldDef) !== samplingKey(newDef)) {
+    ops.push({
+      type: 'alter_table_modify_sample_by',
+      key: `table:${newDef.database}.${newDef.name}:sample_by`,
+      risk: 'caution',
+      sql: renderAlterModifySampleBy(newDef),
+    })
+  }
+
   if ((oldDef.ttl ?? '') !== (newDef.ttl ?? '')) {
     ops.push( {
       type: 'alter_table_modify_ttl',
@@ -782,7 +796,12 @@ function compareOperations(a: MigrationOperation, b: MigrationOperation): number
   return operationRank(a) - operationRank(b) || alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
 }
 
-function alterRank(op: MigrationOperation): number {
+export function alterRank(op: MigrationOperation): number {
+  if (op.key.endsWith(':setting:compatibility_allow_sampling_expression_not_in_primary_key') ||
+      op.key.endsWith(':setting:check_sample_column_is_correct')) {
+    if (op.type === 'alter_table_modify_setting') return 0
+    if (op.type === 'alter_table_reset_setting') return 2
+  }
   return DEPENDENT_DROPS.has(op.type) ? 0 : 1
 }
 
