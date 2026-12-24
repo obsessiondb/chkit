@@ -203,19 +203,24 @@ test('EXPLAIN placeholders cannot hide changes inside scalar subqueries', async 
   }
 }, 60_000)
 
-test('EXPLAIN preserves a quoted scalar alias shared across EXCEPT', async () => {
+test('EXPLAIN preserves shared scalar aliases across EXCEPT and INTERSECT', async () => {
   const db = createLiveExecutor(getLiveEnv())
   try {
-    const pairs = ['max', 'min'].map((fn) => {
+    const pairs = ['max', 'min'].flatMap((fn) => {
       const prefix = `WITH (SELECT ${fn}(number) FROM numbers(4)) AS \`dotted.m\` `
-      const first = `${prefix}SELECT number FROM numbers(4) WHERE number < \`dotted.m\` EXCEPT ALL `
+      const first = `${prefix}SELECT * FROM numbers(4) WHERE number < \`dotted.m\` AND number IN (SELECT number FROM numbers(2)) EXCEPT ALL `
       const second = 'SELECT number FROM numbers(4) WHERE number = `dotted.m`'
-      return [first + second, first + prefix + second] as const
+      const projection = 'SELECT `dotted.m` AS x'
+      const intersect = `${prefix}${projection} INTERSECT ALL `
+      return [
+        [first + second, first + prefix + second] as const,
+        [intersect + projection, intersect + prefix + projection] as const,
+      ]
     })
     const result = await canonicalizeSqlFragments(db, pairs.flat(), { wrap: false, storedQueryPairs: pairs })
-    expect(result.size).toBe(4)
+    expect(result.size).toBe(8)
     for (const [expected, actual] of pairs) expect(result.get(expected)).toBe(result.get(actual))
-    expect(new Set(result.values()).size).toBe(2)
+    expect(new Set(result.values()).size).toBe(4)
   } finally {
     await db.close()
   }

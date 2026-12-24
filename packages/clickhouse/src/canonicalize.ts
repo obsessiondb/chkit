@@ -340,14 +340,14 @@ function stripGeneratedAliases(query: string, explained: string): string {
 }
 
 // Older servers replace scalar subqueries with typed placeholders. Restore only
-// direct SELECT groups with a unique alias, and account for every authored body.
+// unambiguous SELECT bodies and direct projections of their names (m AS x).
 function restoreScalars(query: string, explained: string): string | undefined {
   const output = tokenizeSQL(explained).filter((token) => !isTrivia(token))
   if (!output.some((token, i) => token.text === '__scalarSubqueryResult' && output[i + 1]?.text === '(')) return explained
   const input = tokenizeSQL(query).filter((token) => !isTrivia(token))
-  const bodies = new Map<string, string>()
-  const declarations = new Map<string, number>()
-  const used = new Set<string>()
+  const bindings = new Map<string, { sql: string; reference?: string } | undefined>()
+  const pending = new Set<string>()
+  let scalar: { end: number; sql: string } | undefined
   let result = ''
   let start = 0
   for (const tokens of [input, output]) {
@@ -355,9 +355,16 @@ function restoreScalars(query: string, explained: string): string | undefined {
     for (const [i, token] of tokens.entries()) {
       if (token.text === '(') stack.push(i)
       if (tokens === input && token.text === 'AS') {
-        const name = tokens[i + 1]?.text === '(' ? tokens[i - 1] : tokens[i + 1]
+        const previous = tokens[i - 1]
+        const name = tokens[i + 1]?.text === '(' ? previous : tokens[i + 1]
         const alias = name && identifierName(name)
-        if (alias) declarations.set(alias, (declarations.get(alias) ?? 0) + 1)
+        if (!alias || !previous) continue
+        const reference = tokens[i - 2]?.text === 'SELECT' ? identifierName(previous) : undefined
+        const binding = scalar?.end === i - 1 ? scalar : reference ? { sql: previous.text, reference } : undefined
+        // ClickHouse may copy a declaration to several branches. A different
+        // definition or an unrelated use of the same alias rules out substitution.
+        if (bindings.has(alias) && bindings.get(alias)?.sql !== binding?.sql) bindings.set(alias, undefined)
+        else bindings.set(alias, binding)
       }
       if (token.text !== ')') continue
       const index = stack.pop()
@@ -368,21 +375,24 @@ function restoreScalars(query: string, explained: string): string | undefined {
       if (tokens === input) {
         const first = tokens[index + 1]?.text
         if (first !== 'SELECT' && first !== 'WITH') continue
-        if (before && ['AS', 'FROM', 'JOIN'].includes(before.text)) continue
+        if (before && ['AS', 'FROM', 'JOIN', 'IN'].includes(before.text)) continue
         const open = tokens[index]
         if (!open || !alias || !before || !['WITH', 'SELECT', ','].includes(before.text)) return undefined
-        bodies.set(alias, query.slice(open.start, token.end))
+        scalar = { end: i, sql: query.slice(open.start, token.end) }
+        pending.add(alias)
       } else if (before?.text === '__scalarSubqueryResult') {
-        if (!alias || declarations.get(alias) !== 1 || /^_subquery\d+$/.test(alias)) return undefined
-        const body = bodies.get(alias)
-        if (!body || before.start < start) return undefined
-        result += explained.slice(start, before.start) + body
+        if (!alias || /^_subquery\d+$/.test(alias)) return undefined
+        const binding = bindings.get(alias)
+        if (!binding || before.start < start) return undefined
+        const source = binding.reference ? bindings.get(binding.reference) : binding
+        if (!source || source.reference) return undefined
+        result += explained.slice(start, before.start) + binding.sql
         start = token.end
-        used.add(alias)
+        pending.delete(alias)
       }
     }
   }
-  return used.size === bodies.size ? result + explained.slice(start) : undefined
+  return pending.size === 0 ? result + explained.slice(start) : undefined
 }
 
 // A scalar placeholder loses its body. Mirror only the WITH copies the server

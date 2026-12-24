@@ -320,6 +320,19 @@ test('scalar restoration keeps the body bound to its alias across server rewrite
   }
 })
 
+test('direct scalar projections accept repeated identical bindings and reject conflicting ones', async () => {
+  const branch = 'WITH (SELECT max(id) FROM t) AS m SELECT m AS x'
+  const placeholder = 'WITH __scalarSubqueryResult(0) AS m SELECT __scalarSubqueryResult(0) AS x'
+  const explained = `${placeholder} INTERSECT ALL ${placeholder}`
+  const expected = `${branch} INTERSECT ALL ${branch}`
+  expect(await analyze(`${branch} INTERSECT SELECT m AS x`, explained)).toBe(expected)
+  expect(await analyze(`${branch} INTERSECT ${branch}`, explained)).toBe(expected)
+  for (const second of [branch.replace('max', 'min'), 'SELECT n AS x', 'SELECT plus(m, 1) AS x']) {
+    const input = `${branch} INTERSECT ${second}`
+    expect(await analyze(input, explained)).toBe(input)
+  }
+})
+
 test('ambiguous or missing scalar bodies keep the full formatted input', async () => {
   const explained = 'WITH __scalarSubqueryResult(0) AS m SELECT m'
   const scalar = 'WITH (SELECT max(id) FROM t) AS m'
