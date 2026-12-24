@@ -5,6 +5,10 @@ export function createSnapshot(definitions: SchemaDefinition[], options: Canonic
   return {
     version: 1,
     generatedAt: new Date().toISOString(),
-    definitions: canonicalizeDefinitions(definitions, options),
+    definitions: canonicalizeDefinitions(definitions, options).map((def) => {
+      if (def.kind === 'database') return def
+      const { createMode: _mode, ...definition } = def
+      return definition
+    }),
   }
 }

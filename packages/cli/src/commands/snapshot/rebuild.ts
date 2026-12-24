@@ -7,6 +7,7 @@ import {
   canonicalizeDefinitions,
   ChxValidationError,
   configuredIndexGranularity,
+  createSnapshot,
   validateDefinitions,
   type ParsedFlags,
   type ResolvedChxConfig,
@@ -83,7 +84,8 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
     throw new Error(`${new ChxValidationError(issues).message}\n${details}`)
   }
 
-  const previous = await describePreviousSnapshot(snapshotFile, definitions, indexGranularity)
+  const next = createSnapshot(definitions, { indexGranularity }).definitions
+  const previous = await describePreviousSnapshot(snapshotFile, next, indexGranularity)
   const upToDate =
     previous.status === 'parsed' &&
     previous.added.length + previous.removed.length + previous.changed.length === 0

@@ -45,6 +45,31 @@ Groups definitions into a single array for export.
   </TabItem>
 </Tabs>
 
+## Creation modes
+
+In TypeScript, set `createMode` on each `table()`, `view()`, `materializedView()` or `dictionary()`. The default, `'ifNotExists'`, adds `IF NOT EXISTS`. Use `'strict'` to let ClickHouse reject an existing name. Changing the mode alone generates no SQL. Dictionary updates keep their existing replacement behavior.
+
+A plain create in the default mode skips an existing object. For a generated [initial load](#initial-load-from-a-select), the CLI and generated runner check that the destination is absent immediately before executing the statement, even on the first attempt with `'ifNotExists'`. An existing table could contain a partial load.
+
+A strict create fails when replayed against an object it already created. The generated TypeScript [`runMigrations`](/plugins/codegen/#runtime-migration-module) restarts a failed file at its first statement. Inspect existing objects and preserve their data before retrying.
+
+Only ordinary views accept `'orReplace'`. On first definition and on a query or security change, chkit generates one `CREATE OR REPLACE VIEW` without a separate drop. Changes to source rows need no migration.
+
+```ts
+import { view } from '@chkit/core'
+
+export const recent = view({
+  database: 'app',
+  name: 'recent',
+  createMode: 'orReplace',
+  as: 'SELECT id FROM app.events WHERE id > 10',
+})
+```
+
+:::caution
+Even the first migration overwrites an existing ordinary view, including one outside the schema. Review the generated SQL and [replacement checks](/cli/migrate/#view-replacements) before applying.
+:::
+
 ## Databases
 
 In TypeScript, export a `database()` definition to create a database even when it has no tables. Include it in `schema()` or export it directly. Projects sharing a snapshot with chkit-py must keep using string names without declarations because chkit-py cannot read database definitions.
@@ -207,6 +232,7 @@ and column defaults. Its setting strings are escaped SQL literals.
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `createMode` | `'ifNotExists'` or `'strict'` | [Creation mode](#creation-modes) (TypeScript only) |
 | `as` | `string` or `SQLFragment` | [Initial load from a SELECT](#initial-load-from-a-select) (TypeScript only) |
 | `primaryKey` | `string[]` | Primary key columns or expressions, e.g. `['toDate(ts)', 'id']`; defaults to `orderBy` when omitted |
 | `sampleBy` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) | [MergeTree sampling key](#sampling-in-typescript) (TypeScript only) |
@@ -1013,6 +1039,7 @@ Creates a view definition.
 |-------|------|----------|-------------|
 | `database` | `string` | yes | Database name |
 | `name` | `string` | yes | View name |
+| `createMode` | `'ifNotExists'`, `'strict'` or `'orReplace'` | no | [Creation mode](#creation-modes) (TypeScript only) |
 | `as` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) (TypeScript) | yes | SELECT query; may span lines and contain comments (see [SQL fragments](#sql-fragments)) |
 | `comment` | `string` | no | View comment |
 | `sqlSecurity` | `'DEFINER'`, `'INVOKER'`, or `'NONE'` | no | Execution privileges. See [View security](#view-security). |
@@ -1053,6 +1080,7 @@ Creates a materialized view definition. In Python the factory is `materialized_v
 |-------|------|----------|-------------|
 | `database` | `string` | yes | Database name |
 | `name` | `string` | yes | Materialized view name |
+| `createMode` | `'ifNotExists'` or `'strict'` | no | [Creation mode](#creation-modes) (TypeScript only) |
 | `to` | `{ database: string; name: string }` | yes | Target table for the view |
 | `refresh` | `MaterializedViewRefresh` | no | Refresh schedule — see [Refreshable materialized views](/schema/refreshable-views/) |
 | `as` | `string` or [`SQLFragment`](#interpolating-schema-sql-in-typescript) (TypeScript) | yes | SELECT query; may span lines and contain comments (see [SQL fragments](#sql-fragments)) |
@@ -1192,6 +1220,7 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `createMode` | `'ifNotExists'` or `'strict'` | [Creation mode](#creation-modes) (TypeScript only) |
 | `range` | `{ min: string; max: string }` | `RANGE(MIN ... MAX ...)` — required by `RANGE_HASHED` / `COMPLEX_KEY_RANGE_HASHED` layouts. Both `min` and `max` must name declared attributes |
 | `settings` | `Record<string, string \| number>` | Raw `SETTINGS(...)` key/value pairs, e.g. `{ dictionary_use_async_executor: 1 }` |
 | `comment` | `string` | Dictionary comment |
@@ -1528,7 +1557,7 @@ What `chkit pull` reads back plans nothing against the schema it came from:
 
 The `auto_minmax_index_*` skip indexes ClickHouse creates for the `add_minmax_index_for_*` settings are not part of the schema.
 
-Views and materialized views use drop + recreate when the query or security policy changes, or when a materialized view's `TO` target or refresh mode changes. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT` in place; see [Comments](#comments).
+Except for [ordinary views with `orReplace`](#creation-modes), views and materialized views use drop + recreate when the query or security policy changes, or when a materialized view's `TO` target or refresh mode changes. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT` in place; see [Comments](#comments).
 
 Dictionaries have no ALTER for their definition: any change to `attributes`, `primaryKey`, `layout`, `lifetime`, or `source` (including a password change) renders as a single `CREATE OR REPLACE DICTIONARY` (`risk=caution`), which carries the new `comment`. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT`. A `source` still carrying the `[HIDDEN]` introspection placeholder is excluded from the diff entirely (see [Credentials in `source`](#credentials-in-source)). Removing a dictionary from schema emits `DROP DICTIONARY` (`risk=danger`, requires `--allow-destructive`).
 

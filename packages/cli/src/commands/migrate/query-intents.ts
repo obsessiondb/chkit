@@ -8,6 +8,7 @@ import type { RecoveryObligation } from './cancellation.js'
 import { CLI_VERSION } from '../../runtime/version.js'
 import { MigrateError } from './errors.js'
 import type { LockTarget, MigrateLock } from './lock.js'
+import { checkViewBeforeSend } from './view-replacement.js'
 import { plainSettingValue } from './settings.js'
 
 export const QUERY_INTENT_PREFIX = '__chkit_migrate_query__/'
@@ -25,6 +26,7 @@ export interface QueryIdentity {
 }
 
 export interface QueryContext {
+  manual?: boolean
   migration: string
   statementIndex: number
   forwardSQL: string
@@ -169,16 +171,17 @@ export function createQueryTracker(input: {
       const sent: ClickHouseSettings | undefined = recovery ? { ...settings, async_insert: 0 } : settings
       // Checked before the statement is sent only: once it ran, its outcome is recorded.
       await command(sql, () => { lock.assertHeld(); input.signal?.throwIfAborted() }, async () => {
+        const queryId = randomUUID()
         if (!untracked) {
           try {
-            const intent = await record(context, phase, sql, randomUUID(), undefined, settings)
+            const intent = await record(context, phase, sql, queryId, undefined, settings)
             physicalTarget = intent.target
-            return intent.queryId
           } catch (error) {
             await markUntracked(error)
           }
         }
-        return randomUUID()
+        await checkViewBeforeSend(db, sql, context.manual)
+        return queryId
       }, sent)
       lock.assertHeld()
       if (phase === 'compensation' && recovery) {

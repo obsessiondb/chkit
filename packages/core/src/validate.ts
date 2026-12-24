@@ -803,6 +803,11 @@ export function validateDefinitions(definitions: SchemaDefinition[]): Validation
     objectKeys.add(key)
 
     validateIdentifiers(def, issues)
+    const mode = def.kind === 'database' ? undefined : def.createMode
+    if (mode !== undefined && mode !== 'ifNotExists' && mode !== 'strict' && !(def.kind === 'view' && mode === 'orReplace')) {
+      pushValidationIssue(issues, def, 'invalid_create_mode',
+        `Invalid createMode for ${def.database}.${def.name}. Use "ifNotExists" or "strict", or "orReplace" for an ordinary view.`)
+    }
     if (def.kind === 'database' && def.engine !== undefined && !validDatabaseEngine(def.engine)) {
       pushValidationIssue(issues, def, 'invalid_database_engine',
         `Database ${def.name} requires an engine name with optional arguments. Omit engine for the server default.`)

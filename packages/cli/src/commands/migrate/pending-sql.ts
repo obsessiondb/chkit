@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { extractExecutableStatementsWithComments, isTrivia, splitTopLevelComma, tokenizeSQL, type SQLToken } from '@chkit/core'
+import { viewReplacementScope, VIEW_REPLACEMENT_WARNING, extractExecutableStatementsWithComments, isTrivia, splitTopLevelComma, tokenizeSQL, type SQLToken } from '@chkit/core'
 
 import { statementOperation } from '../../runtime/safety-markers.js'
 
@@ -28,9 +28,18 @@ export async function inspectPendingSql(migrationsDir: string, pending: readonly
       const statements = extractExecutableStatementsWithComments(sql)
       const warnings: SchemaWarning[] = []
       for (const [index, statement] of statements.entries()) {
-        if (statementOperation(statement)) continue
-        const operation = schemaOperation(statement.sql)
-        if (operation) warnings.push({ migration, statement: index + 1, operation, message: MESSAGE })
+        const replacement = viewReplacementScope(statement.sql)
+        const marked = statementOperation(statement)
+        if (marked && !replacement) continue
+        const operation = replacement ? 'CREATE OR REPLACE VIEW' : schemaOperation(statement.sql)
+        if (!operation) continue
+        let message = marked ? VIEW_REPLACEMENT_WARNING : MESSAGE
+        if (replacement === 'unsupported') {
+          message = 'Cannot verify this view replacement. Check the security clauses and quote dotted identifiers.'
+        } else if (replacement === 'cluster' && !marked) {
+          message = `${MESSAGE} Manual ON CLUSTER replacements bypass the target check and can overwrite tables. Verify the target on every host.`
+        }
+        warnings.push({ migration, statement: index + 1, operation, message })
       }
       return { migration, empty: statements.length === 0, warnings }
     }),

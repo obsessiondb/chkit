@@ -228,7 +228,7 @@ The `runMigrations` function accepts any object that satisfies the `MigrationExe
 
 ```ts
 interface MigrationExecutor {
-  execute(sql: string): Promise<void>
+  command(sql: string): Promise<void>
   query<T>(sql: string): Promise<T[]>
 }
 ```

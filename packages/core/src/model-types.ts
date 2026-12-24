@@ -244,6 +244,8 @@ export type TableConstraintDefinition =
 // biome-ignore lint/suspicious/noEmptyInterface: must be an interface for declaration merging by plugins
 export interface TablePlugins {}
 
+type CreateMode = 'ifNotExists' | 'strict'
+
 export interface DatabaseDefinition {
   kind: 'database'
   database: string
@@ -261,6 +263,7 @@ export interface SchemaObjectInput {
 export interface TableDefinition {
   kind: 'table'
   database: string
+  createMode?: CreateMode
   name: string
   renamedFrom?: { database?: string; name: string }
   as?: string
@@ -371,6 +374,7 @@ export interface ViewSecurity {
 export interface ViewDefinition extends ViewSecurity {
   kind: 'view'
   database: string
+  createMode?: CreateMode | 'orReplace'
   name: string
   as: string
   comment?: string
@@ -390,6 +394,7 @@ export interface MaterializedViewRefresh {
 export interface MaterializedViewDefinition extends ViewSecurity {
   kind: 'materialized_view'
   database: string
+  createMode?: CreateMode
   name: string
   to: { database: string; name: string }
   refresh?: MaterializedViewRefresh
@@ -414,6 +419,7 @@ export interface DictionaryAttribute {
 export interface DictionaryDefinition {
   kind: 'dictionary'
   database: string
+  createMode?: CreateMode
   name: string
   renamedFrom?: { database?: string; name: string }
   attributes: DictionaryAttribute[]
@@ -698,6 +704,7 @@ export type ValidationIssueCode =
   | 'dictionary_attribute_default_expression_exclusive'
   | 'dictionary_range_missing_attribute'
   | 'dictionary_bidirectional_requires_hierarchical'
+  | 'invalid_create_mode'
   | 'invalid_identifier'
   | 'cutover_unsupported'
 

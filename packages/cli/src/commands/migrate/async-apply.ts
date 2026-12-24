@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as defaultSleep } from 'node:timers/promises'
 
 import { type ClickHouseExecutor, type ClickHouseSettings, isSubmitNotSentError, type QueryStatus, STRICT_CONTROL_SETTINGS } from '@chkit/clickhouse'
-import { assertInitialLoadTargetAbsent } from '@chkit/core'
+import { assertInitialLoadTargetAbsent, assertViewReplacementSafe } from '@chkit/core'
 
 import { debug } from '../../runtime/debug.js'
 import {
@@ -17,6 +17,7 @@ import { inProgressChecksumMismatchError, MigrateError } from './errors.js'
 import { asCleanup } from './interrupt.js'
 import { asyncWithoutLockAccepted, migrateLockDisabled } from './lock.js'
 import { assertCompletedStatement, hasStatementProgress } from './recovery.js'
+import { checkViewBeforeSend, clearRefusedAttempt, UnsentViewReplacement } from './view-replacement.js'
 import type { QueryTracker } from './query-intents.js'
 
 const POLL_INTERVAL_MS = 5_000
@@ -294,6 +295,9 @@ export async function applyAsyncStatement(input: AsyncApplyInput): Promise<Async
     await assertInitialLoadTargetAbsent(sql, (query) => db.query(query, STRICT_CONTROL_SETTINGS))
   }
 
+  // Refuse collisions before preparing an attempt. Recheck after the journal writes.
+  await assertViewReplacementSafe(db, sql)
+
   // The attempt's start on the server clock, which also stamps query_log,
   // read before the attempt is journaled and submitted.
   const startedAt = isoWithoutZone(new Date(serverNowMs))
@@ -339,9 +343,14 @@ export async function applyAsyncStatement(input: AsyncApplyInput): Promise<Async
     stateAfterStart = await journalStore.readMigrationState(migrationName)
     input.signal?.throwIfAborted()
     await input.queryTracker?.recordAsync({ migration: migrationName, statementIndex, forwardSQL: sql, beforeRetry }, attemptQueryId)
+    await checkViewBeforeSend(db, sql)
     // Ctrl-C before the submit: provably not sent.
     input.signal?.throwIfAborted()
   } catch (error) {
+    if (error instanceof UnsentViewReplacement) {
+      await clearRefusedAttempt(journalStore, migrationName, migrationChecksum, attemptRecord(ATTEMPT_RECORD_MARKER), error)
+      throw error.cause
+    }
     await backToPrepared(error)
     throw error
   }
