@@ -89,7 +89,7 @@ Review `chkit generate --dryrun` before generating a migration. Keep a dictionar
 
 ### Partition literals after a pull
 
-TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. Identifier case, operator spelling and parentheses still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Shorthand casts (`::`), unsupported expressions and unknown escapes compare as written.
+TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. ClickHouse can also remove parentheses around the whole key, so `((id % 4))` matches `id % 4`. Identifier case, operator spelling, tuple boundaries and parentheses inside the key still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Shorthand casts (`::`), unsupported expressions and unknown escapes compare as written.
 
 ClickHouse stores `ts::Date` and `CAST(ts AS Date)` as `CAST(ts, 'Date')`. Keep the original `partitionBy` spelling when adopting a pull. Switching to the stored spelling can plan a destructive rebuild even when `drift` is clean.
 

@@ -100,7 +100,9 @@ Rebuilding leaves existing migration files unchanged. Replaying them on an empty
 
 The output is a schema module that imports the chkit builders and exports the pulled definitions.
 
-Before adopting a different TypeScript `partitionBy` spelling, see [Partition literals after a pull](/cli/generate/#partition-literals-after-a-pull).
+ClickHouse can return equivalent SQL in a different spelling. Adopting it can change the offline migration plan even when `chkit drift` is clean. For example, replacing `ts::Date` with `CAST(ts, 'Date')` inside an `orderBy` expression can make `chkit generate --dryrun` propose a `DROP TABLE`. Review a separate pull and keep the original spelling for unchanged expressions.
+
+For TypeScript `partitionBy` spellings that keep the table, see [Partition literals after a pull](/cli/generate/#partition-literals-after-a-pull).
 
 Column defaults come back as the SQL that ClickHouse stores, written as an expression (`{ expression: "now64(3)" }`), so a string default keeps its SQL quotes: `{ expression: "'web'" }`. Pull keeps the [`defaultKind`](/schema/dsl-reference/#defaultkind-optional) of `MATERIALIZED`, `ALIAS`, and `EPHEMERAL` columns next to it: `{ defaultKind: "MATERIALIZED", default: { expression: "toDate(ts)" } }`. A pulled default works like a hand-written one; see [`default`](/schema/dsl-reference/#default-string--number--boolean--sqlexpression-optional). Upgrade `chkit` together with `@chkit/plugin-pull`: chkit 0.2.0-beta.8 and older cannot read the `{ expression }` form.
 

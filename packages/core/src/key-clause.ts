@@ -1,4 +1,5 @@
 import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
+import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
 import { sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
 
 /**
@@ -86,14 +87,25 @@ function quotedFingerprint(token: SQLToken): string | undefined {
   return supportsQuotedBytes(token) ? nameFingerprint(token, false) : undefined
 }
 
+// ClickHouse can drop wrapping parentheses, but (a, b) is a tuple and () is not an absent key.
+function unwrapPartitionKey(key: string): string {
+  let sql = key
+  for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) {
+    if (!inner) return key
+    if (findTopLevelSQLPattern(inner, /^,/)) break
+    sql = inner
+  }
+  return sql
+}
+
 export function samePartitionBy(left = '', right = ''): boolean {
   return sameStoredSQL(left, right, 'partition')
 }
 
 export function sameStoredSQL(left: string, right: string, context: 'partition' | 'expression' | 'literal' = 'expression'): boolean {
   if (left === right) return true
-  const before = comparisonTokens(left)
-  const after = comparisonTokens(right)
+  const before = comparisonTokens(context === 'partition' ? unwrapPartitionKey(left) : left)
+  const after = comparisonTokens(context === 'partition' ? unwrapPartitionKey(right) : right)
   if (before.length !== after.length) return false
   const brackets: string[] = []
   let hasLiteral = false

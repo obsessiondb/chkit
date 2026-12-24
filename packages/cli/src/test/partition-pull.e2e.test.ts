@@ -43,13 +43,14 @@ test('adopting a pulled partition literal keeps the existing migration and table
     ].map(expr => expr.replace('?', "'a\\x09b'"))
     predicates.push("s != 'A  B'", "s IN ('A  B', 'C')", "(s = 'A  B', id % 4)")
     const dateKey = 'toYYYYMM(`d  t`)'
+    const wrapped = ['(id)', '(id % 4)', '((id % 4))', '((id % 4, id % 3))']
     await writeFile(schema, `
 import { sql, table } from ${core}
 const base = {
   database: '${database}', engine: 'MergeTree()', orderBy: ['id'],
   columns: [{ name: 'id', type: 'UInt32' }, { name: 's', type: 'String' }],
 }
-${predicates.map((expr, i) => `export const op${i} = table({ ...base, name: 'op${i}', partitionBy: ${JSON.stringify(expr)} })`).join('\n')}
+${[...predicates, ...wrapped].map((expr, i) => `export const op${i} = table({ ...base, name: 'op${i}', partitionBy: ${JSON.stringify(expr)} })`).join('\n')}
 export const labels = table({ ...base, name: 'labels', partitionBy: 's = ‘A;--  B’' })
 export const pairs = table({ ...base, name: 'pairs', partitionBy: '(id,s)' })
 export const months = table({
@@ -67,7 +68,7 @@ export const events = table({
     expect(migration).toContain("PARTITION BY s = 'A;--  B'")
     expect(migration).toContain('PARTITION BY (id,s)')
     expect(migration).toContain(`PARTITION BY ${dateKey}`)
-    for (const expr of predicates) expect(migration).toContain(`PARTITION BY ${expr}`)
+    for (const expr of [...predicates, ...wrapped]) expect(migration).toContain(`PARTITION BY ${expr}`)
     const replay = async () => {
       cli('migrate', '--execute')
       await db.command(`INSERT INTO ${database}.months VALUES (1, 'x', '2024-01-02', '2024-02-02')`)

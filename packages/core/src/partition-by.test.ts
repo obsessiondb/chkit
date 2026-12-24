@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { ChxValidationError, createSnapshot, planDiff, table } from './index.js'
+import { ChxValidationError, createSnapshot, planDiff, samePartitionBy, table } from './index.js'
 
 const events = (partitionBy: string) => table({
   database: 'app', name: 'events', engine: 'MergeTree', orderBy: ['id'],
@@ -52,16 +52,23 @@ test('only the literal may change in a matching partition expression', () => {
   const compact = events("if(s!='a\\x09b',-1,0)")
   expect(planDiff([compact], [events("if(s != 'a\\tb', -1, 0)")]).operations).toEqual([])
   const old = events("s != 'a\\x09b'")
-  for (const expr of ["s = 'a\\tb'", "s ! = 'a\\tb'", "S != 'a\\tb'", "(s != 'a\\tb')"]) {
+  for (const expr of ["s = 'a\\tb'", "s ! = 'a\\tb'", "S != 'a\\tb'", "(s != 'a\\tb') AND id > 0"]) {
     expect(planDiff([old], [events(expr)]).operations[0]?.risk).toBe('danger')
   }
 })
 
-test('unquoted partition keys ignore punctuation spacing but keep token boundaries and grouping', () => {
+test('partition keys ignore punctuation spacing and redundant outer parentheses', () => {
   for (const [source, pulled, changed] of [
     ['(id,s)', '(id, s)', '(s, id)'],
     ['(toYYYYMM(ts),id)', '(toYYYYMM(ts), id)', '(toYYYYMM(ts), ID)'],
-    ['toYYYYMM( ts )', 'toYYYYMM(ts)', '(toYYYYMM(ts))'],
+    ['(toYYYYMM( ts ))', 'toYYYYMM(ts)', 'toYYYY(ts)'],
+    ['(id)', 'id', 'ID'],
+    ['(id % 4)', 'id % 4', 'id % 5'],
+    ['((id % 4))', '(id % 4)', 'id % 3'],
+    ['( ( (id) ) )', 'id', 'id + 1'],
+    ["((s = 'a)'))", "s = 'a)'", "s = 'a'"],
+    ['(if(id>=-1,-1,-2))', 'if(id >= -1, -1, -2)', 'if(id >= -1, -1, -3)'],
+    ['((id % 4, id % 3))', '(id % 4, id % 3)', '(id % 3, id % 4)'],
     ['id%4', 'id % 4', 'id % 5'],
     ['id%4', 'id % 4', 'id + 4'],
     ['id!=4', 'id != 4', 'id ! = 4'],
@@ -72,7 +79,19 @@ test('unquoted partition keys ignore punctuation spacing but keep token boundari
     ['id IN(1,2)', 'id IN (1, 2)', 'idIN(1,2)'],
   ] as const) {
     expect(planDiff([events(source)], [events(pulled)]).operations).toEqual([])
+    expect(planDiff([events(pulled)], [events(source)]).operations).toEqual([])
     expect(planDiff([events(source)], [events(changed)]).operations[0]?.risk).toBe('danger')
+  }
+})
+
+test('partition wrappers preserve tuple boundaries, internal grouping and unsupported syntax', () => {
+  for (const [left, right] of [
+    ['()', ''], ['(())', '()'], ['(id, s)', 'id, s'], ['(id,)', 'id,'],
+    ['(id + 1) * 2', 'id + 1 * 2'], ['(id) + (id)', 'id + id'],
+    ['(id /* key */)', 'id /* key */'], ['(id::String)', 'id::String'],
+    ["(s = '\\q')", "s = '\\q'"], ['((id)', '(id'], ['(id))', 'id)'],
+  ] as const) {
+    expect(samePartitionBy(left, right)).toBe(false)
   }
 })
 
