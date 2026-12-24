@@ -125,11 +125,18 @@ test('settings before a set operation stay inside the guarded SELECT', () => {
 test('insert settings follow implicit table and projection aliases', () => {
   const limit = 'max_partitions_per_insert_block = 500'
   const aliases = ['when', 'then', 'by', 'select']
+  const projections = [
+    'SELECT 7', 'SELECT 1 AS id, 7', 'SELECT 1+7', 'SELECT -7', 'SELECT DISTINCT 7', 'SELECT ALL 7',
+    'SELECT 1 AS id, toUInt64(7)', 'WITH 1 AS n SELECT n+1', 'SELECT CASE WHEN 1 THEN 1 ELSE 0 END',
+    'SELECT (1+2)', 'SELECT CAST(1 AS UInt64)', 'WITH 1 AS n SELECT n', 'SELECT if(1,2,3)', 'SELECT [1,2][1]',
+  ]
   const sources = [...aliases, 'and', 'or', 'regexp', 'div', 'mod', 'in', 'AS then', 'AS when', 'AS else', '`then`', '`when`', '`else`']
   for (const query of [
-    ...aliases.map((alias) => `SELECT 7 ${alias}`),
+    ...projections.flatMap((query) => aliases.map((alias) => `${query} ${alias}`)),
     ...sources.map((alias) => `SELECT id FROM app.transfers ${alias}`),
     ...sources.map((alias) => `SELECT id FROM (SELECT id FROM app.transfers) ${alias}`),
+    ...sources.map((alias) => `SELECT x.number AS id FROM numbers(128) x, numbers(1) ${alias}`),
+    'SELECT 1 AS distinct FROM numbers(1) and',
   ]) {
     for (const settings of [`SETTINGS ${limit}`, `SETTINGS use_query_cache, ${limit}`, 'SETTINGS use_query_cache']) {
       const as = `${query} ${settings}`
@@ -154,6 +161,13 @@ test('word operators consume settings as an operand before an implicit alias', (
     'WITH 1 AS settings SELECT NOT /* keep */ NOT settings id',
     'WITH 1 AS settings SELECT 1 AND settings id, n = 1 AS same FROM (SELECT 1 AS n)',
     'WITH 1 AS settings SELECT 1 AS id WHERE id AND settings = 1',
+    'WITH 1 AS settings SELECT 1 IS DISTINCT FROM 2 AND settings id',
+    'WITH 1 AS settings SELECT 1 AS id ORDER BY 1 IS NOT DISTINCT FROM 2 OR settings DESC, id = 1',
+    'WITH 1 AS settings SELECT 1 AS id ORDER BY CASE WHEN 1 IS DISTINCT FROM 2 THEN settings END',
+    'WITH 1 AS settings, 1 AS `from` SELECT CASE WHEN from THEN settings END AS id',
+    'WITH 1 AS settings SELECT CASE WHEN settings THEN settings END = 1',
+    'WITH 1 AS settings SELECT 1 AS id ORDER BY settings DESC, id = 1',
+    'WITH 1 AS settings SELECT 1 AS id LIMIT 1 BY settings, id = 1',
     'WITH 1 AS settings SELECT 0 OR settings id',
     'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id',
     'WITH 1 AS settings SELECT 1 NOT IN settings id',

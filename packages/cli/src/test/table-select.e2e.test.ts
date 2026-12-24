@@ -253,6 +253,7 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       ['negated_second', 'WITH 1 AS settings SELECT 1 AS id ORDER BY id, NOT settings DESC, id = 1', [1]],
       ['case_else', 'SELECT number AS id FROM (SELECT number, number % 2 AS settings FROM numbers(64)) WHERE CASE WHEN number % 2 = 0 THEN 1 ELSE settings END', Array.from({ length: 64 }, (_, i) => i)],
       ['case_then', 'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN settings THEN settings END = 1', [1]],
+      ['distinct_from', 'WITH 1 AS settings SELECT 1 IS DISTINCT FROM 2 AND settings id', [1]],
       ['trailing_comma', 'WITH settings AS (SELECT 1 AS id, 2 AS value) SELECT id, value, FROM settings s', [1]],
       ['negated_clause', 'WITH 1 AS settings SELECT NOT settings id SETTINGS use_query_cache, max_threads = 1', [0]],
       ['product', 'SELECT a * settings id, n = 1 AS same FROM (SELECT 3 AS a, 5 AS settings, 1 AS n)', [15]],
@@ -273,6 +274,8 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       alias_then: 'SELECT number AS id FROM numbers(128) then',
       alias_when: 'SELECT number AS id FROM numbers(128) when',
       alias_and: 'SELECT id FROM (SELECT number AS id FROM numbers(128)) and',
+      comma_join: 'SELECT x.number AS id FROM numbers(128) x, numbers(1) then',
+      second: 'SELECT arrayJoin(range(128)) AS id, 7 then',
       div: 'SELECT number AS id FROM numbers(128) AS div',
       like: 'SELECT number AS id, number AS like FROM numbers(128) ORDER BY like',
       grouped: 'SELECT number AS id, number AS from FROM numbers(128) GROUP BY id, from',
@@ -297,6 +300,8 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       await waitForTable(executor, database, name)
       expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.${name}`)).toEqual([{ n: 128 }])
     }
+    expect(await executor.query(`SELECT toUInt32(sum(id)) AS ids, toUInt32(sum(\`then\`)) AS total FROM ${database}.expr_keys_second`))
+      .toEqual([{ ids: 8128, total: 896 }])
     for (const [name, , expected] of expressions) {
       await waitForTable(executor, database, `expr_${name}`)
       expect(await ids(`${database}.expr_${name}`), name).toEqual(expected.map((value) => ({ value })))

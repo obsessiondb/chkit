@@ -147,9 +147,11 @@ function createVerb(def: Exclude<SchemaDefinition, { kind: 'database' }>, object
   return `CREATE ${object}${def.createMode === 'strict' ? '' : ' IF NOT EXISTS'}`
 }
 
+const LOAD_CLAUSE = /^(with|from|join|where|prewhere|having|qualify|on)$/
+
 // At an operand position * is a wildcard and a binary operator word can
 // be a column name. After a value both need another operand.
-function endsLoadExpression(token: SQLToken, previous: string, afterValue: boolean, prefix: string): boolean {
+function endsLoadExpression(token: SQLToken, previous: string, afterValue: boolean, aliasList: string): boolean {
   const word = token.text.toLowerCase()
   if (token.kind === 'punctuation') return word === ')' || word === ']' || (word === '*' && !afterValue)
   if (token.kind !== 'identifier') return true
@@ -159,10 +161,10 @@ function endsLoadExpression(token: SQLToken, previous: string, afterValue: boole
     if (previous === 'not' && /^(in|like|ilike|between)$/.test(word)) return false
     return word !== 'not'
   }
-  if (/^(with|from|join|as|where|prewhere|having|qualify|on|else)$/.test(word)) return false
+  if (LOAD_CLAUSE.test(word) || word === 'as' || word === 'else') return false
   // Operator words can alias a table source. In a projection they take an operand.
-  if (prefix === 'from' || prefix === 'join') return true
-  if (/^(select|by|when|then)$/.test(word)) return prefix === 'select'
+  if (aliasList === 'from' || aliasList === 'join') return true
+  if (/^(select|by|when|then)$/.test(word)) return aliasList === 'select'
   return !/^(not|and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)
 }
 
@@ -172,23 +174,31 @@ function splitLoadSettings(sql: string): [string, string] {
   let depth = 0
   let start = sql.length
   let afterValue = false
-  let prefix = ''
-  let inKeys = false
+  let clause = ''
   for (const [i, token] of tokens.entries()) {
-    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
-    // Keep the word before a qualified name, function call or subquery.
-    if (depth === 0 && !afterValue && previous !== '.') prefix = previous
     if (token.text === '(' || token.text === '[') depth++
     if (token.text === ')' || token.text === ']') depth--
     if (depth !== 0) continue
+
+    const word = token.text.toLowerCase()
     // Settings before a set operator belong to that branch.
-    if (/^(union|except|intersect)$/i.test(token.text)) start = sql.length
-    const clause = afterValue && /^settings$/i.test(token.text)
-    const ends = endsLoadExpression(token, previous, afterValue, prefix)
-    if (afterValue && token.kind === 'identifier') prefix = ''
-    afterValue = ends
-    if (!afterValue && /^(by|select)$/i.test(token.text)) inKeys = /^by$/i.test(token.text)
-    if (!clause) continue
+    if (/^(union|except|intersect)$/.test(word)) {
+      start = sql.length
+      clause = ''
+    }
+    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
+    const settings = afterValue && word === 'settings'
+    if (afterValue && /^(order|group|limit)$/.test(word)) clause = word
+    // Only an alias immediately before SETTINGS can change the split.
+    // THEN settings END keeps the operand inside its CASE expression.
+    const beforeSettings = tokens[i + 1]?.text.toLowerCase() === 'settings' && tokens[i + 2]?.text.toLowerCase() !== 'end'
+    afterValue = endsLoadExpression(token, previous, afterValue, beforeSettings ? clause : '')
+    if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
+      // IS [NOT] DISTINCT FROM stays in the current expression.
+      if (word === 'from' && previous === 'distinct' && /^(is|not)$/i.test(tokens[i - 2]?.text ?? '')) continue
+      clause = word
+    }
+    if (!settings) continue
     let j = i + 1
     let name = tokens[j]
     while (name && identifierName(name) && tokens[j + 1]?.text === ',') {
@@ -198,7 +208,7 @@ function splitLoadSettings(sql: string): [string, string] {
     if (!name || !identifierName(name)) continue
     // SELECT permits a trailing comma before FROM settings [alias].
     // In a key list the same comma introduces a column named from.
-    if (!inKeys && previous === 'from' && tokens[i - 2]?.text === ',' && j + 1 === tokens.length) continue
+    if (clause !== 'by' && previous === 'from' && tokens[i - 2]?.text === ',' && j + 1 === tokens.length) continue
     if (j + 1 === tokens.length || tokens[j + 1]?.text === '=') start = token.start
   }
   return [sql.slice(0, start).trimEnd(), sql.slice(start)]
