@@ -115,6 +115,10 @@ A dictionary rename emits a single `RENAME DICTIONARY IF EXISTS ... TO ...` stat
 
 Validation errors are raised for conflicting, chained, or cyclic rename mappings.
 
+In TypeScript, use two migrations to reuse a table or dictionary name. For example, to rename `events` to `events_old` and create a new `events`, first generate and apply the rename alone. Then remove `renamedFrom` or omit the rename flag, add the replacement with its optional initial `SELECT`, and generate the second migration.
+
+The same sequence applies when the renamed table needs a rebuild or the dictionary needs `CREATE OR REPLACE`. Changes such as `ADD COLUMN` and `MODIFY TTL` can still accompany a rename. Selecting either table name with `--table` checks the entire rename.
+
 ### Extend a sorting key
 
 In TypeScript, append one new, non-nullable column without a default to `orderBy` and keep `primaryKey` fixed. If the old primary key was implicit, explicitly set `primaryKey` to the old `orderBy` so it stays fixed. On `MergeTree`, `ReplicatedMergeTree` and `SharedMergeTree`, a compatible extension generates one `caution` operation. ClickHouse requires both actions in the same statement.
