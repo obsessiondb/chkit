@@ -63,6 +63,32 @@ describe('stored SQL literal whitespace', () => {
       .toEqual(['drop_view', 'create_view'])
   })
 
+  test('a pulled literal spelling preserves both views without hiding structural edits', () => {
+    const views = (as: string) => [
+      appView('v', as),
+      materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'sink' }, as }),
+    ] as const
+    const query = (value: string) => `SELECT id, val FROM app.src WHERE val = '${value}'`
+    const before = views(query('a\\x09b'))
+    const [v, mv] = views(query('a\\tb'))
+    expect(planDiff([...before], [v, mv]).operations).toEqual([])
+    expect(operationTypes(planDiff([...before], [{ ...v, comment: 'v' }, { ...mv, comment: 'mv' }])))
+      .toEqual(['alter_table_modify_comment', 'alter_table_modify_comment'])
+    expect(operationTypes(planDiff([before[0]], [{ ...v, sqlSecurity: 'DEFINER' }])))
+      .toEqual(['drop_view', 'create_view'])
+    expect(operationTypes(planDiff([before[1]], [{ ...mv, to: { database: 'app', name: 'other' } }])))
+      .toEqual(['drop_materialized_view', 'create_materialized_view'])
+    for (const [left, right] of [
+      [v.as, query('a\\nb')], [v.as, query('a  b')], [v.as, query('a\\\\tb')],
+      ["SELECT ('a\\x09b',1)::String", "SELECT ('a\\tb',1)::String"],
+      ["SELECT '\\q'", "SELECT '\\\\q'"], ['SELECT id+1', 'SELECT id + 1'],
+    ] as const) {
+      const ops = planDiff([...views(left)], [...views(right)]).operations
+      expect(ops.map(op => op.type).sort()).toEqual(['create_materialized_view', 'create_view', 'drop_materialized_view', 'drop_view'])
+      expect(ops.every(op => op.risk === 'caution')).toBe(true)
+    }
+  })
+
   test('guards newly expanded values even alongside deliberate edits to retention', () => {
     const previous = ttl("'A B'")
     const next = (rule: string) => events({ ttl: rule })

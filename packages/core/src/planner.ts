@@ -343,7 +343,7 @@ function diffMaterializedView(
   const hasNewRefresh = newDef.refresh !== undefined
 
   const structuralChange =
-    newDef.as !== oldDef.as ||
+    !sameStoredSQL(oldDef.as, newDef.as, 'literal') ||
     newDef.to.database !== oldDef.to.database ||
     newDef.to.name !== oldDef.to.name ||
     viewSecurityChanged(oldDef, newDef) ||
@@ -420,10 +420,10 @@ function diffDictionary(
   oldDef: DictionaryDefinition,
   newDef: DictionaryDefinition
 ): MigrationOperation[] {
-  const omitSource = dictionarySourceIsHidden(newDef.source) || sameStoredSQL(oldDef.source, newDef.source, 'dictionary')
+  const omitSource = dictionarySourceIsHidden(newDef.source) || sameStoredSQL(oldDef.source, newDef.source, 'literal')
   const { layout: oldLayout, ...before } = dictionaryComparisonShape(oldDef, omitSource)
   const { layout: newLayout, ...after } = dictionaryComparisonShape(newDef, omitSource)
-  if (sameStoredSQL(oldLayout, newLayout, 'dictionary') && shapeKey(before) === shapeKey(after)) return diffComment(oldDef, newDef)
+  if (sameStoredSQL(oldLayout, newLayout, 'literal') && shapeKey(before) === shapeKey(after)) return diffComment(oldDef, newDef)
 
   return [
     {
@@ -741,7 +741,7 @@ export function planDiff(
     }
 
     if (newDef.kind === oldDef.kind && newDef.kind === 'view' && oldDef.kind === 'view') {
-      if (newDef.as !== oldDef.as || viewSecurityChanged(oldDef, newDef)) {
+      if (!sameStoredSQL(oldDef.as, newDef.as, 'literal') || viewSecurityChanged(oldDef, newDef)) {
         if (newDef.createMode !== 'orReplace') pushDropOperation(operations, oldDef, 'caution')
         pushCreateOperation(operations, newDef, 'caution')
       } else {

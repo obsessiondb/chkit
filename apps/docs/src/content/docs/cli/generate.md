@@ -41,7 +41,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 3. Computes a diff between old and new definitions using `planDiff()` from `@chkit/core`
 4. Produces an ordered list of SQL operations (see [Operation order](/cli/generate/#operation-order))
 
-In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries, TTLs and partition keys. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
+In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries, TTLs and partition keys. When a pull spells the same tab as `'a\tb'` instead of `'a\x09b'`, TypeScript keeps ordinary and materialized views with otherwise identical queries. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
 
 If there are no differences, no migration file is created. Editing only a TypeScript table's [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) updates the snapshot without generating SQL.
 

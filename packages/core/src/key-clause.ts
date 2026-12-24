@@ -90,7 +90,7 @@ export function samePartitionBy(left = '', right = ''): boolean {
   return sameStoredSQL(left, right, 'partition')
 }
 
-export function sameStoredSQL(left: string, right: string, context: 'partition' | 'expression' | 'dictionary' = 'expression'): boolean {
+export function sameStoredSQL(left: string, right: string, context: 'partition' | 'expression' | 'literal' = 'expression'): boolean {
   if (left === right) return true
   const before = comparisonTokens(left)
   const after = comparisonTokens(right)
@@ -118,7 +118,7 @@ export function sameStoredSQL(left: string, right: string, context: 'partition' 
     if ('([{'.includes(text)) brackets.push(text)
     if (')]}'.includes(text) && brackets.pop() !== { ')': '(', ']': '[', '}': '{' }[text]) return false
   }
-  return (context !== 'dictionary' || hasLiteral) && brackets.length === 0
+  return (context !== 'literal' || hasLiteral) && brackets.length === 0
 }
 
 /**
