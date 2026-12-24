@@ -137,6 +137,8 @@ test('insert settings follow implicit table and projection aliases', () => {
     ...sources.map((alias) => `SELECT id FROM (SELECT id FROM app.transfers) ${alias}`),
     ...sources.map((alias) => `SELECT x.number AS id FROM numbers(128) x, numbers(1) ${alias}`),
     'SELECT 1 AS distinct FROM numbers(1) and',
+    'WITH 1 AS `order` SELECT order by',
+    'WITH 1 AS `group` SELECT group by',
   ]) {
     for (const settings of [`SETTINGS ${limit}`, `SETTINGS use_query_cache, ${limit}`, 'SETTINGS use_query_cache']) {
       const as = `${query} ${settings}`
@@ -167,6 +169,13 @@ test('word operators consume settings as an operand before an implicit alias', (
     'WITH 1 AS settings, 1 AS `from` SELECT CASE WHEN from THEN settings END AS id',
     'WITH 1 AS settings SELECT CASE WHEN settings THEN settings END = 1',
     'WITH 1 AS settings SELECT 1 AS id ORDER BY settings DESC, id = 1',
+    'SELECT id FROM t then ORDER BY settings DESC',
+    'SELECT 7 then ORDER BY settings DESC',
+    'SELECT id FROM t when ORDER /* key */ BY settings DESC',
+    'SELECT id FROM t AS then ORDER BY settings DESC',
+    'SELECT id FROM t then GROUP BY settings, id',
+    'SELECT 7 then LIMIT 1 BY settings',
+    'SELECT id FROM t ORDER BY a WITH FILL FROM 1 TO 3, b AND settings DESC',
     'WITH 1 AS settings SELECT 1 AS id LIMIT 1 BY settings, id = 1',
     'WITH 1 AS settings SELECT 0 OR settings id',
     'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id',

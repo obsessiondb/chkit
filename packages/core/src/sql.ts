@@ -148,6 +148,7 @@ function createVerb(def: Exclude<SchemaDefinition, { kind: 'database' }>, object
 }
 
 const LOAD_CLAUSE = /^(with|from|join|where|prewhere|having|qualify|on)$/
+const LOAD_KEY_CLAUSE = /^(order|group|limit)$/
 
 // At an operand position * is a wildcard and a binary operator word can
 // be a column name. After a value both need another operand.
@@ -188,13 +189,15 @@ function splitLoadSettings(sql: string): [string, string] {
     }
     const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
     const settings = afterValue && word === 'settings'
-    if (afterValue && /^(order|group|limit)$/.test(word)) clause = word
-    // Only an alias immediately before SETTINGS can change the split.
+    if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
+    // An implicit alias can also end the list before a key clause.
     // THEN settings END keeps the operand inside its CASE expression.
-    const beforeSettings = tokens[i + 1]?.text.toLowerCase() === 'settings' && tokens[i + 2]?.text.toLowerCase() !== 'end'
-    afterValue = endsLoadExpression(token, previous, afterValue, beforeSettings ? clause : '')
+    const next = tokens[i + 1]?.text.toLowerCase() ?? ''
+    const beforeSettings = next === 'settings' && tokens[i + 2]?.text.toLowerCase() !== 'end'
+    afterValue = endsLoadExpression(token, previous, afterValue, beforeSettings || LOAD_KEY_CLAUSE.test(next) ? clause : '')
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
-      // IS [NOT] DISTINCT FROM stays in the current expression.
+      // WITH FILL FROM and IS [NOT] DISTINCT FROM stay in the current expression.
+      if (word === 'from' && previous === 'fill' && clause === 'with') continue
       if (word === 'from' && previous === 'distinct' && /^(is|not)$/i.test(tokens[i - 2]?.text ?? '')) continue
       clause = word
     }
