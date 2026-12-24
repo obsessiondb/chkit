@@ -138,7 +138,7 @@ export function normalizeFunctionNames(sql: string, registry: FunctionRegistry):
 }
 
 interface FormatOptions {
-  onInvalidSQL?: (error: Error) => void
+  onInvalidSQL?: (error: Error, fragment: string) => void
   wrap: boolean
   storedQueryPairs?: ReadonlyArray<readonly [string, string]>
 }
@@ -232,7 +232,7 @@ async function formatFragments(
   formatCall: string,
   prefix: RegExp | null,
   registry: FunctionRegistry,
-  onInvalidSQL?: (error: Error) => void
+  onInvalidSQL?: (error: Error, fragment: string) => void
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>()
   for (const batch of batchFragments(unique)) {
@@ -250,7 +250,7 @@ async function formatFragments(
         value = decodeSQL(field, 'formatted SQL')
       } catch (error) {
         if (!(error instanceof SQLDecodingError) || !onInvalidSQL) throw error
-        onInvalidSQL(error)
+        onInvalidSQL(error, raw)
         continue
       }
       const canonical = prefix ? stripPrefix(value, prefix) : value.trim()

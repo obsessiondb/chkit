@@ -34,6 +34,31 @@ import {
   summarizeDriftReasons,
 } from '../commands/drift/compare.js'
 
+test('one bounded warning names owners of unreadable SQL without revealing queries', async () => {
+  const names = ['good', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth']
+  const objects = names.map((name) => ({ database: 'app', name, kind: 'view' }))
+  const schema = objects.map(({ name }) => view({
+    database: 'app', name, as: name === 'good' ? 'SELECT 1' : "SELECT 'private' AS `a\\xFF`",
+  }))
+  let batches = 0
+  const db = {
+    listSchemaObjects: async () => objects,
+    query: async (sql: string) => {
+      if (sql.includes('FROM system.tables')) {
+        return objects.map((object) => ({ ...object, engine: 'View', query: [1, 'SELECT 1'], ddl: [1, ''] }))
+      }
+      if (!sql.includes('formatQuerySingleLineOrNull')) return []
+      batches++
+      return [{ formatted: [[1, 'SELECT 1'], [0, '6061FF60']] }]
+    },
+  } as unknown as ClickHouseExecutor
+  const result = await buildDriftPayload({}, '/tmp/meta', createSnapshot(schema), undefined, db)
+  expect(batches).toBe(1)
+  expect(result.drifted).toBe(true)
+  expect(result.warning).toBe('Cannot compare app.first, app.second, app.third, app.fourth, app.fifth and 1 more: invalid UTF-8 outside a single-quoted literal.')
+  expect(JSON.stringify(result)).not.toContain('private')
+})
+
 test('strict drift checks database engines without enumerating mirrored tables', async () => {
   const engines = [
     'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',

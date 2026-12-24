@@ -808,7 +808,7 @@ export function compareTableShape(
 export function collectViewSqlQueries(
   expected: ViewDefinition | MaterializedViewDefinition,
   actual: ActualViewShape
-): string[] {
+): [] | [string, string] {
   // Formatting the schema's query would log its secret in `system.query_log`.
   if (actual.query.includes(HIDDEN_SECRET)) return []
   // ClickHouse expands escapes such as \x20. Collapsing the stored query's
@@ -829,7 +829,8 @@ export function compareViewShape(
   expected: ViewDefinition | MaterializedViewDefinition,
   actual: ActualViewShape,
   currentDatabase: string,
-  canonicalizer?: SqlCanonicalizer
+  canonicalizer?: SqlCanonicalizer,
+  queries = collectViewSqlQueries(expected, actual)
 ): ObjectDriftDetail[] {
   const object = `${expected.database}.${expected.name}`
   const drift: ObjectDriftDetail[] = []
@@ -847,9 +848,9 @@ export function compareViewShape(
       drift.push({ code: 'definer_mismatch', object, expected: security.definer ?? '', actual: actual.definer ?? '' })
     }
   }
-  if (canonicalizer && !actual.query.includes(HIDDEN_SECRET)) {
-    const expectedQuery = canonicalizer.query(normalizeStoredSQL(expected.as))
-    const actualQuery = canonicalizer.query(actual.query.trim())
+  if (canonicalizer && queries.length) {
+    const expectedQuery = canonicalizer.query(queries[0])
+    const actualQuery = canonicalizer.query(queries[1])
     if (expectedQuery && actualQuery) {
       const expectedShape = stripDatabaseQualifier(expectedQuery, currentDatabase)
       const actualShape = stripDatabaseQualifier(actualQuery, currentDatabase)
