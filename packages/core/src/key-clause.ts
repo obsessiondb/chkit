@@ -1,5 +1,5 @@
 import { EXPRESSION_KEYWORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
-import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
 import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
 import { QUOTED_IDENTIFIERS, sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
 
@@ -102,7 +102,8 @@ function unwrapPartitionKey(key: string): string {
 function isBarePartitionColumn(token: SQLToken): boolean {
   if (token.kind !== 'identifier' || !isPlainColumnReference(token.text)) return false
   const lower = token.text.toLowerCase()
-  return !QUOTED_IDENTIFIERS.has(lower) && !EXPRESSION_KEYWORDS.has(lower)
+  // DATE and TIMESTAMP start typed literals only before a string, excluded by the column boundaries below.
+  return lower === 'date' || lower === 'timestamp' || (!QUOTED_IDENTIFIERS.has(lower) && !EXPRESSION_KEYWORDS.has(lower))
 }
 
 function partitionKeyTokens(key: string): SQLToken[] {
@@ -126,7 +127,8 @@ function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): bo
   if (prev && !'(,+-*/%=<>!'.includes(prev.text)) return false
   if (next && !'),+-*/%=<>!'.includes(next.text)) return false
   // In dateDiff(day, ...), day is a unit while a quoted day can read a column.
-  if (prev?.text === '(' && SPECIAL_ARGUMENT_FUNCTIONS.has(tokens[i - 2]?.text.toLowerCase() ?? '')) return false
+  const caller = prev?.text === '(' && tokens[i - 2]
+  if (caller && SPECIAL_ARGUMENT_FUNCTIONS.has(identifierName(caller)?.toLowerCase() ?? '')) return false
   return quotedFingerprint(quoted) === nameFingerprint(bare, false)
 }
 

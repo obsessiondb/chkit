@@ -70,7 +70,7 @@ TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing arou
 
 Older servers can store `tuple(id, s)` as `(id, s)`. These spellings match only for a whole partition key listing two or more columns. Keep the original spelling for single elements, literal tuples and expressions inside a tuple.
 
-ClickHouse can remove quotes from ordinary column names. For example, `toYYYYMM("ts")` matches `toYYYYMM(ts)`. Keep the original spelling for literal words, expression keywords, function names and special arguments such as the unit in `dateDiff(day, a, b)`. Quoting them can change what ClickHouse reads. For example, bare `infinity` is a number while `"infinity"` names a column.
+ClickHouse can remove quotes from ordinary column names. For example, `toYYYYMM("date")` matches `toYYYYMM(date)`. This also works for a column named `timestamp`. A string after `DATE` or `TIMESTAMP` can instead form a typed literal. Keep the original spelling for literal words, expression keywords, function names and special arguments such as the unit in `dateDiff(day, a, b)`. Quoting them can change what ClickHouse reads. For example, bare `infinity` is a number while `"infinity"` names a column.
 
 ClickHouse stores `ts::Date` and `CAST(ts AS Date)` as `CAST(ts, 'Date')`. Keep the original `partitionBy` spelling when adopting a pull. Switching to the stored spelling can plan a destructive rebuild even when `drift` is clean.
 
