@@ -108,14 +108,23 @@ function isBarePartitionColumn(token: SQLToken): boolean {
 
 function partitionKeyTokens(key: string): SQLToken[] {
   const tokens = comparisonTokens(unwrapPartitionKey(key))
-  // Older servers store tuple(id, s) as (id, s). Only peel the name for a complete column list.
+  // Older servers omit the tuple constructor. Keep each item intact for the token comparison.
   if (tokens[0]?.text !== 'tuple' || tokens[1]?.text !== '(' || tokens.at(-1)?.text !== ')') return tokens
-  const args = tokens.slice(2, -1)
-  if (args.length < 3 || args.length % 2 === 0) return tokens
-  const columns = args.every((token, i) =>
-    i % 2 === 1 ? token.text === ',' : token.kind === 'quoted_identifier' || isBarePartitionColumn(token)
-  )
-  return columns ? tokens.slice(1) : tokens
+  const column = (t?: SQLToken) => t && (t.kind === 'quoted_identifier' || isBarePartitionColumn(t))
+  let hasColumn = false
+  let start = 2
+  for (let i = start; i < tokens.length; i++) {
+    if (i !== tokens.length - 1 && tokens[i]?.text !== ',') continue
+    const [a, b, c, d] = tokens.slice(start, i)
+    const size = i - start
+    start = i + 1
+    if (size === 1 && column(a)) hasColumn = true
+    else if (size === 3 && column(a) && b?.text === '%' && c?.kind === 'number' && /^[1-9]\d*$/.test(c.text)) continue
+    else if (size === 4 && a && isBarePartitionColumn(a) && a.text.toLowerCase() !== 'tuple' &&
+      b?.text === '(' && column(c) && d?.text === ')') continue
+    else return tokens
+  }
+  return hasColumn && tokens.some(t => t.text === ',') ? tokens.slice(1) : tokens
 }
 
 function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): boolean {
