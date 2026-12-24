@@ -1451,13 +1451,16 @@ FROM system.tables
 WHERE is_temporary = 0
   AND database IN (${quotedDatabases})`,
 			)
-			const columns = await this.query<SystemColumnRow>(
-				`SELECT database, table, name, type, default_kind, default_expression, comment, position, compression_codec
+			const columns = await this.query<Omit<SystemColumnRow, 'type'> & { column_type: StoredSQL; value: StoredSQL; codec: StoredSQL }>(
+				`SELECT database, table, name, default_kind, comment, position,
+       ${storedSQL('type')} AS column_type, ${storedSQL('default_expression')} AS value,
+       ${storedSQL('compression_codec')} AS codec
 FROM system.columns
 WHERE database IN (${quotedDatabases})`,
 			)
-			const indexes = await this.query<SystemSkippingIndexRow>(
-				`SELECT database, table, name, expr, type_full AS type, granularity
+			const indexes = await this.query<Omit<SystemSkippingIndexRow, 'expr' | 'type'> & { expression: StoredSQL; index_type: StoredSQL }>(
+				`SELECT database, table, name, granularity,
+       ${storedSQL('expr')} AS expression, ${storedSQL('type_full')} AS index_type
 FROM system.data_skipping_indices
 WHERE database IN (${quotedDatabases})`,
 			)
@@ -1472,7 +1475,22 @@ WHERE database IN (${quotedDatabases})`,
 					sampling_key: decodeSQL(sample, `sampling key of ${name}`),
 				}]
 			})
-			return buildIntrospectedTables(details, columns, indexes)
+			const selected = new Set(details.map(({ database, name }) => `${database}.${name}`))
+			const belongsToTable = (row: { database: string; table: string }) => selected.has(`${row.database}.${row.table}`)
+			return buildIntrospectedTables(
+				details,
+				columns.filter(belongsToTable).map(({ column_type, value, codec, ...row }) => ({
+					...row,
+					type: decodeSQL(column_type, 'column type'),
+					default_expression: decodeSQL(value, 'column default'),
+					compression_codec: decodeSQL(codec, 'column codec'),
+				})),
+				indexes.filter(belongsToTable).map(({ expression, index_type, ...row }) => ({
+					...row,
+					expr: decodeSQL(expression, 'index expression'),
+					type: decodeSQL(index_type, 'index type'),
+				})),
+			)
 		},
 	}
 }

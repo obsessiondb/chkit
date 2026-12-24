@@ -51,7 +51,8 @@ async function buildSqlCanonicalizer(
   db: ClickHouseExecutor,
   pairs: Array<{ expected: TableDefinition; actual: IntrospectedTable }>,
   objectQueries: string[],
-  storedQueryPairs: Array<readonly [string, string]>
+  storedQueryPairs: Array<readonly [string, string]>,
+  onInvalidSQL: (error: Error) => void
 ): Promise<SqlCanonicalizer | undefined> {
   const expressions: string[] = []
   const queries: string[] = [...objectQueries]
@@ -73,8 +74,8 @@ async function buildSqlCanonicalizer(
     }
     // One after the other: the CLI's executor is bound to one HTTP session, and
     // ClickHouse rejects a second query while the session is busy.
-    const expressionMap = await canonicalizeSqlFragments(db, expressions, { wrap: true, onRegistryUnavailable })
-    const queryMap = await canonicalizeSqlFragments(db, queries, { wrap: false, storedQueryPairs, onRegistryUnavailable })
+    const expressionMap = await canonicalizeSqlFragments(db, expressions, { wrap: true, onRegistryUnavailable, onInvalidSQL })
+    const queryMap = await canonicalizeSqlFragments(db, queries, { wrap: false, storedQueryPairs, onRegistryUnavailable, onInvalidSQL })
     return {
       expression: (fragment) => expressionMap.get(fragment) ?? null,
       query: (fragment) => queryMap.get(fragment) ?? null,
@@ -229,7 +230,7 @@ export async function buildDriftPayload(
       .map((def) => [`${def.database}.${def.name}`, def])
   )
   const actualDictionaries =
-    expectedDictionaryMap.size > 0 ? await listDictionaryDetails(db, [...expectedDatabases]) : []
+    expectedDictionaryMap.size > 0 ? await listDictionaryDetails(db, [...expectedDatabases], managed) : []
   const dictionaryPairs = actualDictionaries.flatMap((actual) => {
     const expected = expectedDictionaryMap.get(`${actual.database}.${actual.name}`)
     return expected ? [{ expected, queries: collectDictionarySqlQueries(expected, actual) }] : []
@@ -239,6 +240,7 @@ export async function buildDriftPayload(
     viewPairs.length > 0
       ? (await db.query<{ database: string }>('SELECT currentDatabase() AS database'))[0]?.database
       : undefined
+  let invalidSQL: string | undefined
   const canonicalizer = await buildSqlCanonicalizer(
     db,
     pairs,
@@ -250,7 +252,8 @@ export async function buildDriftPayload(
       const queries = collectViewSqlQueries(expected, actual)
       const [left, right] = queries
       return left && right ? [[left, right] as const] : []
-    })
+    }),
+    (error) => { invalidSQL = error.message }
   )
   let warning: string | undefined
   const resolveType = pairs.length ? await loadTypeResolver(db).catch((error: unknown) => {
@@ -274,7 +277,8 @@ export async function buildDriftPayload(
 
   debug('drift', `comparison: missing=${missing.length}, extra=${extra.length}, kindMismatches=${kindMismatches.length}, objectDrift=${objectDrift.length}, tableDrift=${tableDrift.length}, viewDrift=${objectShapeDrift.length}`)
 
-  const drifted = computeDrifted({
+  if (invalidSQL) warning = [invalidSQL, warning].filter(Boolean).join(' ')
+  const drifted = Boolean(invalidSQL) || computeDrifted({
     missingCount: missing.length,
     kindMismatchCount: kindMismatches.length,
     tableDriftCount: tableDrift.length,

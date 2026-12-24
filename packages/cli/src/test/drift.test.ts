@@ -1974,7 +1974,7 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
       query: async (...args: unknown[]) => {
         calls.push(args)
         const sql = String(args[0])
-        if (sql.includes("engine = 'Dictionary'")) return [{ database: 'app', name: 'rates', create_table_query: createQuery }]
+        if (sql.includes("engine = 'Dictionary'")) return [{ database: 'app', name: 'rates', ddl: [1, createQuery] }]
         return sql.includes('formatQuerySingleLineOrNull') ? [{ formatted: [] }] : []
       },
       command: async (...args: unknown[]) => {

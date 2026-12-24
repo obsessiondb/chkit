@@ -1,7 +1,7 @@
 import { isTrivia, tokenizeSQL } from '@chkit/core'
 
 import type { ClickHouseExecutor } from './index.js'
-import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
+import { decodeSQL, SQLDecodingError, storedSQL, type StoredSQL } from './sql-transport.js'
 import { expandSQLUDFs, parseSQLUDF, type SQLUDF } from './sql-udf.js'
 import { foldWithAliases } from './with-alias.js'
 
@@ -157,8 +157,6 @@ export function normalizeFunctionNames(sql: string, registry: FunctionRegistry):
  * batched into a single query using `formatQuerySingleLineOrNull`, which yields
  * NULL for a fragment it can't parse rather than failing the whole batch — those
  * are simply left out of the map so the caller falls back to string comparison.
- * Scalar expressions with invalid UTF-8 also fall back to string comparison.
- * Views require a formatted query for comparison, so preserve their bytes.
  *
  * Returns a map from the input fragment to its ClickHouse-canonical form. A
  * fragment missing from the map (unparseable, or an empty input) has no entry.
@@ -169,6 +167,7 @@ export async function canonicalizeSqlFragments(
   options: {
     wrap: boolean
     storedQueryPairs?: ReadonlyArray<readonly [string, string]>
+    onInvalidSQL?: (error: Error) => void
     onRegistryUnavailable?: (error: unknown) => void
   }
 ): Promise<Map<string, string>> {
@@ -177,7 +176,7 @@ export async function canonicalizeSqlFragments(
 
   const registry = await loadFunctionRegistry(executor, options.onRegistryUnavailable)
   if (!options.wrap) {
-    const result = await formatFragments(executor, unique, `formatQuerySingleLineOrNull(fragment)`, null, registry)
+    const result = await formatFragments(executor, unique, `formatQuerySingleLineOrNull(fragment)`, null, registry, options.onInvalidSQL)
     await normalizeStoredQueryPairs(executor, options.storedQueryPairs ?? [], result, registry)
     return result
   }
@@ -187,7 +186,8 @@ export async function canonicalizeSqlFragments(
     unique,
     `formatQuerySingleLineOrNull('SELECT 0, ' || fragment)`,
     SELECT_LIST_PREFIX,
-    registry
+    registry,
+    options.onInvalidSQL
   )
   const rest = unique.filter((fragment) => !result.has(fragment) && !startsWithSelectModifier(fragment))
   const bare = await formatFragments(
@@ -195,7 +195,8 @@ export async function canonicalizeSqlFragments(
     rest,
     `formatQuerySingleLineOrNull('SELECT ' || fragment)`,
     SELECT_PREFIX,
-    registry
+    registry,
+    options.onInvalidSQL
   )
   for (const [fragment, canonical] of bare) result.set(fragment, canonical)
   return result
@@ -214,21 +215,28 @@ async function formatFragments(
   unique: readonly string[],
   formatCall: string,
   prefix: RegExp | null,
-  registry: FunctionRegistry
+  registry: FunctionRegistry,
+  onInvalidSQL?: (error: Error) => void
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>()
   for (const batch of batchFragments(unique)) {
     const arrayLiteral = batch.map(quoteLiteral).join(', ')
-    const transport = prefix ? 'if(isValidUTF8(f), f, NULL)' : storedSQL('f')
-    const rows = await executor.query<{ formatted: Array<string | null | StoredSQL | [null, null]> }>(
-      `SELECT arrayMap(f -> ${transport}, arrayMap(fragment -> ${formatCall}, [${arrayLiteral}])) AS formatted`
+    const rows = await executor.query<{ formatted: Array<StoredSQL | [null, null]> }>(
+      `SELECT arrayMap(f -> ${storedSQL('f')}, arrayMap(fragment -> ${formatCall}, [${arrayLiteral}])) AS formatted`
     )
     const formatted = rows[0]?.formatted ?? []
     for (let i = 0; i < batch.length; i += 1) {
       const raw = batch[i]
       const field = formatted[i]
-      if (raw === undefined || field == null || field[0] === null) continue
-      const value = typeof field === 'string' ? field : decodeSQL(field, 'formatted query')
+      if (raw === undefined || field === undefined || field[0] === null) continue
+      let value: string
+      try {
+        value = decodeSQL(field, 'formatted SQL')
+      } catch (error) {
+        if (!(error instanceof SQLDecodingError) || !onInvalidSQL) throw error
+        onInvalidSQL(error)
+        continue
+      }
       const canonical = prefix ? stripPrefix(value, prefix) : value.trim()
       if (canonical) result.set(raw, normalizeFunctionNames(canonical, registry))
     }
@@ -264,9 +272,11 @@ async function normalizeStoredQueryPairs(
       normalized.set(canonical, value)
       if (!hasWithClause(value) || explained.has(value)) continue
       try {
-        const rows = await executor.query<{ explain: string }>(`EXPLAIN SYNTAX oneline=1 ${value}`)
-        const text = rows.map((row) => row.explain).join('\n').trim()
-        if (text && !text.includes('\uFFFD')) explained.set(value, text)
+        const rows = await executor.query<{ sql: StoredSQL }>(
+          `SELECT ${storedSQL('explain')} AS sql FROM (EXPLAIN SYNTAX oneline=1 ${value})`
+        )
+        const text = rows.map((row) => decodeSQL(row.sql, 'EXPLAIN SYNTAX')).join('\n').trim()
+        if (text) explained.set(value, text)
       } catch {
         // The valid scalar expansion remains usable when analysis is unavailable.
       }

@@ -25,6 +25,10 @@ const TEST_REGISTRY_ROWS: FunctionRegistryRow[] = [
 
 const TEST_REGISTRY = buildFunctionRegistry(TEST_REGISTRY_ROWS)
 
+function formatted(values: Array<string | null>) {
+  return values.map((value) => [value === null ? null : 1, value])
+}
+
 // Minimal executor stand-in: records the SQL it was asked to run, answers the
 // system.functions read from `registryRows` (or throws for it when they are
 // null), and replays a canned arrayMap result for the formatting query.
@@ -40,7 +44,7 @@ function fakeExecutor(
         if (registryRows === null) throw new Error('system.functions unreadable')
         return registryRows as unknown as T[]
       }
-      return [{ formatted: reply } as unknown as T]
+      return [{ formatted: formatted(reply) } as unknown as T]
     },
   } as unknown as ClickHouseExecutor
 }
@@ -79,7 +83,7 @@ describe('canonicalizeSqlFragments', () => {
       async query<T>(sql: string): Promise<T[]> {
         if (sql.includes('system.functions')) return TEST_REGISTRY_ROWS as unknown as T[]
         sqls.push(sql)
-        return [{ formatted: replies[sqls.length - 1] } as unknown as T]
+        return [{ formatted: formatted(replies[sqls.length - 1] ?? []) } as unknown as T]
       },
     } as unknown as ClickHouseExecutor
 
@@ -100,7 +104,7 @@ describe('canonicalizeSqlFragments', () => {
       async query<T>(sql: string): Promise<T[]> {
         if (sql.includes('system.functions')) return [] as unknown as T[]
         sqls.push(sql)
-        return [{ formatted: sqls.length === 1 ? [null, null, null, null] : ['SELECT `from`'] } as unknown as T]
+        return [{ formatted: formatted(sqls.length === 1 ? [null, null, null, null] : ['SELECT `from`']) } as unknown as T]
       },
     } as unknown as ClickHouseExecutor
 
@@ -151,7 +155,7 @@ describe('canonicalizeSqlFragments', () => {
         sqls.push(sql)
         if (sql.includes('system.functions')) return [] as unknown as T[]
         const literalCount = (sql.match(/'/g)?.length ?? 0) / 2
-        return [{ formatted: Array.from({ length: literalCount }, () => 'SELECT 0, ok') } as unknown as T]
+        return [{ formatted: Array.from({ length: literalCount }, () => [1, 'SELECT 0, ok']) } as unknown as T]
       },
     } as unknown as ClickHouseExecutor
 
@@ -248,7 +252,7 @@ test('unavailable storage analysis retains both formatted sides of a mismatch', 
   const executor = fakeExecutor([expected, actual], {})
   const query = executor.query.bind(executor)
   executor.query = async <T>(sql: string): Promise<T[]> => {
-    if (sql.startsWith('EXPLAIN')) {
+    if (sql.includes('EXPLAIN SYNTAX')) {
       attempts += 1
       throw new Error('analysis unavailable')
     }

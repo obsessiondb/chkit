@@ -3,8 +3,13 @@ import { tokenizeSQL } from '@chkit/core'
 
 export type StoredSQL = [validUtf8: number, text: string]
 
+export class SQLDecodingError extends Error {}
+
 // ClickHouse prints literal bytes in SQL. Carry invalid UTF-8 through JSON as hex.
-export function storedSQL(column: 'create_table_query' | 'as_select' | 'primary_key' | 'sampling_key' | 'f'): string {
+export function storedSQL(column:
+  | 'create_table_query' | 'as_select' | 'primary_key' | 'sampling_key'
+  | 'type' | 'default_expression' | 'compression_codec' | 'expr' | 'type_full'
+  | 'f' | 'explain'): string {
   return `(isValidUTF8(${column}), if(isValidUTF8(${column}), ${column}, hex(${column})))`
 }
 
@@ -17,7 +22,7 @@ export function decodeSQL([valid, text]: StoredSQL, source: string): string {
   for (const token of tokenizeSQL(bytes.toString('latin1'))) {
     if (isUtf8(bytes.subarray(token.start, token.end))) continue
     if (token.kind !== 'string' || !token.terminated || !token.text.startsWith("'")) {
-      throw new Error(`Cannot read ${source}: invalid UTF-8 outside a single-quoted literal`)
+      throw new SQLDecodingError(`Cannot read ${source}: invalid UTF-8 outside a single-quoted literal`)
     }
     for (let i = token.start; i < token.end; i++) {
       const byte = bytes.readUInt8(i)
