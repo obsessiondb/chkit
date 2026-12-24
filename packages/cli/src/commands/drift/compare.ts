@@ -30,7 +30,7 @@ import {
   nestedFields,
   normalizeProjectionIndex,
   normalizeSQLFragment,
-  normalizeStoredSQL,
+  normalizeStoredSQL as coreNormalizeStoredSQL,
   renderDefault,
   renderDictionarySQL,
   renderKeyClauseColumns,
@@ -58,6 +58,7 @@ import {
   vectorIndexGranularity,
   type ViewDefinition,
   withDefaultIndexGranularity,
+  withPlainQuotes,
 } from '@chkit/core'
 import { debug } from '../../runtime/debug.js'
 import { diffByName, diffNamedShapeMaps, diffSettings } from './diff.js'
@@ -78,6 +79,13 @@ export interface SqlCanonicalizer {
 
 function canonicalizeExpression(base: string, canonicalizer?: SqlCanonicalizer): string {
   return canonicalizer?.expression(base) ?? base
+}
+
+// Use the same spelling for collection and lookup as the DDL. ClickHouse 24.3
+// cannot format the curly quotes retained in the snapshot.
+function normalizeStoredSQL(sql: string, options?: { escapeQuotedWhitespace: true }): string {
+  const rendered = withPlainQuotes(sql)
+  return options ? coreNormalizeStoredSQL(rendered, options) : coreNormalizeStoredSQL(rendered)
 }
 
 type TableDriftReasonCode =
@@ -459,7 +467,7 @@ function normalizeProjectionShape(
   canonicalizer?: SqlCanonicalizer
 ): string {
   if (isIndexProjection(projection)) {
-    const expression = canonicalizeExpression(normalizeProjectionIndex(projection.index), canonicalizer)
+    const expression = canonicalizeExpression(withPlainQuotes(normalizeProjectionIndex(projection.index)), canonicalizer)
     return [
       `index=${sqlExpressionFingerprint(expression)}`,
       `type=${projection.type.trim()}`,
@@ -673,7 +681,7 @@ export function collectTableSqlFragments(
     if (clause) expressions.push(...clauseElements(clause))
   }
   for (const projection of [...(expected.projections ?? []), ...actual.projections]) {
-    if (isIndexProjection(projection)) expressions.push(normalizeProjectionIndex(projection.index))
+    if (isIndexProjection(projection)) expressions.push(withPlainQuotes(normalizeProjectionIndex(projection.index)))
     else queries.push(normalizeStoredSQL(projection.query))
   }
 

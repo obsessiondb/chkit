@@ -75,7 +75,7 @@ export {
   normalizeStoredSQL,
   sqlExpressionFingerprint,
 } from './sql-normalizer.js'
-export { columnCodecFingerprint, columnTypeFingerprint, renderColumnType, renderDictionarySQL, renderKeyClauseColumns, toCreateSQL } from './sql.js'
+export { columnCodecFingerprint, columnTypeFingerprint, renderColumnType, renderDictionarySQL, renderKeyClauseColumns, toCreateSQL, withPlainQuotes } from './sql.js'
 export { samplingFingerprint } from './sampling-key.js'
 export { STRICT_READ_SETTINGS } from './read-settings.js'
 export { applyOnClusterToPlan, onClusterClause } from './on-cluster.js'

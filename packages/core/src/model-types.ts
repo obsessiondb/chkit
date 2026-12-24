@@ -653,6 +653,7 @@ export type ValidationIssueCode =
   | 'ambiguous_partition_whitespace'
   | 'ambiguous_constraint_whitespace'
   | 'ambiguous_dictionary_source_whitespace'
+  | 'ambiguous_dictionary_layout_whitespace'
   | 'invalid_view_security'
   | 'kafka_unsupported_clause'
   | 'engine_unsupported_clause'

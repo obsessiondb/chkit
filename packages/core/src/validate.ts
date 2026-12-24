@@ -619,6 +619,12 @@ function validateMaterializedViewDefinition(
   }
 }
 
+// Pull cannot recover a redacted password. Ignore the source for comparison,
+// even though a replacement for another field still writes the entire source.
+export function dictionarySourceIsHidden(source: string): boolean {
+  return source.includes('[HIDDEN]')
+}
+
 function validateDictionaryDefinition(def: DictionaryDefinition, issues: ValidationIssue[]): void {
   const attributeSeen = new Set<string>()
   const attributeSet = new Set<string>()
@@ -805,11 +811,13 @@ export function validateQuotedWhitespaceChanges(previous: SchemaDefinition[], ne
   for (const def of next) {
     if (def.kind === 'dictionary') {
       const prior = previousDefinition(before, def)
-      if (prior?.kind === 'dictionary' && hasAmbiguousQuotedWhitespace(prior.source, def.source)
-        && !sameStoredSQL(prior.source, def.source)) {
-        // SOURCE can contain credentials, including inside a URL or query.
-        pushValidationIssue(issues, def, 'ambiguous_dictionary_source_whitespace',
-          `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace in dictionary SOURCE. ${WHITESPACE_REMEDY}`)
+      if (prior?.kind !== 'dictionary') continue
+      for (const field of ['source', 'layout'] as const) {
+        if (field === 'source' && dictionarySourceIsHidden(def.source)) continue
+        if (!hasAmbiguousQuotedWhitespace(prior[field], def[field]) || sameStoredSQL(prior[field], def[field])) continue
+        const clause = field === 'source' ? 'SOURCE, including line breaks in a multi-line QUERY' : 'LAYOUT'
+        pushValidationIssue(issues, def, `ambiguous_dictionary_${field}_whitespace`,
+          `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace in dictionary ${clause}. ${WHITESPACE_REMEDY}`)
       }
       continue
     }

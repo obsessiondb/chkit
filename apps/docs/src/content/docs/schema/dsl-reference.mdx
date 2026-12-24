@@ -1262,7 +1262,7 @@ Inline credentials in `source` (e.g. a MySQL/PostgreSQL `password '...'`) should
   </TabItem>
 </Tabs>
 
-ClickHouse redacts inline passwords back to `[HIDDEN]` on introspection (`SHOW CREATE DICTIONARY`, `system.dictionaries`). A real password change diffs and migrates like any other field change. The one exception is a `source` that still carries the literal `[HIDDEN]` placeholder written by `chkit pull` — chkit never knows the real value in that case, so it excludes `source` from the diff entirely rather than risk rendering `[HIDDEN]` into DDL — see [Pull: credential handling](/plugins/pull/#credential-handling-hidden-passwords).
+ClickHouse normally redacts inline passwords to `[HIDDEN]` on introspection. A real password change triggers a migration. If [`pull` returned a redacted password](/plugins/pull/#credential-handling-hidden-passwords), chkit ignores `source` when comparing definitions. A replacement still writes the entire `source`. See [dictionary password warnings](/cli/generate/#dictionary-password-warnings).
 
 ### No `ALTER DICTIONARY`
 
@@ -1291,7 +1291,7 @@ const meetingCompany = view({
 
 Before chkit compares a fragment, stores it in `snapshot.json`, or writes it into a migration, it removes the comments and collapses whitespace between tokens to one space. Comment syntax follows ClickHouse: `--`, `//`, `#!`, and `#` followed by a space start a comment that runs to the end of the line, and `/* */` comments can nest. Comment markers inside string literals (`'--'`) and quoted identifiers are text and stay in place. An unterminated block comment or string literal is left as written, so ClickHouse reports it when the migration runs.
 
-Editing a comment or adding one between tokens already separated by whitespace produces no migration. In TypeScript these fragments preserve whitespace inside string literals, heredocs and quoted identifiers. After upgrading, review [TTLs and views](/cli/generate/#review-ttl-whitespace-after-upgrading), [constraints and dictionary sources](/cli/generate/#constraints-and-dictionary-sources-after-upgrading) and [partition keys](/cli/generate/#partition-literals-after-a-pull).
+Editing a comment or adding one between tokens already separated by whitespace produces no migration. In TypeScript these fragments preserve whitespace inside string literals, heredocs and quoted identifiers. Snapshots retain curly quotes. For drift checks, chkit uses the straight quotes from the generated DDL, so ClickHouse 24.3 can format these expressions. After upgrading, review [TTLs and views](/cli/generate/#review-ttl-whitespace-after-upgrading), [constraints, dictionary sources and layouts](/cli/generate/#constraints-and-dictionary-sources-after-upgrading) and [partition keys](/cli/generate/#partition-literals-after-a-pull).
 
 Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with a separate parser that keeps whitespace inside string literals and recognizes only `--` and non-nested `/* */` comments.
 

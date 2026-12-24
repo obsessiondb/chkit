@@ -190,6 +190,21 @@ describe('stored SQL literal whitespace', () => {
       .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
   })
 
+  test('a redacted dictionary source leaves the layout and lifetime independent', () => {
+    const cache = (path: string, lifetime = '0') => dictionary({
+      database: 'app', name: 'labels', attributes: [{ name: 'id', type: 'UInt64' }], primaryKey: ['id'],
+      source: "CLICKHOUSE(PASSWORD '[HIDDEN]')", layout: `SSD_CACHE(PATH '${path}')`, lifetime,
+    })
+    const raw = cache('A  B')
+    const encoded = cache('A\\x20\\x20B')
+    expect(planDiff([encoded], [raw]).operations).toEqual([])
+    expect(planDiff([raw], [encoded]).operations).toEqual([])
+    expect(() => planDiff([cache('A B')], [raw])).toThrow()
+    for (const next of [cache('A B'), cache('A  B', '120')]) {
+      expect(planDiff([encoded], [next]).operations).toMatchObject([{ type: 'create_dictionary', risk: 'caution' }])
+    }
+  })
+
   test('punctuation spacing alone is relaxed only in partition keys', () => {
     const definitions = (gap: string) => [
       events({

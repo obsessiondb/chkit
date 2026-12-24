@@ -78,7 +78,7 @@ test('stored expressions and dictionary query survive CREATE, pull and a real on
   }
 }, 120_000)
 
-test('legacy constraint and source changes stop before writing and keep the source private', async () => {
+test('legacy constraints, sources and layouts stop before writing and keep dictionary values private', async () => {
   const schema = (label: string, rename?: 'schema' | 'flag') => {
     const identity = (name: string) => rename
       ? `database: 'other', name: 'archive_${name}', ${rename === 'schema' ? `renamedFrom: { database: 'app', name: '${name}' },` : ''}`
@@ -90,7 +90,8 @@ test('legacy constraint and source changes stop before writing and keep the sour
       constraints: [{ name: 'ck', check: "s != '${label}'" }],
     })
     export const labels = dictionary({
-      ${identity('d')} attributes: [{ name: 'id', type: 'UInt64' }], primaryKey: ['id'], layout: 'HASHED()', lifetime: '0',
+      ${identity('d')} attributes: [{ name: 'id', type: 'UInt64' }], primaryKey: ['id'], lifetime: '0',
+      layout: "SSD_CACHE(PATH 'private-layout ${label}')",
       source: "CLICKHOUSE(QUERY 'private-query ${label}' PASSWORD 'synthetic-secret')",
     })`
   }
@@ -113,14 +114,15 @@ test('legacy constraint and source changes stop before writing and keep the sour
           const result = runCli([...command, ...args, ...flags])
           expect(result.exitCode, formatTestDiagnostic(command.join(' '), result)).toBe(1)
           const text = result.stdout + result.stderr
-          expect(text).not.toMatch(/private-query|synthetic-secret|PASSWORD/)
+          expect(text).not.toMatch(/private-query|private-layout|synthetic-secret|PASSWORD/)
           expect(text).toContain(rename ? 'other.archive_d' : 'app.d')
           expect(text).toContain(rename ? 'other.archive_t' : 'app.t')
           expect(text).toContain('SOURCE')
+          expect(text).toContain('LAYOUT')
           expect(text).toContain('ck')
           if (flags.length) {
             expect(JSON.parse(result.stdout).issues.map((issue: { code: string }) => issue.code).sort())
-              .toEqual(['ambiguous_constraint_whitespace', 'ambiguous_dictionary_source_whitespace'])
+              .toEqual(['ambiguous_constraint_whitespace', 'ambiguous_dictionary_layout_whitespace', 'ambiguous_dictionary_source_whitespace'])
           }
         }
       }
@@ -138,6 +140,48 @@ test('legacy constraint and source changes stop before writing and keep the sour
     expect(migration).not.toMatch(/CONSTRAINT|SOURCE/)
     expect(await readFile(snapshotFile, 'utf8')).not.toContain('A  B')
     expect(runCli(['generate', '--dryrun', ...args]).exitCode).toBe(1)
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+test('redacted SOURCE does not block a pull and warns only when the dictionary is written', async () => {
+  const fixture = await createFixture()
+  const write = (space: string, path = 'A B', lifetime = '0', password = '[HIDDEN]') => {
+    const source = `CLICKHOUSE(PASSWORD '${password}' QUERY 'SELECT${space}private_marker')`
+    return writeFile(fixture.schemaPath, `
+      import { dictionary } from '${CORE_ENTRY}'
+      export const labels = dictionary({
+        database: 'app', name: 'labels', attributes: [{ name: 'id', type: 'UInt64' }], primaryKey: ['id'],
+        layout: "SSD_CACHE(PATH 'private_marker/${path}')", source: ${JSON.stringify(source)}, lifetime: '${lifetime}',
+      })`)
+  }
+  const cli = (args: string[], status = 0) => {
+    const result = runCli([...args, '--config', fixture.configPath, '--json'])
+    expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(status)
+    const payload = JSON.parse(result.stdout)
+    expect(JSON.stringify([payload.warnings, payload.issues])).not.toMatch(/private_marker|synthetic-secret|SELECT/)
+    return payload
+  }
+  const preview = ['generate', '--dryrun']
+  try {
+    await write(' ')
+    expect(cli(['generate']).warnings).toEqual([expect.stringContaining('redacted password placeholder')])
+    await write('\n')
+    expect(cli(preview)).toMatchObject({ operationCount: 0, warnings: [] })
+    await write('\n', 'A  B')
+    expect(cli(['snapshot', 'rebuild'], 1).issues).toMatchObject([{ code: 'ambiguous_dictionary_layout_whitespace' }])
+    await write('\n', 'A B', '0', 'synthetic-secret')
+    expect(cli(preview, 1).issues).toMatchObject([
+      { code: 'ambiguous_dictionary_source_whitespace', message: expect.stringContaining('line breaks') },
+    ])
+    await write('\n')
+    expect(cli(['snapshot', 'rebuild']).written).toBe(true)
+    await write('\n', 'A B', '120')
+    expect(cli(preview)).toMatchObject({
+      operations: [{ type: 'create_dictionary', risk: 'caution' }],
+      warnings: [expect.stringContaining('redacted password placeholder')],
+    })
   } finally {
     await rm(fixture.dir, { recursive: true, force: true })
   }

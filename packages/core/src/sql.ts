@@ -358,7 +358,7 @@ export function renderDictionarySQL(def: DictionaryDefinition, replace = false):
   const clauses = [
     `PRIMARY KEY ${pk}`,
     `SOURCE(${withPlainQuotes(def.source)})`,
-    `LAYOUT(${def.layout})`,
+    `LAYOUT(${withPlainQuotes(def.layout)})`,
     `LIFETIME(${def.lifetime})`,
   ]
   if (def.range) {

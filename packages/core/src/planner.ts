@@ -53,7 +53,7 @@ import { samplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
-import { assertSnapshotSettingKeys, assertValidDefinitions, validateQuotedWhitespaceChanges } from './validate.js'
+import { assertSnapshotSettingKeys, assertValidDefinitions, dictionarySourceIsHidden, validateQuotedWhitespaceChanges } from './validate.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
 import { dottedNames } from './column-reads.js'
@@ -381,16 +381,6 @@ function diffMaterializedView(
   return [...refreshOps, ...diffComment(oldDef, newDef)]
 }
 
-// `chkit pull` writes ClickHouse's own introspection placeholder
-// (`password '[HIDDEN]'`) into `source` when it can't recover a dictionary's
-// real credential. That placeholder must never drive a diff — rendering it
-// would deploy the literal string "[HIDDEN]" as the password. A real
-// password value, by contrast, is fully known to chkit (it's a plain string
-// in the schema file) and a change to it is a genuine diff like any other.
-function dictionarySourceIsHidden(source: string): boolean {
-  return source.includes('[HIDDEN]')
-}
-
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
   // The comment is compared on its own (diffComment), so changing only it
   // plans COMMENT, not a CREATE OR REPLACE.
@@ -431,9 +421,9 @@ function diffDictionary(
   newDef: DictionaryDefinition
 ): MigrationOperation[] {
   const omitSource = dictionarySourceIsHidden(newDef.source) || sameStoredSQL(oldDef.source, newDef.source)
-  const unchanged =
-    shapeKey(dictionaryComparisonShape(oldDef, omitSource)) === shapeKey(dictionaryComparisonShape(newDef, omitSource))
-  if (unchanged) return diffComment(oldDef, newDef)
+  const { layout: oldLayout, ...before } = dictionaryComparisonShape(oldDef, omitSource)
+  const { layout: newLayout, ...after } = dictionaryComparisonShape(newDef, omitSource)
+  if (sameStoredSQL(oldLayout, newLayout) && shapeKey(before) === shapeKey(after)) return diffComment(oldDef, newDef)
 
   return [
     {

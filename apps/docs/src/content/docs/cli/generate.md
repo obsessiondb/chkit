@@ -66,7 +66,9 @@ Check the preview for views too. If the snapshot lost whitespace in a view query
 
 ### Constraints and dictionary sources after upgrading
 
-In TypeScript, a space can change which rows a `CHECK` accepts, which condition ClickHouse trusts for an `ASSUME`, or which file a dictionary reads. If a newly quoted value would match an older snapshot value after collapsing whitespace, `generate` and `snapshot rebuild` stop before writing. The check applies to the same named constraint or dictionary `SOURCE`, even during a rename or a lifetime edit. The issues are `ambiguous_constraint_whitespace` and `ambiguous_dictionary_source_whitespace`. The latter omits the source because it can contain credentials.
+In TypeScript, whitespace can change which rows a `CHECK` accepts, which condition ClickHouse trusts for an `ASSUME`, or which file a dictionary reads. Older versions could also turn line breaks in a dictionary `QUERY` into spaces. If collapsing whitespace in a new quoted value would match a snapshot value, `generate` and `snapshot rebuild` stop before writing. This applies even during a rename or lifetime edit.
+
+Look for `ambiguous_constraint_whitespace` on a named constraint, `ambiguous_dictionary_source_whitespace` on a dictionary source or `ambiguous_dictionary_layout_whitespace` on a layout such as an `SSD_CACHE` path. Dictionary diagnostics omit the values because they can contain credentials.
 
 Compare the applied migration with the live definition. Keep the stored spelling in the schema to retain its behavior. To choose two spaces explicitly, use ClickHouse escapes or interpolate the value.
 
@@ -75,7 +77,13 @@ import { sql } from '@chkit/core'
 
 const check = sql`s != ${'A  B'}`.sql
 const source = sql`FILE(PATH ${'/var/lib/clickhouse/user_files/A  B.csv'} FORMAT 'CSV')`.sql
+
+const query = `SELECT id, label
+FROM app.labels`
+const querySource = sql`CLICKHOUSE(QUERY ${query})`.sql
 ```
+
+If `pull` returned a [redacted password](#dictionary-password-warnings), chkit ignores the source when comparing definitions and still checks the layout. **Restore the credential before creating or replacing the dictionary.** Even a lifetime change writes the full `SOURCE` into the migration.
 
 Review `chkit generate --dryrun` before generating a migration. Keep a dictionary rename and a source change in separate migrations. The preview also shows any skip indexes or projections that need to be dropped and added again. When only the spelling of a supported string escape changes and the surrounding tokens match, these definitions need no replacement.
 
@@ -200,7 +208,7 @@ A dictionary's `SOURCE(...)` clause is a raw string (see [Credentials in `source
 
 `generate` warns when a dictionary being created or replaced this run has a literal `password '...'` in its `SOURCE(...)` — it will land in the committed migration file as plain text. This prints to the console and is included as a `warnings` array in `--json` output.
 
-The one exception: a dictionary whose `source` still carries ClickHouse's `[HIDDEN]` introspection placeholder (written by [`chkit pull`](/plugins/pull/#credential-handling-hidden-passwords) when it can't recover the real password) never produces a migration on its own — chkit doesn't know the real value, so it can't safely diff or render it. Replace `[HIDDEN]` with a real credential in the schema file first.
+When [`chkit pull`](/plugins/pull/#credential-handling-hidden-passwords) returns a redacted `PASSWORD '[HIDDEN]'`, changing the source alone does not trigger a migration. If a create or replacement would write the placeholder, `generate` warns you to restore the credential. The warning is advisory. Check `generate --dryrun` before writing the migration.
 
 ### Experimental codec warnings
 
