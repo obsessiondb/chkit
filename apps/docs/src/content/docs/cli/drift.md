@@ -61,6 +61,16 @@ Whitespace in engine arguments is ignored, and so is the case of function names 
 
 Column types are compared as rendered SQL types, in the spacing ClickHouse stores: `Decimal(10,2)` matches the stored `Decimal(10, 2)`, while text in quotes (an `Enum` label, a time zone) is compared as written. `type: 'Nullable(String)'` and `type: 'String', nullable: true` both render `Nullable(String)` and do not report drift. Changes to nullability or the underlying type still report `changed_column`.
 
+### Column type aliases
+
+The TypeScript CLI reads `system.data_type_families` once per live table comparison across all matched tables in `drift` and [`check`](/cli/check/#drift-evaluation). On stock ClickHouse, `Boolean` matches `Bool`, `BIGINT` matches `Int64`, and `VARCHAR` matches `String`.
+
+ClickHouse discards display widths such as `VARCHAR(255)`, `Int32(11)` and `FLOAT(10,2)`, so these match `String`, `Int32` and `Float32`. Bare `Decimal` and its aliases default to `Decimal(10, 0)`, and `Decimal(P)` matches `Decimal(P, 0)`. Stored arguments and signedness still matter. For example, `FixedString(12)` differs from `FixedString(13)`, and `INT(11) UNSIGNED` differs from `Int32`.
+
+Sized decimals such as `Decimal64(4)` are separate type families and can still report drift. Use the stored form from `SHOW CREATE TABLE`, such as `Decimal(18, 4)`.
+
+If the server denies access, chkit warns and compares types without resolving aliases. Equivalent spellings can then report `changed_column`. The warning appears in `drift --json` as `warning` and in `check --json` under `warnings`. Offline commands such as `generate` do not query the registry.
+
 ### Nested columns
 
 By default ClickHouse stores `n Nested(x UInt32)` flattened, as `n.x Array(UInt32)`. `drift` compares those `n.x` columns with the declared fields, so the column lists in its output name `n.x`, not `n`. A `Nested` column stored as one column (`flatten_nested = 0`) is compared as declared, and one with none of its fields left reports `n` as missing.
@@ -68,6 +78,21 @@ By default ClickHouse stores `n Nested(x UInt32)` flattened, as `n.x Array(UInt3
 ### Expression normalization
 
 ClickHouse rewrites SQL expressions when it stores them — it spaces argument separators and operators, adds precedence parentheses, and rewrites `INTERVAL 5 YEAR` to `toIntervalYear(5)`. So a column default, skip index, `PARTITION BY`, `ORDER BY`, or `TTL` expression written as `cityHash64(a,b)` is stored as `cityHash64(a, b)`. To avoid reporting these as drift, `drift` normalizes expressions through ClickHouse's own formatter before comparing, so equivalent expressions match regardless of spelling. This includes the expression of a [full-text index](/schema/dsl-reference/#full-text-indexes), so `NOT a AND b` matches the stored `(NOT a) AND b`; its tokenizer and other parameters are compared one by one. When the connected server can't format an expression, chkit compares it as written, so a difference in spacing or parentheses can show up as drift.
+
+For a single table TTL expiry rule, the TypeScript CLI treats a final `DELETE` or a `DELETE` immediately before `WHERE` as optional. For example, `ts + INTERVAL 1 DAY DELETE WHERE active = 0` matches `ts + toIntervalDay(1) WHERE active = 0`. A different interval, predicate, action or rule order still reports `ttl_mismatch`.
+
+A TTL with multiple rules can still report `ttl_mismatch` for equivalent spellings. Use `SHOW CREATE TABLE` to check the stored rule order and syntax, for example `ts + toIntervalDay(1) TO VOLUME 'default', ts + toIntervalDay(2)`.
+
+:::caution[Preserve whitespace in TTL predicates]
+Raw TTL strings collapse repeated spaces even inside quotes, which can change which rows expire. In TypeScript, [interpolate the value with `sql`](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) from `@chkit/core` and use `.sql` for `ttl`. This example preserves both spaces in the label.
+
+```ts
+const label = 'past  DELETE'
+const ttl = sql`ts + INTERVAL 1 DAY DELETE WHERE label = ${label}`.sql
+```
+
+Inspect the predicate in the generated `MODIFY TTL` statement before applying the migration. Here the literal should read `'past\x20\x20DELETE'`.
+:::
 
 For [index-only projections](/schema/dsl-reference/#projections), `drift` formats the whole expression, including tuple keys. For example, `id*2+1` matches `(id * 2) + 1`. Even if the formatter is unavailable, `'\x09'` and `'\t'` both mean a tab, while `'\\t'` means a backslash followed by `t`.
 

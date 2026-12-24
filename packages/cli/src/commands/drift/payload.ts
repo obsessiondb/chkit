@@ -21,6 +21,7 @@ import {
 } from '@chkit/core'
 
 import { debug } from '../../runtime/debug.js'
+import { loadTypeResolver } from './type-families.js'
 import type { TableScope } from '../../runtime/table-scope.js'
 import {
   collectDictionarySqlQueries,
@@ -83,6 +84,7 @@ async function buildSqlCanonicalizer(
 
 export interface DriftPayload {
   scope?: TableScope
+  warning?: string
   snapshotFile: string
   expectedCount: number
   actualCount: number
@@ -237,8 +239,14 @@ export async function buildDriftPayload(
       return left && right ? [[left, right] as const] : []
     })
   )
+  let warning: string | undefined
+  const resolveType = pairs.length ? await loadTypeResolver(db).catch((error: unknown) => {
+    debug('drift', `type family registry unavailable: ${String(error)}`)
+    warning = 'Could not read system.data_type_families. Equivalent type aliases may report column drift.'
+    return undefined
+  }) : undefined
   const tableDrift = pairs
-    .map(({ expected, actual }) => compareTableShape(expected, actual, canonicalizer, configuredIndexGranularity(config)))
+    .map(({ expected, actual }) => compareTableShape(expected, actual, canonicalizer, configuredIndexGranularity(config), resolveType))
     .filter((item): item is NonNullable<typeof item> => item !== null)
     .sort((a, b) => compareCodePoints(a.table, b.table))
   const objectShapeDrift = [
@@ -266,6 +274,7 @@ export async function buildDriftPayload(
     expectedCount: expectedObjects.length,
     actualCount: actualInScope.length,
     drifted,
+    ...(warning && { warning }),
     missing,
     extra,
     kindMismatches,

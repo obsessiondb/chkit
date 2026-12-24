@@ -60,6 +60,7 @@ export const driftCommand: ChxPluginCommand = {
       return 0
     }
 
+    if (payload.warning) console.warn(`Warning: ${payload.warning}`)
     if (payload.databaseMissing) {
       console.log(`⚠ Database "${payload.database ?? ''}" does not exist on the target server.`)
       console.log('  It will be created when you run: chkit migrate --apply\n')
