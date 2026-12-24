@@ -819,7 +819,7 @@ export function validateQuotedWhitespaceChanges(previous: SchemaDefinition[], ne
       if (prior?.kind !== 'dictionary') continue
       for (const field of ['source', 'layout'] as const) {
         if (field === 'source' && dictionarySourceIsHidden(def.source)) continue
-        if (!hasAmbiguousQuotedWhitespace(prior[field], def[field]) || sameStoredSQL(prior[field], def[field])) continue
+        if (!hasAmbiguousQuotedWhitespace(prior[field], def[field]) || sameStoredSQL(prior[field], def[field], 'dictionary')) continue
         const clause = field === 'source' ? 'SOURCE, including line breaks in a multi-line QUERY' : 'LAYOUT'
         pushValidationIssue(issues, def, `ambiguous_dictionary_${field}_whitespace`,
           `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace in dictionary ${clause}. ${WHITESPACE_REMEDY}`)

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { canonicalizeDefinitions } from './canonical.js'
 import { dictionary, materializedView, table, view } from './model.js'
 import type { MigrationPlan, TableDefinition } from './model.js'
+import { sameStoredSQL } from './key-clause.js'
 import { planDiff } from './planner.js'
 import { extractExecutableStatements } from './sql-splitter.js'
 import { validateDefinitions, validateQuotedWhitespaceChanges } from './validate.js'
@@ -207,7 +208,7 @@ describe('stored SQL literal whitespace', () => {
     }
   })
 
-  test('punctuation spacing alone is relaxed only in partition keys', () => {
+  test('pull spacing preserves constraints and materialized projections', () => {
     const definitions = (gap: string) => [
       events({
         partitionBy: `id${gap}>${gap}0`,
@@ -219,10 +220,14 @@ describe('stored SQL literal whitespace', () => {
         primaryKey: ['id'], source: `NULL${gap}()`, layout: 'HASHED()', lifetime: '0',
       }),
     ]
-    expect(operationTypes(planDiff(definitions(''), definitions(' '))).sort()).toEqual([
-      'alter_table_add_constraint', 'alter_table_add_projection', 'alter_table_drop_constraint',
-      'alter_table_drop_projection', 'create_dictionary',
-    ])
+    expect(operationTypes(planDiff(definitions(''), definitions(' ')))).toEqual(['create_dictionary'])
+    expect(operationTypes(planDiff(definitions(' '), definitions('')))).toEqual(['create_dictionary'])
+    for (const [before, after] of [
+      ['(1, 2)::String', '(1,2)::String'], ['1 .2', '1.2'], ['(id>0', '(id > 0'],
+      ['id!=0', 'id ! = 0'], ['id>0', 'id > 1'], ['id>0', 'id >= 0'],
+    ] as const) {
+      expect(sameStoredSQL(before, after)).toBe(false)
+    }
   })
 })
 

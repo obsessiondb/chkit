@@ -83,9 +83,9 @@ FROM app.labels`
 const querySource = sql`CLICKHOUSE(QUERY ${query})`.sql
 ```
 
-If `pull` returned a [redacted password](#dictionary-password-warnings), chkit ignores the source when comparing definitions and still checks the layout. **Restore the credential before creating or replacing the dictionary.** Even a lifetime change writes the full `SOURCE` into the migration.
+If `pull` returned a [redacted source](#dictionary-password-warnings), chkit ignores the source when comparing definitions and still checks the layout. **Restore the credential before creating or replacing the dictionary.** Even a lifetime change writes the full `SOURCE` into the migration.
 
-Review `chkit generate --dryrun` before generating a migration. Keep a dictionary rename and a source change in separate migrations. The preview also shows any skip indexes or projections that need to be dropped and added again. When only the spelling of a supported string escape changes and the surrounding tokens match, these definitions need no replacement.
+Review `chkit generate --dryrun` before generating a migration. Keep a dictionary rename and a source change in separate migrations. The preview also shows any skip indexes or projections that need to be dropped and added again. Spacing around punctuation in a pulled constraint or projection normally preserves it, including existing projection data. Shorthand casts (`::`) compare as written. When only the spelling of a supported string escape changes and the surrounding tokens match, these definitions need no replacement.
 
 ### Partition literals after a pull
 
@@ -210,7 +210,7 @@ A dictionary's `SOURCE(...)` clause is a raw string (see [Credentials in `source
 
 `generate` warns when a dictionary being created or replaced this run has a literal `password '...'` in its `SOURCE(...)` — it will land in the committed migration file as plain text. This prints to the console and is included as a `warnings` array in `--json` output.
 
-When [`chkit pull`](/plugins/pull/#credential-handling-hidden-passwords) returns a redacted `PASSWORD '[HIDDEN]'`, changing the source alone does not trigger a migration. If a create or replacement would write the placeholder, `generate` warns you to restore the credential. The warning is advisory. Check `generate --dryrun` before writing the migration.
+When [`chkit pull`](/plugins/pull/#credential-handling-hidden-passwords) returns a source containing `[HIDDEN]`, changing the source alone does not trigger a migration. If a create or replacement would write a redacted password, URL, URI or header value, `generate` warns you to restore the credential. The warning is advisory. Check `generate --dryrun` before writing the migration.
 
 ### Experimental codec warnings
 

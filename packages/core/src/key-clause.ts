@@ -87,11 +87,10 @@ function quotedFingerprint(token: SQLToken): string | undefined {
 }
 
 export function samePartitionBy(left = '', right = ''): boolean {
-  return sameStoredSQL(left, right, true)
+  return sameStoredSQL(left, right, 'partition')
 }
 
-/** Outside partition keys, only relax spelling for SQL with a verified string literal. */
-export function sameStoredSQL(left: string, right: string, partition = false): boolean {
+export function sameStoredSQL(left: string, right: string, context: 'partition' | 'expression' | 'dictionary' = 'expression'): boolean {
   if (left === right) return true
   const before = comparisonTokens(left)
   const after = comparisonTokens(right)
@@ -102,7 +101,7 @@ export function sameStoredSQL(left: string, right: string, partition = false): b
     const other = after[i]
     if (!other || !token.terminated || !other.terminated || token.kind !== other.kind) return false
     const { kind, text } = token
-    if (kind === 'string' || (partition && kind === 'quoted_identifier')) {
+    if (kind === 'string' || (context === 'partition' && kind === 'quoted_identifier')) {
       // x'41' and b'01' are not ordinary strings. Reject other joined tokens too.
       for (const adjacent of [before[i - 1], before[i + 1]]) {
         if (adjacent && adjacent.kind !== 'whitespace' && adjacent.kind !== 'punctuation') return false
@@ -119,7 +118,7 @@ export function sameStoredSQL(left: string, right: string, partition = false): b
     if ('([{'.includes(text)) brackets.push(text)
     if (')]}'.includes(text) && brackets.pop() !== { ')': '(', ']': '[', '}': '{' }[text]) return false
   }
-  return (partition || hasLiteral) && brackets.length === 0
+  return (context !== 'dictionary' || hasLiteral) && brackets.length === 0
 }
 
 /**

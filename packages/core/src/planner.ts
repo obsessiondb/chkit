@@ -420,10 +420,10 @@ function diffDictionary(
   oldDef: DictionaryDefinition,
   newDef: DictionaryDefinition
 ): MigrationOperation[] {
-  const omitSource = dictionarySourceIsHidden(newDef.source) || sameStoredSQL(oldDef.source, newDef.source)
+  const omitSource = dictionarySourceIsHidden(newDef.source) || sameStoredSQL(oldDef.source, newDef.source, 'dictionary')
   const { layout: oldLayout, ...before } = dictionaryComparisonShape(oldDef, omitSource)
   const { layout: newLayout, ...after } = dictionaryComparisonShape(newDef, omitSource)
-  if (sameStoredSQL(oldLayout, newLayout) && shapeKey(before) === shapeKey(after)) return diffComment(oldDef, newDef)
+  if (sameStoredSQL(oldLayout, newLayout, 'dictionary') && shapeKey(before) === shapeKey(after)) return diffComment(oldDef, newDef)
 
   return [
     {

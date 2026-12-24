@@ -148,7 +148,9 @@ test('legacy constraints, sources and layouts stop before writing and keep dicti
 test('redacted SOURCE does not block a pull and warns only when the dictionary is written', async () => {
   const fixture = await createFixture()
   const write = (space: string, path = 'A B', lifetime = '0', password = '[HIDDEN]') => {
-    const source = `CLICKHOUSE(PASSWORD '${password}' QUERY 'SELECT${space}private_marker')`
+    return writeSource(`CLICKHOUSE(PASSWORD '${password}' QUERY 'SELECT${space}private_marker')`, path, lifetime)
+  }
+  const writeSource = (source: string, path: string, lifetime: string) => {
     return writeFile(fixture.schemaPath, `
       import { dictionary } from '${CORE_ENTRY}'
       export const labels = dictionary({
@@ -160,13 +162,13 @@ test('redacted SOURCE does not block a pull and warns only when the dictionary i
     const result = runCli([...args, '--config', fixture.configPath, '--json'])
     expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(status)
     const payload = JSON.parse(result.stdout)
-    expect(JSON.stringify([payload.warnings, payload.issues])).not.toMatch(/private_marker|synthetic-secret|SELECT/)
+    expect(JSON.stringify([payload.warnings, payload.issues])).not.toMatch(/private_marker|synthetic-secret|SELECT|\[HIDDEN\]/)
     return payload
   }
   const preview = ['generate', '--dryrun']
   try {
     await write(' ')
-    expect(cli(['generate']).warnings).toEqual([expect.stringContaining('redacted password placeholder')])
+    expect(cli(['generate']).warnings).toEqual([expect.stringContaining('redacted SOURCE placeholder')])
     await write('\n')
     expect(cli(preview)).toMatchObject({ operationCount: 0, warnings: [] })
     await write('\n', 'A  B')
@@ -180,8 +182,18 @@ test('redacted SOURCE does not block a pull and warns only when the dictionary i
     await write('\n', 'A B', '120')
     expect(cli(preview)).toMatchObject({
       operations: [{ type: 'create_dictionary', risk: 'caution' }],
-      warnings: [expect.stringContaining('redacted password placeholder')],
+      warnings: [expect.stringContaining('redacted SOURCE placeholder')],
     })
+    for (const source of [
+      "HTTP(URL '[HIDDEN]' FORMAT 'TSV')",
+      "MONGODB(URI 'mongodb://[HIDDEN]@private_marker/db')",
+      "HTTP(URL 'private_marker' HEADERS(HEADER(NAME 'key' VALUE '[HIDDEN]')))",
+    ]) {
+      await writeSource(source, 'A B', '60')
+      expect(cli(preview).warnings).toEqual([expect.stringContaining('redacted SOURCE placeholder')])
+    }
+    await writeSource("HTTP(URL 'private_marker' FORMAT 'TSV')", '[HIDDEN]', '60')
+    expect(cli(preview).warnings).toEqual([])
   } finally {
     await rm(fixture.dir, { recursive: true, force: true })
   }
