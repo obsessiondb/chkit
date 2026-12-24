@@ -14,6 +14,7 @@ import {
   database,
   toCreateSQL,
   renderQualifiedName,
+  splitTopLevelComma,
   type ColumnStatementDefinitions,
 } from '@chkit/core'
 
@@ -23,6 +24,10 @@ import type { ColumnRenameMapping, DictionaryRenameMapping, TableRenameMapping }
 // dependency-aware (#231); the classes this pipeline adds to sort by key.
 const DROP_RANK = 0
 const CREATE_RANK = 4
+
+export function addsSortingColumn(op: MigrationOperation): boolean {
+  return op.type === 'alter_table_add_column' && splitTopLevelComma(op.sql).some(action => action.startsWith('MODIFY ORDER BY ('))
+}
 
 /**
  * Replaces each selected (DROP, ADD) column pair with a RENAME COLUMN, then
@@ -49,6 +54,14 @@ export function applySelectedRenameSuggestions(
       risk: 'caution',
       sql: suggestion.confirmationSQL,
     })
+  }
+
+  // A grouped ADD also installs the sorting key. Replacing it with a rename
+  // would silently lose MODIFY ORDER BY, and ClickHouse needs a new column.
+  for (const op of plan.operations) {
+    if (operationKeysToRemove.has(op.key) && addsSortingColumn(op)) {
+      throw new Error(`Cannot rename a column into the new sorting key (${op.key}). To add it as a new column, remove its renamedFrom or --rename-column mapping.`)
+    }
   }
 
   const operations = orderColumnStatements(

@@ -295,7 +295,7 @@ function parseType(tokens: SQLToken[], at: number, depth = 0): number {
  * `a -> a.x` reads no `a.x` (#768). Nor does a keyword `keywordNames` finds
  * (#805).
  */
-function dottedNames(sql: string, columns: ReadonlySet<string>): string[] {
+export function dottedNames(sql: string, columns: ReadonlySet<string>): string[] {
   return namesRead(
     tokenizeSQL(sql).filter((token) => !isTrivia(token)),
     columns

@@ -8,7 +8,7 @@ chkit is an open-source CLI for defining ClickHouse schemas in code, generating 
 
 ## TL;DR
 
-**Define → generate → preview → migrate → check.** TypeScript schemas use `@chkit/core`. Python support is in beta and uses [`chkit-py`](https://pypi.org/project/chkit-py/), with the same migration SQL, snapshots, and ClickHouse journal.
+**Define → generate → preview → migrate → check.** TypeScript schemas use `@chkit/core`. Python support is in beta and uses [`chkit-py`](https://pypi.org/project/chkit-py/), which shares the snapshot and ClickHouse journal formats. See [differences from TypeScript](https://chkit.obsessiondb.com/python/overview/#differences-from-the-typescript-version) before switching planners.
 
 ## Features
 

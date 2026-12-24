@@ -10,11 +10,13 @@ import {
 } from '@chkit/core'
 
 import {
+  addsSortingColumn,
   applyExplicitDictionaryRenames,
   applyExplicitTableRenames,
   applySelectedRenameSuggestions,
   buildExplicitColumnRenameSuggestions,
 } from '../../../commands/generate/plan-pipeline.js'
+import { collectSchemaRenameMappings } from '../../../commands/generate/rename-mappings.js'
 
 function op(type: MigrationOperation['type'], key: string): MigrationOperation {
   return { type, key, risk: 'safe', sql: `-- ${type} ${key}` }
@@ -540,4 +542,34 @@ describe('plan-pipeline quotes the database it creates for a cross-database rena
       'RENAME DICTIONARY IF EXISTS repro.d TO `repro-old`.d;',
     ])
   })
+})
+
+test('an explicit rename cannot replace an ADD that extends ORDER BY', () => {
+  const id = { name: 'id', type: 'UInt64' }
+  const original = table({
+    database: 'app', name: 't', engine: 'MergeTree', primaryKey: ['id'], orderBy: ['id'],
+    columns: [id, { ...id, name: 'old' }],
+  })
+  const previous = [original]
+  const next = [table({
+    database: 'app', name: 't', engine: 'MergeTree', primaryKey: ['id'], orderBy: ['id', 'seq'],
+    columns: [id, { ...id, name: 'seq', renamedFrom: 'old' }],
+  })]
+  const plan = planDiff(previous, next)
+  const selected = buildExplicitColumnRenameSuggestions(plan, [
+    { database: 'app', table: 't', from: 'old', to: 'seq', source: 'cli' },
+  ])
+  const metadata = buildExplicitColumnRenameSuggestions(plan, collectSchemaRenameMappings(next).columnMappings)
+  for (const suggestions of [selected, metadata]) {
+    expect(() => applySelectedRenameSuggestions(plan, suggestions, { previous, next })).toThrow('remove its renamedFrom or --rename-column mapping')
+  }
+  const stale = planDiff([{ ...original, columns: [id] }], next)
+  expect(stale.operations.map(addsSortingColumn)).toEqual([true])
+})
+
+test('a caution ADD with a quoted comment is still a standalone column', () => {
+  expect(addsSortingColumn({
+    type: 'alter_table_add_column', key: 'table:app.t:column:seq', risk: 'caution',
+    sql: "ALTER TABLE app.t ADD COLUMN seq UInt64 COMMENT 'example, MODIFY ORDER BY (id, seq)';",
+  })).toBe(false)
 })

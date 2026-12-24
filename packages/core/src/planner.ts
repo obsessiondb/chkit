@@ -19,6 +19,7 @@ import type {
   ValidationIssue,
 } from './model.js'
 import {
+  columnTypeFingerprint,
   renderAlterAddColumn,
   renderAlterAddConstraint,
   renderAlterAddIndex,
@@ -54,6 +55,10 @@ import { textIndexFingerprint } from './text-index.js'
 import { assertSnapshotSettingKeys, assertValidDefinitions } from './validate.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
+import { dottedNames } from './column-reads.js'
+import { keyClauseFingerprint, splitTopLevelComma } from './key-clause.js'
+import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
+import { identifierName, tokenizeSQL } from './sql-lexer.js'
 import { engineName, isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
 import {
@@ -154,7 +159,40 @@ function pushCreateOperation(
   })
 }
 
-function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition): boolean {
+// ClickHouse accepts a new sorting column only in the ALTER that adds it.
+// Engines that merge rows by sorting key would also change their grouping.
+function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): ColumnDefinition | undefined {
+  if (!['MergeTree', 'ReplicatedMergeTree', 'SharedMergeTree'].includes(engineName(newDef.engine))) return
+  if (!oldDef.orderBy.length || newDef.orderBy.length <= oldDef.orderBy.length) return
+
+  const oldColumns = new Map(oldDef.columns.map(column => [column.name, column]))
+  const next = new Map(newDef.columns.map(column => [column.name, column]))
+  const suffix = keyFingerprint(newDef, newDef.orderBy.slice(-1))
+  const added = newDef.columns.find(column =>
+    !oldColumns.has(column.name) && keyClauseFingerprint(quoteIdentifier(column.name)) === suffix
+  )
+  if (!added || added.defaultKind || added.default !== undefined) return
+  if (added.nullable || tokenizeSQL(added.type).some(token => ['Nullable', 'Nested'].includes(identifierName(token) ?? ''))) return
+
+  const names = new Set([...oldColumns.keys(), ...next.keys()])
+  const prefix = renderKeyClauseColumns(oldDef.orderBy, new Set(oldColumns.keys()))
+  // MODIFY ORDER BY cannot parse directions. A single tuple becomes a
+  // nested key when another item follows it.
+  if (findTopLevelSQLPattern(prefix, /^(?:asc|desc)(?:ending)?\s*(?:,|$)/i)) return
+  if (splitTopLevelComma(prefix).length === 1) {
+    let part = prefix
+    while (stripWrappingParens(part) !== part) part = stripWrappingParens(part)
+    if (splitTopLevelComma(part).length > 1 || /^tuple\s*\(/i.test(part)) return
+  }
+  for (const name of dottedNames(prefix, names)) {
+    const before = oldColumns.get(name)
+    const after = next.get(name)
+    if (!before || !after || columnTypeFingerprint(before) !== columnTypeFingerprint(after)) return
+  }
+  return added
+}
+
+function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition, addition?: ColumnDefinition): boolean {
   return diffClauses([
     { oldValue: oldDef.engine, newValue: newDef.engine },
     {
@@ -163,7 +201,7 @@ function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition)
     },
     {
       oldValue: keyFingerprint(oldDef, oldDef.orderBy),
-      newValue: keyFingerprint(newDef, newDef.orderBy),
+      newValue: keyFingerprint(newDef, addition ? newDef.orderBy.slice(0, -1) : newDef.orderBy),
     },
     { oldValue: oldDef.partitionBy ?? '', newValue: newDef.partitionBy ?? '' },
     {
@@ -422,7 +460,8 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     }
     return { operations: [], renameSuggestions: [] }
   }
-  if (requiresTableRecreate(oldDef, newDef)) {
+  const addition = sortingKeyAddition(oldDef, newDef)
+  if (requiresTableRecreate(oldDef, newDef, addition)) {
     return {
       operations: [
         {
@@ -449,7 +488,6 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     (column) => column.name,
     (left, right) => shapeKey(normalizeColumn(left)) === shapeKey(normalizeColumn(right))
   )
-  const addedColumns = columnDiff.added
   const droppedColumns = columnDiff.removed
   // Report every blocked column of the table at once, not one per generate run.
   const kindChangeIssues = columnDiff.changed.flatMap(({ name, oldItem, newItem }): ValidationIssue[] => {
@@ -466,8 +504,8 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     ops.push( {
       type: 'alter_table_add_column',
       key: `table:${newDef.database}.${newDef.name}:column:${column.name}`,
-      risk: 'safe',
-      sql: renderAlterAddColumn(newDef, column),
+      risk: column === addition ? 'caution' : 'safe',
+      sql: renderAlterAddColumn(newDef, column, column === addition),
     })
   }
   for (const { name, oldItem, newItem } of columnDiff.changed) {
@@ -655,7 +693,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
 
   return {
     operations: ops,
-    renameSuggestions: inferColumnRenameSuggestions(newDef, addedColumns, droppedColumns),
+    renameSuggestions: inferColumnRenameSuggestions(newDef, columnDiff.added.filter(column => column !== addition), droppedColumns),
   }
 }
 
