@@ -37,17 +37,20 @@ const QUOTED_IDENTIFIERS = new Set([
 
 const SUPPORTED_LITERAL_BODY = /^(?:[^\\]|\\(?:x[\da-fA-F]{2}|[0abefnrtv\\'"`/=]))*$/
 
+export function supportsQuotedBytes(token: SQLToken): boolean {
+  // TextEncoder would turn an unpaired surrogate into the bytes of U+FFFD.
+  if (!token.terminated || /[\uD800-\uDFFF]/u.test(token.text)) return false
+  return /^[‘“$]/.test(token.text) || SUPPORTED_LITERAL_BODY.test(token.text.slice(1, -1))
+}
+
 /** Compare a complete SQL string by bytes only for verified escape spellings. */
 export function sqlStringLiteralFingerprint(token: SQLToken): string | undefined {
-  if (token.kind !== 'string' || !token.terminated) return undefined
-  // TextEncoder would turn an unpaired surrogate into the bytes of U+FFFD.
-  if (/[\uD800-\uDFFF]/u.test(token.text)) return undefined
+  if (token.kind !== 'string' || !supportsQuotedBytes(token)) return undefined
   if (!token.text.startsWith("'")) {
     const raw = stringLiteralValue(token)
     return raw === undefined ? undefined : literalFromBytes(UTF8.encode(raw))
   }
-  const body = token.text.slice(1, -1)
-  return SUPPORTED_LITERAL_BODY.test(body) ? stringLiteral(body) : undefined
+  return stringLiteral(token.text.slice(1, -1))
 }
 
 /** A string literal's body as the canonical literal of the bytes ClickHouse reads from it. */

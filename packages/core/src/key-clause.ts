@@ -1,5 +1,5 @@
 import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
-import { sqlStringLiteralFingerprint, stringLiteral } from './text-index-sql.js'
+import { sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
 
 /**
  * Split on commas outside parentheses. The input is read with the SQL lexer, so
@@ -77,34 +77,38 @@ function partitionTokens(sql: string): SQLToken[] {
   })
 }
 
+function quotedFingerprint(token: SQLToken): string | undefined {
+  if (token.kind === 'string') return sqlStringLiteralFingerprint(token)
+  return supportsQuotedBytes(token) ? nameFingerprint(token, false) : undefined
+}
+
 export function samePartitionBy(left = '', right = ''): boolean {
   if (left === right) return true
   const before = partitionTokens(left)
   const after = partitionTokens(right)
   if (before.length !== after.length) return false
   const brackets: string[] = []
-  let hasLiteral = false
+  let hasQuoted = false
   for (const [i, token] of before.entries()) {
     const other = after[i]
     if (!other || !token.terminated || !other.terminated || token.kind !== other.kind) return false
     const { kind, text } = token
-    if (kind === 'string') {
-      hasLiteral = true
+    if (kind === 'string' || kind === 'quoted_identifier') {
+      hasQuoted = true
       // x'41' and b'01' are not ordinary strings. Reject other joined tokens too.
       for (const adjacent of [before[i - 1], before[i + 1]]) {
         if (adjacent && adjacent.kind !== 'whitespace' && adjacent.kind !== 'punctuation') return false
       }
-      const bytes = sqlStringLiteralFingerprint(token)
-      if (bytes === undefined || bytes !== sqlStringLiteralFingerprint(other)) return false
+      const bytes = quotedFingerprint(token)
+      if (bytes === undefined || bytes !== quotedFingerprint(other)) return false
       continue
     }
     if (text !== other.text || text === ';' || kind.endsWith('_comment')) return false
     if (text === '$' || text === '#' || (kind === 'identifier' && text.includes('$'))) return false
-    if (kind === 'quoted_identifier' && text.includes('\\')) return false
     if ('([{'.includes(text)) brackets.push(text)
     if (')]}'.includes(text) && brackets.pop() !== { ')': '(', ']': '[', '}': '{' }[text]) return false
   }
-  return hasLiteral && brackets.length === 0
+  return hasQuoted && brackets.length === 0
 }
 
 /**

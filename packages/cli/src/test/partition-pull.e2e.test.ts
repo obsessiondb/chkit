@@ -42,6 +42,7 @@ test('adopting a pulled partition literal keeps the existing migration and table
       'toUInt64(s = ?) + 1', 'if(s = ?, -1, 0)', 'length(concat(s, ?)) % 3',
     ].map(expr => expr.replace('?', "'a\\x09b'"))
     predicates.push("s != 'A  B'", "s IN ('A  B', 'C')", "(s = 'A  B', id % 4)")
+    const dateKey = 'toYYYYMM(`d  t`)'
     await writeFile(schema, `
 import { sql, table } from ${core}
 const base = {
@@ -50,6 +51,10 @@ const base = {
 }
 ${predicates.map((expr, i) => `export const op${i} = table({ ...base, name: 'op${i}', partitionBy: ${JSON.stringify(expr)} })`).join('\n')}
 export const labels = table({ ...base, name: 'labels', partitionBy: 's = ‘A;--  B’' })
+export const months = table({
+  ...base, name: 'months', partitionBy: ${JSON.stringify(dateKey)},
+  columns: [...base.columns, { name: 'd  t', type: 'Date' }, { name: 'd t', type: 'Date' }],
+})
 export const events = table({
   ...base, name: 'events', partitionBy: sql\`s = \${'a\\tb'}\`.sql,
 })`)
@@ -59,9 +64,12 @@ export const events = table({
     expect(migration).toContain(String.raw`PARTITION BY s = 'a\x09b'`)
     expect(JSON.parse(snapshot).definitions[0].partitionBy).toBe(String.raw`s = 'a\x09b'`)
     expect(migration).toContain("PARTITION BY s = 'A;--  B'")
+    expect(migration).toContain(`PARTITION BY ${dateKey}`)
     for (const expr of predicates) expect(migration).toContain(`PARTITION BY ${expr}`)
     const replay = async () => {
       cli('migrate', '--execute')
+      await db.command(`INSERT INTO ${database}.months VALUES (1, 'x', '2024-01-02', '2024-02-02')`)
+      expect(await db.query(`SELECT _partition_id AS part FROM ${database}.months`)).toEqual([{ part: '202401' }])
       await db.command(`INSERT INTO ${database}.labels VALUES (1, 'A;--  B'), (2, 'A;-- B')`)
       expect(await db.query(`SELECT _partition_id AS part FROM ${database}.labels ORDER BY id`))
         .toEqual([{ part: '1' }, { part: '0' }])
@@ -85,6 +93,7 @@ export const events = table({
     cli('pull', '--database', database, '--out-file', pulled)
     const source = (await readFile(pulled, 'utf8')).replace("'@chkit/core'", core)
     expect(source).toContain(String.raw`s = 'a\\tb'`)
+    expect(source).toContain(JSON.stringify(dateKey.replace('  ', '\\x20\\x20')))
     for (const expr of predicates) {
       const stored = expr.replace('\\x09', '\\t').replace('  ', '\\x20\\x20')
       expect(source).toContain(JSON.stringify(stored))

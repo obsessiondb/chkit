@@ -57,11 +57,34 @@ test('only the literal may change in a matching partition expression', () => {
   }
 })
 
+test('quoted partition names compare by bytes and keep case and token kind', () => {
+  for (const [raw, escaped] of [
+    ['`d  t`', '`d\\x20\\x20t`'],
+    ['`a\u00a0b`', '`a\\xc2\\xa0b`'],
+    ['“用\u2003t”', '`用\\xe2\\x80\\x83t`'],
+    ["`a''b`", '`a\\x27\\x27b`'],
+    ['`a``b`', '`a\\`b`'],
+    ['`a\\\\b`', '`a\\x5Cb`'],
+  ]) {
+    const before = events(`toYYYYMM(${raw})`)
+    const after = events(`toYYYYMM(${escaped})`)
+    expect(planDiff([before], [after]).operations).toEqual([])
+    expect(planDiff([after], [before]).operations).toEqual([])
+  }
+  const old = events('`d  t`')
+  for (const name of ['`d t`', '`D\\x20\\x20t`', "'d\\x20\\x20t'"]) {
+    expect(planDiff([old], [events(name)]).operations[0]?.risk).toBe('danger')
+  }
+  expect(planDiff([events('`s`')], [events('s')]).operations[0]?.risk).toBe('danger')
+  expect(planDiff([events('`\ud800`')], [events('`�`')]).operations[0]?.risk).toBe('danger')
+})
+
 test('unsupported or malformed partition expressions fall back to exact comparison', () => {
   for (const sql of [
     "s = '\\t", "s = '\\t\\x0'", "s = '\\t\\xZZ'", "s = '\\t\\q'", "s = '\\t\\u0041'",
     "s = '\\t' 'suffix'", "s = '\\t' $", "s = b'\\t'", "s = '\\t'name", "s IN ('\\t', 'z']", "if(s = '\\t', '\\xQQ', 'z')",
     "s = '\\t\ud800'", "s = $$\\t$$", "s = ‘\\t’", "s = x'\\t'", "(s = '\\t'", "s = '\\t';",
+    "`a\\xZZ` = '\\t'", "`a\\q` = '\\t'", "`a\\N` = '\\t'", "`a\\ b` = '\\t'",
   ]) {
     const old = events(sql)
     expect(planDiff([old], [old]).operations).toEqual([])
