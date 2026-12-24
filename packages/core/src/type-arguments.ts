@@ -39,19 +39,21 @@ export function parseEnum(entries: string[]): { width: 1 | 2; members: EnumMembe
 export type AggregateVersions = Record<'uniq' | 'groupConcat' | 'quantile' | 'mappedArrays', number>
 
 export function storedAggregateFunction(fn: string): string {
-  return fn.replace(/^group_concat/i, 'groupConcat')
+  return fn.replace(/^(?:group_concat|string_agg)/i, 'groupConcat')
     .replace(/^medianDeterministic/, 'quantileDeterministic')
     .replace(/^(sum|min|max)MappedArrays/, '$1Map')
 }
 
 const STATE = /^(?:uniq|groupConcat|quantiles?Deterministic|sumMap(?:Filtered)?(?:WithOverflow)?|minMap|maxMap)/
-const COMBINATORS = /^(?:If|OrNull|OrDefault|Array|ForEach|Map|Tuple|Distinct|State|Merge|ArgMin|ArgMax|Resample)*$/
+const COMBINATORS = /^(?:If|OrNull|OrDefault|Array|ForEach|Map|Tuple|Distinct|State|SimpleState|Merge|ArgMin|ArgMax|Resample)*$/
 
 function stateFamily(tokens: SQLToken[], index: number, close: number): keyof AggregateVersions | undefined {
   const fn = tokens[index]
   const fullName = fn ? storedAggregateFunction(identifierName(fn) ?? '') : ''
   const name = STATE.exec(fullName)?.[0]
-  if (!name || !COMBINATORS.test(fullName.slice(name.length))) return undefined
+  if (!name) return undefined
+  const suffix = fullName.slice(name.length)
+  if (!COMBINATORS.test(suffix)) return undefined
   if (name === 'uniq') return name
   if (name.startsWith('quantile')) return 'quantile'
   if (name === 'groupConcat') {
@@ -60,16 +62,16 @@ function stateFamily(tokens: SQLToken[], index: number, close: number): keyof Ag
     return tokens[index + 1]?.text === '(' && delimiter && stringLiteralValue(delimiter) && tokens[index + 3]?.text === ')'
       ? name : undefined
   }
-  // sumMap on a Map is the ordinary sum function with the Map combinator.
-  let arrays = false
+  // Skip outer combinators' containers. The first input decides between mapped
+  // arrays and the Map combinator, regardless of a later ArgMax ordering key.
+  let wrappers = suffix.match(/Array|ForEach|Map/g)?.length ?? 0
   for (let i = index + 1; i < tokens.length; i++) {
     const token = tokens[i]
     if (!token || token.start >= close) break
-    if (tokens[i + 1]?.text !== '(') continue
-    if (token.text === 'Map') return undefined
-    if (token.text === 'Array') arrays = true
+    if (tokens[i + 1]?.text !== '(' || (token.text !== 'Map' && token.text !== 'Array')) continue
+    if (wrappers-- === 0) return token.text === 'Array' ? 'mappedArrays' : undefined
   }
-  return arrays ? 'mappedArrays' : undefined
+  return undefined
 }
 
 export function pinAggregateVersions(type: string, versions: AggregateVersions | 'stored'): string {

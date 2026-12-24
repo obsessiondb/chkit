@@ -2047,12 +2047,20 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
   test('only declared aggregate states inherit the server version', async () => {
     for (const version of [0, 1]) {
       const prefix = version ? '1, ' : ''
+      const queries: string[] = []
       const resolve = await loadTypeResolver({
-        query: async () => ['AggregateFunction', 'Array', 'Tuple'].map((name) => ({
-          name, alias_to: '', case_insensitive: 0,
-          state_versions: { uniq: version, groupConcat: version, quantile: version, mappedArrays: 1 },
-        })),
-      } as unknown as ClickHouseExecutor)
+        query: async (sql: string) => {
+          queries.push(sql)
+          return ['AggregateFunction', 'Array', 'Tuple'].map((name) => ({
+            name, alias_to: '', case_insensitive: 0,
+            state_versions: { uniq: version, groupConcat: version, quantile: version, mappedArrays: 1 },
+          }))
+        },
+      } as unknown as ClickHouseExecutor, [{ columns: [
+        { name: 'c', type: `Array(AggregateFunction(${prefix}groupConcatIf(';'), String, UInt8))` },
+      ] }])
+      expect(queries).toHaveLength(1)
+      expect(queries[0]).toContain('groupConcatState')
       const differs = (type: string, live: string) =>
         compareColumn({ name: 'c', type }, { name: 'c', type: live }, resolve) !== null
       for (const fn of [
@@ -2070,12 +2078,15 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       for (const fn of [
         'sumMapIf, Array(UInt8), Array(UInt64), UInt8', 'minMap, Tuple(Array(UInt8), Array(UInt64))',
         'maxMap, Array(UInt8), Array(UInt64)', 'sumMapWithOverflow, Array(UInt8), Array(UInt64)',
+        'sumMapSimpleState, Array(UInt8), Array(UInt64)', 'sumMapArgMax, Array(UInt8), Array(UInt64), Map(UInt8, UInt8)',
+        'sumMapFilteredMap([1, 2]), Map(UInt16, Tuple(Array(UInt8), Array(UInt64)))',
       ]) {
         expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(false)
         expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(true)
       }
       for (const fn of [
         'sumMap, Map(UInt8, UInt64)', 'sumMapIf, Map(UInt8, UInt64), UInt8', "groupConcat(''), String",
+        'sumMapForEach, Array(Map(UInt16, UInt64))', 'sumMapArgMax, Map(UInt8, UInt64), Array(UInt8)',
         'groupConcat, String', "groupConcat(',', 3), String",
       ]) {
         expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(false)
@@ -2090,6 +2101,9 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       expect(resolve('AggregateFunction(uniqExact, UInt64)')).toBe('AggregateFunction(uniqExact, UInt64)')
       expect(resolve('AggregateFunction(uniq(), UInt64)')).toBe(`AggregateFunction(${prefix}uniq, UInt64)`)
       expect(resolve("AggregateFunction(GROUP_CONCAT(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
+      expect(resolve("AggregateFunction(string_agg(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
+      expect(resolve("AggregateFunction(0, STRING_AGGIf(';'), String, UInt8)"))
+        .toBe("AggregateFunction(groupConcatIf(';'), String, UInt8)")
       expect(resolve('AggregateFunction(0, medianDeterministic, UInt64, UInt64)'))
         .toBe('AggregateFunction(quantileDeterministic, UInt64, UInt64)')
       expect(resolve('AggregateFunction(sumMappedArrays, Array(UInt8), Array(UInt64))'))
@@ -2151,6 +2165,8 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['Tuple(`BIGINT` String)', 'Tuple(`Int64` String)'],
       ['Tuple(BIGINT String)', 'Tuple(Int64 String)'],
       ["Enum8('BIGINT'=1)", "Enum8('Int64'=1)"],
+      ["Enum8('a'=1)", "Enum8('AggregateFunction(groupConcat('=1)"],
+      ['Tuple(a UInt32)', 'Tuple(groupConcat UInt32)'],
       ['AggregateFunction(BIGINT, BIGINT)', 'AggregateFunction(Int64, Int64)'],
       ['Nullable(BIGINT)', 'Int64'],
       ['BIGINT(11) UNSIGNED', 'Int64'],
@@ -2221,6 +2237,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       const payload = await buildDriftPayload({}, '/tmp/meta', snapshot, undefined, db)
       expect(lookups).toHaveLength(1)
       expect(lookups[0]).toContain('toTypeName(uniqState(toUInt64(1)))')
+      expect(lookups[0]).not.toContain('groupConcatState')
       return payload
     }
     const first = await compare('Int64')

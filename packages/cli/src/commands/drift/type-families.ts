@@ -1,4 +1,4 @@
-import type { ClickHouseExecutor } from '@chkit/clickhouse'
+import type { ClickHouseExecutor, IntrospectedTable } from '@chkit/clickhouse'
 import { isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
 import {
   type AggregateVersions, parseEnum, parseTypeInteger, pinAggregateVersions, storedAggregateFunction,
@@ -11,12 +11,18 @@ interface TypeFamily {
   state_versions: AggregateVersions
 }
 
-export async function loadTypeResolver(db: ClickHouseExecutor) {
+export async function loadTypeResolver(db: ClickHouseExecutor, tables: Pick<IntrospectedTable, 'columns'>[]) {
+  // Older servers reject the entire query if it mentions groupConcatState.
+  // Only stored, parameterized groupConcat states can need this probe.
+  const probeGroupConcat = tables.some(({ columns }) => columns.some(({ type }) => {
+    if (!type.includes('groupConcat')) return false
+    return tokenizeSQL(type).some(({ text, end }) => text.startsWith('groupConcat') && type[end] === '(')
+  }))
   const families = await db.query<TypeFamily>(`SELECT name, alias_to, case_insensitive,
     (SELECT map(
       'uniq', startsWith(toTypeName(uniqState(toUInt64(1))), 'AggregateFunction(1,'),
       'quantile', startsWith(toTypeName(quantileDeterministicState(1, 1)), 'AggregateFunction(1,'),
-      'groupConcat', startsWith(toTypeName(groupConcatState(';')('x')), 'AggregateFunction(1,'),
+      'groupConcat', ${probeGroupConcat ? "startsWith(toTypeName(groupConcatState(';')('x')), 'AggregateFunction(1,')" : '0'},
       'mappedArrays', startsWith(toTypeName(sumMapState([1], [1])), 'AggregateFunction(1,')
     ) FROM system.one) AS state_versions
     FROM system.data_type_families`)
