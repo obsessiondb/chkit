@@ -187,6 +187,7 @@ test('redacted SOURCE does not block a pull and warns only when the dictionary i
     for (const source of [
       "HTTP(URL '[HIDDEN]' FORMAT 'TSV')",
       "MONGODB(URI 'mongodb://[HIDDEN]@private_marker/db')",
+      "HTTP(URL 'private_marker' HEADERS ('[HIDDEN]'))",
       "HTTP(URL 'private_marker' HEADERS(HEADER(NAME 'key' VALUE '[HIDDEN]')))",
     ]) {
       await writeSource(source, 'A B', '60')

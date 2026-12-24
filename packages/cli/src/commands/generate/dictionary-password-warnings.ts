@@ -13,8 +13,9 @@ export function detectDictionaryPasswordWarnings(plan: MigrationPlan): string[] 
     for (const [i, token] of tokens.entries()) {
       if (token.kind !== 'string') continue
       const field = tokens[i - 1]?.text.toUpperCase()
+      const headers = field === '(' && tokens[i - 2]?.text.toUpperCase() === 'HEADERS'
       const hidden = stringLiteralValue(token)?.includes('[HIDDEN]')
-      if (field !== 'PASSWORD' && !(hidden && (field === 'URL' || field === 'URI' || field === 'VALUE'))) continue
+      if (field !== 'PASSWORD' && !(hidden && (field === 'URL' || field === 'URI' || field === 'VALUE' || headers))) continue
       const message = hidden
         ? 'will write a redacted SOURCE placeholder. Restore the credential before creating or replacing this dictionary.'
         : 'has a password in its SOURCE(...) — it will be written in plain text to the generated migration SQL file.'

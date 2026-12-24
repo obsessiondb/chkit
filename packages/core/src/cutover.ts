@@ -13,7 +13,7 @@ import {
   type TableDefinition,
 } from './model.js'
 import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL, withPlainQuotes } from './sql.js'
-import { samePartitionBy, splitTopLevelComma } from './key-clause.js'
+import { samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
 import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import {
   DEFAULT_INDEX_GRANULARITY,
@@ -846,9 +846,10 @@ function assertCutoverSupported(input: {
       )
     }
   }
-  const oldChecks = new Set((oldDef.constraints ?? []).flatMap((constraint) => (constraint.check ? [`${constraint.name}:${constraint.check}`] : [])))
+  const oldChecks = new Map(oldDef.constraints?.map(({ name, check }) => [name, check]))
   for (const constraint of newDef.constraints ?? []) {
-    if (constraint.check && !oldChecks.has(`${constraint.name}:${constraint.check}`)) {
+    const previous = oldChecks.get(constraint.name)
+    if (constraint.check && (!previous || !sameStoredSQL(previous, constraint.check))) {
       problems.push(
         `CHECK constraint ${constraint.name} is new: rows the old table accepts would fail the mirror, and with it the writers' INSERTs. Add the constraint in a separate migration.`
       )
