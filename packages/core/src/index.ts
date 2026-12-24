@@ -11,6 +11,7 @@ export {
   isQuoteChar,
   stripWrappingParens,
 } from './sql-scan.js'
+export { stringLiteralBytes } from './text-index-sql.js'
 export { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 export { hasConflictMarkers } from './conflict-markers.js'
 export { compareCodePoints } from './order.js'

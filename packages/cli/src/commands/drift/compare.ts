@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import {
   parseAttributeListTextFromCreateDictionaryQuery,
   parseDictionaryPrimaryKeyFromCreateDictionaryQuery,
@@ -39,6 +40,7 @@ import {
   isTrivia,
   keyClauseFingerprint,
   samplingFingerprint,
+  stringLiteralBytes,
   stringLiteralValue,
   type ColumnDefinition,
   type DictionaryDefinition,
@@ -937,22 +939,6 @@ const URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//
  */
 const SECRET_PARAMETER_WORDS = ['secret', 'password', 'passwd', 'token', 'credential', 'signature', 'key']
 
-/** The C escapes ClickHouse reads in a quoted string, by the letter after the backslash. */
-const QUOTED_STRING_ESCAPES: Record<string, string> = {
-  a: '\x07',
-  b: '\b',
-  e: '\x1b',
-  f: '\f',
-  n: '\n',
-  r: '\r',
-  t: '\t',
-  v: '\v',
-  0: '\0',
-}
-
-/** ClickHouse drops the backslash before a control character (code 0-31). */
-const LAST_CONTROL_CHAR = 31
-
 /** The characters ClickHouse escapes when it writes a quoted string, and the letter it writes after the backslash. */
 const QUOTED_STRING_LETTERS: Record<string, string> = {
   '\b': 'b',
@@ -1140,38 +1126,19 @@ function renderSourcePairs(pairs: SourcePair[], sorted: boolean, nested = false)
 
 function sourceValueText(token: SQLToken): string {
   if (token.kind !== 'string' || !token.terminated) return token.text
-  const value = token.text.startsWith("'") ? readQuotedString(token.text) : stringLiteralValue(token)
-  return value === undefined ? token.text : writeQuotedString(maskUrlCredentials(value))
-}
-
-/**
- * The value of a `'...'` literal, decoded as ClickHouse reads it: `\n`, `\t`
- * and the other C escapes, `\xHH`, and a doubled quote. A backslash before a
- * character that needs no escape stays, so `'a\%'` is `a\%`.
- */
-function readQuotedString(text: string): string {
-  const body = text.slice(1, -1)
-  let out = ''
-  for (let i = 0; i < body.length; i++) {
-    const char = body[i] ?? ''
-    if (char === "'" && body[i + 1] === "'") {
-      out += "'"
-      i += 1
-    } else if (char !== '\\' || i + 1 === body.length) {
-      out += char
-    } else if (body[i + 1] === 'x' && /^[0-9a-fA-F]{2}$/.test(body.slice(i + 2, i + 4))) {
-      out += String.fromCharCode(Number.parseInt(body.slice(i + 2, i + 4), 16))
-      i += 3
-    } else {
-      const next = body[i + 1] ?? ''
-      const decoded = QUOTED_STRING_ESCAPES[next] ?? next
-      const kept = !'\\\'"`/='.includes(decoded) && decoded.charCodeAt(0) > LAST_CONTROL_CHAR
-      // `\N` reads as nothing.
-      if (next !== 'N') out += kept ? `\\${decoded}` : decoded
-      i += 1
-    }
+  const bytes = token.text.startsWith("'") && token.text.includes('\\x')
+    ? stringLiteralBytes(token.text.slice(1, -1))
+    : undefined
+  if (!bytes) {
+    const value = stringLiteralValue(token)
+    return value === undefined ? token.text : writeQuotedString(maskUrlCredentials(value))
   }
-  return out
+  // Redact before escaping. Latin-1 maps every byte to one character and
+  // preserves ASCII URL delimiters even for invalid UTF-8.
+  const masked = maskUrlCredentials(Buffer.from(bytes).toString('latin1'))
+  const buffer = Buffer.from(masked, 'latin1')
+  if (isUtf8(buffer)) return writeQuotedString(buffer.toString())
+  return writeQuotedString(masked).replace(/[\x80-\xff]/g, (byte) => `\\x${byte.charCodeAt(0).toString(16).toUpperCase()}`)
 }
 
 /** A `'...'` literal as ClickHouse writes it. */

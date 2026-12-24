@@ -1938,6 +1938,32 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
     ])
   })
 
+  test('SOURCE compares escaped bytes as UTF-8 only when they form valid sequences', () => {
+    const query = (literal: string) => `CLICKHOUSE(QUERY 'SELECT 1 AS id, ''${literal}'' AS v')`
+    const values = [
+      ['\\xFF', 'FF'], ['\\xff', 'FF'], ['\\xFE', 'FE'], ['\\\\xFF', '5C784646'],
+      ['ÿ', 'C3BF'], ['\\xC3\\xBF', 'C3BF'], ['�', 'EFBFBD'], ['\\xEF\\xBF\\xBD', 'EFBFBD'],
+    ] as const
+    for (const [expected, left] of values) {
+      for (const [actual, right] of values) {
+        const changes = compare(withSource(query(expected)), live(query(actual)))
+        expect(changes.map((change) => change.code)).toEqual(left === right ? [] : ['source_mismatch'])
+      }
+    }
+    expect(compare(withSource(query('\\xZZ')), live(query('\\\\xZZ')))).toEqual([])
+  })
+
+  test('SOURCE redacts credentials and secret parameters even with binary bytes in the URL', () => {
+    const url = (path: string) => `HTTP(URL 'https://user:fake-password@h/${path}?\\x74oken=fake-token&k=1')`
+    const changes = compare(withSource(url('\\xFF')), live(url('ÿ')))
+    expect(changes).toEqual([{
+      code: 'source_mismatch',
+      object: 'app.rates',
+      expected: "HTTP(URL 'https://[HIDDEN]@h/\\xFF?token=[HIDDEN]&k=1')",
+      actual: "HTTP(URL 'https://[HIDDEN]@h/ÿ?token=[HIDDEN]&k=1')",
+    }])
+  })
+
   test('a signed number is a value', () => {
     const replica = withSource("clickhouse(table 'a' priority -1)")
     expect(compare(replica, live("CLICKHOUSE(TABLE 'a' PRIORITY -1)"))).toEqual([])

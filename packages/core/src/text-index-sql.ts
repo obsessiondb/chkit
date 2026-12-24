@@ -37,6 +37,13 @@ const QUOTED_IDENTIFIERS = new Set([
 
 /** A string literal's body as the canonical literal of the bytes ClickHouse reads from it. */
 export function stringLiteral(body: string): string {
+  const bytes = stringLiteralBytes(body)
+  if (!bytes) throw new Error('Invalid hexadecimal SQL escape')
+  return literalFromBytes(bytes)
+}
+
+/** Bytes of a single-quoted literal body, or undefined for a malformed hex escape. */
+export function stringLiteralBytes(body: string): number[] | undefined {
   const bytes: number[] = []
   for (let i = 0; i < body.length; ) {
     const char = body[i] ?? ''
@@ -51,7 +58,7 @@ export function stringLiteral(body: string): string {
         i += 4
       } else {
         // Unknown escapes (including regex \s and LIKE \%) keep their backslash.
-        if (next === 'x') throw new Error('Invalid hexadecimal SQL escape')
+        if (next === 'x') return undefined
         if (next === 'N') {
           i += 2
           continue
@@ -67,7 +74,7 @@ export function stringLiteral(body: string): string {
       i += point.length
     }
   }
-  return literalFromBytes(bytes)
+  return bytes
 }
 
 function literalFromBytes(bytes: Iterable<number>): string {
