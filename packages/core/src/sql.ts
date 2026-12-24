@@ -187,6 +187,7 @@ function splitLoadSettings(sql: string): [string, string] {
     const word = token.text.toLowerCase()
     const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
     const next = tokens[i + 1]?.text.toLowerCase() ?? ''
+    const following = tokens[i + 2]?.text.toLowerCase() ?? ''
     // Settings before a set operator belong to that branch.
     if (afterValue && LOAD_SET_OPERATOR.test(word)) {
       // After a wildcard, EXCEPT consumes a column name (even "from") or a list.
@@ -195,14 +196,14 @@ function splitLoadSettings(sql: string): [string, string] {
         continue
       }
       start = sql.length
-      if (LOAD_BRANCH_START.test(next)) clause = ''
+      if (LOAD_BRANCH_START.test(next) && following !== ',') clause = ''
     }
     const settings = afterValue && word === 'settings'
     if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
     if (word === ',' && clause === 'on') clause = 'from'
+    if (word === ',' && !clause) clause = 'from-first'
     // An implicit alias can also end the list before a key clause or set operator.
     // THEN settings END keeps the operand inside its CASE expression.
-    const following = tokens[i + 2]?.text.toLowerCase() ?? ''
     const beforeSettings = next === 'settings' && following !== 'end'
     const beforeSet = LOAD_SET_OPERATOR.test(next) && LOAD_BRANCH_START.test(following)
     const beforeProjection = clause === 'from-first' && next === 'select'
