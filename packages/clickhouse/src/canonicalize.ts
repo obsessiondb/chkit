@@ -1,4 +1,4 @@
-import { isTrivia, tokenizeSQL } from '@chkit/core'
+import { identifierName, isTrivia, tokenizeSQL } from '@chkit/core'
 
 import type { ClickHouseExecutor } from './index.js'
 import { decodeSQL, SQLDecodingError, storedSQL, type StoredSQL } from './sql-transport.js'
@@ -304,7 +304,8 @@ async function normalizeStoredQueryPairs(
     const syntax = await formatFragments(executor, [...new Set(explained.values())], 'formatQuerySingleLineOrNull(fragment)', null, registry)
     for (const [canonical, value] of normalized) {
       const explanation = explained.get(value)
-      if (explanation) normalized.set(canonical, syntax.get(explanation) ?? value)
+      const formatted = explanation && syntax.get(explanation)
+      if (formatted) normalized.set(canonical, stripGeneratedAliases(value, formatted))
     }
     for (const [raw, canonical] of original) {
       const value = normalized.get(canonical)
@@ -313,6 +314,24 @@ async function normalizeStoredQueryPairs(
   } catch {
     // Keep the original formatter results if the server cannot reformat.
   }
+}
+
+// ClickHouse 24.3 assigns a fresh number to an unnamed IN subquery on
+// every EXPLAIN. Keep any name the input declares or references.
+function stripGeneratedAliases(query: string, explained: string): string {
+  if (!explained.includes(' AS _subquery')) return explained
+  const names = new Set(tokenizeSQL(query).map(identifierName))
+  const tokens = tokenizeSQL(explained).filter((token) => !isTrivia(token))
+  let result = ''
+  let start = 0
+  for (const [i, token] of tokens.entries()) {
+    const close = tokens[i - 2]
+    if (close?.text !== ')' || tokens[i - 1]?.text !== 'AS' || tokens[i + 1]?.text !== ')') continue
+    if (!/^_subquery\d+$/.test(token.text) || names.has(token.text)) continue
+    result += explained.slice(start, close.end)
+    start = token.end
+  }
+  return result + explained.slice(start)
 }
 
 function hasWithClause(sql: string): boolean {

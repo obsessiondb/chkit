@@ -294,3 +294,23 @@ test.each(['unavailable', 'ambiguous'])('%s storage analysis retains both format
   expect(map.get(actual)).toBe(actual)
   expect(map.get(expected)).not.toBe(map.get(actual))
 })
+
+test.each([
+  ["') AS _subquery42)'", '', false],
+  ['id', ' AS _subquery42', true],
+  ['id', ' AS `_subquery42`', true],
+  ['_subquery42', '', true],
+])('EXPLAIN keeps authored names and literals in SELECT %s with subquery alias "%s"', async (column, alias, keep) => {
+  const select = (suffix: string) =>
+    `WITH c AS (SELECT 1 AS id) SELECT ${column} FROM c WHERE id IN ((SELECT 1)${suffix})`
+  const input = select(alias)
+  const explained = select(' AS _subquery42')
+  const reply = [input]
+  const executor = fakeExecutor(reply, {})
+  executor.explainSyntax = async () => {
+    reply[0] = explained
+    return explained
+  }
+  const result = await canonicalizeSqlFragments(executor, [input], { wrap: false, storedQueryPairs: [[input, input]] })
+  expect(result.get(input)).toBe(keep ? explained : input)
+})
