@@ -226,7 +226,9 @@ export function assertRenameEndpoints(
     if (destination?.kind === 'table' || destination?.kind === 'dictionary') {
       throw new Error(
         `Cannot rename ${mapping.kind} ${from} to ${to} because ${to} already exists in the previous snapshot. ` +
-        'Remove the stale rename hint or choose an unused destination.'
+        `Keep both objects in the schema and verify that ${from} is the intended source. ` +
+        `Choose an unused destination or move ${to} first in a separate, reviewed migration. ` +
+        'Remove the hint only if you confirm it is stale.'
       )
     }
     if (replacement?.kind === 'table' && replacement.retainedBy) {

@@ -119,6 +119,8 @@ In TypeScript, use two migrations to reuse a table or dictionary name. For examp
 
 The same sequence applies when the renamed table needs a rebuild or the dictionary needs `CREATE OR REPLACE`. Changes such as `ADD COLUMN` and `MODIFY TTL` can still accompany a rename. Selecting either table name with `--table` checks the entire rename. If a view takes the old name or must be dropped to free the new one, omit `--table` so the migration includes the view change.
 
+If the destination already exists, keep both objects in the schema and verify the intended source. Choose an unused destination or move the existing object first. For example, to rename `events_new` to `events`, keep `events_new` unchanged while you rename `events` to an unused name such as `events_old`. Review and apply that migration before generating the rename from `events_new` to `events`. Remove a rename hint only after confirming it is stale.
+
 ### Extend a sorting key
 
 In TypeScript, append one new, non-nullable column without a default to `orderBy` and keep `primaryKey` fixed. If the old primary key was implicit, explicitly set `primaryKey` to the old `orderBy` so it stays fixed. On `MergeTree`, `ReplicatedMergeTree` and `SharedMergeTree`, a compatible extension generates one `caution` operation. ClickHouse requires both actions in the same statement.
