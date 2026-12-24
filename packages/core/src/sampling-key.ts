@@ -7,7 +7,7 @@ import { normalizeSQLFragment, normalizeStoredSQL, stripSQLComments } from './sq
 import { stripWrappingParens } from './sql-scan.js'
 import { settingValueFingerprint } from './table-settings.js'
 
-function hasShorthandCast(value: string): boolean {
+export function hasShorthandCast(value: string): boolean {
   return value.includes('::') && tokenizeSQL(value).some(t => t.text === ':' && value[t.end] === ':')
 }
 

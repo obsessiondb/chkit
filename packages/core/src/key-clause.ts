@@ -127,16 +127,21 @@ function partitionKeyTokens(key: string): SQLToken[] {
   return hasColumn && tokens.some(t => t.text === ',') ? tokens.slice(1) : tokens
 }
 
-function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): boolean {
-  const token = tokens[i]
-  const [bare, quoted] = token?.kind === 'identifier' ? [token, other] : [other, token]
-  if (quoted?.kind !== 'quoted_identifier' || !isBarePartitionColumn(bare)) return false
+function isPartitionOperand(tokens: SQLToken[], i: number): boolean {
   const prev = tokens[i - 1]
   const next = tokens[i + 1]
   if (prev && !'(,+-*/%=<>!'.includes(prev.text)) return false
   if (next && !'),+-*/%=<>!'.includes(next.text)) return false
+  return true
+}
+
+function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): boolean {
+  const token = tokens[i]
+  const [bare, quoted] = token?.kind === 'identifier' ? [token, other] : [other, token]
+  if (quoted?.kind !== 'quoted_identifier' || !isBarePartitionColumn(bare)) return false
+  if (!isPartitionOperand(tokens, i)) return false
   // In dateDiff(day, ...), day is a unit while a quoted day can read a column.
-  const caller = prev?.text === '(' && tokens[i - 2]
+  const caller = tokens[i - 1]?.text === '(' && tokens[i - 2]
   if (caller && SPECIAL_ARGUMENT_FUNCTIONS.has(identifierName(caller)?.toLowerCase() ?? '')) return false
   return quotedFingerprint(quoted) === nameFingerprint(bare, false)
 }
@@ -179,11 +184,7 @@ export function sameStoredSQL(left: string, right: string, context: 'partition' 
     if (context === 'partition' && kind === 'identifier' && text !== other.text) {
       const word = literalWord(text)
       if (word === undefined || word !== literalWord(other.text)) return false
-      // Only a whole argument can change spelling, never a name or alias.
-      const previous = before[i - 1]?.text
-      const next = before[i + 1]?.text
-      if (previous && previous !== '(' && previous !== ',') return false
-      if (next && next !== ')' && next !== ',') return false
+      if (!isPartitionOperand(before, i)) return false
       continue
     }
     if (text !== other.text || text === ';' || kind.endsWith('_comment')) return false

@@ -20,6 +20,7 @@ import {
   literalDefaultFingerprint,
   constraintExpression,
   constraintKind,
+  hasShorthandCast,
   identifierName,
   normalizeEngine as coreNormalizeEngine,
   isKafkaEngine,
@@ -499,10 +500,6 @@ function normalizeClause(
   const tokens = fingerprint(canonical)
   // Tokens are joined by single spaces, and only a `)` token ends in ` )`.
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
-}
-
-function hasShorthandCast(sql: string): boolean {
-  return sql.includes('::') && tokenizeSQL(sql).some(t => t.text === ':' && sql[t.end] === ':')
 }
 
 function keyFingerprint(sql: string): string {
