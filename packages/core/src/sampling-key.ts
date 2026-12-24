@@ -1,15 +1,17 @@
 import { isMergeTreeEngine } from './engine.js'
 import { quoteIdentifier } from './identifier.js'
-import { keyClauseFingerprint, normalizeKeyColumns, splitTopLevelComma } from './key-clause.js'
+import { normalizeKeyColumns, splitTopLevelComma, storedKeyFingerprint } from './key-clause.js'
 import type { TableDefinition } from './model-types.js'
 import { identifierName, sqlTokens, tokenizeSQL } from './sql-lexer.js'
-import { normalizeSQLFragment, normalizeStoredSQL } from './sql-normalizer.js'
+import { normalizeSQLFragment, normalizeStoredSQL, stripSQLComments } from './sql-normalizer.js'
 import { stripWrappingParens } from './sql-scan.js'
 import { settingValueFingerprint } from './table-settings.js'
 
 export function normalizeSamplingExpression(value: string, columns?: ReadonlySet<string>): string {
   if (columns?.has(value.trim())) return value.trim()
-  let sql = normalizeStoredSQL(value, { escapeQuotedWhitespace: true })
+  // ClickHouse can cast the exact tuple or array spelling to String.
+  if (value.includes('::')) return stripSQLComments(value)
+  let sql = normalizeStoredSQL(value)
   for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) sql = inner
   return sql
 }
@@ -58,15 +60,16 @@ export function samplingFingerprint(key: string): string {
   let operator: { at: number; fn: string } | undefined
   for (const token of sqlTokens(sql)) {
     if (token.kind !== 'punctuation') continue
+    if (token.text === ':' && sql[token.end] === ':') return storedKeyFingerprint(sql)
     if (token.text === '(') depth++
     if (token.text === ')') depth--
     const fn = arithmetic.get(token.text)
     if (depth !== 0 || !fn) continue
     // Leave precedence and unary operators to ClickHouse.
-    if (operator || token.start === 0) return keyClauseFingerprint(sql)
+    if (operator || token.start === 0) return storedKeyFingerprint(sql)
     operator = { at: token.start, fn }
   }
-  if (!operator) return keyClauseFingerprint(sql)
+  if (!operator) return storedKeyFingerprint(sql)
   const { at, fn } = operator
-  return keyClauseFingerprint(`${fn}(${sql.slice(0, at)}, ${sql.slice(at + 1)})`)
+  return storedKeyFingerprint(`${fn}(${sql.slice(0, at)}, ${sql.slice(at + 1)})`)
 }

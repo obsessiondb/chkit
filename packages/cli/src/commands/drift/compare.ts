@@ -488,7 +488,7 @@ function normalizeProjectionShape(
 function normalizeClause(
   sql: string,
   canonicalizer?: SqlCanonicalizer,
-  fingerprint = keyClauseFingerprint
+  fingerprint = keyFingerprint
 ): string {
   if (!sql) return ''
   const canonical = canonicalizer
@@ -501,7 +501,7 @@ function normalizeClause(
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
 }
 
-function partitionFingerprint(sql: string): string {
+function keyFingerprint(sql: string): string {
   // If the formatter left a shorthand cast intact, its whitespace can be data.
   if (sql.includes('::') && tokenizeSQL(sql).some(t => t.text === ':' && sql[t.end] === ':')) return sql
   return keyClauseFingerprint(sql)
@@ -523,7 +523,7 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // Render expected keys as chkit emits them so declared column names (which may
   // contain commas or backticks) are compared as single identifiers.
   const columnNames = new Set(expected.columns.map((column) => column.name))
-  const key = (value?: string) => normalizeStoredSQL(value ?? '', { escapeQuotedWhitespace: true })
+  const key = (value = '') => value.includes('::') ? value : normalizeStoredSQL(value, { escapeQuotedWhitespace: true })
   const pair = (left?: string, right?: string): [string, string] => [key(left), key(right)]
   return {
     primaryKey: pair(
@@ -748,8 +748,8 @@ export function compareTableShape(
   const uniqueKeyMismatch = expectedUniqueKey !== actualUniqueKey
   const sampleByMismatch = normalizeClause(clauses.sampleBy[0], canonicalizer, samplingFingerprint) !==
     normalizeClause(clauses.sampleBy[1], canonicalizer, samplingFingerprint)
-  const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer, partitionFingerprint)
-  const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer, partitionFingerprint)
+  const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer)
+  const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
   const partitionByMismatch = expectedPartitionBy !== actualPartitionBy && !samePartitionBy(...clauses.partitionBy)
 
   const expectedProjections = new Map(

@@ -85,6 +85,20 @@ describe('@chkit/core key clause fingerprint', () => {
 })
 
 describe('@chkit/core planner: key parts that collide when joined (#558)', () => {
+  test('a pulled tab in a second sort key keeps the table but casts retain their spelling', () => {
+    const before = ['id', "s = 'a\\x09b'"]
+    const after = ['id', "s = 'a\\tb'"]
+    const rows = (orderBy: string[]) => table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy,
+      columns: [{ name: 'id', type: 'UInt64' }, { name: 's', type: 'String' }, { name: 'ts', type: 'DateTime' }],
+    })
+    expect(planDiff([rows(before)], [rows(after)]).operations).toEqual([])
+    for (const key of ["s = 'a b'", "s = 'a\\\\tb'"]) {
+      expect(planDiff([rows(before)], [rows(['id', key])]).operations[0]?.type).toBe('drop_table')
+    }
+    expect(planDiff([rows(['ts::Date'])], [rows(["CAST(ts, 'Date')"])]).operations[0]?.type).toBe('drop_table')
+  })
+
   test('separate columns a, b and one column named `a, b` recreate the table', () => {
     expect(planTypes(['id', 'a', 'b'], ['id', 'a, b'])).toEqual(['drop_table', 'create_table'])
     expect(planTypes(['id', 'a, b'], ['id', 'a', 'b'])).toEqual(['drop_table', 'create_table'])

@@ -20,7 +20,7 @@ import { constraintExpression, constraintKind, renderConstraint } from './constr
 import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
 import { isMergeTreeEngine, supportsSortOrder } from './engine.js'
 import { isKafkaEngine, renderKafkaSetting } from './kafka.js'
-import { isPlainColumnReference, keyClauseFingerprint, normalizeKeyColumns } from './key-clause.js'
+import { isPlainColumnReference, normalizeKeyColumns, storedKeyFingerprint } from './key-clause.js'
 import { renderProjectionBody } from './projection.js'
 import { normalizeStoredSQL, sqlExpressionFingerprint } from './sql-normalizer.js'
 import { TEXT_INDEX_GRANULARITY, renderTextIndexType } from './text-index.js'
@@ -110,7 +110,7 @@ export function renderKeyClauseColumns(
  */
 export function keyFingerprint(def: TableDefinition, keys: string[] | undefined): string {
   const columnNames = new Set(def.columns.map((column) => column.name))
-  return keyClauseFingerprint(renderKeyClauseColumns(keys ?? [], columnNames))
+  return storedKeyFingerprint(renderKeyClauseColumns(keys ?? [], columnNames))
 }
 
 function renderIndexType(idx: SkipIndexDefinition): string {

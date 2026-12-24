@@ -434,6 +434,16 @@ describe('@chkit/cli drift comparer', () => {
       .toEqual(['sample_by_mismatch'])
   })
 
+  test('key expressions with a shorthand cast keep their spelling without a formatter', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const key = 'cityHash64(id, (1,  2)::String)'
+    const other = key.replace('  ', ' ')
+    const expected = table({ database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: [key], sampleBy: key })
+    expect(compareTableShape(expected, {
+      engine: 'MergeTree()', columns, orderBy: other, sampleBy: other, settings: {}, indexes: [], projections: [],
+    })?.reasonCodes).toEqual(['primary_key_mismatch', 'order_by_mismatch', 'sample_by_mismatch'])
+  })
+
   test('sampling compares equivalent operators without hiding a changed divisor', () => {
     const columns = [{ name: 'id', type: 'UInt64' }]
     const expected = table({

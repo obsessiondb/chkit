@@ -133,10 +133,38 @@ export function sameStoredSQL(left: string, right: string, context: 'partition' 
  * must already be quoted, or it reads as `user - id`.
  */
 export function keyClauseFingerprint(sql: string): string {
+  return fingerprint(sql, false)
+}
+
+// Keep the public key fingerprint compatible with chkit-py. Planning can
+// additionally compare the spelling ClickHouse chose for a stored string.
+export function storedKeyFingerprint(sql: string): string {
+  return fingerprint(sql, true)
+}
+
+function keyLiteral(token: SQLToken): string | undefined {
+  if (!token.text.startsWith("'") || !/\\[ \t-\r]/.test(token.text)) return sqlStringLiteralFingerprint(token)
+  // Consume pairs first. A backslash before a space survives, while a
+  // backslash before an ASCII whitespace control is consumed by ClickHouse.
+  const text = token.text.replace(/\\([\\ \t-\r])/g, (pair, next: string) =>
+    next === '\\' ? pair : next === ' ' ? '\\\\ ' : next)
+  return sqlStringLiteralFingerprint({ ...token, text })
+}
+
+function fingerprint(sql: string, compareStrings: boolean): string {
   const parts: string[] = []
   for (const token of sqlTokens(sql)) {
     if (isTrivia(token)) continue
-    parts.push(nameFingerprint(token, parts.at(-1) === '.') ?? token.text)
+    if (compareStrings && token.text === ':' && sql[token.end] === ':') return JSON.stringify(sql)
+    if (compareStrings && token.kind === 'string') {
+      // Joined forms like x'41' are not ordinary SQL strings.
+      if (/[a-zA-Z0-9_$]/.test(sql[token.start - 1] ?? '')) return JSON.stringify(sql)
+      const literal = keyLiteral(token)
+      if (literal === undefined) return JSON.stringify(sql)
+      parts.push(literal)
+    } else {
+      parts.push(nameFingerprint(token, parts.at(-1) === '.') ?? token.text)
+    }
   }
   return parts.join(' ')
 }
