@@ -87,6 +87,29 @@ test('sampling and sorting keep name and spacing equivalence beside casts and op
   }
 })
 
+test('sample membership accepts equivalent casts without relaxing migration plans', () => {
+  const comment = 'cityHash64(id, -- day\n toDate(ts)::Date)'
+  const columns = [...base.columns, { name: 'ts', type: 'DateTime' }]
+  for (const [order, sampleBy] of [
+    [comment, comment],
+    ['modulo(id::UInt32, 8)', 'id::UInt32 % 8'],
+    ['cityHash64(toDate(ts)::Date)', 'cityHash64(toDate(`ts`)::Date)'],
+    ['cityHash64(id,1::UInt8)', 'cityHash64(id, 1::UInt8)'],
+  ] as const) {
+    const def = table({ ...base, columns, orderBy: [order], sampleBy })
+    expect(planDiff([def], [def]).operations).toEqual([])
+  }
+  for (const [order, sampleBy] of [
+    ['cityHash64(id,1::UInt8)', 'cityHash64(id, 2::UInt8)'],
+    ['cityHash64(id::String, true)', 'cityHash64(id::String, `true`)'],
+    ["cityHash64(('a  b', 1)::String)", "cityHash64(('a\\x20\\x20b', 1)::String)"],
+    ["cityHash64(id::String, x'41')", "cityHash64(id::String, x '41')"],
+  ] as const) {
+    const def = table({ ...base, orderBy: [order], sampleBy })
+    expect(() => planDiff([], [def])).toThrow('Schema validation failed')
+  }
+})
+
 test('adopting stored key literals preserves the table and sampling key', () => {
   const sampled = (literal: string) => {
     const key = `cityHash64(id, ${literal})`

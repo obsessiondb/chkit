@@ -189,7 +189,7 @@ export function keyClauseFingerprint(sql: string): string {
 
 // Keep the public key fingerprint compatible with chkit-py. Planning can
 // additionally compare the spelling ClickHouse chose for a stored string.
-export function storedKeyFingerprint(sql: string, mode: 'stored' | 'planned' = 'stored'): string {
+export function storedKeyFingerprint(sql: string, mode: 'stored' | 'planned' | 'membership' = 'stored'): string {
   return fingerprint(sql, mode)
 }
 
@@ -202,25 +202,25 @@ function keyLiteral(token: SQLToken): string | undefined {
   return sqlStringLiteralFingerprint({ ...token, text })
 }
 
-function fingerprint(sql: string, mode: 'public' | 'stored' | 'planned'): string {
-  const compareStrings = mode !== 'public'
+function fingerprint(sql: string, mode: 'public' | 'stored' | 'planned' | 'membership'): string {
+  const compareStrings = mode !== 'public' && mode !== 'membership'
   const parts: string[] = []
   let canCastByValue = false
   for (const token of sqlTokens(sql)) {
     if (isTrivia(token)) continue
     // A cast of a number, tuple or array can depend on its source spelling.
     if (compareStrings && !canCastByValue && token.text === ':' && sql[token.end] === ':') return JSON.stringify(sql)
-    if (compareStrings && token.kind === 'string') {
+    if (mode !== 'public' && token.kind === 'string') {
       // Joined forms like x'41' are not ordinary SQL strings.
       const joined = /[a-zA-Z0-9_$]/.test(sql[token.start - 1] ?? '')
-      const literal = joined ? undefined : keyLiteral(token)
+      const literal = joined || !compareStrings ? undefined : keyLiteral(token)
       canCastByValue = literal !== undefined
       parts.push(literal ?? JSON.stringify([joined, token.text]))
     } else {
       const qualified = parts.at(-1) === '.'
       // Older servers can report a quoted column bare. Only offline planning
       // has both original spellings and can distinguish it from a literal.
-      if (mode === 'planned' && !qualified && token.kind === 'identifier') {
+      if ((mode === 'planned' || mode === 'membership') && !qualified && token.kind === 'identifier') {
         const word = token.text.toLowerCase()
         if (LITERAL_WORDS.has(word)) {
           parts.push(word === 'infinity' ? 'inf' : word)

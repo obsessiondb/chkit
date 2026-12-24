@@ -7,11 +7,14 @@ import { normalizeSQLFragment, normalizeStoredSQL, stripSQLComments } from './sq
 import { stripWrappingParens } from './sql-scan.js'
 import { settingValueFingerprint } from './table-settings.js'
 
+function hasShorthandCast(value: string): boolean {
+  return value.includes('::') && tokenizeSQL(value).some(t => t.text === ':' && value[t.end] === ':')
+}
+
 export function normalizeSamplingExpression(value: string, columns?: ReadonlySet<string>): string {
   if (columns?.has(value.trim())) return value.trim()
   // ClickHouse can cast the exact tuple or array spelling to String.
-  const cast = value.includes('::') && tokenizeSQL(value).some(t => t.text === ':' && value[t.end] === ':')
-  let sql = cast ? stripSQLComments(value) : normalizeStoredSQL(value)
+  let sql = hasShorthandCast(value) ? stripSQLComments(value) : normalizeStoredSQL(value)
   for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) sql = inner
   return sql
 }
@@ -28,8 +31,14 @@ export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<st
     // Rejoin a function split across entries without splitting a column named `a, b`.
     const quote = (key: string) => columns.has(key) ? quoteIdentifier(key) : key
     const keys = splitTopLevelComma(entries.map(quote).join(', '))
-    const sample = plannedSamplingFingerprint(quote(expression))
-    if (!keys.some((key) => plannedSamplingFingerprint(key) === sample)) {
+    const sample = quote(expression)
+    const matches = (mode: 'planned' | 'membership') => {
+      const fingerprint = plannedSamplingFingerprint(sample, mode)
+      return keys.some(key => plannedSamplingFingerprint(key, mode) === fingerprint)
+    }
+    // Before cast-sensitive planning, validation allowed re-quoting, spacing
+    // and arithmetic aliases around casts. Keep literal tokens exact on retry.
+    if (!matches('planned') && !(hasShorthandCast(sample) && matches('membership'))) {
       return 'must be an element of primaryKey (or orderBy when primaryKey is omitted)'
     }
   }
@@ -58,17 +67,17 @@ export function samplingFingerprint(key: string): string {
   return storedKeyFingerprint(samplingExpression(key))
 }
 
-export function plannedSamplingFingerprint(key: string): string {
-  return storedKeyFingerprint(samplingExpression(key), 'planned')
+export function plannedSamplingFingerprint(key: string, mode: 'planned' | 'membership' = 'planned'): string {
+  return storedKeyFingerprint(samplingExpression(key, mode === 'membership'), mode)
 }
 
-function samplingExpression(key: string): string {
+function samplingExpression(key: string, membership = false): string {
   const sql = normalizeSamplingExpression(key)
   let depth = 0
   let operator: { at: number; fn: string } | undefined
   for (const token of sqlTokens(sql)) {
     if (token.kind !== 'punctuation') continue
-    if (token.text === ':' && sql[token.end] === ':') return sql
+    if (!membership && token.text === ':' && sql[token.end] === ':') return sql
     if (token.text === '(') depth++
     if (token.text === ')') depth--
     const fn = arithmetic.get(token.text)
