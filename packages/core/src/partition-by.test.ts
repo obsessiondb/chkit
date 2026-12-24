@@ -42,9 +42,25 @@ test('the entire partition expression must match, including other literals and i
   }
 })
 
+test('only the literal may change in a matching partition expression', () => {
+  for (const expr of ["s = ? AND id > 0", "s = ? OR id > 0", "s NOT IN (?, 'z')", "length(concat(s, ?)) % 3"]) {
+    const keyed = (body: string) => events(expr.replace('?', `'${body}'`))
+    const old = keyed('a\\x09b')
+    expect(planDiff([old], [keyed('a\\tb')]).operations).toEqual([])
+    expect(planDiff([old], [keyed('a\\nb')]).operations[0]).toMatchObject({ type: 'drop_table', risk: 'danger' })
+  }
+  const compact = events("if(s!='a\\x09b',-1,0)")
+  expect(planDiff([compact], [events("if(s != 'a\\tb', -1, 0)")]).operations).toEqual([])
+  const old = events("s != 'a\\x09b'")
+  for (const expr of ["s = 'a\\tb'", "s ! = 'a\\tb'", "S != 'a\\tb'", "(s != 'a\\tb')"]) {
+    expect(planDiff([old], [events(expr)]).operations[0]?.risk).toBe('danger')
+  }
+})
+
 test('unsupported or malformed partition expressions fall back to exact comparison', () => {
   for (const sql of [
     "s = '\\t", "s = '\\t\\x0'", "s = '\\t\\xZZ'", "s = '\\t\\q'", "s = '\\t\\u0041'",
+    "s = '\\t' 'suffix'", "s = '\\t' $", "s = b'\\t'", "s = '\\t'name", "s IN ('\\t', 'z']", "if(s = '\\t', '\\xQQ', 'z')",
     "s = '\\t\ud800'", "s = $$\\t$$", "s = ‘\\t’", "s = x'\\t'", "(s = '\\t'", "s = '\\t';",
   ]) {
     const old = events(sql)

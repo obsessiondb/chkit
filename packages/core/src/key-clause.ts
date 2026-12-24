@@ -1,4 +1,4 @@
-import { isTrivia, type SQLToken, sqlTokens } from './sql-lexer.js'
+import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
 import { sqlStringLiteralFingerprint, stringLiteral } from './text-index-sql.js'
 
 /**
@@ -64,48 +64,47 @@ export function isPlainColumnReference(token: string): boolean {
   return PLAIN_COLUMN_REFERENCE.test(token)
 }
 
-// Only compare literal bytes in the same expression. The general expression
-// fingerprint also rewrites identifiers, parentheses and malformed input.
+// Ignore spacing around punctuation but retain boundaries between words or
+// operator characters. The lexer reads != and ! = as the same two characters.
+function partitionTokens(sql: string): SQLToken[] {
+  const operator = (t: SQLToken) => t.kind === 'punctuation' && !'()[]{},'.includes(t.text)
+  return tokenizeSQL(sql).filter((token, i, tokens) => {
+    if (token.kind !== 'whitespace') return true
+    const left = tokens[i - 1]
+    const right = tokens[i + 1]
+    if (!left || !right || (left.kind === 'string' && right.kind === 'string')) return false
+    return (left.kind !== 'punctuation' && right.kind !== 'punctuation') || (operator(left) && operator(right))
+  })
+}
+
 export function samePartitionBy(left = '', right = ''): boolean {
   if (left === right) return true
   const before = partitionTokens(left)
-  return before !== undefined && before === partitionTokens(right)
-}
-
-function partitionTokens(sql: string): string | undefined {
-  const parts: string[] = []
-  let depth = 0
-  let needsOperand = true
-  let canCall = false
+  const after = partitionTokens(right)
+  if (before.length !== after.length) return false
+  const brackets: string[] = []
   let hasLiteral = false
-  for (const token of sqlTokens(sql)) {
-    const { kind, text, terminated } = token
-    if (!terminated) return undefined
-    if (kind === 'whitespace' && /^[ \t\r\n]+$/.test(text)) continue
-    let part = text
-    if (text === '(' && (needsOperand || canCall)) {
-      depth++
-      needsOperand = true
-    } else if (text === ')' && !needsOperand && depth > 0) {
-      depth--
-    } else if (!needsOperand && (text === '=' || (text === ',' && depth > 0))) {
-      needsOperand = true
-    } else if (needsOperand && kind === 'string') {
-      const literal = sqlStringLiteralFingerprint(token)
-      if (literal === undefined) return undefined
+  for (const [i, token] of before.entries()) {
+    const other = after[i]
+    if (!other || !token.terminated || !other.terminated || token.kind !== other.kind) return false
+    const { kind, text } = token
+    if (kind === 'string') {
       hasLiteral = true
-      part = literal
-      needsOperand = false
-    } else if (needsOperand && (kind === 'identifier' || kind === 'number' || kind === 'quoted_identifier')) {
-      if (text.includes('\\') || text.includes('$')) return undefined
-      needsOperand = false
-    } else {
-      return undefined
+      // x'41' and b'01' are not ordinary strings. Reject other joined tokens too.
+      for (const adjacent of [before[i - 1], before[i + 1]]) {
+        if (adjacent && adjacent.kind !== 'whitespace' && adjacent.kind !== 'punctuation') return false
+      }
+      const bytes = sqlStringLiteralFingerprint(token)
+      if (bytes === undefined || bytes !== sqlStringLiteralFingerprint(other)) return false
+      continue
     }
-    parts.push(part)
-    canCall = kind === 'identifier'
+    if (text !== other.text || text === ';' || kind.endsWith('_comment')) return false
+    if (text === '$' || text === '#' || (kind === 'identifier' && text.includes('$'))) return false
+    if (kind === 'quoted_identifier' && text.includes('\\')) return false
+    if ('([{'.includes(text)) brackets.push(text)
+    if (')]}'.includes(text) && brackets.pop() !== { ')': '(', ']': '[', '}': '{' }[text]) return false
   }
-  return hasLiteral && depth === 0 && !needsOperand ? JSON.stringify(parts) : undefined
+  return hasLiteral && brackets.length === 0
 }
 
 /**

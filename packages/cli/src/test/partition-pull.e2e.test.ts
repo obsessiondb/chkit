@@ -36,12 +36,19 @@ test('adopting a pulled partition literal keeps the existing migration and table
         database,
       },
     })}`)
+    const predicates = [
+      ...['!=', '<', '<=', '>', '>=', 'LIKE', 'NOT LIKE'].map(op => `s ${op} ?`),
+      "s IN (?, 'z')", "s NOT IN (?, 'z')", 'if(s != ?, 1, 0)',
+      'toUInt64(s = ?) + 1', 'if(s = ?, -1, 0)', 'length(concat(s, ?)) % 3',
+    ].map(expr => expr.replace('?', "'a\\x09b'"))
+    predicates.push("s != 'A  B'", "s IN ('A  B', 'C')", "(s = 'A  B', id % 4)")
     await writeFile(schema, `
 import { sql, table } from ${core}
 const base = {
   database: '${database}', engine: 'MergeTree()', orderBy: ['id'],
   columns: [{ name: 'id', type: 'UInt32' }, { name: 's', type: 'String' }],
 }
+${predicates.map((expr, i) => `export const op${i} = table({ ...base, name: 'op${i}', partitionBy: ${JSON.stringify(expr)} })`).join('\n')}
 export const labels = table({ ...base, name: 'labels', partitionBy: 's = ‘A;--  B’' })
 export const events = table({
   ...base, name: 'events', partitionBy: sql\`s = \${'a\\tb'}\`.sql,
@@ -52,6 +59,7 @@ export const events = table({
     expect(migration).toContain(String.raw`PARTITION BY s = 'a\x09b'`)
     expect(JSON.parse(snapshot).definitions[0].partitionBy).toBe(String.raw`s = 'a\x09b'`)
     expect(migration).toContain("PARTITION BY s = 'A;--  B'")
+    for (const expr of predicates) expect(migration).toContain(`PARTITION BY ${expr}`)
     const replay = async () => {
       cli('migrate', '--execute')
       await db.command(`INSERT INTO ${database}.labels VALUES (1, 'A;--  B'), (2, 'A;-- B')`)
@@ -77,6 +85,10 @@ export const events = table({
     cli('pull', '--database', database, '--out-file', pulled)
     const source = (await readFile(pulled, 'utf8')).replace("'@chkit/core'", core)
     expect(source).toContain(String.raw`s = 'a\\tb'`)
+    for (const expr of predicates) {
+      const stored = expr.replace('\\x09', '\\t').replace('  ', '\\x20\\x20')
+      expect(source).toContain(JSON.stringify(stored))
+    }
     await writeFile(schema, source)
     expect(cli('generate', '--dryrun')).toMatchObject({ operationCount: 0, operations: [] })
     expect(await readFile(snapshotFile, 'utf8')).toBe(snapshot)

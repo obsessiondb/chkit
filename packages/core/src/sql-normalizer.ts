@@ -32,7 +32,7 @@ export function isSyntheticEphemeralDefault(expression: string): boolean {
 }
 
 /**
- * Legacy one-line form for fragments such as partitionBy and skip indexes.
+ * Legacy one-line form for fragments such as skip indexes.
  * Comments are dropped and every run of whitespace becomes one space, inside
  * string literals too. When reading stored SQL, escape the whitespace in
  * quotes before it can collapse. Comments must go before the newlines do: a `--`, `//`,
