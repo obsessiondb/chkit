@@ -52,21 +52,21 @@ const base = {
 }
 ${[...predicates, ...wrapped].map((expr, i) => `export const op${i} = table({ ...base, name: 'op${i}', partitionBy: ${JSON.stringify(expr)} })`).join('\n')}
 export const labels = table({ ...base, name: 'labels', partitionBy: 's = ‘A;--  B’' })
-export const pairs = table({ ...base, name: 'pairs', partitionBy: '(id,s)' })
+export const pairs = table({ ...base, name: 'pairs', partitionBy: '("id",s)' })
 export const months = table({
   ...base, name: 'months', partitionBy: ${JSON.stringify(dateKey)},
   columns: [...base.columns, { name: 'd  t', type: 'Date' }, { name: 'd t', type: 'Date' }],
 })
 export const events = table({
-  ...base, name: 'events', partitionBy: sql\`s = \${'a\\tb'}\`.sql,
+  ...base, name: 'events', partitionBy: sql\`"s" = \${'a\\tb'}\`.sql,
 })`)
     const { migrationFile, snapshotFile } = cli('generate', '--name', 'initial')
     const migration = await readFile(migrationFile, 'utf8')
     const snapshot = await readFile(snapshotFile, 'utf8')
-    expect(migration).toContain(String.raw`PARTITION BY s = 'a\x09b'`)
-    expect(JSON.parse(snapshot).definitions[0].partitionBy).toBe(String.raw`s = 'a\x09b'`)
+    expect(migration).toContain(String.raw`PARTITION BY "s" = 'a\x09b'`)
+    expect(JSON.parse(snapshot).definitions[0].partitionBy).toBe(String.raw`"s" = 'a\x09b'`)
     expect(migration).toContain("PARTITION BY s = 'A;--  B'")
-    expect(migration).toContain('PARTITION BY (id,s)')
+    expect(migration).toContain('PARTITION BY ("id",s)')
     expect(migration).toContain(`PARTITION BY ${dateKey}`)
     for (const expr of [...predicates, ...wrapped]) expect(migration).toContain(`PARTITION BY ${expr}`)
     const replay = async () => {

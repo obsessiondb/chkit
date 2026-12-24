@@ -1,13 +1,12 @@
 import {
   type ColumnRename,
-  EXPRESSION_KEYWORDS,
-  LITERAL_WORDS,
   columnKey,
   columnRenameKey,
   plainFacts,
   tableId,
 } from './column-reads.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
+import { EXPRESSION_KEYWORDS, LITERAL_WORDS } from './expression-keywords.js'
 import { heapPop, heapPush, heapify } from './heap.js'
 import type { ColumnDefinition, MigrationOperation, SchemaDefinition } from './model.js'
 import { orderByDependencies, stronglyConnectedComponents, type DependencyGraph } from './object-dependencies.js'

@@ -91,6 +91,8 @@ Review `chkit generate --dryrun` before generating a migration. Keep a dictionar
 
 TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. ClickHouse can also remove parentheses around the whole key, so `((id % 4))` matches `id % 4`. Identifier case, operator spelling, tuple boundaries and parentheses inside the key still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Shorthand casts (`::`), unsupported expressions and unknown escapes compare as written.
 
+ClickHouse can remove quotes from ordinary column names. For example, `toYYYYMM("ts")` matches `toYYYYMM(ts)`. Keep the original spelling for literal words, expression keywords, function names and special arguments such as the unit in `dateDiff(day, a, b)`. Quoting them can change what ClickHouse reads. For example, bare `infinity` is a number while `"infinity"` names a column.
+
 ClickHouse stores `ts::Date` and `CAST(ts AS Date)` as `CAST(ts, 'Date')`. Keep the original `partitionBy` spelling when adopting a pull. Switching to the stored spelling can plan a destructive rebuild even when `drift` is clean.
 
 A lone UTF-16 surrogate in `partitionBy` would become U+FFFD in the migration file. Both `generate` and `snapshot rebuild` stop with `invalid_partition_unicode` before writing files. Use valid Unicode or write the intended bytes as ClickHouse escapes.

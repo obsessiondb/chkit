@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { quoteIdentifier } from './identifier.js'
 import { ChxValidationError, createSnapshot, planDiff, samePartitionBy, table } from './index.js'
 
 const events = (partitionBy: string) => table({
@@ -61,7 +62,7 @@ test('partition keys ignore punctuation spacing and redundant outer parentheses'
   for (const [source, pulled, changed] of [
     ['(id,s)', '(id, s)', '(s, id)'],
     ['(toYYYYMM(ts),id)', '(toYYYYMM(ts), id)', '(toYYYYMM(ts), ID)'],
-    ['(toYYYYMM( ts ))', 'toYYYYMM(ts)', 'toYYYY(ts)'],
+    ['(toYYYYMM( ts ))', 'toYYYYMM(ts)', 'toYear(ts)'],
     ['(id)', 'id', 'ID'],
     ['(id % 4)', 'id % 4', 'id % 5'],
     ['((id % 4))', '(id % 4)', 'id % 3'],
@@ -106,7 +107,7 @@ test('spacing can change a decimal point or become data in a ClickHouse shorthan
   }
 })
 
-test('quoted partition names compare by bytes and keep case and token kind', () => {
+test('quoted partition names compare by bytes and keep case', () => {
   for (const [raw, escaped] of [
     ['`d  t`', '`d\\x20\\x20t`'],
     ['`a\u00a0b`', '`a\\xc2\\xa0b`'],
@@ -124,7 +125,34 @@ test('quoted partition names compare by bytes and keep case and token kind', () 
   for (const name of ['`d t`', '`D\\x20\\x20t`', "'d\\x20\\x20t'"]) {
     expect(planDiff([old], [events(name)]).operations[0]?.risk).toBe('danger')
   }
-  expect(planDiff([events('`s`')], [events('s')]).operations[0]?.risk).toBe('danger')
+})
+
+test('pull can remove redundant quotes from an ordinary partition column', () => {
+  for (const [source, pulled] of [
+    ['`s`', 's'], ['(`id`, s)', '(id, s)'], ['(`id` % 4)', 'id % 4'],
+    ['toYYYYMM(`ts`)', 'toYYYYMM(ts)'], ['toYYYYMM("ts")', 'toYYYYMM(ts)'],
+    ['length(`\\x73`)', 'length(s)'], ['if(`id`>0,-1,0)', 'if(id > 0, -1, 0)'],
+  ] as const) {
+    expect(planDiff([events(source)], [events(pulled)]).operations).toEqual([])
+    expect(planDiff([events(pulled)], [events(source)]).operations).toEqual([])
+  }
+})
+
+test('partition quote removal keeps literal words, syntax and genuine changes distinct', () => {
+  for (const word of ['true', 'FALSE', 'NULL', 'Inf', 'infinity', 'NaN', 'not', 'date', 'interval', 'case', 'select']) {
+    expect(samePartitionBy(quoteIdentifier(word), word)).toBe(false)
+    expect(planDiff([events(quoteIdentifier(word))], [events(word)]).operations[0]?.risk).toBe('danger')
+  }
+  for (const [source, changed] of [
+    ['`s`', 'S'], ['`id`', "'id'"], ['`a.b`', 'a.b'], ['`id`', 'id + 1'],
+    ['`length`(s)', 'length(s)'], ['toYYYYMM(`ts`)', 'toYear(ts)'],
+    ['dateDiff(`day`, a, b)', 'dateDiff(day, a, b)'], ['`not` + 1', 'not + 1'],
+    ['`id`::String', 'id::String'],
+  ] as const) {
+    expect(planDiff([events(source)], [events(changed)]).operations[0]?.risk, source).toBe('danger')
+    expect(samePartitionBy(changed, source)).toBe(false)
+  }
+  expect(samePartitionBy('`id` /* key */', 'id /* key */')).toBe(false)
 })
 
 test('partition text must be representable in UTF-8 before planning', () => {

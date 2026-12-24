@@ -1,6 +1,7 @@
+import { EXPRESSION_KEYWORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
 import { isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
 import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
-import { sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
+import { QUOTED_IDENTIFIERS, sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
 
 /**
  * Split on commas outside parentheses. The input is read with the SQL lexer, so
@@ -98,6 +99,21 @@ function unwrapPartitionKey(key: string): string {
   return sql
 }
 
+function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): boolean {
+  const token = tokens[i]
+  const [bare, quoted] = token?.kind === 'identifier' ? [token, other] : [other, token]
+  if (bare.kind !== 'identifier' || quoted?.kind !== 'quoted_identifier' || !isPlainColumnReference(bare.text)) return false
+  const lower = bare.text.toLowerCase()
+  if (QUOTED_IDENTIFIERS.has(lower) || EXPRESSION_KEYWORDS.has(lower)) return false
+  const prev = tokens[i - 1]
+  const next = tokens[i + 1]
+  if (prev && !'(,+-*/%=<>!'.includes(prev.text)) return false
+  if (next && !'),+-*/%=<>!'.includes(next.text)) return false
+  // In dateDiff(day, ...), day is a unit while a quoted day can read a column.
+  if (prev?.text === '(' && SPECIAL_ARGUMENT_FUNCTIONS.has(tokens[i - 2]?.text.toLowerCase() ?? '')) return false
+  return quotedFingerprint(quoted) === nameFingerprint(bare, false)
+}
+
 export function samePartitionBy(left = '', right = ''): boolean {
   return sameStoredSQL(left, right, 'partition')
 }
@@ -111,7 +127,11 @@ export function sameStoredSQL(left: string, right: string, context: 'partition' 
   let hasLiteral = false
   for (const [i, token] of before.entries()) {
     const other = after[i]
-    if (!other || !token.terminated || !other.terminated || token.kind !== other.kind) return false
+    if (!other || !token.terminated || !other.terminated) return false
+    if (token.kind !== other.kind) {
+      if (context !== 'partition' || !samePartitionColumn(before, i, other)) return false
+      continue
+    }
     const { kind, text } = token
     if (kind === 'string' || (context === 'partition' && kind === 'quoted_identifier')) {
       // x'41' and b'01' are not ordinary strings. Reject other joined tokens too.
