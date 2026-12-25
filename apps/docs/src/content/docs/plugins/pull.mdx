@@ -255,7 +255,7 @@ If you do this, be aware of the consequence: `chkit pull` has no way to detect t
 
 ## Current limits
 
-- In TypeScript, if ClickHouse drops quotes around a key column such as `` `true` `` and chkit cannot recover a repeated name or subcolumn reference, `pull` stops before overwriting the output file. See [key comparison and table reloads](/cli/drift/#keys-and-partition).
+- In TypeScript, `pull` stops before writing the schema file if a [key expression is ambiguous](/cli/drift/#keys-and-partition).
 - Materialized views without a `TO` clause (with an inner table) are skipped with a warning, and so is their `.inner_id.*` table.
 - Dictionaries whose `create_table_query` can't be parsed (attributes, primary key, or `SOURCE`/`LAYOUT`/`LIFETIME` missing) are skipped.
 - XML-config dictionaries (not created via DDL) are not introspected.
