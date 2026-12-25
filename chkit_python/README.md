@@ -15,13 +15,7 @@ The package is named `chkit-py` on PyPI; the import name is `chkit`.
 
 ## Design
 
-- **Type safety first.** Every public surface is annotated. Ships clean under
-  `mypy --strict` and `pyright` strict mode.
-- **Pydantic v2 models.** Runtime validation, frozen, `extra="forbid"`.
-- **Imperative core.** Pure functions over data; minimal classes outside of
-  Pydantic models and the CLI shell.
-- **No magic.** No dynamic imports, no runtime introspection of user code
-  beyond what Pydantic provides.
+Schema objects are frozen Pydantic v2 models. See the [Python Core API](https://chkit.obsessiondb.com/python/core-api/).
 
 ## Layout
 
@@ -37,7 +31,6 @@ src/chkit/
 In a fresh project:
 
 ```sh
-pip install chkit-py
 chkit init                           # scaffold clickhouse.config.py + example schema
 chkit generate --name init           # diff schema vs snapshot -> writes migrations/*.sql
 chkit migrate --apply                # apply pending, journal in ClickHouse _chkit_migrations
@@ -52,57 +45,10 @@ default. Set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`,
 
 ## TypeScript parity
 
-This port matches the upstream TypeScript chkit on every user-facing
-surface: schema DSL, canonicalization + diff + planner pipeline, codec
-parser/renderer, validation, all CLI commands, the plugin runtime + its
-hooks, and every first-party plugin. The journal lives in the same
-ClickHouse `_chkit_migrations` table as the TS version, so both
-implementations can share a database without divergence.
-
-**Covered — 1:1 with TS:**
-
-- `chkit.core` — model, canonicalization, codec, planner, validation,
-  snapshot, SQL rendering, `apply_on_cluster_to_plan`. Includes the
-  Dictionary primitive (`dictionary()` — full lifecycle: DSL,
-  validation, diff/replace planning, `--rename-dictionary`, pull
-  introspection, codegen), index-only projections, and function
-  expressions in `primaryKey`/`orderBy`.
-- All CLI commands: `init`, `generate` (incl. `--empty`), `migrate` (incl.
-  `--retry` / `--abandon`), `status`, `check`, `drift` (with live-DB compare),
-  `snapshot rebuild`, `pull`, `query`, `plugin`. Codegen
-  runs automatically after `chkit generate` when the plugin is
-  registered (via the `on_plan_created` hook).
-- Flag surface — `--rename-table` / `--rename-column`, `--table
-  <selector>` on generate/migrate/status/check/drift, `--dryrun` /
-  `--json` / `--config`, `--strict`, `--apply` / `--execute` /
-  `--allow-destructive` (exit code 3 when blocked).
-- Plugin runtime + all hooks (`on_config_loaded`, `on_schema_loaded`,
-  `on_plan_created`, `on_before_apply`, `on_after_apply`, `on_check`,
-  `on_check_report`, `on_before_plugin_command`, `on_pull_introspect`,
-  `on_init`, `on_complete`).
-- First-party plugins: `chkit_plugin_codegen` (Pydantic model
-  generator, including dictionary attribute models),
-  `chkit_plugin_obsessiondb` (`Shared*`-engine rewrites for
-  non-ObsessionDB targets, the Distributed-table check),
-  `chkit_plugin_backfill` (beta backfill engine: smart
-  size-aware chunk planning, async submit/poll execution loop with
-  checkpoint + resume, mv_replay detection).
-- Journal — `_chkit_migrations` table (schema + `CHKIT_JOURNAL_TABLE`
-  override + checksum mismatch detection), per-operation async
-  tracking, `INSERT race condition` retry, ON CLUSTER +
-  `ReplicatedReplacingMergeTree` engine when cluster mode is enabled.
-- `ON CLUSTER <name>` support — set `clickhouse.cluster` and every
-  generated DDL statement is stamped as a final plan post-pass.
-
-**Not ported by design** — Python convention or ecosystem difference:
-
-- `chkit skills` proxy (no `npx` analogue), `create-chkit` separate
-  scaffolder (use `chkit init --example <name>` instead), `deps.ts`
-  auto-install (Python convention is explicit `pip install`),
-  `internal-plugins/skill-hint` AI-agent detection.
-
-See [DRIFT.md](DRIFT.md) for the append-only decision log covering every
-port choice, known limitation, and won't-port item.
+Both CLIs use the same ClickHouse migration journal. Before sharing a project,
+check [snapshot compatibility](https://chkit.obsessiondb.com/python/overview/#interoperability-with-typescript-chkit)
+and [TypeScript-only features](https://chkit.obsessiondb.com/python/overview/#differences-from-the-typescript-version).
+In particular, extending a sorting key in Python recreates the table and **drops existing rows**.
 
 ## Development
 

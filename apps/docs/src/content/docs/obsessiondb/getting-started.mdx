@@ -89,7 +89,7 @@ A config scaffolded by [`chkit init`](/cli/init/) already reads these variables.
   </TabItem>
 </Tabs>
 
-The plugin is optional for the connection itself. It adds the ObsessionDB schema rules described in [Engine Rewriting](/obsessiondb/engine-rewriting/): it keeps the `storage_policy` table setting when `clickhouse.url` is an ObsessionDB host, and rejects Distributed tables there.
+The optional plugin applies [ObsessionDB schema rules](/obsessiondb/engine-rewriting/).
 
 Leave `clickhouse.cluster` unset: ObsessionDB replicates through `SharedMergeTree`, so `ON CLUSTER` is unnecessary.
 
@@ -100,7 +100,7 @@ chkit query "SELECT 1"
 chkit status
 ```
 
-`query` returns a row when the connection works, and `status` lists the migrations the service has applied and the pending ones. Every other command uses the same connection.
+Use `query` to test the connection and `status` to check applied and pending migrations.
 
 ## Several services
 
@@ -118,7 +118,7 @@ Each service keeps its own migration journal, so `chkit status` reports what tha
 
 ## Projects that used `chkit obsessiondb login`
 
-Earlier releases connected through the ObsessionDB console: `chkit obsessiondb login` saved a session, `chkit obsessiondb service select` saved a service, and commands ran their SQL through the console API. The console's shutdown date is 1 January 2027. chkit no longer uses it, and those commands are removed.
+Switch to a direct connection before the ObsessionDB console shuts down on 1 January 2027.
 
 | Removed | Use instead |
 |---------|-------------|
@@ -128,17 +128,17 @@ Earlier releases connected through the ObsessionDB console: `chkit obsessiondb l
 | `chkit plugin backfill submit` and `list`, `--job-id`, `--service-slug` | `chkit plugin backfill plan`, `run`, `resume` and `status` |
 | `--connect`, `--email`, `--code` and `--org-name` on `chkit init` and `create-chkit` | Set the `CLICKHOUSE_*` variables after scaffolding |
 
-Update `chkit` and every `@chkit/*` package together: they are released as one version and tested only that way. chkit refuses to load `@chkit/plugin-obsessiondb` on another version than its own, so a plugin release that still uses the console never runs beside it:
+Update `chkit` and every `@chkit/*` package together. The plugin requires the same version as the CLI.
 
 ```
 @chkit/plugin-obsessiondb has to be on the same version as chkit (<version>), but the config loads one that declares no version, as the releases from before this check do. Install chkit and every @chkit/* package from the same release.
 ```
 
-A config that lists `obsessiondb()` loads unchanged. Without a user profile config, a saved login also registered the plugin for every project on that machine, so a config that relied on it must now list `obsessiondb()` in `plugins`, as in [Configure the project](#configure-the-project).
+If a saved login registered the plugin, add `obsessiondb()` to [`plugins`](#configure-the-project).
 
 ### Saved login and service selection
 
-chkit no longer reads the files those commands wrote. When one of them exists, every command that loads a config prints a warning on stderr that names it, then runs its SQL through the `clickhouse` block. A command that runs, as opposed to a help page, also prints the server of the `clickhouse` block (scheme, host and port, never credentials, a path or a query), and says so when the config does not list `obsessiondb()`. A URL that is not a plain `http://` or `https://` address prints no server line:
+chkit ignores saved logins and service selections. If a saved file exists, check the warning on stderr. For plain HTTP(S) endpoints it identifies the configured server.
 
 ```
 Warning: chkit no longer uses the ObsessionDB console (shutdown date: 1 January 2027). It ignores the saved login and service selection below and runs SQL through the clickhouse block of your config. Delete these files to remove this warning:
@@ -153,10 +153,10 @@ chkit-py ships the plugin, so its last line only says to add `obsessiondb()` to 
 The files are `credentials.json` and `obsessiondb.json` in `~/.config/chkit/` (or `$XDG_CONFIG_HOME/chkit/`), and `.chkit/obsessiondb.json` next to the project config. Delete them once the `clickhouse` block is set.
 
 :::caution
-A saved selection and the `clickhouse` block can name different services. Check the server the warning names before the first `chkit migrate --apply` after upgrading. Then run `chkit status`: it must not report migrations the project already applied as pending. chkit reads the migration journal from the database its connection uses, normally `CLICKHOUSE_DB`. If every migration shows as pending, that is not the journal's database, and `chkit migrate --apply` would run them all again. `SELECT database FROM system.tables WHERE name = '_chkit_migrations'` (with the name in `CHKIT_JOURNAL_TABLE`, if you set it) shows where the journal is.
+Before your first `chkit migrate --apply` after upgrading, confirm the service and run `chkit status`. **Stop if applied migrations appear pending.** Using the wrong database can replay the entire project. Locate the journal with `SELECT database FROM system.tables WHERE name = '_chkit_migrations'` (substitute `CHKIT_JOURNAL_TABLE` if set) and verify `CLICKHOUSE_DB`.
 :::
 
-A config without a `clickhouse` block, in the project or in the [user profile](/configuration/overview/#user-profile-config), no longer reaches a database: `status`, `migrate`, `drift`, `check`, `query` and `pull` fail with an error that names the missing `clickhouse` config.
+Configure `clickhouse` in the project or [user profile](/configuration/overview/#user-profile-config) for connected commands.
 
 ### Submitted backfill jobs
 

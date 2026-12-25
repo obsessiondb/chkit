@@ -6,53 +6,40 @@ description: "How chkit's ahead-of-time migration model works: what snapshot.jso
 import { Image } from 'astro:assets';
 import workflowOverview from '../../../assets/workflow-overview.png';
 
-chkit turns schema changes into SQL ahead of time and commits that SQL to git, rather than computing the difference live against the database at deploy. This page describes that architecture and the workflow it produces: what `snapshot.json` holds, which files belong in version control, and how a team ships changes when only some developers can reach production.
+Generate SQL alongside a schema change, review it in the pull request, then deploy the committed files to each environment.
 
 ## The diff is computed ahead of time
 
-A migration is the difference between the schema you have and the schema you want. That difference can be computed at two moments.
-
-- **At deploy, against the live database.** The tool connects, introspects the current schema, and works out the changes on the fly. This is how Doctrine works.
-- **Ahead of time, on a developer's machine, then stored.** The difference is computed once, written to a file, reviewed, and committed. Deploy replays it. This is how chkit works, like Prisma Migrate or Drizzle.
-
-chkit uses the second approach. `chkit generate` computes the diff and writes it to a SQL file; `chkit migrate` later replays that exact SQL. The migration is a reviewable artifact that travels with the pull request, and deployment is deterministic because it never regenerates anything. Because the diff is worked out ahead of time, computing it needs no database connection at all. (For the full split of which commands connect and which run offline, see the [CLI overview](/cli/overview/#connection-requirements).)
+`chkit generate` writes the SQL that `chkit migrate` will apply. Generation usually runs offline. New or edited TypeScript queries with [inferred columns](/schema/dsl-reference/#initial-load-from-a-select) require a connection to a database with the source schema.
 
 <Image src={workflowOverview} alt="The chkit migration workflow: edit schema.ts, run generate offline to write migration SQL and snapshot.json, commit both to git, then migrate applies the same files per environment in CI, each tracking its own _chkit_migrations journal." />
 
 ## The diff needs a baseline: that's the snapshot
 
-To compute where the schema is against where it should be, the diff needs both sides. The target side is your schema code. The baseline, the last-known state, has to come from somewhere.
-
-There are two ways to supply that baseline. Introspect a live database, which ties every diff to a reachable instance and to which instance you point at. Or read a committed file. chkit keeps the baseline in a file: `chkit/meta/snapshot.json`.
-
-This is what `snapshot.json` is for. `generate` diffs your schema against the snapshot, writes the migration SQL, then rewrites the snapshot to the new state so the next diff has a fresh baseline. Because the baseline is a committed file rather than a live introspection, generation is deterministic: the same schema and snapshot always produce the same migration.
+`generate` compares the schema files with `chkit/meta/snapshot.json`, then updates the snapshot for the next diff. Use [`chkit drift`](/cli/drift/) to compare the snapshot with a live database.
 
 ## What to commit
 
-`generate` writes two files, and the record of which migrations have run lives somewhere else entirely. That split is the whole story of what belongs in version control.
-
 ### Two artifacts, both committed
 
-`generate` produces two files, both under `chkit/` by default. They are the source of truth for a migration, so both belong in version control.
+Commit both generated files with the schema change.
 
-| File | What it is | Commit? |
-|------|------------|---------|
-| `chkit/migrations/<timestamp>_<name>.sql` | The SQL to apply, with a header describing each operation and its risk level. Without `--name` it is named `<timestamp>_auto.sql`. | **Yes** |
-| `chkit/meta/snapshot.json` | The last-known schema state. `generate` diffs against it, then overwrites it with the new state. | **Yes** |
+| Default path | Contents |
+|------|------------|
+| `chkit/migrations/<timestamp>_<name>.sql` | SQL with operation and risk markers. The default name is `auto`. |
+| `chkit/meta/snapshot.json` | The new baseline for `generate`. |
 
 The default locations come from `outDir` (`./chkit`); `migrationsDir` and `metaDir` override the two subfolders individually. See [Configuration](/configuration/overview/).
 
-Both files belong in git. `migrate` decides what is pending by comparing the `.sql` files on disk against what it has already applied, and it verifies a checksum of every applied file that is present. These checks validate the artifacts that are committed — they do not catch one you forgot to commit: a missing migration is simply absent from the pending set and never runs, and the checksum verification skips an applied file whose `.sql` is gone rather than failing. Keeping both files in the repo is a discipline to enforce in code review, not something the tooling detects for you.
+Check for missing migrations in review. `migrate` only runs and verifies files present in the migrations directory. A missing file silently omits the change on new deployments.
 
 ### Applied state is not committed
 
-The record of which migrations have run is deliberately not a file. It lives in a `_chkit_migrations` table inside each ClickHouse database. That is what lets `test`, `stage`, and `prod` each sit at a different point while sharing the same committed files: every environment tracks its own applied set, so there is nothing about applied state to commit. See [`chkit migrate`](/cli/migrate/#journal).
+Each environment tracks applied migrations in its own [ClickHouse journal](/cli/migrate/#journal).
 
 ## The team workflow this produces
 
-This is the workflow for a team where only some developers can reach production. Assume one person has a one-time connection to prod and nobody else does.
-
-1. **Seed the project once.** The person with access runs [`chkit pull`](/cli/pull/) against prod to introspect the existing schema into schema files, then `chkit generate` to produce a reviewed, idempotent baseline migration and the initial snapshot. Apply that baseline through `migrate` to establish the database journal, and verify the live schema and data before making a separate schema change. Follow the complete [existing-database adoption walkthrough](/getting-started/add-to-existing-project/); `pull` or `generate` alone does not mark any migration applied. Commit the schema files, the reviewed migration(s), and `snapshot.json`.
+1. **Adopt an existing database once.** Follow the [adoption walkthrough](/getting-started/add-to-existing-project/). Review the baseline against the live schema before applying it, then verify the schema and existing data.
 
    ```sh
    chkit pull --out-file ./src/db/schema/pulled.ts   # connects to prod, one time
@@ -62,61 +49,32 @@ This is the workflow for a team where only some developers can reach production.
    chkit check                                       # connects; verifies the live schema
    ```
 
-2. **Everyone else works offline.** Any developer edits the schema files and runs `generate`. No production access and no local ClickHouse are needed, because the snapshot is the baseline being diffed against.
+2. **Develop against the committed baseline.** Edit the schema and generate the migration without production access.
 
    ```sh
    # edit src/db/schema/*.ts
    chkit generate --name add_level_column            # offline
    ```
 
-   They review the generated `.sql` and commit it with the updated `snapshot.json`. The pull request now contains the exact SQL that will run.
+   Review the SQL and commit the changes.
 
-3. **CI deploys.** [`chkit migrate --apply`](/cli/migrate/) runs in the pipeline against each environment. This is the only step that connects, and it applies the reviewed, committed SQL. See [CI/CD integration](/guides/ci-cd/).
-
-Nothing in this loop asks a developer to generate against a live ClickHouse. Doing so would tie a migration's correctness to that instance matching prod; diffing against the committed snapshot removes that dependency.
+3. **Deploy from CI.** Run [`chkit migrate --apply`](/cli/migrate/) in the [deployment pipeline](/guides/ci-cd/).
 
 ## Working on parallel branches
 
-`snapshot.json` is one file that every `chkit generate` rewrites in full, so two branches that each generate a migration both change it. The branch that merges or rebases second conflicts on it, at least on the `generatedAt` line, even when the branches changed unrelated objects. Both branches' migration files and the merged schema files are already correct; only the snapshot has to catch up.
-
-Before you merge or rebase, check that each branch is fully generated: `chkit generate --dryrun` reports 0 operations on it. After upgrading chkit, run `chkit generate` and commit any migration it writes before you rebuild.
-
-While `snapshot.json` has conflict markers, every command that reads it stops with `contains unresolved merge conflict markers`. Resolve the conflict with [`chkit snapshot rebuild`](/cli/snapshot/):
-
-1. Resolve the conflicts in your schema files first. The snapshot is rebuilt from them, and a schema file that still has conflict markers stops the rebuild.
-2. Rebuild the snapshot and compare it with both sides. A conflicted `snapshot.json` cannot be compared entry by entry, so the review happens on the rebuilt file. During a merge the other branch is `MERGE_HEAD`; during a rebase the commit being replayed is `REBASE_HEAD`.
-
-   ```sh
-   chkit snapshot rebuild
-   git diff HEAD -- chkit/meta/snapshot.json
-   git diff MERGE_HEAD -- chkit/meta/snapshot.json    # during a merge
-   git diff REBASE_HEAD -- chkit/meta/snapshot.json   # during a rebase
-   ```
-
-   Every entry that differs from one side must come from a migration file of the other side.
-
-3. Stage the file and finish the rebase or the merge:
-
-   ```sh
-   git add chkit/meta/snapshot.json
-   git rebase --continue    # or, for a merge: git commit --no-edit
-   ```
-
-Do not resolve the conflict by taking one side: that drops the other branch's entries, and the next `generate` writes a duplicate migration for them. A rebuild records every schema definition as migrated, so check [when not to rebuild](/cli/snapshot/#when-not-to-rebuild) first. If both branches changed the same table or view, read [When both branches change the same object](/cli/snapshot/#when-both-branches-change-the-same-object) before you commit.
+If two branches conflict on `snapshot.json`, resolve schema conflicts first. Taking either side can lose changes. Before running [`chkit snapshot rebuild`](/cli/snapshot/#before-you-rebuild), confirm every change has a migration. Compare the result with both branches and [check migration order](/cli/snapshot/#when-both-branches-change-the-same-object) for overlapping edits.
 
 ## Promoting across environments
 
-The same committed migration files flow through every environment: `test`, then `stage`, then `prod`. Each has its own `_chkit_migrations` journal, so `migrate` applies only what an environment is missing and skips what it already has. Promotion is running `chkit migrate --apply` against the next environment with the same commit checked out.
+Check out the same commit and run `chkit migrate --apply` against each environment in turn.
 
 :::caution
-Once a migration is applied, do not edit its `.sql` file. `migrate` checksums every applied file and aborts if one changed since it ran. This catches an already-shipped migration being rewritten instead of superseded by a new one. To change course, add a new migration. A migration that failed part-way is not applied yet, so its file can still be fixed: see [failed migrations](/cli/migrate/#failed-migrations).
+Never edit a migration applied in any environment. A changed checksum blocks deployment. Add a new migration or follow the [recovery steps for a partial run](/cli/migrate/#failed-migrations).
 :::
 
 ## Hand-written migrations
 
-A migration does not have to come from `generate`. Because deploy replays committed `.sql` files, `migrate` applies any `.sql` file in the migrations directory that is not yet in the journal, whether chkit wrote it or not. [`chkit generate --empty`](/cli/generate/#empty-mode) scaffolds a blank file with the standard header, or create the file by hand.
-
-To add custom SQL such as a data seed or a backfill, create a file in `chkit/migrations/` following the `<timestamp>_<name>.sql` naming convention so it orders correctly alongside generated ones:
+Use [`chkit generate --empty`](/cli/generate/#empty-mode) for custom SQL such as a seed or backfill. Alternatively, create `chkit/migrations/<timestamp>_<name>.sql` by hand. Pending files run in filename order.
 
 ```sql
 -- chkit/migrations/20260707120000_seed_lookup_data.sql
@@ -126,20 +84,17 @@ INSERT INTO default.regions (id, name) VALUES
   (3, 'apac');
 ```
 
-Run `chkit migrate` and it is picked up like any generated migration, applied in timestamp order and recorded in the journal. A few things carry over from generated migrations:
-
-- **It is immutable once applied.** The checksum gate blocks edits afterward, the same as for generated files.
-- **It needs at least one statement.** `migrate` refuses a pending file that holds only comments, so an unfinished stub is never recorded as applied. See [empty migrations](/cli/migrate/#empty-migrations).
+- Add at least one executable statement before committing. [Empty files](/cli/migrate/#empty-migrations) block deployment.
 - **Destructive statements** (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, …) require `--allow-destructive` in CI, even when hand-written. See [destructive operation safety](/cli/migrate/#destructive-operation-safety).
 - **Large data loads**, such as a multi-minute `INSERT ... SELECT` or a backfill, can be marked `mode=async` so chkit submits the query without blocking on the HTTP response and polls for progress. See [async operations](/cli/migrate/#async-operations-modeasync).
 
-For structural changes that must preserve data, generate a cutover instead of applying a generated drop/recreate: `chkit generate --cutover <db.table>=<key>` mirrors new inserts into a shadow table, copies and verifies the existing rows, and swaps the tables atomically while writers keep inserting. Use the [backfill plugin](/plugins/backfill/) for supported same-table or materialized-view replay; arbitrary source-to-replacement transformations belong in tracked SQL.
+A structural change can drop all rows. Check whether a [cutover](/cli/generate/#zero-downtime-cutover) fits. Use the [backfill plugin](/plugins/backfill/) for same-table or materialized-view replay and tracked SQL for arbitrary transformations.
 
 ## Related pages
 
 - [Adopt an existing database](/getting-started/add-to-existing-project/) — establish a reviewed baseline and preserve existing rows/views
 - [Tutorial: your first schema](/tutorials/first-schema/) — the same loop, hands-on from an empty folder
-- [`chkit generate`](/cli/generate/) — the offline diff-and-write command in detail
+- [`chkit generate`](/cli/generate/) — plan and write migrations
 - [`chkit migrate`](/cli/migrate/) — applying migrations, the journal, checksums, and destructive-operation safety
 - [`chkit pull`](/cli/pull/) — introspect an existing database to seed a project
 - [CI/CD integration](/guides/ci-cd/) — running `generate`, `migrate`, and `check` in a pipeline

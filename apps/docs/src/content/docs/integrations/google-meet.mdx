@@ -43,11 +43,11 @@ Children of selected conferences are read completely with ordinary pagination. N
 
 ## Checkpoints and recovery
 
-The saved state contains scope, watermark, optional historical bounds, and the unfinished discovery window/phase/page token. Bounds are saved before the first request. A discovery page's children finish before a state-only marker advances the parent-page cursor. The executor commits it after all preceding rows land.
+Each stream saves its discovery window and advances one conference page at a time after loading the page's children.
 
-An interrupted page repeats its child reads from the beginning under the same bounds; completed discovery pages remain skipped. No child cursor, cached page, or child completion index is persisted. Configure small discovery pages and enough budget to finish one page's children plus the checkpoint marker. Defaults are `pageSize: 1` and `maxChunks: 200`; increase the cap or `--max-duration` for unusually large conferences. Native JSON requires ClickHouse 25.3 or later.
+An interrupted page restarts its child reads under the same bounds. Budget for all children and the checkpoint marker. Defaults are `pageSize: 1` and `maxChunks: 200`. Increase the cap or `--max-duration` for large conferences. Native JSON requires ClickHouse 25.3 or later.
 
-A `400` or `410` on a continuation request restarts its collection once only when the body identifies an invalid or expired page token. A generic error without that detail remains a permanent failure. Discovery recovery debt persists across resumed executions until the phase finishes. Child collections restart naturally when their parent page replays. Repeated rejection and cyclic/malformed pagination fail visibly. Strategy version 2 rejects incompatible saved state; scope changes require deliberate migration or a new `streamPrefix`. Schedule externally; ChKit supports [overlapping runs with independent journal histories](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery).
+A `400` or `410` identifying an invalid or expired page token restarts the collection once. For discovery, this limit persists across runs until the phase finishes. Migrate incompatible version 2 checkpoints or use a new `streamPrefix` when changing scope. [Schedule repeat runs externally](/api-sync/operations/).
 
 ## Raw updates and historical ranges
 
@@ -57,7 +57,7 @@ See [destinations](/api-sync/destinations/).
 
 Participants and sessions preserve attendance identities and join/leave records. Recordings preserve metadata and Drive references without downloading media. Transcripts preserve metadata/document references, and entries preserve speech segments. API entries do not capture later edits to the separate Google Docs transcript.
 
-Each observation inserts under its stable identity into `ReplacingMergeTree(_chkit_ingested_at)`. A later transcript state replaces an earlier state; an empty list creates no placeholder that could block a generated transcript. A body hash or insert-only staging is unnecessary. Query with `FINAL` for latest observations. Missing or expired records are not inferred deletions; archived raw rows remain. See [conference retention](https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords).
+Use `FINAL` for the latest observation per ID. Missing or expired records remain stored. See [conference retention](https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords).
 
 Backfills select conference end times and skip ongoing calls. Child lists are complete for selected conferences. Use the same ID and bounds to resume; changed bounds require a new ID, and expired API history is unavailable.
 
@@ -65,15 +65,13 @@ Backfills select conference end times and skip ongoing calls. Child lists are co
 bunx chkit sync run --tag provider:google-meet --backfill october --from 2026-10-01T00:00:00Z --to 2026-10-05T00:00:00Z
 ```
 
-Version 0.2.0 adds participant, session, recording and entry destinations while preserving conference/transcript tables. Entries become separate rows. Source-scoped row IDs do not replace legacy provider-name IDs; archive or migrate legacy rows deliberately. The installed README explains this upgrade.
+When upgrading to 0.2.0, add the participant, session, recording and entry tables. Archive or migrate rows keyed only by provider name. The source-scoped IDs cannot replace them. See the installed README.
 
 ## Fixture verification
 
 ```sh
 bun test src/integrations/google-meet/tests/basic.test.ts
 ```
-
-Fixtures cover independent resources, coarse replay/resume, lost sink acknowledgement, changed transcript content under stable IDs, recent late artifacts, empty pages, bounded recovery, fixed windows, scope and backfill isolation.
 
 ## Changelog
 

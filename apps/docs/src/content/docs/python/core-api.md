@@ -30,7 +30,7 @@ from chkit.core import create_snapshot, canonicalize_definitions, assert_valid_d
 ```python
 from chkit import load_schema_definitions, plan_diff
 
-old = snapshot.definitions          # last applied state (empty list on first run)
+old = snapshot.definitions          # previous snapshot (use [] on first run)
 new = load_schema_definitions("./src/db/schema/**/*.py")
 plan = plan_diff(old, new)
 
@@ -58,7 +58,7 @@ The lower-level collector: takes a module's `__dict__`-style mapping, walks its 
 
 ### `canonicalize_definitions(definitions, *, index_granularity=None)`
 
-Normalizes definitions into the canonical form the diff engine compares — engine normalization, key-clause splitting, codec canonicalization — deduplicates by identity, and sorts deterministically (tables, then views, then materialized views; then by database and name). Both sides of every diff are canonicalized first, so cosmetic differences (`'MergeTree'` vs `'MergeTree()'`, `['id, org_id']` vs `['id', 'org_id']`) never produce operations. A MergeTree table without `index_granularity` gets `index_granularity` (the server's default, [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity)), 8192 when `None`.
+Returns normalized definitions, deduplicated by identity and sorted by kind, database and name. For MergeTree tables without `index_granularity`, supply the [server default](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity). `None` uses 8192.
 
 ### `definition_key(definition)`
 
@@ -72,7 +72,7 @@ Returns a list of `ValidationIssue` objects — empty when the definitions are v
 
 ### `assert_valid_definitions(definitions)`
 
-Same checks, but raises `ChxValidationError` (carrying the issue list as `.issues`) instead of returning them. The planner and SQL renderer call this internally, so invalid definitions cannot reach SQL generation.
+Raises `ChxValidationError` on validation failure. Read the issue list from `.issues`.
 
 ### `collect_definition_warnings(definitions)`
 
@@ -88,7 +88,7 @@ Canonicalizes both sides (with `index_granularity`, as `canonicalize_definitions
 - `risk_summary` — counts of `safe` / `caution` / `danger` operations.
 - `rename_suggestions` — detected drop+add column pairs that look like renames, each with the `confirmation_sql` to apply the rename instead.
 
-Risk levels drive CLI behavior: `danger` operations (drops, table recreates) are blocked by `chkit migrate` unless `--allow-destructive` is passed.
+See [destructive operation safety](/cli/migrate/#destructive-operation-safety) for approval requirements.
 
 ```python
 plan = plan_diff(old, new)
@@ -107,7 +107,7 @@ snapshot = create_snapshot(definitions)
 payload = snapshot.model_dump(mode="json", by_alias=True)
 ```
 
-Loading goes through the same model: `SnapshotV1.model_validate_json(text)` accepts snapshots written by either implementation.
+Load a snapshot with `SnapshotV1.model_validate_json(text)`. Check [TypeScript compatibility](/python/overview/#interoperability-with-typescript-chkit) first.
 
 ## SQL rendering
 
@@ -117,7 +117,7 @@ Renders a single definition to its `CREATE TABLE` / `CREATE VIEW` / `CREATE MATE
 
 ### `apply_on_cluster_to_plan(plan, cluster)`
 
-Post-pass that stamps `ON CLUSTER '<name>'` into every DDL statement of a plan (and into each rename suggestion's confirmation SQL). No-op when `cluster` is `None`. This is how `clickhouse.cluster` from the config takes effect — the planner itself stays cluster-agnostic.
+Adds `ON CLUSTER '<name>'` to DDL and rename confirmation SQL. Pass `None` to leave the plan unchanged.
 
 ## Configuration
 
@@ -146,9 +146,7 @@ config = define_config(
 
 ### `resolve_config(config)`
 
-Fills in defaults and returns a `ChxResolvedConfig`: `out_dir` defaults to `./chkit`, `migrations_dir` to `<outDir>/migrations`, `meta_dir` to `<outDir>/meta`; the `check` flags default to `true` and `safety.allowDestructive` to `false`; ClickHouse credentials default to `default` / empty password / database `default`. A `clickhouse.cluster` value is validated here (identifier or `{macro}` form) — invalid names fail fast with a `ValueError`. `clickhouse.indexGranularity` defaults to 8192 and must be a positive integer; `configured_index_granularity(config)` reads it.
-
-The option keys and defaults match the TypeScript config — see the [Configuration Overview](/configuration/overview/).
+Returns a `ChxResolvedConfig` with [configuration defaults](/configuration/overview/#core-fields). Read the resolved directories as `out_dir`, `migrations_dir` and `meta_dir`. Use an identifier or `{macro}` for `clickhouse.cluster` to avoid a `ValueError`. Read the positive integer `clickhouse.indexGranularity` with `configured_index_granularity(config)`.
 
 ## Related
 

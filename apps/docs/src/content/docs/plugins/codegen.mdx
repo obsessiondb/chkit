@@ -9,8 +9,6 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 The optional `codegen` plugin emits TypeScript row types (plus optional Zod schemas, typed insert helpers, and a runtime migration module), or Python Pydantic models for every table and dictionary.
 
-Pydantic covers both static typing and runtime validation, so Python has no separate Zod-style output.
-
 ## What it does
 
 - Generates deterministic row types from chkit schema definitions — TypeScript interfaces, or Pydantic models in Python.
@@ -22,18 +20,7 @@ Pydantic covers both static typing and runtime validation, so Python has no sepa
 
 ## How it fits your workflow
 
-The plugin is designed so your existing chkit workflow can stay the same.
-
-- [`chkit generate`](/cli/generate/) integration:
-  - After a successful migration/snapshot generate, codegen runs automatically by default (`runOnGenerate: true`).
-  - Result: migration artifacts and generated types stay in sync in normal dev flow.
-- [`chkit check`](/cli/check/) integration:
-  - `check` evaluates codegen freshness via plugin hook.
-  - If generated types are missing/stale, `failedChecks` includes `plugin:codegen`.
-  - Result: CI enforcement works without adding a separate codegen step.
-- [`chkit codegen`](/cli/codegen/) command:
-  - Optional manual trigger.
-  - Useful when you explicitly want to regenerate or run an isolated `--check`.
+Use [generate integration](#generate-integration) during development and [check integration](#ci--check-integration) in CI. For TypeScript [inferred columns](/schema/dsl-reference/#initial-load-from-a-select), run `chkit generate` to record the column list before running standalone codegen.
 
 ## Plugin setup
 
@@ -101,7 +88,7 @@ Register `codegen(...)` in your config's `plugins` array.
     )
     ```
 
-    The output is a single module with Pydantic models for every table and dictionary. The `emitZod` / `emitIngest` / `emitMigrations` emitters are TypeScript-only by design — Pydantic already provides runtime validation, and the insert helper and migration module emitters target JS runtimes.
+    Python emits a single Pydantic module.
   </TabItem>
 </Tabs>
 
@@ -121,32 +108,9 @@ Register `codegen(...)` in your config's `plugins` array.
 
 Python supports `outFile` (default `./src/generated/chkit_models.py`), `tableNameStyle`, `bigintMode`, `includeViews`, `runOnGenerate`, and `failOnUnsupportedType`; the `emit*` options are TypeScript-only (see Plugin setup above).
 
-Invalid option values fail fast at startup via plugin config validation.
-
 ## Commands
 
-- [`chkit codegen`](/cli/codegen/)
-  - Optional manual command to generate and write output atomically.
-- [`chkit codegen --check`](/cli/codegen/)
-  - Optional manual check to validate output is current without writing.
-  - Fails with:
-    - `codegen_missing_output` (types file missing)
-    - `codegen_stale_output` (types content drift)
-    - `codegen_missing_ingest_output` (generated insert helper file missing, when `emitIngest` is enabled)
-    - `codegen_stale_ingest_output` (generated insert helper content drift, when `emitIngest` is enabled)
-    - `codegen_missing_migrations_output` (migrations file missing, when `emitMigrations` is enabled)
-    - `codegen_stale_migrations_output` (migrations content drift, when `emitMigrations` is enabled)
-
-Useful flags:
-
-- `--out-file <path>`
-- `--emit-zod` / `--no-emit-zod`
-- `--emit-ingest` / `--no-emit-ingest`
-- `--ingest-out-file <path>`
-- `--emit-migrations` / `--no-emit-migrations`
-- `--migrations-out-file <path>`
-- `--bigint-mode <string|bigint>`
-- `--include-views`
+Run [`chkit codegen`](/cli/codegen/) to write output or [`chkit codegen --check`](/cli/codegen/#check-mode) to check it without writing.
 
 ## Tables with generated columns
 
@@ -190,9 +154,7 @@ Insert helpers take `RowInsert[]` for these tables. ClickHouse drops `EPHEMERAL`
 
 ## CI / check integration
 
-When configured, [`chkit check`](/cli/check/) includes a `plugins.codegen` block in JSON output and can fail with `plugin:codegen`.
-
-`plugin:codegen` is added to `failedChecks` when the plugin check returns an error finding (for example stale or missing generated artifacts).
+[`chkit check --json`](/cli/check/) includes `plugins.codegen`. Missing or stale output adds `plugin:codegen` to `failedChecks`.
 
 ## Generate integration
 
@@ -211,16 +173,9 @@ The generated file exports:
 
 ### Initial loads and restarts
 
-The runner records completed files only. For a generated [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select),
-it cannot distinguish a first attempt from a restart after a partial load. It requires `EXISTS TABLE` to confirm
-the destination is absent before running that statement in any unrecorded file. If the destination exists,
-inspect its rows and preserve it under another name before retrying. The CLI checks each pending load too,
-and skips individual statements it already recorded as completed. Manual SQL is unchanged.
+The runner records completed files only. It restarts a failed file from the first statement. Every [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) requires an absent destination, even on restart.
 
-If a later statement fails, preserve **every** destination created by an initial load in that file,
-including tables that finished loading. Rename each one before restarting. The runner starts the
-file again and loads those tables again. Use `chkit generate --table` to put each load in its own
-migration so that a later failure leaves earlier completed loads alone.
+Inspect and rename **every** destination created by a load in the failed file, including successful loads, before retrying. Use `chkit generate --table` to isolate each load in its own migration.
 
 ### MigrationExecutor interface
 
@@ -253,7 +208,7 @@ await runMigrations(executor, { journalTable: 'my_migrations' })
 
 ### How it stays in sync
 
-When `runOnGenerate` is enabled (the default), the migration module is regenerated every time `chkit generate` produces new migrations. `chkit check` and `chkit codegen --check` detect stale or missing migration output via the `codegen_missing_migrations_output` and `codegen_stale_migrations_output` error codes.
+Regenerate the module after upgrading the plugin to include [view replacement checks](/cli/migrate/#view-replacements) and initial load safeguards. Check for [stale output](/cli/codegen/#check-mode) before deploying.
 
 ## Current limits
 

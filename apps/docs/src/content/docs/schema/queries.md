@@ -63,7 +63,7 @@ export const cityEvents = query`
 `
 ```
 
-- A column takes a `t` type or a type string. A `t` type renders to its type string, so migrations and drift checks are the same.
+- A column accepts a `t` type or a type string.
 - `events.column(name)` returns the `t` type of a column, to type a param like the column.
 
 | `t` type | ClickHouse | Param accepts |

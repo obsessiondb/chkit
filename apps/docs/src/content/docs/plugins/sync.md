@@ -12,8 +12,7 @@ Start with the [Sync quickstart](/api-sync/quickstart/) for a complete first syn
 ## Capabilities
 
 - Runs finite pulls from application APIs into chkit-managed tables.
-- Records independent run histories in an append-only ClickHouse journal, supporting overlapping executions.
-- Records progress after writes succeed. A retry can reread rows from the last committed checkpoint.
+- Saves checkpoints in ClickHouse. Retries and overlapping runs can reread rows.
 - Retries source requests with backoff, failure classification and provider cooldowns.
 - Selects streams by exact tags so any external scheduler (cron, CI, Kubernetes) can drive it.
 
@@ -21,9 +20,9 @@ Create and change destination tables through [chkit Schema migrations](/tutorial
 
 ## Plugin setup
 
-Set `entry` in place of `schema` globs. chkit imports the entry module once and collects its exported tables and pipelines. Export a pipeline to activate it; remove its export to deactivate it.
+Export tables and pipelines from `entry` or files matched by `schema` globs. Remove a pipeline's export to deactivate it.
 
-Configure a direct `clickhouse` connection for ingestion. An executor that a plugin provides does not provide the required JSON row encoding and per-insert deduplication settings.
+Use a direct `clickhouse` connection for ingestion. A plugin-provided executor alone is insufficient.
 
 ```ts
 // clickhouse.config.ts
@@ -50,19 +49,17 @@ Keep the existing target, journal table, pipeline and stream IDs, and incrementa
 
 ### Journal and overlapping runs
 
-The target needs CREATE, SELECT, and INSERT permissions for the journal and destination tables. ChKit stores checkpoints entirely in ClickHouse journal evidence.
+Grant CREATE, SELECT and INSERT on the journal and destination tables.
 
 With `clickhouse.cluster` set, `chkit sync run` creates the journal `ON CLUSTER` as one `ReplicatedMergeTree` shared by every replica and waits until each replica has it. A journal that is local to a node, replicated per shard, or missing on a replica fails the run before ingestion; chkit does not convert it.
 
-Every run records its starting checkpoint and local event sequence. Event identity includes the run, so overlapping executions and stale reads cannot reuse another run's identities. Complete snapshot validation selects acknowledged progress from valid histories. Malformed tails are diagnosed and excluded; normal overlapping runs need no repair. A stale valid snapshot may replay work, so destination keys and versioning must reconcile repeats.
-
-See [Scheduling and recovery](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery) for execution and recovery behavior.
+For overlapping runs, choose destination keys that reconcile [replayed rows](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery).
 
 ## Logging
 
 Set `logger` in `clickhouse.config.ts` to receive structured records for run starts and finishes, stream outcomes, failures, budget exhaustion, and cancellations. The `Logger` interface exported by `@chkit/core` has `debug`, `info`, `warn`, and `error` methods. Each accepts a message and optional `LogFields` containing strings, numbers, booleans, or arrays of a single scalar type.
 
-This config writes JSON log records to stderr. Replace `emit` with an application log sink to export them elsewhere. Logger methods return `void`. Sync contains sink errors, including thrown exceptions and rejected return values. The application owns transport and flushing.
+Send structured records to stderr or replace `emit` with an application log sink. Logger methods return `void`. The application handles transport and flushing.
 
 ```ts
 import { defineConfig, type LogFields, type Logger } from '@chkit/core'
@@ -156,15 +153,13 @@ const ticketStream = defineStream({
 export const helpdesk = definePipeline({ id: 'helpdesk', streams: [ticketStream], maxFetches: 4 })
 ```
 
-`context.fetch` goes through the pipeline's request queue, retries only transient failures, aborts on cancellation or after 30 seconds, and throws `HttpError` for unsuccessful responses. Larger sources keep requests, credentials, and response parsing in a provider client built at the start of `read`; see [Readers and pagination](/api-sync/readers/#requests-and-provider-clients).
+For pagination, authentication and provider-specific errors, use a [provider client](/api-sync/readers/#requests-and-provider-clients) inside `read`.
 
-Importing a definition never throws, so schema commands such as `generate` and `migrate` keep working while an ingestion definition is invalid. An invalid stream or pipeline definition fails when a sync command selects it, with exit code `2`, and `chkit check` reports it. Source configuration and credentials are checked by the reader when its stream runs.
+An invalid selected stream or pipeline fails a sync command with exit code 2. `chkit check` also reports invalid definitions. Validate source credentials when the reader runs.
 
 Add `ingestionColumns` to custom destination tables. The loader fills `_chkit_batch_id` and `_chkit_run_id`; ClickHouse sets `_chkit_ingested_at` at the physical insert.
 
-`paginate` returns complete pages shaped as `{ items, next, metadata? }`, including empty and terminal pages; a `fetchPage` result without an `items` array fails the stream. Use `page.items` for rows. Pass checkpoint candidates from metadata explicitly to a yielded chunk's `state` when using `cursorState`; metadata itself is not persisted. See [Readers and pagination](/api-sync/readers/#pages-and-checkpoint-metadata).
-
-Batch identity decides whether a retry is deduplicated. By default it includes a content hash of the rows, which prefers a possible duplicate over suppressing rows that changed between attempts; a field like `synced_at: new Date()` therefore defeats retry deduplication. When a chunk covers a stable source interval, declare it with `id` (for example `yield { rows, id: \`page:${cursor}\` }`): the chunk then becomes its own write unit and its identity ignores row content.
+Read rows from [`page.items`](/api-sync/readers/#pages-and-checkpoint-metadata). For safe retries, [choose a stable batch identity](/api-sync/loading/#batch-identity).
 
 ## Landing raw objects
 
@@ -222,21 +217,13 @@ The raw table uses `ReplacingMergeTree` to retain the latest ingested version pe
 | `timestampWindow({ start, overlapMs })` | The API filters by an updated-since timestamp | To the run cutoff, after the whole window loaded |
 | `cursorState({ id, version, parse })` | The provider owns the state: compound cursor, change token, page position | Whenever a yielded chunk carries `state` and its rows have been saved |
 
-`timestampWindow` starts its first sync at `start`. Later runs begin at the committed watermark minus `overlapMs` (zero by default). Explicit backfill bounds take precedence. For custom lower bounds, use `timestampWindow({ from: ({ watermark, cutoff }) => ... })` instead. Both forms retain the same checkpoint format and only advance after the entire window is saved.
-
-Provider clients can accept the exported `SourceContext` type, containing `fetch`, `attempt`, and `signal`. `ReadContext` extends it with the stream selection and checkpoint, so readers can pass their context directly without coupling clients to checkpoint generics.
-
-With `cursorState`, `state` on a chunk must be the complete state that is safe to resume from once every row up to that chunk is saved. Omit it when you cannot make that claim; the run then restarts from the previous checkpoint after a failure.
-
-A checkpoint records its strategy id and version. Changing either makes the next run fail rather than reinterpret old state.
+See [incremental syncs](/api-sync/incremental-syncs/) for overlap, backfill bounds and state compatibility. Use [`SourceContext`](/api-sync/readers/#use-an-sdk-when-it-helps) to share provider clients across strategies.
 
 ## Retry policy
 
-Requests use [`p-retry`](https://github.com/sindresorhus/p-retry) with exponential backoff and jitter. See [Retries and provider errors](/api-sync/operations/#retries-and-provider-errors) for how Sync applies `Retry-After` and shares quota across partitions.
+Source requests retry transient errors with exponential backoff and jitter. See [retry boundaries](/api-sync/operations/#retry-boundaries) and [provider cooldowns](/api-sync/operations/#provider-quotas-and-pacing).
 
-Only transient failures are retried: network error codes, timeouts, and retryable HTTP statuses. Only requests made with `context.fetch`, `context.attempt`, or a `paginate` page are retried. Any other failure fails the stream, whatever its type, and the next run resumes from the latest committed checkpoint. See [retry boundaries](/api-sync/operations/#retry-boundaries).
-
-Configure this execution-wide policy with `sync({ retry: { retries: 2 } })`. It applies independently to every source attempt (`context.fetch`, `context.attempt`, and pagination), across all selected streams; it is not a shared pool of retries for the run. `retries` counts retries after the initial attempt. Setting it to `0` disables all source retries, including provider-directed retries. With retries enabled and count remaining, provider-directed waits that do not consume the count remain bounded by `maxRetryTime` and the execution duration.
+Set `sync({ retry: { retries: 2 } })` to allow two retries after each initial source request. Zero disables all source retries, including provider-directed waits. With retries remaining, waits that do not consume the count are still bounded by `maxRetryTime` and the execution budget.
 
 Supported `retry` fields (all optional):
 
@@ -263,25 +250,13 @@ chkit sync repair --tag stream:helpdesk.tickets
 chkit sync run --backfill jan --from 2026-01-01 --to 2026-02-01
 ```
 
-Every stream also carries the derived tags `pipeline:<id>` and `stream:<id>`; declared tags cannot use those prefixes. `schedule:<cadence>` is a convention only: chkit never interprets it. A `--tag` filter that matches nothing fails before any work runs.
+See [`chkit sync`](/cli/sync/) for selection, [isolated backfills](/cli/sync/#backfills), exit codes and JSON output. Stop writers before [repairing a journal](/api-sync/operations/#review-and-materialize-journal-recovery).
 
-A backfill uses its own checkpoint namespace, so it never moves the scheduled bookmark. Reusing its ID reuses that state, but resumption depends on the strategy: explicit timestamp bounds take precedence over the watermark and reread that range. The bundled `fullSync()` and `cursorState()` strategies do not interpret date bounds; custom provider strategies may honor or reject them. See the source's documentation and [Backfill source data](/api-sync/operations/#backfill-source-data).
-
-`doctor` reads and validates evidence without changing tables. `repair` previews recovery by default. After reviewing the plan, pass its fingerprint to `repair --apply <fingerprint>` with exactly one selected stream. Add `--backfill <id>` to either command to inspect or repair that historical namespace. With writers stopped, repair preserves evidence and materializes a separately validated journal. Set `sync({ journalTable: '<replacementTable>' })` to the returned table before restarting writers; activation is explicit. Uncertain work may be replayed. See the [command reference](/cli/sync/#repair) for details.
-
-`chkit check` verifies that every stream destination carries the ingestion metadata columns. See [`chkit sync`](/cli/sync/) for the full flag reference, exit codes, and JSON output.
+[`chkit check`](/cli/check/) verifies that stream destinations declare the ingestion metadata columns.
 
 ## Delivery guarantee
 
-Ingestion is at-least-once. The loader inserts batches with stable `insert_deduplication_token` values. ClickHouse suppresses retries after a lost acknowledgement when the table's engine, settings, and deduplication window support it. Pick a destination engine that reconciles repeats for your data, for example `ReplacingMergeTree` keyed by the provider ID.
-
-Successful syncs start a new batch identity cycle, recorded by the existing journal. Failed or interrupted syncs retain their cycle for replay. This also applies to full syncs, which have no incremental bookmark.
-
-The duration budget bounds journal operations as well as readers. Shutdown gives unfinished readers or writes up to five seconds to settle. Terminal journal appends are bounded by the duration budget while the run is live. After cancellation or budget exhaustion, each one gets a separate five-second limit. Interrupted writes never count as successful ingestion.
-
-Stopping the wait does not cancel foreign code that ignores its signal. Such requests or loads retain their pipeline permits until they settle, so a sibling can exhaust its budget while waiting for capacity. Source services belong to their reader: retained `context.fetch` and `context.attempt` calls reject after it ends, and unfinished operations cannot schedule further retries after that point.
-
-Overlapping processes record independent histories. Scheduler concurrency controls limit resource use; a stale valid read may replay acknowledged work. ChKit validates journal facts before using their checkpoint.
+Delivery is at least once. Choose a [destination](/api-sync/destinations/#current-state-or-history) that handles repeated records. See [batch identity](/api-sync/loading/#batch-identity) for deduplication limits and [execution budgets](/api-sync/operations/#execution-budgets) for shutdown behavior.
 
 ## Options
 

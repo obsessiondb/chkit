@@ -6,7 +6,7 @@ allowed-tools: [Read, Edit, Write, Grep, Glob, Bash]
 
 # Tinybird to chkit
 
-`@chkit/plugin-tinybird` reads a Tinybird Forward project from disk and writes a chkit schema that creates, on plain ClickHouse, the objects Tinybird creates: datasources as tables, materialized pipes as materialized views, copy pipes as refreshable materialized views, and simple endpoints as typed queries. The translation is deterministic and checked against Tinybird; never rewrite its output by hand. Your job is everything around it: setup, finding the project, the decisions only the user can make, and what the plugin reports as not translated.
+`@chkit/plugin-tinybird` imports a Tinybird Forward project from disk as a chkit schema and typed queries. Handle setup, project selection and objects the plugin cannot translate.
 
 Work in phases and finish each before the next. Tell the user which phase you are in, what you found and what you need from them. Reuse what the user already said; ask only for what is missing, and batch your questions into as few messages as the phases allow.
 
@@ -72,7 +72,7 @@ Read before you ask anything, then put every question of this phase in one messa
 3. **Python project (`chkit-py`):** the Tinybird plugin is TypeScript only. Tell the user and offer the dedicated TypeScript folder from Phase 1 just for the import, or stop.
 4. Remove the scaffolded `src/db/schema/example.ts` with the user's agreement, so the first migration holds only Tinybird objects.
 5. In a new folder, add a `.gitignore` with `node_modules/` and `.env` unless the repository's ignore rules already cover them there.
-6. If every chkit command prints `Warning: chkit no longer uses the ObsessionDB console`, chkit found a login that an older release saved on this machine. It is harmless: chkit ignores it. Deleting the files the warning names removes it; say so once if the user asks. The line asking to add `obsessiondb()` applies only when the target is an ObsessionDB service.
+6. For a saved ObsessionDB login warning, follow [Saved login and service selection](https://chkit.obsessiondb.com/obsessiondb/getting-started/#saved-login-and-service-selection). Add `obsessiondb()` only for an ObsessionDB target.
 
 ## Phase 3: Decide and configure
 
@@ -120,7 +120,7 @@ Paths are relative to the chkit root. `outFile` must be matched by the config's 
 
 1. Run `chkit plugin tinybird import` (add `--force` only when replacing files from an earlier import, after telling the user).
 2. Read the head of the schema file: it lists every not-translated object with its reasons, and the translated objects with something to set up. Check the report file for `copyFallbacks`.
-3. Run `chkit generate --dryrun` to confirm chkit sees the new tables and views. If it reports zero operations, the schema glob does not match `outFile` (Phase 3).
+3. Review `chkit generate --dryrun`. If expected changes are missing, check that the schema glob or entry includes `outFile` (Phase 3).
 
 ## Phase 6: What did not translate
 
@@ -129,7 +129,7 @@ Handle each group with the user. Write replacements in your own files (`tinybird
 **Endpoints with `{% if %}`, `defined()`, `elif`/`else`.** Tinybird renders the template per request and sends only the chosen branch to ClickHouse. Give the caller one chkit query per branch it uses, and let the application pick the query:
 
 1. Ask which parameter combinations the callers actually send (look in the application code for the calls when it is in the repository). An endpoint with several independent optional filters has one branch per combination (6 filters: up to 64); write only the ones in use.
-2. Do not retype the SQL. Make a scratch copy of the whole Tinybird project; in it, for each branch, write a copy of the endpoint with the `{% %}` statements resolved for that combination: keep the chosen branch's lines, drop the others and the tags, change nothing else. Run the import on the copy with a temporary config whose outputs go to the scratch folder, and take each generated query into `tinybird-manual.ts` under a name that says its branch. The plugin then renders each branch exactly as it renders any endpoint.
+2. Make a scratch copy of the whole Tinybird project. For each combination, keep only the selected SQL lines and remove the `{% %}` tags. Run the import with a temporary config whose outputs go to the scratch folder. Put each generated query into `tinybird-manual.ts` under a name that identifies its branch.
 3. When a branch depends on the request's value (for example `tf` choosing a table), the query still takes that param if its SQL uses it.
 4. When the user wants proof, ask them to open `/v0/pipes/<pipe>/explain?<params>` for each branch's params on their workspace and paste the SQL, and compare it with yours.
 5. Folding branches into one query with `if()`/`multiIf()` or `isNull(param) OR …` changes the SQL Tinybird runs; offer it only for combinations too many to list, and say that it changes the SQL.
@@ -147,7 +147,7 @@ Handle each group with the user. Write replacements in your own files (`tinybird
 
 **Ingestion, tokens and sinks** are never translated. List the ones the project uses (`.connection` files, `KAFKA_*`/`IMPORT_*` lines, `TYPE sink`, `TOKEN` lines) and tell the user what replaces each: a ClickHouse `Kafka` engine table plus a materialized view, an `S3Queue` table plus a materialized view, `@chkit/plugin-sync` for API sources, their own inserts, and their own auth for tokens. Datasources fed by the Events API (they declare `json:$…` JSONPaths) get their tables, but nothing writes to them until the user sets up ingestion.
 
-**Kafka datasources** are translated with the columns Tinybird adds to them (`__value`, `__topic`, `__partition`, `__offset`, `__timestamp`, `__key`, and `__headers` when `KAFKA_STORE_HEADERS` is on), so the table matches Tinybird and downstream objects that read those columns keep working. Their report entry carries a warning: ingestion is not translated, and something must consume the topic. Tell the user, and agree who fills the table.
+For [Kafka datasources](https://chkit.obsessiondb.com/plugins/tinybird/#kafka-datasources), review the import warning and agree who will consume the topic and populate the table.
 
 ## Phase 7: Apply
 
@@ -155,7 +155,7 @@ Handle each group with the user. Write replacements in your own files (`tinybird
 2. **Load the connection.** `chkit` runs under Node, so `bunx chkit` and `npx chkit` do not read `.env` by themselves. From the chkit root use `node --env-file=.env ./node_modules/chkit/dist/bin/chkit.js <command>`, as the `chkit` skill describes.
 3. **Confirm the target** with the user (URL, user, database) before applying. While the target database does not exist yet, a connected `chkit` command against it fails; check the server with the database overridden, for example `CLICKHOUSE_DB=default node --env-file=.env ./node_modules/chkit/dist/bin/chkit.js query "SELECT version(), timezone()"` (variables already set win over `--env-file`). Never print the password.
 4. **Apply** with `chkit migrate --apply`, only with the user's authorization.
-5. **Check the result**: `chkit status` (nothing pending), `chkit drift` and `chkit check`, and run each translated and hand-written query once with sample params. Known false positive: chkit up to 0.2.0-beta.16 reports `query_mismatch` for a materialized view whose query writes a function name in upper case (`FLOOR(…)` stored as `floor(…)`), and `chkit check` then fails on `schema_drift` (https://github.com/obsessiondb/chkit/issues/729). Tell the user when that is the only difference; do not edit the generated file.
+5. **Check the result.** Run `chkit status`, `chkit drift` and `chkit check`. Investigate pending migrations or mismatches. Run each translated and hand-written query with sample parameters.
 6. Warn about two behaviours: refreshable materialized views run on the server's timezone while Tinybird schedules in UTC (run the server in UTC or adjust offsets), and they start `EMPTY`, as Tinybird does not copy on deploy.
 7. The import moves no data. Moving data is a separate task: export from Tinybird or re-ingest from the source, then backfill materialized views (`@chkit/plugin-backfill`).
 8. Translated endpoints are functions in `queriesOutFile`. If an application called the Tinybird URLs, it needs an HTTP layer that validates input with `<query>.params`, picks the branch query where Phase 6 split one, calls it and enforces auth. Never ship ClickHouse credentials to a browser.

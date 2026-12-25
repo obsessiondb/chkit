@@ -18,7 +18,7 @@ Choose an app to see its setup guide, every resource it syncs, required permissi
 
 ## Find and install an app
 
-Browse the official GitHub registry from the CLI without a ClickHouse connection. This site renders the provider manifests during its build:
+Browse the [official registry](/cli/registry/) without a ClickHouse connection.
 
 ```sh
 bunx chkit registry list
@@ -27,7 +27,7 @@ bunx chkit add attio --dry-run
 bunx chkit add attio --with-tests
 ```
 
-`registry list --json` exposes resource coverage and documentation links for scripts and agents. `registry inspect` includes API endpoints and scopes, destination tables, derived views, credential setup instructions, sync limitations, dependencies, and the files to install. `--with-tests` copies the app's portable fixture tests alongside its source.
+Use `registry list --json` for scripts. Review permissions and dependencies with `registry inspect`. Install portable tests alongside the source with `--with-tests`.
 
 Installation adds source files, registers schemas and ingestion, and installs dependencies. Configure the app credentials and ClickHouse connection, then follow the integration guide to generate and review migrations before the first sync. Schedule recurring runs through cron, CI, or an existing scheduler.
 
@@ -41,7 +41,7 @@ Installation adds source files, registers schemas and ingestion, and installs de
 
 ## Add another app
 
-Build readers for an API using the [source authoring guide](/api-sync/readers/), then [publish a registry item](/api-sync/registry-authoring/). Each app in the official catalog ships with its own integration guide; the catalog, CLI, and search metadata use the same registry manifest.
+Build readers with the [source authoring guide](/api-sync/readers/), then [publish a registry item](/api-sync/registry-authoring/).
 
 ## Related pages
 

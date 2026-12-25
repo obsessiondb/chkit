@@ -20,13 +20,13 @@ bunx chkit sync run --tag provider:google-calendar
 bunx chkit sync status --tag provider:google-calendar
 ```
 
-Set `GOOGLE_CALENDAR_ACCESS_TOKEN` with `calendar.readonly` access before ingestion, or set `accessToken` in `src/integrations/google-calendar/config.ts`. Review installation settings and chunk limits in the same file. `primary` is resolved through calendar metadata to detect a different account reusing the checkpoint. Configuration and the token are checked when a stream runs: schema imports do not need credentials or call Google, and invalid settings or a missing token fail the stream before any request.
+Set `GOOGLE_CALENDAR_ACCESS_TOKEN` with `calendar.readonly` access before ingestion, or set `accessToken` in `src/integrations/google-calendar/config.ts`. Review the calendar and chunk limits there. The `primary` alias is tied to the resolved calendar identity.
 
 <RegistryReference name="google-calendar" section="resources" />
 
 ## Pipeline and stream
 
-One installation exports one pipeline with a canonical `events` stream. `pipeline.ts` defines its destination and strategy; `sources/events.ts` handles acknowledged sync-token progress, and `client.ts` parses the configuration and handles authorized Google requests, pagination, and payload validation.
+The pipeline has one `events` stream.
 
 `sourceId` identifies the installation in raw rows and checkpoint scope. `streamPrefix` determines journal IDs; defaults preserve `google-calendar.events`. A separate installation needs both a distinct source label and stream prefix. The pipeline factory snapshots configuration, including `accessToken`, while using the exported destination. Edit `database` in `config.ts` before schema imports to change table placement.
 
@@ -38,11 +38,9 @@ See [destinations](/api-sync/destinations/).
 
 Events are the only synced resource. Attendees, organizer, recurrence, reminders, attachments, and `conferenceData` stay inside the native [event payload](https://developers.google.com/workspace/calendar/api/v3/reference/events). Calendar metadata resolves identity without creating another raw table. Build projections and joins with other integrations in ClickHouse; retain source and calendar keys in those joins. A sparse cancellation replaces the previous observation of the same event without copying fields from its old payload or recurring master.
 
-Each acknowledged page stores its next-page position and retains the same input sync token. Only a loaded terminal page promotes `nextSyncToken`, including an empty page. Rerun after interruption to resume; failed loads leave the previous checkpoint. Requests use fixed parameters, and validation rejects changed source scope or malformed pagination. Native JSON requires ClickHouse 25.3 or later.
+Rerun after interruption to resume at the last saved page. The reader switches to `nextSyncToken` only after loading the terminal page, even when empty. Native JSON requires ClickHouse 25.3 or later.
 
 Google's `403` rate-limit responses (`rateLimitExceeded`, `userRateLimitExceeded`) are retried with backoff like `429`. Other `403` responses and `401` for an expired token fail the run without retrying.
-
-The reader checks for repeated continuations before calling `emit(rows, { state })` with the page's checkpoint candidate, including on empty terminal pages. A rejected token produces an empty reset page that records the recovery attempt. The saved checkpoint format is unchanged.
 
 Google forbids `timeMin`, `timeMax`, `updatedMin`, and `orderBy` on sync-token requests. This canonical reader rejects explicit `--from`/`--to` bounds. A named backfill without bounds runs an independent canonical sync. See [Google synchronization](https://developers.google.com/workspace/calendar/api/guides/sync) and [events.list parameters](https://developers.google.com/workspace/calendar/api/v3/reference/events/list).
 
@@ -50,9 +48,9 @@ Google forbids `timeMin`, `timeMax`, `updatedMin`, and `orderBy` on sync-token r
 
 `410 Gone` resets provider progress and starts a new baseline without deleting raw rows. A rejected page token replays its collection once. The destination keeps the latest observed payload per `[sourceId, resolvedCalendarId, event.id]`; absent records are not reconciled after a reset. A current-calendar view requires completed-baseline generations or explicit reconciliation before treating absence as removal.
 
-The checkpoint retains the recovery count until the terminal sync page is acknowledged. Pauses and successful nonterminal replay pages keep that count; a second token rejection for the unfinished sync fails across executions. Adjust `maxChunks` in `config.ts`, execution duration, or polling frequency so the sync finishes while tokens remain valid. After reviewing coverage and correcting those conditions, migrate saved state explicitly or use a new stream identity for a fresh sync.
+A second rejected token before the sync completes fails the stream, even after a restart. Adjust `maxChunks`, execution duration or polling frequency to finish while tokens remain valid. Review coverage before migrating the checkpoint or using a new stream identity.
 
-Version 0.2.0 changes the former rolling occurrence-window semantics and row identities. Keep old tables as archives and start a new canonical dataset, or migrate identities explicitly; old expanded occurrences are not removed automatically. The installed README describes upgrade and recovery details.
+When upgrading to 0.2.0, archive the old expanded occurrences and start a canonical dataset or migrate row identities explicitly. See the installed README.
 
 ## Fixture verification
 
@@ -60,7 +58,7 @@ Version 0.2.0 changes the former rolling occurrence-window semantics and row ide
 bun test src/integrations/google-calendar/tests/basic.test.ts
 ```
 
-Fixtures cover page resumption, empty deltas, sink failures before token promotion, cancellation payloads, expired tokens, and calendar-account changes. Schedule repeat runs externally; ChKit supports [overlapping runs with independent journal histories](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery).
+[Schedule repeat runs externally](/api-sync/operations/).
 
 ## Changelog
 

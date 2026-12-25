@@ -40,14 +40,14 @@ For the full ClickBench schema and public dataset load, pass `--example clickben
 | `-e, --example <name>` | Example name or full GitHub URL. Prompted with the list of bundled examples if omitted. |
 | `-m, --package-manager <pm>` | `npm`, `pnpm`, `yarn`, or `bun`. Auto-detected from the invoking package manager. |
 | `--skip-install` | Skip installing dependencies after scaffolding. |
-| `--skip-onboarding` | No effect: `create-chkit` never asks for a database connection. Kept so existing scripts keep working. |
+| `--skip-onboarding` | Accepted for compatibility. Has no effect. |
 
 ## Examples
 
 | Name | Description |
 | --- | --- |
 | `hello` | Two small tables and one migration. Default. Runs against ObsessionDB or ClickHouse. |
-| `clickbench` | Full ClickBench schema and dataset load against ObsessionDB or ClickHouse. |
+| `clickbench` | Full ClickBench schema and dataset load. **Use a disposable database.** The migration truncates `default.hits`. |
 
 The list and default live in [`examples/manifest.json`](https://github.com/obsessiondb/chkit/blob/main/examples/manifest.json). The same `hello` project can be cloned from [`examples/hello`](https://github.com/obsessiondb/chkit/tree/main/examples/hello) without the scaffolder.
 

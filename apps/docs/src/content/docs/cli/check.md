@@ -5,7 +5,7 @@ sidebar:
   order: 7
 ---
 
-Evaluates a set of policy checks and exits with code 1 if any fail. Designed as a CI gate to catch problems before deployment.
+Use `check` to gate deployment on migration, drift and plugin checks.
 
 ## Synopsis
 
@@ -17,8 +17,8 @@ chkit check [flags]
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--strict` | boolean | `false` | Force all check policies on, regardless of config |
-| `-t`, `--table <selector>` | string | — | Scope the drift and plugin checks to matching tables; pending and checksum checks still cover all migrations ([details](/cli/overview/#table-scope)) |
+| `--strict` | boolean | `false` | Enable pending, checksum and drift checks regardless of config |
+| `-t`, `--table <selector>` | string | — | [Scope drift and plugin checks](/cli/overview/#table-scope). An empty match skips the check. |
 
 Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
@@ -33,15 +33,11 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 | Fail on drift | `check.failOnDrift` | `true` | Live ClickHouse schema differs from snapshot ([not every property is compared](/cli/drift/#what-drift-does-not-compare)) |
 | Fail on extra objects | `check.failOnExtraObjects` | `false` | Objects exist in ClickHouse that are not in your schema |
 
-By default, objects that exist in ClickHouse but are not in your schema (`extra_object`) are **not** treated as drift — so chkit coexists with unmanaged tables on a shared database without breaking the CI gate. They are still reported by [`chkit drift`](/cli/drift/) for visibility. Set `check.failOnExtraObjects: true` only when chkit owns the entire database and any unmanaged object should fail the check.
-
-Policies can be disabled in config. The `--strict` flag forces `failOnPending`, `failOnChecksumMismatch`, and `failOnDrift` on regardless of config values.
+[Drift](/cli/drift/) reports `extra_object` even on shared databases. Set `check.failOnExtraObjects: true` to count unmanaged objects as drift when chkit owns the whole database. `--strict` leaves this option unchanged.
 
 ### Drift evaluation
 
-Drift is only evaluated when both a `snapshot.json` and a `clickhouse` config block are present. If either is missing, drift is skipped (not treated as a failure).
-
-`check` fails before any policy runs when the server's MergeTree `index_granularity` default is not [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) (8192 by default). The message names the value to set.
+`check` requires a ClickHouse connection. Without a snapshot, it skips drift even with `--strict`. Check `driftEvaluated` in JSON output. A [MergeTree index granularity](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) mismatch stops the command before policy checks.
 
 ### Plugin check integration
 
@@ -49,25 +45,19 @@ Plugins can register `onCheck` hooks that return findings with severity levels. 
 
 Built-in plugins that integrate with check:
 - [Codegen plugin](/plugins/codegen/#ci--check-integration) — checks generated type freshness
-- [Backfill plugin](/plugins/backfill/#ci--check-integration) — checks pending backfill state
+- [Backfill plugin](/plugins/backfill/#target-safety-and-ci) — checks pending backfill state
 
 ### Schema warnings
 
-`check` reports the snapshot's schema warnings, such as a [quoted string default](/cli/generate/#quoted-string-defaults), as `Warning:` lines and in the `warnings` array of `--json` output. Warnings never fail the check.
+`check` reports the snapshot's schema warnings, such as a [quoted string default](/cli/generate/#quoted-string-defaults), as `Warning:` lines and in the `warnings` array of `--json` output. Schema warnings are advisory.
 
 ### CI gate pattern
 
-```sh
-# In your CI pipeline
-chkit check --strict --json
-
-# Exit code 0 = all checks pass
-# Exit code 1 = one or more checks failed
-```
+Run `chkit check --strict --json` and gate deployment on the [exit code](#exit-codes).
 
 ### Migration data-copy warnings
 
-`check` warns about standalone `INSERT` and data-reading/exporting `SELECT` statements in pending migration files, excluding ordinary DDL definitions, `assert_backfill` SELECTs, `SELECT throwIf(...)` guards and SELECT barriers; this warning never changes the exit status. Text prints `Warning: copy.sql, statement 1: Data copies should usually run as resumable backfill jobs; small copies in migrations are acceptable.`; JSON includes the same message without the `Warning: ` prefix in its `warnings` string array, for example `{"warnings": ["copy.sql, statement 1: Data copies …"]}`.
+`check` reports [data-copy warnings](/cli/generate/#migration-data-copy-warnings) for pending migrations.
 
 ## Examples
 
@@ -77,7 +67,7 @@ chkit check --strict --json
 chkit check
 ```
 
-**Strict mode (all policies on):**
+**Strict mode:**
 
 ```sh
 chkit check --strict

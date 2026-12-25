@@ -11,14 +11,14 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 - `schema`: glob path to [schema files](/schema/dsl-reference/)
 - `entry`: optional project entry module in place of `schema` globs (TypeScript only)
-- `outDir`: root folder for generated artifacts
-- `migrationsDir`: SQL migration file folder
-- `metaDir`: state folder (`snapshot.json`)
+- `outDir`: root folder for generated artifacts (default `./chkit`)
+- `migrationsDir`: SQL migration file folder (default `<outDir>/migrations`)
+- `metaDir`: folder for `snapshot.json` (default `<outDir>/meta`)
 - `plugins`: plugin registrations
 - `logger`: optional [structured logger for Sync runs](/plugins/sync/#logging) (TypeScript only)
-- `clickhouse`: live connection options
-- `check`: CI gate behavior
-- `safety`: destructive migration safety behavior
+- `clickhouse`: connection options (user and database default to `default`, password to an empty string)
+- `check`: [CI policies and defaults](/cli/check/#built-in-policies)
+- `safety`: [destructive migration approval](/cli/migrate/#destructive-operation-safety) (`allowDestructive` defaults to `false`)
 
 Migration state (the journal of applied migrations) is not stored in `metaDir`. It lives in the `_chkit_migrations` table in your configured `clickhouse.database`, so `status`, `migrate`, and `check` require a ClickHouse connection.
 
@@ -75,9 +75,7 @@ The URL scheme sets the protocol: `https://` connects over TLS, `http://` over p
 
 ## MergeTree index granularity (`clickhouse.indexGranularity`)
 
-ClickHouse writes `index_granularity` into every MergeTree table created without it, using the server's `<merge_tree><index_granularity>` setting (8192 unless the server sets another value). The setting cannot change afterwards. chkit gives such a table the same value: `CREATE TABLE` writes it, and `generate`, `drift` and cutovers compare it.
-
-`clickhouse.indexGranularity` is the value chkit assumes. It defaults to 8192. Set it when your server uses another default:
+For MergeTree tables without explicit `index_granularity`, chkit uses `clickhouse.indexGranularity` (default 8192). This setting cannot change on an existing table. Match the server's `<merge_tree><index_granularity>` default.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -98,7 +96,7 @@ ClickHouse writes `index_granularity` into every MergeTree table created without
   </TabItem>
 </Tabs>
 
-`drift`, `check`, `migrate` and `pull` read the server's default from `system.merge_tree_settings` and stop when it differs from `clickhouse.indexGranularity`, with a message that names the value to set. When the server cannot be asked (no access to `system.merge_tree_settings`), they skip the check. `generate` runs offline and does not check.
+`drift`, `check`, `migrate` and `pull` stop on a mismatch when they can read `system.merge_tree_settings`. `generate` does not check the server default.
 
 ## Project entry (`entry`, TypeScript only)
 
@@ -142,10 +140,10 @@ For self-managed multi-node ClickHouse clusters, set `clickhouse.cluster` to the
 When `cluster` is set, chkit:
 
 - emits every generated DDL statement with an `ON CLUSTER <name>` clause, so `generate` bakes it into the migration files and `migrate` propagates each change to all nodes via ClickHouse's distributed DDL queue,
-- creates its migration journal (`_chkit_migrations`) as a `ReplicatedReplacingMergeTree`, keeping applied-migration history consistent across every node — so running `migrate` against a load-balanced endpoint never re-applies migrations, and
+- creates a replicated migration [journal](/cli/migrate/#journal) using `ReplicatedReplacingMergeTree`, and
 - creates the [ingest journal](/plugins/sync/#journal-and-overlapping-runs) as one `ReplicatedMergeTree` shared by every node, so ingestion runs through a load balancer continue one checkpoint.
 
-chkit does **not** rewrite your table engines: declare `ReplicatedMergeTree` (or another `Replicated*`/`Shared*` variant) yourself for tables whose data should replicate. Empty-argument engines (e.g. `ENGINE = ReplicatedMergeTree`) are recommended so the server's `default_replica_path` supplies a collision-free Keeper path, which also keeps drop-and-recreate safe.
+Declare a replicated table engine explicitly when rows should replicate. For `ReplicatedMergeTree`, check the [default Keeper path and drift caveat](/schema/dsl-reference/#databases).
 
 Cluster mode expects the standard `{shard}` and `{replica}` macros on every node (`<macros><shard>…</shard><replica>…</replica></macros>` in each server's configuration) — the journal's replicated engine interpolates both. Standard cluster layouts, including replica-only setups (`shard: 1`), define them already.
 

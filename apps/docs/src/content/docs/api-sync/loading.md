@@ -8,12 +8,12 @@ A loader writes the rows yielded by the reader, whether they contain raw objects
 ## Start with the default loader
 
 - Omit `loader`, as in the [quickstart](/api-sync/quickstart/), for `simpleLoader()`: cheap, direct, at-least-once inserts with ingestion metadata.
-- Each physical write unit gets a stable retry token naming its batch and row range. Native deduplication depends on engine settings and finite token retention, not logical row keys. Resizing inserts during replay may reinsert overlapping rows, but cannot suppress a larger range as though a smaller one had already saved it.
+- Native retry deduplication depends on the engine and its [deduplication window](#batch-identity). Changing insert size during replay can duplicate rows.
 - Use it for raw or shaped rows when duplicates are acceptable or reconciled downstream. Mapping, embedded children, SDKs and concurrency tuning do not require another loader.
 
 ## Opt into staged deduplication
 
-- Choose `stagedLoader` for immutable observations with stable keys, overlapping reads or retries beyond native token retention. Deduplication is opt-in, not required by the engine.
+- Choose `stagedLoader` for immutable observations with stable keys, overlapping reads or retries beyond native token retention.
 - It stages a logical batch, selects one whole-row winner per key, then publishes only keys absent from the destination. Progress follows publication, never staging.
 - Do not use insert-if-absent for mutable current state or deletions; choose a replacing-table/read model or another update strategy. Neither bundled loader atomically replaces a snapshot.
 
@@ -33,24 +33,22 @@ A loader writes the rows yielded by the reader, whether they contain raw objects
 
 ### Supported publication scope
 
-- Only **plain `MergeTree` in an `Atomic` database on one pinned server**, with read-your-writes visibility. No load balancer, Replicated, Shared, Distributed or replacing engines. EPHEMERAL and Nested/dotted columns are unsupported; retain `ingestionColumns` unchanged.
-- All writers must use the same staged gate, executor object and identity policy within **one loaded package/process**. Staging may overlap; publication is serialized per qualified destination. Direct/simple/custom writes bypass the gate, even on the same executor. Exclude competing processes, executor instances, external writes and schema changes, including scratch replacement.
-- The SQL user must see every destination key: restrictive row policies or stale reads defeat deduplication. The local gate is not a distributed lock or cross-process uniqueness constraint.
-- Publication is not a transaction over scratch, destination and journal. A multi-block/partition failure may leave rows; replay fills missing keys only after the query terminates. Failed materialized views may remain incomplete because accepted base-table keys suppress replay; recover derived tables separately. Server power-loss durability and managed/replicated consistency are not guaranteed.
+- Use **plain `MergeTree` in an `Atomic` database on one pinned server**. Avoid load balancers. Keep `ingestionColumns` unchanged and exclude `EPHEMERAL` and Nested/dotted columns.
+- Run all writers in **one process** using the same package instance, staged loader executor and key policy. Exclude direct writes and concurrent schema changes. The SQL user must see all keys, including recent writes.
+- A failed publication can leave rows behind. Replay fills missing keys after the query terminates. Recover dependent materialized views separately because existing keys prevent replay of those rows.
 
 ### Cost and default timing
 
-- Each batch adds schema reads, CREATE/DROP DDL, scratch writes/storage, sorting, a candidate-key set, a destination anti-join and publication. Candidate filtering reduces join memory, **not scan guarantees**: every batch may still scan all destination keys. A sorting key is not a uniqueness index.
-- Scratch preserves **all columns and their default/computed expressions**. Ordinary `DEFAULT` values resolve at staging; materialized/alias expressions and `_chkit_ingested_at` are evaluated again at publication. A separate default copying ingestion time retains its staging-time value; supply explicit stable values or suitable destination expressions when this matters.
-- Materialized columns are computed and stored in scratch even without dependent defaults: expensive expressions and storage can occur twice. Measure row width, destination size, duplicate ratio and replay cost before paying this overhead.
-- `maxRowsPerInsert` (default `50_000`) sizes scratch transport without changing winners. Stream `batchSize` controls logical publication: larger batches amortize DDL/scans but increase scratch/sort memory and checkpoint latency. Changing logical batch boundaries can change winners; pull-based buffering is not a hard RAM bound.
-- Resource limits remain active with strict overflow errors; truncated reads, sorts, sets or joins must not checkpoint incomplete results. Staging also disables JSONEachRow error skipping.
+- Each batch requires a scratch table, extra writes, sorting and potentially a scan of all destination keys.
+- `DEFAULT` expressions run at staging. Materialized and alias expressions and `_chkit_ingested_at` are evaluated again at publication. A default copying ingestion time keeps its staging value. Supply explicit values when timing matters.
+- `maxRowsPerInsert` controls scratch insert size. Increasing `batchSize` reduces the number of scans but increases memory use and checkpoint latency. Changing batch boundaries can change which row wins.
+- Exceeding resource limits or supplying malformed rows fails the load.
 
 ### Supply SQL capabilities explicitly
 
 - The ordinary loader context stays insert-only. `createStagedLoaderExecutor` supplies stateless SQL access; custom executors must honor synchronous settings and return complete results.
-- Its user needs destination SELECT/INSERT, scratch CREATE/INSERT/SELECT/DROP in the same database, metadata/query-log reads, and permission for synchronous, strict-result and logging settings. Permission failures are not bypassed.
-- The caller owns and closes the executor, wiring publication and journal to the same target. **CLI `--config` neither rebinds nor closes a captured loader executor**; there is no implicit connection injection.
+- Grant SELECT and INSERT on the destination, CREATE/INSERT/SELECT/DROP for scratch tables in the same database, metadata and query log access, and permission to set synchronous writes, strict results and logging.
+- Point the executor and journal at the same target and close the executor yourself. CLI `--config` does not override its connection.
 
 ### Minimal example
 
@@ -126,18 +124,15 @@ try {
 
 ### Recovery and cleanup
 
-- A missing ACK requires terminal `system.query_log` evidence: finished means success; failed permits replay. **Unknown/running/unobservable publication retains scratch, fences later publication on that executor and cannot advance progress.** Unsampled terminal logging, access and sufficient retention are required. A request that never reached the server has no terminal event; operator reconciliation is required, not blind resubmission.
-- `reconciliationTimeoutMs` defaults to `30_000` per attempt, at most `2_147_483_647` ms. It bounds observation, including hung status reads, **not SQL execution**.
-- Cancellation prevents a receipt once observed but cannot undo published rows or stop server SQL by disconnecting. **Before restart, quiesce the old process and wait for or terminate its publication queries**, then replay the journaled checkpoint. The fence does not survive across processes.
-- Replay restages into a new random-UUID scratch table. Native block deduplication is disabled so reslicing and changed anti-join results cannot suppress needed rows.
-- Cleanup verifies UUID ownership; failures fail the attempt and may block progress. Crashes or lost CREATE ACKs can orphan `_chkit_stage_*` tables. Stop writers, inspect `system.tables` and active `chkit-stage-*` queries, then drop only confirmed abandoned tables—never delete by prefix while writers are active.
-- Empty batches need no SQL (`none_required`); nonempty, fully filtered batches still have publication evidence. Receipt/journal `rows` counts accepted **input rows**, not newly inserted rows; `writeUnits` counts publication, not scratch inserts.
+- If the server acknowledgement is missing, Sync checks `system.query_log` for completion or failure. Keep terminal events unsampled and retain them through recovery. An unknown outcome blocks further publication on that executor and leaves the scratch table in place. Reconcile the query before retrying.
+- `reconciliationTimeoutMs` (default `30_000`, maximum `2_147_483_647`) limits each status check attempt. SQL may continue after timeout or cancellation.
+- **Before restarting, stop the old process and wait for or terminate its publication queries.** Then replay from the journaled checkpoint.
+- If cleanup fails or a crash leaves `_chkit_stage_*` tables, stop writers and inspect `system.tables` and active `chkit-stage-*` queries. Drop only confirmed abandoned tables.
+- Receipts count accepted input `rows`, including duplicates. `writeUnits` counts publications. Empty batches report `none_required`.
 
 ## Tune insert size when needed
 
-Start with the defaults. If measured request size or memory use requires smaller physical inserts, import `simpleLoader` from `@chkit/plugin-sync` and set `loader: simpleLoader({ maxRowsPerInsert: 20_000 })` on the stream. This configures the same loader; it does not change mapping or checkpoint behavior.
-
-`maxRowsPerInsert` must be a positive integer. Invalid values fail when the loader is instantiated for execution, not when its definition is imported. Keep sizing stable during recovery for the best native retry suppression.
+For smaller direct inserts, import `simpleLoader` from `@chkit/plugin-sync` and set `loader: simpleLoader({ maxRowsPerInsert: 20_000 })` on the stream. Keep sizing stable during recovery.
 
 ## Size the three boundaries
 
@@ -147,9 +142,9 @@ Start with the defaults. If measured request size or memory use requires smaller
 | Load batch | Stream `batchSize` | `10_000` rows | Insert overhead versus checkpoint latency |
 | Physical insert | `simpleLoader({ maxRowsPerInsert })` | `50_000` rows | ClickHouse request size and per-row payload size |
 
-`batchSize` is a flush threshold, not a hard slice size: a source chunk can push a batch above it. A chunk with an explicit `id` is kept as its own load batch. The loader may then split that batch into physical inserts. Use positive integer sizes; the per-insert size must be greater than zero.
+Use positive integer sizes. A source chunk can push a batch above `batchSize`. An explicit chunk `id` gives it its own batch. The loader can split a batch into multiple inserts.
 
-The stream's `budget.maxChunkRows` (default `100_000`) rejects an oversized yielded chunk instead of silently splitting it. This does not prevent a reader from fetching an oversized response before it yields; bound source pages too.
+Bound source pages too. The stream's [`budget.maxChunkRows`](/api-sync/operations/#execution-budgets) applies only after fetching and rejects oversized chunks.
 
 ## Concurrency and buffering
 
@@ -162,11 +157,9 @@ The stream's `budget.maxChunkRows` (default `100_000`) rejects an oversized yiel
 
 For provider pacing and `Retry-After` behavior, see [Provider quotas and pacing](/api-sync/operations/#provider-quotas-and-pacing).
 
-Increase buffering only when it helps overlap fetching and writing without excessive memory. With one chunk per batch, a blocked loader permits `prefetchBatches + 2` chunks to be pulled: the queued batches, the producer-held batch, and the batch being loaded. A reader can also retain its current source chunk and provider response; this is not a row or byte memory limit. Larger rows can make a modest row count expensive.
+Buffer limits count batches. In addition to queued batches, allow memory for the batch being loaded, the next batch and the current source response. For wide rows, reduce page, batch and insert sizes. Each row must fit the runtime's JSON and string limits.
 
-Cancellation is cooperative. A source request or load that ignores its signal continues holding its fetch or load permit until the operation settles, even after the executor stops waiting for that stream. A sibling sharing the pipeline can therefore exhaust its budget while waiting for capacity; the runtime does not exceed the physical concurrency cap to bypass an unresolved operation.
-
-Content hashing and JSON conversion process one row at a time. The direct ClickHouse destination streams its physical INSERT encoding rather than joining the whole INSERT into one string. Rows are still buffered in memory; there is no byte quota or disk spool. Bound source pages and lower batch/insert sizes for wide records; a single row must still fit the runtime's JSON/string limits.
+Honor the cancellation signal. A request or load that ignores it holds its slot until it settles, so other streams can exhaust their budgets waiting for capacity.
 
 ## Batch identity
 
@@ -177,9 +170,9 @@ Without a chunk `id`, batch identity includes row content. This prefers a possib
 
 Set `SourceChunk.id` only when it identifies a stable logical source interval whose replay is the same write. It is not a record primary key or a checkpoint. Explicit IDs make a chunk its own load batch and exclude row content from its identity; an offset into a changing dataset is not necessarily a stable interval.
 
-Successful syncs rotate the identity cycle so subsequent updates can load. Failed/interrupted syncs retain their replay cycle. With `simpleLoader`, native suppression depends on the destination's engine, settings, and retention window. `stagedLoader` instead uses retained row keys within its publication contract. Neither is a universal exactly-once guarantee.
+A successful sync starts a new batch identity cycle. Failed or interrupted syncs reuse the previous cycle for replay, including full syncs.
 
-Stock ClickHouse 26.3 defaults `non_replicated_deduplication_window` to `0` (off), `replicated_deduplication_window` to `10_000` blocks and `replicated_deduplication_window_seconds` to `3_600` seconds. These are version-specific server defaults, not settings chkit applies; check effective settings on managed/Shared engines. Replays outside retention can duplicate rows, and replaying old blocks can evict newer tokens. These transport limits do not describe stagedLoader's separate row-key deduplication policy.
+For `simpleLoader`, check the server's effective deduplication settings. Stock ClickHouse 26.3 defaults `non_replicated_deduplication_window` to `0` (off), `replicated_deduplication_window` to `10_000` blocks and `replicated_deduplication_window_seconds` to `3_600` seconds. Replays outside retention can duplicate rows or evict newer tokens.
 
 </details>
 
@@ -198,9 +191,7 @@ The executor constructs a loader for each batch attempt. Its context supplies `s
 
 Use `context.destination.insert({ table, rows, token })` for direct ClickHouse writes. If a loader uses another publication mechanism, it must still establish the required write evidence before returning success. Do not claim durability for queued, fire-and-forget, or staged data.
 
-Load attempts have their own fixed retry budget, separate from request retries. An insert that exhausts its budget fails the stream without restarting the reader.
-
-The direct loader makes up to three load attempts. Schema errors remain retryable: a missing table or column can become visible between attempts. A failed batch never advances its checkpoint, but already-written slices or blocks can remain. The direct destination requires synchronous completion or an awaited async flush (`wait_for_async_insert=1`); this is not a replica-quorum or exactly-once guarantee.
+Load attempts have a [separate retry budget](/api-sync/operations/#retry-boundaries), including for schema errors. A failed batch leaves the checkpoint unchanged, but some rows may already be present. Direct inserts require synchronous completion or an awaited async flush (`wait_for_async_insert=1`).
 
 </details>
 

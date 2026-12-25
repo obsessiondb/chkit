@@ -5,7 +5,7 @@ sidebar:
   order: 9
 ---
 
-Shortcut for `chkit plugin codegen codegen`. Generates TypeScript row types, optional Zod schemas (in Python: Pydantic models), typed insert helpers, and runtime migration modules from schema definitions.
+Generate TypeScript row types or Python Pydantic models with this shortcut for `chkit plugin codegen codegen`. TypeScript can also generate Zod schemas, typed insert helpers and runtime migration modules.
 
 ## Synopsis
 
@@ -27,19 +27,14 @@ chkit codegen [flags]
 | `--emit-migrations` | boolean | — | Enable runtime migration module generation |
 | `--no-emit-migrations` | boolean | — | Disable runtime migration module generation |
 | `--migrations-out-file <path>` | string | — | Override migrations output file path |
-| `--bigint-mode <mode>` | string | — | Large integer mapping: `string` or `bigint` |
+| `--bigint-mode <mode>` | string | — | Large integer mapping. See [options by language](/plugins/codegen/#options). |
 | `--include-views` | boolean | `false` | Include views in generated output |
 
-Global flags documented on [CLI Overview](/cli/overview/#global-flags).
+Python supports `--check`, `--out-file`, `--bigint-mode`, `--include-views` and `--table-name-style <pascal|camel|raw>`. See [global flags](/cli/overview/#global-flags).
 
 ## Behavior
 
-This command delegates to the codegen plugin's `codegen` command. The codegen plugin must be registered in your config's `plugins` array with `manifest.name` equal to `"codegen"`.
-
-If the codegen plugin is not configured, the command fails with exit code 1 and:
-_"Codegen plugin is not configured. Add it to config.plugins first."_ Under `--json` the error envelope has code `plugin_not_configured`.
-
-Generated insert helpers, named `ingest<TableName>`, pass typed rows to the supplied `Ingestor.insert` implementation. Request-body compression is enabled by default. Pass `{ compressed: false }` as the third argument to opt out for a specific call.
+Register the [codegen plugin](/plugins/codegen/#plugin-setup) in `plugins`. Without it the command exits 1 (`plugin_not_configured` in JSON). See [generated insert helpers](/plugins/codegen/#generated-insert-helpers) for compression and validation options.
 
 ### Check mode
 

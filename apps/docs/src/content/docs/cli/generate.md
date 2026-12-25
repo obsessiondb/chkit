@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-Compares your current schema definitions against the previous snapshot, computes a migration plan, and writes migration SQL and an updated snapshot.
+Generate migration SQL and update the snapshot from your schema definitions.
 
 ## Synopsis
 
@@ -36,22 +36,13 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### Schema diff and plan
 
-1. Loads your config and schema definitions
-2. Reads the previous snapshot from `metaDir/snapshot.json`
-3. Computes a diff between old and new definitions using `planDiff()` from `@chkit/core`
-4. Produces an ordered list of SQL operations (see [Operation order](/cli/generate/#operation-order))
-
-In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries, TTLs and partition keys. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
-
-If there are no differences, no migration file is created. Editing only a TypeScript table's [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) updates the snapshot without generating SQL.
+`generate` compares the schema with `metaDir/snapshot.json` and skips the migration file if there is no SQL to run. Editing only a TypeScript table's [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) updates the snapshot without loading more rows.
 
 ### Review TTL whitespace after upgrading
 
-Older versions of chkit could store `'A B'` in a TypeScript TTL when the schema said `'A  B'`. Correcting the predicate can immediately expire different rows. If a new quoted value or identifier would match one in the snapshot after collapsing whitespace, `generate` and `snapshot rebuild` stop before writing files. This also applies when you change the interval or add a rule. An exact value already present in the TTL needs no confirmation.
+In TypeScript, `generate` and `snapshot rebuild` stop before writing if a quoted value or identifier in a new TTL differs from a snapshot value only by collapsed whitespace. Run `chkit generate --dryrun --json` and check both TTLs in `ambiguous_ttl_whitespace` against `SHOW CREATE TABLE` on each target.
 
-Run `chkit generate --dryrun --json` to see the old and new TTLs in the `ambiguous_ttl_whitespace` issue.
-
-Compare the rules with `SHOW CREATE TABLE` on each target. To keep the deployed rule, use its original one-space value in the schema. To adopt the two-space value, [interpolate it](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) or use explicit ClickHouse escapes.
+**Changing a TTL predicate can immediately expire different rows.** Keep the snapshot value only if it matches the intended rule. For repeated spaces, use ClickHouse escapes or [interpolate the value](/schema/dsl-reference/#interpolating-schema-sql-in-typescript).
 
 ```ts
 import { sql } from '@chkit/core'
@@ -60,56 +51,29 @@ const label = 'A  B'
 const ttl = sql`ts + INTERVAL 1 DAY DELETE WHERE label = ${label}`.sql
 ```
 
-Run `chkit generate` and review the new `MODIFY TTL` before applying it. The example emits `'A\x20\x20B'`. Leave applied SQL files intact.
+This emits `'A\x20\x20B'`. Review the generated `MODIFY TTL` before applying it. Leave applied SQL files intact.
 
-Check the preview for views too. If the snapshot lost whitespace in a view query, `generate` plans to drop and recreate the view. For a materialized view, pause writes to its source during the replacement or account for inserts that miss the target in that interval. Review which rows the corrected query will select.
+Check the preview for view replacements too. Review which rows the new query selects. Pause source writes during a materialized view replacement or account for inserts that miss the target.
 
 ### Partition literals after a pull
 
-TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. ClickHouse can also remove parentheses around the whole key, so `((id % 4))` matches `id % 4`. Identifier case, operator spelling, tuple boundaries and parentheses inside the key still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Shorthand casts (`::`), unsupported expressions and unknown escapes compare as written.
+Keep the original TypeScript `partitionBy` spelling when the key is unchanged. Adopting a pulled cast such as `CAST(ts, 'Date')` for `ts::Date` can plan a `DROP TABLE` even with clean drift. **Recreating the table deletes all rows.** Review `chkit generate --dryrun` before applying any partition change.
 
-Older servers can store `tuple(toYYYYMM(ts), id)` as `(toYYYYMM(ts), id)`. These spellings match when the lowercase `tuple` call is the whole key and lists at least two items. Each item can be a column, a call like `length(s)` with one column argument, or a column modulo a positive integer such as `id % 4`. Keep the original spelling for nested tuples, grouped items, casts and more complex expressions.
+- `ambiguous_partition_whitespace` — Compare both expressions with the applied SQL and live key. Keep the snapshot spelling or encode the intended spaces explicitly [as for TTLs](#review-ttl-whitespace-after-upgrading).
+- `invalid_partition_unicode` — Use valid Unicode or ClickHouse byte escapes. If the deployed key contains `�` (U+FFFD) in place of a lone surrogate, use the deployed value.
 
-ClickHouse can remove quotes from ordinary column names. For example, `toYYYYMM("date")` matches `toYYYYMM(date)`. This also works for a column named `timestamp`. A string after `DATE` or `TIMESTAMP` can instead form a typed literal. Keep the original spelling for literal words, expression keywords, function names and special arguments such as the unit in `dateDiff(day, a, b)`. Quoting them can change what ClickHouse reads. For example, bare `infinity` is a number while `"infinity"` names a column.
-
-ClickHouse stores `ts::Date` and `CAST(ts AS Date)` as `CAST(ts, 'Date')`. Keep the original `partitionBy` spelling for these casts and for quoted names next to word operators such as `IN` or `LIKE`. Switching to the stored spelling can plan a destructive rebuild even when `drift` is clean.
-
-A lone UTF-16 surrogate in `partitionBy` would become U+FFFD in the migration file. Both `generate` and `snapshot rebuild` stop with `invalid_partition_unicode` before writing files. Use valid Unicode or write the intended bytes as ClickHouse escapes.
-
-If an older snapshot kept a lone surrogate but the applied key contains `�` (U+FFFD), use `�` in the schema. For this correction or to adopt the stored `CAST` spelling, do not apply a proposed `DROP TABLE`.
-
-Rebuilding changes the baseline for every target sharing the snapshot. On each target, confirm that `partitionBy` matches the live key in `SHOW CREATE TABLE` and that there are no other pending schema edits. Only then run [`chkit snapshot rebuild`](/cli/snapshot/) once and require a clean [`chkit drift`](/cli/drift/) on every target. After a rebuild, `chkit generate --dryrun` compares the schema with the snapshot just written from it. Zero operations can hide a missing migration.
-
-Older versions could turn `'A  B'` into `'A B'`. If collapsing whitespace in a new quoted value would match a snapshot value, even alongside other edits, `generate` and `snapshot rebuild` stop and show both expressions in the `ambiguous_partition_whitespace` issue. Check the applied SQL and the live table. To keep the old behavior, use the snapshot spelling. To choose two spaces explicitly, use the `sql` tag or write `'A\x20\x20B'` in SQL. Review `generate --dryrun` before proceeding. A real partition change can drop the table and its rows.
+For a metadata-only correction, do not apply a proposed drop. Confirm the key with `SHOW CREATE TABLE` on **every target sharing the snapshot** and rule out unrelated edits or pending migrations. Preview [`chkit snapshot rebuild`](/cli/snapshot/) with `--dryrun`, rebuild once and verify [drift](/cli/drift/) on every target. For whitespace differences, follow the [pull repair procedure](/plugins/pull/#repair-whitespace-after-an-older-pull).
 
 ### Operation order
 
-Operations run in groups. Without a rename, the order is drops, then `ALTER` statements, then `CREATE DATABASE`, then creates. When a rename is applied (a `--rename-*` flag or `renamedFrom`), the order is drops, then `CREATE DATABASE`, then table and dictionary renames, then the other `ALTER` statements (column renames included), then creates. Creates run tables first, then views, then dictionaries and materialized views; drops run one object type at a time. Dropping a skip index, constraint or projection runs before the other `ALTER` statements, so it never blocks dropping or changing a column it reads. Each group is sorted by name, except that the column statements of a table (`ADD`, `MODIFY`, `DROP` and `RENAME COLUMN`) and its TTL change (`MODIFY TTL` or `REMOVE TTL`) are ordered by the columns they read and remove:
+Plans normally run drops, `ALTER` statements, `CREATE DATABASE` and then creates. With renames, database creation and table or dictionary renames precede other `ALTER` statements.
 
-- an `ADD COLUMN` or `MODIFY COLUMN` whose new `DEFAULT`, `MATERIALIZED` or `ALIAS` expression reads a column, or a `MODIFY TTL` that reads it, runs after the `ADD COLUMN` of that column, or the `RENAME COLUMN` to its name;
-- a `DROP COLUMN` runs after the `MODIFY COLUMN` or `DROP COLUMN` of every column whose old expression reads it, and after the TTL change when the old TTL reads it, since ClickHouse refuses to drop a column something still reads. A `RENAME COLUMN` needs no such wait: ClickHouse rewrites the expressions and the TTL that read the old name;
-- a `MODIFY COLUMN` whose new expression would close a cycle with the old expressions of other columns runs after the `MODIFY COLUMN` that removes the old read, since ClickHouse rejects a cycle (`Cyclic alias detected`). For example, when `z DEFAULT a` drops its default and `a` changes to `DEFAULT z`, `z` is changed first. When more than one `MODIFY COLUMN` could break the cycle, the first one in name order runs first: from `b DEFAULT c` and `c DEFAULT a`, changing to `a DEFAULT b`, `b DEFAULT id` and `c DEFAULT id` runs `b`, then `a`, then `c`. That breaker can be a column's `REMOVE DEFAULT`, which then runs before the `MODIFY COLUMN` that closes the cycle while the column's own `MODIFY COLUMN` runs later. A plan that closes no cycle in name order keeps that order. So does a table whose cycle no change can break. A `RENAME COLUMN` keeps its column on the cycle under the new name, since ClickHouse rewrites the expressions that read the old name; a table with a rename from or to a keyword or literal name (such as `true` or `not`, in any case) or a dotted name keeps the name order, since ClickHouse rewrites a read of a column renamed to `true` as the literal and one renamed to `not` as the operator. This reordering also only covers tables whose column expressions use nothing but the table's columns, function calls, number and string literals (including `NULL`, `TRUE` and `FALSE`), operators (including `AND`, `OR` and `NOT`), parentheses, and `CAST(x AS T)` or `x::T`. Any other syntax, such as `INTERVAL`, `CASE`, a lambda, an alias, `.` access, a call that can take a date unit (`dateDiff`, `date_add`, `extract` and the like, in any form), a column named like an expression keyword (such as `case`, `date` or `interval`) written without backquotes, or a column named `not`, `true`, `false`, `inf`, `nan` or `infinity` even in backquotes (the cycle check of `ALTER` reads those as an operator or a literal), may be read wrong, so that table keeps the name order. A table whose cycles take too long to check also keeps the name order.
+Creates follow dependencies within the migration and drops reverse them. Qualify names in view SQL (for example `analytics.events`). For unqualified references, `generate` assumes the view's database, while ClickHouse uses the session database.
 
-A name followed by `(` is a function call, not a column. Neither is a lambda parameter inside its lambda (`c` in `arrayMap(c -> c + 1, arr)`), nor a type in `CAST(x AS T)` or `x::T`. These rules apply to column expressions and to the table TTL alike. Columns that read each other in a cycle keep the name order. Statements for the same column keep their planned order: removing a column's expression (`REMOVE DEFAULT` or `REMOVE MATERIALIZED`) or codec (`REMOVE CODEC`) runs before the column's `MODIFY COLUMN`. The ordered statements take the places the table's column and TTL statements had, so a `DROP COLUMN` that waits for the TTL change can run after the table's other `ALTER` statements, such as a setting change.
+Review the order in `chkit generate --dryrun`, especially for cycles, renames and complex expressions. Column and TTL changes account for dependencies, but some changes need separate migrations.
 
-A keyword reads no column of the same name: `NULL`, `TRUE`, `FALSE`, `inf`, `nan`, `infinity` and `NOT` never do, and the words of `CASE … WHEN … THEN … ELSE … END`, `IS`, `IN`, `LIKE`, `BETWEEN`, `AND`, `OR`, `FROM`, `FOR`, `DIV`, `MOD` and `AS` don't after an operand (`x IS NULL`, `substring(s FROM 1)`). Neither does the alias name in `x AS alias`. As in ClickHouse, the same word where an operand belongs reads its column (`end + 1`, `THEN end`), and so does a quoted name. Where chkit can't tell which one it is, it keeps the read.
-
-A `MODIFY COLUMN` that changes a column's type runs after the `ADD`, `MODIFY` or `DROP COLUMN` of every column, and the TTL change, whose old expression reads the column and whose new one no longer does, and before the statements whose new expression or TTL starts reading it, since ClickHouse checks every expression of the table against the new type (code 43). For example, when `a` changes from `String` to `UInt64` and `b DEFAULT length(a)` becomes `b DEFAULT 0`, `b` is changed first. `generate` can't tell which types an expression accepts, so other orders stay: a statement whose old and new expression both read the column stays on its side of the type change, and type changes keep their order among themselves. When the old and the new expression both need their own type, as from `b DEFAULT length(a)` to `b DEFAULT a + 1`, no order works: split the change into two migrations, removing `b`'s default first. A move that would conflict with another ordering rule is left out. The plan keeps its order when the moves would move a statement past another `ALTER` (such as `ADD INDEX`) or change the order of the `ADD COLUMN` and `DROP COLUMN` statements among themselves or of the type changes. A table with a column rename in the same migration keeps its order, and so does a table whose column expressions would read each other in a cycle at some step with the moves (counting lambda parameters, as the cycle check of `ALTER` does). That is usually the case when its name order closes a temporary cycle, which the repair above then breaks. The other tables of the plan can still keep their moves.
-
-`generate` then reorders creates and drops by the dependencies between the objects in the migration: an object is created after every object it reads and dropped before them. A view that reads another view, a materialized view, or a dictionary is created after it, even when its name sorts first. Dependencies come from:
-
-- `database.name` references in a view or materialized view query, including subqueries, joins, and `IN` clauses
-- unqualified names directly after `FROM` or `JOIN`, resolved against the view's own database (CTE names are skipped)
-- the name argument of `dictGet` and its variants, `dictHas`, `dictIsIn`, `joinGet`, and the `dictionary()` table function, as a string (`'analytics.users_dict'`) or a name (`analytics.users_dict`, `users_dict`); either form without a database resolves against the object's own database
-- a materialized view's `to` table and `refresh.dependsOn` views
-- the column expressions (`DEFAULT`, `MATERIALIZED`, `ALIAS`, and `EPHEMERAL`) of a table that is created or dropped, such as a default that calls `dictGet`
-- a dictionary's `CLICKHOUSE` source, as `TABLE`/`DB` or `QUERY`
-
-Apart from those name arguments and source parameters, names inside string literals and comments are ignored. A quoted name or string is read as ClickHouse reads it: `` `events\x5fraw` `` is `events_raw`, while `` `raw\q` `` keeps its backslash. Objects with no dependency inside the migration keep the kind-then-name order, and objects that reference each other in a cycle keep that order among themselves. Only dependencies inside the migration count: a refreshable materialized view whose `DEPENDS ON` target already exists is ordered like any other object.
-
-`ALTER` statements are not reordered. A migration that adds or modifies a column whose expression calls `dictGet` on a dictionary created in the same migration fails, because the `ALTER` runs before the dictionary exists. A migration that drops a dictionary and also drops or changes the column expression that calls it fails too, because the dictionary drop runs first. Split such a change into two migrations: create the dictionary first, or change the column first.
-
-Qualify names in view SQL (`analytics.events`, not `events`). ClickHouse resolves an unqualified name against the session's current database, which `generate` can't see, so `generate` assumes the view's own database.
+- **Type changes** — If `a` changes from `String` to `UInt64` and `b DEFAULT length(a)` becomes `b DEFAULT a + 1`, remove the old default first. Then change the type and add the new default.
+- **Dictionary lookups** — Create a dictionary before adding a column expression that calls `dictGet` on it. Remove the expression before dropping the dictionary.
 
 ### Risk levels
 
@@ -123,13 +87,7 @@ Every operation in the plan is assigned a risk level:
 
 ### Table scoping
 
-The `--table` flag limits operations to tables matching a selector:
-
-- `database.table` — exact match
-- `database.prefix*` — prefix wildcard in a specific database
-- `table` — matches across all databases
-
-An empty match set emits a warning and produces no output.
+Use [`--table` selectors](/cli/overview/#table-scope) to limit operations. An empty match warns and writes no files.
 
 In TypeScript, scoped generation includes [database declarations](/schema/dsl-reference/#databases) for matched tables and preserves other databases in the snapshot.
 
@@ -148,19 +106,16 @@ chkit detects potential renames through two mechanisms:
 
 CLI flags take priority when both sources specify a mapping for the same object. Rename flags accept comma-separated values for multiple mappings.
 
-A dictionary rename emits a single `RENAME DICTIONARY IF EXISTS ... TO ...` statement instead of a `drop_dictionary` + `create_dictionary` pair — see [Dictionary rename](/schema/dsl-reference/#dictionary-rename).
+See [dictionary rename](/schema/dsl-reference/#dictionary-rename) for the generated SQL.
 
 Validation errors are raised for conflicting, chained, or cyclic rename mappings.
 
-In TypeScript, use two migrations to reuse a table or dictionary name. For example, to rename `events` to `events_old` and create a new `events`, first generate and apply the rename alone. Then remove `renamedFrom` or omit the rename flag, add the replacement with its optional initial `SELECT`, and generate the second migration.
+In TypeScript, use separate migrations to reuse a name, rebuild a renamed table or replace a renamed dictionary. Changes such as `ADD COLUMN` and `MODIFY TTL` can accompany a rename.
 
-The same sequence applies when the renamed table needs a rebuild or the dictionary needs `CREATE OR REPLACE`. Changes such as `ADD COLUMN` and `MODIFY TTL` can still accompany a rename. Selecting either table name with `--table` checks the entire rename. If a view takes the old name or must be dropped to free the new one, omit `--table` so the migration includes the view change.
+1. Verify the source and move it to an unused name, for example `events` to `events_old`. Keep any other objects in the schema. Generate, review and apply the rename.
+2. Verify the move and remove its `renamedFrom` or flag. Then create the replacement `events` or rename `events_new` to `events`. Generate, review and apply the second migration.
 
-If the destination already exists, keep both objects in the schema and verify the intended source. Choose an unused destination or move the existing object first. For example, suppose a table or dictionary named `events_new` should take the name `events`.
-
-1. Keep `events_new` unchanged and rename `events` to an unused name such as `events_old`. Generate, review and apply this migration.
-2. Verify that the original `events` is now `events_old`. Remove `renamedFrom` from `events_old` or omit the flag for that completed move. Otherwise `generate` rejects the two mappings as a chain.
-3. Keep `events_old` and generate the rename from `events_new` to `events`. Review and apply this second migration.
+Selecting either table name with `--table` checks the whole rename. Omit the filter if a view takes the old name or must be dropped to free the new one.
 
 ### Extend a sorting key
 
@@ -171,7 +126,7 @@ ALTER TABLE app.events ADD COLUMN IF NOT EXISTS `seq` UInt64,
   MODIFY ORDER BY (`tenant_id`, cityHash64(id), `seq`);
 ```
 
-Existing rows read `0` for `seq`. Declaring `seq UInt64 DEFAULT 7` instead requires a rebuild because ClickHouse rejects a default on a new sorting column in this `ALTER` (error 36). Unrelated changes keep their own operations. Keys with an explicit sort direction or a single tuple expression do not qualify. Reordering the key, appending an existing column, changing the primary key or making another structural change still requires a rebuild.
+Existing rows read `0` for `seq`. A default on the new column, explicit sort directions, a single tuple expression, reordering, appending an existing column or another structural change requires a rebuild.
 
 ### Zero-downtime cutover
 
@@ -181,47 +136,46 @@ For a [structural change](/schema/dsl-reference/#structural-vs-alterable-propert
 chkit generate --name events_by_user --cutover analytics.events=id
 ```
 
-- The value after `=` names the columns that identify a row (a unique key). No `INSERT` may reuse an existing key until the migration completes; the copy tells copied rows from mirrored rows by it.
+- Use a unique key after `=`. Do not reuse a key in any `INSERT` until the migration completes.
 - The migration keeps the old table as `<table>_previous` (`--cutover-old keep`), recorded in the snapshot as retained: `drift`, `check` and the next `generate` treat it as managed, without it appearing in your schema files. Drop it later with `--drop-retained analytics.events_previous`, a normal destructive change. With `--cutover-old drop` the migration drops it (a `danger` operation). To rename the retained table in TypeScript, pass `--drop-retained` together with its rename mapping. This generates a rename and keeps the rows.
-- With `--cutover-copy backfill` the migration stops at the copy check; `chkit plugin backfill plan --cutover analytics.events` copies the rows, then `chkit migrate --apply` verifies and swaps.
-- The verify compares every copied row with the original by a hash. ClickHouse can write aggregate states such as `uniq`, `groupUniqArray` or `sumMap` in another byte order when it copies them, so the verify ignores the byte order of those states.
+- With `--cutover-copy backfill`, the migration stops at the copy check. [Plan and run the backfill](/plugins/backfill/#cutover-copy), then run `chkit migrate --apply` to verify and swap.
 - The swap is an `exchange_tables` operation with risk `caution`; it does not need `--allow-destructive`.
-- A cutover is refused when only the engine arguments change: it tells the old table from the new one by engine name, sorting key, primary key, partition key and read-only settings.
-- The cutover's first statement checks that every replica runs ClickHouse 24.9 or later. It also checks, on every replica, that the table uses the engine the schema declares, stores the read-only settings the migration expects and no column that the schema does not declare, that it has every column the copy writes with the type the schema declares, that it computes the columns the schema declares `ALIAS` or `EPHEMERAL` and stores the others, and, when the snapshot is created `AS` the table, that its replication path (the engine's first argument) has `{uuid}` and that it has no TTL, before anything is created or copied. It runs with chkit's strict read settings (`skip_unavailable_shards = 0`, no query cache, every overflow mode `'throw'`), so a profile, the connection URL or `--setting` can't make it skip a replica or pass on a cached or partial result. A settings constraint that fixes one of them at another value makes it fail before anything is created. A table that does not declare `index_granularity` stores the server's default, which chkit takes from [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) (8192 by default). If they differ, the migration stops there: set `clickhouse.indexGranularity` to the server's value and generate the cutover again.
-- The cutover mirrors and copies a `Nested` column as flattened columns such as `n.x` and creates its tables with `flatten_nested = 1`, which needs ClickHouse 25.1 or newer. The first statement refuses the cutover if the live table stores a `Nested` column as one column (`flatten_nested = 0`) or the server is older than 25.1. A cutover that writes an explicit `flatten_nested` setting from the schema also needs ClickHouse 25.1 or newer and refuses an older server at the first statement. `generate` refuses a `Nested` column with a `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression, a `Nested` key column, a table with `Nested` columns that sets `flatten_nested` itself, and a column declared as `Nested` in one definition and as its flattened `Array` columns in the other.
-- A cutover is refused, with a `cutover_unsupported` validation issue, for engines other than `MergeTree`, `ReplicatedMergeTree` and `SharedMergeTree`, a `Replicated` table without `clickhouse.cluster`, a Nullable key, a TTL, a column whose type changes or that is renamed in the same migration, a renamed table, a new `CHECK` constraint, and writers chkit cannot follow (a Kafka-style consumer, directly or through intermediate tables, a refreshable materialized view or a `Buffer` table writing into the table). A view that reads from or writes into the table and is recreated in the same migration is refused too.
-- `migrate` stops a cutover, at its first step and before the swap, while asynchronous inserts with `wait_for_async_insert = 0` reach the table: ClickHouse drops their buffered rows when the table is swapped.
+- Changing only the engine arguments does not qualify for a cutover.
+- Use an `Atomic` or `Replicated` database. Every replica needs ClickHouse 24.9+ and matching engines, read-only settings and columns. For a replicated snapshot created with `AS`, the replication path must include `{uuid}`. Allow strict reads (all shards available, cache disabled, overflow modes set to `throw`). If the server default differs from [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity), set the correct value and regenerate.
+- For `Nested` columns, use ClickHouse 25.1+ and flattened storage (`flatten_nested = 1`). Keep the same `Nested` declaration on both sides. Omit explicit `flatten_nested`, defaults and computed expressions for these columns and exclude them from the cutover key. An explicit `flatten_nested` on other tables also requires 25.1+.
+- `cutover_unsupported` — Use `MergeTree` without `clickhouse.cluster`, `ReplicatedMergeTree` with it, or `SharedMergeTree`. Exclude tables with TTLs, nullable keys, Kafka consumers (even indirect), refreshable materialized view writers or `Buffer` writers. Separate table and column renames, type changes, new `CHECK` constraints and recreation of dependent views from the cutover.
+- [Stop asynchronous inserts that do not wait for storage](/cli/migrate/#insert-barriers-modebarrier) before a cutover. A swap can discard buffered rows.
 
 ### When a cutover does not fit
 
 A table without a unique key, a change that transforms rows, or an engine that merges rows needs a reviewed [hand-written migration](/guides/migration-workflow/#hand-written-migrations) instead of `--cutover`. chkit does not mirror the writes of such a migration or verify its copy: pause the writers from the copy until the swap, run its DDL on every replica (`ON CLUSTER` with `clickhouse.cluster`), and run `chkit drift` after it is applied.
 
-The cutover's first statement also refuses a `Replicated` table created without `PRIMARY KEY` whose replication path in the schema has no `{uuid}`, while a replica runs ClickHouse older than 26.7: the cutover's snapshot then takes `PRIMARY KEY` from the schema, and the table's parts do not attach to it. The statement creates and copies nothing, so either:
+For a replicated table created without `PRIMARY KEY` and a replication path without `{uuid}`, every replica needs ClickHouse 26.7+. If the first cutover statement stops on this check, choose one of these options.
 
 - upgrade every replica to ClickHouse 26.7 or later and run the same `chkit migrate` command again, or
 - replace the cutover as [Abandoning a failed migration](/cli/migrate/#abandoning-a-failed-migration) describes: delete the migration file, restore `chkit/meta/snapshot.json` from git to its state before the cutover was generated, run `chkit generate` without `--cutover`, and replace the generated `DROP TABLE` and `CREATE TABLE` with the hand-written migration before you apply it. Statements of the migration that ran before the cutover's first statement stay applied; that page covers them.
 
 ### Dictionary password warnings
 
-A dictionary's `SOURCE(...)` clause is a raw string (see [Credentials in `source`](/schema/dsl-reference/#credentials-in-source)), so any credentials it embeds are written verbatim into the generated migration SQL — ClickHouse has no DDL-level secret substitution. A password change is a real diff like any other field change and produces a `CREATE OR REPLACE DICTIONARY` migration.
+Changing a password in a dictionary's [`SOURCE`](/schema/dsl-reference/#credentials-in-source) generates `CREATE OR REPLACE DICTIONARY`.
 
-`generate` warns when a dictionary being created or replaced this run has a literal `password '...'` in its `SOURCE(...)` — it will land in the committed migration file as plain text. This prints to the console and is included as a `warnings` array in `--json` output.
+A literal `password '...'` is written to the migration in plain text. Check the console or `warnings` in `--json` for inline passwords during generation and for missing credentials during pull.
 
-The one exception: a dictionary whose `source` still carries ClickHouse's `[HIDDEN]` introspection placeholder (written by [`chkit pull`](/plugins/pull/#credential-handling-hidden-passwords) when it can't recover the real password) never produces a migration on its own — chkit doesn't know the real value, so it can't safely diff or render it. Replace `[HIDDEN]` with a real credential in the schema file first.
+If [`pull`](/plugins/pull/#credential-handling-hidden-passwords) returns `[HIDDEN]`, chkit ignores the redacted source when comparing definitions. Restore the credential before creating or replacing the dictionary. Even a lifetime change writes the full `SOURCE` into the migration. The warning does not block generation.
 
 ### Experimental codec warnings
 
-`generate` warns about every operation that sets the experimental [`ALP` codec](/schema/dsl-reference/#codec-columncodecspec-optional), which ClickHouse rejects unless `allow_experimental_codecs` is 1. Apply such a migration with `chkit migrate --apply --setting allow_experimental_codecs=1`. The warning prints to the console and is included in the `warnings` array of `--json` output.
+`generate` warns about the experimental [`ALP` codec](/schema/dsl-reference/#codec-columncodecspec-optional). Apply with `chkit migrate --apply --setting allow_experimental_codecs=1`.
 
 ### Quoted string defaults
 
-`generate` warns when a plain string default, on a column or a dictionary attribute, is itself a quoted SQL string literal such as `default: "'standard'"`. It renders `DEFAULT '''standard'''`, so the stored value keeps the quotes. The warning names the table and column (or dictionary and attribute) and the fixes: `default: 'standard'` for the value, or `default: { expression: "'standard'" }` for SQL. The migration is still generated, because a value may contain quotes. The warning prints to the console and is included in the `warnings` array of `--json` output.
+A plain string such as `default: "'standard'"` stores the quotes and triggers a warning. Use `default: 'standard'` for a column or dictionary attribute. Columns also accept [SQL expressions](/schema/dsl-reference/#default-string--number--boolean--sqlexpression-optional).
 
 ### Dryrun mode
 
-With `--dryrun`, the command prints the migration plan (operations with risk levels and SQL) without writing any files. Useful for previewing changes before committing.
+Run `chkit generate --dryrun` to review SQL and risk levels before writing files.
 
-For implicit databases, plans that create objects include a `create_database` operation (`CREATE DATABASE IF NOT EXISTS`, risk `safe`), so a single new table reports `operationCount: 2` — the `create_database` plus the `create_table`. The `CREATE DATABASE` is idempotent and a no-op if the database already exists.
+With an implicit database, creating an object can add a `create_database` operation (`CREATE DATABASE IF NOT EXISTS`, risk `safe`) to the plan.
 
 ### Empty mode
 
@@ -229,7 +183,7 @@ With `--empty`, the command skips the schema diff entirely and writes a blank, t
 
 The stub carries the standard migration header (with `operation-count: 0`) plus a placeholder comment. The snapshot is left untouched, so an empty migration never absorbs pending schema drift. The `--name` and `--migration-id` flags apply; without `--name`, the file defaults to `manual`. Schema-diff flags (`--table`, `--rename-table`, `--rename-column`, `--rename-dictionary`, `--dryrun`) are not used in empty mode.
 
-`chkit migrate` picks the file up like any other migration and applies it in filename order. Until the stub contains at least one SQL statement, `chkit migrate --apply` refuses to run and lists it (see [empty migrations](/cli/migrate/#empty-migrations)), so an unfinished stub is never recorded as applied. Editing a migration after it has run triggers a checksum mismatch.
+[Add SQL before applying](/cli/migrate/#empty-migrations). Editing an applied migration triggers a checksum mismatch.
 
 ### Codegen integration
 
@@ -237,11 +191,13 @@ If the codegen plugin is configured with `runOnGenerate: true` (the default), `c
 
 ### Validation errors
 
-Schema validation issues (such as invalid definitions) produce a `validation_failed` error with structured issue codes and messages. The process exits with code 1 and writes no migration or snapshot. For example, a function call written as the plain string `DEFAULT` of a column that cannot hold a string (`default: 'now64(3)'` on a `DateTime64` column) fails with `column_default_looks_like_expression` instead of producing a migration that ClickHouse rejects. See [Validation rules](/schema/dsl-reference/#validation-rules) for every code.
+On `validation_failed`, check the [issue codes](/schema/dsl-reference/#validation-rules) and messages in `issues`. The command exits 1 without writing a migration or snapshot.
 
 ### Migration data-copy warnings
 
-`generate` warns about standalone `INSERT` and data-reading/exporting `SELECT` statements in saved migration files and newly planned SQL in schema-diff modes (including dry runs), excluding ordinary DDL definitions, `assert_backfill` SELECTs, `SELECT throwIf(...)` guards and SELECT barriers; this warning never changes the exit status. Text prints `Warning: copy.sql, statement 1: Data copies should usually run as resumable backfill jobs; small copies in migrations are acceptable.`; JSON includes the same message without the `Warning: ` prefix in its `warnings` string array, for example `{"warnings": ["copy.sql, statement 1: Data copies …"]}`.
+`generate` checks saved migrations and planned SQL, including dry runs. Standalone `INSERT` and data-reading or exporting `SELECT` statements trigger a warning. Guards, barriers and backfill assertions are excluded. Use [resumable backfills](/plugins/backfill/) for large copies.
+
+Warnings leave the exit status unchanged. Text output prefixes each message with `Warning:`. JSON includes the messages in `warnings`, for example `{"warnings": ["copy.sql, statement 1: Data copies …"]}`.
 
 ## Examples
 
@@ -404,7 +360,7 @@ A plan or apply with `--cutover` adds a `cutovers` array:
 
 ## Related commands
 
-- [The migration workflow](/guides/migration-workflow/) — why generate is offline, and what to commit alongside the SQL
+- [The migration workflow](/guides/migration-workflow/) — what to commit alongside the SQL
 - [`chkit init`](/cli/init/) — scaffold a project before your first generate
 - [`chkit migrate`](/cli/migrate/) — apply generated migrations to ClickHouse
 - [`chkit codegen`](/cli/codegen/) — manually trigger type generation

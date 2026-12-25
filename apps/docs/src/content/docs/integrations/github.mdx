@@ -19,7 +19,7 @@ bunx chkit migrate --apply
 bunx chkit sync run --tag provider:github
 ```
 
-Set `GITHUB_TOKEN` before the ingestion run, or pass `token` in the configuration. For private repositories, the supported setup grants repository access with **Issues: read**, **Pull requests: read**, and **Contents: read**, including GraphQL commit reads. A field-level permission minimum has not been verified. Edit `githubConfig.repositories`, source identity, and reader settings in `src/integrations/github/config.ts`. Raw tables are declared in their `sources/` modules before schema discovery and migration. Native JSON requires ClickHouse 25.3 or later. Each stream checks its configuration and token when it runs, before any request; schema commands never depend on them, and schema imports do not call GitHub.
+Set `GITHUB_TOKEN` before ingestion or pass `token` in the configuration. For private repositories, grant **Issues: read**, **Pull requests: read** and **Contents: read**, including GraphQL commit reads. A field-level minimum has not been verified. Edit `githubConfig.repositories`, source identity and reader settings in `src/integrations/github/config.ts`. Native JSON requires ClickHouse 25.3 or later.
 
 <RegistryReference name="github" section="resources" />
 
@@ -27,20 +27,20 @@ Set `GITHUB_TOKEN` before the ingestion run, or pass `token` in the configuratio
 
 Each configured repository contributes independent streams for issues, issue comments, pull requests, PR conversation comments, PR review comments, PR reviews, PR commits, and stargazers. Issues exclude pull requests. The streams share one installation pipeline and retain their own journal progress; stream order creates no dependency.
 
-Child-resource streams discover their own parents through the API. Selecting PR comments or commits works even when the pull-requests stream has never run. Individual PRs and issues remain records within those resource streams.
+Child streams discover their own parents and can run on a separate schedule.
 
 ```sh
 bunx chkit sync run --tag provider:github --tag repository:obsessiondb/chkit --tag resource:pull_requests
 bunx chkit sync run --tag provider:github --tag repository:obsessiondb/chkit --tag resource:pull_request_commits
 ```
 
-Repeated tags use AND matching. The default pipeline runs streams sequentially with `maxStreams: 1`; filtered runs give each resource its own schedule and execution budget. `createGitHubPipeline(config)` snapshots the configuration, including `token`. Changing `sourceId` creates new stream identities; runtime reader settings do not redefine the exported raw tables.
+The default pipeline runs streams sequentially (`maxStreams: 1`). `createGitHubPipeline(config)` captures reader settings including `token`. Changing `sourceId` starts new checkpoint histories.
 
 ## Raw data and joins
 
-Raw payloads use `{ repository, data }`. Issue comments add `issue_number`; PR child rows add `pull_number`. Provider response fields stay under `data`. PR commits retain only `data.sha` and `data.message`, with repository/PR join keys. Their reader paginates the [GraphQL commit connection](https://docs.github.com/en/graphql/reference/pulls#pullrequest), rejects repeated SHAs, and checks stable totals and distinct terminal counts before completing the stream. Changed files and patches are not fetched.
+Raw payloads use `{ repository, data }`. Issue comments add `issue_number` and PR child rows add `pull_number`. [PR commits](https://docs.github.com/en/graphql/reference/pulls#object-pullrequestcommit) include only `data.sha` and `data.message` besides the join keys. Changed files and patches are excluded.
 
-Join resources in ClickHouse through repository and issue/PR number. PR metadata lives in its own destination, and comments, reviews, and commits are separate rows. Conversation comments and diff-review comments remain distinct collections. Existing issue/stargazer provider-ID formats are preserved.
+Join on repository and issue or PR number. Conversation comments and diff-review comments use separate tables.
 
 See [destinations](/api-sync/destinations/).
 
@@ -48,7 +48,7 @@ See [destinations](/api-sync/destinations/).
 
 Issues and comments use independent updated-time windows with five minutes of overlap and a fixed local upper cutoff. Child comments on old issues and PRs remain eligible because parent discovery does not filter by parent update times. Review comments use the repository-wide update feed and retain their PR number. The checkpoint advances only after the selected stream's complete window and destination writes succeed; failed windows replay from their lower bound. See [issue filtering](https://docs.github.com/en/rest/issues/issues#list-repository-issues), [issue comments](https://docs.github.com/en/rest/issues/comments#list-issue-comments), and [review comments](https://docs.github.com/en/rest/pulls/comments#list-review-comments-in-a-repository).
 
-Pull requests, reviews, commits, and stargazers use `fullSync()`. Each invocation reads its selected collection from the beginning, and the library journals successful completion, including empty results. `Sync.forEachPage` checks REST Link continuations and GraphQL cursors for cycles. `Sync.requestEffect` handles request retries. Page offsets stay local to each read.
+Pull requests, reviews, commits and stargazers use full reads. An interrupted read restarts at the beginning.
 
 Deleted records, removed stars, and commits removed from PRs remain stored. Live pagination does not guarantee a source snapshot. Historical replay refreshes current observations outside the timestamp overlap:
 
@@ -57,13 +57,11 @@ bunx chkit sync run --tag provider:github --tag resource:issue_comments --backfi
 bunx chkit sync status --tag provider:github --json
 ```
 
-Use a new backfill ID for each reconciliation. Full-sync resources ignore date bounds. A failed stream does not advance another stream's progress. Schedule finite ingestion runs externally; [overlapping processes](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery) retain independent journal histories. Scheduler concurrency limits control provider requests and resource use.
+Use a new backfill ID for each reconciliation. Full-sync resources ignore date bounds. Limit concurrent [scheduled runs](/api-sync/operations/) to manage request volume.
 
 ## Existing datasets
 
-Version `0.2.0` adds six raw destinations and changes payloads to `{ repository, data }`. Existing issue and stargazer row IDs stay unchanged. Retained flat payloads may coexist with new envelopes until they are reread or migrated.
-
-Existing combined-reader datasets may include PR rows in `github_issues_raw` and child arrays inside parent payloads. Those rows remain after the new streams run. Archive the legacy dataset or deliberately migrate classifications and child records into the separate destinations. Normal ingestion does not remove legacy PR rows from the issues table; application queries must account for retained shapes during migration.
+When upgrading to `0.2.0`, check for flat payloads, PRs in `github_issues_raw` and child arrays in parent rows. Archive or migrate these records to the [separate destinations](#raw-data-and-joins). Account for both payload shapes until migration is complete. Issue and stargazer row IDs stay unchanged.
 
 ## Test the readers
 
@@ -71,7 +69,7 @@ Existing combined-reader datasets may include PR rows in `github_issues_raw` and
 bun test src/integrations/github/tests/basic.test.ts
 ```
 
-Fixtures cover isolated resource selection, join keys, narrow commit data, recent comments on old parents, pagination, failures, and journal completion without GitHub credentials.
+Run the fixtures without GitHub credentials.
 
 ## Changelog
 
