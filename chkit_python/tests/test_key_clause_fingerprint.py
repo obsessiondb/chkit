@@ -74,6 +74,10 @@ def test_whitespace_comments_and_identifier_quoting_carry_no_meaning() -> None:
     assert key_clause_fingerprint("id,toStartOfHour( ts ),`a, b`") == fingerprint
     assert key_clause_fingerprint('"id" ,\ttoStartOfHour(ts) /* c */, "a, b"') == fingerprint
     assert key_clause_fingerprint("id,\u00a0toStartOfHour(ts), `a, b`") == fingerprint
+    assert key_clause_fingerprint("id, toStartOfHour\u1680(ts), `a, b`") == fingerprint
+    assert key_clause_fingerprint("id, toStartOfHour(ts), “a, b”") == fingerprint
+    assert key_clause_fingerprint("“a\\x41'`”") == key_clause_fingerprint("`a\\\\x41'\\``")
+    assert key_clause_fingerprint("\u2018a  b\u2019") != key_clause_fingerprint("\u2018a b\u2019")
 
 
 def test_a_string_literal_keeps_its_exact_text() -> None:

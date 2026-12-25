@@ -4,11 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
-from chkit.clickhouse.client import QueryResult, QueryStatus, query_log_outcome
-from chkit_plugin_obsessiondb.credentials import Credentials
-from chkit_plugin_obsessiondb.remote_executor import RemoteClickHouseClient
+from chkit.clickhouse.client import QueryStatus, query_log_outcome
 
 
 def _row(type_: str, **overrides: Any) -> dict[str, Any]:
@@ -67,60 +63,3 @@ def test_a_duplicate_delivery_is_no_failure_of_the_query() -> None:
 
 def test_no_entry_is_unknown() -> None:
     assert query_log_outcome([]) == QueryStatus(status="unknown")
-
-
-def test_the_remote_executor_reads_every_entry_with_before_start(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The ObsessionDB remote executor reads every entry of the id when
-    ExceptionBeforeStart counts, and a duplicate delivery's rejection never
-    hides the attempt's QueryFinish."""
-    remote = RemoteClickHouseClient(
-        credentials=Credentials(access_token="t", base_url="http://127.0.0.1:9"),
-        service_slug="svc",
-    )
-    reads: list[str] = []
-
-    def query(
-        _self: RemoteClickHouseClient, statement: str, settings: dict[str, Any] | None = None
-    ) -> QueryResult:
-        _ = settings
-        reads.append(statement)
-        if "system.one" in statement:
-            return QueryResult(column_names=["replicas"], rows=[{"replicas": "1"}])
-        if "system.query_log" in statement:
-            rows = [_DUPLICATE, _row("QueryFinish", written_rows="25")]
-            return QueryResult(column_names=list(rows[0]), rows=rows)
-        return QueryResult(column_names=[], rows=[])
-
-    monkeypatch.setattr(RemoteClickHouseClient, "query", query)
-    status = remote.query_status("qid-1", include_before_start=True)
-    assert status.status == "finished"
-    assert status.written_rows == 25
-    log_read = next(statement for statement in reads if "system.query_log" in statement)
-    assert "LIMIT 1" not in log_read
-
-
-def test_the_remote_executor_finds_two_terminal_entries_unknown(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    remote = RemoteClickHouseClient(
-        credentials=Credentials(access_token="t", base_url="http://127.0.0.1:9"),
-        service_slug="svc",
-    )
-
-    def query(
-        _self: RemoteClickHouseClient, statement: str, settings: dict[str, Any] | None = None
-    ) -> QueryResult:
-        _ = settings
-        if "system.one" in statement:
-            return QueryResult(column_names=["replicas"], rows=[{"replicas": "1"}])
-        if "system.query_log" in statement:
-            rows = [_row("QueryFinish"), _row("ExceptionWhileProcessing", exception="Code: 241")]
-            return QueryResult(column_names=list(rows[0]), rows=rows)
-        return QueryResult(column_names=[], rows=[])
-
-    monkeypatch.setattr(RemoteClickHouseClient, "query", query)
-    assert remote.query_status("qid-1", include_before_start=True) == QueryStatus(
-        status="unknown"
-    )

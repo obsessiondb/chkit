@@ -505,8 +505,8 @@ class _DeniedColumnsClient:
             )
         if "system.columns" in sql:
             raise Exception(
-                "u: Not enough privileges. To execute this query, it's necessary to have "
-                "the grant SHOW COLUMNS ON system.columns. "
+                "Code: 497. DB::Exception: u: Not enough privileges. To execute this query, "
+                "it's necessary to have the grant SHOW COLUMNS ON system.columns. (ACCESS_DENIED)"
             )
         if "system.tables" in sql:
             return _Result([{"replicas": 2}])

@@ -36,7 +36,6 @@ import typer
 from typer.exceptions import TyperException
 
 from chkit.cli.command_target import (
-    ServiceOption,
     assert_index_granularity_matches_server,
     exit_no_target,
     open_client,
@@ -123,6 +122,7 @@ from chkit.cli.commands.migrate_scope import filter_pending_by_scope
 from chkit.cli.commands.migrate_settings import (
     assert_insert_settings_changeable,
     insert_settings_override_warning,
+    merge_migration_settings,
     parse_setting_flags,
 )
 from chkit.cli.config_loader import load_config
@@ -141,8 +141,7 @@ from chkit.cli.migration_store import (
 from chkit.cli.plugin_runtime import PluginRuntime, load_plugin_runtime
 from chkit.cli.safety_markers import (
     DestructiveOperationMarker,
-    collect_destructive_operation_markers,
-    collect_unmarked_destructive_statements,
+    collect_destructive_operations,
     extract_executable_statements,
     extract_statement_operations,
 )
@@ -154,6 +153,7 @@ from chkit.cli.table_scope import (
     table_keys_from_definitions,
 )
 from chkit.clickhouse.client import ClickHouseClient, clickhouse_error_message
+from chkit.clickhouse.insert_settings import insert_settings_from_url
 from chkit.clickhouse.replicas import ReplicaFanout
 from chkit.core.model import ChxConfigEnv, ChxResolvedConfig, configured_index_granularity
 from chkit.core.sql_fingerprint import statement_fingerprint
@@ -167,7 +167,7 @@ class _MigrateContext:
     json_mode: bool
     execute_requested: bool
     allow_destructive: bool
-    # --setting values, sent with every migration statement.
+    # Effective settings sent with every migration statement.
     settings: dict[str, str] | None
     mode: str
     migrations_dir: Path
@@ -341,7 +341,6 @@ def run(  # noqa: PLR0917
     # rebuild run the on_schema_loaded hooks that act on them (as in TS).
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
-    service: ServiceOption = None,
 ) -> None:
     # As in TS, every hook gets the flags that were passed, keyed by long name.
     hook_flags = passed_flags(
@@ -361,7 +360,6 @@ def run(  # noqa: PLR0917
             "--json": output_json,
             "--force-shared-engines": force_shared_engines,
             "--no-shared-engines": no_shared_engines,
-            "--service": service,
         }
     )
     try:
@@ -378,7 +376,6 @@ def run(  # noqa: PLR0917
             cancel_lock_queries=cancel_lock_queries,
             setting=setting,
             output_json=output_json,
-            service=service,
             hook_flags=hook_flags,
         )
     except (typer.Exit, typer.Abort, TyperException):
@@ -408,7 +405,6 @@ def _run(
     cancel_lock_queries: bool,
     setting: list[str] | None,
     output_json: bool,
-    service: str | None,
     hook_flags: dict[str, Any],
 ) -> None:
     # Usage errors surface before any connection is made.
@@ -431,10 +427,7 @@ def _run(
             "--cancel-lock-queries requires explicit --apply, --break-lock <claim>, "
             "an enabled migrate lock and query tracking, and no --abandon.",
         )
-    settings = parse_setting_flags(setting)
-    override_warning = insert_settings_override_warning(settings)
-    if override_warning:
-        typer.echo(override_warning, err=True)
+    flag_settings = parse_setting_flags(setting)
     config = load_config(config_path, ChxConfigEnv(command="migrate"))
     plugin_runtime = load_plugin_runtime(
         [p for p in config.plugins if isinstance(p, ChxPlugin)]
@@ -445,9 +438,17 @@ def _run(
         command="migrate",
         config_path=str(config_path or "clickhouse.config.py"),
         json_mode=output_json,
-        service=service,
         flags=hook_flags,
     )
+    url_settings = (
+        insert_settings_from_url(config.clickhouse.url)
+        if executor is None and config.clickhouse is not None else None
+    )
+    settings = merge_migration_settings(flag_settings, url_settings)
+    override_warning = insert_settings_override_warning(flag_settings, url_settings)
+    if override_warning:
+        typer.echo(override_warning, err=True)
+
     if executor is None and config.clickhouse is None:
         msg = "clickhouse config is required for migrate (journal is stored in ClickHouse)"
         exit_no_target("migrate", msg, json_mode=output_json)
@@ -519,7 +520,9 @@ def _run(
         )
         # Reading the journal can upgrade its schema, a write (#790).
         if execute_requested:
-            assert_insert_settings_changeable(cast(ClickHouseClient, raw_client), settings)
+            assert_insert_settings_changeable(
+                cast(ClickHouseClient, raw_client), flag_settings, url_settings
+            )
         journal = journal_store.read_journal(project_files=files)
         applied_names = {entry.name for entry in journal.applied}
         ctx = _MigrateContext(
@@ -542,7 +545,8 @@ def _run(
             retry_target=targets.retry_target,
             with_lock=_MigrateLockRunner(
                 raw_client=raw_client,
-                settings=settings,
+                flag_settings=flag_settings,
+                url_settings=url_settings,
                 journal_store=journal_store,
                 initial_identity=initial_identity,
                 migrations_dir=migrations_dir,
@@ -1081,7 +1085,8 @@ class _MigrateLockRunner(WithLock):
         self,
         *,
         raw_client: Any,
-        settings: dict[str, str] | None = None,
+        flag_settings: dict[str, str] | None = None,
+        url_settings: dict[str, str] | None = None,
         journal_store: JournalStore,
         holder: _LockHolder,
         break_lock: str | None,
@@ -1093,7 +1098,8 @@ class _MigrateLockRunner(WithLock):
         initial_identity: QueryIdentity | None = None,
     ) -> None:
         self._raw_client = raw_client
-        self._settings = settings
+        self._flag_settings = flag_settings
+        self._url_settings = url_settings
         self._initial_identity = initial_identity
         self._journal_store = journal_store
         self._holder = holder
@@ -1143,7 +1149,9 @@ class _MigrateLockRunner(WithLock):
         abandon: str | None, lock_state: InterruptLock,
     ) -> _T:
         # Every run that writes passes here first, interactive or not (#790).
-        assert_insert_settings_changeable(self._raw_client, self._settings)
+        assert_insert_settings_changeable(
+            self._raw_client, self._flag_settings, self._url_settings
+        )
         if migrate_lock_disabled():
             typer.echo(
                 "⚠ CHKIT_MIGRATE_LOCK is off: this run takes no migrate lock, so a "
@@ -1385,12 +1393,11 @@ def _apply_plan(ctx: _MigrateContext, plan: _PendingPlan) -> None:
 def _collect_destructive_markers_for_pending(
     migrations_dir: Path, pending: list[str]
 ) -> list[DestructiveOperationMarker]:
-    """Combine planner markers + synthesized markers across every pending migration."""
+    """List destructive operations in statement order across pending migrations."""
     out: list[DestructiveOperationMarker] = []
     for filename in pending:
         sql = (migrations_dir / filename).read_text(encoding="utf-8")
-        out.extend(collect_destructive_operation_markers(filename, sql))
-        out.extend(collect_unmarked_destructive_statements(filename, sql))
+        out.extend(collect_destructive_operations(filename, sql))
     return out
 
 

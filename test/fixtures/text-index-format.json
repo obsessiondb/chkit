@@ -38,5 +38,8 @@
   { "sql": "NOT[1]", "expected": "NOT [1]" },
   { "sql": "x = [1, 2]", "expected": "x = [1, 2]" },
   { "sql": "has(arr, s) AND[1]", "expected": "has(arr, s) AND [1]" },
-  { "sql": "CASE WHEN a THEN[1] ELSE[2] END", "expected": "CASE WHEN a THEN [1] ELSE [2] END" }
+  { "sql": "CASE WHEN a THEN[1] ELSE[2] END", "expected": "CASE WHEN a THEN [1] ELSE [2] END" },
+  { "sql": "now\u200b()", "expected": "now()" },
+  { "sql": "splitByString([‘a  b’])", "expected": "splitByString(['a  b'])" },
+  { "sql": "concat(“a  b\\`”, ‘it's\\’)", "expected": "concat(`a  b\\\\\\``, 'it\\'s\\\\')" }
 ]

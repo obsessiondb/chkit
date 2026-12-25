@@ -68,10 +68,11 @@ from chkit.core.sql_lexer import (
     js_regex,
     js_trim,
 )
-from chkit.core.sql_normalizer import sql_expression_fingerprint
+from chkit.core.sql_normalizer import sql_expression_fingerprint, view_query_fingerprint
 from chkit.core.table_settings import readonly_settings_fingerprint
 from chkit.core.text_index import text_index_fingerprint
-from chkit.core.validate import assert_valid_definitions
+from chkit.core.validate import assert_snapshot_setting_keys, assert_valid_definitions
+from chkit.core.view_security import effective_view_security
 
 
 def _map_by_key(definitions: list[SchemaDefinition]) -> dict[str, SchemaDefinition]:
@@ -349,7 +350,7 @@ def _diff_materialized_view(
     span the swap (object changes, column statements and table renames).
     """
     has_new_refresh = new.refresh is not None
-    query_changed = new.as_ != old.as_
+    query_changed = view_query_fingerprint(new.as_) != view_query_fingerprint(old.as_)
 
     if recreate:
         return [
@@ -412,10 +413,14 @@ def _diff_materialized_views(
     operations: Sequence[MigrationOperation],
     create_graph: DependencyGraph,
     drop_graph: DependencyGraph,
-    changed_tables: set[str],
+    changed_objects: set[str],
 ) -> list[MigrationOperation]:
     """Plan materialized views after the operations on their dependencies are known."""
-    query_changes = {definition_key(new) for old, new in changed_views if old.as_ != new.as_}
+    query_changes = {
+        definition_key(new)
+        for old, new in changed_views
+        if view_query_fingerprint(old.as_) != view_query_fingerprint(new.as_)
+    }
     unavailable = query_changes | {op.key for op in operations if op.type.startswith("create_")}
     dropped = {op.key for op in operations if op.type.startswith("drop_")}
     for old, new in changed_views:
@@ -425,6 +430,7 @@ def _diff_materialized_views(
         if (
             new.to.database != old.to.database
             or new.to.name != old.to.name
+            or effective_view_security(old) != effective_view_security(new)
             or (old.refresh is None) != (new.refresh is None)
             or old_append != new_append
             or (new.refresh is not None and key in query_changes)
@@ -433,9 +439,9 @@ def _diff_materialized_views(
             dropped.add(key)
         elif not _refresh_equal(old.refresh, new.refresh):
             unavailable.add(key)
-    # The objects whose old definitions read a changed table, through unchanged views too.
-    changed_table_readers = {
-        reader for table in changed_tables for reader in _reachable(drop_graph, table)
+    # The objects whose old definitions read a changed object, through unchanged views too.
+    changed_object_readers = {
+        reader for changed in changed_objects for reader in _reachable(drop_graph, changed)
     }
     for old, new in changed_views:
         key = definition_key(new)
@@ -445,8 +451,8 @@ def _diff_materialized_views(
         reads = _reachable(create_graph, key)
         if (
             any(dependency in unavailable for dependency in reads)
-            or any(table in reads for table in changed_tables)
-            or key in changed_table_readers
+            or any(changed in reads for changed in changed_objects)
+            or key in changed_object_readers
             or has_unqualified_reference(old.as_)
             or has_unqualified_reference(new.as_)
         ):
@@ -974,23 +980,24 @@ def plan_diff(  # noqa: PLR0915
     new_definitions: Sequence[SchemaDefinition],
     *,
     index_granularity: int | None = None,
-    column_renames: Sequence[ColumnRenameSuggestion] = (),
-    previous_table_aliases: Mapping[str, str] | None = None,
+    renamed: Mapping[str, str] | None = None,
 ) -> MigrationPlan:
-    """Plan a diff, accounting for confirmed column renames generate will apply."""
+    """Plan a diff.
+
+    ``renamed`` maps names from before each table or dictionary rename to the
+    renamed definition's key.
+    """
+    for definition in old_definitions:
+        assert_snapshot_setting_keys(definition)
     old_canonical = canonicalize_definitions(old_definitions, index_granularity=index_granularity)
     new_canonical = canonicalize_definitions(new_definitions, index_granularity=index_granularity)
     assert_valid_definitions(new_canonical)
     old_map = _map_by_key(old_canonical)
     new_map = _map_by_key(new_canonical)
     create_graph = build_dependency_graph(new_canonical)
-    drop_graph = invert_dependency_graph(
-        build_dependency_graph(old_canonical, previous_table_aliases)
-    )
-    changed_tables = {
-        *(previous_table_aliases or {}).values(),
-        *(f"table:{rename.database}.{rename.table}" for rename in column_renames),
-    }
+    drop_graph = invert_dependency_graph(build_dependency_graph(old_canonical, renamed))
+    # Tables with column statements, and renamed objects.
+    changed_objects = set((renamed or {}).values())
     operations: list[MigrationOperation] = []
     rename_suggestions: list[ColumnRenameSuggestion] = []
     databases_to_create: set[str] = set()
@@ -1010,13 +1017,16 @@ def plan_diff(  # noqa: PLR0915
         if isinstance(new_def, TableDefinition) and isinstance(matched, TableDefinition):
             ops, renames = _diff_tables(matched, new_def)
             if any(is_column_statement(op) and op.type != "alter_table_modify_ttl" for op in ops):
-                changed_tables.add(key)
+                changed_objects.add(key)
             operations.extend(ops)
             rename_suggestions.extend(renames)
             continue
 
         if isinstance(new_def, ViewDefinition) and isinstance(matched, ViewDefinition):
-            if new_def.as_ != matched.as_:
+            if (
+                view_query_fingerprint(new_def.as_) != view_query_fingerprint(matched.as_)
+                or effective_view_security(new_def) != effective_view_security(matched)
+            ):
                 _push_drop(operations, matched, "caution")
                 _push_create(operations, new_def, "caution")
             else:
@@ -1049,7 +1059,7 @@ def plan_diff(  # noqa: PLR0915
     if changed_views:
         operations.extend(
             _diff_materialized_views(
-                changed_views, operations, create_graph, drop_graph, changed_tables
+                changed_views, operations, create_graph, drop_graph, changed_objects
             )
         )
 

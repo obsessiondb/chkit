@@ -1,4 +1,6 @@
+import { isUtf8 } from 'node:buffer'
 import {
+  type IntrospectedTable,
   parseAttributeListTextFromCreateDictionaryQuery,
   parseDictionaryPrimaryKeyFromCreateDictionaryQuery,
   parseDictionaryRangeFromCreateDictionaryQuery,
@@ -15,18 +17,24 @@ import {
   columnTypeFingerprint,
   compareCodePoints,
   DEFAULT_INDEX_GRANULARITY,
+  effectiveViewSecurity,
+  type ViewSecurity,
   literalDefaultFingerprint,
   constraintExpression,
   constraintKind,
+  hasShorthandCast,
   identifierName,
+  quoteIdentifier,
   normalizeEngine as coreNormalizeEngine,
   isKafkaEngine,
   parseKafkaSettings,
   kafkaSettingFingerprint,
   isIndexProjection,
   isSyntheticEphemeralDefault,
+  nestedFields,
   normalizeProjectionIndex,
   normalizeSQLFragment,
+  normalizeStoredSQL as coreNormalizeStoredSQL,
   renderDefault,
   renderDictionarySQL,
   renderKeyClauseColumns,
@@ -35,6 +43,9 @@ import {
   findMatchingParen,
   isTrivia,
   keyClauseFingerprint,
+  samePartitionBy,
+  samplingFingerprint,
+  stringLiteralBytes,
   stringLiteralValue,
   type ColumnDefinition,
   type DictionaryDefinition,
@@ -52,6 +63,7 @@ import {
   vectorIndexGranularity,
   type ViewDefinition,
   withDefaultIndexGranularity,
+  withPlainQuotes,
 } from '@chkit/core'
 import { debug } from '../../runtime/debug.js'
 import { diffByName, diffNamedShapeMaps, diffSettings } from './diff.js'
@@ -74,6 +86,13 @@ function canonicalizeExpression(base: string, canonicalizer?: SqlCanonicalizer):
   return canonicalizer?.expression(base) ?? base
 }
 
+// Use the same spelling for collection and lookup as the DDL. ClickHouse 24.3
+// cannot format the curly quotes retained in the snapshot.
+function normalizeStoredSQL(sql: string, options?: { escapeQuotedWhitespace: true }): string {
+  const rendered = withPlainQuotes(sql)
+  return options ? coreNormalizeStoredSQL(rendered, options) : coreNormalizeStoredSQL(rendered)
+}
+
 type TableDriftReasonCode =
   | 'missing_column'
   | 'extra_column'
@@ -84,17 +103,21 @@ type TableDriftReasonCode =
   | 'engine_mismatch'
   | 'primary_key_mismatch'
   | 'order_by_mismatch'
+  | 'sample_by_mismatch'
   | 'partition_by_mismatch'
   | 'unique_key_mismatch'
   | 'projection_mismatch'
   | 'constraint_mismatch'
 
 type ObjectDriftReasonCode =
+  | 'database_engine_mismatch'
   | 'missing_object'
   | 'extra_object'
   | 'kind_mismatch'
   | 'query_mismatch'
   | 'target_mismatch'
+  | 'sql_security_mismatch'
+  | 'definer_mismatch'
   | 'comment_mismatch'
   | 'source_mismatch'
   | 'structure_mismatch'
@@ -123,7 +146,7 @@ export interface ObjectDriftDetail {
 /** What ClickHouse stores in place of a secret in a view's query or a dictionary's source. */
 const HIDDEN_SECRET = "'[HIDDEN]'"
 
-interface ActualViewShape {
+interface ActualViewShape extends ViewSecurity {
   query: string
   to?: { database: string; name: string }
 }
@@ -134,6 +157,7 @@ interface ActualDictionaryShape {
 }
 
 interface ActualTableShape {
+  ambiguousKeys?: IntrospectedTable['ambiguousKeys']
   columns: ColumnDefinition[]
   settings: Record<string, string>
   indexes: SkipIndexDefinition[]
@@ -142,6 +166,7 @@ interface ActualTableShape {
   primaryKey?: string
   orderBy?: string
   uniqueKey?: string
+  sampleBy?: string
   partitionBy?: string
   projections: ProjectionDefinition[]
   constraints?: TableConstraintDefinition[]
@@ -160,6 +185,7 @@ export interface TableDriftDetail {
   primaryKeyMismatch: boolean
   orderByMismatch: boolean
   uniqueKeyMismatch: boolean
+  sampleByMismatch: boolean
   partitionByMismatch: boolean
   projectionDiffs: string[]
   constraintDiffs: string[]
@@ -312,6 +338,27 @@ function liveColumns(actual: ActualTableShape): ColumnDefinition[] {
   }))
 }
 
+/**
+ * The declared columns as the live table stores them (#867). With
+ * flatten_nested = 1 ClickHouse replaces `n Nested(x T)` by `n.x Array(T)`,
+ * which keeps the column's comment, codec and default, unless another column
+ * already has that name. A Nested column the live table stores whole
+ * (flatten_nested = 0), or of which it has no leaf, stays as declared.
+ */
+function storedColumns(expected: ColumnDefinition[], live: ColumnDefinition[]): ColumnDefinition[] {
+  const liveTypes = new Map(live.map((column) => [column.name, column.type]))
+  const stored = new Map(expected.map((column) => [column.name, column]))
+  for (const column of expected) {
+    const leaves = nestedFields(column)?.map((field) => ({ ...column, name: `${column.name}.${field.name}`, type: `Array(${field.type})` }))
+    if (!leaves?.some((leaf) => liveTypes.has(leaf.name)) || liveTypes.get(column.name)?.startsWith('Nested(')) continue
+    stored.delete(column.name)
+    for (const leaf of leaves) {
+      if (!stored.has(leaf.name)) stored.set(leaf.name, leaf)
+    }
+  }
+  return [...stored.values()]
+}
+
 // ClickHouse stores a bare EPHEMERAL column as defaultValueOfTypeName('<type>'),
 // which introspection reads back as no expression; an explicit one matches it.
 function columnDefaultSql(column: ColumnDefinition): string | undefined {
@@ -350,7 +397,7 @@ function renderIndexTypeFingerprint(index: SkipIndexDefinition): string {
     case 'vector_similarity':
       return renderVectorIndexType(index)
     case 'raw':
-      return normalizeSQLFragment(index.rawType)
+      return normalizeStoredSQL(index.rawType)
     case 'minmax':
       return 'minmax'
     case 'set':
@@ -372,7 +419,7 @@ function renderIndexTypeFingerprint(index: SkipIndexDefinition): string {
 // the shared lexer so `(a) + (b)` and the parentheses inside a string, quoted
 // name or heredoc (`$$)$$`) stay intact.
 function indexExpressionBase(index: SkipIndexDefinition): string {
-  let expression = normalizeSQLFragment(index.expression)
+  let expression = normalizeStoredSQL(index.expression)
   for (;;) {
     const tokens = tokenizeSQL(expression).filter((token) => !isTrivia(token))
     const first = tokens[0]
@@ -417,7 +464,7 @@ function normalizeIndexShape(index: SkipIndexDefinition, canonicalizer?: SqlCano
 // `(s IN ('a', 'b')) AND (((id + 1) * 2) > 0)`, so both sides go through the
 // canonicalizer.
 function normalizeConstraintShape(constraint: TableConstraintDefinition, canonicalizer?: SqlCanonicalizer): string {
-  const expression = canonicalizeExpression(normalizeSQLFragment(constraintExpression(constraint)), canonicalizer)
+  const expression = canonicalizeExpression(normalizeStoredSQL(constraintExpression(constraint)), canonicalizer)
   return `${constraintKind(constraint)} ${expression}`
 }
 
@@ -426,12 +473,13 @@ function normalizeProjectionShape(
   canonicalizer?: SqlCanonicalizer
 ): string {
   if (isIndexProjection(projection)) {
+    const expression = canonicalizeExpression(withPlainQuotes(normalizeProjectionIndex(projection.index)), canonicalizer)
     return [
-      `index=${normalizeProjectionIndex(projection.index)}`,
+      `index=${sqlExpressionFingerprint(expression)}`,
       `type=${projection.type.trim()}`,
     ].join('|')
   }
-  const base = normalizeSQLFragment(projection.query)
+  const base = normalizeStoredSQL(projection.query)
   return `query=${canonicalizer?.query(base) ?? base}`
 }
 
@@ -443,17 +491,26 @@ function normalizeProjectionShape(
 // (#558). One pair of parentheses around the whole clause is dropped. A
 // canonicalizer sees each element while its names are still quoted, since
 // unquoted, `user--id` would read as `user` followed by a comment.
-function normalizeClause(value: string | undefined, canonicalizer?: SqlCanonicalizer): string {
-  if (!value) return ''
-  const sql = normalizeSQLFragment(value)
+function normalizeClause(
+  sql: string,
+  canonicalizer?: SqlCanonicalizer,
+  fingerprint = keyFingerprint
+): string {
+  if (!sql) return ''
   const canonical = canonicalizer
     ? clauseElements(sql)
         .map((element) => canonicalizeExpression(element, canonicalizer))
         .join(', ')
     : sql
-  const tokens = keyClauseFingerprint(canonical)
+  const tokens = fingerprint(canonical)
   // Tokens are joined by single spaces, and only a `)` token ends in ` )`.
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
+}
+
+function keyFingerprint(sql: string): string {
+  // If the formatter left a shorthand cast intact, its whitespace can be data.
+  if (hasShorthandCast(sql)) return sql
+  return keyClauseFingerprint(sql)
 }
 
 /** The elements of a key/partition clause, canonicalized one by one so a
@@ -463,8 +520,37 @@ function clauseElements(sql: string): string[] {
   return splitTopLevelComma(wrapped?.[1] ?? sql)
 }
 
-/** The key/partition clauses compared for a table, schema side vs live side. */
+// Give quoted literal names a distinct spelling before formatting. ClickHouse
+// can drop their quotes and duplicate an operand when expanding BETWEEN.
 function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
+  const clauses = rawTableClauses(expected, actual)
+  for (const key of ['primaryKey', 'orderBy', 'sampleBy', 'partitionBy'] as const) {
+    const pair = clauses[key]
+    if (actual.ambiguousKeys?.includes(key) || !pair.some(sql => sql && /[`"“]/.test(sql))) continue
+    const sides = pair.map(sql => tokenizeSQL(sql ?? ''))
+    const used = new Set(sides.flat().map(identifierName))
+    for (const column of expected.columns) used.add(column.name)
+    for (const column of actual.columns) used.add(column.name)
+    for (const [index, tokens] of sides.entries()) {
+      let previous = ''
+      pair[index] = tokens.map(token => {
+        if (isTrivia(token)) return token.text
+        const qualified = previous === '.'
+        previous = token.text
+        if (qualified || token.kind !== 'quoted_identifier') return token.text
+        const name = identifierName(token)
+        if (!name || !/^(true|false|inf|infinity|nan)$/i.test(name)) return token.text
+        let alias = `__chkit_${name}`
+        while (used.has(alias)) alias = `_${alias}`
+        return quoteIdentifier(alias)
+      }).join('')
+    }
+  }
+  return clauses
+}
+
+/** The key/partition clauses compared for a table, schema side vs live side. */
+function rawTableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // ClickHouse derives PRIMARY KEY from ORDER BY when it is omitted, then omits
   // it from SHOW CREATE — so a table with only ORDER BY reports no primary key.
   // Mirror that on both sides (as canonical.ts does for the schema), else every
@@ -472,18 +558,21 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // Render expected keys as chkit emits them so declared column names (which may
   // contain commas or backticks) are compared as single identifiers.
   const columnNames = new Set(expected.columns.map((column) => column.name))
+  const key = (value = '') => hasShorthandCast(value) ? value : normalizeStoredSQL(value, { escapeQuotedWhitespace: true })
+  const pair = (left?: string, right?: string): [string, string] => [key(left), key(right)]
   return {
-    primaryKey: [
+    primaryKey: pair(
       renderKeyClauseColumns(
         expected.primaryKey.length > 0 ? expected.primaryKey : expected.orderBy,
         columnNames
       ),
       actual.primaryKey ?? actual.orderBy,
-    ],
-    orderBy: [renderKeyClauseColumns(expected.orderBy, columnNames), actual.orderBy],
-    uniqueKey: [renderKeyClauseColumns(expected.uniqueKey ?? [], columnNames), actual.uniqueKey],
-    partitionBy: [expected.partitionBy, actual.partitionBy],
-  } satisfies Record<string, [string | undefined, string | undefined]>
+    ),
+    orderBy: pair(renderKeyClauseColumns(expected.orderBy, columnNames), actual.orderBy),
+    uniqueKey: pair(renderKeyClauseColumns(expected.uniqueKey ?? [], columnNames), actual.uniqueKey),
+    sampleBy: pair(expected.sampleBy && renderKeyClauseColumns([expected.sampleBy], columnNames), actual.sampleBy),
+    partitionBy: [normalizeStoredSQL(expected.partitionBy ?? ''), normalizeStoredSQL(actual.partitionBy ?? '')],
+  } satisfies Record<string, [string, string]>
 }
 
 // Keywords the server rewrites in engine arguments: `is null` reads back as
@@ -572,13 +661,50 @@ function enginesMatch(expected: string | undefined, actual: string | undefined):
   return shared !== undefined && normalizeEngine(shared) === normalizeEngine(actual)
 }
 
+// Only the server knows whether a comma separates TTL rules, GROUP BY keys or
+// SET assignments. Format the whole clause as a statement, including a single
+// expiry, so binary string literals take the same path as stored queries.
+function ttlQuery(ttl: string): string {
+  return `ALTER TABLE t MODIFY TTL ${normalizeStoredSQL(ttl)}`
+}
+
+function ttlFallback(ttl: string | undefined): string {
+  const sql = normalizeStoredSQL(ttl ?? '', { escapeQuotedWhitespace: true })
+  let depth = 0
+  let where: SQLToken | undefined
+  let last: SQLToken | undefined
+  for (const token of tokenizeSQL(sql)) {
+    if (isTrivia(token)) continue
+    if (token.text === '(' || token.text === '[') depth++
+    if (token.text === ')' || token.text === ']') depth--
+    if (depth !== 0) continue
+    if (token.text === ',') return sql
+    if (where) continue
+    if (/^(TO|GROUP|RECOMPRESS)$/i.test(token.text)) return sql
+    if (/^WHERE$/i.test(token.text)) where = token
+    else last = token
+  }
+  if (!last || !/^DELETE$/i.test(last.text) || !last.start) return sql
+  const expiry = sql.slice(0, last.start).trimEnd()
+  return where ? `${expiry} ${sql.slice(where.start)}` : expiry
+}
+
+function ttlMatches(expected: string | undefined, actual: string | undefined, canonicalizer?: SqlCanonicalizer): boolean {
+  if (expected === actual) return true
+  if (canonicalizer && expected && actual) {
+    const left = canonicalizer.query(ttlQuery(expected))
+    const right = canonicalizer.query(ttlQuery(actual))
+    if (left && right) return left === right
+  }
+  return ttlFallback(expected) === ttlFallback(actual)
+}
+
 /**
  * Every SQL fragment `compareTableShape` will look up in a `SqlCanonicalizer`,
  * at the exact granularity it looks them up (whole expressions for column
- * defaults and index/ttl, per-element for key/partition clauses, whole query
- * for SELECT projections).
- * The drift command collects these across all compared tables, formats them in
- * one round-trip, and hands back a map-backed canonicalizer.
+ * defaults and indexes, per-element for key/partition clauses, whole query
+ * for SELECT projections and TTLs). The drift command batches them across
+ * tables and hands back a map-backed canonicalizer.
  */
 export function collectTableSqlFragments(
   expected: TableDefinition,
@@ -598,16 +724,17 @@ export function collectTableSqlFragments(
     if (index.type !== 'text') expressions.push(renderIndexTypeFingerprint(index))
   }
   for (const constraint of [...(expected.constraints ?? []), ...(actual.constraints ?? [])]) {
-    expressions.push(normalizeSQLFragment(constraintExpression(constraint)))
+    expressions.push(normalizeStoredSQL(constraintExpression(constraint)))
   }
   for (const ttl of [expected.ttl, actual.ttl]) {
-    if (ttl) expressions.push(normalizeSQLFragment(ttl))
+    if (ttl) queries.push(ttlQuery(ttl))
   }
   for (const clause of Object.values(tableClauses(expected, actual)).flat()) {
-    if (clause) expressions.push(...clauseElements(normalizeSQLFragment(clause)))
+    if (clause) expressions.push(...clauseElements(clause))
   }
   for (const projection of [...(expected.projections ?? []), ...actual.projections]) {
-    if (!isIndexProjection(projection)) queries.push(normalizeSQLFragment(projection.query))
+    if (isIndexProjection(projection)) expressions.push(withPlainQuotes(normalizeProjectionIndex(projection.index)))
+    else queries.push(normalizeStoredSQL(projection.query))
   }
 
   return { expressions, queries }
@@ -618,10 +745,13 @@ export function compareTableShape(
   actual: ActualTableShape,
   canonicalizer?: SqlCanonicalizer,
   /** `clickhouse.indexGranularity`, for a live table that does not show index_granularity. */
-  indexGranularity: number = DEFAULT_INDEX_GRANULARITY
+  indexGranularity: number = DEFAULT_INDEX_GRANULARITY,
+  resolveType?: (type: string) => string
 ): TableDriftDetail | null {
+  // Only declarations inherit server defaults. Live types already describe the stored state.
+  const declared = storedColumns(expected.columns, actual.columns)
   const columnDiff = diffByName(
-    expected.columns,
+    resolveType ? declared.map((column) => ({ ...column, type: resolveType(column.type) })) : declared,
     liveColumns(actual),
     (column: ColumnDefinition) => column.name,
     (column: ColumnDefinition) => normalizeColumnShape(column, canonicalizer)
@@ -647,15 +777,7 @@ export function compareTableShape(
   )
   const indexDiffs = diffNamedShapeMaps(expectedIndexes, actualIndexes)
 
-  const expectedTTL = canonicalizeExpression(
-    expected.ttl ? normalizeSQLFragment(expected.ttl) : '',
-    canonicalizer
-  )
-  const actualTTL = canonicalizeExpression(
-    actual.ttl ? normalizeSQLFragment(actual.ttl) : '',
-    canonicalizer
-  )
-  const ttlMismatch = expectedTTL !== actualTTL
+  const ttlMismatch = !ttlMatches(expected.ttl, actual.ttl, canonicalizer)
 
   const engineMismatch = !enginesMatch(expected.engine, actual.engine)
   const clauses = tableClauses(expected, actual)
@@ -668,9 +790,11 @@ export function compareTableShape(
   const expectedUniqueKey = normalizeClause(clauses.uniqueKey[0], canonicalizer)
   const actualUniqueKey = normalizeClause(clauses.uniqueKey[1], canonicalizer)
   const uniqueKeyMismatch = expectedUniqueKey !== actualUniqueKey
+  const sampleByMismatch = normalizeClause(clauses.sampleBy[0], canonicalizer, samplingFingerprint) !==
+    normalizeClause(clauses.sampleBy[1], canonicalizer, samplingFingerprint)
   const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer)
   const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
-  const partitionByMismatch = expectedPartitionBy !== actualPartitionBy
+  const partitionByMismatch = expectedPartitionBy !== actualPartitionBy && !samePartitionBy(...clauses.partitionBy)
 
   const expectedProjections = new Map(
     (expected.projections ?? []).map((projection) => [
@@ -702,6 +826,7 @@ export function compareTableShape(
   if (primaryKeyMismatch) reasonCodes.push('primary_key_mismatch')
   if (orderByMismatch) reasonCodes.push('order_by_mismatch')
   if (uniqueKeyMismatch) reasonCodes.push('unique_key_mismatch')
+  if (sampleByMismatch) reasonCodes.push('sample_by_mismatch')
   if (partitionByMismatch) reasonCodes.push('partition_by_mismatch')
   if (projectionDiffs.length > 0) reasonCodes.push('projection_mismatch')
   if (constraintDiffs.length > 0) reasonCodes.push('constraint_mismatch')
@@ -721,6 +846,7 @@ export function compareTableShape(
     primaryKeyMismatch,
     orderByMismatch,
     uniqueKeyMismatch,
+    sampleByMismatch,
     partitionByMismatch,
     projectionDiffs,
     constraintDiffs,
@@ -731,10 +857,12 @@ export function compareTableShape(
 export function collectViewSqlQueries(
   expected: ViewDefinition | MaterializedViewDefinition,
   actual: ActualViewShape
-): string[] {
+): [] | [string, string] {
   // Formatting the schema's query would log its secret in `system.query_log`.
   if (actual.query.includes(HIDDEN_SECRET)) return []
-  return [normalizeSQLFragment(expected.as), normalizeSQLFragment(actual.query)]
+  // ClickHouse expands escapes such as \x20. Collapsing the stored query's
+  // whitespace would change the literal before the formatter compares it.
+  return [normalizeStoredSQL(expected.as), actual.query.trim()]
 }
 
 /**
@@ -750,13 +878,28 @@ export function compareViewShape(
   expected: ViewDefinition | MaterializedViewDefinition,
   actual: ActualViewShape,
   currentDatabase: string,
-  canonicalizer?: SqlCanonicalizer
+  canonicalizer?: SqlCanonicalizer,
+  queries = collectViewSqlQueries(expected, actual)
 ): ObjectDriftDetail[] {
   const object = `${expected.database}.${expected.name}`
   const drift: ObjectDriftDetail[] = []
-  if (canonicalizer && !actual.query.includes(HIDDEN_SECRET)) {
-    const expectedQuery = canonicalizer.query(normalizeSQLFragment(expected.as))
-    const actualQuery = canonicalizer.query(normalizeSQLFragment(actual.query))
+  const security = effectiveViewSecurity(expected)
+  if (security.sqlSecurity !== undefined) {
+    if (security.sqlSecurity !== actual.sqlSecurity) {
+      drift.push({ code: 'sql_security_mismatch', object, expected: security.sqlSecurity, actual: actual.sqlSecurity ?? '' })
+    }
+    // ClickHouse stores a concrete username for CURRENT_USER. Drift may run as
+    // a different login than the migration that created the view.
+    const definerMatches = security.definer === 'CURRENT_USER'
+      ? actual.definer !== undefined
+      : security.definer === actual.definer
+    if (!definerMatches) {
+      drift.push({ code: 'definer_mismatch', object, expected: security.definer ?? '', actual: actual.definer ?? '' })
+    }
+  }
+  if (canonicalizer && queries.length) {
+    const expectedQuery = canonicalizer.query(queries[0])
+    const actualQuery = canonicalizer.query(queries[1])
     if (expectedQuery && actualQuery) {
       const expectedShape = stripDatabaseQualifier(expectedQuery, currentDatabase)
       const actualShape = stripDatabaseQualifier(actualQuery, currentDatabase)
@@ -860,22 +1003,6 @@ const URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//
  * these words, or is `sig`. ClickHouse 26.3 stores them in clear.
  */
 const SECRET_PARAMETER_WORDS = ['secret', 'password', 'passwd', 'token', 'credential', 'signature', 'key']
-
-/** The C escapes ClickHouse reads in a quoted string, by the letter after the backslash. */
-const QUOTED_STRING_ESCAPES: Record<string, string> = {
-  a: '\x07',
-  b: '\b',
-  e: '\x1b',
-  f: '\f',
-  n: '\n',
-  r: '\r',
-  t: '\t',
-  v: '\v',
-  0: '\0',
-}
-
-/** ClickHouse drops the backslash before a control character (code 0-31). */
-const LAST_CONTROL_CHAR = 31
 
 /** The characters ClickHouse escapes when it writes a quoted string, and the letter it writes after the backslash. */
 const QUOTED_STRING_LETTERS: Record<string, string> = {
@@ -1064,38 +1191,19 @@ function renderSourcePairs(pairs: SourcePair[], sorted: boolean, nested = false)
 
 function sourceValueText(token: SQLToken): string {
   if (token.kind !== 'string' || !token.terminated) return token.text
-  const value = token.text.startsWith("'") ? readQuotedString(token.text) : stringLiteralValue(token)
-  return value === undefined ? token.text : writeQuotedString(maskUrlCredentials(value))
-}
-
-/**
- * The value of a `'...'` literal, decoded as ClickHouse reads it: `\n`, `\t`
- * and the other C escapes, `\xHH`, and a doubled quote. A backslash before a
- * character that needs no escape stays, so `'a\%'` is `a\%`.
- */
-function readQuotedString(text: string): string {
-  const body = text.slice(1, -1)
-  let out = ''
-  for (let i = 0; i < body.length; i++) {
-    const char = body[i] ?? ''
-    if (char === "'" && body[i + 1] === "'") {
-      out += "'"
-      i += 1
-    } else if (char !== '\\' || i + 1 === body.length) {
-      out += char
-    } else if (body[i + 1] === 'x' && /^[0-9a-fA-F]{2}$/.test(body.slice(i + 2, i + 4))) {
-      out += String.fromCharCode(Number.parseInt(body.slice(i + 2, i + 4), 16))
-      i += 3
-    } else {
-      const next = body[i + 1] ?? ''
-      const decoded = QUOTED_STRING_ESCAPES[next] ?? next
-      const kept = !'\\\'"`/='.includes(decoded) && decoded.charCodeAt(0) > LAST_CONTROL_CHAR
-      // `\N` reads as nothing.
-      if (next !== 'N') out += kept ? `\\${decoded}` : decoded
-      i += 1
-    }
+  const bytes = token.text.startsWith("'") && token.text.includes('\\x')
+    ? stringLiteralBytes(token.text.slice(1, -1))
+    : undefined
+  if (!bytes) {
+    const value = stringLiteralValue(token)
+    return value === undefined ? token.text : writeQuotedString(maskUrlCredentials(value))
   }
-  return out
+  // Redact before escaping. Latin-1 maps every byte to one character and
+  // preserves ASCII URL delimiters even for invalid UTF-8.
+  const masked = maskUrlCredentials(Buffer.from(bytes).toString('latin1'))
+  const buffer = Buffer.from(masked, 'latin1')
+  if (isUtf8(buffer)) return writeQuotedString(buffer.toString())
+  return writeQuotedString(masked).replace(/[\x80-\xff]/g, (byte) => `\\x${byte.charCodeAt(0).toString(16).toUpperCase()}`)
 }
 
 /** A `'...'` literal as ClickHouse writes it. */

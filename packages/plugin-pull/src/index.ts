@@ -4,12 +4,15 @@ import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import {
   assertServerIndexGranularity,
+  listDatabaseEngines,
+  listNonTableRows,
   type ClickHouseExecutor,
   createClickHouseExecutor,
   type IntrospectedTable,
 } from '@chkit/clickhouse'
 import {
   canonicalizeDefinitions,
+  database,
   type ChxInlinePluginRegistration,
   compareCodePoints,
   configuredIndexGranularity,
@@ -19,6 +22,7 @@ import {
   type DictionaryDefinition,
   type FlagMapping,
   normalizeEngine,
+  normalizeSQLFragment,
   isKafkaEngine,
   parseKafkaSettings,
   type ResolvedChxConfig,
@@ -29,6 +33,7 @@ import {
   type TableDefinition,
   withFactoryDefaults,
 } from '@chkit/core'
+import { pinAggregateVersions } from '@chkit/core/internal/type-arguments'
 export { renderSchemaFile } from './render-schema.js'
 import { renderSchemaFile } from './render-schema.js'
 import {
@@ -69,7 +74,7 @@ export interface PullPluginCommandContext {
   config: ResolvedChxConfig
   configPath: string
   print: (value: unknown) => void
-  /** Executor resolved by the host (e.g. the ObsessionDB remote executor when a service is selected). */
+  /** Executor resolved by the host, when a plugin's getContext hook supplies one. */
   pluginContext?: { executor: ClickHouseExecutor; hasExecutor: boolean }
 }
 
@@ -329,9 +334,8 @@ async function pullSchema(input: {
 }): Promise<PullSchemaResult> {
   const customIntrospector = input.options.introspect
 
-  // Prefer the host-provided executor — e.g. the ObsessionDB remote executor when a service is
-  // selected — so pull introspects through whatever target the rest of the CLI targets, not just a
-  // direct ClickHouse URL. Fall back to building one from the clickhouse config block.
+  // Prefer the host-provided executor, so pull introspects through whatever target the rest of
+  // the CLI targets. Fall back to building one from the clickhouse config block.
   const db: ClickHouseExecutor | null =
     input.executor ??
     (input.config.clickhouse ? createClickHouseExecutor(input.config.clickhouse) : null)
@@ -341,9 +345,7 @@ async function pullSchema(input: {
     throw new PullConfigError('clickhouse config is required for a custom pull introspector')
   }
   if (!customIntrospector && !db) {
-    throw new PullConfigError(
-      'pull needs a target: set CLICKHOUSE_URL or select an ObsessionDB service (chkit obsessiondb service select)'
-    )
+    throw new PullConfigError('clickhouse config is required for pull')
   }
 
   // The pulled tables are compared later against definitions canonicalized
@@ -377,7 +379,14 @@ async function pullSchema(input: {
     : await introspectWithExecutor(db as ClickHouseExecutor, selectedDatabases)
   const introspected = introspection.objects.filter(isPulledObject)
 
-  const definitions = canonicalizeDefinitions(introspected.map(mapIntrospectedObjectToDefinition), {
+  const pulled = introspected.map(mapIntrospectedObjectToDefinition)
+  if (db && !customIntrospector && input.options.databases.length > 0) {
+    const populated = new Set(objects.map((object) => object.database))
+    const empty = selectedDatabases.filter((name) => !populated.has(name))
+    const existing = await listDatabaseEngines(db, empty)
+    for (const name of existing.keys()) pulled.push(database({ name }))
+  }
+  const definitions = canonicalizeDefinitions(pulled, {
     indexGranularity: configuredIndexGranularity(input.config),
   })
   // ObsessionDB reports the engine as Shared*, which canonicalization strips.
@@ -435,6 +444,9 @@ function innerStorageWarning(row: SystemTableRow): string[] {
 }
 
 function mapIntrospectedTableToDefinition(table: IntrospectedTable): TableDefinition {
+  if (table.ambiguousKeys?.length) {
+    throw new Error(`Cannot distinguish columns from literals in ${table.database}.${table.name} (${table.ambiguousKeys.join(', ')}).`)
+  }
   return {
     kind: 'table',
     database: table.database,
@@ -442,11 +454,14 @@ function mapIntrospectedTableToDefinition(table: IntrospectedTable): TableDefini
     engine: normalizeEngine(table.engine ?? 'MergeTree()'),
     columns: table.columns.map((column) => ({
       ...column,
+      // Stored types omit version zero, which newer servers would replay as one.
+      type: pinAggregateVersions(column.type, 'stored'),
       default: normalizeDefault(column.default),
     })),
     primaryKey: splitTopLevelCommaSeparated(table.primaryKey),
     orderBy: splitTopLevelCommaSeparated(table.orderBy),
     ...(table.uniqueKey ? { uniqueKey: splitTopLevelCommaSeparated(table.uniqueKey) } : {}),
+    ...(table.sampleBy ? { sampleBy: table.sampleBy } : {}),
     ...(table.partitionBy ? { partitionBy: table.partitionBy } : {}),
     ...(table.ttl ? { ttl: table.ttl } : {}),
     ...(Object.keys(table.settings).length > 0 ? { settings: isKafkaEngine(table.engine ?? '') ? parseKafkaSettings(table.settings) : table.settings } : {}),
@@ -465,7 +480,7 @@ function mapIntrospectedObjectToDefinition(introspected: IntrospectedObject): Sc
         kind: 'view',
         database: introspected.database,
         name: introspected.name,
-        as: introspected.as,
+        as: normalizeSQLFragment(introspected.as, { escapeQuotedWhitespace: true }),
         ...(introspected.comment ? { comment: introspected.comment } : {}),
       }
     }
@@ -489,7 +504,7 @@ function mapIntrospectedObjectToDefinition(introspected: IntrospectedObject): Sc
       database: introspected.database,
       name: introspected.name,
       to: introspected.to,
-      as: introspected.as,
+      as: normalizeSQLFragment(introspected.as, { escapeQuotedWhitespace: true }),
       ...(introspected.refresh ? { refresh: introspected.refresh } : {}),
       ...(introspected.comment ? { comment: introspected.comment } : {}),
     }
@@ -534,21 +549,6 @@ function summarizeSkippedObjects(
 function splitTopLevelCommaSeparated(input: string | undefined): string[] {
   if (!input) return []
   return splitTopLevelComma(input).map(stripWrappingParens)
-}
-
-async function listNonTableRows(
-  db: ReturnType<typeof createClickHouseExecutor>,
-  databases: string[]
-): Promise<SystemTableRow[]> {
-  if (databases.length === 0) return []
-  const quotedDatabases = databases.map((dbName) => `'${dbName.replace(/'/g, "''")}'`).join(', ')
-  return db.query<SystemTableRow>(
-    `SELECT database, name, engine, create_table_query, comment
-FROM system.tables
-WHERE is_temporary = 0
-  AND database IN (${quotedDatabases})
-  AND engine IN ('View', 'MaterializedView', 'Dictionary')`
-  )
 }
 
 export const __testUtils = {

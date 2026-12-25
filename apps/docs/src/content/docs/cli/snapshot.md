@@ -19,37 +19,32 @@ chkit snapshot rebuild [flags]
 |------|------|---------|-------------|
 | `--dryrun` | boolean | `false` | Print the report without writing `snapshot.json` |
 
-Global flags documented on [CLI Overview](/cli/overview/#global-flags). `rebuild` always rewrites the whole snapshot and rejects `--table`.
+Global flags documented on [CLI Overview](/cli/overview/#global-flags). `rebuild` always covers the whole schema and rejects `--table`.
 
 ## Behavior
 
 ### Why snapshot.json conflicts
 
-`chkit generate` rewrites the whole `snapshot.json` on every run, including its `generatedAt` timestamp. When two branches each run `generate`, the branch that merges or rebases second conflicts on the file, even when the branches changed unrelated objects. Git merges the JSON as plain text: a conflict inside the `definitions` array can split an entry between the two sides, and taking either side drops the other branch's changes.
+`chkit generate` writes the whole snapshot, including `generatedAt`. Two branches can conflict even when they change unrelated objects. Accepting either file can discard changes from the other branch.
 
 While the file has conflict markers, `generate`, `migrate` (except `migrate --abandon`), `drift`, and `check` stop with `Snapshot ... contains unresolved merge conflict markers`.
 
 ### Rebuild
 
-`chkit snapshot rebuild` writes the snapshot that `chkit generate` would write for your current schema definitions. It never writes a migration file and never connects to ClickHouse.
-
-1. Loads the config and schema definitions and runs the `onConfigLoaded` and `onSchemaLoaded` plugin hooks, like `generate`. A schema file that does not load, for example one that still has conflict markers, stops the command before anything is written.
-2. Validates the definitions. A validation error stops the command before anything is written.
-3. Compares the existing `snapshot.json` with the rebuilt definitions, entry by entry.
-4. Writes `snapshot.json`, unless `--dryrun` is set or the existing file already matches.
+`rebuild` runs the `onConfigLoaded` and `onSchemaLoaded` hooks and validates the schema before writing. It skips the write for `--dryrun` or an unchanged snapshot. TypeScript needs a connection only for [inferred columns](/schema/dsl-reference/#initial-load-from-a-select) missing from the previous snapshot.
 
 The report lists each entry that differs by its key: `+` added, `-` removed, `~` changed (for example `~ view:app.events_by_source`). The comparison ignores `generatedAt`, key order, and formatting. If the existing file has unresolved merge conflict markers, is empty, or cannot be read as a snapshot, the report says so and the command rebuilds without a comparison. With nothing to compare, `--dryrun` only checks that the definitions load and pass validation; review the rebuilt file with git instead (see [Review the result](#review-the-result)).
 
 Config functions (`defineConfig((env) => ...)`) and plugin hooks receive `command: 'snapshot'` during a rebuild. A config or plugin that only acts when the command is `generate` makes the rebuilt snapshot differ from the one `generate` writes, so treat `snapshot` like `generate`.
 
 :::caution
-A rebuilt snapshot records every schema definition as already migrated. `chkit generate` diffs against the snapshot, so it never writes a migration for a change that a rebuild absorbed. Rebuild only when every schema change already has a migration file.
+A rebuild records the entire schema as migrated. It can hide missing migrations from `chkit generate`.
 :::
 
 ### Before you rebuild
 
-- **Every branch is fully generated.** On each branch, `chkit generate --dryrun` reports 0 operations before you merge or rebase. Then every schema change on either branch has a migration file.
-- **Generate after upgrading chkit.** A new chkit version can store a definition in a different canonical form and plan a repair migration for it. Run `chkit generate` and commit its migration before you rebuild; a rebuild would absorb the repair.
+- Generate and commit migrations for every schema change, including any needed after an upgrade. Require zero operations from `chkit generate --dryrun` on each branch before merging or rebasing.
+- For a [whitespace repair](/plugins/pull/#repair-whitespace-after-an-older-pull), verify every target already has the intended schema before rebuilding without a migration.
 
 ### When not to rebuild
 
@@ -59,7 +54,7 @@ A rebuilt snapshot records every schema definition as already migrated. `chkit g
 
 ### Review the result
 
-`chkit generate --dryrun` reports 0 operations right after a rebuild by construction, so it does not check the result. Review the report instead: every listed entry must come from a migration file of one of the branches. After a conflict, compare the rebuilt file with both sides before you commit it. During a merge the other side is `MERGE_HEAD`; during a rebase it is `REBASE_HEAD`, the commit being replayed:
+Compare the rebuilt snapshot with both sides before committing. A zero-operation `chkit generate --dryrun` only confirms the schema matches the new snapshot.
 
 ```sh
 git diff HEAD -- chkit/meta/snapshot.json
@@ -67,13 +62,13 @@ git diff MERGE_HEAD -- chkit/meta/snapshot.json    # during a merge
 git diff REBASE_HEAD -- chkit/meta/snapshot.json   # during a rebase
 ```
 
-Every entry that differs from one side must come from a migration file of the other side. [`chkit drift`](/cli/drift/) against an environment where every migration is applied confirms the shape of tables, matching columns by name, and the queries of views and materialized views. Column order and the other properties `drift` [does not compare](/cli/drift/#what-drift-does-not-compare) need a check by hand.
+Trace each difference to a migration on the other branch. Run [`chkit drift`](/cli/drift/) where all migrations are applied and verify [excluded properties](/cli/drift/#what-drift-does-not-compare) by hand.
 
 ### When both branches change the same object
 
-`chkit migrate` applies pending migration files in filename order, and the version of an object that is applied last wins. When both branches changed the same table or view, an environment that applied one branch before the other was merged runs the two migrations in a different order than a fresh environment, so environments can end up with different versions of that object. A rebuild records the definition from your merged schema files as applied, and `chkit generate` plans nothing for it afterwards. For a table, this matters only for what both branches changed, such as the same column. Changes to different columns give the same columns in either order, but when each branch adds a column, the new columns can end up in a different order in each environment: chkit appends an added column, and `drift` compares columns by name, so it does not report the difference. The order shows in `SELECT *` and in an `INSERT` without a column list.
+Migrations run in filename order among pending files. A database that already applied one branch may see changes in a different order from a fresh installation. Check overlapping edits and the order of added columns, especially for `SELECT *` and `INSERT` without a column list.
 
-After the rebuild, add a migration that sorts after both branches' migrations and applies the merged definition of that object again, so every environment converges:
+If the result depends on order, add a migration after both branches' files that reapplies the merged definition.
 
 ```sh
 chkit generate --empty --name reapply_events_by_source
@@ -89,8 +84,6 @@ DROP VIEW IF EXISTS app.events_by_source;
 CREATE VIEW IF NOT EXISTS app.events_by_source AS
 SELECT source, count() AS total FROM app.events GROUP BY source;
 ```
-
-Removing the entry from `snapshot.json` instead does not help: `generate` would plan a `CREATE ... IF NOT EXISTS`, which does nothing where the object exists.
 
 ## Examples
 
@@ -172,5 +165,5 @@ chkit snapshot rebuild --dryrun --json
 ## Related commands
 
 - [The migration workflow](/guides/migration-workflow/#working-on-parallel-branches) — the flow for schema changes on parallel branches
-- [`chkit generate`](/cli/generate/) — writes the snapshot on every run
+- [`chkit generate`](/cli/generate/) — create a migration and update the snapshot
 - [`chkit drift`](/cli/drift/) — compare the snapshot with a database where every migration is applied

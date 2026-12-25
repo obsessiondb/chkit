@@ -1,6 +1,6 @@
 {
   "name": "create-chkit",
-  "version": "0.2.0-beta.19",
+  "version": "0.2.0-beta.25",
   "description": "Scaffold a new chkit project from an example",
   "license": "MIT",
   "author": "ObsessionDB",
@@ -37,7 +37,6 @@
     "test": "bun test src --timeout 60000"
   },
   "dependencies": {
-    "@chkit/plugin-obsessiondb": "workspace:*",
     "@clack/prompts": "^1.4.0",
     "commander": "^14.0.3",
     "giget": "^3.2.0",

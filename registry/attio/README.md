@@ -1,5 +1,7 @@
 # Attio CRM ingestion
 
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.24`, `@chkit/core@^0.2.0-beta.24`, `@chkit/plugin-sync@^0.2.0-beta.24` and `effect@^4.2.1`.
+
 This is your source code: edit the API readers, schemas, views, and `pipeline.ts` directly. It uses the [chkit CLI](https://www.npmjs.com/package/chkit), `@chkit/core`, and `@chkit/plugin-sync`; there is no runtime connection to the template registry.
 
 ## First run
@@ -30,13 +32,13 @@ bunx chkit sync run --tag provider:attio
 
 The schema uses native JSON (ClickHouse 25.3 or newer). A direct ClickHouse connection is required; workbench-only execution is not supported. Use an external scheduler to repeat the run command, with one ingestion process per project/target at a time.
 
-`createAttioPipeline(config)` snapshots reader settings, including `apiToken`, and configured collections for one installation. Each reader validates that snapshot with zod when its stream runs: invalid settings or a missing token fail the stream before any request. Database and table prefix belong to setup-time `attioConfig`: the factory uses the exported raw tables and does not redefine storage.
+`createAttioPipeline(config)` snapshots reader settings, including `apiToken`, and configured collections for one installation. The shared client validates that snapshot with Zod when the first stream runs. Invalid settings or a missing token fail the stream before any request. Database and table prefix belong to setup-time `attioConfig`: the factory uses the exported raw tables and does not redefine storage.
 
 ## Included resources
 
 Each configured object type has its own records and object-attributes streams. The defaults create separate People and Companies readers; tasks, notes, members, and the object/list catalogs have workspace-wide streams. Each configured list similarly gets independent entries and list-attributes streams. The number of streams depends on `objects` and `lists`; the default configuration has nine streams writing to seven resource tables. All nine raw tables are defined, including entries and list attributes, whose readers are enabled by configuring `lists`.
 
-Every stream uses `fullSync()` and the existing pagination helper. A records reader fetches one configured object type, such as People, rather than looping over all object types. An interrupted stream restarts its collection at offset zero because Attio's mutable offsets are not durable cursors. Each stream has its own execution journal; no parent-completion ledger or custom scan state is needed.
+Every stream uses `fullSync()` and `Sync.forEachPage`. A records reader fetches one configured object type, such as People, rather than looping over all object types. An interrupted stream restarts its collection at offset zero because Attio's mutable offsets are not durable cursors. Each stream has its own execution journal; no parent-completion ledger or custom scan state is needed.
 
 | Stream tag | Raw table | Required Attio scopes |
 | --- | --- | --- |
@@ -80,7 +82,7 @@ bunx chkit sync run --tag provider:attio --tag resource:records --tag object:peo
 
 Record streams carry `resource:records` and `object:<ref>`. Object-attribute streams carry `resource:object_attributes` and `object:<ref>`; entries/list-attribute streams carry their resource tag and `list:<ref>`.
 
-`pageSize` defaults to 500. Notes have a separate `notesPageSize` of 50, the documented maximum. Requests go through the ingestion runtime's `fetch`, which owns retries, cancellation, and a 30-second request timeout. The pipeline sends one request at a time. A `429` pauses the pipeline's requests until its `Retry-After` and does not use up a retry. Attio also limits query complexity; a permanently expensive query may need simpler filters/sorts rather than repeated retries. See [rate limits](https://docs.attio.com/rest-api/guides/rate-limiting).
+`pageSize` defaults to 500. Notes have a separate `notesPageSize` of 50, the documented maximum. `Sync.json` checks response shapes and preserves custom fields. Sync owns retries, cancellation, and a 30-second request timeout. The pipeline sends one request at a time. A `429` pauses the pipeline's requests until its `Retry-After` and does not use up a retry. Attio also limits query complexity; a permanently expensive query may need simpler filters/sorts rather than repeated retries. See [rate limits](https://docs.attio.com/rest-api/guides/rate-limiting).
 
 ## Editable views
 

@@ -117,6 +117,19 @@ describe('applyCutovers', () => {
     ).toThrow('app.events_counts_mv reads from or writes into app.events and is recreated in the same migration')
   })
 
+  test.each(['MergeTree', 'ReplicatedMergeTree', 'SharedMergeTree'])('explains why a %s sorting key extension needs no cutover', (engine) => {
+    const previous = { ...OLD, engine }
+    const next = { ...previous, columns: [...columns, { name: 'seq', type: 'UInt64' }], orderBy: ['id', 'seq'] }
+    expect(() => applyCutovers({
+      plan: planDiff([previous], [next]),
+      previousDefinitions: [previous],
+      definitions: [next],
+      cutovers: resolveCutoverFlags({ ...FLAGS, cutover: ['app.events=id'] }),
+      cluster: undefined,
+      stamp: '20261024120000',
+    })).toThrow('this sorting key extension is applied in place. Run generate without --cutover')
+  })
+
   test('refuses a table whose change is not a recreate', () => {
     expect(() =>
       applyCutovers({

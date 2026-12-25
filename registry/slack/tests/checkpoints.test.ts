@@ -1,5 +1,6 @@
+import { Sync } from '@chkit/plugin-sync/effect'
 import { expect, test } from 'bun:test'
-import { definePipeline, defineStream, runIngestion, selectStreams } from '@chkit/plugin-sync'
+import { runIngestion, selectStreams } from '@chkit/plugin-sync'
 import { createMemoryDestination, createMemoryJournal } from '@chkit/plugin-sync/testing'
 
 import type { SlackReaderConfig } from '../config.js'
@@ -327,7 +328,7 @@ test.each(['initial', 'after-replay'])('a rejected reply cursor %s leaves the en
 })
 
 function pipeline(config: SlackReaderConfig = fixtureConfig, budget?: { maxChunks?: number }) {
-  return definePipeline({ id: 'slack.primary', streams: [defineStream({
+  return Sync.definePipeline({ id: 'slack.primary', streams: [Sync.defineStream({
     id: 'slack.primary.messages', destination: slackMessagesRaw, incremental: slackMessageStrategy, batchSize: 1, budget,
     read: (context) => readMessages(context, config),
   })] })

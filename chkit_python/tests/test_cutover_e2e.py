@@ -13,9 +13,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError  # type: ignore[import-untyped]
 
 from chkit.clickhouse.client import ClickHouseClient
-from chkit.core.model import ChxResolvedClickHouseConfig
+from chkit.clickhouse.ddl_propagation import wait_for_column, wait_for_table
+from chkit.core.cutover import CutoverOptions, CutoverRequest, plan_cutover
+from chkit.core.model import ChxResolvedClickHouseConfig, table
+from chkit.core.sql import to_create_sql
 from tests.cutover_scenario import (
     GRANULARITY_CHANGE,
     CutoverTarget,
@@ -27,7 +31,7 @@ from tests.cutover_scenario import (
     run_stored_spelling_scenario,
     run_undeclared_primary_key_scenario,
 )
-from tests.e2e_testkit import resolve_live_env
+from tests.e2e_testkit import create_prefix, quote_ident, resolve_live_env
 
 
 @pytest.fixture
@@ -63,6 +67,41 @@ def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[CutoverT
         read_settings=" SETTINGS select_sequential_consistency = 1" if remote else "",
     )
     admin.close()
+
+
+def test_statement_1_detects_a_new_undeclared_column_with_the_query_cache_enabled(
+    target: CutoverTarget,
+) -> None:
+    database = target.database
+    name = create_prefix("py_cutover_cache")
+    qualified = f"{quote_ident(database)}.{quote_ident(name)}"
+    old = table(
+        database=database, name=name, engine="MergeTree",
+        columns=[{"name": "id", "type": "UInt64"}], order_by=["id"],
+    )
+    new = old.model_copy(update={"settings": {"index_granularity": 4096}})
+    cutover = plan_cutover(
+        old_def=old, new_def=new, definitions=[new],
+        request=CutoverRequest(database=database, table=name, key=["id"]),
+        options=CutoverOptions(copy="migration", old_table="keep", stamp="20261024120000"),
+    )
+    start = cutover.operations[0].sql.rstrip(";")
+    settings = {
+        "use_query_cache": 1,
+        "query_cache_system_table_handling": "save",
+        "query_cache_nondeterministic_function_handling": "save",
+    }
+    db = target.admin
+    try:
+        db.execute(to_create_sql(old))
+        wait_for_table(db, database, name)
+        assert len(db.query(start, settings=settings).rows) == 1
+        db.execute(f"ALTER TABLE {qualified} ADD COLUMN extra UInt8")
+        wait_for_column(db, database, name, "extra")
+        with pytest.raises(DatabaseError, match="stores a column that the schema does not declare"):
+            db.query(start, settings=settings)
+    finally:
+        db.execute(f"DROP TABLE IF EXISTS {qualified} SYNC")
 
 
 def test_keeps_every_row_and_the_dependent_views_while_writers_insert(
@@ -162,10 +201,28 @@ def test_cuts_over_a_table_whose_types_clickhouse_stores_in_another_spelling(
     )
 
 
+def test_cuts_over_a_table_with_curly_quoted_nested_field_names(
+    target: CutoverTarget, tmp_path: Path
+) -> None:
+    run_stored_spelling_scenario(
+        target,
+        "cutover_curly_nested",
+        tmp_path,
+        [
+            *BASE,
+            {
+                "name": "n",
+                "type": "Nested(“a b” UInt8, “x\\y” String, "
+                "“c,d” Enum8(\u2018in-progress\u2019 = 1))",
+            },
+        ],
+    )
+
+
 # defaultValueOfTypeName fails for this type on ClickHouse 26.3 (ClickHouse#102403), and so
 # does the default of an omitted column: the DEFAULT expression lets the scenario insert
 # without it.
-def test_cuts_over_a_table_with_an_aggregate_function_column_over_low_cardinality(
+def test_cuts_over_a_table_with_aggregate_function_columns(
     target: CutoverTarget, tmp_path: Path
 ) -> None:
     run_stored_spelling_scenario(
@@ -178,6 +235,13 @@ def test_cuts_over_a_table_with_an_aggregate_function_column_over_low_cardinalit
                 "name": "last",
                 "type": "AggregateFunction(argMax, LowCardinality(String), DateTime)",
                 "default": "fn:arrayReduce('argMaxState', [toLowCardinality('')], [toDateTime(0)])",
+            },
+            # A hash table, which the copy writes in another order than the table it reads.
+            {
+                "name": "users",
+                "type": "AggregateFunction(uniq, UInt64)",
+                "default": "fn:arrayReduce('uniqState', "
+                "arrayMap(i -> cityHash64(id, i), range(300)))",
             },
         ],
     )

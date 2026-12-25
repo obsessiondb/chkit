@@ -9,10 +9,6 @@ bun create chkit@latest my-chkit-app --example hello
 cd my-chkit-app
 ```
 
-The scaffolder asks how to connect. Choose **Claim a free ObsessionDB dev instance** and enter the emailed code. That creates a personal organization, provisions a free instance, and selects it.
-
-To use an existing ClickHouse instead, choose **I already have a ClickHouse instance** and set `CLICKHOUSE_URL`.
-
 `clickbench` stays available for the full public dataset:
 
 ```bash
@@ -26,19 +22,14 @@ cd examples/hello
 bun install
 ```
 
-Claim a free ObsessionDB dev instance:
+## Connect
+
+Point the project at your database, an ObsessionDB service or a local ClickHouse. Without these variables the config uses `http://localhost:8123` and the `default` user:
 
 ```bash
-bunx chkit obsessiondb signup
-bunx chkit obsessiondb service claim
-```
-
-Or point at a local ClickHouse:
-
-```bash
-export CLICKHOUSE_URL=http://localhost:8123
-# export CLICKHOUSE_USER=default
-# export CLICKHOUSE_PASSWORD=...
+export CLICKHOUSE_URL=https://<your-service-host>
+export CLICKHOUSE_USER=<user>
+export CLICKHOUSE_PASSWORD=<password>
 ```
 
 ## Migrate

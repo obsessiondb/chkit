@@ -20,6 +20,9 @@ describe('@chkit/clickhouse listSchemaObjects e2e', () => {
       await waitForTable(executor, database, kept)
       await waitForTable(executor, database, hidden)
       const names = (await executor.listSchemaObjects()).map((object) => object.name)
+      expect(await executor.listSchemaObjects([])).toEqual([])
+      expect(await executor.listSchemaObjects([prefix])).toEqual([])
+      expect((await executor.listSchemaObjects([database])).map((object) => object.name)).toContain(kept)
       expect(names).toContain(kept)
       expect(names).not.toContain(hidden)
     } finally {
@@ -28,7 +31,7 @@ describe('@chkit/clickhouse listSchemaObjects e2e', () => {
       }
       await executor.close()
     }
-  })
+  }, 60_000)
 })
 
 test('refresh backing tables are hidden only for an owning MV in the same database', async () => {
@@ -58,4 +61,4 @@ test('refresh backing tables are hidden only for an owning MV in the same databa
     await db.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
     await db.close()
   }
-})
+}, 60_000)

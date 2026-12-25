@@ -4,7 +4,7 @@ command, in the order and with the flags TS runs them (#488).
 TS (``packages/cli/src/bin/chkit.ts``, ``runtime/command-dispatch.ts``) runs
 on_init before the command and on_complete after it, with the exit code, on
 success and on error. A plugin command gets on_config_loaded when it runs
-through its shortcut (``chkit codegen``, ``chkit obsessiondb ...``), and
+through its shortcut (``chkit codegen``), and
 get_context right before it runs. ``chkit plugin`` is itself a command, so it
 also gets get_context with its own flags first. A probe plugin records each
 hook call, the command it names and the flags it got.
@@ -119,20 +119,20 @@ def watch():
     return ChxPlugin(manifest=ChxPluginManifest(name="watch"), hooks=_Watch())
 
 
-def obsessiondb():
-    # Stands in for the ObsessionDB plugin, to run its `chkit obsessiondb` shortcut.
+def codegen_stand_in():
+    # Stands in for the codegen plugin, to run a command that declares
+    # --table and takes arguments through the `chkit codegen` shortcut.
     return ChxPlugin(
-        manifest=ChxPluginManifest(name="obsessiondb"),
+        manifest=ChxPluginManifest(name="codegen"),
         commands=[
             ChxPluginCommand(
-                name="hello",
+                name="codegen",
                 run=_hello,
                 flags=[
                     {"name": "--who", "type": "string", "description": "Who"},
                     {"name": "--table", "type": "string", "description": "Table"},
                 ],
             ),
-            ChxPluginCommand(name="other", run=_hello),
         ],
     )
 '''
@@ -140,14 +140,25 @@ def obsessiondb():
 CONFIG = """
 from chkit import define_config
 from chkit_plugin_codegen import codegen
-from lifecycle_probe import obsessiondb, probe, watch
+from lifecycle_probe import probe, watch
 
 config = define_config({
     "schema": "./schema.py",
     "outDir": "./chkit",
     # Nothing listens here: no command in this file sends SQL.
     "clickhouse": {"url": "http://127.0.0.1:9", "username": "default", "password": "", "database": "default"},
-    "plugins": [probe(), watch(), obsessiondb(), codegen({"outFile": "./gen/models.py"})],
+    "plugins": [probe(), watch(), codegen({"outFile": "./gen/models.py"})],
+})
+"""
+
+STAND_IN_CONFIG = """
+from chkit import define_config
+from lifecycle_probe import codegen_stand_in, probe, watch
+
+config = define_config({
+    "schema": "./schema.py",
+    "outDir": "./chkit",
+    "plugins": [probe(), watch(), codegen_stand_in()],
 })
 """
 
@@ -165,6 +176,12 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     (tmp_path / "clickhouse.config.py").write_text(CONFIG, encoding="utf-8")
     return tmp_path
+
+
+@pytest.fixture
+def stand_in_project(project: Path) -> Path:
+    (project / "clickhouse.config.py").write_text(STAND_IN_CONFIG, encoding="utf-8")
+    return project
 
 
 def _calls(root: Path) -> list[list[Any]]:
@@ -205,18 +222,18 @@ def test_plugin_command_without_flags(project: Path) -> None:
     ]
 
 
-def test_obsessiondb_shortcut_runs_on_config_loaded(project: Path) -> None:
-    result = _invoke(["obsessiondb", "hello", "--who", "me", "pos", "--json"])
+def test_shortcut_hands_the_command_its_flags_and_arguments(stand_in_project: Path) -> None:
+    result = _invoke(["codegen", "--who", "me", "pos", "--json"])
 
     assert result.exit_code == 0, result.output
     flags = {"--json": True, "--who": "me"}
-    assert _calls(project) == [
-        ["on_init", "obsessiondb", flags, True],
-        ["on_config_loaded", "obsessiondb", flags],
-        ["on_before_plugin_command", "obsessiondb:hello", flags],
-        ["get_context", "hello", flags],
+    assert _calls(stand_in_project) == [
+        ["on_init", "codegen", flags, True],
+        ["on_config_loaded", "codegen", flags],
+        ["on_before_plugin_command", "codegen:codegen", flags],
+        ["get_context", "codegen", flags],
         ["run", "hello", flags, ["pos"]],
-        ["on_complete", "obsessiondb", 0, True],
+        ["on_complete", "codegen", 0, True],
     ]
 
 
@@ -308,39 +325,14 @@ def test_forwarder_context_lives_until_the_command_ends(
     ]
 
 
-@pytest.mark.parametrize("json_mode", [False, True])
-def test_shortcut_without_a_command_runs_on_init_and_on_complete(
-    project: Path, *, json_mode: bool
-) -> None:
-    # TS runs on_init (with no flags) before it prints the command's help.
-    result = _invoke(["obsessiondb", *(["--json"] if json_mode else [])])
-
-    assert result.exit_code == 0, result.output
-    assert "chkit obsessiondb" in result.stdout
-    assert _calls(project) == [
-        ["on_init", "obsessiondb", {}, json_mode],
-        ["on_complete", "obsessiondb", 0, json_mode],
-    ]
-
-
-def test_unknown_shortcut_command_runs_on_complete(project: Path) -> None:
-    result = _invoke(["obsessiondb", "nope"])
-
-    assert result.exit_code == 1, result.output
-    assert _calls(project) == [
-        ["on_init", "obsessiondb", {}, False],
-        ["on_complete", "obsessiondb", 1, False],
-    ]
-
-
-def test_shortcut_table_scope_reaches_on_config_loaded(project: Path) -> None:
-    result = _invoke(["obsessiondb", "hello", "--table", "events"])
+def test_shortcut_table_scope_reaches_on_config_loaded(stand_in_project: Path) -> None:
+    result = _invoke(["codegen", "--table", "events"])
 
     assert result.exit_code == 0, result.output
     flags = {"--table": "events"}
-    assert _calls(project)[:3] == [
-        ["on_init", "obsessiondb", flags, False],
-        ["on_config_loaded", "obsessiondb", flags],
+    assert _calls(stand_in_project)[:3] == [
+        ["on_init", "codegen", flags, False],
+        ["on_config_loaded", "codegen", flags],
         ["table_scope", "events"],
     ]
 
@@ -349,8 +341,8 @@ def test_shortcut_table_scope_reaches_on_config_loaded(project: Path) -> None:
     ("args", "before_error"),
     [
         (
-            ["obsessiondb", "hello", "--table", "*"],
-            [["on_init", "obsessiondb", {"--table": "*"}, False]],
+            ["codegen", "--table", "*"],
+            [["on_init", "codegen", {"--table": "*"}, False]],
         ),
         (
             ["plugin", "probe", "greet", "--table", "*"],
@@ -359,7 +351,7 @@ def test_shortcut_table_scope_reaches_on_config_loaded(project: Path) -> None:
     ],
 )
 def test_invalid_table_selector_runs_on_complete(
-    project: Path, args: list[str], before_error: list[list[Any]]
+    stand_in_project: Path, args: list[str], before_error: list[list[Any]]
 ) -> None:
     # As in TS, the selector is resolved after on_init, before on_config_loaded.
     result = _invoke(args)
@@ -367,7 +359,7 @@ def test_invalid_table_selector_runs_on_complete(
     assert result.exit_code == 1, result.output
     assert 'Invalid --table selector "*"' in result.stderr
     command = args[0]
-    assert _calls(project) == [*before_error, ["on_complete", command, 1, False]]
+    assert _calls(stand_in_project) == [*before_error, ["on_complete", command, 1, False]]
 
 
 def test_usage_error_after_on_init_runs_on_complete_with_exit_1(
@@ -420,7 +412,6 @@ def test_failing_core_command_runs_on_complete(project: Path) -> None:
     "args",
     [
         ["plugin", "probe", "greet", "--bogus"],
-        ["obsessiondb", "hello", "--bogus"],
         ["codegen", "--bogus"],
         ["generate", "--bogus"],
     ],
@@ -457,7 +448,7 @@ def test_on_config_loaded_error_text_mode(
 ) -> None:
     monkeypatch.setenv("PROBE_FAIL", "on_config_loaded")
 
-    result = _invoke(["obsessiondb", "hello"])
+    result = _invoke(["codegen"])
 
     assert result.exit_code == 2, result.output
     assert result.stdout == ""

@@ -16,6 +16,7 @@ import type { CodegenOptions, PluginConfig } from './options.js'
 export type CodegenPluginOptions = PluginConfig
 
 export interface CodegenPluginCommandContext {
+  tableScope?: { enabled: boolean; matchedTables: readonly string[] }
   args: string[]
   flags: ParsedFlags
   jsonMode: boolean
@@ -111,6 +112,7 @@ export interface GenerateMigrationArtifactsOutput {
 }
 
 export interface CodegenPluginCheckContext {
+  tableScope?: CodegenPluginCommandContext['tableScope']
   command: 'check'
   config: ResolvedChxConfig
   configPath: string

@@ -11,7 +11,7 @@ import { normalizeCodegenOptions } from '../options.js'
 import { renderHeader } from './shared.js'
 
 function escapeTemplateLiteral(sql: string): string {
-  return sql.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')
+  return sql.replace(/\\/g, '\\\\').replace(/\r/g, '\\r').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')
 }
 
 function renderMigrationsArray(migrations: ReadonlyArray<{ name: string; sql: string }>): string {
@@ -46,7 +46,7 @@ export async function generateMigrationArtifacts(
   const content = [
     ...header,
     '',
-    "import { extractExecutableStatements } from '@chkit/core'",
+    "import { assertInitialLoadTargetAbsent, assertViewReplacementSafe, extractExecutableStatementsWithComments } from '@chkit/core'",
     '',
     'export interface MigrationEntry {',
     '  name: string',
@@ -107,9 +107,14 @@ export async function runMigrations(
       continue
     }
 
-    const statements = extractExecutableStatements(migration.sql)
-    for (const statement of statements) {
-      await executor.command(statement)
+    // A missing journal row cannot distinguish a first run from a partial file.
+    for (const { sql, commentBlocks } of extractExecutableStatementsWithComments(migration.sql)) {
+      const marker = commentBlocks.flat().reverse().find(line => line.startsWith('-- operation:'))
+      if (marker?.startsWith('-- operation: create_table key=')) {
+        await assertInitialLoadTargetAbsent(sql, query => executor.query(query))
+      }
+      await assertViewReplacementSafe(executor, sql, { manual: !marker })
+      await executor.command(sql)
     }
 
     // Record in journal

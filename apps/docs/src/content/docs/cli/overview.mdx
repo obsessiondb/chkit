@@ -28,13 +28,13 @@ Use the `chkit` CLI to define ClickHouse schemas in TypeScript or Python, genera
 
 ## Connection requirements
 
-Generate migrations from local files without a database connection. The starter schema still requires an explicitly chosen `CLICKHOUSE_DB` namespace. Preserve supplied target metadata during generation so cluster and engine settings remain consistent. Configure a ClickHouse connection to apply migrations or inspect a live database.
+Preserve [target settings](/cli/init/#connecting-a-database) during generation. TypeScript `generate` and `snapshot rebuild` need a connection for [column inference](/schema/dsl-reference/#initial-load-from-a-select) when the snapshot lacks the required column list.
 
 <Image src={commandConnections} alt="Two groups of commands. No connection: generate (diff schema vs snapshot), codegen (types from schema), and editing schema files. Connects to ClickHouse: migrate (apply SQL), pull (introspect), status (read journal), check and drift (compare live DB to code)." />
 
-| Needs a connection | Offline |
+| Needs a connection | Usually offline |
 |--------------------|---------|
-| `migrate` (apply SQL), `pull` (introspect), `status` (read journal), `check` / `drift` (compare live DB to code) | `generate` (diff schema vs. snapshot), `snapshot rebuild` (rewrite the snapshot from schema), `codegen` (types from schema), editing schema files |
+| `migrate`, `pull`, `query`, `status`, `check` and `drift` | `generate`, `snapshot rebuild`, `codegen` and editing schema files |
 
 ## Typical workflow
 
@@ -61,23 +61,21 @@ These flags are available on every command that loads a config file:
 | `--help-plugins` | boolean | n/a | Include configured plugin flags; evaluates config/plugin registration but skips lifecycle hooks |
 | `-v`, `-V`, `--version` | boolean | n/a | Print CLI version |
 
-The global flags and `-t`/`--table` can also come before the command: `chkit --json -c ci.config.ts status` is `chkit status --json -c ci.config.ts`. Any other token before the command, such as `--nope`, fails as `Unknown command: --nope` with exit code 1.
+Global flags and `--table` can precede the command (for example `chkit --json -c ci.config.ts status`). Put `-v` or `-V` before the command. The last `--config` path wins.
 
-Both CLIs accept the same short forms: the ones in these tables, `-t` for `--table`, `generate -n`, `pull -o`/`-d`/`-f` and `init -y`. A short flag takes its value as `-t events`, `-t=events` or `-tevents`. Short flags cannot be bundled: `-fo out.ts` is an unknown flag. `-v`/`-V` work only before a command. Any other short flag, such as `-x`, is rejected as an unknown flag, the same as an unknown long flag. Before the config is loaded, chkit does not know which flags its plugins add, so a plugin flag value that starts with `-c` (`--tag -critical`) reads as `--config`, and on the commands that take `--table` one that starts with `-t` reads as `--table`; write it with `=` (`--tag=-critical`). Given more than once, `--config` keeps the last path: `-c a.ts --config b.ts` loads `b.ts`.
+Use `-t events`, `-t=events` or `-tevents`. Do not bundle short flags. Use `=` for plugin values starting with `-c` or `-t`, for example `--tag=-critical`.
 
-`--` ends a command's flags: everything after it is a plain argument, even when it starts with `-`, such as `--json` or `--help`. A trailing `--` alone changes nothing. `query`, `snapshot`, `plugin` and plugin commands take their own arguments, including what follows `--`.
-
-`init`, `generate`, `migrate`, `status`, `drift` and `check` take only flags. Any other argument, before or after `--`, such as `prod` in `chkit migrate prod --apply` or `x` in `chkit status -- x`, stops the command before it runs, with `Got unexpected extra argument(s) (prod)` and exit code 1, the same as an unknown flag; under `--json` (given before `--`), the error envelope has code `usage`.
+`--` ends flag parsing. `init`, `generate`, `migrate`, `status`, `drift` and `check` take no positional arguments, even after `--`. Unexpected arguments and unknown flags exit 1 (`usage` in `--json` output).
 
 ### Table scope
 
-`-t`, `--table <selector>` narrows a command to matching tables: an exact name or a trailing wildcard prefix, such as `events_*`. Only the commands it scopes take it:
+Use `-t` or `--table` with an exact name (`app.events`), a trailing wildcard (`'app.events_*'`) or an unqualified name across databases (`events`).
 
 - `generate`, `migrate`, and `drift` use it to narrow the schema/migration operations they plan or evaluate.
-- `check` applies it only to its drift and plugin checks; the pending-migration and checksum checks still run across **all** tables, so `chkit check --table app.users` can still fail on an unrelated pending migration.
+- For `check`, a matching selector scopes drift and plugin checks only. Pending migrations and checksums still cover all tables. **An unmatched selector skips every check** and exits 0 with a warning.
 - `snapshot rebuild` rejects it: a rebuild always rewrites the whole snapshot.
 
-Every other command, including `status`, `query`, `codegen`, `pull` and `chkit plugin <name> <command>`, rejects it as an unknown flag instead of running unscoped. A plugin command takes it only when the plugin declares a `--table` flag.
+Other commands reject `--table` unless a plugin explicitly declares the flag.
 
 ## Environment variables
 

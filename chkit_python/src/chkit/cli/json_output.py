@@ -87,9 +87,8 @@ class JsonErrorEnvelope(TypedDict):
 
 def json_error_code(error: BaseException) -> str:
     """The ``--json`` error code for ``error``: its ``code`` attribute when that
-    is a string (the stable code of e.g. ``MigrateError`` or
-    ``ServiceNotFoundError``), the ClickHouse exception code of a server error
-    (e.g. ``"60"``), else ``"error"``.
+    is a string (the stable code of e.g. ``MigrateError``), the ClickHouse
+    exception code of a server error (e.g. ``"60"``), else ``"error"``.
 
     Mirrors ``toJsonError`` in ``packages/cli/src/bin/chkit.ts``.
     """

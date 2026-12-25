@@ -6,9 +6,13 @@ Port of ``packages/cli/src/test/mv-modify-query.e2e.test.ts``: the same cases, t
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
+import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +29,15 @@ from tests.e2e_testkit import (
     poll_until,
     quote_ident,
     resolve_live_env,
+    run_once_visible,
 )
+
+_COUNTS: dict[str, Any] = {
+    "name": "counts",
+    "engine": "SummingMergeTree()",
+    "columns": [{"name": "kind", "type": "String"}, {"name": "events", "type": "UInt64"}],
+    "order_by": ["kind"],
+}
 
 
 class _Project:
@@ -37,7 +49,12 @@ class _Project:
     def invoke(self, args: list[str]) -> Any:
         return self.runner.invoke(app, args)
 
-    def write_schema(self, events_columns: list[dict[str, str]], view_query: str) -> None:
+    def write_schema(
+        self,
+        events_columns: list[dict[str, str]],
+        view_query: str,
+        target: dict[str, Any] | None = None,
+    ) -> None:
         database = self.database
         events = {
             "database": database,
@@ -46,22 +63,16 @@ class _Project:
             "columns": events_columns,
             "order_by": ["ts"],
         }
-        counts = {
-            "database": database,
-            "name": "counts",
-            "engine": "SummingMergeTree()",
-            "columns": [{"name": "kind", "type": "String"}, {"name": "events", "type": "UInt64"}],
-            "order_by": ["kind"],
-        }
+        target = {"database": database, **(target or _COUNTS)}
         view = {
             "database": database,
-            "name": "counts_mv",
-            "to": {"database": database, "name": "counts"},
+            "name": f"{target['name']}_mv",
+            "to": {"database": database, "name": target["name"]},
             "as_": view_query,
         }
         (self.root / "schema.py").write_text(
             "from chkit import materialized_view, schema, table\n\n"
-            f"definitions = schema(table(**{events!r}), table(**{counts!r}), "
+            f"definitions = schema(table(**{events!r}), table(**{target!r}), "
             f"materialized_view(**{view!r}))\n",
             encoding="utf-8",
         )
@@ -72,6 +83,9 @@ class _Project:
 
     def migrate(self, name: str, flags: list[str]) -> None:
         self.generate(name)
+        self.apply(name, flags)
+
+    def apply(self, name: str, flags: list[str]) -> None:
         migrate = self.invoke(["migrate", "--apply", *flags, "--json"])
         for _ in range(4):
             if migrate.exit_code == 0:
@@ -80,10 +94,13 @@ class _Project:
             migrate = self.invoke(["migrate", "--apply", *flags, "--json"])
         assert migrate.exit_code == 0, format_test_diagnostic(f"migrate {name}", migrate)
 
-    def plan_types(self) -> list[str]:
+    def plan(self) -> list[tuple[str, str]]:
         plan = self.invoke(["generate", "--dryrun", "--json"])
         assert plan.exit_code == 0, format_test_diagnostic("generate --dryrun", plan)
-        return [op["type"] for op in json.loads(plan.stdout)["operations"]]
+        return [(op["type"], op["sql"]) for op in json.loads(plan.stdout)["operations"]]
+
+    def plan_types(self) -> list[str]:
+        return [type_ for type_, _ in self.plan()]
 
     def assert_no_drift(self) -> None:
         drift = self.invoke(["drift", "--json"])
@@ -152,51 +169,145 @@ def _target_counts(ch_client: Any, database: str) -> dict[str, int]:
     return {str(kind): int(events) for kind, events in rows}
 
 
-_LIVE_COLUMNS = [{"name": "ts", "type": "DateTime"}, {"name": "kind", "type": "String"}]
-
-
-def test_query_only_change_keeps_view_feeding_target_while_migrate_runs(
+def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_lost_journal(  # noqa: PLR0915
     project: _Project, ch_client: Any
 ) -> None:
     database = project.database
-    query = f"SELECT kind, count() AS events FROM {database}.events{{}} GROUP BY kind"
     client = ch_client._client
-    project.write_schema(_LIVE_COLUMNS, query.format(""))
-    project.migrate("init", [])
-    _insert(client, database, "click", "heartbeat")
+    row_columns = [{"name": "id", "type": "UUID"}, {"name": "kind", "type": "String"}]
+    columns = [{"name": "ts", "type": "DateTime"}, *row_columns]
+    delivered = {
+        "name": "delivered",
+        "engine": "MergeTree()",
+        "columns": row_columns,
+        "order_by": ["id"],
+    }
+    expected: list[tuple[str, str]] = []
 
-    project.write_schema(_LIVE_COLUMNS, query.format(" WHERE kind != 'heartbeat'"))
-    assert project.plan_types() == ["alter_materialized_view_modify_query"]
+    def insert(kind: str, *, reaches: bool = True, using: Any = client) -> None:
+        # One new row and one duplicate pair. Shared tables drop an insert
+        # whose block repeats an earlier one, so that is off.
+        single, twice = str(uuid.uuid4()), str(uuid.uuid4())
+        rows = [single, twice, twice]
+        values = ", ".join(f"(now(), '{row}', '{kind}')" for row in rows)
+        using.command(
+            f"INSERT INTO {quote_ident(database)}.events VALUES {values}",
+            settings={"async_insert": 0, "insert_deduplicate": 0},
+        )
+        if reaches:
+            expected.extend((row, kind) for row in rows)
+
+    def assert_delivered() -> None:
+        def rows() -> list[tuple[str, str]]:
+            found = client.query(f"SELECT id, kind FROM {quote_ident(database)}.delivered")
+            return sorted((str(row), str(kind)) for row, kind in found.result_rows)
+
+        assert poll_until(rows, lambda found: found == sorted(expected)) == sorted(expected)
+
+    query = f"SELECT id, kind FROM {database}.events"
+    project.write_schema(columns, query, delivered)
+    project.migrate("init", [])
+    insert("click")
+    insert("heart  beat")
+
+    # Only the kind with two spaces is filtered out.
+    changed = f"{query} WHERE kind != 'heart  beat'"
+    project.write_schema(columns, changed, delivered)
+    assert project.plan() == [
+        (
+            "alter_materialized_view_modify_query",
+            f"ALTER TABLE {database}.delivered_mv MODIFY QUERY\n{changed};",
+        )
+    ]
     project.generate("filter")
 
     finished = threading.Event()
-    clicks_during_migrate = 0
+    before = len(expected)
 
     def insert_until_finished() -> None:
-        nonlocal clicks_during_migrate
-        inserter = clickhouse_connect.get_client(**live_env_to_client_kwargs(resolve_live_env()))
+        writer = clickhouse_connect.get_client(**live_env_to_client_kwargs(resolve_live_env()))
         try:
             while not finished.is_set():
-                _insert(inserter, database, "click")
-                clicks_during_migrate += 1
+                insert("click", using=writer)
         finally:
-            inserter.close()
+            writer.close()
 
-    thread = threading.Thread(target=insert_until_finished)
-    thread.start()
-    try:
-        migrate = project.invoke(["migrate", "--apply", "--json"])
-    finally:
-        finished.set()
-        thread.join()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        writers = [pool.submit(insert_until_finished) for _ in range(3)]
+        try:
+            migrate = project.invoke(["migrate", "--apply", "--json"])
+        finally:
+            finished.set()
+        for writer in writers:
+            writer.result()
     assert migrate.exit_code == 0, format_test_diagnostic("migrate filter", migrate)
-    assert clicks_during_migrate > 0
-    _insert(client, database, "click", "heartbeat")
-
-    expected = {"click": clicks_during_migrate + 2, "heartbeat": 1}
-    counted = poll_until(lambda: _target_counts(ch_client, database), lambda c: c == expected)
-    assert counted == expected
+    assert len(expected) > before
+    insert("heart beat")
+    insert("heart  beat", reaches=False)
+    assert_delivered()
     project.assert_no_drift()
+
+    # A retry that no longer knows what ran applies the statement again.
+    journal = os.environ["CHKIT_JOURNAL_TABLE"]
+    client.command(f"TRUNCATE TABLE {quote_ident(client.database)}.{quote_ident(journal)}")
+    project.apply("again", [])
+    insert("click")
+    insert("heart  beat", reaches=False)
+    assert_delivered()
+
+
+def test_query_omitting_database_keeps_session_database_and_local_in_alias_changes_in_place(
+    project: _Project, ch_client: Any
+) -> None:
+    database = project.database
+    client = ch_client._client
+    session = client.database
+    lookup = f"{database}_lookup"
+    columns = [{"name": "ts", "type": "DateTime"}, {"name": "kind", "type": "String"}]
+
+    def joined(where: str) -> str:
+        return (
+            f"SELECT e.kind AS kind, count() AS events FROM {database}.events AS e, {lookup} AS l "
+            f"WHERE e.kind = l.kind{where} GROUP BY kind"
+        )
+
+    def literal(kinds: str) -> str:
+        return (
+            f"WITH ({kinds}) AS {lookup} SELECT kind, count() AS events FROM {database}.events "
+            f"WHERE kind IN {lookup} AND position('s' IN kind) > 0 GROUP BY kind"
+        )
+
+    def insert_and_expect(expected: dict[str, int]) -> None:
+        _insert(client, database, "ours", "theirs")
+        counted = poll_until(lambda: _target_counts(ch_client, database), lambda c: c == expected)
+        assert counted == expected
+
+    client.command(f"CREATE DATABASE IF NOT EXISTS {quote_ident(database)}")
+    try:
+        for db, kind in ((session, "ours"), (database, "theirs")):
+            table = f"{quote_ident(db)}.{quote_ident(lookup)}"
+            client.command(f"CREATE TABLE {table} (kind String) ENGINE = MergeTree ORDER BY kind")
+            insert = f"INSERT INTO {table} VALUES ('{kind}')"
+            run_once_visible(partial(client.command, insert))
+        project.write_schema(columns, joined(""))
+        project.migrate("init", [])
+        insert_and_expect({"ours": 1})
+
+        project.write_schema(columns, joined(" AND e.kind != ''"))
+        assert project.plan_types() == ["drop_materialized_view", "create_materialized_view"]
+        project.migrate("filter", [])
+        insert_and_expect({"ours": 2})
+
+        project.write_schema(columns, literal("'theirs', 'x'"))
+        project.migrate("literal", [])
+        insert_and_expect({"ours": 2, "theirs": 1})
+
+        project.write_schema(columns, literal("'ours', 'x'"))
+        assert project.plan_types() == ["alter_materialized_view_modify_query"]
+        project.migrate("alias", [])
+        insert_and_expect({"ours": 3, "theirs": 1})
+    finally:
+        client.command(f"DROP TABLE IF EXISTS {quote_ident(session)}.{quote_ident(lookup)} SYNC")
 
 
 def test_recreates_view_when_query_switches_from_dropped_column_to_added_column(
@@ -228,3 +339,82 @@ def test_recreates_view_when_query_switches_from_dropped_column_to_added_column(
     counted = poll_until(lambda: _target_counts(ch_client, database), lambda c: c == expected)
     assert counted == expected
     project.assert_no_drift()
+
+
+def test_rename_recreates_view_whose_query_follows_it_and_changes_another_in_place(
+    project: _Project,
+) -> None:
+    def write(name: str, column: str, *, hint: bool) -> None:
+        def renamed(value: Any) -> dict[str, Any]:
+            return {"renamed_from": value} if hint else {}
+
+        id_column = {"name": "id", "type": "UInt64"}
+
+        def app_table(table: str, *columns: dict[str, Any], **extra: Any) -> str:
+            fields = {
+                "database": "app",
+                "name": table,
+                "engine": "MergeTree",
+                "columns": [id_column, *columns],
+                "order_by": ["id"],
+                **extra,
+            }
+            return f"table(**{fields!r})"
+
+        def view(view_name: str, query: str) -> str:
+            fields = {
+                "database": "app",
+                "name": view_name,
+                "to": {"database": "app", "name": "sink"},
+                "as_": query,
+            }
+            return f"materialized_view(**{fields!r})"
+
+        lookup = {
+            "database": "app",
+            "name": f"{name}_dict",
+            "attributes": [id_column],
+            "primary_key": ["id"],
+            "source": "FILE(path '/dev/null' format 'CSV')",
+            "layout": "FLAT()",
+            "lifetime": "300",
+            **renamed({"name": "old_dict"}),
+        }
+        definitions = [
+            app_table("events"),
+            app_table("sink"),
+            app_table(f"{name}_table", **renamed({"name": "old_table"})),
+            app_table("wide", {"name": column, "type": "String", **renamed("old_column")}),
+            f"dictionary(**{lookup!r})",
+            view("by_table", f"SELECT id FROM app.events WHERE id IN app.{name}_table"),
+            view("by_dict", f"SELECT id FROM app.events WHERE dictHas('app.{name}_dict', id)"),
+            view("by_column", f"SELECT id FROM app.wide WHERE {column} != ''"),
+            view("unrelated", f"SELECT id FROM app.events WHERE id > {int(hint)}"),
+        ]
+        (project.root / "schema.py").write_text(
+            "from chkit import dictionary, materialized_view, schema, table\n\n"
+            f"definitions = schema({', '.join(definitions)})\n",
+            encoding="utf-8",
+        )
+
+    write("old", "old_column", hint=False)
+    project.generate("init")
+    write("new", "new_column", hint=True)
+    plan = project.invoke(["generate", "--dryrun", "--json"])
+    assert plan.exit_code == 0, format_test_diagnostic("generate --dryrun", plan)
+    operations = json.loads(plan.stdout)["operations"]
+    prefix = "materialized_view:app."
+    views = sorted(
+        f"{op['type']} {op['key'].removeprefix(prefix)}"
+        for op in operations
+        if op["key"].startswith(prefix)
+    )
+    assert views == [
+        "alter_materialized_view_modify_query unrelated:query",
+        "create_materialized_view by_column",
+        "create_materialized_view by_dict",
+        "create_materialized_view by_table",
+        "drop_materialized_view by_column",
+        "drop_materialized_view by_dict",
+        "drop_materialized_view by_table",
+    ]

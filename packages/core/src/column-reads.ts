@@ -1,4 +1,5 @@
 import { parseColumnDefault } from './column-default.js'
+import { EXPRESSION_KEYWORDS, LITERAL_WORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
 import type { ColumnRenameSuggestion, SchemaDefinition } from './model.js'
 import type { DependencyGraph } from './object-dependencies.js'
 import { type SQLToken, identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
@@ -8,42 +9,13 @@ export type ColumnRename = Pick<ColumnRenameSuggestion, 'database' | 'table' | '
 
 const BINARY_OPERATORS: ReadonlySet<string> = new Set(['+', '-', '*', '/', '%', '=', '<', '>'])
 const PAIRED_OPERATORS: ReadonlySet<string> = new Set(['<=', '>=', '!=', '<>', '==', '||'])
-// Bare words ClickHouse reads as literals (any case), whatever the columns.
-export const LITERAL_WORDS: ReadonlySet<string> = new Set(['false', 'inf', 'infinity', 'nan', 'null', 'true'])
 // Bare words that are not function names even before `(`.
 const NOT_FUNCTIONS: ReadonlySet<string> = new Set(['exists', 'lambda', 'select', 'with'])
-// Keywords of ClickHouse's expression grammar (operators, literals and the
-// words of CASE, INTERVAL, DATE, CAST, EXTRACT, subqueries and windows): a
-// bare one may not read a column of that name, so its expression is not
-// plain, and neither is a call to one outside `KEYWORD_FUNCTIONS`. A quoted
-// name reads such a column. Query clause and join words (`left`, `right`,
-// `format`, `offset`, `settings`...) are not here: ClickHouse 26.3 reads a
-// bare one as its column and a call to one as a function, and their clause
-// uses (`... FORMAT JSON`, `LIMIT 1 OFFSET 2`) follow an operand, which is
-// not plain anyway. `values` is: from 26.4, `(values(c))` is a subquery over
-// SQL-standard VALUES, and so is `(values - 1)` before 26.4.3.
-export const EXPRESSION_KEYWORDS: ReadonlySet<string> = new Set([
-  'all', 'and', 'any', 'array', 'as', 'asc', 'ascending', 'between', 'both', 'by', 'case', 'cast', 'collate',
-  'columns', 'current', 'date', 'desc', 'descending', 'distinct', 'div', 'else', 'end', 'escape', 'except',
-  'exists', 'extract', 'filter', 'first', 'following', 'for', 'from', 'global', 'ignore', 'ilike', 'in',
-  'interval', 'is', 'lambda', 'last', 'leading', 'like', 'mod', 'not', 'nulls', 'or', 'order', 'over',
-  'partition', 'position', 'preceding', 'range', 'regexp', 'replace', 'respect', 'row', 'rows', 'select',
-  'substring', 'then', 'ties', 'timestamp', 'trailing', 'trim', 'unbounded', 'values', 'when', 'where', 'window',
-  'with', 'within',
-])
 // Keywords that are also ordinary functions when called: their special
 // forms (`substring(s FROM 1)`, `trim(BOTH ...)`) put keywords inside, which
 // are not plain anyway.
 const KEYWORD_FUNCTIONS: ReadonlySet<string> = new Set([
   'array', 'ilike', 'like', 'mod', 'not', 'position', 'range', 'replace', 'substring', 'trim',
-])
-// Functions whose arguments can be units or keywords (`date_add(day, 1, ts)`,
-// `dateDiff(hour, a, b)`, `EXTRACT(day FROM ts)`): a call to one, in any
-// case and with any arguments, is not plain.
-const SPECIAL_ARGUMENT_FUNCTIONS: ReadonlySet<string> = new Set([
-  'date_add', 'date_diff', 'date_part', 'date_sub', 'date_trunc', 'dateadd', 'datediff', 'datepart', 'datesub',
-  'datetrunc', 'extract', 'timestamp_add', 'timestamp_diff', 'timestamp_sub', 'timestampadd', 'timestampdiff',
-  'timestampsub',
 ])
 // Deeper types than this are not parsed: the expression is not plain.
 const TYPE_DEPTH = 32
@@ -140,17 +112,18 @@ export function plainFacts(
   return { plain, uncertain }
 }
 
-/**
- * Table TTL id → ids of the table's columns the TTL names, read with the
- * same rules as a column's default expression (`dottedNames`).
- */
-export function tableTtlReads(definitions: SchemaDefinition[]): DependencyGraph {
-  const graph = new Map<string, Set<string>>()
+/** Columns read by defaults, table TTLs and sampling expressions. */
+export function columnStatementReads(definitions: SchemaDefinition[]): DependencyGraph {
+  const graph = new Map(columnDefaultReads(definitions, false, columnObjectId))
   for (const def of definitions) {
-    if (def.kind !== 'table' || def.ttl === undefined) continue
+    if (def.kind !== 'table' || (def.ttl === undefined && def.sampleBy === undefined)) continue
     const names = new Set(def.columns.map((column) => column.name))
-    const read = new Set(dottedNames(def.ttl, names).map((name) => columnObjectId(def.database, def.name, name)))
-    graph.set(ttlObjectId(def.database, def.name), read)
+    for (const [kind, expression] of [['ttl', def.ttl], ['sample_by', def.sampleBy]] as const) {
+      if (expression === undefined) continue
+      const columns = kind === 'sample_by' && names.has(expression) ? [expression] : dottedNames(expression, names)
+      graph.set(tableExpressionId(kind, def.database, def.name),
+        new Set(columns.map(name => columnObjectId(def.database, def.name, name))))
+    }
   }
   return graph
 }
@@ -294,7 +267,7 @@ function parseType(tokens: SQLToken[], at: number, depth = 0): number {
  * `a -> a.x` reads no `a.x` (#768). Nor does a keyword `keywordNames` finds
  * (#805).
  */
-function dottedNames(sql: string, columns: ReadonlySet<string>): string[] {
+export function dottedNames(sql: string, columns: ReadonlySet<string>): string[] {
   return namesRead(
     tokenizeSQL(sql).filter((token) => !isTrivia(token)),
     columns
@@ -563,12 +536,18 @@ export function columnObjectId(database: string, table: string, column: string):
   return JSON.stringify(['column', database, table, column])
 }
 
-export function ttlObjectId(database: string, table: string): string {
-  return JSON.stringify(['ttl', database, table])
+export function tableExpressionId(kind: 'ttl' | 'sample_by', database: string, table: string): string {
+  return JSON.stringify([kind, database, table])
 }
 
 export function renameObjectId(rename: ColumnRename): string {
   return JSON.stringify(['rename', rename.database, rename.table, rename.from, rename.to])
+}
+
+/** The table of an object id, so two ids of one table give the same value. */
+export function objectTable(id: string): string {
+  const [, ...rest]: string[] = JSON.parse(id)
+  return JSON.stringify(rest.slice(0, 2))
 }
 
 /** The identity of a table: its database and name, which a column key does not carry unambiguously. */

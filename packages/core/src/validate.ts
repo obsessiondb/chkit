@@ -1,7 +1,8 @@
-import { constraintProblem } from './constraint.js'
+import { constraintExpression, constraintKind, constraintProblem } from './constraint.js'
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
-import { definitionKey } from './canonical.js'
+import { samplingKeyProblem } from './sampling-key.js'
+import { definitionKey, previousDefinition } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
   LEGACY_EXPRESSION_PREFIX,
@@ -16,13 +17,14 @@ import {
   trimExpression,
 } from './column-default.js'
 import { describeInvalidIdentifier } from './identifier.js'
-import { isPlainColumnReference, normalizeKeyColumns, splitTopLevelComma } from './key-clause.js'
+import { isPlainColumnReference, normalizeKeyColumns, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
 import { isIndexProjection, normalizeProjectionIndex } from './projection.js'
 import { stripWrappingParens } from './sql-scan.js'
 import { engineName, supportsSortOrder } from './engine.js'
 import { isKafkaEngine } from './kafka.js'
-import { type SQLToken, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
-import { normalizeSQLFragment } from './sql-normalizer.js'
+import { type SQLToken, identifierName, stringLiteralValue, tokenizeSQL } from './sql-lexer.js'
+import { normalizeStoredSQL } from './sql-normalizer.js'
+import { UNPAIRED_SURROGATE } from './sql-literal.js'
 import { textSQLTokens } from './text-index-sql.js'
 import type {
   ColumnDefaultKind,
@@ -234,7 +236,43 @@ function suggestedExpression(value: string): { expression: string; rendered: str
   return { expression, rendered }
 }
 
+const settingName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
+
+function quotedSettingName(key: string): string | undefined {
+  const tokens = tokenizeSQL(key)
+  const token = tokens[0]
+  return tokens.length === 1 && token?.kind === 'quoted_identifier' ? identifierName(token) : undefined
+}
+
+function validateSettingKeys(def: SchemaDefinition, snapshotPath?: string): ValidationIssue[] {
+  if (def.kind === 'view' || def.kind === 'database') return []
+  const settings = def.kind === 'materialized_view' ? def.refresh?.settings : def.settings
+  const issues: ValidationIssue[] = []
+  for (const key of Object.keys(settings ?? {})) {
+    if (settingName.test(key)) continue
+    const name = quotedSettingName(key)
+    const hint = name && settingName.test(name) ? `Write it as ${name}.` : 'Use a plain or dotted setting name.'
+    const source = snapshotPath ? 'In the previous snapshot, ' : ''
+    const fix = snapshotPath ? ` Fix it in ${snapshotPath} and run generate again.` : ''
+    pushValidationIssue(issues, def, 'invalid_setting_key',
+      `${source}${definitionKey(def)} has invalid settings key "${key}". ${hint}${fix}`)
+  }
+  return issues
+}
+
+export function assertSnapshotSettingKeys(def: SchemaDefinition, path = 'chkit/meta/snapshot.json'): void {
+  const issues = validateSettingKeys(def, path)
+  if (issues.length) throw new ValidationError(issues)
+}
+
 function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]): void {
+  if (def.partitionBy && UNPAIRED_SURROGATE.test(def.partitionBy)) {
+    pushValidationIssue(issues, def, 'invalid_partition_unicode',
+      `Table ${def.database}.${def.name} has an unpaired UTF-16 surrogate in partitionBy. Use well-formed Unicode or explicit ClickHouse byte escapes.`)
+  }
+  if ((def.inferredColumns || def.as !== undefined) && !def.columns.length) {
+    pushValidationIssue(issues, def, 'invalid_table_select', `Table ${def.database}.${def.name} requires explicit columns or inference during generate.`)
+  }
   const kafka = isKafkaEngine(def.engine)
   if (kafka) {
     for (const field of ['primaryKey', 'orderBy', 'uniqueKey', 'partitionBy', 'ttl', 'indexes', 'projections', 'constraints'] as const) {
@@ -256,8 +294,8 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
       }
     }
     for (const [key, value] of Object.entries(def.settings ?? {})) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || (typeof value === 'number' && !Number.isFinite(value))) {
-        pushValidationIssue(issues, def, 'kafka_invalid_setting', `Kafka table ${def.database}.${def.name} has an invalid setting key or value: ${key}.`)
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        pushValidationIssue(issues, def, 'kafka_invalid_setting', `Kafka table ${def.database}.${def.name} has an invalid setting value: ${key}.`)
       }
       if (key === 'kafka_auto_offset_reset') {
         pushValidationIssue(issues, def, 'kafka_invalid_setting', 'kafka_auto_offset_reset is not a Kafka table setting on standard ClickHouse. Configure auto_offset_reset in the server Kafka configuration.')
@@ -323,7 +361,7 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
           `Vector similarity index "${index.name}": ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    if (index.type === 'raw' && (typeof index.rawType !== 'string' || normalizeSQLFragment(index.rawType) === '')) {
+    if (index.type === 'raw' && (typeof index.rawType !== 'string' || normalizeStoredSQL(index.rawType) === '')) {
       pushValidationIssue(issues, def, 'raw_index_invalid_type',
         `Table ${def.database}.${def.name} raw index "${index.name}" needs a non-empty rawType, e.g. "sparse_grams(3, 100, 512, 1, 3, 0)"`)
     }
@@ -405,6 +443,10 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
     }
   }
 
+  const problem = samplingKeyProblem(def, columnSet)
+  if (problem) {
+    pushValidationIssue(issues, def, 'invalid_sampling_key', `Table ${def.database}.${def.name} sampleBy ${problem}`)
+  }
   validateUnstoredColumnReferences(def, columnSet, issues)
 }
 
@@ -475,17 +517,17 @@ function validateUnstoredColumnReferences(
   // Fragments are read without their comments, as canonicalization stores them
   // (#232), so raw definitions (toCreateSQL) and canonical ones (planDiff)
   // check the same fragment text.
-  check('partitionBy', splitTopLevelComma(stripWrappingParens(normalizeSQLFragment(def.partitionBy ?? ''))))
+  check('partitionBy', splitTopLevelComma(stripWrappingParens(normalizeStoredSQL(def.partitionBy ?? ''))))
   check('engine', engineArguments(def.engine))
   // ClickHouse indexes an ALIAS column by its expression, but not an EPHEMERAL one.
   for (const index of def.indexes ?? []) {
-    check(`index "${index.name}"`, [normalizeSQLFragment(index.expression)], ['EPHEMERAL'])
+    check(`index "${index.name}"`, [normalizeStoredSQL(index.expression)], ['EPHEMERAL'])
   }
 
   for (const projection of def.projections ?? []) {
     let tokens: string[]
     try {
-      tokens = textSQLTokens(normalizeSQLFragment(isIndexProjection(projection) ? projection.index : projection.query))
+      tokens = textSQLTokens(normalizeStoredSQL(isIndexProjection(projection) ? projection.index : projection.query))
     } catch {
       continue
     }
@@ -580,6 +622,12 @@ function validateMaterializedViewDefinition(
       `Materialized view ${def.database}.${def.name} uses DEPENDS ON with REFRESH AFTER; ClickHouse only allows DEPENDS ON with REFRESH EVERY.`
     )
   }
+}
+
+// Pull cannot recover a redacted password. Ignore the source for comparison,
+// even though a replacement for another field still writes the entire source.
+export function dictionarySourceIsHidden(source: string): boolean {
+  return source.includes('[HIDDEN]')
 }
 
 function validateDictionaryDefinition(def: DictionaryDefinition, issues: ValidationIssue[]): void {
@@ -679,6 +727,7 @@ function validateDictionaryDefinition(def: DictionaryDefinition, issues: Validat
 }
 
 function collectIdentifiers(def: SchemaDefinition): Array<{ label: string; name: string }> {
+  if (def.kind === 'database') return [{ label: 'database name', name: def.name }]
   const identifiers = [
     { label: 'database name', name: def.database },
     { label: 'name', name: def.name },
@@ -703,6 +752,19 @@ function collectIdentifiers(def: SchemaDefinition): Array<{ label: string; name:
   return identifiers
 }
 
+function validateViewSecurity(def: Extract<SchemaDefinition, { kind: 'view' | 'materialized_view' }>, issues: ValidationIssue[]): void {
+  const { sqlSecurity, definer } = def
+  const subject = `${def.kind} ${def.database}.${def.name}`
+  if (sqlSecurity !== undefined && sqlSecurity !== 'DEFINER' && sqlSecurity !== 'INVOKER' && sqlSecurity !== 'NONE') {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} sqlSecurity must be DEFINER, INVOKER, or NONE`)
+  } else if (sqlSecurity === 'INVOKER' && def.kind === 'materialized_view') {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} does not support SQL SECURITY INVOKER`)
+  }
+  if (definer !== undefined && (typeof definer !== 'string' || describeInvalidIdentifier(definer))) {
+    pushValidationIssue(issues, def, 'invalid_view_security', `${subject} definer must be a non-empty ClickHouse user name or CURRENT_USER`)
+  }
+}
+
 // Names are quoted and escaped when rendered, so any character is safe except
 // those ClickHouse cannot store in a name. Catching them here gives a clear
 // error instead of a server-side failure (e.g. names from a CDC source catalog).
@@ -714,10 +776,81 @@ function validateIdentifiers(def: SchemaDefinition, issues: ValidationIssue[]): 
         issues,
         def,
         'invalid_identifier',
-        `${def.kind} ${JSON.stringify(def.database)}.${JSON.stringify(def.name)} ${label} ${JSON.stringify(name)} ${problem}`
+        def.kind === 'database' ? `Database name ${JSON.stringify(name)} ${problem}` :
+          `${def.kind} ${JSON.stringify(def.database)}.${JSON.stringify(def.name)} ${label} ${JSON.stringify(name)} ${problem}`
       )
     }
   }
+}
+
+function validDatabaseEngine(engine: string): boolean {
+  const tokens = tokenizeSQL(engine).filter((token) => token.kind !== 'whitespace')
+  if (tokens[0]?.kind !== 'identifier') return false
+  let depth = 0
+  for (const [index, token] of tokens.entries()) {
+    if (index === 0) continue
+    if (!token.terminated || token.text === ';' || token.kind.endsWith('_comment')) return false
+    if (depth === 0 && (index !== 1 || token.text !== '(')) return false
+    if (token.text === '(') depth++
+    if (token.text === ')') depth--
+  }
+  return depth === 0
+}
+
+// Other parts of the clause can change in the same edit as the affected token.
+function hasAmbiguousQuotedWhitespace(previous: string, next: string): boolean {
+  if (previous === next || !/\s{2}|[^\S ]/.test(next)) return false
+  const quoted = (sql: string) => tokenizeSQL(sql)
+    .filter(token => token.kind === 'string' || token.kind === 'quoted_identifier')
+    .map(token => token.text)
+  const known = new Set(quoted(previous))
+  return quoted(next).some(text => !known.has(text) && known.has(text.replace(/\s+/g, ' ')))
+}
+
+const WHITESPACE_REMEDY = 'Keep the snapshot value in your schema or explicitly encode the intended value with sql interpolation (.sql) or ClickHouse escapes, then run chkit generate.'
+
+/** A snapshot with collapsed whitespace cannot tell us which bytes were intended. */
+export function validateQuotedWhitespaceChanges(previous: SchemaDefinition[], next: SchemaDefinition[]): ValidationIssue[] {
+  const before = new Map(previous.map(def => [definitionKey(def), def]))
+  const issues: ValidationIssue[] = []
+  for (const def of next) {
+    if (def.kind === 'dictionary') {
+      const prior = previousDefinition(before, def)
+      if (prior?.kind !== 'dictionary') continue
+      for (const field of ['source', 'layout'] as const) {
+        if (field === 'source' && dictionarySourceIsHidden(def.source)) continue
+        if (!hasAmbiguousQuotedWhitespace(prior[field], def[field]) || sameStoredSQL(prior[field], def[field], 'literal')) continue
+        const clause = field === 'source' ? 'SOURCE, including line breaks in a multi-line QUERY' : 'LAYOUT'
+        pushValidationIssue(issues, def, `ambiguous_dictionary_${field}_whitespace`,
+          `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace in dictionary ${clause}. ${WHITESPACE_REMEDY}`)
+      }
+      continue
+    }
+    if (def.kind !== 'table' || (!def.ttl && !def.partitionBy && !def.constraints?.length)) continue
+    const prior = previousDefinition(before, def)
+    if (prior?.kind !== 'table') continue
+    for (const constraint of def.constraints ?? []) {
+      const old = prior.constraints?.find(item => item.name === constraint.name)
+      if (!old) continue
+      const previousExpression = constraintExpression(old)
+      const expression = constraintExpression(constraint)
+      if (!hasAmbiguousQuotedWhitespace(previousExpression, expression) || sameStoredSQL(previousExpression, expression)) continue
+      pushValidationIssue(issues, def, 'ambiguous_constraint_whitespace',
+        `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace in ${constraintKind(constraint)} constraint "${constraint.name}". ${WHITESPACE_REMEDY}`)
+    }
+    for (const field of ['ttl', 'partitionBy'] as const) {
+      const old = prior[field]
+      const value = def[field]
+      if (!old || !value || !hasAmbiguousQuotedWhitespace(old, value)) continue
+      if (field === 'partitionBy' && samePartitionBy(old, value)) continue
+      const ttl = field === 'ttl'
+      const change = ttl ? 'TTL' : 'partition key'
+      const risk = ttl ? 'expire different rows' : 'drop the table and its rows'
+      pushValidationIssue(issues, def, ttl ? 'ambiguous_ttl_whitespace' : 'ambiguous_partition_whitespace',
+        `${def.database}.${def.name}: older chkit versions collapsed quoted whitespace. Changing the ${change} from ${JSON.stringify(old)} to ${JSON.stringify(value)} may ${risk}. ${WHITESPACE_REMEDY}`)
+    }
+  }
+  return issues
 }
 
 export function validateDefinitions(definitions: SchemaDefinition[]): ValidationIssue[] {
@@ -737,6 +870,19 @@ export function validateDefinitions(definitions: SchemaDefinition[]): Validation
     objectKeys.add(key)
 
     validateIdentifiers(def, issues)
+    const mode = def.kind === 'database' ? undefined : def.createMode
+    if (mode !== undefined && mode !== 'ifNotExists' && mode !== 'strict' && !(def.kind === 'view' && mode === 'orReplace')) {
+      pushValidationIssue(issues, def, 'invalid_create_mode',
+        `Invalid createMode for ${def.database}.${def.name}. Use "ifNotExists" or "strict", or "orReplace" for an ordinary view.`)
+    }
+    if (def.kind === 'database' && def.engine !== undefined && !validDatabaseEngine(def.engine)) {
+      pushValidationIssue(issues, def, 'invalid_database_engine',
+        `Database ${def.name} requires an engine name with optional arguments. Omit engine for the server default.`)
+    }
+    issues.push(...validateSettingKeys(def))
+    if (def.kind === 'view' || def.kind === 'materialized_view') {
+      validateViewSecurity(def, issues)
+    }
     if (def.kind === 'table') {
       validateTableDefinition(def, issues)
     } else if (def.kind === 'materialized_view') {
@@ -763,7 +909,8 @@ export function assertValidDefinitions(definitions: SchemaDefinition[]): void {
  * A refreshable materialized view without APPEND whose target is `Replicated*`
  * also only warns: ClickHouse refuses it in a non-replicated database (Atomic),
  * but ObsessionDB, ClickHouse Cloud and Replicated databases accept it, and
- * chkit cannot see the database engine offline.
+ * the server default is unknown offline. A declared Replicated view database
+ * needs no warning.
  */
 export function collectDefinitionWarnings(definitions: SchemaDefinition[]): ValidationIssue[] {
   const issues: ValidationIssue[] = []
@@ -801,6 +948,8 @@ function warnReplaceRefreshOfReplicatedTarget(
       other.kind === 'table' && other.database === def.to.database && other.name === def.to.name
   )
   if (!target || !REPLICATED_ENGINE_PATTERN.test(target.engine)) return
+  if (definitions.some((other) => other.kind === 'database' && other.name === def.database &&
+    engineName(other.engine ?? '') === 'Replicated')) return
   pushValidationIssue(
     issues,
     def,

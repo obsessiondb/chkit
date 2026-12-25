@@ -198,7 +198,7 @@ def test_mv_query_recreates_view_when_either_query_reads_renamed_table() -> None
     src = app_table("src")
     out = app_table("out")
     lookup = app_table("renamed_lookup")
-    previous_table_aliases = {"app.lookup": "table:app.renamed_lookup"}
+    renamed = {"app.lookup": "table:app.renamed_lookup"}
     for before, after in (
         (query_mv("SELECT id FROM app.src WHERE id IN app.lookup"), query_mv(_NEW_QUERY)),
         (query_mv(_OLD_QUERY), query_mv("SELECT id FROM app.src WHERE id IN app.renamed_lookup")),
@@ -206,7 +206,7 @@ def test_mv_query_recreates_view_when_either_query_reads_renamed_table() -> None
         plan = plan_diff(
             [src, out, lookup, before],
             [src, out, lookup, after],
-            previous_table_aliases=previous_table_aliases,
+            renamed=renamed,
         )
         assert [op.type for op in plan.operations] == ["drop_materialized_view", "create_materialized_view"]
 
@@ -237,15 +237,91 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "SELECT id FROM app.src WHERE id IN allowed",
         "SELECT id FROM app.src WHERE dictHas('allowed', id)",
         "SELECT id FROM app.src WHERE dictHas(allowed, id)",
+        "SELECT id FROM app.src, lookup",
+        "SELECT s.id AS id FROM app.src AS s, lookup AS l WHERE s.id = l.id",
+        "SELECT id FROM app.src WHERE id IN (allowed)",
+        "SELECT id FROM app.src WHERE in(id, allowed)",
+        "SELECT id FROM app.src WHERE position(kind, id IN allowed)",
+        # Only a literal WITH alias hides a table of the same name on 26.3.
+        "WITH tuple(1, 2) AS ids SELECT id FROM app.src WHERE id IN ids",
+        "WITH 1 - 2 AS ids SELECT id FROM app.src WHERE id IN ids",
+        "WITH (1, 2) AS a, a AS ids SELECT id FROM app.src WHERE id IN ids",
+        "WITH (SELECT groupArray(id) FROM app.src) AS ids SELECT id FROM app.src WHERE id IN ids",
+        "SELECT id, (1, 2) AS ids FROM app.src WHERE id IN ids",
+        "WITH (1, 2) AS ids SELECT id FROM ids",
+        "WITH [(1, 2) AS ids, (3, 4)] AS pairs SELECT id FROM app.src WHERE id IN ids",
+        "SELECT id FROM app.src WHERE id IN "
+        "(WITH (1, 2) AS ids SELECT id FROM app.src WHERE id IN ids) AND id IN ids",
+        "SELECT id FROM app.src WHERE id IN (SELECT id FROM merge('^src'))",
     ):
         for before, after in ((_OLD_QUERY, query), (query, _OLD_QUERY)):
             assert plan_types(
                 [src, out, query_mv(before)], [src, out, query_mv(after)]
             ) == ["drop_materialized_view", "create_materialized_view"]
+    for query in (
+        "WITH events AS (SELECT id FROM app.src) SELECT id FROM events",
+        "SELECT s.id AS id FROM app.src AS s, app.src AS l WHERE s.id = l.id",
+        "WITH (1, 2) AS ids SELECT id FROM app.src WHERE id IN ids",
+        "WITH 0 AS zero, ((1, 'a'), (-2, NULL)) AS ids "
+        "SELECT id FROM app.src WHERE (id, kind) NOT IN (ids)",
+        "WITH [1, 2] AS ids SELECT id FROM app.src "
+        "WHERE id IN (SELECT id FROM app.src WHERE in(id, ids))",
+        "SELECT id FROM app.src WHERE position('x' IN kind) = 1",
+    ):
+        assert plan_types([src, out, query_mv(_OLD_QUERY)], [src, out, query_mv(query)]) == [
+            "alter_materialized_view_modify_query"
+        ]
+
+
+def test_mv_query_recreates_view_when_either_query_reads_renamed_dictionary() -> None:
+    lookup = dictionary(
+        database="app",
+        name="new_dict",
+        attributes=[{"name": "id", "type": "UInt64"}],
+        primary_key=["id"],
+        source="HTTP(URL 'http://localhost/rows' FORMAT 'CSV')",
+        layout="FLAT()",
+        lifetime="0",
+    )
+    shared: list[SchemaDefinition] = [app_table("src"), app_table("out"), lookup]
+    plan = plan_diff(
+        [*shared, query_mv("SELECT id FROM app.src WHERE dictHas('app.old_dict', id)")],
+        [*shared, query_mv("SELECT id FROM app.src WHERE dictHas('app.new_dict', id)")],
+        renamed={"app.old_dict": "dictionary:app.new_dict"},
+    )
+    assert [op.type for op in plan.operations] == [
+        "drop_materialized_view",
+        "create_materialized_view",
+    ]
+
+
+@pytest.mark.parametrize(("changed", "other"), [("src", "out"), ("out", "src")])
+def test_mv_query_recreates_view_when_source_or_target_gets_new_sorting_key(
+    changed: str, other: str
+) -> None:
+    def keyed(order_by: str) -> TableDefinition:
+        columns: list[dict[str, Any]] = [_ID, {"name": "day", "type": "Date"}]
+        return table(
+            database="app",
+            name=changed,
+            engine="MergeTree",
+            columns=list(columns),
+            order_by=[order_by],
+        )
+
     assert plan_types(
-        [src, out, query_mv("SELECT id FROM app.src")],
-        [src, out, query_mv("WITH events AS (SELECT id FROM app.src) SELECT id FROM events")],
-    ) == ["alter_materialized_view_modify_query"]
+        [keyed("id"), app_table(other), query_mv(_OLD_QUERY)],
+        [keyed("day"), app_table(other), query_mv(_NEW_QUERY)],
+    ) == ["drop_materialized_view", "drop_table", "create_table", "create_materialized_view"]
+
+
+def test_mv_query_recreates_view_when_sql_security_changes_too() -> None:
+    shared = [app_table("src"), app_table("out")]
+    secured = query_mv(_NEW_QUERY).model_copy(update={"sql_security": "DEFINER"})
+    assert plan_types([*shared, query_mv(_OLD_QUERY)], [*shared, secured]) == [
+        "drop_materialized_view",
+        "create_materialized_view",
+    ]
 
 
 def test_mv_query_drops_changed_view_before_object_its_old_query_reads() -> None:
@@ -2669,6 +2745,66 @@ def test_changes_the_type_after_the_modify_whose_new_default_stops_reading_the_c
         [_t([{"name": "a", "type": "String"}, {"name": "b", "type": "UInt64", "default": _expr("length(a)")}])],
         [_t([{"name": "a", "type": "UInt64"}, {"name": "b", "type": "UInt64", "default": _expr("0")}])],
     ) == ["ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;", "ALTER TABLE app.t MODIFY COLUMN `a` UInt64;"]
+
+
+@pytest.mark.parametrize("type_change", [False, True], ids=["without_type_change", "with_type_change"])
+def test_keeps_type_change_order_in_t_when_u_closes_a_cycle(type_change: bool) -> None:
+    old_t = _t([{"name": "a", "type": "String"}, _u("b", "length(a)")])
+    new_t = _t([_u("a"), _u("b", "0")])
+    old_u = _t([
+        _u("a"),
+        _u("b", "c"),
+        _u("c", "a"),
+        *([_u("d", type="String"), _u("e", "length(d)")] if type_change else []),
+    ], name="u")
+    new_u = _t([
+        _u("a", "b"),
+        _u("b", "id"),
+        _u("c", "id"),
+        *([_u("d"), _u("e", "0")] if type_change else []),
+    ], name="u")
+    # The cycle repair moves b ahead of a. In the type-change case, d still runs before e.
+    repaired_u = [
+        "ALTER TABLE app.u MODIFY COLUMN `b` UInt64 DEFAULT id;",
+        "ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;",
+        "ALTER TABLE app.u MODIFY COLUMN `c` UInt64 DEFAULT id;",
+        *([
+            "ALTER TABLE app.u MODIFY COLUMN `d` UInt64;",
+            "ALTER TABLE app.u MODIFY COLUMN `e` UInt64 DEFAULT 0;",
+        ] if type_change else []),
+    ]
+    assert _sqls([old_u], [new_u]) == repaired_u
+    assert _sqls([old_t, old_u], [new_t, new_u]) == [
+        "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64;",
+        *repaired_u,
+    ]
+
+
+def test_keeps_type_change_statements_on_their_side_of_an_add_index_after_cycle_repair() -> None:
+    id_column = _u("id", type="UInt32")
+    old_t = app_table("t", [
+        id_column, _u("a", type="UInt32"), _u("z", "zz", type="UInt32"), _u("zz", "a", type="UInt32"),
+    ])
+    new_t = app_table("t", [
+        id_column, _u("a", "z", type="UInt32"), _u("z", "id", type="UInt32"), _u("zz", "id", type="UInt32"),
+    ])
+    old_m = app_table("t:column:m", [id_column, _u("x", type="String"), _u("y", "length(x)")])
+    new_m = app_table("t:column:m", [id_column, _u("x"), _u("y", "0")])
+    old_d = app_table("t:column:d", [id_column])
+    new_d = table(
+        database="app", name="t:column:d", columns=[id_column], engine="MergeTree()",
+        primary_key=["id"], order_by=["id"],
+        indexes=[{"name": "i", "expression": "id", "type": "minmax", "granularity": 1}],
+    )
+    assert _sqls([old_t, old_m, old_d], [new_t, new_m, new_d]) == [
+        "ALTER TABLE app.`t:column:m` MODIFY COLUMN `x` UInt64;",
+        "ALTER TABLE app.`t:column:d` ADD INDEX IF NOT EXISTS `i` (id) TYPE minmax GRANULARITY 1;",
+        "ALTER TABLE app.`t:column:m` MODIFY COLUMN `y` UInt64 DEFAULT 0;",
+        "ALTER TABLE app.t MODIFY COLUMN `z` UInt32 DEFAULT id;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt32 DEFAULT z;",
+        "ALTER TABLE app.t MODIFY COLUMN `zz` UInt32 DEFAULT id;",
+    ]
 
 
 def test_changes_the_type_after_the_drop_of_a_column_whose_alias_reads_it() -> None:

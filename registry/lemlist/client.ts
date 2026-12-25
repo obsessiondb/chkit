@@ -1,148 +1,131 @@
-import { paginate, type Page, type SourceContext, type TimestampRange } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import type { TimestampRange } from '@chkit/plugin-sync'
+import { Sync } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
+import { HttpClientRequest as Request } from 'effect/http'
+import type { z } from 'zod'
 
-import { lemlistReaderConfigSchema, type LemlistReaderConfig } from './config.js'
+import { lemlistReaderConfigSchema } from './config.js'
 
-export type ListResource = 'activities' | 'campaigns' | 'contacts' | 'companies'
-export type InboxScope = { userId: string } | { contactId: string }
-export type LemlistItem = z.infer<typeof lemlistItem>
-export type LemlistSettings = Omit<z.output<typeof lemlistReaderConfigSchema>, 'apiKey'>
-export interface InboxCursor { page: number; skip: number }
+type ListResource = 'activities' | 'campaigns' | 'contacts' | 'companies'
+type InboxScope = { userId: string } | { contactId: string }
+type Consume<E, R> = (items: readonly (typeof item.Type)[]) => Effect.Effect<void, E, R>
 
-export interface LemlistClient {
-  settings: LemlistSettings
-  list(resource: ListResource, window?: TimestampRange): AsyncGenerator<Page<LemlistItem, number>>
-  inbox(scope: InboxScope): AsyncGenerator<Page<LemlistItem, InboxCursor>>
-  contacts(ids: readonly string[]): Promise<LemlistItem[]>
-  campaignLeads(campaignId: string): Promise<LemlistItem[]>
-  teamUserIds(): Promise<string[]>
-}
-
-type Get = (path: string, params: Record<string, string>) => Promise<unknown>
-
-const nonNegative = z.int().nonnegative()
-const lemlistId = z.string().refine((value) => value.trim() !== '', 'must not be blank')
-const lemlistItem = z.looseObject({ _id: lemlistId })
-const lemlistItems = z.array(lemlistItem)
-  .refine((items) => new Set(items.map((item) => item._id)).size === items.length, 'must not repeat an object ID')
-// The public API returns arrays; retain compatibility with older campaign envelopes.
-const campaignItems = z.union([lemlistItems, z.looseObject({ campaigns: lemlistItems }).transform(({ campaigns }) => campaigns)])
-const offsetListing = z.looseObject({ data: lemlistItems, limit: z.int().positive(), total: nonNegative, offset: nonNegative })
-const inboxListing = z.looseObject({
-  data: lemlistItems,
-  pagination: z.looseObject({ totalItems: nonNegative, perPage: z.int().positive(), currentPage: z.int().positive(), totalPages: nonNegative, nextPage: z.int().nullable() }),
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const positive = Schema.Int.check(Schema.isGreaterThan(0))
+const id = Schema.String.check(Schema.isPattern(/\S/))
+const item = Schema.Struct({ _id: id })
+const collection = Schema.Array(item).check(Schema.makeFilter((rows) => new Set(rows.map((row) => row._id)).size === rows.length))
+const error = Schema.optionalKey(Schema.Never)
+const campaigns = Schema.Union([collection, Schema.Struct({ campaigns: collection, error })])
+const offsetListing = Schema.Struct({ data: collection, limit: positive, total: count, offset: count, error })
+const inboxListing = Schema.Struct({
+  data: collection, error,
+  pagination: Schema.Struct({ totalItems: count, perPage: positive, currentPage: positive, totalPages: count, nextPage: Schema.NullOr(Schema.Int) }),
 })
-const team = z.looseObject({ userIds: z.array(lemlistId).optional(), users: z.array(z.looseObject({ userId: lemlistId })).optional() })
+const team = Schema.Struct({
+  userIds: Schema.optionalKey(Schema.Array(id)),
+  users: Schema.optionalKey(Schema.Array(Schema.Struct({ userId: id }))),
+  error,
+})
 
-export function createLemlistClient(context: SourceContext, config: LemlistReaderConfig): LemlistClient {
-  const { apiKey, ...settings } = lemlistReaderConfigSchema.parse(config)
-  const authorization = `Basic ${Buffer.from(`:${apiKey}`).toString('base64')}`
-  const get: Get = async (path, params) => {
-    const url = new URL(`https://api.lemlist.com/api${path}`)
-    for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value)
-    const response = await context.fetch(url, { headers: { Authorization: authorization }, redirect: 'error' })
-    return response.json()
+export const Lemlist = Sync.client('lemlist/Client', lemlistReaderConfigSchema, createClient)
+
+function createClient({ apiKey, ...settings }: z.output<typeof lemlistReaderConfigSchema>) {
+  const { pageSize } = settings
+  const headers = { Authorization: `Basic ${Buffer.from(`:${apiKey}`).toString('base64')}` }
+  const get = (path: string, urlParams: Record<string, string | number>) =>
+    Request.get(`https://api.lemlist.com/api${path}`, { headers, urlParams })
+
+  function list<E, R>(resource: ListResource, consume: Consume<E, R>, window?: TimestampRange) {
+    return Effect.gen(function* () {
+      const seen = new Set<string>()
+      let offset = 0
+      while (true) {
+        const params: Record<string, string | number> = { limit: pageSize, offset }
+        if (resource === 'activities' || resource === 'campaigns') params.version = 'v2'
+        if (window) {
+          params.minDate = window.from.toISOString()
+          params.maxDate = window.to.toISOString()
+        } else if (resource !== 'contacts') {
+          params.sortBy = 'createdAt'
+          params.sortOrder = 'asc'
+        }
+        const request = get(`/${resource}`, params)
+        const operation = `lemlist.${resource}.list`
+        let items: typeof collection.Type
+        let next: number | undefined
+        if (resource === 'contacts' || resource === 'companies') {
+          const listing = yield* Sync.json(operation, { replay: 'safe', schema: offsetListing }, request)
+          items = listing.data
+          if (listing.offset !== offset || listing.limit > pageSize || items.length > listing.limit ||
+            offset + items.length > listing.total || (items.length < listing.limit && offset + items.length < listing.total)) {
+            return yield* Effect.fail(new Error(`Lemlist ${resource} has inconsistent pagination; replay this stream.`))
+          }
+          next = offset + items.length < listing.total ? offset + listing.limit : undefined
+        } else {
+          const result = yield* Sync.json(operation, { replay: 'safe', schema: resource === 'campaigns' ? campaigns : collection }, request)
+          items = 'campaigns' in result ? result.campaigns : result
+          if (items.length > pageSize) return yield* Effect.fail(new Error(`Lemlist ${resource} exceeds pageSize.`))
+          next = items.length === pageSize ? offset + items.length : undefined
+        }
+        if (items.some((row) => seen.has(row._id))) return yield* Effect.fail(new Error(`Lemlist ${resource} repeated a page or object ID; replay this stream.`))
+        for (const row of items) seen.add(row._id)
+        if (next !== undefined && !Number.isSafeInteger(next)) return yield* Effect.fail(new Error('Lemlist offset exceeded the safe integer range.'))
+        yield* consume(items)
+        if (next === undefined) return
+        offset = next
+      }
+    })
   }
+
+  function inbox<E, R>(scope: InboxScope, consume: Consume<E, R>) {
+    return Effect.gen(function* () {
+      const seen = new Set<string>()
+      let expectedTotal: number | undefined
+      let page = 1
+      let skip = 0
+      while (true) {
+        const request = 'userId' in scope
+          ? get('/inbox', { limit: pageSize, userId: scope.userId, page })
+          : get(`/inbox/${encodeURIComponent(scope.contactId)}`, { limit: pageSize, skip, markAsRead: 'false' })
+        const { data: items, pagination } = yield* Sync.json('lemlist.inbox', { replay: 'safe', schema: inboxListing }, request)
+        const { totalItems: total, perPage, currentPage, totalPages, nextPage } = pagination
+        if (currentPage !== page || perPage > pageSize || items.length > perPage ||
+          (expectedTotal !== undefined && total !== expectedTotal) ||
+          (nextPage !== null && (nextPage !== currentPage + 1 || items.length === 0 || currentPage >= totalPages)) ||
+          (nextPage === null && totalPages > currentPage)) {
+          return yield* Effect.fail(new Error('Lemlist inbox has malformed or incomplete pagination; replay this stream.'))
+        }
+        if (items.some((row) => seen.has(row._id))) return yield* Effect.fail(new Error('Lemlist inbox repeated a page or object ID; replay this stream.'))
+        for (const row of items) seen.add(row._id)
+        if (seen.size > total || (nextPage === null && seen.size !== total)) return yield* Effect.fail(new Error('Lemlist inbox ended before its advertised complete collection.'))
+        yield* consume(items)
+        if (nextPage === null) return
+        expectedTotal = total
+        page = nextPage
+        skip += perPage
+      }
+    })
+  }
+
   return {
-    settings,
-    list: (resource, window) => listPages(context, get, settings.pageSize, resource, window),
-    inbox: (scope) => inboxPages(context, get, settings.pageSize, scope),
-    contacts: async (ids) => {
-      const items = lemlistItems.parse(await get('/contacts', { idsOrEmails: ids.join(',') }))
+    settings, list, inbox,
+    contacts: (ids: readonly string[]) => Effect.gen(function* () {
+      const items = yield* Sync.json('lemlist.contacts.get', { replay: 'safe', schema: collection }, get('/contacts', { idsOrEmails: ids.join(',') }))
       const expected = new Set(ids)
-      if (items.length !== ids.length || items.some((item) => !expected.has(item._id))) {
-        throw new Error('Lemlist contact lookup did not return every discovered contact; replay this stream.')
+      if (items.length !== ids.length || items.some((row) => !expected.has(row._id))) {
+        return yield* Effect.fail(new Error('Lemlist contact lookup did not return every discovered contact; replay this stream.'))
       }
       return items
-    },
-    // The normal lead list has a 500-row cap and no continuation. This endpoint explicitly exports all states.
-    campaignLeads: async (campaignId) => lemlistItems.parse(
-      await get(`/v2/campaigns/${encodeURIComponent(campaignId)}/export/leads`, { state: 'all', format: 'json' }),
-    ),
-    teamUserIds: async () => {
-      const members = team.parse(await get('/team', { version: 'v2' }))
+    }),
+    // The normal lead list caps results at 500. Export all states instead.
+    campaignLeads: (campaignId: string) => Sync.json('lemlist.leads.export', { replay: 'safe', schema: collection },
+      get(`/v2/campaigns/${encodeURIComponent(campaignId)}/export/leads`, { state: 'all', format: 'json' })),
+    teamUserIds: () => Effect.gen(function* () {
+      const members = yield* Sync.json('lemlist.team', { replay: 'safe', schema: team }, get('/team', { version: 'v2' }))
       const ids = members.userIds ?? members.users?.map((user) => user.userId)
-      if (!ids?.length) throw new Error('Lemlist team has no member IDs; configure inboxUserIds or restore team access.')
+      if (!ids?.length) return yield* Effect.fail(new Error('Lemlist team has no member IDs; configure inboxUserIds or restore team access.'))
       return [...new Set(ids)]
-    },
+    }),
   }
-}
-
-/** Offsets are local traversal positions, never durable change cursors. */
-function listPages(context: SourceContext, get: Get, pageSize: number, resource: ListResource, window: TimestampRange | undefined) {
-  const seen = new Set<string>()
-  return paginate({
-    context, initial: 0, label: `GET /${resource}`,
-    fetchPage: async (offset = 0) => {
-      const params: Record<string, string> = { limit: String(pageSize), offset: String(offset) }
-      if (resource === 'activities' || resource === 'campaigns') params.version = 'v2'
-      if (window) {
-        params.minDate = window.from.toISOString()
-        params.maxDate = window.to.toISOString()
-      } else if (resource !== 'contacts') {
-        params.sortBy = 'createdAt'
-        params.sortOrder = 'asc'
-      }
-      const result = await get(`/${resource}`, params)
-      let items: LemlistItem[]
-      let next: number | undefined
-      if (resource === 'contacts' || resource === 'companies') {
-        const listing = offsetListing.parse(result)
-        items = listing.data
-        if (listing.offset !== offset || listing.limit > pageSize || items.length > listing.limit ||
-          offset + items.length > listing.total || (items.length < listing.limit && offset + items.length < listing.total)) {
-          throw new Error(`Lemlist ${resource} has inconsistent pagination; replay this stream.`)
-        }
-        next = offset + items.length < listing.total ? offset + listing.limit : undefined
-      } else {
-        items = resource === 'campaigns' ? campaignItems.parse(result) : lemlistItems.parse(result)
-        if (items.length > pageSize) throw new Error(`Lemlist ${resource} exceeds pageSize.`)
-        next = items.length === pageSize ? offset + items.length : undefined
-      }
-      rejectRepeatedPage(items, seen, resource)
-      if (next !== undefined && !Number.isSafeInteger(next)) throw new Error('Lemlist offset exceeded the safe integer range.')
-      return { items, next }
-    },
-  })
-}
-
-/** Inbox pagination is page-based; the messages endpoint accepts the equivalent skip. */
-function inboxPages(context: SourceContext, get: Get, pageSize: number, scope: InboxScope) {
-  const path = 'userId' in scope ? '/inbox' : `/inbox/${encodeURIComponent(scope.contactId)}`
-  const seen = new Set<string>()
-  let expectedTotal: number | undefined
-  let received = 0
-  return paginate({
-    context, initial: { page: 1, skip: 0 }, label: `GET ${path}`,
-    fetchPage: async (cursor: InboxCursor = { page: 1, skip: 0 }) => {
-      const params: Record<string, string> = { limit: String(pageSize) }
-      if ('userId' in scope) {
-        params.userId = scope.userId
-        params.page = String(cursor.page)
-      } else {
-        params.skip = String(cursor.skip)
-        params.markAsRead = 'false'
-      }
-      const { data: items, pagination } = inboxListing.parse(await get(path, params))
-      const { totalItems: total, perPage, currentPage, totalPages, nextPage } = pagination
-      if (currentPage !== cursor.page || perPage > pageSize || items.length > perPage ||
-        (expectedTotal !== undefined && total !== expectedTotal) ||
-        (nextPage !== null && (nextPage !== currentPage + 1 || items.length === 0 || currentPage >= totalPages)) ||
-        (nextPage === null && totalPages > currentPage)) {
-        throw new Error('Lemlist inbox has malformed or incomplete pagination; replay this stream.')
-      }
-      rejectRepeatedPage(items, seen, path)
-      const count = received + items.length
-      if (count > total || (nextPage === null && count !== total)) throw new Error('Lemlist inbox ended before its advertised complete collection.')
-      expectedTotal = total
-      received = count
-      const next = nextPage === null ? undefined : { page: nextPage, skip: cursor.skip + perPage }
-      return { items, next }
-    },
-  })
-}
-
-function rejectRepeatedPage(items: readonly LemlistItem[], seen: Set<string>, label: string) {
-  if (items.some((item) => seen.has(item._id))) throw new Error(`Lemlist ${label} repeated a page or object ID; replay this stream.`)
-  for (const item of items) seen.add(item._id)
 }

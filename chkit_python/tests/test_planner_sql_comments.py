@@ -9,6 +9,7 @@ import pytest
 
 from chkit.core.canonical import canonicalize_definitions
 from chkit.core.model import (
+    MaterializedViewDefinition,
     MigrationPlan,
     TableDefinition,
     ValidationIssueCode,
@@ -206,6 +207,93 @@ def test_commented_materialized_view_sql_renders_complete() -> None:
         "CREATE MATERIALIZED VIEW IF NOT EXISTS app.mv TO app.agg AS\n"
         "SELECT id FROM app.events GROUP BY id;"
     )
+
+
+def test_view_literals_keep_their_whitespace_in_migrations() -> None:
+    columns = r"'ab''cd\x20\x20ef', 'x  --/*  */', $abc$a  b$abc$" + ", 'a\n b' AS `a  b`"
+    query = f"SELECT /* note */  {columns}"
+    plan = plan_diff([], [app_view("v", query)])
+    assert sql_of(plan, "create_view") == f"CREATE VIEW IF NOT EXISTS app.v AS\nSELECT {columns};"
+
+
+@pytest.mark.parametrize("kind", ["view", "materialized_view"])
+def test_view_plans_compare_literal_bytes(kind: str) -> None:
+    def definition(query: str) -> ViewDefinition | MaterializedViewDefinition:
+        if kind == "view":
+            return app_view("v", query)
+        return materialized_view(
+            database="app", name="v", to={"database": "app", "name": "agg"}, as_=query
+        )
+
+    previous = [definition(r"SELECT 'a\x20\x20b' AS label")]
+    pulled = [definition("SELECT  -- note\n 'a  b' AS label")]
+    assert plan_diff(previous, pulled).operations == []
+    assert plan_diff(pulled, previous).operations == []
+    for changed in ("'a b'", "'a  c'", r"'a\\x20\\x20b'", "'a\tb'"):
+        plan = plan_diff(pulled, [definition(f"SELECT {changed} AS label")])
+        if kind == "view":
+            assert operation_types(plan) == ["drop_view", "create_view"]
+        else:
+            assert sql_of(plan, "alter_materialized_view_modify_query") == (
+                f"ALTER TABLE app.v MODIFY QUERY\nSELECT {changed} AS label;"
+            )
+
+
+def test_view_escaped_control_and_non_utf8_bytes_stay_distinct() -> None:
+    tab = [app_view("v", "SELECT 'a\\\tb'")]
+    assert plan_diff(tab, [app_view("v", r"SELECT 'a\tb'")]).operations == []
+    for old, new in [
+        ("'a\\\tb'", r"'a\\\tb'"),
+        (r"'\xff'", r"'\xfe'"),
+        (r"'\xZZ'", r"'\\xZZ'"),
+    ]:
+        plan = plan_diff([app_view("v", f"SELECT {old}")], [app_view("v", f"SELECT {new}")])
+        assert operation_types(plan) == ["drop_view", "create_view"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("[1,2]::String", "[1, 2]::String"),
+        ("(1)::String", "( 1 )::String"),
+        ("['a  b']::String", r"['a\x20\x20b']::String"),
+        ("x'41'", "x '41'"),
+        ("x'41'", r"x'\x34\x31'"),
+        ("1 != 2", "1 ! = 2"),
+    ],
+)
+def test_view_spelling_sensitive_changes_are_planned(old: str, new: str) -> None:
+    before = [app_view("v", f"SELECT {old} AS label")]
+    after = [app_view("v", f"SELECT {new} AS label")]
+    assert plan_diff(before, before).operations == []
+    assert operation_types(plan_diff(before, after)) == ["drop_view", "create_view"]
+
+
+def test_view_formatting_and_cast_markers_in_literals_are_unchanged() -> None:
+    before = [app_view("v", r"SELECT ['::a\x20\x20b', 'c'] AS label")]
+    after = [app_view("v", "SELECT [ '::a  b','c' ] AS label")]
+    assert plan_diff(before, after).operations == []
+
+
+def test_view_carriage_returns_survive_migration_file_newline_conversion() -> None:
+    query = "SELECT 'a\r\n  b', 'a\\\rb', $tag$a\rb$tag$ AS `a\rb`"
+    planned = plan_diff([], [app_view("v", query)])
+    assert sql_of(planned, "create_view") == (
+        "CREATE VIEW IF NOT EXISTS app.v AS\nSELECT 'a\\r\n  b', 'a\\rb', 'a\\x0db' AS `a\\rb`;"
+    )
+    stored = r"SELECT 'a\r\n  b', 'a\rb', 'a\rb' AS `a\rb`"
+    assert plan_diff([app_view("v", query)], [app_view("v", stored)]).operations == []
+
+
+@pytest.mark.parametrize("quote", ['"', "`"])
+def test_view_alias_carriage_return_preserves_other_escaped_bytes(quote: str) -> None:
+    query = f"SELECT 1 AS {quote}a\\xff\rz{quote}"
+    planned = plan_diff([], [app_view("v", query)])
+    assert sql_of(planned, "create_view") == (
+        f"CREATE VIEW IF NOT EXISTS app.v AS\nSELECT 1 AS {quote}a\\xff\\rz{quote};"
+    )
+    changed = query.replace(r"\xff", r"\xfe")
+    assert plan_diff([app_view("v", query)], [app_view("v", changed)]).operations
 
 
 def test_editing_only_a_comment_plans_nothing() -> None:

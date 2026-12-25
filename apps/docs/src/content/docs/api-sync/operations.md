@@ -25,7 +25,7 @@ Apply destination schema migrations first. The CLI uses the configured ClickHous
 | Shared cadence | `chkit sync run --tag schedule:1h` |
 | Intersection of tags | `chkit sync run --tag schedule:1h --tag account:42` |
 
-Tags are exact and case-sensitive. Effective tags combine pipeline tags, stream tags, and derived `pipeline:<id>` / `stream:<id>` tags; declared tags cannot start with those two prefixes. Repeated `--tag` uses AND semantics; an explicit filter matching nothing fails before execution.
+[Tags](/cli/sync/#stream-selection) are case-sensitive. Repeated `--tag` flags require all listed tags.
 
 `schedule:1h` is only a naming convention. Choose cron for a simple host, CI for an existing automation environment, or a job scheduler for managed execution. None of these is built into chkit.
 
@@ -33,19 +33,15 @@ Overlapping executions of a stream are supported. Independent streams can run co
 
 ## Overlapping runs and checkpoint recovery
 
-The append-only ClickHouse journal stores each run's starting checkpoint and a local event sequence. Event identity includes the run, so two processes that read the same checkpoint write independent histories. Progress is recorded only after destination acknowledgement. A lost acknowledgement retries the same facts; interruption leaves previously acknowledged progress available.
+Overlapping runs alone need no repair. Each run saves progress after the destination acknowledges writes. `timestampWindow` resumes from the greatest valid watermark. With a custom cursor, Sync selects one valid state without merging competing cursors.
 
-Before resuming, ChKit reads the complete namespace in one SELECT snapshot and validates each run's facts, checkpoint transitions, and starting checkpoint. Valid histories are selected deterministically; malformed tails are diagnosed and excluded from progress. Older legacy journal rows remain readable. Overlapping valid runs require no journal repair.
-
-`timestampWindow` resumes from the greatest validated watermark. Custom cursor state remains opaque: recorded checkpoint ancestry and deterministic run ordering select one valid state. A selected cursor does not merge progress from concurrent branches, so already acknowledged work from another branch may be replayed.
-
-Journal reads disable the query cache and request `select_sequential_consistency = 1`. An older valid snapshot can cause work to be replayed. Run-scoped identities keep that replay independent of another process's journal facts. Destination delivery remains at-least-once; choose keys and versioning that reconcile repeats.
+An older checkpoint or an interrupted write can cause replay. Choose [destination keys and versions](/api-sync/destinations/#current-state-or-history) that reconcile repeated rows.
 
 ## Retries and provider errors
 
-Retry defaults and execution-wide overrides are documented in the [plugin retry policy](/plugins/sync/#retry-policy). `context.fetch` throws `HttpError` for unsuccessful responses; requests made another way throw `HttpError.fromResponse(response)` themselves. The classification treats 429 as rate limiting, 408/425/5xx as transient, and other 4xx as permanent.
+Retry defaults and execution-wide overrides are documented in the [plugin retry policy](/plugins/sync/#retry-policy). For Effect readers, see [native requests](/api-sync/readers/#native-requests). In generator readers, `context.fetch` throws `HttpError` for unsuccessful responses. Throw `HttpError.fromResponse(response)` when using another transport. The classification treats 429 as rate limiting, 408/425/5xx as transient, and other 4xx as permanent.
 
-Requests of one pipeline share a request queue across its streams. `maxFetches` limits how many run at once, and a rate-limited response with `Retry-After` pauses the whole queue until then, so other streams of the pipeline do not run into the same limit. A rate-limit retry that the provider schedules at least the initial backoff ahead does not count against the retry limit; the retry time budget and the execution budget still bound it. Templates therefore send requests without fixed pauses.
+A rate-limit retry that the provider schedules at least the initial backoff ahead does not count against the retry limit. The retry time budget and the execution budget still bound it.
 
 A provider client maps what the classification cannot see: a rate limit reported as 403 or inside a successful response, or a wait given in a provider-specific reset header. Throw `HttpError.withStatus(response, 429, { retryAfterMs })` for it, inside the request's attempt: a `paginate` page, or `context.attempt` around the request. The original URL and headers, including `Retry-After`, are kept, and `Retry-After` wins over `retryAfterMs`.
 
@@ -56,38 +52,37 @@ const get = (url: string) => context.attempt(
       ? HttpError.withStatus(error.response, 429, { body: error.body })
       : error
   }),
-  { label: `GET ${new URL(url).pathname}` },
+  { label: 'objects.get' },
 )
 ```
 
+### Provider quotas and pacing
+
+`maxFetches` caps active requests across all readers in one pipeline execution. To share a provider quota across native partitions, declare a named entry in `definePipeline({ requestLimits })` and select it with `partitions.requestGroup`. A quota group name must belong to one pipeline in the graph. The limits apply within one execution, so independent processes need their own coordination when they share a quota.
+
+| Group option | Default | Behavior |
+|---|---|---|
+| `maxConcurrent` | Pipeline `maxFetches` | Caps active attempts across every reader in the group, within the pipeline-wide limit |
+| `minIntervalMs` | `0` | Spaces attempt starts across the group, including retries |
+
+Send one provider call per `Sync.json`, `Sync.requestEffect`, `Sync.request` or `Sync.fetch` attempt. A request in a named group accepts one call to its bound fetch per attempt. Disable automatic SDK retries to keep them within the shared quota. Time spent waiting for pacing or `Retry-After` uses no active request permits.
+
+A `Retry-After` from a grouped reader pauses its group. Use `partitions.cooldown: 'partition'` when the provider only rate-limits one partition, such as an individual mailbox. Readers with this setting share a cooldown for the same partition key across streams in the group. Use the same alias for the same mailbox. Other keys still use the group's shared concurrency and pacing settings. An ungrouped partition pauses only its own requests. The pipeline-wide cooldown still applies to unpartitioned readers and pauses all requests in that pipeline.
+
 ### Retry boundaries
 
-Only transient failures are retried: network error codes, including those in an error's `cause` chain, timeouts, and `HttpError` 408/425/429/5xx. Any other failure fails the stream once, wherever it is thrown: a malformed payload, a `ZodError`, a missing credential, an invalid checkpoint, or a bug. No special error type is needed.
-
-Only requests are retried:
+Retryable failures include network errors, timeouts and the [transient HTTP statuses](#retries-and-provider-errors). Invalid data and credentials fail the stream.
 
 | Where | Retried |
 |---|---|
-| `context.fetch`, `context.attempt`, and each `paginate` page | That request, up to 5 times with exponential backoff |
+| `Sync.json`, `Sync.requestEffect`, `Sync.request` and `Sync.fetch` | Only that operation with `replay: 'safe'`. The page loop and publication are outside the retry. |
+| `context.fetch`, `context.attempt` and each `paginate` page | That request, under the [plugin retry policy](/plugins/sync/#retry-policy) |
 | Destination inserts | A fixed budget of 3 attempts |
 | Journal writes | A fixed budget of 4 attempts |
 
-A failure anywhere else in the reader, its strategy, or checkpoint parsing fails the stream, transient or not; the next run resumes from the last committed state. A request that exhausts its retries fails the stream the same way. `context.fetch` and `context.attempt` reject with exactly the thrown value, so a reader can handle its own errors. A `context.fetch` or `context.attempt` inside a `paginate` page shares that page's attempt instead of starting another.
+Requests inside `paginate` share the page's attempts. Failures outside these operations stop the stream. The next run resumes from the last committed state.
 
-<details>
-<summary>Request retry settings</summary>
-
-| Setting | Value | Purpose |
-|---|---|---|
-| `retries` | `5` | Retries after the initial request |
-| `minTimeout` | `1000` ms | Initial backoff, doubled per retry |
-| `maxTimeout` | `60_000` ms | Backoff cap |
-| `randomize` | `true` | Add jitter |
-| `maxRetryTime` | `600_000` ms | Retry time budget |
-
-`chkit sync run` uses these values. A host that embeds `runIngestion` can pass `retry` with any of these fields, for example `{ retries: 0 }` in a test. Insert and journal writes keep their fixed budgets.
-
-</details>
+When embedding `runIngestion`, pass `retry` to override [source request defaults](/plugins/sync/#retry-policy), for example `{ retries: 0 }` in a test. Insert and journal limits stay fixed.
 
 ## Execution budgets
 
@@ -99,7 +94,7 @@ A failure anywhere else in the reader, its strategy, or checkpoint parsing fails
 | Stream `budget.maxChunkRows` | `100_000` | Fails a stream that yields a larger chunk |
 | `sync({ journalTable })` | `_chkit_ingestion_journal` | Journal table in the configured database |
 
-A run that exhausts its budget retains committed progress and ends as incomplete. The CLI returns `1` for an incomplete execution; `0` means every selected stream succeeded. A configuration error exits `2` before any stream runs, for example an invalid pipeline definition, a definition module that fails to load, a `--tag` that matches no stream, a missing ClickHouse connection, `--from`/`--to` without `--backfill`, or an invalid backfill id or `--max-duration` value. See [`chkit sync` exit codes](/cli/sync/#exit-codes). Cancellation also retains committed progress. Shutdown and terminal journal writes have bounded grace periods, so shutdown can extend past the main duration budget.
+An interrupted run retains committed progress and [exits 1](/cli/sync/#exit-codes). Shutdown allows up to five seconds for unfinished readers or writes. After cancellation or budget exhaustion, each final journal write has a separate five-second limit. Requests that ignore cancellation can [hold capacity](/api-sync/loading/#concurrency-and-buffering) longer.
 
 Treat the journal as durable operational state. Changing the journal name or configured target identity starts a different checkpoint history. Do not change them as routine retry handling.
 
@@ -127,7 +122,7 @@ chkit sync run --tag pipeline:helpdesk --json
 chkit sync status --tag pipeline:helpdesk --json
 ```
 
-`list` inspects exported streams. `status` shows ordinary stream checkpoints; it is not a history of run outcomes and has no `--backfill` selection flag. Use run JSON and the journal for historical namespaces and failures. Run JSON includes each stream's `outcome`, row/batch/chunk counts, checkpoint version, and any error. The runtime emits OpenTelemetry execution, stream, and load spans. Configure a tracer provider/exporter in the host to collect them.
+Use `status --backfill <id>` for a historical checkpoint and [`run --json`](/cli/sync/#json-output) for outcomes and counts. Configure a tracer provider and exporter in the host to collect OpenTelemetry execution, stream and load spans.
 
 | Symptom | Check |
 |---|---|
@@ -136,7 +131,7 @@ chkit sync status --tag pipeline:helpdesk --json
 | Window restarts from the beginning | Timestamp progress commits after the whole window; reduce work or use safe intermediate provider state |
 | Duplicated logical records | Destination keys/versioning, query reconciliation, deduplication settings, and volatile mapped fields |
 | Incompatible checkpoint | Strategy ID/version or state format changed |
-| Direct connection required | Configure `clickhouse`; workbench authentication alone is insufficient |
+| Direct connection required | Configure the `clickhouse` block of the config |
 | Authentication failure | Correct provider credentials/scopes before rerunning |
 | Overlapping runs use more requests than expected | Adjust scheduler concurrency or provider request limits |
 | Journal source table is missing | Restore its evidence before repair; changing table names does not restore history |
@@ -166,9 +161,9 @@ Retry with `chkit sync run` after fixing the error; the validated journal suppli
 
 4. Keep writers stopped. Set `sync({ journalTable: '<replacementTable>' })` in the project config to the replacement table returned by the command, then restart ingestion.
 
-Add `--backfill <id>` to both diagnostic and repair commands for an isolated historical namespace. Applying recovery requires exactly one selected stream. Any source-table change invalidates the fingerprint and requires a new review.
+Use `--backfill <id>` to select a historical namespace. Apply one namespace at a time. Any change to the source journal invalidates the fingerprint and requires a new review.
 
-Repair verifies a full archive of the original table and a separate replacement containing the selected namespace's valid facts. Other targets and namespaces are copied unchanged. The original journal remains intact. Activation is a manual configuration change; writers must remain stopped until that change is complete. Uncertain destination writes may be loaded again. Missing source evidence requires restoration before repair.
+The original journal remains intact. The replacement retains valid progress for the selected namespace and copies other namespaces unchanged. Check for duplicate destination rows after replay.
 
 ## More execution patterns
 

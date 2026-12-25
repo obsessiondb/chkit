@@ -1,4 +1,4 @@
-export { linearPipeline, createLinearPipeline } from './pipeline.js'
+export { linearPipeline, createLinearPipeline, createLinearEffectPipeline } from './pipeline.js'
 export { linear_issuesRaw } from './sources/issues.js'
 export { linear_commentsRaw } from './sources/comments.js'
 export { linear_projectsRaw } from './sources/projects.js'

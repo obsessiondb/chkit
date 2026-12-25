@@ -20,10 +20,6 @@ from chkit.core.column_default import (
     parse_column_default,
     render_default,
 )
-from chkit.core.config_path import (
-    SYNTHESIZED_CONFIG_PATH,
-    is_synthesized_config_path,
-)
 from chkit.core.conflict_markers import has_conflict_markers
 from chkit.core.flags import (
     FlagDef,
@@ -112,7 +108,6 @@ from chkit.core.validate import (
 
 __all__ = [
     "NO_MATCH_MESSAGE",
-    "SYNTHESIZED_CONFIG_PATH",
     "ChxResolvedClickHouseConfig",
     "ChxResolvedConfig",
     "ChxUserClickHouseConfig",
@@ -181,7 +176,6 @@ __all__ = [
     "is_quote_char",
     "is_raw_codec",
     "is_schema_definition",
-    "is_synthesized_config_path",
     "load_schema_definitions",
     "materialized_view",
     "normalize_engine",

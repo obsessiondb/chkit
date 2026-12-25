@@ -78,6 +78,14 @@ def _column_listed(db: str, table: str, column: str) -> str:
     )
 
 
+def _queries_listed(db: str, name: str) -> str:
+    source = all_replicas(_fanout, "system.tables") if _fanout else "system.tables"
+    return (
+        "SELECT count(DISTINCT hostName()) AS replicas, uniqExact(as_select) AS queries "
+        f"FROM {source} WHERE database = '{db}' AND name = '{name}'"
+    )
+
+
 def _index_listed(db: str, table: str, index: str) -> str:
     return _polled(
         "system.data_skipping_indices",
@@ -118,6 +126,11 @@ def test_waits_for_created_views_and_materialized_views_and_dropped_ones(ch_clie
         assert polling(
             "alter_materialized_view_modify_refresh", f"materialized_view:{db}.{mv}:refresh"
         ) == [_listed(db, mv)]
+        # After MODIFY QUERY every replica must list the view with one query.
+        run(f"ALTER TABLE {obj(mv)} MODIFY QUERY SELECT id FROM {obj(source)} WHERE id > 1")
+        assert polling(
+            "alter_materialized_view_modify_query", f"materialized_view:{db}.{mv}:query"
+        ) == [_queries_listed(db, mv)]
 
         run(f"DROP VIEW {obj(view)}")
         assert polling("drop_view", f"view:{db}.{view}") == [_listed(db, view)]
@@ -176,6 +189,7 @@ def test_waits_for_the_whole_name_of_objects_and_columns_containing_colons(ch_cl
     view = f"{p}v:1"
     # Ends like a MODIFY REFRESH key, so only the key's last `:refresh` is cut.
     mv = f"{p}mv:refresh"
+    query_mv = f"{p}mv:query"
 
     def obj(name: str) -> str:
         return f"{quote_ident(db)}.{quote_ident(name)}"
@@ -212,6 +226,14 @@ def test_waits_for_the_whole_name_of_objects_and_columns_containing_colons(ch_cl
         assert polling(
             "alter_materialized_view_modify_refresh", f"materialized_view:{db}.{mv}:refresh"
         ) == [_listed(db, mv)]
+        run(
+            f"CREATE MATERIALIZED VIEW {obj(query_mv)} TO {obj(target)} "
+            f"AS SELECT id FROM {obj(table)}"
+        )
+        run(f"ALTER TABLE {obj(query_mv)} MODIFY QUERY SELECT id FROM {obj(table)} WHERE id > 1")
+        assert polling(
+            "alter_materialized_view_modify_query", f"materialized_view:{db}.{query_mv}:query"
+        ) == [_queries_listed(db, query_mv)]
 
         # A drop wait that polled a shortened name would pass without waiting.
         run(f"DROP VIEW {obj(view)}")
@@ -225,5 +247,6 @@ def test_waits_for_the_whole_name_of_objects_and_columns_containing_colons(ch_cl
     finally:
         client.command(f"DROP VIEW IF EXISTS {obj(view)}")
         client.command(f"DROP VIEW IF EXISTS {obj(mv)}")
+        client.command(f"DROP VIEW IF EXISTS {obj(query_mv)}")
         client.command(f"DROP TABLE IF EXISTS {obj(table)}")
         client.command(f"DROP TABLE IF EXISTS {obj(target)}")

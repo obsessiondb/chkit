@@ -1,6 +1,6 @@
 """Pending migration files without an executable statement.
 
-1:1 port of ``packages/cli/src/commands/migrate/empty.ts``.
+Implements the empty-file check from ``packages/cli/src/commands/migrate/pending-sql.ts``.
 """
 
 from __future__ import annotations

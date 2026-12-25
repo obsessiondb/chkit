@@ -1,4 +1,4 @@
-import type { MigrationOperationType } from '@chkit/core'
+import { viewReplacementScope, type MigrationOperationType } from '@chkit/core'
 import pRetry from 'p-retry'
 import { parseModifyColumnIntent, parseRenameColumn, type ColumnIntent } from './alter-column-statement.js'
 import type { ClickHouseExecutor } from './index.js'
@@ -39,6 +39,7 @@ const KEY_SUFFIXES: ReadonlyMap<string, string> = new Map<MigrationOperationType
   ['alter_table_drop_constraint', ':constraint:'],
   ['alter_table_modify_setting', ':setting:'],
   ['alter_table_reset_setting', ':setting:'],
+  ['alter_table_modify_sample_by', ':sample_by'],
   ['alter_table_modify_ttl', ':ttl'],
   ['alter_table_modify_comment', ':comment'],
   ['alter_table_rename_table', ':rename_table'],
@@ -119,11 +120,21 @@ export async function waitForDictionary(
   dictionaryName: string,
   options?: PropagationOptions,
 ): Promise<void> {
-  const where = `database = ${stringLiteral(database)} AND name = ${stringLiteral(dictionaryName)} AND engine = 'Dictionary'`
-  const label = `waitForDictionary: ${database}.${dictionaryName} not yet visible`
+  return waitForCatalogAgreement(executor, database, dictionaryName, 'Dictionary', options)
+}
+
+async function waitForCatalogAgreement(
+  executor: ClickHouseExecutor,
+  database: string,
+  name: string,
+  engine: 'Dictionary' | 'View',
+  options?: PropagationOptions,
+): Promise<void> {
+  const where = `database = ${stringLiteral(database)} AND name = ${stringLiteral(name)} AND engine = '${engine}'`
+  const label = `waitFor${engine}: ${database}.${name} not yet visible`
   const fanout = await resolveReplicaFanout(executor, options?.cluster)
   await pollUntilDeadline(async () => {
-    if (!(await dictionaryCatalogVisible(executor, where, fanout))) throw new Error(label)
+    if (!(await catalogVisible(executor, where, fanout))) throw new Error(label)
   }, options)
 }
 
@@ -476,6 +487,9 @@ export async function waitForDDLPropagation(
   const parsed = parseOperationKey(operationType, operationKey)
   if (!parsed) return // database-level ops or unrecognized keys — no wait needed
 
+  if (operationType === 'create_view' && options?.statement && viewReplacementScope(options.statement)) {
+    return waitForCatalogAgreement(executor, parsed.database, parsed.table, 'View', options)
+  }
   switch (operationType) {
     case 'create_table':
       return waitForTable(executor, parsed.database, parsed.table, options)
@@ -591,7 +605,7 @@ async function pollUntilDeadline(attempt: () => Promise<void>, options: Propagat
   })
 }
 
-async function dictionaryCatalogVisible(
+async function catalogVisible(
   executor: ClickHouseExecutor,
   where: string,
   fanout: ReplicaFanout | undefined,

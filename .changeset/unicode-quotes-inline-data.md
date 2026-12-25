@@ -1,0 +1,5 @@
+---
+"chkit": patch
+---
+
+chkit reads `‘…’` and `“…”` as ClickHouse does, ignores an invisible space after the last `;` or inside an expression, and `chkit migrate --retry` notices an edit to the inline data of an `INSERT` into a table named `table`. A partly applied migration where a statement with those quotes, or such an `INSERT`, already ran now stops with `statement_split_changed`; finish it with the release that started it.

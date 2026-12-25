@@ -35,7 +35,13 @@ interface TokenEnd {
   terminated: boolean
 }
 
-const WHITESPACE = /[ \t\n\r\f\v]/
+// What ClickHouse skips as whitespace (skipWhitespacesUTF8): `\s` plus the ones it
+// lacks. ClickHouse rejects U+1680, which only `\s` has; the normalizer collapses
+// `\s`, so as punctuation it would turn a stray `#` before it into a comment.
+export const WHITESPACE = /[\s\u0085\u180e\u200b-\u200d\u2060]/
+// ClickHouse also reads ‘…’ as a string and “…” as a quoted name: the text up to
+// the first closing quote, as written, without escapes or doubled quotes.
+export const UNICODE_CLOSING_QUOTE: Readonly<Record<string, string>> = { '‘': '’', '“': '”' }
 const IDENTIFIER_START = /[A-Za-z_]/
 const IDENTIFIER_PART = /[A-Za-z0-9_$]/
 const WORD_CHAR = /[A-Za-z0-9_]/
@@ -80,13 +86,16 @@ export function tokenizeSQL(sql: string): SQLToken[] {
   return tokens
 }
 
-/** The tokens of `tokenizeSQL`, one at a time, for a caller that keeps few of them. */
-export function* sqlTokens(sql: string): Generator<SQLToken> {
+/**
+ * The tokens of `tokenizeSQL`, one at a time, for a caller that keeps few of them.
+ * Without `unicodeQuotes`, ‘ and “ are punctuation, as the splitter's scanner reads them.
+ */
+export function* sqlTokens(sql: string, unicodeQuotes = true): Generator<SQLToken> {
   const heredocEnd = heredocReader(sql)
   let previous: SQLToken | undefined
   let i = 0
   while (i < sql.length) {
-    const { kind, end, terminated } = readToken(sql, i, previous, heredocEnd)
+    const { kind, end, terminated } = readToken(sql, i, previous, heredocEnd, unicodeQuotes)
     const token: SQLToken = { kind, text: sql.slice(i, end), start: i, end, terminated }
     yield token
     if (!isTrivia(token)) previous = token
@@ -103,17 +112,19 @@ export function isTrivia(token: SQLToken): boolean {
 export function identifierName(token: SQLToken): string | undefined {
   if (token.kind === 'identifier') return token.text
   if (token.kind !== 'quoted_identifier' || !token.terminated) return undefined
-  return unescapeQuoted(token.text.slice(1, -1), token.text[0])
+  const body = token.text.slice(1, -1)
+  return token.text[0] === '“' ? body : unescapeQuoted(body, token.text[0])
 }
 
-/** The value of a terminated string literal (`'…'` or a `$tag$…$tag$` heredoc). */
+/** The value of a terminated string literal (`'…'`, `‘…’` or a `$tag$…$tag$` heredoc). */
 export function stringLiteralValue(token: SQLToken): string | undefined {
   if (token.kind !== 'string' || !token.terminated) return undefined
   if (token.text.startsWith('$')) {
     const tagLength = token.text.indexOf('$', 1) + 1
     return token.text.slice(tagLength, token.text.length - tagLength)
   }
-  return unescapeQuoted(token.text.slice(1, -1), "'")
+  const body = token.text.slice(1, -1)
+  return token.text[0] === '‘' ? body : unescapeQuoted(body, "'")
 }
 
 /**
@@ -164,7 +175,13 @@ export function unescapeQuoted(body: string, quote = '`'): string {
 
 // `previous` is the last token that is not trivia; ClickHouse uses it to tell
 // a qualifier dot from the start of a number.
-function readToken(sql: string, i: number, previous: SQLToken | undefined, readHeredoc: HeredocReader): TokenEnd {
+function readToken(
+  sql: string,
+  i: number,
+  previous: SQLToken | undefined,
+  readHeredoc: HeredocReader,
+  unicodeQuotes = true,
+): TokenEnd {
   const char = sql[i] ?? ''
   const next = sql[i + 1] ?? ''
   if (WHITESPACE.test(char)) return complete('whitespace', skipWhile(sql, i, WHITESPACE))
@@ -179,6 +196,12 @@ function readToken(sql: string, i: number, previous: SQLToken | undefined, readH
   if (char === '/' && next === '*') return readBlockComment(sql, i)
   if (char === "'") return { kind: 'string', ...readQuoted(sql, i, "'") }
   if (char === '`' || char === '"') return { kind: 'quoted_identifier', ...readQuoted(sql, i, char) }
+  const closingQuote = unicodeQuotes ? UNICODE_CLOSING_QUOTE[char] : undefined
+  if (closingQuote !== undefined) {
+    const kind = char === '‘' ? 'string' : 'quoted_identifier'
+    const close = sql.indexOf(closingQuote, i + 1)
+    return close === -1 ? { kind, end: sql.length, terminated: false } : complete(kind, close + 1)
+  }
   if (char === '$') {
     const heredocEnd = readHeredoc(i)
     if (heredocEnd !== undefined) return complete('string', heredocEnd)

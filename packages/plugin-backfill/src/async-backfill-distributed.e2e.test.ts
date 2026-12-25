@@ -114,7 +114,7 @@ afterAll(async () => {
   if (!onObsessionDB) await ddl?.command(`DROP USER IF EXISTS ${quoteIdent(`${prefix}user`)}`)
   await runExecutor?.close()
   await ddl?.close()
-})
+}, 60_000)
 
 describe('e2e: a backfill chunk is done only once its rows are written', () => {
   test(

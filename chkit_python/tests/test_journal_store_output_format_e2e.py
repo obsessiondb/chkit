@@ -71,3 +71,38 @@ def test_journal_reads_times_in_one_format_under_unix_timestamp() -> None:
         admin.execute(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
         client.close()
         admin.close()
+
+
+def test_a_completed_migration_reads_back_as_completed_and_an_unfinished_one_as_not() -> None:
+    env = resolve_live_env()
+    database = f"{create_prefix('py_journal_done')}db"
+    admin = _connect(env.clickhouse_database)
+    admin.execute(f"CREATE DATABASE {quote_ident(database)}")
+    client = _connect(database)
+
+    def state(name: str, *, completed: bool) -> MigrationRowState:
+        return MigrationRowState(
+            name=name,
+            applied_at="2026-05-26T10:00:01.000",
+            checksum="abc",
+            chkit_version="",
+            migration_completed=completed,
+            operations=[],
+        )
+
+    try:
+        store = JournalStore(client)
+        store.write_migration_state(state("done.sql", completed=True))
+        store.write_migration_state(state("open.sql", completed=False))
+
+        read = JournalStore(client)
+        done = read.read_migration_state("done.sql")
+        unfinished = read.read_migration_state("open.sql")
+        assert done is not None
+        assert done.migration_completed is True
+        assert unfinished is not None
+        assert unfinished.migration_completed is False
+    finally:
+        admin.execute(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
+        client.close()
+        admin.close()

@@ -1,8 +1,5 @@
-import { rawRows, rawTable, type ReadContext } from '@chkit/plugin-sync'
-
-import { createLinearClient } from '../client.js'
-import type { LinearConfig } from '../config.js'
-import { linearId } from './common.js'
+import { rawTable } from '@chkit/core'
+import type { ConnectionRequest, LinearNode } from '../client.js'
 
 const parentsQuery = `query IssueHistoryParents($after: String) {
   issues(first: 100, after: $after, includeArchived: true, orderBy: updatedAt) {
@@ -25,17 +22,8 @@ const historyQuery = `query IssueHistory($id: String!, $after: String) {
 }`
 
 export const linear_issueHistoryRaw = rawTable({ database: 'default', name: 'linear_issue_history_raw' })
+export const issueHistoryParentsConnection: ConnectionRequest = { query: parentsQuery, path: ['issues'], label: 'history parents' }
 
-/** Own complete parent discovery: old issues can gain history independently of other streams. */
-export async function* readIssueHistory(context: ReadContext<undefined, undefined>, config: LinearConfig) {
-  const client = createLinearClient(context, config)
-  for await (const parents of client.connection({
-    query: parentsQuery, path: ['issues'], label: 'history parents',
-  })) {
-    for (const issue of parents.items) {
-      for await (const page of client.connection({
-        query: historyQuery, path: ['issue', 'history'], variables: { id: linearId(issue) }, label: 'issue history',
-      })) yield { rows: rawRows(page.items, linearId) }
-    }
-  }
+export function issueHistoryConnection(issue: LinearNode): ConnectionRequest {
+  return { query: historyQuery, path: ['issue', 'history'], variables: { id: issue.id }, label: 'issue history' }
 }

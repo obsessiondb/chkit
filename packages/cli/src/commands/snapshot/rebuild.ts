@@ -7,13 +7,15 @@ import {
   canonicalizeDefinitions,
   ChxValidationError,
   configuredIndexGranularity,
+  createSnapshot,
   validateDefinitions,
+  validateQuotedWhitespaceChanges,
   type ParsedFlags,
   type ResolvedChxConfig,
   type SchemaDefinition,
 } from '@chkit/core'
 
-import type { PluginRuntime } from '../../plugins.js'
+import type { PluginContext, PluginRuntime } from '../../plugins.js'
 import { resolveDirs } from '../../runtime/config.js'
 import { emitJson } from '../../runtime/json-output.js'
 import { readSnapshot } from '../../runtime/migration-store.js'
@@ -36,6 +38,7 @@ export interface SnapshotRebuildDeps {
   configPath: string
   flags: ParsedFlags
   pluginRuntime: PluginRuntime
+  pluginContext: PluginContext
 }
 
 /**
@@ -48,15 +51,17 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
   const snapshotFile = join(metaDir, 'snapshot.json')
   const indexGranularity = configuredIndexGranularity(deps.config)
 
+  const previousDefinitions = await readRetainedSource(metaDir, indexGranularity)
   const loaded = await loadSchemaDefinitionsWithHooks(
     {
       command: 'snapshot',
+      pinned: previousDefinitions,
       config: deps.config,
       configPath: deps.configPath,
       flags: deps.flags,
       jsonMode: input.jsonMode,
     },
-    { pluginRuntime: deps.pluginRuntime },
+    { pluginRuntime: deps.pluginRuntime, pluginContext: deps.pluginContext },
   )
   // A hook that edits definitions in place (instead of returning them) leaves
   // them non-canonical. The snapshot always stores canonical definitions, so
@@ -64,13 +69,13 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
   // A table that a keep-mode cutover retained is declared in the snapshot only,
   // so the rebuild keeps it, as `generate` does.
   const definitions = carryRetainedDefinitions({
-    previousDefinitions: await readRetainedSource(metaDir, indexGranularity),
+    previousDefinitions,
     definitions: canonicalizeDefinitions(loaded, { indexGranularity }),
     dropRetained: [],
   })
 
   // Same validation and error contract as `chkit generate` (planDiff validates the new definitions).
-  const issues = validateDefinitions(definitions)
+  const issues = [...validateDefinitions(definitions), ...validateQuotedWhitespaceChanges(previousDefinitions, definitions)]
   if (issues.length > 0) {
     if (input.jsonMode) {
       emitJson('snapshot', { error: 'validation_failed', issues })
@@ -80,7 +85,8 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
     throw new Error(`${new ChxValidationError(issues).message}\n${details}`)
   }
 
-  const previous = await describePreviousSnapshot(snapshotFile, definitions, indexGranularity)
+  const next = createSnapshot(definitions, { indexGranularity }).definitions
+  const previous = await describePreviousSnapshot(snapshotFile, next, indexGranularity)
   const upToDate =
     previous.status === 'parsed' &&
     previous.added.length + previous.removed.length + previous.changed.length === 0

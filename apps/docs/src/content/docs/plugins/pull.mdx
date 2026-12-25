@@ -7,30 +7,22 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-This document covers practical usage of `pull`. In TypeScript it is an optional plugin (`@chkit/plugin-pull`); in Python, [`chkit pull`](/cli/pull/) is a built-in CLI command — same introspection, no registration needed.
+[`chkit pull`](/cli/pull/) generates a TypeScript or Python schema from a live ClickHouse database.
 
 ## What it does
 
-- Connects to a live ClickHouse instance and introspects table metadata (columns, engines, indexes, projections, constraints, partitioning, TTL, settings).
-- Introspects views and materialized views (including `TO` clause parsing).
-- Introspects dictionaries (attributes — including `HIERARCHICAL`/`BIDIRECTIONAL`/`INJECTIVE`/`IS_OBJECT_ID` modifiers — primary key, `SOURCE`/`LAYOUT`/`LIFETIME`/`RANGE`/`SETTINGS`), preserving ClickHouse's `[HIDDEN]` password redaction — see [Credential handling](#credential-handling-hidden-passwords).
-- Generates a deterministic schema file using the chkit builders — TypeScript (`@chkit/core`) or Python (`chkit`).
-- Supports filtering by database and dry-run previews.
+- Imports tables and their columns, comments, keys, TTL, settings, indexes, projections and constraints. TypeScript also supports [`sampleBy`](/schema/dsl-reference/#sampling-in-typescript).
+- Imports views, materialized views with a `TO` target and DDL dictionaries. Review [redacted credentials](#credential-handling-hidden-passwords) before using the result.
 
 ## How it fits your workflow
 
-The plugin is designed for bootstrapping a chkit project from an existing ClickHouse deployment.
-
-- [`chkit pull`](/cli/pull/) (alias for `chkit plugin pull schema`):
-  - Connects to ClickHouse, introspects all schema objects, and writes a schema file in your project's language.
-  - Generated file works directly with [`chkit generate`](/cli/generate/) and [`chkit check`](/cli/check/).
-- Dry-run mode previews the output without writing to disk.
+Preview with `chkit pull --dryrun`. For an existing project, pull to a separate file outside the schema glob and review the [generated definitions](#generated-output-format) before copying changes into the schema.
 
 ## Plugin setup
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
-    In `clickhouse.config.ts`, register `pull(...)` from `@chkit/plugin-pull`.
+    Install `@chkit/plugin-pull` alongside matching versions of `chkit` and `@chkit/core`. To customize defaults, register `pull(...)` in `clickhouse.config.ts`.
 
     ```ts
     import { defineConfig } from '@chkit/core'
@@ -64,29 +56,30 @@ The plugin is designed for bootstrapping a chkit project from an existing ClickH
 - `overwrite` (default: `false`) — Allow overwriting an existing output file.
 - `introspect` (default: built-in) — Custom introspection function (advanced).
 
-Invalid option values fail fast at startup via plugin config validation.
-
 ## Commands
 
-- `chkit plugin pull schema` (also available as [`chkit pull`](/cli/pull/))
-  - Introspects live ClickHouse and writes a chkit schema file.
+See [`chkit pull`](/cli/pull/) for flags, aliases and exit codes.
 
-Useful flags:
+## Repair whitespace after an older pull
 
-- `--out-file <path>` — Override output file path.
-- `--database <name>` — Filter to databases (repeat the flag for several).
-- `--dryrun` — Preview output without writing.
-- `--force` / `--overwrite` — Overwrite existing output file.
+If `chkit drift` reports a whitespace difference after an upgrade, check whether the schema and snapshot match the deployed definition.
 
-Exit codes: 0 (success), 1 (runtime error), 2 (config error).
+:::caution
+Use this repair only when **every target sharing the snapshot already has the intended spacing**. Pull leaves the snapshot unchanged. Running `chkit generate` after the pull can drop a table or recreate a view.
+:::
+
+1. **Check before pulling.** Start with a clean working tree and the full schema. Require zero operations from `chkit generate --dryrun` and confirm that `chkit snapshot rebuild --dryrun` reads the existing snapshot and reports no differences. On each target, confirm the configured server and databases, run `chkit status` and require no pending migrations or checksum mismatches. Compare `chkit drift` with `SHOW CREATE TABLE` for the affected tables and views. Stop if targets disagree, a difference is unrelated to whitespace, or a live object needs changing.
+2. **Review a separate pull.** Use the original database selection and a new file outside the schema glob, for example `chkit pull --database analytics --out-file ./review/pulled.ts`. Compare it with the existing schema. Copy only the verified whitespace corrections into the tracked definitions. Preserve any hand-written code. Resolve [ambiguous whitespace in constraints and dictionaries](/cli/generate/#constraints-and-dictionary-sources-after-upgrading) before rebuilding.
+3. **Preview the whole snapshot.** Run `chkit snapshot rebuild --dryrun` again. Proceed only if it lists exactly the reviewed objects as changed, with no additions or removals. Run [`chkit snapshot rebuild`](/cli/snapshot/) and inspect the schema and snapshot diffs for unrelated changes. Do not generate or apply a migration for this metadata repair.
+4. **Verify the live objects.** Require clean `chkit drift` on each target and zero operations from `chkit generate --dryrun`. Commit both files together.
+
+Leave applied migrations intact. Test replay on an empty database separately. If replay produces the wrong spacing, plan a forward migration.
 
 ## Generated output format
 
-The output is a schema module that imports the chkit builders and exports the pulled definitions.
+ClickHouse can return equivalent SQL with a different spelling. Keep the original expression if the intent is unchanged. Even with clean drift, adopting a pulled [partition key](/cli/generate/#partition-literals-after-a-pull) or `orderBy` expression can cause `chkit generate --dryrun` to propose a `DROP TABLE`.
 
-Column defaults come back as the SQL that ClickHouse stores, written as an expression (`{ expression: "now64(3)" }`), so a string default keeps its SQL quotes: `{ expression: "'web'" }`. Pull keeps the [`defaultKind`](/schema/dsl-reference/#defaultkind-optional) of `MATERIALIZED`, `ALIAS`, and `EPHEMERAL` columns next to it: `{ defaultKind: "MATERIALIZED", default: { expression: "toDate(ts)" } }`. A pulled default works like a hand-written one; see [`default`](/schema/dsl-reference/#default-string--number--boolean--sqlexpression-optional). Upgrade `chkit` together with `@chkit/plugin-pull`: chkit 0.2.0-beta.8 and older cannot read the `{ expression }` form.
-
-Comments of tables, columns, views, materialized views and dictionaries come from `system.tables.comment` and `system.columns.comment`, which ClickHouse has already decoded, so the pulled `comment` is exactly the stored text. A `comment` that contains `AS` leaves the pulled `as` query unchanged.
+Pulled [defaults](/schema/dsl-reference/#default-string--number--boolean--sqlexpression-optional) use SQL expressions, including quotes for strings (`{ expression: "'web'" }`). Computed columns include [`defaultKind`](/schema/dsl-reference/#defaultkind-optional). Upgrade `chkit` with `@chkit/plugin-pull` because versions through 0.2.0-beta.8 cannot read `{ expression }`.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -160,18 +153,11 @@ export default schema(app_events, app_events_view, app_events_mv)
   </TabItem>
 </Tabs>
 
-Tables may also include `uniqueKey`, `ttl`, `settings`, `indexes`, `projections`, and `constraints` when present in the source metadata. Every setting the server stores is pulled, including the ones it fills in itself, such as `index_granularity = 8192` on every MergeTree table. A setting that cannot be altered on an existing table gets a comment saying so: the [read-only settings](/schema/dsl-reference/#structural-vs-alterable-properties) (a change recreates the table) and, on an ObsessionDB `Shared` table, `storage_policy`. The hidden `auto_minmax_index_*` skip indexes ClickHouse creates for the `add_minmax_index_for_*` settings are not pulled. An index type with no structured DSL form (or arguments the structured form cannot express exactly) is written as a [raw index](/schema/dsl-reference/#raw-indexes) that carries ClickHouse's type verbatim, so the pulled schema recreates the same index. Constraint expressions are written as ClickHouse stores them, e.g. `(s IN ('a', 'b')) AND (id > 0)`.
-
-chkit's migration journal (`_chkit_migrations`, or the table `CHKIT_JOURNAL_TABLE` names) is never pulled. On a database chkit migrated, `chkit generate` on the pulled schema plans no operations and `chkit drift` reports none:
-
-- A literal default and the expression pull reads back compare by value: `7` and `{ expression: "7" }`, `2.0` and `2.`, `"it's"` and `'it\'s'`.
-- Settings compare by value (`4096` and `"4096"`), and a MergeTree table without `index_granularity` has the `8192` ClickHouse stores.
-- With the [ObsessionDB plugin](/obsessiondb/engine-rewriting/), a table without `storage_policy` has the `'s3'` every ObsessionDB `Shared` table has.
-- A dictionary `lifetime` compares in the form ClickHouse stores (`300` and `MIN 0 MAX 300`).
+The output includes server-supplied settings such as `index_granularity`. Review comments on [read-only settings](/schema/dsl-reference/#structural-vs-alterable-properties) and ObsessionDB `storage_policy` before editing. Unmodeled index types use [raw indexes](/schema/dsl-reference/#raw-indexes). Pull omits automatic `auto_minmax_index_*` indexes and the [migration journal](/cli/migrate/#journal).
 
 ## Credential handling (`[HIDDEN]` passwords)
 
-By default, ClickHouse redacts inline `SOURCE(...)` passwords to `[HIDDEN]` on introspection (`system.tables.create_table_query`, `SHOW CREATE DICTIONARY`), and chkit does not attempt to work around that. When a pulled dictionary's `source` contains `[HIDDEN]`, `chkit pull` prints a console warning (and includes it in a `warnings` array in `--json` output), and the generated file emits the source verbatim with a leading comment:
+ClickHouse normally returns `[HIDDEN]` for inline dictionary passwords. Pull copies the placeholder and warns in the console, the `warnings` array of `--json` output and a generated comment.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -210,35 +196,21 @@ By default, ClickHouse redacts inline `SOURCE(...)` passwords to `[HIDDEN]` on i
   </TabItem>
 </Tabs>
 
-Replace `[HIDDEN]` with a real credential — typically an environment-variable interpolation, matching how you'd author the dictionary by hand (see [Credentials in `source`](/schema/dsl-reference/#credentials-in-source)):
+Search the pulled file for `[HIDDEN]` before generating SQL. `generate --dryrun` can include this literal password in the SQL without warning.
 
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
-    ```ts
-    source: `MYSQL(host 'db' port 3306 user 'reader' password '${process.env.MYSQL_PASSWORD}' db 'app' table 'users')`,
-    ```
-  </TabItem>
-  <TabItem label="Python">
-    ```python
-    source=f"MYSQL(host 'db' port 3306 user 'reader' password '{os.environ['MYSQL_PASSWORD']}' db 'app' table 'users')",
-    ```
-  </TabItem>
-</Tabs>
+Replace the redacted `source` with a [named collection](/schema/dsl-reference/#dictionary) configured on every target.
 
-For round-trip fidelity without a manual edit, use [named collections](https://clickhouse.com/docs/operations/named-collections) on the ClickHouse side instead of an inline password — chkit does not require this, but it's the ClickHouse-native way to avoid the redaction entirely.
+If you use an environment variable instead, [check which files contain the password](/schema/dsl-reference/#credentials-in-source).
 
-Because a `source` still carrying `[HIDDEN]` is excluded from the diff entirely (see [Credentials in `source`](/schema/dsl-reference/#credentials-in-source)), `chkit generate` won't produce a migration for that dictionary's `source` until you replace the placeholder with a real value.
+Run `chkit generate --dryrun` to check for [dictionary password warnings](/cli/generate/#dictionary-password-warnings).
 
 ### Recovering the real password instead
 
-ClickHouse can be configured to skip the redaction and hand back the real password on introspection: enable the server-side `display_secrets_in_show_and_select` setting and grant the connecting user `displaySecretsInShowAndSelect`. The `[HIDDEN]` warning mentions this escape hatch.
-
-If you do this, be aware of the consequence: `chkit pull` has no way to detect that this is happening, or to re-redact the value on your behalf — it just copies through whatever ClickHouse returns. The real password lands in the generated schema file in plain text, same as any dictionary you'd author by hand with an inline credential. `chkit pull` detects this case too and warns that a plain-text password was written to the file, so you don't discover it by accident later.
+Enabling `display_secrets_in_show_and_select` and granting `displaySecretsInShowAndSelect` exposes real passwords. Pull warns about inline passwords and writes them **in plain text**. Keep that file out of version control.
 
 ## Current limits
 
+- In TypeScript, `pull` stops before writing the schema file if a [key expression is ambiguous](/cli/drift/#keys-and-partition).
 - Materialized views without a `TO` clause (with an inner table) are skipped with a warning, and so is their `.inner_id.*` table.
-- Dictionaries whose `create_table_query` can't be parsed (attributes, primary key, or `SOURCE`/`LAYOUT`/`LIFETIME` missing) are skipped.
-- XML-config dictionaries (not created via DDL) are not introspected.
-- Requires a live ClickHouse connection.
-- Fails when the server's MergeTree `index_granularity` default is not [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) (8192 by default): the pulled schema would plan changes against the snapshot.
+- Pull skips XML-configured dictionaries and dictionaries it cannot parse. Check for missing attributes, primary key, `SOURCE`, `LAYOUT` or `LIFETIME`.
+- Set [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) to the server's MergeTree default. A mismatch stops the pull.

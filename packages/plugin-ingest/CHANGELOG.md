@@ -1,5 +1,41 @@
 # @chkit/plugin-ingest
 
+## 0.2.0-beta.25
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/plugin-sync@0.2.0-beta.25`
+
+## 0.2.0-beta.24
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/plugin-sync@0.2.0-beta.24`
+
+## 0.2.0-beta.23
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/plugin-sync@0.2.0-beta.23`
+
+## 0.2.0-beta.22
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/plugin-sync@0.2.0-beta.22`
+
+## 0.2.0-beta.21
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/plugin-sync@0.2.0-beta.21`
+
+## 0.2.0-beta.20
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/plugin-sync@0.2.0-beta.20`
+
 ## 0.2.0-beta.19
 
 ### Patch Changes

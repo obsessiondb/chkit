@@ -1,10 +1,12 @@
 # Lemlist raw ingestion
 
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.24`, `@chkit/core@^0.2.0-beta.24`, `@chkit/plugin-sync@^0.2.0-beta.24` and `effect@^4.2.1`.
+
 Sync seven Lemlist resources into independent raw ClickHouse tables. Readers pass provider records without field transformations; campaign/contact joins and reporting belong in ClickHouse. See [destinations](https://chkit.obsessiondb.com/api-sync/destinations/).
 
 Set `LEMLIST_API_KEY` in the runtime environment, or set `apiKey` in `config.ts`, and configure a direct ClickHouse connection. Edit `config.ts` for the account namespace, page size, initial date, overlap, and interval length. Configuration and the key are checked when a stream runs, so schema commands do not need them; invalid settings or a missing key fail each stream before any request. Native JSON requires ClickHouse 25.3 or later.
 
-`pipeline.ts` groups seven independently selectable streams in one account pipeline. Each resource owns its checkpoint and discovery; execution order is not a dependency. `sources/` contains the resource readers; `client.ts` parses the configuration and owns authenticated Lemlist requests, `paginate()` traversal, and payload validation. `index.ts` exports the pipeline and raw schema. Use `createLemlistPipeline(config)` to bind reader settings, including `apiKey`, for another account. Page size must be between 1 and 100. The exported raw tables use the installation's `lemlistConfig.database` at schema discovery; factories do not change storage names.
+`pipeline.ts` groups seven independently selectable streams in one account pipeline. Each resource owns its checkpoint and discovery; execution order is not a dependency. `sources/` contains the resource readers; `client.ts` parses the configuration and owns authenticated Lemlist requests, offset and inbox pagination, and payload validation with `Sync.json`. `index.ts` exports the pipeline and raw schema. Use `createLemlistPipeline(config)` to bind reader settings, including `apiKey`, for another account. Page size must be between 1 and 100. The exported raw tables use the installation's `lemlistConfig.database` at schema discovery; factories do not change storage names.
 
 Keep each stream ID and destination tied to one Lemlist account. The reader does not resolve the authenticated account identity: when changing the key to another account, use new stream IDs and destinations before ingesting so previous watermarks cannot skip that account's history.
 

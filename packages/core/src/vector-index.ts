@@ -1,5 +1,5 @@
 import type { VectorSimilaritySkipIndex } from './model-types.js'
-import { normalizeSQLFragment } from './sql-normalizer.js'
+import { normalizeStoredSQL } from './sql-normalizer.js'
 
 /** ClickHouse's recommended granularity: one vector index per part. */
 export const VECTOR_INDEX_GRANULARITY = 100_000_000
@@ -62,7 +62,7 @@ export function parseVectorIndexArgs(args: string): VectorParams | undefined {
 export function canonicalizeVectorIndex(index: VectorSimilaritySkipIndex): VectorSimilaritySkipIndex {
   return {
     name: index.name,
-    expression: normalizeSQLFragment(index.expression),
+    expression: normalizeStoredSQL(index.expression),
     type: 'vector_similarity',
     method: index.method,
     distanceFunction: index.distanceFunction,

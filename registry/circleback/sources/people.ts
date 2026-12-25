@@ -1,21 +1,24 @@
-import { rawTable, type SourceContext } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import { rawTable, type RawRow } from '@chkit/plugin-sync'
+import { Sync, type EffectReadContext } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
 
-import { circlebackId, circlebackTags, createCirclebackClient, toCirclebackRows } from '../client.js'
-import { circlebackConfig, type CirclebackReaderConfig } from '../config.js'
+import { circlebackId, circlebackTags, Circleback, toCirclebackRows } from '../client.js'
+import { circlebackConfig } from '../config.js'
 
-const person = z.looseObject({ id: circlebackId, tags: circlebackTags })
-const personDetail = person.extend({ externalLinks: z.array(z.unknown()) })
+const person = Schema.Struct({ id: circlebackId, tags: circlebackTags })
+const personDetail = Schema.Struct({ ...person.fields, error: Schema.optionalKey(Schema.Never), externalLinks: Schema.Array(Schema.Unknown) })
 
 export const circleback_peopleRaw = rawTable({ database: circlebackConfig.database, name: 'circleback_people_raw' })
 
-export async function* readPeople(context: SourceContext, config: CirclebackReaderConfig) {
-  const client = createCirclebackClient(context, config)
-  for await (const page of client.pages('/people', person)) {
-    for (const listed of page.items) {
-      const detail = await client.detail(`/person/${listed.id}`, personDetail)
-      if (detail.id !== listed.id) throw new Error('Circleback person detail changed its ID.')
-      yield { rows: toCirclebackRows([{ ...listed, ...detail }], (item) => item.id, client.settings.sourceId) }
-    }
-  }
+export function readPeople(context: EffectReadContext<RawRow>) {
+  return Effect.gen(function* () {
+    const client = yield* Circleback
+    yield* Sync.forEachPage(client.pages('/people', person), (page) => Effect.gen(function* () {
+      for (const listed of page.items) {
+        const detail = yield* client.detail(`/person/${listed.id}`, personDetail)
+        if (detail.id !== listed.id) return yield* Effect.fail(new Error('Circleback person detail changed its ID.'))
+        yield* context.emit(toCirclebackRows([{ ...listed, ...detail }], (item) => item.id, client.settings.sourceId))
+      }
+    }))
+  })
 }

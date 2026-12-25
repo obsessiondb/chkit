@@ -1,3 +1,7 @@
+import { LITERAL_WORDS } from './expression-keywords.js'
+import { type SQLToken, stringLiteralValue, UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
+import { UNPAIRED_SURROGATE } from './sql-literal.js'
+
 // A small lexer for text-index SQL fragments, not a SQL grammar. Keep literals
 // opaque to whitespace/parenthesis handling and canonicalize their byte escapes.
 const ESCAPES: Record<string, number> = {
@@ -16,13 +20,8 @@ const UTF8 = new TextEncoder()
 // Literal names and ambiguous keywords must remain identifiers when compared.
 // Match ClickHouse's writeProbablyQuotedStringImpl (src/IO/WriteHelpers.cpp),
 // including NULL, which its isValidIdentifier helper excludes separately.
-const QUOTED_IDENTIFIERS = new Set([
-  'null',
-  'true',
-  'false',
-  'inf',
-  'infinity',
-  'nan',
+export const QUOTED_IDENTIFIERS: ReadonlySet<string> = new Set([
+  ...LITERAL_WORDS,
   'distinct',
   'all',
   'some',
@@ -33,8 +32,33 @@ const QUOTED_IDENTIFIERS = new Set([
   'values',
 ])
 
+const SUPPORTED_LITERAL_BODY = /^(?:[^\\]|\\(?:x[\da-fA-F]{2}|[0abefnrtv\\'"`/=]))*$/
+
+export function supportsQuotedBytes(token: SQLToken): boolean {
+  // TextEncoder would turn an unpaired surrogate into the bytes of U+FFFD.
+  if (!token.terminated || UNPAIRED_SURROGATE.test(token.text)) return false
+  return /^[‘“$]/.test(token.text) || SUPPORTED_LITERAL_BODY.test(token.text.slice(1, -1))
+}
+
+/** Compare a complete SQL string by bytes only for verified escape spellings. */
+export function sqlStringLiteralFingerprint(token: SQLToken): string | undefined {
+  if (token.kind !== 'string' || !supportsQuotedBytes(token)) return undefined
+  if (!token.text.startsWith("'")) {
+    const raw = stringLiteralValue(token)
+    return raw === undefined ? undefined : literalFromBytes(UTF8.encode(raw))
+  }
+  return stringLiteral(token.text.slice(1, -1))
+}
+
 /** A string literal's body as the canonical literal of the bytes ClickHouse reads from it. */
 export function stringLiteral(body: string): string {
+  const bytes = stringLiteralBytes(body)
+  if (!bytes) throw new Error('Invalid hexadecimal SQL escape')
+  return literalFromBytes(bytes)
+}
+
+/** Bytes of a single-quoted literal body, or undefined for a malformed hex escape. */
+export function stringLiteralBytes(body: string): number[] | undefined {
   const bytes: number[] = []
   for (let i = 0; i < body.length; ) {
     const char = body[i] ?? ''
@@ -49,7 +73,7 @@ export function stringLiteral(body: string): string {
         i += 4
       } else {
         // Unknown escapes (including regex \s and LIKE \%) keep their backslash.
-        if (next === 'x') throw new Error('Invalid hexadecimal SQL escape')
+        if (next === 'x') return undefined
         if (next === 'N') {
           i += 2
           continue
@@ -65,7 +89,7 @@ export function stringLiteral(body: string): string {
       i += point.length
     }
   }
-  return literalFromBytes(bytes)
+  return bytes
 }
 
 function literalFromBytes(bytes: Iterable<number>): string {
@@ -88,7 +112,7 @@ export function textSQLTokens(sql: string): string[] {
   const brackets: string[] = []
   for (let i = 0; i < sql.length; ) {
     const char = sql[i] ?? ''
-    if (/\s/.test(char)) {
+    if (WHITESPACE.test(char)) {
       i++
       continue
     }
@@ -123,6 +147,16 @@ export function textSQLTokens(sql: string): string[] {
       if (!closed) throw new Error('Unterminated SQL quote')
       const raw = sql.slice(start, i)
       tokens.push(char === "'" ? stringLiteral(raw.slice(1, -1)) : raw)
+      continue
+    }
+    const closingQuote = UNICODE_CLOSING_QUOTE[char]
+    if (closingQuote !== undefined) {
+      // ClickHouse reads ‘…’ and “…” as written and stores them as '...' and `...`.
+      const end = sql.indexOf(closingQuote, i + 1)
+      if (end < 0) throw new Error('Unterminated SQL quote')
+      const body = sql.slice(i + 1, end)
+      tokens.push(char === '‘' ? literalFromBytes(UTF8.encode(body)) : `\`${body.replace(/[\\`]/g, '\\$&')}\``)
+      i = end + 1
       continue
     }
     if (char === '$') {

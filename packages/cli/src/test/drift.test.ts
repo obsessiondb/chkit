@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import { diffNamedShapeMaps, diffSettings } from '../commands/drift/diff.js'
+import { loadTypeResolver } from '../commands/drift/type-families.js'
 import { buildDriftPayload } from '../commands/drift/payload.js'
 
 import {
@@ -12,6 +13,8 @@ import {
   type Snapshot,
   type TableConstraintDefinition,
   type TableInput,
+  createSnapshot,
+  database,
   dictionary,
   materializedView,
   parseCodec,
@@ -31,6 +34,101 @@ import {
   type SqlCanonicalizer,
   summarizeDriftReasons,
 } from '../commands/drift/compare.js'
+
+test('ambiguous keys warn without hiding other differences or exposing expressions', async () => {
+  const schema = ['a', 'b'].map(name => table({
+    name, database: 'app', engine: 'MergeTree',
+    columns: [{ name: 'id', type: 'UInt64' }, { name: 'true', type: 'UInt8' }],
+    orderBy: ['id'], partitionBy: "cityHash64('private', `true`, true)",
+  }))
+  const live = schema.map(({ database, name, engine, columns }) => ({
+    database, name, engine, columns, orderBy: 'id', settings: {}, indexes: [], projections: [],
+    partitionBy: "cityHash64('private', true, true)", ambiguousKeys: ['partitionBy'],
+  }))
+  const db = {
+    listSchemaObjects: async () => schema,
+    listTableDetails: async () => live,
+    query: async () => [],
+  } as unknown as ClickHouseExecutor
+  const drift = () => buildDriftPayload({}, '/tmp/meta', createSnapshot(schema), undefined, db)
+  const before = await drift()
+  expect(before.drifted).toBe(true)
+  expect(before.tableDrift).toEqual([])
+  expect(before.warning).toContain('app.a.partitionBy, app.b.partitionBy')
+  expect(before.warning).not.toContain('private')
+  for (const item of live) item.columns = [...item.columns, { name: 'more', type: 'UInt8' }]
+  expect((await drift()).tableDrift.map(item => item.extraColumns)).toEqual([['more'], ['more']])
+})
+
+test('one bounded warning names owners of unreadable SQL without revealing queries', async () => {
+  const names = ['good', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth']
+  const objects = names.map((name) => ({ database: 'app', name, kind: 'view' }))
+  const schema = objects.map(({ name }) => view({
+    database: 'app', name, as: name === 'good' ? 'SELECT 1' : "SELECT 'private' AS `a\\xFF`",
+  }))
+  let batches = 0
+  const db = {
+    listSchemaObjects: async () => objects,
+    query: async (sql: string) => {
+      if (sql.includes('FROM system.tables')) {
+        return objects.map((object) => ({ ...object, engine: 'View', query: [1, 'SELECT 1'], ddl: [1, ''] }))
+      }
+      if (!sql.includes('formatQuerySingleLineOrNull')) return []
+      batches++
+      return [{ formatted: [[1, 'SELECT 1'], [0, '6061FF60']] }]
+    },
+  } as unknown as ClickHouseExecutor
+  const result = await buildDriftPayload({}, '/tmp/meta', createSnapshot(schema), undefined, db)
+  expect(batches).toBe(1)
+  expect(result.drifted).toBe(true)
+  expect(result.warning).toBe('Cannot compare app.first, app.second, app.third, app.fourth, app.fifth and 1 more: invalid UTF-8 outside a single-quoted literal.')
+  expect(JSON.stringify(result)).not.toContain('private')
+})
+
+test('strict drift checks database engines without enumerating mirrored tables', async () => {
+  const engines = [
+    'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
+    'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+    'Backup', 'Overlay', 'Filesystem', 'HDFS', 'S3', 'URL', 'DataLakeCatalog',
+  ]
+  const remote = engines.map((engine) => database({ name: engine.toLowerCase(), engine }))
+  const local = { name: 'local', engine: 'Atomic' }
+  const catalog: string[][] = []
+  const db = {
+    query: async (sql: string) => {
+      expect(sql).toContain('FROM system.databases')
+      expect(sql).toContain("startsWith(engine_full, 'HDFS(')")
+      return [...remote, local]
+        .filter(({ name }) => sql.includes(`'${name}'`))
+    },
+    listSchemaObjects: async (databases: string[]) => {
+      catalog.push(databases)
+      return [...remote.map(({ name }) => ({ kind: 'table', database: name, name: 'users' })),
+        { kind: 'table', database: 'local', name: 'stray' }]
+    },
+  } as unknown as ClickHouseExecutor
+  const drift = (definitions: typeof remote) =>
+    buildDriftPayload({ check: { failOnExtraObjects: true } }, '/tmp/meta', createSnapshot(definitions), undefined, db)
+  expect(await drift(remote)).toMatchObject({ drifted: false, actualCount: remote.length, extra: [] })
+  expect(await drift([database({ name: 'mysql', engine: 'Atomic' }), database({ name: 'missing' })])).toMatchObject({
+    drifted: true, extra: [], missing: ['database:missing'],
+    objectDrift: expect.arrayContaining([expect.objectContaining({ code: 'database_engine_mismatch' })]),
+  })
+  for (const [expected, actual] of [['HDFS', 'S3'], ['S3', 'HDFS']] as const) {
+    const name = actual.toLowerCase()
+    expect(await drift([database({ name, engine: expected })])).toMatchObject({
+      drifted: true, objectDrift: [expect.objectContaining({ code: 'database_engine_mismatch', expected, actual })],
+    })
+  }
+  expect(catalog).toEqual([])
+  for (const engine of ['Atomic', 'Memory', 'Ordinary', 'Replicated', 'Shared', 'Unknown']) {
+    local.engine = engine
+    expect(await drift([...remote, database({ name: 'local' })])).toMatchObject({
+      drifted: true, extra: ['table:local.stray'],
+    })
+    expect(catalog.pop()).toEqual(['local'])
+  }
+})
 
 describe('@chkit/cli drift comparer', () => {
   test('emits missing_object reason code when expected object is absent', () => {
@@ -149,6 +247,7 @@ describe('@chkit/cli drift comparer', () => {
           primaryKeyMismatch: false,
           orderByMismatch: false,
           uniqueKeyMismatch: false,
+          sampleByMismatch: false,
           partitionByMismatch: false,
           projectionDiffs: [],
         },
@@ -369,6 +468,58 @@ describe('@chkit/cli drift comparer', () => {
     })
 
     expect(result).toBeNull()
+  })
+
+  test('the formatter receives the same sampling and sort key bytes as CREATE', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const raw = "cityHash64(id, 'A\\  B')"
+    const stored = "cityHash64(id, 'A\\\\  B')"
+    const expected = table({ database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: [raw], sampleBy: raw })
+    const live = { engine: 'MergeTree()', columns, orderBy: stored, sampleBy: stored, settings: {}, indexes: [], projections: [] }
+    const canonicalizer: SqlCanonicalizer = {
+      expression: sql => sql === raw ? "cityHash64(id, 'A\\\\\\x20\\x20B')" : sql,
+      query: () => null,
+    }
+    expect(compareTableShape(expected, live, canonicalizer)).toBeNull()
+    expect(compareTableShape(expected, { ...live, sampleBy: "cityHash64(id, 'A B')" }, canonicalizer)?.reasonCodes)
+      .toEqual(['sample_by_mismatch'])
+  })
+
+  test('key expressions with a shorthand cast keep their spelling without a formatter', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const key = 'cityHash64(id, (1,  2)::String)'
+    const other = key.replace('  ', ' ')
+    const expected = table({ database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: [key], sampleBy: key })
+    expect(compareTableShape(expected, {
+      engine: 'MergeTree()', columns, orderBy: other, sampleBy: other, settings: {}, indexes: [], projections: [],
+    })?.reasonCodes).toEqual(['primary_key_mismatch', 'order_by_mismatch', 'sample_by_mismatch'])
+  })
+
+  test('sampling compares equivalent operators without hiding a changed divisor', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const expected = table({
+      database: 'app', name: 'events', engine: 'MergeTree()', columns,
+      orderBy: ['modulo(id, 8)'], sampleBy: 'id % 8',
+    })
+    const compare = (sampleBy: string) => compareTableShape(expected, {
+      engine: 'MergeTree()', columns, orderBy: 'modulo(id, 8)', sampleBy, settings: {}, indexes: [], projections: [],
+    })
+    expect(compare('modulo(`id`, 8)')).toBeNull()
+    expect(compare('modulo(id, 9)')?.reasonCodes).toEqual(['sample_by_mismatch'])
+  })
+
+  test('index projections compare escaped bytes without a canonicalizer', () => {
+    const columns = [{ name: 's', type: 'String' }]
+    const expected = table({
+      database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: ['s'],
+      projections: [{ name: 'p', index: "s = '\\x09\\x0a\\x0d\\x0c\\x00\\x08'", type: 'basic' }],
+    })
+    const compare = (index: string) => compareTableShape(expected, {
+      engine: 'MergeTree()', columns, primaryKey: 's', orderBy: 's', settings: {}, indexes: [],
+      projections: [{ name: 'p', index, type: 'basic' }],
+    })
+    expect(compare("s = '\\t\\n\\r\\f\\0\\b'")).toBeNull()
+    expect(compare("s = '\\\\t\\n\\r\\f\\0\\b'")?.projectionDiffs).toEqual(['p'])
   })
 
   // chkit renders `INDEX name (expr)` and ClickHouse keeps the parentheses in
@@ -933,6 +1084,43 @@ describe('@chkit/cli drift comparer', () => {
     expect(result.projectionDiffs).toEqual(['p_fresh', 'p_recent'])
   })
 
+  test('partition bytes compare without the server formatter', () => {
+    const expected = table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'],
+      columns: [{ name: 'id', type: 'UInt32' }, { name: 's', type: 'String' }],
+    })
+    const compareSQL = (left: string, right: string) => compareTableShape(
+      { ...expected, partitionBy: left },
+      {
+        columns: expected.columns, engine: expected.engine, orderBy: 'id',
+        partitionBy: right, settings: {}, indexes: [], projections: [],
+      }
+    )
+    const compare = (left: string, right: string) => compareSQL(`s = '${left}'`, `s = '${right}'`)
+    for (const value of ['( 1 )', '[ 1 ]', '( 1 , 2 )']) {
+      const expr = `s = ${value}::String`
+      expect(compareSQL(expr, expr.replace(value, value.replaceAll(' ', '')))?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+    for (const expr of ["s != 'A  B'", "s IN ('A  B', 'C')", "(s = 'A  B', id % 4)"]) {
+      expect(compareSQL(expr, expr.replace('  ', '\\x20\\x20'))).toBeNull()
+      expect(compareSQL(expr, expr.replace('  ', ' '))?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+    expect(compareSQL("s = 'A  B'", 's = $$A  B$$')).toBeNull()
+    for (const sql of ['s = ‘A  B’', 's = $$A  B$$', 's = $tag$A  B$tag$']) {
+      expect(compareSQL(sql, sql.replace('  ', ' '))?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+    expect(compare('\\x09', '\\t')).toBeNull()
+    expect(compare('\\xff', '\\xFF')).toBeNull()
+    expect(compare('\\xEF\\xBF\\xBD', '�')).toBeNull()
+    for (const [left, right] of [
+      ['\\t', '\\\\t'], ['\\t', '\\n'], ['\\0', '\\xFF'], ['\\xFF', '�'], ['\\xFF', '\\xEF\\xBF\\xBD'],
+      ['\\xFF', 'ÿ'], ['\\t\\xQ0', '\\x09\\xQ0'],
+    ] as const) {
+      expect(compare(left, right)?.reasonCodes).toEqual(['partition_by_mismatch'])
+      expect(compare(right, left)?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+  })
+
   test('emits partition_by_mismatch when partition clause differs', () => {
     const expected = table({
       database: 'app',
@@ -1140,7 +1328,7 @@ describe('@chkit/cli drift comparer', () => {
   })
 })
 
-function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition) {
+function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition, resolveType?: (type: string) => string) {
   return compareTableShape(table({
     database: 'app',
     name: 'events',
@@ -1153,8 +1341,86 @@ function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition) {
     settings: {},
     indexes: [],
     projections: [],
-  })
+  }, undefined, undefined, resolveType)
 }
+
+describe('@chkit/cli drift comparer with Nested columns', () => {
+  const nested = { name: 'n', type: 'Nested(x UInt32, y Nullable(String))' }
+  const x = { name: 'n.x', type: 'Array(UInt32)' }
+  const y = { name: 'n.y', type: 'Array(Nullable(String))' }
+
+  function compareNested(expected: ColumnDefinition, actual: ColumnDefinition[]) {
+    const id = { name: 'id', type: 'UInt64' }
+    return compareTableShape(table({
+      database: 'app', name: 'events', engine: 'MergeTree()', columns: [id, expected], orderBy: ['id'],
+    }), {
+      engine: 'MergeTree()', orderBy: '(id)', columns: [id, ...actual], settings: {}, indexes: [], projections: [],
+    })
+  }
+
+  test('compares flattened leaves with the declared comment, codec and default', () => {
+    const metadata = { comment: 'nested', codec: parseCodec('ZSTD(3)'), defaultKind: 'DEFAULT' } as const
+    expect(compareNested({ ...nested, ...metadata, default: { expression: '[]' } }, [
+      { ...x, ...metadata, default: '[]' },
+      { ...y, ...metadata, default: '[]' },
+    ])).toBeNull()
+  })
+
+  test('compares a whole Nested column as declared', () => {
+    expect(compareNested(nested, [nested])).toBeNull()
+    expect(compareNested(nested, [{ ...nested, type: 'Nested(x UInt64, y Nullable(String))' }])?.changedColumns).toEqual(['n'])
+    expect(compareNested(nested, [nested, x])?.extraColumns).toEqual(['n.x'])
+  })
+
+  test('reports changes to individual leaves and a fully missing parent', () => {
+    expect(compareNested(nested, [{ ...x, type: 'Array(UInt64)' }, { name: 'n.w', type: 'Array(String)' }])).toMatchObject({
+      changedColumns: ['n.x'], extraColumns: ['n.w'], missingColumns: ['n.y'],
+    })
+    expect(compareNested(nested, [])?.missingColumns).toEqual(['n'])
+  })
+
+  test.each([
+    ['Nested(z Nested(a UInt8, b String))', 'n.z', 'Array(Nested(a UInt8, b String))'],
+    ['Nested(d Decimal(10,2))', 'n.d', 'Array(Decimal(10, 2))'],
+    ['Nested(`z z` String)', 'n.z z', 'Array(String)'],
+  ])('compares %s with its live leaf', (type, name, liveType) => {
+    expect(compareNested({ ...nested, type }, [{ name, type: liveType }])).toBeNull()
+  })
+
+  test('reports a changed leaf comment', () => {
+    expect(compareNested({ ...nested, comment: 'nested' }, [{ ...x, comment: 'other' }, { ...y, comment: 'nested' }])?.changedColumns).toEqual(['n.x'])
+  })
+
+  // Declared columns whose leaves share a name, and what ClickHouse 26.3 stores for them.
+  const n = { name: 'n', type: 'Nested(x UInt8)' }
+  const plain = { name: 'n.x', type: 'String' }
+  const tag = { name: 'n.tag', type: 'String' }
+  const outer = { name: 'n', type: 'Nested(p UInt8, r UInt8)' }
+  const inner = { name: 'n.p', type: 'Nested(q UInt16)' }
+  const p = { name: 'n.p', type: 'Array(UInt8)' }
+  const r = { name: 'n.r', type: 'Array(UInt8)' }
+  const q = { name: 'n.p.q', type: 'Array(UInt16)' }
+  test.each<[string, ColumnDefinition[], ColumnDefinition[], object | null]>([
+    ['a column declared with a leaf name replaces the leaf', [n, plain], [plain], null],
+    ['in either order', [plain, n], [plain], null],
+    ['a dotted column that is no leaf', [n, tag], [tag], { missing: ['n'], extra: [], changed: [] }],
+    ['a leaf with the name of another Nested column', [inner, outer], [q, p, r], null],
+    ['the first of two leaves with the same name', [{ name: 'n', type: 'Nested(`p.q` UInt8)' }, inner], [{ ...q, type: 'Array(UInt8)' }], null],
+  ])('follows ClickHouse when names collide: %s', (_name, declared, live, expected) => {
+    const detail = compareTableShape(table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }, ...declared],
+    }), {
+      engine: 'MergeTree()', orderBy: '(id)', columns: [{ name: 'id', type: 'UInt64' }, ...live], settings: {}, indexes: [], projections: [],
+    })
+    expect(detail && { missing: detail.missingColumns, extra: detail.extraColumns, changed: detail.changedColumns }).toEqual(expected)
+  })
+
+  test('keeps unreadable Nested types whole even if a dotted live column exists', () => {
+    expect(compareNested({ ...nested, type: 'Nested()' }, [x])).toMatchObject({
+      missingColumns: ['n'], extraColumns: ['n.x'], changedColumns: [],
+    })
+  })
+})
 
 describe('@chkit/cli drift comparer with quoted identifiers', () => {
   const expected = table({
@@ -1246,15 +1512,51 @@ describe('@chkit/cli drift comparer: a quoted key column holding a comma or spac
     expect(compareTableShape(schema, live, canonicalizer)).toBeNull()
   })
 
-  test('a column named null drifts against the NULL literal, a column named true does not', () => {
-    // ClickHouse always quotes a column named null, and writes one named true bare.
+  test('key bindings survive formatter rewrites and cannot collide with a real column', () => {
+    const formatter = {
+      expression: (sql: string) => sql.replaceAll('`', '')
+        .replace(/(\w+) BETWEEN 1 AND 5/, '($1 >= 1) AND ($1 <= 5)')
+        .replace('isNotNull(id)', 'id IS NOT NULL'),
+      query: () => null,
+    }
+    for (const [input, stored] of [
+      ['if(`true` BETWEEN 1 AND 5, 1, 0)', 'if((`true` >= 1) AND (`true` <= 5), 1, 0)'],
+      ['if(isNotNull(id), `true`, 0)', 'if(id IS NOT NULL, `true`, 0)'],
+    ] as const) {
+      const schema = expected([input])
+      expect(compareTableShape(schema, actual(stored), formatter)).toBeNull()
+      for (const replacement of ['true', '__chkit_true', '"__chkit_true"', '`__chkit_\\x74rue`']) {
+        expect(compareTableShape(schema, actual(stored.replaceAll('`true`', replacement)), formatter)?.orderByMismatch).toBe(true)
+      }
+    }
+  })
+
+  test('unique key comparisons retain the server’s bare name spelling', () => {
+    const schema = { ...expected(['id']), uniqueKey: ['true'] }
+    expect(compareTableShape(schema, { ...actual('id'), uniqueKey: '(true)' })).toBeNull()
+  })
+
+  test('a column named null drifts against the NULL literal but a qualified null is a name', () => {
     expect(compareTableShape(expected(['id', 'if(`null` = 1, id, 0)']), actual('id, if(NULL = 1, id, 0)'))?.reasonCodes).toEqual([
       'primary_key_mismatch',
       'order_by_mismatch',
     ])
-    expect(compareTableShape(expected(['id', 'if(`true` = 1, id, 0)']), actual('id, if(true = 1, id, 0)'))).toBeNull()
     // A null after a dot is the null map of a Nullable column, which ClickHouse quotes.
     expect(compareTableShape(expected(['id', 'if(a.null, 0, 1)']), actual('id, if(a.`null`, 0, 1)'))).toBeNull()
+  })
+
+  test.each(['true', 'false', 'inf', 'infinity', 'nan'])('a column named %s stays distinct when formatting drops quotes', name => {
+    const key = (args: string) => `cityHash64(id, ${args})`
+    const column = `\`${name}\``
+    const formatter = { expression: (sql: string) => sql.replaceAll('`', ''), query: () => null }
+    for (const [a, b] of [[column, name], [name, column], [`${column}, ${name}`, `${name}, ${column}`]] as const) {
+      const schema = { ...expected([key(a)]), sampleBy: key(a), partitionBy: key(a) }
+      const live = (value: string) => ({ ...actual(key(value)), sampleBy: key(value), partitionBy: key(value) })
+      expect(compareTableShape(schema, live(a), formatter)).toBeNull()
+      expect(compareTableShape(schema, live(b), formatter)?.reasonCodes).toEqual([
+        'primary_key_mismatch', 'order_by_mismatch', 'sample_by_mismatch', 'partition_by_mismatch',
+      ])
+    }
   })
 
   test('an expression split across entries or spaced differently reads clean', () => {
@@ -1363,7 +1665,7 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
     expect(compareTableShape(expected, actual, canonicalizer)?.reasonCodes).toContain('index_mismatch')
   })
 
-  test('collectTableSqlFragments gathers index, ttl, clause elements, and projection queries', () => {
+  test('collectTableSqlFragments gathers indexes, ttl, clause elements and both projection forms', () => {
     const expected = table({
       database: 'app',
       name: 'events',
@@ -1376,11 +1678,11 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
       primaryKey: ['a'],
       orderBy: ['a', 'b'],
       partitionBy: 'toYYYYMM(ts)',
-      ttl: 'ts + toIntervalDay(30)',
+      ttl: "ts + INTERVAL 2 DAY DELETE WHERE a = '\\xFF'",
       indexes: [{ name: 'i', expression: 'cityHash64(a,b)', type: 'minmax', granularity: 1 }],
       projections: [
-        { name: 'p_sel', query: 'SELECT a, count() GROUP BY a' },
-        { name: 'p_idx', index: 'b', type: 'basic' },
+        { name: 'p_sel', query: 'SELECT a, count(*) GROUP BY a' },
+        { name: 'p_idx', index: 'b, length(a)*2+1', type: 'basic' },
       ],
     })
     const actual = {
@@ -1395,24 +1697,57 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
       settings: {},
       indexes: [{ name: 'i', expression: 'cityHash64(a, b)', type: 'minmax' as const, granularity: 1 }],
       partitionBy: 'toYYYYMM(ts)',
-      ttl: 'ts + toIntervalDay(30)',
+      ttl: "ts + toIntervalDay(2) WHERE a = '\\xFF'",
       projections: [
         { name: 'p_sel', query: 'SELECT a, count() GROUP BY a' },
-        { name: 'p_idx', index: 'b', type: 'basic' as const },
+        { name: 'p_idx', index: '(b, (length(a) * 2) + 1)', type: 'basic' as const },
       ],
     }
 
     const { expressions, queries } = collectTableSqlFragments(expected, actual)
-    // Index expressions and clause elements are collected as expressions...
     expect(expressions).toContain('cityHash64(a,b)')
     expect(expressions).toContain('cityHash64(a, b)')
     expect(expressions).toContain('toYYYYMM(ts)')
     expect(expressions).toContain('a')
     expect(expressions).toContain('b')
-    // ...SELECT projections as queries, and the index-only projection is not.
-    expect(queries).toContain('SELECT a, count() GROUP BY a')
-    expect(queries).not.toContain('b')
+    expect(expressions).toContain('(b, length(a)*2+1)')
+    expect(expressions).toContain('(b, (length(a) * 2) + 1)')
+    const source = "ALTER TABLE t MODIFY TTL ts + INTERVAL 2 DAY DELETE WHERE a = '\\xFF'"
+    const stored = "ALTER TABLE t MODIFY TTL ts + toIntervalDay(2) WHERE a = '\\xFF'"
+    expect(expressions).not.toContain(expected.ttl)
+    expect(queries).toEqual([
+      source, stored,
+      'SELECT a, count(*) GROUP BY a', 'SELECT a, count() GROUP BY a',
+    ])
+    const formatter = { ...canonicalizer, query: (sql: string) => sql === source ? stored : sql }
+    expect(compareTableShape(expected, actual, formatter)?.ttlMismatch ?? false).toBe(false)
   })
+  test('ClickHouse 24.3 receives the straight quotes used by table DDL', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }, { name: 's', type: 'String' }, { name: 'ts', type: 'DateTime' }]
+    const fields = (literal: string) => ({
+      ttl: `ts + toIntervalDay(1) WHERE s = ${literal}`,
+      indexes: [{ name: 'ik', type: 'minmax' as const, expression: `s = ${literal}`, granularity: 1 }],
+      constraints: [{ name: 'ck', check: `s != ${literal}` }],
+      projections: [{ name: 'p', query: `SELECT id, s = ${literal} AS matched ORDER BY id` }],
+    })
+    const expected = table({
+      database: 'app', name: 't', columns, engine: 'MergeTree()', orderBy: ['id'], ...fields('‘A  B’'),
+    })
+    const live = { columns, engine: 'MergeTree', orderBy: 'id', settings: {}, ...fields("'A  B'") }
+    const { expressions, queries } = collectTableSqlFragments(expected, live)
+    const format = (sql: string) => {
+      expect(sql).not.toContain('‘')
+      return sql
+    }
+    expect([...expressions, ...queries].join(' ')).not.toContain('‘')
+    const changed = { ...live, ...fields("'A B'") }
+    for (const formatter of [{ expression: format, query: format }, undefined]) {
+      expect(compareTableShape(expected, live, formatter)).toBeNull()
+      expect(compareTableShape(expected, changed, formatter)?.reasonCodes.sort())
+        .toEqual(['constraint_mismatch', 'index_mismatch', 'projection_mismatch', 'ttl_mismatch'])
+    }
+  })
+
   test('key columns reach the canonicalizer still quoted', () => {
     // Like ClickHouse, an unquoted `user--a` parses as `user` plus a comment, so
     // two different names would canonicalize to the same thing.
@@ -1570,6 +1905,23 @@ describe('@chkit/cli drift: view and materialized view queries (#382)', () => {
   test('a query ClickHouse reformatted and qualified with the session database reads clean', () => {
     const live = { query: 'SELECT day, sum(amount) AS revenue FROM app.orders GROUP BY day' }
     expect(compareViewShape(dailyRevenue, live, 'app', canonicalizer)).toEqual([])
+  })
+
+  test('quoted whitespace survives query collection and comparison', () => {
+    const expected = { ...dailyRevenue, as: 'SELECT  $$A  B$$ AS s' }
+    const live = { query: 'SELECT $$A B$$ AS s' }
+    expect(collectViewSqlQueries(expected, live)).toEqual(['SELECT $$A  B$$ AS s', live.query])
+    expect(compareViewShape(expected, live, 'app', canonicalizer)).toMatchObject([{ code: 'query_mismatch' }])
+  })
+
+  test('a formatter that rejects curly quotes still sees a changed live view', () => {
+    const expected = { ...dailyRevenue, as: 'SELECT ‘A  B’ AS label' }
+    const live = { query: "SELECT 'A  B' AS label" }
+    const formatter = { expression: format, query: (sql: string) => sql.includes('‘') ? null : sql }
+    expect(collectViewSqlQueries(expected, live)).toEqual([live.query, live.query])
+    expect(compareViewShape(expected, live, 'app', formatter)).toEqual([])
+    expect(compareViewShape(expected, { query: "SELECT 'A  C' AS label" }, 'app', formatter))
+      .toMatchObject([{ code: 'query_mismatch' }])
   })
 
   test('a qualifier for another database is kept, so a changed source database drifts', () => {
@@ -1786,6 +2138,32 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
     ])
   })
 
+  test('SOURCE compares escaped bytes as UTF-8 only when they form valid sequences', () => {
+    const query = (literal: string) => `CLICKHOUSE(QUERY 'SELECT 1 AS id, ''${literal}'' AS v')`
+    const values = [
+      ['\\xFF', 'FF'], ['\\xff', 'FF'], ['\\xFE', 'FE'], ['\\\\xFF', '5C784646'],
+      ['ÿ', 'C3BF'], ['\\xC3\\xBF', 'C3BF'], ['�', 'EFBFBD'], ['\\xEF\\xBF\\xBD', 'EFBFBD'],
+    ] as const
+    for (const [expected, left] of values) {
+      for (const [actual, right] of values) {
+        const changes = compare(withSource(query(expected)), live(query(actual)))
+        expect(changes.map((change) => change.code)).toEqual(left === right ? [] : ['source_mismatch'])
+      }
+    }
+    expect(compare(withSource(query('\\xZZ')), live(query('\\\\xZZ')))).toEqual([])
+  })
+
+  test('SOURCE redacts credentials and secret parameters even with binary bytes in the URL', () => {
+    const url = (path: string) => `HTTP(URL 'https://user:fake-password@h/${path}?\\x74oken=fake-token&k=1')`
+    const changes = compare(withSource(url('\\xFF')), live(url('ÿ')))
+    expect(changes).toEqual([{
+      code: 'source_mismatch',
+      object: 'app.rates',
+      expected: "HTTP(URL 'https://[HIDDEN]@h/\\xFF?token=[HIDDEN]&k=1')",
+      actual: "HTTP(URL 'https://[HIDDEN]@h/ÿ?token=[HIDDEN]&k=1')",
+    }])
+  })
+
   test('a signed number is a value', () => {
     const replica = withSource("clickhouse(table 'a' priority -1)")
     expect(compare(replica, live("CLICKHOUSE(TABLE 'a' PRIORITY -1)"))).toEqual([])
@@ -1822,7 +2200,7 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
       query: async (...args: unknown[]) => {
         calls.push(args)
         const sql = String(args[0])
-        if (sql.includes("engine = 'Dictionary'")) return [{ database: 'app', name: 'rates', create_table_query: createQuery }]
+        if (sql.includes("engine = 'Dictionary'")) return [{ database: 'app', name: 'rates', ddl: [1, createQuery] }]
         return sql.includes('formatQuerySingleLineOrNull') ? [{ formatted: [] }] : []
       },
       command: async (...args: unknown[]) => {
@@ -1845,6 +2223,251 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
 })
 
 describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
+  test('without a formatter only a single expiry action has an optional DELETE', () => {
+    const differs = (expected: string, actual: string) => compareTableShape(
+      table({ database: 'app', name: 'events', columns: [], engine: 'MergeTree()', orderBy: [], ttl: expected }),
+      { engine: 'MergeTree()', columns: [], settings: {}, indexes: [], projections: [], ttl: actual }
+    )?.ttlMismatch ?? false
+    expect(differs('ts + INTERVAL 2 DAY delete /* expiry */', 'ts + INTERVAL 2 DAY')).toBe(false)
+    const expiry = "if(tag = 'DELETE, WHERE', ts, other)"
+    const predicate = "WHERE `DELETE` = 'DELETE WHERE'"
+    expect(differs(`${expiry} DELETE ${predicate}`, `${expiry} ${predicate}`)).toBe(false)
+    const rules = (label: string) => `ts WHERE label = ${label}, later TO VOLUME 'default'`
+    expect(differs(rules("'A  B'"), rules("'A\\x20\\x20B'"))).toBe(false)
+    expect(differs(rules("'A\\  B'"), rules("'A\\\\x20\\x20B'"))).toBe(true)
+    expect(differs(rules("$$A  B$$"), rules("$$A B$$"))).toBe(true)
+    for (const [left, right] of [
+      ['ts + INTERVAL 1 DAY DELETE', 'ts + INTERVAL 2 DAY'],
+      ['ts DELETE WHERE enabled', 'ts'],
+      ["ts WHERE tag = 'DELETE  WHERE'", "ts WHERE tag = 'DELETE WHERE'"],
+      ['ts WHERE tag = $$A  B$$', 'ts WHERE tag = $$A B$$'],
+      ['ts WHERE tag = $q$A\tB$q$', 'ts WHERE tag = $q$A B$q$'],
+      ['ts WHERE tag = ‘A  B’', 'ts WHERE tag = ‘A B’'],
+      ['ts WHERE flag = DELETE', 'ts WHERE flag ='],
+      ['`ts DELETE`', '`ts`'],
+      ['f(ts DELETE)', 'f(ts)'],
+      ["ts TO VOLUME 'DELETE'", 'ts'],
+      ['ts GROUP BY id SET tag = DELETE', 'ts GROUP BY id SET tag ='],
+      // No local rule splitting, even for an equivalent expiry.
+      ["ts TO DISK 'a', later DELETE", "ts TO DISK 'a', later"],
+      ["ts TO DISK 'a', later", "later, ts TO DISK 'a'"],
+    ] as const) expect(differs(left, right)).toBe(true)
+  })
+
+  test('only declared aggregate states inherit the server version', async () => {
+    for (const version of [0, 1]) {
+      const prefix = version ? '1, ' : ''
+      const queries: string[] = []
+      const resolve = await loadTypeResolver({
+        query: async (sql: string) => {
+          queries.push(sql)
+          return ['AggregateFunction', 'Array', 'Tuple'].map((name) => ({
+            name, alias_to: '', case_insensitive: 0,
+            state_versions: { uniq: version, groupConcat: version, quantile: version, mappedArrays: 1 },
+          }))
+        },
+      } as unknown as ClickHouseExecutor, [{ columns: [
+        { name: 'c', type: `Array(AggregateFunction(${prefix}string_aggOrNullTuple(';'), Tuple(String, String)))` },
+      ] }])
+      expect(queries).toHaveLength(1)
+      expect(queries[0]).toContain('groupConcatState')
+      const differs = (type: string, live: string) =>
+        compareColumn({ name: 'c', type }, { name: 'c', type: live }, resolve) !== null
+      for (const fn of [
+        'uniq, UInt64', 'uniqIf, UInt64, UInt8', 'uniqOrNull, UInt64', "groupConcat(';'), String",
+        "groupConcatResample('),(', -3, 10, 2), String, Int64",
+        "string_aggResampleTuple(';', 0, 10, 1), Tuple(String, String), Tuple(Int64, Int64)",
+        'quantileDeterministicIf(0.5), UInt64, UInt64, UInt8', 'quantilesDeterministic(0.2, 0.8), UInt64, UInt64',
+      ]) {
+        const implicit = `AggregateFunction(${fn})`
+        const one = `AggregateFunction(1, ${fn})`
+        expect(differs(implicit, implicit)).toBe(version === 1)
+        expect(differs(implicit, one)).toBe(version === 0)
+        expect(differs(`AggregateFunction(0, ${fn})`, implicit)).toBe(false)
+        expect(differs(`AggregateFunction(0, ${fn})`, one)).toBe(true)
+        expect(differs(`AggregateFunction(2, ${fn})`, one)).toBe(true)
+      }
+      for (const fn of [
+        'sumMapIf, Array(UInt8), Array(UInt64), UInt8', 'minMap, Tuple(Array(UInt8), Array(UInt64))',
+        'maxMap, Array(UInt8), Array(UInt64)', 'sumMapWithOverflow, Array(UInt8), Array(UInt64)',
+        'sumMapSimpleState, Array(UInt8), Array(UInt64)', 'sumMapArgMax, Array(UInt8), Array(UInt64), Map(UInt8, UInt8)',
+        'sumMapFilteredMap([1, 2]), Map(UInt16, Tuple(Array(UInt8), Array(UInt64)))',
+        'sumMappedArraysTuple, Tuple(Array(UInt8), Array(UInt64)), Tuple(Array(UInt8), Array(UInt64))',
+      ]) {
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(false)
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(true)
+      }
+      for (const fn of [
+        'sumMap, Map(UInt8, UInt64)', 'sumMapIf, Map(UInt8, UInt64), UInt8', "groupConcat(''), String",
+        'sumMapForEach, Array(Map(UInt16, UInt64))', 'sumMapArgMax, Map(UInt8, UInt64), Array(UInt8)',
+        'groupConcat, String', "groupConcat(',', 3), String",
+        "groupConcatResample(';', 3, 0, 10, 1), String, UInt64", "groupConcatResample('', 0, 10, 1), String, UInt64",
+      ]) {
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(false)
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(true)
+      }
+      expect(resolve('Array(AggregateFunction(uniqArrayIf, Array(UInt64), UInt8))'))
+        .toBe(`Array(AggregateFunction(${prefix}uniqArrayIf, Array(UInt64), UInt8))`)
+      expect(resolve('AggregateFunction(uniqMerge, AggregateFunction(uniq, UInt64))'))
+        .toBe(`AggregateFunction(${prefix}uniqMerge, AggregateFunction(uniq, UInt64))`)
+      expect(resolve('AggregateFunction(sumMapMerge, AggregateFunction(sumMap, Array(UInt8), Array(UInt64)))'))
+        .toBe('AggregateFunction(1, sumMapMerge, AggregateFunction(1, sumMap, Array(UInt8), Array(UInt64)))')
+      expect(resolve('AggregateFunction(uniqExact, UInt64)')).toBe('AggregateFunction(uniqExact, UInt64)')
+      expect(resolve('AggregateFunction(uniq(), UInt64)')).toBe(`AggregateFunction(${prefix}uniq, UInt64)`)
+      expect(resolve("AggregateFunction(GROUP_CONCAT(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
+      expect(resolve("AggregateFunction(string_agg(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
+      expect(resolve("AggregateFunction(string_aggTuple(';'), Tuple(String, String))"))
+        .toBe(`AggregateFunction(${prefix}groupConcatTuple(';'), Tuple(String, String))`)
+      expect(resolve("AggregateFunction(0, STRING_AGGIf(';'), String, UInt8)"))
+        .toBe("AggregateFunction(groupConcatIf(';'), String, UInt8)")
+      expect(resolve('AggregateFunction(0, medianDeterministic, UInt64, UInt64)'))
+        .toBe('AggregateFunction(quantileDeterministic, UInt64, UInt64)')
+      expect(resolve('AggregateFunction(sumMappedArrays, Array(UInt8), Array(UInt64))'))
+        .toBe('AggregateFunction(1, sumMap, Array(UInt8), Array(UInt64))')
+      expect(resolve('AggregateFunction(0, quantile(0.5), UInt64)')).toBe('AggregateFunction(quantile(0.5), UInt64)')
+      expect(differs('AggregateFunction(0, quantile(0.5), UInt64)', 'AggregateFunction(quantile(0.75), UInt64)')).toBe(true)
+      expect(differs('AggregateFunction(1, sum, UInt64)', 'AggregateFunction(1, max, UInt64)')).toBe(true)
+      expect(differs('AggregateFunction(1, uniq, UInt64)', 'AggregateFunction(1, uniq, UInt32)')).toBe(true)
+    }
+  })
+
+  test('reads aliases once per comparison on the supplied server and warns on denial', async () => {
+    const matching = [
+      ['Array(Nullable(bigint))', 'Array(Nullable(Int64))'],
+      ['Tuple(BIGINT VARCHAR, `VARCHAR` Boolean)', 'Tuple(BIGINT String, VARCHAR Bool)'],
+      ['BIGINT UNSIGNED', 'UInt64'],
+      ['Exact', 'Int64'],
+      ['VARCHAR(255)', 'String'],
+      ['Array(VARCHAR(20))', 'Array(String)'],
+      ['BIGINT(11) UNSIGNED', 'UInt64'],
+      ['Decimal', 'Decimal(10, 0)'],
+      ['Decimal(15)', 'Decimal(15, 0)'],
+      ['Nullable(Decimal32(0))', 'Nullable(Decimal(9, 0))'],
+      ["Array(Enum('a, b'=127,'x  y'=-128))", "Array(Enum8('x  y' = -128, 'a, b' = 127))"],
+      ['Decimal32(+2)', 'Decimal(9, 2)'],
+      ['Decimal64(0x2)', 'Decimal(18, 2)'],
+      ['Decimal128(0b11)', 'Decimal(38, 3)'],
+      ['Decimal256(1_2)', 'Decimal(76, 12)'],
+      ['Decimal(018, 02)', 'Decimal(18, 2)'],
+      ['DECIMAL(+10, +02)', 'Decimal(10, 2)'],
+      ['NUMERIC(010, 02)', 'Decimal(10, 2)'],
+      ['Decimal(10, 02)', 'Decimal(10, 2)'],
+      ['Array(Decimal(+ 0x12, 0b10))', 'Array(Decimal(18, 2))'],
+      ['Decimal(0xA)', 'Decimal(10, 0)'],
+      ['Decimal()', 'Decimal(10, 0)'],
+      ['Decimal(10, 02,)', 'Decimal(10, 2)'],
+      ['Decimal512(4)', 'Decimal(153, 4)'],
+      ["Enum('new','ready','done')", "Enum8('new'=1,'ready'=2,'done'=3)"],
+      ["Enum('new'=126,'ready','done')", "Enum16('new'=126,'ready'=127,'done'=128)"],
+      ["Enum('b'=-129,'a')", "Enum16('b'=-129,'a'=-128)"],
+      ["Enum('a','b'=4,'c'=6)", "Enum8('a'=1,'b'=4,'c'=6)"],
+      ["Enum8('OK','idle')", "Enum8('OK'=1,'idle'=2)"],
+      ["Enum16('idle'=3,'ok'=1)", "Enum16('ok'=1,'idle'=3)"],
+      ["Enum8('x'=5,'y'=3)", "Enum8('y'=3,'x'=5)"],
+      ["Nullable(Enum('x','y'))", "Nullable(Enum8('x'=1,'y'=2))"],
+      ["Array(Enum('x'=128,'y'))", "Array(Enum16('x'=128,'y'=129))"],
+      ["Enum('red'=+3,'green'=-1)", "Enum8('green'=-1,'red'=3)"],
+      ["Enum('x'=0x7F,'y')", "Enum16('x'=127,'y'=128)"],
+      ["Enum('x'=1,'y'=- 2)", "Enum8('y'=-2,'x'=1)"],
+      ['Nullable(NUMERIC(15))', 'Nullable(Decimal(15, 0))'],
+      ['UInt32(11)', 'UInt32'],
+      ['String(9)', 'String'],
+      ['Int32(11)', 'Int32'],
+      ['Float64(23)', 'Float64'],
+    ] as const
+    const changed = [
+      ['Array(BIGINT)', 'Array(Int32)'],
+      ['exact', 'Int64'],
+      ['Tuple(`BIGINT` String)', 'Tuple(`Int64` String)'],
+      ['Tuple(BIGINT String)', 'Tuple(Int64 String)'],
+      ["Enum8('BIGINT'=1)", "Enum8('Int64'=1)"],
+      ["Enum8('a'=1)", "Enum8('AggregateFunction(groupConcat('=1)"],
+      ['Tuple(a UInt32)', 'Tuple(groupConcat UInt32)'],
+      ['AggregateFunction(BIGINT, BIGINT)', 'AggregateFunction(Int64, Int64)'],
+      ['Nullable(BIGINT)', 'Int64'],
+      ['BIGINT(11) UNSIGNED', 'Int64'],
+      ['FixedString(12)', 'FixedString(13)'],
+      ['Decimal(10, 2)', 'Decimal(10, 3)'],
+      ['Decimal32(2)', 'Decimal(8, 2)'],
+      ['Decimal32(2)', 'Decimal(9, 3)'],
+      ['Decimal32(2, 0)', 'Decimal(9, 2)'],
+      ['Decimal32(0xA)', 'Decimal(9, 10)'],
+      ['Decimal32(-1)', 'Decimal(9, -1)'],
+      ['Decimal32(2.0)', 'Decimal(9, 2)'],
+      ['Decimal64(1+1)', 'Decimal(18, 2)'],
+      ['Decimal(,02)', 'Decimal(2, 0)'],
+      ['Decimal(10,,02)', 'Decimal(10, 2)'],
+      ['NUMERIC(0,0)', 'Decimal(0,0)'],
+      ['NUMERIC(154,1)', 'Decimal(154,1)'],
+      ['NUMERIC(10,11)', 'Decimal(10,11)'],
+      ['NUMERIC(010,02)', 'Decimal(11, 2)'],
+      ['Decimal64(0x2)', 'Decimal(18, 3)'],
+      ['Tuple(px Decimal32(2))', 'Tuple(PX Decimal(9, 2))'],
+      ['Array(Decimal32(2))', 'Array(Decimal(18, 2))'],
+      ['Nullable(Decimal32(2))', 'Decimal(9, 2)'],
+      ["Enum('ok'=1)", "Enum16('ok'=1)"],
+      ["Enum('ok'=1)", "Enum8('OK'=1)"],
+      ["Enum('a  b'=1)", "Enum8('a b'=1)"],
+      ["Enum('ok'=1,'off'=2)", "Enum8('off'=1,'ok'=2)"],
+      ["Enum16('ok','off')", "Enum8('ok'=1,'off'=2)"],
+      ["Enum('ok','off')", "Enum8('ok'=1,'off'=3)"],
+      ["Enum('a'=3,'b'=1,'c')", "Enum8('b'=1,'c'=2,'a'=3)"],
+      ["Enum('a','b','c'=3)", "Enum8('a'=1,'b'=2,'c'=3)"],
+      ["Enum('a'=18446744073709551615)", "Enum8('a'=-1)"],
+      ["Enum('a'=32767,'b')", "Enum16('a'=32767,'b'=32768)"],
+      ["Enum('a'=1,'a'=2)", "Enum8('a'=1,'a'=2)"],
+      ["Enum('ok'=1,,'off'=2)", "Enum8('ok'=1,'off'=2)"],
+      ["Enum('ok'=1,'off'=1)", "Enum8('off'=1)"],
+    ] as const
+    const types = [...matching, ...changed]
+    const columns = (side: 0 | 1) => types.map((pair, index) => ({ name: `c${index}`, type: pair[side] }))
+    const definitions = ['one', 'two'].map((name) =>
+      table({ database: 'app', name, columns: columns(0), engine: 'MergeTree()', orderBy: [] }))
+    const snapshot: Snapshot = { version: 1, generatedAt: '', definitions }
+    async function compare(target?: string) {
+      const lookups: string[] = []
+      const db = {
+        listSchemaObjects: async () => definitions,
+        listTableDetails: async () => definitions.map((def) => ({
+          ...def, columns: columns(1), settings: {}, indexes: [], projections: [],
+        })),
+        query: async (sql: string) => {
+          if (!sql.includes('system.data_type_families')) return []
+          lookups.push(sql)
+          if (!target) throw new Error('access denied')
+          return [
+            ...[
+              'Tuple', 'Array', 'Nullable', 'AggregateFunction', 'Decimal32', 'Decimal64', 'Decimal128', 'Decimal256', 'Decimal512',
+              'Enum', 'Enum8', 'Enum16', 'UInt32', 'String', 'Int32', 'Float64',
+            ].map((name) => ({ name, alias_to: '', case_insensitive: 0 })),
+            { name: 'Decimal', alias_to: '', case_insensitive: 1 },
+            { name: 'NUMERIC', alias_to: 'Decimal', case_insensitive: 1 },
+            { name: 'BIGINT', alias_to: target, case_insensitive: 1 },
+            { name: 'BIGINT UNSIGNED', alias_to: 'UInt64', case_insensitive: 1 },
+            { name: 'VARCHAR', alias_to: 'String', case_insensitive: 1 },
+            { name: 'boolean', alias_to: 'Bool', case_insensitive: 1 },
+            { name: 'Exact', alias_to: 'Int64', case_insensitive: 0 },
+          ]
+        },
+      } as unknown as ClickHouseExecutor
+      const payload = await buildDriftPayload({}, '/tmp/meta', snapshot, undefined, db)
+      expect(lookups).toHaveLength(1)
+      expect(lookups[0]).toContain('toTypeName(uniqState(toUInt64(1)))')
+      expect(lookups[0]).not.toContain('groupConcatState')
+      return payload
+    }
+    const first = await compare('Int64')
+    expect(first.warning).toBeUndefined()
+    expect(first.tableDrift).toHaveLength(2)
+    for (const item of first.tableDrift) expect(item.changedColumns).toEqual(columns(0).slice(matching.length).map((c) => c.name).sort())
+    const second = await compare('Int32')
+    expect(second.tableDrift[0]?.changedColumns).toContain('c0')
+    expect(second.tableDrift[0]?.changedColumns).not.toContain(`c${matching.length}`)
+    const denied = await compare()
+    expect(denied.warning).toContain('system.data_type_families')
+    expect(denied.tableDrift[0]?.changedColumns).toHaveLength(types.length)
+  })
+
   test('compares a column type in the spacing ClickHouse stores, quotes as written', () => {
     const pairs: Array<[string, string]> = [
       ['Decimal(10,2)', 'Decimal(10, 2)'],

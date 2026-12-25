@@ -142,7 +142,7 @@ def async_submit_settings(sql: str, settings: dict[str, str] | None) -> dict[str
 
 
 # ClickHouse's ACCESS_DENIED (497) for system.query_log, as the native client
-# and the ObsessionDB console relay it.
+# relays it.
 _QUERY_LOG_ACCESS_DENIED = re.compile(
     r"(ACCESS_DENIED|Code: 497|Not enough privileges)[\s\S]*query_log"
     r"|query_log[\s\S]*(ACCESS_DENIED|Code: 497)"

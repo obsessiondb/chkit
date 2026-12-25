@@ -12,6 +12,7 @@ from typing import Any, TypedDict
 from chkit.core.sql_lexer import is_trivia, js_regex, js_trim, tokenize_sql
 
 from .sql_udf import SQLUDF, expand_sql_udfs, parse_sql_udf
+from .with_alias import fold_with_aliases
 
 # Keep each batched query well under ClickHouse's default max_query_size
 # (262144 bytes) so a large schema doesn't overflow a single query — which would
@@ -266,7 +267,7 @@ def _normalize_stored_query_pairs(
         for canonical, expanded in candidates.items():
             value = formatted.get(expanded)
             if value:
-                normalized[canonical] = value
+                normalized[canonical] = fold_with_aliases(value)
         explained = _explain_with_queries(client, normalized.values())
         syntax = _format_fragments(
             client, list(dict.fromkeys(explained.values())),

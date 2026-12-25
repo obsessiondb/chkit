@@ -35,7 +35,7 @@ config = define_config({"schema": "./schema.py", "plugins": [echoer, alpha]})
 
 @pytest.fixture(autouse=True)
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    # No user profile or ObsessionDB login: only the project's plugins load.
+    # No user profile: only the project's plugins load.
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.chdir(tmp_path)
     (tmp_path / "clickhouse.config.py").write_text(CONFIG)
@@ -123,22 +123,4 @@ def test_the_codegen_shortcut_without_the_plugin_reports_it_is_not_configured() 
         "schemaVersion": 1,
         "ok": False,
         "error": {"code": "plugin_not_configured", "message": message},
-    }
-
-
-def test_an_unknown_obsessiondb_command_is_an_unknown_subcommand() -> None:
-    message = (
-        'Unknown obsessiondb command "nope". Available: login, signup, logout, whoami, service.'
-    )
-
-    exit_code, _stdout, stderr = _run("obsessiondb", "nope")
-    assert (exit_code, stderr) == (1, message + "\n")
-    _reset_for_testing()
-    exit_code, stdout, stderr = _run("obsessiondb", "nope", "--json")
-    assert (exit_code, stderr) == (1, message + "\n")
-    assert json.loads(stdout) == {
-        "command": "obsessiondb",
-        "schemaVersion": 1,
-        "ok": False,
-        "error": {"code": "unknown_subcommand", "message": message},
     }

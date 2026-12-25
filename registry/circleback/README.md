@@ -1,5 +1,7 @@
 # Circleback raw ingestion
 
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.24`, `@chkit/core@^0.2.0-beta.24`, `@chkit/plugin-sync@^0.2.0-beta.24` and `effect@^4.2.1`.
+
 This editable integration stores Circleback provider objects in five independent raw resource streams within one account pipeline.
 
 Set `CIRCLEBACK_API_KEY`, or pass `apiKey` in `config.ts`. Create a key in Circleback **Settings → API keys** and configure the project's direct ClickHouse connection. Native JSON requires ClickHouse 25.3 or later. The [official API reference](https://circleback.ai/docs/api) describes authentication, access and account rate limits.
@@ -24,7 +26,7 @@ bunx chkit sync run --tag provider:circleback
 | `resource:people` | `circleback_people_raw` | All attendee person pages and their same-person detail responses. |
 | `resource:companies` | `circleback_companies_raw` | All company pages and their same-company detail responses. |
 
-`pipeline.ts` composes the streams; `sources/` contains each raw schema and reader. `client.ts` owns authenticated requests, validation, scoped row mapping, and native `paginate()` Link traversal. `index.ts` exports the pipeline and all five tables. Selecting one resource or reversing stream order requires no other stream to run. Meeting publication does not depend on transcript retrieval.
+`pipeline.ts` composes the streams; `sources/` contains each raw schema and reader. `client.ts` owns authenticated requests, validation, scoped row mapping, and Link traversal with `Sync.forEachPage`. `index.ts` exports the pipeline and all five tables. Selecting one resource or reversing stream order requires no other stream to run. Meeting publication does not depend on transcript retrieval.
 
 Provider fields stay under `raw.data`; meeting objects retain provider-returned notes, attendee and action-item summaries, insights, and recording links. Transcripts and independently listed action items are not fetched to assemble a meeting document. The requested projection is `tags: string[]`: every returned tag name is retained, while tag definitions have no separate stream. Recordings and other binary links are preserved without downloading their content.
 
@@ -45,7 +47,7 @@ Transcript discovery has its own full meeting listing. It rechecks old meetings 
 
 The [action-item listing](https://circleback.ai/docs/api/action-items/list-action-items) defaults to the authenticated assignee and incomplete items. The integration explicitly reads any assignee across both native completion statuses. `PENDING` and `DONE` are the exhaustive statuses in the [official OpenAPI](https://circleback.ai/docs/api/openapi.json), also documented by the [update endpoint](https://circleback.ai/docs/api/action-items/update-action-item). An unexpected status or ignored partition fails visibly. Mutable lists and status partitions are not atomic snapshots; a later full run reconciles edits and moves between partitions.
 
-Requests go through the ingestion runtime, which forwards cancellation, times out after 30 seconds, and retries only network failures, timeouts, and retryable HTTP statuses. HTTP failures retain provider responses; `429` honors `Retry-After`, falling back to Circleback's `RateLimit-Reset` seconds when `Retry-After` is absent or not parsed by the shared HTTP parser. Blank and negative `Retry-After` values currently parse as zero and bypass the fallback. Without either parsed delay the executor uses its normal retry backoff. This fallback is fixture-tested hardening, not evidence of a live provider incident. Authentication and listing permission failures fail their resource. Run one ingestion process per ClickHouse target at a time and repeat runs with an external scheduler.
+Requests go through the ingestion runtime, which forwards cancellation, times out after 30 seconds, and retries only network failures, timeouts, and retryable HTTP statuses. Sync redacts response bodies from diagnostics. HTTP `429` honors `Retry-After`, falling back to Circleback's `RateLimit-Reset` seconds when `Retry-After` is absent or not parsed by the shared HTTP parser. Blank and negative `Retry-After` values currently parse as zero and bypass the fallback. Without either parsed delay the executor uses its normal retry backoff. This fallback is fixture-tested hardening, not evidence of a live provider incident. Authentication and listing permission failures fail their resource. Run one ingestion process per ClickHouse target at a time and repeat runs with an external scheduler.
 
 ## Identities and company joins
 

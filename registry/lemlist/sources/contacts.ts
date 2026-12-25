@@ -1,17 +1,21 @@
-import { rawRows, rawTable, type SourceContext } from '@chkit/plugin-sync'
+import { rawRows, rawTable, type RawRow } from '@chkit/plugin-sync'
+import type { EffectReadContext } from '@chkit/plugin-sync/effect'
+import { Effect } from 'effect'
 
-import { createLemlistClient } from '../client.js'
-import { lemlistConfig, type LemlistReaderConfig } from '../config.js'
+import { Lemlist } from '../client.js'
+import { lemlistConfig } from '../config.js'
 
 export const lemlist_contactsRaw = rawTable({ database: lemlistConfig.database, name: 'lemlist_contacts_raw' })
 
-export async function* readContacts(context: SourceContext, config: LemlistReaderConfig) {
-  const client = createLemlistClient(context, config)
-  const { sourceId } = client.settings
-  for await (const page of client.list('contacts')) {
-    if (page.items.length === 0) continue
-    // List items omit custom fields; hydrate complete objects of the same resource in <=100-ID batches.
-    const contacts = await client.contacts(page.items.map((item) => item._id))
-    yield { rows: rawRows(contacts.map((data) => ({ source_id: sourceId, data })), ({ data }) => JSON.stringify([sourceId, data._id])) }
-  }
+export function readContacts(context: EffectReadContext<RawRow>) {
+  return Effect.gen(function* () {
+    const client = yield* Lemlist
+    const { sourceId } = client.settings
+    yield* client.list('contacts', (page) => Effect.gen(function* () {
+      if (page.length === 0) return
+      // List items omit custom fields; hydrate complete objects of the same resource in <=100-ID batches.
+      const contacts = yield* client.contacts(page.map((item) => item._id))
+      yield* context.emit(rawRows(contacts.map((data) => ({ source_id: sourceId, data })), ({ data }) => JSON.stringify([sourceId, data._id])))
+    }))
+  })
 }

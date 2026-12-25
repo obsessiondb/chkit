@@ -22,7 +22,6 @@ The package is named `chkit-py` on PyPI; the import name is `chkit`.
 ## Quickstart
 
 ```sh
-pip install chkit-py
 chkit init                    # scaffold clickhouse.config.py + example schema
 chkit generate --name init    # diff schema vs snapshot, write migrations/*.sql
 chkit migrate --json          # inspect the pending plan without applying
@@ -31,26 +30,22 @@ chkit status                  # show applied / pending counts
 chkit check --strict          # CI gate (pending, drift, checksum)
 ```
 
-Use the [CLI Reference](/cli/overview/) for shared commands, flags, exit codes, and `--json` output. `chkit --help` and `chkit <command> --help` print the same help as the TypeScript CLI, listing chkit-py's own commands and flags. chkit-py declares the ObsessionDB plugin flags on its commands, so `--help-plugins` lists them without loading the config. See the [TypeScript-only features](#differences-from-the-typescript-version) below. Config lives in `clickhouse.config.py` instead of `clickhouse.config.ts`, and schema files are Python modules instead of TypeScript modules.
+Use `clickhouse.config.py` and Python schema modules. See the [CLI Reference](/cli/overview/) for shared flags, exit codes and JSON output. `chkit --help` and `chkit <command> --help` list Python commands and options. `--help-plugins` includes ObsessionDB flags without loading the config.
 
 ## Design
 
-- **Type checking.** Public APIs have type annotations checked with `mypy --strict` and pyright strict mode.
-- **Pydantic v2 models.** Schema objects are frozen. Pydantic validates them at construction and rejects unknown fields.
-- **Imperative core.** Pure functions over data; minimal classes outside of Pydantic models and the CLI shell.
+The public API is typed. Schema objects are frozen Pydantic v2 models that reject unknown fields at construction.
 
 ## Interoperability with TypeScript chkit
 
-Both implementations produce the same artifacts, so a project (or a team) can mix them:
-
-- **Snapshots**: models serialize with the same camelCase JSON field names as `@chkit/core`, so `chkit/meta/snapshot.json` is readable by either implementation.
-- **Journal**: migrations are recorded in the same ClickHouse `_chkit_migrations` table with the same schema and checksums.
-- **SQL**: the planner and renderer emit the same DDL statements for the same schema, including `ON CLUSTER` stamping when `clickhouse.cluster` is set.
+Both CLIs use the same migration journal and camelCase snapshot format. For a shared snapshot, use string database names and omit TypeScript [database declarations](/schema/dsl-reference/#databases), [sampling keys](/schema/dsl-reference/#sampling-in-typescript) and [initial table loads](/schema/dsl-reference/#initial-load-from-a-select). Python cannot load those definitions.
 
 ## Differences from the TypeScript version
 
-The schema/migration CLI and backfill engine share the TypeScript workflow. The following features are TypeScript-only. chkit-py reports a TypeScript-only command such as `chkit add` as `Unknown command` and exits 1.
+The following features are TypeScript-only. Unsupported commands exit 1.
 
+- [Extending a sorting key in place](/cli/generate/#extend-a-sorting-key). **chkit-py drops and recreates the table, losing existing rows if applied.**
+- [Manual schema warnings](/cli/migrate/#manual-schema-changes) and [view replacement checks](/cli/migrate/#view-replacements).
 - `chkit skills` proxy and the `create-chkit` scaffolder: use `chkit init` instead.
 - [chkit Sync (beta)](/sync/), including the Sync plugin and the `chkit sync`, `chkit add`, and `chkit registry` commands.
 - `deps.ts`-style dependency auto-install: install packages explicitly with `pip`.
@@ -64,4 +59,4 @@ Use the [Core API](/python/core-api/) to load and validate definitions, plan dif
 
 - [Schema DSL Reference](/schema/dsl-reference/): `table()`, `view()`, `materialized_view()`, `dictionary()` with TypeScript/Python tabs.
 - [CLI Reference](/cli/overview/): commands and flags, shared by both implementations.
-- [Configuration Overview](/configuration/overview/): config keys with tabbed examples, identical modulo file extension.
+- [Configuration Overview](/configuration/overview/) — config keys and examples.

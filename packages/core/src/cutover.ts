@@ -1,7 +1,10 @@
+import { stringLiteral } from './sql-literal.js'
 import { canonicalizeDefinition, definitionKey } from './canonical.js'
+import { assertSnapshotSettingKeys } from './validate.js'
 import { engineName } from './engine.js'
 import { renderQualifiedName } from './identifier.js'
 import { isKafkaEngine } from './kafka.js'
+import { STRICT_READ_SETTINGS } from './read-settings.js'
 import {
   ChxValidationError,
   type ColumnDefinition,
@@ -9,8 +12,8 @@ import {
   type SchemaDefinition,
   type TableDefinition,
 } from './model.js'
-import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL } from './sql.js'
-import { splitTopLevelComma } from './key-clause.js'
+import { columnTypeFingerprint, keyFingerprint, renderColumnType, toCreateSQL, withPlainQuotes } from './sql.js'
+import { samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
 import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import {
   DEFAULT_INDEX_GRANULARITY,
@@ -201,6 +204,7 @@ export function planCutover(input: {
 }): PlannedCutover {
   const { request, options } = input
   const indexGranularity = options.indexGranularity ?? DEFAULT_INDEX_GRANULARITY
+  assertSnapshotSettingKeys(input.oldDef)
   // Canonical: a MergeTree table has its index_granularity filled in.
   const oldDef = canonicalTable(input.oldDef, indexGranularity)
   const newDef = canonicalTable(input.newDef, indexGranularity)
@@ -210,18 +214,19 @@ export function planCutover(input: {
     inputColumns: [...input.oldDef.columns, ...input.newDef.columns],
   })
   const copied = oldDef.columns.filter((column) => declaredColumns.includes(column.name))
-  const columns = copied.flatMap((column) => columnLeaves(column).map((leaf) => leaf.name))
+  const copiedLeaves = copied.flatMap(columnLeaves)
+  const columns = copiedLeaves.map((leaf) => leaf.name)
   const snapshotFromSchema = snapshotFromDefinition(oldDef)
   const sql = createCutoverSql({
     database: request.database,
     table: request.table,
     names,
-    columns,
+    copiedLeaves,
     copiedColumns: declaredColumns,
     oldColumns: oldDef.columns,
     oldEngine: engineName(oldDef.engine),
     snapshotFromDefinition: snapshotFromSchema,
-    pinFlattenNested: hasNestedColumns(newDef) || (snapshotFromSchema && hasNestedColumns(oldDef)),
+    flattenNestedVersionReason: flattenNestedVersionReasonFor(oldDef, newDef, snapshotFromSchema),
     key: request.key,
     cluster: options.cluster,
     readonlySettings: declaredReadonlySettings(oldDef.settings, newDef.settings),
@@ -432,7 +437,7 @@ function buildOperations(input: {
   return operations
 }
 
-function createCutoverTableSQL(def: TableDefinition): string {
+function createCutoverTableSQL({ as: _as, ...def }: TableDefinition): string {
   if (!hasNestedColumns(def)) return toCreateSQL(def)
   return toCreateSQL({ ...def, settings: { ...def.settings, flatten_nested: 1 } })
 }
@@ -493,7 +498,7 @@ function createCutoverSql(input: {
   database: string
   table: string
   names: CutoverNames
-  columns: string[]
+  copiedLeaves: Array<{ name: string; type: string }>
   /** Declared names of the copied columns. */
   copiedColumns: string[]
   /** Every column the old definition declares. */
@@ -502,7 +507,7 @@ function createCutoverSql(input: {
   oldEngine: string
   /** The snapshot is rendered from the old definition, not created AS the table. */
   snapshotFromDefinition: boolean
-  pinFlattenNested: boolean
+  flattenNestedVersionReason: string | undefined
   key: string[]
   cluster?: string
   /** Read-only settings the layout compares, besides engine and keys. */
@@ -511,10 +516,10 @@ function createCutoverSql(input: {
   oldSettings: TableDefinition['settings']
   indexGranularity: number
 }): CutoverSql {
-  const { database, table, names, columns, copiedColumns, oldColumns, oldEngine, snapshotFromDefinition, pinFlattenNested, key, cluster, readonlySettings, oldSettings, indexGranularity } = input
+  const { database, table, names, copiedLeaves, copiedColumns, oldColumns, oldEngine, snapshotFromDefinition, flattenNestedVersionReason, key, cluster, readonlySettings, oldSettings, indexGranularity } = input
   const q = (name: string) => renderQualifiedName(database, name)
   const target = `${database}.${table}`
-  const columnList = columns.map(quoteColumn).join(', ')
+  const columnList = copiedLeaves.map((leaf) => quoteColumn(leaf.name)).join(', ')
   const keyList = key.map(quoteColumn).join(', ')
   const everyReplica = (query: string) => (cluster ? `clusterAllReplicas(${stringLiteral(cluster)}, view(${query}))` : `(${query})`)
   const tableCount = (name: string) => `(SELECT count() FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(name)})`
@@ -577,12 +582,13 @@ function createCutoverSql(input: {
   // as AggregateFunction(argMax, LowCardinality(String), DateTime). The row
   // omits the column, which input_format_force_null_for_omitted_fields would
   // refuse for a type that is not Nullable, and data_type_default_nullable
-  // would make the type Nullable.
+  // would make the type Nullable. Both are set on the outer query: format()
+  // ignores them in its subquery on ClickHouse 24.9 to 26.1 (26.2 reads them).
   // toTypeName prints a named Tuple over several lines, and system.columns
   // on one: the line breaks go. A newline in an Enum label is escaped, so no
   // label changes.
   const storedType = (type: string) =>
-    `replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, ${stringLiteral(`c ${type}`)}, '{}') SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0), ',\\n *', ', '), '\\n *', '')`
+    `replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, ${stringLiteral(`c ${type}`)}, '{}')), ',\\n *', ', '), '\\n *', '')`
   const typePairs = `[${stored.map((leaf) => `(${stringLiteral(leaf.name)}, ${storedType(leaf.type)})`).join(', ')}]`
   const mistypedColumns = `(SELECT countIf(has(${literals(stored.map((leaf) => leaf.name))}, name) AND NOT has(${typePairs}, (name, type))) ${storedColumns}) AS mistyped_columns`
   const storedTable = (condition: string, alias: string, settings = '') =>
@@ -618,7 +624,7 @@ function createCutoverSql(input: {
   const declaredKey = snapshotFromDefinition
     ? `(${tableCount(table)} = 0 OR (SELECT any(position(engine_full, ' PRIMARY KEY ') > 0) FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(table)}) OR ${serverVersion} >= 2607) AS declared_key`
     : undefined
-  const flattenNestedVersion = pinFlattenNested ? `(${serverVersion} >= 2501) AS flatten_nested_version` : undefined
+  const flattenNestedVersion = flattenNestedVersionReason ? `(${serverVersion} >= 2501) AS flatten_nested_version` : undefined
   // Per replica: 1 when the condition holds. A guard throws unless every replica reports 1.
   const guard = (condition: string, message: string) =>
     `SELECT throwIf(countIf(ok = 0) > 0 OR count() = 0, ${stringLiteral(message)}) FROM ${everyReplica(`SELECT toUInt8(${condition}) AS ok`)}`
@@ -633,11 +639,12 @@ function createCutoverSql(input: {
   const settings = cluster ? '' : ' SETTINGS select_sequential_consistency = 1'
   // Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL,
   // and sumIf skips NULLs, so a row with a NULL column would not be compared.
+  const rowHash = `cityHash64(tuple(${copiedLeaves.map(verifyHashElement).join(', ')}))`
   const verifyQuery = [
     'SELECT count() AS bad FROM (',
     `SELECT ${keyList}, sum(src) AS snapshot_rows, sum(1 - src) AS shadow_rows, sumIf(h, src = 1) AS snapshot_hash, sumIf(h, src = 0) AS shadow_hash`,
-    `FROM (SELECT ${keyList}, toUInt8(1) AS src, cityHash64(tuple(${columnList})) AS h FROM ${q(names.snapshot)}`,
-    `UNION ALL SELECT ${keyList}, toUInt8(0) AS src, cityHash64(tuple(${columnList})) AS h FROM ${q(names.shadow)})`,
+    `FROM (SELECT ${keyList}, toUInt8(1) AS src, ${rowHash} AS h FROM ${q(names.snapshot)}`,
+    `UNION ALL SELECT ${keyList}, toUInt8(0) AS src, ${rowHash} AS h FROM ${q(names.shadow)})`,
     `GROUP BY ${keyList} HAVING snapshot_rows > 0 AND (snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash))`,
   ].join(' ')
   const verify = (message: string) =>
@@ -698,7 +705,7 @@ function createCutoverSql(input: {
         ? [`  throwIf(max(unflattened_nested) > 0, ${stringLiteral(`${target} stores a Nested column as one column (created with flatten_nested = 0). The cutover creates the new table with flatten_nested = 1, which stores each field as its own Array column, so writers that insert the Nested column would fail after the swap. Nothing was created or copied. A cutover supports only Nested columns stored flattened.`)}),`]
         : []),
       ...(flattenNestedVersion
-        ? [`  throwIf(min(flatten_nested_version) = 0, ${stringLiteral(`${target}: the cutover of a table with Nested columns creates its tables with flatten_nested = 1, which ClickHouse accepts in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut the table over by hand.`)}),`]
+        ? [`  throwIf(min(flatten_nested_version) = 0, ${stringLiteral(`${target}: ${flattenNestedVersionReason}, which ClickHouse accepts in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut the table over by hand.`)}),`]
         : []),
       `  throwIf(max(undeclared_columns) > 0, ${stringLiteral(`${target} stores a column that the schema does not declare, so its values would not reach the new table. Nothing was created or copied. Run chkit drift, change the schema to match the table, and generate the cutover again.`)}),`,
       `  throwIf(min(declared_columns) = 0, ${stringLiteral(`${target} lacks a column that the schema declares, so the mirror cannot read it. Nothing was created or copied. Run chkit drift, change the schema to match the table, and generate the cutover again.`)}),`,
@@ -726,6 +733,8 @@ function createCutoverSql(input: {
             `  throwIf(min(settings) = 0, ${stringLiteral(`${target} does not store the read-only settings this migration expects (${expectedSettings}), so the cutover would stop at the EXCHANGE. Nothing was created or copied. A table that does not declare index_granularity stores the server's MergeTree default, which chkit takes as ${indexGranularity}: check it with SELECT value FROM system.merge_tree_settings WHERE name = 'index_granularity', set clickhouse.indexGranularity to it, run chkit drift, and generate the cutover again.`)})`,
           ]
         : []),
+      // Apply strict settings to the outer query so inherited settings cannot
+      // skip a replica, serve a cached pass, or return a partial result (#866).
       `FROM ${everyReplica(
         [
           // Both snapshot paths use ATTACH PARTITION ALL FROM, which needs ClickHouse 24.9.
@@ -746,7 +755,7 @@ function createCutoverSql(input: {
           `${pendingMutations} AS mutations${settingsMatch ? ',' : ''}`,
           ...(settingsMatch ? [settingsMatch] : []),
         ].join(' ')
-      )};`,
+      )} SETTINGS ${STRICT_READ_SETTINGS}, input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0;`,
     ].join('\n'),
     createMirror: `CREATE MATERIALIZED VIEW IF NOT EXISTS ${q(names.mirror)} TO ${q(names.shadow)} AS\nSELECT ${columnList} FROM ${q(table)};`,
     insertBarrier: "SELECT query_id FROM system.processes WHERE query_kind IN ('Insert', 'AsyncInsertFlush');",
@@ -766,7 +775,7 @@ function createCutoverSql(input: {
     copy,
     verifyAfterCopy: verify(`The copy into ${database}.${names.shadow} does not match ${names.snapshot}: a key was inserted again or the table was mutated during the cutover. The table was not swapped.`),
     verifyBackfill: verify(
-      `${database}.${names.shadow} does not hold the rows of ${names.snapshot} yet. Copy them with: chkit plugin backfill plan --cutover ${target} (then run or submit the plan), and run chkit migrate --apply again.`
+      `${database}.${names.shadow} does not hold the rows of ${names.snapshot} yet. Copy them with: chkit plugin backfill plan --cutover ${target} (then run the plan), and run chkit migrate --apply again.`
     ),
     validateBeforeExchange: `${unswappedGuard};`,
     unswappedGuard,
@@ -837,9 +846,10 @@ function assertCutoverSupported(input: {
       )
     }
   }
-  const oldChecks = new Set((oldDef.constraints ?? []).flatMap((constraint) => (constraint.check ? [`${constraint.name}:${constraint.check}`] : [])))
+  const oldChecks = new Map(oldDef.constraints?.map(({ name, check }) => [name, check]))
   for (const constraint of newDef.constraints ?? []) {
-    if (constraint.check && !oldChecks.has(`${constraint.name}:${constraint.check}`)) {
+    const previous = oldChecks.get(constraint.name)
+    if (constraint.check && (!previous || !sameStoredSQL(previous, constraint.check))) {
       problems.push(
         `CHECK constraint ${constraint.name} is new: rows the old table accepts would fail the mirror, and with it the writers' INSERTs. Add the constraint in a separate migration.`
       )
@@ -851,7 +861,7 @@ function assertCutoverSupported(input: {
     engineName(oldDef.engine) !== engineName(newDef.engine) ||
     keyFingerprint(oldDef, oldDef.orderBy) !== keyFingerprint(newDef, newDef.orderBy) ||
     keyFingerprint(oldDef, oldDef.primaryKey) !== keyFingerprint(newDef, newDef.primaryKey) ||
-    (oldDef.partitionBy ?? '') !== (newDef.partitionBy ?? '') ||
+    !samePartitionBy(oldDef.partitionBy, newDef.partitionBy) ||
     readonlySettings(oldDef) !== readonlySettings(newDef)
   if (!layoutChanged) {
     problems.push(
@@ -980,15 +990,9 @@ function copiedColumns(oldDef: TableDefinition, newDef: TableDefinition, problem
  * Whether a column type is `Nullable(T)` or `LowCardinality(Nullable(T))`.
  * ClickHouse skips comments and Unicode whitespace, and reads type names quoted
  * in backticks, double quotes or `“…”`, so a type with a comment before
- * `Nullable` or `` `Nullable`(UInt64) `` is Nullable too (#699). The shared
- * lexer reads Unicode whitespace and `“`, `”` as punctuation, so they are
- * handled here. Type names are case-sensitive.
+ * `Nullable` or `` `Nullable`(UInt64) `` is Nullable too (#699). Type names are
+ * case-sensitive.
  */
-// One character ClickHouse skips as whitespace (skipWhitespacesUTF8): JavaScript's
-// \s plus the ones it lacks. A character only JavaScript reads as whitespace makes
-// a type ClickHouse rejects anyway.
-const CLICKHOUSE_SPACE = /^[\s\u0085\u180e\u200b-\u200d\u2060]$/
-
 function isNullableType(type: string): boolean {
   const tokens = typeTokens(type)
   const isOpen = (index: number) => tokens[index]?.kind === 'punctuation' && tokens[index]?.text === '('
@@ -997,17 +1001,54 @@ function isNullableType(type: string): boolean {
   return name === 'Nullable' && isOpen(next)
 }
 
+/** Types whose RowBinary depends on output settings and on how parts store their paths. */
+const SETTING_DEPENDENT_TYPES = new Set(['json', 'object', 'dynamic', 'variant'])
+
+/** Aggregate functions, with their combinators, whose state is a hash table. */
+const HASH_TABLE_STATE = /^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|cramersV|theilsU|contingency|sparkbar|(?:quantiles?|median)(?:(?:Exact|Interpolated)Weighted|BFloat16|PrometheusHistogram))|Map|Distinct/
+
+/**
+ * How the verify hashes a column. The tuple hash throws on NULL before
+ * ClickHouse 25.3 and hashes AggregateFunction states differently per table
+ * before 25.11, so those columns are hashed as RowBinary: a NULL has its own
+ * flag byte and a state its serialized bytes. RowBinary has no type tags, so
+ * the stored type goes beside it: a profile can create the shadow with another
+ * type (data_type_default_nullable).
+ *
+ * A copy or a merge can write a hash-table state in another order, on every
+ * version. Its bytes are hashed one by one and added up, which ignores the
+ * order but cannot tell apart two states made of the same bytes. Every other
+ * column is compared exactly.
+ */
+function verifyHashElement(leaf: { name: string; type: string }): string {
+  const column = quoteColumn(leaf.name)
+  const tokens = typeTokens(leaf.type)
+  // A name before another name is a Tuple field, not a type.
+  const types = tokens.flatMap((_, index) => {
+    const [name, next] = typeNameAt(tokens, index)
+    const after = tokens[next]?.text
+    return name !== undefined && (after === undefined || ['(', ')', ','].includes(after)) ? [name] : []
+  })
+  if (types.some((name) => SETTING_DEPENDENT_TYPES.has(name.toLowerCase()))) return column
+  if (!types.some((name) => name === 'Nullable' || name === 'AggregateFunction')) return column
+  const bytes = `formatRow('RowBinary', ${column})`
+  return `toTypeName(${column}), ${isHashTableState(tokens) ? `arraySum(x -> cityHash64(x), splitByString('', ${bytes}))` : bytes}`
+}
+
+function isHashTableState(tokens: SQLToken[]): boolean {
+  const [type, open] = typeNameAt(tokens, 0)
+  // A stored state can name its version first: AggregateFunction(1, sumMap, ...).
+  const [name] = typeNameAt(tokens, tokens[open + 1]?.kind === 'number' ? open + 3 : open + 1)
+  return type === 'AggregateFunction' && name !== undefined && HASH_TABLE_STATE.test(name)
+}
+
 function typeTokens(type: string): SQLToken[] {
-  return tokenizeSQL(type).filter((token) => !isTrivia(token) && !CLICKHOUSE_SPACE.test(token.text))
+  return tokenizeSQL(type).filter((token) => !isTrivia(token))
 }
 
 function typeNameAt(tokens: SQLToken[], index: number): [string | undefined, number] {
   const token = tokens[index]
   if (token === undefined) return [undefined, index]
-  if (token.text === '\u201c' && tokens[index + 2]?.text === '\u201d') {
-    const inner = tokens[index + 1]
-    return [inner?.kind === 'identifier' ? inner.text : undefined, index + 3]
-  }
   return [identifierName(token), index + 1]
 }
 
@@ -1046,18 +1087,32 @@ function isNestedType(type: string): boolean {
   return nestedOpen(typeTokens(type)) !== undefined
 }
 
-// A quoted settings key (`flatten_nested`) names the same setting, and the
-// server applies the last one, so it would override the cutover's own.
+// Settings keys are rendered verbatim. Read a single name as ClickHouse does,
+// including quoted escapes and ignoring surrounding whitespace and comments.
 function setsFlattenNested(def: TableDefinition): boolean {
-  return Object.keys(def.settings ?? {}).some((key) => key.trim().replace(/^([`"])(.*)\1$/s, '$2') === 'flatten_nested')
+  return Object.keys(def.settings ?? {}).some((key) => {
+    const tokens = typeTokens(key)
+    const [name, next] = typeNameAt(tokens, 0)
+    return name === 'flatten_nested' && next === tokens.length
+  })
 }
 
 function hasNestedColumns(def: TableDefinition): boolean {
   return def.columns.some((column) => isNestedType(column.type))
 }
 
+function flattenNestedVersionReasonFor(oldDef: TableDefinition, newDef: TableDefinition, snapshotFromSchema: boolean): string | undefined {
+  if (hasNestedColumns(newDef) || (snapshotFromSchema && hasNestedColumns(oldDef))) {
+    return 'the cutover of a table with Nested columns creates its tables with flatten_nested = 1'
+  }
+  if (setsFlattenNested(newDef) || (snapshotFromSchema && setsFlattenNested(oldDef))) {
+    return 'the schema sets flatten_nested, and the cutover creates its tables with that setting'
+  }
+  return undefined
+}
+
 /** The fields of a `Nested(...)` column, or undefined for another type or a field chkit cannot read. */
-function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string }> | undefined {
+export function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string }> | undefined {
   const tokens = typeTokens(column.type)
   const open = nestedOpen(tokens)
   const close = tokens.at(-1)
@@ -1066,7 +1121,7 @@ function nestedFields(column: ColumnDefinition): Array<{ name: string; type: str
   const body = column.type.slice(open.end, close.start)
   const fields: Array<{ name: string; type: string }> = []
   for (const field of splitTopLevelComma(body)) {
-    const token = tokenizeSQL(field).find((candidate) => !isTrivia(candidate) && !CLICKHOUSE_SPACE.test(candidate.text))
+    const token = tokenizeSQL(field).find((candidate) => !isTrivia(candidate))
     const name = token ? identifierName(token) : undefined
     if (!token || name === undefined) return undefined
     fields.push({ name, type: field.slice(token.end).trim() })
@@ -1132,20 +1187,19 @@ function unquoteArgument(value: string): string {
 function canonicalTable(def: TableDefinition, indexGranularity: number): TableDefinition {
   const canonical = canonicalizeDefinition(def, { indexGranularity })
   if (canonical.kind !== 'table') throw new Error(`Expected a table definition for ${definitionKey(def)}.`)
-  return canonical
+  const columns = canonical.columns.map((column) =>
+    isNestedType(column.type) ? { ...column, type: withPlainQuotes(column.type) } : column
+  )
+  return { ...canonical, columns }
 }
 
 function withoutRename(def: TableDefinition): TableDefinition {
-  const { renamedFrom: _renamedFrom, retainedBy: _retainedBy, ...rest } = def
+  const { renamedFrom: _renamedFrom, retainedBy: _retainedBy, createMode: _mode, ...rest } = def
   return rest
 }
 
 function quoteColumn(name: string): string {
   return `\`${name.replace(/\\/g, '\\\\').replace(/`/g, '\\`')}\``
-}
-
-function stringLiteral(value: string): string {
-  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 }
 
 function escapeRegex(value: string): string {

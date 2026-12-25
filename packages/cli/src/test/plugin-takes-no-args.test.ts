@@ -3,18 +3,16 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { CLI_ENTRY, CODEGEN_PLUGIN_ENTRY, createFixture, runCli, WORKSPACE_ROOT } from './testkit.test'
-
-const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsessiondb/src/index.ts')
+import { BACKFILL_PLUGIN_ENTRY, CLI_ENTRY, CODEGEN_PLUGIN_ENTRY, createFixture, runCli } from './testkit.test'
 
 function extraArgs(args: string): string {
   return `Got unexpected extra argument(s) (${args})`
 }
 
 /**
- * The real obsessiondb and codegen command definitions, with a `run` that
- * prints the call instead of logging in or writing files, beside a
- * third-party command that does not set `takesArgs`.
+ * The real backfill and codegen command definitions, without their options
+ * schema and with a `run` that prints the call instead of running a backfill
+ * or writing files, beside a third-party command that does not set `takesArgs`.
  */
 async function createNoArgsFixture() {
   const fixture = await createFixture()
@@ -23,7 +21,7 @@ async function createNoArgsFixture() {
   await writeFile(
     pluginsPath,
     `import { definePlugin } from '${CLI_ENTRY}'
-import { obsessiondb } from '${OBSESSIONDB_PLUGIN_ENTRY}'
+import { backfill } from '${BACKFILL_PLUGIN_ENTRY}'
 import { codegen } from '${CODEGEN_PLUGIN_ENTRY}'
 
 const hooks = {
@@ -35,7 +33,7 @@ function stubbed(real, withHooks) {
   return {
     manifest: real.manifest,
     hooks: withHooks ? hooks : undefined,
-    commands: real.commands.map((command) => ({
+    commands: real.commands.map(({ optionsSchema, ...command }) => ({
       ...command,
       run({ args }) {
         console.log('RAN ' + command.name + ' ' + JSON.stringify(args))
@@ -45,7 +43,7 @@ function stubbed(real, withHooks) {
   }
 }
 
-export const odb = stubbed(obsessiondb().plugin, true)
+export const bf = stubbed(backfill().plugin, true)
 export const cg = stubbed(codegen().plugin, false)
 export const echoer = definePlugin({
   manifest: { name: 'echoer', apiVersion: 1 },
@@ -59,16 +57,10 @@ export const echoer = definePlugin({
   )
   await writeFile(
     fixture.configPath,
-    `import { odb, cg, echoer } from '${pluginsPath}'\n\nexport default {\n  schema: '${fixture.schemaPath}',\n  outDir: '${join(fixture.dir, 'chkit')}',\n  migrationsDir: '${fixture.migrationsDir}',\n  metaDir: '${fixture.metaDir}',\n  plugins: [{ plugin: odb }, { plugin: cg }, { plugin: echoer }],\n}\n`,
+    `import { bf, cg, echoer } from '${pluginsPath}'\n\nexport default {\n  schema: '${fixture.schemaPath}',\n  outDir: '${join(fixture.dir, 'chkit')}',\n  migrationsDir: '${fixture.migrationsDir}',\n  metaDir: '${fixture.metaDir}',\n  plugins: [{ plugin: bf }, { plugin: cg }, { plugin: echoer }],\n}\n`,
     'utf8',
   )
-  // Offline even if a command ran: no profile, and an API nothing listens on.
-  const env = {
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, '.config'),
-    OBSESSIONDB_API_URL: 'http://127.0.0.1:9',
-    BROWSER: '/usr/bin/false',
-  }
+  const env = { HOME: home, XDG_CONFIG_HOME: join(home, '.config') }
   return {
     ...fixture,
     run: (args: string[]) => runCli(args, env),
@@ -80,24 +72,17 @@ export const echoer = definePlugin({
 }
 
 describe('a plugin command with takesArgs: false rejects arguments (#659)', () => {
-  test('obsessiondb auth commands and codegen reject any argument before they run, in every form', async () => {
+  test('backfill commands and codegen reject any argument before they run, in every form', async () => {
     const fixture = await createNoArgsFixture()
     try {
       const c = ['--config', fixture.configPath]
       const cases: Array<[string[], string]> = [
-        [['plugin', ...c, '--', 'obsessiondb', 'login', '-h'], '-h'],
-        [['plugin', ...c, 'obsessiondb', '--', 'login', '-h'], '-h'],
-        [['obsessiondb', ...c, '--', 'login', '-h'], '-h'],
-        [['obsessiondb', 'login', ...c, '--', '-h'], '-h'],
-        [['obsessiondb', 'login', 'extra', ...c], 'extra'],
-        [['plugin', 'obsessiondb', 'login', 'extra', ...c], 'extra'],
-        [['obsessiondb', 'login', ...c, '--', '-h', '--json'], '-h --json'],
-        [['obsessiondb', 'signup', ...c, '--', '-h'], '-h'],
-        [['obsessiondb', 'signup', 'x', ...c], 'x'],
-        [['obsessiondb', 'whoami', ...c, '--', '-h'], '-h'],
-        [['obsessiondb', 'whoami', 'whoami', ...c], 'whoami'],
-        [['obsessiondb', 'logout', ...c, '--', '-h'], '-h'],
-        [['plugin', ...c, 'obsessiondb', 'logout', '--', '--help'], '--help'],
+        [['plugin', ...c, '--', 'backfill', 'status', '-h'], '-h'],
+        [['plugin', ...c, 'backfill', '--', 'status', '-h'], '-h'],
+        [['plugin', 'backfill', 'status', 'extra', ...c], 'extra'],
+        [['plugin', ...c, 'backfill', 'status', '--', '-h', '--json'], '-h --json'],
+        [['plugin', ...c, 'backfill', 'doctor', 'doctor'], 'doctor'],
+        [['plugin', ...c, 'backfill', 'cancel', '--', '--help'], '--help'],
         [['codegen', ...c, '--', '-h'], '-h'],
         [['codegen', 'codegen', ...c], 'codegen'],
         [['plugin', ...c, '--', 'codegen', 'codegen', '-h'], '-h'],
@@ -117,13 +102,9 @@ describe('a plugin command with takesArgs: false rejects arguments (#659)', () =
     try {
       const c = ['--config', fixture.configPath]
       const cases: Array<[string[], string, string]> = [
-        [['--json', 'plugin', ...c, '--', 'obsessiondb', 'login', '-h'], 'plugin', '-h'],
-        [['plugin', '--json', ...c, 'obsessiondb', '--', 'login', '-h'], 'plugin', '-h'],
-        [['plugin', ...c, 'obsessiondb', 'login', '--json', 'extra'], 'plugin', 'extra'],
-        [['--json', 'obsessiondb', ...c, '--', 'login', '-h'], 'obsessiondb', '-h'],
-        [['obsessiondb', 'login', '--json', ...c, '--', '-h'], 'obsessiondb', '-h'],
-        [['obsessiondb', 'signup', '--json', ...c, '--', '-h'], 'obsessiondb', '-h'],
-        [['obsessiondb', 'whoami', '--json', 'extra', ...c], 'obsessiondb', 'extra'],
+        [['--json', 'plugin', ...c, '--', 'backfill', 'status', '-h'], 'plugin', '-h'],
+        [['plugin', '--json', ...c, 'backfill', '--', 'status', '-h'], 'plugin', '-h'],
+        [['plugin', ...c, 'backfill', 'status', '--json', 'extra'], 'plugin', 'extra'],
         [['codegen', '--json', ...c, '--', '-h'], 'codegen', '-h'],
       ]
       for (const [args, command, rest] of cases) {
@@ -146,10 +127,9 @@ describe('a plugin command with takesArgs: false rejects arguments (#659)', () =
     try {
       const c = ['--config', fixture.configPath]
       for (const [args, command, stdout] of [
-        [['obsessiondb', ...c, '--', 'login'], 'obsessiondb', 'RAN login []'],
-        [['obsessiondb', 'login', ...c, '--'], 'obsessiondb', 'RAN login []'],
-        [['plugin', ...c, 'obsessiondb', '--', 'login'], 'plugin', 'RAN login []'],
-        [['plugin', ...c, '--', 'obsessiondb', 'whoami'], 'plugin', 'RAN whoami []'],
+        [['plugin', ...c, 'backfill', '--', 'doctor'], 'plugin', 'RAN doctor []'],
+        [['plugin', ...c, 'backfill', 'doctor', '--'], 'plugin', 'RAN doctor []'],
+        [['plugin', ...c, '--', 'backfill', 'status'], 'plugin', 'RAN status []'],
         [['codegen', ...c], 'codegen', 'RAN codegen []'],
       ] as const) {
         const result = fixture.run([...args])
@@ -173,9 +153,6 @@ describe('a plugin command with takesArgs: false rejects arguments (#659)', () =
         const result = fixture.run(args)
         expect([args, result.exitCode, result.stdout.trim()]).toEqual([args, 0, 'RAN echo ["x","-h"]'])
       }
-      // The obsessiondb service command reads its arguments and does not set it.
-      const service = fixture.run(['obsessiondb', 'service', 'alias', 'list', ...c])
-      expect([service.exitCode, service.stdout.trim()]).toEqual([0, 'RAN service ["alias","list"]'])
     } finally {
       await fixture.cleanup()
     }

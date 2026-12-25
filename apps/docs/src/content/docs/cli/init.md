@@ -1,11 +1,11 @@
 ---
 title: "chkit init"
-description: "Scaffold a chkit project — config, example schema, dependencies, and an optional database connection."
+description: "Scaffold a chkit project — config, example schema and dependencies."
 sidebar:
   order: 2
 ---
 
-Scaffolds a chkit project in the current directory: writes a `clickhouse.config.ts` and an example schema file, installs dependencies if the project has none, and — on an interactive run — offers to connect a database.
+Creates a project config and a starter schema in the current directory.
 
 ## Synopsis
 
@@ -17,81 +17,50 @@ chkit init [flags]
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--connect <choice>` | string | — | Preselect a connection path: `claim`, `account`, `clickhouse`, or `later`. Skips the interactive prompt; any other value is rejected. |
-| `--email <email>` | string | — | Email for the ObsessionDB `claim` / `account` paths (implies an interactive connect step). |
-| `--code <code>` | string | — | One-time email code, to verify a signup without re-prompting. |
-| `--org-name <name>` | string | — | Override the auto-created ObsessionDB organization name. |
-| `--help`, `-h` | boolean | `false` | Print help without writing files, installing packages or connecting. |
-| `--yes`, `-y` | boolean | `false` | Skip the connect prompt and just write files — keeps `init` a silent scaffolder for scripts. |
+| `--help`, `-h` | boolean | `false` | Print help without writing files or installing packages. |
+| `--yes`, `-y` | boolean | `false` | Accepted for compatibility. Has no effect. |
 
 See [global flags](/cli/overview/#global-flags).
 
-An unknown flag, long or short (`--bogus`, `-x`), a flag missing its value, a `--connect` value other than the four choices (they are case-sensitive), or any argument that is not a flag (`chkit init foo`) stops `init` with exit code 1 before it writes anything.
-
 ## Behavior
-
-`chkit init` runs three steps in order. Each is idempotent, so re-running on an existing project is safe.
 
 ### 1. Scaffold files
 
 Writes two files relative to the current working directory, leaving any that already exist untouched:
 
-1. **`clickhouse.config.ts`** — project config with sensible defaults: `schema: './src/db/schema/**/*.ts'`, `outDir: './chkit'`, `migrationsDir: './chkit/migrations'`, `metaDir: './chkit/meta'`, an empty `plugins` array, and a `clickhouse` block enabled when `CLICKHOUSE_URL` is supplied. A direct connection requires explicit `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` (intentionally empty is allowed), and `CLICKHOUSE_DB`; optional `CLICKHOUSE_CLUSTER` preserves cluster DDL metadata. Supplied target metadata remains available during offline generation. Without a URL, a registered provider plugin may supply the connection instead.
-2. **`src/db/schema/example.ts`** — a starter `MergeTree` table named `events` with columns `id` (`UInt64`), `source` (`String`), and `ingested_at` (`DateTime64(3)`, default expression `now64(3)`). The schema requires `CLICKHOUSE_DB` before generation; it does not invent a database namespace.
+1. **`clickhouse.config.ts`** — sets `schema: './src/db/schema/**/*.ts'`, [output paths](/configuration/overview/) and an empty `plugins` array.
+2. **`src/db/schema/example.ts`** — a `MergeTree` table named `events` with `id` (`UInt64`), `source` (`String`) and `ingested_at` (`DateTime64(3)` with default `now64(3)`).
 
 Under [chkit-py](/python/overview/), the same command writes `clickhouse.config.py` and `src/db/schema/example.py` instead.
 
 ### 2. Install dependencies
 
-If `@chkit/core` does not already resolve from the project, `init` makes the project runnable: it writes a minimal `package.json` when none exists, then installs `chkit`, `@chkit/core`, and `@chkit/plugin-obsessiondb` as dev dependencies using the detected package manager (`npm`, `pnpm`, `yarn`, or `bun`; defaults to `bun`). This is why `init` works in a brand-new empty folder, not just an existing project. A failed install never aborts `init` — it prints the manual install command and continues.
+In TypeScript, if `@chkit/core` is missing, `init` creates a minimal `package.json` if needed and installs `chkit` and `@chkit/core` as dev dependencies. It uses the detected package manager (`npm`, `pnpm`, `yarn` or `bun`, default `bun`). If installation fails, run the printed install command.
 
-### 3. Connect a database
+### Connecting a database
 
-On a TTY — or when `--connect` / `--email` is passed — `init` runs the ObsessionDB onboarding prompt:
+`init` runs without prompting or connecting. The TypeScript starter requires `CLICKHOUSE_DB` before generation. Setting `CLICKHOUSE_URL` enables the connection and requires `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` (an empty password is allowed). Include `CLICKHOUSE_CLUSTER` for cluster DDL.
 
-```
-Claim a free ObsessionDB dev instance   email code, ready in seconds
-I already have an ObsessionDB account    log in and pick a service
-I already have a ClickHouse instance     connect with env vars
-Configure later
-```
-
-Claiming or logging in registers the `@chkit/plugin-obsessiondb` plugin in your config and writes the selected service to `.chkit/obsessiondb.json`. See [Getting Started with ObsessionDB](/obsessiondb/getting-started/) for each path in detail, including the non-interactive and agent-friendly (`--json`) variants.
-
-Pass `--yes` to skip this step and just write files. Without a TTY or explicit connect flags, the onboarding flow prints its non-interactive runbook. For offline work, set the intended `CLICKHOUSE_DB`, edit the schema and generate; obtain the remaining connection values before any connected command. When an explicit connect path is requested but cannot complete — for example `--connect claim` with no email, or a wrong code — `init` exits non-zero so scripts can detect the failure.
+The Python starter connects to `http://localhost:8123` as `default` with an empty password by default. Its table names the `default` database explicitly. If using another database, edit the table as well as `CLICKHOUSE_DB`. For an ObsessionDB service, see [Getting Started with ObsessionDB](/obsessiondb/getting-started/).
 
 ## Examples
 
-**Scaffold and connect interactively:**
+**Scaffold a project:**
 
 ```sh
 chkit init
-```
-
-**Scaffold only, no prompt (CI / scripts):**
-
-```sh
-chkit init --yes
 # Set CLICKHOUSE_DB to the namespace you intend to manage before generate.
 ```
-
-**Preselect the claim path (still prompts for the emailed code):**
-
-```sh
-chkit init --connect claim --email you@example.com
-```
-
-For a fully scripted claim with no prompts, use the two-step OTP flow in [Getting Started with ObsessionDB](/obsessiondb/getting-started/#non-interactive-setup).
 
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| non-zero | An unknown flag, a missing flag value, an invalid `--connect` choice or an unexpected argument, or an explicitly requested connect path could not complete |
+| 1 | Unknown flag or unexpected argument |
 
 ## Related commands
 
 - [Getting Started: add to an existing project](/getting-started/add-to-existing-project/) — the guided first-run flow
-- [Getting Started with ObsessionDB](/obsessiondb/getting-started/) — every connect path in detail
+- [Getting Started with ObsessionDB](/obsessiondb/getting-started/) — connect the project to an ObsessionDB service
 - [`chkit generate`](/cli/generate/) — generate migrations from your schema after init

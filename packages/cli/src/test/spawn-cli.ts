@@ -49,11 +49,10 @@ export class SpawnTimeoutError extends Error {
  * Creates the environment for a CLI a test spawns: the test's own environment,
  * with XDG_CONFIG_HOME set to a fresh empty directory, then `env` on top.
  *
- * The developer's `~/.config/chkit` must not reach a test: with a
- * `chkit obsessiondb login` there, every config gets the obsessiondb plugin,
- * whose hooks call the console API and reject a `--service` the account does
- * not have. A test that needs a user config dir passes its own XDG_CONFIG_HOME,
- * which wins. Call `cleanup` once the child has exited.
+ * The developer's `~/.config/chkit` must not reach a test: a profile config
+ * there is layered under every project config, and a leftover ObsessionDB
+ * login prints a warning on stderr. A test that needs a user config dir passes
+ * its own XDG_CONFIG_HOME, which wins. Call `cleanup` once the child has exited.
  */
 export function createIsolatedCliEnv(env?: Record<string, string | undefined>): {
   env: Record<string, string | undefined>

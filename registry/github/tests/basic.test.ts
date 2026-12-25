@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test'
-import { HttpError, runIngestion, selectStreams, type Page, type SourceContext } from '@chkit/plugin-sync'
-import { createMemoryDestination, createMemoryJournal, createSourceContext } from '@chkit/plugin-sync/testing'
+import { runIngestion, selectStreams, type Page } from '@chkit/plugin-sync'
+import { createMemoryDestination, createMemoryJournal, createReadContext } from '@chkit/plugin-sync/testing'
 
-import { createGitHubPipeline, githubPipeline } from '../index.js'
+import { RequestError, Sync, type Requests } from '@chkit/plugin-sync/effect'
+import { Effect } from 'effect'
+import { createGitHubPipeline, githubPipeline, github_issuesRaw } from '../index.js'
 import { githubConfig, type GitHubConfig } from '../config.js'
 import { createGitHubClient, type GitHubParent } from '../client.js'
 
@@ -165,15 +167,16 @@ test.each(['', 'https://[invalid]'])('REST pagination rejects invalid or cyclic 
 test('issue page filtering preserves continuations and empty terminal pages', async () => {
   const pages: Page<GitHubParent, string>[] = []
   const requests: URL[] = []
-  const context = sourceContext((url) => {
+  const respond = (url: URL) => {
     requests.push(url)
     const number = Number(url.searchParams.get('page') ?? '1')
     const next = new URL(url)
     next.searchParams.set('page', String(number + 1))
     return Response.json(number === 1 ? [pullIssue] : number === 2 ? [issue] : [],
       { headers: number < 3 ? { Link: `<${next}>; rel="next"` } : {} })
-  })
-  for await (const page of createGitHubClient(context, fixtureConfig).issues(repository)) pages.push(page)
+  }
+  await clientProbe(respond, Sync.forEachPage(createGitHubClient(fixtureConfig).issues(repository),
+    (page) => Effect.sync(() => { pages.push(page) })))
   expect(requests).toHaveLength(3)
   expect(pages.map((page) => page.items)).toEqual([[], [issue], []])
   expect(pages.map((page) => page.next)).toEqual([requests[1]?.toString(), requests[2]?.toString(), undefined])
@@ -301,7 +304,7 @@ test('GraphQL commits collect more than 250 entries and retain only SHA and the 
     requests.push(url)
     if (url.pathname !== '/graphql') return fixtureResponse(url, init)
     expect(init.method).toBe('POST')
-    const body = JSON.parse(String(init.body))
+    const body = JSON.parse(new TextDecoder().decode(init.body as Uint8Array))
     const after = body.variables.after ?? null
     afters.push(after)
     const offset = after === 'page-100' ? 100 : after === 'page-200' ? 200 : 0
@@ -375,7 +378,7 @@ test('GraphQL commit pagination rejects duplicate SHAs within or across pages de
 
 test('GitHub binds configuration and preserves independently selected installation and repository progress', async () => {
   const requests: URL[] = []
-  const config = { ...fixtureConfig, sourceId: 'github.fixture', repositories: ['first/repo', 'second/repo'], pageSize: 25, start: new Date('2025-01-01'), overlapMs: 60_000, token: 'bound-token' }
+  const config = { ...fixtureConfig, sourceId: 'github.fixture', repositories: ['first/repo', 'second/repo'], pageSize: 25, start: new Date('2025-01-01'), overlapMs: 60_000, token: ' bound-token ' }
   const env = githubEnv((url, init) => {
     requests.push(url)
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer bound-token')
@@ -427,21 +430,26 @@ test('GraphQL HTTP200 rate errors honor Retry-After while partial data fails per
     const result = await runIngestion(request(pipeline, 'pull_request_commits'), { ...env, retry: { retries: 1, minTimeout: 0, maxTimeout: 0 }, journal, destination: createMemoryDestination(), now: () => cutoff })
     expect(result.ok).toBe(retryable)
     expect(attempts).toBe(retryable ? 2 : 1)
+    if (!retryable) expect(result.streams[0]?.error).toContain('Sync request failed (HTTP 200).')
+    expect(JSON.stringify({ result, events: journal.events })).not.toContain('query rejected')
     expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled')).toHaveLength(retryable ? 1 : 0)
   }
 })
 
-test('secondary REST rate limits and headerless GraphQL rate errors retain provider diagnostics', async () => {
-  const restClient = createGitHubClient(sourceContext(() => Response.json({ message: 'You have exceeded a secondary rate limit.' },
-    { status: 403, headers: { 'x-ratelimit-remaining': '19' } })), fixtureConfig)
-  const rest: unknown = await restClient.issues(repository).next().catch((cause: unknown) => cause)
-  expect(rest).toBeInstanceOf(HttpError)
-  expect(rest).toMatchObject({ status: 429, retryAfterMs: 60_000, body: expect.stringContaining('secondary rate limit'), response: { status: 403 } })
+test('secondary REST and headerless GraphQL rate limits preserve status and delay without retaining bodies', async () => {
+  const client = createGitHubClient(fixtureConfig)
+  const rest = () => clientProbe(() => Response.json({ message: 'You have exceeded a secondary rate limit.' },
+    { status: 403, headers: { 'x-ratelimit-remaining': '19' } }), client.issues(repository)())
   const payload = { data: { repository: null }, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] }
-  const client = createGitHubClient(sourceContext(() => Response.json(payload)), fixtureConfig)
-  const failure: unknown = await client.graphql('query { viewer { login } }', {}).catch((cause: unknown) => cause)
-  expect(failure).toBeInstanceOf(HttpError)
-  expect(failure).toMatchObject({ status: 429, body: JSON.stringify(payload), retryAfterMs: 60_000 })
+  const graphql = () => clientProbe(() => Response.json(payload), client.graphql('query { viewer { login } }', {}))
+  for (const [probe, status] of [[rest, 403], [graphql, 200]] as const) {
+    const result = probe()
+    await expect(result).rejects.toBeInstanceOf(RequestError)
+    await expect(result).rejects.toMatchObject({
+      status, retryAfterMs: 60_000, classification: { kind: 'rate_limited', retryAfterMs: 60_000 },
+      message: `Sync request failed (HTTP ${status}).`,
+    })
+  }
 })
 
 test('invalid REST continuations and payloads fail without completing or replaying the resource', async () => {
@@ -479,7 +487,7 @@ test('GraphQL malformed or cyclic cursors and invalid commit nodes never record 
     const result = await runIngestion(request(pipeline, 'pull_request_commits'), { ...env, journal, destination: createMemoryDestination(), now: () => cutoff })
     expect(result.ok).toBe(false)
     expect(calls).toBe(mode === 'repeated' ? 2 : 1)
-    if (mode === 'repeated') expect(result.streams[0]?.error).toContain('repeated continuation')
+    if (mode === 'repeated') expect(result.streams[0]?.error).toContain('repeated cursor')
     expect((await journal.readCheckpoint('github.pull_request_commits.obsessiondb.chkit')).lastSuccessSeq).toBe(0)
   }
 })
@@ -524,7 +532,7 @@ test('GitHub fails a malformed provider payload at once and retries only a trans
   let calls = 0
   const malformed = await run(() => { calls += 1; return Response.json({ message: 'Not an array' }) })
   expect(malformed.result.streams[0]?.outcome).toBe('failed')
-  expect(malformed.result.streams[0]?.error).toContain('Invalid input: expected array, received object')
+  expect(malformed.result.streams[0]?.error).toContain('Invalid GitHub REST collection, expected an array of resource objects.')
   expect(calls).toBe(1)
   expect(malformed.retries).toEqual([])
 
@@ -545,8 +553,10 @@ function githubEnv(respond: Responder = fixtureResponse) {
   return { fetch: async (input: string | URL, init?: RequestInit) => respond(new URL(input), init ?? {}), retry: { retries: 0 } }
 }
 
-function sourceContext(respond: Responder): SourceContext {
-  return createSourceContext({ fetch: async (input, init) => respond(new URL(input), init ?? {}) })
+async function clientProbe<E>(respond: Responder, program: Effect.Effect<unknown, E, Requests>) {
+  const stream = Sync.defineStream({ id: 'github.probe', destination: github_issuesRaw, read: () => Effect.asVoid(program) })
+  const context = createReadContext<undefined, undefined>({ ...githubEnv(respond), selection: undefined })
+  expect((await stream.read(context)[Symbol.asyncIterator]().next()).done).toBe(true)
 }
 
 function request(pipeline: Pipeline, resource?: string) {

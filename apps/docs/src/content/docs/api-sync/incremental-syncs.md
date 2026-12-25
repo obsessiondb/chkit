@@ -89,7 +89,7 @@ const tickets = defineStream({
     const pages = paginate({
       context,
       initial: context.state ?? 0,
-      label: 'read changes',
+      label: 'changes.list',
       fetchPage: async (after = 0, signal) => {
         signal.throwIfAborted()
         const remaining = changes.filter((change) => change.sequence > after)

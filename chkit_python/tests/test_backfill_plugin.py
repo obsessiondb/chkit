@@ -27,6 +27,9 @@ from chkit.core.model import (
     ChxResolvedSafetyConfig,
 )
 from chkit.plugins import (
+    ChxCheckFinding,
+    ChxOnCheckReportContext,
+    ChxOnCheckResult,
     ChxPluginCommandContext,
     ChxPluginManifest,
     PluginContext,
@@ -43,6 +46,7 @@ from chkit_plugin_backfill import (
 )
 from chkit_plugin_backfill import plugin as backfill_plugin_module
 from chkit_plugin_backfill.options import (
+    LOCAL_FLAG_DEPRECATION,
     PlanOptions,
     RunOptions,
     _coerce_positive_int,
@@ -451,12 +455,10 @@ def test_backfill_plugin_factory_shape() -> None:
     assert set(names) == {
         "status",
         "cancel",
-        "submit",
         "plan",
         "run",
         "resume",
         "doctor",
-        "list",
     }
 
 
@@ -508,40 +510,6 @@ def test_plan_turns_parallel_replicas_off_under_the_name_every_version_accepts(
     assert sent == [{"allow_experimental_parallel_reading_from_replicas": 0}]
 
 
-def test_submit_without_backend_prints_managed_backend_error(tmp_path: Path) -> None:
-    plugin = backfill()
-    assert plugin.commands is not None
-    cmd = next(c for c in plugin.commands if c.name == "submit")
-    msgs: list[Any] = []
-    code = cmd.run(
-        _make_command_context(
-            config=_cfg(tmp_path), tmp_path=tmp_path, flags={}, msgs=msgs
-        )
-    )
-    assert code == 2
-    assert any("Backfill submit failed:" in str(m) for m in msgs)
-    assert any("managed job backend" in str(m) for m in msgs)
-
-
-def test_list_without_backend_prints_managed_backend_error(tmp_path: Path) -> None:
-    plugin = backfill()
-    assert plugin.commands is not None
-    cmd = next(c for c in plugin.commands if c.name == "list")
-    msgs: list[Any] = []
-    code = cmd.run(
-        _make_command_context(
-            config=_cfg(tmp_path), tmp_path=tmp_path, flags={}, msgs=msgs
-        )
-    )
-    assert code == 2
-    assert msgs == [
-        "Backfill list failed: backfill list shows the jobs of a managed job "
-        "backend. Register the ObsessionDB plugin, log in and select a service "
-        "(`chkit obsessiondb login`, then `chkit obsessiondb service select`). "
-        "Inspect a local run with `chkit plugin backfill status --plan-id <id>`."
-    ]
-
-
 def test_plan_without_clickhouse_reports_config_error(tmp_path: Path) -> None:
     plugin = backfill()
     assert plugin.commands is not None
@@ -560,15 +528,88 @@ def test_plan_without_clickhouse_reports_config_error(tmp_path: Path) -> None:
     assert any("ClickHouse connection is required" in str(m) for m in msgs)
 
 
+def test_every_command_accepts_the_deprecated_local_and_prints_the_deprecation_when_it_is_passed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plugin = backfill()
+    assert plugin.commands is not None
+    status = next(c for c in plugin.commands if c.name == "status")
+
+    def run(flags: dict[str, Any]) -> str:
+        status.run(
+            _make_command_context(
+                config=_cfg(tmp_path), tmp_path=tmp_path, flags=flags, json_mode=True
+            )
+        )
+        return capsys.readouterr().err
+
+    assert run({"--plan-id": "0123456789abcdef"}) == ""
+    assert run({"--plan-id": "0123456789abcdef", "--local": True}) == f"{LOCAL_FLAG_DEPRECATION}\n"
+    assert [
+        [flag for flag in command.flags or [] if flag["name"] == "--local"]
+        for command in plugin.commands
+    ] == [
+        [
+            {
+                "name": "--local",
+                "type": "boolean",
+                "description": "Deprecated: backfills always run locally",
+            }
+        ]
+        for _ in plugin.commands
+    ]
+
+
+def test_the_check_report_prints_the_unconfirmed_submission_finding_under_the_status_line() -> None:
+    hooks: Any = backfill().hooks
+    unverified = ChxCheckFinding(
+        code="backfill_submitted_unverified", message="Marker text.", severity="warn"
+    )
+    pending = ChxCheckFinding(
+        code="backfill_required_pending", message="Pending text.", severity="error"
+    )
+
+    def lines(*, ok: bool, findings: list[ChxCheckFinding]) -> list[str]:
+        printed: list[str] = []
+        hooks.on_check_report(
+            ChxOnCheckReportContext(
+                result=ChxOnCheckResult(
+                    plugin="backfill", evaluated=True, ok=ok, findings=findings
+                ),
+                print=printed.append,
+            )
+        )
+        return printed
+
+    assert lines(ok=True, findings=[]) == ["backfill check: ok"]
+    assert lines(ok=True, findings=[unverified]) == [
+        "backfill check: ok",
+        "backfill: Marker text.",
+    ]
+    assert lines(ok=False, findings=[pending, unverified]) == [
+        "backfill check: failed (backfill_required_pending, backfill_submitted_unverified)",
+        "backfill: Marker text.",
+    ]
+
+
 def test_plan_requires_target(tmp_path: Path) -> None:
+    config = _cfg(tmp_path).model_copy(
+        update={
+            "clickhouse": ChxResolvedClickHouseConfig(
+                url="http://127.0.0.1:1",
+                username="default",
+                password="",
+                database="app",
+                secure=False,
+            )
+        }
+    )
     plugin = backfill()
     assert plugin.commands is not None
     cmd = next(c for c in plugin.commands if c.name == "plan")
     msgs: list[Any] = []
     code = cmd.run(
-        _make_command_context(
-            config=_cfg(tmp_path), tmp_path=tmp_path, flags={}, msgs=msgs
-        )
+        _make_command_context(config=config, tmp_path=tmp_path, flags={}, msgs=msgs)
     )
     assert code == 2
     assert any("--target" in str(m) for m in msgs)

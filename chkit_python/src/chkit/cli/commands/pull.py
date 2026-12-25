@@ -12,10 +12,6 @@ Flags mirror the TS plugin:
                                Default: every non-system database with tables.
 - ``--force`` / ``--overwrite``Overwrite the output file if it exists.
 - ``--dryrun``                 Print the result instead of writing.
-
-The custom-introspector hook (used by the obsessiondb plugin to route
-through its API) is intentionally not ported here — that lives with the
-obsessiondb plugin port.
 """
 
 from __future__ import annotations
@@ -33,7 +29,6 @@ import typer
 from typer.exceptions import TyperException
 
 from chkit.cli.command_target import (
-    ServiceOption,
     open_client,
     resolve_plugin_executor,
     run_on_config_loaded_or_exit,
@@ -525,7 +520,6 @@ def run(  # noqa: PLR0917
     output_json: Annotated[
         bool, typer.Option("--json", help="Emit a JSON-formatted summary.")
     ] = False,
-    service: ServiceOption = None,
     args: Annotated[list[str] | None, typer.Argument(hidden=True)] = None,
 ) -> None:
     # TS's pull is a plugin whose one command is `schema`: `chkit pull` runs it,
@@ -553,7 +547,6 @@ def run(  # noqa: PLR0917
             "--overwrite": overwrite,
             "--dryrun": dryrun,
             "--json": output_json,
-            "--service": service,
         }
     )
     overwrite = overwrite or force
@@ -570,7 +563,6 @@ def run(  # noqa: PLR0917
         command="pull",
         config_path=resolved_config_path,
         json_mode=output_json,
-        service=service,
         flags=hook_flags,
         # TS runs on_config_loaded for every plugin command, and pull is one.
         after_init=lambda: run_on_config_loaded_or_exit(
@@ -731,9 +723,9 @@ def _introspect(
             raw_objects = [o for o in list_schema_objects(client) if _is_pulled_object(o)]
             selected = sorted({getattr(o, "database", "") for o in raw_objects})
 
-        # Allow a registered plugin to bypass the SQL-based pull entirely
-        # (e.g. ObsessionDB's metadata API). Plugins implement
-        # ``on_pull_introspect`` and return a list of SchemaDefinition.
+        # Allow a registered plugin to bypass the SQL-based pull entirely.
+        # Plugins implement ``on_pull_introspect`` and return a list of
+        # SchemaDefinition.
         custom = (
             plugin_runtime.run_on_pull_introspect(
                 ChxOnPullIntrospectContext(
@@ -784,10 +776,7 @@ def _run(
     executor_borrowed: bool = False,
 ) -> None:
     if executor is None and config.clickhouse is None:
-        msg = (
-            "pull needs a target: set CLICKHOUSE_URL or select an ObsessionDB service "
-            "(chkit obsessiondb service select)"
-        )
+        msg = "clickhouse config is required for pull"
         raise PullConfigError(msg)
 
     selected = sorted({name for name in (js_trim(d) for d in database or []) if name})

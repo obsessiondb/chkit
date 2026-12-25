@@ -1,8 +1,5 @@
-import { rawRows, rawTable, type ReadContext, type TimestampRange, type TimestampWindowState } from '@chkit/plugin-sync'
-
-import { createLinearClient } from '../client.js'
-import type { LinearConfig } from '../config.js'
-import { linearId } from './common.js'
+import { rawTable } from '@chkit/core'
+import type { ConnectionRequest } from '../client.js'
 
 const query = `query ProjectUpdates($after: String, $from: DateTimeOrDuration!, $to: DateTimeOrDuration!) {
   projectUpdates(first: 100, after: $after, includeArchived: true, orderBy: updatedAt,
@@ -16,10 +13,4 @@ const query = `query ProjectUpdates($after: String, $from: DateTimeOrDuration!, 
 
 export const linear_projectUpdatesRaw = rawTable({ database: 'default', name: 'linear_project_updates_raw' })
 
-export async function* readProjectUpdates(context: ReadContext<TimestampRange, TimestampWindowState>, config: LinearConfig) {
-  const client = createLinearClient(context, config)
-  for await (const page of client.connection({
-    query, path: ['projectUpdates'], label: 'project updates', window: context.selection,
-    variables: { from: context.selection.from.toISOString(), to: context.selection.to.toISOString() },
-  })) yield { rows: rawRows(page.items, linearId) }
-}
+export const projectUpdatesConnection: ConnectionRequest = { query, path: ['projectUpdates'], label: 'project updates' }

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +16,7 @@ import {
   runCli,
   runCliWithRetry,
   startCli,
+  waitForTable,
 } from './e2e-testkit.js'
 
 /**
@@ -36,53 +38,167 @@ interface Fixture {
 
 describe('materialized view query change e2e (#760)', () => {
   test(
-    'a query-only change keeps the view feeding its target while migrate runs',
+    'a query-only change delivers every row once while migrate runs, and again after a lost journal',
     async () => {
       const fixture = await createFixture('mvq_live')
       const executor = createLiveExecutor(env)
       const { database } = fixture
+      const events = eventsTable(database, [
+        { name: 'ts', type: 'DateTime' },
+        { name: 'id', type: 'UUID' },
+        { name: 'kind', type: 'String' },
+      ])
+      const delivered = {
+        database,
+        name: 'delivered',
+        engine: 'MergeTree()',
+        columns: events.columns.slice(1),
+        orderBy: ['id'],
+      }
       const writeView = (where: string) =>
         writeSchema(fixture, [
-          `table(${JSON.stringify(eventsTable(database, [{ name: 'ts', type: 'DateTime' }, { name: 'kind', type: 'String' }]))})`,
-          `table(${JSON.stringify(countsTable(database))})`,
-          `materializedView(${JSON.stringify(countsView(database, `SELECT kind, count() AS events FROM ${database}.events${where} GROUP BY kind`))})`,
+          `table(${JSON.stringify(events)})`,
+          `table(${JSON.stringify(delivered)})`,
+          `materializedView(${JSON.stringify({ database, name: 'delivered_mv', to: { database, name: 'delivered' }, as: `SELECT id, kind FROM ${database}.events${where}` })})`,
         ])
-      // Replicated and Shared tables drop an insert whose block repeats an
-      // earlier one (two clicks in the same second), so every insert is counted on its own.
-      const insert = (kind: string) =>
-        executor.command(`INSERT INTO ${quoteIdent(database)}.events SETTINGS insert_deduplicate = 0 VALUES (now(), '${kind}')`)
+      const expected: string[] = []
+      // Every insert holds one new row and one duplicate pair. Shared tables
+      // drop an insert whose block repeats an earlier one, so that is off.
+      const insert = async (kind: string, { reaches = true, client = executor } = {}) => {
+        const [single, twice] = [randomUUID(), randomUUID()]
+        const rows = [single, twice, twice]
+        await client.command(
+          `INSERT INTO ${quoteIdent(database)}.events SETTINGS async_insert = 0, insert_deduplicate = 0 VALUES ${rows.map((id) => `(now(), '${id}', '${kind}')`).join(', ')}`
+        )
+        if (reaches) expected.push(...rows.map((id) => `${id} ${kind}`))
+      }
+      const expectDelivered = async () => {
+        const rows = () =>
+          executor
+            .query<{ row: string }>(`SELECT concat(toString(id), ' ', kind) AS row FROM ${quoteIdent(database)}.delivered`)
+            .then((found) => found.map(({ row }) => row).sort())
+        const wanted = expected.toSorted()
+        expect(await pollUntil(rows, (found) => Bun.deepEquals(found, wanted))).toEqual(wanted)
+      }
+      let migrate: ReturnType<typeof startCli> | undefined
       try {
         await writeView('')
         await generateAndMigrate(fixture, 'init', [])
         await insert('click')
-        await insert('heartbeat')
+        await insert('heart  beat')
 
-        await writeView(" WHERE kind != 'heartbeat'")
-        expect(planTypes(fixture)).toEqual(['alter_materialized_view_modify_query'])
+        // Only the kind with two spaces is filtered out.
+        const filter = " WHERE kind != 'heart  beat'"
+        await writeView(filter)
+        expect(plan(fixture)).toEqual([
+          {
+            type: 'alter_materialized_view_modify_query',
+            sql: `ALTER TABLE ${database}.delivered_mv MODIFY QUERY\nSELECT id, kind FROM ${database}.events${filter};`,
+          },
+        ])
         const generate = runCli(fixture.dir, ['generate', '--config', fixture.configPath, '--name', 'filter', '--json'], fixture.cliEnv)
         expect(generate.exitCode, formatTestDiagnostic('generate filter', generate)).toBe(0)
 
-        const migrate = startCli(fixture.dir, ['migrate', '--config', fixture.configPath, '--apply', '--json'], fixture.cliEnv)
+        const args = ['migrate', '--config', fixture.configPath, '--apply', '--json']
+        migrate = startCli(fixture.dir, args, fixture.cliEnv)
         let finished = false
         const outcome = migrate.result.finally(() => {
           finished = true
         })
-        let clicksDuringMigrate = 0
-        while (!finished) {
-          await insert('click')
-          clicksDuringMigrate += 1
+        const before = expected.length
+        const writer = async () => {
+          const client = createLiveExecutor(env)
+          try {
+            while (!finished) await insert('click', { client })
+          } finally {
+            await client.close()
+          }
         }
+        await Promise.all([writer(), writer(), writer()])
         const result = await outcome
         expect(result.exitCode, formatTestDiagnostic('migrate filter', result)).toBe(0)
-        expect(clicksDuringMigrate).toBeGreaterThan(0)
-        await insert('click')
-        await insert('heartbeat')
-
-        const expected = { click: clicksDuringMigrate + 2, heartbeat: 1 }
-        const counted = await pollUntil(() => targetCounts(executor, database), (counts) => Bun.deepEquals(counts, expected))
-        expect(counted).toEqual(expected)
+        expect(expected.length).toBeGreaterThan(before)
+        await insert('heart beat')
+        await insert('heart  beat', { reaches: false })
+        await expectDelivered()
         expectNoDrift(fixture)
+
+        // A retry that no longer knows what ran applies the statement again.
+        await executor.command(
+          `TRUNCATE TABLE ${quoteIdent(env.clickhouseDatabase)}.${quoteIdent(fixture.cliEnv.CHKIT_JOURNAL_TABLE ?? '')}`
+        )
+        const retry = await runCliWithRetry(fixture.dir, args, { extraEnv: fixture.cliEnv })
+        expect(retry.exitCode, formatTestDiagnostic('migrate again', retry)).toBe(0)
+        await insert('click')
+        await insert('heart  beat', { reaches: false })
+        await expectDelivered()
       } finally {
+        // A migrate the test left mid-way would go on against the dropped database.
+        try {
+          if (migrate) {
+            migrate.kill()
+            await migrate.result
+          }
+        } finally {
+          await cleanup(fixture, executor)
+        }
+      }
+    },
+    240_000
+  )
+
+  test(
+    'a query that omits a database keeps reading the session database, and a local IN alias changes in place',
+    async () => {
+      const fixture = await createFixture('mvq_bind')
+      const executor = createLiveExecutor(env)
+      const { database } = fixture
+      const lookup = `${fixture.database}_lookup`
+      const session = env.clickhouseDatabase
+      const writeView = (as: string) =>
+        writeSchema(fixture, [
+          `table(${JSON.stringify(eventsTable(database, [{ name: 'ts', type: 'DateTime' }, { name: 'kind', type: 'String' }]))})`,
+          `table(${JSON.stringify(countsTable(database))})`,
+          `materializedView(${JSON.stringify(countsView(database, as))})`,
+        ])
+      const expectCounts = async (expected: Record<string, number>) =>
+        expect(await pollUntil(() => targetCounts(executor, database), (counts) => Bun.deepEquals(counts, expected))).toEqual(expected)
+      const insert = () =>
+        executor.command(`INSERT INTO ${quoteIdent(database)}.events SETTINGS insert_deduplicate = 0 VALUES (now(), 'ours'), (now(), 'theirs')`)
+      const joined = (where: string) =>
+        `SELECT e.kind AS kind, count() AS events FROM ${database}.events AS e, ${lookup} AS l WHERE e.kind = l.kind${where} GROUP BY kind`
+      try {
+        await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(database)}`)
+        for (const [db, kind] of [[session, 'ours'], [database, 'theirs']] as const) {
+          await executor.command(`CREATE TABLE ${quoteIdent(db)}.${quoteIdent(lookup)} (kind String) ENGINE = MergeTree ORDER BY kind`)
+          await waitForTable(executor, db, lookup)
+          await executor.command(`INSERT INTO ${quoteIdent(db)}.${quoteIdent(lookup)} VALUES ('${kind}')`)
+        }
+        await writeView(joined(''))
+        await generateAndMigrate(fixture, 'init', [])
+        await insert()
+        await expectCounts({ ours: 1 })
+
+        await writeView(joined(" AND e.kind != ''"))
+        expect(plan(fixture).map((op) => op.type)).toEqual(['drop_materialized_view', 'create_materialized_view'])
+        await generateAndMigrate(fixture, 'filter', [])
+        await insert()
+        await expectCounts({ ours: 2 })
+
+        const literal = (kinds: string) =>
+          `WITH (${kinds}) AS ${lookup} SELECT kind, count() AS events FROM ${database}.events WHERE kind IN ${lookup} AND position('s' IN kind) > 0 GROUP BY kind`
+        await writeView(literal("'theirs', 'x'"))
+        await generateAndMigrate(fixture, 'literal', [])
+        await insert()
+        await expectCounts({ ours: 2, theirs: 1 })
+
+        await writeView(literal("'ours', 'x'"))
+        expect(plan(fixture).map((op) => op.type)).toEqual(['alter_materialized_view_modify_query'])
+        await generateAndMigrate(fixture, 'alias', [])
+        await insert()
+        await expectCounts({ ours: 3, theirs: 1 })
+      } finally {
+        await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(session)}.${quoteIdent(lookup)} SYNC`)
         await cleanup(fixture, executor)
       }
     },
@@ -109,7 +225,7 @@ describe('materialized view query change e2e (#760)', () => {
           `table(${JSON.stringify(countsTable(database))})`,
           `materializedView(${JSON.stringify(countsView(database, `SELECT kind, count() AS events FROM ${database}.events WHERE kind != 'heartbeat' GROUP BY kind`))})`,
         ])
-        expect(planTypes(fixture)).toEqual([
+        expect(plan(fixture).map((op) => op.type)).toEqual([
           'drop_materialized_view',
           'alter_table_add_column',
           'alter_table_drop_column',
@@ -201,10 +317,11 @@ async function generateAndMigrate(fixture: Fixture, name: string, migrateFlags: 
   expect(migrate.exitCode, formatTestDiagnostic(`migrate ${name}`, migrate)).toBe(0)
 }
 
-function planTypes(fixture: Fixture): string[] {
-  const plan = runCli(fixture.dir, ['generate', '--config', fixture.configPath, '--dryrun', '--json'], fixture.cliEnv)
-  expect(plan.exitCode, formatTestDiagnostic('generate --dryrun', plan)).toBe(0)
-  return (JSON.parse(plan.stdout) as { operations: Array<{ type: string }> }).operations.map((op) => op.type)
+function plan(fixture: Fixture): Array<{ type: string; sql: string }> {
+  const result = runCli(fixture.dir, ['generate', '--config', fixture.configPath, '--dryrun', '--json'], fixture.cliEnv)
+  expect(result.exitCode, formatTestDiagnostic('generate --dryrun', result)).toBe(0)
+  const { operations } = JSON.parse(result.stdout) as { operations: Array<{ type: string; sql: string }> }
+  return operations.map(({ type, sql }) => ({ type, sql }))
 }
 
 function expectNoDrift(fixture: Fixture): void {

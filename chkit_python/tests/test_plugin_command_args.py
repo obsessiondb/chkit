@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from chkit.cli.commands import codegen_shortcut, obsessiondb_shortcut
+from chkit.cli.commands import codegen_shortcut
 from chkit.cli.main import app
 
 # CI forces rich to colour usage errors.
@@ -124,16 +124,3 @@ def test_a_shortcut_passes_dash_dash_on_to_the_plugin(
     result = CliRunner().invoke(app, ["codegen", "--check", "--", "-c", "x"])
     assert result.exit_code == 0, result.output
     assert calls[0]["tokens"] == ["--check", "--", "-c", "x"]
-
-
-def test_the_obsessiondb_command_name_may_follow_dash_dash(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        obsessiondb_shortcut, "dispatch_plugin_command", lambda **kw: calls.append(kw)
-    )
-    result = CliRunner().invoke(app, ["obsessiondb", "--", "service", "alias", "-x"])
-    assert result.exit_code == 0, result.output
-    assert calls[0]["command_name"] == "service"
-    assert calls[0]["tokens"] == ["--", "alias", "-x"]

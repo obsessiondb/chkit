@@ -2,7 +2,7 @@ import { splitTopLevelComma } from './key-clause.js'
 import type { ColumnDefaultValue, SQLExpression } from './model.js'
 import { type SQLToken, tokenizeSQL } from './sql-lexer.js'
 import { stripSQLComments } from './sql-normalizer.js'
-import { stripWrappingParens } from './sql-scan.js'
+import { stripAllWrappingParens } from './sql-scan.js'
 import { settingValueFingerprint } from './table-settings.js'
 
 const STRING_LITERAL_RE = /^'((?:[^'\\]|\\[\s\S]|'')*)'$/
@@ -136,8 +136,7 @@ export function renderDefault(value: ColumnDefaultValue): string {
  * change is possible, a missed one is not.
  */
 export function literalDefaultFingerprint(sql: string): string | undefined {
-  let text = sql.trim()
-  for (let inner = stripWrappingParens(text); inner !== text; inner = stripWrappingParens(text)) text = inner
+  const text = stripAllWrappingParens(sql.trim())
   if (NUMBER_LITERAL_RE.test(text)) return `number:${settingValueFingerprint(text)}`
   // A heredoc is its text as written; ClickHouse stores it as a quoted literal.
   const heredoc = HEREDOC_RE.exec(text)
@@ -251,11 +250,9 @@ export function trimExpression(sql: string): string {
   return sql.slice(0, end).trim()
 }
 
-// Whitespace, including the Unicode whitespace that trim() drops and the lexer
-// reads as punctuation, and a `#` comment without text.
+// Whitespace, and a `#` comment without text.
 function isBlankAtEnd(token: SQLToken): boolean {
   if (token.kind === 'whitespace') return true
-  if (token.kind === 'punctuation') return /^\s$/.test(token.text)
   return token.kind === 'line_comment' && /^#\s*$/.test(token.text)
 }
 

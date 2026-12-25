@@ -244,7 +244,7 @@ afterAll(async () => {
   if (targetFqn) await ddl.command(`DROP TABLE IF EXISTS ${targetFqn}`)
   await runExecutor?.close()
   await ddl?.close()
-})
+}, 60_000)
 
 describe('e2e: executeBackfill against a live cluster', () => {
   test('produces a multi-chunk plan to exercise the loop', () => {

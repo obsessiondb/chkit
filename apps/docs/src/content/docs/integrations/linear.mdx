@@ -21,7 +21,9 @@ bunx chkit sync run --tag provider:linear
 
 Set `LINEAR_API_KEY` in the runtime environment before ingestion. Edit queries and raw destinations in `src/integrations/linear/sources/` to select fields and configure tables. `config.ts` supplies source identity and timestamp selection; `client.ts` handles authenticated requests, and `pipeline.ts` groups nine independent streams in one workspace pipeline.
 
-`createLinearPipeline(config)` snapshots configuration, including `apiKey`, which defaults to `LINEAR_API_KEY`; set it in `config.ts` to use another key. Each reader validates the snapshot with zod when its stream runs, so invalid settings or a missing key fail that stream before any request. The pipeline and all nine table exports remain in `index.ts`. Destination schemas stay in source modules rather than runtime configuration.
+Set `apiKey` in `config.ts` to override `LINEAR_API_KEY`. `createLinearPipeline(config)` captures these settings when creating the pipeline.
+
+`linearPipeline` and `createLinearPipeline(config)` use Effect readers. For async callers, `createLinearEffectPipeline(config)` returns the pipeline in a Promise.
 
 Keep stream IDs and destinations tied to one workspace. The reader does not resolve the token's workspace identity, so switching workspaces requires new IDs and destinations. Reconcile older observations after adding requested fields.
 
@@ -46,9 +48,9 @@ Repeated tags use AND matching. The default pipeline executes streams sequential
 
 Seven root resources use server-side bounded `updatedAt` windows, Relay cursors, five minutes of overlap, and explicit archive inclusion. Users also include disabled accounts. Comments and project updates use their own update times, independently of their parents. [Linear pagination](https://linear.app/developers/pagination) and [date filtering](https://linear.app/developers/filtering) document these selection controls.
 
-`paginate()` owns request retries and continuation cycle detection. Readers validate GraphQL errors and reject partial success. Each timestamp checkpoint advances only after the complete window and destination writes succeed, including an empty window. Failed windows replay from their lower bound. Issues complete all label pages before publishing their label strings.
+GraphQL errors, including partial results, fail the stream. Rerun to replay the [unfinished window](/api-sync/incremental-syncs/#timestamp-windows).
 
-Issue relations lack a reliable root change filter. History is only exposed through each issue's history connection, with no timestamp filter. These streams use `fullSync()`: discover their complete accessible scope on each run and journal success after destination acknowledgement, including empty results. Interrupted full reads restart from the beginning. They ignore date bounds and provide no date-range backfill. See [Linear's API schema](https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql).
+[Issue relations and history](https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql) lack an update filter. They use full reads, ignore date bounds and restart at the beginning after interruption.
 
 Deleted records and removed relations remain stored. The API does not promise atomic snapshots, and label renames are not assumed to update issue timestamps. Periodic reconciliation refreshes older timestamp-selected observations:
 
@@ -61,7 +63,7 @@ Use a new backfill ID for each reconciliation. Timestamp replay reads current ob
 
 ## Upgrading existing data
 
-Version `0.2.0` adds eight raw destinations while retaining issue row IDs and the `linear.issues` stream ID. Existing nested comments in old issue observations remain until those rows are refreshed or migrated deliberately. Initial reads populate the new resource tables; application queries should join those destinations rather than use retained nested comments.
+When upgrading to `0.2.0`, generate migrations for eight additional destinations. Join comments from the new table. Refresh or migrate issues that still contain nested comments. Keep the `linear.issues` stream ID and issue row IDs.
 
 ## Test the readers
 

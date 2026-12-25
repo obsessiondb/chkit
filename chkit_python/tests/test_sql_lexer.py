@@ -204,6 +204,38 @@ def test_marks_unterminated_strings_identifiers_and_block_comments() -> None:
     assert tokenize_sql("'abc'")[0].terminated is True
 
 
+# Checked with clickhouse-format on 24.9 and 26.3 (#934), except U+1680, which
+# ClickHouse rejects and chkit reads as whitespace.
+def test_reads_the_unicode_spaces_clickhouse_skips_as_whitespace() -> None:
+    spaces = (
+        "\u0085\u00a0\u1680\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+        "\u200b\u200c\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff"
+    )
+    for space in spaces:
+        assert kinds(f"a{space}b") == [
+            ("identifier", "a"), ("whitespace", space), ("identifier", "b")
+        ]
+    for other in "\u001c\u00ad\u200e\u200f\u202a\u2061\u2800":
+        assert kinds(f"a{other}b") == [
+            ("identifier", "a"), ("punctuation", other), ("identifier", "b")
+        ]
+
+
+# Checked on ClickHouse 24.9 and 26.3 (#937).
+def test_reads_unicode_quotes_up_to_the_first_closing_one_without_escapes() -> None:
+    assert kinds("\u2018it's \\\u2019x“a”“b”") == [
+        ("string", "\u2018it's \\\u2019"),
+        ("identifier", "x"),
+        ("quoted_identifier", "“a”"),
+        ("quoted_identifier", "“b”"),
+    ]
+    assert kinds("\u2018a\u2019\u2019") == [
+        ("string", "\u2018a\u2019"), ("punctuation", "\u2019")
+    ]
+    for sql, kind in (("\u2018a” -- b\n", "string"), ("“a\u2019 /* b", "quoted_identifier")):
+        assert [(t.kind, t.text, t.terminated) for t in tokenize_sql(sql)] == [(kind, sql, False)]
+
+
 def test_is_trivia_covers_whitespace_and_every_comment_kind() -> None:
     significant = [t for t in tokenize_sql(" --a\n/*b*/x // c\ny # d") if not is_trivia(t)]
     assert [t.text for t in significant] == ["x", "y"]

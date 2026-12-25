@@ -1,6 +1,6 @@
 {
   "name": "@chkit/core",
-  "version": "0.2.0-beta.19",
+  "version": "0.2.0-beta.25",
   "description": "Schema DSL, config, diff engine, and migration planner for chkit",
   "license": "MIT",
   "author": "ObsessionDB",
@@ -29,6 +29,11 @@
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./internal/type-arguments": {
+      "source": "./src/type-arguments.ts",
+      "types": "./dist/type-arguments.d.ts",
+      "default": "./dist/type-arguments.js"
     },
     "./schema-loader": {
       "source": "./src/schema-loader.ts",

@@ -63,6 +63,8 @@ from chkit.core.model import (
 )
 from chkit.core.on_cluster import apply_on_cluster_to_plan
 from chkit.core.planner import plan_diff
+from chkit.core.read_settings import STRICT_READ_SETTINGS
+from chkit.core.sql_splitter import split_sql_statements
 from chkit_plugin_backfill.chunking.sql import build_chunk_execution_sql
 from chkit_plugin_backfill.chunking.types import Chunk, TableProfile
 
@@ -240,15 +242,89 @@ def test_does_not_pin_flatten_nested_without_a_nested_column() -> None:
     assert all("flatten_nested" not in op.sql for op in plan().operations)
 
 
-def test_verify_compares_rows_per_key() -> None:
-    verify = plan().operations[8].sql
-    # A tuple, because cityHash64 of a NULL argument is NULL and sumIf skips NULLs.
-    assert "cityHash64(tuple(`id`, `user_id`, `payload`))" in verify
+@pytest.mark.parametrize(
+    ("copy", "cluster"), [("migration", None), ("backfill", None), ("migration", "c2")]
+)
+def test_verify_compares_rows_per_key(copy: str, cluster: str | None) -> None:
+    engine = "ReplicatedMergeTree" if cluster else "MergeTree"
+    cutover = plan(
+        old_def=events(["id"], engine=engine),
+        new_def=events(["user_id", "id"], engine=engine),
+        copy=copy,
+        cluster=cluster,
+    )
+    verify = next(op.sql for op in cutover.operations if op.type == "cutover_verify")
+    row_hash = "cityHash64(tuple(`id`, `user_id`, `payload`))"
+    assert f"toUInt8(1) AS src, {row_hash} AS h FROM app.{cutover.names.snapshot} UNION ALL" in verify
+    assert f"toUInt8(0) AS src, {row_hash} AS h FROM app.{cutover.names.shadow})" in verify
     assert (
         "GROUP BY `id` HAVING snapshot_rows > 0 AND "
         "(snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash)"
     ) in verify
-    assert "The table was not swapped." in verify
+    message = (
+        "The table was not swapped."
+        if copy == "migration"
+        else "chkit plugin backfill plan --cutover app.events"
+    )
+    assert message in verify
+
+
+def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_order() -> None:
+    # #868: the tuple hash fails for NULLs on ClickHouse 24.9-25.2 and for aggregate
+    # states on 24.9-25.10.
+    mixed: list[Any] = [
+        {"name": "id", "type": "UInt64"},
+        {"name": "price", "type": "Decimal64(2)", "nullable": True},
+        {"name": "tags", "type": "Array(/* a comment */ `Nullable`(String))"},
+        {"name": "label", "type": 'LowCardinality("Nullable"(String))'},
+        {"name": "state", "type": "AggregateFunction(argMax, LowCardinality(String), DateTime)"},
+        {"name": "j", "type": "JSON"},
+        {"name": "named", "type": "Tuple(`Nullable` UInt8)"},
+        {"name": "mixed", "type": "Tuple(a Nullable(UInt8), b JSON)"},
+        {"name": "lower_json", "type": "Tuple(a Nullable(UInt8), b json)"},
+        {"name": "escaped", "type": "Tuple(a Nullable(UInt8), b `\\x4aSON`(x Float64))"},
+        {"name": "label_s", "type": "Nullable(Enum8('j\u017fon' = 1))"},
+        {"name": "n", "type": "Nested(x Nullable(UInt8), y UInt8)"},
+        {"name": "fields", "type": "Tuple(object_id UInt8, json Nullable(UInt8))"},
+        {"name": "curly", "type": "Tuple(a Nullable(UInt8), b “JSON”)"},
+        {"name": "total", "type": "AggregateFunction(sumIf, UInt64, UInt8)"},
+        {"name": "users", "type": "AggregateFunction(uniq, UInt64)"},
+        {"name": "counts", "type": "AggregateFunction(1, `sumMap`, Map(String, UInt64))"},
+        {"name": "median", "type": "AggregateFunction(medianExactWeighted, UInt64, UInt64)"},
+        {"name": "cramers", "type": "AggregateFunction(cramersV, UInt8, UInt8)"},
+        {"name": "upper", "type": "AggregateFunction(SUM, UInt64)"},
+        {"name": "nested_state", "type": "Tuple(String, AggregateFunction(uniq, UInt64))"},
+        {"name": "up_to", "type": "AggregateFunction(uniqUpTo(2), UInt16)"},
+        {"name": "json_modifier", "type": "JSON NOT NULL"},
+    ]
+
+    def unordered(column: str) -> str:
+        row_bytes = f"formatRow('RowBinary', {column})"
+        return (
+            f"toTypeName({column}), arraySum(x -> cityHash64(x), splitByString('', {row_bytes}))"
+        )
+
+    old_def = events(columns=mixed)
+    new_def = events(columns=mixed).model_copy(update={"order_by": ["id", "named"]})
+    cutover = plan(old_def=old_def, new_def=new_def)
+    verify = next(op.sql for op in cutover.operations if op.type == "cutover_verify")
+    row_hash = (
+        "cityHash64(tuple(`id`, toTypeName(`price`), formatRow('RowBinary', `price`), "
+        "toTypeName(`tags`), formatRow('RowBinary', `tags`), "
+        "toTypeName(`label`), formatRow('RowBinary', `label`), "
+        "toTypeName(`state`), formatRow('RowBinary', `state`), `j`, `named`, `mixed`, "
+        "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), "
+        "toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, "
+        "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, "
+        "toTypeName(`total`), formatRow('RowBinary', `total`), "
+        f"{unordered('`users`')}, {unordered('`counts`')}, "
+        f"{unordered('`median`')}, {unordered('`cramers`')}, "
+        "toTypeName(`upper`), formatRow('RowBinary', `upper`), "
+        "toTypeName(`nested_state`), formatRow('RowBinary', `nested_state`), "
+        "toTypeName(`up_to`), formatRow('RowBinary', `up_to`), `json_modifier`))"
+    )
+    assert f"toUInt8(1) AS src, {row_hash} AS h FROM app.{cutover.names.snapshot} UNION ALL" in verify
+    assert f"toUInt8(0) AS src, {row_hash} AS h FROM app.{cutover.names.shadow})" in verify
 
 
 def test_compares_a_numeric_read_only_setting_by_value() -> None:
@@ -350,7 +426,7 @@ def test_backfill_mode_leaves_the_copy_to_the_plugin() -> None:
     ops = plan(copy="backfill").operations
     assert not any(op.type == "cutover_copy" for op in ops)
     verify = next(op for op in ops if op.type == "cutover_verify")
-    assert "chkit plugin backfill plan --cutover app.events" in verify.sql
+    assert "chkit plugin backfill plan --cutover app.events (then run the plan)" in verify.sql
 
 
 def test_copies_columns_stored_in_old_and_insertable_in_new() -> None:
@@ -502,8 +578,7 @@ def test_checks_the_table_stores_the_old_column_types() -> None:
     def server(type_: str) -> str:
         return (
             "replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, "
-            f"'c {type_}', '{{}}') SETTINGS input_format_force_null_for_omitted_fields = 0, "
-            "data_type_default_nullable = 0), "
+            f"'c {type_}', '{{}}')), "
             "',\\n *', ', '), '\\n *', '')"
         )
 
@@ -520,6 +595,23 @@ def test_checks_the_table_stores_the_old_column_types() -> None:
         "throwIf(max(mistyped_columns) > 0, 'app.events stores a column with another type "
         "than the schema declares"
     ) in start
+
+
+@pytest.mark.parametrize("cluster", [None, "c2"])
+def test_sets_cutover_type_check_settings_once_on_the_outer_query(cluster: str | None) -> None:
+    # TS cutover.test.ts asserts the same.
+    engine = "ReplicatedMergeTree" if cluster else "MergeTree"
+    start = plan(
+        old_def=events(["id"], engine=engine),
+        new_def=events(["user_id", "id"], engine=engine),
+        cluster=cluster,
+    ).operations[0].sql
+    assert start.endswith(";")
+    settings = start[:-1].rsplit(") SETTINGS ", 1)[1].split(", ")
+    assert "input_format_force_null_for_omitted_fields = 0" in settings
+    assert "data_type_default_nullable = 0" in settings
+    assert start.count("input_format_force_null_for_omitted_fields") == 1
+    assert start.count("data_type_default_nullable") == 1
 
 
 @pytest.mark.parametrize("cluster", [None, "c2"])
@@ -561,7 +653,94 @@ def test_moves_flattened_nested_leaves(cluster: str | None) -> None:
 
 
 @pytest.mark.parametrize(
-    "type_", ["`Nested` /* comment */ (1 UInt8)", "Nested(x UInt64) -- comment", "Nested()"]
+    ("body", "leaves", "rendered"),
+    [
+        ("“x” UInt8", ["n.x"], "`x` UInt8"),
+        ("“a b” UInt8, c UInt8", ["n.a b", "n.c"], "`a b` UInt8, c UInt8"),
+        ("“a,b” UInt8, “c(” UInt8", ["n.a,b", "n.c("], "`a,b` UInt8, `c(` UInt8"),
+        ("“a'b” UInt8, “c`d” UInt8", ["n.a'b", "n.c`d"], r"`a'b` UInt8, `c\`d` UInt8"),
+        (r"“a\x41” UInt8", [r"n.a\x41"], r"`a\\x41` UInt8"),
+        ("“a--b” UInt8, “c/*d” UInt8", ["n.a--b", "n.c/*d"], "`a--b` UInt8, `c/*d` UInt8"),
+        ("“a“b” UInt8, “😀” UInt8", ["n.a“b", "n.😀"], "`a“b` UInt8, `😀` UInt8"),
+        ("“x”`UInt8`, `y`“UInt8”", ["n.x", "n.y"], "`x` `UInt8`, `y` `UInt8`"),
+        (
+            "/* “ */ “x” Enum8('“' = 1), “y” UInt8",
+            ["n.x", "n.y"],
+            "/* “ */ `x` Enum8('“' = 1), `y` UInt8",
+        ),
+        (
+            "s Enum8(\u2018\u2019 = 0, \u2018in-progress\u2019 = 1)",
+            ["n.s"],
+            "s Enum8('' = 0, 'in-progress' = 1)",
+        ),
+        (
+            "s Enum8(\u2018(\u2019 = 1), t Tuple(“), q(” UInt8)",
+            ["n.s", "n.t"],
+            "s Enum8('(' = 1), t Tuple(`), q(` UInt8)",
+        ),
+        ("s Enum8(\u2018a'\\x41\u2019 = 1)", ["n.s"], r"s Enum8('a\'\\x41' = 1)"),
+    ],
+)
+def test_reads_the_curly_quotes_in_a_nested_type_as_clickhouse_does(
+    body: str, leaves: list[str], rendered: str
+) -> None:
+    nested = [*COLUMNS, {"name": "n", "type": f"Nested({body})"}]
+    cutover = plan(
+        old_def=events(["id"], columns=nested),
+        new_def=events(["user_id", "id"], columns=nested),
+    )
+    assert cutover.columns == ["id", "user_id", "payload", *leaves]
+    key = f"table:app.{cutover.names.shadow}"
+    shadow = next(op.sql for op in cutover.operations if op.key == key)
+    assert f"`n` Nested({rendered})" in shadow
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("“a/*x” UInt64, “y*/b” UInt8", "“a/*x” UInt8, “y*/b” UInt8"),
+        ("x Enum8(\u2018in progress\u2019 = 1)", "x Enum8(\u2018in  progress\u2019 = 1)"),
+    ],
+)
+def test_refuses_a_nested_type_change_inside_curly_quotes(before: str, after: str) -> None:
+    [problem] = messages(
+        old_def=events(["id"], columns=[*COLUMNS, {"name": "n", "type": f"Nested({before})"}]),
+        new_def=events(
+            ["user_id", "id"], columns=[*COLUMNS, {"name": "n", "type": f"Nested({after})"}]
+        ),
+    )
+    assert "column n changes type" in problem
+
+
+def test_reads_a_line_break_after_a_curly_quoted_nested_field_name_as_no_type_change() -> None:
+    cutover = plan(
+        old_def=events(["id"], columns=[*COLUMNS, {"name": "n", "type": "Nested(“a--b” UInt8)"}]),
+        new_def=events(
+            ["user_id", "id"], columns=[*COLUMNS, {"name": "n", "type": "Nested(“a--b”\nUInt8)"}]
+        ),
+    )
+    assert cutover.columns == ["id", "user_id", "payload", "n.a--b"]
+
+
+def test_splits_a_cutover_migration_with_delimiters_in_curly_quoted_nested_field_names() -> None:
+    nested = [*COLUMNS, {"name": "n", "type": "Nested(“a;b” UInt8, “c--d” UInt8)"}]
+    operations = plan(
+        old_def=events(["id"], columns=nested),
+        new_def=events(["user_id", "id"], columns=nested),
+    ).operations
+    statements = split_sql_statements("\n".join(op.sql for op in operations))
+    assert statements == [op.sql for op in operations]
+
+
+@pytest.mark.parametrize(
+    "type_",
+    [
+        "`Nested` /* comment */ (1 UInt8)",
+        "Nested(x UInt64) -- comment",
+        "Nested()",
+        "Nested(\u2018x\u2019 UInt8)",
+        "Nested(“x UInt8)",
+    ],
 )
 def test_refuses_a_nested_column_whose_fields_cannot_be_read(type_: str) -> None:
     nested = [*COLUMNS, {"name": "n", "type": type_}]
@@ -671,9 +850,83 @@ def test_checks_uncopied_old_nested_and_pins_only_a_snapshot_from_the_definition
         assert "flatten_nested" not in creates[f"table:app.{name}"]
 
 
+_EXPLICIT_FLATTEN_NESTED_GUARD = (
+    "throwIf(min(flatten_nested_version) = 0, 'app.events: the schema sets flatten_nested, "
+    "and the cutover creates its tables with that setting, which ClickHouse accepts "
+    "in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, "
+    "or cut the table over by hand.')"
+)
+
+
+_FLATTEN_NESTED_KEYS = [
+    "flatten_nested",
+    "`flatten_nested`",
+    '"flatten_nested"',
+    "“flatten_nested”",
+    r"`\x66latten_nested`",
+    "flatten_nested /* c */",
+    "\ufeffflatten_nested",
+    "\u0085flatten_nested\u200b",
+]
+
+
 @pytest.mark.parametrize("value", [0, 1])
-# A quoted key names the same setting, and the server applies the last one.
-@pytest.mark.parametrize("key", ["flatten_nested", "`flatten_nested`", '"flatten_nested"'])
+def test_checks_version_when_new_definition_sets_flatten_nested(value: int) -> None:
+    start = plan(new_def=events(["user_id", "id"], settings={"flatten_nested": value})).operations[0].sql
+    assert (
+        "(toUInt32OrZero(splitByChar('.', version())[1]) * 100 + "
+        "toUInt32OrZero(splitByChar('.', version())[2]) >= 2501) AS flatten_nested_version"
+    ) in start
+    assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
+
+
+@pytest.mark.parametrize("engine", ["MergeTree", "ReplicatedMergeTree"])
+def test_checks_old_keys_before_comparing_layouts(engine: str) -> None:
+    with pytest.raises(ChxValidationError) as error:
+        plan(old_def=events(engine=engine, settings={"`flatten_nested`": 0}), new_def=events(engine=engine))
+    assert error.value.issues[0].code == "invalid_setting_key"
+    assert error.value.issues[0].message == (
+        'In the previous snapshot, table:app.events has invalid settings key "`flatten_nested`". '
+        "Write it as flatten_nested. Fix it in chkit/meta/snapshot.json and run generate again."
+    )
+
+
+def test_checks_explicit_old_flatten_nested_only_for_a_snapshot_from_the_schema() -> None:
+    settings = {"flatten_nested": 0}
+    local = plan(old_def=events(settings=settings))
+    assert "flatten_nested_version" not in local.operations[0].sql
+
+    engine = "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"
+    cutover = plan(
+        old_def=events(engine=engine, settings=settings),
+        new_def=events(["user_id", "id"], engine=engine),
+        cluster="c2",
+    )
+    start = cutover.operations[0].sql
+    assert "AS flatten_nested_version" in start
+    assert _EXPLICIT_FLATTEN_NESTED_GUARD in start
+    snapshot = next(op for op in cutover.operations if op.key.endswith("_snapshot"))
+    assert "flatten_nested = 0" in snapshot.sql
+
+
+def test_uses_nested_message_when_snapshot_has_nested_and_new_definition_sets_setting() -> None:
+    engine = "ReplicatedMergeTree"
+    nested = [*COLUMNS, {"name": "n", "type": "Nested(x UInt64)"}]
+    cutover = plan(
+        old_def=events(engine=engine, columns=nested),
+        new_def=events(["user_id", "id"], engine=engine, settings={"flatten_nested": 1}),
+        cluster="c2",
+    )
+    start = cutover.operations[0].sql
+    assert (
+        "throwIf(min(flatten_nested_version) = 0, 'app.events: the cutover of a table with "
+        "Nested columns"
+    ) in start
+    assert _EXPLICIT_FLATTEN_NESTED_GUARD not in start
+
+
+@pytest.mark.parametrize("value", [0, 1])
+@pytest.mark.parametrize("key", _FLATTEN_NESTED_KEYS)
 def test_refuses_explicit_flatten_nested_on_either_definition(key: str, value: int) -> None:
     nested = [*COLUMNS, {"name": "n", "type": "Nested(x UInt64)"}]
     settings = {key: value}
@@ -681,6 +934,11 @@ def test_refuses_explicit_flatten_nested_on_either_definition(key: str, value: i
         (events(["id"], columns=nested, settings=settings), NEW),
         (OLD, events(["user_id", "id"], columns=nested, settings=settings)),
     ):
+        if old is not OLD and key != "flatten_nested":
+            with pytest.raises(ChxValidationError) as error:
+                plan(old_def=old, new_def=new)
+            assert error.value.issues[0].code == "invalid_setting_key"
+            continue
         assert messages(old_def=old, new_def=new) == [
             "Cannot cut over app.events: settings.flatten_nested is set on a table with Nested "
             "columns: the cutover creates its tables with flatten_nested = 1."
@@ -728,6 +986,31 @@ def test_checks_every_replica_stores_uuid_in_the_path_when_the_snapshot_is_creat
         "throwIf(min(uuid_path) = 0, 'The replication path that app.events stores has no {uuid}"
     ) in start
     assert "FROM clusterAllReplicas('c2', view(" in start
+
+
+def _settings(clause: str) -> dict[str, str]:
+    # A repeated setting keeps its last value, as ClickHouse does.
+    return {name: value for name, _, value in (setting.partition(" = ") for setting in clause.split(", "))}
+
+
+def _outer_settings(sql: str, closing: str) -> dict[str, str]:
+    # Statement 1's last SETTINGS clause, after ``closing``: other settings may share it (#869).
+    _, found, clause = sql.rpartition(f"{closing} SETTINGS ")
+    return _settings(clause.removesuffix(";")) if found and sql.endswith(";") else {}
+
+
+def test_statement_1_uses_strict_read_settings_without_a_cluster() -> None:
+    assert _settings(STRICT_READ_SETTINGS).items() <= _outer_settings(plan().operations[0].sql, ")").items()
+
+
+def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() -> None:
+    engine = "ReplicatedMergeTree"
+    start = plan(
+        old_def=events(["id"], engine=engine),
+        new_def=events(["user_id", "id"], engine=engine),
+        cluster="c2",
+    ).operations[0].sql
+    assert _settings(STRICT_READ_SETTINGS).items() <= _outer_settings(start, "))").items()
 
 
 def test_checks_the_table_stores_the_stored_columns_and_computes_the_alias_ones() -> None:

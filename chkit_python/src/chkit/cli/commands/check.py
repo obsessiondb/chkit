@@ -23,7 +23,6 @@ from typing import Annotated
 import typer
 
 from chkit.cli.command_target import (
-    ServiceOption,
     assert_index_granularity_matches_server,
     exit_no_target,
     open_client,
@@ -89,7 +88,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     # table fails check when the target counts as ObsessionDB.
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
-    service: ServiceOption = None,
 ) -> None:
     config = load_config(config_path, ChxConfigEnv(command="check"))
     plugin_runtime = load_plugin_runtime(
@@ -105,7 +103,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             "--strict": strict,
             "--force-shared-engines": force_shared_engines,
             "--no-shared-engines": no_shared_engines,
-            "--service": service,
         }
     )
     executor = resolve_plugin_executor(
@@ -114,7 +111,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         command="check",
         config_path=resolved_config_path,
         json_mode=output_json,
-        service=service,
         flags=hook_flags,
     )
     if executor is None and config.clickhouse is None:

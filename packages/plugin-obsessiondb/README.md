@@ -6,23 +6,19 @@ Part of the [chkit](https://github.com/obsessiondb/chkit) monorepo. This plugin 
 
 ## Features
 
-- **`storage_policy` stripping** -- Removes the `storage_policy` table setting, whose ObsessionDB policies (e.g. `'s3'`) don't exist on a regular ClickHouse server, when targeting non-ObsessionDB instances
-- **Host auto-detection** -- Inspects `clickhouse.url` to determine whether the target is ObsessionDB or regular ClickHouse, no manual configuration needed
-- **CLI flag overrides** -- `--force-shared-engines` and `--no-shared-engines` flags to override auto-detection for a single `generate` or `snapshot rebuild` run
-- **Applied by `generate` and `snapshot rebuild`** -- `migrate`, `status`, `drift`, and `check` work from the migration files and snapshot those commands write
-- **Views and materialized views are untouched** -- Only table definitions are rewritten
+The plugin adjusts `storage_policy` for the configured host and checks for unsupported Distributed tables.
 
 ## Why
 
-ObsessionDB uses `Shared` engine variants (e.g. `SharedReplacingMergeTree`, `SharedMergeTree`) to deliver managed replication without operator intervention. These engines don't exist in regular ClickHouse, so chkit always writes the standard engine name (`SharedReplacingMergeTree(ts)` becomes `ENGINE = ReplacingMergeTree(ts)`) and ObsessionDB substitutes the `Shared` variant on the server.
-
-`storage_policy` is a standard ClickHouse table setting, but the storage policies ObsessionDB provides, such as `'s3'`, are not defined on a regular ClickHouse server, so `CREATE TABLE` fails there with `Unknown storage policy`. This plugin intercepts schema definitions before the diff/planning pipeline and strips `storage_policy`, whatever its value, when the target is not ObsessionDB, so you can use a single set of schema files across both ObsessionDB and regular ClickHouse.
+A storage policy available on ObsessionDB may be missing from a local ClickHouse server. Use the plugin when sharing definitions between these targets.
 
 ## Install
 
 ```bash
 bun add -d @chkit/plugin-obsessiondb
 ```
+
+Install the same version as `chkit`.
 
 ## Usage
 
@@ -33,29 +29,32 @@ Register the plugin in your config:
 import { defineConfig } from '@chkit/core'
 import { obsessiondb } from '@chkit/plugin-obsessiondb'
 
+function requiredEnv(name: string): string {
+  const value = process.env[name]
+  if (value === undefined || (name !== 'CLICKHOUSE_PASSWORD' && value.trim() === '')) {
+    throw new Error(`Set ${name} before connecting to ClickHouse.`)
+  }
+  return value
+}
+
 export default defineConfig({
   schema: './src/db/schema/**/*.ts',
   outDir: './chkit',
-  plugins: [
-    obsessiondb(),
-  ],
+  plugins: [obsessiondb()],
   clickhouse: {
-    url: process.env.CLICKHOUSE_URL ?? 'http://localhost:8123',
+    url: requiredEnv('CLICKHOUSE_URL'),
+    username: requiredEnv('CLICKHOUSE_USER'),
+    password: requiredEnv('CLICKHOUSE_PASSWORD'),
+    database: requiredEnv('CLICKHOUSE_DB'),
   },
 })
 ```
 
-The rewrite runs automatically whenever `generate` or `snapshot rebuild` loads the schema.
+Set the four `CLICKHOUSE_*` variables above. Only the password may be empty.
 
 ## How it works
 
-1. **Auto-detection** (default): The plugin inspects your `clickhouse.url` config value. If the host is an ObsessionDB instance (`.obsessiondb.com` or `obsession.numia-dev.com`), `storage_policy` is kept. Otherwise, it is stripped.
-
-2. **Force flags**: Override auto-detection for a single `generate` or `snapshot rebuild` run:
-   - `--force-shared-engines` -- Keep `storage_policy`, even when the URL is not recognized as ObsessionDB (e.g. a service behind a custom domain)
-   - `--no-shared-engines` -- Strip `storage_policy`, even on ObsessionDB
-
-   If both are passed, `--force-shared-engines` wins. The migration files and `snapshot.json` keep what the flag decided, so pass the same flag on every `generate` and `snapshot rebuild` for that target. `migrate`, `status`, `drift`, and `check` accept both flags but ignore them.
+Use the same [host override](https://chkit.obsessiondb.com/obsessiondb/engine-rewriting/#cli-flag-overrides) for `generate` and `snapshot rebuild`. Applying a migration uses the SQL already written.
 
 ### Examples
 
@@ -73,19 +72,7 @@ bunx chkit snapshot rebuild --force-shared-engines
 
 ### What gets rewritten
 
-| Schema | Generated DDL (every target) |
-|---|---|
-| `engine: 'SharedMergeTree'` | `ENGINE = MergeTree()` |
-| `engine: 'SharedReplacingMergeTree(ts)'` | `ENGINE = ReplacingMergeTree(ts)` |
-| `engine: 'SharedAggregatingMergeTree'` | `ENGINE = AggregatingMergeTree()` |
-| `engine: 'MergeTree'` | `ENGINE = MergeTree()` |
-
-| Table setting | Regular ClickHouse | ObsessionDB |
-|---|---|---|
-| `storage_policy` (any value) | stripped | kept |
-| Any other setting | kept | kept |
-
-Only table definitions are affected. Views and materialized views are passed through unchanged.
+See the [engine and settings table](https://chkit.obsessiondb.com/obsessiondb/engine-rewriting/#what-gets-rewritten) for each target.
 
 ## Documentation
 

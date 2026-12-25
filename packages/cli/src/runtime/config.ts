@@ -6,12 +6,10 @@ import process from 'node:process'
 import { urlWithoutCredentials } from '@chkit/clickhouse'
 import {
   resolveConfig,
-  SYNTHESIZED_CONFIG_PATH,
   type ChxConfig,
   type ChxConfigEnv,
   type ChxConfigFn,
   type ChxConfigInput,
-  type ChxPluginRegistration,
   type ChxUserConfig,
   type ResolvedChxConfig,
 } from '@chkit/core'
@@ -19,16 +17,11 @@ import { importModuleFile } from '@chkit/core/loader'
 
 import { mergeUserConfig } from './config-merge.js'
 import { debug } from './debug.js'
-import {
-  getUserConfigDir,
-  USER_CREDENTIALS_FILE,
-  USER_PROFILE_CONFIG_FILE,
-} from './user-config.js'
+import { getUserConfigDir, USER_PROFILE_CONFIG_FILE } from './user-config.js'
 
 export const DEFAULT_CONFIG_FILE = 'clickhouse.config.ts'
 
 export type ConfigSource = 'project' | 'profile'
-type ProfileOrigin = 'file' | 'credentials' | 'synthetic'
 
 export interface LoadedConfig {
   config: ResolvedChxConfig
@@ -40,11 +33,6 @@ export interface LoadedConfig {
 interface RawConfig {
   raw: ChxUserConfig
   path: string
-}
-
-interface ProfileLayer extends RawConfig {
-  source: 'profile'
-  origin: ProfileOrigin
 }
 
 /**
@@ -69,7 +57,6 @@ export async function loadConfig(
     command?: string
     cwd?: string
     userConfigDir?: string
-    allowSynthesizedProfileConfig?: boolean
   } = {},
 ): Promise<LoadedConfig> {
   const cwd = options.cwd ?? process.cwd()
@@ -92,30 +79,31 @@ export async function loadConfig(
 
   if (projectExists) {
     const project = await readRawConfig(projectPath, env)
-    const layer = await readProfileLayer(userDir, env, options.allowSynthesizedProfileConfig)
-    if (layer) {
-      debug('config', `layering profile (${layer.source}, path=${layer.path}) under project`)
-      const merged = mergeUserConfig(layer.raw, project.raw)
+    const profile = await readProfileConfig(userDir, env)
+    if (profile) {
+      debug('config', `layering profile (path=${profile.path}) under project`)
+      const merged = mergeUserConfig(profile.raw, project.raw)
       return finalize(merged, project.path, 'project', true)
     }
     return finalize(project.raw, project.path, 'project', false)
   }
 
-  const layer = await readProfileLayer(userDir, env, options.allowSynthesizedProfileConfig)
-  if (layer) {
-    return finalize(layer.raw, layer.path, layer.source, false)
+  const profile = await readProfileConfig(userDir, env)
+  if (profile) {
+    return finalize(profile.raw, profile.path, 'profile', false)
   }
 
+  const profilePath = resolve(userDir, USER_PROFILE_CONFIG_FILE)
   if (options.command === 'query') {
     throw new ConfigNotFoundError(
-      `No project config found at ${projectPath}, and no ObsessionDB profile is available.\n` +
-        `Run 'chkit obsessiondb login' to query ObsessionDB from any directory, or run 'chkit init' in a project.`,
+      `No project config found at ${projectPath}, and no profile config at ${profilePath}.\n` +
+        `Run 'chkit init' in a project, or create the profile config with a clickhouse block to query from any directory.`,
     )
   }
 
   throw new ConfigNotFoundError(
     `Config not found at ${projectPath}.\n` +
-      `Either run 'chkit init' in your project, or run 'chkit obsessiondb login' to use chkit from any directory.`,
+      `Run 'chkit init' in your project, or create the profile config ${profilePath} to use chkit from any directory.`,
   )
 }
 
@@ -188,30 +176,11 @@ function enrichConfigLoadError(error: unknown, configPath: string): Error {
   return error instanceof Error ? error : new Error(message)
 }
 
-async function readProfileLayer(
-  userDir: string,
-  env: ChxConfigEnv,
-  allowSynthesized: boolean | undefined,
-): Promise<ProfileLayer | null> {
+async function readProfileConfig(userDir: string, env: ChxConfigEnv): Promise<RawConfig | null> {
   const profilePath = resolve(userDir, USER_PROFILE_CONFIG_FILE)
-  if (existsSync(profilePath)) {
-    debug('config', `found profile config at ${profilePath}`)
-    const { raw } = await readRawConfig(profilePath, env)
-    return { raw, path: profilePath, source: 'profile', origin: 'file' }
-  }
-
-  const credentialsPath = resolve(userDir, USER_CREDENTIALS_FILE)
-  if (existsSync(credentialsPath)) {
-    debug('config', `synthesizing profile layer from credentials at ${credentialsPath}`)
-    return synthesizedProfileLayer('credentials')
-  }
-
-  if (allowSynthesized) {
-    debug('config', 'synthesizing profile layer without existing credentials')
-    return synthesizedProfileLayer('synthetic')
-  }
-
-  return null
+  if (!existsSync(profilePath)) return null
+  debug('config', `found profile config at ${profilePath}`)
+  return readRawConfig(profilePath, env)
 }
 
 function finalize(
@@ -231,44 +200,6 @@ function finalize(
     plugins: (config.plugins ?? []).length,
   })
   return { config, path, source, profileLayered }
-}
-
-/**
- * The plugins that `chkit obsessiondb login`, which the missing config error
- * names, adds: the ObsessionDB plugin, unless that optional package is not
- * installed (#687).
- */
-export async function profileFallbackPlugins(): Promise<ChxPluginRegistration[]> {
-  try {
-    return [await loadObsessionDBRegistration()]
-  } catch {
-    return []
-  }
-}
-
-async function loadObsessionDBRegistration(): Promise<ChxPluginRegistration> {
-  try {
-    const mod = (await import('@chkit/plugin-obsessiondb')) as {
-      obsessiondb?: () => ChxPluginRegistration
-    }
-    if (typeof mod.obsessiondb !== 'function') {
-      throw new Error('missing obsessiondb export')
-    }
-    return mod.obsessiondb()
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(
-      `ObsessionDB profile fallback requires @chkit/plugin-obsessiondb, but it could not be loaded: ${message}`,
-    )
-  }
-}
-
-async function synthesizedProfileLayer(origin: 'credentials' | 'synthetic'): Promise<ProfileLayer> {
-  const raw: ChxUserConfig = {
-    schema: [],
-    plugins: [await loadObsessionDBRegistration()],
-  }
-  return { raw, path: SYNTHESIZED_CONFIG_PATH, source: 'profile', origin }
 }
 
 export async function writeIfMissing(filePath: string, content: string): Promise<boolean> {

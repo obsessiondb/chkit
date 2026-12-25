@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import pytest
 
-from chkit.core.sql_lexer import JS_WHITESPACE_RUN, is_js_space, is_trivia, js_trim, tokenize_sql
+from chkit.core.sql_lexer import JS_WHITESPACE_RUN, is_trivia, js_trim, tokenize_sql
 from chkit.core.sql_normalizer import (
     is_synthetic_ephemeral_default,
     normalize_sql_fragment,
@@ -50,6 +50,8 @@ CASES: list[tuple[str, str, str]] = [
     ("apostrophe inside a block comment", "SELECT /* it's */ 1 AS x", "SELECT 1 AS x"),
     ("comment markers inside a string literal are text",
      "SELECT 'a -- b # c // d /* e */' AS s", "SELECT 'a -- b # c // d /* e */' AS s"),
+    ("comment markers inside Unicode quotes are text",
+     "SELECT \u2018a -- b\u2019 AS “c /* d”", "SELECT \u2018a -- b\u2019 AS “c /* d”"),
     ("a URL literal is text", "SELECT 'https://x.io/a' AS u", "SELECT 'https://x.io/a' AS u"),
     ("escaped quotes keep the literal open",
      "SELECT 'it''s -- x', 'it\\'s -- y' AS s -- note", "SELECT 'it''s -- x', 'it\\'s -- y' AS s"),
@@ -80,6 +82,7 @@ CASES: list[tuple[str, str, str]] = [
     ("a bare # before a tab stays a syntax error", "SELECT 1 #\tx", "SELECT 1 #\nx"),
     ("a bare # before a removed comment stays a syntax error", "SELECT 1 #/* c */x", "SELECT 1 #\nx"),
     ("a bare # before a no-break space stays a syntax error", "SELECT 1 #\u00a0x", "SELECT 1 #\nx"),
+    ("a bare # before U+1680 stays a syntax error", "SELECT 1 #\u1680x", "SELECT 1 #\nx"),
 ]
 
 RANDOM_ATOMS = [
@@ -199,6 +202,9 @@ def test_heredocs_fingerprint_like_the_literal_clickhouse_stores_for_them() -> N
         ("$$é\\$$", "'é\\\\'"),
         ("$a$$$a$", "'$'"),
         ("$$$$", "''"),
+        ("\u2018a  b\\x41'\u2019", "'a  b\\\\x41\\''"),
+        ("“a  b”", "`a  b`"),
+        ("now\u200b()", "now()"),
     ]:
         assert sql_expression_fingerprint(heredoc) == sql_expression_fingerprint(stored), heredoc
     assert sql_expression_fingerprint("$$it's$$") != sql_expression_fingerprint("$$its'$$")
@@ -285,7 +291,7 @@ def _significant_text(sql: str) -> str:
     return js_trim("".join(
         JS_WHITESPACE_RUN.sub(" ", token.text)
         for token in tokenize_sql(sql)
-        if not (is_trivia(token) and token.terminated) and not is_js_space(token.text)
+        if not (is_trivia(token) and token.terminated)
     ))
 
 

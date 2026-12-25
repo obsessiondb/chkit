@@ -60,6 +60,7 @@ export const driftCommand: ChxPluginCommand = {
       return 0
     }
 
+    if (payload.warning) console.warn(`Warning: ${payload.warning}`)
     if (payload.databaseMissing) {
       console.log(`⚠ Database "${payload.database ?? ''}" does not exist on the target server.`)
       console.log('  It will be created when you run: chkit migrate --apply\n')
@@ -118,6 +119,7 @@ export const driftCommand: ChxPluginCommand = {
         if (item.primaryKeyMismatch) console.log('  primaryKeyMismatch=true')
         if (item.orderByMismatch) console.log('  orderByMismatch=true')
         if (item.uniqueKeyMismatch) console.log('  uniqueKeyMismatch=true')
+        if (item.sampleByMismatch) console.log('  sampleByMismatch=true')
         if (item.partitionByMismatch) console.log('  partitionByMismatch=true')
         if (item.projectionDiffs.length > 0) {
           console.log(`  projectionDiffs=${item.projectionDiffs.join(',')}`)

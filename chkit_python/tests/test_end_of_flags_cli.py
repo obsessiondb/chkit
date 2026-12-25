@@ -124,7 +124,7 @@ def test_init_rejects_what_follows_dash_dash_before_writing_anything(project: Pa
     for args, rest in (
         (["init", "-y", "--", "foo"], "foo"),
         (["init", "--", "--yes"], "--yes"),
-        (["init", "-y", "--", "--connect", "bogus"], "--connect bogus"),
+        (["init", "-y", "--", "--bogus", "x"], "--bogus x"),
     ):
         result = CliRunner().invoke(app, args)
         assert result.exit_code != 0, args

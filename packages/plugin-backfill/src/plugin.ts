@@ -8,6 +8,7 @@ import { BackfillConfigError } from './errors.js'
 import {
   CheckSchema,
   insertSettingsFromOptions,
+  LOCAL_FLAG_DEPRECATION,
   PLAN_FLAGS,
   PLAN_FLAG_MAP,
   PLAN_ID_FLAGS,
@@ -21,9 +22,6 @@ import {
   RUN_FLAG_MAP,
   RunSchema,
   StatusSchema,
-  SUBMIT_FLAGS,
-  SUBMIT_FLAG_MAP,
-  SubmitSchema,
   type PlanOptions,
   type PluginConfig,
   type ResumeOptions,
@@ -51,9 +49,17 @@ import type {
   BackfillRunState,
 } from './types.js'
 
-const runCommand = createPluginRunner<BackfillPluginCommandContext>({
+const runPluginCommand = createPluginRunner<BackfillPluginCommandContext>({
   configErrorClass: BackfillConfigError,
 })
+
+function runCommand(input: Parameters<typeof runPluginCommand>[0]): ReturnType<typeof runPluginCommand> {
+  const run = runPluginCommand(input)
+  return (context) => {
+    if (context.flags['--local'] === true) console.error(LOCAL_FLAG_DEPRECATION)
+    return run(context)
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(1)} TiB`
@@ -297,7 +303,6 @@ async function runBackfillLocked(
 export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin {
   const factoryOptions = options as Record<string, unknown>
   const planOptionsSchema = withFactoryDefaults(PlanSchema, factoryOptions)
-  const submitOptionsSchema = withFactoryDefaults(SubmitSchema, factoryOptions)
   const runOptionsSchema = withFactoryDefaults(RunSchema, factoryOptions)
   const resumeOptionsSchema = withFactoryDefaults(ResumeSchema, factoryOptions)
   const statusOptionsSchema = withFactoryDefaults(StatusSchema, factoryOptions)
@@ -371,29 +376,6 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
             } finally {
               await db.close()
             }
-          },
-        }),
-      },
-      {
-        name: 'submit',
-        description: 'Submit a backfill plan to a managed job backend (e.g. ObsessionDB) instead of running it locally',
-        takesArgs: false,
-        flags: SUBMIT_FLAGS,
-        optionsSchema: submitOptionsSchema,
-        flagMapping: SUBMIT_FLAG_MAP,
-        run: runCommand({
-          command: 'submit',
-          label: 'Backfill submit',
-          fn: async () => {
-            // Reaching this handler means no managed backend intercepted the
-            // command. The ObsessionDB plugin handles `submit` via its
-            // onBeforePluginCommand hook when a service is selected; without
-            // one there is nowhere to submit to.
-            throw new BackfillConfigError(
-              'backfill submit requires a managed job backend. Log in and select an ObsessionDB service ' +
-                '(`chkit obsessiondb login`, then `chkit obsessiondb service select`), ' +
-                'or use `chkit backfill run --local` to execute the backfill against a direct connection.',
-            )
           },
         }),
       },
@@ -566,25 +548,6 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
           },
         }),
       },
-      {
-        name: 'list',
-        description: 'List the backfill jobs of a managed job backend service (e.g. ObsessionDB)',
-        takesArgs: false,
-        run: runCommand({
-          command: 'list',
-          label: 'Backfill list',
-          fn: async () => {
-            // Reaching this handler means no managed backend intercepted the
-            // command. The ObsessionDB plugin lists a service's jobs via its
-            // onBeforePluginCommand hook; local runs have no job list.
-            throw new BackfillConfigError(
-              'backfill list shows the jobs of a managed job backend. Register the ObsessionDB plugin, log in and select a service ' +
-                '(`chkit obsessiondb login`, then `chkit obsessiondb service select`). ' +
-                'Inspect a local run with `chkit plugin backfill status --plan-id <id>`.',
-            )
-          },
-        }),
-      },
     ],
     hooks: {
       onConfigLoaded() {
@@ -601,13 +564,13 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
       },
       onCheckReport({ result, print }) {
         const findingCodes = result.findings.map((finding) => finding.code)
-        if (result.ok) {
-          print('backfill check: ok')
-          return
-        }
         print(
-          `backfill check: failed${findingCodes.length > 0 ? ` (${findingCodes.join(', ')})` : ''}`
+          result.ok
+            ? 'backfill check: ok'
+            : `backfill check: failed${findingCodes.length > 0 ? ` (${findingCodes.join(', ')})` : ''}`
         )
+        const unverified = result.findings.find((finding) => finding.code === 'backfill_submitted_unverified')
+        if (unverified) print(`backfill: ${unverified.message}`)
       },
     },
   }

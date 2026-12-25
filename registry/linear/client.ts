@@ -1,115 +1,88 @@
-import { HttpError, paginate, type Page, type SourceContext, type TimestampRange } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import type { TimestampRange } from '@chkit/plugin-sync'
+import { Sync } from '@chkit/plugin-sync/effect'
+import { Data, Effect, Schema } from 'effect'
+import { HttpBody, HttpClient } from 'effect/http'
+import type { z } from 'zod'
 
-import { linearConfigSchema, type LinearConfig } from './config.js'
-
-export type LinearNode = z.infer<typeof linearNode>
-export type LinearSettings = Omit<z.output<typeof linearConfigSchema>, 'apiKey'>
+import { linearConfigSchema } from './config.js'
 
 export interface ConnectionRequest {
   query: string
   path: readonly string[]
   label: string
   variables?: Record<string, unknown>
-  initial?: string
   window?: TimestampRange
 }
 
-export interface LinearClient {
-  settings: LinearSettings
-  connection(request: ConnectionRequest): AsyncGenerator<Page<LinearNode, string>>
-  inline(value: unknown, label: string): Page<LinearNode, string>
-}
-
-interface GraphqlReply {
-  body: unknown
-  response: Response
-}
-
-const nonBlank = z.string().refine((value) => value.trim() !== '', 'must not be blank')
-const linearNode = z.looseObject({ id: nonBlank })
-const linearObject = z.looseObject({})
-const connection = z.looseObject({
-  nodes: z.array(linearNode),
-  pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }),
+const nonBlank = Schema.String.check(Schema.isPattern(/\S/))
+const node = Schema.Struct({ id: nonBlank, labels: Schema.optionalKey(Schema.Unknown) })
+const connection = Schema.Struct({
+  nodes: Schema.Array(node),
+  pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean, endCursor: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
 })
-const windowedNode = z.looseObject({ updatedAt: z.string().refine((value) => Number.isFinite(Date.parse(value)), 'must be a timestamp') })
-const graphqlErrors = z.looseObject({ errors: z.array(z.unknown()).min(1) })
-const graphqlResponse = z.looseObject({
-  data: linearObject.nullish(),
-  errors: z.array(z.looseObject({ extensions: z.looseObject({ code: z.unknown() }).nullish() })).optional(),
+const windowed = Schema.Struct({ updatedAt: Schema.String })
+const object = Schema.Record(Schema.String, Schema.Unknown)
+const reply = Schema.Struct({
+  data: Schema.optionalKey(Schema.NullOr(object)),
+  errors: Schema.optionalKey(Schema.Array(Schema.Struct({
+    extensions: Schema.optionalKey(Schema.NullOr(Schema.Struct({ code: Schema.Unknown }))),
+  }))),
 })
 
-export function createLinearClient(context: SourceContext, config: LinearConfig): LinearClient {
-  const { apiKey, ...settings } = linearConfigSchema.parse(config)
-  const graphql = async (query: string, variables: Record<string, unknown>) => {
-    const reply = await post(context, apiKey, JSON.stringify({ query, variables }))
-    return graphqlData(reply)
-  }
-  return {
-    settings,
-    connection: (request) => paginate<LinearNode, string>({
-      context, initial: request.initial, label: `POST /graphql ${request.label}`,
-      fetchPage: async (after) => {
-        const data = await graphql(request.query, { ...request.variables, after: after ?? null })
-        const page = linearConnection(request.path.reduce<unknown>((value, field) => linearObject.parse(value)[field], data), request.label)
-        if (request.window) assertWindow(page.items, request.window, request.label)
-        return page
-      },
-    }),
-    inline: linearConnection,
+export type LinearNode = typeof node.Type
+class RateLimit extends Data.TaggedError('LinearRateLimit')<{ resetMs?: number }> {}
+
+export const Linear = Sync.client('linear/Client', linearConfigSchema, createClient)
+
+function createClient({ apiKey }: z.output<typeof linearConfigSchema>) {
+  return function pages<E, R>(request: ConnectionRequest, consume: (items: readonly LinearNode[]) => Effect.Effect<void, E, R>, inline?: unknown) {
+    return Sync.forEachPage((cursor) => Effect.gen(function* () {
+      let value = inline
+      if (cursor !== undefined || inline === undefined) {
+        const data = yield* query(apiKey, request, cursor)
+        value = request.path.reduce<unknown>((parent, key) => Schema.is(object)(parent) ? parent[key] : undefined, data)
+      }
+      if (!Schema.is(connection)(value)) return yield* Effect.fail(new Error('Invalid Linear connection nodes or pageInfo.'))
+      const { nodes, pageInfo } = value
+      if (request.window) {
+        const { from, to } = request.window
+        for (const item of nodes) {
+          const time = Schema.is(windowed)(item) ? Date.parse(item.updatedAt) : NaN
+          if (!(time >= from.getTime() && time <= to.getTime())) return yield* Effect.fail(new Error('Invalid Linear updatedAt for the requested window.'))
+        }
+      }
+      const next = pageInfo.hasNextPage ? pageInfo.endCursor : undefined
+      if (pageInfo.hasNextPage && !next?.trim()) return yield* Effect.fail(new Error('Linear returned no new cursor.'))
+      return { items: nodes, next }
+    }), ({ items }) => consume(items))
   }
 }
 
-async function post(context: SourceContext, apiKey: string, body: string): Promise<GraphqlReply> {
-  try {
-    const response = await context.fetch('https://api.linear.app/graphql', {
-      method: 'POST', redirect: 'error', body,
-      headers: { Authorization: apiKey, 'Content-Type': 'application/json' },
-    })
-    return { body: await response.json(), response }
-  } catch (error) {
-    if (!(error instanceof HttpError)) throw error
-    if (error.status === 429) throw rateLimited(error.response, error.body)
-    if (error.status !== 400) throw error
-    const reply: unknown = await error.response.json().catch(() => undefined)
-    if (!graphqlErrors.safeParse(reply).success) throw error
-    return { body: reply, response: error.response }
-  }
+function query(apiKey: string, request: ConnectionRequest, after?: string) {
+  return Sync.requestEffect(`linear.${request.label.replaceAll(' ', '.').toLowerCase()}`, {
+    replay: 'safe', status: 'manual',
+    classify: (error, facts) => error instanceof RateLimit
+      ? { kind: 'rate_limited', retryAfterMs: facts.retryAfterMs ?? error.resetMs }
+      : facts.classification,
+  }, Effect.gen(function* () {
+    const body = yield* HttpBody.json({ query: request.query, variables: { ...request.variables, after: after ?? null } })
+    const response = yield* HttpClient.post('https://api.linear.app/graphql', { body, headers: { Authorization: apiKey } })
+    const { status, headers } = response
+    if (status === 429) return yield* rateLimit(headers)
+    if (status > 400) return yield* Effect.fail(new Error('Linear request failed.'))
+    const payload = yield* response.json
+    if (!Schema.is(reply)(payload)) return yield* Effect.fail(new Error('Invalid Linear GraphQL response.'))
+    if (payload.errors?.some((error) => error.extensions?.code === 'RATELIMITED')) return yield* rateLimit(headers)
+    if (status === 400 || payload.errors?.length || !payload.data) return yield* Effect.fail(new Error('Linear GraphQL request failed.'))
+    return payload.data
+  }))
 }
 
-async function graphqlData(reply: GraphqlReply): Promise<Record<string, unknown>> {
-  const { data, errors } = graphqlResponse.parse(reply.body)
-  if (errors?.some((error) => error.extensions?.code === 'RATELIMITED')) {
-    throw rateLimited(reply.response, JSON.stringify(reply.body))
-  }
-  if (errors?.length) throw new Error(`Linear GraphQL returned errors: ${JSON.stringify(errors)}`)
-  if (!data) throw new Error('Linear GraphQL returned no data.')
-  return data
-}
-
-/** Linear puts the wait in per-budget reset headers (epoch milliseconds). */
-function rateLimited(response: Response, body: string): HttpError {
+function rateLimit(headers: Readonly<Record<string, string>>) {
   const resets = ['requests', 'endpoint-requests', 'complexity'].flatMap((kind) => {
-    if (response.headers.get(`x-ratelimit-${kind}-remaining`) !== '0') return []
-    const reset = Number(response.headers.get(`x-ratelimit-${kind}-reset`))
+    if (headers[`x-ratelimit-${kind}-remaining`] !== '0') return []
+    const reset = Number(headers[`x-ratelimit-${kind}-reset`])
     return Number.isFinite(reset) && reset > 0 ? [Math.max(0, reset - Date.now())] : []
   })
-  return HttpError.withStatus(response, 429, { body, retryAfterMs: resets.length ? Math.max(...resets) : undefined })
-}
-
-function linearConnection(value: unknown, label: string): Page<LinearNode, string> {
-  const { nodes, pageInfo } = connection.parse(value)
-  if (!pageInfo.hasNextPage) return { items: nodes, next: undefined }
-  if (!pageInfo.endCursor?.trim()) throw new Error(`Linear ${label} returned no new cursor.`)
-  return { items: nodes, next: pageInfo.endCursor }
-}
-
-function assertWindow(items: readonly LinearNode[], window: TimestampRange, label: string): void {
-  for (const item of items) {
-    const updated = Date.parse(windowedNode.parse(item).updatedAt)
-    if (updated < window.from.getTime() || updated > window.to.getTime()) {
-      throw new Error(`Linear ${label} has no updatedAt within the requested window.`)
-    }
-  }
+  return new RateLimit({ resetMs: resets.length ? Math.max(...resets) : undefined })
 }

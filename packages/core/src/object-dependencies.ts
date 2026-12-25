@@ -1,5 +1,6 @@
 import { definitionKey } from './canonical.js'
 import { parseColumnDefault } from './column-default.js'
+import { engineName } from './engine.js'
 import type { DictionaryDefinition, SchemaDefinition, TableDefinition } from './model.js'
 import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 
@@ -12,12 +13,26 @@ interface ObjectReference {
   unqualified?: boolean
 }
 
+interface LoadSources {
+  definitions: ObjectReference[]
+  conservative: boolean
+}
+
 /** One parenthesis level of a SQL text; the whole text is the outermost level. */
 interface QueryScope {
   /** The level holds a query, so `FROM`/`JOIN` name tables here. */
   query: boolean
+  inFrom?: boolean
   /** CTE names declared by this level's WITH list so far. */
   cteNames: Set<string>
+  /** Literal aliases (`WITH (1, 2) AS ids`) declared by this level's WITH list so far. */
+  literalAliases: Set<string>
+  /** The first token of the WITH entry being read. */
+  entryAt?: number
+  /** Open `[` at this level, whose commas separate array elements. */
+  brackets: number
+  /** Inside `position(`, before its first `IN` or comma. */
+  position?: boolean
   /** This level's WITH list, from `WITH` to its SELECT. */
   withList: 'none' | 'open' | 'recursive'
   /** A CTE whose body opens at token `bodyAt`; its name is declared when that body closes. */
@@ -29,33 +44,70 @@ interface QueryScope {
 // Functions whose first argument names a dictionary or Join table, plus the
 // dictionary() table function.
 const OBJECT_NAME_FUNCTION = /^(dictGet\w*|dictHas|dictIsIn|joinGet|joinGetOrNull|dictionary)$/i
+// Table functions that find their tables by name or pattern.
+const INDIRECT_TABLE_FUNCTION = /^(merge|cluster(AllReplicas)?|remote(Secure)?)$/i
 // `WITH TOTALS`, `WITH ROLLUP`, `WITH CUBE`, `WITH FILL` and `WITH TIES` are
 // modifiers, not the start of a WITH list.
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
 
+function overlayMatches(sources: string[], snapshot: SchemaDefinition[]): Map<string, string> {
+  const matches = new Map<string, string>()
+  for (const source of sources) {
+    for (const object of snapshot) {
+      if (object.kind !== 'database' && object.database === source && !matches.has(object.name)) {
+        matches.set(object.name, definitionKey(object))
+      }
+    }
+  }
+  return matches
+}
+
 /**
  * Edges from every definition to the definitions it reads, restricted to the
  * given set. Expects canonical definitions (`canonicalizeDefinitions`).
- * Aliases map original qualified names to remapped definition keys.
+ * `renamed` maps names from before a rename to the renamed definitions' keys.
  */
 export function buildDependencyGraph(
-  definitions: SchemaDefinition[],
-  aliases: ReadonlyMap<string, string> = new Map()
+  next: SchemaDefinition[],
+  purpose: 'order' | 'validate' = 'order',
+  previous: SchemaDefinition[] = [],
+  renamed: ReadonlyMap<string, string> = new Map(),
 ): DependencyGraph {
+  const definitions = previous.length ? [...previous, ...next] : next
   const keysByName = new Map<string, string[]>()
-  for (const def of definitions) {
+  const objects = definitions.filter((def) => def.kind !== 'database')
+  for (const def of objects) {
     const name = `${def.database}.${def.name}`
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
   }
-  for (const [name, key] of aliases) {
+  for (const [name, key] of renamed) {
     keysByName.set(name, [...(keysByName.get(name) ?? []), key])
   }
 
+  // A new first match can hide the source a load needs before it runs.
+  const aliases: ObjectReference[] = []
+  for (const def of definitions) {
+    if (def.kind !== 'database' || !def.engine || engineName(def.engine) !== 'Overlay') continue
+    const sources = significantTokens(def.engine).slice(2, -1)
+      .map((token) => stringLiteralValue(token) ?? identifierName(token))
+      .filter((source) => source !== undefined)
+    for (const snapshot of [previous, next]) {
+      for (const [name, key] of overlayMatches(sources, snapshot)) {
+        const alias = `${def.name}.${name}`
+        if (!keysByName.has(alias)) aliases.push({ database: def.name, name })
+        keysByName.set(alias, [...(keysByName.get(alias) ?? []), key])
+      }
+    }
+  }
+
+  // Engine creation alone doesn't need its backing tables, but a load through it does.
+  const sources = objects.some((def) => def.kind === 'table' && def.as)
+    ? { definitions: [...objects, ...aliases], conservative: purpose === 'validate' } : undefined
   const graph = new Map<string, Set<string>>()
   for (const def of definitions) {
     const key = definitionKey(def)
     const edges = new Set<string>()
-    for (const ref of definitionReferences(def)) {
+    for (const ref of definitionReferences(def, sources)) {
       for (const target of keysByName.get(`${ref.database}.${ref.name}`) ?? []) {
         if (target !== key) edges.add(target)
       }
@@ -136,28 +188,113 @@ export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
   return inverted
 }
 
-function definitionReferences(def: SchemaDefinition): ObjectReference[] {
-  if (def.kind === 'view') return sqlReferences(def.as, def.database)
+function definitionReferences(def: SchemaDefinition, sources?: LoadSources): ObjectReference[] {
+  if (def.kind === 'database') return []
+  if (def.kind === 'view') return selectReferences(def.as, def.database, sources)
   if (def.kind === 'materialized_view') {
-    return [...sqlReferences(def.as, def.database), def.to, ...(def.refresh?.dependsOn ?? [])]
+    return [...selectReferences(def.as, def.database, sources), def.to, ...(def.refresh?.dependsOn ?? [])]
   }
-  if (def.kind === 'table') return tableReferences(def)
-  return dictionarySourceReferences(def)
+  if (def.kind === 'table') return tableReferences(def, sources)
+  return dictionarySourceReferences(def, sources)
 }
 
 // Column default expressions, such as `{ expression: "dictGet('db.dict', 'name', id)" }`.
-function tableReferences(def: TableDefinition): ObjectReference[] {
-  return def.columns.flatMap((column) => {
+function tableReferences(def: TableDefinition, sources?: LoadSources): ObjectReference[] {
+  const defaults = def.columns.flatMap((column) => {
     if (column.default === undefined) return []
     const parsed = parseColumnDefault(column.default)
-    return parsed.kind === 'expression' ? sqlReferences(parsed.sql, def.database) : []
+    return parsed.kind === 'expression' ? sqlReferences(parsed.sql, def.database, sources) : []
   })
+  if (sources && isIndirectLoadEngine(def.engine)) {
+    defaults.push(...indirectSources(significantTokens(def.engine), 0, sources))
+  }
+  return def.as ? [...defaults, ...selectReferences(def.as, def.database, sources)] : defaults
+}
+
+// Initial SELECTs and view bodies bind unqualified names in the connection
+// database at creation. Offline load planning doesn't know that database.
+function selectReferences(sql: string, database: string, sources?: LoadSources): ObjectReference[] {
+  if (!sources?.conservative) return sqlReferences(sql, database, sources)
+  return sqlReferences(sql, '', sources).flatMap((ref) =>
+    ref.database ? [ref] : sources.definitions.filter((source) => source.name === ref.name)
+  )
+}
+
+function identifier(token: SQLToken | undefined): string {
+  return token ? identifierName(token) ?? '' : ''
+}
+
+export function isIndirectLoadEngine(engine: string): boolean {
+  return /^(Distributed|Merge|Buffer)$/i.test(identifier(significantTokens(engine)[0]))
+}
+
+// Only inspect the source arguments. Unknown expressions widen the candidate set.
+function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): ObjectReference[] {
+  const kind = identifier(tokens[at]).toLowerCase()
+  const merge = kind === 'merge'
+  const offset = merge || kind === 'buffer' ? 0 : 1
+  const args: (string | undefined)[] = []
+  for (let i = at + 2; i < tokens.length && args.length < offset + 2; i++) {
+    const start = i
+    while (i < tokens.length && tokens[i]?.text !== ',' && tokens[i]?.text !== ')') {
+      if (tokens[i]?.text === '(') i = closingParenthesis(tokens, i)
+      i++
+    }
+    const qualified = i === start + 3 && offset && args.length === offset && qualifiedReference(tokens, start)
+    if (qualified) return [qualified]
+    const token = tokens[start]
+    args.push(token && i === start + 1 ? stringLiteralValue(token) ?? identifierName(token) : undefined)
+    if (tokens[i]?.text !== ',') break
+  }
+  const database = args[offset]
+  const name = args[offset + 1]
+  const candidates = sources.conservative ? sources.definitions : []
+  if (merge) {
+    const single = args.length === 1
+    const pattern = single ? database : name
+    const exact = pattern === undefined ? undefined : simpleMergePattern(pattern)
+    // Merge discovers tables at execution. A name match alone does not require
+    // a future reader of this load to exist before it.
+    const matches = exact ? (value: string) => exact.test(value) : mergeMatcher(pattern)
+    return candidates.filter((ref) => (single || !database || ref.database === database) && matches(ref.name))
+  }
+  if (offset && kind !== 'distributed') {
+    if (!database) return candidates
+    if (database.includes('.')) {
+      const target = parseObjectName(database, '')
+      return target ? [target] : candidates
+    }
+    if (args.length === 2) return candidates.filter((ref) => ref.name === database)
+  }
+  if (database && name) return [{ database, name }]
+  return candidates.filter((ref) => (!database || ref.database === database) && (!name || ref.name === name))
+}
+
+// Restrict JS matching to a literal with one digit run or a single group
+// of literal alternatives. Everything else uses conservative matching below.
+function simpleMergePattern(pattern: string): RegExp | undefined {
+  const digits = /^\^?\w*(?:(?:\[0-9\]|\\d)(?:\{\d{1,3}\}|[+*?])?)?\$?$/
+  const alternatives = /^\^?\w*\(\w+(?:\|\w+)+\)\$?$/
+  return digits.test(pattern) || alternatives.test(pattern) ? new RegExp(pattern) : undefined
+}
+
+// ClickHouse uses RE2. Only narrow by a required literal, never run arbitrary
+// patterns through JavaScript's backtracking regex engine.
+function mergeMatcher(pattern = ''): (name: string) => boolean {
+  if (pattern.includes('|')) return () => true
+  const anchored = pattern.startsWith('^')
+  const body = anchored ? pattern.slice(1) : pattern
+  let literal = /^[a-zA-Z0-9_]+/.exec(body)?.[0] ?? ''
+  const tail = body.slice(literal.length)
+  if (tail === '$') return anchored ? (name) => name === literal : (name) => name.endsWith(literal)
+  if (/^[*?{]/.test(tail)) literal = literal.slice(0, -1)
+  return anchored ? (name) => name.startsWith(literal) : (name) => name.includes(literal)
 }
 
 // SOURCE(CLICKHOUSE(... TABLE 't' DB 'd' ...)) or SOURCE(CLICKHOUSE(... QUERY '...' ...)).
-function dictionarySourceReferences(def: DictionaryDefinition): ObjectReference[] {
+function dictionarySourceReferences(def: DictionaryDefinition, sources?: LoadSources): ObjectReference[] {
   const tokens = significantTokens(def.source)
-  if (!/^clickhouse$/i.test(tokens[0]?.text ?? '') || tokens[1]?.text !== '(') return []
+  if (!/^clickhouse$/i.test(identifier(tokens[0])) || tokens[1]?.text !== '(') return []
   const params = new Map<string, string>()
   for (let i = 2; i + 1 < tokens.length; i += 1) {
     const key = tokens[i]
@@ -167,7 +304,7 @@ function dictionarySourceReferences(def: DictionaryDefinition): ObjectReference[
     if (text !== undefined) params.set(key.text.toUpperCase(), text)
   }
   const query = params.get('QUERY')
-  if (query !== undefined) return sqlReferences(query, def.database)
+  if (query !== undefined) return sqlReferences(query, def.database, sources)
   const table = params.get('TABLE')
   if (table === undefined) return []
   return [{ database: params.get('DB') ?? def.database, name: table }]
@@ -179,9 +316,9 @@ function dictionarySourceReferences(def: DictionaryDefinition): ObjectReference[
  * FROM/JOIN targets, resolved against `ownDatabase` unless a CTE in scope has
  * that name.
  */
-function sqlReferences(sql: string, ownDatabase: string): ObjectReference[] {
+function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources): ObjectReference[] {
   const tokens = significantTokens(sql)
-  const root: QueryScope = { query: true, cteNames: new Set(), withList: 'none' }
+  const root: QueryScope = { query: true, cteNames: new Set(), literalAliases: new Set(), withList: 'none', brackets: 0 }
   const scopes = [root]
   const references: ObjectReference[] = []
   for (let i = 0; i < tokens.length; i += 1) {
@@ -192,7 +329,10 @@ function sqlReferences(sql: string, ownDatabase: string): ObjectReference[] {
       // A CTE's column list is a parenthesis of its own; only the body declares.
       const declaresOnClose = scope.pendingCte?.bodyAt === i ? scope.pendingCte.name : undefined
       if (declaresOnClose !== undefined) scope.pendingCte = undefined
-      scopes.push({ query, cteNames: new Set(), withList: 'none', declaresOnClose })
+      scopes.push({
+        query, cteNames: new Set(), literalAliases: new Set(), withList: 'none', brackets: 0, declaresOnClose,
+        position: /^position$/i.test(identifier(tokens[i - 1])),
+      })
       continue
     }
     if (text === ')') {
@@ -203,10 +343,13 @@ function sqlReferences(sql: string, ownDatabase: string): ObjectReference[] {
       continue
     }
     trackWithList(tokens, i, scope)
+    if (sources && tokens[i + 1]?.text === '(' && INDIRECT_TABLE_FUNCTION.test(identifier(tokens[i]))) {
+      references.push(...indirectSources(tokens, i, sources))
+    }
     const found = [
       qualifiedReference(tokens, i),
       objectNameArgument(tokens, i, ownDatabase),
-      scope.query ? unqualifiedTableTarget(tokens, i, ownDatabase, scopes) : undefined,
+      unqualifiedTableTarget(tokens, i, ownDatabase, scopes),
     ]
     for (const reference of found) {
       if (reference) references.push(reference)
@@ -225,6 +368,9 @@ function trackWithList(tokens: SQLToken[], i: number, scope: QueryScope): void {
   if (!token) return
   const keyword = token.kind === 'identifier' ? token.text.toLowerCase() : ''
   const next = tokens[i + 1]?.text ?? ''
+  if (token.text === '[') scope.brackets += 1
+  if (token.text === ']') scope.brackets -= 1
+  if (keyword === 'with' || (token.text === ',' && !scope.brackets)) scope.entryAt = i + 1
   if (keyword === 'with') {
     if (WITH_MODIFIER.test(next)) scope.withList = 'none'
     else scope.withList = /^recursive$/i.test(next) ? 'recursive' : 'open'
@@ -236,12 +382,30 @@ function trackWithList(tokens: SQLToken[], i: number, scope: QueryScope): void {
   }
   const name = identifierName(token)
   if (name === undefined || scope.withList === 'none') return
+  if (keyword === 'as' && !scope.brackets && /^(,|select)$/i.test(tokens[i + 2]?.text ?? '') && isLiteral(tokens.slice(scope.entryAt, i))) {
+    scope.literalAliases.add(identifier(tokens[i + 1]))
+    return
+  }
   const previous = tokens[i - 1]?.text.toLowerCase()
   const startsEntry = previous === 'with' || previous === 'recursive' || previous === ','
   const bodyAt = startsEntry ? cteBodyStart(tokens, i + 1) : undefined
   if (bodyAt === undefined) return
   if (scope.withList === 'recursive') scope.cteNames.add(name)
   else scope.pendingCte = { name, bodyAt }
+}
+
+// ClickHouse 26.3 substitutes only literal aliases before it binds an `IN`
+// operand to a table. A computed alias loses to a table there, but not on 26.12.
+function isLiteral(tokens: SQLToken[]): boolean {
+  let shape = tokens
+    .map(({ kind, text }) => (kind === 'number' || kind === 'string' || /^null$/i.test(text) ? '1' : text))
+    .join(' ')
+    .replace(/(^|[([,] )- 1/g, '$11')
+  for (let previous = ''; previous !== shape;) {
+    previous = shape
+    shape = shape.replace(/\( 1(?: , 1)* \)|\[ 1(?: , 1)* \]/g, '1')
+  }
+  return shape === '1'
 }
 
 // The `(` that opens a CTE body, after the CTE name: an optional column list
@@ -286,7 +450,7 @@ function qualifiedReference(tokens: SQLToken[], i: number): ObjectReference | un
 // qualified `db.dict` is found as a pair.
 function objectNameArgument(tokens: SQLToken[], i: number, ownDatabase: string): ObjectReference | undefined {
   const token = tokens[i]
-  if (token?.kind !== 'identifier' || !OBJECT_NAME_FUNCTION.test(token.text)) return undefined
+  if (!OBJECT_NAME_FUNCTION.test(identifier(token))) return undefined
   const argument = tokens[i + 2]
   if (tokens[i + 1]?.text !== '(' || !argument) return undefined
   const value = stringLiteralValue(argument)
@@ -294,6 +458,22 @@ function objectNameArgument(tokens: SQLToken[], i: number, ownDatabase: string):
   const name = identifierName(argument)
   const after = tokens[i + 3]?.text
   return name !== undefined && (after === ',' || after === ')') ? { database: ownDatabase, name, unqualified: true } : undefined
+}
+
+// x IN ((t)) and in(x, t) can both read a table as a set.
+function membershipTarget(tokens: SQLToken[], at: number): number {
+  let target = at + 1
+  if (tokens[target]?.text === '(') {
+    for (let i = target + 1; i < tokens.length && tokens[i]?.text !== ')'; i++) {
+      if (tokens[i]?.text === '(') i = closingParenthesis(tokens, i)
+      else if (tokens[i]?.text === ',') {
+        target = i + 1
+        break
+      }
+    }
+  }
+  while (tokens[target]?.text === '(') target++
+  return target
 }
 
 // `FROM name` / `JOIN name` in query context. Skips `ARRAY JOIN expr`,
@@ -307,15 +487,29 @@ function unqualifiedTableTarget(
 ): ObjectReference | undefined {
   const token = tokens[i]
   const keyword = token?.kind === 'identifier' ? token.text.toLowerCase() : ''
-  if (keyword !== 'from' && keyword !== 'join') return undefined
   const previous = tokens[i - 1]?.text.toLowerCase()
+  const scope = scopes.at(-1)
+  const membership = !ownDatabase && (keyword === 'in' ||
+    (tokens[i + 1]?.text === '(' && /^(global)?(not)?(null)?in$/i.test(identifier(token))))
+  // position(needle IN haystack) is not a membership test.
+  const positionIn = scope?.position && keyword === 'in'
+  if (scope?.position && (keyword === 'in' || token?.text === ',')) scope.position = false
+  if (positionIn || (!scope?.query && !membership)) return undefined
+  if (scope && !ownDatabase) {
+    if (keyword === 'from' && previous !== 'distinct') scope.inFrom = true
+    if (/^(prewhere|where|group|having|window|qualify|order|limit|settings|union|except|intersect|select)$/.test(keyword)
+      || (keyword === 'join' && previous === 'array')) scope.inFrom = false
+  }
+  if (!membership && keyword !== 'from' && keyword !== 'join' && !(scope?.inFrom && token?.text === ',')) return undefined
   if (keyword === 'join' && previous === 'array') return undefined
   if (keyword === 'from' && previous === 'distinct') return undefined
-  const next = tokens[i + 1]
+  const index = membership ? membershipTarget(tokens, i) : i + 1
+  const next = tokens[index]
   const target = next ? identifierName(next) : undefined
-  const after = tokens[i + 2]?.text
+  const after = tokens[index + 1]?.text
   if (target === undefined || after === '.' || after === '(') return undefined
-  if (scopes.some((scope) => scope.cteNames.has(target))) return undefined
+  if (membership && /^(select|with)$/i.test(next?.text ?? '')) return undefined
+  if (scopes.some((scope) => scope.cteNames.has(target) || (membership && scope.literalAliases.has(target)))) return undefined
   return { database: ownDatabase, name: target, unqualified: true }
 }
 
@@ -329,14 +523,14 @@ function parseObjectName(value: string, ownDatabase: string): ObjectReference | 
   return second === undefined ? { database: ownDatabase, name: first, unqualified: true } : { database: first, name: second }
 }
 
-/** Whether the query names an object without specifying its database. */
+/**
+ * Whether a materialized view query names an object without its database.
+ * CREATE binds such a name to the session's database, MODIFY QUERY to the
+ * view's. The table functions can resolve names of their own the same way.
+ */
 export function hasUnqualifiedReference(sql: string): boolean {
   return sqlReferences(sql, '').some((ref) => ref.unqualified) ||
-    significantTokens(sql).some((token, i, tokens) => {
-      const operand = tokens[i + 1]
-      return token.kind === 'identifier' && token.text.toLowerCase() === 'in' &&
-        operand !== undefined && identifierName(operand) !== undefined && tokens[i + 2]?.text !== '.'
-    })
+    significantTokens(sql).some((token, i, tokens) => tokens[i + 1]?.text === '(' && INDIRECT_TABLE_FUNCTION.test(identifier(token)))
 }
 
 function significantTokens(sql: string): SQLToken[] {

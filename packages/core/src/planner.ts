@@ -1,4 +1,6 @@
 import { type CanonicalizeOptions, canonicalizeDefinitions, definitionKey } from './canonical.js'
+import { VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
+import { viewSecurityChanged } from './view-security.js'
 import { compareCodePoints } from './order.js'
 import { diffByName, diffClauses, diffSettings } from './diff-primitives.js'
 import type {
@@ -17,6 +19,7 @@ import type {
   ValidationIssue,
 } from './model.js'
 import {
+  columnTypeFingerprint,
   renderAlterAddColumn,
   renderAlterAddConstraint,
   renderAlterAddIndex,
@@ -31,6 +34,8 @@ import {
   renderAlterModifyQuery,
   renderAlterModifyRefresh,
   renderAlterModifySetting,
+  renderAlterModifySampleBy,
+  renderKeyClauseColumns,
   renderAlterModifyTTL,
   renderAlterRemoveCodec,
   renderAlterRemoveColumnComment,
@@ -42,20 +47,26 @@ import {
 } from './sql.js'
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { isColumnStatement, orderColumnStatements } from './column-order.js'
-import type { ColumnRename } from './column-reads.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
-import { constraintKind } from './constraint.js'
+import { constraintExpression, constraintKind } from './constraint.js'
+import { isIndexProjection } from './projection.js'
+import { plannedSamplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
-import { assertValidDefinitions } from './validate.js'
-import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
-import { ChxValidationError } from './model.js'
-import { isDistributedEngine } from './engine.js'
+import { assertSnapshotSettingKeys, assertValidDefinitions, dictionarySourceIsHidden, validateQuotedWhitespaceChanges } from './validate.js'
+import { quoteIdentifier, renderQualifiedName } from './identifier.js'
+import { ChxValidationError, database } from './model.js'
+import { dottedNames } from './column-reads.js'
+import { keyClauseFingerprint, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
+import { findTopLevelSQLPattern, stripAllWrappingParens } from './sql-scan.js'
+import { identifierName, tokenizeSQL } from './sql-lexer.js'
+import { engineName, isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
 import {
   buildDependencyGraph,
   hasUnqualifiedReference,
+  isIndirectLoadEngine,
   invertDependencyGraph,
   orderByDependencies,
   type DependencyGraph,
@@ -65,9 +76,11 @@ function createMap(definitions: SchemaDefinition[]): Map<string, SchemaDefinitio
   return new Map(definitions.map((def) => [definitionKey(def), def]))
 }
 
+type DatabaseObject = Exclude<SchemaDefinition, { kind: 'database' }>
+
 function pushDropOperation(
   operations: MigrationOperation[],
-  def: SchemaDefinition,
+  def: DatabaseObject,
   risk: RiskLevel = 'danger'
 ): void {
   if (def.kind === 'table') {
@@ -107,7 +120,7 @@ function pushDropOperation(
 
 function pushCreateOperation(
   operations: MigrationOperation[],
-  def: SchemaDefinition,
+  def: DatabaseObject,
   risk: RiskLevel = 'safe'
 ): void {
   if (def.kind === 'table') {
@@ -116,6 +129,9 @@ function pushCreateOperation(
       key: definitionKey(def),
       risk,
       sql: toCreateSQL(def),
+      ...(def.as ? {
+        warning: `${def.database}.${def.name} loads rows once with CREATE TABLE AS SELECT.`,
+      } : {}),
     })
     return
   }
@@ -123,7 +139,8 @@ function pushCreateOperation(
     operations.push( {
       type: 'create_view',
       key: definitionKey(def),
-      risk,
+      risk: def.createMode === 'orReplace' ? 'caution' : risk,
+      ...(def.createMode === 'orReplace' ? { warning: VIEW_REPLACEMENT_WARNING } : {}),
       sql: toCreateSQL(def),
     })
     return
@@ -145,20 +162,43 @@ function pushCreateOperation(
   })
 }
 
-function pushCreateDatabaseOperation(
-  operations: MigrationOperation[],
-  database: string,
-  risk: RiskLevel = 'safe'
-): void {
-  operations.push( {
-    type: 'create_database',
-    key: `database:${database}`,
-    risk,
-    sql: `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(database)};`,
-  })
+// ClickHouse accepts a new sorting column only in the ALTER that adds it.
+// Engines that merge rows by sorting key would also change their grouping.
+function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): ColumnDefinition | undefined {
+  if (!['MergeTree', 'ReplicatedMergeTree', 'SharedMergeTree'].includes(engineName(newDef.engine))) return
+  if (!oldDef.orderBy.length || newDef.orderBy.length < 2) return
+
+  const oldColumns = new Map(oldDef.columns.map(column => [column.name, column]))
+  const next = new Map(newDef.columns.map(column => [column.name, column]))
+  const suffix = keyFingerprint(newDef, newDef.orderBy.slice(-1))
+  const added = newDef.columns.find(column =>
+    !oldColumns.has(column.name) && keyClauseFingerprint(quoteIdentifier(column.name)) === suffix
+  )
+  if (!added || added.defaultKind || added.default !== undefined) return
+  if (added.nullable || tokenizeSQL(added.type).some(token => ['Nullable', 'Nested'].includes(identifierName(token) ?? ''))) return
+
+  const names = new Set([...oldColumns.keys(), ...next.keys()])
+  const prefix = renderKeyClauseColumns(oldDef.orderBy, new Set(oldColumns.keys()))
+  // Older snapshots split array literals across several entries.
+  const prefixLength = splitTopLevelComma(prefix).length
+  if (newDef.orderBy.length <= prefixLength) return
+  // MODIFY ORDER BY cannot parse directions. A single tuple becomes a
+  // nested key when another item follows it.
+  if (findTopLevelSQLPattern(prefix, /^(?:asc|desc)(?:ending)?\s*(?:,|$)/i)) return
+  if (prefixLength === 1) {
+    const part = stripAllWrappingParens(prefix)
+    if (splitTopLevelComma(part).length > 1 || /^tuple\s*\(/i.test(part)) return
+  }
+  for (const name of dottedNames(prefix, names)) {
+    const before = oldColumns.get(name)
+    const after = next.get(name)
+    if (!before || !after || columnTypeFingerprint(before) !== columnTypeFingerprint(after)) return
+  }
+  return added
 }
 
-function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition): boolean {
+function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition, addition?: ColumnDefinition): boolean {
+  if (!samePartitionBy(oldDef.partitionBy, newDef.partitionBy)) return true
   return diffClauses([
     { oldValue: oldDef.engine, newValue: newDef.engine },
     {
@@ -167,12 +207,11 @@ function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition)
     },
     {
       oldValue: keyFingerprint(oldDef, oldDef.orderBy),
-      newValue: keyFingerprint(newDef, newDef.orderBy),
+      newValue: keyFingerprint(newDef, addition ? newDef.orderBy.slice(0, -1) : newDef.orderBy),
     },
-    { oldValue: oldDef.partitionBy ?? '', newValue: newDef.partitionBy ?? '' },
     {
-      oldValue: keyFingerprint(oldDef, oldDef.uniqueKey),
-      newValue: keyFingerprint(newDef, newDef.uniqueKey),
+      oldValue: keyFingerprint(oldDef, oldDef.uniqueKey, 'stored'),
+      newValue: keyFingerprint(newDef, newDef.uniqueKey, 'stored'),
     },
     // ClickHouse refuses to change or reset these on an existing table (#466).
     {
@@ -224,7 +263,7 @@ function isCommentOnlyChange(oldCol: ColumnDefinition, newCol: ColumnDefinition)
  * ALTER of the object in place: recreating a materialized view would lose the
  * rows its source receives in between.
  */
-function diffComment(oldDef: SchemaDefinition, newDef: SchemaDefinition): MigrationOperation[] {
+function diffComment(oldDef: DatabaseObject, newDef: DatabaseObject): MigrationOperation[] {
   if (oldDef.comment === newDef.comment) return []
   return [
     {
@@ -311,7 +350,7 @@ function diffMaterializedView(
   recreate: boolean
 ): MigrationOperation[] {
   const hasNewRefresh = newDef.refresh !== undefined
-  const queryChanged = newDef.as !== oldDef.as
+  const queryChanged = !sameStoredSQL(oldDef.as, newDef.as)
 
   if (recreate) {
     return [
@@ -354,30 +393,15 @@ function diffMaterializedView(
   return [...queryOps, ...refreshOps, ...diffComment(oldDef, newDef)]
 }
 
-/** Every key reachable from `start` along `graph`'s edges, `start` excluded. */
-function reachable(graph: DependencyGraph, start: string): Set<string> {
-  const seen = new Set<string>()
-  const pending = [start]
-  for (let key = pending.pop(); key !== undefined; key = pending.pop()) {
-    for (const next of graph.get(key) ?? []) {
-      if (seen.has(next)) continue
-      seen.add(next)
-      pending.push(next)
-    }
-  }
-  seen.delete(start)
-  return seen
-}
-
 /** Plans materialized views after the operations on their dependencies are known. */
 function diffMaterializedViews(
   changedViews: ReadonlyArray<[MaterializedViewDefinition, MaterializedViewDefinition]>,
   operations: readonly MigrationOperation[],
   createGraph: DependencyGraph,
   dropGraph: DependencyGraph,
-  changedTables: ReadonlySet<string>
+  changedObjects: ReadonlySet<string>
 ): MigrationOperation[] {
-  const queryChanges = new Set(changedViews.filter(([oldDef, newDef]) => oldDef.as !== newDef.as).map(([, def]) => definitionKey(def)))
+  const queryChanges = new Set(changedViews.filter(([oldDef, newDef]) => !sameStoredSQL(oldDef.as, newDef.as)).map(([, def]) => definitionKey(def)))
   const unavailable = new Set([...queryChanges, ...operations.filter((op) => op.type.startsWith('create_')).map((op) => op.key)])
   const dropped = new Set(operations.filter((op) => op.type.startsWith('drop_')).map((op) => op.key))
   for (const [oldDef, newDef] of changedViews) {
@@ -385,6 +409,7 @@ function diffMaterializedViews(
     if (
       newDef.to.database !== oldDef.to.database ||
       newDef.to.name !== oldDef.to.name ||
+      viewSecurityChanged(oldDef, newDef) ||
       (oldDef.refresh === undefined) !== (newDef.refresh === undefined) ||
       (oldDef.refresh?.append === true) !== (newDef.refresh?.append === true) ||
       (newDef.refresh !== undefined && queryChanges.has(key))
@@ -395,8 +420,8 @@ function diffMaterializedViews(
       unavailable.add(key)
     }
   }
-  // The objects whose old definitions read a changed table, through unchanged views too.
-  const changedTableReaders = new Set([...changedTables].flatMap((table) => [...reachable(dropGraph, table)]))
+  // The objects whose old definitions read a changed object, through unchanged views too.
+  const changedObjectReaders = new Set([...changedObjects].flatMap((object) => [...reachable(dropGraph, object)]))
   for (const [oldDef, newDef] of changedViews) {
     const key = definitionKey(newDef)
     if (!queryChanges.has(key) || dropped.has(key)) continue
@@ -404,8 +429,8 @@ function diffMaterializedViews(
     const reads = reachable(createGraph, key)
     if (
       [...reads].some((dependency) => unavailable.has(dependency)) ||
-      [...changedTables].some((table) => reads.has(table)) ||
-      changedTableReaders.has(key) ||
+      [...changedObjects].some((object) => reads.has(object)) ||
+      changedObjectReaders.has(key) ||
       hasUnqualifiedReference(oldDef.as) ||
       hasUnqualifiedReference(newDef.as)
     ) dropped.add(key)
@@ -425,20 +450,10 @@ function diffMaterializedViews(
   )
 }
 
-// `chkit pull` writes ClickHouse's own introspection placeholder
-// (`password '[HIDDEN]'`) into `source` when it can't recover a dictionary's
-// real credential. That placeholder must never drive a diff — rendering it
-// would deploy the literal string "[HIDDEN]" as the password. A real
-// password value, by contrast, is fully known to chkit (it's a plain string
-// in the schema file) and a change to it is a genuine diff like any other.
-function dictionarySourceIsHidden(source: string): boolean {
-  return source.includes('[HIDDEN]')
-}
-
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
   // The comment is compared on its own (diffComment), so changing only it
   // plans COMMENT, not a CREATE OR REPLACE.
-  const { comment: _comment, source, ...rest } = def
+  const { comment: _comment, createMode: _createMode, renamedFrom: _renamedFrom, source, ...rest } = def
   const shape = { ...rest, lifetime: dictionaryLifetimeFingerprint(def.lifetime) }
   return omitSource ? shape : { ...shape, source }
 }
@@ -458,26 +473,27 @@ function dictionaryLifetimeFingerprint(lifetime: string): string {
   return range[1] !== undefined ? `MIN ${range[1]} MAX ${range[2]}` : `MIN ${range[4]} MAX ${range[3]}`
 }
 
-/**
- * JSON with object keys sorted, for comparing definitions: key order follows
- * how the schema spelled an object, and pull writes its own order (#466).
- */
 // chkit renders `INDEX name (expr)`. Stock ClickHouse stores `s` for `(s)`,
 // ObsessionDB keeps `(s)`, so the parentheses around the whole expression are
 // not compared (#512). Inside the rendered parentheses `(a, b)` and `a, b` are
 // the same tuple, and `((s))`, `(s)` and `s` the same expression.
-function indexComparisonShape(index: SkipIndexDefinition): SkipIndexDefinition {
-  return { ...index, expression: sqlExpressionFingerprint(index.expression) }
+function sameIndex(left: SkipIndexDefinition, right: SkipIndexDefinition): boolean {
+  if (left.type === 'text' && right.type === 'text') return textIndexFingerprint(left) === textIndexFingerprint(right)
+  const { expression: before, ...oldShape } = left
+  const { expression: after, ...newShape } = right
+  return shapeKey(oldShape) === shapeKey(newShape)
+    && (sqlExpressionFingerprint(before) === sqlExpressionFingerprint(after)
+      || sameStoredSQL(stripAllWrappingParens(before), stripAllWrappingParens(after)))
 }
 
 function diffDictionary(
   oldDef: DictionaryDefinition,
   newDef: DictionaryDefinition
 ): MigrationOperation[] {
-  const omitSource = dictionarySourceIsHidden(newDef.source)
-  const unchanged =
-    shapeKey(dictionaryComparisonShape(oldDef, omitSource)) === shapeKey(dictionaryComparisonShape(newDef, omitSource))
-  if (unchanged) return diffComment(oldDef, newDef)
+  const omitSource = dictionarySourceIsHidden(newDef.source) || sameStoredSQL(oldDef.source, newDef.source, 'literal')
+  const { layout: oldLayout, ...before } = dictionaryComparisonShape(oldDef, omitSource)
+  const { layout: newLayout, ...after } = dictionaryComparisonShape(newDef, omitSource)
+  if (sameStoredSQL(oldLayout, newLayout, 'literal') && shapeKey(before) === shapeKey(after)) return diffComment(oldDef, newDef)
 
   return [
     {
@@ -505,7 +521,8 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     }
     return { operations: [], renameSuggestions: [] }
   }
-  if (requiresTableRecreate(oldDef, newDef)) {
+  const addition = sortingKeyAddition(oldDef, newDef)
+  if (requiresTableRecreate(oldDef, newDef, addition)) {
     return {
       operations: [
         {
@@ -518,7 +535,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
           type: 'create_table',
           key: definitionKey(newDef),
           risk: 'safe',
-          sql: toCreateSQL(newDef),
+          sql: toCreateSQL({ ...newDef, as: undefined }),
         },
       ],
       renameSuggestions: [],
@@ -532,7 +549,6 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     (column) => column.name,
     (left, right) => shapeKey(normalizeColumn(left)) === shapeKey(normalizeColumn(right))
   )
-  const addedColumns = columnDiff.added
   const droppedColumns = columnDiff.removed
   // Report every blocked column of the table at once, not one per generate run.
   const kindChangeIssues = columnDiff.changed.flatMap(({ name, oldItem, newItem }): ValidationIssue[] => {
@@ -549,8 +565,8 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     ops.push( {
       type: 'alter_table_add_column',
       key: `table:${newDef.database}.${newDef.name}:column:${column.name}`,
-      risk: 'safe',
-      sql: renderAlterAddColumn(newDef, column),
+      risk: column === addition ? 'caution' : 'safe',
+      sql: renderAlterAddColumn(newDef, column, column === addition),
     })
   }
   for (const { name, oldItem, newItem } of columnDiff.changed) {
@@ -601,9 +617,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.indexes ?? [],
     newDef.indexes ?? [],
     (index) => index.name,
-    (left, right) => left.type === 'text' && right.type === 'text'
-      ? textIndexFingerprint(left) === textIndexFingerprint(right)
-      : shapeKey(indexComparisonShape(left)) === shapeKey(indexComparisonShape(right))
+    sameIndex
   )
   for (const index of indexDiff.added) {
     ops.push( {
@@ -640,7 +654,8 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.constraints ?? [],
     newDef.constraints ?? [],
     (constraint) => constraint.name,
-    (left, right) => shapeKey(left) === shapeKey(right)
+    (left, right) => constraintKind(left) === constraintKind(right)
+      && sameStoredSQL(constraintExpression(left), constraintExpression(right))
   )
   const addConstraint = (constraint: TableConstraintDefinition): MigrationOperation => ({
     type: 'alter_table_add_constraint',
@@ -663,7 +678,9 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.projections ?? [],
     newDef.projections ?? [],
     (projection) => projection.name,
-    (left, right) => shapeKey(left) === shapeKey(right)
+    (left, right) => isIndexProjection(left)
+      ? isIndexProjection(right) && left.type === right.type && sameStoredSQL(left.index, right.index)
+      : !isIndexProjection(right) && sameStoredSQL(left.query, right.query)
   )
   for (const projection of projectionDiff.added) {
     ops.push( {
@@ -715,6 +732,17 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     })
   }
 
+  const samplingKey = (def: TableDefinition) => def.sampleBy &&
+    plannedSamplingFingerprint(renderKeyClauseColumns([def.sampleBy], new Set(def.columns.map(column => column.name))))
+  if (samplingKey(oldDef) !== samplingKey(newDef)) {
+    ops.push({
+      type: 'alter_table_modify_sample_by',
+      key: `table:${newDef.database}.${newDef.name}:sample_by`,
+      risk: 'caution',
+      sql: renderAlterModifySampleBy(newDef),
+    })
+  }
+
   if ((oldDef.ttl ?? '') !== (newDef.ttl ?? '')) {
     ops.push( {
       type: 'alter_table_modify_ttl',
@@ -727,7 +755,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
 
   return {
     operations: ops,
-    renameSuggestions: inferColumnRenameSuggestions(newDef, addedColumns, droppedColumns),
+    renameSuggestions: inferColumnRenameSuggestions(newDef, columnDiff.added.filter(column => column !== addition), droppedColumns),
   }
 }
 
@@ -739,10 +767,10 @@ function constraintWarning(def: TableDefinition, constraint: TableConstraintDefi
 }
 
 type PlanDiffOptions = CanonicalizeOptions & {
-  /** Confirmed column renames the generate pipeline will apply to this diff. */
-  columnRenames?: readonly ColumnRename[]
-  /** Original qualified table names mapped to their remapped definition keys. */
-  previousTableAliases?: ReadonlyMap<string, string>
+  cluster?: string
+  deferInitialLoadValidation?: boolean
+  /** Names from before each table or dictionary rename, mapped to the renamed definition's key. */
+  renamed?: ReadonlyMap<string, string>
 }
 
 export function planDiff(
@@ -750,24 +778,33 @@ export function planDiff(
   newDefinitions: SchemaDefinition[],
   options: PlanDiffOptions = {}
 ): MigrationPlan {
+  for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
   const newCanonical = canonicalizeDefinitions(newDefinitions, options)
   assertValidDefinitions(newCanonical)
+  if (options.cluster) {
+    const replicated = newCanonical.find((def) => def.kind === 'database' && engineName(def.engine ?? '') === 'Replicated')
+    if (replicated) {
+      throw new ChxValidationError([{
+        code: 'invalid_database_engine', kind: 'database', database: replicated.name, name: replicated.name,
+        message: `Database ${replicated.name} uses Replicated, which rejects ON CLUSTER for its objects. Remove clickhouse.cluster or use a different database engine.`,
+      }])
+    }
+  }
   const oldMap = createMap(oldCanonical)
   const newMap = createMap(newCanonical)
   const createGraph = buildDependencyGraph(newCanonical)
-  const dropGraph = invertDependencyGraph(buildDependencyGraph(oldCanonical, options.previousTableAliases))
-  const changedTables = new Set([
-    ...(options.previousTableAliases?.values() ?? []),
-    ...(options.columnRenames ?? []).map((rename) => `table:${rename.database}.${rename.table}`),
-  ])
+  const dropGraph = invertDependencyGraph(buildDependencyGraph(oldCanonical, 'order', [], options.renamed))
+  // Tables with column statements, and renamed objects.
+  const changedObjects = new Set(options.renamed?.values())
   const operations: MigrationOperation[] = []
   const renameSuggestions: ColumnRenameSuggestion[] = []
+  const previousDatabases = new Set(oldCanonical.map((def) => def.database))
   const databasesToCreate = new Set<string>()
   const changedViews: Array<[MaterializedViewDefinition, MaterializedViewDefinition]> = []
 
   for (const oldDef of oldCanonical) {
-    if (newMap.has(definitionKey(oldDef))) continue
+    if (oldDef.kind === 'database' || newMap.has(definitionKey(oldDef))) continue
     pushDropOperation(operations, oldDef, 'danger')
   }
 
@@ -779,7 +816,7 @@ export function planDiff(
     if (newDef.kind === 'table' && oldDef.kind === 'table') {
       const diffResult = diffTables(oldDef, newDef)
       if (diffResult.operations.some((op) => isColumnStatement(op) && op.type !== 'alter_table_modify_ttl')) {
-        changedTables.add(key)
+        changedObjects.add(key)
       }
       operations.push(...diffResult.operations)
       renameSuggestions.push(...diffResult.renameSuggestions)
@@ -787,8 +824,8 @@ export function planDiff(
     }
 
     if (newDef.kind === oldDef.kind && newDef.kind === 'view' && oldDef.kind === 'view') {
-      if (newDef.as !== oldDef.as) {
-        pushDropOperation(operations, oldDef, 'caution')
+      if (!sameStoredSQL(oldDef.as, newDef.as) || viewSecurityChanged(oldDef, newDef)) {
+        if (newDef.createMode !== 'orReplace') pushDropOperation(operations, oldDef, 'caution')
         pushCreateOperation(operations, newDef, 'caution')
       } else {
         operations.push(...diffComment(oldDef, newDef))
@@ -810,7 +847,7 @@ export function planDiff(
       continue
     }
 
-    if (newDef.kind !== oldDef.kind) {
+    if (oldDef.kind !== 'database' && newDef.kind !== oldDef.kind) {
       pushDropOperation(operations, oldDef, 'danger')
     }
   }
@@ -819,26 +856,38 @@ export function planDiff(
     const key = definitionKey(newDef)
     const oldDef = oldMap.get(key)
     if (oldDef && oldDef.kind === newDef.kind) continue
-
-    databasesToCreate.add(newDef.database)
+    if (newDef.kind === 'database') {
+      if (!previousDatabases.has(newDef.name)) databasesToCreate.add(newDef.name)
+      continue
+    }
+    if (!newMap.has(`database:${newDef.database}`)) databasesToCreate.add(newDef.database)
     pushCreateOperation(operations, newDef, 'safe')
   }
 
   if (changedViews.length) {
-    operations.push(...diffMaterializedViews(changedViews, operations, createGraph, dropGraph, changedTables))
+    operations.push(...diffMaterializedViews(changedViews, operations, createGraph, dropGraph, changedObjects))
   }
 
-  for (const database of [...databasesToCreate].sort((a, b) => compareCodePoints(a, b))) {
-    pushCreateDatabaseOperation(operations, database, 'safe')
+  for (const name of databasesToCreate) {
+    const key = `database:${name}`
+    operations.push({ type: 'create_database', key, risk: 'safe', sql: toCreateSQL(newMap.get(key) ?? database({ name })) })
   }
 
-  const ordered = orderOperations(operations.sort(compareOperations), {
+  const compareKeys = operationKeyComparator(newCanonical)
+  operations.sort((a, b) => operationRank(a) - operationRank(b) || compareKeys(a, b))
+  const ordered = orderOperations(operations, {
     drop: invertDependencyGraph(buildDependencyGraph(oldCanonical)),
-    create: createGraph,
+    create: createOrderGraph(newCanonical, operations),
     previous: oldCanonical,
     next: newCanonical,
   })
 
+  // The CLI validates the selected tables after applying --table and renames.
+  if (!options.deferInitialLoadValidation) {
+    const whitespaceIssues = validateQuotedWhitespaceChanges(oldCanonical, newCanonical)
+    if (whitespaceIssues.length) throw new ChxValidationError(whitespaceIssues)
+    assertInitialLoadsSafe(ordered, oldCanonical, newCanonical, options.cluster)
+  }
   const riskSummary: Record<RiskLevel, number> = { safe: 0, caution: 0, danger: 0 }
   for (const operation of ordered) {
     riskSummary[operation.risk] = (riskSummary[operation.risk] ?? 0) + 1
@@ -854,6 +903,108 @@ export function planDiff(
       if (fromOrder !== 0) return fromOrder
       return compareCodePoints(a.to, b.to)
     }),
+  }
+}
+
+function reachable(graph: DependencyGraph, start: string, through?: ReadonlySet<string>): Set<string> {
+  const found = new Set(graph.get(start))
+  for (const key of found) {
+    if (through && !through.has(key)) continue
+    for (const next of graph.get(key) ?? []) found.add(next)
+  }
+  return found
+}
+
+function possibleLoadSources(next: SchemaDefinition[], previous: SchemaDefinition[] = []) {
+  const graph = buildDependencyGraph(next, 'validate', previous)
+  const definitions = [...previous, ...next]
+  const indirect = new Set(definitions.filter((def) => def.kind !== 'table' || isIndirectLoadEngine(def.engine)).map(definitionKey))
+  return { graph, reads: (load: string) => reachable(graph, load, indirect) }
+}
+
+// Prefer possible sources before new loads, but never reverse a definite dependency.
+function createOrderGraph(next: SchemaDefinition[], operations: MigrationOperation[]): DependencyGraph {
+  const order = buildDependencyGraph(next)
+  const loads = new Set(next.filter((def) => def.kind === 'table' && def.as).map(definitionKey))
+  if (!loads.size) return order
+  // Recreated views need the same inputs as new ones. Recreated tables never reload.
+  for (const op of operations) if (op.type === 'drop_table') loads.delete(op.key)
+  const paths = operations.filter((op) =>
+    op.type === 'create_view' || op.type === 'create_materialized_view' || (op.type === 'create_table' && loads.has(op.key))
+  )
+  if (!paths.length) return order
+  const { graph, reads } = possibleLoadSources(next)
+  // A possible reader cannot safely move ahead of the load. Validation checks
+  // the final order after scoping and rejects unresolved cycles.
+  const readers = invertDependencyGraph(graph)
+  const result = new Map(order)
+  for (const { key } of paths) {
+    const downstream = reachable(readers, key)
+    const prerequisites = new Set(order.get(key))
+    for (const source of reads(key)) {
+      if (source !== key && !downstream.has(source)) prerequisites.add(source)
+    }
+    result.set(key, prerequisites)
+  }
+  return result
+}
+
+// The CLI checks the final operations after rename selection and --table filtering.
+export function assertInitialLoadsSafe(
+  operations: MigrationOperation[],
+  previous: SchemaDefinition[],
+  next: SchemaDefinition[],
+  cluster?: string,
+): void {
+  const created = new Set(operations.filter((op) => op.type === 'create_table').map((op) => op.key))
+  const old = createMap(previous)
+  const loads = next.filter((def): def is TableDefinition => def.kind === 'table' && def.as !== undefined && created.has(definitionKey(def)) && !old.has(definitionKey(def)))
+  if (!loads.length) return
+
+  const recreatedViews = new Set(operations.filter((op) => op.type === 'create_view').map((op) => op.key))
+  const changed = new Set<string>()
+  const shapeChanges = new Set([...created, ...recreatedViews])
+  const createOrder = new Map<string, number>()
+  for (const [index, op] of operations.entries()) {
+    if (op.type.startsWith('create_')) createOrder.set(op.key, index)
+    if (op.type === 'drop_view' && recreatedViews.has(op.key)) continue
+    if (op.type.startsWith('drop_')) changed.add(op.key)
+    if (op.type === 'alter_table_modify_ttl') changed.add(op.key.replace(/:ttl$/, ''))
+    if (op.type === 'create_dictionary' || op.type === 'create_materialized_view') shapeChanges.add(op.key)
+    if (op.type === 'alter_table_drop_column' || (op.type === 'alter_table_modify_column' && op.risk !== 'safe')) {
+      changed.add(op.key.replace(/:column:.*/s, ''))
+    }
+    if (op.type === 'alter_materialized_view_modify_query') shapeChanges.add(op.key.replace(/:query$/, ''))
+    if (op.type === 'alter_table_add_column' || op.type === 'alter_table_rename_column') {
+      shapeChanges.add(op.key.replace(/:column(?:_rename)?:.*/s, ''))
+    }
+  }
+  const { graph, reads } = possibleLoadSources(next, previous)
+  const possibleReaders = invertDependencyGraph(graph)
+  const order = buildDependencyGraph(next)
+  const readers = invertDependencyGraph(order)
+  for (const def of loads) {
+    const load = definitionKey(def)
+    const downstream = reachable(readers, load)
+    const required = reachable(order, load)
+    const potentialReaders = reachable(possibleReaders, load)
+    const loadAt = createOrder.get(load) ?? Infinity
+    const source = [...reads(load)].find((key) => {
+      if (key === load) return false
+      if (changed.has(key)) return true
+      if (downstream.has(key) && !required.has(key)) return false
+      const createdAt = createOrder.get(key)
+      return (def.inferredColumns && shapeChanges.has(key))
+        || (createdAt !== undefined && (createdAt > loadAt || (potentialReaders.has(key) && !required.has(key))))
+    })
+    if (!cluster && !source) continue
+    const target = renderQualifiedName(def.database, def.name)
+    throw new ChxValidationError([{
+      code: 'invalid_table_select', kind: 'table', database: def.database, name: def.name,
+      message: source
+        ? `${target} reads ${source}, which this migration changes or may create too late. Generate the load and source change in separate migrations. Apply source changes before inferring new columns.`
+        : `${target} cannot load with CREATE TABLE AS SELECT ON CLUSTER because each replica would insert rows. Create the table and load the data separately.`,
+    }])
   }
 }
 
@@ -878,11 +1029,25 @@ function operationRank(op: MigrationOperation): number {
 
 // The sort is stable, so operations that share a key keep the order diffTables
 // pushed them in: a column's REMOVE DEFAULT before its MODIFY COLUMN.
-function compareOperations(a: MigrationOperation, b: MigrationOperation): number {
-  return operationRank(a) - operationRank(b) || alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
+export function operationKeyComparator(definitions: SchemaDefinition[]) {
+  // Overlay requires its source databases to exist, including ones created implicitly.
+  const overlays = new Set(definitions
+    .filter((def) => def.kind === 'database' && engineName(def.engine ?? '') === 'Overlay')
+    .map(definitionKey))
+  return (a: MigrationOperation, b: MigrationOperation) => {
+    if (a.type === 'create_database' && b.type === 'create_database') {
+      return Number(overlays.has(a.key)) - Number(overlays.has(b.key)) || compareCodePoints(a.key, b.key)
+    }
+    return alterRank(a) - alterRank(b) || compareCodePoints(a.key, b.key)
+  }
 }
 
-function alterRank(op: MigrationOperation): number {
+export function alterRank(op: MigrationOperation): number {
+  if (op.key.endsWith(':setting:compatibility_allow_sampling_expression_not_in_primary_key') ||
+      op.key.endsWith(':setting:check_sample_column_is_correct')) {
+    if (op.type === 'alter_table_modify_setting') return 0
+    if (op.type === 'alter_table_reset_setting') return 2
+  }
   return DEPENDENT_DROPS.has(op.type) ? 0 : 1
 }
 

@@ -25,6 +25,7 @@ type Responder = (url: URL, init: RequestInit) => Response | Promise<Response>
 test('Circleback publishes five raw resources with scoped native IDs and string tag names', async () => {
   const calls: URL[] = [], env = circlebackEnv((url, init) => { calls.push(url); return fixtureResponse(url, init) }), pipeline = fixturePipeline()
   expect(circlebackPipeline.streams).toHaveLength(5)
+  for (const stream of pipeline.streams) expect(stream.incremental.id).toBe('chkit.full_sync')
   expect(pipeline.streams.map((stream) => stream.id).sort()).toEqual(resources.map((resource) => `circleback.${resource}`).sort())
   const journal = createMemoryJournal(), destination = createMemoryDestination()
   const result = await runIngestion(request(pipeline), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })
@@ -176,6 +177,25 @@ test('forbidden and not-found observations preserve prior transcript content whi
   expect(new Set(rows.map((row) => row.id)).size).toBe(2)
 })
 
+test.each([[401, 'permanent'], [410, 'permanent'], [500, 'transient']] as const)('Circleback transcript preserves HTTP %i diagnostics', async (status, errorClass) => {
+  const pipeline = fixturePipeline({ ...fixtureConfig, apiKey: 'sensitive-token' })
+  const env = circlebackEnv((url) => url.pathname.endsWith('/transcript')
+    ? new Response('sensitive-body', { status, headers: { 'RateLimit-Reset': '1' } })
+    : Response.json([{ id: 'sensitive-meeting' }]))
+  const journal = createMemoryJournal()
+  const result = await runIngestion(request(pipeline, 'meeting_transcripts'), {
+    ...env, journal, destination: createMemoryDestination(), retry: { retries: 0 },
+  })
+  const failure = result.streams[0]
+  expect(failure).toMatchObject({ outcome: 'failed', rows: 0, chunks: 0, checkpointVersion: 0 })
+  expect(failure?.error).toContain(`HTTP ${status}`)
+  expect(journal.events.find((event) => event.eventKind === 'work_finished')).toMatchObject({
+    workState: 'failed', errorClass, detail: { status, error: failure?.error },
+  })
+  expect(await journal.readCheckpoint('circleback.meeting_transcripts')).toMatchObject({ version: 0, lastSuccessSeq: 0 })
+  expect(JSON.stringify({ result, events: journal.events })).not.toContain('sensitive-')
+})
+
 test('a transcript source failure leaves its full sync incomplete while all other resource streams succeed', async () => {
   let fail = true
   const transcriptCalls: string[] = []
@@ -304,7 +324,9 @@ test('same-person detail retains raw external references and cannot publish a di
     })
     const pipeline = fixturePipeline()
     const journal = createMemoryJournal(), destination = createMemoryDestination()
-    expect((await runIngestion(request(pipeline, 'people'), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })).ok).toBe(false)
+    const result = await runIngestion(request(pipeline, 'people'), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })
+    expect(result.ok).toBe(false)
+    if (mode === 'missing-links') expect(result.streams[0]?.error).toContain('Invalid Circleback detail response.')
     expect(calls).toEqual(['/api/people', '/api/person/1'])
     expect(destination.tables.size).toBe(0)
     expect((await journal.readCheckpoint('circleback.people')).lastSuccessSeq).toBe(0)
@@ -312,7 +334,7 @@ test('same-person detail retains raw external references and cannot publish a di
 })
 
 test('factory configuration, tokens and selected resource progress stay independent between installations', async () => {
-  const config: CirclebackReaderConfig = { ...fixtureConfig, sourceId: 'circleback.team', ownership: 'Shared', apiKey: 'team-key' }
+  const config: CirclebackReaderConfig = { ...fixtureConfig, sourceId: 'circleback.team', ownership: 'Shared', apiKey: ' team-key ' }
   const calls: URL[] = []
   const env = circlebackEnv((url, init) => {
     if (new Headers(init.headers).get('authorization') !== 'Bearer team-key') return new Response('denied', { status: 403 })
@@ -389,7 +411,9 @@ test('HTTP200 malformed transcripts fail without publishing an availability snap
     })
     const pipeline = fixturePipeline()
     const journal = createMemoryJournal(), destination = createMemoryDestination()
-    expect((await runIngestion(request(pipeline, 'meeting_transcripts'), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })).ok).toBe(false)
+    const result = await runIngestion(request(pipeline, 'meeting_transcripts'), { ...env, journal, destination, now: () => cutoff, retry: { retries: 0 } })
+    expect(result.ok).toBe(false)
+    expect(result.streams[0]?.error).toContain('Invalid Circleback detail response.')
     expect(calls).toBe(1)
     expect(destination.tables.size).toBe(0)
     expect((await journal.readCheckpoint('circleback.meeting_transcripts')).lastSuccessSeq).toBe(0)
@@ -446,7 +470,7 @@ test('Circleback fails a malformed provider payload at once and retries only a t
   let calls = 0
   const malformed = await run(() => { calls += 1; return Response.json({ error: 'bad payload' }) })
   expect(malformed.result.streams[0]?.outcome).toBe('failed')
-  expect(malformed.result.streams[0]?.error).toContain('Invalid input: expected array, received object')
+  expect(malformed.result.streams[0]?.error).toContain('Invalid Circleback collection, expected an array of resource objects.')
   expect(calls).toBe(1)
   expect(malformed.retries).toEqual([])
 
@@ -489,13 +513,19 @@ function envelope(data: unknown, sourceId = 'circleback') { return { source_id: 
 
 test('Circleback honors RateLimit-Reset over HTTP, gives Retry-After precedence, and respects the retry deadline', async () => {
   for (const scenario of [
-    { headers: new Headers({ 'RateLimit-Reset': '1' }), maxRetryTime: 5_000, succeeds: true, minimumDelay: 900 },
-    { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': '0' }), maxRetryTime: 5_000, succeeds: true, minimumDelay: 0 },
-    { headers: new Headers({ 'RateLimit-Reset': '3600' }), maxRetryTime: 100, succeeds: false, minimumDelay: 0 },
-    { headers: new Headers({ 'RateLimit-Reset': 'invalid' }), maxRetryTime: 5_000, succeeds: true, minimumDelay: 0 },
+    { headers: new Headers({ 'RateLimit-Reset': '1' }), maxRetryTime: 5_000, succeeds: true, delayMs: 1000 },
+    { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': '0' }), maxRetryTime: 5_000, succeeds: true, delayMs: 0 },
+    { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': '' }), maxRetryTime: 5_000, succeeds: true, delayMs: 0 },
+    { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': '-1' }), maxRetryTime: 5_000, succeeds: true, delayMs: 0 },
+    { headers: new Headers({ 'RateLimit-Reset': '3600', 'Retry-After': 'invalid' }), maxRetryTime: 100, succeeds: false, delayMs: undefined },
+    { headers: new Headers({ 'RateLimit-Reset': '3600' }), maxRetryTime: 100, succeeds: false, delayMs: undefined },
+    ...[' ', 'invalid', '-1', 'Infinity', '1e308'].map((reset) => ({
+      headers: new Headers({ 'RateLimit-Reset': reset }), maxRetryTime: 5_000, succeeds: true, delayMs: undefined,
+    })),
   ]) {
     const requestedAt: number[] = []
     const server = Bun.serve({
+      hostname: '127.0.0.1',
       port: 0,
       fetch() {
         requestedAt.push(Date.now())
@@ -508,13 +538,15 @@ test('Circleback honors RateLimit-Reset over HTTP, gives Retry-After precedence,
       const journal = createMemoryJournal(), destination = createMemoryDestination()
       const env = circlebackEnv((url, init) => fetch(`http://127.0.0.1:${server.port}${url.pathname}${url.search}`, init))
       const result = await runIngestion({ selected: selectStreams([fixturePipeline()], ['resource:meetings']), backfill: undefined }, {
-        ...env, journal, destination, retry: { retries: 1, minTimeout: 0, maxTimeout: 0, maxRetryTime: scenario.maxRetryTime },
+        ...env, journal, destination, now: () => cutoff, retry: { retries: 1, minTimeout: 0, maxTimeout: 0, maxRetryTime: scenario.maxRetryTime },
       })
       expect(result.ok).toBe(scenario.succeeds)
       expect(requestedAt).toHaveLength(scenario.succeeds ? 2 : 1)
-      expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled').map((event) => event.errorClass))
-        .toEqual(scenario.succeeds ? ['rate_limited'] : [])
-      if (scenario.minimumDelay > 0) expect((requestedAt[1] ?? 0) - (requestedAt[0] ?? 0)).toBeGreaterThanOrEqual(scenario.minimumDelay)
+      const retries = journal.events.filter((event) => event.eventKind === 'retry_scheduled')
+      expect(retries.map((event) => event.errorClass)).toEqual(scenario.succeeds ? ['rate_limited'] : [])
+      const retryAt = scenario.delayMs === undefined ? undefined : new Date(cutoff.getTime() + scenario.delayMs)
+      expect(retries[0]?.retryAt).toEqual(retryAt)
+      if (scenario.delayMs) expect((requestedAt[1] ?? 0) - (requestedAt[0] ?? 0)).toBeGreaterThanOrEqual(900)
       expect(destination.tables.get('default.circleback_meetings_raw')?.length ?? 0).toBe(scenario.succeeds ? 1 : 0)
     } finally {
       server.stop(true)

@@ -233,7 +233,7 @@ afterAll(async () => {
   if (dir) await rm(dir, { recursive: true, force: true })
   await runExecutor?.close()
   await ddl?.close()
-})
+}, 60_000)
 
 describe('e2e: mv_replay backfill of an empty aggregate target (chkit#187)', () => {
   test('plans from the source, then executeBackfill populates the empty target to match the forward MV', async () => {

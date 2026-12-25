@@ -1,29 +1,32 @@
-import { rawRows, rawTable, type SourceContext } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import { rawRows, rawTable, type RawRow } from '@chkit/plugin-sync'
+import { Sync, type EffectReadContext } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
 
-import { circlebackId, circlebackTags, createCirclebackClient, nonBlankString } from '../client.js'
-import { circlebackConfig, type CirclebackReaderConfig } from '../config.js'
+import { circlebackId, circlebackTags, Circleback, nonBlankString, projectTags } from '../client.js'
+import { circlebackConfig } from '../config.js'
 
-const company = z.looseObject({ domain: nonBlankString, id: circlebackId.optional(), tags: circlebackTags })
-const companyDetail = company.extend({
-  people: z.array(z.looseObject({ id: circlebackId, companyId: circlebackId.nullable() })),
-  externalLinks: z.array(z.unknown()),
+const company = Schema.Struct({ domain: nonBlankString, id: Schema.optionalKey(circlebackId), tags: circlebackTags })
+const companyDetail = Schema.Struct({ ...company.fields, error: Schema.optionalKey(Schema.Never),
+  people: Schema.Array(Schema.Struct({ id: circlebackId, companyId: Schema.NullOr(circlebackId) })),
+  externalLinks: Schema.Array(Schema.Unknown),
 })
 
 export const circleback_companiesRaw = rawTable({ database: circlebackConfig.database, name: 'circleback_companies_raw' })
 
-export async function* readCompanies(context: SourceContext, config: CirclebackReaderConfig) {
-  const client = createCirclebackClient(context, config)
-  const { sourceId } = client.settings
-  for await (const page of client.pages('/companies', company)) {
-    for (const listed of page.items) {
-      const detail = await client.detail(`/company/${encodeURIComponent(listed.domain)}`, companyDetail)
-      if (detail.domain !== listed.domain) throw new Error('Circleback company detail changed its domain.')
-      const companyIds = new Set([listed.id, detail.id, ...detail.people.map((person) => person.companyId)].flatMap((id) => id ?? []))
-      if (companyIds.size > 1) throw new Error('Circleback company returned conflicting numeric company IDs.')
-      const snapshot = { source_id: sourceId, company_id: [...companyIds][0] ?? null, data: { ...listed, ...detail } }
-      // The provider domain is always the identity, even when an optional numeric ID appears later.
-      yield { rows: rawRows([snapshot], () => JSON.stringify([sourceId, listed.domain])) }
-    }
-  }
+export function readCompanies(context: EffectReadContext<RawRow>) {
+  return Effect.gen(function* () {
+    const client = yield* Circleback
+    const { sourceId } = client.settings
+    yield* Sync.forEachPage(client.pages('/companies', company), (page) => Effect.gen(function* () {
+      for (const listed of page.items) {
+        const detail = yield* client.detail(`/company/${encodeURIComponent(listed.domain)}`, companyDetail)
+        if (detail.domain !== listed.domain) return yield* Effect.fail(new Error('Circleback company detail changed its domain.'))
+        const companyIds = new Set([listed.id, detail.id, ...detail.people.map((person) => person.companyId)].flatMap((id) => id ?? []))
+        if (companyIds.size > 1) return yield* Effect.fail(new Error('Circleback company returned conflicting numeric company IDs.'))
+        const snapshot = { source_id: sourceId, company_id: [...companyIds][0] ?? null, data: projectTags({ ...listed, ...detail }) }
+        // The provider domain is always the identity, even when an optional numeric ID appears later.
+        yield* context.emit(rawRows([snapshot], () => JSON.stringify([sourceId, listed.domain])))
+      }
+    }))
+  })
 }

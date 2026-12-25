@@ -5,8 +5,9 @@
   "title": "Slack",
   "description": "Editable raw Slack readers with recent overlapping message ranges and checkpoints after complete history pages and replies.",
   "dependencies": [
-    "@chkit/core@^0.2.0-beta.19",
-    "@chkit/plugin-sync@^0.2.0-beta.19",
+    "@chkit/core@^0.2.0-beta.24",
+    "@chkit/plugin-sync@^0.2.0-beta.24",
+    "effect@^4.2.1",
     "zod@^4.3.6"
   ],
   "devDependencies": [
@@ -80,8 +81,22 @@
   "meta": {
     "chkit": {
       "formatVersion": 1,
-      "version": "0.3.2",
+      "version": "0.4.1",
       "changelog": [
+        {
+          "version": "0.4.1",
+          "changes": [
+            "The channel and user readers now use the shorter `EffectReadContext<RawRow>` type for full scans.",
+            "Breaking: Use `chkit`, `@chkit/core` and `@chkit/plugin-sync` at `^0.2.0-beta.24`."
+          ]
+        },
+        {
+          "version": "0.4.0",
+          "changes": [
+            "New Slack installs use native Effect readers by default and keep the existing table and checkpoint identities.",
+            "Breaking: Use chkit and @chkit/plugin-sync 0.2.0-beta.22 or later with effect@^4.2.1."
+          ]
+        },
         {
           "version": "0.3.2",
           "changes": [
@@ -133,8 +148,8 @@
       "logo": "https://chkit.obsessiondb.com/logos/slack.svg",
       "language": "typescript",
       "license": "MIT",
-      "chkit": "^0.2.0-beta.19",
-      "ingest": "^0.2.0-beta.19",
+      "chkit": "^0.2.0-beta.24",
+      "ingest": "^0.2.0-beta.24",
       "clickhouse": ">=25.3.0",
       "root": "src/integrations/slack",
       "entry": "index.ts",

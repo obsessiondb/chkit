@@ -7,28 +7,27 @@ import type {
 } from '@chkit/core'
 import {
   columnRenameKey,
-  compareCodePoints,
+  operationKeyComparator,
   isColumnStatement,
   orderColumnStatements,
   quoteIdentifier,
-  renderIdentifier,
+  database,
+  toCreateSQL,
   renderQualifiedName,
+  splitTopLevelComma,
   type ColumnStatementDefinitions,
 } from '@chkit/core'
 
-import type { ColumnRenameMapping, DictionaryRenameMapping, TableRenameMapping } from './rename-mappings.js'
+import { type ActiveRename, type ColumnRenameMapping, rejectCombinedRename } from './rename-mappings.js'
 
 // Drops and object creates keep the order planDiff gave them, which is
 // dependency-aware (#231); the classes this pipeline adds to sort by key.
 const DROP_RANK = 0
 const CREATE_RANK = 4
-// As in planDiff, these drops run before every other ALTER: a skip index,
-// constraint or projection that reads a column blocks its DROP COLUMN (#747).
-const DEPENDENT_DROPS: ReadonlySet<MigrationOperation['type']> = new Set([
-  'alter_table_drop_index',
-  'alter_table_drop_constraint',
-  'alter_table_drop_projection',
-])
+
+export function addsSortingColumn(op: MigrationOperation): boolean {
+  return op.type === 'alter_table_add_column' && splitTopLevelComma(op.sql).some(action => action.startsWith('MODIFY ORDER BY ('))
+}
 
 /**
  * Replaces each selected (DROP, ADD) column pair with a RENAME COLUMN, then
@@ -57,10 +56,19 @@ export function applySelectedRenameSuggestions(
     })
   }
 
+  // A grouped ADD also installs the sorting key. Replacing it with a rename
+  // would silently lose MODIFY ORDER BY, and ClickHouse needs a new column.
+  for (const op of plan.operations) {
+    if (operationKeysToRemove.has(op.key) && addsSortingColumn(op)) {
+      throw new Error(`Cannot rename a column into the new sorting key (${op.key}). To add it as a new column, remove its renamedFrom or --rename-column mapping.`)
+    }
+  }
+
   const operations = orderColumnStatements(
     mergeOperations(
       plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-      renameOperations
+      renameOperations,
+      definitions.next
     ),
     definitions,
     selectedSuggestions
@@ -82,98 +90,62 @@ export function applySelectedRenameSuggestions(
   }
 }
 
-export function applyExplicitTableRenames(
+function renameDatabaseOperations(
   plan: MigrationPlan,
-  mappings: TableRenameMapping[]
-): MigrationPlan {
-  if (mappings.length === 0) return plan
-
-  const operationKeysToRemove = new Set<string>()
+  mappings: ActiveRename[],
+  definitions: SchemaDefinition[]
+): MigrationOperation[] {
   const extraOperations: MigrationOperation[] = []
+  const declarations = new Map(definitions.filter((def) => def.kind === 'database').map((def) => [def.name, def]))
   const createDatabaseOps = new Set(
     plan.operations.filter((operation) => operation.type === 'create_database').map((operation) => operation.key)
   )
 
   for (const mapping of mappings) {
-    operationKeysToRemove.add(`table:${mapping.oldDatabase}.${mapping.oldName}`)
-    operationKeysToRemove.add(`table:${mapping.newDatabase}.${mapping.newName}`)
-    if (mapping.oldDatabase !== mapping.newDatabase) {
-      const dbKey = `database:${mapping.newDatabase}`
-      if (!createDatabaseOps.has(dbKey)) {
-        extraOperations.push({
-          type: 'create_database',
-          key: dbKey,
-          risk: 'safe',
-          sql: `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(mapping.newDatabase)};`,
-        })
-        createDatabaseOps.add(dbKey)
-      }
-    }
+    if (mapping.oldDatabase === mapping.newDatabase) continue
+    const name = mapping.newDatabase
+    const key = `database:${name}`
+    if (createDatabaseOps.has(key)) continue
     extraOperations.push({
-      type: 'alter_table_rename_table',
-      key: `table:${mapping.newDatabase}.${mapping.newName}:rename_table`,
-      risk: 'caution',
-      sql: `RENAME TABLE IF EXISTS ${renderQualifiedName(mapping.oldDatabase, mapping.oldName)} TO ${renderQualifiedName(mapping.newDatabase, mapping.newName)};`,
+      type: 'create_database',
+      key,
+      risk: 'safe',
+      sql: toCreateSQL(declarations.get(name) ?? database({ name })),
     })
+    createDatabaseOps.add(key)
   }
-
-  const operations = mergeOperations(
-    plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-    extraOperations
-  )
-
-  return {
-    operations,
-    riskSummary: summarizeRisk(operations),
-    renameSuggestions: plan.renameSuggestions,
-  }
+  return extraOperations
 }
 
-export function applyExplicitDictionaryRenames(
+export function applyExplicitRenames(
   plan: MigrationPlan,
-  mappings: DictionaryRenameMapping[]
+  mappings: ActiveRename[],
+  definitions: SchemaDefinition[] = []
 ): MigrationPlan {
   if (mappings.length === 0) return plan
 
-  const operationKeysToRemove = new Set<string>()
-  const extraOperations: MigrationOperation[] = []
-  const createDatabaseOps = new Set(
-    plan.operations.filter((operation) => operation.type === 'create_database').map((operation) => operation.key)
-  )
-
+  // planDiff already compared the source at its new name. A CREATE here is a real replacement.
+  const creates = new Set(plan.operations
+    .filter(op => op.type === 'create_table' || op.type === 'create_dictionary')
+    .map(op => op.key))
+  const extraOperations = renameDatabaseOperations(plan, mappings, definitions)
   for (const mapping of mappings) {
-    operationKeysToRemove.add(`dictionary:${mapping.oldDatabase}.${mapping.oldName}`)
-    operationKeysToRemove.add(`dictionary:${mapping.newDatabase}.${mapping.newName}`)
-    if (mapping.oldDatabase !== mapping.newDatabase) {
-      const dbKey = `database:${mapping.newDatabase}`
-      if (!createDatabaseOps.has(dbKey)) {
-        extraOperations.push({
-          type: 'create_database',
-          key: dbKey,
-          risk: 'safe',
-          sql: `CREATE DATABASE IF NOT EXISTS ${renderIdentifier(mapping.newDatabase)};`,
-        })
-        createDatabaseOps.add(dbKey)
-      }
+    const { kind, newDatabase, newName, oldDatabase, oldName } = mapping
+    const key = `${kind}:${newDatabase}.${newName}`
+    if (mapping.selected && creates.has(key)) {
+      const action = kind === 'table' ? 'a table rebuild' : 'a dictionary replacement'
+      rejectCombinedRename(mapping, `the change requires ${action}`, 'make the structural change')
     }
     extraOperations.push({
-      type: 'rename_dictionary',
-      key: `dictionary:${mapping.newDatabase}.${mapping.newName}:rename_dictionary`,
+      type: kind === 'table' ? 'alter_table_rename_table' : 'rename_dictionary',
+      key: `${key}:rename_${kind}`,
       risk: 'caution',
-      sql: `RENAME DICTIONARY IF EXISTS ${renderQualifiedName(mapping.oldDatabase, mapping.oldName)} TO ${renderQualifiedName(mapping.newDatabase, mapping.newName)};`,
+      sql: `RENAME ${kind.toUpperCase()} IF EXISTS ${renderQualifiedName(oldDatabase, oldName)} TO ${renderQualifiedName(newDatabase, newName)};`,
     })
   }
 
-  const operations = mergeOperations(
-    plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-    extraOperations
-  )
-
-  return {
-    operations,
-    riskSummary: summarizeRisk(operations),
-    renameSuggestions: plan.renameSuggestions,
-  }
+  const operations = mergeOperations(plan.operations, extraOperations, definitions)
+  return { ...plan, operations, riskSummary: summarizeRisk(operations) }
 }
 
 export function buildExplicitColumnRenameSuggestions(
@@ -247,7 +219,12 @@ export function assertCliColumnMappingsResolvable(
  * key-order positions in the planner's order, which is dependency-aware (#681,
  * #745); `applySelectedRenameSuggestions` orders them again with its renames.
  */
-function mergeOperations(kept: MigrationOperation[], added: MigrationOperation[]): MigrationOperation[] {
+function mergeOperations(
+  kept: MigrationOperation[],
+  added: MigrationOperation[],
+  definitions: SchemaDefinition[]
+): MigrationOperation[] {
+  const compareKeys = operationKeyComparator(definitions)
   const planned = kept.filter(isColumnStatement)
   const isPlanned = (operation: MigrationOperation) => isColumnStatement(operation) && !added.includes(operation)
   const merged = [...kept, ...added]
@@ -259,11 +236,7 @@ function mergeOperations(kept: MigrationOperation[], added: MigrationOperation[]
       const rankOrder = rank - rankOperation(b.operation)
       if (rankOrder !== 0) return rankOrder
       if (rank === DROP_RANK || rank === CREATE_RANK) return a.index - b.index
-      return (
-        alterRank(a.operation) - alterRank(b.operation) ||
-        compareCodePoints(a.operation.key, b.operation.key) ||
-        a.index - b.index
-      )
+      return compareKeys(a.operation, b.operation) || a.index - b.index
     })
     .map(({ operation }) => (isPlanned(operation) ? (planned[next++] ?? operation) : operation))
 }
@@ -274,10 +247,6 @@ function rankOperation(op: MigrationOperation): number {
   if (op.type === 'alter_table_rename_table' || op.type === 'rename_dictionary') return 2
   if (op.type.startsWith('alter_')) return 3
   return CREATE_RANK
-}
-
-function alterRank(op: MigrationOperation): number {
-  return DEPENDENT_DROPS.has(op.type) ? 0 : 1
 }
 
 function summarizeRisk(operations: MigrationOperation[]): Record<RiskLevel, number> {

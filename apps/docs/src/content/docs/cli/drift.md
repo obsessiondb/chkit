@@ -5,7 +5,7 @@ sidebar:
   order: 6
 ---
 
-Compares your local snapshot against the live ClickHouse schema and reports any differences. Requires both a snapshot file and a `clickhouse` configuration block.
+Compares the local snapshot with the live ClickHouse schema.
 
 ## Synopsis
 
@@ -23,81 +23,83 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ## Behavior
 
-1. Reads `snapshot.json` from `metaDir`. If no snapshot exists, the command fails with an error: _"Snapshot not found. Run 'chkit generate' before drift checks."_
-2. Requires `clickhouse` config. If missing, fails with: _"clickhouse config is required for drift checks."_
-3. Connects to ClickHouse. If the server's MergeTree `index_granularity` default is not [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) (8192 by default), fails with a message that names the value to set.
-4. Introspects the live schema
-5. Compares expected (snapshot) vs actual (live) objects, table shapes, view and materialized view queries, and dictionary definitions
-6. Reports drift at both the object level and the table level
+Use the `snapshot.json` in `metaDir` and a connection whose [MergeTree index granularity](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) matches the server default.
 
 ### What drift compares
 
-- **Objects:** every table, view, materialized view and dictionary in the snapshot exists in ClickHouse with the same kind. An object in the schema's databases that the snapshot does not list reports `extra_object`.
-- **Tables:** columns matched by name, with their type, default, default kind, comment and codec; the engine, `ORDER BY`, `PRIMARY KEY`, `PARTITION BY`, unique key and `TTL`; skip indexes, projections and constraints; and the settings the schema declares.
-- **Views and materialized views:** the query, and a materialized view's `TO` target; see [View and materialized view queries](#view-and-materialized-view-queries).
-- **Dictionaries:** the attributes, primary key, `RANGE`, `SOURCE`, `LAYOUT`, `LIFETIME` and settings; see [Dictionary definitions](#dictionary-definitions).
-- **Comments:** the comment of every table, view, materialized view and dictionary, compared with `system.tables.comment`. A changed comment reports `comment_mismatch` with the schema's comment in `expected` and the live one in `actual`. A changed column comment reports `changed_column`.
+- **Databases (TypeScript)** — [Declared databases](/schema/dsl-reference/#databases), including empty ones, and any specified engine name. Engine arguments are excluded. For external catalogs, mirrors, overlays and backup mounts, declare an object in the database to include its contents in drift checks.
+- **Objects** — Presence, kind and comment for tables, views, materialized views and dictionaries. [Check policies](/cli/check/#built-in-policies) determine whether extra objects count as drift.
+- **Tables** — Columns by name, engine, keys, partition, TTL, skip indexes, projections, constraints and declared settings. See [Drift reason codes](#drift-reason-codes) for the full list.
+- **Views and materialized views** — [Queries and `TO` targets](#view-and-materialized-view-queries).
+- **Dictionaries** — [Structure, source, layout, lifetime and settings](#dictionary-definitions).
 
 ### What drift does not compare
 
-A server-side change to any of these reports no drift, so neither `chkit drift` nor `chkit check --strict` fails on it:
+Check these properties separately with `SHOW CREATE`, even when using `chkit check --strict`.
 
-- A view or materialized view query in which ClickHouse hid a secret as `'[HIDDEN]'`, or that the server can't format.
-- The `REFRESH` clause of a refreshable materialized view.
-- Column order: columns are matched by name.
-- The secrets in a dictionary's `SOURCE` (see [Dictionary definitions](#dictionary-definitions)): `drift` hides them on both sides, so a change to them alone reports no drift.
-- The `SOURCE` of a dictionary in which ClickHouse hid another value or that holds a function call, and a dictionary's other clauses when the server can't format the dictionary. A dictionary whose stored statement has no single top-level `SOURCE` clause is not compared at all, so its source never reaches the formatter.
-- Table settings the schema does not declare.
-
-Check these properties against `SHOW CREATE` output.
+- Column order and undeclared table settings.
+- View queries that ClickHouse cannot format or that contain redacted secrets, and the `REFRESH` clause of refreshable materialized views.
+- [Dictionary secrets and skipped clauses](#dictionary-definitions).
 
 ### Engine normalization
 
-When comparing engines, `SharedMergeTree` is normalized to `MergeTree`. This prevents false positives on managed environments (e.g. [ObsessionDB](https://obsessiondb.com)) where the server transparently substitutes `SharedMergeTree` for `MergeTree`.
-
-Whitespace in engine arguments is ignored, and so is the case of function names and operator keywords, which ClickHouse rewrites (`RAND()` reads back as `rand()`). Column names and strings in engine arguments are case-sensitive and compare as written: `CollapsingMergeTree(Sign)` does not match `CollapsingMergeTree(sign)`. Quotes the server leaves out when it stores the engine do not count: ``ReplacingMergeTree(`Ver`)`` matches `ReplacingMergeTree(Ver)`, and `Null` matches the stored `` `Null` ``. A name that needs its quotes, such as `` `my ver` ``, or one that would read as a literal without them, such as `` `true` ``, keeps them.
+A managed `Shared*` engine matches its unprefixed counterpart. On ObsessionDB and ClickHouse Cloud, a declared `Replicated*` engine can also appear as `Shared*` without the Keeper path and replica name. Column names and strings in engine arguments are case-sensitive.
 
 ### Nullable columns
 
-Column types are compared as rendered SQL types, in the spacing ClickHouse stores: `Decimal(10,2)` matches the stored `Decimal(10, 2)`, while text in quotes (an `Enum` label, a time zone) is compared as written. `type: 'Nullable(String)'` and `type: 'String', nullable: true` both render `Nullable(String)` and do not report drift. Changes to nullability or the underlying type still report `changed_column`.
+A change in nullability reports `changed_column`. See [column types](/schema/dsl-reference/#columns) for declaration options.
+
+### Column type aliases
+
+The TypeScript CLI resolves type aliases against the connected server. ClickHouse ignores display widths and defaults `Decimal` to `Decimal(10, 0)` and `Decimal(P)` to `Decimal(P, 0)`.
+
+Without read access to `system.data_type_families`, aliases can report `changed_column`. Look for `warning` in `drift --json` or `warnings` in `check --json`.
+
+### Aggregate state versions
+
+After a ClickHouse upgrade, an existing `AggregateFunction` column can keep its old format while the default changes. If `drift` reports `changed_column` even though the schema matches `SHOW CREATE TABLE`, specify the stored version before the function name, as in `AggregateFunction(0, uniq, UInt64)`.
+
+### Nested columns
+
+With the default `flatten_nested = 1`, reports list individual fields such as `n.x`. If all fields are missing, or the column was created with `flatten_nested = 0`, look for `n`.
 
 ### Expression normalization
 
-ClickHouse rewrites SQL expressions when it stores them — it spaces argument separators and operators, adds precedence parentheses, and rewrites `INTERVAL 5 YEAR` to `toIntervalYear(5)`. So a column default, skip index, `PARTITION BY`, `ORDER BY`, or `TTL` expression written as `cityHash64(a,b)` is stored as `cityHash64(a, b)`. To avoid reporting these as drift, `drift` normalizes expressions through ClickHouse's own formatter before comparing, so equivalent expressions match regardless of spelling. This includes the expression of a [full-text index](/schema/dsl-reference/#full-text-indexes), so `NOT a AND b` matches the stored `(NOT a) AND b`; its tokenizer and other parameters are compared one by one. When the connected server can't format an expression, comparison falls back to plain text matching.
+If ClickHouse cannot format an expression, spelling differences can appear as drift. For `ttl_mismatch`, compare the rules and their order with `SHOW CREATE TABLE`. In chkit-py even equivalent lists of rules can differ. For TypeScript snapshots, [review TTL whitespace after upgrading](/cli/generate/#review-ttl-whitespace-after-upgrading).
+
+In TypeScript, invalid UTF-8 outside a single-quoted literal produces a warning and counts as drift. Inspect the named objects before changing the schema.
 
 ### View and materialized view queries
 
-The query of each view and materialized view in the snapshot is compared with the query ClickHouse stores for it (`as_select` in `system.tables`), and a materialized view's `TO` target with the live one. ClickHouse stores a view's query reformatted, so both queries go through ClickHouse's own formatter first and a reformatted but equivalent query matches. ClickHouse also qualifies every unqualified table name with the database of the connection that created the view, so `FROM events` is stored as `FROM analytics.events`, and likewise the dictionary name in `dictGet('users', …)`, `dictHas` and the other `dict*` functions, stored as `dictGet('analytics.users', …)`; `drift` drops that qualifier for the database of its own connection, as the two spellings name the same object. When the server can't format a query, `drift` does not compare it rather than report drift on a query that may be the same. Nor does it compare a query in which ClickHouse replaced a secret, such as a table function's password, with `'[HIDDEN]'`: that query never matches the schema, and formatting the schema's query would print the secret in the drift output and log it in `system.query_log`.
+Qualify table and dictionary names in queries, especially if the drift connection uses a different default database from the one that created the view. A SQL UDF that ignores an argument can hide changes to that argument. Keep all inputs in local stand-ins.
 
-When formatted view queries still differ, `drift` expands supported scalar SQL UDFs from their registered definitions in `system.functions.create_query` and uses syntax-only `EXPLAIN SYNTAX` to apply the server's WITH propagation across UNION branches. UDF bodies that introduce nested scopes or aliases remain unexpanded. Unavailable analysis retains the prior comparison. A SQL UDF that ignores an argument also erases that argument from the stored query: a local stand-in must retain its inputs if drift checks need to detect changes to them.
-
-Materialized-view backing tables named `.inner_id.<uuid>` or `.tmp.inner_id.<uuid>` are excluded from the catalog only when the UUID belongs to a materialized view in the same database. Other user tables remain visible, including similar names.
-
-A changed query reports `query_mismatch` and a changed target `target_mismatch`, with the compared values in `expected` and `actual`. A materialized view recreated on the server with an inner table instead of its `TO` target reports `target_mismatch` with an empty `actual`.
+For `query_mismatch` and `target_mismatch`, `expected` is the snapshot value and `actual` the live value. An empty `actual` for a target means the materialized view uses an inner table. Drift excludes these backing tables.
 
 ### Keys and partition
 
-`ORDER BY`, `PRIMARY KEY`, the unique key and `PARTITION BY` are compared token by token with the clauses ClickHouse stores, ignoring whitespace, comments, one pair of parentheses around the whole clause, and how a name is quoted (`` `a\x41` `` and `aA` are the same column; a bare `NULL` is the literal, not a column named `null`). A quoted name keeps its commas and spaces: a key on a column named `a, b` is not the key on columns `a` and `b`, and a column named `a b` is not `ab`.
+In TypeScript, if chkit cannot tell whether a key expression refers to a column or a constant, `drift` warns and continues comparing other fields. `check` fails by default. Before adopting the table, check the original `CREATE TABLE` statement for quoted column names in the affected key.
+
+Before adopting a pulled partition expression, [check the migration plan](/cli/generate/#partition-literals-after-a-pull).
 
 ### Dictionary definitions
 
-Each dictionary in the snapshot is compared with the statement ClickHouse stores for it (`create_table_query` in `system.tables`). The attributes, primary key, `RANGE`, `LAYOUT`, `LIFETIME` and settings go through ClickHouse's own formatter first, so `Decimal(10,2)` matches the stored `Decimal(10, 2)`, `LIFETIME(300)` matches `LIFETIME(MIN 0 MAX 300)`, and `hashed(shards 4)` matches `HASHED(SHARDS 4)`. Settings are compared without regard to their order. When the server can't format the dictionary, these clauses are not compared.
+Drift skips dictionaries without a single top-level `SOURCE`. If ClickHouse cannot format the dictionary, only the source is eligible for comparison.
 
-The `SOURCE` is compared without the formatter, which would log the schema's credentials in `system.query_log`. Keys and the source name are compared without regard to case, keys without regard to order, and strings by value. `drift` hides the secrets on both sides, so `expected` never shows a schema secret, and a change to a secret alone reports no drift: the values of `password`, `headers`, `connection_string` (ODBC), `datasource` (JDBC), `oauth_token`, and the MySQL and PostgreSQL SSL keys and passphrase; the user info in any URL; and the values of the URL query parameters that ClickHouse treats as secret (a name that contains `secret`, `password`, `passwd`, `token`, `credential`, `signature` or `key`, or is `sig`). ClickHouse 26.3 itself stores some of these in clear, such as an ODBC `connection_string` or an HTTP `URL 'http://host/?password=…'`. A source in which ClickHouse hid any other value is not compared, nor is a source with a function call such as `db currentDatabase()`, which ClickHouse stores evaluated.
+Source differences omit passwords, headers, connection strings, tokens, SSL credentials and recognized secrets in URLs. Verify credentials separately. ClickHouse can store sensitive values in plain text. Drift skips the entire source if it contains a function call or ClickHouse redacts another value.
 
-A changed clause reports `structure_mismatch` (attributes, primary key and `RANGE`), `source_mismatch`, `layout_mismatch`, `lifetime_mismatch` or `dictionary_setting_mismatch`. `expected` holds the schema's clause and `actual` the live one: the source as ClickHouse stores it with credentials hidden, and the other clauses as the formatter prints them.
+For [dictionary mismatches](#drift-reason-codes), `expected` and `actual` show the snapshot and live clauses with source secrets masked.
 
 ### SQL comments
 
-ClickHouse does not store SQL comments. chkit removes them from TTL, partition, skip index, and projection expressions, and from expression column defaults, before comparing them with the live table, so a comment that whitespace separates from the rest of the clause, such as one at the end of a line, does not read as drift. Comment markers inside a literal column default (`default: 'a -- b'`) are part of the value. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
+SQL comments are excluded from drift checks. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
 
 ### Expression defaults
 
-Column defaults are compared token by token with `default_expression` in `system.columns`. chkit removes the comments from an expression default (`{ expression }` or `fn:`), then ignores whitespace, outer parentheses, and quotes around plain identifiers, so `now()+1` matches the stored `now() + 1`. A literal default is compared as a value, as `generate` compares it: `default: 'web'` matches the stored `'web'`, `default: 1e21` the stored `1e21`, and a large integer compares exactly. ClickHouse stores some expressions in a canonical form, so both sides of an expression default (including a MATERIALIZED or ALIAS one) first go through ClickHouse's own formatter, as described in [Expression normalization](#expression-normalization), and then have their function names resolved through `system.functions`: `id*2+1` matches the stored `(id * 2) + 1`, `x::String` the stored `CAST(x, 'String')`, `now() + INTERVAL 1 DAY` the stored `now() + toIntervalDay(1)`, and `FLOOR(id)` and `LCASE(s)` the stored `floor(id)` and `lower(s)`. A rewrite neither the formatter nor `system.functions` accounts for still reports `changed_column` although the default is the same. Write expression defaults in the stored form; see [`default`](/schema/dsl-reference/#default-string--number--boolean--sqlexpression-optional).
+If ClickHouse rewrites an [expression default](/schema/dsl-reference/#default-string--number--boolean--sqlexpression-optional) and `drift` reports `changed_column`, use the expression from `SHOW CREATE TABLE`.
 
 ### Column codecs
 
-Column codecs are compared with `compression_codec` in `system.columns`. ClickHouse fills in some codec arguments and drops others when it stores a codec: `ZSTD` is stored as `ZSTD(1)`, `LZ4HC` as `LZ4HC(0)` (the default level, 9), `DoubleDelta(4)` as `DoubleDelta` outside verbatim chains, `FPC(12, 8)` as `FPC(12)` and `T64('byte')` as `T64`, and a bare `Delta` or `Gorilla` gets the byte width of the column's values (`Delta(8)` on `UInt64`; still bare on a `Tuple` of mixed widths). chkit compares both sides in this stored form, the same way `generate` compares codecs, so these spellings do not report drift. A codec added, removed, or changed on the server reports `changed_column`, including a changed `ZSTD` window (`ZSTD(3, 24)` to `ZSTD(3)`) or `Delta` width. The atoms of a [`raw` codec](/schema/dsl-reference/#codec-columncodecspec-optional) that name a typed codec are compared like it (`codec.raw('Delta, Default')` matches `Delta(8), Default` on a `UInt64` column); other atoms are compared as written, without whitespace.
+Check the codec arguments in `SHOW CREATE TABLE`. ClickHouse can supply defaults such as the column width for `Delta`. For [raw codecs](/schema/dsl-reference/#codec-columncodecspec-optional) outside the typed API, use the stored spelling.
 
 ### Drift reason codes
 
@@ -105,6 +107,7 @@ Column codecs are compared with `compression_codec` in `system.columns`. ClickHo
 
 | Code | Meaning |
 |------|---------|
+| `database_engine_mismatch` | A declared database has a different engine name (TypeScript) |
 | `missing_object` | Expected object not found in ClickHouse |
 | `extra_object` | Object in ClickHouse not in snapshot |
 | `kind_mismatch` | Object exists but is a different kind (e.g. table vs view) |
@@ -127,9 +130,10 @@ Column codecs are compared with `compression_codec` in `system.columns`. ClickHo
 | `setting_mismatch` | Table setting value differs |
 | `index_mismatch` | Index definition differs |
 | `ttl_mismatch` | TTL expression differs |
-| `engine_mismatch` | Table engine differs (after normalization). A `Shared*` engine matches the same engine without the prefix, and a `Replicated*` engine in the schema matches the `Shared*` engine that ObsessionDB and ClickHouse Cloud store it as, which drops the Keeper path and replica name |
+| `engine_mismatch` | Table engine differs after [engine normalization](#engine-normalization) |
 | `primary_key_mismatch` | Primary key expression differs |
 | `order_by_mismatch` | ORDER BY expression differs |
+| `sample_by_mismatch` | Missing, changed or [undeclared sampling key](/cli/migrate/#manual-schema-changes) (TypeScript) |
 | `partition_by_mismatch` | PARTITION BY expression differs |
 | `unique_key_mismatch` | Unique key expression differs |
 | `projection_mismatch` | Projection definition differs |
@@ -159,7 +163,8 @@ chkit drift --json
 
 | Code | Meaning |
 |------|---------|
-| 0 | Always succeeds (drift is reported, not enforced) |
+| 0 | Comparison completed, including when drift is found, or no tables matched the selector |
+| 1 | Error, such as a missing snapshot or connection failure |
 
 Use [`chkit check`](/cli/check/) with `failOnDrift` to enforce drift-free state in CI.
 
@@ -200,6 +205,7 @@ Use [`chkit check`](/cli/check/) with `failOnDrift` to enforce drift-free state 
       "primaryKeyMismatch": false,
       "orderByMismatch": false,
       "uniqueKeyMismatch": false,
+      "sampleByMismatch": false,
       "partitionByMismatch": false,
       "projectionDiffs": [],
       "constraintDiffs": []

@@ -11,12 +11,19 @@ from chkit.core.kafka import is_kafka_engine, normalize_kafka_engine
 from chkit.core.sql_lexer import (
     JS_WHITESPACE_RUN,
     SQLToken,
-    is_js_space,
+    identifier_name,
+    iter_sql_tokens,
     js_regex,
     js_trim,
+    string_literal_value,
     tokenize_sql,
 )
-from chkit.core.text_index_sql import text_expression_fingerprint, text_sql_fingerprint
+from chkit.core.sql_scan import is_quote_char
+from chkit.core.text_index_sql import (
+    text_expression_fingerprint,
+    text_sql_fingerprint,
+    text_sql_tokens,
+)
 
 _SYNTHETIC_EPHEMERAL_DEFAULT: Final[re.Pattern[str]] = re.compile(
     js_regex(r"defaultValueOfTypeName\s*\(\s*'(?:[^'\\]|\\.|'')*'\s*\)"), re.DOTALL
@@ -37,6 +44,46 @@ def sql_expression_fingerprint(value: str) -> str:
     return json.dumps(tokens)
 
 
+def view_query_fingerprint(query: str) -> list[tuple[str, str]] | str:
+    """Compare view literals by byte value without changing the SQL we emit."""
+    parts: list[tuple[str, str]] = []
+    previous: SQLToken | None = None
+    for token in iter_sql_tokens(query):
+        # A shorthand cast can use the source spelling itself, e.g. [1, 2]::String.
+        if not token.terminated or (token.text == ":" and query.startswith(":", token.end)):
+            return query
+        if token.kind == "whitespace":
+            continue
+        if previous is not None:
+            if previous.end == token.start:
+                # Joined literals like x'41' do not have ordinary string semantics.
+                kinds = (previous.kind, token.kind)
+                if "string" in kinds and "punctuation" not in kinds:
+                    return query
+            elif _view_spacing_matters(previous, token):
+                parts.append(("whitespace", " "))
+        previous = token
+        try:
+            if token.kind == "quoted_identifier":
+                value = identifier_name(token, preserve_bytes=True)
+            else:
+                value = string_literal_value(token, preserve_bytes=True)
+        except ValueError:
+            return query
+        parts.append((token.kind, token.text if value is None else value))
+    return parts
+
+
+def _view_spacing_matters(left: SQLToken, right: SQLToken) -> bool:
+    if left.text in "()[]{}," or right.text in "()[]{},":
+        return False
+    if left.kind == "number" and right.text == ".":
+        return True
+    if left.kind == right.kind == "punctuation":
+        return right.text != "-"
+    return left.kind != "punctuation" and right.kind != "punctuation"
+
+
 def is_synthetic_ephemeral_default(expression: str) -> bool:
     """Whether ``expression`` is the default ClickHouse stores for a bare EPHEMERAL column.
 
@@ -47,15 +94,16 @@ def is_synthetic_ephemeral_default(expression: str) -> bool:
     return _SYNTHETIC_EPHEMERAL_DEFAULT.fullmatch(js_trim(expression)) is not None
 
 
-def normalize_sql_fragment(value: str) -> str:
-    """Canonical one-line form of a SQL fragment.
+def normalize_sql_fragment(value: str, *, preserve_quoted: bool = False) -> str:
+    """Canonical form of a SQL fragment.
 
     A view or materialized view ``as``, ``partition_by``, ``ttl``, a skip index
     expression, a projection, a dictionary ``source``/``layout``/``lifetime``,
     or the same clauses read back from ClickHouse.
 
-    Comments are dropped and every run of whitespace becomes one space, inside
-    string literals too. Comments must go before the newlines do: a ``--``,
+    Comments are dropped and runs of whitespace become one space. Views set
+    ``preserve_quoted`` to keep literals and quoted identifiers intact.
+    Comments must go before the newlines do: a ``--``,
     ``//``, ``# `` or ``#!`` comment ends at its newline, so on a single line
     it would swallow the rest of the fragment and the ``;`` the renderer
     appends after it (#232). Comment syntax is ClickHouse's, from the shared
@@ -65,9 +113,8 @@ def normalize_sql_fragment(value: str) -> str:
 
     A dropped comment leaves one space, so the tokens around it never fuse: a
     minus, an empty block comment and a minus become ``- -``, not a ``--``
-    comment. Text without comments or a stray ``#`` normalizes exactly as a
-    plain whitespace collapse would, and the result is stable: normalizing it
-    again changes nothing.
+    comment. By default, text without comments or a stray ``#`` normalizes as
+    a plain whitespace collapse would. Normalizing it again changes nothing.
     """
     out = ""
     separator = ""
@@ -81,11 +128,23 @@ def normalize_sql_fragment(value: str) -> str:
             continue
         if out != "":
             out += separator
-        out += JS_WHITESPACE_RUN.sub(" ", token.text)
+        out += _view_token_sql(token) if preserve_quoted else JS_WHITESPACE_RUN.sub(" ", token.text)
         separator = ""
         after_bare_hash = token.kind == "punctuation" and token.text == "#"
     # An unterminated string or block comment at the end can still end in a space.
     return js_trim(out)
+
+
+def _view_token_sql(token: SQLToken) -> str:
+    """Avoid universal newline conversion when migrate reads the SQL file."""
+    if "\r" not in token.text or not token.terminated:
+        return token.text
+    if token.kind not in ("string", "quoted_identifier"):
+        return token.text
+    if not is_quote_char(token.text[0]):
+        return text_sql_tokens(token.text)[0].replace("\r", r"\r").replace("\n", r"\n")
+    # A lone backslash before CR is consumed. A pair is a literal backslash.
+    return re.sub(r"\\\\|\\?\r", lambda m: r"\r" if m[0].endswith("\r") else m[0], token.text)
 
 
 def strip_sql_comments(value: str) -> str:
@@ -109,7 +168,6 @@ def strip_sql_comments(value: str) -> str:
     gap = ""
     gap_has_comment = False
     after_bare_hash = False
-    ends_with_bare_hash = False
     for token in tokenize_sql(value):
         comment = _is_closed_comment(token)
         if comment or token.kind == "whitespace":
@@ -124,10 +182,7 @@ def strip_sql_comments(value: str) -> str:
         gap = ""
         gap_has_comment = False
         after_bare_hash = token.kind == "punctuation" and token.text == "#"
-        # trim() also drops Unicode whitespace, which the lexer reads as punctuation.
-        if not is_js_space(token.text):
-            ends_with_bare_hash = after_bare_hash
-    return f"{js_trim(out)}\n" if ends_with_bare_hash else js_trim(out)
+    return f"{js_trim(out)}\n" if after_bare_hash else js_trim(out)
 
 
 def normalize_engine(engine: str) -> str:
@@ -144,14 +199,7 @@ def normalize_engine(engine: str) -> str:
 
 
 def _separates_tokens(token: SQLToken) -> bool:
-    # Whitespace and closed comments. The lexer reads Unicode whitespace such as
-    # a no-break space as punctuation; ClickHouse skips it like a space, and
-    # chkit has always collapsed it like one.
-    if token.kind == "whitespace":
-        return True
-    if token.kind in ("line_comment", "block_comment"):
-        return token.terminated
-    return token.kind == "punctuation" and is_js_space(token.text)
+    return token.kind == "whitespace" or _is_closed_comment(token)
 
 
 def _is_closed_comment(token: SQLToken) -> bool:

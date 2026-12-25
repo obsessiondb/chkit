@@ -55,11 +55,13 @@ export default defineConfig(({ command }) => ({
 }))
 ```
 
-`generate` is offline and diffs definitions against the snapshot. The live `_chkit_migrations` table stores applied history; there is no local `journal.json`. A connected migration preview may bootstrap that journal even though it does not execute pending migration statements.
+`generate` compares definitions against the snapshot. New or edited queries with [inferred columns](https://chkit.obsessiondb.com/schema/dsl-reference/#initial-load-from-a-select) need a ClickHouse connection even with `--dryrun`.
 
 ## Schema DSL
 
 Schema files are TypeScript files that export definitions using functions from `@chkit/core`.
+
+Export `database({ name, engine })` to declare a database, including an empty one. Omit `engine` for the server default. Schema `database` fields accept the declaration or its name. Keep string names without declarations when sharing snapshots with chkit-py. For a `Replicated` database, omit `clickhouse.cluster` and pin migration commands to one replica because the journal rows are local.
 
 ### Tables
 
@@ -78,7 +80,7 @@ const events = table({
     { name: 'status', type: 'String', default: 'pending', comment: 'Processing status' },
   ],
   engine: 'MergeTree()',
-  primaryKey: ['id'],
+  primaryKey: ['org_id', 'received_at'],
   orderBy: ['org_id', 'received_at', 'id'],
   partitionBy: 'toYYYYMM(received_at)',
   ttl: 'received_at + INTERVAL 90 DAY',
@@ -91,17 +93,15 @@ const events = table({
 export default schema(events)
 ```
 
-Required table fields: `database`, `name`, `columns`, `engine`, `primaryKey`, `orderBy`.
-Optional: `partitionBy`, `uniqueKey`, `ttl`, `settings`, `indexes`, `projections`, `comment`, `renamedFrom`.
+Required MergeTree fields: `database`, `name`, `columns`, `engine`, `orderBy`.
+Optional: `primaryKey` (defaults to `orderBy`), `sampleBy` (an unsigned primary key expression as a string or `sql` fragment, TypeScript only), `partitionBy`, `uniqueKey`, `ttl`, `settings`, `indexes`, `projections`, `comment`, `renamedFrom`.
 
 ### Column defaults
 
 - Strings are literals, single-quoted: `default: 'pending'` → `DEFAULT 'pending'`
 - Numbers and booleans are literals: `default: 0` → `DEFAULT 0`
-- SQL expressions use `{ expression }`: `default: { expression: 'now64(3)' }` → `DEFAULT now64(3)`. Comments in the expression are dropped from the rendered SQL
-- Never write a function call as a plain string: `default: 'now64(3)'` is the literal text `now64(3)`, which ClickHouse rejects for a DateTime64 column (and stores as NULL in a Nullable one). chkit newer than 0.2.0-beta.8 rejects it at `generate` when it is the `DEFAULT` or `EPHEMERAL` default of a non-string column (`column_default_looks_like_expression`), and rejects every plain string on a `MATERIALIZED` or `ALIAS` column (`column_expression_requires_fn`)
-- `default: 'fn:now64(3)'` is the legacy, equivalent spelling, and the only one chkit 0.2.0-beta.8 and older understand: they render `{ expression }` as `DEFAULT [object Object]`. If the generated migration shows that, use `fn:`
-- `defaultKind` picks the clause (`DEFAULT`, `MATERIALIZED`, `ALIAS`, `EPHEMERAL`); `default` keeps the same forms for every kind: `{ name: 'day', type: 'Date', defaultKind: 'MATERIALIZED', default: { expression: 'toDate(ts)' } }` → `` `day` Date MATERIALIZED toDate(ts) ``. `MATERIALIZED` and `ALIAS` need a `default`, written as `{ expression }` (a constant string is `{ expression: "'text'" }`); `EPHEMERAL` may omit it
+- Write SQL as `default: { expression: 'now64(3)' }`. A plain string stores literal text or fails conversion. On chkit 0.2.0-beta.8 and earlier, use `default: 'fn:now64(3)'`.
+- Choose `defaultKind` for [computed columns](https://chkit.obsessiondb.com/schema/dsl-reference/#defaultkind-optional). For example, `{ name: 'day', type: 'Date', defaultKind: 'MATERIALIZED', default: { expression: 'toDate(ts)' } }`.
 
 ### Views
 
@@ -115,9 +115,7 @@ const activeUsers = view({
 })
 ```
 
-Write fully qualified `db.name` references in view SQL (`app.users`, not `users`): ClickHouse resolves an unqualified name against the session's current database. chkit newer than 0.2.0-beta.8 also reads these references to create a view after the views, materialized views, and dictionaries it uses.
-
-With chkit newer than 0.2.0-beta.8, `as` may span lines and contain SQL comments, as may the other SQL fields (materialized view `as`, `partitionBy`, `ttl`, index and projection SQL, dictionary `source`/`layout`/`lifetime`): chkit removes the comments before it writes the query on one line. Full-text (`type: 'text'`) index expressions are the exception: they only drop `--` and non-nested `/* */` comments. Check the generated migration: if a `--`, `//`, or `#` comment outside a string literal is still inside a one-line statement (a `CREATE VIEW`, or the TTL or PARTITION BY of a `CREATE TABLE`), the installed chkit does not strip comments and the comment swallows the rest of the statement. Upgrade chkit, or use `/* */` comments.
+Use fully qualified names such as `app.users` in view SQL. ClickHouse resolves unqualified names in the session database. Check [SQL fragments](https://chkit.obsessiondb.com/schema/dsl-reference/#sql-fragments) before using line comments in generated SQL.
 
 ### Materialized views
 
@@ -182,9 +180,9 @@ chkit migrate --apply --retry <file>        # Resume a failed migration after ed
 chkit migrate --abandon <file> --apply      # Reset a failed migration so the next apply starts it over
 ```
 
-Verifies checksums before applying. Destructive operations require explicit `--allow-destructive` in CI.
+A checksum mismatch blocks deployment. By default, destructive operations require `--allow-destructive` in CI.
 
-A migration that fails part-way stays in progress, and `--apply` resumes it, skipping completed statements. With chkit newer than 0.2.0-beta.8, after an edit to its file `--apply` runs it from statement 1 if no statement is recorded as completed; otherwise use `--retry` or `--abandon`, which preview with `--json` and without `--apply`. Never edit the `_chkit_migrations` journal by hand. These versions also refuse to apply pending files without executable statements, such as an unfilled `generate --empty` stub.
+Fill `generate --empty` stubs before applying. After a failure, `--apply` resumes the unchanged file. Before editing an unfinished file, check [retry and abandon](https://chkit.obsessiondb.com/cli/migrate/#failed-migrations). Never edit the journal or an applied migration.
 
 ### status: Migration state
 
@@ -193,7 +191,7 @@ chkit status
 # Output: Migrations: 5 total, 3 applied, 2 pending
 ```
 
-Requires a ClickHouse connection to read the migration journal. Connected setup can create the journal if it is absent; it does not apply pending migration statements.
+Reads applied history from the ClickHouse migration journal (`_chkit_migrations` by default).
 
 ### drift: Compare live vs expected
 
@@ -223,17 +221,16 @@ chkit snapshot rebuild --dryrun   # Report the entries that differ from the curr
 chkit snapshot rebuild            # Rewrite chkit/meta/snapshot.json from the schema definitions
 ```
 
-Use when `snapshot.json` has merge conflict markers after merging or rebasing two branches that each ran `generate`. Resolve schema file conflicts first. Never take one side of the conflict or edit the file by hand: that drops the other branch's entries. A conflicted file cannot be compared, so review the rebuilt file before staging it: `git diff HEAD -- chkit/meta/snapshot.json`, then the same diff against `MERGE_HEAD` during a merge or `REBASE_HEAD` during a rebase. A rebuild records every definition as migrated, so rebuild only when every schema change has a migration file (`chkit generate --dryrun` reported 0 operations on each branch); after upgrading chkit, run `chkit generate` first. Restore the snapshot from git instead of rebuilding when the file is damaged but committed and no merge or rebase is in progress (`git checkout HEAD -- chkit/meta/snapshot.json`), or after abandoning a failed migration to generate it again. `--table` is not supported. If both branches changed the same table or view, add a migration that applies it again: https://chkit.obsessiondb.com/cli/snapshot/
+Resolve schema conflicts first. Rebuild only if every change has a migration, including changes after an upgrade. Taking either side can discard entries. Compare the rebuilt snapshot with both branches and check migration order for overlapping edits. Follow [snapshot recovery](https://chkit.obsessiondb.com/cli/snapshot/) for the commands and cases that require restoring the file from git.
 
 ### query: Run SQL against the configured target
 
 ```sh
 chkit query "SELECT count() FROM users"
 chkit query "SELECT count() FROM users" --json
-chkit query "SELECT count() FROM users" --service customer-b  # ObsessionDB plugin
 ```
 
-Uses the active executor: direct `clickhouse` config by default, or the ObsessionDB plugin service when loaded.
+Runs through the `clickhouse` block of the config, also for an ObsessionDB service.
 
 ## Rename Workflow
 
@@ -279,7 +276,7 @@ export default defineConfig({
 | `@chkit/plugin-codegen` | `bun add -d @chkit/plugin-codegen` | `chkit codegen` | Generate TypeScript types + Zod schemas |
 | `@chkit/plugin-pull` | `bun add -d @chkit/plugin-pull` | `chkit pull` | Introspect live ClickHouse into schema files |
 | `@chkit/plugin-backfill` | `bun add -d @chkit/plugin-backfill` | `chkit plugin backfill` | Partition/sort-key replay with checkpoints |
-| `@chkit/plugin-obsessiondb` | `bun add -d @chkit/plugin-obsessiondb` | `chkit query --service <name>` | Route commands through an ObsessionDB service |
+| `@chkit/plugin-obsessiondb` | `bun add -d @chkit/plugin-obsessiondb` | `chkit generate` | Keep `Shared` engines and `storage_policy` valid for ObsessionDB and regular ClickHouse |
 | `@chkit/plugin-tinybird` | `bun add -d @chkit/plugin-tinybird` | `chkit plugin tinybird import` | Import a Tinybird project; the `chkit-tinybird` skill covers the whole move |
 
 ## Common Workflows
@@ -314,14 +311,7 @@ Follow [the complete adoption guide](https://chkit.obsessiondb.com/getting-start
 
 ## Structural vs Alterable Properties
 
-When a property changes, chkit determines whether ALTER or DROP+CREATE is needed:
-
-- **Structural** (requires drop+recreate): `engine`, `primaryKey`, `orderBy`, `partitionBy`, `uniqueKey`
-- **Alterable** (ALTER in place): columns, indexes, projections, settings, TTL, comment
-
-Views and materialized views always use drop+recreate.
-
-For populated structural changes, do not apply the generated DROP/CREATE as a data-preservation solution. Use tracked SQL migrations with explicit writer coordination and recovery.
+Check the [structural change rules](https://chkit.obsessiondb.com/schema/dsl-reference/#structural-vs-alterable-properties) and review the generated SQL. `DROP TABLE` followed by `CREATE TABLE` loses all rows. For populated tables, plan a [cutover](https://chkit.obsessiondb.com/cli/generate/#zero-downtime-cutover) or tracked SQL with explicit writer coordination and recovery.
 
 The backfill plugin currently chunks by physical partitions and sorting keys; `--from`/`--to` select partitions using metadata, not arbitrary timestamp-column row predicates. `--time-column` and `--chunk-hours` are not current planning flags. A new plan gets a new identity; resume the saved plan rather than replanning to retry. MV replay is for historical aggregate targets; a same-table copy can duplicate ordinary MergeTree rows. Use tracked SQL for an arbitrary source-to-shadow transformation and inspect the generated plugin SQL before execution.
 

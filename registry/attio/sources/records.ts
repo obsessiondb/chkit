@@ -1,9 +1,8 @@
 import { view } from '@chkit/core'
-import { rawTable, type SourceContext } from '@chkit/plugin-sync'
+import { rawTable } from '@chkit/plugin-sync'
 
-import { createAttioClient } from '../client.js'
-import { attioConfig, type AttioReaderConfig } from '../config.js'
-import { readParentRows } from './common.js'
+import { attioConfig } from '../config.js'
+import { readParentRows, type AttioContext } from './common.js'
 
 export const attioRecordsRaw = rawTable({ database: attioConfig.database, name: `${attioConfig.tablePrefix}_records_raw` })
 
@@ -26,16 +25,14 @@ export const attioDeals = recordView('deals', `
   arrayMap(value -> JSONExtractString(value, 'target_record_id'), JSONExtractArrayRaw(values, 'associated_company')) AS company_record_ids,
   arrayMap(value -> JSONExtractString(value, 'target_record_id'), JSONExtractArrayRaw(values, 'associated_people')) AS people_record_ids`)
 
-export async function* readRecords(context: SourceContext, object: string, config: AttioReaderConfig) {
-  const client = createAttioClient(context, config)
-  yield* readParentRows(client, {
+export function readRecords(context: AttioContext, object: string) {
+  return readParentRows(context, {
     resource: 'records', parent: { kind: 'objects', ref: object },
     request: (parent) => ({
       path: `/objects/${encodeURIComponent(parent.id)}/records/query`,
       idFields: ['workspace_id', 'object_id', 'record_id'],
       method: 'POST',
       valuesField: 'values',
-      pageSize: client.settings.pageSize,
     }),
   })
 }

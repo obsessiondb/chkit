@@ -31,25 +31,23 @@ The optional build manifest defaults to `registry/registry.json`. These operatio
 
 ### List
 
-By default, reads provider directories and manifests from the chkit GitHub repository's `main` branch. It lists their current apps with titles, versions, resource counts, sync strategies, integration guide links, and install commands. The [web integration list](/integrations/) provides logos and dedicated guides for each official app. With a custom registry, a local directory is resolved to its `registry.json`; a URL without a `.json` path is treated as the registry directory.
+Browse current templates on the [official registry](/integrations/) or pass `--registry` for a custom catalog. A local directory resolves to `registry.json`. A URL without a `.json` path selects a registry directory.
 
 ### Inspect
 
-Loads and validates a built item. In the official GitHub registry, a bare name reads the manifest's current version and then its committed `releases/<version>.json`; a pinned name reads that release directly. With a custom registry, a bare name resolves to `<name>.json` and a pinned name to `<name>/<version>.json` beside the configured catalog. URLs and local JSON paths identify an item directly.
+Use `name` for the current release, `name@version` for a pinned release, or a URL or local path for a specific built item.
 
-Inspection exposes the version, copied files, optional test set, dependency requirements, environment examples, resource coverage, scopes, and compatibility metadata. Rich provider metadata also includes credential setup steps, destination tables, API references, derived views, schedules, and deletion behavior. When declared, documentation and logo URLs are included. Human output labels environment values as `.env.example` defaults, shows each resource's scopes and strategy, and prints an install command preserving the selected registry. It does not install files or execute the provider.
-
-When declared, the changelog lists release versions and their changes, newest first. The CLI and integration guide use the same `meta.chkit.changelog` history. Inspecting a pinned version shows the history bundled with that release; older or custom items without changelog metadata remain readable.
+Check copied files, optional tests, dependencies, `.env.example` defaults, credential setup, scopes, resource coverage and compatibility before installing. A pinned release shows its bundled changelog when available.
 
 ### Build
 
-Reads the source catalog and each declared source file relative to the manifest directory. Validation covers the supported item format, safe paths, unique targets, required dependencies, and explicit entry exports. The builder embeds source content, computes file hashes, and emits:
+Builds the following files from a [source catalog](/api-sync/registry-authoring/#declare-the-catalog) and its manifest-relative paths.
 
 - `registry.json`, the current catalog without embedded source content.
 - `<name>.json`, the latest built item.
 - `<name>/<version>.json`, an immutable built item.
 
-A version file that already exists with different content fails the build. Bump the template version for a changed release and retain all historical version files when publishing. Building into an empty directory cannot detect a version previously published elsewhere.
+Use a new version for changed content. Keep previous versions in the output directory so the build can detect attempts to overwrite them.
 
 See [Publish a registry](/api-sync/registry-authoring/) for the source manifest and release workflow.
 

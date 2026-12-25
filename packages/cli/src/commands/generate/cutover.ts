@@ -14,6 +14,7 @@ import {
   type SchemaDefinition,
   type TableDefinition,
 } from '@chkit/core'
+import { addsSortingColumn } from './plan-pipeline.js'
 
 export interface CutoverFlags {
   cutover: string[]
@@ -120,6 +121,9 @@ export function applyCutovers(input: {
     const dropIndex = operations.findIndex((op) => op.type === 'drop_table' && op.key === key)
     const createIndex = operations.findIndex((op) => op.type === 'create_table' && op.key === key)
     if (dropIndex === -1 || createIndex === -1) {
+      if (operations.some(op => op.key.startsWith(`${key}:column:`) && addsSortingColumn(op))) {
+        throw new Error(`--cutover ${target}: this sorting key extension is applied in place. Run generate without --cutover for ${target}.`)
+      }
       throw new Error(
         `--cutover ${target}: the plan does not recreate ${target}. A cutover replaces the DROP TABLE and CREATE TABLE of a change to the engine, ORDER BY, PRIMARY KEY, PARTITION BY or a read-only setting (such as index_granularity) of an existing table${input.plan.operations.length === 0 ? '; the plan is empty' : ''}. Check the table name and the --table scope.`
       )
@@ -159,7 +163,7 @@ export function summarizeCutover(cutover: PlannedCutover): CutoverSummary {
     options.copy === 'backfill'
       ? [
           'chkit migrate --apply  (creates the shadow table and the mirror, then stops at the copy check)',
-          `chkit plugin backfill plan --cutover ${target}  (then run or submit the plan)`,
+          `chkit plugin backfill plan --cutover ${target}  (then run the plan)`,
           'chkit migrate --apply  (verifies the copy and swaps the tables)',
         ]
       : ['chkit migrate --apply']

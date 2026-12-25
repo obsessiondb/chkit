@@ -12,17 +12,15 @@ Choose between retaining source objects and transforming them in ClickHouse, or 
 | **Store raw, transform in ClickHouse** | You expect the schema or query requirements to change. Retain the returned fields and expose the current shape through SQL views. |
 | **Map first, store shaped rows** | The schema is already defined, such as warehouse tables for tickets, customers, and comments. A mapping function produces the columns to load. |
 
-**Start with raw storage when the final shape may change and storage is affordable.** You can transform retained fields with SQL without fetching the source again. At large volumes, weigh the storage and ingestion cost of fields you do not expect to use. Both approaches store data in ClickHouse and use the same default loader.
-
-Map before loading into established warehouse tables. Define columns for measures and relationships, and choose types and ordering for the intended queries. You can populate new tables from retained raw records as requirements change.
+Retaining raw fields saves a second fetch when query requirements change. Weigh that against storage and ingestion costs.
 
 ## Store raw and expose a view
 
-`rawTable` stores an ID, native JSON, and ingestion metadata. The reader uses `rawRows` to preserve the returned object; an ordinary view supplies typed query columns.
+`rawTable` stores an ID, native JSON, and ingestion metadata. The reader uses `rawRows` to preserve the returned object, and an ordinary view supplies typed query columns. Import `rawTable` and `ingestionColumns` from `@chkit/core` in schema-only modules. `@chkit/plugin-sync` re-exports both helpers.
 
 ```ts
-import { view } from '@chkit/core'
-import { definePipeline, defineStream, rawRows, rawTable } from '@chkit/plugin-sync'
+import { rawTable, view } from '@chkit/core'
+import { definePipeline, defineStream, rawRows } from '@chkit/plugin-sync'
 
 export const ticketsRaw = rawTable({ database: 'default', name: 'tickets_raw' })
 
@@ -51,25 +49,25 @@ Change the view through a schema migration to query retained rows with the new e
 <details>
 <summary>Native JSON compatibility</summary>
 
-Native JSON is [production-ready from ClickHouse 25.3](https://clickhouse.com/docs/reference/data-types/newjson). If it is unsuitable for the target, a custom table can retain serialized JSON in a `String` column and queries can use JSON extraction functions. This is a storage representation of the same raw approach.
+Native JSON is [production-ready from ClickHouse 25.3](https://clickhouse.com/docs/reference/data-types/newjson). For earlier versions, use a `String` column and JSON extraction functions.
 
 </details>
 
 ### Native JSON storage fidelity
 
-`rawTable()` stores payloads in a native `JSON` column. It retains queryable fields, not the original JSON representation: ClickHouse 26.3 drops explicit null-valued object fields and empty nested objects, and interprets dotted keys as nested paths by default. A `bigint` is encoded as decimal text and becomes a String path in native JSON. These storage semantics apply to every integration using `rawTable`, even when `rawRows` does not transform the provider object.
+ClickHouse 26.3 drops explicit null-valued fields and empty nested objects from native `JSON` and treats dotted keys as nested paths by default. A `bigint` becomes a string.
 
-The direct ClickHouse destination disables timestamp inference in JSON (`input_format_try_infer_datetimes=0`) while using best-effort parsing for explicitly typed DateTime columns. Raw ISO timestamps, offsets and space-separated timestamps remain strings. Space-separated raw timestamps previously inferred as DateTime now remain String; a JSON path may therefore contain mixed types across older and newer rows. Cast paths explicitly when querying across that transition. Custom publication paths, including stagedLoader's SQL executor, retain their own insert settings.
+The direct destination keeps JSON timestamps as strings. Cast paths explicitly when older rows contain inferred DateTime values. Custom loaders can use different insert settings.
 
-For shape-exact retention, define a custom table with `raw` of type `String` and map `raw: JSON.stringify(providerObject)` in the reader. This preserves explicit nulls, empty objects and literal dotted keys; queries can use ClickHouse JSON extraction functions. To retain the exact source bytes, save the original response text instead of parsing and reserializing it. Neither representation can recover a number already rounded by JavaScript's JSON parser; precision-sensitive providers need lossless parsing or string-valued identifiers.
+To preserve the object shape, use a `String` column and map `raw: JSON.stringify(providerObject)`. For exact bytes, save the original response. Use lossless parsing or string IDs for large numbers that JavaScript would round.
 
 ## Map into a known schema
 
 Use a mapping function inside `read` to produce the destination columns. There is no separate mapping hook to register. This alternative is a complete source module; re-export its table and pipeline from the project entry.
 
 ```ts
-import { table } from '@chkit/core'
-import { definePipeline, defineStream, ingestionColumns } from '@chkit/plugin-sync'
+import { ingestionColumns, table } from '@chkit/core'
+import { definePipeline, defineStream } from '@chkit/plugin-sync'
 
 type Ticket = { id: string; subject: string; status: string; customer_id: string }
 
@@ -119,8 +117,6 @@ columns: [
   ...ingestionColumns,
 ],
 ```
-
-Leave [`MATERIALIZED` and `ALIAS`](/schema/dsl-reference/#defaultkind-optional) fields out of yielded rows. For a table with `EPHEMERAL` columns, the destination lists the insertable columns from its table definition in the `INSERT`, so `EPHEMERAL` values reach the expressions that read them; apply migrations before ingesting.
 
 Changing the mapping affects future writes. Updating older rows requires replaying retained raw data or refetching the source. Fields discarded before storage cannot be reconstructed by changing a view.
 
@@ -200,20 +196,20 @@ After both writes, `current_tickets` excludes ticket `1`. A late replay of versi
 
 ## Row values and schema compatibility
 
-Custom destinations must declare all `ingestionColumns`; the runtime rejects a missing declaration before reading the source. Apply the matching table migration before running ingestion. `_chkit_ingested_at` is assigned at the physical insert, not when the provider observation was made: a delayed older observation can replace a newer one in `rawTable`. Use a provider-owned version column when source revision order must win over insertion order. The parsing settings below describe the direct ClickHouse destination, not every custom publication path.
+These input rules apply to the direct ClickHouse destination. Validate values before yielding them. TypeScript's `Row` type provides no runtime validation.
 
 | Value or column | Input contract |
 |---|---|
 | `Int64`, `UInt64`, `Int128`, `UInt256`, and exact decimals | Use `bigint` or decimal strings for large integers and decimal strings for exact fractional values. JavaScript numbers lose precision before insertion; ClickHouse can wrap out-of-range integers and truncate excess decimal scale. Validate bounds in the reader. |
-| `Float32` / `Float64` | `NaN`, `Infinity`, and `-Infinity` encode as `nan`, `inf`, and `-inf` strings, which ClickHouse parses as non-finite floats. When aimed at an integer or String column, they now fail or land as text instead of becoming zero or null. Negative zero follows JSON number encoding and becomes zero. ClickHouse 26.3 can also underflow the smallest subnormal input (`5e-324`) to zero. |
+| `Float32` / `Float64` | Use float columns for `NaN`, `Infinity` and `-Infinity`. Sync sends them as `nan`, `inf` and `-inf` strings. Negative zero and very small values can become zero. |
 | `DateTime` / `DateTime64` | ISO 8601 strings, offsets and `Date` objects use `date_time_input_format=best_effort`. Explicit offsets are respected; offset-free strings use the column's timezone. Use strings to preserve precision finer than a JavaScript Date's milliseconds. |
 | `Date` / `Date32` | Supply `YYYY-MM-DD`, not a Date object or full timestamp. Validate bounds: ClickHouse may clamp out-of-range dates rather than rejecting them. |
 | `Map` | Supply a plain object or a JavaScript Map with string, number or bigint keys. Keys must remain distinct after conversion to strings. Nested bigint and non-finite values use the same encoding rules. |
-| `Array`, `Tuple`, `Nested` | Arrays use JSON arrays. Named tuples use objects; unnamed tuples use positional arrays. For `Nested`, supply flattened arrays such as `items.sku` and `items.qty`; a parent `items` field fails instead of being silently ignored. |
-| Omitted, null or extra fields | ClickHouse applies omitted-field defaults, including implicit zero/empty values. Its default `input_format_null_as_default=1` can also replace null in non-Nullable columns with a default. A field with no insertable column, including a supplied MATERIALIZED or ALIAS value, fails the stream unless the table declares [`_chkit_rest`](#map-into-a-known-schema). Validate row values to catch unintended coercion. |
-| `EPHEMERAL`, `DEFAULT`, `MATERIALIZED`, `ALIAS` | The destination names insertable columns when EPHEMERAL inputs exist, so they reach default/materialized expressions. Omitted DEFAULT columns use their expressions; supply source columns rather than computed MATERIALIZED or ALIAS values. Object key order does not matter. |
+| `Array`, `Tuple`, `Nested` | Use JSON arrays, objects for named tuples and positional arrays for unnamed tuples. Supply flattened arrays such as `items.sku` and `items.qty` for `Nested`. |
+| Omitted, null or extra fields | Omitted fields use defaults, including implicit zero/empty values. With `input_format_null_as_default=1`, nulls in non-Nullable columns also use defaults. For extra fields, see [`_chkit_rest`](#map-into-a-known-schema). |
+| `EPHEMERAL`, `DEFAULT`, `MATERIALIZED`, `ALIAS` | Supply `EPHEMERAL` inputs. Omit `DEFAULT` fields to use their expressions. Leave [`MATERIALIZED` and `ALIAS`](/schema/dsl-reference/#defaultkind-optional) fields out of yielded rows. |
 
-Wrong-type parsing errors fail the stream with ClickHouse's error and no checkpoint for the failed batch. Earlier acknowledged slices and already-written blocks within a failed INSERT can remain: neither a load batch nor an arbitrarily large INSERT is an all-or-nothing transaction. Replay still requires suitable destination keys. Validate provider values before yielding them; TypeScript's `Row` type is not runtime schema validation.
+A parsing error fails the stream without advancing the batch checkpoint. Even a single failed INSERT can leave some rows behind. Choose [keys that handle replay](#current-state-or-history).
 
 ## Additional transformations
 

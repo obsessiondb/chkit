@@ -3,9 +3,10 @@ import { describe, expect, test } from 'bun:test'
 import { canonicalizeDefinitions } from './canonical.js'
 import { dictionary, materializedView, table, view } from './model.js'
 import type { MigrationPlan, TableDefinition } from './model.js'
+import { sameStoredSQL } from './key-clause.js'
 import { planDiff } from './planner.js'
 import { extractExecutableStatements } from './sql-splitter.js'
-import { validateDefinitions } from './validate.js'
+import { validateDefinitions, validateQuotedWhitespaceChanges } from './validate.js'
 
 // The view SQL from issue #232: a `--` comment with an apostrophe between CTEs.
 const ISSUE_AS = [
@@ -36,6 +37,300 @@ const appView = (name: string, as: string) => view({ database: 'app', name, as }
 // The canonical text chkit versions before #232 stored: whitespace collapsed,
 // comments kept.
 const legacyNormalize = (sql: string) => sql.replace(/\s+/g, ' ').trim()
+
+describe('stored SQL literal whitespace', () => {
+  const ttl = (value: string) => events({ ttl: `ts + INTERVAL 1 DAY DELETE WHERE name = ${value}` })
+
+  test.each([
+    ["'A  B'", "'A B'"],
+    ["'a\\'  b''c'", "'a\\' b''c'"],
+    ['$$A  B$$', '$$A B$$'],
+    ['$tag$A\tB$tag$', '$tag$A B$tag$'],
+    ['‘A  B’', '‘A B’'],
+    ['`A  B`', '`A B`'],
+    ['"A  B"', '"A B"'],
+    ['“A  B”', '“A B”'],
+  ])('retains %s and detects the legacy spelling', (raw, collapsed) => {
+    const query = `SELECT ${raw} AS s`
+    const definitions = [ttl(raw), appView('v', `SELECT -- note\n  ${raw} AS s`),
+      materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'agg' }, as: query })]
+    const snapshot = canonicalizeDefinitions(definitions)
+    expect(snapshot).toMatchObject([{ ttl: ttl(raw).ttl }, { as: query }, { as: query }])
+    expect(planDiff(snapshot, definitions).operations).toEqual([])
+    expect(() => planDiff([ttl(collapsed)], [ttl(raw)])).toThrow()
+    expect(operationTypes(planDiff([ttl(raw)], [ttl(collapsed)]))).toEqual(['alter_table_modify_ttl'])
+    expect(operationTypes(planDiff([appView('v', `SELECT ${collapsed} AS s`)], [appView('v', query)])))
+      .toEqual(['drop_view', 'create_view'])
+  })
+
+  test('a pulled query preserves both views without hiding structural edits', () => {
+    const views = (as: string) => [
+      appView('v', as),
+      materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'sink' }, as }),
+    ] as const
+    const query = (value: string) => `SELECT id, val FROM app.src WHERE val = '${value}'`
+    const compact = 'SELECT id,val FROM app.src WHERE id>0'
+    const pulled = 'SELECT id, val FROM app.src WHERE id > 0'
+    expect(planDiff([...views(compact)], [...views(pulled)]).operations).toEqual([])
+    const before = views(query('a\\x09b'))
+    const [v, mv] = views(query('a\\tb'))
+    expect(planDiff([...before], [v, mv]).operations).toEqual([])
+    const slash = views(query(String.raw`a\  b`))
+    expect(planDiff([...slash], [...views(query(String.raw`a\\\x20\x20b`))]).operations).toEqual([])
+    expect(planDiff([...slash], [...views(query('a  b'))]).operations.map((op) => op.sql)).toEqual([
+      'DROP VIEW IF EXISTS app.v;',
+      `ALTER TABLE app.mv MODIFY QUERY\n${query('a  b')};`,
+      `CREATE VIEW IF NOT EXISTS app.v AS\n${query('a  b')};`,
+    ])
+    expect(planDiff([mv], [views(query('x').replace("'x'", '‘a;  b’'))[1]]).operations.map((op) => op.sql))
+      .toEqual([`ALTER TABLE app.mv MODIFY QUERY\n${query('a;  b')};`])
+    expect(operationTypes(planDiff([...before], [{ ...v, comment: 'v' }, { ...mv, comment: 'mv' }])))
+      .toEqual(['alter_table_modify_comment', 'alter_table_modify_comment'])
+    expect(operationTypes(planDiff([before[0]], [{ ...v, sqlSecurity: 'DEFINER' }])))
+      .toEqual(['drop_view', 'create_view'])
+    expect(operationTypes(planDiff([before[1]], [{ ...mv, to: { database: 'app', name: 'other' } }])))
+      .toEqual(['drop_materialized_view', 'create_materialized_view'])
+    for (const [left, right] of [
+      [v.as, query('a\\nb')], [v.as, query('a  b')], [v.as, query('a\\\\tb')],
+      ["SELECT ('a\\x09b',1)::String", "SELECT ('a\\tb',1)::String"],
+      ["SELECT '\\q'", "SELECT '\\\\q'"], [compact, compact.replace('>0', '>1')],
+      [compact, compact.replace('id>0', '(id>0)')], [compact, compact.replace('id>0', '`id`>0')],
+      ['SELECT id!=0', 'SELECT id! =0'],
+    ] as const) {
+      const ops = planDiff([...views(left)], [...views(right)]).operations
+      expect(ops.map(op => op.type).sort()).toEqual(['alter_materialized_view_modify_query', 'create_view', 'drop_view'])
+      expect(ops.every(op => op.risk === 'caution')).toBe(true)
+    }
+  })
+
+  test('guards newly expanded values even alongside deliberate edits to retention', () => {
+    const previous = ttl("'A B'")
+    const next = (rule: string) => events({ ttl: rule })
+    for (const rule of [
+      "ts + INTERVAL 7 DAY DELETE WHERE name = 'A  B'",
+      "ts + INTERVAL 1 DAY DELETE WHERE name = 'A  B', ts + INTERVAL 7 DAY DELETE",
+      "ts + INTERVAL 7 DAY DELETE WHERE lower(name) = 'A  B'",
+    ]) {
+      expect(() => planDiff([previous], [next(rule)])).toThrow()
+    }
+    for (const [before, after] of [
+      [previous, next("ts + INTERVAL 7 DAY DELETE WHERE name = 'A B'")],
+      [previous, ttl("'C  D'")],
+      [previous, ttl("'A\\x20\\x20B'")],
+      [ttl("'A B' OR name = 'A  B'"), ttl("'A  B'")],
+      [ttl("'old' /* 'A B' */"), ttl("'A  B'")],
+    ] as const) {
+      expect(operationTypes(planDiff([before], [after]))).toEqual(['alter_table_modify_ttl'])
+    }
+  })
+
+  test('comment markers, separators and escapes in every quote form stay inside the statement', () => {
+    const value = "$q$a;--  b\n\\t$q$"
+    const query = `SELECT ${value}, ‘it's;--  \\t’ AS “c;--  d”, 'a  b' /* gone */ AS \`x  y\``
+    const plan = planDiff([ttl("'old'")], [ttl(value), appView('v', query)])
+    expect(sqlOf(plan, 'alter_table_modify_ttl')).toEndWith(`WHERE name = ${value};`)
+    expect(extractExecutableStatements(renderMigrationBody(plan))).toEqual(plan.operations.map(op => op.sql))
+    expect(sqlOf(plan, 'create_view')).toContain(`${value}, 'it\\'s;--  \\\\t' AS \`c;--  d\`, 'a  b' AS \`x  y\``)
+  })
+
+  test('leaves incomplete and invalid SQL intact for ClickHouse to diagnose', () => {
+    const invalid = planDiff([], [appView('v', 'SELECT x‘41’, b‘01’')])
+    expect(sqlOf(invalid, 'create_view')).toEndWith("SELECT x '41', b '01';")
+    for (const text of ["'a  b", "‘a  b", '/* a  b', "'\\xZZ  b'", "'a  b  ", '#\n, 2']) {
+      expect(canonicalizeDefinitions([appView('v', `SELECT ${text}`)])[0]).toMatchObject({ as: `SELECT ${text}` })
+    }
+  })
+
+  test.each(["'A  B'", "'A\tB'", "'A\nB'", '$$A  B$$', '$q$A\tB$q$', '‘a;--  b’', "'A\\x20\\x20B'"])(
+    'preserves %s in checks, indexes, projections and dictionary sources',
+    (literal) => {
+      const definitions = (value: string) => [
+        events({
+          constraints: [{ name: 'c', check: `name  != /* note */ ${value}` }],
+          indexes: [{ name: 'i', type: 'minmax', expression: `name = ${value}`, granularity: 1 }],
+          projections: [
+            { name: 'p', query: `SELECT id, name = ${value} AS matched ORDER BY id` },
+            { name: 'pi', index: `(id, name = ${value})`, type: 'basic' },
+          ],
+        }),
+        dictionary({
+          database: 'app', name: 'names', attributes: [{ name: 'id', type: 'UInt64' }],
+          primaryKey: ['id'], source: `CLICKHOUSE(QUERY ${value})`, layout: 'HASHED()', lifetime: '0',
+        }),
+      ]
+      const current = definitions(literal)
+      const rendered = literal.startsWith('‘') ? "'a;--  b'" : literal
+      expect(planDiff(canonicalizeDefinitions(current), current).operations).toEqual([])
+      for (const previous of [[], definitions("'old'")]) {
+        const plan = planDiff(previous, current)
+        const statements = extractExecutableStatements(renderMigrationBody(plan))
+        expect(statements).toEqual(plan.operations.map(op => op.sql))
+        const sql = statements.join('\n')
+        expect(sql).toContain(`CHECK name != ${rendered}`)
+        expect(sql).toContain(`(name = ${rendered}) TYPE minmax`)
+        expect(sql).toContain(`SELECT id, name = ${rendered} AS matched`)
+        expect(sql).toContain(`INDEX (id, name = ${rendered}) TYPE basic`)
+        expect(sql).toContain(`SOURCE(CLICKHOUSE(QUERY ${rendered}))`)
+      }
+    }
+  )
+
+  test('only an existing constraint with the same name needs whitespace review', () => {
+    const before = events({ constraints: [{ name: 'c', assume: "name != 'A B'" }] })
+    const next = (assume: string, name = 'c') => events({ constraints: [{ name, assume }] })
+    const updated = next("lower(name) != 'A  B'")
+    expect(validateQuotedWhitespaceChanges([before], [updated])).toMatchObject([{ code: 'ambiguous_constraint_whitespace' }])
+    expect(() => planDiff([before], [updated])).toThrow()
+    for (const current of [next("name != 'C  D'"), next("name != 'A\\x20\\x20B'"), next("name != 'A  B'", 'new')]) {
+      expect(operationTypes(planDiff([before], [current]))).toContain('alter_table_add_constraint')
+    }
+  })
+
+  test('equivalent escapes keep genuine operations and their risk levels', () => {
+    const rows = (value: string, extra: Partial<TableDefinition> = {}) => events({
+      constraints: [{ name: 'ck', check: `name != ${value}` }],
+      indexes: [{ name: 'i', type: 'minmax', expression: `name = ${value}`, granularity: 1 }],
+      projections: [{ name: 'p', query: `SELECT id, name = ${value} AS matched ORDER BY id` }],
+      ...extra,
+    })
+    const file = (path: string, lifetime = '0') => dictionary({
+      database: 'app', name: 'names', attributes: [{ name: 'id', type: 'UInt64' }],
+      primaryKey: ['id'], source: `FILE(PATH '${path}.csv' FORMAT 'CSV')`, layout: 'HASHED()', lifetime,
+    })
+    const old = [rows("'A\\x20\\x20B'"), file('A\\x20\\x20B')]
+    const raw = [rows("'A  B'"), file('A  B')]
+    const create = planDiff([], raw)
+    expect(operationTypes(create)).toEqual(['create_database', 'create_table', 'create_dictionary'])
+    expect(create.operations.every(op => op.risk === 'safe')).toBe(true)
+    expect(sqlOf(create, 'create_dictionary')).toContain("FILE(PATH 'A  B.csv' FORMAT 'CSV')")
+    expect(planDiff(old, raw).operations).toEqual([])
+    const changed = planDiff(old, [rows("'A B'"), file('A B')])
+    expect(changed.operations).toHaveLength(7)
+    expect(changed.operations.every(op => op.risk === 'caution')).toBe(true)
+    const assume = rows("'A  B'", { constraints: [{ name: 'ck', assume: "name != 'A  B'" }] })
+    const adjacent = planDiff(old, [assume, file('A  B', '60')])
+    expect(operationTypes(adjacent)).toEqual(['alter_table_drop_constraint', 'alter_table_add_constraint', 'create_dictionary'])
+    expect(adjacent.operations.every(op => op.risk === 'caution')).toBe(true)
+    expect(sqlOf(adjacent, 'alter_table_add_constraint')).toContain('ASSUME')
+    expect(sqlOf(adjacent, 'create_dictionary')).toContain('LIFETIME(60)')
+    expect(operationTypes(planDiff([file('A B')], [file('A\\x20\\x20B')]))).toEqual(['create_dictionary'])
+    expect(() => planDiff([file('A B')], [file('A  B', '60')])).toThrow()
+    const preview = (value: string) => rows(value, { constraints: [] })
+    expect(operationTypes(planDiff([preview("'A B'")], [preview("'A  B'")])).sort()).toEqual([
+      'alter_table_add_index', 'alter_table_add_projection', 'alter_table_drop_index', 'alter_table_drop_projection',
+    ])
+  })
+
+  test('skip indexes retain materialized data across equivalent pull spellings', () => {
+    const indexed = (expression: string, type: 'minmax' | 'bloom_filter' = 'minmax', granularity = 1) =>
+      events({ indexes: [{ name: 'i', expression, type, granularity }] })
+    for (const [before, after] of [
+      ['id = TRUE', 'id = true'],
+      ['id < Infinity', 'id < inf'],
+      ['id != NaN', 'id != nan'],
+      ['((id+1))', 'id + 1'],
+    ] as const) {
+      expect(planDiff([indexed(before)], [indexed(after)]).operations).toEqual([])
+    }
+    for (const next of [
+      indexed('id = false'), indexed('id = `true`'), indexed('ts = true'),
+      indexed('id = true', 'bloom_filter'), indexed('id = true', 'minmax', 2),
+    ]) {
+      expect(operationTypes(planDiff([indexed('id = TRUE')], [next])))
+        .toEqual(['alter_table_drop_index', 'alter_table_add_index'])
+    }
+    expect(operationTypes(planDiff([indexed('id::UInt8 = TRUE')], [indexed('id::UInt8 = true')])))
+      .toEqual(['alter_table_drop_index', 'alter_table_add_index'])
+  })
+
+  test('different token contexts compare conservatively', () => {
+    const select = (expression: string) => events({ projections: [{ name: 'p', query: `SELECT ${expression} AS s` }] })
+    for (const expression of ["name != 'a  b'", "name ! = 'a  b'", "name = x'61'", "name = 'a' '  b'"]) {
+      expect(operationTypes(planDiff([select("name = 'a\\x20\\x20b'")], [select(expression)])))
+        .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
+    }
+    expect(operationTypes(planDiff([select("`n\\x61me` = 'a\\x20\\x20b'")], [select("`name` = 'a  b'")])))
+      .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
+    expect(operationTypes(planDiff([select("( 1 )::String = '1'")], [select("(1)::String = '1'")])))
+      .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
+  })
+
+  test('a redacted dictionary source leaves the layout and lifetime independent', () => {
+    const cache = (path: string, lifetime = '0') => dictionary({
+      database: 'app', name: 'labels', attributes: [{ name: 'id', type: 'UInt64' }], primaryKey: ['id'],
+      source: "CLICKHOUSE(PASSWORD '[HIDDEN]')", layout: `SSD_CACHE(PATH '${path}')`, lifetime,
+    })
+    const raw = cache('A  B')
+    const encoded = cache('A\\x20\\x20B')
+    expect(planDiff([encoded], [raw]).operations).toEqual([])
+    expect(planDiff([raw], [encoded]).operations).toEqual([])
+    expect(() => planDiff([cache('A B')], [raw])).toThrow()
+    for (const next of [cache('A B'), cache('A  B', '120')]) {
+      expect(planDiff([encoded], [next]).operations).toMatchObject([{ type: 'create_dictionary', risk: 'caution' }])
+    }
+  })
+
+  test('pulled comparison literals keep CHECKs, projections and both kinds of view', () => {
+    const schema = (word: string, column = 'flag', alias = 'm') => {
+      const check = `${column} = ${word}`
+      const as = `SELECT id FROM app.src WHERE ${check}`
+      return [
+        events({
+          columns: [{ name: 'id', type: 'UInt64' }, { name: 'flag', type: 'UInt8' }, { name: 'alt', type: 'UInt8' }],
+          constraints: [{ name: 'ck', check }],
+          projections: [{ name: 'p', query: `SELECT id, ${check} AS ${alias} ORDER BY id` }],
+        }),
+        appView('v', as),
+        materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'sink' }, as }),
+      ]
+    }
+    const before = schema('TRUE')
+    expect(planDiff(before, schema('true')).operations).toEqual([])
+    for (const changed of [schema('false'), schema('true', 'alt')]) {
+      expect(operationTypes(planDiff(before, changed)).sort()).toEqual([
+        'alter_materialized_view_modify_query',
+        'alter_table_add_constraint', 'alter_table_add_projection', 'alter_table_drop_constraint', 'alter_table_drop_projection',
+        'create_view', 'drop_view',
+      ])
+    }
+    expect(operationTypes(planDiff(before, schema('true', 'flag', 'other'))))
+      .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
+  })
+
+  test('only a bare comparison value can change literal spelling in a stored expression', () => {
+    expect(sameStoredSQL('f < Infinity', 'f < inf')).toBe(true)
+    expect(sameStoredSQL('f > NaN', 'f > nan')).toBe(true)
+    expect(sameStoredSQL("x = 's' AND flag = TRUE", "x = 's' AND flag = true", 'literal')).toBe(false)
+    for (const text of [
+      'SELECT TRUE', 'SELECT id AS TRUE', 'SELECT * FROM t, TRUE', 'SELECT * FROM t TRUE',
+      'SELECT flag = `TRUE`', 'SELECT flag = TRUE.id', 'SELECT flag = t.TRUE', 'SELECT flag = TRUE(id)',
+      'SELECT arrayMap(x -> TRUE, a)', 'SELECT flag = TRUE::String', 'SELECT flag = (TRUE)',
+      'SELECT flag = TRUE + (1', 'SELECT TRUE = flag',
+    ]) expect(sameStoredSQL(text, text.replace('TRUE', 'true'))).toBe(false)
+  })
+
+  test('pull spacing preserves constraints and materialized projections', () => {
+    const definitions = (gap: string) => [
+      events({
+        partitionBy: `id${gap}>${gap}0`,
+        constraints: [{ name: 'ck', check: `id${gap}>${gap}0` }],
+        projections: [{ name: 'p', query: `SELECT id,${gap}name ORDER BY id` }],
+      }),
+      dictionary({
+        database: 'app', name: 'names', attributes: [{ name: 'id', type: 'UInt64' }],
+        primaryKey: ['id'], source: `NULL${gap}()`, layout: 'HASHED()', lifetime: '0',
+      }),
+    ]
+    expect(operationTypes(planDiff(definitions(''), definitions(' ')))).toEqual(['create_dictionary'])
+    expect(operationTypes(planDiff(definitions(' '), definitions('')))).toEqual(['create_dictionary'])
+    for (const [before, after] of [
+      ['(1, 2)::String', '(1,2)::String'], ['1 .2', '1.2'], ['(id>0', '(id > 0'],
+      ['id!=0', 'id ! = 0'], ['id>0', 'id > 1'], ['id>0', 'id >= 0'],
+    ] as const) {
+      expect(sameStoredSQL(before, after)).toBe(false)
+    }
+  })
+})
 
 describe('planDiff with SQL comments in fragments (#232)', () => {
   test('issue repro: the view renders as one complete statement', () => {

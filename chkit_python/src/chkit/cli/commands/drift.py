@@ -1,8 +1,8 @@
 """`chkit drift` — compare the snapshot against the live ClickHouse database.
 
 Mirrors ``packages/cli/src/commands/drift/command.ts``: it needs a snapshot and
-a target (a ``clickhouse`` block or a selected ObsessionDB service). ``--live``
-is accepted for scripts written when it was required.
+a target (a ``clickhouse`` block). ``--live`` is accepted for scripts written
+when it was required.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from typing import Annotated
 import typer
 
 from chkit.cli.command_target import (
-    ServiceOption,
     assert_index_granularity_matches_server,
     exit_no_target,
     open_client,
@@ -65,7 +64,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     # hooks that act on them (as in TS).
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
-    service: ServiceOption = None,
 ) -> None:
     config = load_config(config_path, ChxConfigEnv(command="drift"))
     # Absolute, as TS resolves it, so ``snapshotFile`` reads the same in both CLIs.
@@ -106,7 +104,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         command="drift",
         config_path=str(config_path or "clickhouse.config.py"),
         json_mode=output_json,
-        service=service,
         # As in TS, the hooks get the flags that were passed, keyed by long name.
         flags=passed_flags(
             {
@@ -115,7 +112,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
                 "--table": table_selector,
                 "--force-shared-engines": force_shared_engines,
                 "--no-shared-engines": no_shared_engines,
-                "--service": service,
             }
         ),
     )

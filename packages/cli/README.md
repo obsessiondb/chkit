@@ -8,7 +8,7 @@ chkit is an open-source CLI for defining ClickHouse schemas in code, generating 
 
 ## TL;DR
 
-**Define → generate → preview → migrate → check.** TypeScript schemas use `@chkit/core`. Python support is in beta and uses [`chkit-py`](https://pypi.org/project/chkit-py/), with the same migration SQL, snapshots, and ClickHouse journal.
+**Define → generate → preview → migrate → check.** Use `@chkit/core` for TypeScript or [`chkit-py`](https://pypi.org/project/chkit-py/) for Python. Check [snapshot compatibility](https://chkit.obsessiondb.com/python/overview/#interoperability-with-typescript-chkit) before switching planners.
 
 ## Features
 
@@ -38,7 +38,7 @@ Initialize the config and starter schema:
 bunx chkit init
 ```
 
-Choose a database connection in the prompt, or set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, and `CLICKHOUSE_PASSWORD` for an existing ClickHouse instance. Edit the starter definition in `src/db/schema/example.ts` to match the intended table, then run the schema workflow:
+Set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` and `CLICKHOUSE_DB` for the target. Edit `src/db/schema/example.ts`, then run the schema workflow.
 
 ```sh
 # Generate SQL from the schema definitions
@@ -55,13 +55,13 @@ bunx chkit status
 bunx chkit check
 ```
 
-Without `--apply`, JSON mode only prints the pending migration plan. Commit the schema definitions, migration files, and `chkit/meta/` together. Repeat the workflow after changing a definition, and use `chkit drift` for a detailed schema comparison.
+Commit the schema definitions, migration files and `chkit/meta/` together. Use `chkit drift` for a detailed schema comparison.
 
 All commands support `--json` for machine-readable output and `--config <path>` for a custom config file. The [first-schema tutorial](https://chkit.obsessiondb.com/tutorials/first-schema/) includes a complete definition, database setup, queries, and a schema change.
 
 ## Python (beta)
 
-Python support is in beta. Install the Python implementation and initialize a project:
+Install and initialize a Python project.
 
 ```sh
 pip install chkit-py
@@ -84,7 +84,7 @@ Use Python schema modules and `clickhouse.config.py`, then run the same `generat
 | [`@chkit/plugin-tinybird`](https://www.npmjs.com/package/@chkit/plugin-tinybird) | Import a Tinybird project as a chkit schema and typed queries |
 | [`@chkit/plugin-backfill`](https://www.npmjs.com/package/@chkit/plugin-backfill) | Run checkpointed SQL backfills for data migrations (beta) |
 | [`@chkit/plugin-sync`](https://www.npmjs.com/package/@chkit/plugin-sync) | Sync API data into ClickHouse with journaled checkpoints (beta) |
-| [`@chkit/plugin-obsessiondb`](https://www.npmjs.com/package/@chkit/plugin-obsessiondb) | Connect to ObsessionDB and run schema commands remotely |
+| [`@chkit/plugin-obsessiondb`](https://www.npmjs.com/package/@chkit/plugin-obsessiondb) | Keep one schema for ObsessionDB and regular ClickHouse |
 
 Register plugins in `clickhouse.config.ts`. See the [plugin documentation](https://chkit.obsessiondb.com/plugins/overview/) for setup.
 
@@ -102,7 +102,7 @@ See [Agent skills](https://chkit.obsessiondb.com/ai-agents/) for supported tools
 
 chkit is pre-1.0: the public API is still evolving, and releases may contain breaking changes. Pin versions for reproducible installs.
 
-- All publishable packages release in lockstep. Install matching versions of `chkit`, `@chkit/core`, and plugins.
+- Install matching versions of the npm packages `chkit`, `@chkit/core` and plugins.
 - The supported public API is the CLI, `@chkit/core`, and `@chkit/plugin-*`. `@chkit/clickhouse` and `@chkit/codegen` are internal packages.
 - At 1.0, chkit will follow SemVer with breaking changes in major releases.
 
@@ -116,4 +116,4 @@ We're also building **chkit Sync**, a beta toolkit for syncing data from busines
 
 ---
 
-The [ObsessionDB](https://obsessiondb.com) team builds and maintains chkit. Connect to its managed ClickHouse service with [`@chkit/plugin-obsessiondb`](https://www.npmjs.com/package/@chkit/plugin-obsessiondb).
+The [ObsessionDB](https://obsessiondb.com) team builds and maintains chkit. Connect to its managed ClickHouse service through the `clickhouse` block of the config; [`@chkit/plugin-obsessiondb`](https://www.npmjs.com/package/@chkit/plugin-obsessiondb) keeps one schema valid for ObsessionDB and regular ClickHouse.

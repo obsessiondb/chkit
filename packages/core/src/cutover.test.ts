@@ -12,6 +12,8 @@ import {
 } from './cutover.js'
 import { ChxValidationError, materializedView, table, type SchemaDefinition, type TableDefinition } from './model.js'
 import { applyOnClusterToPlan } from './on-cluster.js'
+import { STRICT_READ_SETTINGS } from './read-settings.js'
+import { splitSqlStatements } from './sql-splitter.js'
 
 const columns = [
   { name: 'id', type: 'UInt64' },
@@ -147,6 +149,13 @@ describe('planCutover', () => {
     ])
   })
 
+  test('strict creation keeps every internal cutover table retryable', () => {
+    const { operations } = plan({ newDef: { ...NEW, createMode: 'strict' } })
+    const creates = operations.filter(op => op.type === 'create_table')
+    expect(creates).toHaveLength(3)
+    for (const op of creates) expect(op.sql).toStartWith('CREATE TABLE IF NOT EXISTS ')
+  })
+
   test('creates the shadow with the new layout and the snapshot AS the table, as the server stores it (#524)', () => {
     // chkit-py's test_cutover.py asserts the same.
     const { operations } = plan()
@@ -217,10 +226,25 @@ describe('planCutover', () => {
     // The server reads each type from a one-row format() table: defaultValueOfTypeName
     // fails for some types before ClickHouse 26.4.
     expect(start).toContain(
-      "(SELECT countIf(has(['id', 'user_id', 'payload', 'price', 'n.x', 'n.y z'], name) AND NOT has([('id', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c UInt64', '{}') SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0), ',\\n *', ', '), '\\n *', '')), ('user_id', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c UInt64', '{}') SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0), ',\\n *', ', '), '\\n *', '')), ('payload', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c String', '{}') SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0), ',\\n *', ', '), '\\n *', '')), ('price', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Nullable(Decimal64(2))', '{}') SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0), ',\\n *', ', '), '\\n *', '')), ('n.x', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Array(UInt8)', '{}') SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0), ',\\n *', ', '), '\\n *', '')), ('n.y z', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Array(Decimal64(2))', '{}') SETTINGS input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0), ',\\n *', ', '), '\\n *', ''))], (name, type))) FROM system.columns WHERE database = 'app' AND table = 'events' AND default_kind NOT IN ('ALIAS', 'EPHEMERAL')) AS mistyped_columns"
+      "(SELECT countIf(has(['id', 'user_id', 'payload', 'price', 'n.x', 'n.y z'], name) AND NOT has([('id', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c UInt64', '{}')), ',\\n *', ', '), '\\n *', '')), ('user_id', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c UInt64', '{}')), ',\\n *', ', '), '\\n *', '')), ('payload', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c String', '{}')), ',\\n *', ', '), '\\n *', '')), ('price', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Nullable(Decimal64(2))', '{}')), ',\\n *', ', '), '\\n *', '')), ('n.x', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Array(UInt8)', '{}')), ',\\n *', ', '), '\\n *', '')), ('n.y z', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Array(Decimal64(2))', '{}')), ',\\n *', ', '), '\\n *', ''))], (name, type))) FROM system.columns WHERE database = 'app' AND table = 'events' AND default_kind NOT IN ('ALIAS', 'EPHEMERAL')) AS mistyped_columns"
     )
     expect(start).not.toContain("concat('Nested('")
     expect(start).toContain("throwIf(max(mistyped_columns) > 0, 'app.events stores a column with another type than the schema declares")
+  })
+
+  test.each([['locally', undefined], ['on cluster c2', 'c2']])('sets the cutover type-check settings once on the outer query %s', (_label, cluster) => {
+    // chkit-py's test_cutover.py asserts the same.
+    const engine = cluster ? 'ReplicatedMergeTree' : 'MergeTree'
+    const start = plan({
+      oldDef: events({ engine }),
+      newDef: events({ engine, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+      options: { cluster },
+    }).operations[0]?.sql ?? ''
+    const settings = start.match(/^.*\) SETTINGS (.*);$/s)?.[1]?.split(', ')
+    expect(settings).toContain('input_format_force_null_for_omitted_fields = 0')
+    expect(settings).toContain('data_type_default_nullable = 0')
+    expect(start.split('input_format_force_null_for_omitted_fields')).toHaveLength(2)
+    expect(start.split('data_type_default_nullable')).toHaveLength(2)
   })
 
   for (const cluster of [undefined, 'c2']) {
@@ -256,7 +280,69 @@ describe('planCutover', () => {
     })
   }
 
-  test.each(['`Nested` /* comment */ (1 UInt8)', 'Nested(x UInt64) -- comment', 'Nested()'])('refuses an unreadable column of type %s', (type) => {
+  test.each<[string, string[], string]>([
+    ['“x” UInt8', ['n.x'], '`x` UInt8'],
+    ['“a b” UInt8, c UInt8', ['n.a b', 'n.c'], '`a b` UInt8, c UInt8'],
+    ['“a,b” UInt8, “c(” UInt8', ['n.a,b', 'n.c('], '`a,b` UInt8, `c(` UInt8'],
+    ["“a'b” UInt8, “c`d” UInt8", ["n.a'b", 'n.c`d'], "`a'b` UInt8, `c\\`d` UInt8"],
+    ['“a\\x41” UInt8', ['n.a\\x41'], '`a\\\\x41` UInt8'],
+    ['“a--b” UInt8, “c/*d” UInt8', ['n.a--b', 'n.c/*d'], '`a--b` UInt8, `c/*d` UInt8'],
+    ['“a“b” UInt8, “😀” UInt8', ['n.a“b', 'n.😀'], '`a“b` UInt8, `😀` UInt8'],
+    ['“x”`UInt8`, `y`“UInt8”', ['n.x', 'n.y'], '`x` `UInt8`, `y` `UInt8`'],
+    ["/* “ */ “x” Enum8('“' = 1), “y” UInt8", ['n.x', 'n.y'], "/* “ */ `x` Enum8('“' = 1), `y` UInt8"],
+    ['s Enum8(‘’ = 0, ‘in-progress’ = 1)', ['n.s'], "s Enum8('' = 0, 'in-progress' = 1)"],
+    ['s Enum8(‘(’ = 1), t Tuple(“), q(” UInt8)', ['n.s', 'n.t'], "s Enum8('(' = 1), t Tuple(`), q(` UInt8)"],
+    ["s Enum8(‘a'\\x41’ = 1)", ['n.s'], "s Enum8('a\\'\\\\x41' = 1)"],
+  ])('reads the curly quotes in Nested(%s) as ClickHouse does (#872)', (body, leaves, rendered) => {
+    const nested = [...columns, { name: 'n', type: `Nested(${body})` }]
+    const cutover = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(cutover.columns).toEqual(['id', 'user_id', 'payload', ...leaves])
+    const shadow = cutover.operations.find((op) => op.key === `table:app.${cutover.names.shadow}`)?.sql
+    expect(shadow).toContain(`\`n\` Nested(${rendered})`)
+  })
+
+  test.each([
+    ['“a/*x” UInt64, “y*/b” UInt8', '“a/*x” UInt8, “y*/b” UInt8'],
+    ['x Enum8(‘in progress’ = 1)', 'x Enum8(‘in  progress’ = 1)'],
+  ])('refuses the type change from Nested(%s) to Nested(%s)', (before, after) => {
+    expect(messages(() => plan({
+      oldDef: events({ columns: [...columns, { name: 'n', type: `Nested(${before})` }] }),
+      newDef: events({
+        columns: [...columns, { name: 'n', type: `Nested(${after})` }],
+        primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'],
+      }),
+    }))).toEqual([expect.stringContaining('column n changes type')])
+  })
+
+  test('reads a line break after a curly-quoted Nested field name as no type change', () => {
+    expect(plan({
+      oldDef: events({ columns: [...columns, { name: 'n', type: 'Nested(“a--b” UInt8)' }] }),
+      newDef: events({
+        columns: [...columns, { name: 'n', type: 'Nested(“a--b”\nUInt8)' }],
+        primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'],
+      }),
+    }).columns).toEqual(['id', 'user_id', 'payload', 'n.a--b'])
+  })
+
+  test('splits a cutover migration with delimiters in curly-quoted Nested field names into its operations', () => {
+    const nested = [...columns, { name: 'n', type: 'Nested(“a;b” UInt8, “c--d” UInt8)' }]
+    const { operations } = plan({
+      oldDef: events({ columns: nested }),
+      newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }),
+    })
+    expect(splitSqlStatements(operations.map((op) => op.sql).join('\n'))).toEqual(operations.map((op) => op.sql))
+  })
+
+  test.each([
+    '`Nested` /* comment */ (1 UInt8)',
+    'Nested(x UInt64) -- comment',
+    'Nested()',
+    'Nested(‘x’ UInt8)',
+    'Nested(“x UInt8)',
+  ])('refuses an unreadable column of type %s', (type) => {
     const nested = [...columns, { name: 'n', type }]
     expect(messages(() => plan({
       oldDef: events({ columns: nested }),
@@ -327,16 +413,70 @@ describe('planCutover', () => {
     expect(sqlOf(names.reconcile)).not.toContain('flatten_nested')
   })
 
-  test('refuses explicit flatten_nested on either definition with Nested', () => {
+  const explicitFlattenNestedGuard = "throwIf(min(flatten_nested_version) = 0, 'app.events: the schema sets flatten_nested, and the cutover creates its tables with that setting, which ClickHouse accepts in CREATE TABLE from version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut the table over by hand.')"
+
+  const flattenNestedKeys = [
+    'flatten_nested',
+    '`flatten_nested`',
+    '"flatten_nested"',
+    '“flatten_nested”',
+    '`\\x66latten_nested`',
+    'flatten_nested /* c */',
+    '\ufeffflatten_nested',
+    '\u0085flatten_nested\u200b',
+  ].flatMap((key) => [0, 1].map((value) => [key, value] as const))
+
+  test.each([0, 1])(
+    'checks ClickHouse 25.1 when the new definition sets flatten_nested = %d',
+    (value) => {
+      const start = plan({ newDef: { ...NEW, settings: { flatten_nested: value } } }).operations[0]?.sql
+      expect(start).toContain("(toUInt32OrZero(splitByChar('.', version())[1]) * 100 + toUInt32OrZero(splitByChar('.', version())[2]) >= 2501) AS flatten_nested_version")
+      expect(start).toContain(explicitFlattenNestedGuard)
+    }
+  )
+
+  test.each(['MergeTree', 'ReplicatedMergeTree'])('checks old keys before comparing %s layouts', (engine) => {
+    const oldDef = { ...OLD, engine, settings: { '`flatten_nested`': 0 } }
+    expect(messages(() => plan({ oldDef, newDef: { ...OLD, engine } }))).toEqual([
+      'In the previous snapshot, table:app.events has invalid settings key "`flatten_nested`". Write it as flatten_nested. Fix it in chkit/meta/snapshot.json and run generate again.',
+    ])
+  })
+
+  test('checks explicit flatten_nested on the old definition only for a snapshot from the schema', () => {
+    const settings = { flatten_nested: 0 }
+    const local = plan({ oldDef: { ...OLD, settings } })
+    expect(local.operations[0]?.sql).not.toContain('flatten_nested_version')
+
+    const engine = "ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"
+    const { operations } = plan({ oldDef: { ...OLD, engine, settings }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } })
+    expect(operations[0]?.sql).toContain('AS flatten_nested_version')
+    expect(operations[0]?.sql).toContain(explicitFlattenNestedGuard)
+    expect(operations.find(op => op.key.endsWith('_snapshot'))?.sql).toContain('flatten_nested = 0')
+  })
+
+  test('uses the Nested message when the snapshot has Nested and the new definition sets flatten_nested', () => {
+    const engine = 'ReplicatedMergeTree'
     const nested = [...columns, { name: 'n', type: 'Nested(x UInt64)' }]
-    // A quoted key names the same setting, and the server applies the last one.
-    for (const [key, value] of ['flatten_nested', '`flatten_nested`', '"flatten_nested"'].flatMap((k) => [0, 1].map((v) => [k, v] as const))) {
-      const settings = { [key]: value }
-      for (const input of [{ oldDef: { ...OLD, columns: nested, settings } }, { newDef: { ...NEW, columns: nested, settings } }]) {
-        expect(messages(() => plan(input))).toEqual([
-          'Cannot cut over app.events: settings.flatten_nested is set on a table with Nested columns: the cutover creates its tables with flatten_nested = 1.',
-        ])
+    const { operations } = plan({
+      oldDef: { ...OLD, engine, columns: nested },
+      newDef: { ...NEW, engine, settings: { flatten_nested: 1 } },
+      options: { cluster: 'c2' },
+    })
+    expect(operations[0]?.sql).toContain("throwIf(min(flatten_nested_version) = 0, 'app.events: the cutover of a table with Nested columns")
+    expect(operations[0]?.sql).not.toContain(explicitFlattenNestedGuard)
+  })
+
+  test.each(flattenNestedKeys)('refuses explicit flatten_nested on either definition with Nested (%s = %d)', (key, value) => {
+    const nested = [...columns, { name: 'n', type: 'Nested(x UInt64)' }]
+    const settings = { [key]: value }
+    for (const input of [{ oldDef: { ...OLD, columns: nested, settings } }, { newDef: { ...NEW, columns: nested, settings } }]) {
+      if ('oldDef' in input && key !== 'flatten_nested') {
+        expect(messages(() => plan(input))[0]).toContain('In the previous snapshot')
+        continue
       }
+      expect(messages(() => plan(input))).toEqual([
+        'Cannot cut over app.events: settings.flatten_nested is set on a table with Nested columns: the cutover creates its tables with flatten_nested = 1.',
+      ])
     }
   })
 
@@ -366,6 +506,25 @@ describe('planCutover', () => {
     )
     expect(start).toContain("throwIf(min(uuid_path) = 0, 'The replication path that app.events stores has no {uuid}")
     expect(start).toContain("FROM clusterAllReplicas('c2', view(")
+  })
+
+  // Statement 1's last SETTINGS clause, after `closing`: other settings may share it (#869).
+  // A repeated setting keeps its last value, as ClickHouse does.
+  const settingsMap = (clause: string) => Object.fromEntries(clause.split(', ').map((setting) => setting.split(' = ')))
+  const outerSettings = (sql: string | undefined, closing: string) => {
+    const clause = `${closing} SETTINGS `
+    const at = sql?.lastIndexOf(clause) ?? -1
+    return sql !== undefined && at >= 0 && sql.endsWith(';') ? settingsMap(sql.slice(at + clause.length, -1)) : {}
+  }
+
+  test('statement 1 uses strict read settings without a cluster', () => {
+    expect(outerSettings(plan().operations[0]?.sql, ')')).toMatchObject(settingsMap(STRICT_READ_SETTINGS))
+  })
+
+  test('statement 1 uses strict read settings outside clusterAllReplicas', () => {
+    const engine = 'ReplicatedMergeTree'
+    const start = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } }).operations[0]?.sql
+    expect(outerSettings(start, '))')).toMatchObject(settingsMap(STRICT_READ_SETTINGS))
   })
 
   test('checks the table stores the columns the schema stores, and computes the ALIAS and EPHEMERAL ones', () => {
@@ -471,11 +630,57 @@ describe('planCutover', () => {
   })
 
   test('verifies per key that the shadow holds exactly the snapshot rows', () => {
-    const verify = plan().operations[8]?.sql ?? ''
-    // A tuple, because cityHash64 of a NULL argument is NULL and sumIf skips NULLs.
-    expect(verify).toContain('cityHash64(tuple(`id`, `user_id`, `payload`))')
-    expect(verify).toContain('GROUP BY `id` HAVING snapshot_rows > 0 AND (snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash)')
-    expect(verify).toContain('The table was not swapped.')
+    const hash = 'cityHash64(tuple(`id`, `user_id`, `payload`))'
+    for (const [copy, cluster] of [['migration', undefined], ['backfill', undefined], ['migration', 'c2']] as const) {
+      const engine = cluster ? 'ReplicatedMergeTree' : 'MergeTree'
+      const cutover = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { copy, cluster } })
+      const verify = cutover.operations.find((op) => op.type === 'cutover_verify')?.sql ?? ''
+      expect(verify).toContain(`toUInt8(1) AS src, ${hash} AS h FROM app.${cutover.names.snapshot} UNION ALL`)
+      expect(verify).toContain(`toUInt8(0) AS src, ${hash} AS h FROM app.${cutover.names.shadow})`)
+      expect(verify).toContain('GROUP BY `id` HAVING snapshot_rows > 0 AND (snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash)')
+      expect(verify).toContain(copy === 'migration' ? 'The table was not swapped.' : 'chkit plugin backfill plan --cutover app.events')
+    }
+  })
+
+  test('hashes Nullable columns and aggregate states as RowBinary, ignoring the byte order of hash-table states', () => {
+    // #868: the tuple hash fails for NULLs on ClickHouse 24.9-25.2 and for aggregate states on 24.9-25.10.
+    const mixed = [
+      { name: 'id', type: 'UInt64' },
+      { name: 'price', type: 'Decimal64(2)', nullable: true },
+      { name: 'tags', type: 'Array(/* a comment */ `Nullable`(String))' },
+      { name: 'label', type: 'LowCardinality("Nullable"(String))' },
+      { name: 'state', type: 'AggregateFunction(argMax, LowCardinality(String), DateTime)' },
+      { name: 'j', type: 'JSON' },
+      { name: 'named', type: 'Tuple(`Nullable` UInt8)' },
+      { name: 'mixed', type: 'Tuple(a Nullable(UInt8), b JSON)' },
+      { name: 'lower_json', type: 'Tuple(a Nullable(UInt8), b json)' },
+      { name: 'escaped', type: 'Tuple(a Nullable(UInt8), b `\\x4aSON`(x Float64))' },
+      { name: 'label_s', type: "Nullable(Enum8('jſon' = 1))" },
+      { name: 'n', type: 'Nested(x Nullable(UInt8), y UInt8)' },
+      { name: 'fields', type: 'Tuple(object_id UInt8, json Nullable(UInt8))' },
+      { name: 'curly', type: 'Tuple(a Nullable(UInt8), b “JSON”)' },
+      { name: 'total', type: 'AggregateFunction(sumIf, UInt64, UInt8)' },
+      { name: 'users', type: 'AggregateFunction(uniq, UInt64)' },
+      { name: 'counts', type: 'AggregateFunction(1, `sumMap`, Map(String, UInt64))' },
+      { name: 'median', type: 'AggregateFunction(medianExactWeighted, UInt64, UInt64)' },
+      { name: 'cramers', type: 'AggregateFunction(cramersV, UInt8, UInt8)' },
+      { name: 'upper', type: 'AggregateFunction(SUM, UInt64)' },
+      { name: 'nested_state', type: 'Tuple(String, AggregateFunction(uniq, UInt64))' },
+      { name: 'up_to', type: 'AggregateFunction(uniqUpTo(2), UInt16)' },
+      { name: 'json_modifier', type: 'JSON NOT NULL' },
+    ]
+    const unordered = (column: string) => `toTypeName(${column}), arraySum(x -> cityHash64(x), splitByString('', formatRow('RowBinary', ${column})))`
+    const oldDef = events({ columns: mixed })
+    const newDef = events({ columns: mixed, orderBy: ['id', 'named'] })
+    const cutover = plan({ oldDef, newDef })
+    const verify = cutover.operations.find((op) => op.type === 'cutover_verify')?.sql ?? ''
+    const hash = "cityHash64(tuple(`id`, toTypeName(`price`), formatRow('RowBinary', `price`), toTypeName(`tags`), formatRow('RowBinary', `tags`), " +
+      "toTypeName(`label`), formatRow('RowBinary', `label`), toTypeName(`state`), formatRow('RowBinary', `state`), `j`, `named`, `mixed`, " +
+      "`lower_json`, `escaped`, toTypeName(`label_s`), formatRow('RowBinary', `label_s`), toTypeName(`n.x`), formatRow('RowBinary', `n.x`), `n.y`, " +
+      "toTypeName(`fields`), formatRow('RowBinary', `fields`), `curly`, toTypeName(`total`), formatRow('RowBinary', `total`), " +
+      `${unordered('`users`')}, ${unordered('`counts`')}, ${unordered('`median`')}, ${unordered('`cramers`')}, ${['`upper`', '`nested_state`', '`up_to`'].map((column) => `toTypeName(${column}), formatRow('RowBinary', ${column})`).join(', ')}, \`json_modifier\`))`
+    expect(verify).toContain(`toUInt8(1) AS src, ${hash} AS h FROM app.${cutover.names.snapshot} UNION ALL`)
+    expect(verify).toContain(`toUInt8(0) AS src, ${hash} AS h FROM app.${cutover.names.shadow})`)
   })
 
   test('cuts over a change of read-only settings only, telling the tables apart by them (#511)', () => {
@@ -594,7 +799,7 @@ describe('planCutover', () => {
     const ops = plan({ options: { copy: 'backfill' } }).operations
     expect(ops.some((op) => op.type === 'cutover_copy')).toBe(false)
     const verify = ops.find((op) => op.type === 'cutover_verify')
-    expect(verify?.sql).toContain('chkit plugin backfill plan --cutover app.events')
+    expect(verify?.sql).toContain('chkit plugin backfill plan --cutover app.events (then run the plan)')
   })
 
   test('copies only columns stored in the old table and insertable in the new one', () => {
@@ -711,6 +916,12 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
     expect(messages(() => plan({ oldDef, newDef, options: { cluster: 'c2' } }))).toEqual([expect.stringContaining('only the engine arguments change')])
   })
 
+  test('an equivalent partition literal cannot distinguish cutover layouts', () => {
+    const oldDef = events({ partitionBy: "payload = '\\x09'" })
+    const newDef = events({ partitionBy: "payload = '\\t'" })
+    expect(messages(() => plan({ oldDef, newDef }))).toEqual([expect.stringContaining('only the engine arguments change')])
+  })
+
   test('keys that differ only in spelling, as the planner compares them', () => {
     // chkit-py's test_cutover.py asserts the same.
     const oldDef = events({ engine: "ReplicatedMergeTree('/t/{uuid}', '{replica}')", primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] })
@@ -756,6 +967,19 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
     expect(messages(() => plan({ newDef: { ...NEW, columns: renamed } }))).toEqual([
       expect.stringContaining('column payload is renamed to body: the copy matches columns by name'),
     ])
+  })
+
+  test('cutover accepts the same CHECK spellings as the planner and rejects changed checks', () => {
+    const withCheck = (def: TableDefinition, check: string) => ({ ...def, constraints: [{ name: 'ck', check }] })
+    for (const [before, equivalent, changed] of [
+      ['id>0', 'id > 0', 'id > 1'],
+      ["payload='A'", "payload = '\\x41'", "payload = 'B'"],
+    ] as const) {
+      const oldDef = withCheck(OLD, before)
+      expect(plan({ oldDef, newDef: withCheck(NEW, equivalent) }).operations.length).toBeGreaterThan(0)
+      expect(messages(() => plan({ oldDef, newDef: withCheck(NEW, changed) })))
+        .toEqual([expect.stringContaining('CHECK constraint ck is new')])
+    }
   })
 
   test('a new CHECK constraint, which would fail the writers through the mirror', () => {

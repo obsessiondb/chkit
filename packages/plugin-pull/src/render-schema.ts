@@ -76,6 +76,7 @@ function renderImportStatement(canonical: SchemaDefinition[]): string {
       definition.columns.some((column) => column.codec && codecContainsRaw(column.codec))
   )
   const imports = ['schema']
+  if (canonical.some((def) => def.kind === 'database')) imports.push('database')
   if (hasTable) imports.push('table')
   if (hasView) imports.push('view')
   if (hasMaterializedView) imports.push('materializedView')
@@ -86,6 +87,10 @@ function renderImportStatement(canonical: SchemaDefinition[]): string {
 
 function renderDefinition(definition: SchemaDefinition, variableName: string, options: RenderSchemaOptions): string[] {
   switch (definition.kind) {
+    case 'database': {
+      const engine = definition.engine ? `, engine: ${renderString(definition.engine)}` : ''
+      return [`const ${variableName} = database({ name: ${renderString(definition.name)}${engine} })`]
+    }
     case 'table':
       return renderTableDefinition(definition, variableName, options.sharedTables?.has(`${definition.database}.${definition.name}`) ?? false)
     case 'view':
@@ -115,6 +120,9 @@ function renderTableDefinition(definition: TableDefinition, variableName: string
   }
   if (definition.partitionBy) {
     lines.push(`  partitionBy: ${renderString(definition.partitionBy)},`)
+  }
+  if (definition.sampleBy) {
+    lines.push(`  sampleBy: ${renderString(definition.sampleBy)},`)
   }
   if (definition.ttl) {
     lines.push(`  ttl: ${renderString(definition.ttl)},`)

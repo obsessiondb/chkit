@@ -10,11 +10,12 @@ import {
 } from '@chkit/core'
 
 import {
-  applyExplicitDictionaryRenames,
-  applyExplicitTableRenames,
+  addsSortingColumn,
+  applyExplicitRenames,
   applySelectedRenameSuggestions,
   buildExplicitColumnRenameSuggestions,
 } from '../../../commands/generate/plan-pipeline.js'
+import { collectSchemaRenameMappings } from '../../../commands/generate/rename-mappings.js'
 
 function op(type: MigrationOperation['type'], key: string): MigrationOperation {
   return { type, key, risk: 'safe', sql: `-- ${type} ${key}` }
@@ -46,17 +47,19 @@ function summary(plan: MigrationPlan): string[] {
 
 describe('plan-pipeline keeps the planner order of drops and creates (#231)', () => {
   test('table rename', () => {
-    const plan = applyExplicitTableRenames(PLAN, [
-      { oldDatabase: 'app', oldName: 'users', newDatabase: 'app', newName: 'customers', source: 'cli' },
+    const plan = applyExplicitRenames(PLAN, [
+      { kind: 'table', selected: true, oldDatabase: 'app', oldName: 'previous', newDatabase: 'app', newName: 'current', source: 'cli' },
     ])
     expect(summary(plan)).toEqual([
       'drop_view view:app.z_top',
       'drop_view view:app.a_base',
       'drop_dictionary dictionary:app.d_old',
+      'drop_table table:app.users',
       'create_database database:app',
-      'alter_table_rename_table table:app.customers:rename_table',
+      'alter_table_rename_table table:app.current:rename_table',
       'alter_table_drop_column table:app.t:column:a',
       'alter_table_add_column table:app.t:column:b',
+      'create_table table:app.customers',
       'create_dictionary dictionary:app.d',
       'create_view view:app.z_base',
       'create_view view:app.a_top',
@@ -64,16 +67,17 @@ describe('plan-pipeline keeps the planner order of drops and creates (#231)', ()
   })
 
   test('table rename into another database adds its create_database in key order', () => {
-    const plan = applyExplicitTableRenames(PLAN, [
-      { oldDatabase: 'app', oldName: 'users', newDatabase: 'archive', newName: 'customers', source: 'cli' },
+    const plan = applyExplicitRenames(PLAN, [
+      { kind: 'table', selected: true, oldDatabase: 'app', oldName: 'previous', newDatabase: 'archive', newName: 'current', source: 'cli' },
     ])
     expect(summary(plan)).toEqual([
       'drop_view view:app.z_top',
       'drop_view view:app.a_base',
       'drop_dictionary dictionary:app.d_old',
+      'drop_table table:app.users',
       'create_database database:app',
       'create_database database:archive',
-      'alter_table_rename_table table:archive.customers:rename_table',
+      'alter_table_rename_table table:archive.current:rename_table',
       'alter_table_drop_column table:app.t:column:a',
       'alter_table_add_column table:app.t:column:b',
       'create_table table:app.customers',
@@ -84,18 +88,20 @@ describe('plan-pipeline keeps the planner order of drops and creates (#231)', ()
   })
 
   test('dictionary rename', () => {
-    const plan = applyExplicitDictionaryRenames(PLAN, [
-      { oldDatabase: 'app', oldName: 'd_old', newDatabase: 'app', newName: 'd', source: 'cli' },
+    const plan = applyExplicitRenames(PLAN, [
+      { kind: 'dictionary', selected: true, oldDatabase: 'app', oldName: 'prev_dict', newDatabase: 'app', newName: 'curr_dict', source: 'cli' },
     ])
     expect(summary(plan)).toEqual([
       'drop_view view:app.z_top',
       'drop_view view:app.a_base',
+      'drop_dictionary dictionary:app.d_old',
       'drop_table table:app.users',
       'create_database database:app',
-      'rename_dictionary dictionary:app.d:rename_dictionary',
+      'rename_dictionary dictionary:app.curr_dict:rename_dictionary',
       'alter_table_drop_column table:app.t:column:a',
       'alter_table_add_column table:app.t:column:b',
       'create_table table:app.customers',
+      'create_dictionary dictionary:app.d',
       'create_view view:app.z_base',
       'create_view view:app.a_top',
     ])
@@ -381,8 +387,8 @@ describe('plan-pipeline orders column statements with the column renames (#746, 
   test('a table rename keeps the planner order of the column statements', () => {
     const next = [t([{ name: 'Total', type: 'UInt64', default: { expression: 'price + 1' } }, { name: 'price', type: 'UInt64' }])]
     const planned = planDiff([t([{ name: 'Total', type: 'UInt64' }])], next)
-    const plan = applyExplicitTableRenames(planned, [
-      { oldDatabase: 'app', oldName: 'old_t', newDatabase: 'app', newName: 't', source: 'cli' },
+    const plan = applyExplicitRenames(planned, [
+      { kind: 'table', selected: true, oldDatabase: 'app', oldName: 'old_t', newDatabase: 'app', newName: 't', source: 'cli' },
     ])
     expect(plan.operations.map((operation) => operation.sql)).toEqual([
       'RENAME TABLE IF EXISTS app.old_t TO app.t;',
@@ -422,12 +428,12 @@ describe('plan-pipeline keeps a table TTL change between the columns it reads an
   })
 
   test('with a table rename', () => {
-    const plan = applyExplicitTableRenames(
+    const plan = applyExplicitRenames(
       planDiff(
         [withTtl([{ name: 'x', type: 'DateTime' }], 'x + INTERVAL 1 DAY')],
         [withTtl([{ name: 'y', type: 'DateTime' }], 'y + INTERVAL 1 DAY')]
       ),
-      [{ oldDatabase: 'app', oldName: 'old_t', newDatabase: 'app', newName: 't', source: 'cli' }]
+      [{ kind: 'table', selected: true, oldDatabase: 'app', oldName: 'old_t', newDatabase: 'app', newName: 't', source: 'cli' }]
     )
     expect(plan.operations.map((operation) => operation.sql)).toEqual([
       'RENAME TABLE IF EXISTS app.old_t TO app.t;',
@@ -522,8 +528,8 @@ describe('plan-pipeline quotes the database it creates for a cross-database rena
   const EMPTY_PLAN: MigrationPlan = { operations: [], riskSummary: { safe: 0, caution: 0, danger: 0 }, renameSuggestions: [] }
 
   test('table rename', () => {
-    const plan = applyExplicitTableRenames(EMPTY_PLAN, [
-      { oldDatabase: 'repro', oldName: 't', newDatabase: 'repro-old', newName: 't', source: 'cli' },
+    const plan = applyExplicitRenames(EMPTY_PLAN, [
+      { kind: 'table', selected: true, oldDatabase: 'repro', oldName: 't', newDatabase: 'repro-old', newName: 't', source: 'cli' },
     ])
     expect(plan.operations.map((operation) => operation.sql)).toEqual([
       'CREATE DATABASE IF NOT EXISTS `repro-old`;',
@@ -532,12 +538,42 @@ describe('plan-pipeline quotes the database it creates for a cross-database rena
   })
 
   test('dictionary rename', () => {
-    const plan = applyExplicitDictionaryRenames(EMPTY_PLAN, [
-      { oldDatabase: 'repro', oldName: 'd', newDatabase: 'repro-old', newName: 'd', source: 'cli' },
+    const plan = applyExplicitRenames(EMPTY_PLAN, [
+      { kind: 'dictionary', selected: true, oldDatabase: 'repro', oldName: 'd', newDatabase: 'repro-old', newName: 'd', source: 'cli' },
     ])
     expect(plan.operations.map((operation) => operation.sql)).toEqual([
       'CREATE DATABASE IF NOT EXISTS `repro-old`;',
       'RENAME DICTIONARY IF EXISTS repro.d TO `repro-old`.d;',
     ])
   })
+})
+
+test('an explicit rename cannot replace an ADD that extends ORDER BY', () => {
+  const id = { name: 'id', type: 'UInt64' }
+  const original = table({
+    database: 'app', name: 't', engine: 'MergeTree', primaryKey: ['id'], orderBy: ['id'],
+    columns: [id, { ...id, name: 'old' }],
+  })
+  const previous = [original]
+  const next = [table({
+    database: 'app', name: 't', engine: 'MergeTree', primaryKey: ['id'], orderBy: ['id', 'seq'],
+    columns: [id, { ...id, name: 'seq', renamedFrom: 'old' }],
+  })]
+  const plan = planDiff(previous, next)
+  const selected = buildExplicitColumnRenameSuggestions(plan, [
+    { database: 'app', table: 't', from: 'old', to: 'seq', source: 'cli' },
+  ])
+  const metadata = buildExplicitColumnRenameSuggestions(plan, collectSchemaRenameMappings(next).columnMappings)
+  for (const suggestions of [selected, metadata]) {
+    expect(() => applySelectedRenameSuggestions(plan, suggestions, { previous, next })).toThrow('remove its renamedFrom or --rename-column mapping')
+  }
+  const stale = planDiff([{ ...original, columns: [id] }], next)
+  expect(stale.operations.map(addsSortingColumn)).toEqual([true])
+})
+
+test('a caution ADD with a quoted comment is still a standalone column', () => {
+  expect(addsSortingColumn({
+    type: 'alter_table_add_column', key: 'table:app.t:column:seq', risk: 'caution',
+    sql: "ALTER TABLE app.t ADD COLUMN seq UInt64 COMMENT 'example, MODIFY ORDER BY (id, seq)';",
+  })).toBe(false)
 })

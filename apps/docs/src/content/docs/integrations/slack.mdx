@@ -27,7 +27,7 @@ bunx chkit add slack --dry-run
 bunx chkit add slack
 ```
 
-The installer copies source files, installs compatible dependencies, registers the Sync plugin, and connects the exported schemas and pipeline to the project config. See [installation behavior](/cli/add/) for config wiring and conflicts. Subsequent runs execute the installed code without contacting the registry.
+Review [project changes and conflicts](/cli/add/#project-changes) when installing in an existing project.
 
 ### Configure the ClickHouse connection
 
@@ -90,7 +90,7 @@ SLACK_API_TOKEN=replace-with-the-slack-access-token
 
 Bun loads the project's `.env`. A scheduler must supply `SLACK_API_TOKEN` and the ClickHouse connection variables through its own environment or secret configuration. `.env.example` lists variable names and does not load credentials. Keep real tokens out of source control.
 
-`token` in the copied `config.ts` defaults to `SLACK_API_TOKEN`; set it to use another token, for example for a second installation. Each stream reads its settings and token when it runs and sends the token as an `Authorization: Bearer` header. Invalid settings or a missing token fail that stream before any Slack request. Schema imports, `check`, migration generation, and `chkit sync list` need no Slack token. This integration does not issue or refresh OAuth tokens; manage that lifecycle separately using [Slack authentication](https://docs.slack.dev/authentication/).
+Set `token` in `config.ts` to override `SLACK_API_TOKEN`. Only ingestion needs Slack credentials. Manage token issuance and refresh through [Slack authentication](https://docs.slack.dev/authentication/).
 
 ## Choose conversations and destination names
 
@@ -169,9 +169,7 @@ Every API URL is relative to `https://slack.com/api/`. Each reader calls [`POST 
 | `users` | `users.list` across the accessible workspace |
 | `messages` | Independent conversation discovery, then `conversations.history` for each selected conversation; `conversations.replies` for roots with `reply_count > 0` when replies are enabled |
 
-All three readers use the Sync plugin's `paginate` helper. Channels and users yield selected pages as they arrive, following `response_metadata.next_cursor` until absent, null, or empty. Configured conversation IDs are validated when discovery finishes; a missing ID fails the stream while any loaded pages remain visible. Messages use exact `oldest` and `latest` time boundaries, preserving progress independently of temporary cursors. Their paginator crosses empty or parent-only pages and retains native `has_more` in metadata; a page with timestamp progress returns control to the message reader. Cursor expiration restarts the unfinished interval once. Repeated cursors and responses without a safe continuation fail visibly. Each stream discovers its workspace and parents independently.
-
-For each channel, history advances newest first. Read every selected reply for one history page before committing its history timestamp boundary and requesting older history. Replies advance oldest first with temporary local timestamp boundaries. Threads retain the parent returned by Slack under its history identity. Incomplete history pages replay with their replies, and no temporary cursor or thread frontier enters durable state.
+Channels and users follow Slack's page cursors. If discovery misses a configured conversation, the stream fails and previously loaded pages remain visible. Messages read history newest first and replies oldest first. An expired cursor restarts the unfinished interval once.
 
 ## How the sync works
 
@@ -179,33 +177,29 @@ For each channel, history advances newest first. Read every selected reply for o
 
 Channels and users remain full metadata reads. Messages initially read the recent 24 hours to a fixed cutoff; an explicit `historyFrom` expands that first bootstrap. Later runs select the completed watermark minus `overlapMs` (24 hours by default) through the new cutoff, preserving catch-up coverage between runs. Newly discovered channels use that same selected range. There is no periodic historical reconciliation. Old edits and late replies on roots outside the selected history range are outside normal coverage. Coverage depends on retention, API visibility, scopes, and access.
 
-A new message window whose lower bound exceeds its cutoff fails before any Slack request. An unfinished window resumes its saved bounds even if the new execution cutoff moves backward.
+An interrupted run keeps its original bounds and replays the unfinished history page with all its replies. The watermark advances once every selected channel finishes. Keep the lower bound at or before the cutoff.
 
-Message checkpoints retain workspace/query scope, fixed bounds, channel position, and the exact completed history frontier. Child rows carry no advanced state. An empty progress marker flushes rows and advances history only after the entire page and its replies have destination acknowledgement. Failed or budget-limited runs keep the original bounds and replay the unfinished page, including previously loaded replies. The completed watermark moves only after all selected channels and their selected child work finish.
-
-Keep source identity, selection, reply policy, and time configuration stable. Changing them fails against saved state instead of reinterpreting progress. The message strategy uses version 2; incompatible checkpoints require explicit migration or a new stream identity. Earlier released templates had no message checkpoint: upgrading to version 0.2.0 bootstraps once while preserving raw tables and identities.
+Keep identity, selection, reply policy and time settings stable. For incompatible version 2 message checkpoints, migrate saved state or use a new stream identity. Upgrading a pre-0.2.0 installation starts a fresh message window. Set `historyFrom` if you need older roots.
 
 ### Rate limits and scan duration
 
-The default pipeline runs one stream, one fetch, and one load at a time. Metadata batches use a 500-row threshold; messages publish source pages individually and commit history progress after the page and all its replies finish. Requests are not paced. A `429` or `ratelimited` response pauses the pipeline's requests until its `Retry-After`, and these waits do not use up retries, so each app runs at its own limit. History and replies use pages of `15` messages.
+The default pipeline runs one stream, fetch and load at a time. Metadata batches flush at 500 rows. Messages publish one source page at a time. There is no fixed delay between requests.
 
 Slack documents a one-request-per-minute limit and a 15-object page limit for new commercially distributed applications outside the Slack Marketplace. Marketplace and internal customer-built apps retain Tier 3 limits. See the current [`conversations.history` reference](https://docs.slack.dev/reference/methods/conversations.history/), [`conversations.replies` reference](https://docs.slack.dev/reference/methods/conversations.replies/), and [rate-limit clarification](https://docs.slack.dev/changelog/2025/06/03/rate-limits-clarity/).
 
 For an internal app entitled to Tier 3, edit the copied config to use `messagePageSize: 200`. Confirm the app's actual limits before changing it. Slack may still return fewer objects than requested.
 
-A full history read with many threads can take hours or days at the conservative defaults. Restrict conversation IDs and select only the necessary streams before scheduling runs. The CLI's default duration is `3600` seconds; set `--max-duration` for the expected scan. An interrupted message read resumes the completed history timestamp frontier and replays its incomplete page with its replies. That complete unit, including its checkpoint marker, must fit the duration and chunk budget. Otherwise every run can replay the same unit without moving its checkpoint. Reduce `messagePageSize`, increase the execution budget, or narrow the workload.
+Restrict conversation IDs for large scans. A history page, its replies and its checkpoint must fit the run's duration and chunk budgets. If progress stalls, reduce `messagePageSize`, raise `--max-duration` (default `3600` seconds) or narrow the workload.
 
 ### Retries and failures
 
-Requests have a 30-second timeout and run through the ingestion executor's cancellation and retry context. The runtime allows five retries after the initial attempt, with exponential backoff starting at one second and capped at 60 seconds. HTTP `429` responses honor `Retry-After`. Slack `ratelimited` and `rate_limited` responses also retry, with a 60-second fallback when no header is present. Network and server failures, including Slack `internal_error`, `fatal_error`, `service_unavailable`, and `request_timeout`, use the same retry budget.
+HTTP 429 and Slack's `ratelimited` and `rate_limited` responses pause requests. Slack rate-limit errors without a header use a 60-second fallback. Transient Slack and network failures follow the [request retry policy](/plugins/sync/#retry-policy).
 
-Slack often reports errors in a successful HTTP response with `ok: false`. Authentication, permission, missing-scope, and unsupported-token errors fail with the Slack code and required scopes when supplied. Invalid payloads, identity fields, and checkpoints fail at once without a retry. A request that keeps failing transiently exhausts its budget before the stream fails; restarting the reader does not multiply its request retries.
-
-Writes become visible batch by batch. A failed or interrupted run leaves already loaded rows in place. Repeated IDs reconcile in ClickHouse; this does not provide an atomic workspace snapshot or exactly-once delivery. A normal stream failure allows other selected streams to be attempted. `chkit sync run` exits with `0` only when all selected streams succeed.
+Check the Slack code and scopes on authentication or permission errors, including responses with `ok: false`. An interrupted run can leave loaded rows visible.
 
 ## Scheduling, verification, and recovery
 
-Schedule a finite ingestion command through cron, CI, or a job runner. The scheduler supplies the project directory, credentials, cadence, and execution budget. ChKit records independent histories for [overlapping runs](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery). Scheduler concurrency controls limit provider requests and resource use; pipeline limits apply within a process.
+Use an [external scheduler](/api-sync/operations/) to set credentials, cadence, concurrency and execution budget.
 
 For a narrower messages run:
 
@@ -231,8 +225,8 @@ Slack retention and access restrictions limit historical coverage. Changes durin
 
 | File | Responsibility |
 |---|---|
-| `config.ts` | Source identity, destination names, conversation selection, replies, page sizes, pacing, token |
-| `client.ts` | Configuration parsing, authentication, request pacing, Slack URLs, pagination, payload validation, and Slack error codes |
+| `config.ts` | Source identity, destination names, conversation selection, replies, page sizes, token |
+| `client.ts` | Authentication, pagination, payload validation and Slack error codes |
 | `state.ts` | Validated message windows, exact timestamp arithmetic, and source binding |
 | `sources/channels.ts` | Conversation reader, row identity, and raw table |
 | `sources/users.ts` | User reader, row identity, and raw table |
@@ -243,7 +237,7 @@ Slack retention and access restrictions limit historical coverage. Changes durin
 
 Remove a stream from `pipeline.ts` to stop collecting a resource. Keep its schema export to preserve the existing table under migration management. Removing a schema export can generate a drop operation; review that migration. Revisit pacing when changing concurrency or page sizes and run fixture tests for customized readers.
 
-`createSlackPipeline` binds source identity, conversation selection, page sizes, pacing, message checkpoint settings, and the token when it creates the pipeline. Later config edits do not change an existing pipeline. Its runtime settings exclude `database` and `tablePrefix`: those names belong to the raw schemas declared from the installed `config.ts` during module loading. Change destination names before loading schemas and generating migrations.
+`createSlackPipeline` captures reader settings and the token when creating the pipeline. Change `database` and `tablePrefix` in the installed `config.ts` before loading schemas and generating migrations.
 
 ### Install and run fixture tests
 
@@ -252,7 +246,7 @@ bunx chkit add slack --with-tests
 bun test src/integrations/slack/tests/slack.test.ts src/integrations/slack/tests/checkpoints.test.ts
 ```
 
-The optional tests mock Slack responses and use an in-memory destination. They need Bun, with no Slack token or ClickHouse server. Adjust the test path for a custom `--path`. Installed files belong to the project; reinstalling does not overwrite local edits or merge newer integration versions automatically.
+Run the fixtures with Bun, without a Slack token or ClickHouse server. Adjust the test command for a custom `--path`.
 
 ## Changelog
 

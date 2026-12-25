@@ -47,6 +47,7 @@ const CASES: Array<{ name: string; input: string; expected: string }> = [
     input: "SELECT 'a -- b # c // d /* e */' AS s",
     expected: "SELECT 'a -- b # c // d /* e */' AS s",
   },
+  { name: 'comment markers inside Unicode quotes are text', input: 'SELECT ‘a -- b’ AS “c /* d”', expected: 'SELECT ‘a -- b’ AS “c /* d”' },
   { name: 'a URL literal is text', input: "SELECT 'https://x.io/a' AS u", expected: "SELECT 'https://x.io/a' AS u" },
   {
     name: 'escaped quotes keep the literal open',
@@ -97,6 +98,7 @@ const CASES: Array<{ name: string; input: string; expected: string }> = [
   { name: 'a bare # before a tab stays a syntax error', input: 'SELECT 1 #\tx', expected: 'SELECT 1 #\nx' },
   { name: 'a bare # before a removed comment stays a syntax error', input: 'SELECT 1 #/* c */x', expected: 'SELECT 1 #\nx' },
   { name: 'a bare # before a no-break space stays a syntax error', input: 'SELECT 1 #\u00a0x', expected: 'SELECT 1 #\nx' },
+  { name: 'a bare # before U+1680 stays a syntax error', input: 'SELECT 1 #\u1680x', expected: 'SELECT 1 #\nx' },
 ]
 
 const RANDOM_ATOMS = [
@@ -146,7 +148,7 @@ describe('normalizeSQLFragment', () => {
   })
 })
 
-test('unlexable expressions fall back to their normalizeSQLFragment text', () => {
+test('unlexable expressions retain quoted whitespace in the fallback', () => {
   for (const value of ["$$it's", 'concat(a', 'a; b', '/* open', "'\\xZZ'"]) {
     expect(sqlExpressionFingerprint(value)).toBe(JSON.stringify(value))
   }
@@ -154,6 +156,7 @@ test('unlexable expressions fall back to their normalizeSQLFragment text', () =>
   // The fallback drops comments, not only whitespace.
   expect(sqlExpressionFingerprint('concat(a -- note\n, b')).toBe(JSON.stringify('concat(a , b'))
   expect(sqlExpressionFingerprint('concat(a')).not.toBe(sqlExpressionFingerprint('concat(a)'))
+  expect(sqlExpressionFingerprint("s = 'A  B\\xZZ'")).not.toBe(sqlExpressionFingerprint("s = 'A B\\xZZ'"))
 })
 
 test('heredocs fingerprint like the literal ClickHouse 26.3 stores for them', () => {
@@ -165,6 +168,9 @@ test('heredocs fingerprint like the literal ClickHouse 26.3 stores for them', ()
     ['$$é\\$$', "'é\\\\'"],
     ['$a$$$a$', "'$'"],
     ['$$$$', "''"],
+    ["‘a  b\\x41'’", "'a  b\\\\x41\\''"],
+    ['“a  b”', '`a  b`'],
+    ['now\u200b()', 'now()'],
   ]) {
     expect(sqlExpressionFingerprint(heredoc)).toBe(sqlExpressionFingerprint(stored))
   }
@@ -295,7 +301,7 @@ function commentFreeInputs(count: number, seed: number): string[] {
 // literals collapsed: what must survive normalization.
 function significantText(sql: string): string {
   return tokenizeSQL(sql)
-    .filter((token) => !(isTrivia(token) && token.terminated) && !/^\s$/.test(token.text))
+    .filter((token) => !(isTrivia(token) && token.terminated))
     .map((token) => token.text.replace(/\s+/g, ' '))
     .join('')
     .trim()

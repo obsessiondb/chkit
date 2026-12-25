@@ -116,7 +116,7 @@ bunx chkit check --strict --json
 
 The initial migration can include `CREATE DATABASE`. If the target already exists and your account manages only its contents, remove that provisioning statement from the **unapplied** migration before applying; retain the table statements. Never change SQL already recorded as applied.
 
-`migrate --json` previews pending work without applying its migration statements, but a connected command may initialize the journal. Commit definitions, migration SQL and `chkit/meta/snapshot.json` together. `check --strict` exits nonzero for pending migrations, modified checksums or live drift. `drift --json` describes differences; use `check` as the CI failure gate.
+Use `migrate --json` to preview pending work. Commit definitions, migration SQL and `chkit/meta/snapshot.json` together. Use [`check`](https://chkit.obsessiondb.com/cli/check/) to fail CI on pending migrations, modified checksums or live drift.
 
 For existing tables, start with the [adoption guide](https://chkit.obsessiondb.com/getting-started/add-to-existing-project/) instead of generating a replacement schema. For changes to sorting/partition keys, generate a zero-downtime cutover (`chkit generate --cutover <db.table>=<key>`) and review the migration before applying.
 
@@ -142,7 +142,7 @@ For existing tables, start with the [adoption guide](https://chkit.obsessiondb.c
 | [`@chkit/plugin-tinybird`](packages/plugin-tinybird) | Import a Tinybird project as a chkit schema and typed queries |
 | [`@chkit/plugin-codegen`](packages/plugin-codegen) | Generate TypeScript types and Zod schemas |
 | [`@chkit/plugin-backfill`](packages/plugin-backfill) | Checkpointed partition/sort-key backfills (beta) |
-| [`@chkit/plugin-obsessiondb`](packages/plugin-obsessiondb) | ObsessionDB connection and remote execution |
+| [`@chkit/plugin-obsessiondb`](packages/plugin-obsessiondb) | One schema for ObsessionDB and regular ClickHouse |
 
 Python support is in beta through [`chkit-py`](https://pypi.org/project/chkit-py/). See the [Python documentation](https://chkit.obsessiondb.com/python/overview/) for its setup and limitations.
 

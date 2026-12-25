@@ -52,6 +52,7 @@ from chkit.core.model import (
     TableRetainedBy,
     ValidationIssue,
 )
+from chkit.core.read_settings import STRICT_READ_SETTINGS
 from chkit.core.sql import (
     column_type_fingerprint,
     key_fingerprint,
@@ -61,9 +62,10 @@ from chkit.core.sql import (
 from chkit.core.sql_lexer import (
     SQLToken,
     identifier_name,
-    is_js_space,
     is_trivia,
+    iter_sql_tokens,
     js_trim,
+    string_literal_value,
     tokenize_sql,
 )
 from chkit.core.table_settings import (
@@ -74,6 +76,7 @@ from chkit.core.table_settings import (
     readonly_settings_layout_sql,
     render_setting_value,
 )
+from chkit.core.validate import assert_snapshot_setting_keys
 
 CutoverCopyMode: TypeAlias = Literal["migration", "backfill"]
 CutoverOldTableMode: TypeAlias = Literal["keep", "drop"]
@@ -99,7 +102,6 @@ _STREAMING_ENGINES: Final = frozenset(
     }
 )
 _COMMENT_PREFIX: Final = "chkit cutover "
-_CLICKHOUSE_EXTRA_SPACE: Final = frozenset("\u0085\u180e\u200b\u200c\u200d\u2060")
 _REPLICATED_PATH: Final = re.compile(r"^\s*\w+\s*\(\s*'((?:[^'\\]|\\.)*)'")
 
 @dataclass(frozen=True)
@@ -250,6 +252,7 @@ def plan_cutover(
     when the change cannot be cut over safely.
     """
     index_granularity = options.index_granularity or DEFAULT_INDEX_GRANULARITY
+    assert_snapshot_setting_keys(old_def)
     # Canonical: a MergeTree table has its index_granularity filled in.
     old_canonical = _canonical_table(old_def, index_granularity)
     new_canonical = _canonical_table(new_def, index_granularity)
@@ -264,19 +267,21 @@ def plan_cutover(
         names=names,
     )
     copied = [column for column in old_canonical.columns if column.name in declared_columns]
-    columns = [name for column in copied for name, _ in _column_leaves(column)]
+    copied_leaves = [leaf for column in copied for leaf in _column_leaves(column)]
+    columns = [name for name, _ in copied_leaves]
     snapshot_from_schema = _snapshot_from_definition(old_canonical)
     sql = _create_cutover_sql(
         database=request.database,
         table=request.table,
         names=names,
-        columns=columns,
+        copied_leaves=copied_leaves,
         copied_columns=declared_columns,
         old_columns=old_canonical.columns,
         old_engine=engine_name(old_canonical.engine),
         snapshot_from_definition=snapshot_from_schema,
-        pin_flatten_nested=_has_nested_columns(new_canonical)
-        or (snapshot_from_schema and _has_nested_columns(old_canonical)),
+        flatten_nested_version_reason=_flatten_nested_version_reason(
+            old_canonical, new_canonical, snapshot_from_schema
+        ),
         key=request.key,
         cluster=options.cluster,
         readonly_settings=declared_readonly_settings(
@@ -636,12 +641,12 @@ def _create_cutover_sql(
     database: str,
     table: str,
     names: CutoverNames,
-    columns: list[str],
+    copied_leaves: list[tuple[str, str]],
     copied_columns: list[str],
     old_columns: list[ColumnDefinition],
     old_engine: str,
     snapshot_from_definition: bool,
-    pin_flatten_nested: bool,
+    flatten_nested_version_reason: str | None,
     key: list[str],
     cluster: str | None,
     readonly_settings: list[str],
@@ -652,7 +657,7 @@ def _create_cutover_sql(
         return render_qualified_name(database, name)
 
     target = f"{database}.{table}"
-    column_list = ", ".join(quote_identifier(column) for column in columns)
+    column_list = ", ".join(quote_identifier(name) for name, _ in copied_leaves)
     key_list = ", ".join(quote_identifier(column) for column in key)
 
     def every_replica(query: str) -> str:
@@ -774,7 +779,9 @@ def _create_cutover_sql(
         else None
     )
     flatten_nested_version = (
-        f"({server_version} >= 2501) AS flatten_nested_version" if pin_flatten_nested else None
+        f"({server_version} >= 2501) AS flatten_nested_version"
+        if flatten_nested_version_reason
+        else None
     )
 
     # Per replica: 1 when the condition holds. A guard throws unless every replica reports 1.
@@ -809,15 +816,16 @@ def _create_cutover_sql(
     settings = "" if cluster else " SETTINGS select_sequential_consistency = 1"
     # Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL,
     # and sumIf skips NULLs, so a row with a NULL column would not be compared.
+    hash_elements = ", ".join(_verify_hash_element(leaf) for leaf in copied_leaves)
+    row_hash = f"cityHash64(tuple({hash_elements}))"
     verify_query = " ".join(
         [
             "SELECT count() AS bad FROM (",
             f"SELECT {key_list}, sum(src) AS snapshot_rows, sum(1 - src) AS shadow_rows, "
             "sumIf(h, src = 1) AS snapshot_hash, sumIf(h, src = 0) AS shadow_hash",
-            f"FROM (SELECT {key_list}, toUInt8(1) AS src, cityHash64(tuple({column_list})) AS h "
-            f"FROM {q(names.snapshot)}",
+            f"FROM (SELECT {key_list}, toUInt8(1) AS src, {row_hash} AS h FROM {q(names.snapshot)}",
             f"UNION ALL SELECT {key_list}, toUInt8(0) AS src, "
-            f"cityHash64(tuple({column_list})) AS h FROM {q(names.shadow)})",
+            f"{row_hash} AS h FROM {q(names.shadow)})",
             f"GROUP BY {key_list} HAVING snapshot_rows > 0 AND "
             "(snapshot_rows != shadow_rows OR snapshot_hash != shadow_hash))",
         ]
@@ -981,10 +989,9 @@ def _create_cutover_sql(
                 [
                     "  throwIf(min(flatten_nested_version) = 0, "
                     + _string_literal(
-                        f"{target}: the cutover of a table with Nested columns creates its tables "
-                        "with flatten_nested = 1, which ClickHouse accepts in CREATE TABLE from "
-                        "version 25.1. Nothing was created or copied. Upgrade ClickHouse, or cut "
-                        "the table over by hand."
+                        f"{target}: {flatten_nested_version_reason}, which ClickHouse accepts in "
+                        "CREATE TABLE from version 25.1. Nothing was created or copied. "
+                        "Upgrade ClickHouse, or cut the table over by hand."
                     )
                     + "),"
                 ]
@@ -1097,7 +1104,10 @@ def _create_cutover_sql(
                 if settings_match
                 else []
             ),
-            f"FROM {every_replica(validate_start_query)};",
+            # Apply strict settings to the outer query so inherited settings cannot
+            # skip a replica, serve a cached pass, or return a partial result (#866).
+            f"FROM {every_replica(validate_start_query)} SETTINGS {STRICT_READ_SETTINGS}, "
+            "input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0;",
         ]
     )
     sync_replicas = (
@@ -1144,8 +1154,8 @@ def _create_cutover_sql(
         ),
         verify_backfill=verify(
             f"{database}.{names.shadow} does not hold the rows of {names.snapshot} yet. Copy "
-            f"them with: chkit plugin backfill plan --cutover {target} (then run or submit "
-            "the plan), and run chkit migrate --apply again."
+            f"them with: chkit plugin backfill plan --cutover {target} (then run the plan), "
+            "and run chkit migrate --apply again."
         ),
         validate_before_exchange=f"{unswapped_guard};",
         unswapped_guard=unswapped_guard,
@@ -1274,7 +1284,7 @@ def _assert_cutover_supported(  # noqa: PLR0912, PLR0915
     unreadable_nested = dict.fromkeys(
         column.name
         for column in [*old_def.columns, *new_def.columns]
-        if _is_nested_type(column.type) and _nested_fields(column) is None
+        if _is_nested_type(column.type) and nested_fields(column) is None
     )
     problems.extend(
         f"column {name} is Nested, but chkit cannot read its fields, so the mirror "
@@ -1409,23 +1419,12 @@ def _copied_columns(
     return columns
 
 
-def _is_clickhouse_space(char: str) -> bool:
-    """One character ClickHouse skips as whitespace (skipWhitespacesUTF8).
-
-    JavaScript's whitespace plus the ones it lacks. A character only JavaScript reads
-    as whitespace makes a type ClickHouse rejects anyway.
-    """
-    return is_js_space(char) or char in _CLICKHOUSE_EXTRA_SPACE
-
-
 def _is_nullable_type(type_: str) -> bool:
     """Whether a column type is ``Nullable(T)`` or ``LowCardinality(Nullable(T))``.
 
     ClickHouse skips comments and Unicode whitespace, and reads type names quoted in
     backticks, double quotes or ``“…”``, so a type with a comment before ``Nullable``
-    or ```Nullable`(UInt64)`` is Nullable too (#699). The shared lexer reads Unicode
-    whitespace and ``“``, ``”`` as punctuation, so they are handled here. Type names
-    are case-sensitive.
+    or ```Nullable`(UInt64)`` is Nullable too (#699). Type names are case-sensitive.
     """
     tokens = _type_tokens(type_)
 
@@ -1442,23 +1441,69 @@ def _is_nullable_type(type_: str) -> bool:
     return name == "Nullable" and is_open(after)
 
 
+# Types whose RowBinary depends on output settings and on how parts store their paths.
+_SETTING_DEPENDENT_TYPES: Final = frozenset({"json", "object", "dynamic", "variant"})
+
+# Aggregate functions, with their combinators, whose state is a hash table.
+_HASH_TABLE_STATE: Final = re.compile(
+    r"^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|cramersV|theilsU"
+    r"|contingency|sparkbar|(?:quantiles?|median)(?:(?:Exact|Interpolated)Weighted|BFloat16"
+    r"|PrometheusHistogram))|Map|Distinct"
+)
+
+
+def _verify_hash_element(leaf: tuple[str, str]) -> str:
+    """How the verify hashes a column.
+
+    The tuple hash throws on NULL before ClickHouse 25.3 and hashes AggregateFunction
+    states differently per table before 25.11, so those columns are hashed as RowBinary:
+    a NULL has its own flag byte and a state its serialized bytes. RowBinary has no type
+    tags, so the stored type goes beside it: a profile can create the shadow with another
+    type (data_type_default_nullable).
+
+    A copy or a merge can write a hash-table state in another order, on every version.
+    Its bytes are hashed one by one and added up, which ignores the order but cannot tell
+    apart two states made of the same bytes. Every other column is compared exactly.
+    """
+    column_name, type_ = leaf
+    column = quote_identifier(column_name)
+    tokens = _type_tokens(type_)
+    # A name before another name is a Tuple field, not a type.
+    types: list[str] = []
+    for index in range(len(tokens)):
+        name, after = _type_name_at(tokens, index)
+        if name is not None and (after >= len(tokens) or tokens[after].text in ("(", ")", ",")):
+            types.append(name)
+    if any(name.lower() in _SETTING_DEPENDENT_TYPES for name in types):
+        return column
+    if not any(name in ("Nullable", "AggregateFunction") for name in types):
+        return column
+    row_bytes = f"formatRow('RowBinary', {column})"
+    if _is_hash_table_state(tokens):
+        row_bytes = f"arraySum(x -> cityHash64(x), splitByString('', {row_bytes}))"
+    return f"toTypeName({column}), {row_bytes}"
+
+
+def _is_hash_table_state(tokens: list[SQLToken]) -> bool:
+    type_, opening = _type_name_at(tokens, 0)
+    # A stored state can name its version first: AggregateFunction(1, sumMap, ...).
+    versioned = opening + 1 < len(tokens) and tokens[opening + 1].kind == "number"
+    name, _ = _type_name_at(tokens, opening + 3 if versioned else opening + 1)
+    return (
+        type_ == "AggregateFunction"
+        and name is not None
+        and _HASH_TABLE_STATE.search(name) is not None
+    )
+
+
 def _type_tokens(type_: str) -> list[SQLToken]:
-    return [
-        token
-        for token in tokenize_sql(type_)
-        if not is_trivia(token) and not _is_clickhouse_space(token.text)
-    ]
+    return [token for token in tokenize_sql(type_) if not is_trivia(token)]
 
 
 def _type_name_at(tokens: list[SQLToken], index: int) -> tuple[str | None, int]:
     if index >= len(tokens):
         return None, index
-    token = tokens[index]
-    closed = index + 2 < len(tokens) and tokens[index + 2].text == "\u201d"
-    if token.text == "\u201c" and closed:
-        inner = tokens[index + 1]
-        return (inner.text if inner.kind == "identifier" else None), index + 3
-    return identifier_name(token), index + 1
+    return identifier_name(tokens[index]), index + 1
 
 
 def _is_stored(column: ColumnDefinition) -> bool:
@@ -1493,7 +1538,7 @@ def _column_checks(
     nested = [
         (column.name, fields, _is_stored(column))
         for column in old_columns
-        if (fields := _nested_fields(column)) is not None
+        if (fields := nested_fields(column)) is not None
     ]
     stored = [leaf for leaf in leaves if leaf[3]]
     leaf_name_match = f"has({literals([leaf[0] for leaf in leaves])}, name)"
@@ -1563,16 +1608,15 @@ def _column_checks(
     # as AggregateFunction(argMax, LowCardinality(String), DateTime). The row
     # omits the column, which input_format_force_null_for_omitted_fields would
     # refuse for a type that is not Nullable, and data_type_default_nullable
-    # would make the type Nullable.
+    # would make the type Nullable. Both are set on the outer query: format()
+    # ignores them in its subquery on ClickHouse 24.9 to 26.1 (26.2 reads them).
     # toTypeName prints a named Tuple over several lines, and system.columns
     # on one: the line breaks go. A newline in an Enum label is escaped, so no
     # label changes.
     def stored_type(type_: str) -> str:
         return (
             "replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, "
-            f"{_string_literal(f'c {type_}')}, '{{}}') "
-            "SETTINGS input_format_force_null_for_omitted_fields = 0, "
-            "data_type_default_nullable = 0), "
+            f"{_string_literal(f'c {type_}')}, '{{}}')), "
             "',\\n *', ', '), '\\n *', '')"
         )
 
@@ -1615,16 +1659,33 @@ def _is_nested_type(type_: str) -> bool:
 
 
 def _sets_flatten_nested(definition: TableDefinition) -> bool:
-    """A quoted settings key (`flatten_nested`) names the same setting, and the
-    server applies the last one, so it would override the cutover's own."""
-    return any(
-        re.sub(r'^([`"])(.*)\1$', r"\2", key.strip(), flags=re.S) == "flatten_nested"
-        for key in (definition.settings or {})
-    )
+    """Settings keys are rendered verbatim. Read a single name as ClickHouse does,
+    including quoted escapes and ignoring surrounding whitespace and comments.
+    """
+    for key in definition.settings or {}:
+        tokens = _type_tokens(key)
+        name, after = _type_name_at(tokens, 0)
+        if name == "flatten_nested" and after == len(tokens):
+            return True
+    return False
 
 
 def _has_nested_columns(definition: TableDefinition) -> bool:
     return any(_is_nested_type(column.type) for column in definition.columns)
+
+
+def _flatten_nested_version_reason(
+    old: TableDefinition, new: TableDefinition, snapshot_from_schema: bool
+) -> str | None:
+    if _has_nested_columns(new) or (snapshot_from_schema and _has_nested_columns(old)):
+        return (
+            "the cutover of a table with Nested columns creates its tables with flatten_nested = 1"
+        )
+    if _sets_flatten_nested(new) or (snapshot_from_schema and _sets_flatten_nested(old)):
+        return (
+            "the schema sets flatten_nested, and the cutover creates its tables with that setting"
+        )
+    return None
 
 
 def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:
@@ -1633,13 +1694,13 @@ def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:
     With the default flatten_nested = 1, ``n Nested(x T)`` is stored as
     ``n.x Array(T)``.
     """
-    fields = _nested_fields(column)
+    fields = nested_fields(column)
     if fields is None:
         return [(column.name, render_column_type(column))]
     return [(f"{column.name}.{name}", f"Array({type_})") for name, type_ in fields]
 
 
-def _nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
+def nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
     """The fields of a ``Nested(...)`` column, or None for another type or a
     field chkit cannot read."""
     tokens = _type_tokens(column.type)
@@ -1654,14 +1715,7 @@ def _nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
         return None
     fields: list[tuple[str, str]] = []
     for field in split_top_level_comma(column.type[opening.end : close.start]):
-        token = next(
-            (
-                t
-                for t in tokenize_sql(field)
-                if not is_trivia(t) and not _is_clickhouse_space(t.text)
-            ),
-            None,
-        )
+        token = next((t for t in tokenize_sql(field) if not is_trivia(t)), None)
         name = identifier_name(token) if token else None
         if token is None or name is None:
             return None
@@ -1746,7 +1800,32 @@ def _canonical_table(definition: TableDefinition, index_granularity: int) -> Tab
     if not isinstance(canonical, TableDefinition):
         msg = f"Expected a table definition for {definition.database}.{definition.name}."
         raise TypeError(msg)
-    return canonical
+    columns = [
+        column.model_copy(update={"type": _with_plain_quotes(column.type)})
+        if _is_nested_type(column.type)
+        else column
+        for column in canonical.columns
+    ]
+    return canonical.model_copy(update={"columns": columns})
+
+
+def _with_plain_quotes(type_: str) -> str:
+    """A type with its “names” in backticks and its \u2018strings\u2019 in single
+    quotes, the quotes all of chkit's SQL readers and the migration splitter know.
+    """
+    out = ""
+    for token in iter_sql_tokens(type_):
+        quote = token.text[0] if token.terminated else None
+        text = token.text
+        if quote == "“":
+            text = quote_identifier(identifier_name(token) or "")
+        elif quote == "\u2018":
+            text = _string_literal(string_literal_value(token) or "")
+        # A space keeps two quoted names apart: `x``UInt8` would read as one.
+        if out.endswith("`") and text.startswith("`"):
+            out += " "
+        out += text
+    return out
 
 
 def _without_rename(definition: TableDefinition) -> TableDefinition:
@@ -1770,6 +1849,7 @@ __all__ = [
     "PlannedCutover",
     "cutover_names",
     "format_cutover_metadata",
+    "nested_fields",
     "parse_cutover_metadata",
     "parse_cutover_request",
     "plan_cutover",

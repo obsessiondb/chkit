@@ -37,7 +37,7 @@ See the [backfill plugin documentation (beta)](https://chkit.obsessiondb.com/plu
 
 ## SDK
 
-The package root is limited to the plugin registration API. Everything used by the CLI itself — the chunk planner, SQL builders, async executor, logging — is also exported from the `@chkit/plugin-backfill/sdk` subpath so you can build your own backfill scripts without going through the CLI.
+Import the plugin from the package root. Use `@chkit/plugin-backfill/sdk` to build backfill scripts.
 
 ```ts
 import {
@@ -54,11 +54,11 @@ The pipeline has three stages, and you can use any subset:
 
 1. **Plan** — `generateChunkPlan(...)` introspects a table and returns a `ChunkPlan` describing how to partition the work into roughly equal-sized chunks.
 2. **Build SQL** — `buildChunkExecutionSql(...)` turns a single `Chunk` into an `INSERT … SELECT` statement.
-3. **Execute** — `executeBackfill(...)` submits chunks against a real `ClickHouseExecutor` with deterministic first-attempt query IDs (each replay gets one of its own), polling, and resume support.
+3. **Execute** — `executeBackfill(...)` submits chunks through a `ClickHouseExecutor` and reports progress for resume.
 
 ### Plan a backfill
 
-`generateChunkPlan` is decoupled from any ClickHouse client. You pass in a `query` function with the `PlannerQuery` shape and the planner uses it for every introspection / probe / split query. This makes the planner trivial to instrument or run against alternative clients.
+Pass a `query` function matching `PlannerQuery` to use your own ClickHouse client.
 
 ```ts
 import { createClient } from '@clickhouse/client'
@@ -126,9 +126,8 @@ const result = await executeBackfill({
   concurrency: 4,
   pollIntervalMs: 5_000,
   resumeFrom: saved,
-  // The format of progress this release reported. Omit it for progress an
-  // older release reported: a chunk it lists as pending, or not at all, may
-  // have run, and is not submitted again without acceptUnknown.
+  // Omit for older checkpoints. Pending or missing chunks may have run,
+  // so resubmitting them requires acceptUnknown.
   checkpointVersion: CHECKPOINT_VERSION,
   // signal: an AbortSignal that stops the run; it needs an executor with
   // submitSendsOnce (the native one), so no chunk is sent after it aborts.
@@ -145,7 +144,7 @@ console.log(`done=${result.completed} failed=${result.failed}`)
 
 ### Plan persistence
 
-Plans contain string boundaries that may include non-UTF-8 bytes (the planner uses `latin1`-encoded byte ranges for string sort keys), so JSON-serializing a `ChunkPlan` directly will lose information. Use the codec helpers when you need to round-trip a plan through storage:
+Use the codec helpers to preserve non-UTF-8 string boundaries when saving and restoring a `ChunkPlan`.
 
 ```ts
 import {
@@ -172,7 +171,7 @@ configureSync({
 })
 ```
 
-To capture every SQL statement the planner runs (with timing, server-side stats, and per-strategy classification), wrap your `query` function instead of relying solely on logging — the wrapper sees the raw SQL and settings on every call and can record query IDs, response headers, and durations alongside the structured logs.
+Wrap `query` to record individual statements, settings and timings.
 
 ## License
 

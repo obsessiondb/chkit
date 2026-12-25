@@ -107,6 +107,7 @@ export const checkCommand: ChxPluginCommand = {
       databaseMissing,
       database,
       warnings: [
+        ...(drift?.warning ? [drift.warning] : []),
         ...collectDefinitionWarnings(snapshot?.definitions ?? []).map((issue) => issue.message),
         ...await collectMigrationDataCopyWarnings(migrationsDir, pending),
       ],

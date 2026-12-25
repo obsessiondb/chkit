@@ -96,6 +96,28 @@ describe('constraint introspection', () => {
     ])
   })
 
+  test('keeps array commas inside constraints and index projections', () => {
+    const query = `CREATE TABLE app.t (
+      id UInt64,
+      CONSTRAINT valid CHECK [id, 1][1] > 0,
+      CONSTRAINT listed CHECK id IN [1, 2],
+      CONSTRAINT nested ASSUME [[id, 1], [id, 2]][1][1] > 0,
+      PROJECTION array_key INDEX [id, 1][1] TYPE basic,
+      PROJECTION nested_key INDEX [[id, 1], [id, 2]][1][1] TYPE basic,
+      PROJECTION next_key INDEX id + 1 TYPE basic
+    ) ENGINE = MergeTree ORDER BY id`
+    expect(parseConstraintsFromCreateTableQuery(query)).toEqual([
+      { name: 'valid', check: '[id, 1][1] > 0' },
+      { name: 'listed', check: 'id IN [1, 2]' },
+      { name: 'nested', assume: '[[id, 1], [id, 2]][1][1] > 0' },
+    ])
+    expect(parseProjectionsFromCreateTableQuery(query)).toEqual([
+      { name: 'array_key', index: '[id, 1][1]', type: 'basic' },
+      { name: 'nested_key', index: '[[id, 1], [id, 2]][1][1]', type: 'basic' },
+      { name: 'next_key', index: 'id + 1', type: 'basic' },
+    ])
+  })
+
   test('unescapes a backtick in a quoted projection or constraint name', () => {
     // create_table_query as ClickHouse 26.3 returns it (#631); chkit-py's
     // test_create_table_parser.py asserts the same.

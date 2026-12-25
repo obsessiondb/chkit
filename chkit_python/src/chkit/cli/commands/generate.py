@@ -26,7 +26,7 @@ from typing import Annotated, NoReturn
 import typer
 
 from chkit import __version__
-from chkit.cli.command_target import ServiceOption, resolve_plugin_executor
+from chkit.cli.command_target import resolve_plugin_executor
 from chkit.cli.commands.codec_warnings import detect_experimental_codec_warnings
 from chkit.cli.commands.dictionary_password_warnings import (
     detect_dictionary_password_warnings,
@@ -104,7 +104,11 @@ from chkit.core.model import (
 from chkit.core.on_cluster import apply_on_cluster_to_plan
 from chkit.core.planner import plan_diff
 from chkit.core.snapshot import create_snapshot
-from chkit.core.validate import collect_definition_warnings, validate_definitions
+from chkit.core.validate import (
+    assert_snapshot_setting_keys,
+    collect_definition_warnings,
+    validate_definitions,
+)
 from chkit.plugins import (
     ChxOnPlanCreatedContext,
     ChxOnSchemaLoadedContext,
@@ -373,7 +377,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     ] = None,
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
-    service: ServiceOption = None,
 ) -> None:
     try:
         cutover_flags = resolve_cutover_flags(
@@ -409,18 +412,15 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             "--drop-retained": drop_retained,
             "--force-shared-engines": force_shared_engines,
             "--no-shared-engines": no_shared_engines,
-            "--service": service,
         }
     )
-    # As in TS, on_init and get_context run, though generate sends no SQL:
-    # --service names the service, and an unknown name fails.
+    # As in TS, on_init and get_context run, though generate sends no SQL.
     executor = resolve_plugin_executor(
         plugin_runtime,
         config,
         command="generate",
         config_path=str(config_path or "clickhouse.config.py"),
         json_mode=output_json,
-        service=service,
         flags=hook_flags,
     )
     if executor is not None:
@@ -458,6 +458,11 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
 
     previous = read_snapshot(meta_dir, index_granularity=index_granularity)
     snapshot_defs = list(previous.definitions) if previous is not None else []
+    try:
+        for definition in snapshot_defs:
+            assert_snapshot_setting_keys(definition, str(meta_dir / "snapshot.json"))
+    except ChxValidationError as error:
+        _exit_validation_failed(error, output_json=output_json)
     # The schema went through the plugins' rewrites; a snapshot written before
     # a rewrite existed goes through it too, so it plans no change (#466).
     old_defs = canonicalize_definitions(
@@ -522,11 +527,15 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             typer.echo(f"{warning} No changes planned.")
         return
 
-    previous_table_aliases = {
+    renamed = {
         f"{mapping.old_database}.{mapping.old_name}": (
-            f"table:{mapping.new_database}.{mapping.new_name}"
+            f"{kind}:{mapping.new_database}.{mapping.new_name}"
         )
-        for mapping in active_table_mappings
+        for kind, mappings in (
+            ("table", active_table_mappings),
+            ("dictionary", active_dictionary_mappings),
+        )
+        for mapping in mappings
     }
     # Mirror TS ``generate.command``: surface validation failures as a
     # structured JSON envelope (or an issue list in human mode) rather than
@@ -537,29 +546,14 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             remapped_old_defs,
             canonical,
             index_granularity=index_granularity,
-            previous_table_aliases=previous_table_aliases,
+            renamed=renamed,
         )
         plan = apply_explicit_table_renames(plan, active_table_mappings)
         plan = apply_explicit_dictionary_renames(plan, active_dictionary_mappings)
         assert_cli_column_mappings_resolvable(cli_column_mappings, plan, canonical)
-        column_renames = build_explicit_column_rename_suggestions(plan, column_mappings)
-        if column_renames and any(
-            op.type == "alter_materialized_view_modify_query" for op in plan.operations
-        ):
-            # Replan before rewriting the ADD and DROP pairs so dependent views
-            # get the planner's dependency-ordered DROP and CREATE.
-            plan = plan_diff(
-                remapped_old_defs,
-                canonical,
-                index_granularity=index_granularity,
-                column_renames=column_renames,
-                previous_table_aliases=previous_table_aliases,
-            )
-            plan = apply_explicit_table_renames(plan, active_table_mappings)
-            plan = apply_explicit_dictionary_renames(plan, active_dictionary_mappings)
         plan = apply_selected_rename_suggestions(
             plan,
-            column_renames,
+            build_explicit_column_rename_suggestions(plan, column_mappings),
             previous_definitions=remapped_old_defs,
             next_definitions=canonical,
         )

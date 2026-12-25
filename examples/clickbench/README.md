@@ -2,7 +2,7 @@
 
 This example creates the ClickBench `hits` schema and loads the full public ClickBench dataset from the ObsessionDB-hosted mirror at `fsn1.your-objectstorage.com/obsessiondb-datasets/clickbench/`.
 
-The data load migration truncates `default.hits` before inserting so an interrupted load can be retried by clearing the migration journal entry or using a fresh database. Run it against a disposable ClickHouse database.
+**Use a disposable ClickHouse database.** The load truncates `default.hits` before inserting and on retry. For interrupted loads, follow the [async recovery instructions](https://chkit.obsessiondb.com/cli/migrate/#async-operations-modeasync).
 
 ## Run
 
@@ -12,14 +12,12 @@ bun install
 CLICKHOUSE_URL=http://localhost:8123 bun run migrate
 ```
 
-For ObsessionDB, authenticate/select a service as usual and pass the service flag:
+For ObsessionDB, use the endpoint, user and password of the service:
 
 ```bash
 cd examples/clickbench
 bun install
-bunx chkit obsessiondb login
-bunx chkit obsessiondb service select
-bun run migrate -- --service <service-name-or-alias>
+CLICKHOUSE_URL=https://<your-service-host> CLICKHOUSE_USER=<user> CLICKHOUSE_PASSWORD=<password> bun run migrate
 ```
 
 ## Migrations

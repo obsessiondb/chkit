@@ -37,6 +37,21 @@ _T = TypeVar("_T")
 _OBJECT_NAME_FUNCTION: Final[re.Pattern[str]] = re.compile(
     r"(dictGet\w*|dictHas|dictIsIn|joinGet|joinGetOrNull|dictionary)", re.IGNORECASE
 )
+# Table functions that find their tables by name or pattern.
+_INDIRECT_TABLE_FUNCTION: Final[re.Pattern[str]] = re.compile(
+    r"(merge|cluster(AllReplicas)?|remote(Secure)?)", re.IGNORECASE
+)
+_MEMBERSHIP_FUNCTION: Final[re.Pattern[str]] = re.compile(
+    r"(global)?(not)?(null)?in", re.IGNORECASE
+)
+# Keywords that end a FROM clause.
+_AFTER_FROM: Final[frozenset[str]] = frozenset(
+    {
+        "prewhere", "where", "group", "having", "window", "qualify", "order",
+        "limit", "settings", "union", "except", "intersect", "select",
+    }
+)
+_LITERAL_SEQUENCE: Final[re.Pattern[str]] = re.compile(r"\( 1(?: , 1)* \)|\[ 1(?: , 1)* \]")
 # `WITH TOTALS`, `WITH ROLLUP`, `WITH CUBE`, `WITH FILL` and `WITH TIES` are
 # modifiers, not the start of a WITH list.
 _WITH_MODIFIER: Final[frozenset[str]] = frozenset({"totals", "rollup", "cube", "fill", "ties"})
@@ -61,8 +76,17 @@ class _QueryScope:
 
     # The level holds a query, so `FROM`/`JOIN` name tables here.
     query: bool
+    in_from: bool = False
     # CTE names declared by this level's WITH list so far.
     cte_names: set[str] = field(default_factory=set[str])
+    # Literal aliases (`WITH (1, 2) AS ids`) declared by this level's WITH list so far.
+    literal_aliases: set[str] = field(default_factory=set[str])
+    # The first token of the WITH entry being read.
+    entry_at: int = 0
+    # Open `[` at this level, whose commas separate array elements.
+    brackets: int = 0
+    # Inside `position(`, before its first `IN` or comma.
+    position: bool = False
     # This level's WITH list, from `WITH` to its SELECT.
     with_list: Literal["none", "open", "recursive"] = "none"
     # A CTE whose body opens at token `body_at`; its name is declared when that body closes.
@@ -72,21 +96,20 @@ class _QueryScope:
 
 
 def build_dependency_graph(
-    definitions: Sequence[SchemaDefinition], aliases: Mapping[str, str] | None = None
+    definitions: Sequence[SchemaDefinition], renamed: Mapping[str, str] | None = None
 ) -> dict[str, set[str]]:
     """Edges from every definition to the definitions it reads, restricted to the given set.
 
     Expects canonical definitions (``canonicalize_definitions``).
-    Aliases map original qualified names to remapped definition keys.
+    ``renamed`` maps names from before a rename to the renamed definitions' keys.
     """
     keys_by_name: dict[str, list[str]] = {}
     for definition in definitions:
         keys_by_name.setdefault(f"{definition.database}.{definition.name}", []).append(
             definition_key(definition)
         )
-    if aliases:
-        for name, key in aliases.items():
-            keys_by_name.setdefault(name, []).append(key)
+    for name, key in (renamed or {}).items():
+        keys_by_name.setdefault(name, []).append(key)
 
     graph: dict[str, set[str]] = {}
     for definition in definitions:
@@ -239,7 +262,13 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
             if scope.pending_cte is not None and scope.pending_cte.body_at == i:
                 declares_on_close = scope.pending_cte.name
                 scope.pending_cte = None
-            scopes.append(_QueryScope(query=query, declares_on_close=declares_on_close))
+            scopes.append(
+                _QueryScope(
+                    query=query,
+                    declares_on_close=declares_on_close,
+                    position=_text_at(tokens, i - 1).lower() == "position",
+                )
+            )
             continue
         if text == ")":
             if len(scopes) == 1:
@@ -252,7 +281,7 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
         found = (
             _qualified_reference(tokens, i),
             _object_name_argument(tokens, i, own_database),
-            _unqualified_table_target(tokens, i, own_database, scopes) if scope.query else None,
+            _unqualified_table_target(tokens, i, own_database, scopes),
         )
         references.extend(reference for reference in found if reference is not None)
     return references
@@ -267,6 +296,12 @@ def _track_with_list(tokens: list[SQLToken], i: int, scope: _QueryScope) -> None
     token = tokens[i]
     keyword = token.text.lower() if token.kind == "identifier" else ""
     nxt = _text_at(tokens, i + 1).lower()
+    if token.text == "[":
+        scope.brackets += 1
+    if token.text == "]":
+        scope.brackets -= 1
+    if keyword == "with" or (token.text == "," and not scope.brackets):
+        scope.entry_at = i + 1
     if keyword == "with":
         if nxt in _WITH_MODIFIER:
             scope.with_list = "none"
@@ -279,6 +314,14 @@ def _track_with_list(tokens: list[SQLToken], i: int, scope: _QueryScope) -> None
     name = identifier_name(token)
     if name is None or scope.with_list == "none":
         return
+    if (
+        keyword == "as"
+        and not scope.brackets
+        and _text_at(tokens, i + 2).lower() in (",", "select")
+        and _is_literal(tokens[scope.entry_at : i])
+    ):
+        scope.literal_aliases.add(identifier_name(tokens[i + 1]) or "")
+        return
     previous = _text_at(tokens, i - 1).lower() if i > 0 else ""
     starts_entry = previous in ("with", "recursive", ",")
     body_at = _cte_body_start(tokens, i + 1) if starts_entry else None
@@ -288,6 +331,23 @@ def _track_with_list(tokens: list[SQLToken], i: int, scope: _QueryScope) -> None
         scope.cte_names.add(name)
     else:
         scope.pending_cte = _PendingCte(name=name, body_at=body_at)
+
+
+def _is_literal(tokens: list[SQLToken]) -> bool:
+    # ClickHouse 26.3 substitutes only literal aliases before it binds an `IN`
+    # operand to a table. A computed alias loses to a table there, but not on 26.12.
+    shape = " ".join(
+        "1"
+        if token.kind in ("number", "string") or token.text.lower() == "null"
+        else token.text
+        for token in tokens
+    )
+    shape = re.sub(r"(^|[(\[,] )- 1", r"\g<1>1", shape)
+    previous = ""
+    while previous != shape:
+        previous = shape
+        shape = _LITERAL_SEQUENCE.sub("1", shape)
+    return shape == "1"
 
 
 def _cte_body_start(tokens: list[SQLToken], after_name: int) -> int | None:
@@ -358,26 +418,68 @@ def _object_name_argument(
     return None
 
 
+def _membership_target(tokens: list[SQLToken], at: int) -> int:
+    # x IN ((t)) and in(x, t) can both read a table as a set.
+    target = at + 1
+    if _text_at(tokens, target) == "(":
+        i = target + 1
+        while i < len(tokens) and tokens[i].text != ")":
+            if tokens[i].text == "(":
+                i = _closing_parenthesis(tokens, i)
+            elif tokens[i].text == ",":
+                target = i + 1
+                break
+            i += 1
+    while _text_at(tokens, target) == "(":
+        target += 1
+    return target
+
+
 def _unqualified_table_target(
     tokens: list[SQLToken], i: int, own_database: str, scopes: list[_QueryScope]
 ) -> _ObjectReference | None:
     # `FROM name` / `JOIN name` in query context. Skips `ARRAY JOIN expr`,
     # `x IS [NOT] DISTINCT FROM y`, qualified names (found as pairs), table
     # functions (`numbers(10)`) and CTE names declared at this level or above.
+    # Comma joins and IN operands count only for an empty `own_database`.
     token = tokens[i]
     keyword = token.text.lower() if token.kind == "identifier" else ""
-    if keyword not in ("from", "join"):
-        return None
     previous = _text_at(tokens, i - 1).lower() if i > 0 else ""
-    if keyword == "join" and previous == "array":
+    scope = scopes[-1]
+    # position(needle IN haystack) is not a membership test.
+    position_in = scope.position and keyword == "in"
+    if keyword == "in" or token.text == ",":
+        scope.position = False
+    membership = not own_database and (
+        keyword == "in"
+        or (
+            _text_at(tokens, i + 1) == "("
+            and _MEMBERSHIP_FUNCTION.fullmatch(identifier_name(token) or "") is not None
+        )
+    )
+    if position_in or (not scope.query and not membership):
         return None
-    if keyword == "from" and previous == "distinct":
+    array_join = keyword == "join" and previous == "array"
+    distinct_from = keyword == "from" and previous == "distinct"
+    if not own_database:
+        if keyword == "from" and not distinct_from:
+            scope.in_from = True
+        if keyword in _AFTER_FROM or array_join:
+            scope.in_from = False
+    comma_join = scope.in_from and token.text == ","
+    if not (membership or comma_join or keyword in ("from", "join")):
         return None
-    target = identifier_name(tokens[i + 1]) if i + 1 < len(tokens) else None
-    after = _text_at(tokens, i + 2)
-    if target is None or after in (".", "("):
+    if array_join or distinct_from:
         return None
-    if any(target in scope.cte_names for scope in scopes):
+    index = _membership_target(tokens, i) if membership else i + 1
+    target = identifier_name(tokens[index]) if index < len(tokens) else None
+    if target is None or _text_at(tokens, index + 1) in (".", "("):
+        return None
+    subquery = membership and _text_at(tokens, index).lower() in ("select", "with")
+    if subquery or any(
+        target in scope.cte_names or (membership and target in scope.literal_aliases)
+        for scope in scopes
+    ):
         return None
     return _ObjectReference(own_database, target, unqualified=True)
 
@@ -394,16 +496,18 @@ def _parse_object_name(value: str, own_database: str) -> _ObjectReference | None
 
 
 def has_unqualified_reference(sql: str) -> bool:
-    """Whether the query names an object without specifying its database."""
+    """Whether a materialized view query names an object without its database.
+
+    CREATE binds such a name to the session's database, MODIFY QUERY to the
+    view's. The table functions can resolve names of their own the same way.
+    """
     if any(ref.unqualified for ref in _sql_references(sql, "")):
         return True
     tokens = _significant_tokens(sql)
     return any(
-        token.kind == "identifier"
-        and token.text.lower() == "in"
-        and identifier_name(tokens[i + 1]) is not None
-        and _text_at(tokens, i + 2) != "."
-        for i, token in enumerate(tokens[:-1])
+        _text_at(tokens, i + 1) == "("
+        and _INDIRECT_TABLE_FUNCTION.fullmatch(identifier_name(token) or "") is not None
+        for i, token in enumerate(tokens)
     )
 
 

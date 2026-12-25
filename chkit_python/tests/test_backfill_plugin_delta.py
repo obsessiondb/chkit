@@ -50,13 +50,11 @@ def test_plugin_exposes_commands_in_ts_order() -> None:
     assert plugin.commands is not None
     assert [command.name for command in plugin.commands] == [
         "plan",
-        "submit",
         "run",
         "resume",
         "status",
         "cancel",
         "doctor",
-        "list",
     ]
     assert registration.manifest.name == "backfill"
 

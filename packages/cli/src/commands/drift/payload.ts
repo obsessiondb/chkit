@@ -1,26 +1,28 @@
 import { join } from 'node:path'
 
 import {
-  canonicalizeSqlFragments,
+  createSqlFormatter,
   isUnknownDatabaseError,
   listDictionaryDetails,
+  listDatabaseEngines,
   listViewDetails,
   type ClickHouseExecutor,
-  type IntrospectedTable,
   type SchemaObjectRef,
 } from '@chkit/clickhouse'
 import {
   compareCodePoints,
   configuredIndexGranularity,
+  definitionKey,
+  engineName,
   type ChxConfig,
   type DictionaryDefinition,
   type MaterializedViewDefinition,
   type Snapshot,
-  type TableDefinition,
   type ViewDefinition,
 } from '@chkit/core'
 
 import { debug } from '../../runtime/debug.js'
+import { loadTypeResolver } from './type-families.js'
 import type { TableScope } from '../../runtime/table-scope.js'
 import {
   collectDictionarySqlQueries,
@@ -36,6 +38,18 @@ import {
   type TableDriftDetail,
 } from './compare.js'
 
+// A batch formats each distinct fragment once, even when several objects share it.
+type FragmentOwners = Map<string, string[]>
+
+function addFragments(batch: FragmentOwners, object: string, fragments: string[]) {
+  for (const fragment of fragments) {
+    const key = fragment.trim()
+    const owners = batch.get(key)
+    if (owners) owners.push(object)
+    else batch.set(key, [object])
+  }
+}
+
 /**
  * Build a canonicalizer for every SQL fragment across the compared tables,
  * views and dictionaries, one batched ClickHouse query per kind. Returns
@@ -45,32 +59,24 @@ import {
  */
 async function buildSqlCanonicalizer(
   db: ClickHouseExecutor,
-  pairs: Array<{ expected: TableDefinition; actual: IntrospectedTable }>,
-  objectQueries: string[],
-  storedQueryPairs: Array<readonly [string, string]>
+  expressions: FragmentOwners,
+  queries: FragmentOwners,
+  storedQueryPairs: Array<readonly [string, string]>,
+  unreadable: Set<string>
 ): Promise<SqlCanonicalizer | undefined> {
-  const expressions: string[] = []
-  const queries: string[] = [...objectQueries]
-  for (const { expected, actual } of pairs) {
-    const fragments = collectTableSqlFragments(expected, actual)
-    expressions.push(...fragments.expressions)
-    queries.push(...fragments.queries)
+  if (!expressions.size && !queries.size) return undefined
+  const onInvalidSQL = (batch: FragmentOwners) => (_error: Error, fragment: string) => {
+    for (const object of batch.get(fragment) ?? []) unreadable.add(object)
   }
-  if (expressions.length === 0 && queries.length === 0) return undefined
 
   try {
-    // Report an unreadable system.functions registry once for both calls:
-    // without it the #729 FLOOR drift would silently come back.
-    let registryWarningLogged = false
-    const onRegistryUnavailable = (error: unknown) => {
-      if (registryWarningLogged) return
-      registryWarningLogged = true
+    const format = createSqlFormatter(db, (error) => {
       debug('drift', `function registry unavailable, keeping function names as written: ${String(error)}`)
-    }
+    })
     // One after the other: the CLI's executor is bound to one HTTP session, and
     // ClickHouse rejects a second query while the session is busy.
-    const expressionMap = await canonicalizeSqlFragments(db, expressions, { wrap: true, onRegistryUnavailable })
-    const queryMap = await canonicalizeSqlFragments(db, queries, { wrap: false, storedQueryPairs, onRegistryUnavailable })
+    const expressionMap = await format([...expressions.keys()], { wrap: true, onInvalidSQL: onInvalidSQL(expressions) })
+    const queryMap = await format([...queries.keys()], { wrap: false, storedQueryPairs, onInvalidSQL: onInvalidSQL(queries) })
     return {
       expression: (fragment) => expressionMap.get(fragment) ?? null,
       query: (fragment) => queryMap.get(fragment) ?? null,
@@ -83,6 +89,7 @@ async function buildSqlCanonicalizer(
 
 export interface DriftPayload {
   scope?: TableScope
+  warning?: string
   snapshotFile: string
   expectedCount: number
   actualCount: number
@@ -120,6 +127,13 @@ export function computeDrifted(input: {
   )
 }
 
+// A declaration manages the database itself, not objects mirrored from another catalog.
+const MIRRORED_DATABASE_ENGINES = new Set([
+  'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
+  'SQLite', 'Dictionary', 'Cluster', 'Remote', 'RemoteSecure',
+  'Backup', 'Overlay', 'Filesystem', 'HDFS', 'S3', 'URL', 'DataLakeCatalog',
+])
+
 export async function buildDriftPayload(
   config: ChxConfig,
   metaDir: string,
@@ -133,18 +147,25 @@ export async function buildDriftPayload(
   const db = executor
 
   debug('drift', `building drift payload — expected: ${snapshot.definitions.length} definitions`)
+  const selectedDatabases = selectedTables && new Set([...selectedTables].map((key) => key.split('.')[0]))
+  const expected = snapshot.definitions.filter((def) => {
+    if (def.kind === 'database') return !selectedDatabases || selectedDatabases.has(def.name)
+    return !selectedTables || def.kind !== 'table' || selectedTables.has(`${def.database}.${def.name}`)
+  })
+  const declarations = expected.filter((def) => def.kind === 'database')
+  const expectedObjects = expected.filter((def) => def.kind !== 'database')
+  const expectedDatabases = new Set(expectedObjects.map((def) => def.database))
+  let liveDatabases: Map<string, string>
   let actualObjects: SchemaObjectRef[]
   try {
-    actualObjects = await db.listSchemaObjects()
+    liveDatabases = await listDatabaseEngines(db, declarations.map((def) => def.name))
+    for (const [name, engine] of liveDatabases) {
+      if (!MIRRORED_DATABASE_ENGINES.has(engine)) expectedDatabases.add(name)
+    }
+    actualObjects = expectedDatabases.size ? await db.listSchemaObjects([...expectedDatabases]) : []
   } catch (error) {
     if (isUnknownDatabaseError(error)) {
-      const allExpected = snapshot.definitions
-        .filter((def) => {
-          if (!selectedTables) return true
-          if (def.kind !== 'table') return true
-          return selectedTables.has(`${def.database}.${def.name}`)
-        })
-        .map((def) => `${def.database}.${def.name}`)
+      const allExpected = expected.map((def) => def.kind === 'database' ? definitionKey(def) : `${def.database}.${def.name}`)
       return {
         scope,
         snapshotFile: join(metaDir, 'snapshot.json'),
@@ -162,19 +183,6 @@ export async function buildDriftPayload(
     }
     throw error
   }
-  const expectedObjects = snapshot.definitions
-    .filter((def) => {
-      if (!selectedTables) return true
-      if (def.kind !== 'table') return true
-      return selectedTables.has(`${def.database}.${def.name}`)
-    })
-    .map((def) => ({
-      kind: def.kind,
-      database: def.database,
-      name: def.name,
-      comment: def.comment,
-    }))
-  const expectedDatabases = new Set(expectedObjects.map((def) => def.database))
   const actualInScope = actualObjects.filter((item) => expectedDatabases.has(item.database))
 
   const { missing, extra, kindMismatches, objectDrift } = compareSchemaObjects(
@@ -182,18 +190,37 @@ export async function buildDriftPayload(
     actualInScope
   )
 
-  const expectedTables = snapshot.definitions.filter((def): def is TableDefinition => {
-    if (def.kind !== 'table') return false
-    if (!selectedTables) return true
-    return selectedTables.has(`${def.database}.${def.name}`)
-  })
+  const databaseDrift: ObjectDriftDetail[] = []
+  for (const declaration of declarations) {
+    const object = definitionKey(declaration)
+    const actual = liveDatabases.get(declaration.name)
+    if (!actual) {
+      missing.push(object)
+      objectDrift.push({ code: 'missing_object', object })
+    } else if (declaration.engine && engineName(declaration.engine) !== actual) {
+      databaseDrift.push({ code: 'database_engine_mismatch', object, expected: engineName(declaration.engine), actual })
+    }
+  }
+
+  const expressions: FragmentOwners = new Map()
+  const queries: FragmentOwners = new Map()
+  const storedQueryPairs: Array<readonly [string, string]> = []
+  const managed = new Set(expectedObjects.map((def) => `${def.database}.${def.name}`))
+  const expectedTables = expectedObjects.filter((def) => def.kind === 'table')
   const expectedTableMap = new Map(
     expectedTables.map((table) => [`${table.database}.${table.name}`, table])
   )
-  const actualTables = await db.listTableDetails([...expectedDatabases])
+  const actualTables = expectedTables.length ? await db.listTableDetails([...expectedDatabases], managed) : []
+  const ambiguous = new Set<string>()
   const pairs = actualTables.flatMap((actual) => {
-    const expected = expectedTableMap.get(`${actual.database}.${actual.name}`)
-    return expected ? [{ expected, actual }] : []
+    const object = `${actual.database}.${actual.name}`
+    const expected = expectedTableMap.get(object)
+    if (!expected) return []
+    for (const field of actual.ambiguousKeys ?? []) ambiguous.add(`${object}.${field}`)
+    const fragments = collectTableSqlFragments(expected, actual)
+    addFragments(expressions, object, fragments.expressions)
+    addFragments(queries, object, fragments.queries)
+    return [{ expected, actual }]
   })
   const expectedViewMap = new Map(
     snapshot.definitions
@@ -203,10 +230,15 @@ export async function buildDriftPayload(
       )
       .map((def) => [`${def.kind}:${def.database}.${def.name}`, def])
   )
-  const actualViews = expectedViewMap.size > 0 ? await listViewDetails(db, [...expectedDatabases]) : []
+  const actualViews = expectedViewMap.size > 0 ? await listViewDetails(db, [...expectedDatabases], managed) : []
   const viewPairs = actualViews.flatMap((actual) => {
-    const expected = expectedViewMap.get(`${actual.kind}:${actual.database}.${actual.name}`)
-    return expected ? [{ expected, actual }] : []
+    const object = `${actual.database}.${actual.name}`
+    const expected = expectedViewMap.get(`${actual.kind}:${object}`)
+    if (!expected) return []
+    const fragments = collectViewSqlQueries(expected, actual)
+    addFragments(queries, object, fragments)
+    if (fragments.length) storedQueryPairs.push(fragments)
+    return [{ expected, actual, queries: fragments }]
   })
   const expectedDictionaryMap = new Map(
     snapshot.definitions
@@ -214,36 +246,36 @@ export async function buildDriftPayload(
       .map((def) => [`${def.database}.${def.name}`, def])
   )
   const actualDictionaries =
-    expectedDictionaryMap.size > 0 ? await listDictionaryDetails(db, [...expectedDatabases]) : []
+    expectedDictionaryMap.size > 0 ? await listDictionaryDetails(db, [...expectedDatabases], managed) : []
   const dictionaryPairs = actualDictionaries.flatMap((actual) => {
-    const expected = expectedDictionaryMap.get(`${actual.database}.${actual.name}`)
-    return expected ? [{ expected, queries: collectDictionarySqlQueries(expected, actual) }] : []
+    const object = `${actual.database}.${actual.name}`
+    const expected = expectedDictionaryMap.get(object)
+    if (!expected) return []
+    const sql = collectDictionarySqlQueries(expected, actual)
+    if (sql) addFragments(queries, object, [sql.expected, sql.actual])
+    return [{ expected, queries: sql }]
   })
   // Unqualified names in a view's query resolve to the session database.
   const currentDatabase =
     viewPairs.length > 0
       ? (await db.query<{ database: string }>('SELECT currentDatabase() AS database'))[0]?.database
       : undefined
-  const canonicalizer = await buildSqlCanonicalizer(
-    db,
-    pairs,
-    [
-      ...viewPairs.flatMap(({ expected, actual }) => collectViewSqlQueries(expected, actual)),
-      ...dictionaryPairs.flatMap(({ queries }) => (queries ? [queries.expected, queries.actual] : [])),
-    ],
-    viewPairs.flatMap(({ expected, actual }) => {
-      const queries = collectViewSqlQueries(expected, actual)
-      const [left, right] = queries
-      return left && right ? [[left, right] as const] : []
-    })
-  )
+  const unreadable = new Set<string>()
+  const canonicalizer = await buildSqlCanonicalizer(db, expressions, queries, storedQueryPairs, unreadable)
+  let warning: string | undefined
+  const resolveType = pairs.length ? await loadTypeResolver(db, actualTables).catch((error: unknown) => {
+    debug('drift', `type family registry unavailable: ${String(error)}`)
+    warning = 'Could not read system.data_type_families. Equivalent type aliases may report column drift.'
+    return undefined
+  }) : undefined
   const tableDrift = pairs
-    .map(({ expected, actual }) => compareTableShape(expected, actual, canonicalizer, configuredIndexGranularity(config)))
+    .map(({ expected, actual }) => compareTableShape(expected, actual, canonicalizer, configuredIndexGranularity(config), resolveType))
     .filter((item): item is NonNullable<typeof item> => item !== null)
     .sort((a, b) => compareCodePoints(a.table, b.table))
   const objectShapeDrift = [
-    ...viewPairs.flatMap(({ expected, actual }) =>
-      compareViewShape(expected, actual, currentDatabase ?? '', canonicalizer)
+    ...databaseDrift,
+    ...viewPairs.flatMap(({ expected, actual, queries }) =>
+      compareViewShape(expected, actual, currentDatabase ?? '', canonicalizer, queries)
     ),
     ...dictionaryPairs.flatMap(({ expected, queries }) => compareDictionaryShape(expected, queries, canonicalizer)),
     ...compareObjectComments(expectedObjects, actualInScope),
@@ -252,7 +284,17 @@ export async function buildDriftPayload(
 
   debug('drift', `comparison: missing=${missing.length}, extra=${extra.length}, kindMismatches=${kindMismatches.length}, objectDrift=${objectDrift.length}, tableDrift=${tableDrift.length}, viewDrift=${objectShapeDrift.length}`)
 
-  const drifted = computeDrifted({
+  for (const [affected, reason] of [
+    [ambiguous, 'ClickHouse omitted quotes around ambiguous key columns'],
+    [unreadable, 'invalid UTF-8 outside a single-quoted literal'],
+  ] as const) {
+    if (!affected.size) continue
+    const names = [...affected].slice(0, 5).map((name) => name.length > 80 ? `${name.slice(0, 80)}…` : name)
+    const more = affected.size - names.length
+    const message = `Cannot compare ${names.join(', ')}${more ? ` and ${more} more` : ''}: ${reason}.`
+    warning = [message, warning].filter(Boolean).join(' ')
+  }
+  const drifted = ambiguous.size > 0 || unreadable.size > 0 || computeDrifted({
     missingCount: missing.length,
     kindMismatchCount: kindMismatches.length,
     tableDriftCount: tableDrift.length,
@@ -263,9 +305,10 @@ export async function buildDriftPayload(
   return {
     scope,
     snapshotFile: join(metaDir, 'snapshot.json'),
-    expectedCount: expectedObjects.length,
-    actualCount: actualInScope.length,
+    expectedCount: expected.length,
+    actualCount: actualInScope.length + liveDatabases.size,
     drifted,
+    ...(warning && { warning }),
     missing,
     extra,
     kindMismatches,

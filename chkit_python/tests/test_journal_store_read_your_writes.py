@@ -86,6 +86,19 @@ def _store(client: _LaggingClient) -> JournalStore:
     return store
 
 
+@pytest.mark.parametrize(("cell", "completed"), [("true", True), ("false", False)])
+def test_read_migration_state_reads_the_completion_flag_as_jsonstrings_returns_it(
+    cell: str, completed: bool
+) -> None:
+    row = {**_stale_row("2026-10-09 12:00:00.100000+00:00"), "migration_completed": cell}
+    store = _store(_LaggingClient([row]))
+
+    state = store.read_migration_state("001_init.sql")
+
+    assert state is not None
+    assert state.migration_completed is completed
+
+
 def test_read_after_write_never_returns_an_older_replica_version() -> None:
     client = _LaggingClient([_stale_row("2026-10-09 12:00:00.100000+00:00")])
     store = _store(client)

@@ -1,21 +1,18 @@
-import { rawTable, type SourceContext } from '@chkit/plugin-sync'
+import { rawTable } from '@chkit/plugin-sync'
 
-import { createAttioClient } from '../client.js'
-import { attioConfig, type AttioReaderConfig } from '../config.js'
-import { readParentRows } from './common.js'
+import { attioConfig } from '../config.js'
+import { readParentRows, type AttioContext } from './common.js'
 
 export const attioEntriesRaw = rawTable({ database: attioConfig.database, name: `${attioConfig.tablePrefix}_entries_raw` })
 
-export async function* readEntries(context: SourceContext, list: string, config: AttioReaderConfig) {
-  const client = createAttioClient(context, config)
-  yield* readParentRows(client, {
+export function readEntries(context: AttioContext, list: string) {
+  return readParentRows(context, {
     resource: 'entries', parent: { kind: 'lists', ref: list },
     request: (parent) => ({
       path: `/lists/${encodeURIComponent(parent.id)}/entries/query`,
       idFields: ['workspace_id', 'list_id', 'entry_id'],
       method: 'POST',
       valuesField: 'entry_values',
-      pageSize: client.settings.pageSize,
     }),
   })
 }

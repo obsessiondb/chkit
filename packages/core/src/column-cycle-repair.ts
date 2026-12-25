@@ -1,13 +1,12 @@
 import {
   type ColumnRename,
-  EXPRESSION_KEYWORDS,
-  LITERAL_WORDS,
   columnKey,
   columnRenameKey,
   plainFacts,
   tableId,
 } from './column-reads.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
+import { EXPRESSION_KEYWORDS, LITERAL_WORDS } from './expression-keywords.js'
 import { heapPop, heapPush, heapify } from './heap.js'
 import type { ColumnDefinition, MigrationOperation, SchemaDefinition } from './model.js'
 import { orderByDependencies, stronglyConnectedComponents, type DependencyGraph } from './object-dependencies.js'
@@ -598,7 +597,7 @@ function connectedStatements(prerequisites: number[][]): number[] {
 
 /**
  * The `tableId` of each statement: its column's table (`statementColumns`),
- * the table of a table TTL statement or of a RENAME COLUMN in `renames`, or
+ * the table of a TTL or sampling statement or of a RENAME COLUMN in `renames`, or
  * none when no single table owns its key.
  */
 function statementTables(
@@ -610,7 +609,10 @@ function statementTables(
   const owners = new Map<string, string | undefined>()
   const own = (key: string, table: string) => owners.set(key, owners.has(key) && owners.get(key) !== table ? undefined : table)
   for (const def of [...definitions.previous, ...definitions.next]) {
-    if (def.kind === 'table') own(`table:${def.database}.${def.name}:ttl`, tableId(def.database, def.name))
+    if (def.kind !== 'table') continue
+    for (const kind of ['ttl', 'sample_by']) {
+      own(`table:${def.database}.${def.name}:${kind}`, tableId(def.database, def.name))
+    }
   }
   for (const rename of renames) own(columnRenameKey(rename), tableId(rename.database, rename.table))
   return statements.map((op, index) => columns[index]?.table ?? owners.get(op.key))

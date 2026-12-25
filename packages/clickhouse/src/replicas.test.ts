@@ -121,7 +121,10 @@ describe('waitForDDLPropagation across replicas', () => {
     expect(queries.filter((sql) => sql.includes('system.columns'))).toHaveLength(2)
   })
 
-  test('waits until every replica stores the same dictionary uuid after a password-only replace', async () => {
+  test.each([
+    ['create_dictionary', 'dictionary:app.users_dict', 'Dictionary', 'CREATE OR REPLACE DICTIONARY app.users_dict'],
+    ['create_view', 'view:app.recent', 'View', 'CREATE OR REPLACE VIEW app.recent AS SELECT 1'],
+  ])('waits for uuid agreement on every replica after replacement (%s)', async (type, key, engine, statement) => {
     const queries: string[] = []
     let poll = 0
     // A replace leaves the row in place. ClickHouse redacts the SOURCE
@@ -141,12 +144,12 @@ describe('waitForDDLPropagation across replicas', () => {
       },
     } as unknown as ClickHouseExecutor
 
-    await waitForDDLPropagation(db, 'create_dictionary', 'dictionary:app.users_dict', FAST)
+    await waitForDDLPropagation(db, type, key, { ...FAST, statement })
 
     const polls = queries.filter((sql) => sql.includes('system.tables'))
     expect(polls).toHaveLength(2)
     expect(polls[0]).toContain("clusterAllReplicas('default', system.tables)")
-    expect(polls[0]).toContain("engine = 'Dictionary'")
+    expect(polls[0]).toContain(`engine = '${engine}'`)
     expect(polls[0]).toContain('min(uuid) = max(uuid)')
     expect(polls[0]).toContain("toUUID('00000000-0000-0000-0000-000000000000')")
     expect(polls[0]).not.toContain('create_table_query')

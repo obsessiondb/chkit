@@ -11,13 +11,14 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 - `schema`: glob path to [schema files](/schema/dsl-reference/)
 - `entry`: optional project entry module in place of `schema` globs (TypeScript only)
-- `outDir`: root folder for generated artifacts
-- `migrationsDir`: SQL migration file folder
-- `metaDir`: state folder (`snapshot.json`)
+- `outDir`: root folder for generated artifacts (default `./chkit`)
+- `migrationsDir`: SQL migration file folder (default `<outDir>/migrations`)
+- `metaDir`: folder for `snapshot.json` (default `<outDir>/meta`)
 - `plugins`: plugin registrations
-- `clickhouse`: live connection options
-- `check`: CI gate behavior
-- `safety`: destructive migration safety behavior
+- `logger`: optional [structured logger for Sync runs](/plugins/sync/#logging) (TypeScript only)
+- `clickhouse`: connection options (user and database default to `default`, password to an empty string)
+- `check`: [CI policies and defaults](/cli/check/#built-in-policies)
+- `safety`: [destructive migration approval](/cli/migrate/#destructive-operation-safety) (`allowDestructive` defaults to `false`)
 
 Migration state (the journal of applied migrations) is not stored in `metaDir`. It lives in the `_chkit_migrations` table in your configured `clickhouse.database`, so `status`, `migrate`, and `check` require a ClickHouse connection.
 
@@ -74,9 +75,7 @@ The URL scheme sets the protocol: `https://` connects over TLS, `http://` over p
 
 ## MergeTree index granularity (`clickhouse.indexGranularity`)
 
-ClickHouse writes `index_granularity` into every MergeTree table created without it, using the server's `<merge_tree><index_granularity>` setting (8192 unless the server sets another value). The setting cannot change afterwards. chkit gives such a table the same value: `CREATE TABLE` writes it, and `generate`, `drift` and cutovers compare it.
-
-`clickhouse.indexGranularity` is the value chkit assumes. It defaults to 8192. Set it when your server uses another default:
+For MergeTree tables without explicit `index_granularity`, chkit uses `clickhouse.indexGranularity` (default 8192). This setting cannot change on an existing table. Match the server's `<merge_tree><index_granularity>` default.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -97,7 +96,7 @@ ClickHouse writes `index_granularity` into every MergeTree table created without
   </TabItem>
 </Tabs>
 
-`drift`, `check`, `migrate` and `pull` read the server's default from `system.merge_tree_settings` and stop when it differs from `clickhouse.indexGranularity`, with a message that names the value to set. When the server cannot be asked (no access to `system.merge_tree_settings`), they skip the check. `generate` runs offline and does not check.
+`drift`, `check`, `migrate` and `pull` stop on a mismatch when they can read `system.merge_tree_settings`. `generate` does not check the server default.
 
 ## Project entry (`entry`, TypeScript only)
 
@@ -141,10 +140,10 @@ For self-managed multi-node ClickHouse clusters, set `clickhouse.cluster` to the
 When `cluster` is set, chkit:
 
 - emits every generated DDL statement with an `ON CLUSTER <name>` clause, so `generate` bakes it into the migration files and `migrate` propagates each change to all nodes via ClickHouse's distributed DDL queue,
-- creates its migration journal (`_chkit_migrations`) as a `ReplicatedReplacingMergeTree`, keeping applied-migration history consistent across every node — so running `migrate` against a load-balanced endpoint never re-applies migrations, and
+- creates a replicated migration [journal](/cli/migrate/#journal) using `ReplicatedReplacingMergeTree`, and
 - creates the [ingest journal](/plugins/sync/#journal-and-overlapping-runs) as one `ReplicatedMergeTree` shared by every node, so ingestion runs through a load balancer continue one checkpoint.
 
-chkit does **not** rewrite your table engines: declare `ReplicatedMergeTree` (or another `Replicated*`/`Shared*` variant) yourself for tables whose data should replicate. Empty-argument engines (e.g. `ENGINE = ReplicatedMergeTree`) are recommended so the server's `default_replica_path` supplies a collision-free Keeper path, which also keeps drop-and-recreate safe.
+Declare a replicated table engine explicitly when rows should replicate. For `ReplicatedMergeTree`, check the [default Keeper path and drift caveat](/schema/dsl-reference/#databases).
 
 Cluster mode expects the standard `{shard}` and `{replica}` macros on every node (`<macros><shard>…</shard><replica>…</replica></macros>` in each server's configuration) — the journal's replicated engine interpolates both. Standard cluster layouts, including replica-only setups (`shard: 1`), define them already.
 
@@ -152,17 +151,19 @@ Leave `cluster` unset for single-node servers, ClickHouse Cloud, or ObsessionDB,
 
 ## User profile config
 
-The TypeScript CLI reads a user-profile config at `~/.config/chkit/config.ts` (honoring `XDG_CONFIG_HOME`). When that file is missing but ObsessionDB credentials are present (`~/.config/chkit/credentials.json`, written by `chkit obsessiondb login`), chkit synthesizes a profile that registers only the ObsessionDB plugin.
+The TypeScript CLI reads a user-profile config at `~/.config/chkit/config.ts` (honoring `XDG_CONFIG_HOME`).
 
-Project-scoped commands (`generate`, `migrate`, `status`, `drift`, `check`, `snapshot`, `codegen`, `pull`) always require a project config in the working directory. The other commands, [`chkit query`](/cli/query/), `chkit plugin` and `chkit obsessiondb`, fall back to the profile when no project config is found, so ad-hoc queries run from any directory, including right after `chkit obsessiondb login` without a local config file at all. `chkit obsessiondb` and `chkit plugin obsessiondb` load the ObsessionDB plugin even without credentials, so `chkit obsessiondb login` itself runs from any directory. A profile file whose `plugins` leaves out `obsessiondb()` turns the plugin off: `chkit obsessiondb <command>` then fails with exit code 1 and _"ObsessionDB plugin is not configured. Add it to config.plugins first."_ (code `plugin_not_configured` under `--json`), and `chkit obsessiondb --help` still prints the help.
+Project-scoped commands (`generate`, `migrate`, `status`, `drift`, `check`, `snapshot`, `codegen`, `pull`) always require a project config in the working directory. The other commands, [`chkit query`](/cli/query/) and `chkit plugin`, fall back to the profile when no project config is found, so a profile with a `clickhouse` block runs ad-hoc queries from any directory.
 
-When a project config is found, chkit layers the profile under it for every command. Project values win, and the profile's plugins are added unless the project registers a plugin with the same name. On a logged-in machine the ObsessionDB plugin is therefore loaded even when `clickhouse.config.ts` does not register it.
+When a project config is found, chkit layers the profile under it for every command. Project values win, and the profile's plugins are added unless the project registers a plugin with the same name.
 
 :::caution
-A machine without a profile, such as a CI runner, does not load the ObsessionDB plugin unless the project config registers `obsessiondb()`. Its checks (Distributed tables, [submitted backfill jobs](/obsessiondb/backfills/#submitted-jobs-in-chkit-check)), its `Shared` engine rewrite and its service executor then do not run. Register `obsessiondb()` in the project config to get the same behavior everywhere.
+A machine without a profile, such as a CI runner, loads only the plugins the project config registers. Register every plugin the project needs, such as `obsessiondb()`, in the project config to get the same behavior everywhere.
 :::
 
-The Python CLI reads its profile from `~/.config/chkit/config.py` (honoring `XDG_CONFIG_HOME`), a module that exports `config` like `clickhouse.config.py` and may leave out `schema`. When that file is missing but ObsessionDB credentials are present, it synthesizes the same ObsessionDB-only profile. The project-config requirement, the fallback to the profile and the layering rules are the same as in the TypeScript CLI, so on a logged-in machine the ObsessionDB plugin is loaded even when `clickhouse.config.py` does not register it.
+A `credentials.json` or `obsessiondb.json` that `chkit obsessiondb login` left in that directory is not a profile: chkit ignores it and prints a [warning](/obsessiondb/getting-started/#saved-login-and-service-selection).
+
+The Python CLI reads its profile from `~/.config/chkit/config.py` (honoring `XDG_CONFIG_HOME`), a module that exports `config` like `clickhouse.config.py` and may leave out `schema`. The project-config requirement, the fallback to the profile and the layering rules are the same as in the TypeScript CLI.
 
 ## Related pages
 

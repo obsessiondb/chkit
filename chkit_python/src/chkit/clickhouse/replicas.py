@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from chkit.core.read_settings import STRICT_READ_SETTINGS as STRICT_READ_SETTINGS  # noqa: PLC0414 -- public re-export
+
 # ObsessionDB services expose their replicas as the cluster named ``default``.
 DEFAULT_CLUSTER = "default"
 
@@ -55,31 +57,6 @@ def resolve_replica_fanout_or_raise(
     fanout = _probe_replicas(client, name)
     _probes[key] = (client, fanout)
     return fanout
-
-
-#: The SETTINGS of a read that proves what ran (#765): no replica left out,
-#: and the strict control settings, so an inherited cache or overflow mode
-#: (``read_overflow_mode = 'break'``) never returns a partial result as a
-#: whole one. A user who may not change them gets an error: the read fails
-#: closed. TS ``STRICT_READ_SETTINGS``.
-STRICT_READ_SETTINGS = ", ".join(
-    (
-        "skip_unavailable_shards = 0",
-        "use_query_cache = 0",
-        "enable_reads_from_query_cache = 0",
-        "enable_writes_to_query_cache = 0",
-        "read_overflow_mode = 'throw'",
-        "read_overflow_mode_leaf = 'throw'",
-        "group_by_overflow_mode = 'throw'",
-        "sort_overflow_mode = 'throw'",
-        "result_overflow_mode = 'throw'",
-        "timeout_overflow_mode = 'throw'",
-        "timeout_overflow_mode_leaf = 'throw'",
-        "set_overflow_mode = 'throw'",
-        "transfer_overflow_mode = 'throw'",
-        "distinct_overflow_mode = 'throw'",
-    )
-)
 
 
 def all_replicas(fanout: ReplicaFanout, source: str) -> str:
@@ -179,7 +156,7 @@ def _error_code(error: BaseException) -> str | None:
 
 def _is_missing_cluster(error: BaseException) -> bool:
     """The cluster does not exist (CLUSTER_DOESNT_EXIST, or BAD_GET on older
-    servers). The ObsessionDB console API sends only the message."""
+    servers)."""
     if _error_code(error) in _MISSING_CLUSTER_CODES:
         return True
     return _MISSING_CLUSTER_MESSAGE.search(str(error)) is not None

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from chkit.core.sql_lexer import is_js_space
+from chkit.core.sql_lexer import UNICODE_CLOSING_QUOTE, WHITESPACE
 
 _ESCAPES = {"0": 0, "a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, "e": 27}
 _WORD = re.compile(r"(?:\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|[\w$]+|->|<=|>=|!=|<>|\|\||::|==)")
@@ -84,7 +84,7 @@ def text_sql_tokens(sql: str) -> list[str]:
     i = 0
     while i < len(sql):
         char = sql[i]
-        if is_js_space(char):
+        if char in WHITESPACE:
             i += 1
             continue
         if sql.startswith("--", i):
@@ -117,6 +117,20 @@ def text_sql_tokens(sql: str) -> list[str]:
                 raise ValueError("Unterminated SQL quote")
             raw = sql[start:i]
             tokens.append(string_literal(raw[1:-1]) if char == "'" else raw)
+            continue
+        closing_quote = UNICODE_CLOSING_QUOTE.get(char)
+        if closing_quote is not None:
+            # ClickHouse reads curly-quoted text as written and stores it as '...' or `...`.
+            end = sql.find(closing_quote, i + 1)
+            if end < 0:
+                raise ValueError("Unterminated SQL quote")
+            body = sql[i + 1 : end]
+            tokens.append(
+                _literal_from_bytes(body.encode())
+                if char == "\u2018"
+                else "`" + re.sub(r"[\\`]", r"\\\g<0>", body) + "`"
+            )
+            i = end + 1
             continue
         if char == "$":
             # ClickHouse reads $tag$...$tag$ as a raw string and stores it as '...'.

@@ -124,12 +124,12 @@ describe('materialized view query dependency order', () => {
     const src = appTable('src')
     const out = appTable('out')
     const lookup = appTable('renamed_lookup')
-    const previousTableAliases = new Map([['app.lookup', 'table:app.renamed_lookup']])
+    const renamed = new Map([['app.lookup', 'table:app.renamed_lookup']])
     for (const [before, after] of [
       [mv('SELECT id FROM app.src WHERE id IN app.lookup'), mv(newQuery)],
       [mv(oldQuery), mv('SELECT id FROM app.src WHERE id IN app.renamed_lookup')],
     ] as const) {
-      const plan = planDiff([src, out, lookup, before], [src, out, lookup, after], { previousTableAliases })
+      const plan = planDiff([src, out, lookup, before], [src, out, lookup, after], { renamed })
       expect(plan.operations.map((op) => op.type)).toEqual(['drop_materialized_view', 'create_materialized_view'])
     }
   })
@@ -152,16 +152,68 @@ describe('materialized view query dependency order', () => {
       'SELECT id FROM app.src WHERE id IN allowed',
       "SELECT id FROM app.src WHERE dictHas('allowed', id)",
       'SELECT id FROM app.src WHERE dictHas(allowed, id)',
+      'SELECT id FROM app.src, lookup',
+      'SELECT s.id AS id FROM app.src AS s, lookup AS l WHERE s.id = l.id',
+      'SELECT id FROM app.src WHERE id IN (allowed)',
+      'SELECT id FROM app.src WHERE in(id, allowed)',
+      'SELECT id FROM app.src WHERE position(kind, id IN allowed)',
+      // Only a literal WITH alias hides a table of the same name on 26.3.
+      'WITH tuple(1, 2) AS ids SELECT id FROM app.src WHERE id IN ids',
+      'WITH 1 - 2 AS ids SELECT id FROM app.src WHERE id IN ids',
+      'WITH (1, 2) AS a, a AS ids SELECT id FROM app.src WHERE id IN ids',
+      'WITH (SELECT groupArray(id) FROM app.src) AS ids SELECT id FROM app.src WHERE id IN ids',
+      'SELECT id, (1, 2) AS ids FROM app.src WHERE id IN ids',
+      'WITH (1, 2) AS ids SELECT id FROM ids',
+      'WITH [(1, 2) AS ids, (3, 4)] AS pairs SELECT id FROM app.src WHERE id IN ids',
+      'SELECT id FROM app.src WHERE id IN (WITH (1, 2) AS ids SELECT id FROM app.src WHERE id IN ids) AND id IN ids',
+      "SELECT id FROM app.src WHERE id IN (SELECT id FROM merge('^src'))",
     ]) {
       for (const [before, after] of [[oldQuery, query], [query, oldQuery]] as const) {
         expect(types([src, out, mv(before)], [src, out, mv(after)]))
           .toEqual(['drop_materialized_view', 'create_materialized_view'])
       }
     }
-    expect(types(
-      [src, out, mv('SELECT id FROM app.src')],
-      [src, out, mv('WITH events AS (SELECT id FROM app.src) SELECT id FROM events')]
-    )).toEqual(['alter_materialized_view_modify_query'])
+    for (const query of [
+      'WITH events AS (SELECT id FROM app.src) SELECT id FROM events',
+      'SELECT s.id AS id FROM app.src AS s, app.src AS l WHERE s.id = l.id',
+      'WITH (1, 2) AS ids SELECT id FROM app.src WHERE id IN ids',
+      "WITH 0 AS zero, ((1, 'a'), (-2, NULL)) AS ids SELECT id FROM app.src WHERE (id, kind) NOT IN (ids)",
+      'WITH [1, 2] AS ids SELECT id FROM app.src WHERE id IN (SELECT id FROM app.src WHERE in(id, ids))',
+      "SELECT id FROM app.src WHERE position('x' IN kind) = 1",
+    ]) {
+      expect(types([src, out, mv(oldQuery)], [src, out, mv(query)])).toEqual(['alter_materialized_view_modify_query'])
+    }
+  })
+
+  test('recreates the view when either query reads a renamed dictionary', () => {
+    const tables = [appTable('src'), appTable('out')]
+    const dict = dictionary({
+      database: 'app', name: 'new_dict', attributes: [{ name: 'id', type: 'UInt64' }], primaryKey: ['id'],
+      source: "HTTP(URL 'http://localhost/rows' FORMAT 'CSV')", layout: 'FLAT()', lifetime: '0',
+    })
+    const plan = planDiff(
+      [...tables, dict, mv("SELECT id FROM app.src WHERE dictHas('app.old_dict', id)")],
+      [...tables, dict, mv("SELECT id FROM app.src WHERE dictHas('app.new_dict', id)")],
+      { renamed: new Map([['app.old_dict', 'dictionary:app.new_dict']]) }
+    )
+    expect(plan.operations.map((op) => op.type)).toEqual(['drop_materialized_view', 'create_materialized_view'])
+  })
+
+  test('recreates the view when its source or target is recreated for a new sorting key', () => {
+    const columns = [id, { name: 'day', type: 'Date' }]
+    for (const [changed, other] of [['src', 'out'], ['out', 'src']] as const) {
+      const keyed = (orderBy: string[]) => table({ database: 'app', name: changed, engine: 'MergeTree', columns, orderBy })
+      expect(types(
+        [keyed(['id']), appTable(other), mv(oldQuery)],
+        [keyed(['day']), appTable(other), mv(newQuery)]
+      )).toEqual(['drop_materialized_view', 'drop_table', 'create_table', 'create_materialized_view'])
+    }
+  })
+
+  test('recreates the view when its SQL security changes too', () => {
+    const tables = [appTable('src'), appTable('out')]
+    expect(types([...tables, mv(oldQuery)], [...tables, { ...mv(newQuery), sqlSecurity: 'DEFINER' } as SchemaDefinition]))
+      .toEqual(['drop_materialized_view', 'create_materialized_view'])
   })
 
   test('drops a changed view before an object its old query reads is dropped', () => {
@@ -1396,6 +1448,78 @@ describe('planDiff orders a column type change against the expressions that read
         [t([{ name: 'a', type: 'UInt64' }, { name: 'b', type: 'UInt64', default: { expression: '0' } }])]
       )
     ).toEqual(['ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;', 'ALTER TABLE app.t MODIFY COLUMN `a` UInt64;'])
+  })
+
+  test.each([
+    { label: 'without its own type change', typeChange: false },
+    { label: 'with its own type change', typeChange: true },
+  ])('keeps type-change ordering in t when u closes a cycle $label (#878)', ({ typeChange }) => {
+    const oldT = t([{ name: 'a', type: 'String' }, { name: 'b', type: 'UInt64', default: { expression: 'length(a)' } }])
+    const newT = t([{ name: 'a', type: 'UInt64' }, { name: 'b', type: 'UInt64', default: { expression: '0' } }])
+    const oldU = appTable('u', [
+      { name: 'id', type: 'UInt64' },
+      { name: 'a', type: 'UInt64' },
+      { name: 'b', type: 'UInt64', default: { expression: 'c' } },
+      { name: 'c', type: 'UInt64', default: { expression: 'a' } },
+      ...(typeChange ? [
+        { name: 'd', type: 'String' },
+        { name: 'e', type: 'UInt64', default: { expression: 'length(d)' } },
+      ] : []),
+    ])
+    const newU = appTable('u', [
+      { name: 'id', type: 'UInt64' },
+      { name: 'a', type: 'UInt64', default: { expression: 'b' } },
+      { name: 'b', type: 'UInt64', default: { expression: 'id' } },
+      { name: 'c', type: 'UInt64', default: { expression: 'id' } },
+      ...(typeChange ? [
+        { name: 'd', type: 'UInt64' },
+        { name: 'e', type: 'UInt64', default: { expression: '0' } },
+      ] : []),
+    ])
+    // The cycle repair moves b ahead of a. In the type-change case, d still runs before e.
+    const repairedU = [
+      'ALTER TABLE app.u MODIFY COLUMN `b` UInt64 DEFAULT id;',
+      'ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;',
+      'ALTER TABLE app.u MODIFY COLUMN `c` UInt64 DEFAULT id;',
+      ...(typeChange ? [
+        'ALTER TABLE app.u MODIFY COLUMN `d` UInt64;',
+        'ALTER TABLE app.u MODIFY COLUMN `e` UInt64 DEFAULT 0;',
+      ] : []),
+    ]
+    expect(sqls([oldU], [newU])).toEqual(repairedU)
+    expect(sqls([oldT, oldU], [newT, newU])).toEqual([
+      'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;',
+      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64;',
+      ...repairedU,
+    ])
+  })
+
+  test('keeps type-change statements on their side of an ADD INDEX after cycle repair (#878)', () => {
+    const u32 = (name: string, expression?: string): ColumnDefinition =>
+      expression === undefined ? { name, type: 'UInt32' } : { name, type: 'UInt32', default: { expression } }
+    const id = u32('id')
+    const oldT = appTable('t', [id, u32('a'), u32('z', 'zz'), u32('zz', 'a')])
+    const newT = appTable('t', [id, u32('a', 'z'), u32('z', 'id'), u32('zz', 'id')])
+    const oldM = appTable('t:column:m', [
+      id,
+      { name: 'x', type: 'String' },
+      { name: 'y', type: 'UInt64', default: { expression: 'length(x)' } },
+    ])
+    const newM = appTable('t:column:m', [
+      id,
+      { name: 'x', type: 'UInt64' },
+      { name: 'y', type: 'UInt64', default: { expression: '0' } },
+    ])
+    const oldD = appTable('t:column:d', [id])
+    const newD = { ...oldD, indexes: [{ name: 'i', expression: 'id', type: 'minmax', granularity: 1 }] }
+    expect(sqls([oldT, oldM, oldD], [newT, newM, newD])).toEqual([
+      'ALTER TABLE app.`t:column:m` MODIFY COLUMN `x` UInt64;',
+      'ALTER TABLE app.`t:column:d` ADD INDEX IF NOT EXISTS `i` (id) TYPE minmax GRANULARITY 1;',
+      'ALTER TABLE app.`t:column:m` MODIFY COLUMN `y` UInt64 DEFAULT 0;',
+      'ALTER TABLE app.t MODIFY COLUMN `z` UInt32 DEFAULT id;',
+      'ALTER TABLE app.t MODIFY COLUMN `a` UInt32 DEFAULT z;',
+      'ALTER TABLE app.t MODIFY COLUMN `zz` UInt32 DEFAULT id;',
+    ])
   })
 
   test('changes the type after the DROP of a column whose ALIAS reads it', () => {

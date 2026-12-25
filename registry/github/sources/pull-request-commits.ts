@@ -1,8 +1,8 @@
-import { paginate, rawTable, type SourceContext } from '@chkit/plugin-sync'
-import { z } from 'zod'
+import { rawTable, type RawRow } from '@chkit/plugin-sync'
+import { Sync, type EffectReadContext } from '@chkit/plugin-sync/effect'
+import { Effect, Schema } from 'effect'
 
-import { createGitHubClient, toGitHubRows } from '../client.js'
-import type { GitHubConfig } from '../config.js'
+import { GitHub, toGitHubRows } from '../client.js'
 
 export const github_pullRequestCommitsRaw = rawTable({ database: 'default', name: 'github_pull_request_commits_raw' })
 
@@ -19,49 +19,43 @@ const commitsQuery = `query PullRequestCommits($owner: String!, $repo: String!, 
   }
 }`
 
-const commitsData = z.object({
-  repository: z.object({
-    pullRequest: z.object({
-      commits: z.object({
-        totalCount: z.int().nonnegative(),
-        nodes: z.array(z.object({ commit: z.object({ oid: z.string().refine((value) => value.trim() !== '', 'must not be blank'), message: z.string() }) })),
-        pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }),
+const commitsData = Schema.Struct({
+  repository: Schema.Struct({
+    pullRequest: Schema.Struct({
+      commits: Schema.Struct({
+        totalCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        nodes: Schema.Array(Schema.Struct({ commit: Schema.Struct({ oid: Schema.String.check(Schema.isPattern(/\S/)), message: Schema.String }) })),
+        pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean, endCursor: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
       }),
     }),
   }),
 })
 
-export async function* readPullRequestCommits(context: SourceContext, repo: string, config: GitHubConfig) {
-  const client = createGitHubClient(context, config)
-  const [owner, name] = repo.split('/')
-  for await (const pulls of client.pulls(repo)) {
-    for (const { number } of pulls.items) {
-      let expectedCount: number | undefined
-      const seenShas = new Set<string>()
-      const pages = paginate<{ sha: string; message: string }, string>({
-        context, label: `POST /graphql PR ${repo}#${number} commits`,
-        fetchPage: async (after) => {
-          const data = await client.graphql(commitsQuery, { owner, repo: name, number, first: client.settings.pageSize, after: after ?? null })
-          const { totalCount, nodes, pageInfo } = commitsData.parse(data).repository.pullRequest.commits
-          if (expectedCount !== undefined && totalCount !== expectedCount) throw new Error('GitHub PR commit count changed during pagination; replay this stream.')
-          if (pageInfo.hasNextPage && !pageInfo.endCursor?.trim()) throw new Error('GitHub commits have no continuation cursor.')
-          const next = pageInfo.hasNextPage && pageInfo.endCursor ? pageInfo.endCursor : undefined
+export function readPullRequestCommits(context: EffectReadContext<RawRow>, repo: string) {
+  return Effect.gen(function* () {
+    const client = yield* GitHub
+    const [owner, name] = repo.split('/')
+    yield* Sync.forEachPage(client.pulls(repo), (pulls) => Effect.gen(function* () {
+      for (const { number } of pulls.items) {
+        let expectedCount: number | undefined
+        const seenShas = new Set<string>()
+        yield* Sync.forEachPage((after) => Effect.gen(function* () {
+          const data = yield* client.graphql(commitsQuery, { owner, repo: name, number, first: client.pageSize, after: after ?? null })
+          if (!Schema.is(commitsData)(data)) return yield* Effect.fail(new Error('Invalid GitHub commit connection.'))
+          const { totalCount, nodes, pageInfo } = data.repository.pullRequest.commits
+          if (expectedCount !== undefined && totalCount !== expectedCount) return yield* Effect.fail(new Error('GitHub PR commit count changed during pagination; replay this stream.'))
+          if (pageInfo.hasNextPage && !pageInfo.endCursor?.trim()) return yield* Effect.fail(new Error('GitHub commits have no continuation cursor.'))
+          const next = pageInfo.hasNextPage ? pageInfo.endCursor : undefined
           const items = nodes.map(({ commit }) => ({ sha: commit.oid, message: commit.message }))
-          const pageShas = new Set<string>()
           for (const commit of items) {
-            if (seenShas.has(commit.sha) || pageShas.has(commit.sha)) throw new Error('GitHub PR commits repeated a SHA; replay this stream.')
-            pageShas.add(commit.sha)
+            if (seenShas.has(commit.sha)) return yield* Effect.fail(new Error('GitHub PR commits repeated a SHA; replay this stream.'))
+            seenShas.add(commit.sha)
           }
-          const count = seenShas.size + pageShas.size
-          if (count > totalCount || (next === undefined && count !== totalCount)) throw new Error('GitHub PR commits ended without the advertised complete collection.')
+          if (seenShas.size > totalCount || (!next && seenShas.size !== totalCount)) return yield* Effect.fail(new Error('GitHub PR commits ended without the advertised complete collection.'))
           expectedCount = totalCount
-          for (const sha of pageShas) seenShas.add(sha)
           return { items, next }
-        },
-      })
-      for await (const page of pages) {
-        yield { rows: toGitHubRows(page.items, repo, (commit) => commit.sha, { pull_number: number }) }
+        }), ({ items }) => context.emit(toGitHubRows(items, repo, (commit) => commit.sha, { pull_number: number })))
       }
-    }
-  }
+    }))
+  })
 }

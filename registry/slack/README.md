@@ -1,5 +1,7 @@
 # Slack raw ingestion
 
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.24`, `@chkit/core@^0.2.0-beta.24`, `@chkit/plugin-sync@^0.2.0-beta.24` and `effect@^4.2.1`.
+
 This is editable source code: change the readers, schemas, and `pipeline.ts` directly. It uses the [chkit CLI](https://www.npmjs.com/package/chkit), `@chkit/core`, and `@chkit/plugin-sync`; subsequent runs execute the installed code without contacting the registry.
 
 ## First run
@@ -97,7 +99,7 @@ Messages support isolated date-bound backfills with `--backfill <id> --from <dat
 
 ## Customize the source
 
-`sources/channels.ts`, `sources/users.ts`, and `sources/messages.ts` each contain a resource's raw schema and reader. Each reader creates its client from `client.ts`, which parses the configuration and owns authentication, pacing, Slack URLs, payload validation, and Slack error codes; the readers build rows, row IDs, and checkpoints. All three resources page through the plugin's `paginate` helper. Messages use it to cross empty or parent-only pages, retain native `has_more` in metadata, and return to timestamp pagination as soon as rows establish a safe frontier. `state.ts` validates provider timestamp checkpoints; `pipeline.ts` binds reader configuration and composes the three streams. Each stream has its own journal progress and resource tag, so selecting users does not run messages and a message failure does not prevent a users run.
+`sources/channels.ts`, `sources/users.ts`, and `sources/messages.ts` each contain a resource's raw schema and reader. Each reader creates its client from `client.ts`, which parses the configuration and owns authentication, Slack URLs, payload validation, and Slack error codes; the readers build rows, row IDs, and checkpoints. All three resources use `Sync.forEachPage`. Messages use it to cross empty or parent-only pages, track native `has_more`, and return to timestamp pagination as soon as rows establish a safe frontier. `state.ts` validates provider timestamp checkpoints; `pipeline.ts` binds reader configuration and composes the three streams. Each stream has its own journal progress and resource tag, so selecting users does not run messages and a message failure does not prevent a users run.
 
 Conversation selection validates configured IDs after discovery finishes. If a configured ID is missing, the stream fails visibly; any metadata pages already loaded remain visible.
 

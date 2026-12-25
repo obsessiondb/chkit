@@ -2,17 +2,13 @@
 
 Port of the TS change that renders ``PluginConfig.insertSettings`` into the
 single ``SETTINGS`` clause of every chunk ``INSERT … SELECT`` (ClickHouse
-rejects a second SETTINGS clause there), for both the local executor and the
-ObsessionDB managed submit. The e2e test runs the rendered INSERT against the
-live server; it hard-fails when ClickHouse is unreachable.
+rejects a second SETTINGS clause there). The e2e test runs the rendered INSERT
+against the live server; it hard-fails when ClickHouse is unreachable.
 """
 
 from __future__ import annotations
 
 import time
-from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -29,20 +25,10 @@ from chkit_plugin_backfill.chunking.types import Chunk, TableProfile
 from chkit_plugin_backfill.errors import BackfillConfigError
 from chkit_plugin_backfill.options import PluginConfig
 from chkit_plugin_backfill.planner import (
-    BuildBackfillPlanOutput,
     assert_pinned_insert_settings_accepted,
     read_pinned_setting_aliases,
 )
-from chkit_plugin_backfill.plugin import backfill
-from chkit_plugin_obsessiondb import backfill_submit as backfill_submit_module
-from chkit_plugin_obsessiondb.backfill_submit import (
-    SubmitContext,
-    build_submit_tasks,
-    handle_submit,
-)
-from chkit_plugin_obsessiondb.credentials import Credentials
 from tests.e2e_testkit import create_prefix, resolve_live_env, run_once_visible
-from tests.test_obsessiondb_backfill_submit import make_plan
 
 TABLE = TableProfile.model_validate(
     {
@@ -447,194 +433,6 @@ def test_plugin_config_rejects_a_non_finite_insert_setting(value: float) -> None
 def test_plugin_config_rejects_non_scalar_insert_settings() -> None:
     with pytest.raises(ValueError, match="insertSettings"):
         PluginConfig.model_validate({"insertSettings": {"max_insert_threads": [1, 2]}})
-
-
-# ---------- ObsessionDB managed submit ----------
-
-
-def test_build_submit_tasks_renders_the_insert_settings() -> None:
-    tasks = build_submit_tasks(make_plan(), {"max_insert_threads": 4})
-
-    for task in tasks:
-        assert task.sql.count("SETTINGS") == 1
-        assert f"SETTINGS max_insert_threads=4, {_DELIVERY}, async_insert=0, " in task.sql
-        assert task.sql.endswith(f", {_PROOF}")
-
-
-def test_handle_submit_uses_the_backfill_plugin_insert_settings(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    submitted: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        backfill_submit_module,
-        "create_remote_executor",
-        lambda _creds, *, service_slug: _FakeRemote({}),
-    )
-    monkeypatch.setattr(
-        backfill_submit_module,
-        "build_backfill_plan",
-        lambda **_kwargs: BuildBackfillPlanOutput(
-            plan=make_plan(), plan_path="/state/plans/abcdef0123456789.json"
-        ),
-    )
-
-    def fake_jobs_submit(_creds: Credentials, **kwargs: Any) -> str:
-        submitted.append(kwargs)
-        return "job-1"
-
-    monkeypatch.setattr(backfill_submit_module, "jobs_submit", fake_jobs_submit)
-    config = SimpleNamespace(
-        meta_dir="meta",
-        plugins=[backfill({"insertSettings": {"max_insert_threads": 6}})],
-    )
-
-    code = handle_submit(
-        SubmitContext(
-            flags={"--target": "app.events"},
-            config_path=str(tmp_path / "cfg.py"),
-            json_mode=False,
-            config=config,
-            print=lambda _value: None,
-            credentials=Credentials(access_token="tok", base_url="https://api.test"),
-            service_slug="svc-1",
-        )
-    )
-
-    assert code == 0
-    [call] = submitted
-    assert all(
-        f"SETTINGS max_insert_threads=6, {_DELIVERY}, async_insert=0, " in task.sql
-        and task.sql.endswith(f", {_PROOF}")
-        for task in call["tasks"]
-    )
-
-
-class _FakeRemote:
-    """The workbench a managed submit reads: the server's aliases of the
-    compulsory settings, and the preflight ``SELECT 1``."""
-
-    def __init__(self, aliases: dict[str, str]) -> None:
-        self.aliases = aliases
-        self.reads: list[str] = []
-
-    def query(self, sql: str, _settings: object = None) -> SimpleNamespace:
-        self.reads.append(sql)
-        if "system.settings" in sql:
-            return SimpleNamespace(
-                rows=[{"name": name, "alias_for": to} for name, to in self.aliases.items()]
-            )
-        return SimpleNamespace(rows=[])
-
-
-def _submit_with(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    insert_settings: dict[str, str | int | float | bool],
-    remote: _FakeRemote,
-) -> tuple[int, list[dict[str, Any]], list[object]]:
-    submitted: list[dict[str, Any]] = []
-    printed: list[object] = []
-    monkeypatch.setattr(
-        backfill_submit_module, "create_remote_executor", lambda _creds, *, service_slug: remote
-    )
-    monkeypatch.setattr(
-        backfill_submit_module,
-        "build_backfill_plan",
-        lambda **_kwargs: BuildBackfillPlanOutput(
-            plan=make_plan(), plan_path="/state/plans/abcdef0123456789.json"
-        ),
-    )
-
-    def fake_jobs_submit(_creds: Credentials, **kwargs: Any) -> str:
-        submitted.append(kwargs)
-        return "job-1"
-
-    monkeypatch.setattr(backfill_submit_module, "jobs_submit", fake_jobs_submit)
-    code = handle_submit(
-        SubmitContext(
-            flags={"--target": "app.events"},
-            config_path=str(tmp_path / "cfg.py"),
-            json_mode=True,
-            config=SimpleNamespace(
-                meta_dir="meta", plugins=[backfill({"insertSettings": insert_settings})]
-            ),
-            print=printed.append,
-            credentials=Credentials(access_token="tok", base_url="https://api.test"),
-            service_slug="svc-1",
-        )
-    )
-    return code, submitted, printed
-
-
-def test_handle_submit_carries_a_delivery_override_and_warns_once(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    code, submitted, _printed = _submit_with(
-        monkeypatch, tmp_path, {"materialized_views_ignore_errors": 1}, _FakeRemote({})
-    )
-
-    assert code == 0
-    [call] = submitted
-    delivery = _delivery(materialized_views_ignore_errors="1")
-    assert all(
-        f"SETTINGS {delivery}, async_insert=0, " in task.sql and task.sql.endswith(f", {_PROOF}")
-        for task in call["tasks"]
-    )
-    assert capsys.readouterr().err == (
-        "Warning: insertSettings overrides what every backfill chunk INSERT sets by "
-        f"default: {_DELIVERY_WARNING['materialized_views_ignore_errors']}.\n"
-    )
-
-
-# Codex review: a managed submit resolves the server's aliases like a local
-# run, so an override through an alias only the server lists is honoured, and
-# the server is asked first whether it accepts the settings.
-def test_handle_submit_honours_a_server_alias_of_a_delivery_pin_and_preflights_it(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    remote = _FakeRemote({"foreground_alias": "distributed_foreground_insert"})
-    code, submitted, _printed = _submit_with(
-        monkeypatch, tmp_path, {"foreground_alias": 0}, remote
-    )
-
-    assert code == 0
-    [call] = submitted
-    delivery = _delivery(distributed_foreground_insert="0")
-    for task in call["tasks"]:
-        assert "foreground_alias" not in task.sql
-        assert f"SETTINGS {delivery}, async_insert=0, " in task.sql
-        assert task.sql.endswith(f", {_PROOF}")
-    assert (
-        f"SELECT 1 SETTINGS {delivery}, async_insert=0, {PINNED}, "
-        f"insert_deduplication_token='chkit_preflight', {_PROOF}"
-        in remote.reads
-    )
-    assert capsys.readouterr().err == (
-        "Warning: insertSettings overrides what every backfill chunk INSERT sets by "
-        f"default: {_DELIVERY_WARNING['distributed_foreground_insert']}.\n"
-    )
-
-
-def test_handle_submit_refuses_a_server_alias_of_a_proof_pin(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    remote = _FakeRemote({"log_alias": "log_queries"})
-    code, submitted, printed = _submit_with(monkeypatch, tmp_path, {"log_alias": 0}, remote)
-
-    assert code == 1
-    assert submitted == []
-    assert printed == [
-        {
-            "ok": False,
-            "command": "backfill submit",
-            "error": _refusal("log_alias (an alias of log_queries)"),
-        }
-    ]
 
 
 @pytest.mark.parametrize(

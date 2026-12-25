@@ -5,14 +5,14 @@ sidebar:
   order: 4
 ---
 
-`@chkit/plugin-tinybird` reads a Tinybird (Forward) project folder and writes a chkit schema that, applied with [`chkit migrate`](/cli/migrate/) to plain ClickHouse, creates the objects Tinybird creates.
+`@chkit/plugin-tinybird` imports schema definitions and typed queries from a local Tinybird (Forward) project.
 
 ## What it does
 
 - Translates datasources into `table()` definitions: columns with types, defaults and codecs, engine and engine parameters, partition, sorting and primary keys, TTL, settings (including the `ttl_only_drop_parts = 1` Tinybird adds) and skip indexes.
 - Translates materialized pipes into `materializedView({ to, as })`, resolving multi-node pipes into the single SELECT Tinybird sends to ClickHouse.
 - Translates copy pipes into refreshable materialized views, mapping `COPY_SCHEDULE` and `COPY_MODE` to `REFRESH EVERY … OFFSET …` and `APPEND`.
-- Translates endpoints into typed queries (`query` and `p`) whose SQL is the SQL Tinybird runs.
+- Translates endpoints into [typed queries](/schema/queries/).
 - Reports every object it does not translate, with the reason, in the command output, the JSON report and the head of the generated schema file.
 
 ## How it fits your workflow
@@ -90,15 +90,15 @@ The command exits `0` when the import ran, also when some objects do not transla
 
 ### Kafka datasources
 
-A datasource with `KAFKA_CONNECTION_NAME` gets the columns Tinybird adds to every Kafka datasource, after its `SCHEMA` columns and in this order: `__value String`, `__topic LowCardinality(String)`, `__partition Int16`, `__offset Int64`, `__timestamp DateTime`, `__key String`, and `__headers Map(String, String)` when `KAFKA_STORE_HEADERS` is `true`. A meta column the `SCHEMA` declares itself is placed and typed the same way, as Tinybird does. Materialized views, copies and endpoints that read these columns translate as usual.
+For `KAFKA_CONNECTION_NAME`, the imported table includes `__value String`, `__topic LowCardinality(String)`, `__partition Int16`, `__offset Int64`, `__timestamp DateTime`, `__key String` and, with `KAFKA_STORE_HEADERS true`, `__headers Map(String, String)` after the `SCHEMA` columns.
 
 :::caution
-Kafka ingestion is not translated. The table matches Tinybird's, but nothing consumes the topic: set up a ClickHouse Kafka engine table with a materialized view, [`@chkit/plugin-sync`](/plugins/sync/), or your own inserts. ObsessionDB has no Kafka CDC yet. The import reports this as a warning on each Kafka datasource and in the head of the generated schema file.
+Set up ingestion separately using a [Kafka engine table](/schema/kafka/) with a materialized view, [Sync](/plugins/sync/) or your own inserts. The import does not consume the topic. ObsessionDB has no Kafka CDC.
 :::
 
 ### Materialized pipes
 
-The view is named after the pipe and writes `TO` the `DATASOURCE`. Nodes the materialized node reads are inlined as `(SELECT …) AS <node>`, and every datasource is written as `<database>.<name> AS <name>`, as Tinybird does before it creates the view.
+The materialized view takes the pipe name and writes to its `DATASOURCE`.
 
 ### Copy pipes
 
@@ -121,13 +121,13 @@ ClickHouse aligns `REFRESH` to the server timezone; Tinybird runs schedules in `
 
 ### Endpoints
 
-Each translated endpoint becomes `export const <pipe> = query({ name: '<pipe>' })`…``. Tinybird inlines a typed param as a literal (`{{ Int32(limit, 100) }}` → `toInt32('100')`, `{{ DateTime(start, '…') }}` → `'…'`); the query binds the param as a ClickHouse `String` inside the same function, `toInt32({limit:String})`, so ClickHouse runs the SQL Tinybird runs while `p` still validates the value as the type. A default becomes `.default(…)`, also with `required=True`, because Tinybird uses the default whenever the param is missing; a param without a default is required, as Tinybird answers "Required parameter is not defined" when it is missing. Date and time values are validated with Tinybird's own patterns. A pipe name that is a JavaScript reserved word, or one of the module's own names, gets an `_endpoint` suffix.
+Use the exported `query` named after the pipe. Reserved names and collisions with module names get an `_endpoint` suffix. Supply each parameter unless it has a default, even when the template combines `required=True` with a default.
 
 Translated param types: `String`, `Int8`–`Int64`, `UInt8`–`UInt64`, `Float32`, `Float64`, `Date`, `DateTime`, `DateTime64`. Endpoints with control flow (`{% if %}`), `defined()`, `column()`, `Array()`, `Boolean()`, or a param declared twice with different defaults are reported as not translated.
 
 ### Not translated
 
-- `ENGINE_SAMPLING_KEY`: the chkit table DSL has no `SAMPLE BY`. Pipes that read such a datasource are not translated either.
+- `ENGINE_SAMPLING_KEY`: the importer skips this datasource. Declare [`sampleBy`](/schema/dsl-reference/#sampling-in-typescript) manually. Pipes that read such a datasource are not translated either.
 - Templated SQL in materialized and copy pipes, reads of Tinybird service datasources (`tinybird.*`) and of other workspaces.
 - Ingestion (Events API, Kafka consumers, connectors, JSONPaths at runtime), tokens, sinks and connection files. Kafka and connector datasources still translate as tables.
 - Datafiles `tb build` does not read: deeper than the scan depth (`maxDepth`, 3 by default), under a top-level entry whose name starts with `vendor` (other workspaces' datasources), or hidden. Each is listed as skipped with the reason.
@@ -135,7 +135,7 @@ Translated param types: `String`, `Int8`–`Int64`, `UInt8`–`UInt64`, `Float32
 
 ## Parity with Tinybird
 
-The translation is checked object by object against what Tinybird itself creates on Tinybird Local: the stored `CREATE` statements of tables and materialized views, the SELECT Tinybird runs for each copy (`/v0/pipes/<pipe>/explain`) and its schedule (the next refresh time ClickHouse reports equals the next cron fire), and the SQL Tinybird renders for each endpoint with its defaults and with every param set. The comparison applies only these normalisations: Tinybird's `COMMENT '{"resource_name": …}'` bookkeeping is dropped, a `PRIMARY KEY` equal to `ORDER BY` is dropped (chkit always writes it), and settings and skip indexes are compared as sets (chkit orders them by name).
+Before switching traffic, compare the generated schema, copy schedules and endpoint results with the Tinybird project. Test endpoints with both default and explicit parameters.
 
 ## Common workflows
 

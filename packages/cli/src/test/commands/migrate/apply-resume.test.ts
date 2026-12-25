@@ -11,6 +11,7 @@ import { applyMigration, PROPAGATION_WAIT_PENDING } from '../../../commands/migr
 import { ATTEMPT_RECORD_MARKER, PREPARED_RECORD_MARKER } from '../../../commands/migrate/async-apply.js'
 import { abandonMigrationState } from '../../../commands/migrate/abandon.js'
 import { MigrateError } from '../../../commands/migrate/errors.js'
+import { createQueryTracker } from '../../../commands/migrate/query-intents.js'
 import type {
   JournalStore,
   MigrationRowState,
@@ -117,6 +118,30 @@ const TABLE_SCOPE = { enabled: false } as unknown as TableScope
 const FLAGS = {} as ParsedFlags
 
 describe('applyMigration sync resume (#6)', () => {
+  test.each(['first attempt', 'retry'])('a hidden initial-load destination blocks %s before CREATE or journal progress', async (attempt) => {
+    const statement = 'CREATE TABLE IF NOT EXISTS app.copy (id UInt64) ENGINE = Memory AS SELECT 1 AS id;'
+    const sql = `-- operation: create_table key=table:app.copy risk=safe\n${statement}\n`
+    const dir = writeMigration(sql)
+    const { store, writes, appended } = createFakeStore(attempt === 'first attempt' ? null : inProgressState(checksumSQL(sql), [
+      operation(0, 'failed', { type: 'create_table', key: 'table:app.copy' }),
+    ]))
+    const { db, commandCalls } = recordingDb()
+    const reads: string[] = []
+    db.query = async <T>(query: string) => {
+      reads.push(query)
+      return (query.startsWith('EXISTS TABLE') ? [{ result: 1 }] : []) as T[]
+    }
+    await expect(applyMigration({
+      db, journalStore: store, pluginRuntime: fakePluginRuntime(), config: CONFIG,
+      tableScope: TABLE_SCOPE, flags: FLAGS, migrationsDir: dir, file: 'm.sql',
+    })).rejects.toThrow('preserve the table')
+    expect(reads).toEqual(['EXISTS TABLE app.copy'])
+    expect(commandCalls).toEqual([])
+    expect(writes).toEqual([])
+    expect(appended).toEqual([])
+    rmSync(dir, { recursive: true, force: true })
+  })
+
   test('skips a completed statement on re-run after a partial failure', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'chkit-apply-resume-'))
     writeFileSync(
@@ -1984,3 +2009,113 @@ describe('applyMigration fire-and-forget async insert guard', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 })
+
+test('a sync initial load checks the destination after retry SQL and still blocks if present', async () => {
+  const cleanup = 'RENAME TABLE app.copy TO app.partial'
+  const sql = [
+    '-- operation: create_table key=table:app.copy risk=safe',
+    `-- before-retry: ${cleanup}`,
+    'CREATE TABLE IF NOT EXISTS app.copy (id UInt64) ENGINE = Memory AS SELECT 1 AS id;',
+  ].join('\n')
+  const dir = writeMigration(sql)
+  try {
+    const { store, writes } = createFakeStore(inProgressState(checksumSQL(sql), [
+      operation(0, 'failed', { type: 'create_table', key: 'table:app.copy' }),
+    ]))
+    const { db, commandCalls } = recordingDb()
+    db.query = async <T>(query: string) => {
+      expect(commandCalls).toEqual([cleanup])
+      expect(query).toBe('EXISTS TABLE app.copy')
+      return [{ result: 1 }] as T[]
+    }
+    await expect(applyMigration({
+      db, journalStore: store, pluginRuntime: fakePluginRuntime(), config: CONFIG,
+      tableScope: TABLE_SCOPE, flags: FLAGS, migrationsDir: dir, file: 'm.sql',
+    })).rejects.toThrow('preserve the table')
+    expect(commandCalls).toEqual([cleanup])
+    expect(writes).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+for (const tracked of [false, true]) {
+  test.each(['early', 'collision', 'metadata', 'command', 'superseded', 'write'])(
+    `sync view retry with tracking ${tracked}: %s`, async (fault) => {
+      const cleanup = 'INSERT INTO tracker VALUES (1)'
+      const forward = 'CREATE OR REPLACE VIEW app.v AS SELECT 1;'
+      const dir = writeMigration([
+        'SELECT 42;',
+        '-- operation: create_view key=view:app.v risk=caution',
+        `-- before-retry: ${cleanup}`,
+        forward,
+      ].join('\n'))
+      try {
+        const { store, writes } = createFakeStore()
+        const { db } = recordingDb()
+        const sent: string[] = []
+        let checksum = ''
+        let failing = true
+        db.command = async (sql) => {
+          if (sql.includes('__chkit_migrate_query__/')) {
+            checksum = /, '([^']+)', '.*', false, \[\] SETTINGS/.exec(sql)?.[1] ?? ''
+            return
+          }
+          sent.push(sql)
+          if (sql === forward && failing) throw new Error('read failed')
+        }
+        db.commandTracked = async (sql, check, before) => {
+          check()
+          await before()
+          check()
+          await db.command(sql)
+        }
+        const queryTracker = tracked ? createQueryTracker({
+          db, target: { database: 'app', journalTable: '_chkit_migrations', fanout: undefined },
+          identity: { protocol: 1, principal: 'writer', serverUUIDs: ['00000000-0000-4000-8000-000000000001'] },
+          lock: { claimId: 'claim', assertHeld() {}, release: async () => {} },
+        }) : undefined
+        db.query = async <T>(sql: string) => {
+          if (sql.startsWith('SELECT checksum')) return [{ checksum }] as T[]
+          if (sql.startsWith('EXISTS TABLE')) return [{ result: 1 }] as T[]
+          if (!sql.startsWith('SELECT engine FROM system.tables')) return [{ x: 1 }] as T[]
+          const state = writes.at(-1)
+          const current = state?.operations[1]
+          if (failing && (fault === 'early' || current?.status === 'started')) {
+            if (fault === 'metadata') throw new Error('read failed')
+            if (fault === 'superseded' && state) {
+              const operations = state.operations.map((op) => op === current ? { ...op, lastError: 'another attempt' } : op)
+              await store.writeMigrationState({ ...state, operations })
+            }
+            if (fault === 'write') store.writeMigrationState = async () => { throw new Error('journal unavailable') }
+            if (fault !== 'command') return [{ engine: 'MergeTree' }] as T[]
+          }
+          return [{ engine: 'View' }] as T[]
+        }
+        const apply = () => applyMigration({
+          db, journalStore: store, pluginRuntime: fakePluginRuntime(), config: CONFIG, queryTracker,
+          tableScope: TABLE_SCOPE, flags: FLAGS, migrationsDir: dir, file: 'm.sql',
+        })
+        if (fault === 'write' || fault === 'superseded') {
+          await expect(apply()).rejects.toThrow(/not sent.*could not clear.*review any before-retry/)
+          expect(writes.at(-1)?.operations[1]?.status).toBe('started')
+          expect(sent).toEqual(['SELECT 42;'])
+          return
+        }
+        const message = fault === 'metadata' || fault === 'command' ? 'read failed' : 'MergeTree'
+        await expect(apply()).rejects.toThrow(message)
+        if (fault !== 'command') {
+          await expect(apply()).rejects.toThrow(message)
+          if (fault === 'early') expect(writes.every((state) => state.operations.length === 1)).toBe(true)
+          expect(writes.at(-1)?.operations.map((op) => op.status)).toEqual(['completed'])
+          expect(sent).toEqual(['SELECT 42;'])
+        }
+        failing = false
+        await apply()
+        expect(sent).toEqual(['SELECT 42;', ...(fault === 'command' ? [forward, cleanup] : []), forward])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  )
+}

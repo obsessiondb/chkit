@@ -184,7 +184,7 @@ def _canonicalize_view(definition: ViewDefinition) -> ViewDefinition:
         update={
             "database": js_trim(definition.database),
             "name": js_trim(definition.name),
-            "as_": normalize_sql_fragment(definition.as_),
+            "as_": normalize_sql_fragment(definition.as_, preserve_quoted=True),
             "comment": _canonicalize_comment(definition.comment),
         }
     )
@@ -271,7 +271,7 @@ def _canonicalize_materialized_view(
                 database=js_trim(definition.to.database),
                 name=js_trim(definition.to.name),
             ),
-            "as_": normalize_sql_fragment(definition.as_),
+            "as_": normalize_sql_fragment(definition.as_, preserve_quoted=True),
             "comment": _canonicalize_comment(definition.comment),
             "refresh": canonical_refresh,
         }

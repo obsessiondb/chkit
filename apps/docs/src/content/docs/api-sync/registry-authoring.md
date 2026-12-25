@@ -131,7 +131,7 @@ Keep a cumulative integration changelog in `meta.chkit.changelog`:
 }
 ```
 
-The first entry matches the template version, and subsequent versions descend without duplicates. Retain notes for earlier releases, including migration details users need when upgrading. CLI inspect, integration guides, and agent-readable Markdown display this same history. Historical artifacts without the optional field remain valid. Older strict clients reject unknown metadata fields; current templates using `changelog` require a supporting CLI version.
+Start with the current version and list earlier releases in descending order without duplicates. Retain upgrade instructions. Require a CLI version that accepts `changelog` metadata.
 
 Declare npm dependencies as `package@semver-range`. New items use `@chkit/core` and `@chkit/plugin-sync`. Published items that depend on `@chkit/plugin-ingest` stay valid. Git URLs, local dependencies, and package-manager aliases are outside this format.
 
@@ -226,23 +226,17 @@ registry/
 
 Each `sources/` module keeps a resource's reader and schema together. Shared request behavior stays in `client.ts`; selection and destination settings stay in `config.ts`.
 
-Recommend normalized raw sync by default: sync provider resources as directly as possible into separate raw collections, preserve their fields and structure, and store source and parent keys for relationships. Readers retrieve and checkpoint data with minimal identity/envelope mapping. Perform field transformations, business mappings, enrichment, joins, and denormalization afterward in ClickHouse SQL views, materialized views, or derived tables. Use a shaped ingestion schema or projected/embedded document model when explicitly requested; retain inseparable bounded provider objects as returned.
+Use one pipeline per installation or account. Give each resource or collection an independent stream, including its own parent discovery and checkpoints. Default to [raw storage](/api-sync/destinations/#store-raw-and-expose-a-view) with stable source and parent keys. When resources share a table, include the resource type.
 
-Use one pipeline per installation or account, with independent streams per resource type or configured collection. Prefer a raw destination per resource type; share one when resource types have the same provider representation and retain an explicit resource discriminator. Attio People and Companies are separate streams sharing a raw records table; individual people remain records. A child reader may enumerate parents to reach a parent-scoped endpoint, but it owns that discovery and its checkpoints; parent publication does not wait for it. GitHub issues, PRs, comments, reviews, and commits follow this model. Pipeline order cannot become a discovery dependency.
+Official templates use [Effect readers](/api-sync/readers/#effect-readers). Declare Effect in the template dependencies, set replay safety for each request and let Sync handle retries. Bind factory configuration to both readers and [incremental strategies](/api-sync/incremental-syncs/). Use `fullSync()` for a full read.
 
-Prefer `paginate()` and the bundled incremental strategies. An ordinary full read uses `fullSync()` and the executor's journaled completion, including empty reads; add provider state only for a justified contract such as sync-token promotion, delayed children, or expensive acknowledged parent traversal. Pipeline factories bind supplied configuration to both readers and strategies. Raw table exports remain setup-time schema definitions. Verify installed modular templates at relocated paths so missing transitive files cannot pass source-only tests.
+Check for pagination cycles before emitting a page. Replace a sync token only on the final page, even when empty. Checkpoint after all children for a page or parent have loaded. Keep that unit small enough to finish within the execution budget.
 
-`paginate()` yields full `{ items, next, metadata? }` pages, including empty terminal pages. Readers use `page.items` for raw rows and explicitly map safe checkpoint metadata to chunk `state` with `cursorState`. A sync-token adapter retains the input token during pagination and promotes its terminal replacement only with acknowledged rows. Metadata needs no custom pagination wrapper; `paginate` owns each request attempt and validates continuation cycles before exposing a page. Provider-specific token recovery and parent discovery remain reader responsibilities.
+Document which updates a lookback window misses. For example, filtering parents by creation time misses later changes to children of older parents. Test the installed template at a custom path.
 
-Prefer coarse page or parent checkpoints when rereading unfinished work is affordable. Yield a unit's raw child rows without advancing discovery, then emit a state-only completion boundary with the next parent-page cursor. The executor commits that boundary after the previous rows land; an interrupted unit replays from its saved input under the same bounds. Keep pages small enough to reach a checkpoint within the execution budget. Add child positions only for units whose replay cost prevents progress.
+Use one `manifest.json` per provider. Keep source paths relative to the provider (for example, `sources/notes.ts`) and target paths relative to the consumer project (`src/integrations/attio/sources/notes.ts`). Run `bun scripts/build-registry.ts` to build the catalog.
 
-Choose recent lookback and reconciliation from the required freshness and source volume. A small recent window can replace a retained-parent catalog when later changes on older parents are outside the intended coverage. Document that limit explicitly; parent creation or end times are not modification filters for their children. Stable raw IDs and `ReplacingMergeTree(_chkit_ingested_at)` already allow later observations to replace earlier payloads. A body hash or insert-only staging step is not required for ordinary raw updates.
-
-`manifest.json` contains one registry item. Its source paths are relative to the provider directory (for example, `sources/notes.ts`); target paths still use the full consumer path such as `src/integrations/attio/sources/notes.ts`. The repository's catalog loader discovers these provider-local manifests and aggregates them for the build, CLI artifacts, and documentation. `bun scripts/build-registry.ts` builds the official catalog; it does not require a handwritten catalog at the registry root.
-
-Released artifacts are committed under `registry/<name>/releases/<version>.json`. The official CLI reads provider directories and manifests from GitHub's `main` branch and installs those release artifacts directly. The documentation build also copies that history into `apps/docs/public/r/<name>/` before building the current catalog and latest aliases. History and the source are colocated without installing release files into consumer projects.
-
-An artifact already present in the PR's merged base is immutable: preserve its exact bytes and path. Each integration contributes at most one new version artifact per PR. Choose its version above the latest merged release when first changing distributed source or metadata; subsequent edits in the same unmerged PR update that draft's source and current changelog entry without another version bump. Intermediate PR revisions do not become separate release artifacts or changelog entries.
+Published files under `registry/<name>/releases/<version>.json` are immutable. For changes to distributed source, dependencies or metadata, bump the version and add a changelog entry. Keep one draft per integration in a pull request. Refresh that version and entry for further edits until merge.
 
 Regenerate the draft at the same version with the repository's release command:
 
@@ -251,11 +245,11 @@ bun run registry:release -- --base origin/main attio
 bun run check:registry-releases -- --base origin/main
 ```
 
-The base defaults to `origin/main`; use the actual PR base when it differs. Pass provider names to refresh selected integrations, or omit names to refresh all current drafts. The release command regenerates artifacts from source and refuses to replace versions already in the base. The check rejects changed or deleted published artifacts, multiple new versions for one integration, and a current artifact that does not match its source and manifest. The same draft can be regenerated after every edit, including after it has been committed or pushed to the PR branch. Once merged, further template changes require a new version and changelog entry in another PR.
+The base defaults to `origin/main`. Use the actual PR base if different. Omit provider names to refresh all drafts.
 
-Commit the generated draft with its source, manifest, and changelog updates. Do not hand-edit artifact content or commit generated latest aliases. Template-only updates must not add package changesets or bump `chkit` or the fixed npm package group. Shared runtime, CLI, plugin, and library behavior changes still require package changesets. Mixed PRs release each affected surface separately; registry files do not exempt package changes.
+Commit the generated draft with its source and manifest. Do not edit the artifact by hand or commit latest aliases. Template-only changes need no npm release. For shared runtime, CLI, plugin or library behavior changes, add a package changeset separately.
 
-The official CLI can consume a template release once its manifest and artifact reach GitHub's `main` branch, without an npm release. The docs build separately publishes the static catalog at `https://chkit.obsessiondb.com/r/registry.json`, latest aliases, versioned artifacts, and integration pages; production deployment waits for both verification and managed-database tests. The deployed catalog can lag GitHub when deployment is blocked.
+The official CLI installs releases from GitHub's `main` branch. The [static catalog](https://chkit.obsessiondb.com/r/registry.json) updates when the docs deploy.
 
 ## Add an app to the official documentation
 
@@ -280,7 +274,7 @@ import RegistryReference from '../../../components/RegistryReference.astro';
 
 The other sections are `overview`, `views`, and `sync`. The raw-Markdown build expands the same components for agents. The `resources` section documents every declared resource; handwritten guides must include each exact resource name in backticks. Include `changelog` under a Changelog heading in each official integration guide. Keep the explanation of provider-specific behavior as prose alongside the generated reference tables.
 
-The [integration list](/integrations/), its agent-readable Markdown, CLI discovery, and search structured data read the same manifest. The docs build checks that every official item has its guide, description, resource coverage, and required local logo asset. New guides also enter site search, the sitemap, and `llms.txt` automatically.
+The [integration list](/integrations/) uses the same manifest.
 
 ```sh
 bun run scripts/check-registry-docs.ts

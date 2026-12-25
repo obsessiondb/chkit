@@ -34,6 +34,11 @@
       "name": "inline INSERT data",
       "sql": "INSERT INTO app.events FORMAT TabSeparated\nalpha beta -- not a comment\n;",
       "fingerprint": "v1:babc25e726eec99b69b6eba62067bcc391a70773cf1dbde8681f2bab0cfbe023"
+    },
+    {
+      "name": "a qualified table named format keeps the fingerprint earlier releases gave it",
+      "sql": "INSERT INTO db.format SELECT 1;",
+      "fingerprint": "v1:72b1ac7d2eb7f7a644615df56a8932eb0046801615cb1fef77a18af887699470"
     }
   ],
   "same": [
@@ -100,6 +105,17 @@
         "INSERT INTO format VALUES (1);",
         "INSERT INTO format VALUES ( 1 ) ;"
       ]
+    },
+    {
+      "name": "a Unicode space ClickHouse skips separates two tokens as a space does",
+      "sql": ["DROP TABLE a;", "DROP\u00a0TABLE a;", "DROP\u200bTABLE a;", "DROP\u2060TABLE\u0085a;"]
+    },
+    {
+      "name": "a Unicode-quoted string or name is one token",
+      "sql": [
+        "SELECT ‘a -- b’, “c /* d” FROM t;",
+        "SELECT ‘a -- b’ , “c /* d” -- e\nFROM t"
+      ]
     }
   ],
   "different": [
@@ -165,6 +181,31 @@
       "sql": [
         "INSERT INTO format FORMAT CSV\n1,2\n;",
         "INSERT INTO format FORMAT CSV\n1, 2\n;"
+      ]
+    },
+    {
+      "name": "the inline data after FORMAT on a qualified table named table",
+      "sql": [
+        "INSERT INTO db.table FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO db.table FORMAT TabSeparated\na b\n;"
+      ]
+    },
+    {
+      "name": "the inline data after FORMAT on INTO TABLE table",
+      "sql": [
+        "INSERT INTO TABLE table FORMAT TabSeparated\na  b\n;",
+        "INSERT INTO TABLE table FORMAT TabSeparated\na b\n;"
+      ]
+    },
+    {
+      "name": "a Unicode-quoted string or name keeps its whitespace and comment-like text",
+      "sql": [
+        "SELECT ‘a  b’;",
+        "SELECT ‘a b’;",
+        "SELECT ‘a -- b’;",
+        "SELECT ‘a’;",
+        "SELECT “a  b”;",
+        "SELECT “a b”;"
       ]
     }
   ]

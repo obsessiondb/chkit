@@ -1,5 +1,7 @@
+export { sql, type SQLFragment } from './sql-tag.js'
 export * from './flags.js'
 export * from './model.js'
+export { withLogFields, type LogFields, type Logger } from './logger.js'
 export { isKafkaEngine, parseKafkaSettings, kafkaSettingFingerprint } from './kafka.js'
 export { engineName, isDistributedEngine, isMergeTreeEngine, replicatedEngineAsShared, supportsSortOrder } from './engine.js'
 export {
@@ -9,8 +11,8 @@ export {
   isQuoteChar,
   stripWrappingParens,
 } from './sql-scan.js'
+export { stringLiteralBytes } from './text-index-sql.js'
 export { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
-export { SYNTHESIZED_CONFIG_PATH, isSynthesizedConfigPath } from './config-path.js'
 export { hasConflictMarkers } from './conflict-markers.js'
 export { compareCodePoints } from './order.js'
 export {
@@ -20,7 +22,9 @@ export {
   definitionKey,
   type CanonicalizeOptions,
 } from './canonical.js'
-export { planDiff } from './planner.js'
+export { effectiveViewSecurity } from './view-security.js'
+export { assertViewReplacementSafe, viewReplacementScope, VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
+export { alterRank, assertInitialLoadsSafe, operationKeyComparator, planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 export { columnRenameKey, type ColumnRename } from './column-reads.js'
@@ -54,8 +58,9 @@ export {
   renderConstraint,
   type ConstraintKind,
 } from './constraint.js'
-export { keyClauseFingerprint, splitTopLevelComma } from './key-clause.js'
+export { keyClauseFingerprint, samePartitionBy, splitTopLevelComma } from './key-clause.js'
 export { insertColumnList, insertableColumnNames } from './insert-columns.js'
+export { BATCH_ID_COLUMN, RUN_ID_COLUMN, INGESTED_AT_COLUMN, ingestionColumns, rawTable } from './ingestion.js'
 export {
   quoteIdentifier,
   renderIdentifier,
@@ -68,15 +73,19 @@ export {
   isSyntheticEphemeralDefault,
   normalizeEngine,
   normalizeSQLFragment,
+  normalizeStoredSQL,
   sqlExpressionFingerprint,
 } from './sql-normalizer.js'
-export { columnCodecFingerprint, columnTypeFingerprint, renderColumnType, renderDictionarySQL, renderKeyClauseColumns, toCreateSQL } from './sql.js'
+export { columnCodecFingerprint, columnTypeFingerprint, renderColumnType, renderDictionarySQL, renderKeyClauseColumns, toCreateSQL, withPlainQuotes } from './sql.js'
+export { hasShorthandCast, samplingFingerprint } from './sampling-key.js'
+export { STRICT_READ_SETTINGS } from './read-settings.js'
 export { applyOnClusterToPlan, onClusterClause } from './on-cluster.js'
 export {
   CUTOVER_COPY_MODES,
   CUTOVER_OLD_TABLE_MODES,
   cutoverNames,
   formatCutoverMetadata,
+  nestedFields,
   parseCutoverMetadata,
   parseCutoverRequest,
   planCutover,
@@ -100,7 +109,7 @@ export {
   parseCodec,
   renderCodec,
 } from './codec.js'
-export { assertValidDefinitions, collectDefinitionWarnings, validateDefinitions } from './validate.js'
+export { assertSnapshotSettingKeys, assertValidDefinitions, collectDefinitionWarnings, validateDefinitions, validateQuotedWhitespaceChanges } from './validate.js'
 export { createPluginRunner, wrapPluginRun, type PluginRunContext } from './plugin-error.js'
 export {
   splitSqlStatements,
@@ -109,6 +118,7 @@ export {
   extractLegacyExecutableStatements,
   type ExecutableStatementWithComments,
 } from './sql-splitter.js'
+export { assertInitialLoadTargetAbsent, isInitialLoadStatement } from './initial-load.js'
 export { statementFingerprint } from './sql-fingerprint.js'
 export { parseJsonEachRow, parseJsonEachRowLine, roundTripNumber } from './exact-json.js'
 export { t } from './clickhouse-type.js'

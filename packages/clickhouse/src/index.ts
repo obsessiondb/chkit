@@ -1,12 +1,15 @@
 import { createRequire } from 'node:module'
 import { Readable } from 'node:stream'
+import { buffer } from 'node:stream/consumers'
 import {
 	AUTO_MINMAX_INDEX_PREFIX,
 	type ChxConfig,
 	compareCodePoints,
 	type ColumnDefinition,
+	isMergeTreeEngine,
 	isSyntheticEphemeralDefault,
-	normalizeSQLFragment,
+	viewReplacementScope,
+	normalizeStoredSQL,
 	type ProjectionDefinition,
 	parseCodec,
 	type SkipIndexDefinition,
@@ -17,10 +20,12 @@ import {
 	parseJsonEachRow,
 	stripWrappingParens,
 } from '@chkit/core'
-import { type ClickHouseSettings, ClickHouseLogLevel, createClient } from '@clickhouse/client'
+import { type BaseQueryParams, type ClickHouseSettings, ClickHouseLogLevel, createClient, ResultSet } from '@clickhouse/client'
 import { getLogger } from '@logtape/logtape'
 import { parseJsonResult } from './exact-json.js'
-import { allReplicas, resolveReplicaFanout } from './replicas.js'
+import { keyReader, type KeyColumn, type KeyField } from './key-columns.js'
+import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
+import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 import {
 	acquireSendSlot,
 	createAdmissionAgent,
@@ -204,8 +209,10 @@ export interface ClickHouseExecutor {
 	readonly queryControlCluster?: string
 	/** Rows as JSON objects. A number a double cannot hold exactly (an integer
 	 *  beyond 2^53, a Decimal with more than 15 digits) arrives as a string of
-	 *  its digits; the ObsessionDB console API returns every value as a string. */
+	 *  its digits. */
 	query<T>(sql: string, settings?: ClickHouseSettings): Promise<T[]>
+	/** Read the single SQL column of EXPLAIN SYNTAX without JSON UTF-8 substitution. */
+	explainSyntax?(query: string): Promise<string>
 	/** Rows as `query` decodes them, in batches as the response arrives, so a
 	 *  large result is never held whole. */
 	queryBatches?<T>(sql: string, settings?: ClickHouseSettings): AsyncIterable<T[]>
@@ -216,8 +223,8 @@ export interface ClickHouseExecutor {
 	insert<T extends Record<string, unknown>>(
 		params: ClickHouseInsertParams<T>,
 	): Promise<void>
-	listSchemaObjects(): Promise<SchemaObjectRef[]>
-	listTableDetails(databases: string[]): Promise<IntrospectedTable[]>
+	listSchemaObjects(databases?: string[]): Promise<SchemaObjectRef[]>
+	listTableDetails(databases: string[], qualifiedNames?: ReadonlySet<string>): Promise<IntrospectedTable[]>
 
 	/** Submit a query asynchronously. ClickHouse accepts the query and processes it server-side.
 	 *  Returns immediately without waiting for completion.
@@ -250,7 +257,7 @@ export interface ClickHouseExecutor {
 
 	/** Optional capability: FROM-clause source for cluster-aware system table polling.
 	 *  Native executors return `clusterAllReplicas(...)` when `clickhouse.cluster` is set.
-	 *  Remote / ObsessionDB executors may omit this and keep local `system.*` tables. */
+	 *  Other executors may omit this and keep local `system.*` tables. */
 	systemTableSource?(table: ObservableSystemTable): string
 
 	/** Optional capability: whether the user may change settings, which a readonly = 1
@@ -290,14 +297,16 @@ export interface SystemTableRow {
 	name: string
 	engine: string
 	create_table_query?: string
+	partition_key?: string
+	sorting_key?: string
 	primary_key?: string
+	sampling_key?: string
 	comment?: string
 }
 
-export interface SystemColumnRow {
+export interface SystemColumnRow extends KeyColumn {
 	database: string
 	table: string
-	name: string
 	type: string
 	default_kind?: string
 	default_expression?: string
@@ -316,10 +325,12 @@ export interface SystemSkippingIndexRow {
 }
 
 export interface IntrospectedTable {
+	ambiguousKeys?: KeyField[]
 	database: string
 	name: string
 	engine?: string
 	primaryKey?: string
+	sampleBy?: string
 	orderBy?: string
 	uniqueKey?: string
 	partitionBy?: string
@@ -354,8 +365,9 @@ export {
 	parseTTLFromCreateTableQuery,
 	parseUniqueKeyFromCreateTableQuery,
 } from './create-table-parser.js'
-export { canonicalizeSqlFragments } from './canonicalize.js'
-export { listViewDetails, parseMaterializedViewTarget, type IntrospectedView } from './view-details.js'
+export { canonicalizeSqlFragments, createSqlFormatter } from './canonicalize.js'
+export { listNonTableRows, listViewDetails, parseMaterializedViewTarget, type IntrospectedView } from './view-details.js'
+export { listDatabaseEngines } from './database-details.js'
 export { listDictionaryDetails, type IntrospectedDictionary } from './dictionary-details.js'
 export {
 	parseAttributeListTextFromCreateDictionaryQuery,
@@ -430,7 +442,7 @@ function parseIndexType(value: string): ParsedIndexShape {
 	const match = value.match(/^(\w+)\((.*)\)$/s)
 	const baseName = match?.[1] ?? value.trim()
 	const args = match?.[2]
-	const raw = { type: 'raw', rawType: normalizeSQLFragment(value) } as const
+	const raw = { type: 'raw', rawType: normalizeStoredSQL(value) } as const
 	const numbers = args === undefined ? [] : splitArgs(args)
 	const numeric = (count: number) => args !== undefined && numbers.length === count
 
@@ -496,7 +508,7 @@ export function normalizeIndexFromSystemRow(
 	row: SystemSkippingIndexRow,
 ): SkipIndexDefinition {
 	const parsed = parseIndexType(row.type)
-	const expression = parsed.type === 'text' ? normalizeTextIndexSQL(row.expr) : normalizeSQLFragment(row.expr)
+	const expression = parsed.type === 'text' ? normalizeTextIndexSQL(row.expr) : normalizeStoredSQL(row.expr)
 	return {
 		name: row.name,
 		// ObsessionDB keeps the parentheses chkit renders around the expression
@@ -540,6 +552,7 @@ export function buildIntrospectedTables(
 			const columnRows = (columnsByTable.get(key) ?? []).sort(
 				(a, b) => a.position - b.position,
 			)
+			const { readKey, ambiguousKeys } = keyReader(columnRows)
 			const indexRows = (indexesByTable.get(key) ?? []).filter(
 				(index) => !isServerGeneratedIndex(index.name, row.create_table_query),
 			)
@@ -547,12 +560,12 @@ export function buildIntrospectedTables(
 				database: row.database,
 				name: row.name,
 					engine: parseEngineFromCreateTableQuery(row.create_table_query) ?? row.engine,
-				primaryKey: parsePrimaryKeyFromCreateTableQuery(row.create_table_query) ?? (row.primary_key || undefined),
-				orderBy: parseOrderByFromCreateTableQuery(row.create_table_query),
+				sampleBy: isMergeTreeEngine(row.engine) ? readKey('sampleBy', row.sampling_key || undefined) : undefined,
+				primaryKey: readKey('primaryKey', parsePrimaryKeyFromCreateTableQuery(row.create_table_query) ?? (row.primary_key || undefined), row.primary_key),
+				orderBy: readKey('orderBy', parseOrderByFromCreateTableQuery(row.create_table_query), row.sorting_key),
 				uniqueKey: parseUniqueKeyFromCreateTableQuery(row.create_table_query),
-				partitionBy: parsePartitionByFromCreateTableQuery(
-					row.create_table_query,
-				),
+				partitionBy: readKey('partitionBy', parsePartitionByFromCreateTableQuery(row.create_table_query), row.partition_key),
+				...(ambiguousKeys.length && { ambiguousKeys }),
 				columns: columnRows.map(normalizeColumnFromSystemRow),
 				settings: parseSettingsFromCreateTableQuery(row.create_table_query),
 				indexes: indexRows.map(normalizeIndexFromSystemRow),
@@ -784,7 +797,7 @@ export {
 	waitForView,
 } from './ddl-propagation.js'
 export { isSendNotAdmitted, SEND_CONNECT_TIMEOUT_MS, sendNotAdmittedError, type SubmitAdmission } from './send-admission.js'
-export { STRICT_READ_SETTINGS } from './replicas.js'
+export { STRICT_READ_SETTINGS } from '@chkit/core'
 export { allReplicas, probeReplicaAccess, resolveReplicaFanout, resolveReplicaFanoutOrThrow, stringLiteral, type ReplicaAccess, type ReplicaFanout } from './replicas.js'
 export { type AsyncInsertGuardOptions, type QualifiedTable, assertNoFireAndForgetAsyncInserts } from './async-insert-guard.js'
 export { type InsertBarrierOptions, waitForInsertBarrier } from './insert-barrier.js'
@@ -872,10 +885,42 @@ function writeSettings(settings: ClickHouseSettings | undefined): ClickHouseSett
 	return withDurableInsertSettings({ ...PROGRESS_SETTINGS, ...settings })
 }
 
+// Client 1.26 sends default_format in the URL. With wait_end_of_query=1,
+// ClickHouse 24.3 can then return an empty error body, losing the server code.
+// Put FORMAT in the SQL and keep the driver's ResultSet decoding and close().
+type ReadFormat = 'JSON' | 'JSONStrings' | 'JSONEachRow'
+
+async function execRead(client: ClickHouseClient, sql: string, format: ReadFormat | 'TabSeparatedRaw', options: BaseQueryParams) {
+	const statement = sql.trim()
+	let end = statement.length
+	while (statement[end - 1] === ';') end--
+	if (options.clickhouse_settings?.default_format !== undefined) {
+		const { default_format: _format, ...settings } = options.clickhouse_settings
+		options = { ...options, clickhouse_settings: settings }
+	}
+	const result = await client.exec({ ...options, query: `${statement.slice(0, end)} \nFORMAT ${format}` })
+	try {
+		assertStreamedQuerySucceeded({ response_headers: result.response_headers, query_id: result.query_id, sql })
+		return result
+	} catch (error) {
+		result.stream.destroy()
+		throw error
+	}
+}
+
+async function readResult<F extends ReadFormat>(
+	client: ClickHouseClient,
+	request: BaseQueryParams & { query: string; format: F },
+) {
+	const { query, format, ...options } = request
+	const result = await execRead(client, query, format, options)
+	return ResultSet.instance({ ...result, format, log_error: () => {} })
+}
+
 // A readonly = 1 user cannot change any setting: ClickHouse rejects a query
 // that carries one with READONLY (164). readonly = 2 allows them.
 async function canChangeSettings(client: ClickHouseClient): Promise<boolean> {
-	const result = await client.query({
+	const result = await readResult(client, {
 		query: "SELECT getSetting('readonly') AS readonly",
 		format: 'JSONEachRow',
 	})
@@ -983,10 +1028,12 @@ export function createExecutorWithClient(
 		})
 		return settingsChangeable
 	}
-	async function readSettings(
-		settings?: ClickHouseSettings,
-	): Promise<ClickHouseSettings | undefined> {
-		return (await settingsChangeableOnce()) ? { ...PROGRESS_SETTINGS, ...settings } : settings
+	async function readOptions(settings?: ClickHouseSettings): Promise<BaseQueryParams> {
+		const clickhouseSettings = (await settingsChangeableOnce()) ? { ...PROGRESS_SETTINGS, ...settings } : settings
+		return {
+			http_headers: { 'X-DDL': '1' },
+			...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
+		}
 	}
 
 	async function command(sql: string, settings?: ClickHouseSettings, check?: () => void, beforeAttempt?: () => Promise<string>): Promise<void> {
@@ -1012,7 +1059,7 @@ export function createExecutorWithClient(
 			})
 			logProfiling(profiler, sql, result.query_id, result.summary)
 		} catch (error) {
-			if (isUnknownDatabaseError(error)) {
+			if (isUnknownDatabaseError(error) && !viewReplacementScope(sql)) {
 				check?.()
 				let fallbackId: string | undefined
 				if (beforeAttempt) {
@@ -1084,14 +1131,13 @@ export function createExecutorWithClient(
 						assertStreamedQuerySucceeded({ response_headers: written.response_headers, query_id: written.query_id, sql })
 						return []
 					}
-					const response = await activeClient.query({
+					const response = await readResult(activeClient, {
 						query: sql, format: 'JSONStrings', abort_signal: controller.signal,
 						...(options?.queryId ? { query_id: options.queryId } : {}),
 						clickhouse_settings: settings,
 					})
 					result = response
 					if (expired) { response.close(); throw new Error('Cancellation deadline expired') }
-					assertStreamedQuerySucceeded({ response_headers: response.response_headers, query_id: response.query_id, sql })
 					const { data: rows } = await response.json<T>()
 					consumed = true
 					return rows
@@ -1100,24 +1146,11 @@ export function createExecutorWithClient(
 		},
 		async query<T>(sql: string, settings?: ClickHouseSettings): Promise<T[]> {
 			try {
-				const { default_format, ...querySettings } = settings ?? {}
-				const framed = default_format === 'JSONStrings'
-				const clickhouseSettings = await readSettings(framed ? querySettings : settings)
-				const result = await client.query({
+				const framed = settings?.default_format === 'JSONStrings'
+				const result = await readResult(client, {
 					query: sql,
 					format: framed ? 'JSONStrings' : 'JSONEachRow',
-					http_headers: { 'X-DDL': '1' },
-					...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
-				})
-				// Check headers before decoding the body. With
-				// send_progress_in_http_headers=1, ClickHouse can return HTTP 200
-				// then append a plain-text exception block after partial JSON
-				// rows — JSON parsing would throw before we ever read the
-				// exception-code header.
-				assertStreamedQuerySucceeded({
-					response_headers: result.response_headers,
-					query_id: result.query_id,
-					sql,
+					...(await readOptions(settings)),
 				})
 				// The client's JSONEachRow decoder drops the final row when the
 				// response ends without a newline. Decode every nonempty line,
@@ -1134,24 +1167,22 @@ export function createExecutorWithClient(
 				wrapConnectionError(error, config.url, config.username)
 			}
 		},
+		async explainSyntax(query: string): Promise<string> {
+			const sql = `EXPLAIN SYNTAX oneline=1 ${query}`
+			try {
+				const result = await execRead(client, sql, 'TabSeparatedRaw', await readOptions())
+				const text = decodeSQL(await buffer(result.stream), 'EXPLAIN SYNTAX')
+				logProfiling(profiler, sql, result.query_id, parseSummaryFromHeaders(result.response_headers))
+				return text.trim()
+			} catch (error) {
+				wrapConnectionError(error, config.url, config.username)
+			}
+		},
 		async *queryBatches<T>(sql: string, settings?: ClickHouseSettings): AsyncGenerator<T[]> {
 			try {
-				const clickhouseSettings = await readSettings(settings)
-				const statement = sql.trim()
-				let end = statement.length
-				while (statement[end - 1] === ';') end--
 				// exec, not query: the client's JSONEachRow stream() drops a final
 				// row without a trailing newline, the case query() handles too.
-				const result = await client.exec({
-					query: `${statement.slice(0, end)} \nFORMAT JSONEachRow`,
-					http_headers: { 'X-DDL': '1' },
-					...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
-				})
-				assertStreamedQuerySucceeded({
-					response_headers: result.response_headers,
-					query_id: result.query_id,
-					sql,
-				})
+				const result = await execRead(client, sql, 'JSONEachRow', await readOptions(settings))
 				const decoder = new TextDecoder()
 				let pending = ''
 				for await (const chunk of result.stream) {
@@ -1178,18 +1209,7 @@ export function createExecutorWithClient(
 			settings?: ClickHouseSettings,
 		): Promise<ClickHouseJsonQueryResult<T>> {
 			try {
-				const clickhouseSettings = await readSettings(settings)
-				const result = await client.query({
-					query: sql,
-					format: 'JSON',
-					http_headers: { 'X-DDL': '1' },
-					...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
-				})
-				assertStreamedQuerySucceeded({
-					response_headers: result.response_headers,
-					query_id: result.query_id,
-					sql,
-				})
+				const result = await readResult(client, { query: sql, format: 'JSON', ...(await readOptions(settings)) })
 				const payload = parseJsonResult<T>(await result.text())
 				logProfiling(
 					profiler,
@@ -1330,7 +1350,7 @@ export function createExecutorWithClient(
 			const skipUnavailable = options?.everyReplica ? 0 : 1
 			try {
 				const processesFrom = from('processes')
-				const running = await client.query({
+				const running = await readResult(client, {
 					query: `SELECT read_rows, read_bytes, written_rows, written_bytes, elapsed FROM ${processesFrom} WHERE user = currentUser() AND query_id = {qid:String} SETTINGS skip_unavailable_shards = ${skipUnavailable}`,
 					query_params: { qid: queryId },
 					format: 'JSONStrings',
@@ -1371,7 +1391,7 @@ export function createExecutorWithClient(
 				// With ExceptionBeforeStart, every entry of the id is read: a
 				// rejected duplicate delivery logs one early, which must not hide
 				// the QueryFinish of the attempt that ran (#767).
-				const log = await client.query({
+				const log = await readResult(client, {
 					query: `SELECT type, written_rows, written_bytes, query_duration_ms, exception, exception_code, toString(serverUUID()) AS server, toString(event_time_microseconds) AS event_at
 FROM ${queryLogFrom}
 WHERE user = currentUser()
@@ -1400,18 +1420,20 @@ SETTINGS skip_unavailable_shards = ${skipUnavailable}`,
 				controlClient?.close(),
 			])
 		},
-		async listSchemaObjects(): Promise<SchemaObjectRef[]> {
+		async listSchemaObjects(databases?: string[]): Promise<SchemaObjectRef[]> {
+			if (databases?.length === 0) return []
+			const scope = databases ? ` AND database IN (${databases.map(stringLiteral).join(', ')})` : ''
 			const rows = await this.query<SystemTableRow>(
 				`SELECT database, name, engine, comment
 FROM system.tables
-WHERE is_temporary = 0
+WHERE is_temporary = 0${scope}
   AND database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')
   AND NOT startsWith(name, '_chkit_')
   AND (database, name) NOT IN (
     SELECT database, arrayJoin([
       concat('.inner_id.', toString(uuid)),
       concat('.tmp.inner_id.', toString(uuid))
-    ]) FROM system.tables WHERE engine = 'MaterializedView'
+    ]) FROM system.tables WHERE engine = 'MaterializedView'${scope}
   )`,
 			)
 
@@ -1428,30 +1450,64 @@ WHERE is_temporary = 0
 			}
 			return out
 		},
-		async listTableDetails(databases: string[]): Promise<IntrospectedTable[]> {
+		async listTableDetails(databases: string[], qualifiedNames?: ReadonlySet<string>): Promise<IntrospectedTable[]> {
 			if (databases.length === 0) return []
 
 			const quotedDatabases = databases
 				.map((dbName) => `'${dbName.replace(/'/g, "''")}'`)
 				.join(', ')
-			const tables = await this.query<SystemTableRow>(
-				`SELECT database, name, engine, create_table_query, primary_key, comment
+			const tables = await this.query<SystemTableRow & { ddl: StoredSQL; part: StoredSQL; sort: StoredSQL; pk: StoredSQL; sample: StoredSQL }>(
+				`SELECT database, name, engine, comment,
+       ${storedSQL('partition_key')} AS part, ${storedSQL('sorting_key')} AS sort,
+       ${storedSQL('primary_key')} AS pk, ${storedSQL('sampling_key')} AS sample,
+       ${storedSQL('create_table_query')} AS ddl
 FROM system.tables
 WHERE is_temporary = 0
   AND database IN (${quotedDatabases})`,
 			)
-			const columns = await this.query<SystemColumnRow>(
-				`SELECT database, table, name, type, default_kind, default_expression, comment, position, compression_codec
+			const columns = await this.query<Omit<SystemColumnRow, 'type'> & { column_type: StoredSQL; value: StoredSQL; codec: StoredSQL }>(
+				`SELECT database, table, name, default_kind, comment, position,
+       is_in_partition_key, is_in_sorting_key, is_in_primary_key, is_in_sampling_key,
+       ${storedSQL('type')} AS column_type, ${storedSQL('default_expression')} AS value,
+       ${storedSQL('compression_codec')} AS codec
 FROM system.columns
 WHERE database IN (${quotedDatabases})`,
 			)
-			const indexes = await this.query<SystemSkippingIndexRow>(
-				`SELECT database, table, name, expr, type_full AS type, granularity
+			const indexes = await this.query<Omit<SystemSkippingIndexRow, 'expr' | 'type'> & { expression: StoredSQL; index_type: StoredSQL }>(
+				`SELECT database, table, name, granularity,
+       ${storedSQL('expr')} AS expression, ${storedSQL('type_full')} AS index_type
 FROM system.data_skipping_indices
 WHERE database IN (${quotedDatabases})`,
 			)
 
-			return buildIntrospectedTables(tables, columns, indexes)
+			const details = tables.flatMap(({ ddl, part, sort, pk, sample, ...row }) => {
+				const name = `${row.database}.${row.name}`
+				if (inferSchemaKindFromEngine(row.engine) !== 'table' || (qualifiedNames && !qualifiedNames.has(name))) return []
+				return [{
+					...row,
+					create_table_query: decodeSQL(ddl, `CREATE TABLE ${name}`),
+					partition_key: decodeSQL(part, `partition key of ${name}`),
+					sorting_key: decodeSQL(sort, `sorting key of ${name}`),
+					primary_key: decodeSQL(pk, `primary key of ${name}`),
+					sampling_key: decodeSQL(sample, `sampling key of ${name}`),
+				}]
+			})
+			const selected = new Set(details.map(({ database, name }) => `${database}.${name}`))
+			const belongsToTable = (row: { database: string; table: string }) => selected.has(`${row.database}.${row.table}`)
+			return buildIntrospectedTables(
+				details,
+				columns.filter(belongsToTable).map(({ column_type, value, codec, ...row }) => ({
+					...row,
+					type: decodeSQL(column_type, 'column type'),
+					default_expression: decodeSQL(value, 'column default'),
+					compression_codec: decodeSQL(codec, 'column codec'),
+				})),
+				indexes.filter(belongsToTable).map(({ expression, index_type, ...row }) => ({
+					...row,
+					expr: decodeSQL(expression, 'index expression'),
+					type: decodeSQL(index_type, 'index type'),
+				})),
+			)
 		},
 	}
 }

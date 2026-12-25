@@ -1,16 +1,15 @@
 """The ClickHouse target of a command: a plugin executor, else the `clickhouse` block.
 
 As in TS (``runtime.resolveContext``), a plugin's ``get_context`` executor
-(ObsessionDB with a selected service) takes precedence over the
-``clickhouse`` block, so ``check``, ``status``, ``migrate``, ``drift``,
-``query`` and ``pull`` all run against the same server.
+takes precedence over the ``clickhouse`` block, so ``check``, ``status``,
+``migrate``, ``drift``, ``query`` and ``pull`` all run against the same server.
 """
 
 from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from typing import Annotated, Any, NoReturn
+from typing import Any, NoReturn
 
 import typer
 
@@ -33,16 +32,6 @@ from chkit.core.model import (
 )
 from chkit.plugins import ChxGetContextInput, ChxOnConfigLoadedContext, ChxOnInitContext
 
-# The TS ObsessionDB plugin adds --service to these commands through
-# extendCommands; Typer commands are static, so each declares it.
-ServiceOption = Annotated[
-    str | None,
-    typer.Option(
-        "--service",
-        help="Override the selected ObsessionDB service by name for this command",
-    ),
-]
-
 
 def resolve_plugin_executor(
     plugin_runtime: PluginRuntime,
@@ -51,21 +40,15 @@ def resolve_plugin_executor(
     command: str,
     config_path: str,
     json_mode: bool,
-    service: str | None,
-    flags: dict[str, Any] | None = None,
+    flags: dict[str, Any],
     after_init: Callable[[], None] | None = None,
 ) -> ClickHouseClient | None:
     """Run the on_init hooks, then return the first plugin executor, or None.
 
     ``flags`` is the command's parsed-flag dict (``hook_flags.passed_flags``)
-    for both hooks; without it they get only ``--service``. ``after_init``
-    runs between the two hooks, where TS runs a plugin command's
-    on_config_loaded hooks.
+    for both hooks. ``after_init`` runs between the two hooks, where TS runs
+    a plugin command's on_config_loaded hooks.
     """
-    # The hooks read --service under the key the TS flag parser produces.
-    if flags is None:
-        flags = {"--service": service} if service is not None else {}
-    # TS onInit: ObsessionDB names the selected service (text mode only).
     command_lifecycle.run_on_init(
         plugin_runtime,
         ChxOnInitContext(
@@ -91,8 +74,8 @@ def resolve_plugin_executor(
             )
         )
     except PluginExecutionError as error:
-        # Like the TS CLI's top-level handler: print the message (e.g. an
-        # unknown --service) and exit 1 instead of a traceback.
+        # Like the TS CLI's top-level handler: print the message and exit 1
+        # instead of a traceback.
         if json_mode:
             emit_json_error(command, {"code": json_error_code(error), "message": str(error)})
         typer.echo(str(error), err=True)

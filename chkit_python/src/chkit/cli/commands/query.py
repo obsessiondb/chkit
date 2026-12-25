@@ -19,7 +19,6 @@ from typing import Annotated, Any
 import typer
 
 from chkit.cli.command_target import (
-    ServiceOption,
     exit_no_target,
     open_client,
     resolve_plugin_executor,
@@ -196,7 +195,6 @@ def run(
     output_json: Annotated[
         bool, typer.Option("--json", help="Emit the ClickHouseJsonQueryResult envelope.")
     ] = False,
-    service: ServiceOption = None,
 ) -> None:
     if sql is None or len(sql) == 0 or not js_trim(sql[0]):
         msg = (
@@ -217,21 +215,16 @@ def run(
         command="query",
         config_path=loaded_config_path(config_path),
         json_mode=output_json,
-        service=service,
         # As in TS, the hooks get the flags that were passed, keyed by long name.
         flags=passed_flags(
             {
                 "--config": str(config_path) if config_path is not None else None,
                 "--json": output_json,
-                "--service": service,
             }
         ),
     )
     if executor is None and config.clickhouse is None:
-        msg = (
-            "No target configured. Provide clickhouse settings in your config or "
-            "install a plugin (e.g. obsessiondb) that supplies one."
-        )
+        msg = "clickhouse config is required for query"
         exit_no_target("query", msg, json_mode=output_json)
 
     statement = sql[0]

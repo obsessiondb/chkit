@@ -5,7 +5,7 @@ description: Run chkit schema validation, migration deployment, and type checkin
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-chkit is designed to run unattended in CI pipelines. Every command supports a `--json` flag for machine-readable output, and the CLI automatically detects non-interactive environments so it never blocks on prompts.
+Use `--json` for machine-readable results and exit codes to gate deployment.
 
 Three primary CI use cases:
 
@@ -36,19 +36,13 @@ chkit reads ClickHouse connection details from the environment. Set these as CI 
 
 ### Read-only credentials
 
-`chkit status`, `chkit check`, `chkit drift`, `chkit query` and `chkit migrate` without `--apply` only read, so a CI gate can run them as a read-only ClickHouse user (`readonly = 1` or `readonly = 2`, granted `SELECT`). A journal that does not exist yet reads as no applied migrations; it is not created. A journal created by a chkit version without per-operation tracking needs one `ALTER TABLE ... ADD COLUMN`: run any chkit command once as a user that can alter it, or the read-only user gets an error that says so. `chkit migrate --apply` writes and needs a user with the privileges for the journal and the migrations: with a read-only user it fails with the ClickHouse error, such as `Not enough privileges` or `Cannot modify 'async_insert' setting in readonly mode`.
+Use a read-only account (`readonly = 1` or `2` with `SELECT`) for `status`, `check`, `drift`, read queries and `migrate --json` previews. A missing journal counts as no applied migrations. If the journal predates per-operation tracking, run `chkit status` once with `ALTER TABLE ... ADD COLUMN` privileges. For `migrate --apply`, grant the permissions needed for the [journal](/cli/migrate/#journal) and pending SQL.
 
 On a target with several replicas, chkit reads the journal from every replica through `clusterAllReplicas`, which needs the `READ ON REMOTE` grant (`GRANT READ ON REMOTE TO ci_reader`). Without it, chkit reads the journal from the replica it is connected to.
 
 ### Non-interactive detection
 
-The CLI detects CI environments automatically. A command is considered non-interactive when any of these are true:
-
-- `process.env.CI` is `'1'` or `'true'` (set by GitHub Actions, GitLab CI, and most CI providers)
-- `process.stdin.isTTY` is falsy
-- `process.stdout.isTTY` is falsy
-
-When non-interactive, `chkit migrate` without `--apply` prints the migration plan and exits without prompting. Pass `--apply` explicitly to execute.
+In [non-interactive mode](/cli/migrate/#ci--non-interactive-detection), `chkit migrate` prints the plan. Pass `--apply` to execute.
 
 ### Dynamic config for CI
 
@@ -93,16 +87,7 @@ Your `clickhouse.config.ts` can export a function that receives a `ChxConfigEnv`
 
 ## Check policies
 
-The `chkit check` command evaluates three policies:
-
-| Policy | Default | Effect when enabled |
-|---|---|---|
-| `failOnPending` | `true` | Fail if unapplied migrations exist |
-| `failOnChecksumMismatch` | `true` | Fail if applied migration files were modified |
-| `failOnDrift` | `true` | Fail if live schema drifts from snapshot |
-| `failOnExtraObjects` | `false` | Fail if ClickHouse has objects not in your schema (off by default so chkit coexists with unmanaged tables on a shared database) |
-
-The first three default to `true`, so checks are strict out of the box. `failOnExtraObjects` defaults to `false` — enable it only when chkit owns the entire database. Override them in your config:
+Configure [check policies](/cli/check/#built-in-policies) per environment. For example, to allow live drift while checking pending migrations and checksums, use the following settings.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -112,7 +97,7 @@ The first three default to `true`, so checks are strict out of the box. `failOnE
       check: {
         failOnPending: true,
         failOnChecksumMismatch: true,
-        failOnDrift: false, // disable drift checking
+        failOnDrift: false,
       },
     })
     ```
@@ -125,7 +110,7 @@ The first three default to `true`, so checks are strict out of the box. `failOnE
             "check": {
                 "failOnPending": True,
                 "failOnChecksumMismatch": True,
-                "failOnDrift": False,  # disable drift checking
+                "failOnDrift": False,
             },
         }
     )
@@ -133,11 +118,16 @@ The first three default to `true`, so checks are strict out of the box. `failOnE
   </TabItem>
 </Tabs>
 
-The `--strict` flag forces all three policies to `true`, overriding any config. **Use `--strict` in CI** to ensure no permissive config setting leaks through.
-
-Plugin checks (like `codegen`) are also evaluated automatically — a plugin is considered failed when it reports at least one finding with `severity: 'error'`.
+`--strict` makes pending migrations, checksum mismatches and drift fail the check even with this config. Set `failOnExtraObjects` separately. See [plugin checks](/cli/check/#plugin-check-integration) for additional failure conditions.
 
 ## GitHub Actions: schema validation on PRs
+
+For each validation job below, provision a fresh, disposable ClickHouse instance and point `clickhouse.test.config.ts` or `clickhouse.test.config.py` at it. Keep deployment credentials out of validation jobs.
+
+Apply the branch's migrations before running `check --strict`. An empty instance replays the full history.
+
+- For [`mode=async`](/cli/migrate/#async-operations-modeasync), create the configured database before the first run so `migrate` can take the lock and avoid `async_needs_lock`.
+- To replay destructive migrations such as previously approved drops, set `safety.allowDestructive` to `true` **only in the disposable instance's test config**.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -157,11 +147,14 @@ Plugin checks (like `codegen`) are also evaluated automatically — a plugin is 
 
           - run: bun install --frozen-lockfile
 
+          - name: Apply migrations to the test instance
+            run: bunx chkit migrate --apply --json --config clickhouse.test.config.ts
+
           - name: Check schema consistency
-            run: bunx chkit check --strict --json
+            run: bunx chkit check --strict --json --config clickhouse.test.config.ts
 
           - name: Verify generated types
-            run: bunx chkit codegen --check --json
+            run: bunx chkit codegen --check --json --config clickhouse.test.config.ts
     ```
   </TabItem>
   <TabItem label="Python">
@@ -181,16 +174,17 @@ Plugin checks (like `codegen`) are also evaluated automatically — a plugin is 
 
           - run: pip install chkit-py
 
+          - name: Apply migrations to the test instance
+            run: chkit migrate --apply --json --config clickhouse.test.config.py
+
           - name: Check schema consistency
-            run: chkit check --strict --json
+            run: chkit check --strict --json --config clickhouse.test.config.py
 
           - name: Verify generated models
-            run: chkit codegen --check --json
+            run: chkit codegen --check --json --config clickhouse.test.config.py
     ```
   </TabItem>
 </Tabs>
-
-This workflow runs on every pull request. Both commands exit with code 1 on failure, which fails the GitHub Actions step.
 
 ## GitHub Actions: migration deployment on merge
 
@@ -277,8 +271,9 @@ This workflow does **not** pass `--allow-destructive`. If a migration contains d
       <<: *bun-setup
       stage: validate
       script:
-        - bunx chkit check --strict --json
-        - bunx chkit codegen --check --json
+        - bunx chkit migrate --apply --json --config clickhouse.test.config.ts
+        - bunx chkit check --strict --json --config clickhouse.test.config.ts
+        - bunx chkit codegen --check --json --config clickhouse.test.config.ts
       rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
@@ -311,8 +306,9 @@ This workflow does **not** pass `--allow-destructive`. If a migration contains d
       <<: *py-setup
       stage: validate
       script:
-        - chkit check --strict --json
-        - chkit codegen --check --json
+        - chkit migrate --apply --json --config clickhouse.test.config.py
+        - chkit check --strict --json --config clickhouse.test.config.py
+        - chkit codegen --check --json --config clickhouse.test.config.py
       rules:
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
@@ -345,8 +341,9 @@ For any CI system, use this shell script:
     bun install --frozen-lockfile
 
     # Validate schema
-    bunx chkit check --strict --json
-    bunx chkit codegen --check --json
+    bunx chkit migrate --apply --json --config clickhouse.test.config.ts
+    bunx chkit check --strict --json --config clickhouse.test.config.ts
+    bunx chkit codegen --check --json --config clickhouse.test.config.ts
 
     # Deploy on main branch only
     if [ "${BRANCH:-}" = "main" ]; then
@@ -362,8 +359,9 @@ For any CI system, use this shell script:
     pip install chkit-py
 
     # Validate schema
-    chkit check --strict --json
-    chkit codegen --check --json
+    chkit migrate --apply --json --config clickhouse.test.config.py
+    chkit check --strict --json --config clickhouse.test.config.py
+    chkit codegen --check --json --config clickhouse.test.config.py
 
     # Deploy on main branch only
     if [ "${BRANCH:-}" = "main" ]; then
@@ -374,26 +372,21 @@ For any CI system, use this shell script:
 </Tabs>
 
 :::note
-The remaining examples on this page are shown in the TypeScript form. For Python, the swap is always the same: replace the Bun setup steps with `pip install chkit-py` and drop the `bunx` prefix — the `chkit` commands, flags, JSON output, and exit codes are identical.
+For Python, install `chkit-py` and omit the `bunx` prefix. Check [Python differences](/python/overview/#differences-from-the-typescript-version) before sharing scripts.
 :::
 
 ## Handling destructive migrations in CI
 
-When `chkit migrate --apply` encounters migrations that drop tables, drop columns, or perform other destructive operations, it exits with **code 3** instead of applying them. This is a safety gate — destructive changes require explicit opt-in.
+Keep `safety.allowDestructive` disabled for deployments. Review [destructive operations](/cli/migrate/#destructive-operation-safety) before authorizing a deployment.
 
 ### What triggers exit code 3
 
-The CLI scans pending migration SQL for dangerous operations. When found and `--allow-destructive` is not passed, the command:
-
-- In `--json` mode: emits an error payload with `destructiveMigrations` and `destructiveOperations` arrays, then exits with code 3
-- In text mode: prints destructive operation details and exits with code 3
+`chkit migrate --apply` exits with code 3 when a pending migration requires destructive changes and you have not authorized them. Text output lists the blocked operations. JSON includes `destructiveMigrations` and `destructiveOperations`.
 
 ### Safety gate pattern
 
-**Never pass `--allow-destructive` by default.** Instead, use a two-step workflow:
-
-1. **PR check** — `chkit check --strict` surfaces destructive operations during review
-2. **Deploy step** — `chkit migrate --apply` blocks on destructive ops, requiring manual approval
+1. Inspect the pending files from `chkit migrate --json` and review their SQL in the pull request.
+2. Deploy with `chkit migrate --apply`. Require explicit approval before retrying with `--allow-destructive`.
 
 ### Destructive operation JSON payload
 
@@ -413,7 +406,7 @@ Each entry in the `destructiveOperations` array contains:
 
 ### GitHub Actions manual approval gate
 
-Add a manual approval step before allowing destructive migrations:
+Configure required reviewers on the `production` environment. Only exit code 3 should request approval.
 
 ```yaml
 name: Deploy Migrations
@@ -424,6 +417,8 @@ on:
 jobs:
   migrate:
     runs-on: ubuntu-latest
+    outputs:
+      blocked: ${{ steps.migrate.outputs.blocked }}
     env:
       CLICKHOUSE_URL: ${{ secrets.CLICKHOUSE_URL }}
       CLICKHOUSE_USER: ${{ secrets.CLICKHOUSE_USER }}
@@ -438,24 +433,20 @@ jobs:
 
       - name: Apply safe migrations
         id: migrate
-        run: bunx chkit migrate --apply --json
-        continue-on-error: true
-
-      - name: Check for destructive block
-        if: steps.migrate.outcome == 'failure'
         run: |
-          if [ "${{ steps.migrate.outputs.exitcode }}" = "3" ]; then
-            echo "::error::Destructive migrations detected. Approve the environment deployment to proceed."
-            exit 1
+          status=0
+          bunx chkit migrate --apply --json || status=$?
+          if [ "$status" = 3 ]; then
+            echo "blocked=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$status"
           fi
-          echo "::error::Migration failed with a non-destructive error."
-          exit 1
 
   migrate-destructive:
     needs: migrate
-    if: failure()
+    if: needs.migrate.outputs.blocked == 'true'
     runs-on: ubuntu-latest
-    environment: production  # Requires manual approval in GitHub settings
+    environment: production
     env:
       CLICKHOUSE_URL: ${{ secrets.CLICKHOUSE_URL }}
       CLICKHOUSE_USER: ${{ secrets.CLICKHOUSE_USER }}
@@ -472,32 +463,17 @@ jobs:
         run: bunx chkit migrate --apply --allow-destructive --json
 ```
 
-The `environment: production` line requires manual approval in GitHub's environment protection rules before the destructive migration job runs.
-
 ## JSON output for CI scripts
 
-All commands wrap their output in a standard envelope when `--json` is passed:
-
-```json
-{
-  "command": "check",
-  "schemaVersion": 1,
-  ...
-}
-```
-
-The `command` field identifies which command produced the output. The `schemaVersion` field (currently `1`) tracks the output contract version for forward compatibility.
+Use `command` and `schemaVersion` to identify the [check](/cli/check/#json-output) and [migrate](/cli/migrate/#json-output) payloads. [`chkit query`](/cli/query/#json-output) returns ClickHouse JSON directly.
 
 ### Parsing with jq
 
 **Check pass/fail:**
 
-```bash
-result=$(bunx chkit check --strict --json)
-ok=$(echo "$result" | jq -r '.ok')
-if [ "$ok" != "true" ]; then
-  echo "Check failed:"
-  echo "$result" | jq '.failedChecks'
+```sh
+if ! result=$(bunx chkit check --strict --json --config clickhouse.test.config.ts); then
+  printf '%s\n' "$result" | jq '.error // .failedChecks'
   exit 1
 fi
 ```
@@ -511,15 +487,20 @@ echo "Pending migrations: $pending"
 
 **Destructive operation details:**
 
-```bash
-bunx chkit migrate --apply --json 2>&1 || true
-# If exit code 3, parse destructive details:
-bunx chkit migrate --apply --json | jq '.destructiveOperations[] | {migration, type, key, impact}'
+```sh
+status=0
+result=$(bunx chkit migrate --apply --json) || status=$?
+if [ "$status" = 3 ]; then
+  printf '%s\n' "$result" | jq '.destructiveOperations[] | {migration, type, key, impact}'
+else
+  printf '%s\n' "$result"
+fi
+exit "$status"
 ```
 
 ## Complete combined workflow
 
-A production-ready GitHub Actions workflow with validation and deployment as separate jobs:
+Use the [test config](#github-actions-schema-validation-on-prs) for validation and reserve deployment credentials for the `deploy` job.
 
 ```yaml
 name: Schema CI/CD
@@ -540,11 +521,14 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - name: Apply migrations to the test instance
+        run: bunx chkit migrate --apply --json --config clickhouse.test.config.ts
+
       - name: Schema check
-        run: bunx chkit check --strict --json
+        run: bunx chkit check --strict --json --config clickhouse.test.config.ts
 
       - name: Type check
-        run: bunx chkit codegen --check --json
+        run: bunx chkit codegen --check --json --config clickhouse.test.config.ts
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -581,6 +565,6 @@ The `validate` job runs on both PRs and pushes. The `deploy` job runs only on pu
 
 **Custom config path** — If your config file is not at the project root, pass `--config path/to/clickhouse.config.ts`.
 
-**Recovering a failed migration** — A migration that fails part-way stays in progress, and the next run resumes it. If the fix is an edit to the migration file, the next `chkit migrate --apply` runs the file from statement 1 when no statement is recorded as completed. Otherwise run `chkit migrate --apply --retry <file>` once against that environment, for example from a manually triggered job, or reset the partial run with `chkit migrate --abandon <file> --apply`. See [failed migrations](/cli/migrate/#failed-migrations).
+**Recovering a failed migration** — Resume an unchanged migration with `chkit migrate --apply`. Before retrying with edits, see [failed migrations](/cli/migrate/#failed-migrations).
 
 **Drift requires a live connection and snapshot** — `chkit drift` compares the snapshot file against the live ClickHouse schema. It needs both a snapshot (generated by `chkit generate`) and a reachable ClickHouse instance with credentials configured.

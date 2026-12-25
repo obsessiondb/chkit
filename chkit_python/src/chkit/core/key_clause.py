@@ -6,7 +6,7 @@ import re
 from collections.abc import Set
 from typing import Final
 
-from chkit.core.sql_lexer import SQLToken, is_js_space, is_trivia, iter_sql_tokens, js_trim
+from chkit.core.sql_lexer import SQLToken, is_trivia, iter_sql_tokens, js_trim
 from chkit.core.text_index_sql import string_literal
 
 _PLAIN_COLUMN_REFERENCE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -23,9 +23,9 @@ def is_plain_column_reference(token: str) -> bool:
 
 
 def split_top_level_comma(text: str) -> list[str]:
-    """Split on commas outside parentheses.
+    """Split on commas outside parentheses and square brackets.
 
-    The input is read with the SQL lexer, so a comma or paren in a string,
+    The input is read with the SQL lexer, so a delimiter in a string,
     quoted name, heredoc (``$$a, b$$``) or comment is text (#596). Comments are
     dropped, each leaving one space so the tokens around it never fuse: a part
     is trimmed and its callers rejoin parts on one line, where a kept ``--``
@@ -40,9 +40,9 @@ def split_top_level_comma(text: str) -> list[str]:
             current.append(" ")
             continue
         if token.kind == "punctuation":
-            if token.text == "(":
+            if token.text in ("(", "["):
                 depth += 1
-            elif token.text == ")":
+            elif token.text in (")", "]"):
                 depth = max(0, depth - 1)
             elif token.text == "," and depth == 0:
                 part = js_trim("".join(current))
@@ -92,8 +92,7 @@ def key_clause_fingerprint(sql: str) -> str:
     """
     parts: list[str] = []
     for token in iter_sql_tokens(sql):
-        # The lexer reads Unicode whitespace (a no-break space) as punctuation.
-        if is_trivia(token) or (token.kind == "punctuation" and is_js_space(token.text)):
+        if is_trivia(token):
             continue
         name = _name_fingerprint(token, qualified=bool(parts) and parts[-1] == ".")
         parts.append(token.text if name is None else name)
@@ -118,6 +117,9 @@ def _name_fingerprint(token: SQLToken, *, qualified: bool) -> str | None:
         return None
     quote = token.text[0]
     body = token.text[1:-1]
+    # ClickHouse reads a “…” name as written, without escapes.
+    if quote == "“":
+        return "`" + string_literal(re.sub(r"['\\]", r"\\\g<0>", body))
     # As a string literal body: the doubled quote becomes an escaped one, and a
     # bare `'` is escaped so it is never read as half of a doubled `''`.
     literal: list[str] = []

@@ -4,7 +4,7 @@ import { isUnknownDatabaseError, waitForTable, type ClickHouseExecutor, type Cli
 import { onClusterClause } from '@chkit/core'
 
 import { validateJournalHistory } from './journal-history.js'
-import { digest, fromJournalStrings, JOURNAL_STRINGS_COLUMNS, toJournalRow, type JournalStringsRow } from './journal-records.js'
+import { canonicalJson, digest, fromJournalStrings, JOURNAL_STRINGS_COLUMNS, toJournalRow, type JournalStringsRow } from './journal-records.js'
 import type { Journal } from './types.js'
 
 export { canonicalJson, digest, emptyCheckpoint, fromJournalStrings, JOURNAL_STRINGS_COLUMNS, toJournalRow, type JournalRow, type JournalStringsRow } from './journal-records.js'
@@ -56,6 +56,26 @@ export function createClickHouseJournal(options: ClickHouseJournalOptions): Jour
         settings: { insert_deduplication_token: digest(rows.flatMap((row) => [row.event_id, row.payload_hash])), async_insert: 0 },
       })
     },
+    async hasFacts({ exact, prefix, exceptBackfill }) {
+      const inRange = `startsWith(namespace_id, ${sqlString(prefix)})`
+      const matches = exact === undefined ? inRange : `(namespace_id = ${sqlString(exact)} OR ${inRange})`
+      const conflict = exceptBackfill === undefined ? '' :
+        ` AND event_seq = 1 AND JSONExtractRaw(detail_json, 'journal', 'backfill') != ${sqlString(canonicalJson(exceptBackfill))}`
+      return (await partitionQuery<{ found: string }>(
+        `SELECT '1' AS found FROM ${qualified} WHERE target_id = ${sqlString(options.targetId)} AND ${matches}${conflict} LIMIT 1`
+      )).length > 0
+    },
+    async readPartitionHistory(namespaceIds, backfill) {
+      if (namespaceIds.length === 0) return []
+      const rows = await partitionQuery<{ namespaceId: string; lastAttemptAt: string; incompatibleBackfill: string }>(
+        `SELECT namespace_id AS namespaceId, toString(max(event_at)) AS lastAttemptAt,
+           countIf(JSONExtractRaw(detail_json, 'journal', 'backfill') != ${sqlString(canonicalJson(backfill))}) AS incompatibleBackfill
+         FROM ${qualified}
+         WHERE target_id = ${sqlString(options.targetId)} AND namespace_id IN (${namespaceIds.map(sqlString).join(', ')}) AND event_seq = 1
+         GROUP BY namespace_id`
+      )
+      return rows.map((row) => ({ ...row, incompatibleBackfill: row.incompatibleBackfill !== '0' }))
+    },
     async readCheckpoint(namespaceId) {
       // A readonly = 1 user cannot change any setting, so only status, which
       // does not write, can run as one (#414). It reads without the settings:
@@ -68,6 +88,16 @@ export function createClickHouseJournal(options: ClickHouseJournalOptions): Jour
       // identities or checkpoint lineage of another run.
       return validateJournalHistory(rows.map(fromJournalStrings), namespaceId).checkpoint
     },
+  }
+
+  async function partitionQuery<T extends Record<string, string>>(query: string): Promise<T[]> {
+    const changeable = await options.executor.canChangeSettings?.() ?? true
+    try {
+      return await options.executor.query<T>(query, changeable ? READ_SETTINGS : FRAMED)
+    } catch (error) {
+      if (isMissingJournalError(error)) return []
+      throw error
+    }
   }
 }
 

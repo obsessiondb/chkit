@@ -98,14 +98,14 @@ def test_emit_json_error_writes_envelope_to_stdout(
 
 def test_split_positionals_and_flags_mirrors_ts_dispatcher() -> None:
     positionals, flags = _split_positionals_and_flags(
-        ["select", "--service-slug", "prod", "--json-ish=x", "extra"],
+        ["select", "--name", "prod", "--json-ish=x", "extra"],
         [
-            {"name": "--service-slug", "type": "string"},
+            {"name": "--name", "type": "string"},
             {"name": "--json-ish", "type": "string"},
         ],
     )
     assert positionals == ["select", "extra"]
-    assert flags == {"--service-slug": "prod", "--json-ish": "x"}
+    assert flags == {"--name": "prod", "--json-ish": "x"}
 
 
 def test_resolve_config_fail_on_extra_objects_defaults_false() -> None:

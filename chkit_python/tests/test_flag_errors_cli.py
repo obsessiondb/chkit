@@ -79,7 +79,6 @@ CASES = [
     (["codegen", "--config", "--check"], "Missing value for --config"),
     (["codegen", "-c", "--check"], "Missing value for --config"),
     (["codegen", "--config", "--"], "Missing value for --config"),
-    (["obsessiondb", "--config", "--", "whoami"], "Missing value for --config"),
     (["plugin", "--config", "--check"], "Missing value for --config"),
     (["plugin", "codegen", "codegen", "--config", "--check"], "Missing value for --config"),
     (["plugin", "codegen", "codegen", "-c", "--"], "Missing value for --config"),
@@ -88,15 +87,12 @@ CASES = [
     (["generate", "--config", "--help-plugins"], "Missing value for --config"),
     (["status", "--help-plugins", "-c"], "Missing value for --config"),
     # TS shows the help of its built-in commands before reading --config, but
-    # reads it first for its plugin commands: the shortcuts and pull (#619).
+    # reads it first for its plugin commands: the shortcut and pull (#619).
     (["codegen", "--help", "--config"], "Missing value for --config"),
-    (["obsessiondb", "logout", "-h", "-c"], "Missing value for --config"),
+    (["codegen", "-h", "-c"], "Missing value for --config"),
     (["pull", "--help", "--config"], "Missing value for --config"),
     # There TS knows only the global flags, so -c is no --out-file value.
     (["pull", "--out-file", "-c", "--help"], "Missing value for --config"),
-    # Nor the flags plugins add to the built-in commands (--service).
-    (["generate", "--service", "-c", "--help-plugins"], "Missing value for --config"),
-    (["status", "--service", "x", "-c", "--help-plugins"], "Missing value for --config"),
 ]
 
 

@@ -340,23 +340,23 @@ def test_migrate_hands_every_hook_the_parsed_flags(
     ("argv", "expected", "exit_code"),
     [
         (
-            ["status", "--json", "--no-shared-engines", "--service", "probe"],
-            {"--json": True, "--no-shared-engines": True, "--service": "probe"},
+            ["status", "--json", "--no-shared-engines"],
+            {"--json": True, "--no-shared-engines": True},
             0,
         ),
         (
-            ["check", "--strict", "--json", "--service", "probe"],
-            {"--strict": True, "--json": True, "--service": "probe"},
+            ["check", "--strict", "--json"],
+            {"--strict": True, "--json": True},
             1,  # The migration that generate wrote is pending.
         ),
         (
-            ["drift", "--json", "--table", "events", "--service", "probe"],
-            {"--json": True, "--table": "events", "--service": "probe"},
+            ["drift", "--json", "--table", "events"],
+            {"--json": True, "--table": "events"},
             0,
         ),
         (
-            ["query", "SELECT 1", "--json", "--service", "probe"],
-            {"--json": True, "--service": "probe"},
+            ["query", "SELECT 1", "--json"],
+            {"--json": True},
             0,
         ),
     ],

@@ -1,10 +1,12 @@
 # Linear raw ingestion example
 
+This template uses [native Effect readers](https://chkit.obsessiondb.com/api-sync/readers/#effect-readers). Use `chkit@^0.2.0-beta.24`, `@chkit/core@^0.2.0-beta.24`, `@chkit/plugin-sync@^0.2.0-beta.24` and `effect@^4.2.1`.
+
 One workspace pipeline syncs nine independent resource streams into native JSON tables. Readers preserve provider fields and relationship IDs; joins, business mappings, and derived metrics belong in ClickHouse. Issue labels are the explicitly selected exception: their complete names are stored as strings on each issue.
 
 Set `LINEAR_API_KEY` in the runtime environment and configure a direct ClickHouse connection. `config.ts` passes it as `apiKey`; set `apiKey` there to use another key. Edit the GraphQL queries and raw table declarations in `sources/` to request fields and configure destinations. Native JSON requires ClickHouse 25.3 or later.
 
-`config.ts` supplies source identity, initial timestamp, overlap, and the API key. `createLinearPipeline(config)` snapshots configuration; each reader validates it with zod when its stream runs, so invalid settings or a missing key fail that stream before any request. `client.ts` sends authenticated GraphQL requests through the ingestion runtime and validates connections. `pipeline.ts` groups resources without dependency ordering. Destination schemas stay in their source modules rather than runtime configuration.
+`config.ts` supplies source identity, initial timestamp, overlap, and the API key. `createLinearPipeline(config)` snapshots configuration; the shared client validates it with Zod when the first stream runs, so invalid settings or a missing key fail that stream before any request. `client.ts` sends authenticated GraphQL requests through the ingestion runtime and validates connections. `pipeline.ts` groups resources without dependency ordering. Destination schemas stay in their source modules rather than runtime configuration.
 
 Keep stream IDs and destinations tied to one Linear workspace. The reader does not resolve the authenticated workspace identity: changing the token to another workspace requires a new source ID and destinations before ingestion, so old checkpoints cannot skip its history. Adding requested fields later requires reconciliation to populate older observations.
 
@@ -15,6 +17,10 @@ bunx chkit generate --name add_linear
 bunx chkit migrate --apply
 bunx chkit sync run --tag provider:linear
 ```
+
+## Effect readers
+
+`linearPipeline` and `createLinearPipeline(config)` use native Effect readers by default. `createLinearEffectPipeline(config)` returns the same pipeline definition in a Promise for existing async callers. Both factories use the same stream IDs, raw tables and checkpoints.
 
 ## Resources
 
@@ -51,7 +57,7 @@ Workflow state, project status, and label definition streams are outside this pa
 
 Seven root collections use bounded `updatedAt` filters, `orderBy: updatedAt`, and `includeArchived: true`. Users also request `includeDisabled: true`. Each initial window starts at the configured date, defaulting to the Unix epoch. Subsequent windows replay five minutes before that stream's committed watermark. Comments use their own collection and update timestamp; a comment on an old issue does not require the issue stream to run or its parent timestamp to change.
 
-Relay cursors only continue the current read. `paginate()` owns request retries and rejects repeated continuations; readers validate connections, identities, timestamps, and GraphQL errors, including partial responses. Issues complete all label pages before publishing their label strings. A label retrieval failure leaves only the issues window incomplete.
+Relay cursors only continue the current read. Sync retries transient requests, and the readers reject repeated continuations, invalid connections, identities, timestamps, and GraphQL errors, including partial responses. Issues complete all label pages before publishing their label strings. A label retrieval failure leaves only the issues window incomplete.
 
 Newest-first pages do not define a safe timestamp frontier. A window checkpoint advances to its upper cutoff only after all pages and destination writes succeed, including an empty successful window. An interrupted or failed window replays from its lower bound. Mutable row chunks omit explicit immutable IDs so changed provider fields stay eligible on replay.
 
