@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Generic, Literal, TypeAlias, TypeVar
 
 from pydantic import BaseModel, ConfigDict
@@ -105,5 +105,5 @@ def diff_settings(
     return SettingDiffResult(changes=changes)
 
 
-def diff_clauses(comparisons: Sequence[tuple[object, object]]) -> bool:
+def diff_clauses(comparisons: list[tuple[str, str]]) -> bool:
     return any(old != new for (old, new) in comparisons)

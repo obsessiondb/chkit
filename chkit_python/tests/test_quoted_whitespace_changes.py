@@ -147,6 +147,14 @@ def test_a_key_whose_meaning_can_differ_is_recreated(field: str, before: str, af
     assert _planned(_keyed(field, before), _keyed(field, after)) == ["drop_table", "create_table"]
 
 
+def test_the_same_key_text_is_recreated_when_it_starts_naming_a_column() -> None:
+    columns = [{"name": "d", "type": "Date"}, {"name": "s", "type": "String"}]
+    key: dict[str, object] = {"order_by": ["lower(s)"]}
+    before = _events("s = ''", columns=columns, **key)
+    after = _events("s = ''", columns=[*columns, {"name": "lower(s)", "type": "String"}], **key)
+    assert _planned(before, after) == ["drop_table", "create_table"]
+
+
 def test_pulled_whitespace_is_escaped_only_inside_quotes() -> None:
     assert (
         escape_quoted_whitespace("a  = 'b c  d\te\u00a0' AND `f  g`")

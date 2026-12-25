@@ -183,23 +183,35 @@ def _push_create_database(
     )
 
 
+def _clause_changed(old: str | None, new: str | None) -> bool:
+    return (old or "") != (new or "") and (
+        view_query_fingerprint(old or "") != view_query_fingerprint(new or "")
+    )
+
+
 def _requires_table_recreate(old: TableDefinition, new: TableDefinition) -> bool:
-    return diff_clauses(
+    if diff_clauses(
         [
             (old.engine, new.engine),
-            (key_fingerprint(old, old.primary_key), key_fingerprint(new, new.primary_key)),
-            (key_fingerprint(old, old.order_by), key_fingerprint(new, new.order_by)),
-            (
-                view_query_fingerprint(old.partition_by or ""),
-                view_query_fingerprint(new.partition_by or ""),
-            ),
-            (key_fingerprint(old, old.unique_key), key_fingerprint(new, new.unique_key)),
             # ClickHouse refuses to change or reset these on an existing table (#466).
             (
                 readonly_settings_fingerprint(old.settings),
                 readonly_settings_fingerprint(new.settings),
             ),
         ]
+    ) or _clause_changed(old.partition_by, new.partition_by):
+        return True
+    # A key entry that names a declared column renders quoted, so equal keys can
+    # still differ when the columns do.
+    same_names = {c.name for c in old.columns} == {c.name for c in new.columns}
+    return any(
+        not (same_names and old_key == new_key)
+        and key_fingerprint(old, old_key) != key_fingerprint(new, new_key)
+        for old_key, new_key in (
+            (old.primary_key, new.primary_key),
+            (old.order_by, new.order_by),
+            (old.unique_key, new.unique_key),
+        )
     )
 
 
@@ -706,7 +718,7 @@ def _diff_tables(  # noqa: PLR0915 — mirrors TS diffTables
             )
         )
 
-    if view_query_fingerprint(old.ttl or "") != view_query_fingerprint(new.ttl or ""):
+    if _clause_changed(old.ttl, new.ttl):
         ops.append(
             MigrationOperation(
                 type="alter_table_modify_ttl",
