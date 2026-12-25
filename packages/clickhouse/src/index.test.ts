@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test'
+import { Readable } from 'node:stream'
 
 import {
   assertStreamedQuerySucceeded,
@@ -128,14 +129,12 @@ function isReadonlyLookup(sql: string): boolean {
   return sql.includes("getSetting('readonly')")
 }
 
+function readResponse(body: string, headers: Record<string, string> = {}) {
+  return { query_id: 'q', response_headers: headers, stream: Readable.from([Buffer.from(body)]) }
+}
+
 function readonlyLookupResult(readonly: number) {
-  return {
-    query_id: 'readonly-lookup',
-    response_headers: {},
-    async text() {
-      return `{"readonly":"${readonly}"}\n`
-    },
-  }
+  return readResponse(JSON.stringify({ readonly }))
 }
 
 function createMockClient(
@@ -150,18 +149,9 @@ function createMockClient(
         response_headers: opts.commandHeaders ?? {},
       }
     },
-    async query(params: { query: string }) {
+    async exec(params: { query: string }) {
       if (isReadonlyLookup(params.query)) return readonlyLookupResult(0)
-      return {
-        query_id: `${name}-query`,
-        response_headers: opts.queryHeaders ?? {},
-        async json() {
-          return []
-        },
-        async text() {
-          return ''
-        },
-      }
+      return readResponse('', opts.queryHeaders)
     },
     async insert(params: { table: string; values: Array<Record<string, unknown>>; columns?: string[] }) {
       calls.push({ client: name, table: params.table, values: params.values, columns: params.columns })
@@ -387,24 +377,18 @@ SETTINGS index_granularity = 8192;`
     let lookups = 0
     const record = (method: string) => async (params: { clickhouse_settings?: unknown }) => {
       sent.push([method, params.clickhouse_settings])
-      return {
-        query_id: method,
-        response_headers: {},
-        async text() {
-          return method === 'queryJson' ? '{"meta":[],"data":[],"rows":0}' : ''
-        },
-      }
+      return readResponse(method === 'queryJson' ? '{"meta":[],"data":[],"rows":0}' : '')
     }
     const client = {
       command: record('command'),
       insert: record('insert'),
-      query: async (params: { query: string; clickhouse_settings?: unknown; format: string }) => {
+      exec: async (params: { query: string; clickhouse_settings?: unknown }) => {
         if (isReadonlyLookup(params.query)) {
           lookups += 1
           expect(params.clickhouse_settings).toBeUndefined()
           return readonlyLookupResult(readonly)
         }
-        return record(params.format === 'JSON' ? 'queryJson' : 'query')(params)
+        return record(params.query.endsWith('FORMAT JSON') ? 'queryJson' : 'query')(params)
       },
       async close() {},
     } as unknown as ReturnType<typeof createStatelessClickHouseClient>
@@ -460,13 +444,13 @@ SETTINGS index_granularity = 8192;`
   test('a failed readonly lookup fails the read and is looked up again on the next one', async () => {
     let lookups = 0
     const client = {
-      async query(params: { query: string }) {
+      async exec(params: { query: string }) {
         if (isReadonlyLookup(params.query)) {
           lookups += 1
           if (lookups === 1) throw new Error('Code: 81. DB::Exception: Database app does not exist. (UNKNOWN_DATABASE)')
           return readonlyLookupResult(0)
         }
-        return { query_id: 'q', response_headers: {}, async text() { return '{"id":1}' } }
+        return readResponse('{"id":1}')
       },
       async close() {},
     } as unknown as ReturnType<typeof createStatelessClickHouseClient>
@@ -535,21 +519,14 @@ SETTINGS index_granularity = 8192;`
     // block to the body. If we decoded the body first, JSON parsing would
     // throw before the header check ran and the streamed exception would be
     // silently bypassed.
-    let textCalled = false
+    const failure = readResponse('invalid JSON: trailing exception block', {
+      'x-clickhouse-exception-code': '241',
+      'x-clickhouse-exception-tag': 'memlim',
+    })
     const failingBodyClient = {
-      async query(params: { query: string }) {
+      async exec(params: { query: string }) {
         if (isReadonlyLookup(params.query)) return readonlyLookupResult(0)
-        return {
-          query_id: 'q-1',
-          response_headers: {
-            'x-clickhouse-exception-code': '241',
-            'x-clickhouse-exception-tag': 'memlim',
-          },
-          async text() {
-            textCalled = true
-            throw new Error('invalid JSON: trailing exception block')
-          },
-        }
+        return failure
       },
       async command() {
         return { query_id: 'c-1', response_headers: {} }
@@ -574,7 +551,8 @@ SETTINGS index_granularity = 8192;`
     await expect(executor.query('SELECT 1')).rejects.toBeInstanceOf(
       ClickHouseStreamedException,
     )
-    expect(textCalled).toBe(false)
+    expect(failure.stream.readableDidRead).toBe(false)
+    expect(failure.stream.destroyed).toBe(true)
     await executor.close()
   })
 
@@ -1214,7 +1192,7 @@ function createStatusCapturingClient(
     async command() {
       return { query_id: 'cmd', response_headers: {} }
     },
-    async query(params: { query: string }) {
+    async exec(params: { query: string }) {
       if (isReadonlyLookup(params.query)) return readonlyLookupResult(0)
       queries.push(params.query)
       if (options.failProcesses && params.query.includes('system.processes')) {
@@ -1227,16 +1205,9 @@ function createStatusCapturingClient(
           ? options.bodies?.query_log
           : undefined
       const text = body ?? rows.map((row) => JSON.stringify(row)).join('\n')
-      return {
-        query_id: 'q',
-        response_headers: {},
-        async text() {
-          return text
-        },
-        async json() {
-          return { data: text.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line)) }
-        },
-      }
+      if (!params.query.endsWith('FORMAT JSONStrings')) return readResponse(text)
+      const data = text.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line))
+      return readResponse(JSON.stringify({ data }))
     },
     async insert() {
       return { query_id: 'i', response_headers: {} }

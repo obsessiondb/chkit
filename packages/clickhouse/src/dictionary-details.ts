@@ -1,5 +1,7 @@
 import type { ClickHouseExecutor } from './index.js'
 
+import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
+
 export interface IntrospectedDictionary {
   database: string
   name: string
@@ -10,7 +12,7 @@ export interface IntrospectedDictionary {
 interface SystemDictionaryRow {
   database: string
   name: string
-  create_table_query: string
+  ddl: StoredSQL
 }
 
 /**
@@ -21,17 +23,22 @@ interface SystemDictionaryRow {
  */
 export async function listDictionaryDetails(
   executor: Pick<ClickHouseExecutor, 'query'>,
-  databases: string[]
+  databases: string[],
+  qualifiedNames?: ReadonlySet<string>
 ): Promise<IntrospectedDictionary[]> {
   if (databases.length === 0) return []
   const quotedDatabases = databases.map((db) => `'${db.replace(/'/g, "''")}'`).join(', ')
   const rows = await executor.query<SystemDictionaryRow>(
-    `SELECT database, name, create_table_query
+    `SELECT database, name, ${storedSQL('create_table_query')} AS ddl
 FROM system.tables
 WHERE is_temporary = 0
   AND database IN (${quotedDatabases})
   AND engine = 'Dictionary'
   AND startsWith(create_table_query, 'CREATE DICTIONARY')`
   )
-  return rows.map((row) => ({ database: row.database, name: row.name, createQuery: row.create_table_query }))
+  return rows.flatMap(({ database, name, ddl }) => {
+    const key = `${database}.${name}`
+    if (qualifiedNames && !qualifiedNames.has(key)) return []
+    return [{ database, name, createQuery: decodeSQL(ddl, `CREATE DICTIONARY ${key}`) }]
+  })
 }

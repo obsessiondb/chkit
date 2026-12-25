@@ -1,4 +1,4 @@
-import { isTrivia, splitTopLevelComma, tokenizeSQL, type SQLToken } from '@chkit/core'
+import { isTrivia, literalDefaultFingerprint, splitTopLevelComma, stringLiteralValue, tokenizeSQL, type SQLToken } from '@chkit/core'
 
 export interface ParsedDictionaryAttribute {
   name: string
@@ -185,31 +185,21 @@ function splitAttributeTypeAndModifiers(rest: string): { type: string; tail: str
   return { type: rest.trim(), tail: '' }
 }
 
-function consumeQuotedOrBareValue(text: string): { value: string | number; rest: string } {
+function consumeQuotedOrBareValue(text: string, isDefault = false): { value: string | number; rest: string } {
   const trimmed = text.trimStart()
   if (trimmed.startsWith("'")) {
-    let out = ''
-    let i = 1
-    while (i < trimmed.length) {
-      const char = trimmed[i]
-      if (char === "'") {
-        if (trimmed[i + 1] === "'") {
-          out += "'"
-          i += 2
-          continue
-        }
-        i += 1
-        break
-      }
-      if (char === '\\' && trimmed[i + 1] === "'") {
-        out += "'"
-        i += 2
-        continue
-      }
-      out += char
-      i += 1
+    const token = tokenizeSQL(trimmed)[0]
+    const value = token && stringLiteralValue(token)
+    if (!token || value === undefined) throw new Error('Malformed dictionary literal')
+    const rest = trimmed.slice(token.end)
+    // Dictionary settings are rendered with backslashes as written.
+    if (!isDefault) return { value: token.text.slice(1, -1).replace(/\\'|''/g, "'"), rest }
+    // Preserve byte literals as SQL. A literal starting with fn: would
+    // otherwise be interpreted as an expression by renderDefault too.
+    if (literalDefaultFingerprint(token.text) === undefined || value.startsWith('fn:')) {
+      return { value: `fn:${token.text}`, rest }
     }
-    return { value: out, rest: trimmed.slice(i) }
+    return { value, rest }
   }
   const match = trimmed.match(/^\S+/)
   const token = match?.[0] ?? ''
@@ -223,7 +213,7 @@ function applyAttributeModifiers(attribute: ParsedDictionaryAttribute, tail: str
   while (remaining.length > 0) {
     if (/^DEFAULT\b/i.test(remaining)) {
       remaining = remaining.replace(/^DEFAULT\s+/i, '')
-      const { value, rest } = consumeQuotedOrBareValue(remaining)
+      const { value, rest } = consumeQuotedOrBareValue(remaining, true)
       attribute.default = value
       remaining = rest.trim()
       continue

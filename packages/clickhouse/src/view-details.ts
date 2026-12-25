@@ -1,6 +1,7 @@
 import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type ViewSecurity } from '@chkit/core'
 
-import type { ClickHouseExecutor } from './index.js'
+import type { ClickHouseExecutor, SystemTableRow } from './index.js'
+import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
 
 export interface IntrospectedView extends ViewSecurity {
   kind: 'view' | 'materialized_view'
@@ -16,8 +17,8 @@ interface SystemViewRow {
   database: string
   name: string
   engine: string
-  as_select: string
-  create_table_query: string
+  query: StoredSQL
+  ddl: StoredSQL
 }
 
 /**
@@ -28,28 +29,33 @@ interface SystemViewRow {
  */
 export async function listViewDetails(
   executor: Pick<ClickHouseExecutor, 'query'>,
-  databases: string[]
+  databases: string[],
+  qualifiedNames?: ReadonlySet<string>
 ): Promise<IntrospectedView[]> {
   if (databases.length === 0) return []
   const quotedDatabases = databases.map((db) => `'${db.replace(/'/g, "''")}'`).join(', ')
   const rows = await executor.query<SystemViewRow>(
-    `SELECT database, name, engine, as_select, create_table_query
+    `SELECT database, name, engine, ${storedSQL('as_select')} AS query, ${storedSQL('create_table_query')} AS ddl
 FROM system.tables
 WHERE is_temporary = 0
   AND database IN (${quotedDatabases})
   AND engine IN ('View', 'MaterializedView')`
   )
-  return rows.map((row) => {
-    const security = parseViewSecurity(row.create_table_query)
+  const selected = qualifiedNames ? rows.filter((row) => qualifiedNames.has(`${row.database}.${row.name}`)) : rows
+  return selected.map((row) => {
+    const name = `${row.database}.${row.name}`
+    const ddl = decodeSQL(row.ddl, `CREATE VIEW ${name}`)
+    const query = decodeSQL(row.query, `query of ${name}`)
+    const security = parseViewSecurity(ddl)
     if (row.engine === 'View') {
-      return { kind: 'view', database: row.database, name: row.name, query: row.as_select, ...security }
+      return { kind: 'view', database: row.database, name: row.name, query, ...security }
     }
-    const to = parseMaterializedViewTarget(row.create_table_query, row.database)
+    const to = parseMaterializedViewTarget(ddl, row.database)
     return {
       kind: 'materialized_view',
       database: row.database,
       name: row.name,
-      query: row.as_select,
+      query,
       ...security,
       ...(to ? { to } : {}),
     }
@@ -117,4 +123,23 @@ function parseViewSecurity(createQuery: string | undefined): ViewSecurity {
     }
   }
   return security
+}
+
+export async function listNonTableRows(
+  db: Pick<ClickHouseExecutor, 'query'>,
+  databases: string[]
+): Promise<SystemTableRow[]> {
+  if (databases.length === 0) return []
+  const quotedDatabases = databases.map((dbName) => `'${dbName.replace(/'/g, "''")}'`).join(', ')
+  const rows = await db.query<SystemTableRow & { ddl: StoredSQL }>(
+    `SELECT database, name, engine, ${storedSQL('create_table_query')} AS ddl, comment
+FROM system.tables
+WHERE is_temporary = 0
+  AND database IN (${quotedDatabases})
+  AND engine IN ('View', 'MaterializedView', 'Dictionary')`
+  )
+  return rows.map(({ ddl, ...row }) => ({
+    ...row,
+    create_table_query: decodeSQL(ddl, `DDL of ${row.database}.${row.name}`),
+  }))
 }
