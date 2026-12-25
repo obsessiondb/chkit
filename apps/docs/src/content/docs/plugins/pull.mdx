@@ -18,8 +18,6 @@ This document covers practical usage of `pull`. In TypeScript it is an optional 
 - Generates a deterministic schema file using the chkit builders — TypeScript (`@chkit/core`) or Python (`chkit`).
 - Supports filtering by database and dry-run previews.
 
-In TypeScript, `pull` writes an explicit `0` for [aggregate states that can default to version 1](/cli/drift/#aggregate-state-versions) when ClickHouse omits zero in metadata. For example, an unversioned `AggregateFunction(uniq, UInt64)` becomes `AggregateFunction(0, uniq, UInt64)` so replay preserves its format across server upgrades.
-
 ## How it fits your workflow
 
 The plugin is designed for bootstrapping a chkit project from an existing ClickHouse deployment.

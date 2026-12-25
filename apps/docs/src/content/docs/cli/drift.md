@@ -68,19 +68,11 @@ The TypeScript CLI reads `system.data_type_families` once per live table compari
 
 ClickHouse discards display widths such as `VARCHAR(255)`, `Int32(11)` and `FLOAT(10,2)`, so these match `String`, `Int32` and `Float32`. Bare `Decimal` and its aliases default to `Decimal(10, 0)`, and `Decimal(P)` matches `Decimal(P, 0)`. Stored arguments and signedness still matter. For example, `FixedString(12)` differs from `FixedString(13)`, and `INT(11) UNSIGNED` differs from `Int32`.
 
-`Decimal32`, `Decimal64`, `Decimal128` and `Decimal256` match stored `Decimal` types with precision 9, 18, 38 and 76 respectively and the same scale. On servers that register `Decimal512`, it matches precision 153. The CLI compares precision and scale by integer value. For example, `Array(Decimal64(0x2))` matches `Array(Decimal(18, 2))`, and `NUMERIC(010, +02)` matches `Decimal(10, 2)`.
-
-ClickHouse assigns enum labels without a value consecutive numbers, starting at 1 unless the first label sets another value. For example, `Enum('new'=126, 'ready', 'done')` matches `Enum16('new'=126, 'ready'=127, 'done'=128)`. The CLI compares labels in numeric order and preserves an explicit `Enum8` or `Enum16` width. Changes to a label, its value or the width still report drift.
-
 If the server denies access, chkit warns and compares types without resolving aliases. Equivalent spellings can then report `changed_column`. The warning appears in `drift --json` as `warning` and in `check --json` under `warnings`. Offline commands such as `generate` do not query the registry.
 
 ### Aggregate state versions
 
-ClickHouse omits version zero in stored `AggregateFunction` types. In a schema, omitting the version selects the server's default. On a server that defaults to version 1, `AggregateFunction(uniq, UInt64)` matches stored `AggregateFunction(1, uniq, UInt64)`.
-
-A `uniq` column created with version zero on ClickHouse 26.3 keeps that version after an upgrade to 26.12. The schema and `SHOW CREATE TABLE` can look identical while `drift` reports `changed_column`. To keep the stored format, declare `AggregateFunction(0, uniq, UInt64)`. The generated `MODIFY COLUMN` makes that version explicit without rewriting the data.
-
-The TypeScript CLI checks the defaults for `uniq`, deterministic quantiles, `groupConcat` and mapped arrays in the type registry query. It also recognizes combinators such as `uniqIf`. The signature matters. For example, on 26.12, `groupConcat(';')` defaults to version 1, while `groupConcat` and `groupConcat(',', 3)` use version zero. `sumMap` with array inputs uses version 1, while `sumMap` with a `Map` input uses version zero.
+A ClickHouse upgrade can change the default state format for new `AggregateFunction` columns. To preserve an existing format when recreating a column, specify the version before the function name, as in `AggregateFunction(0, uniq, UInt64)`.
 
 ### Nested columns
 
