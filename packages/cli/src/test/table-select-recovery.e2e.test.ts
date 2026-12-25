@@ -23,7 +23,6 @@ test('scoped inference follows both sides of a rename before pinning a query', w
     await configure(true)
     await schema(tables)
     ok('generate')
-    await executor.command(`CREATE DATABASE ${destination}`)
     for (const [i, prior] of tables.entries()) {
       const name = `new_${i}`
       const db = i === 1 ? destination : database
@@ -63,9 +62,13 @@ test('scoped inference follows both sides of a rename before pinning a query', w
     }
     await configure(true)
     ok('migrate', '--apply')
-    for (const { database: db, name } of tables) {
-      await waitForColumn(executor, db, name, 'v')
-      expect(await executor.query(`SELECT toUInt32(id) AS id, v FROM ${db}.${name}`)).toEqual([{ id: 7, v: 0 }])
+    for (const { database: db, name } of tables) await waitForColumn(executor, db, name, 'v')
+    const queries = tables.map(({ database: db, name }) =>
+      `SELECT '${name}' AS source, toUInt32(id) AS id, v FROM ${db}.${name}`
+    )
+    const rows = await executor.query<{ source: string; id: number; v: number }>(queries.join(' UNION ALL '))
+    for (const { name } of tables) {
+      expect(rows.filter(row => row.source === name)).toEqual([{ source: name, id: 7, v: 0 }])
     }
   } finally {
     await dropDatabase(executor, destination)
@@ -75,7 +78,8 @@ test('scoped inference follows both sides of a rename before pinning a query', w
 test('a regenerated load must find an absent destination even under a new filename', withSelect(
   async ({ database, executor, connection, config, schema, run, ok }) => {
     const initial = `
-      import { table } from '${core}'
+      import { database, table } from '${core}'
+      export const db = database({ name: '${database}' })
       const fields = { database: '${database}', engine: 'MergeTree', orderBy: ['id'] }
       const columns = [{ name: 'id', type: 'UInt64' }]
       const daily = table({ ...fields, name: 'daily', columns: 'infer', as: 'SELECT number AS id FROM numbers(3)' })
@@ -89,12 +93,13 @@ test('a regenerated load must find an absent destination even under a new filena
     await writeFile(schema, initial)
     const { snapshotFile } = ok('generate')
     const snapshot = await readFile(snapshotFile)
-    ok('migrate', '--apply')
-    expect(await ids('explicit')).toEqual(rows)
-    expect(await ids('inferred')).toEqual(rows)
     await appendFile(schema, `export const copy = table({ ...fields, name: 'copy', columns, as: 'SELECT id FROM ${database}.missing' })`)
     const failed = ok('generate', '--name', 'original')
-    expect(run('migrate', '--apply').exitCode).toBe(1)
+    const result = run('migrate', '--apply')
+    expect(result.exitCode).toBe(1)
+    expect(result.stdout + result.stderr).toContain('missing')
+    expect(await ids('explicit')).toEqual(rows)
+    expect(await ids('inferred')).toEqual(rows)
     await executor.command(`CREATE TABLE IF NOT EXISTS ${target} (id UInt64) ENGINE = MergeTree ORDER BY id`)
     await waitForTable(executor, database, 'copy')
     await executor.command(`INSERT INTO ${target} VALUES (99)`)

@@ -1,19 +1,22 @@
 import { expect, test } from 'bun:test'
 import { appendFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { dropDatabase, formatTestDiagnostic, waitForTable } from './e2e-testkit.js'
+import { formatTestDiagnostic, waitForTable } from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
-import { cli, core, nodeCli, root } from './node-cli-fixture.js'
+import { cli, core, root } from './node-cli-fixture.js'
 import { withSelect } from './table-select-fixture.js'
 
-test('initial SELECT is ordered, pinned and replayed only from the original migration', withSelect(
-  async ({ cwd, config, schema, database, executor, configure, write, rows, original, edited, journal, trackJournal, run, ok }) => {
+test('initial SELECT is ordered and pinned without reloading edited rows', withSelect(
+  async ({ cwd, config, schema, database, executor, configure, write, rows, original, edited, journal, run, ok }) => {
     await configure(false)
     await write(true, original)
     const codegen = run('codegen')
     expect(codegen.exitCode).toBe(1)
     expect(codegen.stdout + codegen.stderr).toContain('Run chkit generate to infer columns')
-    const offline = run('generate')
+    const offline = spawnWithTimeout(['node', cli, 'generate', '--config', config, '--json'], {
+      cwd, env: { CHKIT_JOURNAL_TABLE: journal, CHKIT_DEBUG: '1' },
+    })
+    expect(offline.stderr).not.toContain('query: DESCRIBE ')
     expect(offline.exitCode).toBe(1)
     expect(offline.stdout + offline.stderr).toContain('requires a ClickHouse connection')
     await configure(true)
@@ -96,18 +99,29 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(await readFile(migrationFile, 'utf8')).toBe(history)
     ok('migrate', '--apply')
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
-    await dropDatabase(executor, database)
-    const replay = nodeCli(cwd, config, trackJournal(`${journal}_replay`))
-    replay.ok('migrate', '--apply')
+  }
+), 180_000)
+
+test('initial SELECT replays only the original migration', withSelect(
+  async ({ schema, database, executor, configure, write, rows, original, edited, run, ok }) => {
+    await configure(false)
+    await write(false, original)
+    const { migrationFile } = ok('generate')
+    const history = await readFile(migrationFile, 'utf8')
+    await write(false, edited)
+    expect(ok('generate').migrationFile).toBeNull()
+    expect(await readFile(migrationFile, 'utf8')).toBe(history)
+    await configure(true)
+    ok('migrate', '--apply')
     await waitForTable(executor, database, 'a_copy')
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
-    expect(replay.ok('drift').drifted).toBe(false)
+    expect(ok('drift').drifted).toBe(false)
     await write(true, `SELECT id, toUInt8(1) AS extra FROM ${database}.z_source`)
-    expect(replay.ok('generate', '--dryrun').operations[0].sql).toContain('ADD COLUMN')
+    expect(ok('generate', '--dryrun').operations[0].sql).toContain('ADD COLUMN')
     await write(true, `SELECT * FROM ${database}.z_source`, 'wider')
     const wider = await readFile(schema, 'utf8')
     await writeFile(schema, wider.replace("name: 'z_source', columns,", "name: 'z_source', columns: [...columns, { name: 'amount', type: 'UInt64' }],"))
-    expect(replay.run('generate', '--dryrun').stdout).toContain('separate migrations')
+    expect(run('generate', '--dryrun').stdout).toContain('separate migrations')
   }
 ), 180_000)
 

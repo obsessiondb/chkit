@@ -32,12 +32,7 @@ async function selectFixture() {
     export const source = table({ ...fields, name: 'z_source', columns, as: sql\`SELECT number AS id FROM numbers(3)\` })
     export const copy = table({ ...fields, name: '${name}', renamedFrom: ${renamedFrom ? JSON.stringify({ name: renamedFrom }) : 'undefined'}, columns: ${infer ? "'infer'" : 'columns'}, as: ${JSON.stringify(query)} })
   `)
-  const journals: string[] = []
-  const trackJournal = (name: string) => {
-    journals.push(name)
-    return name
-  }
-  const journal = trackJournal(createJournalTableName('ctas'))
+  const journal = createJournalTableName('ctas')
   const { run, ok } = nodeCli(cwd, config, journal)
   const loadExpressions = async (
     expressions: readonly (readonly [string, string, readonly number[]])[],
@@ -65,13 +60,11 @@ async function selectFixture() {
   const rows = () => ids(`${database}.a_copy`)
   const close = async () => {
     await dropDatabase(executor, database)
-    for (const name of journals) {
-      await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(connection.database)}.${quoteIdent(name)}`)
-    }
+    await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(connection.database)}.${quoteIdent(journal)}`)
     await executor.close()
     await rm(cwd, { recursive: true, force: true })
   }
-  return { connection, cwd, config, schema, database, executor, journal, trackJournal, loadExpressions, configure, write, header, run, ok, rows, original, edited, ids, close }
+  return { connection, cwd, config, schema, database, executor, journal, loadExpressions, configure, write, header, run, ok, rows, original, edited, ids, close }
 }
 
 export function withSelect(body: (fixture: Awaited<ReturnType<typeof selectFixture>>) => Promise<void>) {
