@@ -127,13 +127,14 @@ test('settings before a set operation stay inside the guarded SELECT', () => {
 
 test('insert settings follow implicit table and projection aliases', () => {
   const limit = 'max_partitions_per_insert_block = 500'
-  const aliases = ['when', 'then', 'by', 'select']
+  expectLoadSettings('WITH 1 AS settings FROM t select SELECT *', `SETTINGS ${limit}`)
+  const aliases = ['when', 'then', 'by', 'select', 'qualify']
   const projections = [
     'SELECT 7', 'SELECT 1 AS id, 7', 'SELECT 1+7', 'SELECT -7', 'SELECT DISTINCT 7', 'SELECT ALL 7',
     'SELECT 1 AS id, toUInt64(7)', 'WITH 1 AS n SELECT n+1', 'SELECT CASE WHEN 1 THEN 1 ELSE 0 END',
     'SELECT (1+2)', 'SELECT CAST(1 AS UInt64)', 'WITH 1 AS n SELECT n', 'SELECT if(1,2,3)', 'SELECT [1,2][1]',
   ]
-  const sources = [...aliases, 'and', 'or', 'regexp', 'div', 'mod', 'in', 'qualify', 'AS qualify', 'AS then', 'AS when', 'AS else', '`then`', '`when`', '`else`']
+  const sources = [...aliases, 'and', 'or', 'regexp', 'div', 'mod', 'in', 'AS qualify', 'AS then', 'AS when', 'AS else', '`then`', '`when`', '`else`']
   for (const query of [
     ...projections.flatMap((query) => aliases.map((alias) => `${query} ${alias}`)),
     ...sources.map((alias) => `SELECT id FROM app.transfers ${alias}`),
@@ -141,6 +142,8 @@ test('insert settings follow implicit table and projection aliases', () => {
     ...sources.map((alias) => `SELECT x.number AS id FROM numbers(128) x, numbers(1) ${alias}`),
     'SELECT 1 AS distinct FROM numbers(1) and',
     'SELECT id FROM t ORDER BY NOT in',
+    'SELECT id FROM t then WHERE NOT from',
+    'WITH 1 AS settings SELECT row_number() OVER () AS id FROM t QUALIFY settings',
     'SELECT a.v FROM a JOIN b ON a.v = b.v, c then',
     'SELECT 1 * except FROM t then',
     'SELECT * EXCEPT (v) FROM app.transfers then',
@@ -148,6 +151,8 @@ test('insert settings follow implicit table and projection aliases', () => {
     'WITH 1 AS n FROM app.transfers SELECT * EXCEPT from',
     "WITH 1 AS n FROM t SELECT COLUMNS('x') EXCEPT from WHERE select",
     'WITH 1 AS n FROM t then WHERE select',
+    'WITH 1 AS seed FROM t SELECT TOP 128 * EXCEPT from EXCEPT select',
+    'WITH 1 AS settings FROM t SELECT select col',
     'SELECT * EXCEPT from FROM app.transfers then',
     'SELECT 7 AS v, 1 AS n UNION ALL FROM t CROSS JOIN (SELECT 1 AS n) then',
     ...['union', 'except', 'intersect'].map((alias) => `SELECT v AS ${alias} FROM app.transfers then`),
@@ -197,8 +202,15 @@ test('word operators consume settings as an operand before an implicit alias', (
     'SELECT 1 AS id UNION ALL FROM a JOIN b USING (v) SELECT settings id',
     ...['union', 'except', 'intersect'].map((column) => `WITH 1 AS settings FROM u JOIN u AS b USING (v) SELECT ${column} OR settings id`),
     'WITH 1 AS settings SELECT 7 then UNION ALL SELECT settings id',
+    'WITH 1 AS settings FROM t select SELECT NOT settings id',
+    'WITH 1 AS settings FROM t AS select SELECT NOT settings id',
+    'WITH 1 AS settings FROM t SELECT select * settings id',
+    'WITH 1 AS settings FROM t SELECT select AND settings id',
+    'WITH 1 AS settings SELECT TOP (1) * UNION ALL SELECT settings use_query_cache',
+    'WITH 1 AS settings SELECT TOP (1) * EXCEPT from REPLACE (x+1 AS x), 1 AND settings id',
     'WITH 7 AS settings FROM t SELECT TOP 1 * UNION SELECT settings use_query_cache',
     'WITH 7 AS settings FROM t SELECT TOP 1 * INTERSECT SELECT settings id',
+    'WITH 1 AS settings SELECT 1 id EXCEPT (SELECT 2 id) EXCEPT SELECT settings id',
     'SELECT 7 then EXCEPT FROM t SELECT settings id',
     'SELECT 7 then INTERSECT FROM t SELECT settings id',
     ...['UNION', 'EXCEPT', 'INTERSECT'].map((op) => `SELECT id FROM a ${op} FROM b SELECT settings id`),

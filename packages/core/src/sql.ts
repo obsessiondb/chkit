@@ -162,10 +162,8 @@ function endsLoadExpression(token: SQLToken, word: string, previous: string, aft
     if (previous === 'select' && (word === 'all' || word === 'distinct')) return false
     return word !== 'not'
   }
-  if (LOAD_CLAUSE.test(word) || word === 'as' || word === 'else') {
-    // Before QUALIFY was a clause, it could alias a source.
-    return word === 'qualify' && aliasList === 'from'
-  }
+  if (word === 'qualify') return aliasList === 'from' || aliasList === 'select'
+  if (LOAD_CLAUSE.test(word) || word === 'as' || word === 'else') return false
   // Operator words can alias a table source. In a projection they take an operand.
   if (aliasList === 'from') return true
   if (aliasList === 'from-first') return word !== 'select'
@@ -175,52 +173,49 @@ function endsLoadExpression(token: SQLToken, word: string, previous: string, aft
 
 // Insert settings must be on the outer SELECT. Leave nested queries alone.
 function splitLoadSettings(sql: string): [string, string] {
-  // Keep the delimiters so lookahead sees each nested expression as one pair.
+  // Represent nested expressions by their closing delimiter.
   const tokens: SQLToken[] = []
   let depth = 0
   for (const token of sqlTokens(sql)) {
     if (isTrivia(token)) continue
+    if (token.text === '(' || token.text === '[') depth++
     if (token.text === ')' || token.text === ']') depth--
     if (!depth) tokens.push(token)
-    if (token.text === '(' || token.text === '[') depth++
   }
   const words = tokens.map((token) => token.text.toLowerCase())
   let start = sql.length
   let afterValue = false
   let clause = ''
-  for (const [i, token] of tokens.entries()) {
-    const word = words[i] ?? ''
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+    const word = words[i]!
     const previous = words[i - 1] ?? ''
     const next = words[i + 1] ?? ''
     const following = words[i + 2] ?? ''
-    if (clause === 'select' && previous === 'top' && token.kind === 'number') {
+    // In FROM-first SQL, SELECT select can also project a column named select.
+    if (afterValue && clause === 'from-first' && word === 'select' && next === 'select'
+      && (following === 'select' || (following === 'not' && words[i + 3] === 'settings'))) continue
+    if (clause === 'select' && previous === 'top' && (token.kind === 'number' || word === ')')) {
       afterValue = false
       continue
     }
-    // Settings before a set operator belong to that branch.
     if (afterValue && LOAD_SET_OPERATOR.test(word)) {
-      // After a wildcard, EXCEPT consumes a column name (even "from") or a list.
-      const wildcard = previous === '*' || (previous === ')' && words[i - 3] === 'columns')
-      if (word === 'except' && clause === 'select' && wildcard) {
-        afterValue = false
-        continue
-      }
       start = sql.length
       if (LOAD_BRANCH_START.test(next) && following !== ',') clause = ''
     }
-    const settings = afterValue && word === 'settings'
+    const settings = word === 'settings' && (afterValue || (previous === '*' && following === '='))
     if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
-    if (word === ',' && clause === 'on') clause = 'from'
-    if (word === ',' && !clause) clause = 'from-first'
-    // An implicit alias can also end the list before a key clause or set operator.
-    // THEN settings END keeps the operand inside its CASE expression.
-    const beforeSettings = next === 'settings' && following !== 'end'
-    const beforeSet = LOAD_SET_OPERATOR.test(next) && LOAD_BRANCH_START.test(following)
-    const beforeProjection = clause === 'from-first' && (next === 'select' || LOAD_CLAUSE.test(next))
-    const beforeClause = beforeSettings || beforeSet || beforeProjection || LOAD_KEY_CLAUSE.test(next)
+    if (word === ',' && (!clause || clause === 'on')) clause = clause ? 'from' : 'from-first'
+    const beforeClause = (next === 'settings' && following !== 'end') || LOAD_KEY_CLAUSE.test(next)
+      || (LOAD_SET_OPERATOR.test(next) && LOAD_BRANCH_START.test(following))
+      || (clause === 'from-first' && next === 'select')
+      || ((clause === 'from' || clause === 'from-first') && word !== 'qualify' && LOAD_CLAUSE.test(next))
     afterValue = endsLoadExpression(token, word, previous, afterValue, beforeClause ? clause : '')
+    // Each wildcard EXCEPT consumes a name or one parenthesized list.
+    if (afterValue && clause === 'select' && (word === '*' || (word === ')' && previous === 'columns'))) {
+      while (words[i + 1] === 'except') i += 2
+    }
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
-      // WITH FILL stays in the key list. Only a FROM after SELECT can end the projection.
       if (word === 'with' && clause === 'by') continue
       if (word === 'from' && previous === 'distinct' && /^(is|not)$/.test(words[i - 2] ?? '')) continue
       // Before SELECT, ON takes operands and the next JOIN resumes the source list.
@@ -228,7 +223,6 @@ function splitLoadSettings(sql: string): [string, string] {
         clause = word === 'on' ? '' : 'from-first'
         continue
       }
-      // A comma cannot start a source, as in * EXCEPT from, expr.
       if (word === 'from' && (clause !== 'select' || next === ',')) continue
       clause = word === 'join' ? 'from' : word
     }
