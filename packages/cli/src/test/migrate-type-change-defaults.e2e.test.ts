@@ -95,11 +95,20 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
     ],
     inserted: '1,,0,0',
   })
+  // An omitted `b` is 0 before its type change and '' after it, never '0'.
+  const twoTypes = (defaultKind: ColumnDefinition['defaultKind']) => ({
+    label: `twotypes${defaultKind?.toLowerCase()}`,
+    before: [{ name: 'a', type: 'UInt32' }, u64('b'), { ...u64('t', 'a'), defaultKind }],
+    after: [u64('a'), text('b'), { ...u64('t', 'a + intDiv(100, 1 - length(b))'), defaultKind }],
+    inserted: ',142',
+  })
   const kinds = ['DEFAULT', 'MATERIALIZED', 'ALIAS'] as const
   test.each<{ label: string; before: ColumnDefinition[]; after: ColumnDefinition[]; inserted: string }>([
     ...kinds.map(nullable),
     ...kinds.map(removed),
     ...kinds.map(indirect),
+    // An ALIAS would also read the rows stored as 0, which are '0' now.
+    ...kinds.slice(0, 2).map(twoTypes),
     {
       label: 'crossed',
       before: [u64('s'), { ...text('b'), default: { expression: 'toString(s)' } }, u64('c', 's + 1'), u64('d', 'length(b)')],

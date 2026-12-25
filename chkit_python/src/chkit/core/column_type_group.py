@@ -13,7 +13,6 @@ from chkit.core.column_reads import (
     _ttl_object_id,
 )
 from chkit.core.column_shape import _normalized_column
-from chkit.core.cutover import _is_nullable_type
 from chkit.core.model import (
     ColumnDefinition,
     MigrationOperation,
@@ -50,13 +49,13 @@ def _group_type_changes(
     against the new type of a column that the ALTER gives an expression, and
     against the old type of any other. They read the latter through a cast to
     the new type: the cast the type change itself needs, and no change once it
-    ran. The column's own MODIFY then runs after every type change it reads and
-    sets the expression as declared.
+    ran. The column's own MODIFY then runs after it and sets the expression as
+    declared.
 
     An expression whose reads are not certain (``_cast_column_reads``) stays out.
     A table keeps its ``order`` when the group would break a prerequisite, close
-    a default cycle, reorder ADDs and DROPs, move past another operation, or put
-    any other reader on the other side of a type change.
+    a default cycle, reorder ADDs and DROPs, move past another operation, or show
+    an expression a state of the columns it reads that ``order`` never does.
 
     ``statements`` are in key order, and a type change that takes other columns
     gets its new SQL there. ``required`` holds the statements that must run
@@ -182,17 +181,6 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
             pending.extend(added)
         return False
 
-    def castable(id_: str) -> bool:
-        """Whether a cast reads what the type change stores.
-
-        A default gets in the way: ClickHouse evaluates the cast on a constant one (an
-        EPHEMERAL column always has one), and omitted values or NULL become the new one.
-        """
-        return all(
-            column.default is None and column.default_kind != "EPHEMERAL"
-            for column in (old_columns[id_], columns[id_])
-        )
-
     names = {column.name for column in definition.columns}
     casted: dict[str, ColumnDefinition] = {}
     readers = [id_ for id_ in modifies if types_read(id_)]
@@ -203,14 +191,13 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         change = min((type_change(type_) for type_ in read), key=lambda index: at[index])
         if needs_later_add(modifies[id_], change):
             continue
-        if any(
-            type_change(type_) != change and type_ in reads.get(id_, ()) and not castable(type_)
-            for type_ in read
-        ):
+        # A cast can't stand in for a later type change: an omitted number is 0, so '0' as a
+        # String, not ''.
+        if any(type_change(type_) != change for type_ in read if type_ in reads.get(id_, ())):
             continue
         casts = {
             types[type_].name: render_column_type(types[type_])
-            if types[type_].default is None or type_change(type_) != change
+            if types[type_].default is None
             else None
             for type_ in read
         }
@@ -234,60 +221,57 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
                 run(other, index)
     for first, second in pairwise(adds_and_drops):
         run(first, second)
-    # Every other expression keeps its side of each type change it reads, and their order.
+    # An expression may not accept every state of the columns it reads, so it meets no
+    # combination of them that ``order`` doesn't have: it keeps its side of each statement that
+    # changes their type or default, and the ones it meets keep their order. An omitted column
+    # is filled from its own default, so what that reads counts too.
     ttl = _ttl_object_id(definition.database, definition.name)
     statements_of: dict[str, list[int]] = {}
     for index in own:
         statements_of.setdefault(ids[index], []).append(index)
-    for id_ in dict.fromkeys([*columns, *old_columns, ttl]):
-        if id_ in group_of:
-            continue
-        read = sorted(types_read(id_), key=lambda type_: at[modifies[type_]])
-        for earlier, later in pairwise(read):
-            run(type_change(earlier), type_change(later))
-        for index in statements_of.get(id_, []):
-            for type_ in read:
-                if at[index] < at[modifies[type_]]:
-                    run(index, type_change(type_))
-                else:
-                    run(type_change(type_), index)
-    # Every expression, old or new, keeps its side of each statement that changes or removes
-    # a default it reads: it may not accept the other one. An omitted column is filled from
-    # its own default, so what that reads counts too, and so does its type: an omitted
-    # number is 0, an omitted String ''.
-    def default_statements(id_: str, *, direct: bool) -> list[int]:
-        nullable = id_ in old_columns and _is_nullable_type(render_column_type(old_columns[id_]))
-        changes = not direct if id_ in types else id_ in modifies and default_changes(id_)
-        return [
+
+    changes: dict[str, list[int]] = {}
+    for id_, indexes in statements_of.items():
+        sets = id_ in types or (id_ in modifies and id_ in old_columns and default_changes(id_))
+        changes[id_] = [
             index
-            for index in statements_of.get(id_, [])
-            if nullable or changes or index != modifies.get(id_)
+            for index in indexes
+            if statements[index].type != "alter_table_add_column"
+            and (sets or index != modifies.get(id_))
         ]
 
     def statement_of(id_: str, index: int) -> int:
         return type_change(id_) if index == modifies.get(id_) else index
 
-    def reached(direct: set[str]) -> dict[str, None]:
-        seen = dict.fromkeys(direct)
+    def reached(direct: set[str]) -> set[str]:
+        seen = set(direct)
         pending = list(direct)
         while pending:
             read = pending.pop()
-            for other in (*old_reads.get(read, ()), *reads.get(read, ())):
-                if other not in seen:
-                    seen[other] = None
-                    pending.append(other)
+            found = (old_reads.get(read, set()) | reads.get(read, set())) - seen
+            seen |= found
+            pending.extend(found)
         return seen
 
     for id_ in dict.fromkeys([*columns, *old_columns, ttl]):
-        for graph, after in ((reads, True), (old_reads, False)):
-            direct = graph.get(id_, set())
-            for column in reached(direct):
-                for other in default_statements(column, direct=column in direct):
-                    for index in statements_of.get(id_, []):
-                        if after and at[other] < at[index]:
-                            run(statement_of(column, other), statement_of(id_, index))
-                        if not after and at[index] < at[other]:
-                            run(statement_of(id_, index), statement_of(column, other))
+        steps = [(at[index], statement_of(id_, index)) for index in statements_of.get(id_, [])]
+        for graph, is_new in ((reads, True), (old_reads, False)):
+            met: list[tuple[int, int]] = []
+            for column in reached(graph.get(id_, set())):
+                for index in changes.get(column, []):
+                    position, change = at[index], statement_of(column, index)
+                    for step_at, step in steps:
+                        if is_new and position < step_at:
+                            run(change, step)
+                        if not is_new and step_at < position:
+                            run(step, change)
+                    if all(
+                        step_at < position if is_new else position < step_at for step_at, _ in steps
+                    ):
+                        met.append((position, change))
+            met.sort()
+            for (_, earlier), (_, later) in pairwise(met):
+                run(earlier, later)
     grouped: dict[int, list[str]] = {}
     for id_, change in group_of.items():
         grouped.setdefault(change, []).append(id_)
@@ -295,8 +279,6 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         for type_ in types_read(id_):
             if type_ in old_reads.get(id_, ()):
                 run(change, type_change(type_))
-            if type_ in reads.get(id_, ()):
-                run(type_change(type_), modifies[id_])
         for other in required[modifies[id_]]:
             run(other, change)
 

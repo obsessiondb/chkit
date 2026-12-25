@@ -720,6 +720,23 @@ def test_writes_and_reads_work_while_a_column_read_through_other_defaults_change
     assert rows[-1] == ("1", "", "0", "0")
 
 
+# An omitted `b` is 0 before its type change and '' after it, never '0'. An ALIAS would also
+# read the rows stored as 0, which are '0' now.
+@pytest.mark.parametrize("kind", ["DEFAULT", "MATERIALIZED"])
+@pytest.mark.parametrize(
+    ("expression", "values"),
+    [("a + length(b)", {"42"}), ("a + intDiv(100, 1 - length(b))", {"42", "142"})],
+)
+def test_an_omitted_column_never_counts_as_its_old_default_in_the_new_type(
+    kind: str, expression: str, values: set[str]
+) -> None:
+    rows = _migrate_while_writing(
+        [_column("a", "UInt32"), _column("b", "UInt64"), _column("t", "UInt64", "a", kind)],
+        [_column("a", "UInt64"), _column("b", "String"), _column("t", "UInt64", expression, kind)],
+    )
+    assert {t for _, t in rows} == values
+
+
 def test_writes_and_reads_work_while_a_default_reads_an_ephemeral_column_whose_type_changes() -> None:
     rows = _migrate_while_writing(
         [

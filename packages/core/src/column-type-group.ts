@@ -2,7 +2,6 @@ import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { parseColumnDefault, renderDefault } from './column-default.js'
 import { castColumnReads, columnObjectId, objectTable, tableExpressionId } from './column-reads.js'
 import { normalizeColumn } from './column-shape.js'
-import { isNullableType } from './cutover.js'
 import type { ColumnDefinition, MigrationOperation, SchemaDefinition, TableDefinition } from './model.js'
 import { type DependencyGraph, orderByDependencies } from './object-dependencies.js'
 import { renderAlterModifyColumn, renderColumnType } from './sql.js'
@@ -34,13 +33,12 @@ const NO_READS: ReadonlySet<string> = new Set()
  * type of a column that the ALTER gives an expression, and against the old
  * type of any other. They read the latter through a cast to the new type: the
  * cast the type change itself needs, and no change once it ran. The column's
- * own MODIFY then runs after every type change it reads and sets the
- * expression as declared.
+ * own MODIFY then runs after it and sets the expression as declared.
  *
  * An expression whose reads are not certain (`castColumnReads`) stays out. A
  * table keeps its `order` when the group would break a prerequisite, close a
- * default cycle, reorder ADDs and DROPs, move past another operation, or put
- * any other reader on the other side of a type change.
+ * default cycle, reorder ADDs and DROPs, move past another operation, or show
+ * an expression a state of the columns it reads that `order` never does.
  */
 export function groupTypeChanges(order: number[], input: TypeGroupInput): number[] {
   const result = [...order]
@@ -127,10 +125,6 @@ function groupTable(
     }
     return false
   }
-  // Whether a cast reads what the type change stores. A default gets in the way: ClickHouse evaluates the
-  // cast on a constant one (an EPHEMERAL column always has one), and omitted values or NULL become the new one.
-  const castable = (id: string): boolean =>
-    [oldColumns.get(id), columns.get(id)].every((column) => column?.default === undefined && column?.defaultKind !== 'EPHEMERAL')
   const names = new Set(def.columns.map((column) => column.name))
   const casted = new Map<string, ColumnDefinition>()
   const readers = [...modifies.keys()].filter((id) => typesRead(id).length > 0)
@@ -141,10 +135,11 @@ function groupTable(
     const column = columns.get(id)
     const change = read.map(typeChange).reduce((first, other) => (at(other) < at(first) ? other : first))
     if (needsLaterAdd(index, change)) continue
-    if (read.some((type) => typeChange(type) !== change && reads.get(id)?.has(type) && !castable(type))) continue
+    // A cast can't stand in for a later type change: an omitted number is 0, so '0' as a String, not ''.
+    if (read.some((type) => reads.get(id)?.has(type) && typeChange(type) !== change)) continue
     const readTypes = new Map(read.flatMap((type): Array<[ColumnDefinition, boolean]> => {
       const other = types.get(type)
-      return other === undefined ? [] : [[other, other.default === undefined || typeChange(type) !== change]]
+      return other === undefined ? [] : [[other, other.default === undefined]]
     }))
     const cast = column && castTypes(column, readTypes, names)
     if (cast === undefined) continue
@@ -159,7 +154,6 @@ function groupTable(
   }
   for (const index of own) for (const other of required[index] ?? []) if (at(other) < at(index)) run(other, index)
   for (const [i, index] of addsAndDrops.entries()) run(addsAndDrops[i - 1] ?? index, index)
-  // Every other expression keeps its side of each type change it reads, and their order.
   const expressions = new Set([
     ...columns.keys(),
     ...oldColumns.keys(),
@@ -168,45 +162,36 @@ function groupTable(
   ])
   const statementsOf = new Map<string, number[]>()
   for (const index of own) statementsOf.set(ids[index] ?? '', [...(statementsOf.get(ids[index] ?? '') ?? []), index])
-  for (const id of expressions) {
-    if (groupOf.has(id)) continue
-    const read = typesRead(id).sort((a, b) => at(modifies.get(a) ?? 0) - at(modifies.get(b) ?? 0))
-    for (const [i, type] of read.entries()) run(typeChange(read[i - 1] ?? type), typeChange(type))
-    for (const index of statementsOf.get(id) ?? []) {
-      for (const type of read) {
-        if (at(index) < at(modifies.get(type) ?? 0)) run(index, typeChange(type))
-        else run(typeChange(type), index)
-      }
-    }
-  }
-  // Every expression, old or new, keeps its side of each statement that changes or removes a default it reads:
-  // it may not accept the other one. An omitted column is filled from its own default, so what that reads counts
-  // too, and so does its type: an omitted number is 0, an omitted String ''.
-  const defaultStatements = (id: string, direct: boolean): number[] => {
-    const old = oldColumns.get(id)
-    const nullable = old !== undefined && isNullableType(renderColumnType(old))
-    const setsDefault = nullable || (types.has(id) ? !direct : defaultChanges(id))
-    return (statementsOf.get(id) ?? []).filter((index) => setsDefault || index !== modifies.get(id))
-  }
+  // An expression may not accept every state of the columns it reads, so it meets no combination of them that
+  // `order` doesn't have: it keeps its side of each statement that changes their type or default, and the ones
+  // it meets keep their order. An omitted column is filled from its own default, so what that reads counts too.
+  const changes = new Map([...statementsOf].map(([id, list]) => {
+    const sets = types.has(id) || defaultChanges(id)
+    return [id, list.filter((index) =>
+      statements[index]?.type !== 'alter_table_add_column' && (sets || index !== modifies.get(id))
+    )]
+  }))
   const statementOf = (id: string, index: number) => (index === modifies.get(id) ? typeChange(id) : index)
-  const reached = (direct: ReadonlySet<string>): ReadonlySet<string> => {
-    const seen = new Set(direct)
-    for (const read of seen) {
-      for (const other of [...(oldReads.get(read) ?? NO_READS), ...(reads.get(read) ?? NO_READS)]) seen.add(other)
-    }
-    return seen
-  }
   for (const id of expressions) {
-    for (const [graph, after] of [[reads, true], [oldReads, false]] as const) {
-      const direct = graph.get(id) ?? NO_READS
-      for (const read of reached(direct)) {
-        for (const other of defaultStatements(read, direct.has(read))) {
-          for (const index of statementsOf.get(id) ?? []) {
-            if (after && at(other) < at(index)) run(statementOf(read, other), statementOf(id, index))
-            if (!after && at(index) < at(other)) run(statementOf(id, index), statementOf(read, other))
+    const steps = (statementsOf.get(id) ?? []).map((index) => ({ at: at(index), statement: statementOf(id, index) }))
+    for (const [graph, isNew] of [[reads, true], [oldReads, false]] as const) {
+      const reached = new Set(graph.get(id))
+      for (const read of reached) {
+        for (const other of [...(oldReads.get(read) ?? NO_READS), ...(reads.get(read) ?? NO_READS)]) reached.add(other)
+      }
+      const met: Array<{ at: number; statement: number }> = []
+      for (const read of reached) {
+        for (const index of changes.get(read) ?? []) {
+          const change = { at: at(index), statement: statementOf(read, index) }
+          for (const step of steps) {
+            if (isNew && change.at < step.at) run(change.statement, step.statement)
+            if (!isNew && step.at < change.at) run(step.statement, change.statement)
           }
+          if (steps.every((step) => (isNew ? step.at < change.at : change.at < step.at))) met.push(change)
         }
       }
+      met.sort((a, b) => a.at - b.at)
+      for (const [i, change] of met.entries()) run(met[i - 1]?.statement ?? change.statement, change.statement)
     }
   }
   const grouped = new Map<number, string[]>()
@@ -214,10 +199,7 @@ function groupTable(
     const index = modifies.get(id) ?? 0
     grouped.set(change, [...(grouped.get(change) ?? []), id])
     run(change, index)
-    for (const read of typesRead(id)) {
-      if (oldReads.get(id)?.has(read)) run(change, typeChange(read))
-      if (reads.get(id)?.has(read)) run(typeChange(read), index)
-    }
+    for (const read of typesRead(id)) if (oldReads.get(id)?.has(read)) run(change, typeChange(read))
     for (const other of required[index] ?? []) run(other, change)
   }
 

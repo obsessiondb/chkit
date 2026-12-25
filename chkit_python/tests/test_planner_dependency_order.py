@@ -2686,13 +2686,6 @@ def test_casts_no_nullable_column_to_a_type_without_null(type_: str) -> None:
         _alter("`z` UInt64 DEFAULT 0"),
         _alter("`t` UInt64 DEFAULT a + z"),
     ]
-    nullable = [_u64("a"), _u64("z", nullable=True), _u64("t", "a + ifNull(z, 0)")]
-    grouped = _alter(
-        "`a` UInt64",
-        "`t` UInt64 DEFAULT CAST(a, 'UInt64') + ifNull(CAST(z, 'Nullable(UInt64)'), 0)",
-    )
-    assert grouped in _sqls(old, [_t(nullable)])
-
 
 def test_keeps_the_new_default_of_a_nullable_column_before_an_expression_that_reads_it() -> None:
     old: list[dict[str, Any]] = [
@@ -2818,17 +2811,38 @@ def test_casts_no_column_that_keeps_an_old_default_the_new_type_may_not_parse() 
     ]
 
 
-def test_sets_a_default_as_declared_only_after_every_type_change_it_reads() -> None:
+# An omitted `b` is 0 before its type change and '' after it, but CAST(b, 'String') would be '0'.
+def test_casts_no_column_whose_type_another_alter_changes() -> None:
+    old = [{"name": "a", "type": "UInt32"}, _u64("b"), _u64("t", "a")]
+    new = [_u64("a"), {"name": "b", "type": "String"}, _u64("t", "a + length(b)")]
+    assert _sqls([_t(old)], [_t(new)]) == [
+        _alter("`a` UInt64"),
+        _alter("`b` String"),
+        _alter("`t` UInt64 DEFAULT a + length(b)"),
+    ]
+
+
+def test_keeps_the_order_of_two_changes_that_a_third_expression_reads() -> None:
     old = [
+        _u64("a"),
+        _u64("b", "0"),
+        _u64("u", "intDiv(100, x + b)"),
+        _u64("x", "1"),
+        _u64("z", "length(toString(a))"),
+    ]
+    new = [
         {"name": "a", "type": "String"},
-        _u64("b", "length(toString(a))"),
-        {"name": "c", "type": "String"},
+        _u64("b", "length(toString(a)) + 1"),
+        _u64("u", "intDiv(100, x + b)"),
+        _u64("x", "0"),
+        _u64("z", "length(a) + x"),
     ]
-    assert _sqls([_t(old)], [_t([_u64("a"), _u64("b", "a + c"), _u64("c")])]) == [
-        _alter("`a` UInt64", "`b` UInt64 DEFAULT CAST(a, 'UInt64') + CAST(c, 'UInt64')"),
-        _alter("`c` UInt64"),
-        _alter("`b` UInt64 DEFAULT a + c"),
-    ]
+    order = _sqls([_t(old)], [_t(new)])
+    first = {
+        column: next(i for i, sql in enumerate(order) if f"COLUMN `{column}` " in sql)
+        for column in ("b", "x")
+    }
+    assert first["b"] < first["x"]
 
 
 def test_sets_a_new_default_only_after_the_expression_whose_old_form_reads_it() -> None:

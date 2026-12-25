@@ -1406,13 +1406,28 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  test('sets a DEFAULT as declared only after every type change it reads', () => {
-    const old = [{ ...u64('a'), type: 'String' }, u64('b', 'length(toString(a))'), { ...u64('c'), type: 'String' }]
-    expect(sqls([t(old)], [t([u64('a'), u64('b', 'a + c'), u64('c')])])).toEqual([
-      alter('`a` UInt64', "`b` UInt64 DEFAULT CAST(a, 'UInt64') + CAST(c, 'UInt64')"),
-      alter('`c` UInt64'),
-      alter('`b` UInt64 DEFAULT a + c'),
+  // An omitted `b` is 0 before its type change and '' after it, but CAST(b, 'String') would be '0'.
+  test('casts no column whose type another ALTER changes', () => {
+    const old = [{ ...u64('a'), type: 'UInt32' }, u64('b'), u64('t', 'a')]
+    expect(sqls([t(old)], [t([u64('a'), { ...u64('b'), type: 'String' }, u64('t', 'a + length(b)')])])).toEqual([
+      alter('`a` UInt64'),
+      alter('`b` String'),
+      alter('`t` UInt64 DEFAULT a + length(b)'),
     ])
+  })
+
+  test('keeps the order of two changes that a third expression reads', () => {
+    const old = [u64('a'), u64('b', '0'), u64('u', 'intDiv(100, x + b)'), u64('x', '1'), u64('z', 'length(toString(a))')]
+    const next = [
+      { ...u64('a'), type: 'String' },
+      u64('b', 'length(toString(a)) + 1'),
+      u64('u', 'intDiv(100, x + b)'),
+      u64('x', '0'),
+      u64('z', 'length(a) + x'),
+    ]
+    const order = sqls([t(old)], [t(next)])
+    const first = (column: string) => order.findIndex((sql) => sql.includes(`COLUMN \`${column}\` `))
+    expect(first('b')).toBeLessThan(first('x'))
   })
 
   test('sets a new DEFAULT only after the expression whose old form reads it', () => {
@@ -1468,9 +1483,6 @@ describe('planDiff orders a column type change against the expressions that read
       alter('`z` UInt64 DEFAULT 0'),
       alter('`t` UInt64 DEFAULT a + z'),
     ])
-    expect(sqls([t(old)], [t([u64('a'), { ...u64('z'), nullable: true }, u64('t', 'a + ifNull(z, 0)')])])).toContain(
-      alter('`a` UInt64', "`t` UInt64 DEFAULT CAST(a, 'UInt64') + ifNull(CAST(z, 'Nullable(UInt64)'), 0)")
-    )
   })
 
   test('keeps the new DEFAULT of a Nullable column before an expression that reads it', () => {
