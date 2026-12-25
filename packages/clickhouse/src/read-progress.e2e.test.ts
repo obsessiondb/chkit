@@ -63,6 +63,9 @@ describe('progress headers on reads (#412)', () => {
           const reader = createUserExecutor(env, user)
           try {
             expect(await readAndLogSettings(reader, admin)).toEqual(expected)
+            // SELECT alone must suffice to analyze a view, even with invalid UTF-8.
+            const query = "SELECT '\\xFF', '\\xFE', '�', '\\\\xFF'"
+            expect(await reader.explainSyntax?.(query)).toContain(query)
           } finally {
             await reader.close()
           }

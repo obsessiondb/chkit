@@ -26,6 +26,10 @@ const TEST_REGISTRY_ROWS: FunctionRegistryRow[] = [
 
 const TEST_REGISTRY = buildFunctionRegistry(TEST_REGISTRY_ROWS)
 
+function formatted(values: Array<string | null>) {
+  return values.map((value) => [value === null ? null : 1, value])
+}
+
 // Minimal executor stand-in: records the SQL it was asked to run, answers the
 // system.functions read from `registryRows` (or throws for it when they are
 // null), and replays a canned arrayMap result for the formatting query.
@@ -41,7 +45,7 @@ function fakeExecutor(
         if (registryRows === null) throw new Error('system.functions unreadable')
         return registryRows as unknown as T[]
       }
-      return [{ formatted: reply } as unknown as T]
+      return [{ formatted: formatted(reply) } as unknown as T]
     },
   } as unknown as ClickHouseExecutor
 }
@@ -56,7 +60,7 @@ describe('canonicalizeSqlFragments', () => {
           if (++reads === 1) throw new Error('denied')
           return TEST_REGISTRY_ROWS
         }
-        return [{ formatted: [sql.includes('SELECT 0, ') ? 'SELECT 0, FLOOR(x)' : 'SELECT FLOOR(x)'] }]
+        return [{ formatted: formatted([sql.includes('SELECT 0, ') ? 'SELECT 0, FLOOR(x)' : 'SELECT FLOOR(x)']) }]
       },
     } as unknown as ClickHouseExecutor
     for (const name of ['FLOOR', 'floor']) {
@@ -106,7 +110,7 @@ describe('canonicalizeSqlFragments', () => {
       async query<T>(sql: string): Promise<T[]> {
         if (sql.includes('system.functions')) return TEST_REGISTRY_ROWS as unknown as T[]
         sqls.push(sql)
-        return [{ formatted: replies[sqls.length - 1] } as unknown as T]
+        return [{ formatted: formatted(replies[sqls.length - 1] ?? []) } as unknown as T]
       },
     } as unknown as ClickHouseExecutor
 
@@ -127,7 +131,7 @@ describe('canonicalizeSqlFragments', () => {
       async query<T>(sql: string): Promise<T[]> {
         if (sql.includes('system.functions')) return [] as unknown as T[]
         sqls.push(sql)
-        return [{ formatted: sqls.length === 1 ? [null, null, null, null] : ['SELECT `from`'] } as unknown as T]
+        return [{ formatted: formatted(sqls.length === 1 ? [null, null, null, null] : ['SELECT `from`']) } as unknown as T]
       },
     } as unknown as ClickHouseExecutor
 
@@ -178,7 +182,7 @@ describe('canonicalizeSqlFragments', () => {
         sqls.push(sql)
         if (sql.includes('system.functions')) return [] as unknown as T[]
         const literalCount = (sql.match(/'/g)?.length ?? 0) / 2
-        return [{ formatted: Array.from({ length: literalCount }, () => 'SELECT 0, ok') } as unknown as T]
+        return [{ formatted: Array.from({ length: literalCount }, () => [1, 'SELECT 0, ok']) } as unknown as T]
       },
     } as unknown as ClickHouseExecutor
 
@@ -268,15 +272,16 @@ describe('canonicalizeSqlFragments', () => {
   })
 })
 
-test('unavailable storage analysis retains both formatted sides of a mismatch', async () => {
+test.each(['unavailable', 'ambiguous'])('%s storage analysis retains both formatted sides of a mismatch', async (kind) => {
   const expected = 'WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL SELECT x FROM c'
   const actual = 'WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL WITH c AS (SELECT 1 AS x) SELECT x FROM c'
   let attempts = 0
   const executor = fakeExecutor([expected, actual], {})
   const query = executor.query.bind(executor)
   executor.query = async <T>(sql: string): Promise<T[]> => {
-    if (sql.startsWith('EXPLAIN')) {
+    if (sql.startsWith('EXPLAIN SYNTAX')) {
       attempts += 1
+      if (kind === 'ambiguous') return [{ explain: "SELECT '�'" }] as unknown as T[]
       throw new Error('analysis unavailable')
     }
     return query<T>(sql)
@@ -289,3 +294,84 @@ test('unavailable storage analysis retains both formatted sides of a mismatch', 
   expect(map.get(actual)).toBe(actual)
   expect(map.get(expected)).not.toBe(map.get(actual))
 })
+
+test.each([
+  ["') AS _subquery42)'", '', false],
+  ['id', ' AS _subquery42', true],
+  ['id', ' AS `_subquery42`', true],
+  ['_subquery42', '', true],
+])('EXPLAIN keeps authored names and literals in SELECT %s with subquery alias "%s"', async (column, alias, keep) => {
+  const select = (suffix: string) =>
+    `WITH c AS (SELECT 1 AS id) SELECT ${column} FROM c WHERE id IN ((SELECT 1)${suffix})`
+  const input = select(alias)
+  const explained = select(' AS _subquery42')
+  expect(await analyze(input, explained)).toBe(keep ? explained : input)
+})
+
+test('scalar restoration keeps the body bound to its alias across server rewrites', async () => {
+  const placeholder = '__scalarSubqueryResult(0)'
+  const select = (a: string, b: string) => `WITH ${a} AS x, ${b} AS y SELECT x, y, '${placeholder} AS x'`
+  const max = '(SELECT max(id) FROM t)'
+  const min = '(SELECT min(id) FROM t)'
+  const branch = select(placeholder, placeholder)
+  const explained = `${branch} EXCEPT ALL ${branch}`
+  for (const input of [select(max, min), select(min, max)]) {
+    expect(await analyze(`${input} EXCEPT SELECT x, y, '${placeholder} AS x'`, explained)).toBe(`${input} EXCEPT ALL ${input}`)
+  }
+})
+
+test.each(['SELECT', 'SELECT id,', 'SELECT DISTINCT'])('%s accepts identical scalar projections and rejects conflicts', async (prefix) => {
+  const branch = `WITH (SELECT max(id) FROM t) AS m ${prefix} m AS x`
+  const placeholder = `WITH __scalarSubqueryResult(0) AS m ${prefix} __scalarSubqueryResult(0) AS x`
+  const explained = `${placeholder} INTERSECT ALL ${placeholder}`
+  const expected = `${branch} INTERSECT ALL ${branch}`
+  expect(await analyze(`${branch} INTERSECT ${prefix} m AS x`, explained)).toBe(expected)
+  expect(await analyze(`${branch} INTERSECT ${branch}`, explained)).toBe(expected)
+  for (const second of [branch.replace('max', 'min'), `${prefix} n AS x`, `${prefix} plus(m, 1) AS x`]) {
+    const input = `${branch} INTERSECT ${second}`
+    expect(await analyze(input, explained)).toBe(input)
+  }
+})
+
+test('ambiguous or missing scalar bodies keep the full formatted input', async () => {
+  const explained = 'WITH __scalarSubqueryResult(0) AS m SELECT m'
+  const scalar = 'WITH (SELECT max(id) FROM t) AS m'
+  for (const input of [
+    'WITH tuple(1) AS m SELECT m',
+    'WITH f(SELECT 1) AS m SELECT m',
+    'WITH (SELECT 1) + 1 AS m SELECT m',
+    `${scalar} SELECT (SELECT min(id) FROM t) AS other, m`,
+    `${scalar} SELECT m, (SELECT min(id) FROM t)`,
+    `${scalar} SELECT m UNION ALL WITH (SELECT min(id) FROM t) AS m SELECT m`,
+    `${scalar} SELECT m FROM (SELECT 1 AS \`m\`)`,
+    `${scalar} SELECT m FROM (WITH m AS (SELECT 1) SELECT * FROM m)`,
+  ]) expect(await analyze(input, explained)).toBe(input)
+})
+
+test('an unnamed scalar placeholder only repeats the original WITH at matching top-level UNION boundaries', async () => {
+  const original = 'WITH c AS (SELECT max(id) FROM t) '
+  const stored = 'WITH c AS (SELECT __scalarSubqueryResult(0)) '
+  const arm = "SELECT m, 'UNION ALL SELECT m'"
+  const chain = (first: string, second = '', third = '') =>
+    `${first}${arm} UNION ALL ${second}${arm} UNION DISTINCT ${third}${arm}`
+  const input = chain(original)
+  const explained = chain(stored, stored, stored)
+  expect(await analyze(input, explained)).toBe(chain(original, original, original))
+  expect(await analyze(input, chain(stored, '', stored))).toBe(chain(original, '', original))
+  expect(await analyze(input, chain(stored, stored.replace('0', '1'), stored))).toBe(chain(original, '', original))
+  expect(await analyze(input, explained.replace('DISTINCT', 'ALL'))).toBe(input)
+  expect(await analyze(input, explained.split(' UNION DISTINCT')[0] ?? '')).toBe(input)
+  const changed = original.replace('max', 'min')
+  expect(await analyze(chain(original, changed), explained)).toBe(chain(original, changed, original))
+})
+
+async function analyze(input: string, explained: string) {
+  const reply = [input]
+  const executor = fakeExecutor(reply, {})
+  executor.explainSyntax = async () => {
+    reply[0] = explained
+    return explained
+  }
+  const result = await canonicalizeSqlFragments(executor, [input], { wrap: false, storedQueryPairs: [[input, input]] })
+  return result.get(input)
+}

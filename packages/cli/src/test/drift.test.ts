@@ -34,6 +34,31 @@ import {
   summarizeDriftReasons,
 } from '../commands/drift/compare.js'
 
+test('one bounded warning names owners of unreadable SQL without revealing queries', async () => {
+  const names = ['good', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth']
+  const objects = names.map((name) => ({ database: 'app', name, kind: 'view' }))
+  const schema = objects.map(({ name }) => view({
+    database: 'app', name, as: name === 'good' ? 'SELECT 1' : "SELECT 'private' AS `a\\xFF`",
+  }))
+  let batches = 0
+  const db = {
+    listSchemaObjects: async () => objects,
+    query: async (sql: string) => {
+      if (sql.includes('FROM system.tables')) {
+        return objects.map((object) => ({ ...object, engine: 'View', query: [1, 'SELECT 1'], ddl: [1, ''] }))
+      }
+      if (!sql.includes('formatQuerySingleLineOrNull')) return []
+      batches++
+      return [{ formatted: [[1, 'SELECT 1'], [0, '6061FF60']] }]
+    },
+  } as unknown as ClickHouseExecutor
+  const result = await buildDriftPayload({}, '/tmp/meta', createSnapshot(schema), undefined, db)
+  expect(batches).toBe(1)
+  expect(result.drifted).toBe(true)
+  expect(result.warning).toBe('Cannot compare app.first, app.second, app.third, app.fourth, app.fifth and 1 more: invalid UTF-8 outside a single-quoted literal.')
+  expect(JSON.stringify(result)).not.toContain('private')
+})
+
 test('strict drift checks database engines without enumerating mirrored tables', async () => {
   const engines = [
     'MySQL', 'PostgreSQL', 'MaterializedMySQL', 'MaterializedPostgreSQL',
@@ -1953,6 +1978,32 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
     ])
   })
 
+  test('SOURCE compares escaped bytes as UTF-8 only when they form valid sequences', () => {
+    const query = (literal: string) => `CLICKHOUSE(QUERY 'SELECT 1 AS id, ''${literal}'' AS v')`
+    const values = [
+      ['\\xFF', 'FF'], ['\\xff', 'FF'], ['\\xFE', 'FE'], ['\\\\xFF', '5C784646'],
+      ['ÿ', 'C3BF'], ['\\xC3\\xBF', 'C3BF'], ['�', 'EFBFBD'], ['\\xEF\\xBF\\xBD', 'EFBFBD'],
+    ] as const
+    for (const [expected, left] of values) {
+      for (const [actual, right] of values) {
+        const changes = compare(withSource(query(expected)), live(query(actual)))
+        expect(changes.map((change) => change.code)).toEqual(left === right ? [] : ['source_mismatch'])
+      }
+    }
+    expect(compare(withSource(query('\\xZZ')), live(query('\\\\xZZ')))).toEqual([])
+  })
+
+  test('SOURCE redacts credentials and secret parameters even with binary bytes in the URL', () => {
+    const url = (path: string) => `HTTP(URL 'https://user:fake-password@h/${path}?\\x74oken=fake-token&k=1')`
+    const changes = compare(withSource(url('\\xFF')), live(url('ÿ')))
+    expect(changes).toEqual([{
+      code: 'source_mismatch',
+      object: 'app.rates',
+      expected: "HTTP(URL 'https://[HIDDEN]@h/\\xFF?token=[HIDDEN]&k=1')",
+      actual: "HTTP(URL 'https://[HIDDEN]@h/ÿ?token=[HIDDEN]&k=1')",
+    }])
+  })
+
   test('a signed number is a value', () => {
     const replica = withSource("clickhouse(table 'a' priority -1)")
     expect(compare(replica, live("CLICKHOUSE(TABLE 'a' PRIORITY -1)"))).toEqual([])
@@ -1989,7 +2040,7 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
       query: async (...args: unknown[]) => {
         calls.push(args)
         const sql = String(args[0])
-        if (sql.includes("engine = 'Dictionary'")) return [{ database: 'app', name: 'rates', create_table_query: createQuery }]
+        if (sql.includes("engine = 'Dictionary'")) return [{ database: 'app', name: 'rates', ddl: [1, createQuery] }]
         return sql.includes('formatQuerySingleLineOrNull') ? [{ formatted: [] }] : []
       },
       command: async (...args: unknown[]) => {
