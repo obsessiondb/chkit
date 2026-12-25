@@ -304,10 +304,12 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     for (const key of Object.keys(partitioned)) {
       const name = `expr_keys_${key}`
       await waitForTable(executor, database, name)
+      if (key === 'second') {
+        expect(await executor.query(`SELECT toUInt32(sum(id)) AS ids, toUInt32(sum(\`then\`)) AS total FROM ${database}.${name}`))
+          .toEqual([{ ids: 8128, total: 896 }])
+      }
       expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.${name}`)).toEqual([{ n: 128 }])
     }
-    expect(await executor.query(`SELECT toUInt32(sum(id)) AS ids, toUInt32(sum(\`then\`)) AS total FROM ${database}.expr_keys_second`))
-      .toEqual([{ ids: 8128, total: 896 }])
     for (const [name, , expected] of expressions) {
       await waitForTable(executor, database, `expr_${name}`)
       expect(await ids(`${database}.expr_${name}`), name).toEqual(expected.map((value) => ({ value })))

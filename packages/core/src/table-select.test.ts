@@ -103,6 +103,13 @@ test('loads reject source TTL changes, materialized target conversions and dicti
   expect(() => planDiff([source, lookup], [source, { ...lookup, attributes: changed.columns }, inferred])).toThrow()
 })
 
+function expectLoadSettings(query: string, settings = '') {
+  const as = settings ? `${query} ${settings}` : query
+  const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
+  expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
+  if (settings) expect(rendered).toEndWith(`= 0\n${settings};`)
+}
+
 test('only outer load settings move past the inferred type guard', () => {
   const as = "SELECT id FROM (SELECT 1 AS id SETTINGS max_threads = 1) SETTINGS /* outer */ max_partitions_per_insert_block = 500"
   const def = { ...table({ ...base, columns, as }), inferredColumns: columns }
@@ -113,12 +120,8 @@ test('only outer load settings move past the inferred type guard', () => {
 test('settings before a set operation stay inside the guarded SELECT', () => {
   for (const operator of ['UNION ALL', 'EXCEPT', 'INTERSECT']) {
     const as = `SELECT 1 AS id SETTINGS max_threads = 1 ${operator} SELECT 2 AS id`
-    const def = { ...table({ ...base, columns, as }), inferredColumns: columns }
-    expect(toCreateSQL(def)).toContain(`FROM (\n${as}\n)\nWHERE throwIf`)
-    const settings = 'SETTINGS use_query_cache, max_partitions_per_insert_block = 500'
-    const rendered = toCreateSQL({ ...def, as: `${as} ${settings}` })
-    expect(rendered).toContain(`FROM (\n${as}\n)\nWHERE throwIf`)
-    expect(rendered).toEndWith(`= 0\n${settings};`)
+    expectLoadSettings(as)
+    expectLoadSettings(as, 'SETTINGS use_query_cache, max_partitions_per_insert_block = 500')
   }
 })
 
@@ -130,18 +133,21 @@ test('insert settings follow implicit table and projection aliases', () => {
     'SELECT 1 AS id, toUInt64(7)', 'WITH 1 AS n SELECT n+1', 'SELECT CASE WHEN 1 THEN 1 ELSE 0 END',
     'SELECT (1+2)', 'SELECT CAST(1 AS UInt64)', 'WITH 1 AS n SELECT n', 'SELECT if(1,2,3)', 'SELECT [1,2][1]',
   ]
-  const sources = [...aliases, 'and', 'or', 'regexp', 'div', 'mod', 'in', 'AS then', 'AS when', 'AS else', '`then`', '`when`', '`else`']
+  const sources = [...aliases, 'and', 'or', 'regexp', 'div', 'mod', 'in', 'qualify', 'AS qualify', 'AS then', 'AS when', 'AS else', '`then`', '`when`', '`else`']
   for (const query of [
     ...projections.flatMap((query) => aliases.map((alias) => `${query} ${alias}`)),
     ...sources.map((alias) => `SELECT id FROM app.transfers ${alias}`),
     ...sources.map((alias) => `SELECT id FROM (SELECT id FROM app.transfers) ${alias}`),
     ...sources.map((alias) => `SELECT x.number AS id FROM numbers(128) x, numbers(1) ${alias}`),
     'SELECT 1 AS distinct FROM numbers(1) and',
+    'SELECT id FROM t ORDER BY NOT in',
     'SELECT a.v FROM a JOIN b ON a.v = b.v, c then',
     'SELECT 1 * except FROM t then',
     'SELECT * EXCEPT (v) FROM app.transfers then',
     'SELECT * EXCEPT (v), 7 then',
     'WITH 1 AS n FROM app.transfers SELECT * EXCEPT from',
+    "WITH 1 AS n FROM t SELECT COLUMNS('x') EXCEPT from WHERE select",
+    'WITH 1 AS n FROM t then WHERE select',
     'SELECT * EXCEPT from FROM app.transfers then',
     'SELECT 7 AS v, 1 AS n UNION ALL FROM t CROSS JOIN (SELECT 1 AS n) then',
     ...['union', 'except', 'intersect'].map((alias) => `SELECT v AS ${alias} FROM app.transfers then`),
@@ -149,19 +155,14 @@ test('insert settings follow implicit table and projection aliases', () => {
     'WITH 1 AS `group` SELECT group by',
   ]) {
     for (const settings of [`SETTINGS ${limit}`, `SETTINGS use_query_cache, ${limit}`, 'SETTINGS use_query_cache']) {
-      const as = `${query} ${settings}`
-      const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
-      expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
-      expect(rendered).toEndWith(`= 0\n${settings};`)
+      expectLoadSettings(query, settings)
     }
   }
 })
 
 test('settings can be a column with an implicit alias', () => {
   for (const projection of ['settings id, title', 's.settings id, title', 'title, settings id, v', 'DISTINCT settings id, v', 'ALL settings id, n = 1 AS x', 'a + settings id, n = 1 AS x', 'a * settings id, n = 1 AS x']) {
-    const as = `SELECT ${projection} FROM app.source AS s`
-    const def = { ...table({ ...base, columns, as }), inferredColumns: columns }
-    expect(toCreateSQL(def)).toContain(`FROM (\n${as}\n)\nWHERE throwIf`)
+    expectLoadSettings(`SELECT ${projection} FROM app.source AS s`)
   }
 })
 
@@ -196,6 +197,8 @@ test('word operators consume settings as an operand before an implicit alias', (
     'SELECT 1 AS id UNION ALL FROM a JOIN b USING (v) SELECT settings id',
     ...['union', 'except', 'intersect'].map((column) => `WITH 1 AS settings FROM u JOIN u AS b USING (v) SELECT ${column} OR settings id`),
     'WITH 1 AS settings SELECT 7 then UNION ALL SELECT settings id',
+    'WITH 7 AS settings FROM t SELECT TOP 1 * UNION SELECT settings use_query_cache',
+    'WITH 7 AS settings FROM t SELECT TOP 1 * INTERSECT SELECT settings id',
     'SELECT 7 then EXCEPT FROM t SELECT settings id',
     'SELECT 7 then INTERSECT FROM t SELECT settings id',
     ...['UNION', 'EXCEPT', 'INTERSECT'].map((op) => `SELECT id FROM a ${op} FROM b SELECT settings id`),
@@ -227,13 +230,8 @@ test('word operators consume settings as an operand before an implicit alias', (
     'WITH 1 AS div SELECT div',
     'SELECT s.mod FROM (SELECT 1 AS mod) AS s',
   ]) {
-    const def = { ...table({ ...base, columns, as: query }), inferredColumns: columns }
-    const wrapped = `FROM (\n${query}\n)\nWHERE throwIf`
-    expect(toCreateSQL(def)).toContain(wrapped)
-    const settings = 'SETTINGS /* keep */ use_query_cache, max_partitions_per_insert_block = 500'
-    const rendered = toCreateSQL({ ...def, as: `${query} ${settings}` })
-    expect(rendered).toContain(wrapped)
-    expect(rendered).toEndWith(`= 0\n${settings};`)
+    expectLoadSettings(query)
+    expectLoadSettings(query, 'SETTINGS /* keep */ use_query_cache, max_partitions_per_insert_block = 500')
   }
 })
 
@@ -246,10 +244,7 @@ test('operator and clause words can name a table or sort key before SETTINGS', (
       `SELECT number AS id, number AS ${name} FROM numbers(128) ORDER BY id, ${name}`,
       `SELECT number AS id, number AS ${name} FROM numbers(128) GROUP BY id, ${name}`,
     ]) {
-      const as = `${query} ${settings}`
-      const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
-      expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
-      expect(rendered).toEndWith(`= 0\n${settings};`)
+      expectLoadSettings(query, settings)
     }
   }
 })
@@ -259,10 +254,7 @@ test('keyword operands end an expression before insert settings', () => {
   for (const word of ['from', 'on', 'by', 'as', 'where', 'select', 'with', 'distinct', 'join', 'prewhere', 'having', 'qualify', 'settings']) {
     for (const prefix of ['WHERE', 'WHERE 1 =', 'WHERE number < 128 AND', 'ORDER BY 2 *']) {
       const query = `SELECT number AS id FROM (SELECT number, 1 AS \`${word}\` FROM numbers(128)) ${prefix} ${word}`
-      const as = `${query} ${settings}`
-      const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
-      expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
-      expect(rendered).toEndWith(`= 0\n${settings};`)
+      expectLoadSettings(query, settings)
     }
   }
 })
@@ -271,10 +263,7 @@ test('key clauses can end the query before insert settings', () => {
   for (const clause of ['GROUP BY ALL', 'ORDER BY ALL', 'ORDER BY ALL DESC', 'GROUP BY *', 'ORDER BY *', 'LIMIT 1 BY *', 'ORDER BY id WITH FILL, from', 'ORDER BY id WITH FILL FROM 1 TO 3, from']) {
     const query = `SELECT id FROM app.source ${clause}`
     for (const settings of ['SETTINGS use_query_cache', 'SETTINGS use_query_cache, enable_reads_from_query_cache', 'SETTINGS max_partitions_per_insert_block = 500']) {
-      const as = `${query} ${settings}`
-      const rendered = toCreateSQL({ ...table({ ...base, columns, as }), inferredColumns: columns })
-      expect(rendered).toContain(`FROM (\n${query}\n)\nWHERE throwIf`)
-      expect(rendered).toEndWith(`= 0\n${settings};`)
+      expectLoadSettings(query, settings)
     }
   }
 })

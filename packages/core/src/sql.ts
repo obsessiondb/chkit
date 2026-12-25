@@ -12,7 +12,7 @@ import type {
   ViewDefinition,
   ViewSecurity,
 } from './model.js'
-import { identifierName, isTrivia, sqlTokens, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
+import { identifierName, isTrivia, sqlTokens, stringLiteralValue, type SQLToken } from './sql-lexer.js'
 import { stringLiteral } from './sql-literal.js'
 import { codecFingerprint, renderCodec } from './codec.js'
 import { nullableColumnType, renderDefault } from './column-default.js'
@@ -154,44 +154,54 @@ const LOAD_BRANCH_START = /^(all|distinct|select|with|from)$/
 
 // At an operand position * is a wildcard and a binary operator word can
 // be a column name. After a value both need another operand.
-function endsLoadExpression(token: SQLToken, previous: string, afterValue: boolean, aliasList: string): boolean {
-  const word = token.text.toLowerCase()
+function endsLoadExpression(token: SQLToken, word: string, previous: string, afterValue: boolean, aliasList: string): boolean {
   if (token.kind === 'punctuation') return word === ')' || word === ']' || (word === '*' && !afterValue)
   if (token.kind !== 'identifier') return true
   if (!afterValue && previous) {
     if (previous === '.' || previous === 'as') return true
     if (previous === 'select' && (word === 'all' || word === 'distinct')) return false
-    if (previous === 'not' && /^(in|like|ilike|between)$/.test(word)) return false
     return word !== 'not'
   }
-  if (LOAD_CLAUSE.test(word) || word === 'as' || word === 'else') return false
+  if (LOAD_CLAUSE.test(word) || word === 'as' || word === 'else') {
+    // Before QUALIFY was a clause, it could alias a source.
+    return word === 'qualify' && aliasList === 'from'
+  }
   // Operator words can alias a table source. In a projection they take an operand.
   if (aliasList === 'from') return true
   if (aliasList === 'from-first') return word !== 'select'
   if (/^(select|by|when|then)$/.test(word)) return aliasList === 'select'
-  return !/^(not|and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)
+  return !/^(and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)
 }
 
 // Insert settings must be on the outer SELECT. Leave nested queries alone.
 function splitLoadSettings(sql: string): [string, string] {
-  const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
+  // Keep the delimiters so lookahead sees each nested expression as one pair.
+  const tokens: SQLToken[] = []
   let depth = 0
+  for (const token of sqlTokens(sql)) {
+    if (isTrivia(token)) continue
+    if (token.text === ')' || token.text === ']') depth--
+    if (!depth) tokens.push(token)
+    if (token.text === '(' || token.text === '[') depth++
+  }
+  const words = tokens.map((token) => token.text.toLowerCase())
   let start = sql.length
   let afterValue = false
   let clause = ''
   for (const [i, token] of tokens.entries()) {
-    if (token.text === '(' || token.text === '[') depth++
-    if (token.text === ')' || token.text === ']') depth--
-    if (depth !== 0) continue
-
-    const word = token.text.toLowerCase()
-    const previous = tokens[i - 1]?.text.toLowerCase() ?? ''
-    const next = tokens[i + 1]?.text.toLowerCase() ?? ''
-    const following = tokens[i + 2]?.text.toLowerCase() ?? ''
+    const word = words[i] ?? ''
+    const previous = words[i - 1] ?? ''
+    const next = words[i + 1] ?? ''
+    const following = words[i + 2] ?? ''
+    if (clause === 'select' && previous === 'top' && token.kind === 'number') {
+      afterValue = false
+      continue
+    }
     // Settings before a set operator belong to that branch.
     if (afterValue && LOAD_SET_OPERATOR.test(word)) {
       // After a wildcard, EXCEPT consumes a column name (even "from") or a list.
-      if (word === 'except' && clause === 'select' && previous === '*') {
+      const wildcard = previous === '*' || (previous === ')' && words[i - 3] === 'columns')
+      if (word === 'except' && clause === 'select' && wildcard) {
         afterValue = false
         continue
       }
@@ -206,13 +216,13 @@ function splitLoadSettings(sql: string): [string, string] {
     // THEN settings END keeps the operand inside its CASE expression.
     const beforeSettings = next === 'settings' && following !== 'end'
     const beforeSet = LOAD_SET_OPERATOR.test(next) && LOAD_BRANCH_START.test(following)
-    const beforeProjection = clause === 'from-first' && next === 'select'
+    const beforeProjection = clause === 'from-first' && (next === 'select' || LOAD_CLAUSE.test(next))
     const beforeClause = beforeSettings || beforeSet || beforeProjection || LOAD_KEY_CLAUSE.test(next)
-    afterValue = endsLoadExpression(token, previous, afterValue, beforeClause ? clause : '')
+    afterValue = endsLoadExpression(token, word, previous, afterValue, beforeClause ? clause : '')
     if (!afterValue && (LOAD_CLAUSE.test(word) || word === 'select' || word === 'by')) {
       // WITH FILL stays in the key list. Only a FROM after SELECT can end the projection.
       if (word === 'with' && clause === 'by') continue
-      if (word === 'from' && previous === 'distinct' && /^(is|not)$/i.test(tokens[i - 2]?.text ?? '')) continue
+      if (word === 'from' && previous === 'distinct' && /^(is|not)$/.test(words[i - 2] ?? '')) continue
       // Before SELECT, ON takes operands and the next JOIN resumes the source list.
       if ((!clause || clause === 'with' || clause === 'from-first') && /^(from|join|on)$/.test(word)) {
         clause = word === 'on' ? '' : 'from-first'
