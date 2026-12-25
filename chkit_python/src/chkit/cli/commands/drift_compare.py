@@ -80,6 +80,7 @@ from chkit.core.sql_normalizer import (
     normalize_engine,
     normalize_sql_fragment,
     sql_expression_fingerprint,
+    view_query_fingerprint,
 )
 from chkit.core.sql_scan import find_matching_paren
 from chkit.core.table_settings import DEFAULT_INDEX_GRANULARITY, with_default_index_granularity
@@ -849,7 +850,8 @@ def compare_table_shape(  # noqa: PLR0912, PLR0915
     actual_ttl = _canonicalize_expression(
         normalize_sql_fragment(actual.ttl or "", preserve_quoted=True), canonicalizer
     )
-    ttl_mismatch = expected_ttl != actual_ttl
+    # By value: the schema can spell whitespace as escapes that ClickHouse prints raw.
+    ttl_mismatch = view_query_fingerprint(expected_ttl) != view_query_fingerprint(actual_ttl)
 
     engine_mismatch = not _engines_match(expected.engine, actual.engine)
 

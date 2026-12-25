@@ -29,6 +29,10 @@ _SYNTHETIC_EPHEMERAL_DEFAULT: Final[re.Pattern[str]] = re.compile(
     js_regex(r"defaultValueOfTypeName\s*\(\s*'(?:[^'\\]|\\.|'')*'\s*\)"), re.DOTALL
 )
 
+_ESCAPED_WHITESPACE: Final[re.Pattern[str]] = re.compile(
+    js_regex(r" {2,}|(?! )\s|[\x00-\x1f\x7f-\x9f]")
+)
+
 
 def sql_expression_fingerprint(value: str) -> str:
     """Compare expression tokens while preserving quoted values and identifier case.
@@ -94,7 +98,21 @@ def is_synthetic_ephemeral_default(expression: str) -> bool:
     return _SYNTHETIC_EPHEMERAL_DEFAULT.fullmatch(js_trim(expression)) is not None
 
 
-def normalize_sql_fragment(value: str, *, preserve_quoted: bool = False) -> str:
+def escape_quoted_whitespace(value: str) -> str:
+    """Spell whitespace in quotes as ClickHouse escapes, as TS ``escapeWhitespace`` does."""
+    return "".join(
+        _ESCAPED_WHITESPACE.sub(
+            lambda run: "".join(f"\\x{byte:02x}" for byte in run[0].encode()), token.text
+        )
+        if is_quote_char(token.text[0])
+        else token.text
+        for token in tokenize_sql(value)
+    )
+
+
+def normalize_sql_fragment(
+    value: str, *, preserve_quoted: bool = False, encode_cr: bool = True
+) -> str:
     """Canonical form of a SQL fragment.
 
     A view or materialized view ``as``, ``partition_by``, ``ttl``, a skip index
@@ -103,7 +121,8 @@ def normalize_sql_fragment(value: str, *, preserve_quoted: bool = False) -> str:
 
     Comments are dropped and runs of whitespace become one space. Views, keys,
     partitions and TTLs set ``preserve_quoted`` to keep literals and quoted
-    identifiers intact.
+    identifiers intact. A quoted CR is still escaped for the SQL file unless
+    ``encode_cr`` is off.
     Comments must go before the newlines do: a ``--``,
     ``//``, ``# `` or ``#!`` comment ends at its newline, so on a single line
     it would swallow the rest of the fragment and the ``;`` the renderer
@@ -129,11 +148,21 @@ def normalize_sql_fragment(value: str, *, preserve_quoted: bool = False) -> str:
             continue
         if out != "":
             out += separator
-        out += _view_token_sql(token) if preserve_quoted else JS_WHITESPACE_RUN.sub(" ", token.text)
+        if not preserve_quoted:
+            out += JS_WHITESPACE_RUN.sub(" ", token.text)
+        else:
+            out += _view_token_sql(token) if encode_cr else token.text
         separator = ""
         after_bare_hash = token.kind == "punctuation" and token.text == "#"
     # An unterminated string or block comment at the end can still end in a space.
     return js_trim(out)
+
+
+def escape_quoted_cr(sql: str) -> str:
+    """Keep a CR in quotes when migrate reads the SQL file; other text is unchanged."""
+    if "\r" not in sql:
+        return sql
+    return "".join(_view_token_sql(token) for token in tokenize_sql(sql))
 
 
 def _view_token_sql(token: SQLToken) -> str:

@@ -104,6 +104,7 @@ from chkit.core.validate import (
     assert_valid_definitions,
     collect_definition_warnings,
     validate_definitions,
+    validate_quoted_whitespace_changes,
 )
 
 __all__ = [
@@ -198,6 +199,7 @@ __all__ = [
     "table",
     "to_create_sql",
     "validate_definitions",
+    "validate_quoted_whitespace_changes",
     "view",
     "wrap_plugin_run",
 ]

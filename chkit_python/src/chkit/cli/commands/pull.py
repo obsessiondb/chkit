@@ -91,6 +91,7 @@ from chkit.core.model import (
     view,
 )
 from chkit.core.sql_lexer import js_trim
+from chkit.core.sql_normalizer import escape_quoted_whitespace
 from chkit.core.sql_scan import strip_wrapping_parens
 from chkit.plugins import (
     ChxOnConfigLoadedContext,
@@ -146,7 +147,8 @@ def _introspected_table_to_definition(
         order_by=_split_clause(item.order_by),
         unique_key=_split_clause(item.unique_key) or None,
         partition_by=item.partition_by or None,
-        ttl=item.ttl or None,
+        # Escaped whitespace reads as intended when an older snapshot has it collapsed.
+        ttl=escape_quoted_whitespace(item.ttl) if item.ttl else None,
         settings=settings or None,
         indexes=indexes or None,
         projections=list(item.projections) or None,

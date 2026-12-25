@@ -40,7 +40,11 @@ from chkit.core.model import (
 )
 from chkit.core.projection import render_projection_body
 from chkit.core.sql_lexer import js_trim
-from chkit.core.sql_normalizer import normalize_sql_fragment, sql_expression_fingerprint
+from chkit.core.sql_normalizer import (
+    escape_quoted_cr,
+    normalize_sql_fragment,
+    sql_expression_fingerprint,
+)
 from chkit.core.table_settings import render_setting_value
 from chkit.core.text_index import TEXT_INDEX_GRANULARITY, render_text_index_type
 from chkit.core.validate import assert_valid_definitions
@@ -189,6 +193,10 @@ def _render_table_sql(definition: TableDefinition) -> str:
 
     column_names = {column.name for column in definition.columns}
     clauses: list[str] = []
+
+    def key(columns: list[str] | None) -> str:
+        return escape_quoted_cr(render_key_clause_columns(columns or [], column_names))
+
     # Only engines that support sort order take key clauses; ClickHouse rejects
     # them on Distributed, Memory, Null, Kafka and the like. MergeTree always
     # gets PRIMARY KEY/ORDER BY (an empty key is `()`), other engines only the
@@ -198,19 +206,13 @@ def _render_table_sql(definition: TableDefinition) -> str:
         if definition.partition_by is not None:
             clauses.append(f"PARTITION BY {definition.partition_by}")
         if merge_tree or definition.primary_key:
-            clauses.append(
-                f"PRIMARY KEY ({render_key_clause_columns(definition.primary_key, column_names)})"
-            )
+            clauses.append(f"PRIMARY KEY ({key(definition.primary_key)})")
         if merge_tree or definition.order_by:
-            clauses.append(
-                f"ORDER BY ({render_key_clause_columns(definition.order_by, column_names)})"
-            )
+            clauses.append(f"ORDER BY ({key(definition.order_by)})")
     if definition.unique_key is not None and len(definition.unique_key) > 0:
-        clauses.append(
-            f"UNIQUE KEY ({render_key_clause_columns(definition.unique_key, column_names)})"
-        )
+        clauses.append(f"UNIQUE KEY ({key(definition.unique_key)})")
     if definition.ttl is not None:
-        clauses.append(f"TTL {definition.ttl}")
+        clauses.append(f"TTL {escape_quoted_cr(definition.ttl)}")
     if definition.settings is not None and len(definition.settings) > 0:
         rendered_settings = (
             ", ".join(
@@ -541,4 +543,4 @@ def render_alter_modify_ttl(definition: TableDefinition, ttl: str | None) -> str
     name = render_qualified_name(definition.database, definition.name)
     if ttl is None:
         return f"ALTER TABLE {name} REMOVE TTL;"
-    return f"ALTER TABLE {name} MODIFY TTL {ttl};"
+    return f"ALTER TABLE {name} MODIFY TTL {escape_quoted_cr(ttl)};"

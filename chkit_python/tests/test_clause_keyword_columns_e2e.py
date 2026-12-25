@@ -30,11 +30,7 @@ def _with_literal(text: str) -> dict[str, str]:
     }
 
 
-def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    database = create_prefix("clause_names_py")
-    journal = create_journal_table_name("clause_names_py")
+def _project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal: str) -> ClickHouseClient:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CHKIT_JOURNAL_TABLE", journal)
     clickhouse = {
@@ -48,15 +44,35 @@ def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
         f"config = define_config({{'schema': './schema.py', 'clickhouse': {clickhouse!r}}})\n"
     )
 
-    def chkit(*args: str) -> Any:
-        result = CliRunner().invoke(app, [*args, "--json"])
-        assert result.exit_code == 0, format_test_diagnostic(" ".join(args), result)
-        return json.loads(result.stdout)
+    return ClickHouseClient.connect(
+        ChxResolvedClickHouseConfig.model_validate({**clickhouse, "secure": False})
+    )
+
+
+def chkit(*args: str, code: int = 0) -> Any:
+    result = CliRunner().invoke(app, [*args, "--json"])
+    assert result.exit_code == code, format_test_diagnostic(" ".join(args), result)
+    return json.loads(result.stdout)
+
+
+def _files(tmp_path: Path) -> dict[Path, bytes]:
+    return {
+        path: path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+
+
+def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = create_prefix("clause_names_py")
+    journal = create_journal_table_name("clause_names_py")
 
     def pull() -> None:
         chkit("pull", "--database", database, "--out-file", "schema.py", "--force")
 
-    with ClickHouseClient.connect(ChxResolvedClickHouseConfig.model_validate({**clickhouse, "secure": False})) as db:
+    with _project(tmp_path, monkeypatch, journal) as db:
 
         def create(name: str, options: str) -> None:
             db.execute(
@@ -69,7 +85,7 @@ def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
                 "SELECT name, partition_key, sorting_key, "
                 "extract(create_table_query, ' TTL d.*') AS ttl "
                 f"FROM system.tables WHERE database = '{database}' ORDER BY name"
-            )
+            ).rows
 
         try:
             db.execute(f"CREATE DATABASE {database}")
@@ -89,7 +105,12 @@ def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
 
             db.execute(f"DROP DATABASE {database} SYNC")
             chkit("migrate", "--apply")
-            assert stored() == original
+            replayed = stored()
+            for row, source in zip(replayed, original, strict=True):
+                # ClickHouse 26.12 keeps the parentheses chkit writes around a key.
+                if row["sorting_key"] == f"({source['sorting_key']})":
+                    row["sorting_key"] = source["sorting_key"]
+            assert replayed == original
             assert chkit("check", "--strict")["drifted"] is False
             pull()
             assert chkit("generate", "--dryrun")["operationCount"] == 0
@@ -133,6 +154,84 @@ def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
                 ("drop_table", "keyed"),
                 ("drop_table", "routed"),
             ]
+        finally:
+            db.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+            db.execute(f"DROP TABLE IF EXISTS default.{journal}")
+
+
+def test_collapsed_ttl_in_an_older_snapshot_stops_before_changing_which_rows_expire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = create_prefix("legacy_ttl_py")
+    journal = create_journal_table_name("legacy_ttl_py")
+    schema = tmp_path / "schema.py"
+
+    def write(gap: str) -> None:
+        # As ClickHouse prints it, so that a later pull changes only the whitespace.
+        ttl = (
+            "d + toIntervalDay(1) WHERE (settings = 3) AND "
+            f"(label = 'x{gap}SETTINGS z = 1; TTL')"
+        )
+        schema.write_text(
+            "from chkit import schema, table\n"
+            f"events = table(database={database!r}, name='events', engine='MergeTree', "
+            "order_by=['id'], columns=[{'name': 'id', 'type': 'UInt8'}, "
+            "{'name': 'settings', 'type': 'UInt8'}, {'name': 'label', 'type': 'String'}, "
+            f"{{'name': 'd', 'type': 'Date'}}], ttl={ttl!r})\n"
+            f"raw_cr = table(database={database!r}, name='raw_cr', engine='MergeTree', "
+            "order_by=[\"concat(label, 'a\\rb')\"], columns=[{'name': 'label', 'type': 'String'}])\n"
+            "definitions = schema(events, raw_cr)\n"
+        )
+
+    def kept() -> list[int]:
+        rows = db.query(f"SELECT id FROM {database}.events ORDER BY id").rows
+        return [row["id"] for row in rows]
+
+    with _project(tmp_path, monkeypatch, journal) as db:
+        try:
+            # What an older version saved and applied for the two-space schema.
+            write(" ")
+            chkit("generate")
+            chkit("migrate", "--apply")
+            db.execute(
+                f"INSERT INTO {database}.events VALUES "
+                "(1, 3, 'x  SETTINGS z = 1; TTL', today() - 10), "
+                "(2, 3, 'x  SETTINGS z = 1; TTL', today())"
+            )
+
+            keys = db.query(
+                f"SELECT sorting_key FROM system.tables WHERE database = '{database}' AND name = 'raw_cr'"
+            ).rows
+            assert r"'a\rb'" in keys[0]["sorting_key"]
+
+            write("  ")
+            before = _files(tmp_path)
+            for command in (
+                ("generate", "--dryrun"),
+                ("generate",),
+                ("generate", "--table", "events"),
+                ("snapshot", "rebuild"),
+            ):
+                issues = chkit(*command, code=1)["issues"]
+                assert [issue["code"] for issue in issues] == ["ambiguous_ttl_whitespace"]
+            assert _files(tmp_path) == before
+            assert chkit("migrate", "--apply")["applied"] == []
+            assert kept() == [1, 2]
+
+            write(r"\x20\x20")
+            operations = chkit("generate", "--dryrun")["operations"]
+            assert [op["type"] for op in operations] == ["alter_table_modify_ttl"]
+            chkit("generate")
+            chkit("migrate", "--apply")
+            db.execute(
+                f"ALTER TABLE {database}.events MATERIALIZE TTL SETTINGS mutations_sync = 2"
+            )
+            assert kept() == [2]
+            assert chkit("check", "--strict")["drifted"] is False
+
+            chkit("pull", "--database", database, "--out-file", "schema.py", "--force")
+            assert chkit("generate", "--dryrun", "--table", "events")["operationCount"] == 0
+            assert chkit("drift")["drifted"] is False
         finally:
             db.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
             db.execute(f"DROP TABLE IF EXISTS default.{journal}")
