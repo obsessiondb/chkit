@@ -83,14 +83,14 @@ Exit codes: 0 (success), 1 (runtime error), 2 (config error).
 
 ## Repair whitespace after an older pull
 
-In TypeScript, `pull` preserves whitespace in quoted identifiers and literals in view queries, table expressions, dictionary sources and dictionary layouts. An older pull may have recorded `'a b'` where ClickHouse stores `'a  b'`. After upgrading `chkit`, `@chkit/core` and `@chkit/plugin-pull` together, `drift` can expose that difference.
+If `chkit drift` reports a whitespace difference after an upgrade, check whether the schema and snapshot match the deployed definition.
 
 :::caution
 Use this repair only when **every target sharing the snapshot already has the intended spacing**. Pulling again updates the schema but leaves the old snapshot in place, so `drift` still reports the mismatch. Running `chkit generate` at that point can plan a `DROP TABLE` for a changed `partitionBy` or recreate a view that is already correct.
 :::
 
 1. **Check before pulling.** Start with a clean working tree and the full schema. Require zero operations from `chkit generate --dryrun` and confirm that `chkit snapshot rebuild --dryrun` reads the existing snapshot and reports no differences. On each target, confirm the configured server and databases, run `chkit status` and require no pending migrations or checksum mismatches. Compare `chkit drift` with `SHOW CREATE TABLE` for the affected tables and views. Stop if targets disagree, a difference is unrelated to whitespace, or a live object needs changing.
-2. **Review a separate pull.** Use the original database selection and a new file outside the schema glob, for example `chkit pull --database analytics --out-file ./review/pulled.ts`. Compare it with the existing schema. Copy only the verified whitespace corrections into the tracked definitions. Preserve any hand-written code. If chkit flags ambiguous spacing in a [constraint, dictionary source or layout](/cli/generate/#constraints-and-dictionary-sources-after-upgrading), [TTL](/cli/generate/#review-ttl-whitespace-after-upgrading) or [partition key](/cli/generate/#partition-literals-after-a-pull), explicitly encode the verified live value first.
+2. **Review a separate pull.** Use the original database selection and a new file outside the schema glob, for example `chkit pull --database analytics --out-file ./review/pulled.ts`. Compare it with the existing schema. Copy only the verified whitespace corrections into the tracked definitions. Preserve any hand-written code. Resolve [ambiguous whitespace in constraints and dictionaries](/cli/generate/#constraints-and-dictionary-sources-after-upgrading) before rebuilding.
 3. **Preview the whole snapshot.** Run `chkit snapshot rebuild --dryrun` again. Proceed only if it lists exactly the reviewed objects as changed, with no additions or removals. Run [`chkit snapshot rebuild`](/cli/snapshot/) and inspect the schema and snapshot diffs for unrelated changes. Do not generate or apply a migration for this metadata repair.
 4. **Verify the live objects.** Require clean `chkit drift` on each target and zero operations from `chkit generate --dryrun`. A zero-operation plan alone only confirms that the schema matches the rebuilt snapshot. Commit both files together after verification.
 
@@ -101,8 +101,6 @@ Rebuilding leaves existing migration files unchanged. Replaying them on an empty
 The output is a schema module that imports the chkit builders and exports the pulled definitions.
 
 ClickHouse can return equivalent SQL in a different spelling. Adopting it can change the offline migration plan even when `chkit drift` is clean. For example, replacing `ts::Date` with `CAST(ts, 'Date')` inside an `orderBy` expression can make `chkit generate --dryrun` propose a `DROP TABLE`. Review a separate pull and keep the original spelling for unchanged expressions.
-
-Inside an `orderBy`, `primaryKey` or `sampleBy` expression, quote columns named `true`, `false`, `inf`, `infinity` or `nan`. For example, `cityHash64(id, "true")` reads a column, while `cityHash64(id, true)` hashes a constant with the ID. Older ClickHouse versions can omit those quotes on readback. Check the original DDL before adopting a change that would replace the table or alter sampling.
 
 For TypeScript `partitionBy` spellings that keep the table, see [Partition literals after a pull](/cli/generate/#partition-literals-after-a-pull).
 
@@ -249,7 +247,7 @@ Replace `[HIDDEN]` with a real credential — typically an environment-variable 
 
 For round-trip fidelity without a manual edit, use [named collections](https://clickhouse.com/docs/operations/named-collections) on the ClickHouse side instead of an inline password — chkit does not require this, but it's the ClickHouse-native way to avoid the redaction entirely.
 
-When `source` contains `[HIDDEN]`, changing it alone does not trigger a migration. Restore the credential before creating or replacing the dictionary. See [dictionary password warnings](/cli/generate/#dictionary-password-warnings).
+Run `chkit generate --dryrun` to check for [dictionary password warnings](/cli/generate/#dictionary-password-warnings).
 
 ### Recovering the real password instead
 

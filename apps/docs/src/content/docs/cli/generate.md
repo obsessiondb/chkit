@@ -41,7 +41,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 3. Computes a diff between old and new definitions using `planDiff()` from `@chkit/core`
 4. Produces an ordered list of SQL operations (see [Operation order](/cli/generate/#operation-order))
 
-In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries, TTLs and partition keys. When a pull spells the same tab as `'a\tb'` instead of `'a\x09b'`, TypeScript keeps ordinary and materialized views with otherwise identical queries. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
+In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries, TTLs and partition keys. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
 
 If there are no differences, no migration file is created. Editing only a TypeScript table's [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) updates the snapshot without generating SQL.
 
@@ -66,30 +66,13 @@ Check the preview for views too. If the snapshot lost whitespace in a view query
 
 ### Constraints and dictionary sources after upgrading
 
-In TypeScript, whitespace can change which rows a `CHECK` accepts, which condition ClickHouse trusts for an `ASSUME`, or which file a dictionary reads. Older versions could also turn line breaks in a dictionary `QUERY` into spaces. If collapsing whitespace in a new quoted value would match a snapshot value, `generate` and `snapshot rebuild` stop before writing. This applies even during a rename or lifetime edit.
+If `generate` or `snapshot rebuild` reports ambiguous whitespace in a constraint, dictionary source or layout, it stops before writing files. Compare the schema with the deployed definition on each target.
 
-Look for `ambiguous_constraint_whitespace` on a named constraint, `ambiguous_dictionary_source_whitespace` on a dictionary source or `ambiguous_dictionary_layout_whitespace` on a layout such as an `SSD_CACHE` path. Dictionary diagnostics omit the values because they can contain credentials.
-
-Compare the applied migration with the live definition. Keep the stored spelling in the schema to retain its behavior. To choose two spaces explicitly, use ClickHouse escapes or interpolate the value.
-
-```ts
-import { sql } from '@chkit/core'
-
-const check = sql`s != ${'A  B'}`.sql
-const source = sql`FILE(PATH ${'/var/lib/clickhouse/user_files/A  B.csv'} FORMAT 'CSV')`.sql
-
-const query = `SELECT id, label
-FROM app.labels`
-const querySource = sql`CLICKHOUSE(QUERY ${query})`.sql
-```
-
-If `pull` returned a [redacted source](#dictionary-password-warnings), chkit ignores the source when comparing definitions and still checks the layout. **Restore the credential before creating or replacing the dictionary.** Even a lifetime change writes the full `SOURCE` into the migration.
-
-Review `chkit generate --dryrun` before generating a migration. Keep a dictionary rename and a source change in separate migrations. The preview also shows any skip indexes or projections that need to be dropped and added again. Spacing around punctuation in a pulled view, constraint, skip index or projection normally preserves it, including existing index and projection data. Pulling a standalone comparison such as `flag = TRUE` as `flag = true` also keeps these objects. A view can still be replaced if ClickHouse adds parentheses around conditions joined by `AND` or respells literals in expressions such as `flag IN (TRUE)`. Changing the value to `false` or quoting `"true"` as a column still changes the plan. Shorthand casts (`::`) compare as written. When only the spelling of a supported string escape changes and the surrounding tokens match, these definitions need no replacement.
+Copy the deployed value into the schema to keep it. To choose the spacing explicitly, use [SQL interpolation](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) with `.sql` or ClickHouse escapes. Review `chkit generate --dryrun` before generating the migration.
 
 ### Partition literals after a pull
 
-TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. ClickHouse can also remove parentheses around the whole key, so `((id % 4))` matches `id % 4`. ClickHouse can write bare literals in lowercase or shorten `infinity` to `inf`. For example, `flag = TRUE` matches `flag = true`. Identifier case, operator spelling, tuple boundaries and parentheses inside the key still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Shorthand casts (`::`), unsupported expressions and unknown escapes compare as written.
+TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. ClickHouse can also remove parentheses around the whole key, so `((id % 4))` matches `id % 4`. Identifier case, operator spelling, tuple boundaries and parentheses inside the key still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Shorthand casts (`::`), unsupported expressions and unknown escapes compare as written.
 
 Older servers can store `tuple(toYYYYMM(ts), id)` as `(toYYYYMM(ts), id)`. These spellings match when the lowercase `tuple` call is the whole key and lists at least two items. Each item can be a column, a call like `length(s)` with one column argument, or a column modulo a positive integer such as `id % 4`. Keep the original spelling for nested tuples, grouped items, casts and more complex expressions.
 
@@ -230,7 +213,7 @@ A dictionary's `SOURCE(...)` clause is a raw string (see [Credentials in `source
 
 `generate` warns when a dictionary being created or replaced this run has a literal `password '...'` in its `SOURCE(...)` — it will land in the committed migration file as plain text. This prints to the console and is included as a `warnings` array in `--json` output.
 
-When [`chkit pull`](/plugins/pull/#credential-handling-hidden-passwords) returns a source containing `[HIDDEN]`, changing the source alone does not trigger a migration. If a create or replacement would write a redacted password, URL, URI or header value, `generate` warns you to restore the credential. The warning is advisory. Check `generate --dryrun` before writing the migration.
+If [`pull`](/plugins/pull/#credential-handling-hidden-passwords) returns `[HIDDEN]`, chkit ignores the redacted source when comparing definitions. Restore the credential before creating or replacing the dictionary. Even a lifetime change writes the full `SOURCE` into the migration. The warning does not block generation.
 
 ### Experimental codec warnings
 
