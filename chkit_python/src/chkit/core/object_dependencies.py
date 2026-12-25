@@ -48,10 +48,6 @@ _MEMBERSHIP_FUNCTION: Final[re.Pattern[str]] = re.compile(
 _BEFORE_WITH_LIST: Final[frozenset[str]] = frozenset(
     {"(", "union", "except", "intersect", "all", "distinct"}
 )
-# Words that start a subquery or a constant as an `IN` operand.
-_NOT_A_SET_TABLE: Final[frozenset[str]] = frozenset(
-    {"select", "with", "from", "null", "true", "false"}
-)
 # After these words comes an operand or a name, never a clause.
 _BEFORE_NAME: Final[frozenset[str]] = frozenset(
     {
@@ -264,7 +260,9 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
         text = token.text
         scope = scopes[-1]
         if text == "(":
-            query = _text_at(tokens, i + 1).lower() in ("select", "with", "from")
+            query = _text_at(tokens, i + 1).lower() in ("select", "with") or _opens_tables(
+                tokens, i + 1
+            )
             # A CTE's column list is a parenthesis of its own; only the body declares.
             declares_on_close: str | None = None
             if scope.pending_cte is not None and scope.pending_cte.body_at == i:
@@ -272,7 +270,13 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
                 scope.pending_cte = None
             previous = _text_at(tokens, i - 1).lower()
             # FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
-            table_list = not query and scope.in_from and previous in ("from", "join", ",", "(")
+            table_list = (
+                not query
+                and scope.in_from
+                and not scope.brackets
+                and not _is_distinct_from(tokens, i - 1)
+                and previous in ("from", "join", ",", "(")
+            )
             scopes.append(
                 _QueryScope(
                     query=query or table_list,
@@ -437,7 +441,18 @@ def _object_name_argument(
 def _membership_target(tokens: list[SQLToken], at: int) -> int:
     # x IN ((t)) and in(x, t) can both read a table as a set.
     target = at + 1
-    if _text_at(tokens, target) == "(":
+    # The commas of x IN (SELECT a, b …) belong to the subquery. A column can be named `select`.
+    first = tokens[at + 3] if at + 3 < len(tokens) else None
+    subquery = (
+        _text_at(tokens, at + 2).lower() in ("select", "with")
+        and first is not None
+        and (
+            first.text == "("
+            if first.kind == "punctuation"
+            else first.text.lower() not in _BEFORE_NAME
+        )
+    )
+    if _text_at(tokens, target) == "(" and not subquery:
         i = target + 1
         while i < len(tokens) and tokens[i].text != ")":
             if tokens[i].text == "(":
@@ -449,6 +464,25 @@ def _membership_target(tokens: list[SQLToken], at: int) -> int:
     while _text_at(tokens, target) == "(":
         target += 1
     return target
+
+
+def _opens_tables(tokens: list[SQLToken], i: int) -> bool:
+    # Whether `from` or `join` at `i` starts a list of tables, not a column of that name.
+    return (
+        _text_at(tokens, i).lower() in ("from", "join")
+        and _text_at(tokens, i - 1) != "."
+        and i + 1 < len(tokens)
+        and (tokens[i + 1].kind != "punctuation" or tokens[i + 1].text in ("(", "{"))
+    )
+
+
+def _is_distinct_from(tokens: list[SQLToken], i: int) -> bool:
+    # `x IS [NOT] DISTINCT FROM y`, with FROM at `i`.
+    return (
+        _text_at(tokens, i).lower() == "from"
+        and _text_at(tokens, i - 1).lower() == "distinct"
+        and _text_at(tokens, i - 2).lower() in ("is", "not")
+    )
 
 
 def _ends_from(tokens: list[SQLToken], i: int) -> bool:
@@ -471,6 +505,9 @@ def _ends_from(tokens: list[SQLToken], i: int) -> bool:
         )
     if keyword in ("union", "except", "intersect"):
         return text in ("all", "distinct", "select", "with", "from", "(")
+    # USING a, b lists columns; after USING (a, b) a comma adds a table.
+    if keyword == "using":
+        return i + 1 < len(tokens) and tokens[i + 1].kind != "punctuation"
     return (
         (keyword == "select" and text not in ("", ".", ",", "=", ")"))
         or (keyword in ("group", "order") and text == "by")
@@ -505,16 +542,13 @@ def _unqualified_table_target(
         return None
     before_previous = _text_at(tokens, i - 2).lower() if i > 1 else ""
     array_join = keyword == "join" and previous == "array" and before_previous not in (".", "as")
-    distinct_from = (
-        keyword == "from" and previous == "distinct" and before_previous in ("is", "not")
-    )
+    joined = _opens_tables(tokens, i) and not array_join and not _is_distinct_from(tokens, i)
     if not own_database:
-        if (keyword == "from" and not distinct_from) or keyword == "join":
-            scope.in_from = not array_join
+        if joined or array_join:
+            scope.in_from = joined
         elif _ends_from(tokens, i):
             scope.in_from = False
     listed = scope.in_from and not scope.brackets and token.text in (",", "(")
-    joined = keyword in ("from", "join") and not array_join and not distinct_from
     if not (membership or listed or joined):
         return None
     index = _membership_target(tokens, i) if membership else i + 1
@@ -523,7 +557,12 @@ def _unqualified_table_target(
         return None
     # A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
     if membership and (
-        _text_at(tokens, index).lower() in _NOT_A_SET_TABLE
+        _text_at(tokens, index).lower() in ("null", "true", "false")
+        or (
+            _text_at(tokens, index - 1) == "("
+            and _text_at(tokens, index).lower() in ("select", "with", "from")
+            and _text_at(tokens, index + 1) not in (")", ",")
+        )
         or (index + 1 < len(tokens) and tokens[index + 1].kind == "string")
     ):
         return None

@@ -329,12 +329,12 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
     const text = tokens[i]?.text
     const scope = scopes[scopes.length - 1] ?? root
     if (text === '(') {
-      const query = /^(select|with|from)$/i.test(tokens[i + 1]?.text ?? '')
+      const query = /^(select|with)$/i.test(tokens[i + 1]?.text ?? '') || opensTables(tokens, i + 1)
       // A CTE's column list is a parenthesis of its own; only the body declares.
       const declaresOnClose = scope.pendingCte?.bodyAt === i ? scope.pendingCte.name : undefined
       if (declaresOnClose !== undefined) scope.pendingCte = undefined
       // FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
-      const tableList = !query && scope.inFrom === true && /^(from|join|,|\()$/i.test(tokens[i - 1]?.text ?? '')
+      const tableList = !query && scope.inFrom === true && !scope.brackets && !isDistinctFrom(tokens, i - 1) && /^(from|join|,|\()$/i.test(tokens[i - 1]?.text ?? '')
       scopes.push({
         query: query || tableList, cteNames: new Set(), literalAliases: new Set(), withList: 'none', brackets: 0, declaresOnClose,
         position: /^position$/i.test(identifier(tokens[i - 1])), inFrom: tableList,
@@ -472,7 +472,11 @@ function objectNameArgument(tokens: SQLToken[], i: number, ownDatabase: string):
 // x IN ((t)) and in(x, t) can both read a table as a set.
 function membershipTarget(tokens: SQLToken[], at: number): number {
   let target = at + 1
-  if (tokens[target]?.text === '(') {
+  // The commas of x IN (SELECT a, b …) belong to the subquery. A column can be named `select`.
+  const first = tokens[at + 3]
+  const subquery = /^(select|with)$/i.test(tokens[at + 2]?.text ?? '') &&
+    (first?.kind === 'punctuation' ? first.text === '(' : !BEFORE_NAME.test(first?.text ?? ''))
+  if (tokens[target]?.text === '(' && !subquery) {
     for (let i = target + 1; i < tokens.length && tokens[i]?.text !== ')'; i++) {
       if (tokens[i]?.text === '(') i = closingParenthesis(tokens, i)
       else if (tokens[i]?.text === ',') {
@@ -483,6 +487,18 @@ function membershipTarget(tokens: SQLToken[], at: number): number {
   }
   while (tokens[target]?.text === '(') target++
   return target
+}
+
+// Whether `from` or `join` at `i` starts a list of tables, not a column of that name.
+function opensTables(tokens: SQLToken[], i: number): boolean {
+  const next = tokens[i + 1]
+  return /^(from|join)$/i.test(identifier(tokens[i])) && tokens[i - 1]?.text !== '.' &&
+    next !== undefined && (next.kind !== 'punctuation' || /^[({]$/.test(next.text))
+}
+
+// `x IS [NOT] DISTINCT FROM y`, with FROM at `i`.
+function isDistinctFrom(tokens: SQLToken[], i: number): boolean {
+  return /^from$/i.test(identifier(tokens[i])) && /^distinct$/i.test(identifier(tokens[i - 1])) && /^(is|not)$/i.test(identifier(tokens[i - 2]))
 }
 
 // Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
@@ -497,6 +513,9 @@ function endsFrom(tokens: SQLToken[], i: number): boolean {
   switch (tokens[i]?.text.toLowerCase()) {
     case 'select':
       return !/^[.,=)]?$/.test(text)
+    // USING a, b lists columns; after USING (a, b) a comma adds a table.
+    case 'using':
+      return next !== undefined && next.kind !== 'punctuation'
     case 'group':
     case 'order':
       return text === 'by'
@@ -529,7 +548,7 @@ function unqualifiedTableTarget(
   const previous = tokens[i - 1]?.text.toLowerCase()
   const beforePrevious = tokens[i - 2]?.text.toLowerCase() ?? ''
   const arrayJoin = keyword === 'join' && previous === 'array' && !/^(\.|as)$/.test(beforePrevious)
-  const distinctFrom = keyword === 'from' && previous === 'distinct' && /^(is|not)$/.test(beforePrevious)
+  const joined = opensTables(tokens, i) && !arrayJoin && !isDistinctFrom(tokens, i)
   const scope = scopes.at(-1)
   const membership = !ownDatabase && (keyword === 'in' ||
     (tokens[i + 1]?.text === '(' && /^(global)?(not)?(null)?in$/i.test(identifier(token))))
@@ -538,19 +557,19 @@ function unqualifiedTableTarget(
   if (scope?.position && (keyword === 'in' || token?.text === ',')) scope.position = false
   if (positionIn || (!scope?.query && !membership)) return undefined
   if (scope && !ownDatabase) {
-    if ((keyword === 'from' && !distinctFrom) || keyword === 'join') scope.inFrom = !arrayJoin
+    if (joined || arrayJoin) scope.inFrom = joined
     else if (endsFrom(tokens, i)) scope.inFrom = false
   }
   const listed = scope?.inFrom && !scope.brackets && (token?.text === ',' || token?.text === '(')
-  if (!membership && keyword !== 'from' && keyword !== 'join' && !listed) return undefined
-  if (arrayJoin || distinctFrom) return undefined
+  if (!membership && !joined && !listed) return undefined
   const index = membership ? membershipTarget(tokens, i) : i + 1
   const next = tokens[index]
   const target = next ? identifierName(next) : undefined
   const after = tokens[index + 1]?.text
   if (target === undefined || after === '.' || after === '(') return undefined
   // A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
-  if (membership && (/^(select|with|from|null|true|false)$/i.test(next?.text ?? '') || tokens[index + 1]?.kind === 'string')) return undefined
+  const subquery = tokens[index - 1]?.text === '(' && after !== ')' && after !== ',' && /^(select|with|from)$/i.test(next?.text ?? '')
+  if (membership && (subquery || /^(null|true|false)$/i.test(next?.text ?? '') || tokens[index + 1]?.kind === 'string')) return undefined
   if (scopes.some((scope) => scope.cteNames.has(target) || (membership && scope.literalAliases.has(target)))) return undefined
   return { database: ownDatabase, name: target, unqualified: true }
 }
