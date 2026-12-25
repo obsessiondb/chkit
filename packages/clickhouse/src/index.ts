@@ -38,14 +38,8 @@ import {
 } from './send-admission.js'
 import {
 	parseConstraintsFromCreateTableQuery,
-	parseEngineFromCreateTableQuery,
-	parseOrderByFromCreateTableQuery,
-	parsePartitionByFromCreateTableQuery,
-	parsePrimaryKeyFromCreateTableQuery,
 	parseProjectionsFromCreateTableQuery,
-	parseSettingsFromCreateTableQuery,
-	parseTTLFromCreateTableQuery,
-	parseUniqueKeyFromCreateTableQuery,
+	parseTableClauses,
 } from './create-table-parser.js'
 
 const pkg = createRequire(import.meta.url)('../package.json') as {
@@ -553,27 +547,28 @@ export function buildIntrospectedTables(
 				(a, b) => a.position - b.position,
 			)
 			const { readKey, ambiguousKeys } = keyReader(columnRows)
+			const clauses = parseTableClauses(row.create_table_query)
 			const indexRows = (indexesByTable.get(key) ?? []).filter(
 				(index) => !isServerGeneratedIndex(index.name, row.create_table_query),
 			)
 			return {
 				database: row.database,
 				name: row.name,
-					engine: parseEngineFromCreateTableQuery(row.create_table_query) ?? row.engine,
+					engine: clauses.engine ?? row.engine,
 				sampleBy: isMergeTreeEngine(row.engine) ? readKey('sampleBy', row.sampling_key || undefined) : undefined,
-				primaryKey: readKey('primaryKey', parsePrimaryKeyFromCreateTableQuery(row.create_table_query) ?? (row.primary_key || undefined), row.primary_key),
-				orderBy: readKey('orderBy', parseOrderByFromCreateTableQuery(row.create_table_query), row.sorting_key),
-				uniqueKey: parseUniqueKeyFromCreateTableQuery(row.create_table_query),
-				partitionBy: readKey('partitionBy', parsePartitionByFromCreateTableQuery(row.create_table_query), row.partition_key),
+				primaryKey: readKey('primaryKey', clauses.primaryKey ?? (row.primary_key || undefined), row.primary_key),
+				orderBy: readKey('orderBy', clauses.orderBy, row.sorting_key),
+				uniqueKey: clauses.uniqueKey,
+				partitionBy: readKey('partitionBy', clauses.partitionBy, row.partition_key),
 				...(ambiguousKeys.length && { ambiguousKeys }),
 				columns: columnRows.map(normalizeColumnFromSystemRow),
-				settings: parseSettingsFromCreateTableQuery(row.create_table_query),
+				settings: clauses.settings,
 				indexes: indexRows.map(normalizeIndexFromSystemRow),
 				projections: parseProjectionsFromCreateTableQuery(
 					row.create_table_query,
 				),
 				constraints: parseConstraintsFromCreateTableQuery(row.create_table_query),
-				ttl: parseTTLFromCreateTableQuery(row.create_table_query),
+				ttl: clauses.ttl,
 				...(row.comment ? { comment: row.comment } : {}),
 			}
 		})

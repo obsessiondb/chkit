@@ -101,8 +101,9 @@ def normalize_sql_fragment(value: str, *, preserve_quoted: bool = False) -> str:
     expression, a projection, a dictionary ``source``/``layout``/``lifetime``,
     or the same clauses read back from ClickHouse.
 
-    Comments are dropped and runs of whitespace become one space. Views set
-    ``preserve_quoted`` to keep literals and quoted identifiers intact.
+    Comments are dropped and runs of whitespace become one space. Views, keys,
+    partitions and TTLs set ``preserve_quoted`` to keep literals and quoted
+    identifiers intact.
     Comments must go before the newlines do: a ``--``,
     ``//``, ``# `` or ``#!`` comment ends at its newline, so on a single line
     it would swallow the rest of the fragment and the ``;`` the renderer

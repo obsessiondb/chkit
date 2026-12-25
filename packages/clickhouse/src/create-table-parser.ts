@@ -15,8 +15,6 @@ type ProjectionDefinitionShape =
   | { name: string; query: string }
   | { name: string; index: string; type: string }
 
-type TableClause = 'ENGINE' | 'PRIMARY KEY' | 'ORDER BY' | 'PARTITION BY' | 'UNIQUE KEY' | 'TTL' | 'SETTINGS'
-
 const TWO_WORD_CLAUSES: ReadonlySet<string> = new Set(['PRIMARY KEY', 'ORDER BY', 'PARTITION BY', 'UNIQUE KEY', 'SAMPLE BY'])
 const OPERATOR_WORDS: ReadonlySet<string> = new Set(['AND', 'OR', 'LIKE', 'ILIKE', 'FROM'])
 
@@ -76,19 +74,24 @@ function readTableClauses(options: string): Map<string, string> {
   return clauses
 }
 
-function parseClauseFromCreateTableQuery(
-  createTableQuery: string | undefined,
-  clause: TableClause,
-  preserveWhitespace = false
-): string | undefined {
-  if (!createTableQuery) return undefined
+/** Every table-level clause of a CREATE TABLE, read in one scan. */
+export function parseTableClauses(createTableQuery: string | undefined) {
   // Table-level clauses (ENGINE, ORDER BY, PRIMARY KEY, ...) only appear after
   // the column list. Searching the whole query would match a keyword inside the
   // body — e.g. the `ORDER BY` of a projection's SELECT — and swallow the real
   // clause plus everything up to the next clause (issue #190).
-  const raw = readTableClauses(extractTableOptions(createTableQuery)).get(clause)
-  if (!raw) return undefined
-  return preserveWhitespace ? raw : normalizeSQLFragment(raw, { escapeQuotedWhitespace: true })
+  const clauses = readTableClauses(createTableQuery ? extractTableOptions(createTableQuery) : '')
+  const fragment = (clause: string) =>
+    normalizeSQLFragment(clauses.get(clause) ?? '', { escapeQuotedWhitespace: true }) || undefined
+  return {
+    engine: clauses.get('ENGINE') || undefined,
+    primaryKey: fragment('PRIMARY KEY'),
+    orderBy: fragment('ORDER BY'),
+    uniqueKey: fragment('UNIQUE KEY'),
+    partitionBy: fragment('PARTITION BY'),
+    ttl: fragment('TTL'),
+    settings: parseSettings(clauses.get('SETTINGS') ?? ''),
+  }
 }
 
 /**
@@ -145,9 +148,7 @@ function extractTableOptions(createTableQuery: string): string {
   return bounds ? createTableQuery.slice(bounds.close + 1) : createTableQuery
 }
 
-export function parseSettingsFromCreateTableQuery(createTableQuery: string | undefined): Record<string, string> {
-  const rawSettings = parseClauseFromCreateTableQuery(createTableQuery, 'SETTINGS', true)
-  if (!rawSettings) return {}
+function parseSettings(rawSettings: string): Record<string, string> {
   const items = splitTopLevelComma(rawSettings)
   const out: Record<string, string> = {}
   for (const item of items) {
@@ -161,34 +162,38 @@ export function parseSettingsFromCreateTableQuery(createTableQuery: string | und
   return out
 }
 
+export function parseSettingsFromCreateTableQuery(createTableQuery: string | undefined): Record<string, string> {
+  return parseTableClauses(createTableQuery).settings
+}
+
 export function parseTTLFromCreateTableQuery(createTableQuery: string | undefined): string | undefined {
-  return parseClauseFromCreateTableQuery(createTableQuery, 'TTL')
+  return parseTableClauses(createTableQuery).ttl
 }
 
 export function parseEngineFromCreateTableQuery(createTableQuery: string | undefined): string | undefined {
-  return parseClauseFromCreateTableQuery(createTableQuery, 'ENGINE', true)
+  return parseTableClauses(createTableQuery).engine
 }
 
 export function parsePrimaryKeyFromCreateTableQuery(
   createTableQuery: string | undefined
 ): string | undefined {
-  return parseClauseFromCreateTableQuery(createTableQuery, 'PRIMARY KEY')
+  return parseTableClauses(createTableQuery).primaryKey
 }
 
 export function parseOrderByFromCreateTableQuery(createTableQuery: string | undefined): string | undefined {
-  return parseClauseFromCreateTableQuery(createTableQuery, 'ORDER BY')
+  return parseTableClauses(createTableQuery).orderBy
 }
 
 export function parsePartitionByFromCreateTableQuery(
   createTableQuery: string | undefined
 ): string | undefined {
-  return parseClauseFromCreateTableQuery(createTableQuery, 'PARTITION BY')
+  return parseTableClauses(createTableQuery).partitionBy
 }
 
 export function parseUniqueKeyFromCreateTableQuery(
   createTableQuery: string | undefined
 ): string | undefined {
-  return parseClauseFromCreateTableQuery(createTableQuery, 'UNIQUE KEY')
+  return parseTableClauses(createTableQuery).uniqueKey
 }
 
 export function parseProjectionsFromCreateTableQuery(

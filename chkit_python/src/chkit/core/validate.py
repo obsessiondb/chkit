@@ -486,7 +486,9 @@ def _validate_unstored_column_references(
     # Fragments are read without their comments, as canonicalization stores
     # them (#232), so raw definitions (to_create_sql) and canonical ones
     # (plan_diff) check the same fragment text.
-    partition = strip_wrapping_parens(normalize_sql_fragment(definition.partition_by or ""))
+    partition = strip_wrapping_parens(
+        normalize_sql_fragment(definition.partition_by or "", preserve_quoted=True)
+    )
     references = [
         *(("orderBy", part) for part in normalize_key_columns(definition.order_by, column_set)),
         *(

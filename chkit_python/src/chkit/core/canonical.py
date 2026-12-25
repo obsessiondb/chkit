@@ -110,7 +110,7 @@ def _normalize_optional_clause(value: str | None) -> str | None:
     # must render `REMOVE TTL`, not `MODIFY TTL ;`.
     if not value:
         return None
-    return normalize_sql_fragment(value) or None
+    return normalize_sql_fragment(value, preserve_quoted=True) or None
 
 
 def _canonicalize_table(

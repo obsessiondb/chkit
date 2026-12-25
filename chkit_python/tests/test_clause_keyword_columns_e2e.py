@@ -20,6 +20,16 @@ from tests.e2e_testkit import (
 )
 
 
+def _with_literal(text: str) -> dict[str, str]:
+    """The two spaces tell the expired rows apart, and the keys of different rows."""
+    return {
+        "expiry": "ORDER BY tags[1] TTL d + INTERVAL 1 DAY "
+        f"DELETE WHERE settings = 1 AND comment = '{text}'",
+        "keyed": f"ORDER BY cityHash64(settings, '{text}', comment)",
+        "routed": f"PARTITION BY cityHash64(settings, '{text}', comment) ORDER BY ttl",
+    }
+
+
 def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -57,7 +67,7 @@ def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
         def stored() -> Any:
             return db.query(
                 "SELECT name, partition_key, sorting_key, "
-                "extract(create_table_query, ' (?:TTL d|SETTINGS index).*') AS tail "
+                "extract(create_table_query, ' TTL d.*') AS ttl "
                 f"FROM system.tables WHERE database = '{database}' ORDER BY name"
             )
 
@@ -69,11 +79,8 @@ def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
                 "PARTITION BY ttl ORDER BY `and` TTL d + INTERVAL 1 DAY "
                 "SETTINGS index_granularity = 1024",
             )
-            create(
-                "subscript",
-                "ORDER BY tags[1] TTL d + INTERVAL 1 DAY DELETE WHERE settings = 1 "
-                "AND comment = 'x; SETTINGS a = 1' SETTINGS index_granularity = 1024",
-            )
+            for name, options in _with_literal("TTL ;  SETTINGS b = 1").items():
+                create(name, options)
             original = stored()
 
             pull()
@@ -87,13 +94,44 @@ def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
             pull()
             assert chkit("generate", "--dryrun")["operationCount"] == 0
 
+            db.execute(
+                f"INSERT INTO {database}.expiry (settings, ttl, comment, d) VALUES "
+                "(1, 1, 'TTL ;  SETTINGS b = 1', '2020-01-01'), "
+                "(1, 2, 'TTL ; SETTINGS b = 1', '2020-01-01'), "
+                "(2, 3, 'TTL ;  SETTINGS b = 1', '2020-01-01'), "
+                "(1, 4, 'TTL ;  SETTINGS b = 1', today())"
+            )
+            db.execute(
+                f"ALTER TABLE {database}.expiry MATERIALIZE TTL SETTINGS mutations_sync = 2"
+            )
+            kept = db.query(f"SELECT ttl FROM {database}.expiry ORDER BY ttl").rows
+            assert [row["ttl"] for row in kept] == [2, 3, 4]
+
             db.execute(f"DROP TABLE {database}.issue SYNC")
             create("issue", "ORDER BY ttl SETTINGS index_granularity = 1024")
+            for name, options in _with_literal("TTL ; SETTINGS b = 1").items():
+                db.execute(f"DROP TABLE {database}.{name} SYNC")
+                create(name, options)
             db.execute(f"ALTER TABLE {database}.partitioned MODIFY TTL d + INTERVAL 2 DAY")
             drift = chkit("drift")["tableDrift"]
-            assert [(item["table"], item["reasonCodes"]) for item in drift] == [
-                (f"{database}.issue", ["primary_key_mismatch", "order_by_mismatch"]),
-                (f"{database}.partitioned", ["ttl_mismatch"]),
+            assert {item["table"].split(".")[1]: item["reasonCodes"] for item in drift} == {
+                "issue": ["primary_key_mismatch", "order_by_mismatch"],
+                "partitioned": ["ttl_mismatch"],
+                "expiry": ["ttl_mismatch"],
+                "keyed": ["primary_key_mismatch", "order_by_mismatch"],
+                "routed": ["partition_by_mismatch"],
+            }
+            pull()
+            operations = chkit("generate", "--dryrun")["operations"]
+            assert sorted((op["type"], op["key"].split(".")[1]) for op in operations) == [
+                ("alter_table_modify_ttl", "expiry:ttl"),
+                ("alter_table_modify_ttl", "partitioned:ttl"),
+                ("create_table", "issue"),
+                ("create_table", "keyed"),
+                ("create_table", "routed"),
+                ("drop_table", "issue"),
+                ("drop_table", "keyed"),
+                ("drop_table", "routed"),
             ]
         finally:
             db.execute(f"DROP DATABASE IF EXISTS {database} SYNC")

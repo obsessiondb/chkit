@@ -23,6 +23,7 @@ from chkit.core.sql_scan import find_quote_end, is_quote_char
 
 __all__ = [
     "ProjectionDefinitionShape",
+    "TableClauses",
     "parse_constraints_from_create_table_query",
     "parse_engine_from_create_table_query",
     "parse_order_by_from_create_table_query",
@@ -30,6 +31,7 @@ __all__ = [
     "parse_primary_key_from_create_table_query",
     "parse_projections_from_create_table_query",
     "parse_settings_from_create_table_query",
+    "parse_table_clauses",
     "parse_ttl_from_create_table_query",
     "parse_unique_key_from_create_table_query",
 ]
@@ -137,18 +139,38 @@ def _read_table_clauses(options: str) -> dict[str, str]:
     return clauses
 
 
-def _parse_clause(query: str | None, clause: str, preserve_whitespace: bool = False) -> str | None:
-    if not query:
-        return None
+@dataclass(frozen=True, slots=True)
+class TableClauses:
+    engine: str | None
+    primary_key: str | None
+    order_by: str | None
+    unique_key: str | None
+    partition_by: str | None
+    ttl: str | None
+    settings: dict[str, str]
+
+
+def parse_table_clauses(query: str | None) -> TableClauses:
+    """Every table-level clause of a ``CREATE TABLE``, read in one scan."""
     # Table-level clauses (ENGINE, ORDER BY, PRIMARY KEY, ...) only appear
     # after the column list. Searching the whole query would match a keyword
     # inside the body — e.g. the `ORDER BY` of a projection's SELECT — and
     # swallow the real clause plus everything up to the next clause
     # (issue #190).
-    raw = _read_table_clauses(_extract_table_options(query)).get(clause)
-    if not raw:
-        return None
-    return raw if preserve_whitespace else normalize_sql_fragment(raw)
+    clauses = _read_table_clauses(_extract_table_options(query)) if query else {}
+
+    def fragment(clause: str) -> str | None:
+        return normalize_sql_fragment(clauses.get(clause, ""), preserve_quoted=True) or None
+
+    return TableClauses(
+        engine=clauses.get("ENGINE") or None,
+        primary_key=fragment("PRIMARY KEY"),
+        order_by=fragment("ORDER BY"),
+        unique_key=fragment("UNIQUE KEY"),
+        partition_by=fragment("PARTITION BY"),
+        ttl=fragment("TTL"),
+        settings=_parse_settings(clauses.get("SETTINGS", "")),
+    )
 
 
 def _find_column_list_bounds(query: str) -> tuple[int, int] | None:
@@ -203,11 +225,7 @@ def _extract_table_options(query: str) -> str:
     return query[bounds[1] + 1 :] if bounds is not None else query
 
 
-def parse_settings_from_create_table_query(query: str | None) -> dict[str, str]:
-    """Extract ``SETTINGS k=v, k=v`` as a dict (last write wins)."""
-    raw = _parse_clause(query, "SETTINGS", preserve_whitespace=True)
-    if not raw:
-        return {}
+def _parse_settings(raw: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for item in split_top_level_comma(raw):
         eq = item.find("=")
@@ -221,28 +239,33 @@ def parse_settings_from_create_table_query(query: str | None) -> dict[str, str]:
     return out
 
 
+def parse_settings_from_create_table_query(query: str | None) -> dict[str, str]:
+    """Extract ``SETTINGS k=v, k=v`` as a dict (last write wins)."""
+    return parse_table_clauses(query).settings
+
+
 def parse_ttl_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, "TTL")
+    return parse_table_clauses(query).ttl
 
 
 def parse_engine_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, "ENGINE", preserve_whitespace=True)
+    return parse_table_clauses(query).engine
 
 
 def parse_primary_key_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, "PRIMARY KEY")
+    return parse_table_clauses(query).primary_key
 
 
 def parse_order_by_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, "ORDER BY")
+    return parse_table_clauses(query).order_by
 
 
 def parse_partition_by_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, "PARTITION BY")
+    return parse_table_clauses(query).partition_by
 
 
 def parse_unique_key_from_create_table_query(query: str | None) -> str | None:
-    return _parse_clause(query, "UNIQUE KEY")
+    return parse_table_clauses(query).unique_key
 
 
 def parse_projections_from_create_table_query(
