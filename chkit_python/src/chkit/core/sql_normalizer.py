@@ -7,17 +7,23 @@ import re
 from typing import Final
 
 from chkit.core.engine import is_distributed_engine, normalize_distributed_engine
+from chkit.core.identifier import quote_identifier
 from chkit.core.kafka import is_kafka_engine, normalize_kafka_engine
 from chkit.core.sql_lexer import (
     JS_WHITESPACE_RUN,
     SQLToken,
+    identifier_name,
     iter_sql_tokens,
     js_regex,
     js_trim,
     string_literal_value,
     tokenize_sql,
 )
-from chkit.core.text_index_sql import text_expression_fingerprint, text_sql_fingerprint
+from chkit.core.text_index_sql import (
+    text_expression_fingerprint,
+    text_sql_fingerprint,
+    text_sql_tokens,
+)
 
 _SYNTHETIC_EPHEMERAL_DEFAULT: Final[re.Pattern[str]] = re.compile(
     js_regex(r"defaultValueOfTypeName\s*\(\s*'(?:[^'\\]|\\.|'')*'\s*\)"), re.DOTALL
@@ -41,17 +47,38 @@ def sql_expression_fingerprint(value: str) -> str:
 def view_query_fingerprint(query: str) -> list[tuple[str, str]] | str:
     """Compare view literals by byte value without changing the SQL we emit."""
     parts: list[tuple[str, str]] = []
+    previous: SQLToken | None = None
     for token in iter_sql_tokens(query):
-        if not token.terminated:
+        # A shorthand cast can use the source spelling itself, e.g. [1, 2]::String.
+        if not token.terminated or (token.text == ":" and query.startswith(":", token.end)):
             return query
         if token.kind == "whitespace":
             continue
+        if previous is not None:
+            if previous.end == token.start:
+                # Joined literals like x'41' do not have ordinary string semantics.
+                kinds = (previous.kind, token.kind)
+                if "string" in kinds and "punctuation" not in kinds:
+                    return query
+            elif _view_spacing_matters(previous, token):
+                parts.append(("whitespace", " "))
+        previous = token
         try:
             literal = string_literal_value(token, preserve_bytes=True)
         except ValueError:
             return query
         parts.append((token.kind, token.text if literal is None else literal))
     return parts
+
+
+def _view_spacing_matters(left: SQLToken, right: SQLToken) -> bool:
+    if left.text in "()[]{}," or right.text in "()[]{},":
+        return False
+    if left.kind == "number" and right.text == ".":
+        return True
+    if left.kind == right.kind == "punctuation":
+        return right.text != "-"
+    return left.kind != "punctuation" and right.kind != "punctuation"
 
 
 def is_synthetic_ephemeral_default(expression: str) -> bool:
@@ -98,11 +125,26 @@ def normalize_sql_fragment(value: str, *, preserve_quoted: bool = False) -> str:
             continue
         if out != "":
             out += separator
-        out += token.text if preserve_quoted else JS_WHITESPACE_RUN.sub(" ", token.text)
+        out += _view_token_sql(token) if preserve_quoted else JS_WHITESPACE_RUN.sub(" ", token.text)
         separator = ""
         after_bare_hash = token.kind == "punctuation" and token.text == "#"
     # An unterminated string or block comment at the end can still end in a space.
     return js_trim(out)
+
+
+def _view_token_sql(token: SQLToken) -> str:
+    """Avoid universal newline conversion when migrate reads the SQL file."""
+    if "\r" not in token.text or not token.terminated:
+        return token.text
+    name = identifier_name(token)
+    if name is not None:
+        return quote_identifier(name).replace("\r", r"\r").replace("\n", r"\n")
+    if token.kind != "string":
+        return token.text
+    if not token.text.startswith("'"):
+        return text_sql_tokens(token.text)[0]
+    # A lone backslash before CR is consumed. A pair is a literal backslash.
+    return re.sub(r"\\\\|\\?\r", lambda m: r"\r" if m[0].endswith("\r") else m[0], token.text)
 
 
 def strip_sql_comments(value: str) -> str:

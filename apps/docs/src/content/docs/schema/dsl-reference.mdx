@@ -1179,7 +1179,7 @@ const meetingCompany = view({
 
 For line comments, use `--`, `//`, `#!` or `#` followed by a space. Block comments (`/* */`) can nest.
 
-In TypeScript, whitespace inside quotes and heredocs is significant. In Python, use ClickHouse escapes for repeated spaces in string literals. If an older snapshot has different spacing, see [how to review whitespace before rebuilding](/plugins/pull/#repair-whitespace-after-an-older-pull).
+TypeScript preserves whitespace inside quotes and heredocs. Python does the same in view and materialized view queries. For other Python SQL fragments such as `partition_by`, `ttl` and dictionary sources, use ClickHouse escapes for repeated spaces in string literals. If an older snapshot has different spacing, see [how to review whitespace before rebuilding](/plugins/pull/#repair-whitespace-after-an-older-pull).
 
 For [full-text indexes](#full-text-indexes), use only `--` or non-nested `/* */` comments. Spaces inside literals are significant.
 

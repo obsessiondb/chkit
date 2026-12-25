@@ -246,6 +246,40 @@ def test_view_escaped_control_and_non_utf8_bytes_stay_distinct() -> None:
         assert operation_types(plan) == ["drop_view", "create_view"]
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("[1,2]::String", "[1, 2]::String"),
+        ("(1)::String", "( 1 )::String"),
+        ("['a  b']::String", r"['a\x20\x20b']::String"),
+        ("x'41'", "x '41'"),
+        ("x'41'", r"x'\x34\x31'"),
+        ("1 != 2", "1 ! = 2"),
+    ],
+)
+def test_view_spelling_sensitive_changes_are_planned(old: str, new: str) -> None:
+    before = [app_view("v", f"SELECT {old} AS label")]
+    after = [app_view("v", f"SELECT {new} AS label")]
+    assert plan_diff(before, before).operations == []
+    assert operation_types(plan_diff(before, after)) == ["drop_view", "create_view"]
+
+
+def test_view_formatting_and_cast_markers_in_literals_are_unchanged() -> None:
+    before = [app_view("v", r"SELECT ['::a\x20\x20b', 'c'] AS label")]
+    after = [app_view("v", "SELECT [ '::a  b','c' ] AS label")]
+    assert plan_diff(before, after).operations == []
+
+
+def test_view_carriage_returns_survive_migration_file_newline_conversion() -> None:
+    query = "SELECT 'a\r\n  b', 'a\\\rb', $tag$a\rb$tag$ AS `a\rb`"
+    planned = plan_diff([], [app_view("v", query)])
+    assert sql_of(planned, "create_view") == (
+        "CREATE VIEW IF NOT EXISTS app.v AS\nSELECT 'a\\r\n  b', 'a\\rb', 'a\\x0db' AS `a\\rb`;"
+    )
+    stored = r"SELECT 'a\r\n  b', 'a\rb', 'a\rb' AS `a\rb`"
+    assert plan_diff([app_view("v", query)], [app_view("v", stored)]).operations == []
+
+
 def test_editing_only_a_comment_plans_nothing() -> None:
     assert plan_diff(
         [app_view("v", "SELECT a\n-- old note\nFROM app.t")],

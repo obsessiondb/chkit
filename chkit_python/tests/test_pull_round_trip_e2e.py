@@ -149,7 +149,7 @@ definitions = schema(
     materialized_view(
         database=db, name="daily_mv", to={{"database": db, "name": "daily"}},
         as_="SELECT toDate(received_at) AS day, count() AS c FROM {database}.events "
-            "WHERE source != 'a  b' GROUP BY day",
+            "WHERE source != 'a  b\\r\\n  y' GROUP BY day",
     ),
     lookup("lookup_300", "300"),
     lookup("lookup_min0", "MIN 0 MAX 300"),
@@ -186,7 +186,7 @@ definitions = schema(
         assert "auto_minmax_index" not in pulled_content
         assert "Decimal(10, 2)" in pulled_content
         assert "'a  b' AS label" in pulled_content
-        assert "source != 'a  b'" in pulled_content
+        assert r"source != 'a  b\\r\\n  y'" in pulled_content
 
         (tmp_path / "schema.py").write_text(pulled_content)
         plan = chkit("generate", "--dryrun", "--json")
