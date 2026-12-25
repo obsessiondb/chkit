@@ -1,5 +1,20 @@
 # @chkit/core
 
+## 0.2.0-beta.26
+
+### Patch Changes
+
+- 1287a43: Set `createMode: 'strict'` to fail on a name collision or use `'orReplace'` on ordinary views to create and update them in one statement. The TypeScript CLI checks the live target before replacing a view.
+- b57d175: Use `database()` to declare an empty database or specify its engine in TypeScript. Schema objects accept a database reference anywhere they take a database name, and removing a declaration warns without dropping the database.
+- b0ff549: Use the `sql` tag to compose schema SQL with escaped literal values and `sql.id` for quoted identifiers. Views and materialized views accept fragments directly in `as`.
+- 0f565e8: TypeScript tables now accept `as` for one initial load with explicit columns or live inference via `columns: 'infer'`. Inferred loads work on ClickHouse 24.3 and honor trailing `SETTINGS` even after implicit table and column aliases.
+
+  - Breaking: if you use `emitMigrations`, run `chkit codegen` before `chkit codegen --check` to refresh the runner, even without initial loads or creation mode changes.
+
+- e254290: Declare a MergeTree sampling key with `sampleBy` in TypeScript and change or remove it in place. Pull preserves the key and drift reports missing, changed or undeclared keys.
+
+  - Breaking: By default, `chkit check` now fails on undeclared live sampling keys. Add `sampleBy` to those tables, then generate and apply the migration. Projects sharing snapshots with chkit-py must keep `sampleBy` out of the shared snapshot.
+
 ## 0.2.0-beta.25
 
 ## 0.2.0-beta.24
