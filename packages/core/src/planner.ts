@@ -164,7 +164,7 @@ function pushCreateOperation(
 // Engines that merge rows by sorting key would also change their grouping.
 function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): ColumnDefinition | undefined {
   if (!['MergeTree', 'ReplicatedMergeTree', 'SharedMergeTree'].includes(engineName(newDef.engine))) return
-  if (!oldDef.orderBy.length || newDef.orderBy.length <= oldDef.orderBy.length) return
+  if (!oldDef.orderBy.length || newDef.orderBy.length < 2) return
 
   const oldColumns = new Map(oldDef.columns.map(column => [column.name, column]))
   const next = new Map(newDef.columns.map(column => [column.name, column]))
@@ -177,10 +177,13 @@ function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): C
 
   const names = new Set([...oldColumns.keys(), ...next.keys()])
   const prefix = renderKeyClauseColumns(oldDef.orderBy, new Set(oldColumns.keys()))
+  // Older snapshots split array literals across several entries.
+  const prefixLength = splitTopLevelComma(prefix).length
+  if (newDef.orderBy.length <= prefixLength) return
   // MODIFY ORDER BY cannot parse directions. A single tuple becomes a
   // nested key when another item follows it.
   if (findTopLevelSQLPattern(prefix, /^(?:asc|desc)(?:ending)?\s*(?:,|$)/i)) return
-  if (splitTopLevelComma(prefix).length === 1) {
+  if (prefixLength === 1) {
     const part = stripAllWrappingParens(prefix)
     if (splitTopLevelComma(part).length > 1 || /^tuple\s*\(/i.test(part)) return
   }

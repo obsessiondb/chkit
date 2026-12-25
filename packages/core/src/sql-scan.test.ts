@@ -20,6 +20,12 @@ describe('splitTopLevelComma', () => {
     expect(splitTopLevelComma('cityHash64(a, b), c')).toEqual(['cityHash64(a, b)', 'c'])
   })
 
+  test('counts brackets only outside quotes, heredocs and comments', () => {
+    expect(splitTopLevelComma("[']', `]`, $$]$$,/* ] */1], f([a, b], c), d")).toEqual([
+      "[']', `]`, $$]$$, 1]", 'f([a, b], c)', 'd',
+    ])
+  })
+
   test('ignores commas and parens inside quotes of every kind', () => {
     expect(splitTopLevelComma("'x,y', z")).toEqual(["'x,y'", 'z'])
     expect(splitTopLevelComma('"x,y", z')).toEqual(['"x,y"', 'z'])

@@ -4,8 +4,8 @@ import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
 import { QUOTED_IDENTIFIERS, sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
 
 /**
- * Split on commas outside parentheses. The input is read with the SQL lexer, so
- * a comma or paren in a string, quoted name, heredoc (`$$a, b$$`) or comment is
+ * Split on commas outside parentheses and square brackets. The SQL lexer treats
+ * delimiters in strings, quoted names, heredocs (`$$a, b$$`) and comments as
  * text (#596). Comments are dropped, each leaving one space so the tokens
  * around it never fuse: a part is trimmed and its callers rejoin parts on one
  * line, where a kept `--` comment would swallow the rest. An unterminated
@@ -22,8 +22,8 @@ export function splitTopLevelComma(input: string): string[] {
       continue
     }
     if (token.kind === 'punctuation') {
-      if (token.text === '(') depth += 1
-      else if (token.text === ')') depth = Math.max(0, depth - 1)
+      if (token.text === '(' || token.text === '[') depth += 1
+      else if (token.text === ')' || token.text === ']') depth = Math.max(0, depth - 1)
       else if (token.text === ',' && depth === 0) {
         const part = current.trim()
         if (part.length > 0) out.push(part)

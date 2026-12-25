@@ -28,7 +28,10 @@ test('stored expressions and dictionary query survive CREATE, pull and a real on
         columns: [{ name: 'id', type: 'UInt64' }, { name: 's', type: 'String' }],
         constraints: [{ name: 'ck', check: "s != '${value}'" }],
         indexes: [{ name: 'ik', expression: "s = '${value}'", type: 'minmax', granularity: 1 }],
-        projections: [{ name: 'p', query: "SELECT id, s, s = '${value}' AS matched ORDER BY id" }],
+        projections: [
+          { name: 'p', query: "SELECT id, s, s = '${value}' AS matched ORDER BY id" },
+          { name: 'array_key', index: '[id, 1][1]', type: 'basic' },
+        ],
       })
       export const labels = dictionary({
         database: '${database}', name: 'labels', primaryKey: ['id'], layout: 'HASHED()', lifetime: '0',
