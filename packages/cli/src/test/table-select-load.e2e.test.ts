@@ -161,9 +161,9 @@ test('scoped generation preserves raw inferred definitions across hooks', withSe
 ), 180_000)
 
 test('initial SELECT with wildcard keys and settings columns', withSelect(
-  async ({ schema, header, executor, database, configure, ok }) => {
+  async ({ schema, headerWithDatabase, executor, database, configure, ok }) => {
     await configure(true)
-    await writeFile(schema, header)
+    await writeFile(schema, headerWithDatabase)
     const keys = [
       ['partitioned', 'GROUP BY ALL'],
       ['ordered', 'ORDER BY ALL'],

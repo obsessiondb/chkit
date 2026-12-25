@@ -29,7 +29,8 @@ async function selectFixture() {
     const fields = { database: '${database}', engine: 'MergeTree', orderBy: ['id'] }
     const columns = [{ name: 'id', type: 'UInt64' }]
   `
-  const declared = `${header}export const db = database({ name: fields.database })\n`
+  // Explicit databases avoid repeated CREATE DATABASE requests. Lifecycle and replay cover implicit creation.
+  const headerWithDatabase = `${header}export const db = database({ name: fields.database })\n`
   const writer = (prefix: string) => (infer: boolean, query: string, name = 'a_copy', renamedFrom?: string) => writeFile(schema, `${prefix}
     export const source = table({ ...fields, name: 'z_source', columns, as: sql\`SELECT number AS id FROM numbers(3)\` })
     export const copy = table({ ...fields, name: '${name}', renamedFrom: ${renamedFrom ? JSON.stringify({ name: renamedFrom }) : 'undefined'}, columns: ${infer ? "'infer'" : 'columns'}, as: ${JSON.stringify(query)} })
@@ -69,7 +70,7 @@ async function selectFixture() {
   }
   return {
     connection, cwd, config, schema, database, executor, journal, configure, run, ok, close,
-    header: declared, write: writer(header), writeWithDatabase: writer(declared),
+    headerWithDatabase, write: writer(header), writeWithDatabase: writer(headerWithDatabase),
     loadExpressions, rows, original, edited, ids,
   }
 }

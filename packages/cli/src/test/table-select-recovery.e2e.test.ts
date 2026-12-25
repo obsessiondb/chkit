@@ -76,8 +76,8 @@ test('scoped inference follows both sides of a rename before pinning a query', w
 }), 120_000)
 
 test('a regenerated load must find an absent destination even under a new filename', withSelect(
-  async ({ database, executor, connection, config, schema, header, run, ok, ids }) => {
-    const initial = `${header}
+  async ({ database, executor, connection, config, schema, headerWithDatabase, run, ok, ids }) => {
+    const initial = `${headerWithDatabase}
       const daily = table({ ...fields, name: 'daily', columns: 'infer', as: 'SELECT number AS id FROM numbers(3)' })
       export const inferred = table({ ...daily, name: 'inferred' })
       export const explicit = table({ ...daily, name: 'explicit', columns })
