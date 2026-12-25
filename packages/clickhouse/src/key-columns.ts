@@ -11,7 +11,8 @@ function words(sql: string) {
   return tokens.flatMap((token, i) => {
     const name = identifierName(token)
     if (!name || !literal.test(name) || tokens[i - 1]?.text === '.') return []
-    return [{ ...token, name, dotted: tokens[i + 1]?.text === '.' }]
+    const negated = tokens[i - 1]?.text === '-' && [undefined, '(', '[', ','].includes(tokens[i - 2]?.text)
+    return [{ ...token, name, negated, dotted: tokens[i + 1]?.text === '.' }]
   })
 }
 
@@ -48,7 +49,9 @@ export function keyReader(columns: KeyColumn[]) {
         ambiguousKeys.push(key)
         return ddl
       }
-      replacements.set(index, quoteIdentifier(name))
+      // CREATE folds -nan to nan, but the key field keeps the unary minus.
+      const lostSign = printed === 'nan' && matches[0]?.negated && !token.negated
+      replacements.set(index, (lostSign ? '-' : '') + quoteIdentifier(name))
     }
     if (ddl === undefined) return undefined
     let result = ddl

@@ -40,3 +40,12 @@ test('ORDER BY tuple() leaves an omitted primary key undefined', () => {
   expect(readKey('primaryKey', undefined, '')).toBeUndefined()
   expect(ambiguousKeys).toEqual([])
 })
+
+test('restore a folded unary minus on nan without changing subtraction', () => {
+  const { readKey: read } = keyReader([{ name: 'nan', is_in_partition_key: 1 }])
+  expect(read('partitionBy', 'nan', '-nan')).toBe('-`nan`')
+  expect(read('partitionBy', 'abs(nan)', 'abs(-nan)')).toBe('abs(-`nan`)')
+  expect(read('partitionBy', '1 - nan', '1 - (-nan)')).toBe('1 - -`nan`')
+  expect(read('partitionBy', '1 - nan', '1 - nan')).toBe('1 - `nan`')
+  expect(read('partitionBy', '-nan', '-nan')).toBe('-`nan`')
+})
