@@ -17,7 +17,7 @@ from chkit.core.identifier import unquote_identifiers
 from chkit.core.key_clause import split_top_level_comma
 from chkit.core.model import TableConstraintDefinition
 from chkit.core.projection import normalize_projection_index
-from chkit.core.sql_lexer import is_trivia, js_regex, js_trim, tokenize_sql
+from chkit.core.sql_lexer import SQLToken, is_trivia, js_regex, js_trim, tokenize_sql
 from chkit.core.sql_normalizer import normalize_sql_fragment
 from chkit.core.sql_scan import find_quote_end, is_quote_char
 
@@ -76,23 +76,43 @@ _INDEX_PROJECTION_RE = re.compile(
 _TWO_WORD_CLAUSES: Final = frozenset(
     {"PRIMARY KEY", "ORDER BY", "PARTITION BY", "UNIQUE KEY", "SAMPLE BY"}
 )
+_NESTING: Final = {"(": 1, "[": 1, ")": -1, "]": -1}
 _OPERATOR_WORDS: Final = frozenset({"AND", "OR", "LIKE", "ILIKE", "FROM"})
 
 
-def _read_table_clauses(options: str) -> dict[str, str]:
-    """The first top-level clause of each kind in the text after the column list.
+def _clause_header(
+    tokens: list[SQLToken], i: int, current: str, operand_due: bool
+) -> tuple[str, int] | None:
+    """The clause that starts at token ``i``, and where its body starts.
 
     ClickHouse prints a column named like a keyword bare (``ORDER BY settings``),
     so a keyword counts only with what must accompany its clause: the second
     word, ``SETTINGS name =``, ``COMMENT 'text'``, or the leading ``ENGINE =``.
     ``TTL`` has no such mark; it starts a clause only right after a complete
-    expression, and only once (#918). Port of ``readTableClauses`` in the TS.
+    expression, and only once (#918).
     """
+    token = tokens[i]
+    if token.kind != "identifier" or i + 1 >= len(tokens):
+        return None
+    nxt = tokens[i + 1]
+    after = tokens[i + 2].text if i + 2 < len(tokens) else ""
+    word = token.text.upper()
+    pair = f"{word} {nxt.text.upper()}"
+    if pair in _TWO_WORD_CLAUSES:
+        return pair, nxt.end
+    if pair == "ENGINE =" and not current:
+        return word, nxt.end
+    starts = (
+        (word == "SETTINGS" and nxt.kind != "punctuation" and after in ("=", "."))
+        or (word == "COMMENT" and nxt.kind == "string")
+        or (word == "TTL" and current not in ("", "TTL") and not operand_due)
+    )
+    return (word, token.end) if starts else None
+
+
+def _read_table_clauses(options: str) -> dict[str, str]:
+    """The first top-level clause of each kind in the text after the column list."""
     tokens = [token for token in tokenize_sql(options) if not is_trivia(token)]
-
-    def word_at(i: int) -> str:
-        return tokens[i].text.upper() if i < len(tokens) and tokens[i].kind == "identifier" else ""
-
     clauses: dict[str, str] = {}
     clause = ""
     body_start = 0
@@ -104,35 +124,21 @@ def _read_table_clauses(options: str) -> dict[str, str]:
             if token.text == ";" and depth == 0:
                 end = token.start
                 break
-            closes = token.text in (")", "]")
-            if closes:
-                depth = max(0, depth - 1)
-            elif token.text in ("(", "["):
-                depth += 1
-            operand_due = not closes
+            step = _NESTING.get(token.text, 0)
+            depth = max(0, depth + step)
+            operand_due = step != -1
             continue
-        if depth > 0:
+        # The second word of a header is part of it.
+        if depth > 0 or token.start < body_start:
             continue
-        word = word_at(i)
-        pair = f"{word} {word_at(i + 1)}"
-        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
-        after = tokens[i + 2].text if i + 2 < len(tokens) else ""
-        next_kind = nxt.kind if nxt is not None else "punctuation"
-        two_tokens = pair in _TWO_WORD_CLAUSES or (
-            word == "ENGINE" and not clause and nxt is not None and nxt.text == "="
-        )
-        if (
-            two_tokens
-            or (word == "SETTINGS" and next_kind != "punctuation" and after in ("=", "."))
-            or (word == "COMMENT" and next_kind == "string")
-            or (word == "TTL" and clause not in ("", "TTL") and not operand_due)
-        ):
+        header = _clause_header(tokens, i, clause, operand_due)
+        if header is not None:
             if clause:
                 clauses.setdefault(clause, js_trim(options[body_start : token.start]))
-            clause = pair if pair in _TWO_WORD_CLAUSES else word
-            body_start = (nxt if two_tokens and nxt is not None else token).end
+            clause, body_start = header
             operand_due = True
-        elif token.start >= body_start:
+        else:
+            word = token.text.upper() if token.kind == "identifier" else ""
             operand_due = word == "NOT" if operand_due else word in _OPERATOR_WORDS
     if clause:
         clauses.setdefault(clause, js_trim(options[body_start:end]))

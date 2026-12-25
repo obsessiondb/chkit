@@ -5,6 +5,7 @@ import {
   normalizeProjectionIndex,
   normalizeSQLFragment,
   normalizeStoredSQL,
+  type SQLToken,
   splitTopLevelComma,
   tokenizeSQL,
   type TableConstraintDefinition,
@@ -16,61 +17,66 @@ type ProjectionDefinitionShape =
   | { name: string; index: string; type: string }
 
 const TWO_WORD_CLAUSES: ReadonlySet<string> = new Set(['PRIMARY KEY', 'ORDER BY', 'PARTITION BY', 'UNIQUE KEY', 'SAMPLE BY'])
+const NESTING: Readonly<Record<string, number>> = { '(': 1, '[': 1, ')': -1, ']': -1 }
 const OPERATOR_WORDS: ReadonlySet<string> = new Set(['AND', 'OR', 'LIKE', 'ILIKE', 'FROM'])
 
 /**
- * The first top-level clause of each kind in the text after the column list.
- * ClickHouse prints a column named like a keyword bare (`ORDER BY settings`),
- * so a keyword counts only with what must accompany its clause: the second
- * word, `SETTINGS name =`, `COMMENT 'text'`, or the leading `ENGINE =`. `TTL`
- * has no such mark; it starts a clause only right after a complete expression,
- * and only once (#918).
+ * The clause that starts at token `i`, and where its body starts. ClickHouse
+ * prints a column named like a keyword bare (`ORDER BY settings`), so a keyword
+ * counts only with what must accompany its clause: the second word,
+ * `SETTINGS name =`, `COMMENT 'text'`, or the leading `ENGINE =`. `TTL` has no
+ * such mark; it starts a clause only right after a complete expression, and
+ * only once (#918).
  */
+function clauseHeader(tokens: SQLToken[], i: number, current: string, operandDue: boolean) {
+  const [token, next, after] = tokens.slice(i, i + 3)
+  if (token?.kind !== 'identifier' || !next) return undefined
+  const word = token.text.toUpperCase()
+  const pair = `${word} ${next.text.toUpperCase()}`
+  if (TWO_WORD_CLAUSES.has(pair)) return { clause: pair, bodyStart: next.end }
+  if (pair === 'ENGINE =' && !current) return { clause: word, bodyStart: next.end }
+  const starts =
+    (word === 'SETTINGS' && next.kind !== 'punctuation' && (after?.text === '=' || after?.text === '.')) ||
+    (word === 'COMMENT' && next.kind === 'string') ||
+    (word === 'TTL' && current !== '' && current !== 'TTL' && !operandDue)
+  return starts ? { clause: word, bodyStart: token.end } : undefined
+}
+
+/** The first top-level clause of each kind in the text after the column list. */
 function readTableClauses(options: string): Map<string, string> {
   const tokens = tokenizeSQL(options).filter((token) => !isTrivia(token))
-  const wordAt = (i: number) => (tokens[i]?.kind === 'identifier' ? tokens[i].text.toUpperCase() : '')
   const clauses = new Map<string, string>()
   let clause = ''
   let bodyStart = 0
   let depth = 0
   let operandDue = false
-  let optionsEnd = options.length
   const endClause = (end: number) => {
     if (clause && !clauses.has(clause)) clauses.set(clause, options.slice(bodyStart, end).trim())
   }
   for (const [i, token] of tokens.entries()) {
     if (token.kind === 'punctuation') {
       if (token.text === ';' && depth === 0) {
-        optionsEnd = token.start
-        break
+        endClause(token.start)
+        return clauses
       }
-      const closes = token.text === ')' || token.text === ']'
-      if (closes) depth = Math.max(0, depth - 1)
-      else if (token.text === '(' || token.text === '[') depth += 1
-      operandDue = !closes
+      const step = NESTING[token.text] ?? 0
+      depth = Math.max(0, depth + step)
+      operandDue = step !== -1
       continue
     }
-    if (depth > 0) continue
-    const word = wordAt(i)
-    const pair = `${word} ${wordAt(i + 1)}`
-    const next = tokens[i + 1]
-    const after = tokens[i + 2]?.text
-    const twoTokens = TWO_WORD_CLAUSES.has(pair) || (word === 'ENGINE' && !clause && next?.text === '=')
-    if (
-      twoTokens ||
-      (word === 'SETTINGS' && next?.kind !== 'punctuation' && (after === '=' || after === '.')) ||
-      (word === 'COMMENT' && next?.kind === 'string') ||
-      (word === 'TTL' && clause && clause !== 'TTL' && !operandDue)
-    ) {
+    // The second word of a header is part of it.
+    if (depth > 0 || token.start < bodyStart) continue
+    const header = clauseHeader(tokens, i, clause, operandDue)
+    if (header) {
       endClause(token.start)
-      clause = TWO_WORD_CLAUSES.has(pair) ? pair : word
-      bodyStart = (twoTokens && next ? next : token).end
+      ;({ clause, bodyStart } = header)
       operandDue = true
-    } else if (token.start >= bodyStart) {
+    } else {
+      const word = token.kind === 'identifier' ? token.text.toUpperCase() : ''
       operandDue = operandDue ? word === 'NOT' : OPERATOR_WORDS.has(word)
     }
   }
-  endClause(optionsEnd)
+  endClause(options.length)
   return clauses
 }
 
