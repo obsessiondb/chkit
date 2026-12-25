@@ -49,6 +49,10 @@ const INDIRECT_TABLE_FUNCTION = /^(merge|cluster(AllReplicas)?|remote(Secure)?)$
 // `WITH TOTALS`, `WITH ROLLUP`, `WITH CUBE`, `WITH FILL` and `WITH TIES` are
 // modifiers, not the start of a WITH list.
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
+// The words a WITH list can follow, besides `(` and the start of the query.
+const BEFORE_WITH_LIST = /^(\(|union|except|intersect|all|distinct)$/i
+// After these words comes an operand or a name, never a clause.
+const BEFORE_NAME = /^(as|from|join|using|on|and|or|not|in|is|like|ilike|between|case|when|then|else|div|mod)$/i
 
 function overlayMatches(sources: string[], snapshot: SchemaDefinition[]): Map<string, string> {
   const matches = new Map<string, string>()
@@ -325,7 +329,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
     const text = tokens[i]?.text
     const scope = scopes[scopes.length - 1] ?? root
     if (text === '(') {
-      const query = /^(select|with)$/i.test(tokens[i + 1]?.text ?? '')
+      const query = /^(select|with|from)$/i.test(tokens[i + 1]?.text ?? '')
       // A CTE's column list is a parenthesis of its own; only the body declares.
       const declaresOnClose = scope.pendingCte?.bodyAt === i ? scope.pendingCte.name : undefined
       if (declaresOnClose !== undefined) scope.pendingCte = undefined
@@ -373,7 +377,8 @@ function trackWithList(tokens: SQLToken[], i: number, scope: QueryScope): void {
   if (keyword === 'with' || (token.text === ',' && !scope.brackets)) scope.entryAt = i + 1
   if (keyword === 'with') {
     if (WITH_MODIFIER.test(next)) scope.withList = 'none'
-    else scope.withList = /^recursive$/i.test(next) ? 'recursive' : 'open'
+    // A column can be named `with`.
+    else if (i === 0 || BEFORE_WITH_LIST.test(tokens[i - 1]?.text ?? '')) scope.withList = /^recursive$/i.test(next) ? 'recursive' : 'open'
     return
   }
   if (keyword === 'select') {
@@ -476,6 +481,36 @@ function membershipTarget(tokens: SQLToken[], at: number): number {
   return target
 }
 
+// Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
+// accepts most keywords as names (`app.settings`, `t AS group`), and missing a
+// bare table is worse than reading one too many, so anything doubtful is a name.
+function endsFrom(tokens: SQLToken[], i: number): boolean {
+  const previous = tokens[i - 1]
+  if (previous?.kind === 'punctuation' ? !/^[()\]}*]$/.test(previous.text) : BEFORE_NAME.test(previous?.text ?? '')) return false
+  const next = tokens[i + 1]
+  const text = next?.text.toLowerCase() ?? ''
+  const after = tokens[i + 2]?.text.toLowerCase()
+  switch (tokens[i]?.text.toLowerCase()) {
+    case 'select':
+      return !/^[.,=)]?$/.test(text)
+    case 'group':
+    case 'order':
+      return text === 'by'
+    case 'settings':
+      return after === '='
+    case 'window':
+      return after === 'as'
+    case 'limit':
+      return next?.kind === 'number' || /^[({-]$/.test(text)
+    case 'union':
+    case 'except':
+    case 'intersect':
+      return /^(all|distinct|select|with|from|\()$/.test(text)
+    default:
+      return false
+  }
+}
+
 // `FROM name` / `JOIN name` in query context. Skips `ARRAY JOIN expr`,
 // `x IS [NOT] DISTINCT FROM y`, qualified names (found as pairs), table
 // functions (`numbers(10)`) and CTE names declared at this level or above.
@@ -488,6 +523,9 @@ function unqualifiedTableTarget(
   const token = tokens[i]
   const keyword = token?.kind === 'identifier' ? token.text.toLowerCase() : ''
   const previous = tokens[i - 1]?.text.toLowerCase()
+  const beforePrevious = tokens[i - 2]?.text.toLowerCase() ?? ''
+  const arrayJoin = keyword === 'join' && previous === 'array' && !/^(\.|as)$/.test(beforePrevious)
+  const distinctFrom = keyword === 'from' && previous === 'distinct' && /^(is|not)$/.test(beforePrevious)
   const scope = scopes.at(-1)
   const membership = !ownDatabase && (keyword === 'in' ||
     (tokens[i + 1]?.text === '(' && /^(global)?(not)?(null)?in$/i.test(identifier(token))))
@@ -496,13 +534,12 @@ function unqualifiedTableTarget(
   if (scope?.position && (keyword === 'in' || token?.text === ',')) scope.position = false
   if (positionIn || (!scope?.query && !membership)) return undefined
   if (scope && !ownDatabase) {
-    if (keyword === 'from' && previous !== 'distinct') scope.inFrom = true
-    if (/^(prewhere|where|group|having|window|qualify|order|limit|settings|union|except|intersect|select)$/.test(keyword)
-      || (keyword === 'join' && previous === 'array')) scope.inFrom = false
+    if ((keyword === 'from' && !distinctFrom) || keyword === 'join') scope.inFrom = !arrayJoin
+    else if (endsFrom(tokens, i)) scope.inFrom = false
   }
-  if (!membership && keyword !== 'from' && keyword !== 'join' && !(scope?.inFrom && token?.text === ',')) return undefined
-  if (keyword === 'join' && previous === 'array') return undefined
-  if (keyword === 'from' && previous === 'distinct') return undefined
+  const commaJoin = scope?.inFrom && !scope.brackets && token?.text === ','
+  if (!membership && keyword !== 'from' && keyword !== 'join' && !commaJoin) return undefined
+  if (arrayJoin || distinctFrom) return undefined
   const index = membership ? membershipTarget(tokens, i) : i + 1
   const next = tokens[index]
   const target = next ? identifierName(next) : undefined

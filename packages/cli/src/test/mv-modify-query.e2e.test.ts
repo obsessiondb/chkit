@@ -166,7 +166,7 @@ describe('materialized view query change e2e (#760)', () => {
       const insert = () =>
         executor.command(`INSERT INTO ${quoteIdent(database)}.events SETTINGS insert_deduplicate = 0 VALUES (now(), 'ours'), (now(), 'theirs')`)
       const joined = (where: string) =>
-        `SELECT e.kind AS kind, count() AS events FROM ${database}.events AS e, ${lookup} AS l WHERE e.kind = l.kind${where} GROUP BY kind`
+        `SELECT settings.kind AS kind, count() AS events FROM ${database}.events AS settings, ${lookup} AS l WHERE settings.kind = l.kind${where} GROUP BY kind`
       try {
         await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(database)}`)
         for (const [db, kind] of [[session, 'ours'], [database, 'theirs']] as const) {
@@ -179,7 +179,7 @@ describe('materialized view query change e2e (#760)', () => {
         await insert()
         await expectCounts({ ours: 1 })
 
-        await writeView(joined(" AND e.kind != ''"))
+        await writeView(joined(" AND settings.kind != ''"))
         expect(plan(fixture).map((op) => op.type)).toEqual(['drop_materialized_view', 'create_materialized_view'])
         await generateAndMigrate(fixture, 'filter', [])
         await insert()

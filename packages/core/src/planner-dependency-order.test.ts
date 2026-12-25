@@ -167,6 +167,22 @@ describe('materialized view query dependency order', () => {
       'WITH [(1, 2) AS ids, (3, 4)] AS pairs SELECT id FROM app.src WHERE id IN ids',
       'SELECT id FROM app.src WHERE id IN (WITH (1, 2) AS ids SELECT id FROM app.src WHERE id IN ids) AND id IN ids',
       "SELECT id FROM app.src WHERE id IN (SELECT id FROM merge('^src'))",
+      // Names that look like clauses don't end the list of tables.
+      'SELECT e.id AS id FROM app.settings AS e, lookup AS l',
+      'SELECT e.id AS id FROM app.group AS e, lookup AS l',
+      'SELECT settings.id AS id FROM app.src AS settings, lookup AS l',
+      'SELECT group.id AS id FROM app.src AS group, lookup AS l',
+      'SELECT id FROM app.src settings, lookup AS l',
+      'SELECT id FROM app.src window, lookup AS l',
+      'SELECT e.id AS id FROM app.src AS e JOIN app.src AS order ON e.id = order.id AND order.group = e.settings, lookup AS l',
+      'SELECT e.id AS id FROM app.src AS e JOIN app.src AS r ON e.id = limit - 1, lookup AS l',
+      'SELECT e.id AS id FROM app.src AS e JOIN app.src AS r ON settings = r.id, lookup AS l',
+      'SELECT e.id AS id FROM app.src AS e JOIN app.src AS r USING (id), lookup AS l',
+      'SELECT e.id AS id FROM app.src AS e ARRAY JOIN [1, 2] AS n JOIN app.src AS r ON e.id = r.id, lookup AS l',
+      'SELECT e.id AS id FROM app.array JOIN lookup AS l ON e.id = l.id',
+      'SELECT id, 1 AS distinct FROM lookup',
+      'SELECT with, (1, 2) AS ids FROM app.src WHERE id IN ids',
+      'SELECT e.id AS id FROM app.src AS e JOIN (FROM lookup SELECT id) AS l ON e.id = l.id',
     ]) {
       for (const [before, after] of [[oldQuery, query], [query, oldQuery]] as const) {
         expect(types([src, out, mv(before)], [src, out, mv(after)]))
@@ -180,6 +196,11 @@ describe('materialized view query dependency order', () => {
       "WITH 0 AS zero, ((1, 'a'), (-2, NULL)) AS ids SELECT id FROM app.src WHERE (id, kind) NOT IN (ids)",
       'WITH [1, 2] AS ids SELECT id FROM app.src WHERE id IN (SELECT id FROM app.src WHERE in(id, ids))',
       "SELECT id FROM app.src WHERE position('x' IN kind) = 1",
+      'SELECT e.id AS id FROM app.settings AS e, other.lookup AS l',
+      'SELECT group.id AS id FROM app.src AS group, app.lookup AS l WHERE group.id > 0 GROUP BY id, kind ORDER BY id, kind LIMIT 1 BY id, kind SETTINGS max_threads = 1',
+      'SELECT id, kind FROM app.src ARRAY JOIN tags AS tag, names AS name WHERE hasAny([id, kind], tags) UNION ALL SELECT id, kind FROM app.src',
+      'SELECT id, sum(n) OVER w AS total FROM app.src WINDOW w AS (PARTITION BY id, kind ORDER BY ts, n), v AS (ORDER BY ts)',
+      'SELECT id FROM app.src WHERE kind IS NOT DISTINCT FROM tag GROUP BY id WITH TOTALS',
     ]) {
       expect(types([src, out, mv(oldQuery)], [src, out, mv(query)])).toEqual(['alter_materialized_view_modify_query'])
     }

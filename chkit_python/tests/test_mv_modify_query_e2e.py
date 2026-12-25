@@ -267,8 +267,8 @@ def test_query_omitting_database_keeps_session_database_and_local_in_alias_chang
 
     def joined(where: str) -> str:
         return (
-            f"SELECT e.kind AS kind, count() AS events FROM {database}.events AS e, {lookup} AS l "
-            f"WHERE e.kind = l.kind{where} GROUP BY kind"
+            f"SELECT settings.kind AS kind, count() AS events FROM {database}.events AS settings, {lookup} AS l "
+            f"WHERE settings.kind = l.kind{where} GROUP BY kind"
         )
 
     def literal(kinds: str) -> str:
@@ -293,7 +293,7 @@ def test_query_omitting_database_keeps_session_database_and_local_in_alias_chang
         project.migrate("init", [])
         insert_and_expect({"ours": 1})
 
-        project.write_schema(columns, joined(" AND e.kind != ''"))
+        project.write_schema(columns, joined(" AND settings.kind != ''"))
         assert project.plan_types() == ["drop_materialized_view", "create_materialized_view"]
         project.migrate("filter", [])
         insert_and_expect({"ours": 2})

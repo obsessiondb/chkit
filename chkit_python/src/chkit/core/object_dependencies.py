@@ -44,11 +44,15 @@ _INDIRECT_TABLE_FUNCTION: Final[re.Pattern[str]] = re.compile(
 _MEMBERSHIP_FUNCTION: Final[re.Pattern[str]] = re.compile(
     r"(global)?(not)?(null)?in", re.IGNORECASE
 )
-# Keywords that end a FROM clause.
-_AFTER_FROM: Final[frozenset[str]] = frozenset(
+# The words a WITH list can follow, besides `(` and the start of the query.
+_BEFORE_WITH_LIST: Final[frozenset[str]] = frozenset(
+    {"(", "union", "except", "intersect", "all", "distinct"}
+)
+# After these words comes an operand or a name, never a clause.
+_BEFORE_NAME: Final[frozenset[str]] = frozenset(
     {
-        "prewhere", "where", "group", "having", "window", "qualify", "order",
-        "limit", "settings", "union", "except", "intersect", "select",
+        "as", "from", "join", "using", "on", "and", "or", "not", "in", "is", "like",
+        "ilike", "between", "case", "when", "then", "else", "div", "mod",
     }
 )
 _LITERAL_SEQUENCE: Final[re.Pattern[str]] = re.compile(r"\( 1(?: , 1)* \)|\[ 1(?: , 1)* \]")
@@ -256,7 +260,7 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
         text = token.text
         scope = scopes[-1]
         if text == "(":
-            query = _text_at(tokens, i + 1).lower() in ("select", "with")
+            query = _text_at(tokens, i + 1).lower() in ("select", "with", "from")
             # A CTE's column list is a parenthesis of its own; only the body declares.
             declares_on_close: str | None = None
             if scope.pending_cte is not None and scope.pending_cte.body_at == i:
@@ -305,7 +309,8 @@ def _track_with_list(tokens: list[SQLToken], i: int, scope: _QueryScope) -> None
     if keyword == "with":
         if nxt in _WITH_MODIFIER:
             scope.with_list = "none"
-        else:
+        # A column can be named `with`.
+        elif i == 0 or _text_at(tokens, i - 1).lower() in _BEFORE_WITH_LIST:
             scope.with_list = "recursive" if nxt == "recursive" else "open"
         return
     if keyword == "select":
@@ -435,6 +440,34 @@ def _membership_target(tokens: list[SQLToken], at: int) -> int:
     return target
 
 
+def _ends_from(tokens: list[SQLToken], i: int) -> bool:
+    # Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
+    # accepts most keywords as names (`app.settings`, `t AS group`), and missing a
+    # bare table is worse than reading one too many, so anything doubtful is a name.
+    previous = tokens[i - 1] if i > 0 else None
+    if previous is not None and (
+        previous.text not in ("(", ")", "]", "}", "*")
+        if previous.kind == "punctuation"
+        else previous.text.lower() in _BEFORE_NAME
+    ):
+        return False
+    text = _text_at(tokens, i + 1).lower()
+    after = _text_at(tokens, i + 2).lower()
+    keyword = tokens[i].text.lower()
+    if keyword == "limit":
+        return text in ("(", "{", "-") or (
+            i + 1 < len(tokens) and tokens[i + 1].kind == "number"
+        )
+    if keyword in ("union", "except", "intersect"):
+        return text in ("all", "distinct", "select", "with", "from", "(")
+    return (
+        (keyword == "select" and text not in ("", ".", ",", "=", ")"))
+        or (keyword in ("group", "order") and text == "by")
+        or (keyword == "settings" and after == "=")
+        or (keyword == "window" and after == "as")
+    )
+
+
 def _unqualified_table_target(
     tokens: list[SQLToken], i: int, own_database: str, scopes: list[_QueryScope]
 ) -> _ObjectReference | None:
@@ -459,14 +492,17 @@ def _unqualified_table_target(
     )
     if position_in or (not scope.query and not membership):
         return None
-    array_join = keyword == "join" and previous == "array"
-    distinct_from = keyword == "from" and previous == "distinct"
+    before_previous = _text_at(tokens, i - 2).lower() if i > 1 else ""
+    array_join = keyword == "join" and previous == "array" and before_previous not in (".", "as")
+    distinct_from = (
+        keyword == "from" and previous == "distinct" and before_previous in ("is", "not")
+    )
     if not own_database:
-        if keyword == "from" and not distinct_from:
-            scope.in_from = True
-        if keyword in _AFTER_FROM or array_join:
+        if (keyword == "from" and not distinct_from) or keyword == "join":
+            scope.in_from = not array_join
+        elif _ends_from(tokens, i):
             scope.in_from = False
-    comma_join = scope.in_from and token.text == ","
+    comma_join = scope.in_from and not scope.brackets and token.text == ","
     if not (membership or comma_join or keyword in ("from", "join")):
         return None
     if array_join or distinct_from:
