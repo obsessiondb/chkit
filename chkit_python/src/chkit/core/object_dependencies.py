@@ -48,6 +48,10 @@ _MEMBERSHIP_FUNCTION: Final[re.Pattern[str]] = re.compile(
 _BEFORE_WITH_LIST: Final[frozenset[str]] = frozenset(
     {"(", "union", "except", "intersect", "all", "distinct"}
 )
+# Words that start a subquery or a constant as an `IN` operand.
+_NOT_A_SET_TABLE: Final[frozenset[str]] = frozenset(
+    {"select", "with", "from", "null", "true", "false"}
+)
 # After these words comes an operand or a name, never a clause.
 _BEFORE_NAME: Final[frozenset[str]] = frozenset(
     {
@@ -266,13 +270,20 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
             if scope.pending_cte is not None and scope.pending_cte.body_at == i:
                 declares_on_close = scope.pending_cte.name
                 scope.pending_cte = None
+            previous = _text_at(tokens, i - 1).lower()
+            # FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
+            table_list = not query and scope.in_from and previous in ("from", "join", ",", "(")
             scopes.append(
                 _QueryScope(
-                    query=query,
+                    query=query or table_list,
                     declares_on_close=declares_on_close,
-                    position=_text_at(tokens, i - 1).lower() == "position",
+                    position=previous == "position",
+                    in_from=table_list,
                 )
             )
+            if table_list:
+                first = _unqualified_table_target(tokens, i, own_database, scopes)
+                references.extend([first] if first is not None else [])
             continue
         if text == ")":
             if len(scopes) == 1:
@@ -502,17 +513,21 @@ def _unqualified_table_target(
             scope.in_from = not array_join
         elif _ends_from(tokens, i):
             scope.in_from = False
-    comma_join = scope.in_from and not scope.brackets and token.text == ","
-    if not (membership or comma_join or keyword in ("from", "join")):
-        return None
-    if array_join or distinct_from:
+    listed = scope.in_from and not scope.brackets and token.text in (",", "(")
+    joined = keyword in ("from", "join") and not array_join and not distinct_from
+    if not (membership or listed or joined):
         return None
     index = _membership_target(tokens, i) if membership else i + 1
     target = identifier_name(tokens[index]) if index < len(tokens) else None
     if target is None or _text_at(tokens, index + 1) in (".", "("):
         return None
-    subquery = membership and _text_at(tokens, index).lower() in ("select", "with")
-    if subquery or any(
+    # A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
+    if membership and (
+        _text_at(tokens, index).lower() in _NOT_A_SET_TABLE
+        or (index + 1 < len(tokens) and tokens[index + 1].kind == "string")
+    ):
+        return None
+    if any(
         target in scope.cte_names or (membership and target in scope.literal_aliases)
         for scope in scopes
     ):

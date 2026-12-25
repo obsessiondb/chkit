@@ -253,6 +253,13 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "SELECT id FROM app.src WHERE id IN "
         "(WITH (1, 2) AS ids SELECT id FROM app.src WHERE id IN ids) AND id IN ids",
         "SELECT id FROM app.src WHERE id IN (SELECT id FROM merge('^src'))",
+        "WITH l AS (FROM lookup SELECT id) SELECT id FROM l",
+        "SELECT id FROM (app.src INNER JOIN lookup USING (id))",
+        "SELECT id FROM (lookup INNER JOIN app.src USING (id))",
+        "SELECT id FROM app.src JOIN (lookup JOIN app.other USING (id)) USING (id)",
+        "SELECT id FROM ((lookup JOIN app.src USING (id)) JOIN app.other USING (id))",
+        "SELECT id FROM app.src WHERE id IN (FROM lookup SELECT id)",
+        "SELECT id FROM app.src WHERE in(id, (allowed))",
         # Names that look like clauses don't end the list of tables.
         "SELECT e.id AS id FROM app.settings AS e, lookup AS l",
         "SELECT e.id AS id FROM app.group AS e, lookup AS l",
@@ -285,6 +292,13 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "WITH [1, 2] AS ids SELECT id FROM app.src "
         "WHERE id IN (SELECT id FROM app.src WHERE in(id, ids))",
         "SELECT id FROM app.src WHERE position('x' IN kind) = 1",
+        "SELECT id FROM app.src WHERE kind IN ('a', NULL)",
+        "SELECT id FROM app.src WHERE flag IN (true, false)",
+        "SELECT id FROM app.src WHERE day IN (DATE '2024-01-01', DATE '2024-01-02')",
+        "SELECT id FROM app.src WHERE id IN (FROM app.allowed SELECT id)",
+        "SELECT id FROM (app.src INNER JOIN app.lookup USING (id, kind)) WHERE (id, kind) IN "
+        "((1, 'a'))",
+        "WITH l AS (FROM app.lookup SELECT id) SELECT id FROM (l INNER JOIN app.src USING (id))",
         "SELECT e.id AS id FROM app.settings AS e, other.lookup AS l",
         "SELECT group.id AS id FROM app.src AS group, app.lookup AS l WHERE group.id > 0 "
         "GROUP BY id, kind ORDER BY id, kind LIMIT 1 BY id, kind SETTINGS max_threads = 1",

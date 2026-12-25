@@ -333,10 +333,14 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
       // A CTE's column list is a parenthesis of its own; only the body declares.
       const declaresOnClose = scope.pendingCte?.bodyAt === i ? scope.pendingCte.name : undefined
       if (declaresOnClose !== undefined) scope.pendingCte = undefined
+      // FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
+      const tableList = !query && scope.inFrom === true && /^(from|join|,|\()$/i.test(tokens[i - 1]?.text ?? '')
       scopes.push({
-        query, cteNames: new Set(), literalAliases: new Set(), withList: 'none', brackets: 0, declaresOnClose,
-        position: /^position$/i.test(identifier(tokens[i - 1])),
+        query: query || tableList, cteNames: new Set(), literalAliases: new Set(), withList: 'none', brackets: 0, declaresOnClose,
+        position: /^position$/i.test(identifier(tokens[i - 1])), inFrom: tableList,
       })
+      const first = tableList ? unqualifiedTableTarget(tokens, i, ownDatabase, scopes) : undefined
+      if (first) references.push(first)
       continue
     }
     if (text === ')') {
@@ -537,15 +541,16 @@ function unqualifiedTableTarget(
     if ((keyword === 'from' && !distinctFrom) || keyword === 'join') scope.inFrom = !arrayJoin
     else if (endsFrom(tokens, i)) scope.inFrom = false
   }
-  const commaJoin = scope?.inFrom && !scope.brackets && token?.text === ','
-  if (!membership && keyword !== 'from' && keyword !== 'join' && !commaJoin) return undefined
+  const listed = scope?.inFrom && !scope.brackets && (token?.text === ',' || token?.text === '(')
+  if (!membership && keyword !== 'from' && keyword !== 'join' && !listed) return undefined
   if (arrayJoin || distinctFrom) return undefined
   const index = membership ? membershipTarget(tokens, i) : i + 1
   const next = tokens[index]
   const target = next ? identifierName(next) : undefined
   const after = tokens[index + 1]?.text
   if (target === undefined || after === '.' || after === '(') return undefined
-  if (membership && /^(select|with)$/i.test(next?.text ?? '')) return undefined
+  // A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
+  if (membership && (/^(select|with|from|null|true|false)$/i.test(next?.text ?? '') || tokens[index + 1]?.kind === 'string')) return undefined
   if (scopes.some((scope) => scope.cteNames.has(target) || (membership && scope.literalAliases.has(target)))) return undefined
   return { database: ownDatabase, name: target, unqualified: true }
 }
