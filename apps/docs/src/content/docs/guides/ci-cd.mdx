@@ -124,7 +124,10 @@ Configure [check policies](/cli/check/#built-in-policies) per environment. For e
 
 For each validation job below, provision a fresh, disposable ClickHouse instance and point `clickhouse.test.config.ts` or `clickhouse.test.config.py` at it. Keep deployment credentials out of validation jobs.
 
-Apply the branch's migrations before running `check --strict`. An empty instance replays the full history, including previously approved drops. To replay destructive migrations, set `safety.allowDestructive` to `true` **only in the disposable instance's test config**.
+Apply the branch's migrations before running `check --strict`. An empty instance replays the full history.
+
+- For [`mode=async`](/cli/migrate/#async-operations-modeasync), create the configured database before the first run so `migrate` can take the lock and avoid `async_needs_lock`.
+- To replay destructive migrations such as previously approved drops, set `safety.allowDestructive` to `true` **only in the disposable instance's test config**.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">

@@ -159,7 +159,7 @@ For a replicated table created without `PRIMARY KEY` and a replication path with
 
 Changing a password in a dictionary's [`SOURCE`](/schema/dsl-reference/#credentials-in-source) generates `CREATE OR REPLACE DICTIONARY`.
 
-A literal `password '...'` is written to the migration in plain text. Check the console or `warnings` in `--json` for inline passwords during generation and for missing credentials during pull.
+`generate` warns when it writes an inline `password '...'` to the migration in plain text. It can write `[HIDDEN]` without warning. Check the **redaction warning from `pull`** in the console or `warnings` in `--json`.
 
 If [`pull`](/plugins/pull/#credential-handling-hidden-passwords) returns `[HIDDEN]`, chkit ignores the redacted source when comparing definitions. Restore the credential before creating or replacing the dictionary. Even a lifetime change writes the full `SOURCE` into the migration. The warning does not block generation.
 
