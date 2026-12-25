@@ -251,24 +251,30 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
                     run(index, type_change(type_))
                 else:
                     run(type_change(type_), index)
-    # Every expression, old or new, keeps its side of a new default it reads: it may not
-    # accept the other one.
-    def new_default(id_: str) -> int | None:
+    # Every expression, old or new, keeps its side of each statement that changes or removes
+    # a default it reads: it may not accept the other one.
+    def default_statements(id_: str) -> list[int]:
         nullable = id_ in old_columns and _is_nullable_type(render_column_type(old_columns[id_]))
-        changes = id_ in modifies and id_ not in types and default_changes(id_)
-        return modifies.get(id_) if nullable or changes else None
+        sets_default = nullable or (id_ in modifies and id_ not in types and default_changes(id_))
+        return [
+            index
+            for index in statements_of.get(id_, [])
+            if sets_default or index != modifies.get(id_)
+        ]
+
+    def statement_of(id_: str, index: int) -> int:
+        return type_change(id_) if index == modifies.get(id_) else index
 
     for id_ in dict.fromkeys([*columns, *old_columns, ttl]):
-        for index in [modifies[id_]] if id_ in modifies else statements_of.get(id_, []):
-            sets = group_of.get(id_, index)
+        for index in statements_of.get(id_, []):
             for column in reads.get(id_, ()):
-                default_set = new_default(column)
-                if default_set is not None and at[default_set] < at[index]:
-                    run(type_change(column), sets)
+                for other in default_statements(column):
+                    if at[other] < at[index]:
+                        run(statement_of(column, other), statement_of(id_, index))
             for column in old_reads.get(id_, ()):
-                default_set = new_default(column)
-                if default_set is not None and at[index] < at[default_set]:
-                    run(sets, type_change(column))
+                for other in default_statements(column):
+                    if at[index] < at[other]:
+                        run(statement_of(id_, index), statement_of(column, other))
     grouped: dict[int, list[str]] = {}
     for id_, change in group_of.items():
         grouped.setdefault(change, []).append(id_)

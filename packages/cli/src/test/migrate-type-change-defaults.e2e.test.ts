@@ -99,6 +99,12 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
       inserted: '0,10,4',
     },
     {
+      label: 'removed',
+      before: [u64('w'), u64('a', 'intDiv(100, b)'), u64('b', '10')],
+      after: [u64('w'), u64('a', 'b + 1'), { name: 'b', type: 'Int32' }],
+      inserted: '1,0',
+    },
+    {
       label: 'ephemeral',
       before: [text('a'), { ...text('s'), defaultKind: 'EPHEMERAL' }, u64('t', 'length(toString(a))')],
       after: [u64('a'), { ...u64('s'), defaultKind: 'EPHEMERAL' }, u64('t', 'a + s')],

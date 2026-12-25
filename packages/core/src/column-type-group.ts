@@ -179,23 +179,24 @@ function groupTable(
       }
     }
   }
-  // Every expression, old or new, keeps its side of a new default it reads: it may not accept the other one.
-  const newDefault = (id: string): number | undefined => {
+  // Every expression, old or new, keeps its side of each statement that changes or removes a default it reads:
+  // it may not accept the other one.
+  const defaultStatements = (id: string): number[] => {
     const old = oldColumns.get(id)
     const nullable = old !== undefined && isNullableType(renderColumnType(old))
-    return nullable || (!types.has(id) && defaultChanges(id)) ? modifies.get(id) : undefined
+    const setsDefault = nullable || (!types.has(id) && defaultChanges(id))
+    return (statementsOf.get(id) ?? []).filter((index) => setsDefault || index !== modifies.get(id))
   }
+  const statementOf = (id: string, index: number) => (index === modifies.get(id) ? typeChange(id) : index)
   for (const id of expressions) {
-    const modify = modifies.get(id)
-    for (const index of modify === undefined ? (statementsOf.get(id) ?? []) : [modify]) {
-      const sets = groupOf.get(id) ?? index
-      for (const read of reads.get(id) ?? NO_READS) {
-        const other = newDefault(read)
-        if (other !== undefined && at(other) < at(index)) run(typeChange(read), sets)
-      }
-      for (const read of oldReads.get(id) ?? NO_READS) {
-        const other = newDefault(read)
-        if (other !== undefined && at(index) < at(other)) run(sets, typeChange(read))
+    for (const index of statementsOf.get(id) ?? []) {
+      for (const [graph, after] of [[reads, true], [oldReads, false]] as const) {
+        for (const read of graph.get(id) ?? NO_READS) {
+          for (const other of defaultStatements(read)) {
+            if (after && at(other) < at(index)) run(statementOf(read, other), statementOf(id, index))
+            if (!after && at(index) < at(other)) run(statementOf(id, index), statementOf(read, other))
+          }
+        }
       }
     }
   }

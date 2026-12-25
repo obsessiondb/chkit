@@ -2724,6 +2724,34 @@ def test_sets_a_new_default_before_the_type_change_that_takes_an_expression_read
     ]
 
 
+def test_removes_a_default_only_after_the_expression_whose_old_form_reads_it() -> None:
+    old = [_u64("a", "intDiv(100, b)"), _u64("b", "10")]
+    new: list[dict[str, Any]] = [_u64("a", "b + 1"), {"name": "b", "type": "Int32"}]
+    assert _sqls([_t(old)], [_t(new)]) == [
+        _alter("`a` UInt64 DEFAULT b + 1"),
+        _alter("`b` REMOVE DEFAULT"),
+        _alter("`b` Int32"),
+    ]
+
+
+def test_removes_a_default_before_a_column_it_reads_gets_a_new_default() -> None:
+    old: list[dict[str, Any]] = [
+        _u64("a", "0", defaultKind="ALIAS"),
+        _u64("b"),
+        {"name": "c", "type": "Int32", "default": _expr("toUInt64(ifNull(f, '3'))")},
+        {"name": "f", "type": "Nullable(String)", "default": _expr("toString(b + length(toString(a)))")},
+    ]
+    new: list[dict[str, Any]] = [
+        {"name": "a", "type": "Int32", "defaultKind": "ALIAS", "default": _expr("0")},
+        {"name": "b", "type": "String", "default": _expr("toString(a)")},
+        {"name": "c", "type": "String"},
+        {"name": "f", "type": "Nullable(String)", "default": _expr("concat('x', toString(a + 1))")},
+    ]
+    order = _sqls([_t(old)], [_t(new)])
+    first_f = next(i for i, sql in enumerate(order) if "COLUMN `f`" in sql)
+    assert order.index(_alter("`c` REMOVE DEFAULT")) < first_f
+
+
 def test_casts_no_ephemeral_column_whose_default_clickhouse_evaluates() -> None:
     old = [
         {"name": "a", "type": "String"},

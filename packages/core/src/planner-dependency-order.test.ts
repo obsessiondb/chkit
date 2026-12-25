@@ -1500,6 +1500,32 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
+  test('removes a DEFAULT only after the expression whose old form reads it', () => {
+    const old = [u64('a', 'intDiv(100, b)'), u64('b', '10')]
+    expect(sqls([t(old)], [t([u64('a', 'b + 1'), { ...u64('b'), type: 'Int32' }])])).toEqual([
+      alter('`a` UInt64 DEFAULT b + 1'),
+      alter('`b` REMOVE DEFAULT'),
+      alter('`b` Int32'),
+    ])
+  })
+
+  test('removes a DEFAULT before a column it reads gets a new DEFAULT', () => {
+    const old = [
+      { ...u64('a', '0'), defaultKind: 'ALIAS' as const },
+      u64('b'),
+      { ...u64('c', "toUInt64(ifNull(f, '3'))"), type: 'Int32' },
+      { ...u64('f', 'toString(b + length(toString(a)))'), type: 'Nullable(String)' },
+    ]
+    const next = [
+      { ...u64('a', '0'), type: 'Int32', defaultKind: 'ALIAS' as const },
+      { ...u64('b', 'toString(a)'), type: 'String' },
+      { ...u64('c'), type: 'String' },
+      { ...u64('f', "concat('x', toString(a + 1))"), type: 'Nullable(String)' },
+    ]
+    const order = sqls([t(old)], [t(next)])
+    expect(order.indexOf(alter('`c` REMOVE DEFAULT'))).toBeLessThan(order.findIndex((sql) => sql.includes('COLUMN `f`')))
+  })
+
   test('casts no EPHEMERAL column, whose default ClickHouse evaluates', () => {
     const old = [{ ...u64('a'), type: 'String' }, { ...u64('s'), type: 'String', defaultKind: 'EPHEMERAL' as const }, u64('t', 'length(toString(a))')]
     expect(sqls([t(old)], [t([u64('a'), { ...u64('s'), defaultKind: 'EPHEMERAL' }, u64('t', 'a + s')])])).toEqual([

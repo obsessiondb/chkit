@@ -685,6 +685,18 @@ def test_writes_and_reads_work_while_a_default_needs_the_new_defaults_it_reads()
     assert rows[-1] == ("0", "10", "4")
 
 
+def test_writes_and_reads_work_while_a_column_loses_a_default_an_old_expression_needs() -> None:
+    rows = _migrate_while_writing(
+        [
+            _column("w", "UInt64"),
+            _column("a", "UInt64", "intDiv(100, b)"),
+            _column("b", "UInt64", "10"),
+        ],
+        [_column("w", "UInt64"), _column("a", "UInt64", "b + 1"), _column("b", "Int32")],
+    )
+    assert rows[-1] == ("1", "0")
+
+
 def test_writes_and_reads_work_while_a_default_reads_an_ephemeral_column_whose_type_changes() -> None:
     rows = _migrate_while_writing(
         [
