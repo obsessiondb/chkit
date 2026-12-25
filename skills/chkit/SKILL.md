@@ -180,7 +180,7 @@ chkit migrate --apply --retry <file>        # Resume a failed migration after ed
 chkit migrate --abandon <file> --apply      # Reset a failed migration so the next apply starts it over
 ```
 
-Verifies checksums before applying. Destructive operations require explicit `--allow-destructive` in CI.
+A checksum mismatch blocks deployment. By default, destructive operations require `--allow-destructive` in CI.
 
 Fill `generate --empty` stubs before applying. After a failure, `--apply` resumes the unchanged file. Before editing an unfinished file, check [retry and abandon](https://chkit.obsessiondb.com/cli/migrate/#failed-migrations). Never edit the journal or an applied migration.
 

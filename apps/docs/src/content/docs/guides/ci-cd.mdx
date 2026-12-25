@@ -122,7 +122,9 @@ Configure [check policies](/cli/check/#built-in-policies) per environment. For e
 
 ## GitHub Actions: schema validation on PRs
 
-For each validation job below, provision a disposable ClickHouse instance and point `clickhouse.test.config.ts` or `clickhouse.test.config.py` at it. Apply the branch's migrations there before running `check --strict`. Keep deployment credentials out of validation jobs.
+For each validation job below, provision a fresh, disposable ClickHouse instance and point `clickhouse.test.config.ts` or `clickhouse.test.config.py` at it. Keep deployment credentials out of validation jobs.
+
+Apply the branch's migrations before running `check --strict`. An empty instance replays the full history, including previously approved drops. To replay destructive migrations, set `safety.allowDestructive` to `true` **only in the disposable instance's test config**.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -372,7 +374,7 @@ For Python, install `chkit-py` and omit the `bunx` prefix. Check [Python differe
 
 ## Handling destructive migrations in CI
 
-Keep `safety.allowDestructive` disabled in CI. Review [destructive operations](/cli/migrate/#destructive-operation-safety) before authorizing a deployment.
+Keep `safety.allowDestructive` disabled for deployments. Review [destructive operations](/cli/migrate/#destructive-operation-safety) before authorizing a deployment.
 
 ### What triggers exit code 3
 
