@@ -55,6 +55,14 @@ This emits `'A\x20\x20B'`. Review the generated `MODIFY TTL` before applying it.
 
 Check the preview for view replacements too. Review which rows the new query selects. Pause source writes during a materialized view replacement or account for inserts that miss the target.
 
+### Constraints and dictionary sources after upgrading
+
+If `generate` or `snapshot rebuild` reports ambiguous whitespace in a constraint, dictionary source or layout, it stops before writing files. Check `SHOW CREATE TABLE` or `SHOW CREATE DICTIONARY` on every target sharing the snapshot.
+
+If every target already has the intended spacing, start the [snapshot repair](/plugins/pull/#repair-whitespace-after-an-older-pull) with the snapshot value in the schema. Confirm both previews show no changes in step 1. Encode the verified correction only in step 2.
+
+Use [SQL interpolation](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) with `.sql` or ClickHouse escapes to encode the value. If the database needs a change, review `chkit generate --dryrun` before generating a migration.
+
 ### Partition literals after a pull
 
 Keep the original TypeScript `partitionBy` spelling when the key is unchanged. Adopting a pulled cast such as `CAST(ts, 'Date')` for `ts::Date` can plan a `DROP TABLE` even with clean drift. **Recreating the table deletes all rows.** Review `chkit generate --dryrun` before applying any partition change.

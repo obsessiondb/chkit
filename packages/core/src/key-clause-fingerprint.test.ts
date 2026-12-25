@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { keyClauseFingerprint, planDiff, splitTopLevelComma, table } from './index.js'
+import { keyClauseFingerprint, planDiff, samplingFingerprint, splitTopLevelComma, table } from './index.js'
 
 // A key over columns `a` and `b` is not a key over one column named `a, b`,
 // although the old comparison joined the parts with commas and dropped every
@@ -85,6 +85,22 @@ describe('@chkit/core key clause fingerprint', () => {
 })
 
 describe('@chkit/core planner: key parts that collide when joined (#558)', () => {
+  test('a pulled tab in a second sort key keeps the table but casts retain their spelling', () => {
+    const before = ['id', "s = 'a\\x09b'"]
+    const after = ['id', "s = 'a\\tb'"]
+    const rows = (orderBy: string[]) => table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy,
+      columns: [{ name: 'id', type: 'UInt64' }, { name: 's', type: 'String' }, { name: 'ts', type: 'DateTime' }],
+    })
+    expect(planDiff([rows(before)], [rows(after)]).operations).toEqual([])
+    for (const key of ["s = 'a b'", "s = 'a\\\\tb'"]) {
+      expect(planDiff([rows(before)], [rows(['id', key])]).operations[0]?.type).toBe('drop_table')
+    }
+    expect(planDiff([rows(['ts::Date'])], [rows(['`ts`::Date'])]).operations).toEqual([])
+    expect(planDiff([rows(['toYYYYMM(ts::Date)'])], [rows(['toYYYYMM( ts::Date )'])]).operations).toEqual([])
+    expect(planDiff([rows(['ts::Date'])], [rows(["CAST(ts, 'Date')"])]).operations[0]?.type).toBe('drop_table')
+  })
+
   test('separate columns a, b and one column named `a, b` recreate the table', () => {
     expect(planTypes(['id', 'a', 'b'], ['id', 'a, b'])).toEqual(['drop_table', 'create_table'])
     expect(planTypes(['id', 'a, b'], ['id', 'a', 'b'])).toEqual(['drop_table', 'create_table'])
@@ -142,6 +158,32 @@ describe('@chkit/core planner: key parts that collide when joined (#558)', () =>
     // system.tables.sorting_key for ORDER BY (`id`, `true`) is `id, true`.
     expect(planDiff([withTrue(['id', 'true'])], [withTrue(splitTopLevelComma('id, true'))]).operations).toEqual([])
     expect(planDiff([withTrue(['id', '`true`'])], [withTrue(['id', 'true'])]).operations).toEqual([])
+  })
+
+  test('a literal inside a key differs from the column of the same name only in offline planning', () => {
+    for (const word of ['true', 'false', 'inf', 'infinity', 'nan']) {
+      const columns = [{ name: 'id', type: 'UInt64' }, { name: word, type: 'UInt8' }]
+      const key = (arg: string) => `cityHash64(id, ${arg})`
+      const column = key(`\`${word}\``)
+      const literal = key(word)
+      const base = { database: 'app', name: 'events', columns, engine: 'MergeTree' }
+      const sorted = (expr: string) => table({ ...base, orderBy: [expr, 'id'] })
+      expect(planDiff([sorted(column)], [sorted(literal)]).operations[0]?.type).toBe('drop_table')
+      expect(planDiff([sorted(column)], [sorted(key(`"${word}"`))]).operations).toEqual([])
+      expect(planDiff([sorted(key(`t.${word}`))], [sorted(key(`t.\`${word}\``))]).operations).toEqual([])
+      const explicit = (expr: string) => table({ ...base, orderBy: [expr, 'id'], primaryKey: [expr] })
+      expect(planDiff([explicit(column)], [explicit(literal)]).operations[0]?.type).toBe('drop_table')
+      const suffix = (expr: string) => table({ ...base, orderBy: ['id', expr], primaryKey: ['id'] })
+      expect(planDiff([suffix(column)], [suffix(literal)]).operations[0]?.type).toBe('drop_table')
+      const both = { ...base, orderBy: [column, literal], primaryKey: [column, literal] }
+      const sampled = (sampleBy: string) => table({ ...both, sampleBy })
+      expect(planDiff([sampled(column)], [sampled(literal)]).operations.map(op => op.type)).toEqual(['alter_table_modify_sample_by'])
+      expect(() => planDiff([], [table({ ...base, orderBy: [column], sampleBy: literal })])).toThrow('Schema validation failed')
+      expect(keyClauseFingerprint(column)).toBe(keyClauseFingerprint(literal))
+      expect(samplingFingerprint(column)).toBe(samplingFingerprint(literal))
+    }
+    expect(planTypes(['cityHash64(id, infinity)'], ['cityHash64(id, inf)'])).toEqual([])
+    expect(planTypes(['cityHash64(id, TRUE)'], ['cityHash64(id, true)'])).toEqual([])
   })
 
   test('a qualified null spelled bare or quoted plans nothing', () => {

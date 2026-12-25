@@ -10,14 +10,14 @@ const SYNTHETIC_EPHEMERAL_DEFAULT = /^defaultValueOfTypeName\s*\(\s*'(?:[^'\\]|\
 /**
  * Compare expression tokens while preserving quoted values and identifier case.
  * SQL the lexer cannot read (e.g. an unterminated quote) falls back to its
- * normalizeSQLFragment form, encoded as a JSON string so it never equals a token
+ * normalizeStoredSQL form, encoded as a JSON string so it never equals a token
  * list.
  */
 export function sqlExpressionFingerprint(value: string): string {
   try {
     return textSQLFingerprint(textExpressionFingerprint(value))
   } catch {
-    return JSON.stringify(normalizeSQLFragment(value))
+    return JSON.stringify(normalizeStoredSQL(value))
   }
 }
 
@@ -32,7 +32,7 @@ export function isSyntheticEphemeralDefault(expression: string): boolean {
 }
 
 /**
- * Legacy one-line form for fragments such as skip indexes.
+ * Legacy one-line form for callers that expect whitespace inside quotes to collapse.
  * Comments are dropped and every run of whitespace becomes one space, inside
  * string literals too. When reading stored SQL, escape the whitespace in
  * quotes before it can collapse. Comments must go before the newlines do: a `--`, `//`,
@@ -61,8 +61,8 @@ export function normalizeStoredSQL(value: string, options: { escapeQuotedWhitesp
 export function normalizeStoredSQL(value: string): string
 export function normalizeStoredSQL(value: string, options?: { escapeQuotedWhitespace: true }): string {
   return normalizeTokens(value, (text) => {
-    // A backslash before raw whitespace could consume the new escape.
-    if (!options?.escapeQuotedWhitespace || !isQuoteChar(text[0]) || /\\[\s\p{Cc}]/u.test(text)) return text
+    // Only an unpaired backslash before raw whitespace can consume the new escape.
+    if (!options?.escapeQuotedWhitespace || !isQuoteChar(text[0]) || /(?:^|[^\\])(?:\\\\)*\\[\s\p{Cc}]/u.test(text)) return text
     return escapeWhitespace(text)
   })
 }

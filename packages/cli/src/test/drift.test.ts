@@ -470,6 +470,31 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
+  test('the formatter receives the same sampling and sort key bytes as CREATE', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const raw = "cityHash64(id, 'A\\  B')"
+    const stored = "cityHash64(id, 'A\\\\  B')"
+    const expected = table({ database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: [raw], sampleBy: raw })
+    const live = { engine: 'MergeTree()', columns, orderBy: stored, sampleBy: stored, settings: {}, indexes: [], projections: [] }
+    const canonicalizer: SqlCanonicalizer = {
+      expression: sql => sql === raw ? "cityHash64(id, 'A\\\\\\x20\\x20B')" : sql,
+      query: () => null,
+    }
+    expect(compareTableShape(expected, live, canonicalizer)).toBeNull()
+    expect(compareTableShape(expected, { ...live, sampleBy: "cityHash64(id, 'A B')" }, canonicalizer)?.reasonCodes)
+      .toEqual(['sample_by_mismatch'])
+  })
+
+  test('key expressions with a shorthand cast keep their spelling without a formatter', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }]
+    const key = 'cityHash64(id, (1,  2)::String)'
+    const other = key.replace('  ', ' ')
+    const expected = table({ database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy: [key], sampleBy: key })
+    expect(compareTableShape(expected, {
+      engine: 'MergeTree()', columns, orderBy: other, sampleBy: other, settings: {}, indexes: [], projections: [],
+    })?.reasonCodes).toEqual(['primary_key_mismatch', 'order_by_mismatch', 'sample_by_mismatch'])
+  })
+
   test('sampling compares equivalent operators without hiding a changed divisor', () => {
     const columns = [{ name: 'id', type: 'UInt64' }]
     const expected = table({
@@ -1697,6 +1722,32 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
     const formatter = { ...canonicalizer, query: (sql: string) => sql === source ? stored : sql }
     expect(compareTableShape(expected, actual, formatter)?.ttlMismatch ?? false).toBe(false)
   })
+  test('ClickHouse 24.3 receives the straight quotes used by table DDL', () => {
+    const columns = [{ name: 'id', type: 'UInt64' }, { name: 's', type: 'String' }, { name: 'ts', type: 'DateTime' }]
+    const fields = (literal: string) => ({
+      ttl: `ts + toIntervalDay(1) WHERE s = ${literal}`,
+      indexes: [{ name: 'ik', type: 'minmax' as const, expression: `s = ${literal}`, granularity: 1 }],
+      constraints: [{ name: 'ck', check: `s != ${literal}` }],
+      projections: [{ name: 'p', query: `SELECT id, s = ${literal} AS matched ORDER BY id` }],
+    })
+    const expected = table({
+      database: 'app', name: 't', columns, engine: 'MergeTree()', orderBy: ['id'], ...fields('‘A  B’'),
+    })
+    const live = { columns, engine: 'MergeTree', orderBy: 'id', settings: {}, ...fields("'A  B'") }
+    const { expressions, queries } = collectTableSqlFragments(expected, live)
+    const format = (sql: string) => {
+      expect(sql).not.toContain('‘')
+      return sql
+    }
+    expect([...expressions, ...queries].join(' ')).not.toContain('‘')
+    const changed = { ...live, ...fields("'A B'") }
+    for (const formatter of [{ expression: format, query: format }, undefined]) {
+      expect(compareTableShape(expected, live, formatter)).toBeNull()
+      expect(compareTableShape(expected, changed, formatter)?.reasonCodes.sort())
+        .toEqual(['constraint_mismatch', 'index_mismatch', 'projection_mismatch', 'ttl_mismatch'])
+    }
+  })
+
   test('key columns reach the canonicalizer still quoted', () => {
     // Like ClickHouse, an unquoted `user--a` parses as `user` plus a comment, so
     // two different names would canonicalize to the same thing.
@@ -1861,6 +1912,16 @@ describe('@chkit/cli drift: view and materialized view queries (#382)', () => {
     const live = { query: 'SELECT $$A B$$ AS s' }
     expect(collectViewSqlQueries(expected, live)).toEqual(['SELECT $$A  B$$ AS s', live.query])
     expect(compareViewShape(expected, live, 'app', canonicalizer)).toMatchObject([{ code: 'query_mismatch' }])
+  })
+
+  test('a formatter that rejects curly quotes still sees a changed live view', () => {
+    const expected = { ...dailyRevenue, as: 'SELECT ‘A  B’ AS label' }
+    const live = { query: "SELECT 'A  B' AS label" }
+    const formatter = { expression: format, query: (sql: string) => sql.includes('‘') ? null : sql }
+    expect(collectViewSqlQueries(expected, live)).toEqual([live.query, live.query])
+    expect(compareViewShape(expected, live, 'app', formatter)).toEqual([])
+    expect(compareViewShape(expected, { query: "SELECT 'A  C' AS label" }, 'app', formatter))
+      .toMatchObject([{ code: 'query_mismatch' }])
   })
 
   test('a qualifier for another database is kept, so a changed source database drifts', () => {

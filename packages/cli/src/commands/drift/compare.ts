@@ -22,6 +22,7 @@ import {
   literalDefaultFingerprint,
   constraintExpression,
   constraintKind,
+  hasShorthandCast,
   identifierName,
   quoteIdentifier,
   normalizeEngine as coreNormalizeEngine,
@@ -33,7 +34,7 @@ import {
   nestedFields,
   normalizeProjectionIndex,
   normalizeSQLFragment,
-  normalizeStoredSQL,
+  normalizeStoredSQL as coreNormalizeStoredSQL,
   renderDefault,
   renderDictionarySQL,
   renderKeyClauseColumns,
@@ -62,6 +63,7 @@ import {
   vectorIndexGranularity,
   type ViewDefinition,
   withDefaultIndexGranularity,
+  withPlainQuotes,
 } from '@chkit/core'
 import { debug } from '../../runtime/debug.js'
 import { diffByName, diffNamedShapeMaps, diffSettings } from './diff.js'
@@ -82,6 +84,13 @@ export interface SqlCanonicalizer {
 
 function canonicalizeExpression(base: string, canonicalizer?: SqlCanonicalizer): string {
   return canonicalizer?.expression(base) ?? base
+}
+
+// Use the same spelling for collection and lookup as the DDL. ClickHouse 24.3
+// cannot format the curly quotes retained in the snapshot.
+function normalizeStoredSQL(sql: string, options?: { escapeQuotedWhitespace: true }): string {
+  const rendered = withPlainQuotes(sql)
+  return options ? coreNormalizeStoredSQL(rendered, options) : coreNormalizeStoredSQL(rendered)
 }
 
 type TableDriftReasonCode =
@@ -388,7 +397,7 @@ function renderIndexTypeFingerprint(index: SkipIndexDefinition): string {
     case 'vector_similarity':
       return renderVectorIndexType(index)
     case 'raw':
-      return normalizeSQLFragment(index.rawType)
+      return normalizeStoredSQL(index.rawType)
     case 'minmax':
       return 'minmax'
     case 'set':
@@ -410,7 +419,7 @@ function renderIndexTypeFingerprint(index: SkipIndexDefinition): string {
 // the shared lexer so `(a) + (b)` and the parentheses inside a string, quoted
 // name or heredoc (`$$)$$`) stay intact.
 function indexExpressionBase(index: SkipIndexDefinition): string {
-  let expression = normalizeSQLFragment(index.expression)
+  let expression = normalizeStoredSQL(index.expression)
   for (;;) {
     const tokens = tokenizeSQL(expression).filter((token) => !isTrivia(token))
     const first = tokens[0]
@@ -455,7 +464,7 @@ function normalizeIndexShape(index: SkipIndexDefinition, canonicalizer?: SqlCano
 // `(s IN ('a', 'b')) AND (((id + 1) * 2) > 0)`, so both sides go through the
 // canonicalizer.
 function normalizeConstraintShape(constraint: TableConstraintDefinition, canonicalizer?: SqlCanonicalizer): string {
-  const expression = canonicalizeExpression(normalizeSQLFragment(constraintExpression(constraint)), canonicalizer)
+  const expression = canonicalizeExpression(normalizeStoredSQL(constraintExpression(constraint)), canonicalizer)
   return `${constraintKind(constraint)} ${expression}`
 }
 
@@ -464,13 +473,13 @@ function normalizeProjectionShape(
   canonicalizer?: SqlCanonicalizer
 ): string {
   if (isIndexProjection(projection)) {
-    const expression = canonicalizeExpression(normalizeProjectionIndex(projection.index), canonicalizer)
+    const expression = canonicalizeExpression(withPlainQuotes(normalizeProjectionIndex(projection.index)), canonicalizer)
     return [
       `index=${sqlExpressionFingerprint(expression)}`,
       `type=${projection.type.trim()}`,
     ].join('|')
   }
-  const base = normalizeSQLFragment(projection.query)
+  const base = normalizeStoredSQL(projection.query)
   return `query=${canonicalizer?.query(base) ?? base}`
 }
 
@@ -485,7 +494,7 @@ function normalizeProjectionShape(
 function normalizeClause(
   sql: string,
   canonicalizer?: SqlCanonicalizer,
-  fingerprint = keyClauseFingerprint
+  fingerprint = keyFingerprint
 ): string {
   if (!sql) return ''
   const canonical = canonicalizer
@@ -498,9 +507,9 @@ function normalizeClause(
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
 }
 
-function partitionFingerprint(sql: string): string {
+function keyFingerprint(sql: string): string {
   // If the formatter left a shorthand cast intact, its whitespace can be data.
-  if (sql.includes('::') && tokenizeSQL(sql).some(t => t.text === ':' && sql[t.end] === ':')) return sql
+  if (hasShorthandCast(sql)) return sql
   return keyClauseFingerprint(sql)
 }
 
@@ -549,7 +558,7 @@ function rawTableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // Render expected keys as chkit emits them so declared column names (which may
   // contain commas or backticks) are compared as single identifiers.
   const columnNames = new Set(expected.columns.map((column) => column.name))
-  const key = (value?: string) => normalizeSQLFragment(value ?? '', { escapeQuotedWhitespace: true })
+  const key = (value = '') => hasShorthandCast(value) ? value : normalizeStoredSQL(value, { escapeQuotedWhitespace: true })
   const pair = (left?: string, right?: string): [string, string] => [key(left), key(right)]
   return {
     primaryKey: pair(
@@ -715,7 +724,7 @@ export function collectTableSqlFragments(
     if (index.type !== 'text') expressions.push(renderIndexTypeFingerprint(index))
   }
   for (const constraint of [...(expected.constraints ?? []), ...(actual.constraints ?? [])]) {
-    expressions.push(normalizeSQLFragment(constraintExpression(constraint)))
+    expressions.push(normalizeStoredSQL(constraintExpression(constraint)))
   }
   for (const ttl of [expected.ttl, actual.ttl]) {
     if (ttl) queries.push(ttlQuery(ttl))
@@ -724,8 +733,8 @@ export function collectTableSqlFragments(
     if (clause) expressions.push(...clauseElements(clause))
   }
   for (const projection of [...(expected.projections ?? []), ...actual.projections]) {
-    if (isIndexProjection(projection)) expressions.push(normalizeProjectionIndex(projection.index))
-    else queries.push(normalizeSQLFragment(projection.query))
+    if (isIndexProjection(projection)) expressions.push(withPlainQuotes(normalizeProjectionIndex(projection.index)))
+    else queries.push(normalizeStoredSQL(projection.query))
   }
 
   return { expressions, queries }
@@ -783,8 +792,8 @@ export function compareTableShape(
   const uniqueKeyMismatch = expectedUniqueKey !== actualUniqueKey
   const sampleByMismatch = normalizeClause(clauses.sampleBy[0], canonicalizer, samplingFingerprint) !==
     normalizeClause(clauses.sampleBy[1], canonicalizer, samplingFingerprint)
-  const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer, partitionFingerprint)
-  const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer, partitionFingerprint)
+  const expectedPartitionBy = normalizeClause(clauses.partitionBy[0], canonicalizer)
+  const actualPartitionBy = normalizeClause(clauses.partitionBy[1], canonicalizer)
   const partitionByMismatch = expectedPartitionBy !== actualPartitionBy && !samePartitionBy(...clauses.partitionBy)
 
   const expectedProjections = new Map(

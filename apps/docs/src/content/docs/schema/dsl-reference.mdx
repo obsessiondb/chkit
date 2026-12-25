@@ -1177,7 +1177,7 @@ const meetingCompany = view({
 
 For line comments, use `--`, `//`, `#!` or `#` followed by a space. Block comments (`/* */`) can nest.
 
-Editing the text of a comment does not produce a migration, and neither does adding or removing a comment that whitespace separates from the rest of the SQL. In TypeScript, [`partitionBy`](/cli/generate/#partition-literals-after-a-pull), `ttl` and the `as` query of a view or materialized view preserve whitespace inside string literals, heredocs and quoted identifiers. [Review existing TTLs after upgrading](/cli/generate/#review-ttl-whitespace-after-upgrading). Other fragments in this section still collapse whitespace inside literals.
+In TypeScript, whitespace inside quotes and heredocs is significant. In Python, use ClickHouse escapes for repeated spaces in string literals. If an older snapshot has different spacing, see [how to review whitespace before rebuilding](/plugins/pull/#repair-whitespace-after-an-older-pull).
 
 For [full-text indexes](#full-text-indexes), use only `--` or non-nested `/* */` comments. Spaces inside literals are significant.
 

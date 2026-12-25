@@ -1,8 +1,8 @@
 import type { IndexProjectionDefinition, ProjectionDefinition } from './model-types.js'
 import { splitTopLevelComma } from './key-clause.js'
-import { normalizeSQLFragment } from './sql-normalizer.js'
+import { normalizeStoredSQL } from './sql-normalizer.js'
 import { sqlTokens } from './sql-lexer.js'
-import { stripWrappingParens } from './sql-scan.js'
+import { stripAllWrappingParens } from './sql-scan.js'
 
 export function isIndexProjection(
   projection: ProjectionDefinition
@@ -19,7 +19,7 @@ function spaceAfterCommas(input: string): string {
   let out = ''
   let afterComma = false
   for (const token of sqlTokens(input)) {
-    // Whitespace is already collapsed to single spaces by normalizeSQLFragment,
+    // Whitespace is already collapsed to single spaces by normalizeStoredSQL,
     // so a comma is followed by at most one space.
     const dropSpace = afterComma && token.kind === 'whitespace' && token.text.startsWith(' ')
     const text = dropSpace ? token.text.slice(1) : token.text
@@ -42,14 +42,7 @@ function spaceAfterCommas(input: string): string {
  * drop + rebuild of the projection.
  */
 export function normalizeProjectionIndex(index: string): string {
-  // Peel every redundant layer, not just one: ClickHouse reports `((a, b))`
-  // back as `(a, b)`.
-  let expression = normalizeSQLFragment(index)
-  for (let stripped = stripWrappingParens(expression); stripped !== expression; ) {
-    expression = stripped
-    stripped = stripWrappingParens(expression)
-  }
-
+  const expression = stripAllWrappingParens(normalizeStoredSQL(index))
   const parts = splitTopLevelComma(expression)
   if (parts.length === 0) return ''
   // A lone element is the base case — recursing here would not terminate.
@@ -60,8 +53,6 @@ export function normalizeProjectionIndex(index: string): string {
 }
 
 export function canonicalizeProjection(projection: ProjectionDefinition): ProjectionDefinition {
-  // Rebuilt field-by-field rather than spread: the planner compares projections
-  // with JSON.stringify, which is key-order sensitive.
   if (isIndexProjection(projection)) {
     return {
       name: projection.name,
@@ -71,7 +62,7 @@ export function canonicalizeProjection(projection: ProjectionDefinition): Projec
   }
   return {
     name: projection.name,
-    query: normalizeSQLFragment(projection.query),
+    query: normalizeStoredSQL(projection.query),
   }
 }
 

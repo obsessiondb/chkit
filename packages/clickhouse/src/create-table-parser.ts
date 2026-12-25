@@ -4,6 +4,7 @@ import {
   isQuoteChar,
   normalizeProjectionIndex,
   normalizeSQLFragment,
+  normalizeStoredSQL,
   splitTopLevelComma,
   type TableConstraintDefinition,
   unquoteIdentifiers,
@@ -176,9 +177,7 @@ export function parseProjectionsFromCreateTableQuery(
     )
     if (indexMatch) {
       const name = unquoteIdentifiers(indexMatch[1] ?? '').trim()
-      const index = normalizeProjectionIndex(
-        normalizeSQLFragment(indexMatch[2] ?? '', { escapeQuotedWhitespace: true })
-      )
+      const index = normalizeProjectionIndex(indexMatch[2] ?? '')
       const type = (indexMatch[3] ?? '').trim()
       if (!name || !index || !type) continue
       projections.push({ name, index, type })
@@ -190,7 +189,7 @@ export function parseProjectionsFromCreateTableQuery(
     )
     if (!match) continue
     const name = unquoteIdentifiers(match[1] ?? '').trim()
-    const query = normalizeSQLFragment((match[2] ?? '').trim(), { escapeQuotedWhitespace: true })
+    const query = normalizeStoredSQL(match[2] ?? '')
     if (!name || !query) continue
     projections.push({ name, query })
   }
@@ -210,7 +209,7 @@ export function parseConstraintsFromCreateTableQuery(
     )
     if (!match) continue
     const name = unquoteIdentifiers(match[1] ?? '').trim()
-    const expression = normalizeSQLFragment(match[3] ?? '', { escapeQuotedWhitespace: true })
+    const expression = normalizeStoredSQL(match[3] ?? '')
     if (!name || !expression) continue
     constraints.push(
       (match[2] ?? '').toUpperCase() === 'CHECK' ? { name, check: expression } : { name, assume: expression }

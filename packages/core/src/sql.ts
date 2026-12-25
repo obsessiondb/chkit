@@ -20,9 +20,9 @@ import { constraintExpression, constraintKind, renderConstraint } from './constr
 import { quoteIdentifier, renderIdentifier, renderQualifiedName } from './identifier.js'
 import { isMergeTreeEngine, supportsSortOrder } from './engine.js'
 import { isKafkaEngine, renderKafkaSetting } from './kafka.js'
-import { isPlainColumnReference, keyClauseFingerprint, normalizeKeyColumns } from './key-clause.js'
+import { isPlainColumnReference, normalizeKeyColumns, storedKeyFingerprint } from './key-clause.js'
 import { renderProjectionBody } from './projection.js'
-import { normalizeSQLFragment, sqlExpressionFingerprint } from './sql-normalizer.js'
+import { normalizeStoredSQL, sqlExpressionFingerprint } from './sql-normalizer.js'
 import { TEXT_INDEX_GRANULARITY, renderTextIndexType } from './text-index.js'
 import { assertValidDefinitions } from './validate.js'
 import { renderVectorIndexType, vectorIndexGranularity } from './vector-index.js'
@@ -108,9 +108,9 @@ export function renderKeyClauseColumns(
  * reading as columns `a` and `b` (#558). The planner and the cutover compare
  * keys through it, so they agree on whether a key changed.
  */
-export function keyFingerprint(def: TableDefinition, keys: string[] | undefined): string {
+export function keyFingerprint(def: TableDefinition, keys: string[] | undefined, mode: 'stored' | 'planned' = 'planned'): string {
   const columnNames = new Set(def.columns.map((column) => column.name))
-  return keyClauseFingerprint(renderKeyClauseColumns(keys ?? [], columnNames))
+  return storedKeyFingerprint(renderKeyClauseColumns(keys ?? [], columnNames), mode)
 }
 
 function renderIndexType(idx: SkipIndexDefinition): string {
@@ -120,7 +120,7 @@ function renderIndexType(idx: SkipIndexDefinition): string {
     case 'vector_similarity':
       return renderVectorIndexType(idx)
     case 'raw':
-      return normalizeSQLFragment(idx.rawType)
+      return normalizeStoredSQL(idx.rawType)
     case 'minmax':
       return 'minmax'
     case 'set':
@@ -196,16 +196,19 @@ function splitLoadSettings(sql: string): [string, string] {
   return [sql.slice(0, start).trimEnd(), sql.slice(start)]
 }
 
+function renderIndex(index: SkipIndexDefinition): string {
+  return withPlainQuotes(`${quoteIdentifier(index.name)} (${index.expression}) TYPE ${renderIndexType(index)} GRANULARITY ${renderIndexGranularity(index)}`)
+}
+
+function renderProjection(projection: ProjectionDefinition): string {
+  return `${quoteIdentifier(projection.name)} ${withPlainQuotes(renderProjectionBody(projection))}`
+}
+
 function renderTableSQL(def: TableDefinition): string {
   const columns = def.columns.map(renderColumn)
-  const indexes = (def.indexes ?? []).map(
-    (idx) =>
-      `INDEX ${quoteIdentifier(idx.name)} (${idx.expression}) TYPE ${renderIndexType(idx)} GRANULARITY ${renderIndexGranularity(idx)}`
-  )
-  const constraints = (def.constraints ?? []).map(renderConstraint)
-  const projections = (def.projections ?? []).map(
-    (projection) => `PROJECTION ${quoteIdentifier(projection.name)} ${renderProjectionBody(projection)}`
-  )
+  const indexes = (def.indexes ?? []).map(index => `INDEX ${renderIndex(index)}`)
+  const constraints = (def.constraints ?? []).map(constraint => withPlainQuotes(renderConstraint(constraint)))
+  const projections = (def.projections ?? []).map(projection => `PROJECTION ${renderProjection(projection)}`)
   const body = [...columns, ...indexes, ...constraints, ...projections].join(',\n  ')
 
   const columnNames = new Set(def.columns.map((column) => column.name))
@@ -354,8 +357,8 @@ export function renderDictionarySQL(def: DictionaryDefinition, replace = false):
   const pk = renderKeyClauseColumns(def.primaryKey, columnNames)
   const clauses = [
     `PRIMARY KEY ${pk}`,
-    `SOURCE(${def.source})`,
-    `LAYOUT(${def.layout})`,
+    `SOURCE(${withPlainQuotes(def.source)})`,
+    `LAYOUT(${withPlainQuotes(def.layout)})`,
     `LIFETIME(${def.lifetime})`,
   ]
   if (def.range) {
@@ -434,7 +437,7 @@ export function renderAlterRemoveCodec(def: TableDefinition, columnName: string)
 }
 
 export function renderAlterAddIndex(def: TableDefinition, index: SkipIndexDefinition): string {
-  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD INDEX IF NOT EXISTS ${quoteIdentifier(index.name)} (${index.expression}) TYPE ${renderIndexType(index)} GRANULARITY ${renderIndexGranularity(index)};`
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD INDEX IF NOT EXISTS ${renderIndex(index)};`
 }
 
 export function renderAlterDropIndex(def: TableDefinition, indexName: string): string {
@@ -442,7 +445,7 @@ export function renderAlterDropIndex(def: TableDefinition, indexName: string): s
 }
 
 export function renderAlterAddConstraint(def: TableDefinition, constraint: TableConstraintDefinition): string {
-  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD CONSTRAINT IF NOT EXISTS ${quoteIdentifier(constraint.name)} ${constraintKind(constraint)} ${constraintExpression(constraint)};`
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD CONSTRAINT IF NOT EXISTS ${quoteIdentifier(constraint.name)} ${constraintKind(constraint)} ${withPlainQuotes(constraintExpression(constraint))};`
 }
 
 export function renderAlterDropConstraint(def: TableDefinition, constraintName: string): string {
@@ -453,7 +456,7 @@ export function renderAlterAddProjection(
   def: TableDefinition,
   projection: ProjectionDefinition
 ): string {
-  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD PROJECTION IF NOT EXISTS ${quoteIdentifier(projection.name)} ${renderProjectionBody(projection)};`
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD PROJECTION IF NOT EXISTS ${renderProjection(projection)};`
 }
 
 export function renderAlterDropProjection(def: TableDefinition, projectionName: string): string {

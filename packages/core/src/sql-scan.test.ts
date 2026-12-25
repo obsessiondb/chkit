@@ -5,7 +5,7 @@ import { normalizeDistributedEngine } from './engine.js'
 import { splitTopLevelComma } from './key-clause.js'
 import { normalizeProjectionIndex } from './projection.js'
 import { tokenizeSQL } from './sql-lexer.js'
-import { normalizeSQLFragment } from './sql-normalizer.js'
+import { normalizeStoredSQL } from './sql-normalizer.js'
 import {
   findMatchingParen,
   findQuoteEnd,
@@ -200,7 +200,8 @@ function legacySpaceAfterCommas(input: string): string {
 }
 
 function legacyNormalizeProjectionIndex(index: string): string {
-  let expression = normalizeSQLFragment(index)
+  // Feed both comma scanners the same tokens, including whitespace inside quotes.
+  let expression = normalizeStoredSQL(index)
   for (let stripped = stripWrappingParens(expression); stripped !== expression; ) {
     expression = stripped
     stripped = stripWrappingParens(expression)

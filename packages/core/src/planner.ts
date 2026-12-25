@@ -47,17 +47,18 @@ import {
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { orderColumnStatements } from './column-order.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
-import { constraintKind } from './constraint.js'
-import { samplingFingerprint } from './sampling-key.js'
+import { constraintExpression, constraintKind } from './constraint.js'
+import { isIndexProjection } from './projection.js'
+import { plannedSamplingFingerprint } from './sampling-key.js'
 import { readonlySettingsFingerprint } from './table-settings.js'
 import { sqlExpressionFingerprint } from './sql-normalizer.js'
 import { textIndexFingerprint } from './text-index.js'
-import { assertSnapshotSettingKeys, assertValidDefinitions, validateQuotedWhitespaceChanges } from './validate.js'
+import { assertSnapshotSettingKeys, assertValidDefinitions, dictionarySourceIsHidden, validateQuotedWhitespaceChanges } from './validate.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
 import { dottedNames } from './column-reads.js'
-import { keyClauseFingerprint, samePartitionBy, splitTopLevelComma } from './key-clause.js'
-import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
+import { keyClauseFingerprint, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
+import { findTopLevelSQLPattern, stripAllWrappingParens } from './sql-scan.js'
 import { identifierName, tokenizeSQL } from './sql-lexer.js'
 import { engineName, isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
@@ -180,8 +181,7 @@ function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): C
   // nested key when another item follows it.
   if (findTopLevelSQLPattern(prefix, /^(?:asc|desc)(?:ending)?\s*(?:,|$)/i)) return
   if (splitTopLevelComma(prefix).length === 1) {
-    let part = prefix
-    while (stripWrappingParens(part) !== part) part = stripWrappingParens(part)
+    const part = stripAllWrappingParens(prefix)
     if (splitTopLevelComma(part).length > 1 || /^tuple\s*\(/i.test(part)) return
   }
   for (const name of dottedNames(prefix, names)) {
@@ -205,8 +205,8 @@ function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition,
       newValue: keyFingerprint(newDef, addition ? newDef.orderBy.slice(0, -1) : newDef.orderBy),
     },
     {
-      oldValue: keyFingerprint(oldDef, oldDef.uniqueKey),
-      newValue: keyFingerprint(newDef, newDef.uniqueKey),
+      oldValue: keyFingerprint(oldDef, oldDef.uniqueKey, 'stored'),
+      newValue: keyFingerprint(newDef, newDef.uniqueKey, 'stored'),
     },
     // ClickHouse refuses to change or reset these on an existing table (#466).
     {
@@ -342,7 +342,7 @@ function diffMaterializedView(
   const hasNewRefresh = newDef.refresh !== undefined
 
   const structuralChange =
-    newDef.as !== oldDef.as ||
+    !sameStoredSQL(oldDef.as, newDef.as) ||
     newDef.to.database !== oldDef.to.database ||
     newDef.to.name !== oldDef.to.name ||
     viewSecurityChanged(oldDef, newDef) ||
@@ -380,16 +380,6 @@ function diffMaterializedView(
   return [...refreshOps, ...diffComment(oldDef, newDef)]
 }
 
-// `chkit pull` writes ClickHouse's own introspection placeholder
-// (`password '[HIDDEN]'`) into `source` when it can't recover a dictionary's
-// real credential. That placeholder must never drive a diff — rendering it
-// would deploy the literal string "[HIDDEN]" as the password. A real
-// password value, by contrast, is fully known to chkit (it's a plain string
-// in the schema file) and a change to it is a genuine diff like any other.
-function dictionarySourceIsHidden(source: string): boolean {
-  return source.includes('[HIDDEN]')
-}
-
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
   // The comment is compared on its own (diffComment), so changing only it
   // plans COMMENT, not a CREATE OR REPLACE.
@@ -413,26 +403,27 @@ function dictionaryLifetimeFingerprint(lifetime: string): string {
   return range[1] !== undefined ? `MIN ${range[1]} MAX ${range[2]}` : `MIN ${range[4]} MAX ${range[3]}`
 }
 
-/**
- * JSON with object keys sorted, for comparing definitions: key order follows
- * how the schema spelled an object, and pull writes its own order (#466).
- */
 // chkit renders `INDEX name (expr)`. Stock ClickHouse stores `s` for `(s)`,
 // ObsessionDB keeps `(s)`, so the parentheses around the whole expression are
 // not compared (#512). Inside the rendered parentheses `(a, b)` and `a, b` are
 // the same tuple, and `((s))`, `(s)` and `s` the same expression.
-function indexComparisonShape(index: SkipIndexDefinition): SkipIndexDefinition {
-  return { ...index, expression: sqlExpressionFingerprint(index.expression) }
+function sameIndex(left: SkipIndexDefinition, right: SkipIndexDefinition): boolean {
+  if (left.type === 'text' && right.type === 'text') return textIndexFingerprint(left) === textIndexFingerprint(right)
+  const { expression: before, ...oldShape } = left
+  const { expression: after, ...newShape } = right
+  return shapeKey(oldShape) === shapeKey(newShape)
+    && (sqlExpressionFingerprint(before) === sqlExpressionFingerprint(after)
+      || sameStoredSQL(stripAllWrappingParens(before), stripAllWrappingParens(after)))
 }
 
 function diffDictionary(
   oldDef: DictionaryDefinition,
   newDef: DictionaryDefinition
 ): MigrationOperation[] {
-  const omitSource = dictionarySourceIsHidden(newDef.source)
-  const unchanged =
-    shapeKey(dictionaryComparisonShape(oldDef, omitSource)) === shapeKey(dictionaryComparisonShape(newDef, omitSource))
-  if (unchanged) return diffComment(oldDef, newDef)
+  const omitSource = dictionarySourceIsHidden(newDef.source) || sameStoredSQL(oldDef.source, newDef.source, 'literal')
+  const { layout: oldLayout, ...before } = dictionaryComparisonShape(oldDef, omitSource)
+  const { layout: newLayout, ...after } = dictionaryComparisonShape(newDef, omitSource)
+  if (sameStoredSQL(oldLayout, newLayout, 'literal') && shapeKey(before) === shapeKey(after)) return diffComment(oldDef, newDef)
 
   return [
     {
@@ -556,9 +547,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.indexes ?? [],
     newDef.indexes ?? [],
     (index) => index.name,
-    (left, right) => left.type === 'text' && right.type === 'text'
-      ? textIndexFingerprint(left) === textIndexFingerprint(right)
-      : shapeKey(indexComparisonShape(left)) === shapeKey(indexComparisonShape(right))
+    sameIndex
   )
   for (const index of indexDiff.added) {
     ops.push( {
@@ -595,7 +584,8 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.constraints ?? [],
     newDef.constraints ?? [],
     (constraint) => constraint.name,
-    (left, right) => shapeKey(left) === shapeKey(right)
+    (left, right) => constraintKind(left) === constraintKind(right)
+      && sameStoredSQL(constraintExpression(left), constraintExpression(right))
   )
   const addConstraint = (constraint: TableConstraintDefinition): MigrationOperation => ({
     type: 'alter_table_add_constraint',
@@ -618,7 +608,9 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.projections ?? [],
     newDef.projections ?? [],
     (projection) => projection.name,
-    (left, right) => shapeKey(left) === shapeKey(right)
+    (left, right) => isIndexProjection(left)
+      ? isIndexProjection(right) && left.type === right.type && sameStoredSQL(left.index, right.index)
+      : !isIndexProjection(right) && sameStoredSQL(left.query, right.query)
   )
   for (const projection of projectionDiff.added) {
     ops.push( {
@@ -671,7 +663,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
   }
 
   const samplingKey = (def: TableDefinition) => def.sampleBy &&
-    samplingFingerprint(renderKeyClauseColumns([def.sampleBy], new Set(def.columns.map(column => column.name))))
+    plannedSamplingFingerprint(renderKeyClauseColumns([def.sampleBy], new Set(def.columns.map(column => column.name))))
   if (samplingKey(oldDef) !== samplingKey(newDef)) {
     ops.push({
       type: 'alter_table_modify_sample_by',
@@ -747,7 +739,7 @@ export function planDiff(
     }
 
     if (newDef.kind === oldDef.kind && newDef.kind === 'view' && oldDef.kind === 'view') {
-      if (newDef.as !== oldDef.as || viewSecurityChanged(oldDef, newDef)) {
+      if (!sameStoredSQL(oldDef.as, newDef.as) || viewSecurityChanged(oldDef, newDef)) {
         if (newDef.createMode !== 'orReplace') pushDropOperation(operations, oldDef, 'caution')
         pushCreateOperation(operations, newDef, 'caution')
       } else {

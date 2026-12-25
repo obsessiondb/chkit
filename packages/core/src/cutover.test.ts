@@ -969,6 +969,19 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
     ])
   })
 
+  test('cutover accepts the same CHECK spellings as the planner and rejects changed checks', () => {
+    const withCheck = (def: TableDefinition, check: string) => ({ ...def, constraints: [{ name: 'ck', check }] })
+    for (const [before, equivalent, changed] of [
+      ['id>0', 'id > 0', 'id > 1'],
+      ["payload='A'", "payload = '\\x41'", "payload = 'B'"],
+    ] as const) {
+      const oldDef = withCheck(OLD, before)
+      expect(plan({ oldDef, newDef: withCheck(NEW, equivalent) }).operations.length).toBeGreaterThan(0)
+      expect(messages(() => plan({ oldDef, newDef: withCheck(NEW, changed) })))
+        .toEqual([expect.stringContaining('CHECK constraint ck is new')])
+    }
+  })
+
   test('a new CHECK constraint, which would fail the writers through the mirror', () => {
     const check = { name: 'positive', check: 'user_id > 0' }
     expect(messages(() => plan({ newDef: { ...NEW, constraints: [check] } }))).toEqual([

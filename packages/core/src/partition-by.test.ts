@@ -270,3 +270,33 @@ test('a surrounding edit cannot hide a legacy partition correction', () => {
   const raw = events("if(s = 'A B', 'A  B', 'other')")
   expect(planDiff([escaped], [raw]).operations).toEqual([])
 })
+
+test('only bare partition operands adopt literal spellings from ClickHouse', () => {
+  for (const [left, right] of [
+    ['if(flag = TRUE, toYYYYMM(ts), 0)', 'if(flag = true, toYYYYMM(ts), 0)'],
+    ['if(f = NaN, 0, 1)', 'if(f = nan, 0, 1)'],
+    ['cityHash64(id, -Inf)', 'cityHash64(id, -inf)'],
+    ['id + Inf', 'id + inf'],
+  ] as const) {
+    expect(samePartitionBy(left, right)).toBe(true)
+    expect(samePartitionBy(right, left)).toBe(true)
+  }
+  const key = (arg: string) => events(`cityHash64(id, ${arg})`)
+  for (const [source, pulled] of [
+    ['Inf', 'inf'], ['TRUE', 'true'], ['FALSE', 'false'], ['NaN', 'nan'],
+    ['Infinity', 'inf'], ['INFINITY', 'inf'], ['infinity', 'inf'],
+  ] as const) {
+    expect(planDiff([key(source)], [key(pulled)]).operations).toEqual([])
+    expect(planDiff([key(pulled)], [key(source)]).operations).toEqual([])
+    expect(planDiff([key(source)], [key(`\`${pulled}\``)]).operations[0]?.risk).toBe('danger')
+  }
+  for (const [left, right] of [
+    ['true', 'false'], ['inf', 'nan'], ['ID', 'id'], ['`Inf`', '`inf`'],
+    ['x.Inf', 'x.inf'], ['Inf.x', 'inf.x'], ['Inf(id)', 'inf(id)'],
+    ['id AS Inf', 'id AS inf'], ['Inf::String', 'inf::String'], ['id = Inf', 'id = nan'],
+    ['id = Inf', 'id = (inf)'], ['id = Inf', 'id = `inf`'], ['id = Inf(x)', 'id = inf(x)'],
+    ['id = Inf::String', 'id = inf::String'], ['(id = Inf', '(id = inf'], ["Inf + 'x", "inf + 'x"],
+  ] as const) {
+    expect(planDiff([key(left)], [key(right)]).operations[0]?.risk).toBe('danger')
+  }
+})

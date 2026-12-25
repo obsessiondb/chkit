@@ -52,9 +52,93 @@ test('rejects invalid sampling keys before planning, including accidental blank 
 test('sampling keeps significant whitespace in a pulled key expression', () => {
   const key = "cityHash64(id, 'a\\x20\\x20b')"
   const events = table({ ...base, primaryKey: [key], orderBy: [key, 'id'], sampleBy: "cityHash64(id, 'a  b')" })
-  expect(planDiff([], [events]).operations.at(-1)?.sql).toContain(`SAMPLE BY ${key}`)
+  expect(planDiff([], [events]).operations.at(-1)?.sql).toContain("SAMPLE BY cityHash64(id, 'a  b')")
   expect(planDiff([events], [{ ...events, sampleBy: key }]).operations).toEqual([])
   expect(() => planDiff([events], [{ ...events, sampleBy: "cityHash64(id, 'a b')" }])).toThrow()
+})
+
+test('sample keys preserve whitespace after paired and unpaired backslashes', () => {
+  const key = (body: string) => `cityHash64(id, 'A${body}B')`
+  for (const gap of ['  ', '\t']) {
+    const escaped = gap === '\t' ? '\\x09' : '\\x20\\x20'
+    for (const count of [0, 1, 2, 3]) {
+      const slashes = '\\'.repeat(count)
+      const raw = key(slashes + gap)
+      const stored = key(slashes + (count % 2 ? gap : escaped))
+      const events = table({ ...base, orderBy: [raw], sampleBy: raw })
+      expect(planDiff([], [events]).operations.at(-1)?.sql).toContain(`SAMPLE BY ${raw}\n`)
+      expect(planDiff([events], [{ ...events, sampleBy: stored }]).operations).toEqual([])
+      expect(planDiff([], [{ ...events, orderBy: [stored], primaryKey: [stored] }]).operations.at(-1)?.type).toBe('create_table')
+      expect(() => planDiff([], [{ ...events, sampleBy: key(' ') }])).toThrow()
+    }
+  }
+})
+
+test('sampling and sorting keep name and spacing equivalence beside casts and opaque strings', () => {
+  for (const [order, sampleBy] of [
+    ['cityHash64(id::String)', 'cityHash64(`id`::String)'],
+    ['cityHash64(id::String)', '(cityHash64(id::String))'],
+    ["cityHash64(id, '::')", "(cityHash64(id,   '::'))"],
+    ["cityHash64(id, '\\d')", "cityHash64( `id`, '\\d' )"],
+    ["cityHash64(id, x'41')", "cityHash64( id, x'41' )"],
+  ] as const) {
+    const events = table({ ...base, orderBy: [order], sampleBy: order })
+    expect(planDiff([events], [{ ...events, sampleBy }]).operations).toEqual([])
+  }
+})
+
+test('sample membership accepts equivalent casts without relaxing migration plans', () => {
+  const comment = 'cityHash64(id, -- day\n toDate(ts)::Date)'
+  const columns = [...base.columns, { name: 'ts', type: 'DateTime' }]
+  for (const [order, sampleBy] of [
+    [comment, comment],
+    ['modulo(id::UInt32, 8)', 'id::UInt32 % 8'],
+    ['cityHash64(toDate(ts)::Date)', 'cityHash64(toDate(`ts`)::Date)'],
+    ['cityHash64(id,1::UInt8)', 'cityHash64(id, 1::UInt8)'],
+  ] as const) {
+    const def = table({ ...base, columns, orderBy: [order], sampleBy })
+    expect(planDiff([def], [def]).operations).toEqual([])
+  }
+  for (const [order, sampleBy] of [
+    ['cityHash64(id,1::UInt8)', 'cityHash64(id, 2::UInt8)'],
+    ['cityHash64(id::String, true)', 'cityHash64(id::String, `true`)'],
+    ["cityHash64(('a  b', 1)::String)", "cityHash64(('a\\x20\\x20b', 1)::String)"],
+    ["cityHash64(id::String, x'41')", "cityHash64(id::String, x '41')"],
+  ] as const) {
+    const def = table({ ...base, orderBy: [order], sampleBy })
+    expect(() => planDiff([], [def])).toThrow('Schema validation failed')
+  }
+})
+
+test('adopting stored key literals preserves the table and sampling key', () => {
+  const sampled = (literal: string) => {
+    const key = `cityHash64(id, ${literal})`
+    return table({ ...base, orderBy: [key], sampleBy: key })
+  }
+  const equivalent = (raw: string, stored: string) => {
+    expect(planDiff([sampled(raw)], [sampled(stored)]).operations).toEqual([])
+  }
+  equivalent("'A\\  B'", "'A\\\\\\x20\\x20B'")
+  equivalent("'A\\\\  B'", "'A\\\\\\x20\\x20B'")
+  equivalent("'A\\\tB'", "'A\tB'")
+  equivalent("'A  B'::String", "'A\\x20\\x20B'::String")
+  for (const control of ['\t', '\n', '\v', '\f', '\r']) {
+    equivalent(`'A\\${control}B'`, `'A\\x0${control.charCodeAt(0).toString(16)}B'`)
+  }
+  for (const [before, after] of [
+    ["'A\\  B'", "'A  B'"], ["'A\\\tB'", "'A B'"], ["'A\\\tB'", "'A\\\\\tB'"],
+    ["'\\xFF'", "'\\xFE'"], ["'\\xFF'", "'�'"], ["'\\xZZ'", "'\\\\xZZ'"],
+    ["'\\q'", "'\\\\q'"], ["x'41'", "x'\\x34\\x31'"],
+    ["('A  B',1)::String", "('A\\x20\\x20B',1)::String"],
+    ["['A  B']::String", "['A\\x20\\x20B']::String"],
+    ["x'41'", "x '41'"], ["b'01'", "b'\\x30\\x31'"],
+    ["-1::String", "- 1::String"], ["toString( id )::String", "toString(id)::String"],
+    ['(1,  2)::String', '(1, 2)::String'],
+  ] as const) {
+    const previous = sampled(before)
+    expect(planDiff([], [previous]).operations.at(-1)?.sql).toContain(`SAMPLE BY ${previous.sampleBy}\n`)
+    expect(planDiff([previous], [sampled(after)]).operations[0]?.type).toBe('drop_table')
+  }
 })
 
 test('respects independent ClickHouse sampling settings on pulled tables', () => {

@@ -1,17 +1,20 @@
 import { isMergeTreeEngine } from './engine.js'
 import { quoteIdentifier } from './identifier.js'
-import { keyClauseFingerprint, normalizeKeyColumns, splitTopLevelComma } from './key-clause.js'
+import { normalizeKeyColumns, splitTopLevelComma, storedKeyFingerprint } from './key-clause.js'
 import type { TableDefinition } from './model-types.js'
 import { identifierName, sqlTokens, tokenizeSQL } from './sql-lexer.js'
-import { normalizeSQLFragment } from './sql-normalizer.js'
-import { stripWrappingParens } from './sql-scan.js'
+import { normalizeSQLFragment, normalizeStoredSQL, stripSQLComments } from './sql-normalizer.js'
+import { stripAllWrappingParens } from './sql-scan.js'
 import { settingValueFingerprint } from './table-settings.js'
+
+export function hasShorthandCast(value: string): boolean {
+  return value.includes('::') && tokenizeSQL(value).some(t => t.text === ':' && value[t.end] === ':')
+}
 
 export function normalizeSamplingExpression(value: string, columns?: ReadonlySet<string>): string {
   if (columns?.has(value.trim())) return value.trim()
-  let sql = normalizeSQLFragment(value, { escapeQuotedWhitespace: true })
-  for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) sql = inner
-  return sql
+  // ClickHouse can cast the exact tuple or array spelling to String.
+  return stripAllWrappingParens(hasShorthandCast(value) ? stripSQLComments(value) : normalizeStoredSQL(value))
 }
 
 export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<string>): string | undefined {
@@ -26,8 +29,14 @@ export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<st
     // Rejoin a function split across entries without splitting a column named `a, b`.
     const quote = (key: string) => columns.has(key) ? quoteIdentifier(key) : key
     const keys = splitTopLevelComma(entries.map(quote).join(', '))
-    const sample = samplingFingerprint(quote(expression))
-    if (!keys.some((key) => samplingFingerprint(key) === sample)) {
+    const sample = quote(expression)
+    const matches = (mode: 'planned' | 'membership') => {
+      const fingerprint = plannedSamplingFingerprint(sample, mode)
+      return keys.some(key => plannedSamplingFingerprint(key, mode) === fingerprint)
+    }
+    // Before cast-sensitive planning, validation allowed re-quoting, spacing
+    // and arithmetic aliases around casts. Keep literal tokens exact on retry.
+    if (!matches('planned') && !(hasShorthandCast(sample) && matches('membership'))) {
       return 'must be an element of primaryKey (or orderBy when primaryKey is omitted)'
     }
   }
@@ -53,20 +62,29 @@ export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<st
 const arithmetic = new Map([['%', 'modulo'], ['+', 'plus'], ['-', 'minus'], ['*', 'multiply'], ['/', 'divide']])
 
 export function samplingFingerprint(key: string): string {
+  return storedKeyFingerprint(samplingExpression(key))
+}
+
+export function plannedSamplingFingerprint(key: string, mode: 'planned' | 'membership' = 'planned'): string {
+  return storedKeyFingerprint(samplingExpression(key, mode === 'membership'), mode)
+}
+
+function samplingExpression(key: string, membership = false): string {
   const sql = normalizeSamplingExpression(key)
   let depth = 0
   let operator: { at: number; fn: string } | undefined
   for (const token of sqlTokens(sql)) {
     if (token.kind !== 'punctuation') continue
+    if (!membership && token.text === ':' && sql[token.end] === ':') return sql
     if (token.text === '(') depth++
     if (token.text === ')') depth--
     const fn = arithmetic.get(token.text)
     if (depth !== 0 || !fn) continue
     // Leave precedence and unary operators to ClickHouse.
-    if (operator || token.start === 0) return keyClauseFingerprint(sql)
+    if (operator || token.start === 0) return sql
     operator = { at: token.start, fn }
   }
-  if (!operator) return keyClauseFingerprint(sql)
+  if (!operator) return sql
   const { at, fn } = operator
-  return keyClauseFingerprint(`${fn}(${sql.slice(0, at)}, ${sql.slice(at + 1)})`)
+  return `${fn}(${sql.slice(0, at)}, ${sql.slice(at + 1)})`
 }
