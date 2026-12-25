@@ -1,14 +1,20 @@
 import { rm, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import { expect, test } from 'bun:test'
 import { createFixture } from './drift-fixture.js'
 import {
-  createJournalTableName, createLiveExecutor, createPrefix, formatTestDiagnostic,
+  createJournalTableName, createLiveExecutor, createPrefix,
   getLiveEnv, quoteIdent, waitForRows, waitForTable, waitForTableAbsent,
 } from './e2e-testkit.js'
-import { spawnWithTimeout } from './spawn-cli.js'
+import { core, nodeCli } from './node-cli-fixture.js'
 
-test('Node CLI preserves sampling through creation, drift, removal and adoption', async () => {
+const history = {
+  1: 'sampleBy: sql`cityHash64( "id" )`',
+  2: "sampleBy: 'id'",
+  3: '',
+  4: "sampleBy: 'id'",
+}
+
+async function samplingFixture() {
   const env = getLiveEnv()
   const executor = createLiveExecutor(env)
   const database = env.clickhouseDatabase
@@ -16,18 +22,9 @@ test('Node CLI preserves sampling through creation, drift, removal and adoption'
   const journal = createJournalTableName('sampling')
   const target = `${quoteIdent(database)}.${quoteIdent(name)}`
   const { dir, configPath, schemaPath } = await createFixture({ database, usersTableName: name })
-  const run = (...args: string[]) =>
-    spawnWithTimeout(
-      ['node', resolve(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--config', configPath, '--json'],
-      { cwd: dir, env: { CHKIT_JOURNAL_TABLE: journal, CI: '1' } }
-    )
-  const cli = (...args: string[]) => {
-    const result = run(...args)
-    if (result.exitCode !== 0) throw new Error(formatTestDiagnostic(args.join(' '), result))
-    return JSON.parse(result.stdout)
-  }
+  const { run, ok: cli } = nodeCli(dir, configPath, journal)
   const writeSchema = (sample: string) => writeFile(schemaPath, `
-    import { schema, table, sql } from '${resolve(import.meta.dir, '../../../core/dist/index.js')}'
+    import { schema, table, sql } from '${core}'
     export default schema(table({
       database: '${database}', name: '${name}', engine: 'MergeTree',
       columns: [{ name: 'id', type: 'UInt64' }],
@@ -42,21 +39,31 @@ test('Node CLI preserves sampling through creation, drift, removal and adoption'
   const sampleCount = async () => Number((await executor.query<{ n: string }>(
     `SELECT count() AS n FROM ${target} SAMPLE 0.5`
   ))[0]?.n)
-  const migrate = (step: number) => {
+  const generate = async (step: number, sample: string) => {
+    await writeSchema(sample)
     cli('generate', '--migration-id', `2099010100000${step}`)
+  }
+  const migrate = async (step: keyof typeof history) => {
+    await generate(step, history[step])
     expect(cli('migrate', '--execute').schemaWarnings).toBeUndefined()
   }
-  const dropTables = async () => {
+  const close = async () => {
     await executor.command(`DROP TABLE IF EXISTS ${target}`)
     await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(database)}.${quoteIdent(journal)}`)
+    await executor.close()
+    await rm(dir, { recursive: true, force: true })
   }
+  return { database, name, journal, executor, target, run, cli, writeSchema, generate, migrate, waitForKey, drift, sampleCount, close }
+}
+
+test('Node CLI preserves sampling through creation, drift, removal and adoption', async () => {
+  const { database, name, executor, target, run, cli, writeSchema, migrate, waitForKey, drift, sampleCount, close } = await samplingFixture()
   try {
     await writeSchema("sampleBy: 'intHash32(id)'")
     const invalid = run('generate')
     expect(invalid.exitCode).toBe(1)
     expect(invalid.stdout + invalid.stderr).toContain('sampleBy')
-    await writeSchema('sampleBy: sql`cityHash64( "id" )`')
-    migrate(1)
+    await migrate(1)
     await waitForTable(executor, database, name)
     await waitForKey('cityHash64(id)')
     expect(drift()).toEqual([])
@@ -64,12 +71,10 @@ test('Node CLI preserves sampling through creation, drift, removal and adoption'
     await executor.command(`INSERT INTO ${target} SELECT number FROM numbers(64)`)
     expect(await sampleCount()).toBe(34)
 
-    await writeSchema("sampleBy: 'id'")
-    migrate(2)
+    await migrate(2)
     await waitForKey('id')
     expect(await sampleCount()).toBe(64)
-    await writeSchema('')
-    migrate(3)
+    await migrate(3)
     await waitForKey('')
     expect(drift()).toEqual([])
 
@@ -81,8 +86,7 @@ test('Node CLI preserves sampling through creation, drift, removal and adoption'
     expect(check.exitCode).toBe(1)
     expect(JSON.parse(check.stdout).drifted).toBe(true)
     expect(cli('generate').operationCount).toBe(0)
-    await writeSchema("sampleBy: 'id'")
-    migrate(4)
+    await migrate(4)
     expect(drift()).toEqual([])
     await executor.command(`ALTER TABLE ${target} MODIFY SAMPLE BY cityHash64(id)`)
     await waitForKey('cityHash64(id)')
@@ -90,8 +94,15 @@ test('Node CLI preserves sampling through creation, drift, removal and adoption'
     await executor.command(`ALTER TABLE ${target} REMOVE SAMPLE BY`)
     await waitForKey('')
     expect(drift()).toMatchObject(mismatch)
+  } finally {
+    await close()
+  }
+}, 180_000)
 
-    await dropTables()
+test('Node CLI replays the full sampling history on a clean target', async () => {
+  const { database, name, journal, executor, cli, generate, waitForKey, drift, close } = await samplingFixture()
+  try {
+    for (const [step, sample] of Object.entries(history)) await generate(Number(step), sample)
     await waitForTableAbsent(executor, database, name)
     await waitForTableAbsent(executor, database, journal)
     cli('migrate', '--execute')
@@ -99,8 +110,6 @@ test('Node CLI preserves sampling through creation, drift, removal and adoption'
     expect(drift()).toEqual([])
     expect(cli('generate').operationCount).toBe(0)
   } finally {
-    await dropTables()
-    await executor.close()
-    await rm(dir, { recursive: true, force: true })
+    await close()
   }
 }, 180_000)
