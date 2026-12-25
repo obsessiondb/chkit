@@ -280,6 +280,17 @@ def test_view_carriage_returns_survive_migration_file_newline_conversion() -> No
     assert plan_diff([app_view("v", query)], [app_view("v", stored)]).operations == []
 
 
+@pytest.mark.parametrize("quote", ['"', "`"])
+def test_view_alias_carriage_return_preserves_other_escaped_bytes(quote: str) -> None:
+    query = f"SELECT 1 AS {quote}a\\xff\rz{quote}"
+    planned = plan_diff([], [app_view("v", query)])
+    assert sql_of(planned, "create_view") == (
+        f"CREATE VIEW IF NOT EXISTS app.v AS\nSELECT 1 AS {quote}a\\xff\\rz{quote};"
+    )
+    changed = query.replace(r"\xff", r"\xfe")
+    assert plan_diff([app_view("v", query)], [app_view("v", changed)]).operations
+
+
 def test_editing_only_a_comment_plans_nothing() -> None:
     assert plan_diff(
         [app_view("v", "SELECT a\n-- old note\nFROM app.t")],

@@ -7,7 +7,6 @@ import re
 from typing import Final
 
 from chkit.core.engine import is_distributed_engine, normalize_distributed_engine
-from chkit.core.identifier import quote_identifier
 from chkit.core.kafka import is_kafka_engine, normalize_kafka_engine
 from chkit.core.sql_lexer import (
     JS_WHITESPACE_RUN,
@@ -19,6 +18,7 @@ from chkit.core.sql_lexer import (
     string_literal_value,
     tokenize_sql,
 )
+from chkit.core.sql_scan import is_quote_char
 from chkit.core.text_index_sql import (
     text_expression_fingerprint,
     text_sql_fingerprint,
@@ -64,10 +64,13 @@ def view_query_fingerprint(query: str) -> list[tuple[str, str]] | str:
                 parts.append(("whitespace", " "))
         previous = token
         try:
-            literal = string_literal_value(token, preserve_bytes=True)
+            if token.kind == "quoted_identifier":
+                value = identifier_name(token, preserve_bytes=True)
+            else:
+                value = string_literal_value(token, preserve_bytes=True)
         except ValueError:
             return query
-        parts.append((token.kind, token.text if literal is None else literal))
+        parts.append((token.kind, token.text if value is None else value))
     return parts
 
 
@@ -136,13 +139,10 @@ def _view_token_sql(token: SQLToken) -> str:
     """Avoid universal newline conversion when migrate reads the SQL file."""
     if "\r" not in token.text or not token.terminated:
         return token.text
-    name = identifier_name(token)
-    if name is not None:
-        return quote_identifier(name).replace("\r", r"\r").replace("\n", r"\n")
-    if token.kind != "string":
+    if token.kind not in ("string", "quoted_identifier"):
         return token.text
-    if not token.text.startswith("'"):
-        return text_sql_tokens(token.text)[0]
+    if not is_quote_char(token.text[0]):
+        return text_sql_tokens(token.text)[0].replace("\r", r"\r").replace("\n", r"\n")
     # A lone backslash before CR is consumed. A pair is a literal backslash.
     return re.sub(r"\\\\|\\?\r", lambda m: r"\r" if m[0].endswith("\r") else m[0], token.text)
 

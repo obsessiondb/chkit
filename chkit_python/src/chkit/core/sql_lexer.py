@@ -136,14 +136,16 @@ def is_trivia(token: SQLToken) -> bool:
     return token.kind in ("whitespace", "line_comment", "block_comment")
 
 
-def identifier_name(token: SQLToken) -> str | None:
+def identifier_name(token: SQLToken, *, preserve_bytes: bool = False) -> str | None:
     """The name an identifier token denotes: bare text, or the unquoted value."""
     if token.kind == "identifier":
         return token.text
     if token.kind != "quoted_identifier" or not token.terminated:
         return None
     body = token.text[1:-1]
-    return body if token.text[0] == "“" else unescape_quoted(body, token.text[0])
+    if token.text[0] == "“":
+        return body
+    return unescape_quoted(body, token.text[0], preserve_bytes=preserve_bytes)
 
 
 def string_literal_value(token: SQLToken, *, preserve_bytes: bool = False) -> str | None:
