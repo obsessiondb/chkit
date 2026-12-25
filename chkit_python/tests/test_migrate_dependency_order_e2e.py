@@ -26,11 +26,18 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from chkit import SQLExpression, TableDefinition, table
 from chkit.cli.main import app
+from chkit.clickhouse.client import ClickHouseClient
+from chkit.clickhouse.ddl_propagation import wait_for_ddl_propagation
+from chkit.core.model import ChxResolvedClickHouseConfig
+from chkit.core.planner import plan_diff
+from chkit.core.sql import to_create_sql
 from tests.e2e_testkit import (
     create_journal_table_name,
     create_prefix,
     format_test_diagnostic,
+    poll_until,
     quote_ident,
     resolve_live_env,
 )
@@ -536,7 +543,82 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "order": ["column:b", "column:a", "column_rename:x:y"],
         "columns": ["a", "b", "id", "y"],
     },
+    # #927: a type change whose key order closes a temporary cycle.
+    {
+        "label": "typecycle",
+        "before": f"{{'name': 'a', 'type': 'String'}}, {{'name': 'b', 'type': 'UInt64', {_e('c')}}}, "
+        f"{{'name': 'c', 'type': 'UInt64', {_e('length(a)')}}}, "
+        f"{{'name': 'x', 'type': 'UInt64', {_e('length(a)')}}}",
+        "after": f"{{'name': 'a', 'type': 'UInt64', {_e('b')}}}, {{'name': 'b', 'type': 'UInt64', {_e('z')}}}, "
+        f"{{'name': 'c', 'type': 'UInt64', {_e('id')}}}, "
+        f"{{'name': 'x', 'type': 'UInt64', {_e('length(toString(a))')}}}, {{'name': 'z', 'type': 'UInt64'}}",
+        "order": ["column:c", "column:a", "column:x", "column:z", "column:b"],
+        "columns": ["a", "b", "c", "id", "x", "z"],
+    },
 ]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "stored", "inserted"),
+    [
+        (["length(a)"], ["length(toString(a))"], (2,), (2,)),
+        (["length(toString(a))"], ["a + 1"], (2,), (43,)),
+        (["length(a)"], ["a + 1"], (2,), (43,)),
+        (["length(a)", "length(toString(a))"], ["length(toString(a))", "a + 1"], (2, 2), (2, 43)),
+    ],
+    ids=["old type", "new type", "both types", "mixed"],
+)
+def test_rows_keep_or_get_their_value_while_a_type_and_its_defaults_change(
+    before: list[str],
+    after: list[str],
+    stored: tuple[int, ...],
+    inserted: tuple[int, ...],
+) -> None:
+    """ClickHouse rejects a type change while an expression needs the old type, and
+    an expression that needs a type the column doesn't have yet, with code 43 (#927)."""
+    env = resolve_live_env()
+    db = env.clickhouse_database
+    client = ClickHouseClient.connect(
+        ChxResolvedClickHouseConfig(
+            url=env.clickhouse_url, username=env.clickhouse_user,
+            password=env.clickhouse_password, database=db,
+            secure=env.clickhouse_url.startswith("https:"),
+        )
+    )
+    name = f"{create_prefix('typechange')}t"
+    target = f"{quote_ident(db)}.{quote_ident(name)}"
+
+    def definition(type_: str, expressions: list[str]) -> TableDefinition:
+        readers = [
+            {"name": f"x{i}", "type": "UInt64", "default": SQLExpression(expression=expression)}
+            for i, expression in enumerate(expressions)
+        ]
+        return table(
+            database=db, name=name, engine="MergeTree()", primary_key=["id"], order_by=["id"],
+            columns=[{"name": "id", "type": "UInt64"}, {"name": "a", "type": type_}, *readers],
+        )
+
+    old, new = definition("String", before), definition("UInt64", after)
+    try:
+        client.execute(to_create_sql(old))
+        wait_for_ddl_propagation(client, "create_table", f"table:{db}.{name}")
+        client.execute(f"INSERT INTO {target} (id, a) VALUES (0, '42')")
+        operations = plan_diff([old], [new]).operations
+        for index, op in enumerate(operations, 1):
+            client.execute(op.sql)
+            wait_for_ddl_propagation(client, op.type, op.key, statement=op.sql)
+            client.execute(f"INSERT INTO {target} (id, a) VALUES ({index}, '42')")
+        rows = poll_until(
+            lambda: client.query(f"SELECT * EXCEPT a FROM {target} ORDER BY id").rows,
+            lambda found: len(found) > len(operations),
+        )
+        assert [tuple(int(value) for value in row.values()) for row in rows] == [
+            (0, *stored),
+            *((index, *inserted) for index in range(1, len(operations) + 1)),
+        ]
+    finally:
+        client.execute(f"DROP TABLE IF EXISTS {target}")
+        client.close()
 
 
 @pytest.mark.parametrize("change", _COLUMN_CHANGES, ids=[c["label"] for c in _COLUMN_CHANGES])

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from chkit.core.column_default import parse_column_default
 from chkit.core.model import ColumnRenameSuggestion, SchemaDefinition, TableDefinition
@@ -154,6 +154,67 @@ def _plain_facts(
                 f"{table}\x00{name}" for name in certain if name != column.name
             }
     return plain, uncertain
+
+
+# Keywords an operand always follows.
+_OPERAND_KEYWORDS = frozenset(
+    ["and", "between", "case", "else", "ilike", "interval", "like", "not", "or", "then", "when"]
+)
+
+
+def _cast_column_reads(
+    sql: str, types: Mapping[str, str | None], columns: set[str]
+) -> str | None:
+    """``sql`` with every read of a column of ``types`` cast to that type, if it has one
+    (TS ``castColumnReads``).
+
+    None when a use of its name may be anything but a plain read (an alias, a
+    lambda parameter, a subcolumn, a keyword). ``columns`` are the table's
+    column names.
+    """
+    tokens = [token for token in tokenize_sql(sql) if not is_trivia(token)]
+    skipped = _not_column_names(tokens)
+
+    def operand_follows(i: int) -> bool:
+        if i < 0:
+            return True
+        token = tokens[i]
+        if token.kind == "punctuation":
+            return token.text not in (")", "]", "}", ".")
+        return (
+            token.kind == "identifier"
+            and token.text.lower() in _OPERAND_KEYWORDS
+            and token.text not in columns
+        )
+
+    cast: list[str] = []
+    copied = 0
+    for i, token in enumerate(tokens):
+        name = identifier_name(token)
+        following = tokens[i + 1] if i + 1 < len(tokens) else None
+        if name is None or name not in types or (following is not None and following.text == "("):
+            continue
+        word = name.lower()
+        keyword = word in _LITERAL_WORDS or (
+            token.kind == "identifier" and word in _EXPRESSION_KEYWORDS
+        )
+        # The unit in ``dateDiff(day, a, b)``.
+        unit = (
+            i > 1
+            and tokens[i - 1].text == "("
+            and tokens[i - 2].text.lower() in _SPECIAL_ARGUMENT_FUNCTIONS
+        )
+        if keyword or unit or i in skipped or not operand_follows(i - 1):
+            return None
+        if following is not None and (following.text == "." or following.kind == "string"):
+            return None
+        cast_type = types[name]
+        if cast_type is None:
+            continue
+        type_ = cast_type.replace("\\", "\\\\").replace("'", "\\'")
+        cast.append(f"{sql[copied : token.start]}CAST({token.text}, '{type_}')")
+        copied = token.end
+    return "".join(cast) + sql[copied:]
 
 
 def _table_ttl_reads(definitions: Sequence[SchemaDefinition]) -> dict[str, set[str]]:

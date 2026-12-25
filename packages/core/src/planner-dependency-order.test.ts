@@ -14,7 +14,7 @@ import type { MigrationOperation } from './index'
 import { buildDependencyGraph, orderByDependencies } from './object-dependencies.js'
 import { cycleRepairWork } from './column-cycle-repair.js'
 import { orderColumnStatements } from './column-order.js'
-import { columnDefaultReads, columnRenameKey } from './column-reads.js'
+import { castColumnReads, columnDefaultReads, columnRenameKey } from './column-reads.js'
 
 const appTable = (name: string, columns: ColumnDefinition[] = [{ name: 'id', type: 'UInt64' }]) =>
   table({ database: 'app', name, columns, engine: 'MergeTree()', primaryKey: ['id'], orderBy: ['id'] })
@@ -1280,13 +1280,13 @@ describe('planDiff orders a column type change against the expressions that read
         { name: 'e', type: 'UInt64', default: { expression: '0' } },
       ] : []),
     ])
-    // The cycle repair moves b ahead of a. In the type-change case, d still runs before e.
+    // The cycle repair moves b ahead of a. It keeps d before e, so d's ALTER also sets e (#927).
     const repairedU = [
       'ALTER TABLE app.u MODIFY COLUMN `b` UInt64 DEFAULT id;',
       'ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;',
       'ALTER TABLE app.u MODIFY COLUMN `c` UInt64 DEFAULT id;',
       ...(typeChange ? [
-        'ALTER TABLE app.u MODIFY COLUMN `d` UInt64;',
+        'ALTER TABLE app.u MODIFY COLUMN `d` UInt64, MODIFY COLUMN `e` UInt64 DEFAULT 0;',
         'ALTER TABLE app.u MODIFY COLUMN `e` UInt64 DEFAULT 0;',
       ] : []),
     ]
@@ -1317,7 +1317,7 @@ describe('planDiff orders a column type change against the expressions that read
     const oldD = appTable('t:column:d', [id])
     const newD = { ...oldD, indexes: [{ name: 'i', expression: 'id', type: 'minmax', granularity: 1 }] }
     expect(sqls([oldT, oldM, oldD], [newT, newM, newD])).toEqual([
-      'ALTER TABLE app.`t:column:m` MODIFY COLUMN `x` UInt64;',
+      'ALTER TABLE app.`t:column:m` MODIFY COLUMN `x` UInt64, MODIFY COLUMN `y` UInt64 DEFAULT 0;',
       'ALTER TABLE app.`t:column:d` ADD INDEX IF NOT EXISTS `i` (id) TYPE minmax GRANULARITY 1;',
       'ALTER TABLE app.`t:column:m` MODIFY COLUMN `y` UInt64 DEFAULT 0;',
       'ALTER TABLE app.t MODIFY COLUMN `z` UInt32 DEFAULT id;',
@@ -1354,14 +1354,121 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // No order of the two MODIFYs applies when both DEFAULTs need their own type of `a`.
-  test('keeps key order when the old and the new DEFAULT both read the column', () => {
+  const alter = (...commands: string[]) => `ALTER TABLE app.t ${commands.map((command) => `MODIFY COLUMN ${command}`).join(', ')};`
+  const u64 = (name: string, expression?: string): ColumnDefinition =>
+    ({ name, type: 'UInt64', ...(expression === undefined ? {} : { default: { expression } }) })
+
+  // ClickHouse may reject the old DEFAULT on the new type, the new DEFAULT on
+  // the old type, or both, so one ALTER sets both (#927).
+  test.each([
+    ['length(a)', 'length(toString(a))', "length(toString(CAST(a, 'UInt64')))"],
+    ['length(toString(a))', 'a + 1', "CAST(a, 'UInt64') + 1"],
+    ['length(a)', 'a + 1', "CAST(a, 'UInt64') + 1"],
+  ])('sets a DEFAULT changed from %s to %s in the ALTER that changes the type', (before, after, cast) => {
+    expect(sqls([t([{ name: 'a', type: 'String' }, u64('b', before)])], [t([u64('a'), u64('b', after)])])).toEqual([
+      alter('`a` UInt64', `\`b\` UInt64 DEFAULT ${cast}`),
+      alter(`\`b\` UInt64 DEFAULT ${after}`),
+    ])
+    // ClickHouse checks the DEFAULT against the new type of a column whose own DEFAULT the ALTER sets.
+    expect(sqls([t([{ name: 'a', type: 'String' }, u64('b', before)])], [t([u64('a', 'id'), u64('b', after)])])).toEqual([
+      alter('`a` UInt64 DEFAULT id', `\`b\` UInt64 DEFAULT ${after}`),
+      alter(`\`b\` UInt64 DEFAULT ${after}`),
+    ])
+  })
+
+  test('sets the changed DEFAULTs in the type change that closes a cycle in key order (#927)', () => {
     expect(
       sqls(
-        [t([{ name: 'a', type: 'String' }, { name: 'b', type: 'UInt64', default: { expression: 'length(a)' } }])],
-        [t([{ name: 'a', type: 'UInt64' }, { name: 'b', type: 'UInt64', default: { expression: 'a + 1' } }])]
+        [t([{ name: 'a', type: 'String' }, u64('b', 'c'), u64('c', 'length(a)'), u64('x', 'length(a)'), u64('y', 'length(toString(a))')])],
+        [t([u64('a', 'b'), u64('b', 'z'), u64('c', 'id'), u64('x', 'length(toString(a))'), u64('y', 'a + 1'), u64('z')])]
       )
-    ).toEqual(['ALTER TABLE app.t MODIFY COLUMN `a` UInt64;', 'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT a + 1;'])
+    ).toEqual([
+      alter('`c` UInt64 DEFAULT id'),
+      alter('`a` UInt64 DEFAULT b', '`x` UInt64 DEFAULT length(toString(a))', '`y` UInt64 DEFAULT a + 1'),
+      alter('`x` UInt64 DEFAULT length(toString(a))'),
+      alter('`y` UInt64 DEFAULT a + 1'),
+      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64;',
+      alter('`b` UInt64 DEFAULT z'),
+    ])
+  })
+
+  test('sets a chain of changed types and DEFAULTs in one ALTER, after the column it reads is added', () => {
+    expect(
+      sqls(
+        [t([{ name: 'a', type: 'String' }, { name: 'x', type: 'String', default: { expression: 'lower(a)' } }, u64('y', 'length(x)')])],
+        [t([u64('a'), u64('n'), u64('x', 'a + n'), u64('y', 'x + 1')])]
+      )
+    ).toEqual([
+      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64;',
+      alter('`a` UInt64', "`x` UInt64 DEFAULT CAST(a, 'UInt64') + n", '`y` UInt64 DEFAULT x + 1'),
+      alter('`x` UInt64 DEFAULT a + n'),
+      alter('`y` UInt64 DEFAULT x + 1'),
+    ])
+  })
+
+  test('sets a DEFAULT as declared only after every type change it reads', () => {
+    const string = (name: string, expression?: string) => ({ ...u64(name, expression), type: 'String' })
+    expect(
+      sqls(
+        [t([string('a'), u64('c'), u64('d', '0'), u64('f')])],
+        [t([u64('a', 'length(f)'), string('c'), u64('d', 'a + length(c)'), string('f', 'lower(c)')])]
+      )
+    ).toEqual([
+      alter('`c` String', "`d` UInt64 DEFAULT CAST(a, 'UInt64') + length(CAST(c, 'String'))"),
+      alter('`f` String DEFAULT lower(c)', '`a` UInt64 DEFAULT length(f)'),
+      alter('`a` UInt64 DEFAULT length(f)'),
+      alter('`d` UInt64 DEFAULT a + length(c)'),
+    ])
+  })
+
+  test.each([
+    ['an unchanged DEFAULT', 'length(toString(a))', 'length(toString(a))'],
+    ['a subcolumn', 'length(a)', 'a.x + 1'],
+    ['a lambda parameter of the same name', 'length(a)', 'arraySum(a -> a, [a])'],
+  ])('keeps the order and the statements for %s', (_label, before, after) => {
+    expect(
+      sqls(
+        [t([{ name: 'a', type: 'String' }, { ...u64('b', before), codec: { kind: 'LZ4' } }])],
+        [t([u64('a'), { ...u64('b', after), codec: { kind: 'ZSTD' } }])]
+      )
+    ).toEqual([alter('`a` UInt64'), alter(`\`b\` UInt64 DEFAULT ${after} CODEC(ZSTD(1))`)])
+  })
+
+  test.each([
+    ['a + `a` * length(b)', "CAST(a, 'Enum8(\\'x\\' = 1)') + CAST(`a`, 'Enum8(\\'x\\' = 1)') * length(b)"],
+    ["CASE WHEN a > 0 AND a < 9 THEN 'a' END", "CASE WHEN CAST(a, 'Enum8(\\'x\\' = 1)') > 0 AND CAST(a, 'Enum8(\\'x\\' = 1)') < 9 THEN 'a' END"],
+    ['a(b)', 'a(b)'],
+    ['a.x', undefined],
+    ['t.a', undefined],
+    ['(b AS a) + a', undefined],
+    ['length(b) a', undefined],
+    ['arrayMap(a -> a, b)', undefined],
+    ['CAST(b AS Tuple(a UInt8))', undefined],
+    ['dateDiff(a, b, b)', undefined],
+    ['b + INTERVAL 1 a', undefined],
+  ])('castColumnReads(%s)', (sql, expected) => {
+    expect(castColumnReads(sql, new Map([['a', "Enum8('x' = 1)"]]), new Set(['a', 'b']))).toBe(expected)
+  })
+
+  // `x` can't join the ALTER of `a`: it reads the added `n`, which needs the new type of `a`.
+  test('keeps the sorted order when a changed DEFAULT needs a column added after the type change', () => {
+    expect(
+      sqls([t([{ name: 'a', type: 'String' }, u64('x', 'length(a)')])], [t([u64('a'), u64('n', 'a + 1'), u64('x', 'a + n')])])
+    ).toEqual([
+      alter('`a` UInt64'),
+      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64 DEFAULT a + 1;',
+      alter('`x` UInt64 DEFAULT a + n'),
+    ])
+  })
+
+  test('ordering the statements again changes nothing, and with a rename in the table undoes the grouped ALTER', () => {
+    const previous = [t([{ name: 'a', type: 'String' }, u64('b', 'length(a)'), u64('p')])]
+    const next = [t([u64('a'), u64('b', 'a + 1'), u64('q')])]
+    const operations = planDiff(previous, next).operations
+    expect(operations[0]?.sql).toBe(alter('`a` UInt64', "`b` UInt64 DEFAULT CAST(a, 'UInt64') + 1"))
+    expect(orderColumnStatements(operations, { previous, next }, [])).toEqual(operations)
+    const renamed = orderColumnStatements(operations, { previous, next }, [{ database: 'app', table: 't', from: 'p', to: 'q' }])
+    expect(renamed.slice(0, 2).map((op) => op.sql)).toEqual([alter('`a` UInt64'), alter('`b` UInt64 DEFAULT a + 1')])
   })
 
   // Moving MODIFY `a` behind `b` must not move it behind `z`, whose new
@@ -1386,7 +1493,7 @@ describe('planDiff orders a column type change against the expressions that read
       )
     ).toEqual([
       'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;',
-      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64;',
+      alter('`a` UInt64', "`z` UInt64 DEFAULT CAST(a, 'UInt64') + 1"),
       'ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT a + 1;',
     ])
   })
@@ -1527,7 +1634,7 @@ describe('planDiff orders a column type change against the expressions that read
 
   // Moving ADD `n` and ADD `k` behind the type change would run ADD `k`
   // while `k.x` exists, which ClickHouse skips: ADDs and DROPs keep their order.
-  test('keeps the sorted order when it would move an ADD past a DROP', () => {
+  test('changes the type first without moving an ADD past a DROP', () => {
     expect(
       sqls(
         [
@@ -1547,11 +1654,11 @@ describe('planDiff orders a column type change against the expressions that read
         ]
       )
     ).toEqual([
-      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT z;',
+      alter('`z` UInt64', "`a` UInt64 DEFAULT CAST(z, 'UInt64')"),
+      alter('`a` UInt64 DEFAULT z'),
       'ALTER TABLE app.t DROP COLUMN IF EXISTS `k.x`;',
       'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64;',
       'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `k` UInt64 DEFAULT n;',
-      'ALTER TABLE app.t MODIFY COLUMN `z` UInt64;',
     ])
   })
 
@@ -1962,7 +2069,7 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
         ]
       )
     ).toEqual([
-      'ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour);',
+      'ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour), MODIFY COLUMN `z` UInt64 DEFAULT id;',
       'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `guard` UInt64 ALIAS length(a);',
       'ALTER TABLE app.t MODIFY COLUMN `hour` UInt64 DEFAULT id;',
       'ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;',

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from chkit.core.column_cycle_repair import _cycle_releases, _repaired_order
 from chkit.core.column_reads import (
@@ -16,6 +16,7 @@ from chkit.core.column_reads import (
     _ttl_object_id,
     column_rename_key,
 )
+from chkit.core.column_type_group import _group_type_changes, _without_grouped_columns
 from chkit.core.identifier import quote_identifier, render_qualified_name
 from chkit.core.model import (
     ColumnRenameSuggestion,
@@ -43,7 +44,7 @@ def is_column_statement(op: MigrationOperation) -> bool:
     return op.type in _COLUMN_STATEMENTS
 
 
-def order_column_statements(
+def order_column_statements(  # noqa: PLR0915 — mirrors TS orderColumnStatements
     operations: Sequence[MigrationOperation],
     *,
     previous: Sequence[SchemaDefinition],
@@ -70,7 +71,9 @@ def order_column_statements(
     - when the order still closes a cycle in a table whose reads are certain
       (``_repaired_order``), the first breaker in key order runs before the
       MODIFY that closes it (``_break_closed_cycles``, #775);
-    - statements of the same column keep their order.
+    - statements of the same column keep their order;
+    - a MODIFY of an expression that no order fits around a type change is also
+      set in the ALTER that changes the type (``_group_type_changes``, #927).
 
     Members of a cycle keep their key order. The statements fill the positions
     the column statements had, so every other operation keeps its place, and
@@ -90,6 +93,7 @@ def order_column_statements(
     }
     statements = sorted((op for op in operations if is_column_statement(op)), key=lambda op: op.key)
     ids = _statement_object_ids(statements, previous, next_, renames)
+    _without_grouped_columns(statements, ids, next_)
     # The statements of one object (``ids``) are next to each other in key order.
     last_of: dict[str, int] = {}
     previous_of: list[int | None] = []
@@ -145,6 +149,7 @@ def order_column_statements(
             found[before] = None
         found.pop(index, None)
         prerequisites.append(list(found))
+    required = [list(before) for before in prerequisites]
     _add_type_change_order(
         prerequisites,
         statements,
@@ -158,15 +163,34 @@ def order_column_statements(
         cycle_graphs=(cycle_reads, old_cycle_reads),
     )
 
-    ordered = iter(
-        _repaired_order(
-            prerequisites,
+    order = _repaired_order(
+        prerequisites,
+        statements,
+        previous=previous,
+        next_=next_,
+        renames=renames,
+    )
+    if not _has_unresolved_column_statement(statements, ids, previous, next_):
+
+        def closes_cycle(order: Sequence[int], grouped: Mapping[int, Sequence[str]]) -> bool:
+            cycle_graphs = (cycle_reads, old_cycle_reads)
+            return bool(_cycle_closing_tables(order, statements, ids, cycle_graphs, grouped))
+
+        order = _group_type_changes(
+            order,
             statements,
+            ids,
+            required=required,
+            slot_runs=_column_statement_runs(operations),
             previous=previous,
             next_=next_,
-            renames=renames,
+            changed=_type_changed_columns(previous, next_, renames),
+            reads=reads,
+            old_reads=old_reads,
+            ttl_reads=(ttl_reads, old_ttl_reads),
+            closes_cycle=closes_cycle,
         )
-    )
+    ordered = iter(order)
     return [statements[next(ordered)] if is_column_statement(op) else op for op in operations]
 
 
@@ -266,7 +290,7 @@ def _add_type_change_order(
     X and whose old one doesn't. They can't tell which types an expression
     accepts, so the rest keeps the order of the sort without them (``base``): a
     statement whose old and new expressions both read X keeps its side of the
-    MODIFY of X (no order helps when both need their own type of X), and the type
+    MODIFY of X (``_group_type_changes`` handles a changed expression), and the type
     changes keep their order among themselves (a third expression can read two of
     them). A prerequisite that would close a cycle is left out, and those the base
     order satisfies go in first, so a conflict keeps that order. None are added
@@ -404,8 +428,15 @@ def _add_acyclic(
 def _moves_past_other_operations(
     order: Sequence[int], position: dict[int, int], operations: Sequence[MigrationOperation]
 ) -> bool:
-    """Whether ``order`` puts a statement in another run of column statement slots of
-    ``operations`` than ``position`` does, past an operation that is not one."""
+    """Whether ``order`` puts a statement in another run of column statement slots than
+    ``position`` does, past an operation that is not one."""
+    runs = _column_statement_runs(operations)
+    return any(runs[slot] != runs[position[index]] for slot, index in enumerate(order))
+
+
+def _column_statement_runs(operations: Sequence[MigrationOperation]) -> list[int]:
+    """The run of column statement slots of ``operations`` each slot is in, between the
+    operations that are not one (TS ``columnStatementRuns``)."""
     runs: list[int] = []
     run = 0
     previous_is_column = False
@@ -415,7 +446,7 @@ def _moves_past_other_operations(
         elif previous_is_column:
             run += 1
         previous_is_column = is_column_statement(op)
-    return any(runs[slot] != runs[position[index]] for slot, index in enumerate(order))
+    return runs
 
 
 def _revert_cycling_tables(
@@ -464,7 +495,8 @@ def _cycle_closing_tables(
     order: Sequence[int],
     statements: Sequence[MigrationOperation],
     ids: Sequence[str],
-    graphs: tuple[dict[str, set[str]], dict[str, set[str]]],
+    graphs: tuple[_Reads, _Reads],
+    grouped: Mapping[int, Sequence[str]] | None = None,
 ) -> set[str]:
     """Tables where running the column statements in ``order`` gives a column an expression
     that reads itself through the others at that point (TS ``cycleClosingTables``).
@@ -472,7 +504,8 @@ def _cycle_closing_tables(
     ClickHouse rejects that (``Cyclic alias detected``). The replay starts from the
     old expressions, takes a column's new expression at its last statement and
     drops a column at its DROP. A REMOVE before the last statement is not
-    replayed, so this sees more reads than ClickHouse, never fewer.
+    replayed, so this sees more reads than ClickHouse, never fewer. ``grouped``
+    names the other columns a statement sets (``_group_type_changes``).
     """
     cycling: set[str] = set()
     reads, old_reads = graphs
@@ -488,22 +521,27 @@ def _cycle_closing_tables(
         # An object's new expression is set at its last statement.
         if last[id_] != index:
             continue
-        current[id_] = reads.get(id_, set())
+        columns = [id_, *(grouped or {}).get(index, ())]
+        for column in columns:
+            current[column] = reads.get(column, set())
         table = _object_table(id_)
-        if table in cycling:
-            continue
-        seen: set[str] = set()
-        pending = list(current[id_])
-        while pending:
-            column = pending.pop()
-            if column == id_:
-                cycling.add(table)
-                break
-            if column in seen:
-                continue
-            seen.add(column)
-            pending.extend(current.get(column, ()))
+        if table not in cycling and any(_reaches_itself(column, current) for column in columns):
+            cycling.add(table)
     return cycling
+
+
+def _reaches_itself(id_: str, reads: _Reads) -> bool:
+    seen: set[str] = set()
+    pending = list(reads.get(id_, ()))
+    while pending:
+        column = pending.pop()
+        if column == id_:
+            return True
+        if column in seen:
+            continue
+        seen.add(column)
+        pending.extend(reads.get(column, ()))
+    return False
 
 
 def _type_changed_columns(

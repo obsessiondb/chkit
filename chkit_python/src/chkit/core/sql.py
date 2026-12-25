@@ -405,12 +405,11 @@ def render_alter_add_column(definition: TableDefinition, column: ColumnInput) ->
     )
 
 
-def render_alter_modify_column(definition: TableDefinition, column: ColumnInput) -> str:
-    normalized = _normalize_column(column)
-    return (
-        f"ALTER TABLE {render_qualified_name(definition.database, definition.name)} "
-        f"MODIFY COLUMN {_render_column(normalized)};"
+def render_alter_modify_column(definition: TableDefinition, *columns: ColumnInput) -> str:
+    commands = ", ".join(
+        f"MODIFY COLUMN {_render_column(_normalize_column(column))}" for column in columns
     )
+    return f"ALTER TABLE {render_qualified_name(definition.database, definition.name)} {commands};"
 
 
 def render_alter_comment_column(definition: TableDefinition, column: ColumnDefinition) -> str:
