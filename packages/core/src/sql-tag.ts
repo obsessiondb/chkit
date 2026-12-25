@@ -1,9 +1,8 @@
 import { describeInvalidIdentifier, quoteIdentifier } from './identifier.js'
 import { isTrivia, sqlTokens } from './sql-lexer.js'
-import { escapeWhitespace, stringLiteral } from './sql-literal.js'
+import { escapeWhitespace, stringLiteral, UNPAIRED_SURROGATE } from './sql-literal.js'
 import { isTemplate, templateText } from './sql-template.js'
 
-const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u
 const brand = Symbol('SQLFragment')
 const fragments = new WeakSet<SQLFragment>()
 

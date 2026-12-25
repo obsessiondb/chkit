@@ -41,7 +41,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 3. Computes a diff between old and new definitions using `planDiff()` from `@chkit/core`
 4. Produces an ordered list of SQL operations (see [Operation order](/cli/generate/#operation-order))
 
-In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries and TTLs. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
+In TypeScript, re-indenting a view query or editing its comments leaves the plan unchanged. Whitespace inside quotes and heredocs counts in view queries, TTLs and partition keys. See [SQL fragments](/schema/dsl-reference/#sql-fragments).
 
 If there are no differences, no migration file is created. Editing only a TypeScript table's [initial SELECT](/schema/dsl-reference/#initial-load-from-a-select) updates the snapshot without generating SQL.
 
@@ -63,6 +63,24 @@ const ttl = sql`ts + INTERVAL 1 DAY DELETE WHERE label = ${label}`.sql
 Run `chkit generate` and review the new `MODIFY TTL` before applying it. The example emits `'A\x20\x20B'`. Leave applied SQL files intact.
 
 Check the preview for views too. If the snapshot lost whitespace in a view query, `generate` plans to drop and recreate the view. For a materialized view, pause writes to its source during the replacement or account for inserts that miss the target in that interval. Review which rows the corrected query will select.
+
+### Partition literals after a pull
+
+TypeScript preserves whitespace inside quoted `partitionBy` values. Spacing around punctuation can change on pull, so `id%4` and `id % 4` keep the same table. ClickHouse can also remove parentheses around the whole key, so `((id % 4))` matches `id % 4`. Identifier case, operator spelling, tuple boundaries and parentheses inside the key still matter. When the surrounding SQL tokens match, `generate` compares string literals and quoted column names by their bytes. Adopting a pulled `s = 'a\tb'` in place of `s = 'a\x09b'` keeps the table. A literal backslash followed by `t` (`s = 'a\\tb'`) changes the partition key and still plans a destructive rebuild. Shorthand casts (`::`), unsupported expressions and unknown escapes compare as written.
+
+Older servers can store `tuple(toYYYYMM(ts), id)` as `(toYYYYMM(ts), id)`. These spellings match when the lowercase `tuple` call is the whole key and lists at least two items. Each item can be a column, a call like `length(s)` with one column argument, or a column modulo a positive integer such as `id % 4`. Keep the original spelling for nested tuples, grouped items, casts and more complex expressions.
+
+ClickHouse can remove quotes from ordinary column names. For example, `toYYYYMM("date")` matches `toYYYYMM(date)`. This also works for a column named `timestamp`. A string after `DATE` or `TIMESTAMP` can instead form a typed literal. Keep the original spelling for literal words, expression keywords, function names and special arguments such as the unit in `dateDiff(day, a, b)`. Quoting them can change what ClickHouse reads. For example, bare `infinity` is a number while `"infinity"` names a column.
+
+ClickHouse stores `ts::Date` and `CAST(ts AS Date)` as `CAST(ts, 'Date')`. Keep the original `partitionBy` spelling for these casts and for quoted names next to word operators such as `IN` or `LIKE`. Switching to the stored spelling can plan a destructive rebuild even when `drift` is clean.
+
+A lone UTF-16 surrogate in `partitionBy` would become U+FFFD in the migration file. Both `generate` and `snapshot rebuild` stop with `invalid_partition_unicode` before writing files. Use valid Unicode or write the intended bytes as ClickHouse escapes.
+
+If an older snapshot kept a lone surrogate but the applied key contains `�` (U+FFFD), use `�` in the schema. For this correction or to adopt the stored `CAST` spelling, do not apply a proposed `DROP TABLE`.
+
+Rebuilding changes the baseline for every target sharing the snapshot. On each target, confirm that `partitionBy` matches the live key in `SHOW CREATE TABLE` and that there are no other pending schema edits. Only then run [`chkit snapshot rebuild`](/cli/snapshot/) once and require a clean [`chkit drift`](/cli/drift/) on every target. After a rebuild, `chkit generate --dryrun` compares the schema with the snapshot just written from it. Zero operations can hide a missing migration.
+
+Older versions could turn `'A  B'` into `'A B'`. If collapsing whitespace in a new quoted value would match a snapshot value, even alongside other edits, `generate` and `snapshot rebuild` stop and show both expressions in the `ambiguous_partition_whitespace` issue. Check the applied SQL and the live table. To keep the old behavior, use the snapshot spelling. To choose two spaces explicitly, use the `sql` tag or write `'A\x20\x20B'` in SQL. Review `generate --dryrun` before proceeding. A real partition change can drop the table and its rows.
 
 ### Operation order
 

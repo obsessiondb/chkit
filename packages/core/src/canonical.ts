@@ -121,7 +121,7 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     orderBy,
     uniqueKey: def.uniqueKey && !pending ? normalizeKeyColumns(def.uniqueKey, columnNames) : def.uniqueKey,
     sampleBy: pending || def.sampleBy === undefined ? def.sampleBy : normalizeSamplingExpression(def.sampleBy, columnNames),
-    partitionBy: normalizeSQLFragment(def.partitionBy ?? '') || undefined,
+    partitionBy: normalizeStoredSQL(def.partitionBy ?? '') || undefined,
     ttl: normalizeStoredSQL(def.ttl ?? '') || undefined,
     settings,
     indexes,

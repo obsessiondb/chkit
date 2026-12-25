@@ -1,4 +1,6 @@
-import { UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
+import { LITERAL_WORDS } from './expression-keywords.js'
+import { type SQLToken, stringLiteralValue, UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
+import { UNPAIRED_SURROGATE } from './sql-literal.js'
 
 // A small lexer for text-index SQL fragments, not a SQL grammar. Keep literals
 // opaque to whitespace/parenthesis handling and canonicalize their byte escapes.
@@ -18,13 +20,8 @@ const UTF8 = new TextEncoder()
 // Literal names and ambiguous keywords must remain identifiers when compared.
 // Match ClickHouse's writeProbablyQuotedStringImpl (src/IO/WriteHelpers.cpp),
 // including NULL, which its isValidIdentifier helper excludes separately.
-const QUOTED_IDENTIFIERS = new Set([
-  'null',
-  'true',
-  'false',
-  'inf',
-  'infinity',
-  'nan',
+export const QUOTED_IDENTIFIERS: ReadonlySet<string> = new Set([
+  ...LITERAL_WORDS,
   'distinct',
   'all',
   'some',
@@ -34,6 +31,24 @@ const QUOTED_IDENTIFIERS = new Set([
   'top',
   'values',
 ])
+
+const SUPPORTED_LITERAL_BODY = /^(?:[^\\]|\\(?:x[\da-fA-F]{2}|[0abefnrtv\\'"`/=]))*$/
+
+export function supportsQuotedBytes(token: SQLToken): boolean {
+  // TextEncoder would turn an unpaired surrogate into the bytes of U+FFFD.
+  if (!token.terminated || UNPAIRED_SURROGATE.test(token.text)) return false
+  return /^[‘“$]/.test(token.text) || SUPPORTED_LITERAL_BODY.test(token.text.slice(1, -1))
+}
+
+/** Compare a complete SQL string by bytes only for verified escape spellings. */
+export function sqlStringLiteralFingerprint(token: SQLToken): string | undefined {
+  if (token.kind !== 'string' || !supportsQuotedBytes(token)) return undefined
+  if (!token.text.startsWith("'")) {
+    const raw = stringLiteralValue(token)
+    return raw === undefined ? undefined : literalFromBytes(UTF8.encode(raw))
+  }
+  return stringLiteral(token.text.slice(1, -1))
+}
 
 /** A string literal's body as the canonical literal of the bytes ClickHouse reads from it. */
 export function stringLiteral(body: string): string {

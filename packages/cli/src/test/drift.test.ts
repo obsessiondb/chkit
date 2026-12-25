@@ -1033,6 +1033,43 @@ describe('@chkit/cli drift comparer', () => {
     expect(result.projectionDiffs).toEqual(['p_fresh', 'p_recent'])
   })
 
+  test('partition bytes compare without the server formatter', () => {
+    const expected = table({
+      database: 'app', name: 'events', engine: 'MergeTree()', orderBy: ['id'],
+      columns: [{ name: 'id', type: 'UInt32' }, { name: 's', type: 'String' }],
+    })
+    const compareSQL = (left: string, right: string) => compareTableShape(
+      { ...expected, partitionBy: left },
+      {
+        columns: expected.columns, engine: expected.engine, orderBy: 'id',
+        partitionBy: right, settings: {}, indexes: [], projections: [],
+      }
+    )
+    const compare = (left: string, right: string) => compareSQL(`s = '${left}'`, `s = '${right}'`)
+    for (const value of ['( 1 )', '[ 1 ]', '( 1 , 2 )']) {
+      const expr = `s = ${value}::String`
+      expect(compareSQL(expr, expr.replace(value, value.replaceAll(' ', '')))?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+    for (const expr of ["s != 'A  B'", "s IN ('A  B', 'C')", "(s = 'A  B', id % 4)"]) {
+      expect(compareSQL(expr, expr.replace('  ', '\\x20\\x20'))).toBeNull()
+      expect(compareSQL(expr, expr.replace('  ', ' '))?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+    expect(compareSQL("s = 'A  B'", 's = $$A  B$$')).toBeNull()
+    for (const sql of ['s = ‘A  B’', 's = $$A  B$$', 's = $tag$A  B$tag$']) {
+      expect(compareSQL(sql, sql.replace('  ', ' '))?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+    expect(compare('\\x09', '\\t')).toBeNull()
+    expect(compare('\\xff', '\\xFF')).toBeNull()
+    expect(compare('\\xEF\\xBF\\xBD', '�')).toBeNull()
+    for (const [left, right] of [
+      ['\\t', '\\\\t'], ['\\t', '\\n'], ['\\0', '\\xFF'], ['\\xFF', '�'], ['\\xFF', '\\xEF\\xBF\\xBD'],
+      ['\\xFF', 'ÿ'], ['\\t\\xQ0', '\\x09\\xQ0'],
+    ] as const) {
+      expect(compare(left, right)?.reasonCodes).toEqual(['partition_by_mismatch'])
+      expect(compare(right, left)?.reasonCodes).toEqual(['partition_by_mismatch'])
+    }
+  })
+
   test('emits partition_by_mismatch when partition clause differs', () => {
     const expected = table({
       database: 'app',

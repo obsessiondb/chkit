@@ -1,5 +1,7 @@
-import { isTrivia, type SQLToken, sqlTokens } from './sql-lexer.js'
-import { stringLiteral } from './text-index-sql.js'
+import { EXPRESSION_KEYWORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
+import { identifierName, isTrivia, type SQLToken, sqlTokens, tokenizeSQL } from './sql-lexer.js'
+import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
+import { QUOTED_IDENTIFIERS, sqlStringLiteralFingerprint, stringLiteral, supportsQuotedBytes } from './text-index-sql.js'
 
 /**
  * Split on commas outside parentheses. The input is read with the SQL lexer, so
@@ -62,6 +64,113 @@ const PLAIN_COLUMN_REFERENCE = /^[A-Za-z_][A-Za-z0-9_]*$/
  */
 export function isPlainColumnReference(token: string): boolean {
   return PLAIN_COLUMN_REFERENCE.test(token)
+}
+
+// Ignore spacing around punctuation but retain boundaries between words or
+// operator characters. The lexer reads != and ! = as the same two characters.
+function partitionTokens(sql: string): SQLToken[] {
+  const operator = (t: SQLToken) => t.kind === 'punctuation' && !'()[]{},'.includes(t.text)
+  return tokenizeSQL(sql).filter((token, i, tokens) => {
+    if (token.kind !== 'whitespace') return true
+    const left = tokens[i - 1]
+    const right = tokens[i + 1]
+    if (!left || !right || (left.kind === 'string' && right.kind === 'string')) return false
+    // A trailing dot can belong to a number. A minus after an operator
+    // starts a new token (the lexer already recognizes -- as a comment).
+    if (left.kind === 'number' && right.text === '.') return true
+    if (operator(left) && operator(right)) return right.text !== '-'
+    return left.kind !== 'punctuation' && right.kind !== 'punctuation'
+  })
+}
+
+function quotedFingerprint(token: SQLToken): string | undefined {
+  if (token.kind === 'string') return sqlStringLiteralFingerprint(token)
+  return supportsQuotedBytes(token) ? nameFingerprint(token, false) : undefined
+}
+
+// ClickHouse can drop wrapping parentheses, but (a, b) is a tuple and () is not an absent key.
+function unwrapPartitionKey(key: string): string {
+  let sql = key
+  for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) {
+    if (!inner) return key
+    if (findTopLevelSQLPattern(inner, /^,/)) break
+    sql = inner
+  }
+  return sql
+}
+
+function isBarePartitionColumn(token: SQLToken): boolean {
+  if (token.kind !== 'identifier' || !isPlainColumnReference(token.text)) return false
+  const lower = token.text.toLowerCase()
+  // DATE and TIMESTAMP start typed literals only before a string, excluded by the column boundaries below.
+  return lower === 'date' || lower === 'timestamp' || (!QUOTED_IDENTIFIERS.has(lower) && !EXPRESSION_KEYWORDS.has(lower))
+}
+
+function partitionKeyTokens(key: string): SQLToken[] {
+  const tokens = partitionTokens(unwrapPartitionKey(key))
+  // Older servers omit the tuple constructor. Keep each item intact for the token comparison.
+  if (tokens[0]?.text !== 'tuple' || tokens[1]?.text !== '(' || tokens.at(-1)?.text !== ')') return tokens
+  const column = (t?: SQLToken) => t && (t.kind === 'quoted_identifier' || isBarePartitionColumn(t))
+  let start = 2
+  for (let i = start; i < tokens.length; i++) {
+    if (i !== tokens.length - 1 && tokens[i]?.text !== ',') continue
+    const [a, b, c, d] = tokens.slice(start, i)
+    const size = i - start
+    start = i + 1
+    if (size === 1 && column(a)) continue
+    if (size === 3 && column(a) && b?.text === '%' && c?.kind === 'number' && /^[1-9]\d*$/.test(c.text)) continue
+    if (size === 4 && a && isBarePartitionColumn(a) && a.text.toLowerCase() !== 'tuple' &&
+      b?.text === '(' && column(c) && d?.text === ')') continue
+    return tokens
+  }
+  return tokens.some(t => t.text === ',') ? tokens.slice(1) : tokens
+}
+
+function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): boolean {
+  const token = tokens[i]
+  const [bare, quoted] = token?.kind === 'identifier' ? [token, other] : [other, token]
+  if (quoted?.kind !== 'quoted_identifier' || !isBarePartitionColumn(bare)) return false
+  const prev = tokens[i - 1]
+  const next = tokens[i + 1]
+  if (prev && !'(,+-*/%=<>!'.includes(prev.text)) return false
+  if (next && !'),+-*/%=<>!'.includes(next.text)) return false
+  // In dateDiff(day, ...), day is a unit while a quoted day can read a column.
+  const caller = prev?.text === '(' && tokens[i - 2]
+  if (caller && SPECIAL_ARGUMENT_FUNCTIONS.has(identifierName(caller)?.toLowerCase() ?? '')) return false
+  return quotedFingerprint(quoted) === nameFingerprint(bare, false)
+}
+
+export function samePartitionBy(left = '', right = ''): boolean {
+  if (left === right) return true
+  const before = partitionKeyTokens(left)
+  const after = partitionKeyTokens(right)
+  if (before.length !== after.length) return false
+  const brackets: string[] = []
+  for (const [i, token] of before.entries()) {
+    const other = after[i]
+    if (!other || !token.terminated || !other.terminated) return false
+    if (token.kind !== other.kind) {
+      if (!samePartitionColumn(before, i, other)) return false
+      continue
+    }
+    const { kind, text } = token
+    if (kind === 'string' || kind === 'quoted_identifier') {
+      // x'41' and b'01' are not ordinary strings. Reject other joined tokens too.
+      for (const adjacent of [before[i - 1], before[i + 1]]) {
+        if (adjacent && adjacent.kind !== 'whitespace' && adjacent.kind !== 'punctuation') return false
+      }
+      const bytes = quotedFingerprint(token)
+      if (bytes === undefined || bytes !== quotedFingerprint(other)) return false
+      continue
+    }
+    if (text !== other.text || text === ';' || kind.endsWith('_comment')) return false
+    // ClickHouse 26.3 can cast the source spelling itself, e.g. ( 1 )::String.
+    if (text === ':' && before[i + 1]?.text === ':') return false
+    if (text === '$' || text === '#' || (kind === 'identifier' && text.includes('$'))) return false
+    if ('([{'.includes(text)) brackets.push(text)
+    if (')]}'.includes(text) && brackets.pop() !== { ')': '(', ']': '[', '}': '{' }[text]) return false
+  }
+  return brackets.length === 0
 }
 
 /**
