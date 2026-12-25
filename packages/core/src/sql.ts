@@ -147,6 +147,7 @@ function createVerb(def: Exclude<SchemaDefinition, { kind: 'database' }>, object
   return `CREATE ${object}${def.createMode === 'strict' ? '' : ' IF NOT EXISTS'}`
 }
 
+const LOAD_OPERATOR = /^(and|or|in|like|ilike|regexp|between|div|mod)$/
 const LOAD_CLAUSE = /^(with|from|join|where|prewhere|having|qualify|on)$/
 const LOAD_KEY_CLAUSE = /^(order|group|limit)$/
 const LOAD_SET_OPERATOR = /^(union|except|intersect)$/
@@ -168,7 +169,7 @@ function endsLoadExpression(token: SQLToken, word: string, previous: string, aft
   if (aliasList === 'from') return true
   if (aliasList === 'from-first') return word !== 'select'
   if (/^(select|by|when|then)$/.test(word)) return aliasList === 'select'
-  return !/^(and|or|in|like|ilike|regexp|between|div|mod)$/.test(word)
+  return !LOAD_OPERATOR.test(word)
 }
 
 // Insert settings must be on the outer SELECT. Leave nested queries alone.
@@ -192,9 +193,14 @@ function splitLoadSettings(sql: string): [string, string] {
     const previous = words[i - 1] ?? ''
     const next = words[i + 1] ?? ''
     const following = words[i + 2] ?? ''
-    // In FROM-first SQL, SELECT select can also project a column named select.
-    if (afterValue && clause === 'from-first' && word === 'select' && next === 'select'
-      && (following === 'select' || (following === 'not' && words[i + 3] === 'settings'))) continue
+    // In FROM-first queries a source named select can precede JOIN or SELECT.
+    if (afterValue && clause === 'from-first' && word === 'select') {
+      let j = i + 1
+      while (j < words.length && words[j] !== 'select' && !LOAD_SET_OPERATOR.test(words[j]!)) j++
+      const operator = following === 'not' ? words[i + 3] ?? '' : following
+      const selectIsColumn = following === 'settings' || LOAD_OPERATOR.test(operator) || (following === '*' && words[i + 3] === 'settings')
+      if (words[j] === 'select' && (next === 'join' || following === 'join' || (next === 'select' && !selectIsColumn))) continue
+    }
     if (clause === 'select' && previous === 'top' && (token.kind === 'number' || word === ')')) {
       afterValue = false
       continue
@@ -206,7 +212,11 @@ function splitLoadSettings(sql: string): [string, string] {
     const settings = word === 'settings' && (afterValue || (previous === '*' && following === '='))
     if (afterValue && LOAD_KEY_CLAUSE.test(word)) clause = word
     if (word === ',' && (!clause || clause === 'on')) clause = clause ? 'from' : 'from-first'
-    const beforeClause = (next === 'settings' && following !== 'end') || LOAD_KEY_CLAUSE.test(next)
+    const source = tokens[i + 2]
+    const beforeSource = clause === 'select' && word !== 'qualify' && next === 'from'
+      && (following === ')' || (source && identifierName(source)))
+      && !LOAD_OPERATOR.test(following) && !/^(then|else|end|not|is)$/.test(following)
+    const beforeClause = beforeSource || (next === 'settings' && following !== 'end') || LOAD_KEY_CLAUSE.test(next)
       || (LOAD_SET_OPERATOR.test(next) && LOAD_BRANCH_START.test(following))
       || (clause === 'from-first' && next === 'select')
       || ((clause === 'from' || clause === 'from-first') && word !== 'qualify' && LOAD_CLAUSE.test(next))
