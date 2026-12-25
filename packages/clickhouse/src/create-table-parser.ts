@@ -15,126 +15,70 @@ type ProjectionDefinitionShape =
   | { name: string; query: string }
   | { name: string; index: string; type: string }
 
-type TableClauseKind =
-  | 'ENGINE'
-  | 'PRIMARY KEY'
-  | 'ORDER BY'
-  | 'PARTITION BY'
-  | 'UNIQUE KEY'
-  | 'SAMPLE BY'
-  | 'TTL'
-  | 'SETTINGS'
-  | 'COMMENT'
+type TableClause = 'ENGINE' | 'PRIMARY KEY' | 'ORDER BY' | 'PARTITION BY' | 'UNIQUE KEY' | 'TTL' | 'SETTINGS'
 
-interface TableClause {
-  kind: TableClauseKind
-  /** Offset just past the clause keyword(s). */
-  bodyStart: number
-  /** Offset of the next clause keyword, the `;`, or the end of the input. */
-  bodyEnd: number
-}
-
-const TWO_WORD_CLAUSES: Readonly<Record<string, { second: string; kind: TableClauseKind }>> = {
-  PRIMARY: { second: 'KEY', kind: 'PRIMARY KEY' },
-  ORDER: { second: 'BY', kind: 'ORDER BY' },
-  PARTITION: { second: 'BY', kind: 'PARTITION BY' },
-  UNIQUE: { second: 'KEY', kind: 'UNIQUE KEY' },
-  SAMPLE: { second: 'BY', kind: 'SAMPLE BY' },
-}
-
-// Words after which an operand must follow, so a clause keyword there is a
-// column: `ORDER BY a AND settings`.
-const OPERAND_FOLLOWS = new Set([
-  'AND', 'OR', 'NOT', 'XOR', 'IN', 'GLOBAL', 'LIKE', 'ILIKE', 'IS', 'BETWEEN', 'DIV', 'MOD',
-  'INTERVAL', 'CASE', 'WHEN', 'THEN', 'ELSE',
-])
-// The same inside a TTL clause: `TTL d + INTERVAL 1 DAY DELETE WHERE settings = 1`.
-const TTL_OPERAND_FOLLOWS = new Set(['WHERE', 'SET', 'TO', 'DISK', 'VOLUME'])
+const TWO_WORD_CLAUSES: ReadonlySet<string> = new Set(['PRIMARY KEY', 'ORDER BY', 'PARTITION BY', 'UNIQUE KEY', 'SAMPLE BY'])
+const OPERATOR_WORDS: ReadonlySet<string> = new Set(['AND', 'OR', 'LIKE', 'ILIKE'])
 
 /**
- * The table-level clauses of the text after the column list, read with the SQL
- * lexer. A keyword starts a clause only where ClickHouse reads one: at the top
- * level, where an operand is not due (so `ORDER BY settings` and `ORDER BY a,
- * ttl` name columns), `ENGINE` before `=`, a two-word header with both words,
- * `SETTINGS` before a name and `COMMENT` before a string literal (#918).
- * Strings, quoted names and comments are never keywords; a `;` ends the scan.
+ * The first top-level clause of each kind in the text after the column list.
+ * ClickHouse prints a column named like a keyword bare (`ORDER BY settings`),
+ * so a keyword counts only with what must accompany its clause: the second
+ * word, `SETTINGS name =`, `COMMENT 'text'`, or the leading `ENGINE =`. `TTL`
+ * has no such mark; it starts a clause only right after a complete expression,
+ * and only once (#918).
  */
-function scanTableClauses(options: string): TableClause[] {
-  // JavaScript whitespace the lexer reads as punctuation (U+FEFF) is not a token.
-  const tokens = tokenizeSQL(options).filter((token) => !isTrivia(token) && token.text.trim() !== '')
-  const clauses: TableClause[] = []
-  const open = (kind: TableClauseKind, at: number, bodyStart: number) => {
-    const previous = clauses.at(-1)
-    if (previous) previous.bodyEnd = at
-    clauses.push({ kind, bodyStart, bodyEnd: options.length })
-  }
+function readTableClauses(options: string): Map<string, string> {
+  const tokens = tokenizeSQL(options).filter((token) => !isTrivia(token))
+  const wordAt = (i: number) => (tokens[i]?.kind === 'identifier' ? tokens[i].text.toUpperCase() : '')
+  const clauses = new Map<string, string>()
+  let clause = ''
+  let bodyStart = 0
   let depth = 0
   let operandDue = false
-  let previousWord = ''
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i]
-    if (!token) break
+  let optionsEnd = options.length
+  const endClause = (end: number) => {
+    if (clause && !clauses.has(clause)) clauses.set(clause, options.slice(bodyStart, end).trim())
+  }
+  for (const [i, token] of tokens.entries()) {
     if (token.kind === 'punctuation') {
-      if (token.text === '(' || token.text === '[') depth += 1
-      else if (token.text === ')' || token.text === ']') {
-        depth = Math.max(0, depth - 1)
-        operandDue = depth !== 0
-      } else if (depth === 0) {
-        if (token.text === ';') {
-          const last = clauses.at(-1)
-          if (last) last.bodyEnd = token.start
-          return clauses
-        }
-        operandDue = true
+      if (token.text === ';' && depth === 0) {
+        optionsEnd = token.start
+        break
       }
+      const closes = token.text === ')' || token.text === ']'
+      if (closes) depth = Math.max(0, depth - 1)
+      else if (token.text === '(' || token.text === '[') depth += 1
+      operandDue = !closes
       continue
     }
-    if (depth !== 0) continue
-    const word = token.kind === 'identifier' ? token.text.toUpperCase() : ''
+    if (depth > 0) continue
+    const word = wordAt(i)
+    const pair = `${word} ${wordAt(i + 1)}`
     const next = tokens[i + 1]
-    const nextWord = next?.kind === 'identifier' ? next.text.toUpperCase() : ''
-    if (word && !operandDue) {
-      const pair = TWO_WORD_CLAUSES[word]
-      if (pair && nextWord === pair.second && next) {
-        open(pair.kind, token.start, next.end)
-        operandDue = true
-        i += 1
-        continue
-      }
-      if (word === 'ENGINE' && next?.text === '=') {
-        open('ENGINE', token.start, next.end)
-        operandDue = true
-        i += 1
-        continue
-      }
-      if (word === 'TTL' && clauses.length > 0) {
-        open('TTL', token.start, token.end)
-        operandDue = true
-        continue
-      }
-      if (word === 'SETTINGS' && (next?.kind === 'identifier' || next?.kind === 'quoted_identifier')) {
-        open('SETTINGS', token.start, token.end)
-        operandDue = true
-        continue
-      }
-      if (word === 'COMMENT' && next?.kind === 'string') {
-        open('COMMENT', token.start, token.end)
-        operandDue = true
-        continue
-      }
+    const after = tokens[i + 2]?.text
+    const twoTokens = TWO_WORD_CLAUSES.has(pair) || (word === 'ENGINE' && !clause && next?.text === '=')
+    if (
+      twoTokens ||
+      (word === 'SETTINGS' && next?.kind !== 'punctuation' && (after === '=' || after === '.')) ||
+      (word === 'COMMENT' && next?.kind === 'string') ||
+      (word === 'TTL' && clause && clause !== 'TTL' && !operandDue)
+    ) {
+      endClause(token.start)
+      clause = TWO_WORD_CLAUSES.has(pair) ? pair : word
+      bodyStart = (twoTokens && next ? next : token).end
+      operandDue = true
+    } else if (token.start >= bodyStart) {
+      operandDue = operandDue ? word === 'NOT' : OPERATOR_WORDS.has(word)
     }
-    const inTTL = clauses.at(-1)?.kind === 'TTL'
-    operandDue =
-      OPERAND_FOLLOWS.has(word) ||
-      (inTTL && (TTL_OPERAND_FOLLOWS.has(word) || (word === 'BY' && previousWord === 'GROUP')))
-    previousWord = word
   }
+  endClause(optionsEnd)
   return clauses
 }
 
 function parseClauseFromCreateTableQuery(
   createTableQuery: string | undefined,
-  kind: TableClauseKind,
+  clause: TableClause,
   preserveWhitespace = false
 ): string | undefined {
   if (!createTableQuery) return undefined
@@ -142,10 +86,7 @@ function parseClauseFromCreateTableQuery(
   // the column list. Searching the whole query would match a keyword inside the
   // body — e.g. the `ORDER BY` of a projection's SELECT — and swallow the real
   // clause plus everything up to the next clause (issue #190).
-  const options = extractTableOptions(createTableQuery)
-  const clause = scanTableClauses(options).find((candidate) => candidate.kind === kind)
-  if (!clause) return undefined
-  const raw = options.slice(clause.bodyStart, clause.bodyEnd).trim()
+  const raw = readTableClauses(extractTableOptions(createTableQuery)).get(clause)
   if (!raw) return undefined
   return preserveWhitespace ? raw : normalizeSQLFragment(raw, { escapeQuotedWhitespace: true })
 }

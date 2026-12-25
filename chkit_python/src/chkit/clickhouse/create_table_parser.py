@@ -5,10 +5,6 @@
 Used by ``listTableDetails`` (live ClickHouse introspection) and by
 the future ``pull`` plugin to reconstruct a chkit schema from existing
 tables. Pure parser — no I/O, no Pydantic models, no side effects.
-
-Clause boundaries come from the SQL lexer, not from regexes over the text:
-a keyword starts a clause only where ClickHouse reads one, so a column named
-``settings`` or ``ttl`` in ``ORDER BY settings`` stays a column (#918).
 """
 
 from __future__ import annotations
@@ -21,7 +17,7 @@ from chkit.core.identifier import unquote_identifiers
 from chkit.core.key_clause import split_top_level_comma
 from chkit.core.model import TableConstraintDefinition
 from chkit.core.projection import normalize_projection_index
-from chkit.core.sql_lexer import SQLToken, is_trivia, js_regex, js_trim, tokenize_sql
+from chkit.core.sql_lexer import is_trivia, js_regex, js_trim, tokenize_sql
 from chkit.core.sql_normalizer import normalize_sql_fragment
 from chkit.core.sql_scan import find_quote_end, is_quote_char
 
@@ -75,124 +71,73 @@ _INDEX_PROJECTION_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-
-@dataclass(slots=True)
-class _TableClause:
-    kind: str
-    # Offset just past the clause keyword(s).
-    body_start: int
-    # Offset of the next clause keyword, the ``;``, or the end of the input.
-    body_end: int
+_TWO_WORD_CLAUSES: Final = frozenset(
+    {"PRIMARY KEY", "ORDER BY", "PARTITION BY", "UNIQUE KEY", "SAMPLE BY"}
+)
+_OPERATOR_WORDS: Final = frozenset({"AND", "OR", "LIKE", "ILIKE"})
 
 
-_TWO_WORD_CLAUSES: Final[dict[str, tuple[str, str]]] = {
-    "PRIMARY": ("KEY", "PRIMARY KEY"),
-    "ORDER": ("BY", "ORDER BY"),
-    "PARTITION": ("BY", "PARTITION BY"),
-    "UNIQUE": ("KEY", "UNIQUE KEY"),
-    "SAMPLE": ("BY", "SAMPLE BY"),
-}
+def _read_table_clauses(options: str) -> dict[str, str]:
+    """The first top-level clause of each kind in the text after the column list.
 
-# Words after which an operand must follow, so a clause keyword there is a
-# column: ``ORDER BY a AND settings``.
-_OPERAND_FOLLOWS: Final[frozenset[str]] = frozenset(
-    {
-        "AND", "OR", "NOT", "XOR", "IN", "GLOBAL", "LIKE", "ILIKE", "IS", "BETWEEN",
-        "DIV", "MOD", "INTERVAL", "CASE", "WHEN", "THEN", "ELSE",
-    }
-)  # fmt: skip
-# The same inside a TTL clause: ``TTL d + INTERVAL 1 DAY DELETE WHERE settings = 1``.
-_TTL_OPERAND_FOLLOWS: Final[frozenset[str]] = frozenset({"WHERE", "SET", "TO", "DISK", "VOLUME"})
-
-
-def _word(token: SQLToken | None) -> str:
-    return token.text.upper() if token is not None and token.kind == "identifier" else ""
-
-
-def _clause_start(
-    word: str, token: SQLToken, nxt: SQLToken | None, has_clauses: bool
-) -> tuple[str, int, int] | None:
-    """The clause ``word`` opens as ``(kind, body start, extra tokens used)``, if any."""
-    pair = _TWO_WORD_CLAUSES.get(word)
-    if pair is not None and nxt is not None and _word(nxt) == pair[0]:
-        return pair[1], nxt.end, 1
-    if word == "ENGINE" and nxt is not None and nxt.text == "=":
-        return "ENGINE", nxt.end, 1
-    if word == "TTL" and has_clauses:
-        return "TTL", token.end, 0
-    if word == "SETTINGS" and nxt is not None and nxt.kind in ("identifier", "quoted_identifier"):
-        return "SETTINGS", token.end, 0
-    if word == "COMMENT" and nxt is not None and nxt.kind == "string":
-        return "COMMENT", token.end, 0
-    return None
-
-
-def _scan_table_clauses(options: str) -> list[_TableClause]:
-    """The table-level clauses of the text after the column list.
-
-    Read with the SQL lexer. A keyword starts a clause only where ClickHouse
-    reads one: at the top level, where an operand is not due (so ``ORDER BY
-    settings`` and ``ORDER BY a, ttl`` name columns), ``ENGINE`` before ``=``, a
-    two-word header with both words, ``SETTINGS`` before a name and ``COMMENT``
-    before a string literal (#918). Strings, quoted names and comments are never
-    keywords; a ``;`` ends the scan. Port of ``scanTableClauses`` in the TS.
+    ClickHouse prints a column named like a keyword bare (``ORDER BY settings``),
+    so a keyword counts only with what must accompany its clause: the second
+    word, ``SETTINGS name =``, ``COMMENT 'text'``, or the leading ``ENGINE =``.
+    ``TTL`` has no such mark; it starts a clause only right after a complete
+    expression, and only once (#918). Port of ``readTableClauses`` in the TS.
     """
-    # JavaScript whitespace the lexer reads as punctuation (U+FEFF) is not a token.
-    tokens = [t for t in tokenize_sql(options) if not is_trivia(t) and js_trim(t.text) != ""]
-    clauses: list[_TableClause] = []
+    tokens = [token for token in tokenize_sql(options) if not is_trivia(token)]
 
-    def open_clause(kind: str, at: int, body_start: int) -> None:
-        if clauses:
-            clauses[-1].body_end = at
-        clauses.append(_TableClause(kind, body_start, len(options)))
+    def word_at(i: int) -> str:
+        return tokens[i].text.upper() if i < len(tokens) and tokens[i].kind == "identifier" else ""
 
+    clauses: dict[str, str] = {}
+    clause = ""
+    body_start = 0
     depth = 0
     operand_due = False
-    previous_word = ""
-    i = 0
-    while i < len(tokens):
-        token = tokens[i]
-        i += 1
+    end = len(options)
+    for i, token in enumerate(tokens):
         if token.kind == "punctuation":
-            if token.text in ("(", "["):
-                depth += 1
-            elif token.text in (")", "]"):
+            if token.text == ";" and depth == 0:
+                end = token.start
+                break
+            closes = token.text in (")", "]")
+            if closes:
                 depth = max(0, depth - 1)
-                operand_due = depth != 0
-            elif depth == 0:
-                if token.text == ";":
-                    if clauses:
-                        clauses[-1].body_end = token.start
-                    return clauses
-                operand_due = True
+            elif token.text in ("(", "["):
+                depth += 1
+            operand_due = not closes
             continue
-        if depth != 0:
+        if depth > 0:
             continue
-        word = _word(token)
-        nxt = tokens[i] if i < len(tokens) else None
-        if word and not operand_due:
-            start = _clause_start(word, token, nxt, bool(clauses))
-            if start is not None:
-                kind, body_start, consumed = start
-                open_clause(kind, token.start, body_start)
-                operand_due = True
-                i += consumed
-                continue
-        in_ttl = bool(clauses) and clauses[-1].kind == "TTL"
-        operand_due = word in _OPERAND_FOLLOWS or (
-            in_ttl
-            and (word in _TTL_OPERAND_FOLLOWS or (word == "BY" and previous_word == "GROUP"))
+        word = word_at(i)
+        pair = f"{word} {word_at(i + 1)}"
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        after = tokens[i + 2].text if i + 2 < len(tokens) else ""
+        next_kind = nxt.kind if nxt is not None else "punctuation"
+        two_tokens = pair in _TWO_WORD_CLAUSES or (
+            word == "ENGINE" and not clause and nxt is not None and nxt.text == "="
         )
-        previous_word = word
+        if (
+            two_tokens
+            or (word == "SETTINGS" and next_kind != "punctuation" and after in ("=", "."))
+            or (word == "COMMENT" and next_kind == "string")
+            or (word == "TTL" and clause not in ("", "TTL") and not operand_due)
+        ):
+            if clause:
+                clauses.setdefault(clause, js_trim(options[body_start : token.start]))
+            clause = pair if pair in _TWO_WORD_CLAUSES else word
+            body_start = (nxt if two_tokens and nxt is not None else token).end
+            operand_due = True
+        elif token.start >= body_start:
+            operand_due = word == "NOT" if operand_due else word in _OPERATOR_WORDS
+    if clause:
+        clauses.setdefault(clause, js_trim(options[body_start:end]))
     return clauses
 
 
-def _parse_clause(
-    query: str | None,
-    kind: str,
-    preserve_whitespace: bool = False,
-) -> str | None:
-    """Slice the body of the first ``kind`` clause after the column list."""
+def _parse_clause(query: str | None, clause: str, preserve_whitespace: bool = False) -> str | None:
     if not query:
         return None
     # Table-level clauses (ENGINE, ORDER BY, PRIMARY KEY, ...) only appear
@@ -200,11 +145,7 @@ def _parse_clause(
     # inside the body — e.g. the `ORDER BY` of a projection's SELECT — and
     # swallow the real clause plus everything up to the next clause
     # (issue #190).
-    options = _extract_table_options(query)
-    clause = next((c for c in _scan_table_clauses(options) if c.kind == kind), None)
-    if clause is None:
-        return None
-    raw = js_trim(options[clause.body_start : clause.body_end])
+    raw = _read_table_clauses(_extract_table_options(query)).get(clause)
     if not raw:
         return None
     return raw if preserve_whitespace else normalize_sql_fragment(raw)

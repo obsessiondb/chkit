@@ -26,6 +26,8 @@ const KEYWORD_COLUMNS = [
   'sample',
   'key',
   'by',
+  'and',
+  'like',
   'SETTINGS',
   'TTL',
 ]
@@ -96,6 +98,23 @@ describe('a column named after a clause keyword', () => {
     expect(parseTTLFromCreateTableQuery(query)).toBe('d + INTERVAL 1 DAY DELETE WHERE settings = 1')
     expect(parseSettingsFromCreateTableQuery(query)).toEqual({ index_granularity: '1' })
   })
+
+  // Table options as ClickHouse 26.3 and 26.12 print them.
+  for (const [orderBy, ttl] of [
+    ['NOT ttl', 'd + toIntervalDay(1)'],
+    ['a AND ttl', 'd + toIntervalDay(ttl)'],
+    ['engine = 1', 'd + toIntervalDay(1) GROUP BY settings, ttl SET v = max(v), comment = any(comment)'],
+    ['t.settings', 'd + toIntervalDay(1) RECOMPRESS CODEC(ZSTD(3)), d + toIntervalDay(2) WHERE settings'],
+    ['tags[1]', 'd + toIntervalDay(1) WHERE a IN (SELECT 1 SETTINGS max_threads = 1)'],
+    ["comment LIKE 'x; SETTINGS a = 1'", String.raw`d + toIntervalDay(1) WHERE comment = 'it\'s; TTL'`],
+  ] as const) {
+    test(`ORDER BY ${orderBy} TTL ${ttl}`, () => {
+      const query = `${head}ORDER BY ${orderBy} TTL ${ttl} SETTINGS index_granularity = 1024 COMMENT 'c;d'`
+      expect(parseOrderByFromCreateTableQuery(query)).toBe(orderBy)
+      expect(parseTTLFromCreateTableQuery(query)).toBe(ttl)
+      expect(parseSettingsFromCreateTableQuery(query)).toEqual({ index_granularity: '1024' })
+    })
+  }
 
   test('quoted names and text are never clauses', () => {
     const query =

@@ -23,7 +23,7 @@ from chkit.clickhouse.create_table_parser import (
 
 KEYWORD_COLUMNS = [
     "settings", "ttl", "comment", "engine", "primary", "order", "partition",
-    "unique", "sample", "key", "by", "SETTINGS", "TTL",
+    "unique", "sample", "key", "by", "and", "like", "SETTINGS", "TTL",
 ]  # fmt: skip
 
 COLUMN_CLAUSES: list[tuple[str, Callable[[str], str | None]]] = [
@@ -110,6 +110,36 @@ def test_a_keyword_column_in_a_ttl_expression() -> None:
         parse_ttl_from_create_table_query(query) == "d + INTERVAL 1 DAY DELETE WHERE settings = 1"
     )
     assert parse_settings_from_create_table_query(query) == {"index_granularity": "1"}
+
+
+# Table options as ClickHouse 26.3 and 26.12 print them.
+@pytest.mark.parametrize(
+    ("order_by", "ttl"),
+    [
+        ("NOT ttl", "d + toIntervalDay(1)"),
+        ("a AND ttl", "d + toIntervalDay(ttl)"),
+        (
+            "engine = 1",
+            "d + toIntervalDay(1) GROUP BY settings, ttl SET v = max(v), comment = any(comment)",
+        ),
+        (
+            "t.settings",
+            "d + toIntervalDay(1) RECOMPRESS CODEC(ZSTD(3)), d + toIntervalDay(2) WHERE settings",
+        ),
+        ("tags[1]", "d + toIntervalDay(1) WHERE a IN (SELECT 1 SETTINGS max_threads = 1)"),
+        (
+            "comment LIKE 'x; SETTINGS a = 1'",
+            r"d + toIntervalDay(1) WHERE comment = 'it\'s; TTL'",
+        ),
+    ],
+)
+def test_clauses_as_clickhouse_prints_them(order_by: str, ttl: str) -> None:
+    query = (
+        f"{HEAD}ORDER BY {order_by} TTL {ttl} SETTINGS index_granularity = 1024 COMMENT 'c;d'"
+    )
+    assert parse_order_by_from_create_table_query(query) == order_by
+    assert parse_ttl_from_create_table_query(query) == ttl
+    assert parse_settings_from_create_table_query(query) == {"index_granularity": "1024"}
 
 
 def test_quoted_names_and_text_are_never_clauses() -> None:
