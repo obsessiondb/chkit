@@ -343,6 +343,9 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "SELECT id FROM ((select id JOIN app.b USING (id)) JOIN app.src USING (id))",
         "SELECT id FROM app.src JOIN (SELECT id FROM lookup) AS l USING (id)",
         "SELECT id FROM (from JOIN (SELECT id FROM app.b) AS b USING (id))",
+        "SELECT id FROM (select JOIN (SELECT id FROM app.b) AS b USING (id))",
+        "SELECT id FROM (with AS w, app.b AS b)",
+        "SELECT id FROM (select FINAL, app.b AS b)",
         # Names that look like clauses don't end the list of tables.
         "SELECT e.id AS id FROM app.settings AS e, lookup AS l",
         "SELECT e.id AS id FROM app.group AS e, lookup AS l",
@@ -375,6 +378,12 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "WITH [1, 2] AS ids SELECT id FROM app.src "
         "WHERE id IN (SELECT id FROM app.src WHERE in(id, ids))",
         "SELECT id FROM app.src WHERE position('x' IN kind) = 1",
+        "SELECT id FROM app.src CROSS JOIN (SELECT toUInt64(100) AS delta) AS j",
+        "SELECT id FROM app.src CROSS JOIN (SELECT now() AS a, today() AS b) AS j",
+        "SELECT id FROM app.src CROSS JOIN (WITH toUInt64(100) AS d SELECT d AS delta) AS j",
+        "SELECT id FROM app.src CROSS JOIN (SELECT true + 99 AS delta) AS j",
+        "SELECT id FROM app.src CROSS JOIN (SELECT id, kind, FROM app.b) AS j",
+        "SELECT id FROM app.src CROSS JOIN (SELECT id, mod FROM app.b) AS j",
         "SELECT id FROM app.src JOIN (SELECT id, delta FROM app.`select`) AS b USING (id)",
         "SELECT id FROM app.src JOIN (FROM app.`select` SELECT id) AS b USING (id)",
         "SELECT id FROM app.src JOIN (SELECT id FROM app.b) AS b USING (id)",

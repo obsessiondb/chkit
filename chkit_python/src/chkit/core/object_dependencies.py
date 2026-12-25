@@ -551,33 +551,36 @@ def _expects_name(tokens: list[SQLToken], i: int) -> bool:
 
 def _starts_with_table(tokens: list[SQLToken], i: int) -> bool:
     # Whether `select` or `with` at `i`, first in a parenthesis that can hold tables,
-    # is a table of that name: a query has its own FROM, or starts with a constant.
-    if i + 1 < len(tokens):
-        following = tokens[i + 1]
-        if following.kind in ("number", "string") or (
-            following.kind == "punctuation" and following.text not in (".", ",", ")")
-        ):
-            return False
+    # is a table of that name. Tables reach a JOIN before any FROM; without either,
+    # only a token that can follow a table name makes it one.
+    following = tokens[i + 1] if i + 1 < len(tokens) else None
+    if following is not None and (
+        following.text not in (".", ",", ")")
+        if following.kind == "punctuation"
+        else following.kind in ("number", "string")
+    ):
+        return False
     at = i + 1
     while at < len(tokens) and tokens[at].text != ")":
         if tokens[at].text == "(":
             at = _closing_parenthesis(tokens, at)
-        elif (
-            tokens[at].text.lower() == "from"
-            and _opens_tables(tokens, at)
-            and not _is_distinct_from(tokens, at)
-            # The word before FROM can be a column called `from`.
-            and (
-                not _expects_name(tokens, at)
+        if _opens_tables(tokens, at) and not _is_distinct_from(tokens, at):
+            if tokens[at].text.lower() == "join":
+                return True
+            # In `select AS from JOIN t`, `from` is an alias. The word before a real
+            # FROM can be a column called `from`.
+            if (
+                _text_at(tokens, at + 1) == "("
+                or _text_at(tokens, at + 2) == "."
+                or not _expects_name(tokens, at)
                 or (
                     _text_at(tokens, at - 1).lower() == "from"
                     and not _opens_tables(tokens, at - 1)
                 )
-            )
-        ):
-            return False
+            ):
+                return False
         at += 1
-    return True
+    return _text_at(tokens, i + 1).lower() in (".", ",", "as", "final", "sample")
 
 
 def _ends_from(tokens: list[SQLToken], i: int) -> bool:

@@ -550,17 +550,20 @@ function expectsName(token: SQLToken | undefined): boolean {
 }
 
 // Whether `select` or `with` at `i`, first in a parenthesis that can hold tables,
-// is a table of that name: a query has its own FROM, or starts with a constant.
+// is a table of that name. Tables reach a JOIN before any FROM; without either,
+// only a token that can follow a table name makes it one.
 function startsWithTable(tokens: SQLToken[], i: number): boolean {
   const next = tokens[i + 1]
   if (next?.kind === 'punctuation' ? !/^[.,)]$/.test(next.text) : /^(number|string)$/.test(next?.kind ?? '')) return false
   for (let at = i + 1; at < tokens.length && tokens[at]?.text !== ')'; at += 1) {
     if (tokens[at]?.text === '(') at = closingParenthesis(tokens, at)
-    if (!/^from$/i.test(tokens[at]?.text ?? '') || !opensTables(tokens, at) || isDistinctFrom(tokens, at)) continue
-    // The word before FROM can be a column called `from`.
-    if (!expectsName(tokens[at - 1]) || (/^from$/i.test(tokens[at - 1]?.text ?? '') && !opensTables(tokens, at - 1))) return false
+    if (!opensTables(tokens, at) || isDistinctFrom(tokens, at)) continue
+    if (/^join$/i.test(tokens[at]?.text ?? '')) return true
+    // In `select AS from JOIN t`, `from` is an alias. The word before a real FROM can be a column called `from`.
+    const column = /^from$/i.test(tokens[at - 1]?.text ?? '') && !opensTables(tokens, at - 1)
+    if (tokens[at + 1]?.text === '(' || tokens[at + 2]?.text === '.' || column || !expectsName(tokens[at - 1])) return false
   }
-  return true
+  return /^([.,]|as|final|sample)$/i.test(next?.text ?? '')
 }
 
 // Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
