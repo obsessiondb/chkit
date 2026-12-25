@@ -48,14 +48,6 @@ _MEMBERSHIP_FUNCTION: Final[re.Pattern[str]] = re.compile(
 _BEFORE_WITH_LIST: Final[frozenset[str]] = frozenset(
     {"(", "union", "except", "intersect", "all", "distinct"}
 )
-# Words that can sit between a table and an operand, or a query, called `from`.
-_BEFORE_OPERAND: Final[frozenset[str]] = frozenset(
-    {
-        "as", "join", "on", "using", "where", "prewhere", "having", "qualify", "window",
-        "limit", "offset", "sample", "union", "except", "intersect", "all", "distinct",
-        "select", "with", "by", "and", "or", "not",
-    }
-)
 # After these words comes an operand or a name, never a clause.
 _BEFORE_NAME: Final[frozenset[str]] = frozenset(
     {
@@ -475,19 +467,37 @@ def _membership_target(tokens: list[SQLToken], at: int) -> int:
 
 
 def _is_selected_column(tokens: list[SQLToken], i: int) -> bool:
-    # `SELECT from`, `, join` and `from AS id FROM` can only name columns. A lone
-    # `, from AS l` can be a trailing comma and a table called `as`.
-    previous = _text_at(tokens, i - 1).lower()
-    if previous == "select" and (i == 1 or _text_at(tokens, i - 2) == "("):
+    # A query has one FROM and its JOINs come after it, so a `from` or `join` with
+    # `FROM db.` or `FROM (` still to come at its level is a column of that name.
+    if _text_at(tokens, i).lower() == "join" and _text_at(tokens, i - 1) == ",":
         return True
-    if _text_at(tokens, i).lower() == "join":
-        return previous == ","
-    return (
-        previous in ("select", ",")
-        and _text_at(tokens, i + 1).lower() == "as"
-        and _text_at(tokens, i + 3).lower() == "from"
-        and _text_at(tokens, i + 2).lower() not in _BEFORE_OPERAND
-    )
+    at = i + 1
+    while at < len(tokens):
+        text = tokens[at].text.lower()
+        if text in (")", "union", "except", "intersect"):
+            return False
+        if text == "(":
+            at = _closing_parenthesis(tokens, at)
+        elif (
+            text == "from"
+            and (_text_at(tokens, at + 1) == "(" or _text_at(tokens, at + 2) == ".")
+            and not _is_distinct_from(tokens, at)
+        ):
+            return True
+        at += 1
+    return False
+
+
+def _has_parenthesis_after_comma(tokens: list[SQLToken], i: int) -> bool:
+    # Whether `, (` follows `i` at the same level.
+    at = i + 1
+    while at < len(tokens) and tokens[at].text != ")":
+        if tokens[at].text == "(":
+            if tokens[at - 1].text == ",":
+                return True
+            at = _closing_parenthesis(tokens, at)
+        at += 1
+    return False
 
 
 def _opens_tables(tokens: list[SQLToken], i: int) -> bool:
@@ -528,9 +538,13 @@ def _ends_from(tokens: list[SQLToken], i: int) -> bool:
         )
     if keyword in ("union", "except", "intersect"):
         return text in ("all", "distinct", "select", "with", "from", "(")
-    # USING a, b lists columns; after USING (a, b) a comma adds a table.
+    # USING a, b lists columns; after USING (a, b), or before (c JOIN d), a comma adds a table.
     if keyword == "using":
-        return i + 1 < len(tokens) and tokens[i + 1].kind != "punctuation"
+        return (
+            i + 1 < len(tokens)
+            and tokens[i + 1].kind != "punctuation"
+            and not _has_parenthesis_after_comma(tokens, i)
+        )
     return (
         (keyword == "select" and text not in ("", ".", ",", "=", ")"))
         or (keyword in ("group", "order") and text == "by")

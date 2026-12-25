@@ -51,8 +51,6 @@ const INDIRECT_TABLE_FUNCTION = /^(merge|cluster(AllReplicas)?|remote(Secure)?)$
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
 // The words a WITH list can follow, besides `(` and the start of the query.
 const BEFORE_WITH_LIST = /^(\(|union|except|intersect|all|distinct)$/i
-// Words that can sit between a table and an operand, or a query, called `from`.
-const BEFORE_OPERAND = /^(as|join|on|using|where|prewhere|having|qualify|window|limit|offset|sample|union|except|intersect|all|distinct|select|with|by|and|or|not)$/
 // After these words comes an operand or a name, never a clause.
 const BEFORE_NAME = /^(as|from|join|using|on|and|or|not|in|is|like|ilike|between|case|when|then|else|div|mod)$/i
 
@@ -491,13 +489,27 @@ function membershipTarget(tokens: SQLToken[], at: number): number {
   return target
 }
 
-// `SELECT from`, `, join` and `from AS id FROM` can only name columns. A lone
-// `, from AS l` can be a trailing comma and a table called `as`.
+// A query has one FROM and its JOINs come after it, so a `from` or `join` with
+// `FROM db.` or `FROM (` still to come at its level is a column of that name.
 function isSelectedColumn(tokens: SQLToken[], i: number): boolean {
-  const text = (at: number) => tokens[at]?.text.toLowerCase() ?? ''
-  if (text(i - 1) === 'select' && (i === 1 || text(i - 2) === '(')) return true
-  if (text(i) === 'join') return text(i - 1) === ','
-  return /^(select|,)$/.test(text(i - 1)) && text(i + 1) === 'as' && text(i + 3) === 'from' && !BEFORE_OPERAND.test(text(i + 2))
+  if (/^join$/i.test(tokens[i]?.text ?? '') && tokens[i - 1]?.text === ',') return true
+  for (let at = i + 1; at < tokens.length; at += 1) {
+    const text = tokens[at]?.text.toLowerCase() ?? ''
+    if (/^(\)|union|except|intersect)$/.test(text)) return false
+    if (text === '(') at = closingParenthesis(tokens, at)
+    else if (text === 'from' && (tokens[at + 1]?.text === '(' || tokens[at + 2]?.text === '.') && !isDistinctFrom(tokens, at)) return true
+  }
+  return false
+}
+
+// Whether `, (` follows `i` at the same level.
+function hasParenthesisAfterComma(tokens: SQLToken[], i: number): boolean {
+  for (let at = i + 1; at < tokens.length && tokens[at]?.text !== ')'; at += 1) {
+    if (tokens[at]?.text !== '(') continue
+    if (tokens[at - 1]?.text === ',') return true
+    at = closingParenthesis(tokens, at)
+  }
+  return false
 }
 
 // Whether `from` or `join` at `i` starts a list of tables, not a column of that name.
@@ -527,9 +539,9 @@ function endsFrom(tokens: SQLToken[], i: number): boolean {
   switch (tokens[i]?.text.toLowerCase()) {
     case 'select':
       return !/^[.,=)]?$/.test(text)
-    // USING a, b lists columns; after USING (a, b) a comma adds a table.
+    // USING a, b lists columns; after USING (a, b), or before (c JOIN d), a comma adds a table.
     case 'using':
-      return next !== undefined && next.kind !== 'punctuation'
+      return next !== undefined && next.kind !== 'punctuation' && !hasParenthesisAfterComma(tokens, i)
     case 'group':
     case 'order':
       return text === 'by'
