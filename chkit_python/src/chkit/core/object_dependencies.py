@@ -48,6 +48,14 @@ _MEMBERSHIP_FUNCTION: Final[re.Pattern[str]] = re.compile(
 _BEFORE_WITH_LIST: Final[frozenset[str]] = frozenset(
     {"(", "union", "except", "intersect", "all", "distinct"}
 )
+# Words that can sit between a table and an operand, or a query, called `from`.
+_BEFORE_OPERAND: Final[frozenset[str]] = frozenset(
+    {
+        "as", "join", "on", "using", "where", "prewhere", "having", "qualify", "window",
+        "limit", "offset", "sample", "union", "except", "intersect", "all", "distinct",
+        "select", "with", "by", "and", "or", "not",
+    }
+)
 # After these words comes an operand or a name, never a clause.
 _BEFORE_NAME: Final[frozenset[str]] = frozenset(
     {
@@ -466,11 +474,29 @@ def _membership_target(tokens: list[SQLToken], at: int) -> int:
     return target
 
 
+def _is_selected_column(tokens: list[SQLToken], i: int) -> bool:
+    # `SELECT from`, `, join` and `from AS id FROM` can only name columns. A lone
+    # `, from AS l` can be a trailing comma and a table called `as`.
+    previous = _text_at(tokens, i - 1).lower()
+    if previous == "select" and (i == 1 or _text_at(tokens, i - 2) == "("):
+        return True
+    if _text_at(tokens, i).lower() == "join":
+        return previous == ","
+    return (
+        previous in ("select", ",")
+        and _text_at(tokens, i + 1).lower() == "as"
+        and _text_at(tokens, i + 3).lower() == "from"
+        and _text_at(tokens, i + 2).lower() not in _BEFORE_OPERAND
+    )
+
+
 def _opens_tables(tokens: list[SQLToken], i: int) -> bool:
     # Whether `from` or `join` at `i` starts a list of tables, not a column of that name.
     return (
         _text_at(tokens, i).lower() in ("from", "join")
-        and _text_at(tokens, i - 1) != "."
+        # The dot of `1. FROM` belongs to the number.
+        and (_text_at(tokens, i - 1) != "." or (i > 1 and tokens[i - 2].kind == "number"))
+        and not _is_selected_column(tokens, i)
         and i + 1 < len(tokens)
         and (tokens[i + 1].kind != "punctuation" or tokens[i + 1].text in ("(", "{"))
     )
@@ -478,11 +504,8 @@ def _opens_tables(tokens: list[SQLToken], i: int) -> bool:
 
 def _is_distinct_from(tokens: list[SQLToken], i: int) -> bool:
     # `x IS [NOT] DISTINCT FROM y`, with FROM at `i`.
-    return (
-        _text_at(tokens, i).lower() == "from"
-        and _text_at(tokens, i - 1).lower() == "distinct"
-        and _text_at(tokens, i - 2).lower() in ("is", "not")
-    )
+    words = [token.text.lower() for token in tokens[max(0, i - 3) : i + 1]]
+    return words[-3:] == ["is", "distinct", "from"] or words == ["is", "not", "distinct", "from"]
 
 
 def _ends_from(tokens: list[SQLToken], i: int) -> bool:

@@ -51,6 +51,8 @@ const INDIRECT_TABLE_FUNCTION = /^(merge|cluster(AllReplicas)?|remote(Secure)?)$
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
 // The words a WITH list can follow, besides `(` and the start of the query.
 const BEFORE_WITH_LIST = /^(\(|union|except|intersect|all|distinct)$/i
+// Words that can sit between a table and an operand, or a query, called `from`.
+const BEFORE_OPERAND = /^(as|join|on|using|where|prewhere|having|qualify|window|limit|offset|sample|union|except|intersect|all|distinct|select|with|by|and|or|not)$/
 // After these words comes an operand or a name, never a clause.
 const BEFORE_NAME = /^(as|from|join|using|on|and|or|not|in|is|like|ilike|between|case|when|then|else|div|mod)$/i
 
@@ -489,16 +491,28 @@ function membershipTarget(tokens: SQLToken[], at: number): number {
   return target
 }
 
+// `SELECT from`, `, join` and `from AS id FROM` can only name columns. A lone
+// `, from AS l` can be a trailing comma and a table called `as`.
+function isSelectedColumn(tokens: SQLToken[], i: number): boolean {
+  const text = (at: number) => tokens[at]?.text.toLowerCase() ?? ''
+  if (text(i - 1) === 'select' && (i === 1 || text(i - 2) === '(')) return true
+  if (text(i) === 'join') return text(i - 1) === ','
+  return /^(select|,)$/.test(text(i - 1)) && text(i + 1) === 'as' && text(i + 3) === 'from' && !BEFORE_OPERAND.test(text(i + 2))
+}
+
 // Whether `from` or `join` at `i` starts a list of tables, not a column of that name.
 function opensTables(tokens: SQLToken[], i: number): boolean {
   const next = tokens[i + 1]
-  return /^(from|join)$/i.test(identifier(tokens[i])) && tokens[i - 1]?.text !== '.' &&
+  // The dot of `1. FROM` belongs to the number.
+  const path = tokens[i - 1]?.text === '.' && tokens[i - 2]?.kind !== 'number'
+  return /^(from|join)$/i.test(tokens[i]?.text ?? '') && !path && !isSelectedColumn(tokens, i) &&
     next !== undefined && (next.kind !== 'punctuation' || /^[({]$/.test(next.text))
 }
 
 // `x IS [NOT] DISTINCT FROM y`, with FROM at `i`.
 function isDistinctFrom(tokens: SQLToken[], i: number): boolean {
-  return /^from$/i.test(identifier(tokens[i])) && /^distinct$/i.test(identifier(tokens[i - 1])) && /^(is|not)$/i.test(identifier(tokens[i - 2]))
+  const words = tokens.slice(Math.max(0, i - 3), i + 1).map((token) => token.text.toLowerCase())
+  return /(^| )is (not )?distinct from$/.test(words.join(' '))
 }
 
 // Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
