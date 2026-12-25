@@ -2,7 +2,7 @@ import type { IndexProjectionDefinition, ProjectionDefinition } from './model-ty
 import { splitTopLevelComma } from './key-clause.js'
 import { normalizeStoredSQL } from './sql-normalizer.js'
 import { sqlTokens } from './sql-lexer.js'
-import { stripWrappingParens } from './sql-scan.js'
+import { stripAllWrappingParens } from './sql-scan.js'
 
 export function isIndexProjection(
   projection: ProjectionDefinition
@@ -42,14 +42,7 @@ function spaceAfterCommas(input: string): string {
  * drop + rebuild of the projection.
  */
 export function normalizeProjectionIndex(index: string): string {
-  // Peel every redundant layer, not just one: ClickHouse reports `((a, b))`
-  // back as `(a, b)`.
-  let expression = normalizeStoredSQL(index)
-  for (let stripped = stripWrappingParens(expression); stripped !== expression; ) {
-    expression = stripped
-    stripped = stripWrappingParens(expression)
-  }
-
+  const expression = stripAllWrappingParens(normalizeStoredSQL(index))
   const parts = splitTopLevelComma(expression)
   if (parts.length === 0) return ''
   // A lone element is the base case — recursing here would not terminate.

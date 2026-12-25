@@ -58,7 +58,7 @@ import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
 import { dottedNames } from './column-reads.js'
 import { keyClauseFingerprint, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
-import { findTopLevelSQLPattern, stripWrappingParens } from './sql-scan.js'
+import { findTopLevelSQLPattern, stripAllWrappingParens } from './sql-scan.js'
 import { identifierName, tokenizeSQL } from './sql-lexer.js'
 import { engineName, isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
@@ -181,8 +181,7 @@ function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): C
   // nested key when another item follows it.
   if (findTopLevelSQLPattern(prefix, /^(?:asc|desc)(?:ending)?\s*(?:,|$)/i)) return
   if (splitTopLevelComma(prefix).length === 1) {
-    let part = prefix
-    while (stripWrappingParens(part) !== part) part = stripWrappingParens(part)
+    const part = stripAllWrappingParens(prefix)
     if (splitTopLevelComma(part).length > 1 || /^tuple\s*\(/i.test(part)) return
   }
   for (const name of dottedNames(prefix, names)) {
@@ -413,7 +412,8 @@ function sameIndex(left: SkipIndexDefinition, right: SkipIndexDefinition): boole
   const { expression: before, ...oldShape } = left
   const { expression: after, ...newShape } = right
   return shapeKey(oldShape) === shapeKey(newShape)
-    && (sqlExpressionFingerprint(before) === sqlExpressionFingerprint(after) || sameStoredSQL(before, after))
+    && (sqlExpressionFingerprint(before) === sqlExpressionFingerprint(after)
+      || sameStoredSQL(stripAllWrappingParens(before), stripAllWrappingParens(after)))
 }
 
 function diffDictionary(

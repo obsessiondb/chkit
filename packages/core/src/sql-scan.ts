@@ -38,6 +38,15 @@ export function stripWrappingParens(input: string): string {
   return close === input.length - 1 ? input.slice(1, -1).trim() : input
 }
 
+export function stripAllWrappingParens(input: string): string {
+  let current = input
+  while (true) {
+    const inner = stripWrappingParens(current)
+    if (inner === current) return current
+    current = inner
+  }
+}
+
 /**
  * Index of the `)` that matches the `(` at `openIndex`, or undefined when the
  * parens are unbalanced. The input is read with the SQL lexer, so a paren in a
