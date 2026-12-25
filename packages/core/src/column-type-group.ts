@@ -117,6 +117,8 @@ function groupTable(
     if (!read.some((type) => unordered(id, index, type))) continue
     const column = columns.get(id)
     const change = read.map(typeChange).reduce((first, other) => (at(other) < at(first) ? other : first))
+    // ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
+    if (read.some((type) => typeChange(type) !== change && oldColumns.get(type)?.default !== undefined)) continue
     const readTypes = new Map(read.flatMap((type): Array<[ColumnDefinition, boolean]> => {
       const other = types.get(type)
       return other === undefined ? [] : [[other, other.default === undefined || typeChange(type) !== change]]

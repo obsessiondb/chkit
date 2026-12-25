@@ -162,6 +162,12 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         if not any(unordered(id_, modifies[id_], type_) for type_ in read):
             continue
         change = min((type_change(type_) for type_ in read), key=lambda index: at[index])
+        # ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
+        if any(
+            type_change(type_) != change and old_columns[type_].default is not None
+            for type_ in read
+        ):
+            continue
         casts = {
             types[type_].name: render_column_type(types[type_])
             if types[type_].default is None or type_change(type_) != change

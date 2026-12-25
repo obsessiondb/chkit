@@ -1421,6 +1421,19 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
+  test('casts no column that keeps an old DEFAULT the new type may not parse', () => {
+    const old = [
+      { ...u64('a'), type: 'String' },
+      { ...u64('s', "''"), type: 'String' },
+      u64('t', 'length(toString(a)) + length(toString(s))'),
+    ]
+    expect(sqls([t(old)], [t([u64('a'), u64('s', '0'), u64('t', 'a + s')])])).toEqual([
+      alter('`a` UInt64'),
+      alter('`s` UInt64 DEFAULT 0'),
+      alter('`t` UInt64 DEFAULT a + s'),
+    ])
+  })
+
   test.each([
     ['an unchanged DEFAULT', 'length(toString(a))', 'length(toString(a))'],
     ['a subcolumn', 'length(a)', 'a.x + 1'],
@@ -1440,6 +1453,8 @@ describe('planDiff orders a column type change against the expressions that read
     ['a(b)', 'a(b)'],
     ['a.x', undefined],
     ['t.a', undefined],
+    ['n.x + 1', undefined],
+    ["`n.x` + 1", "CAST(`n.x`, 'UInt8') + 1"],
     ['(b AS a) + a', undefined],
     ['length(b) a', undefined],
     ['arrayMap(a -> a, b)', undefined],
@@ -1447,7 +1462,7 @@ describe('planDiff orders a column type change against the expressions that read
     ['dateDiff(a, b, b)', undefined],
     ['b + INTERVAL 1 a', undefined],
   ])('castColumnReads(%s)', (sql, expected) => {
-    expect(castColumnReads(sql, new Map([['a', "Enum8('x' = 1)"]]), new Set(['a', 'b']))).toBe(expected)
+    expect(castColumnReads(sql, new Map([['a', "Enum8('x' = 1)"], ['n.x', 'UInt8']]), new Set(['a', 'b', 'n.x']))).toBe(expected)
   })
 
   // `x` can't join the ALTER of `a`: it reads the added `n`, which needs the new type of `a`.

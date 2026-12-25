@@ -2633,6 +2633,19 @@ def test_sets_a_chain_of_changed_types_and_defaults_after_the_column_it_reads_is
     ]
 
 
+def test_casts_no_column_that_keeps_an_old_default_the_new_type_may_not_parse() -> None:
+    old: list[dict[str, Any]] = [
+        {"name": "a", "type": "String"},
+        {"name": "s", "type": "String", "default": _expr("''")},
+        _u64("t", "length(toString(a)) + length(toString(s))"),
+    ]
+    assert _sqls([_t(old)], [_t([_u64("a"), _u64("s", "0"), _u64("t", "a + s")])]) == [
+        _alter("`a` UInt64"),
+        _alter("`s` UInt64 DEFAULT 0"),
+        _alter("`t` UInt64 DEFAULT a + s"),
+    ]
+
+
 def test_sets_a_default_as_declared_only_after_every_type_change_it_reads() -> None:
     old: list[dict[str, Any]] = [{"name": "a", "type": "String"}, _u64("c"), _u64("d", "0"), _u64("f")]
     new: list[dict[str, Any]] = [
@@ -2678,6 +2691,8 @@ def test_keeps_the_order_and_the_statements_when_no_certain_changed_read(
         ("a(b)", "a(b)"),
         ("a.x", None),
         ("t.a", None),
+        ("n.x + 1", None),
+        ("`n.x` + 1", "CAST(`n.x`, 'UInt8') + 1"),
         ("(b AS a) + a", None),
         ("length(b) a", None),
         ("arrayMap(a -> a, b)", None),
@@ -2687,7 +2702,8 @@ def test_keeps_the_order_and_the_statements_when_no_certain_changed_read(
     ],
 )
 def test_casts_only_certain_reads(sql: str, expected: str | None) -> None:
-    assert _cast_column_reads(sql, {"a": "Enum8('x' = 1)"}, {"a", "b"}) == expected
+    types = {"a": "Enum8('x' = 1)", "n.x": "UInt8"}
+    assert _cast_column_reads(sql, types, {"a", "b", "n.x"}) == expected
 
 
 # `x` can't join the ALTER of `a`: it reads the added `n`, which needs the new type of `a`.

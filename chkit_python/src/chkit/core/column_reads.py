@@ -192,7 +192,16 @@ def _cast_column_reads(
     for i, token in enumerate(tokens):
         name = identifier_name(token)
         following = tokens[i + 1] if i + 1 < len(tokens) else None
-        if name is None or name not in types or (following is not None and following.text == "("):
+        if name is None or (following is not None and following.text == "("):
+            continue
+        # The first part of an unquoted dotted name: ``n.x``.
+        if (
+            following is not None
+            and following.text == "."
+            and any(column.startswith(f"{name}.") for column in types)
+        ):
+            return None
+        if name not in types:
             continue
         word = name.lower()
         keyword = word in _LITERAL_WORDS or (

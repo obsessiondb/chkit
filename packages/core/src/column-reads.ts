@@ -141,7 +141,10 @@ export function castColumnReads(
   for (const [i, token] of tokens.entries()) {
     const name = identifierName(token)
     const next = tokens[i + 1]
-    if (name === undefined || !types.has(name) || next?.text === '(') continue
+    if (name === undefined || next?.text === '(') continue
+    // The first part of an unquoted dotted name: `n.x`.
+    if (next?.text === '.' && [...types.keys()].some((column) => column.startsWith(`${name}.`))) return undefined
+    if (!types.has(name)) continue
     const word = name.toLowerCase()
     const keyword = LITERAL_WORDS.has(word) || (token.kind === 'identifier' && EXPRESSION_KEYWORDS.has(word))
     // The unit in `dateDiff(day, a, b)`.
