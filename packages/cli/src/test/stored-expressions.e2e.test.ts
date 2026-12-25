@@ -26,7 +26,10 @@ test('stored expressions and dictionary query survive CREATE, pull and a real on
       export const events = table({
         database: '${database}', name: 'events', engine: 'MergeTree()', orderBy: ['id'],
         columns: [{ name: 'id', type: 'UInt64' }, { name: 's', type: 'String' }],
-        constraints: [{ name: 'ck', check: "s != '${value}'" }],
+        constraints: [
+          { name: 'ck', check: "s != '${value}'" },
+          { name: 'listed', check: 'id IN [1, 2]' },
+        ],
         indexes: [{ name: 'ik', expression: "s = '${value}'", type: 'minmax', granularity: 1 }],
         projections: [
           { name: 'p', query: "SELECT id, s, s = '${value}' AS matched ORDER BY id" },

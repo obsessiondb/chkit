@@ -100,6 +100,7 @@ describe('constraint introspection', () => {
     const query = `CREATE TABLE app.t (
       id UInt64,
       CONSTRAINT valid CHECK [id, 1][1] > 0,
+      CONSTRAINT listed CHECK id IN [1, 2],
       CONSTRAINT nested ASSUME [[id, 1], [id, 2]][1][1] > 0,
       PROJECTION array_key INDEX [id, 1][1] TYPE basic,
       PROJECTION nested_key INDEX [[id, 1], [id, 2]][1][1] TYPE basic,
@@ -107,6 +108,7 @@ describe('constraint introspection', () => {
     ) ENGINE = MergeTree ORDER BY id`
     expect(parseConstraintsFromCreateTableQuery(query)).toEqual([
       { name: 'valid', check: '[id, 1][1] > 0' },
+      { name: 'listed', check: 'id IN [1, 2]' },
       { name: 'nested', assume: '[[id, 1], [id, 2]][1][1] > 0' },
     ])
     expect(parseProjectionsFromCreateTableQuery(query)).toEqual([
