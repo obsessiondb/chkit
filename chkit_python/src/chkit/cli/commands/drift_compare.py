@@ -80,6 +80,7 @@ from chkit.core.sql_normalizer import (
     normalize_engine,
     normalize_sql_fragment,
     sql_expression_fingerprint,
+    view_query_fingerprint,
 )
 from chkit.core.sql_scan import find_matching_paren
 from chkit.core.table_settings import DEFAULT_INDEX_GRANULARITY, with_default_index_granularity
@@ -581,7 +582,7 @@ def _normalize_clause(value: str | None, canonicalizer: SqlCanonicalizer | None 
     # comment.
     if not value:
         return ""
-    sql = normalize_sql_fragment(value)
+    sql = normalize_sql_fragment(value, preserve_quoted=True)
     canonical = (
         ", ".join(
             _canonicalize_expression(element, canonicalizer) for element in _clause_elements(sql)
@@ -777,11 +778,17 @@ def collect_table_sql_fragments(
         normalize_sql_fragment(constraint_expression(constraint))
         for constraint in [*(expected.constraints or []), *(actual.constraints or [])]
     )
-    expressions.extend(normalize_sql_fragment(ttl) for ttl in (expected.ttl, actual.ttl) if ttl)
+    expressions.extend(
+        normalize_sql_fragment(ttl, preserve_quoted=True)
+        for ttl in (expected.ttl, actual.ttl)
+        if ttl
+    )
     for pair in _table_clauses(expected, actual).values():
         for clause in pair:
             if clause:
-                expressions.extend(_clause_elements(normalize_sql_fragment(clause)))
+                expressions.extend(
+                    _clause_elements(normalize_sql_fragment(clause, preserve_quoted=True))
+                )
     queries = [
         normalize_sql_fragment(projection.query or "")
         for projection in [*(expected.projections or []), *actual.projections]
@@ -838,12 +845,13 @@ def compare_table_shape(  # noqa: PLR0912, PLR0915
     index_diffs = diff_named_shape_maps(expected_indexes, actual_indexes)
 
     expected_ttl = _canonicalize_expression(
-        normalize_sql_fragment(expected.ttl) if expected.ttl else "", canonicalizer
+        normalize_sql_fragment(expected.ttl or "", preserve_quoted=True), canonicalizer
     )
     actual_ttl = _canonicalize_expression(
-        normalize_sql_fragment(actual.ttl) if actual.ttl else "", canonicalizer
+        normalize_sql_fragment(actual.ttl or "", preserve_quoted=True), canonicalizer
     )
-    ttl_mismatch = expected_ttl != actual_ttl
+    # By value: the schema can spell whitespace as escapes that ClickHouse prints raw.
+    ttl_mismatch = view_query_fingerprint(expected_ttl) != view_query_fingerprint(actual_ttl)
 
     engine_mismatch = not _engines_match(expected.engine, actual.engine)
 

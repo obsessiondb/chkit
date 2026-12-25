@@ -68,6 +68,7 @@ from chkit.core.sql_lexer import (
     string_literal_value,
     tokenize_sql,
 )
+from chkit.core.sql_normalizer import view_query_fingerprint
 from chkit.core.table_settings import (
     DEFAULT_INDEX_GRANULARITY,
     declared_readonly_settings,
@@ -1258,7 +1259,8 @@ def _assert_cutover_supported(  # noqa: PLR0912, PLR0915
         or key_fingerprint(old_def, old_def.order_by) != key_fingerprint(new_def, new_def.order_by)
         or key_fingerprint(old_def, old_def.primary_key)
         != key_fingerprint(new_def, new_def.primary_key)
-        or (old_def.partition_by or "") != (new_def.partition_by or "")
+        or view_query_fingerprint(old_def.partition_by or "")
+        != view_query_fingerprint(new_def.partition_by or "")
         or readonly_settings(old_def) != readonly_settings(new_def)
     )
     if not layout_changed:

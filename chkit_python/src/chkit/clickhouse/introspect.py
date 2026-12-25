@@ -30,14 +30,8 @@ from typing import Any, Literal, TypeAlias
 
 from chkit.clickhouse.create_table_parser import (
     parse_constraints_from_create_table_query,
-    parse_engine_from_create_table_query,
-    parse_order_by_from_create_table_query,
-    parse_partition_by_from_create_table_query,
-    parse_primary_key_from_create_table_query,
     parse_projections_from_create_table_query,
-    parse_settings_from_create_table_query,
-    parse_ttl_from_create_table_query,
-    parse_unique_key_from_create_table_query,
+    parse_table_clauses,
 )
 from chkit.core.codec import parse_codec
 from chkit.core.model import (
@@ -372,29 +366,18 @@ def build_introspected_tables(
             for idx in indexes_by_table.get(key, [])
             if not _is_server_generated_index(idx.name, table_row.create_table_query)
         ]
+        clauses = parse_table_clauses(table_row.create_table_query)
         out.append(
             IntrospectedTable(
                 database=table_row.database,
                 name=table_row.name,
-                engine=parse_engine_from_create_table_query(
-                    table_row.create_table_query
-                ) or table_row.engine,
-                primary_key=parse_primary_key_from_create_table_query(
-                    table_row.create_table_query
-                ),
-                order_by=parse_order_by_from_create_table_query(
-                    table_row.create_table_query
-                ),
-                unique_key=parse_unique_key_from_create_table_query(
-                    table_row.create_table_query
-                ),
-                partition_by=parse_partition_by_from_create_table_query(
-                    table_row.create_table_query
-                ),
+                engine=clauses.engine or table_row.engine,
+                primary_key=clauses.primary_key,
+                order_by=clauses.order_by,
+                unique_key=clauses.unique_key,
+                partition_by=clauses.partition_by,
                 columns=[normalize_column_from_system_row(c) for c in col_rows],
-                settings=parse_settings_from_create_table_query(
-                    table_row.create_table_query
-                ),
+                settings=clauses.settings,
                 indexes=[normalize_index_from_system_row(i) for i in idx_rows],
                 projections=[
                     ProjectionDefinition(
@@ -407,7 +390,7 @@ def build_introspected_tables(
                 constraints=parse_constraints_from_create_table_query(
                     table_row.create_table_query
                 ),
-                ttl=parse_ttl_from_create_table_query(table_row.create_table_query),
+                ttl=clauses.ttl,
                 comment=table_row.comment or None,
             )
         )

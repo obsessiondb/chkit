@@ -40,9 +40,9 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### Review TTL whitespace after upgrading
 
-In TypeScript, `generate` and `snapshot rebuild` stop before writing if a quoted value or identifier in a new TTL differs from a snapshot value only by collapsed whitespace. Run `chkit generate --dryrun --json` and check both TTLs in `ambiguous_ttl_whitespace` against `SHOW CREATE TABLE` on each target.
+`generate` and `snapshot rebuild` stop before writing if a quoted value or identifier in a new TTL differs from a snapshot value only by collapsed whitespace. Run `chkit generate --dryrun --json` and check both TTLs in `ambiguous_ttl_whitespace` against `SHOW CREATE TABLE` on each target.
 
-**Changing a TTL predicate can immediately expire different rows.** Keep the snapshot value only if it matches the intended rule. For repeated spaces, use ClickHouse escapes or [interpolate the value](/schema/dsl-reference/#interpolating-schema-sql-in-typescript).
+**Changing a TTL predicate can immediately expire different rows.** Keep the snapshot value only if it matches the intended rule. For repeated spaces, use ClickHouse escapes, in Python in a raw string such as `r"label = 'A\x20\x20B'"`, or [interpolate the value](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) in TypeScript.
 
 ```ts
 import { sql } from '@chkit/core'

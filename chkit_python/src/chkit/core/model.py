@@ -954,6 +954,7 @@ ValidationIssueCode: TypeAlias = Literal[
     "dictionary_attribute_default_expression_exclusive",
     "dictionary_range_missing_attribute",
     "dictionary_bidirectional_requires_hierarchical",
+    "ambiguous_ttl_whitespace",
     "invalid_identifier",
     "invalid_view_security",
     "cutover_unsupported",

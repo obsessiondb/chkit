@@ -65,7 +65,7 @@ With the default `flatten_nested = 1`, reports list individual fields such as `n
 
 ### Expression normalization
 
-If ClickHouse cannot format an expression, spelling differences can appear as drift. For `ttl_mismatch`, compare the rules and their order with `SHOW CREATE TABLE`. In chkit-py even equivalent lists of rules can differ. For TypeScript snapshots, [review TTL whitespace after upgrading](/cli/generate/#review-ttl-whitespace-after-upgrading).
+If ClickHouse cannot format an expression, spelling differences can appear as drift. For `ttl_mismatch`, compare the rules and their order with `SHOW CREATE TABLE`. In chkit-py even equivalent lists of rules can differ. For snapshots from an older version, [review TTL whitespace after upgrading](/cli/generate/#review-ttl-whitespace-after-upgrading).
 
 In TypeScript, invalid UTF-8 outside a single-quoted literal produces a warning and counts as drift. Inspect the named objects before changing the schema.
 

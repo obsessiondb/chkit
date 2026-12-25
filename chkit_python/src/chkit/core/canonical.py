@@ -105,12 +105,12 @@ def _sorted_settings(
     return {k: settings[k] for k in sorted(settings.keys())}
 
 
-def _normalize_optional_clause(value: str | None) -> str | None:
+def _normalize_optional_clause(value: str | None, *, encode_cr: bool = True) -> str | None:
     # A clause that is only comments is no clause: `ttl='-- ts + INTERVAL 1 DAY'`
     # must render `REMOVE TTL`, not `MODIFY TTL ;`.
     if not value:
         return None
-    return normalize_sql_fragment(value) or None
+    return normalize_sql_fragment(value, preserve_quoted=True, encode_cr=encode_cr) or None
 
 
 def _canonicalize_table(
@@ -169,7 +169,8 @@ def _canonicalize_table(
             if definition.unique_key is not None
             else None,
             "partition_by": _normalize_optional_clause(definition.partition_by),
-            "ttl": _normalize_optional_clause(definition.ttl),
+            # The upgrade check must still tell a raw CR from a written `\r`.
+            "ttl": _normalize_optional_clause(definition.ttl, encode_cr=False),
             "settings": settings,
             "indexes": indexes,
             "projections": projections,
