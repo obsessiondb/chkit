@@ -108,6 +108,19 @@ function groupTable(
     }
     return before ? at(typeChange(read)) < at(index) : at(index) < at(typeChange(read))
   }
+  // Whether `index` needs an ADD that itself reads a type this `change` sets, so it can't join that ALTER.
+  const needsLaterAdd = (index: number, change: number): boolean => {
+    const seen = new Set([index])
+    for (const statement of seen) {
+      const id = ids[statement] ?? ''
+      if (
+        statements[statement]?.type === 'alter_table_add_column'
+          && typesRead(id).some((type) => typeChange(type) === change && at(modifies.get(type) ?? 0) < at(statement))
+      ) return true
+      for (const other of required[statement] ?? []) seen.add(other)
+    }
+    return false
+  }
   const names = new Set(def.columns.map((column) => column.name))
   const casted = new Map<string, ColumnDefinition>()
   const readers = [...modifies.keys()].filter((id) => typesRead(id).length > 0)
@@ -117,6 +130,7 @@ function groupTable(
     if (!read.some((type) => unordered(id, index, type))) continue
     const column = columns.get(id)
     const change = read.map(typeChange).reduce((first, other) => (at(other) < at(first) ? other : first))
+    if (needsLaterAdd(index, change)) continue
     // ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
     if (read.some((type) => typeChange(type) !== change && oldColumns.get(type)?.default !== undefined)) continue
     const readTypes = new Map(read.flatMap((type): Array<[ColumnDefinition, boolean]> => {

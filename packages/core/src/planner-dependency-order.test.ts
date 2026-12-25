@@ -1421,6 +1421,28 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
+  test('a DEFAULT that needs a column added after the type change does not keep the others out', () => {
+    const old = [
+      { ...u64('a'), type: 'String' },
+      u64('x', 'length(a)'),
+      { ...u64('y', 'toString(a)'), type: 'String' },
+    ]
+    const next = [
+      u64('a'),
+      u64('m', 'a + 1'),
+      u64('n', 'm + 1'),
+      u64('x', 'length(toString(a))'),
+      { ...u64('y', 'concat(toString(a), toString(n))'), type: 'String' },
+    ]
+    expect(sqls([t(old)], [t(next)])).toEqual([
+      alter('`a` UInt64', "`x` UInt64 DEFAULT length(toString(CAST(a, 'UInt64')))"),
+      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `m` UInt64 DEFAULT a + 1;',
+      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64 DEFAULT m + 1;',
+      alter('`x` UInt64 DEFAULT length(toString(a))'),
+      alter('`y` String DEFAULT concat(toString(a), toString(n))'),
+    ])
+  })
+
   test('casts no column that keeps an old DEFAULT the new type may not parse', () => {
     const old = [
       { ...u64('a'), type: 'String' },

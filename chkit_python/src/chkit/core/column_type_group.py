@@ -154,6 +154,23 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         change = at[type_change(read)]
         return change < at[index] if before else at[index] < change
 
+    def needs_later_add(index: int, change: int) -> bool:
+        """Whether ``index`` needs an ADD that itself reads a type this ``change`` sets, so it
+        can't join that ALTER."""
+        seen = {index}
+        pending = [index]
+        while pending:
+            statement = pending.pop()
+            if statements[statement].type == "alter_table_add_column" and any(
+                type_change(type_) == change and at[modifies[type_]] < at[statement]
+                for type_ in types_read(ids[statement])
+            ):
+                return True
+            added = [other for other in required[statement] if other not in seen]
+            seen.update(added)
+            pending.extend(added)
+        return False
+
     names = {column.name for column in definition.columns}
     casted: dict[str, ColumnDefinition] = {}
     readers = [id_ for id_ in modifies if types_read(id_)]
@@ -162,6 +179,8 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         if not any(unordered(id_, modifies[id_], type_) for type_ in read):
             continue
         change = min((type_change(type_) for type_ in read), key=lambda index: at[index])
+        if needs_later_add(modifies[id_], change):
+            continue
         # ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
         if any(
             type_change(type_) != change and old_columns[type_].default is not None

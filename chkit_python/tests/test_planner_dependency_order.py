@@ -2633,6 +2633,28 @@ def test_sets_a_chain_of_changed_types_and_defaults_after_the_column_it_reads_is
     ]
 
 
+def test_a_default_that_needs_a_column_added_after_the_type_change_does_not_keep_the_others_out() -> None:
+    old: list[dict[str, Any]] = [
+        {"name": "a", "type": "String"},
+        _u64("x", "length(a)"),
+        {"name": "y", "type": "String", "default": _expr("toString(a)")},
+    ]
+    new: list[dict[str, Any]] = [
+        _u64("a"),
+        _u64("m", "a + 1"),
+        _u64("n", "m + 1"),
+        _u64("x", "length(toString(a))"),
+        {"name": "y", "type": "String", "default": _expr("concat(toString(a), toString(n))")},
+    ]
+    assert _sqls([_t(old)], [_t(new)]) == [
+        _alter("`a` UInt64", "`x` UInt64 DEFAULT length(toString(CAST(a, 'UInt64')))"),
+        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `m` UInt64 DEFAULT a + 1;",
+        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64 DEFAULT m + 1;",
+        _alter("`x` UInt64 DEFAULT length(toString(a))"),
+        _alter("`y` String DEFAULT concat(toString(a), toString(n))"),
+    ]
+
+
 def test_casts_no_column_that_keeps_an_old_default_the_new_type_may_not_parse() -> None:
     old: list[dict[str, Any]] = [
         {"name": "a", "type": "String"},
