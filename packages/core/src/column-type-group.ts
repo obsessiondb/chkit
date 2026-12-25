@@ -2,6 +2,7 @@ import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { parseColumnDefault, renderDefault } from './column-default.js'
 import { castColumnReads, columnObjectId, objectTable, tableExpressionId } from './column-reads.js'
 import { normalizeColumn } from './column-shape.js'
+import { isNullableType } from './cutover.js'
 import type { ColumnDefinition, MigrationOperation, SchemaDefinition, TableDefinition } from './model.js'
 import { type DependencyGraph, orderByDependencies } from './object-dependencies.js'
 import { renderAlterModifyColumn, renderColumnType } from './sql.js'
@@ -108,6 +109,8 @@ function groupTable(
     }
     return before ? at(typeChange(read)) < at(index) : at(index) < at(typeChange(read))
   }
+  const addsAndDrops = own.filter((index) => /_(add|drop)_column$/.test(statements[index]?.type ?? ''))
+  const previousAddOrDrop = new Map(addsAndDrops.map((index, i) => [index, addsAndDrops[i - 1]]))
   // Whether `index` needs an ADD that itself reads a type this `change` sets, so it can't join that ALTER.
   const needsLaterAdd = (index: number, change: number): boolean => {
     const seen = new Set([index])
@@ -118,8 +121,19 @@ function groupTable(
           && typesRead(id).some((type) => typeChange(type) === change && at(modifies.get(type) ?? 0) < at(statement))
       ) return true
       for (const other of required[statement] ?? []) seen.add(other)
+      const previous = previousAddOrDrop.get(statement)
+      if (previous !== undefined) seen.add(previous)
     }
     return false
+  }
+  // Whether a cast to the new type accepts every value `id` holds before its own type change.
+  const castable = (id: string): boolean => {
+    const old = oldColumns.get(id)
+    const next = columns.get(id)
+    // ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
+    if (!old || !next || old.default !== undefined) return false
+    // The type change turns NULL into the new default; the cast throws.
+    return !isNullableType(renderColumnType(old)) || isNullableType(renderColumnType(next))
   }
   const names = new Set(def.columns.map((column) => column.name))
   const casted = new Map<string, ColumnDefinition>()
@@ -131,8 +145,7 @@ function groupTable(
     const column = columns.get(id)
     const change = read.map(typeChange).reduce((first, other) => (at(other) < at(first) ? other : first))
     if (needsLaterAdd(index, change)) continue
-    // ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
-    if (read.some((type) => typeChange(type) !== change && oldColumns.get(type)?.default !== undefined)) continue
+    if (read.some((type) => typeChange(type) !== change && reads.get(id)?.has(type) && !castable(type))) continue
     const readTypes = new Map(read.flatMap((type): Array<[ColumnDefinition, boolean]> => {
       const other = types.get(type)
       return other === undefined ? [] : [[other, other.default === undefined || typeChange(type) !== change]]
@@ -149,7 +162,6 @@ function groupTable(
     if (first !== second) before.get(second)?.push(first)
   }
   for (const index of own) for (const other of required[index] ?? []) if (at(other) < at(index)) run(other, index)
-  const addsAndDrops = own.filter((index) => /_(add|drop)_column$/.test(statements[index]?.type ?? ''))
   for (const [i, index] of addsAndDrops.entries()) run(addsAndDrops[i - 1] ?? index, index)
   // Every other expression keeps its side of each type change it reads, and their order.
   const expressions = new Set([
@@ -171,12 +183,24 @@ function groupTable(
       }
     }
   }
+  // A new expression that runs after the MODIFY of a Nullable column it reads may need its new default instead of NULL.
+  for (const [id, index] of modifies) {
+    for (const read of reads.get(id) ?? NO_READS) {
+      const old = oldColumns.get(read)
+      const modify = modifies.get(read)
+      if (old === undefined || modify === undefined || at(modify) > at(index)) continue
+      if (isNullableType(renderColumnType(old))) run(typeChange(read), typeChange(id))
+    }
+  }
   const grouped = new Map<number, string[]>()
   for (const [id, change] of groupOf) {
     const index = modifies.get(id) ?? 0
     grouped.set(change, [...(grouped.get(change) ?? []), id])
     run(change, index)
-    for (const read of typesRead(id)) if (reads.get(id)?.has(read)) run(typeChange(read), index)
+    for (const read of typesRead(id)) {
+      if (oldReads.get(id)?.has(read)) run(change, typeChange(read))
+      if (reads.get(id)?.has(read)) run(typeChange(read), index)
+    }
     for (const other of required[index] ?? []) run(other, change)
   }
 

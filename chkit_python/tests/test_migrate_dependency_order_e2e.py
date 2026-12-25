@@ -558,24 +558,16 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("before", "after", "stored", "inserted"),
-    [
-        (["length(a)"], ["length(toString(a))"], (2,), (2,)),
-        (["length(toString(a))"], ["a + 1"], (2,), (43,)),
-        (["length(a)"], ["a + 1"], (2,), (43,)),
-        (["length(a)", "length(toString(a))"], ["length(toString(a))", "a + 1"], (2, 2), (2, 43)),
-    ],
-    ids=["old type", "new type", "both types", "mixed"],
-)
-def test_rows_keep_or_get_their_value_while_a_type_and_its_defaults_change(
-    before: list[str],
-    after: list[str],
-    stored: tuple[int, ...],
-    inserted: tuple[int, ...],
-) -> None:
-    """ClickHouse rejects a type change while an expression needs the old type, and
-    an expression that needs a type the column doesn't have yet, with code 43 (#927)."""
+def _column(name: str, type_: str, expression: str | None = None, kind: str = "DEFAULT") -> dict[str, Any]:
+    if expression is None:
+        return {"name": name, "type": type_}
+    default = SQLExpression(expression=expression)
+    return {"name": name, "type": type_, "defaultKind": kind, "default": default}
+
+
+def _migrate_while_writing(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> list[tuple[str, ...]]:
+    """Apply the plan to a table with a row, write a row that sets only the first column and
+    read every column after each statement, and return the other columns of each row."""
     env = resolve_live_env()
     db = env.clickhouse_database
     client = ClickHouseClient.connect(
@@ -587,38 +579,101 @@ def test_rows_keep_or_get_their_value_while_a_type_and_its_defaults_change(
     )
     name = f"{create_prefix('typechange')}t"
     target = f"{quote_ident(db)}.{quote_ident(name)}"
+    readers = ", ".join(column["name"] for column in after[1:])
 
-    def definition(type_: str, expressions: list[str]) -> TableDefinition:
-        readers = [
-            {"name": f"x{i}", "type": "UInt64", "default": SQLExpression(expression=expression)}
-            for i, expression in enumerate(expressions)
-        ]
+    def definition(columns: list[dict[str, Any]]) -> TableDefinition:
         return table(
             database=db, name=name, engine="MergeTree()", primary_key=["id"], order_by=["id"],
-            columns=[{"name": "id", "type": "UInt64"}, {"name": "a", "type": type_}, *readers],
+            columns=[{"name": "id", "type": "UInt64"}, *columns],
         )
 
-    old, new = definition("String", before), definition("UInt64", after)
+    def write_and_read(id_: int) -> list[tuple[str, ...]]:
+        client.execute(f"INSERT INTO {target} (id, {after[0]['name']}) VALUES ({id_}, '42')")
+        rows = poll_until(
+            lambda: client.query(f"SELECT {readers} FROM {target} ORDER BY id").rows,
+            lambda found: len(found) > id_,
+        )
+        return [tuple(str(value) for value in row.values()) for row in rows]
+
+    old, new = definition(before), definition(after)
     try:
         client.execute(to_create_sql(old))
         wait_for_ddl_propagation(client, "create_table", f"table:{db}.{name}")
-        client.execute(f"INSERT INTO {target} (id, a) VALUES (0, '42')")
-        operations = plan_diff([old], [new]).operations
-        for index, op in enumerate(operations, 1):
+        rows = write_and_read(0)
+        for index, op in enumerate(plan_diff([old], [new]).operations, 1):
             client.execute(op.sql)
             wait_for_ddl_propagation(client, op.type, op.key, statement=op.sql)
-            client.execute(f"INSERT INTO {target} (id, a) VALUES ({index}, '42')")
-        rows = poll_until(
-            lambda: client.query(f"SELECT * EXCEPT a FROM {target} ORDER BY id").rows,
-            lambda found: len(found) > len(operations),
-        )
-        assert [tuple(int(value) for value in row.values()) for row in rows] == [
-            (0, *stored),
-            *((index, *inserted) for index in range(1, len(operations) + 1)),
-        ]
+            rows = write_and_read(index)
+        return rows
     finally:
         client.execute(f"DROP TABLE IF EXISTS {target}")
         client.close()
+
+
+# ClickHouse rejects a type change while an expression needs the old type, and an
+# expression that needs a type the column doesn't have yet, with code 43 (#927).
+@pytest.mark.parametrize(
+    ("before", "after", "stored", "inserted"),
+    [
+        (["length(a)"], ["length(toString(a))"], ("2",), ("2",)),
+        (["length(toString(a))"], ["a + 1"], ("2",), ("43",)),
+        (["length(a)"], ["a + 1"], ("2",), ("43",)),
+        (["length(a)", "length(toString(a))"], ["length(toString(a))", "a + 1"], ("2", "2"), ("2", "43")),
+    ],
+    ids=["old type", "new type", "both types", "mixed"],
+)
+def test_rows_keep_or_get_their_value_while_a_type_and_its_defaults_change(
+    before: list[str], after: list[str], stored: tuple[str, ...], inserted: tuple[str, ...]
+) -> None:
+    def columns(type_: str, expressions: list[str]) -> list[dict[str, Any]]:
+        readers = [_column(f"x{i}", "UInt64", expression) for i, expression in enumerate(expressions)]
+        return [_column("a", type_), *readers]
+
+    rows = _migrate_while_writing(columns("String", before), columns("UInt64", after))
+    assert rows == [stored, *[inserted] * (len(rows) - 1)]
+
+
+@pytest.mark.parametrize("kind", ["DEFAULT", "MATERIALIZED", "ALIAS"])
+def test_writes_and_reads_work_while_a_nullable_column_an_expression_reads_loses_null(kind: str) -> None:
+    rows = _migrate_while_writing(
+        [
+            _column("a", "String"),
+            _column("z", "Nullable(String)"),
+            _column("t", "UInt64", "length(toString(a))", kind),
+        ],
+        [_column("a", "UInt64"), _column("z", "UInt64", "0"), _column("t", "UInt64", "a + z", kind)],
+    )
+    assert rows[-1] == ("0", "42")
+
+
+def test_writes_and_reads_work_while_defaults_read_each_others_changed_types() -> None:
+    rows = _migrate_while_writing(
+        [
+            _column("s", "UInt64"),
+            _column("b", "String", "toString(s)"),
+            _column("c", "UInt64", "s + 1"),
+            _column("d", "UInt64", "length(b)"),
+        ],
+        [
+            _column("s", "String"),
+            _column("b", "LowCardinality(String)", "concat(toString(s), '1')"),
+            _column("c", "UInt64", "d + 1"),
+            _column("d", "Int32", "5"),
+        ],
+    )
+    assert rows[-1] == ("421", "6", "5")
+
+
+def test_writes_and_reads_work_while_a_default_stops_reading_a_column_with_an_old_default() -> None:
+    rows = _migrate_while_writing(
+        [
+            _column("a", "String"),
+            _column("s", "String", "'7'"),
+            _column("t", "UInt64", "length(a) + length(s)"),
+        ],
+        [_column("a", "UInt64"), _column("s", "UInt64", "0"), _column("t", "UInt64", "length(toString(a))")],
+    )
+    assert rows[-1] == ("0", "2")
 
 
 @pytest.mark.parametrize("change", _COLUMN_CHANGES, ids=[c["label"] for c in _COLUMN_CHANGES])

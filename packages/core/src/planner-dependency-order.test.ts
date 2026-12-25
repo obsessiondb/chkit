@@ -1430,16 +1430,71 @@ describe('planDiff orders a column type change against the expressions that read
     const next = [
       u64('a'),
       u64('m', 'a + 1'),
-      u64('n', 'm + 1'),
+      u64('n'),
       u64('x', 'length(toString(a))'),
       { ...u64('y', 'concat(toString(a), toString(n))'), type: 'String' },
     ]
     expect(sqls([t(old)], [t(next)])).toEqual([
       alter('`a` UInt64', "`x` UInt64 DEFAULT length(toString(CAST(a, 'UInt64')))"),
       'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `m` UInt64 DEFAULT a + 1;',
-      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64 DEFAULT m + 1;',
+      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64;',
       alter('`x` UInt64 DEFAULT length(toString(a))'),
       alter('`y` String DEFAULT concat(toString(a), toString(n))'),
+    ])
+  })
+
+  test('a type change waits for the DEFAULT whose old expression reads it', () => {
+    const old = [u64('s'), { ...u64('b', 'toString(s)'), type: 'String' }, u64('c', 's + 1'), u64('d', 'length(b)')]
+    const next = [
+      { ...u64('s'), type: 'String' },
+      { ...u64('b', "concat(toString(s), '1')"), type: 'LowCardinality(String)' },
+      u64('c', 'd + 1'),
+      { ...u64('d', '5'), type: 'Int32' },
+    ]
+    expect(sqls([t(old)], [t(next)])).toEqual([
+      alter("`b` LowCardinality(String) DEFAULT concat(toString(s), '1')"),
+      alter('`c` UInt64 DEFAULT d + 1'),
+      alter('`d` Int32 DEFAULT 5'),
+      alter('`s` String'),
+    ])
+  })
+
+  test.each(['Nullable(String)', 'LowCardinality(Nullable(String))'])('casts no %s column to a type without NULL', (type) => {
+    const old = [{ ...u64('a'), type: 'String' }, { ...u64('z'), type }, u64('t', 'length(toString(a))')]
+    expect(sqls([t(old)], [t([u64('a'), u64('z', '0'), u64('t', 'a + z')])])).toEqual([
+      alter('`a` UInt64'),
+      alter('`z` UInt64 DEFAULT 0'),
+      alter('`t` UInt64 DEFAULT a + z'),
+    ])
+    expect(sqls([t(old)], [t([u64('a'), { ...u64('z', '0'), nullable: true }, u64('t', 'a + ifNull(z, 0)')])])).toContain(
+      alter('`a` UInt64', "`t` UInt64 DEFAULT CAST(a, 'UInt64') + ifNull(CAST(z, 'Nullable(UInt64)'), 0)")
+    )
+  })
+
+  test('keeps the new DEFAULT of a Nullable column before an expression that reads it', () => {
+    const old = [
+      { ...u64('a'), nullable: true },
+      { ...u64('c', 'length(toString(d))'), type: 'Int32' },
+      { ...u64('d'), type: 'Nullable(String)' },
+      { ...u64('f', 'toString(length(toString(d)))'), type: 'String' },
+    ]
+    const next = [
+      { ...u64('a', 'length(toString(d))'), nullable: true },
+      u64('c', 'length(toString(a))'),
+      { ...u64('d'), type: 'LowCardinality(String)' },
+      { ...u64('f', '5'), type: 'Int32' },
+    ]
+    const order = sqls([t(old)], [t(next)])
+    const first = (column: string) => order.findIndex((sql) => sql.includes(`COLUMN \`${column}\` `))
+    expect(first('a')).toBeLessThan(first('c'))
+  })
+
+  test('an old DEFAULT keeps no expression out that stops reading its column', () => {
+    const old = [{ ...u64('a'), type: 'String' }, { ...u64('s', "'7'"), type: 'String' }, u64('t', 'length(a) + length(s)')]
+    expect(sqls([t(old)], [t([u64('a'), u64('s', '0'), u64('t', 'length(toString(a))')])])).toEqual([
+      alter('`a` UInt64', "`t` UInt64 DEFAULT length(toString(CAST(a, 'UInt64')))"),
+      alter('`t` UInt64 DEFAULT length(toString(a))'),
+      alter('`s` UInt64 DEFAULT 0'),
     ])
   })
 

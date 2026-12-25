@@ -13,6 +13,7 @@ from chkit.core.column_reads import (
     _ttl_object_id,
 )
 from chkit.core.column_shape import _normalized_column
+from chkit.core.cutover import _is_nullable_type
 from chkit.core.model import (
     ColumnDefinition,
     MigrationOperation,
@@ -154,6 +155,10 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         change = at[type_change(read)]
         return change < at[index] if before else at[index] < change
 
+    add_or_drop = ("alter_table_add_column", "alter_table_drop_column")
+    adds_and_drops = [index for index in own if statements[index].type in add_or_drop]
+    previous_add_or_drop = {second: first for first, second in pairwise(adds_and_drops)}
+
     def needs_later_add(index: int, change: int) -> bool:
         """Whether ``index`` needs an ADD that itself reads a type this ``change`` sets, so it
         can't join that ALTER."""
@@ -166,10 +171,23 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
                 for type_ in types_read(ids[statement])
             ):
                 return True
-            added = [other for other in required[statement] if other not in seen]
+            before_it = [*required[statement]]
+            if statement in previous_add_or_drop:
+                before_it.append(previous_add_or_drop[statement])
+            added = [other for other in before_it if other not in seen]
             seen.update(added)
             pending.extend(added)
         return False
+
+    def castable(id_: str) -> bool:
+        """Whether a cast to the new type accepts every value ``id_`` holds before its own
+        type change."""
+        # ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
+        if old_columns[id_].default is not None:
+            return False
+        # The type change turns NULL into the new default; the cast throws.
+        old_type, new_type = render_column_type(old_columns[id_]), render_column_type(columns[id_])
+        return not _is_nullable_type(old_type) or _is_nullable_type(new_type)
 
     names = {column.name for column in definition.columns}
     casted: dict[str, ColumnDefinition] = {}
@@ -181,9 +199,8 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         change = min((type_change(type_) for type_ in read), key=lambda index: at[index])
         if needs_later_add(modifies[id_], change):
             continue
-        # ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
         if any(
-            type_change(type_) != change and old_columns[type_].default is not None
+            type_change(type_) != change and type_ in reads.get(id_, ()) and not castable(type_)
             for type_ in read
         ):
             continue
@@ -211,8 +228,6 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         for other in required[index]:
             if at[other] < at[index]:
                 run(other, index)
-    add_or_drop = ("alter_table_add_column", "alter_table_drop_column")
-    adds_and_drops = [index for index in own if statements[index].type in add_or_drop]
     for first, second in pairwise(adds_and_drops):
         run(first, second)
     # Every other expression keeps its side of each type change it reads, and their order.
@@ -232,12 +247,24 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
                     run(index, type_change(type_))
                 else:
                     run(type_change(type_), index)
+    # A new expression that runs after the MODIFY of a Nullable column it reads may need its
+    # new default instead of NULL.
+    for id_, index in modifies.items():
+        for column in reads.get(id_, ()):
+            if column not in modifies or column not in old_columns:
+                continue
+            if at[modifies[column]] < at[index] and _is_nullable_type(
+                render_column_type(old_columns[column])
+            ):
+                run(type_change(column), type_change(id_))
     grouped: dict[int, list[str]] = {}
     for id_, change in group_of.items():
         grouped.setdefault(change, []).append(id_)
         run(change, modifies[id_])
         for type_ in types_read(id_):
-            if type_ in reads.get(id_, set()):
+            if type_ in old_reads.get(id_, ()):
+                run(change, type_change(type_))
+            if type_ in reads.get(id_, ()):
                 run(type_change(type_), modifies[id_])
         for other in required[modifies[id_]]:
             run(other, change)

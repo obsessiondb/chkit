@@ -993,7 +993,7 @@ function copiedColumns(oldDef: TableDefinition, newDef: TableDefinition, problem
  * `Nullable` or `` `Nullable`(UInt64) `` is Nullable too (#699). Type names are
  * case-sensitive.
  */
-function isNullableType(type: string): boolean {
+export function isNullableType(type: string): boolean {
   const tokens = typeTokens(type)
   const isOpen = (index: number) => tokens[index]?.kind === 'punctuation' && tokens[index]?.text === '('
   let [name, next] = typeNameAt(tokens, 0)
