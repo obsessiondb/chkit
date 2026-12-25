@@ -404,16 +404,16 @@ function dictionaryLifetimeFingerprint(lifetime: string): string {
   return range[1] !== undefined ? `MIN ${range[1]} MAX ${range[2]}` : `MIN ${range[4]} MAX ${range[3]}`
 }
 
-/**
- * JSON with object keys sorted, for comparing definitions: key order follows
- * how the schema spelled an object, and pull writes its own order (#466).
- */
 // chkit renders `INDEX name (expr)`. Stock ClickHouse stores `s` for `(s)`,
 // ObsessionDB keeps `(s)`, so the parentheses around the whole expression are
 // not compared (#512). Inside the rendered parentheses `(a, b)` and `a, b` are
 // the same tuple, and `((s))`, `(s)` and `s` the same expression.
-function indexComparisonShape(index: SkipIndexDefinition): SkipIndexDefinition {
-  return { ...index, expression: sqlExpressionFingerprint(index.expression) }
+function sameIndex(left: SkipIndexDefinition, right: SkipIndexDefinition): boolean {
+  if (left.type === 'text' && right.type === 'text') return textIndexFingerprint(left) === textIndexFingerprint(right)
+  const { expression: before, ...oldShape } = left
+  const { expression: after, ...newShape } = right
+  return shapeKey(oldShape) === shapeKey(newShape)
+    && (sqlExpressionFingerprint(before) === sqlExpressionFingerprint(after) || sameStoredSQL(before, after))
 }
 
 function diffDictionary(
@@ -547,9 +547,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     oldDef.indexes ?? [],
     newDef.indexes ?? [],
     (index) => index.name,
-    (left, right) => left.type === 'text' && right.type === 'text'
-      ? textIndexFingerprint(left) === textIndexFingerprint(right)
-      : shapeKey(indexComparisonShape(left)) === shapeKey(indexComparisonShape(right))
+    sameIndex
   )
   for (const index of indexDiff.added) {
     ops.push( {

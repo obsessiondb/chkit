@@ -215,6 +215,28 @@ describe('stored SQL literal whitespace', () => {
     ])
   })
 
+  test('skip indexes retain materialized data across equivalent pull spellings', () => {
+    const indexed = (expression: string, type: 'minmax' | 'bloom_filter' = 'minmax', granularity = 1) =>
+      events({ indexes: [{ name: 'i', expression, type, granularity }] })
+    for (const [before, after] of [
+      ['id = TRUE', 'id = true'],
+      ['id < Infinity', 'id < inf'],
+      ['id != NaN', 'id != nan'],
+      ['((id+1))', 'id + 1'],
+    ] as const) {
+      expect(planDiff([indexed(before)], [indexed(after)]).operations).toEqual([])
+    }
+    for (const next of [
+      indexed('id = false'), indexed('id = `true`'), indexed('ts = true'),
+      indexed('id = true', 'bloom_filter'), indexed('id = true', 'minmax', 2),
+    ]) {
+      expect(operationTypes(planDiff([indexed('id = TRUE')], [next])))
+        .toEqual(['alter_table_drop_index', 'alter_table_add_index'])
+    }
+    expect(operationTypes(planDiff([indexed('id::UInt8 = TRUE')], [indexed('id::UInt8 = true')])))
+      .toEqual(['alter_table_drop_index', 'alter_table_add_index'])
+  })
+
   test('different token contexts compare conservatively', () => {
     const select = (expression: string) => events({ projections: [{ name: 'p', query: `SELECT ${expression} AS s` }] })
     for (const expression of ["name != 'a  b'", "name ! = 'a  b'", "name = x'61'", "name = 'a' '  b'"]) {
