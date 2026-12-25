@@ -468,16 +468,19 @@ def _membership_target(tokens: list[SQLToken], at: int) -> int:
 
 def _drops_columns(tokens: list[SQLToken], at: int) -> bool:
     # `* EXCEPT a` and `* EXCEPT (a, b)` drop columns, while a query follows the set
-    # operator. `EXCEPT from` is a column only if a comma or the real FROM comes next.
+    # operator. `EXCEPT from` is a column only before a comma, the real FROM or another
+    # such EXCEPT: `EXCEPT FROM except SELECT a` reads a table.
     following = _text_at(tokens, at + 1).lower()
     if following == "(":
         return _text_at(tokens, at + 3) in (",", ")")
     if following == "from":
-        return _text_at(tokens, at + 2).lower() in (",", "from")
+        after = _text_at(tokens, at + 2).lower()
+        return after in (",", "from") or (after == "except" and _drops_columns(tokens, at + 2))
     return (
         at + 1 < len(tokens)
         and tokens[at + 1].kind != "punctuation"
-        and following not in ("select", "with", "all", "distinct")
+        and following
+        not in ("select", "with", "all", "distinct", "union", "except", "intersect")
     )
 
 
@@ -535,16 +538,21 @@ def _is_distinct_from(tokens: list[SQLToken], i: int) -> bool:
     return words[-3:] == ["is", "distinct", "from"] or words == ["is", "not", "distinct", "from"]
 
 
+def _expects_name(tokens: list[SQLToken], i: int) -> bool:
+    # Whether the token before `i` is followed by an operand or a name, not a clause.
+    if i < 1:
+        return False
+    previous = tokens[i - 1]
+    if previous.kind == "punctuation":
+        return previous.text not in ("(", ")", "]", "}", "*")
+    return previous.text.lower() in _BEFORE_NAME
+
+
 def _ends_from(tokens: list[SQLToken], i: int) -> bool:
     # Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
     # accepts most keywords as names (`app.settings`, `t AS group`), and missing a
     # bare table is worse than reading one too many, so anything doubtful is a name.
-    previous = tokens[i - 1] if i > 0 else None
-    if previous is not None and (
-        previous.text not in ("(", ")", "]", "}", "*")
-        if previous.kind == "punctuation"
-        else previous.text.lower() in _BEFORE_NAME
-    ):
+    if _expects_name(tokens, i):
         return False
     text = _text_at(tokens, i + 1).lower()
     after = _text_at(tokens, i + 2).lower()
@@ -594,8 +602,13 @@ def _unqualified_table_target(
     )
     if position_in or (not scope.query and not membership):
         return None
-    before_previous = _text_at(tokens, i - 2).lower() if i > 1 else ""
-    array_join = keyword == "join" and previous == "array" and before_previous not in (".", "as")
+    # In `USING array JOIN t` and `ON a = array JOIN t`, `array` is a column.
+    array_join = (
+        keyword == "join"
+        and previous == "array"
+        and not _expects_name(tokens, i - 1)
+        and _text_at(tokens, i - 2) not in ("(", "*")
+    )
     joined = _opens_tables(tokens, i) and not array_join and not _is_distinct_from(tokens, i)
     if not own_database:
         if joined or array_join:

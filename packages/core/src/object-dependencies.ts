@@ -490,12 +490,16 @@ function membershipTarget(tokens: SQLToken[], at: number): number {
 }
 
 // `* EXCEPT a` and `* EXCEPT (a, b)` drop columns, while a query follows the set
-// operator. `EXCEPT from` is a column only if a comma or the real FROM comes next.
+// operator. `EXCEPT from` is a column only before a comma, the real FROM or another
+// such EXCEPT: `EXCEPT FROM except SELECT a` reads a table.
 function dropsColumns(tokens: SQLToken[], except: number): boolean {
   const next = tokens[except + 1]
   if (next?.text === '(') return /^[,)]$/.test(tokens[except + 3]?.text ?? '')
-  if (/^from$/i.test(next?.text ?? '')) return /^(,|from)$/i.test(tokens[except + 2]?.text ?? '')
-  return next !== undefined && next.kind !== 'punctuation' && !/^(select|with|all|distinct)$/i.test(next.text)
+  if (/^from$/i.test(next?.text ?? '')) {
+    const after = tokens[except + 2]?.text ?? ''
+    return /^(,|from)$/i.test(after) || (/^except$/i.test(after) && dropsColumns(tokens, except + 2))
+  }
+  return next !== undefined && next.kind !== 'punctuation' && !/^(select|with|all|distinct|union|except|intersect)$/i.test(next.text)
 }
 
 // A query has one FROM and its JOINs come after it, so a `from` or `join` with
@@ -538,12 +542,16 @@ function isDistinctFrom(tokens: SQLToken[], i: number): boolean {
   return /(^| )is (not )?distinct from$/.test(words.join(' '))
 }
 
+// Whether an operand or a name, not a clause, comes after this token.
+function expectsName(token: SQLToken | undefined): boolean {
+  return token?.kind === 'punctuation' ? !/^[()\]}*]$/.test(token.text) : BEFORE_NAME.test(token?.text ?? '')
+}
+
 // Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
 // accepts most keywords as names (`app.settings`, `t AS group`), and missing a
 // bare table is worse than reading one too many, so anything doubtful is a name.
 function endsFrom(tokens: SQLToken[], i: number): boolean {
-  const previous = tokens[i - 1]
-  if (previous?.kind === 'punctuation' ? !/^[()\]}*]$/.test(previous.text) : BEFORE_NAME.test(previous?.text ?? '')) return false
+  if (expectsName(tokens[i - 1])) return false
   const next = tokens[i + 1]
   const text = next?.text.toLowerCase() ?? ''
   const after = tokens[i + 2]?.text.toLowerCase()
@@ -583,8 +591,8 @@ function unqualifiedTableTarget(
   const token = tokens[i]
   const keyword = token?.kind === 'identifier' ? token.text.toLowerCase() : ''
   const previous = tokens[i - 1]?.text.toLowerCase()
-  const beforePrevious = tokens[i - 2]?.text.toLowerCase() ?? ''
-  const arrayJoin = keyword === 'join' && previous === 'array' && !/^(\.|as)$/.test(beforePrevious)
+  // In `USING array JOIN t` and `ON a = array JOIN t`, `array` is a column.
+  const arrayJoin = keyword === 'join' && previous === 'array' && !expectsName(tokens[i - 2]) && !/^[(*]$/.test(tokens[i - 2]?.text ?? '')
   const joined = opensTables(tokens, i) && !arrayJoin && !isDistinctFrom(tokens, i)
   const scope = scopes.at(-1)
   const membership = !ownDatabase && (keyword === 'in' ||
