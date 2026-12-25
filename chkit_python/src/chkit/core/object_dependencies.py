@@ -474,7 +474,13 @@ def _is_selected_column(tokens: list[SQLToken], i: int) -> bool:
     at = i + 1
     while at < len(tokens):
         text = tokens[at].text.lower()
-        if text in (")", "union", "except", "intersect"):
+        # `* EXCEPT (a, b)` drops columns; the set operator is followed by a query.
+        drops_columns = (
+            text == "except"
+            and _text_at(tokens, at + 1) == "("
+            and _text_at(tokens, at + 3) in (",", ")")
+        )
+        if text in (")", "union", "except", "intersect") and not drops_columns:
             return False
         if text == "(":
             at = _closing_parenthesis(tokens, at)
@@ -582,7 +588,8 @@ def _unqualified_table_target(
     joined = _opens_tables(tokens, i) and not array_join and not _is_distinct_from(tokens, i)
     if not own_database:
         if joined or array_join:
-            scope.in_from = joined
+            # On 26.3, a table can follow an ARRAY JOIN list as `, (c JOIN d)`.
+            scope.in_from = joined or _has_parenthesis_after_comma(tokens, i)
         elif _ends_from(tokens, i):
             scope.in_from = False
     listed = scope.in_from and not scope.brackets and token.text in (",", "(")

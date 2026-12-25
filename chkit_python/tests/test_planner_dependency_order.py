@@ -294,6 +294,11 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "SELECT id FROM lookup UNION ALL SELECT id FROM app.src",
         "SELECT id FROM lookup AS l WHERE id IS NOT DISTINCT FROM (1)",
         "SELECT id FROM lookup WHERE from > 1. AND from IN (1)",
+        "SELECT s.id AS id FROM app.src AS s ARRAY JOIN s.tags AS tag, (app.b AS b JOIN "
+        "lookup AS l USING (id)) AS j",
+        "SELECT id, FROM as EXCEPT (SELECT id FROM app.src)",
+        "SELECT id, FROM as EXCEPT (FROM app.src SELECT id)",
+        "SELECT from AS sender, * EXCEPT (from) FROM lookup",
         # Names that look like clauses don't end the list of tables.
         "SELECT e.id AS id FROM app.settings AS e, lookup AS l",
         "SELECT e.id AS id FROM app.group AS e, lookup AS l",
@@ -326,6 +331,8 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "WITH [1, 2] AS ids SELECT id FROM app.src "
         "WHERE id IN (SELECT id FROM app.src WHERE in(id, ids))",
         "SELECT id FROM app.src WHERE position('x' IN kind) = 1",
+        "SELECT from AS sender, * EXCEPT (from) FROM app.src",
+        "SELECT from AS sender, * EXCEPT (from, to) FROM app.src",
         "SELECT id, from AS sender, to AS receiver FROM app.src",
         "SELECT id, from FROM app.src",
         "SELECT id, kind FROM app.src UNION ALL SELECT from AS id, kind FROM app.src",

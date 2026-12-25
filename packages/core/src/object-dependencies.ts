@@ -495,7 +495,9 @@ function isSelectedColumn(tokens: SQLToken[], i: number): boolean {
   if (/^join$/i.test(tokens[i]?.text ?? '') && tokens[i - 1]?.text === ',') return true
   for (let at = i + 1; at < tokens.length; at += 1) {
     const text = tokens[at]?.text.toLowerCase() ?? ''
-    if (/^(\)|union|except|intersect)$/.test(text)) return false
+    // `* EXCEPT (a, b)` drops columns; the set operator is followed by a query.
+    const dropsColumns = text === 'except' && tokens[at + 1]?.text === '(' && /^[,)]$/.test(tokens[at + 3]?.text ?? '')
+    if (/^(\)|union|except|intersect)$/.test(text) && !dropsColumns) return false
     if (text === '(') at = closingParenthesis(tokens, at)
     else if (text === 'from' && (tokens[at + 1]?.text === '(' || tokens[at + 2]?.text === '.') && !isDistinctFrom(tokens, at)) return true
   }
@@ -583,7 +585,8 @@ function unqualifiedTableTarget(
   if (scope?.position && (keyword === 'in' || token?.text === ',')) scope.position = false
   if (positionIn || (!scope?.query && !membership)) return undefined
   if (scope && !ownDatabase) {
-    if (joined || arrayJoin) scope.inFrom = joined
+    // On 26.3, a table can follow an ARRAY JOIN list as `, (c JOIN d)`.
+    if (joined || arrayJoin) scope.inFrom = joined || hasParenthesisAfterComma(tokens, i)
     else if (endsFrom(tokens, i)) scope.inFrom = false
   }
   const listed = scope?.inFrom && !scope.brackets && (token?.text === ',' || token?.text === '(')
