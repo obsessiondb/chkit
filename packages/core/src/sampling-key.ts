@@ -4,7 +4,7 @@ import { normalizeKeyColumns, splitTopLevelComma, storedKeyFingerprint } from '.
 import type { TableDefinition } from './model-types.js'
 import { identifierName, sqlTokens, tokenizeSQL } from './sql-lexer.js'
 import { normalizeSQLFragment, normalizeStoredSQL, stripSQLComments } from './sql-normalizer.js'
-import { stripWrappingParens } from './sql-scan.js'
+import { stripAllWrappingParens } from './sql-scan.js'
 import { settingValueFingerprint } from './table-settings.js'
 
 export function hasShorthandCast(value: string): boolean {
@@ -14,9 +14,7 @@ export function hasShorthandCast(value: string): boolean {
 export function normalizeSamplingExpression(value: string, columns?: ReadonlySet<string>): string {
   if (columns?.has(value.trim())) return value.trim()
   // ClickHouse can cast the exact tuple or array spelling to String.
-  let sql = hasShorthandCast(value) ? stripSQLComments(value) : normalizeStoredSQL(value)
-  for (let inner = stripWrappingParens(sql); inner !== sql; inner = stripWrappingParens(sql)) sql = inner
-  return sql
+  return stripAllWrappingParens(hasShorthandCast(value) ? stripSQLComments(value) : normalizeStoredSQL(value))
 }
 
 export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<string>): string | undefined {
