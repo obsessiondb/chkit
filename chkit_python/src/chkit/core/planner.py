@@ -66,7 +66,7 @@ from chkit.core.sql_lexer import (
     js_regex,
     js_trim,
 )
-from chkit.core.sql_normalizer import sql_expression_fingerprint
+from chkit.core.sql_normalizer import sql_expression_fingerprint, view_query_fingerprint
 from chkit.core.table_settings import readonly_settings_fingerprint
 from chkit.core.text_index import text_index_fingerprint
 from chkit.core.validate import assert_snapshot_setting_keys, assert_valid_definitions
@@ -342,7 +342,7 @@ def _diff_materialized_view(
     has_new_refresh = new.refresh is not None
 
     structural = (
-        new.as_ != old.as_
+        view_query_fingerprint(new.as_) != view_query_fingerprint(old.as_)
         or new.to.database != old.to.database
         or new.to.name != old.to.name
         or effective_view_security(old) != effective_view_security(new)
@@ -919,7 +919,7 @@ def plan_diff(
 
         if isinstance(new_def, ViewDefinition) and isinstance(matched, ViewDefinition):
             if (
-                new_def.as_ != matched.as_
+                view_query_fingerprint(new_def.as_) != view_query_fingerprint(matched.as_)
                 or effective_view_security(new_def) != effective_view_security(matched)
             ):
                 _push_drop(operations, matched, "caution")

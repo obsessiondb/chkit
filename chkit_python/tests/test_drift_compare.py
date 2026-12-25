@@ -736,6 +736,19 @@ def test_view_query_reformatted_and_qualified_with_session_database_reads_clean(
     assert compare_view_shape(_DAILY_REVENUE, live, "app", _FormatCanonicalizer()) == []
 
 
+def test_view_literal_space_change_drifts_against_a_collapsed_snapshot() -> None:
+    old = "SELECT 'a b' AS label"
+    live = "SELECT 'a  b' AS label"
+    expected = view(database="app", name="v", as_=old)
+    actual = _live_view(live)
+    queries = collect_view_sql_queries(expected, actual)
+    assert queries == [old, live]
+    formatted = MapSqlCanonicalizer(expressions={}, queries={q: q for q in queries})
+    assert compare_view_shape(expected, actual, "app", formatted) == [
+        ObjectDriftDetail(code="query_mismatch", object="app.v", expected=old, actual=live)
+    ]
+
+
 def test_view_query_qualified_with_another_database_drifts() -> None:
     live = _live_view("SELECT day, sum(amount) AS revenue FROM other.orders GROUP BY day")
     assert compare_view_shape(_DAILY_REVENUE, live, "app", _FormatCanonicalizer()) == [

@@ -136,29 +136,34 @@ def is_trivia(token: SQLToken) -> bool:
     return token.kind in ("whitespace", "line_comment", "block_comment")
 
 
-def identifier_name(token: SQLToken) -> str | None:
+def identifier_name(token: SQLToken, *, preserve_bytes: bool = False) -> str | None:
     """The name an identifier token denotes: bare text, or the unquoted value."""
     if token.kind == "identifier":
         return token.text
     if token.kind != "quoted_identifier" or not token.terminated:
         return None
     body = token.text[1:-1]
-    return body if token.text[0] == "“" else unescape_quoted(body, token.text[0])
+    if token.text[0] == "“":
+        return body
+    return unescape_quoted(body, token.text[0], preserve_bytes=preserve_bytes)
 
 
-def string_literal_value(token: SQLToken) -> str | None:
+def string_literal_value(token: SQLToken, *, preserve_bytes: bool = False) -> str | None:
     """The value of a terminated string literal (``'…'``, ``\u2018…\u2019`` or a ``$tag$…$tag$``
-    heredoc)."""
+    heredoc). For comparison, ``preserve_bytes`` keeps non-UTF-8 bytes distinct
+    and rejects malformed hex escapes."""
     if token.kind != "string" or not token.terminated:
         return None
     if token.text.startswith("$"):
         tag_length = token.text.index("$", 1) + 1
         return token.text[tag_length : len(token.text) - tag_length]
     body = token.text[1:-1]
-    return body if token.text[0] == "\u2018" else unescape_quoted(body, "'")
+    if token.text[0] == "\u2018":
+        return body
+    return unescape_quoted(body, "'", preserve_bytes=preserve_bytes)
 
 
-def unescape_quoted(body: str, quote: str = "`") -> str:
+def unescape_quoted(body: str, quote: str = "`", *, preserve_bytes: bool = False) -> str:
     r"""The value ClickHouse reads from the body of a quoted name or string literal.
 
     As ClickHouse's readQuotedString: a doubled ``quote`` is one quote,
@@ -170,6 +175,7 @@ def unescape_quoted(body: str, quote: str = "`") -> str:
     """
     out: list[str] = []
     pending = bytearray()
+    errors = "surrogateescape" if preserve_bytes else "replace"
     i = 0
     while i < len(body):
         char = body[i]
@@ -179,12 +185,14 @@ def unescape_quoted(body: str, quote: str = "`") -> str:
             pending.append(int(hex_byte, 16))
             i += 4
             continue
+        if preserve_bytes and char == "\\" and nxt == "x":
+            raise ValueError("Invalid hexadecimal SQL escape")
         # ``\N`` adds no byte, so ``\xC3\N\xA9`` is still ``é``.
         if char == "\\" and nxt == "N":
             i += 2
             continue
         if pending:
-            out.append(pending.decode("utf-8", "replace"))
+            out.append(pending.decode("utf-8", errors))
             pending.clear()
         if char == "\\" and nxt:
             i += 2
@@ -201,7 +209,7 @@ def unescape_quoted(body: str, quote: str = "`") -> str:
         out.append(char)
         i += 1
     if pending:
-        out.append(pending.decode("utf-8", "replace"))
+        out.append(pending.decode("utf-8", errors))
     return "".join(out)
 
 
