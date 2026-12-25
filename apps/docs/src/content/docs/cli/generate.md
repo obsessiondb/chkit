@@ -85,7 +85,7 @@ const querySource = sql`CLICKHOUSE(QUERY ${query})`.sql
 
 If `pull` returned a [redacted source](#dictionary-password-warnings), chkit ignores the source when comparing definitions and still checks the layout. **Restore the credential before creating or replacing the dictionary.** Even a lifetime change writes the full `SOURCE` into the migration.
 
-Review `chkit generate --dryrun` before generating a migration. Keep a dictionary rename and a source change in separate migrations. The preview also shows any skip indexes or projections that need to be dropped and added again. Spacing around punctuation in a pulled view, constraint or projection normally preserves it, including existing projection data. Shorthand casts (`::`) compare as written. When only the spelling of a supported string escape changes and the surrounding tokens match, these definitions need no replacement.
+Review `chkit generate --dryrun` before generating a migration. Keep a dictionary rename and a source change in separate migrations. The preview also shows any skip indexes or projections that need to be dropped and added again. Spacing around punctuation in a pulled view, constraint or projection normally preserves it, including existing projection data. Pulling `flag = TRUE` as `flag = true` also keeps these objects. Changing the value to `false` or quoting `"true"` as a column still changes the plan. Shorthand casts (`::`) compare as written. When only the spelling of a supported string escape changes and the surrounding tokens match, these definitions need no replacement.
 
 ### Partition literals after a pull
 

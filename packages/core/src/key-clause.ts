@@ -145,6 +145,16 @@ function samePartitionColumn(tokens: SQLToken[], i: number, other: SQLToken): bo
   return quotedFingerprint(quoted) === nameFingerprint(bare, false)
 }
 
+// After a comma or a wildcard the word could name a table or alias.
+// A lambda arrow is not a comparison.
+function isComparisonValue(tokens: SQLToken[], i: number): boolean {
+  const op = tokens[i - 1]?.text
+  if (op !== '=' && op !== '<' && op !== '>') return false
+  if (op === '>' && (tokens[i - 2]?.text === '-' || tokens[i - 2]?.text === '=')) return false
+  const next = tokens[i + 1]
+  return !next || next.kind === 'whitespace' || '),+-*/%=<>!'.includes(next.text)
+}
+
 function literalWord(text: string): string | undefined {
   const word = text.toLowerCase()
   if (LITERAL_WORDS.has(word)) return word === 'infinity' ? 'inf' : word
@@ -180,10 +190,10 @@ export function sameStoredSQL(left: string, right: string, context: 'partition' 
       if (kind === 'string') hasLiteral = true
       continue
     }
-    if (context === 'partition' && kind === 'identifier' && text !== other.text) {
+    if (context !== 'literal' && kind === 'identifier' && text !== other.text) {
       const word = literalWord(text)
       if (word === undefined || word !== literalWord(other.text)) return false
-      if (!isPartitionOperand(before, i)) return false
+      if (context === 'partition' ? !isPartitionOperand(before, i) : !isComparisonValue(before, i)) return false
       continue
     }
     if (text !== other.text || text === ';' || kind.endsWith('_comment')) return false

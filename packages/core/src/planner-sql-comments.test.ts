@@ -242,6 +242,44 @@ describe('stored SQL literal whitespace', () => {
     }
   })
 
+  test('pulled comparison literals keep CHECKs, projections and both kinds of view', () => {
+    const schema = (word: string, column = 'flag', alias = 'm') => {
+      const check = `${column} = ${word}`
+      const as = `SELECT id FROM app.src WHERE ${check}`
+      return [
+        events({
+          columns: [{ name: 'id', type: 'UInt64' }, { name: 'flag', type: 'UInt8' }, { name: 'alt', type: 'UInt8' }],
+          constraints: [{ name: 'ck', check }],
+          projections: [{ name: 'p', query: `SELECT id, ${check} AS ${alias} ORDER BY id` }],
+        }),
+        appView('v', as),
+        materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'sink' }, as }),
+      ]
+    }
+    const before = schema('TRUE')
+    expect(planDiff(before, schema('true')).operations).toEqual([])
+    for (const changed of [schema('false'), schema('true', 'alt')]) {
+      expect(operationTypes(planDiff(before, changed)).sort()).toEqual([
+        'alter_table_add_constraint', 'alter_table_add_projection', 'alter_table_drop_constraint', 'alter_table_drop_projection',
+        'create_materialized_view', 'create_view', 'drop_materialized_view', 'drop_view',
+      ])
+    }
+    expect(operationTypes(planDiff(before, schema('true', 'flag', 'other'))))
+      .toEqual(['alter_table_drop_projection', 'alter_table_add_projection'])
+  })
+
+  test('only a bare comparison value can change literal spelling in a stored expression', () => {
+    expect(sameStoredSQL('f < Infinity', 'f < inf')).toBe(true)
+    expect(sameStoredSQL('f > NaN', 'f > nan')).toBe(true)
+    expect(sameStoredSQL("x = 's' AND flag = TRUE", "x = 's' AND flag = true", 'literal')).toBe(false)
+    for (const text of [
+      'SELECT TRUE', 'SELECT id AS TRUE', 'SELECT * FROM t, TRUE', 'SELECT * FROM t TRUE',
+      'SELECT flag = `TRUE`', 'SELECT flag = TRUE.id', 'SELECT flag = t.TRUE', 'SELECT flag = TRUE(id)',
+      'SELECT arrayMap(x -> TRUE, a)', 'SELECT flag = TRUE::String', 'SELECT flag = (TRUE)',
+      'SELECT flag = TRUE + (1', 'SELECT TRUE = flag',
+    ]) expect(sameStoredSQL(text, text.replace('TRUE', 'true'))).toBe(false)
+  })
+
   test('pull spacing preserves constraints and materialized projections', () => {
     const definitions = (gap: string) => [
       events({
