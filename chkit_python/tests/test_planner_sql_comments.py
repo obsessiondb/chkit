@@ -9,6 +9,7 @@ import pytest
 
 from chkit.core.canonical import canonicalize_definitions
 from chkit.core.model import (
+    MaterializedViewDefinition,
     MigrationPlan,
     TableDefinition,
     ValidationIssueCode,
@@ -206,6 +207,43 @@ def test_commented_materialized_view_sql_renders_complete() -> None:
         "CREATE MATERIALIZED VIEW IF NOT EXISTS app.mv TO app.agg AS\n"
         "SELECT id FROM app.events GROUP BY id;"
     )
+
+
+def test_view_literals_keep_their_whitespace_in_migrations() -> None:
+    columns = r"'ab''cd\x20\x20ef', 'x  --/*  */', $abc$a  b$abc$" + ", 'a\n b' AS `a  b`"
+    query = f"SELECT /* note */  {columns}"
+    plan = plan_diff([], [app_view("v", query)])
+    assert sql_of(plan, "create_view") == f"CREATE VIEW IF NOT EXISTS app.v AS\nSELECT {columns};"
+
+
+@pytest.mark.parametrize("kind", ["view", "materialized_view"])
+def test_view_plans_compare_literal_bytes(kind: str) -> None:
+    def definition(query: str) -> ViewDefinition | MaterializedViewDefinition:
+        if kind == "view":
+            return app_view("v", query)
+        return materialized_view(
+            database="app", name="v", to={"database": "app", "name": "agg"}, as_=query
+        )
+
+    previous = [definition(r"SELECT 'a\x20\x20b' AS label")]
+    pulled = [definition("SELECT  -- note\n 'a  b' AS label")]
+    assert plan_diff(previous, pulled).operations == []
+    assert plan_diff(pulled, previous).operations == []
+    for changed in ("'a b'", "'a  c'", r"'a\\x20\\x20b'", "'a\tb'"):
+        plan = plan_diff(pulled, [definition(f"SELECT {changed} AS label")])
+        assert operation_types(plan) == [f"drop_{kind}", f"create_{kind}"]
+
+
+def test_view_escaped_control_and_non_utf8_bytes_stay_distinct() -> None:
+    tab = [app_view("v", "SELECT 'a\\\tb'")]
+    assert plan_diff(tab, [app_view("v", r"SELECT 'a\tb'")]).operations == []
+    for old, new in [
+        ("'a\\\tb'", r"'a\\\tb'"),
+        (r"'\xff'", r"'\xfe'"),
+        (r"'\xZZ'", r"'\\xZZ'"),
+    ]:
+        plan = plan_diff([app_view("v", f"SELECT {old}")], [app_view("v", f"SELECT {new}")])
+        assert operation_types(plan) == ["drop_view", "create_view"]
 
 
 def test_editing_only_a_comment_plans_nothing() -> None:

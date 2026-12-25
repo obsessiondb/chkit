@@ -941,7 +941,10 @@ def collect_view_sql_queries(
     # Formatting the schema's query would log its secret in ``system.query_log``.
     if _HIDDEN_SECRET in actual.query:
         return []
-    return [normalize_sql_fragment(expected.as_), normalize_sql_fragment(actual.query)]
+    return [
+        normalize_sql_fragment(expected.as_, preserve_quoted=True),
+        normalize_sql_fragment(actual.query, preserve_quoted=True),
+    ]
 
 
 def compare_view_shape(
@@ -976,9 +979,9 @@ def compare_view_shape(
                 code="definer_mismatch", object=obj,
                 expected=definer or "", actual=actual.definer or "",
             ))
-    if canonicalizer is not None and _HIDDEN_SECRET not in actual.query:
-        expected_query = canonicalizer.query(normalize_sql_fragment(expected.as_))
-        actual_query = canonicalizer.query(normalize_sql_fragment(actual.query))
+    if canonicalizer is not None and (queries := collect_view_sql_queries(expected, actual)):
+        expected_query = canonicalizer.query(queries[0])
+        actual_query = canonicalizer.query(queries[1])
         if expected_query and actual_query:
             expected_shape = _strip_database_qualifier(expected_query, current_database)
             actual_shape = _strip_database_qualifier(actual_query, current_database)

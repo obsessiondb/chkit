@@ -1,0 +1,1 @@
+`generate`, `pull` and drift checks now preserve whitespace in view and materialized view literals and recognize equivalent escapes. If an earlier migration collapsed spaces that are still in your schema, review the proposed view replacement before applying it.
