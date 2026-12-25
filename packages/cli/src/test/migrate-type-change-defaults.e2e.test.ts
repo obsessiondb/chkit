@@ -83,10 +83,23 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
     after: [u64('w'), { ...u64('a', 'b + 1'), defaultKind }, { name: 'b', type: 'Int32' }],
     inserted: '1,0',
   })
+  const indirect = (defaultKind: ColumnDefinition['defaultKind']) => ({
+    label: `indirect${defaultKind?.toLowerCase()}`,
+    before: [u64('w'), { ...u64('a', 'intDiv(100, x)'), defaultKind }, u64('b'), u64('m', 'length(toString(b))'), u64('x', 'm')],
+    after: [
+      u64('w'),
+      { ...u64('a', 'x + 1'), defaultKind },
+      text('b'),
+      u64('m', 'length(toString(b))'),
+      { name: 'x', type: 'Int32', default: { expression: 'm' } },
+    ],
+    inserted: '1,,0,0',
+  })
   const kinds = ['DEFAULT', 'MATERIALIZED', 'ALIAS'] as const
   test.each<{ label: string; before: ColumnDefinition[]; after: ColumnDefinition[]; inserted: string }>([
     ...kinds.map(nullable),
     ...kinds.map(removed),
+    ...kinds.map(indirect),
     {
       label: 'crossed',
       before: [u64('s'), { ...text('b'), default: { expression: 'toString(s)' } }, u64('c', 's + 1'), u64('d', 'length(b)')],

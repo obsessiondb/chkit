@@ -698,6 +698,28 @@ def test_writes_and_reads_work_while_a_column_loses_a_default_an_old_expression_
     assert rows[-1] == ("1", "0")
 
 
+@pytest.mark.parametrize("kind", ["DEFAULT", "MATERIALIZED", "ALIAS"])
+def test_writes_and_reads_work_while_a_column_read_through_other_defaults_changes_its_type(kind: str) -> None:
+    middle = _column("m", "UInt64", "length(toString(b))")
+    rows = _migrate_while_writing(
+        [
+            _column("w", "UInt64"),
+            _column("a", "UInt64", "intDiv(100, x)", kind),
+            _column("b", "UInt64"),
+            middle,
+            _column("x", "UInt64", "m"),
+        ],
+        [
+            _column("w", "UInt64"),
+            _column("a", "UInt64", "x + 1", kind),
+            _column("b", "String"),
+            middle,
+            _column("x", "Int32", "m"),
+        ],
+    )
+    assert rows[-1] == ("1", "", "0", "0")
+
+
 def test_writes_and_reads_work_while_a_default_reads_an_ephemeral_column_whose_type_changes() -> None:
     rows = _migrate_while_writing(
         [

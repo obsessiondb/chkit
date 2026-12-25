@@ -1509,6 +1509,21 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
+  // An omitted `x` is filled from `m`, and that from `b`.
+  test.each<[string, ColumnDefinition, ColumnDefinition]>([
+    ['a changed DEFAULT', u64('b', '10'), u64('b', '0')],
+    ['a removed DEFAULT', u64('b', '10'), { ...u64('b'), type: 'Int32' }],
+    ['a changed type without a DEFAULT', u64('b'), { ...u64('b'), type: 'String' }],
+  ])('sets %s only after the expression that reads it through other DEFAULTs', (_label, before, after) => {
+    const m = u64('m', 'length(toString(b))')
+    const order = sqls(
+      [t([u64('a', 'intDiv(100, x)'), before, m, u64('x', 'm')])],
+      [t([u64('a', 'x + 1'), after, m, { ...u64('x', 'm'), type: 'Int32' }])]
+    )
+    const first = (column: string) => order.findIndex((sql) => sql.includes(`COLUMN \`${column}\` `))
+    expect(first('a')).toBeLessThan(first('b'))
+  })
+
   test('removes a DEFAULT before a column it reads gets a new DEFAULT', () => {
     const old = [
       { ...u64('a', '0'), defaultKind: 'ALIAS' as const },

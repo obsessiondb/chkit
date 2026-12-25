@@ -180,19 +180,28 @@ function groupTable(
     }
   }
   // Every expression, old or new, keeps its side of each statement that changes or removes a default it reads:
-  // it may not accept the other one.
-  const defaultStatements = (id: string): number[] => {
+  // it may not accept the other one. An omitted column is filled from its own default, so what that reads counts
+  // too, and so does its type: an omitted number is 0, an omitted String ''.
+  const defaultStatements = (id: string, direct: boolean): number[] => {
     const old = oldColumns.get(id)
     const nullable = old !== undefined && isNullableType(renderColumnType(old))
-    const setsDefault = nullable || (!types.has(id) && defaultChanges(id))
+    const setsDefault = nullable || (types.has(id) ? !direct : defaultChanges(id))
     return (statementsOf.get(id) ?? []).filter((index) => setsDefault || index !== modifies.get(id))
   }
   const statementOf = (id: string, index: number) => (index === modifies.get(id) ? typeChange(id) : index)
+  const reached = (direct: ReadonlySet<string>): ReadonlySet<string> => {
+    const seen = new Set(direct)
+    for (const read of seen) {
+      for (const other of [...(oldReads.get(read) ?? NO_READS), ...(reads.get(read) ?? NO_READS)]) seen.add(other)
+    }
+    return seen
+  }
   for (const id of expressions) {
-    for (const index of statementsOf.get(id) ?? []) {
-      for (const [graph, after] of [[reads, true], [oldReads, false]] as const) {
-        for (const read of graph.get(id) ?? NO_READS) {
-          for (const other of defaultStatements(read)) {
+    for (const [graph, after] of [[reads, true], [oldReads, false]] as const) {
+      const direct = graph.get(id) ?? NO_READS
+      for (const read of reached(direct)) {
+        for (const other of defaultStatements(read, direct.has(read))) {
+          for (const index of statementsOf.get(id) ?? []) {
             if (after && at(other) < at(index)) run(statementOf(read, other), statementOf(id, index))
             if (!after && at(index) < at(other)) run(statementOf(id, index), statementOf(read, other))
           }

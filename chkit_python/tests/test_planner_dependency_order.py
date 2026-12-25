@@ -2734,6 +2734,32 @@ def test_removes_a_default_only_after_the_expression_whose_old_form_reads_it() -
     ]
 
 
+# An omitted `x` is filled from `m`, and that from `b`.
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (_u64("b", "10"), _u64("b", "0")),
+        (_u64("b", "10"), {"name": "b", "type": "Int32"}),
+        (_u64("b"), {"name": "b", "type": "String"}),
+    ],
+    ids=["changed default", "removed default", "changed type"],
+)
+def test_changes_a_column_only_after_the_expression_that_reads_it_through_other_defaults(
+    before: dict[str, Any], after: dict[str, Any]
+) -> None:
+    middle = _u64("m", "length(toString(b))")
+    x = {"name": "x", "type": "Int32", "default": _expr("m")}
+    order = _sqls(
+        [_t([_u64("a", "intDiv(100, x)"), before, middle, _u64("x", "m")])],
+        [_t([_u64("a", "x + 1"), after, middle, x])],
+    )
+    first = {
+        column: next(i for i, sql in enumerate(order) if f"COLUMN `{column}` " in sql)
+        for column in ("a", "b")
+    }
+    assert first["a"] < first["b"]
+
+
 def test_removes_a_default_before_a_column_it_reads_gets_a_new_default() -> None:
     old: list[dict[str, Any]] = [
         _u64("a", "0", defaultKind="ALIAS"),

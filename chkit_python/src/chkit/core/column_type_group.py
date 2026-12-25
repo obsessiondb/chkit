@@ -252,29 +252,42 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
                 else:
                     run(type_change(type_), index)
     # Every expression, old or new, keeps its side of each statement that changes or removes
-    # a default it reads: it may not accept the other one.
-    def default_statements(id_: str) -> list[int]:
+    # a default it reads: it may not accept the other one. An omitted column is filled from
+    # its own default, so what that reads counts too, and so does its type: an omitted
+    # number is 0, an omitted String ''.
+    def default_statements(id_: str, *, direct: bool) -> list[int]:
         nullable = id_ in old_columns and _is_nullable_type(render_column_type(old_columns[id_]))
-        sets_default = nullable or (id_ in modifies and id_ not in types and default_changes(id_))
+        changes = not direct if id_ in types else id_ in modifies and default_changes(id_)
         return [
             index
             for index in statements_of.get(id_, [])
-            if sets_default or index != modifies.get(id_)
+            if nullable or changes or index != modifies.get(id_)
         ]
 
     def statement_of(id_: str, index: int) -> int:
         return type_change(id_) if index == modifies.get(id_) else index
 
+    def reached(direct: set[str]) -> dict[str, None]:
+        seen = dict.fromkeys(direct)
+        pending = list(direct)
+        while pending:
+            read = pending.pop()
+            for other in (*old_reads.get(read, ()), *reads.get(read, ())):
+                if other not in seen:
+                    seen[other] = None
+                    pending.append(other)
+        return seen
+
     for id_ in dict.fromkeys([*columns, *old_columns, ttl]):
-        for index in statements_of.get(id_, []):
-            for column in reads.get(id_, ()):
-                for other in default_statements(column):
-                    if at[other] < at[index]:
-                        run(statement_of(column, other), statement_of(id_, index))
-            for column in old_reads.get(id_, ()):
-                for other in default_statements(column):
-                    if at[index] < at[other]:
-                        run(statement_of(id_, index), statement_of(column, other))
+        for graph, after in ((reads, True), (old_reads, False)):
+            direct = graph.get(id_, set())
+            for column in reached(direct):
+                for other in default_statements(column, direct=column in direct):
+                    for index in statements_of.get(id_, []):
+                        if after and at[other] < at[index]:
+                            run(statement_of(column, other), statement_of(id_, index))
+                        if not after and at[index] < at[other]:
+                            run(statement_of(id_, index), statement_of(column, other))
     grouped: dict[int, list[str]] = {}
     for id_, change in group_of.items():
         grouped.setdefault(change, []).append(id_)
