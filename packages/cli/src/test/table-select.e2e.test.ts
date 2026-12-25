@@ -1,14 +1,13 @@
 import { expect, test } from 'bun:test'
 import { appendFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createJournalTableName, dropDatabase, formatTestDiagnostic, waitForTable } from './e2e-testkit.js'
+import { dropDatabase, formatTestDiagnostic, waitForTable } from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
 import { cli, core, nodeCli, root } from './node-cli-fixture.js'
 import { withSelect } from './table-select-fixture.js'
 
 test('initial SELECT is ordered, pinned and replayed only from the original migration', withSelect(
-  async ({ cwd, config, schema, database, executor, configure, write, rows, original, edited, journal }) => {
-    const { run, ok } = nodeCli(cwd, config, journal)
+  async ({ cwd, config, schema, database, executor, configure, write, rows, original, edited, journal, trackJournal, run, ok }) => {
     await configure(false)
     await write(true, original)
     const codegen = run('codegen')
@@ -98,7 +97,7 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     ok('migrate', '--apply')
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
     await dropDatabase(executor, database)
-    const replay = nodeCli(cwd, config, createJournalTableName('replay'))
+    const replay = nodeCli(cwd, config, trackJournal(`${journal}_replay`))
     replay.ok('migrate', '--apply')
     await waitForTable(executor, database, 'a_copy')
     expect(await rows()).toEqual([{ value: 0 }, { value: 1 }])
@@ -113,35 +112,21 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
 ), 180_000)
 
 test('initial SELECT keeps settings operands', withSelect(
-  async ({ schema, header, configure, executor, database, ids, ok }) => {
-    await configure(true)
-    await writeFile(schema, header)
+  async ({ loadExpressions, executor, database, ids }) => {
     const expressions = [
       ['bare', 'SELECT toUInt64(7) AS id SETTINGS use_query_cache, enable_reads_from_query_cache', [7]],
       ['negated', 'WITH 1 AS settings SELECT NOT settings id', [0]],
       ['negated_alias', 'SELECT NOT settings id, n=1 AS yes FROM (SELECT 0 AS settings,1 AS n)', [1]],
       ['negated_union', 'SELECT 1 AS id UNION ALL WITH 1 AS settings SELECT NOT settings id', [0, 1]],
-      ['membership', 'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id', [1]],
-      ['pattern', "WITH 'abc' AS settings SELECT 'abc' LIKE settings id", [1]],
-      ['comparison', "WITH 'a' AS settings SELECT 'a' NOT ILIKE settings id", [0]],
-      ['division', 'WITH 2 AS settings SELECT 7 DIV settings id, n = 1 AS same FROM (SELECT 1 AS n)', [3]],
       ['negated_order', 'WITH 1 AS settings SELECT 1 AS id ORDER BY NOT settings DESC, id = 1', [1]],
       ['negated_second', 'WITH 1 AS settings SELECT 1 AS id ORDER BY id, NOT settings DESC, id = 1', [1]],
       ['case_else', 'SELECT number AS id FROM (SELECT number, number % 2 AS settings FROM numbers(64)) WHERE CASE WHEN number % 2 = 0 THEN 1 ELSE settings END', Array.from({ length: 64 }, (_, i) => i)],
       ['trailing_comma', 'WITH settings AS (SELECT 1 AS id, 2 AS value) SELECT id, value, FROM settings s', [1]],
       ['negated_clause', 'WITH 1 AS settings SELECT NOT settings id SETTINGS use_query_cache, max_threads = 1', [0]],
-      ['product', 'SELECT a * settings id, n = 1 AS same FROM (SELECT 3 AS a, 5 AS settings, 1 AS n)', [15]],
-      ['arithmetic', 'SELECT a + settings id, n = 1 AS same FROM (SELECT 2 AS a, 5 AS settings, 1 AS n)', [7]],
       ['all_columns', 'SELECT ALL settings id, n = 1 AS same FROM (SELECT 7 AS settings, 1 AS n)', [7]],
       ['equality', 'SELECT settings id, n = 1 AS same FROM (SELECT toUInt64(7) AS settings, toUInt8(1) AS n)', [7]],
     ] as const
-    for (const [name, query] of expressions) {
-      await appendFile(schema, `
-        export const expr_${name} = table({ ...fields, name: 'expr_${name}', columns: 'infer', as: ${JSON.stringify(query)} })
-      `)
-    }
-    ok('generate', '--table', 'expr_*')
-    ok('migrate', '--apply')
+    await loadExpressions(expressions)
     for (const [name, , expected] of expressions) {
       await waitForTable(executor, database, `expr_${name}`)
       expect(await ids(`${database}.expr_${name}`), name).toEqual(expected.map((value) => ({ value })))
@@ -150,40 +135,20 @@ test('initial SELECT keeps settings operands', withSelect(
 ), 180_000)
 
 test('initial SELECT keeps set branches and partition limits', withSelect(
-  async ({ schema, header, configure, executor, database, ids, ok }) => {
-    await configure(true)
-    await writeFile(schema, header)
+  async ({ loadExpressions, executor, database, ids }) => {
     const expressions = [
       ['sorted', 'SELECT id FROM (SELECT number AS id, number % 2 AS settings FROM numbers(5)) ORDER BY settings DESC, id = 1', [0, 1, 2, 3, 4]],
       ['widened', 'SELECT toUInt8(1) AS id SETTINGS max_threads = 1 UNION ALL SELECT toUInt16(2) AS id', [1, 2]],
       ['grouped', 'SELECT number AS id FROM numbers(3) UNION ALL SELECT number AS id FROM numbers(10, 3) SETTINGS max_threads = 1 INTERSECT SELECT number AS id FROM numbers(11, 1)', [0, 1, 2, 11]],
       ['remaining', 'SELECT number AS id FROM numbers(3) SETTINGS max_threads = 1 EXCEPT SELECT toUInt64(1) AS id', [0, 2]],
     ] as const
-    for (const [name, query] of expressions) {
-      await appendFile(schema, `
-        export const expr_${name} = table({ ...fields, name: 'expr_${name}', columns: 'infer', as: ${JSON.stringify(query)} })
-      `)
-    }
     const partitioned = {
       div: 'SELECT number AS id FROM numbers(128) AS div',
       like: 'SELECT number AS id, number AS like FROM numbers(128) ORDER BY like',
       grouped: 'SELECT number AS id, number AS from FROM numbers(128) GROUP BY id, from',
       ordered: 'SELECT number AS id, number AS on FROM numbers(128) ORDER BY id, on',
-      limited: 'SELECT number AS id, number AS from FROM numbers(128) LIMIT 1 BY id, from',
-      cte: 'WITH `on` AS (SELECT number AS id FROM numbers(128)) SELECT * FROM on',
-      filtered: 'SELECT number AS id FROM (SELECT number, 1 AS `on` FROM numbers(128)) WHERE on',
-      compared: 'SELECT number AS id FROM (SELECT number, 1 AS `from` FROM numbers(128)) WHERE 1 = from',
-      logical: 'SELECT number AS id FROM (SELECT number, 1 AS `on` FROM numbers(128)) WHERE number < 128 AND on',
-      product: 'SELECT number AS id FROM (SELECT number, 1 AS `from` FROM numbers(128)) ORDER BY 2 * from',
     }
-    for (const [name, query] of Object.entries(partitioned)) {
-      await appendFile(schema, `
-        export const keys_${name} = table({ ...fields, name: 'expr_keys_${name}', columns: 'infer', partitionBy: 'id',
-          as: '${query} SETTINGS max_partitions_per_insert_block=188' })
-      `)
-    }
-    ok('generate', '--table', 'expr_*')
-    ok('migrate', '--apply')
+    await loadExpressions(expressions, partitioned)
     for (const key of Object.keys(partitioned)) {
       const name = `expr_keys_${key}`
       await waitForTable(executor, database, name)

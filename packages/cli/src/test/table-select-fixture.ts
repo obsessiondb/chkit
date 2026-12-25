@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createJournalTableName, createLiveExecutor, createPrefix, dropDatabase, getLiveEnv } from './e2e-testkit.js'
+import { createJournalTableName, createLiveExecutor, createPrefix, dropDatabase, getLiveEnv, quoteIdent } from './e2e-testkit.js'
 import { core, nodeCli, root } from './node-cli-fixture.js'
 
 async function selectFixture() {
@@ -32,18 +32,46 @@ async function selectFixture() {
     export const source = table({ ...fields, name: 'z_source', columns, as: sql\`SELECT number AS id FROM numbers(3)\` })
     export const copy = table({ ...fields, name: '${name}', renamedFrom: ${renamedFrom ? JSON.stringify({ name: renamedFrom }) : 'undefined'}, columns: ${infer ? "'infer'" : 'columns'}, as: ${JSON.stringify(query)} })
   `)
-  const journal = createJournalTableName('ctas')
+  const journals: string[] = []
+  const trackJournal = (name: string) => {
+    journals.push(name)
+    return name
+  }
+  const journal = trackJournal(createJournalTableName('ctas'))
   const { run, ok } = nodeCli(cwd, config, journal)
+  const loadExpressions = async (
+    expressions: readonly (readonly [string, string, readonly number[]])[],
+    partitioned: Record<string, string> = {},
+  ) => {
+    await configure(true)
+    await writeFile(schema, header)
+    for (const [name, query] of expressions) {
+      await appendFile(schema, `
+        export const expr_${name} = table({ ...fields, name: 'expr_${name}', columns: 'infer', as: ${JSON.stringify(query)} })
+      `)
+    }
+    for (const [name, query] of Object.entries(partitioned)) {
+      await appendFile(schema, `
+        export const keys_${name} = table({ ...fields, name: 'expr_keys_${name}', columns: 'infer', partitionBy: 'id',
+          as: '${query} SETTINGS max_partitions_per_insert_block=188' })
+      `)
+    }
+    ok('generate', '--table', 'expr_*')
+    ok('migrate', '--apply')
+  }
   const original = `SELECT id FROM ${database}.z_source WHERE id < 2`
   const edited = `SELECT id FROM ${database}.z_source WHERE id > 0`
   const ids = (name: string) => executor.query(`SELECT toUInt32(id) AS value FROM ${name} ORDER BY id`)
   const rows = () => ids(`${database}.a_copy`)
   const close = async () => {
     await dropDatabase(executor, database)
+    for (const name of journals) {
+      await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(connection.database)}.${quoteIdent(name)}`)
+    }
     await executor.close()
     await rm(cwd, { recursive: true, force: true })
   }
-  return { connection, cwd, config, schema, database, executor, journal, configure, write, header, run, ok, rows, original, edited, ids, close }
+  return { connection, cwd, config, schema, database, executor, journal, trackJournal, loadExpressions, configure, write, header, run, ok, rows, original, edited, ids, close }
 }
 
 export function withSelect(body: (fixture: Awaited<ReturnType<typeof selectFixture>>) => Promise<void>) {
