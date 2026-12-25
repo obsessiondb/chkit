@@ -1407,18 +1407,20 @@ describe('planDiff orders a column type change against the expressions that read
   })
 
   test('sets a DEFAULT as declared only after every type change it reads', () => {
-    const string = (name: string, expression?: string) => ({ ...u64(name, expression), type: 'String' })
-    expect(
-      sqls(
-        [t([string('a'), u64('c'), u64('d', '0'), u64('f')])],
-        [t([u64('a', 'length(f)'), string('c'), u64('d', 'a + length(c)'), string('f', 'lower(c)')])]
-      )
-    ).toEqual([
-      alter('`c` String', "`d` UInt64 DEFAULT CAST(a, 'UInt64') + length(CAST(c, 'String'))"),
-      alter('`f` String DEFAULT lower(c)', '`a` UInt64 DEFAULT length(f)'),
-      alter('`a` UInt64 DEFAULT length(f)'),
-      alter('`d` UInt64 DEFAULT a + length(c)'),
+    const old = [{ ...u64('a'), type: 'String' }, u64('b', 'length(toString(a))'), { ...u64('c'), type: 'String' }]
+    expect(sqls([t(old)], [t([u64('a'), u64('b', 'a + c'), u64('c')])])).toEqual([
+      alter('`a` UInt64', "`b` UInt64 DEFAULT CAST(a, 'UInt64') + CAST(c, 'UInt64')"),
+      alter('`c` UInt64'),
+      alter('`b` UInt64 DEFAULT a + c'),
     ])
+  })
+
+  test('sets a new DEFAULT only after the expression whose old form reads it', () => {
+    const old = [u64('a'), { ...u64('b'), type: 'UInt32' }, u64('c', 'intDiv(100, d)'), u64('d', 'b + 1'), u64('f', 'a')]
+    const next = [{ ...u64('a'), type: 'String' }, u64('b'), { ...u64('c', 'toUInt32(a)'), type: 'UInt32' }, u64('d', '0'), { ...u64('f', '1'), type: 'Int32' }]
+    const order = sqls([t(old)], [t(next)])
+    const first = (column: string) => order.findIndex((sql) => sql.includes(`COLUMN \`${column}\` `))
+    expect(first('c')).toBeLessThan(first('d'))
   })
 
   test('a DEFAULT that needs a column added after the type change does not keep the others out', () => {
@@ -1466,7 +1468,7 @@ describe('planDiff orders a column type change against the expressions that read
       alter('`z` UInt64 DEFAULT 0'),
       alter('`t` UInt64 DEFAULT a + z'),
     ])
-    expect(sqls([t(old)], [t([u64('a'), { ...u64('z', '0'), nullable: true }, u64('t', 'a + ifNull(z, 0)')])])).toContain(
+    expect(sqls([t(old)], [t([u64('a'), { ...u64('z'), nullable: true }, u64('t', 'a + ifNull(z, 0)')])])).toContain(
       alter('`a` UInt64', "`t` UInt64 DEFAULT CAST(a, 'UInt64') + ifNull(CAST(z, 'Nullable(UInt64)'), 0)")
     )
   })
@@ -1487,6 +1489,24 @@ describe('planDiff orders a column type change against the expressions that read
     const order = sqls([t(old)], [t(next)])
     const first = (column: string) => order.findIndex((sql) => sql.includes(`COLUMN \`${column}\` `))
     expect(first('a')).toBeLessThan(first('c'))
+  })
+
+  test('sets a new DEFAULT before the type change that takes an expression reading it', () => {
+    const old = [{ ...u64('a'), type: 'String' }, u64('b', '0'), u64('t', 'length(toString(a))')]
+    expect(sqls([t(old)], [t([u64('a'), u64('b', '10'), u64('t', 'intDiv(a, b)')])])).toEqual([
+      alter('`b` UInt64 DEFAULT 10'),
+      alter('`a` UInt64', "`t` UInt64 DEFAULT intDiv(CAST(a, 'UInt64'), b)"),
+      alter('`t` UInt64 DEFAULT intDiv(a, b)'),
+    ])
+  })
+
+  test('casts no EPHEMERAL column, whose default ClickHouse evaluates', () => {
+    const old = [{ ...u64('a'), type: 'String' }, { ...u64('s'), type: 'String', defaultKind: 'EPHEMERAL' as const }, u64('t', 'length(toString(a))')]
+    expect(sqls([t(old)], [t([u64('a'), { ...u64('s'), defaultKind: 'EPHEMERAL' }, u64('t', 'a + s')])])).toEqual([
+      alter('`a` UInt64'),
+      alter('`s` UInt64 EPHEMERAL'),
+      alter('`t` UInt64 DEFAULT a + s'),
+    ])
   })
 
   test('an old DEFAULT keeps no expression out that stops reading its column', () => {
@@ -1612,8 +1632,8 @@ describe('planDiff orders a column type change against the expressions that read
   })
 
   // Holding `a` and `b` behind `x` would run `c DEFAULT a` while the old
-  // `a DEFAULT b` and `b DEFAULT c` stand, so the sorted order stays.
-  test('keeps the sorted order when the type-change edges would close a cycle of expressions', () => {
+  // `a DEFAULT b` and `b DEFAULT c` stand, so the type change sets both.
+  test('sets the DEFAULTs in the type change when its edges would close a cycle of expressions', () => {
     expect(
       sqls(
         [
@@ -1634,10 +1654,10 @@ describe('planDiff orders a column type change against the expressions that read
         ]
       )
     ).toEqual([
-      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT x;',
-      'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT x;',
-      'ALTER TABLE app.t MODIFY COLUMN `c` UInt64 DEFAULT a;',
-      'ALTER TABLE app.t MODIFY COLUMN `x` UInt64;',
+      alter('`x` UInt64', "`a` UInt64 DEFAULT CAST(x, 'UInt64')", "`b` UInt64 DEFAULT CAST(x, 'UInt64')"),
+      alter('`a` UInt64 DEFAULT x'),
+      alter('`b` UInt64 DEFAULT x'),
+      alter('`c` UInt64 DEFAULT a'),
     ])
   })
 
@@ -2161,7 +2181,7 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
         ]
       )
     ).toEqual([
-      'ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour), MODIFY COLUMN `z` UInt64 DEFAULT id;',
+      'ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour);',
       'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `guard` UInt64 ALIAS length(a);',
       'ALTER TABLE app.t MODIFY COLUMN `hour` UInt64 DEFAULT id;',
       'ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;',

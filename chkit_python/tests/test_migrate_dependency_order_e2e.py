@@ -579,7 +579,10 @@ def _migrate_while_writing(before: list[dict[str, Any]], after: list[dict[str, A
     )
     name = f"{create_prefix('typechange')}t"
     target = f"{quote_ident(db)}.{quote_ident(name)}"
-    readers = ", ".join(column["name"] for column in after[1:])
+    # An EPHEMERAL column can't be read.
+    readers = ", ".join(
+        column["name"] for column in after[1:] if column.get("defaultKind") != "EPHEMERAL"
+    )
 
     def definition(columns: list[dict[str, Any]]) -> TableDefinition:
         return table(
@@ -662,6 +665,40 @@ def test_writes_and_reads_work_while_defaults_read_each_others_changed_types() -
         ],
     )
     assert rows[-1] == ("421", "6", "5")
+
+
+def test_writes_and_reads_work_while_a_default_needs_the_new_defaults_it_reads() -> None:
+    rows = _migrate_while_writing(
+        [
+            _column("a", "String"),
+            _column("b", "String", "''"),
+            _column("c", "UInt64", "0"),
+            _column("t", "UInt64", "length(toString(a))"),
+        ],
+        [
+            _column("a", "UInt64"),
+            _column("b", "String", "'0'"),
+            _column("c", "UInt64", "10"),
+            _column("t", "UInt64", "intDiv(a, c) + toUInt64(b)"),
+        ],
+    )
+    assert rows[-1] == ("0", "10", "4")
+
+
+def test_writes_and_reads_work_while_a_default_reads_an_ephemeral_column_whose_type_changes() -> None:
+    rows = _migrate_while_writing(
+        [
+            _column("a", "String"),
+            {"name": "s", "type": "String", "defaultKind": "EPHEMERAL"},
+            _column("t", "UInt64", "length(toString(a))"),
+        ],
+        [
+            _column("a", "UInt64"),
+            {"name": "s", "type": "UInt64", "defaultKind": "EPHEMERAL"},
+            _column("t", "UInt64", "a + s"),
+        ],
+    )
+    assert rows[-1] == ("42",)
 
 
 def test_writes_and_reads_work_while_a_default_stops_reading_a_column_with_an_old_default() -> None:

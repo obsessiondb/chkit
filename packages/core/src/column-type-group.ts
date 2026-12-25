@@ -99,14 +99,15 @@ function groupTable(
   // Column → the type change whose ALTER also sets it.
   const groupOf = new Map<string, number>()
   const typeChange = (id: string) => groupOf.get(id) ?? modifies.get(id) ?? 0
+  const defaultChanges = (id: string): boolean => {
+    const old = oldColumns.get(id)
+    const next = columns.get(id)
+    return old !== undefined && next !== undefined && normalizeColumn(old).default !== normalizeColumn(next).default
+  }
   const unordered = (id: string, index: number, read: string): boolean => {
     const before = oldReads.get(id)?.has(read)
     const after = reads.get(id)?.has(read)
-    if (before && after) {
-      const old = oldColumns.get(id)
-      const next = columns.get(id)
-      return old !== undefined && next !== undefined && normalizeColumn(old).default !== normalizeColumn(next).default
-    }
+    if (before && after) return defaultChanges(id)
     return before ? at(typeChange(read)) < at(index) : at(index) < at(typeChange(read))
   }
   const addsAndDrops = own.filter((index) => /_(add|drop)_column$/.test(statements[index]?.type ?? ''))
@@ -126,15 +127,10 @@ function groupTable(
     }
     return false
   }
-  // Whether a cast to the new type accepts every value `id` holds before its own type change.
-  const castable = (id: string): boolean => {
-    const old = oldColumns.get(id)
-    const next = columns.get(id)
-    // ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
-    if (!old || !next || old.default !== undefined) return false
-    // The type change turns NULL into the new default; the cast throws.
-    return !isNullableType(renderColumnType(old)) || isNullableType(renderColumnType(next))
-  }
+  // Whether a cast reads what the type change stores. A default gets in the way: ClickHouse evaluates the
+  // cast on a constant one (an EPHEMERAL column always has one), and omitted values or NULL become the new one.
+  const castable = (id: string): boolean =>
+    [oldColumns.get(id), columns.get(id)].every((column) => column?.default === undefined && column?.defaultKind !== 'EPHEMERAL')
   const names = new Set(def.columns.map((column) => column.name))
   const casted = new Map<string, ColumnDefinition>()
   const readers = [...modifies.keys()].filter((id) => typesRead(id).length > 0)
@@ -183,13 +179,24 @@ function groupTable(
       }
     }
   }
-  // A new expression that runs after the MODIFY of a Nullable column it reads may need its new default instead of NULL.
-  for (const [id, index] of modifies) {
-    for (const read of reads.get(id) ?? NO_READS) {
-      const old = oldColumns.get(read)
-      const modify = modifies.get(read)
-      if (old === undefined || modify === undefined || at(modify) > at(index)) continue
-      if (isNullableType(renderColumnType(old))) run(typeChange(read), typeChange(id))
+  // Every expression, old or new, keeps its side of a new default it reads: it may not accept the other one.
+  const newDefault = (id: string): number | undefined => {
+    const old = oldColumns.get(id)
+    const nullable = old !== undefined && isNullableType(renderColumnType(old))
+    return nullable || (!types.has(id) && defaultChanges(id)) ? modifies.get(id) : undefined
+  }
+  for (const id of expressions) {
+    const modify = modifies.get(id)
+    for (const index of modify === undefined ? (statementsOf.get(id) ?? []) : [modify]) {
+      const sets = groupOf.get(id) ?? index
+      for (const read of reads.get(id) ?? NO_READS) {
+        const other = newDefault(read)
+        if (other !== undefined && at(other) < at(index)) run(typeChange(read), sets)
+      }
+      for (const read of oldReads.get(id) ?? NO_READS) {
+        const other = newDefault(read)
+        if (other !== undefined && at(index) < at(other)) run(sets, typeChange(read))
+      }
     }
   }
   const grouped = new Map<number, string[]>()

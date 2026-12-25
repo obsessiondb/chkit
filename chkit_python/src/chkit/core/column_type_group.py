@@ -147,11 +147,14 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
     def type_change(id_: str) -> int:
         return group_of.get(id_, modifies[id_])
 
+    def default_changes(id_: str) -> bool:
+        old, new = _normalized_column(old_columns[id_]), _normalized_column(columns[id_])
+        return bool(old["default"] != new["default"])
+
     def unordered(id_: str, index: int, read: str) -> bool:
         before = read in old_reads.get(id_, ())
         if before and read in reads.get(id_, ()):
-            old, new = _normalized_column(old_columns[id_]), _normalized_column(columns[id_])
-            return bool(old["default"] != new["default"])
+            return default_changes(id_)
         change = at[type_change(read)]
         return change < at[index] if before else at[index] < change
 
@@ -180,14 +183,15 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         return False
 
     def castable(id_: str) -> bool:
-        """Whether a cast to the new type accepts every value ``id_`` holds before its own
-        type change."""
-        # ClickHouse evaluates the cast on a constant default, and may not parse it as the new type.
-        if old_columns[id_].default is not None:
-            return False
-        # The type change turns NULL into the new default; the cast throws.
-        old_type, new_type = render_column_type(old_columns[id_]), render_column_type(columns[id_])
-        return not _is_nullable_type(old_type) or _is_nullable_type(new_type)
+        """Whether a cast reads what the type change stores.
+
+        A default gets in the way: ClickHouse evaluates the cast on a constant one (an
+        EPHEMERAL column always has one), and omitted values or NULL become the new one.
+        """
+        return all(
+            column.default is None and column.default_kind != "EPHEMERAL"
+            for column in (old_columns[id_], columns[id_])
+        )
 
     names = {column.name for column in definition.columns}
     casted: dict[str, ColumnDefinition] = {}
@@ -247,16 +251,24 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
                     run(index, type_change(type_))
                 else:
                     run(type_change(type_), index)
-    # A new expression that runs after the MODIFY of a Nullable column it reads may need its
-    # new default instead of NULL.
-    for id_, index in modifies.items():
-        for column in reads.get(id_, ()):
-            if column not in modifies or column not in old_columns:
-                continue
-            if at[modifies[column]] < at[index] and _is_nullable_type(
-                render_column_type(old_columns[column])
-            ):
-                run(type_change(column), type_change(id_))
+    # Every expression, old or new, keeps its side of a new default it reads: it may not
+    # accept the other one.
+    def new_default(id_: str) -> int | None:
+        nullable = id_ in old_columns and _is_nullable_type(render_column_type(old_columns[id_]))
+        changes = id_ in modifies and id_ not in types and default_changes(id_)
+        return modifies.get(id_) if nullable or changes else None
+
+    for id_ in dict.fromkeys([*columns, *old_columns, ttl]):
+        for index in [modifies[id_]] if id_ in modifies else statements_of.get(id_, []):
+            sets = group_of.get(id_, index)
+            for column in reads.get(id_, ()):
+                default_set = new_default(column)
+                if default_set is not None and at[default_set] < at[index]:
+                    run(type_change(column), sets)
+            for column in old_reads.get(id_, ()):
+                default_set = new_default(column)
+                if default_set is not None and at[index] < at[default_set]:
+                    run(sets, type_change(column))
     grouped: dict[int, list[str]] = {}
     for id_, change in group_of.items():
         grouped.setdefault(change, []).append(id_)

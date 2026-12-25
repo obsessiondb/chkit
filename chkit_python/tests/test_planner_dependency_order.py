@@ -1556,7 +1556,7 @@ def test_keeps_the_sorted_order_of_a_table_whose_expression_has_an_interval() ->
             _u("z", "id"),
         ])],
     ) == [
-        f"ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT {interval_case}, MODIFY COLUMN `z` UInt64 DEFAULT id;",
+        f"ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT {interval_case};",
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `guard` UInt64 ALIAS length(a);",
         "ALTER TABLE app.t MODIFY COLUMN `hour` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;",
@@ -2686,7 +2686,7 @@ def test_casts_no_nullable_column_to_a_type_without_null(type_: str) -> None:
         _alter("`z` UInt64 DEFAULT 0"),
         _alter("`t` UInt64 DEFAULT a + z"),
     ]
-    nullable = [_u64("a"), _u64("z", "0", nullable=True), _u64("t", "a + ifNull(z, 0)")]
+    nullable = [_u64("a"), _u64("z", nullable=True), _u64("t", "a + ifNull(z, 0)")]
     grouped = _alter(
         "`a` UInt64",
         "`t` UInt64 DEFAULT CAST(a, 'UInt64') + ifNull(CAST(z, 'Nullable(UInt64)'), 0)",
@@ -2713,6 +2713,29 @@ def test_keeps_the_new_default_of_a_nullable_column_before_an_expression_that_re
         for column in ("a", "c")
     }
     assert first["a"] < first["c"]
+
+
+def test_sets_a_new_default_before_the_type_change_that_takes_an_expression_reading_it() -> None:
+    old = [{"name": "a", "type": "String"}, _u64("b", "0"), _u64("t", "length(toString(a))")]
+    assert _sqls([_t(old)], [_t([_u64("a"), _u64("b", "10"), _u64("t", "intDiv(a, b)")])]) == [
+        _alter("`b` UInt64 DEFAULT 10"),
+        _alter("`a` UInt64", "`t` UInt64 DEFAULT intDiv(CAST(a, 'UInt64'), b)"),
+        _alter("`t` UInt64 DEFAULT intDiv(a, b)"),
+    ]
+
+
+def test_casts_no_ephemeral_column_whose_default_clickhouse_evaluates() -> None:
+    old = [
+        {"name": "a", "type": "String"},
+        {"name": "s", "type": "String", "defaultKind": "EPHEMERAL"},
+        _u64("t", "length(toString(a))"),
+    ]
+    new = [_u64("a"), _u64("s", defaultKind="EPHEMERAL"), _u64("t", "a + s")]
+    assert _sqls([_t(old)], [_t(new)]) == [
+        _alter("`a` UInt64"),
+        _alter("`s` UInt64 EPHEMERAL"),
+        _alter("`t` UInt64 DEFAULT a + s"),
+    ]
 
 
 def test_an_old_default_keeps_no_expression_out_that_stops_reading_its_column() -> None:
@@ -2742,19 +2765,39 @@ def test_casts_no_column_that_keeps_an_old_default_the_new_type_may_not_parse() 
 
 
 def test_sets_a_default_as_declared_only_after_every_type_change_it_reads() -> None:
-    old: list[dict[str, Any]] = [{"name": "a", "type": "String"}, _u64("c"), _u64("d", "0"), _u64("f")]
-    new: list[dict[str, Any]] = [
-        _u64("a", "length(f)"),
+    old = [
+        {"name": "a", "type": "String"},
+        _u64("b", "length(toString(a))"),
         {"name": "c", "type": "String"},
-        _u64("d", "a + length(c)"),
-        {"name": "f", "type": "String", "default": _expr("lower(c)")},
     ]
-    assert _sqls([_t(old)], [_t(new)]) == [
-        _alter("`c` String", "`d` UInt64 DEFAULT CAST(a, 'UInt64') + length(CAST(c, 'String'))"),
-        _alter("`f` String DEFAULT lower(c)", "`a` UInt64 DEFAULT length(f)"),
-        _alter("`a` UInt64 DEFAULT length(f)"),
-        _alter("`d` UInt64 DEFAULT a + length(c)"),
+    assert _sqls([_t(old)], [_t([_u64("a"), _u64("b", "a + c"), _u64("c")])]) == [
+        _alter("`a` UInt64", "`b` UInt64 DEFAULT CAST(a, 'UInt64') + CAST(c, 'UInt64')"),
+        _alter("`c` UInt64"),
+        _alter("`b` UInt64 DEFAULT a + c"),
     ]
+
+
+def test_sets_a_new_default_only_after_the_expression_whose_old_form_reads_it() -> None:
+    old = [
+        _u64("a"),
+        {"name": "b", "type": "UInt32"},
+        _u64("c", "intDiv(100, d)"),
+        _u64("d", "b + 1"),
+        _u64("f", "a"),
+    ]
+    new = [
+        {"name": "a", "type": "String"},
+        _u64("b"),
+        {"name": "c", "type": "UInt32", "default": _expr("toUInt32(a)")},
+        _u64("d", "0"),
+        {"name": "f", "type": "Int32", "default": _expr("1")},
+    ]
+    order = _sqls([_t(old)], [_t(new)])
+    first = {
+        column: next(i for i, sql in enumerate(order) if f"COLUMN `{column}` " in sql)
+        for column in ("c", "d")
+    }
+    assert first["c"] < first["d"]
 
 
 @pytest.mark.parametrize(
@@ -2867,8 +2910,8 @@ def test_keeps_the_sorted_order_when_two_type_change_edges_conflict() -> None:
 
 
 # Holding `a` and `b` behind `x` would run `c DEFAULT a` while the old
-# `a DEFAULT b` and `b DEFAULT c` stand, so the sorted order stays.
-def test_keeps_the_sorted_order_when_the_type_change_edges_would_close_a_cycle_of_expressions() -> None:
+# `a DEFAULT b` and `b DEFAULT c` stand, so the type change sets both.
+def test_sets_the_defaults_in_the_type_change_when_its_edges_would_close_a_cycle_of_expressions() -> None:
     assert _sqls(
         [_t([
             {"name": "a", "type": "UInt64", "default": _expr("b")},
@@ -2883,10 +2926,14 @@ def test_keeps_the_sorted_order_when_the_type_change_edges_would_close_a_cycle_o
             {"name": "x", "type": "UInt64"},
         ])],
     ) == [
-        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT x;",
-        "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT x;",
-        "ALTER TABLE app.t MODIFY COLUMN `c` UInt64 DEFAULT a;",
-        "ALTER TABLE app.t MODIFY COLUMN `x` UInt64;",
+        _alter(
+            "`x` UInt64",
+            "`a` UInt64 DEFAULT CAST(x, 'UInt64')",
+            "`b` UInt64 DEFAULT CAST(x, 'UInt64')",
+        ),
+        _alter("`a` UInt64 DEFAULT x"),
+        _alter("`b` UInt64 DEFAULT x"),
+        _alter("`c` UInt64 DEFAULT a"),
     ]
 
 

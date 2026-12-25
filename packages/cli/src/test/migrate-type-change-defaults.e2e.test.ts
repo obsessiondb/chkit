@@ -23,7 +23,8 @@ async function migrateWhileWriting(label: string, before: ColumnDefinition[], af
   const target = `${quoteIdent(database)}.${quoteIdent(name)}`
   const definition = (columns: ColumnDefinition[]) =>
     table({ database, name, columns: [u64('id'), ...columns], engine: 'MergeTree()', primaryKey: ['id'], orderBy: ['id'] })
-  const readers = after.slice(1).map((column) => `toString(${column.name})`)
+  // An EPHEMERAL column can't be read.
+  const readers = after.slice(1).filter((column) => column.defaultKind !== 'EPHEMERAL').map((column) => `toString(${column.name})`)
   const writeAndRead = async (id: number) => {
     await executor.command(`INSERT INTO ${target} (id, ${after[0]?.name}) VALUES (${id}, '42')`)
     const rows = await pollUntil(
@@ -90,6 +91,18 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
         { name: 'd', type: 'Int32', default: { expression: '5' } },
       ],
       inserted: '421,6,5',
+    },
+    {
+      label: 'newdefault',
+      before: [text('a'), { ...text('b'), default: { expression: "''" } }, u64('c', '0'), u64('t', 'length(toString(a))')],
+      after: [u64('a'), { ...text('b'), default: { expression: "'0'" } }, u64('c', '10'), u64('t', 'intDiv(a, c) + toUInt64(b)')],
+      inserted: '0,10,4',
+    },
+    {
+      label: 'ephemeral',
+      before: [text('a'), { ...text('s'), defaultKind: 'EPHEMERAL' }, u64('t', 'length(toString(a))')],
+      after: [u64('a'), { ...u64('s'), defaultKind: 'EPHEMERAL' }, u64('t', 'a + s')],
+      inserted: '42',
     },
     {
       label: 'oldread',
