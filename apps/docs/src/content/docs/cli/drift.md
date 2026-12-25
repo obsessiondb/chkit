@@ -102,8 +102,6 @@ A changed query reports `query_mismatch` and a changed target `target_mismatch`,
 
 ### Keys and partition
 
-`ORDER BY`, `PRIMARY KEY`, the unique key and `PARTITION BY` are compared token by token, ignoring whitespace, comments and one pair of parentheses around the whole clause.
-
 In TypeScript, if chkit cannot tell whether a key expression refers to a column or a constant, `drift` warns and continues comparing other fields. `check` fails by default. Before adopting the table, check the original `CREATE TABLE` statement for quoted column names in the affected key.
 
 ### Dictionary definitions
