@@ -126,7 +126,7 @@ test('initial SELECT replays only the original migration', withSelect(
 ), 180_000)
 
 test('initial SELECT keeps settings operands', withSelect(
-  async ({ loadExpressions, executor, database, ids }) => {
+  async ({ loadExpressions }) => {
     const expressions = [
       ['bare', 'SELECT toUInt64(7) AS id SETTINGS use_query_cache, enable_reads_from_query_cache', [7]],
       ['negated', 'WITH 1 AS settings SELECT NOT settings id', [0]],
@@ -141,15 +141,11 @@ test('initial SELECT keeps settings operands', withSelect(
       ['equality', 'SELECT settings id, n = 1 AS same FROM (SELECT toUInt64(7) AS settings, toUInt8(1) AS n)', [7]],
     ] as const
     await loadExpressions(expressions)
-    for (const [name, , expected] of expressions) {
-      await waitForTable(executor, database, `expr_${name}`)
-      expect(await ids(`${database}.expr_${name}`), name).toEqual(expected.map((value) => ({ value })))
-    }
   }
 ), 180_000)
 
 test('initial SELECT keeps set branches and partition limits', withSelect(
-  async ({ loadExpressions, executor, database, ids }) => {
+  async ({ loadExpressions, executor, database }) => {
     const expressions = [
       ['sorted', 'SELECT id FROM (SELECT number AS id, number % 2 AS settings FROM numbers(5)) ORDER BY settings DESC, id = 1', [0, 1, 2, 3, 4]],
       ['widened', 'SELECT toUInt8(1) AS id SETTINGS max_threads = 1 UNION ALL SELECT toUInt16(2) AS id', [1, 2]],
@@ -167,10 +163,6 @@ test('initial SELECT keeps set branches and partition limits', withSelect(
       const name = `expr_keys_${key}`
       await waitForTable(executor, database, name)
       expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.${name}`)).toEqual([{ n: 128 }])
-    }
-    for (const [name, , expected] of expressions) {
-      await waitForTable(executor, database, `expr_${name}`)
-      expect(await ids(`${database}.expr_${name}`), name).toEqual(expected.map((value) => ({ value })))
     }
   }
 ), 180_000)

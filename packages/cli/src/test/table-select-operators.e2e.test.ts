@@ -3,7 +3,7 @@ import { waitForTable } from './e2e-testkit.js'
 import { withSelect } from './table-select-fixture.js'
 
 test('initial SELECT distinguishes operators and identifiers from clauses', withSelect(
-  async ({ loadExpressions, executor, database, ids }) => {
+  async ({ loadExpressions, executor, database }) => {
     const expressions = [
       ['membership', 'WITH (1,2) AS settings SELECT 2 GLOBAL IN settings id', [1]],
       ['pattern', "WITH 'abc' AS settings SELECT 'abc' LIKE settings id", [1]],
@@ -25,10 +25,6 @@ test('initial SELECT distinguishes operators and identifiers from clauses', with
       const name = `expr_keys_${key}`
       await waitForTable(executor, database, name)
       expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.${name}`)).toEqual([{ n: 128 }])
-    }
-    for (const [name, , expected] of expressions) {
-      await waitForTable(executor, database, `expr_${name}`)
-      expect(await ids(`${database}.expr_${name}`), name).toEqual(expected.map((value) => ({ value })))
     }
   }
 ), 180_000)

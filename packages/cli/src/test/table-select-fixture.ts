@@ -1,7 +1,8 @@
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { expect } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createJournalTableName, createLiveExecutor, createPrefix, dropDatabase, getLiveEnv, quoteIdent } from './e2e-testkit.js'
+import { createJournalTableName, createLiveExecutor, createPrefix, dropDatabase, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
 import { core, nodeCli, root } from './node-cli-fixture.js'
 
 async function selectFixture() {
@@ -24,11 +25,12 @@ async function selectFixture() {
     }
   `)
   const header = `
-    import { table, sql } from '${core}'
+    import { database, table, sql } from '${core}'
     const fields = { database: '${database}', engine: 'MergeTree', orderBy: ['id'] }
     const columns = [{ name: 'id', type: 'UInt64' }]
   `
-  const write = (infer: boolean, query: string, name = 'a_copy', renamedFrom?: string) => writeFile(schema, `${header}
+  const declared = `${header}export const db = database({ name: fields.database })\n`
+  const writer = (prefix: string) => (infer: boolean, query: string, name = 'a_copy', renamedFrom?: string) => writeFile(schema, `${prefix}
     export const source = table({ ...fields, name: 'z_source', columns, as: sql\`SELECT number AS id FROM numbers(3)\` })
     export const copy = table({ ...fields, name: '${name}', renamedFrom: ${renamedFrom ? JSON.stringify({ name: renamedFrom }) : 'undefined'}, columns: ${infer ? "'infer'" : 'columns'}, as: ${JSON.stringify(query)} })
   `)
@@ -39,20 +41,21 @@ async function selectFixture() {
     partitioned: Record<string, string> = {},
   ) => {
     await configure(true)
-    await writeFile(schema, header)
-    for (const [name, query] of expressions) {
-      await appendFile(schema, `
-        export const expr_${name} = table({ ...fields, name: 'expr_${name}', columns: 'infer', as: ${JSON.stringify(query)} })
-      `)
-    }
-    for (const [name, query] of Object.entries(partitioned)) {
-      await appendFile(schema, `
-        export const keys_${name} = table({ ...fields, name: 'expr_keys_${name}', columns: 'infer', partitionBy: 'id',
-          as: '${query} SETTINGS max_partitions_per_insert_block=188' })
-      `)
-    }
+    const tables = [
+      ...expressions.map(([name, as]) => ({ name: `expr_${name}`, as })),
+      ...Object.entries(partitioned).map(([name, query]) => ({
+        name: `expr_keys_${name}`, partitionBy: 'id', as: `${query} SETTINGS max_partitions_per_insert_block=188`,
+      })),
+    ]
+    await writeFile(schema, `${header}
+      export const examples = ${JSON.stringify(tables)}.map(def => table({ ...fields, columns: 'infer', ...def }))
+    `)
     ok('generate', '--table', 'expr_*')
     ok('migrate', '--apply')
+    for (const [name, , expected] of expressions) {
+      await waitForTable(executor, database, `expr_${name}`)
+      expect(await ids(`${database}.expr_${name}`), name).toEqual(expected.map((value) => ({ value })))
+    }
   }
   const original = `SELECT id FROM ${database}.z_source WHERE id < 2`
   const edited = `SELECT id FROM ${database}.z_source WHERE id > 0`
@@ -64,7 +67,11 @@ async function selectFixture() {
     await executor.close()
     await rm(cwd, { recursive: true, force: true })
   }
-  return { connection, cwd, config, schema, database, executor, journal, loadExpressions, configure, write, header, run, ok, rows, original, edited, ids, close }
+  return {
+    connection, cwd, config, schema, database, executor, journal, configure, run, ok, close,
+    header: declared, write: writer(header), writeWithDatabase: writer(declared),
+    loadExpressions, rows, original, edited, ids,
+  }
 }
 
 export function withSelect(body: (fixture: Awaited<ReturnType<typeof selectFixture>>) => Promise<void>) {

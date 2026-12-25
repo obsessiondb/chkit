@@ -76,18 +76,13 @@ test('scoped inference follows both sides of a rename before pinning a query', w
 }), 120_000)
 
 test('a regenerated load must find an absent destination even under a new filename', withSelect(
-  async ({ database, executor, connection, config, schema, run, ok }) => {
-    const initial = `
-      import { database, table } from '${core}'
-      export const db = database({ name: '${database}' })
-      const fields = { database: '${database}', engine: 'MergeTree', orderBy: ['id'] }
-      const columns = [{ name: 'id', type: 'UInt64' }]
+  async ({ database, executor, connection, config, schema, header, run, ok, ids }) => {
+    const initial = `${header}
       const daily = table({ ...fields, name: 'daily', columns: 'infer', as: 'SELECT number AS id FROM numbers(3)' })
       export const inferred = table({ ...daily, name: 'inferred' })
       export const explicit = table({ ...daily, name: 'explicit', columns })
     `
     const target = `${database}.copy`
-    const ids = (name: string) => executor.query(`SELECT toUInt32(id) AS value FROM ${database}.${name} ORDER BY id`)
     const rows = [{ value: 0 }, { value: 1 }, { value: 2 }]
     await writeFile(config, `export default { schema: './schema.ts', clickhouse: ${JSON.stringify(connection)} }`)
     await writeFile(schema, initial)
@@ -98,8 +93,8 @@ test('a regenerated load must find an absent destination even under a new filena
     const result = run('migrate', '--apply')
     expect(result.exitCode).toBe(1)
     expect(result.stdout + result.stderr).toContain('missing')
-    expect(await ids('explicit')).toEqual(rows)
-    expect(await ids('inferred')).toEqual(rows)
+    expect(await ids(`${database}.explicit`)).toEqual(rows)
+    expect(await ids(`${database}.inferred`)).toEqual(rows)
     await executor.command(`CREATE TABLE IF NOT EXISTS ${target} (id UInt64) ENGINE = MergeTree ORDER BY id`)
     await waitForTable(executor, database, 'copy')
     await executor.command(`INSERT INTO ${target} VALUES (99)`)
@@ -112,12 +107,12 @@ test('a regenerated load must find an absent destination even under a new filena
     const blocked = run('migrate', '--apply')
     expect(blocked.exitCode).toBe(1)
     expect(blocked.stdout + blocked.stderr).toContain('preserve the table')
-    expect(await ids('copy')).toEqual([{ value: 99 }])
+    expect(await ids(target)).toEqual([{ value: 99 }])
     await executor.command(`RENAME TABLE ${target} TO ${database}.preserved`)
     await waitForTable(executor, database, 'preserved')
     ok('migrate', '--apply')
     ok('migrate', '--apply')
-    expect(await ids('copy')).toEqual(rows)
-    expect(await ids('preserved')).toEqual([{ value: 99 }])
+    expect(await ids(target)).toEqual(rows)
+    expect(await ids(`${database}.preserved`)).toEqual([{ value: 99 }])
   }
 ), 120_000)

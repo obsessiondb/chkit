@@ -6,7 +6,7 @@ import { core } from './node-cli-fixture.js'
 import { withSelect } from './table-select-fixture.js'
 
 test('inferred loads track view order, drift and changed result types', withSelect(
-  async ({ configure, write, schema, database, executor, ok, run }) => {
+  async ({ configure, writeWithDatabase: write, schema, database, executor, ok, run }) => {
     await configure(true)
     const orders = async (projection: string) => {
       await write(true, 'SELECT number AS id FROM numbers(2)')
@@ -52,7 +52,7 @@ test('inferred loads track view order, drift and changed result types', withSele
 ), 180_000)
 
 test('scoped loads preserve existing rows through explicit retry', withSelect(
-  async ({ cwd, schema, database, executor, configure, write, original, rows, ids, ok, run }) => {
+  async ({ cwd, schema, database, executor, configure, writeWithDatabase: write, original, rows, ids, ok, run }) => {
     await configure(true)
     await write(false, original)
     ok('generate')
@@ -101,7 +101,7 @@ test('scoped loads preserve existing rows through explicit retry', withSelect(
 ), 180_000)
 
 test('scoped generation preserves raw inferred definitions across hooks', withSelect(
-  async ({ cwd, config, schema, database, executor, configure, write, edited, ok }) => {
+  async ({ cwd, config, schema, database, executor, configure, writeWithDatabase: write, edited, ok }) => {
     await configure(true)
     await write(false, edited)
     ok('generate', '--table', 'z_source')
