@@ -49,11 +49,11 @@ Groups definitions into a single array for export.
 
 In TypeScript, set `createMode` on each `table()`, `view()`, `materializedView()` or `dictionary()`. The default, `'ifNotExists'`, adds `IF NOT EXISTS`. Use `'strict'` to let ClickHouse reject an existing name. Changing the mode alone generates no SQL. Dictionary updates keep their existing replacement behavior.
 
-A plain create in the default mode skips an existing object. For a generated [initial load](#initial-load-from-a-select), the CLI and generated runner check that the destination is absent immediately before executing the statement, even on the first attempt with `'ifNotExists'`. An existing table could contain a partial load.
+For a generated [initial load](#initial-load-from-a-select), the destination must be absent even with `'ifNotExists'`.
 
 A strict create fails when replayed against an object it already created. The generated TypeScript [`runMigrations`](/plugins/codegen/#runtime-migration-module) restarts a failed file at its first statement. Inspect existing objects and preserve their data before retrying.
 
-Only ordinary views accept `'orReplace'`. On first definition and on a query or security change, chkit generates one `CREATE OR REPLACE VIEW` without a separate drop. Changes to source rows need no migration.
+Only ordinary views accept `'orReplace'`. Initial creation and changes to the query or security policy use `CREATE OR REPLACE VIEW`.
 
 ```ts
 import { view } from '@chkit/core'
@@ -72,7 +72,7 @@ Even the first migration overwrites an existing ordinary view, including one out
 
 ## Databases
 
-In TypeScript, export a `database()` definition to create a database even when it has no tables. Include it in `schema()` or export it directly. Projects sharing a snapshot with chkit-py must keep using string names without declarations because chkit-py cannot read database definitions.
+In TypeScript, export `database()` directly or include it in `schema()` to create a database even when it has no tables. For [shared Python snapshots](/python/overview/#interoperability-with-typescript-chkit), use string names only.
 
 ```ts
 import { database, schema, view } from '@chkit/core'
@@ -88,7 +88,7 @@ Omit `engine` to use the target's default. An explicit engine accepts a name or 
 
 `generate` warns about inline credentials in MySQL, PostgreSQL, `Remote`, `RemoteSecure` and S3, including S3 destinations inside `Backup`. Passwords and secret access keys appear in plain text in the snapshot and generated SQL. Use a named collection such as `PostgreSQL(my_collection)` where supported.
 
-On ClickHouse versions that support [Overlay](https://clickhouse.com/docs/reference/engines/database-engines/overlay), chkit creates overlay databases after the other databases in the migration, including those created implicitly for tables. When a load reads through an Overlay, chkit follows the first matching object in the declared source order. Archive data in a separate migration before dropping that source.
+With [Overlay](https://clickhouse.com/docs/reference/engines/database-engines/overlay), loads read the first matching object in declared source order. Archive data in a separate migration before dropping that source.
 
 Omit `clickhouse.cluster` when declaring a `Replicated` database. ClickHouse rejects `ON CLUSTER` for objects inside it, so `generate` rejects this combination before writing a migration. chkit creates the database only on the connected server. Create it on each remaining replica with the same Keeper path and a distinct replica identity.
 
@@ -98,7 +98,7 @@ Without `clickhouse.cluster`, migration journal rows stay local to the connected
 
 On ClickHouse 26.3, a table declared with bare `ReplicatedMergeTree` can report `engine_mismatch` immediately after migration and fail `chkit check`. ClickHouse fills in the default Keeper path and replica name, and drift compares those arguments with the bare declaration. This also affects tables in `Atomic` databases.
 
-Every schema `database` field accepts a name or a definition, including `renamedFrom.database`, `to.database` and `refresh.dependsOn[].database`. A reference supplies only the name. Switching between `app` and `'app'` above leaves the snapshot and migration plan unchanged. Export the definition to apply its engine on creation.
+Every `database` field accepts a name or definition, including `renamedFrom.database`, `to.database` and `refresh.dependsOn[].database`. References supply only the name. Export the definition to apply its engine on creation.
 
 ## `table()`
 
@@ -164,7 +164,7 @@ Creates a table definition.
         { name: 'status', type: 'String', default: 'pending', comment: 'Event processing status' },
       ],
       engine: 'MergeTree',
-      primaryKey: ['id'],
+      primaryKey: ['org_id', 'received_at'],
       orderBy: ['org_id', 'received_at', 'id'],
       partitionBy: 'toYYYYMM(received_at)',
       ttl: 'received_at + INTERVAL 90 DAY',
@@ -173,7 +173,7 @@ Creates a table definition.
         { name: 'idx_source', expression: 'source', type: 'set', maxRows: 0, granularity: 1 },
       ],
       projections: [
-        { name: 'p_recent', query: 'SELECT id ORDER BY received_at DESC LIMIT 10' },
+        { name: 'p_recent', query: 'SELECT id, received_at ORDER BY received_at' },
       ],
       comment: 'Raw ingested events',
     })
@@ -193,7 +193,7 @@ Creates a table definition.
             {"name": "status", "type": "String", "default": "pending", "comment": "Event processing status"},
         ],
         engine="MergeTree",
-        primary_key=["id"],
+        primary_key=["org_id", "received_at"],
         order_by=["org_id", "received_at", "id"],
         partition_by="toYYYYMM(received_at)",
         ttl="received_at + INTERVAL 90 DAY",
@@ -202,7 +202,7 @@ Creates a table definition.
             {"name": "idx_source", "expression": "source", "type": "set", "maxRows": 0, "granularity": 1},
         ],
         projections=[
-            {"name": "p_recent", "query": "SELECT id ORDER BY received_at DESC LIMIT 10"},
+            {"name": "p_recent", "query": "SELECT id, received_at ORDER BY received_at"},
         ],
         comment="Raw ingested events",
     )
@@ -226,9 +226,7 @@ defaults to `orderBy`, as in ClickHouse MergeTree. Omit both for
 
 ### Optional fields
 
-For [Kafka tables](/schema/kafka/), omit `primaryKey` and `orderBy`. Kafka also
-rejects storage clauses (`partitionBy`, `uniqueKey`, `ttl`, indexes, projections, constraints)
-and column defaults. Its setting strings are escaped SQL literals.
+See [Kafka tables](/schema/kafka/) for queue settings and restrictions.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -248,32 +246,22 @@ and column defaults. Its setting strings are escaped SQL literals.
 | `plugins` | `TablePlugins` | Per-table plugin configuration (see [Plugin configuration](#plugin-configuration)) |
 
 :::note
-The `engine` field accepts any string. Common engines include `MergeTree`, `ReplacingMergeTree`, `SummingMergeTree`, `AggregatingMergeTree`, and `CollapsingMergeTree(sign)`. Empty parentheses are optional for parameterless engines (`'MergeTree'` and `'MergeTree()'` are equivalent), and chkit normalizes them when comparing schemas.
+The `engine` field accepts any ClickHouse engine string. Empty parentheses are optional for parameterless engines.
 :::
 
 :::note
-Key clause arrays support comma-separated strings: `['id, org_id']` is normalized to `['id', 'org_id']`. Prefer one column per array element for clarity.
-:::
+Use one column or expression per `primaryKey` or `orderBy` entry. Comma-separated strings are also accepted. chkit validates bare column names against `columns`. ClickHouse validates expressions.
 
-:::caution
-`primaryKey`/`orderBy` entries may be **function expressions**, not just column names — e.g. `['toStartOfHour(session_end)', 'id']`. Bare column names are validated against `columns` and quoted; expressions are passed through to ClickHouse unchanged, and spacing differences are ignored when detecting drift.
-
-Write expressions in ClickHouse's **canonical form**, because ClickHouse rewrites some syntax when it stores the key, and chkit compares against that stored form. A mismatch makes `drift`/`check` report perpetual drift and `migrate` recreate the table on every run. Known rewrites to avoid in keys:
-
-- `INTERVAL 1 HOUR` → write `toIntervalHour(1)` (e.g. `toStartOfInterval(ts, toIntervalHour(1))`)
-- `x::Date` or `CAST(x AS Date)` → write `CAST(x, 'Date')`
-- Do not use `ASC`/`DESC` in a key — ClickHouse drops it and the key no longer matches.
-
-Plain function chains like `toStartOfHour(ts)`, `toDate(ts)`, and arithmetic (`a + 1`, `h % 8`) round-trip unchanged.
+For new keys, use stored SQL forms such as `toIntervalHour(1)` or `CAST(x, 'Date')` and omit `ASC` and `DESC`. Before changing an existing expression, review `chkit generate --dryrun` for a [table rebuild](#structural-vs-alterable-properties).
 :::
 
 ### Sampling in TypeScript
 
-Projects sharing snapshots with chkit-py must omit `sampleBy`. The Python CLI rejects snapshots containing this TypeScript-only field, including snapshots generated after a pull.
+Omit `sampleBy` when [sharing snapshots with Python](/python/overview/#interoperability-with-typescript-chkit), including after a pull.
 
 Set `sampleBy` to one unsigned integer expression in the primary key. If the table omits `primaryKey`, the expression must appear in `orderBy`. chkit checks membership and direct column types (UInt8 through UInt64). ClickHouse checks the result type of SQL expressions.
 
-For existing tables, chkit respects `compatibility_allow_sampling_expression_not_in_primary_key = 1` for membership and `check_sample_column_is_correct = 0` for type checks. Use the same expression spelling in both keys when possible. Offline validation compares SQL tokens and recognizes simple arithmetic such as `id % 8` and `modulo(id, 8)` but cannot prove arbitrary expressions equivalent.
+Use the same expression spelling in both keys. For existing tables, `compatibility_allow_sampling_expression_not_in_primary_key = 1` relaxes membership and `check_sample_column_is_correct = 0` relaxes type checks.
 
 ```ts
 import { sql, table } from '@chkit/core'
@@ -296,7 +284,7 @@ Adding or changing `sampleBy` generates `MODIFY SAMPLE BY`. Removing a tracked k
 ### Initial load from a SELECT
 
 In TypeScript, set `as` to a SQL string or an `sql` fragment to load rows when the migration creates the table.
-chkit-py cannot read snapshots containing a table with `as`. Omit it when sharing snapshots with Python.
+Omit table `as` when [sharing snapshots with Python](/python/overview/#interoperability-with-typescript-chkit).
 With explicit columns, `chkit generate` runs offline even if the source table is new in the same migration.
 List the columns in SELECT order and qualify source tables with their database.
 
@@ -317,56 +305,29 @@ export const daily = table({
 ```
 
 To infer columns, replace the array with `columns: 'infer'`. For new or edited queries, `generate`
-(including `--dryrun`) runs `DESCRIBE SELECT` against the configured ClickHouse connection.
+(including `--dryrun`) runs `DESCRIBE (SELECT …)` against the configured ClickHouse connection.
 The source must already exist. Generation records concrete names and types in the snapshot and CREATE statement.
-Inferred loads select those names in order so a pending view reorder cannot swap values.
-If a selected type has changed, the load fails before ClickHouse can silently convert values.
+Inferred loads bind by name and fail if a selected type changes.
 ClickHouse versions can report different types for the same query, including `Nullable(String)` and
-`LowCardinality(Nullable(String))`. On the replay host, compare `DESCRIBE SELECT` for the inner query
+`LowCardinality(Nullable(String))`. On the replay host, compare `DESCRIBE (SELECT …)` for the inner query
 with the names and types in the migration. Restore the expected source types or use a compatible
 ClickHouse version, then follow the retry steps below. For an intentional conversion, declare explicit
 columns before generating the original migration. Explicit loads bind by position and allow conversions.
 Apply changes to source views and source columns before generating an inferred load against the new shape.
-Later runs reuse those columns offline across renames, formatting changes and SQL comments.
-`snapshot rebuild` uses the same pinned columns. It describes the query only if it cannot reuse a pin.
-Review the initial load with `chkit generate --dryrun --json`.
+Subsequent runs reuse inferred columns from the snapshot while the query is unchanged. Review `chkit generate --dryrun --json`.
 
-Generate the load before dropping or replacing its source, changing its TTL or dropping or modifying source columns.
-A TTL change can delete expired rows before the load reads them.
-chkit rejects these changes in the same plan. Use `generate --table app.daily` to generate the load separately.
-The check includes tables used as sets in `IN` predicates. It follows declared sources through views, dictionaries, `Distributed`, `Buffer`, `Merge`,
-`merge()`, `cluster()`, `clusterAllReplicas()`, `remote()` and `remoteSecure()`.
-Unqualified names in an initial SELECT or view bind to the connection database at creation, which can differ from the destination.
-Offline planning considers matching names in every database. Qualify source names to narrow the check.
-The planner compares remote names with local definitions and uses required literal text in Merge patterns
-to narrow the candidates. Dynamic names or complex patterns can also block unrelated changes.
-The planner creates possible sources first unless they depend on the load. When the order remains
-ambiguous, generate and apply the source and load separately.
-The planner cannot inspect external schemas or resolve arbitrary SQL such as `loop()` and `mergeTreeIndex()` reads. For those sources, apply and verify
-the archive before generating any source changes.
+Generate and apply the load before replacing or dropping its source, changing its TTL or modifying or dropping source columns. A TTL change can expire rows before the copy. Use `chkit generate --table app.daily` to isolate the load.
+
+Source checks include indirect reads and `IN` sets. Qualify names because the connection database can differ from the destination. Dynamic names, remote sources and complex patterns can block unrelated changes or leave dependencies undetected. For ambiguous or external sources, apply and verify each step separately.
 
 With `clickhouse.cluster` set, chkit rejects initial loads because every replica would run the SELECT.
 Create the table first and load it separately.
 
-A later query edit warns once when generated and updates the snapshot. A dry run leaves that warning pending.
-Column changes still go through normal migration planning. Replaying migrations on a fresh database
-runs the original query against the data available at that point. Use a separate backfill to change existing rows.
+A later query edit warns on generation and updates the snapshot. Fresh installations still run the original migration. Use a separate backfill to change existing rows.
 
-Before each pending generated load, including the first attempt, `migrate --apply` runs
-`EXISTS TABLE` on the migration connection. It stops unless the destination is confirmed absent.
-The default SQL still contains `IF NOT EXISTS`. This check prevents an existing destination
-from silently skipping the copy. Ordinary creates and manual SQL keep their existing behavior.
+Before every pending generated load, including async loads and edits to `CREATE OR REPLACE TABLE`, the CLI requires an absent destination. [Retry cleanup](/cli/migrate/#destructive-operation-safety) runs before that check. Use `RENAME TABLE IF EXISTS` to preserve partial data. Use `DROP TABLE IF EXISTS` only with approval to discard it. `TRUNCATE TABLE` deletes rows but leaves the table in place and blocks the retry.
 
-The check also covers generated loads edited to use `mode=async` or `CREATE OR REPLACE TABLE`.
-On a retry, any [before-retry SQL](/cli/migrate/#abandoning-a-failed-migration) runs before this check.
-Destructive cleanup such as `DROP TABLE` on a load requires destructive migration approval.
-Retry cleanup must leave the destination absent. Use `RENAME TABLE IF EXISTS` to preserve its rows,
-or `DROP TABLE IF EXISTS` only if you intend to discard them. `TRUNCATE TABLE` deletes the rows
-but leaves the table in place, so the retry still stops.
-A blocked first attempt records no submission, so retry cleanup cannot run on its account.
-
-A failed or interrupted load can leave missing or partial data. Inspect any existing destination
-and preserve it under a different name with `RENAME TABLE`. chkit never removes or reloads it automatically.
+Inspect the destination before retrying a failed or interrupted load. For generated TypeScript runners, follow [initial loads and restarts](/plugins/codegen/#initial-loads-and-restarts).
 
 - To resume the original migration, fix the source and run `migrate --apply` or
   `migrate --apply --retry <migration>`. Completed statements stay completed.
@@ -440,8 +401,8 @@ separate tables in the schema:
 Set [`clickhouse.cluster`](/configuration/overview/#cluster-mode-on-cluster) so every statement runs `ON CLUSTER`.
 
 - **No keys.** ClickHouse rejects `PARTITION BY`, `PRIMARY KEY`, and `ORDER BY` on a Distributed table, so chkit renders none, and validation fails with `engine_unsupported_clause` when one is set. Put the keys on the local table. The same applies to `Memory`, `Null`, `Log`, `Buffer`, `Merge`, and other engines without sort order.
-- **Two tables, two ALTERs.** chkit does not link the Distributed table to its local table. To add a column, add it to both definitions; `chkit generate` plans one `ALTER TABLE ... ADD COLUMN` per table, and both run in the same migration.
-- **Engine arguments.** ClickHouse stores the cluster, database, and table arguments as string literals, so `Distributed(my_cluster, analytics, events_local)` and `Distributed('my_cluster', 'analytics', 'events_local')` are the same engine to `drift` and `generate`. Write the database name literally: an expression such as `currentDatabase()` reads back as its value and shows as drift.
+- **Two tables, two ALTERs.** Update both definitions when adding a column. Review both `ALTER TABLE` statements.
+- **Engine arguments.** Write the database name literally. Expressions such as `currentDatabase()` can report drift when ClickHouse stores the evaluated name.
 - **Recreate risk.** Changing the engine arguments (cluster, local table, sharding key) recreates the Distributed table. The drop is `risk=caution`, not `danger`: the table holds no rows, and `DROP` sends inserts still queued for the shards first (`flush_on_detach`, on by default). With `settings: { flush_on_detach: 0 }` queued inserts are lost, so the drop stays `risk=danger`.
 - **ObsessionDB.** ObsessionDB has no shards. The [ObsessionDB plugin](/obsessiondb/engine-rewriting/#distributed-tables) rejects Distributed tables when targeting it; use the local table directly.
 
@@ -451,7 +412,7 @@ Each entry in the `columns` array is a `ColumnDefinition`.
 
 ### `name` (string, required)
 
-Column name.
+Avoid SQL constants such as `true` or `nan` as key column names. Older ClickHouse versions can fail to load the table after a restart.
 
 ### `type` (string, required)
 
@@ -463,7 +424,7 @@ Primitive types recognized by the DSL type system: `String`, `UInt8`, `UInt16`, 
 
 #### SQL-standard aliases
 
-chkit passes the `type` string through to ClickHouse verbatim — it does not rewrite it. ClickHouse itself accepts standard SQL type aliases and stores them as its native types, so a table declared with aliases like `BIGINT` or `TEXT` is created successfully:
+ClickHouse stores SQL aliases as native types.
 
 | SQL alias | ClickHouse native type |
 |-----------|------------------------|
@@ -479,7 +440,7 @@ chkit passes the `type` string through to ClickHouse verbatim — it does not re
 See the ClickHouse [data types reference](https://clickhouse.com/docs/sql-reference/data-types) for the complete alias list.
 
 :::caution
-**Prefer the native type.** The TypeScript CLI [resolves aliases during live drift checks](/cli/drift/#column-type-aliases), so `BIGINT` matches `Int64`. The Python CLI still reports `changed_column` for this pair and fails `chkit check --strict`.
+**Prefer native types.** TypeScript [resolves aliases during live drift checks](/cli/drift/#column-type-aliases). In Python, `BIGINT` against `Int64` can report `changed_column` and fail `chkit check --strict`.
 
 The [codegen plugin](/plugins/codegen/) expects [native type names](#type-system-reference). An unsupported alias raises `codegen_unsupported_type` or emits `unknown` when `failOnUnsupportedType` is `false`.
 :::
@@ -488,7 +449,7 @@ The [codegen plugin](/plugins/codegen/) expects [native type names](#type-system
 
 When `true`, the column type is wrapped in `Nullable(...)` in the generated SQL. A `LowCardinality(T)` type becomes `LowCardinality(Nullable(T))`, because ClickHouse rejects `Nullable(LowCardinality(T))`.
 
-An inline nullable type (`type: 'Nullable(String)'`) and `type: 'String', nullable: true` are equivalent in migration generation and drift checks. Use either form; setting `nullable: true` on an already nullable type adds another wrapper.
+Use either `type: 'Nullable(String)'` or `type: 'String', nullable: true`. Combining them adds another wrapper.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -517,7 +478,7 @@ The value of the column's `DEFAULT` clause, or of the clause that [`defaultKind`
 
 Use `{ expression }` for anything ClickHouse evaluates: function calls, arithmetic, casts, and references to other columns.
 
-A string is the value itself, so do not quote it as SQL: `default: "'standard'"` renders `DEFAULT '''standard'''` and stores the quotes as part of the value. `chkit generate` and `chkit check` warn, without failing, when a plain string default is one quoted SQL string literal, and name both fixes: `default: 'standard'` for the value, or `default: { expression: "'standard'" }` for SQL. The same applies to [dictionary attribute](#dictionary-attributes) defaults, which accept only literals.
+Do not SQL-quote plain strings. `default: "'standard'"` stores the quote characters and triggers a [warning](/cli/generate/#quoted-string-defaults).
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -543,26 +504,18 @@ A string is the value itself, so do not quote it as SQL: `default: "'standard'"`
   </TabItem>
 </Tabs>
 
-An expression may span lines and contain SQL comments. chkit removes the comments when it writes the clause, so a `--` comment cannot hide the rest of the column definition, and keeps the rest of the text as written. An unterminated string, quoted identifier, or block comment would swallow the rest of the migration, so `chkit generate` rejects it with `column_default_invalid`, as it does a `#` that is not followed by a space or `!`, which ClickHouse cannot parse. `chkit/meta/snapshot.json` stores the expression with its comments, so editing only a comment plans a `MODIFY COLUMN` that sets the same default.
+Expressions can span lines and include SQL comments. Comments stay in the snapshot but are omitted from SQL, so editing only a comment can plan `MODIFY COLUMN`. For differences after a server rewrite, see [expression defaults](/cli/drift/#expression-defaults).
 
-[`chkit drift`](/cli/drift/#expression-defaults) and [`chkit check`](/cli/check/) compare defaults with the live `default_expression` token by token, ignoring whitespace, comments, outer parentheses, and quotes around plain identifiers. A string stays a literal, so `default: 'now()'` drifts against a live `DEFAULT now()`.
-
-:::caution
-ClickHouse stores some expressions in a canonical form, such as `now()` for `NOW()`, `CAST(ts, 'String')` for `cast(ts as String)` or `ts::String`, and `now() + toIntervalDay(1)` for `now() + INTERVAL 1 DAY`. `drift` passes expression defaults through ClickHouse's formatter and resolves function names through `system.functions`, so these rewrites (`CAST`, `toIntervalDay`, operator spacing and parentheses, `now` for `NOW`) do not drift; a rewrite neither step makes does. Write the stored form in `{ expression }` to avoid permanent drift; `chkit pull` and `system.columns` show it.
-:::
-
-**The `fn:` prefix.** A string that starts with `fn:` is the original spelling of an expression default and keeps working: `default: 'fn:now64(3)'` is equivalent to `default: { expression: 'now64(3)' }`. `chkit/meta/snapshot.json` stores both as `"fn:now64(3)"`, so switching between them generates no migration. Because of the prefix, a string literal cannot start with `fn:`; to store such a value, write the quoted literal as an expression: `default: { expression: "'fn:abc'" }`.
+**The `fn:` prefix.** `default: 'fn:now64(3)'` specifies an expression. To store a literal starting with `fn:`, use `default: { expression: "'fn:abc'" }`.
 
 :::note
-`{ expression }` needs chkit newer than 0.2.0-beta.8. Older versions render it as `DEFAULT [object Object]`; use the `fn:` prefix with them.
+Use `fn:` on chkit 0.2.0-beta.8 and earlier. Those versions do not support `{ expression }`.
 :::
 
 :::caution[A function call in a plain string is a literal]
-`default: 'now64(3)'` renders `DEFAULT 'now64(3)'`: the text `now64(3)`, not the current time. ClickHouse rejects that literal for a `DateTime64` column. On a `Nullable` number, date, time, UUID, or IP address column it accepts the literal but stores `NULL`. `chkit generate` therefore fails with `column_default_looks_like_expression` when the plain string default of a `DEFAULT` column starts with a function call and the column type cannot hold a string. An `EPHEMERAL` column gets the same check, because a plain string there renders the same quoted literal, such as `EPHEMERAL 'now64(3)'`. `MATERIALIZED` and `ALIAS` columns reject every plain string with `column_expression_requires_fn` (see [`defaultKind`](#defaultkind-optional)).
+Use `{ expression: 'now64(3)' }` for the current time. A quoted function call can fail or store `NULL` on a nullable non-text column. For `DEFAULT` and `EPHEMERAL` columns that cannot store strings, `generate` reports `column_default_looks_like_expression`. To keep literal text on an unrecognized string type, use `default: { expression: "'now()'" }`.
 
-Columns that store text are exempt, because there the text is a valid value: `String` and its SQL aliases (`TEXT`, `VARCHAR`, ...), `FixedString`, `Enum`, `Enum8`/`Enum16`, `Dynamic`, a `Variant` with a string member, and any of these inside `Nullable(...)`, `LowCardinality(...)`, or `SimpleAggregateFunction(...)`. To keep the quoted text on a column that holds a string chkit does not recognize, write it as an expression: `default: { expression: "'now()'" }`.
-
-If a migration that an older chkit generated already failed this way, see [Troubleshooting](/guides/troubleshooting/#default-expression-and-column-type-are-incompatible).
+For an existing failed migration, see [Troubleshooting](/guides/troubleshooting/#default-expression-and-column-type-are-incompatible).
 :::
 
 ### `defaultKind` (optional)
@@ -604,13 +557,7 @@ field holds the value or expression for every kind: strings remain SQL literals,
   </TabItem>
 </Tabs>
 
-`MATERIALIZED` and `ALIAS` compute their value, so they require a `default`, and a
-plain string fails with `column_expression_requires_fn`: `default: 'toDate(ts)'` would
-render the quoted literal `MATERIALIZED 'toDate(ts)'` instead of SQL. Write
-`{ expression: 'toDate(ts)' }`, or `{ expression: "'text'" }` for a constant string
-(`fn:toDate(ts)` and `fn:'text'` in the legacy spelling). Numbers
-and booleans render as written. `EPHEMERAL` may omit `default` and keeps a plain string
-as a literal.
+`MATERIALIZED` and `ALIAS` require a `default`. Use `{ expression: 'toDate(ts)' }` for SQL or `{ expression: "'text'" }` for a constant string. Numbers and booleans are accepted directly. `EPHEMERAL` allows plain strings or no default.
 ClickHouse normally excludes all three from `SELECT *` and accepts `EPHEMERAL` values
 only through an explicit insert column list. Keep the base type in `type`; do not
 embed `MATERIALIZED ...` in the type string.
@@ -637,7 +584,7 @@ ClickHouse to report at migrate time.
 Codegen emits separate read and insert types for these tables (see
 [Tables with generated columns](/plugins/codegen/#tables-with-generated-columns)),
 and the backfill plugin checks the target's column kinds before an automatic
-backfill (see [Target safety checks](/plugins/backfill/#target-safety-checks)).
+backfill (see [Target safety and CI](/plugins/backfill/#target-safety-and-ci)).
 
 ### `comment` (string, optional)
 
@@ -679,7 +626,7 @@ Sets the column compression codec, rendered as a `CODEC(...)` clause. A codec is
 | `kind` | Args | Renders | ClickHouse stores |
 |--------|------|---------|-------------------|
 | `LZ4` | — | `CODEC(LZ4)` | `LZ4` |
-| `LZ4HC` | `level?: number` (any integer, default 9; ClickHouse keeps its low 32 bits, and chkit compares those) | `CODEC(LZ4HC(9))` | as written; a bare `LZ4HC` as `LZ4HC(0)`, the default |
+| `LZ4HC` | `level?: number` (integer, default 9, low 32 bits used) | `CODEC(LZ4HC(9))` | A bare `LZ4HC` is stored as `LZ4HC(0)` |
 | `ZSTD` | `level?: number` (its signed low 32 bits must be at most 22, default 1; negative levels are faster), `windowLog?: number` (0 or 10–31) | `CODEC(ZSTD(3))`, `CODEC(ZSTD(3, 24))` | as written; a bare `ZSTD` as `ZSTD(1)` |
 | `Default` | — | `CODEC(Default)` | `Default`, the server's default compression |
 | `NONE` | — | `CODEC(NONE)` | `NONE`. It stores data uncompressed and must be the only codec of its column |
@@ -696,17 +643,11 @@ Sets the column compression codec, rendered as a `CODEC(...)` clause. A codec is
 | `FPC` | `level?: number` (1–28, default 12), `floatSize?: 4 \| 8` | `Float32`, `Float64` | `FPC(level)`; ClickHouse drops the float size except in the mixed-width chains described below |
 | `ALP` | — | `Float32`, `Float64` | `ALP`. Experimental: see below |
 
-Per-leaf type checks and value widths apply inside `Nullable`, `Array`, `LowCardinality` and `SimpleAggregateFunction(f, T)`, and to each element of a `Tuple` or `Map`. `LowCardinality(Nullable(T))` is one leaf with no fixed width or numeric family. `T64`, `FPC`, `ALP`, `GCD` and `DoubleDelta` require each modelled leaf to qualify. A bare `Delta` or `Gorilla` requires leaf widths of 1, 2, 4 or 8 bytes. An explicit size bypasses the per-leaf check, including the fixed-size requirement: `Tuple(String, Float64)` and `Tuple(UUID, Float64)` reject bare `Gorilla` and accept `Gorilla(8)`.
+For composite types, check the element types inside wrappers, tuples and maps. `LowCardinality(Nullable(T))` has no fixed width or numeric family. Explicit `Delta` and `Gorilla` sizes bypass the width check. An unsized `Enum` uses one byte for values in −128–127 and two otherwise.
 
-`Gorilla`, `FPC` and `ALP` also require a float leaf reachable through `Nullable`, `Array` and `Tuple`. `LowCardinality` and `Map` are opaque for this reachability check, so a float inside them does not count. `Tuple(LowCardinality(Float64), Float64)` accepts FPC and ALP because the second leaf is reachable and both leaves satisfy their type rules. `Tuple(LowCardinality(UInt64), Float64)` accepts Gorilla but rejects FPC on the `UInt64` leaf. `Map(Float64, Float64)` and `Tuple(LowCardinality(Float64))` reject all three float-series codecs. An explicit Gorilla size still requires a reachable float. Numeric `LowCardinality` types require the server setting `allow_suspicious_low_cardinality_types = 1`.
+`Gorilla`, `FPC` and `ALP` require a float reachable directly or through `Nullable`, `Array` or `Tuple`. A float inside `Map` or `LowCardinality` alone does not qualify. Numeric `LowCardinality` requires `allow_suspicious_low_cardinality_types = 1`.
 
-An unsized `Enum(...)` has width 1 when its assigned values fit in −128–127, otherwise width 2. Explicit values accept signed decimal, `0x` hex and `0b` binary integer literals, with `_` between digits, like codec arguments. An omitted value is the previous decoded value plus one, starting at 1: `Enum('a', 'b')` uses one byte, while `Enum('a' = 0x7f, 'b')` uses two. Codec comparisons recognize whitespace before type arguments, such as `Tuple (Float32, Float64)`, and quoted Tuple field names, including escaped backticks.
-
-On leaves of different fixed widths, a `Delta`, `Gorilla` or `DoubleDelta` without an explicit size makes ClickHouse store the whole chain as written. `T64`, with or without a mode, also triggers verbatim storage when leaf type IDs differ, even at the same width: `Tuple(UInt32, Int32)` retains `DoubleDelta(4), T64, ZSTD`. For this rule, `Bool` has the same type ID as `UInt8`. On `Tuple(Float32, Float64)`, both `Gorilla, FPC(12, 4)` and `FPC(12, 4), DoubleDelta, ZSTD` keep FPC's float size; changing it to 8 plans a column modification. On `Tuple(Float64, Float64)`, the latter chain stores as `FPC(12), DoubleDelta, ZSTD(1)`. When none of these codecs triggers verbatim storage, ClickHouse drops FPC's float size, even on mixed-width leaves.
-
-chkit preserves and renders an explicit `DoubleDelta` size in both typed and raw codecs. ClickHouse retains that size only in verbatim chains: on `Tuple(UInt32, UInt64)`, `Delta, DoubleDelta(4)` differs from `Delta, DoubleDelta(8)`. Outside those chains, the server drops the size and chkit ignores it during comparison. `JSON` and `Dynamic` contribute a value width of 1; their per-leaf codec validation stays unchecked. The geo types count as what they stand for: `Point` as `Tuple(Float64, Float64)`, `Ring` and `LineString` as `Array(Point)`, `Polygon` and `MultiLineString` as arrays of those, and `MultiPolygon` as `Array(Polygon)`. Types chkit does not model keep their existing comparison behavior.
-
-`ZSTD` keeps an explicit zero window: `ZSTD(3, 0)` and `ZSTD(3)` are different stored forms.
+ClickHouse can keep the chain verbatim on mixed-width values with unsized `Delta`, `Gorilla` or `DoubleDelta` and on mixed types with `T64`. Check `SHOW CREATE TABLE` before changing `DoubleDelta` size or `FPC` float size in these chains.
 
 **Raw escape hatch** — for codecs without a typed form, such as the encryption codecs, pass the inner expression through verbatim:
 
@@ -725,20 +666,16 @@ chkit preserves and renders an explicit `DoubleDelta` size in both typed and raw
   </TabItem>
 </Tabs>
 
-The atoms of a raw codec that name a typed codec are validated and compared like the typed form, so `codec.raw('ZSTD')` equals `{ kind: 'ZSTD' }`. The encryption codecs need `encryption_codecs` keys in the server configuration before an insert succeeds.
+Raw expressions using typed codecs follow the same validation rules. Configure `encryption_codecs` keys on the server before inserting encrypted data.
 
-**Rules.** `generate` rejects a codec ClickHouse would reject at migrate time (see [Validation rules](#validation-rules)):
+**Chain order.** Transforms and compression codecs may repeat before a general codec. A chain of only `Delta` and `GCD` needs compression, even with encryption. `T64`, `DoubleDelta`, `Gorilla`, `FPC` and `ALP` compress on their own.
 
-- `NONE` is the only codec of its column.
-- A chain has at most one general codec, and only encryption codecs follow it. A chain needs no general codec: `T64`, `DoubleDelta`, `Gorilla`, `FPC` and `ALP` compress by themselves, and transforms and compression codecs may repeat in any order before the general codec.
-- A chain of only `Delta` and `GCD` (with or without encryption) compresses nothing.
-- `Gorilla`, `FPC` and `ALP` cannot follow `Delta` or `DoubleDelta`. `ALP` cannot follow `Gorilla`, `FPC` or `ALP`: ClickHouse creates the column, but every insert fails.
-- Each codec accepts only the column types in the table above, and the parameter ranges shown. An explicit `Delta(n)` bypasses the type check; bare `Delta` on `String` is rejected. `ZSTD` windowLog is 0 or an integer from 10 through 31.
+Do not place `Gorilla`, `FPC` or `ALP` after `Delta` or `DoubleDelta`. Placing `ALP` after `Gorilla`, `FPC` or another `ALP` can cause every insert to fail.
 
-**Changing codecs.** `generate` compares codecs in the form ClickHouse stores them, so respelling a codec (`ZSTD` and `ZSTD(1)`, `FPC(12, 8)` and `FPC` outside a mixed-width chain with bare `Delta`/`Gorilla`, `[x]` and `x`) plans nothing. A changed codec is a `MODIFY COLUMN ... CODEC(...)`; a removed one is `MODIFY COLUMN ... REMOVE CODEC`, its own operation before any other change to the column (a `MODIFY COLUMN` without a codec keeps the stored one). A new codec applies to the parts written after it: chkit runs no mutation, and existing parts keep their codec until ClickHouse merges them.
+**Changing codecs.** A change emits `MODIFY COLUMN ... CODEC(...)`. Removal emits `MODIFY COLUMN ... REMOVE CODEC` before other column changes. Existing parts keep their codec until ClickHouse merges them.
 
 :::note
-Earlier versions of chkit and chkit-py rendered a `Delta` or `Gorilla` without `size` as `Delta(1)` / `Gorilla(1)`, which compresses wider columns poorly, and stored `size: 1` in the snapshot. The next `generate` plans one `MODIFY COLUMN ... CODEC(Delta, ...)` for each such column; from then until the migration runs, `drift` reports the column (`Delta(1)` on the server, the value width in the snapshot). A column whose schema sets `size: 1` is unchanged.
+If a snapshot specifies `size: 1` for `Delta` or `Gorilla` but the schema omits `size`, review the next `MODIFY COLUMN` before applying it. Set `size: 1` explicitly to keep one-byte encoding.
 :::
 
 **ALP is experimental.** ClickHouse rejects it unless `allow_experimental_codecs` is 1, and `generate` warns about every operation that sets it. Pass the setting to `migrate`:
@@ -776,9 +713,7 @@ Type-specific fields:
 
 Use `type: 'text'` on ClickHouse 26.2 or newer. `tokenizer` is a required SQL
 expression, such as `splitByNonAlpha`, `ngrams(3)`, or `splitByString(['  ', ';'])`.
-Quoted whitespace, Unicode, and escaped characters retain their meaning through
-generation, pull, and drift checks. Granularity is automatic: ClickHouse indexes
-an entire part and ignores any supplied granularity.
+ClickHouse indexes the entire part and ignores any supplied granularity.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -805,19 +740,9 @@ Python accepts the same dictionary fields, or
 `SkipIndexText(name="idx_body", expression="body", tokenizer="splitByNonAlpha")`.
 Snake-case names such as `posting_list_codec` are also accepted.
 
-Basic text indexes and tuning options are tested against ClickHouse 26.3 and 26.8.
-The newer `postprocessor` and `supportPhraseSearch` options are exercised on 26.8;
-26.2 availability of the index does not imply availability of every later option.
-ClickHouse remains responsible for validating tokenizer/function availability and
-server-specific parameter limits. Pull keeps a text index with parameters it
-does not know as a [raw index](#raw-indexes) instead of silently discarding them.
+Check tokenizer availability and parameter limits on the target server. `postprocessor` and `supportPhraseSearch` are available on ClickHouse 26.8 and may be absent on earlier versions.
 
-Avoid column names that are also SQL literals (`true`, `false`, `inf`, `infinity`,
-or `nan`) in text-index expressions on older servers. ClickHouse 26.3 can remove
-their required identifier quotes from index metadata, preventing a lossless pull.
-chkit treats meaningful quote differences as drift; it does not assume a column
-reference and a literal are equivalent. Ordinary identifier quoting and switching
-between backticks and double quotes do not require an index rebuild.
+After pulling a text index, check the quotes around [column names that resemble SQL constants](#name-string-required). Older servers can omit them from index metadata.
 
 Adding or changing an index does not automatically index historical parts. Run
 `ALTER TABLE database.table MATERIALIZE INDEX idx_body` when historical data must
@@ -937,12 +862,7 @@ verbatim after `TYPE`, and `granularity` is required.
 indexes: [{ name: 'idx_grams', expression: 'body', type: 'raw', rawType: 'sparse_grams(3, 20, 256, 2, 0)', granularity: 1 }]
 ```
 
-`chkit pull` and `chkit drift` read every index type. A type, or an argument
-list, that the structured forms cannot express exactly (for example `set`
-without a row limit, or a text index parameter chkit does not know) comes back
-as a raw index carrying ClickHouse's `type_full`, so pull never rewrites an index
-into a different one. Drift compares the type the way ClickHouse formats it, so a
-structured index and the same type written raw do not drift.
+[Pull](/plugins/pull/#generated-output-format) uses `rawType` for index types or argument lists without a structured equivalent.
 
 ## Constraints
 
@@ -975,19 +895,7 @@ Each entry in the `constraints` array is a `TableConstraintDefinition` with a
   </TabItem>
 </Tabs>
 
-Constraints render inside `CREATE TABLE` after the indexes. A new constraint is
-`ALTER TABLE ... ADD CONSTRAINT`, a removed one `DROP CONSTRAINT`, and a changed
-expression or kind drops and re-adds it. Every constraint operation has
-`risk=caution` and carries a warning: ClickHouse does not validate existing rows
-against a new `CHECK`, but rejects later INSERTs that violate it, and a wrong
-`ASSUME` returns wrong query results. In a migration that also drops a column,
-chkit drops the constraints and skip indexes first, because ClickHouse refuses to
-drop a column they read.
-
-ClickHouse stores the expression in its own formatting
-(`s IN ('a','b') AND (id+1)*2 > 0` is stored as
-`(s IN ('a', 'b')) AND (((id + 1) * 2) > 0)`). `chkit drift` formats both sides
-through ClickHouse, so a different spelling of the same expression is not drift.
+Adding or removing a constraint uses `ADD CONSTRAINT` or `DROP CONSTRAINT`. Changing its kind or expression drops and re-adds it. All have `risk=caution`. Validate existing data yourself. ClickHouse only checks new inserts against `CHECK` and an incorrect `ASSUME` can produce incorrect query results.
 
 ## Projections
 
@@ -1026,8 +934,6 @@ An **index-only projection** stores no SELECT body. It reorders parts by a secon
     ```
   </TabItem>
 </Tabs>
-
-The `index` expression is rendered the way ClickHouse normalizes it: a single expression is emitted bare (`INDEX receiver`), several are emitted as a tuple (`INDEX (receiver, sender)`), redundant parentheses are dropped, and a space follows every argument separator. Writing `'(receiver)'` and `'receiver'` therefore produce the same table, and neither reads as drift.
 
 A projection must be exactly one of the two kinds. Setting both `query` and `index` on the same entry is a `projection_ambiguous_kind` validation error, and an empty `index` is a `projection_empty_index` error.
 
@@ -1070,7 +976,7 @@ Creates a view definition.
   </TabItem>
 </Tabs>
 
-A view can read tables, other views, materialized views, and dictionaries. `chkit generate` creates a view after the objects it reads and drops it before them, whatever their names. Write qualified names (`app.users`) in `as` so every reference is detected. See [Operation order](/cli/generate/#operation-order).
+Qualify names in `as` (for example `app.users`). See [operation order](/cli/generate/#operation-order).
 
 ## `materializedView()`
 
@@ -1150,11 +1056,11 @@ See [Refreshable materialized views](/schema/refreshable-views/) for the full `r
 
 Omitting both fields leaves the security policy to ClickHouse's server settings. Supplying only `definer` implies `DEFINER`. Supplying `DEFINER` without a user binds the account that runs the migration, as does `definer: 'CURRENT_USER'`.
 
-ChKit stores declared security in the snapshot and retains it when a migration recreates the view. Drift checks the stored clause when the snapshot declares one. ClickHouse resolves `CURRENT_USER` to the creating account's name, so drift checks that a definer exists. Set a named definer to check the specific account. Pull leaves the security fields unset for portability across accounts and servers.
+Drift checks declared security clauses. With `CURRENT_USER` it checks only that a definer exists. Set a named definer to check the specific account. Pull leaves the security fields unset.
 
 ## `dictionary()`
 
-Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dictionaries) definition — a key-value lookup structure backed by an external or in-database source, queried with `dictGet()`.
+Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dictionaries) definition — a key-value lookup structure backed by an external or in-database source, queried with `dictGet()`. This example requires a [named collection](#credentials-in-source) called `app_mysql` on each target.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -1170,7 +1076,7 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
         { name: 'email', type: 'String', default: '' },
       ],
       primaryKey: ['id'],
-      source: `MYSQL(host 'db' port 3306 user 'reader' password '${process.env.MYSQL_PASSWORD}' db 'app' table 'users')`,
+      source: "MYSQL(NAME app_mysql TABLE 'users')",
       layout: `HASHED()`,
       lifetime: `300`,
       comment: 'User lookup dictionary',
@@ -1179,8 +1085,6 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
   </TabItem>
   <TabItem label="Python">
     ```python
-    import os
-
     from chkit import dictionary
 
     users_dict = dictionary(
@@ -1192,10 +1096,7 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
             {"name": "email", "type": "String", "default": ""},
         ],
         primary_key=["id"],
-        source=(
-            f"MYSQL(host 'db' port 3306 user 'reader' "
-            f"password '{os.environ['MYSQL_PASSWORD']}' db 'app' table 'users')"
-        ),
+        source="MYSQL(NAME app_mysql TABLE 'users')",
         layout="HASHED()",
         lifetime="300",
         comment="User lookup dictionary",
@@ -1212,9 +1113,9 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
 | `name` | `string` | Dictionary name |
 | `attributes` | `DictionaryAttribute[]` | Attribute definitions (see [Dictionary attributes](#dictionary-attributes)) |
 | `primaryKey` | `string[]` | Key attribute name(s) — every entry must name a declared attribute |
-| `source` | `string` | Raw `SOURCE(...)` body, e.g. `` `MYSQL(host '...' password '...' ...)` `` |
+| `source` | `string` | Raw `SOURCE(...)` body. See [credentials](#credentials-in-source). |
 | `layout` | `string` | Raw `LAYOUT(...)` body, e.g. `` `HASHED()` `` or `` `COMPLEX_KEY_HASHED()` `` |
-| `lifetime` | `string` | Raw `LIFETIME(...)` body, e.g. `` `300` `` or `` `MIN 300 MAX 360` ``. `generate` compares it in the form ClickHouse stores, so `300` and `MIN 0 MAX 300` are the same lifetime |
+| `lifetime` | `string` | Raw `LIFETIME(...)` body, e.g. `300` or `MIN 300 MAX 360` |
 
 ### Optional fields
 
@@ -1225,10 +1126,6 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
 | `settings` | `Record<string, string \| number>` | Raw `SETTINGS(...)` key/value pairs, e.g. `{ dictionary_use_async_executor: 1 }` |
 | `comment` | `string` | Dictionary comment |
 | `renamedFrom` | `{ database?: string; name: string }` | Previous identity for rename tracking |
-
-:::note
-`source`, `layout`, and `lifetime` are **raw strings**, not a typed sub-DSL — chkit passes them to ClickHouse inside `SOURCE(...)`, `LAYOUT(...)`, and `LIFETIME(...)` respectively, after removing comments and collapsing whitespace (see [SQL fragments](#sql-fragments)). There is no key/layout coupling validation or required-parameter checking (e.g. `size_in_cells` for `HASHED`); ClickHouse validates the DDL when it's applied.
-:::
 
 ### Dictionary attributes
 
@@ -1247,30 +1144,19 @@ Each entry in the `attributes` array is a `DictionaryAttribute`.
 
 ### Credentials in `source`
 
-Inline credentials in `source` (e.g. a MySQL/PostgreSQL `password '...'`) should be interpolated from environment variables at schema-authoring time, the same way you'd handle any other secret in a config file:
+Use a [named collection](https://clickhouse.com/docs/operations/named-collections) if you commit snapshots and migration SQL. Even a password read from an environment variable appears in both files.
 
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
-    ```ts
-    source: `MYSQL(host 'db' password '${process.env.MYSQL_PASSWORD}' ...)`,
-    ```
-  </TabItem>
-  <TabItem label="Python">
-    ```python
-    source=f"MYSQL(host 'db' password '{os.environ['MYSQL_PASSWORD']}' ...)",
-    ```
-  </TabItem>
-</Tabs>
+Removing it from the snapshot can trigger a dictionary replacement. Editing an applied migration breaks its checksum.
 
-ClickHouse redacts inline passwords back to `[HIDDEN]` on introspection (`SHOW CREATE DICTIONARY`, `system.dictionaries`). A real password change diffs and migrates like any other field change. The one exception is a `source` that still carries the literal `[HIDDEN]` placeholder written by `chkit pull` — chkit never knows the real value in that case, so it excludes `source` from the diff entirely rather than risk rendering `[HIDDEN]` into DDL — see [Pull: credential handling](/plugins/pull/#credential-handling-hidden-passwords).
+If [`pull` redacts a credential](/plugins/pull/#credential-handling-hidden-passwords), [restore it before generating a migration](/cli/generate/#dictionary-password-warnings).
 
 ### No `ALTER DICTIONARY`
 
-ClickHouse has no `ALTER DICTIONARY` — every structural change to a dictionary is rendered as a single `CREATE OR REPLACE DICTIONARY` statement (atomic, dependency-safe). See [Structural vs. alterable properties](#structural-vs-alterable-properties). A pure rename (`renamedFrom` with no other change) is the one exception — it renders as `RENAME DICTIONARY`, not a replace; see [Dictionary rename](#dictionary-rename).
+Structural changes use `CREATE OR REPLACE DICTIONARY` (`risk=caution`). See [dictionary rename](#dictionary-rename) for name-only changes.
 
 ## SQL fragments
 
-Several fields hold ClickHouse SQL that chkit copies into the DDL it generates: `as` on views and materialized views, `partitionBy` and `ttl` on tables, skip index `expression`, projection `query` and `index`, and dictionary `source`, `layout`, and `lifetime`. These fields accept SQL that spans several lines and contains comments:
+Use multiline SQL in queries, expressions and dictionary clauses. For example, a view can include comments.
 
 ```ts
 import { view } from '@chkit/core'
@@ -1289,11 +1175,11 @@ const meetingCompany = view({
 })
 ```
 
-Before chkit compares a fragment, stores it in `snapshot.json`, or writes it into a migration, it removes the comments and collapses whitespace between tokens to one space. Comment syntax follows ClickHouse: `--`, `//`, `#!`, and `#` followed by a space start a comment that runs to the end of the line, and `/* */` comments can nest. Comment markers inside string literals (`'--'`) and quoted identifiers are text and stay in place. An unterminated block comment or string literal is left as written, so ClickHouse reports it when the migration runs.
+For line comments, use `--`, `//`, `#!` or `#` followed by a space. Block comments (`/* */`) can nest.
 
 Editing the text of a comment does not produce a migration, and neither does adding or removing a comment that whitespace separates from the rest of the SQL. In TypeScript, [`partitionBy`](/cli/generate/#partition-literals-after-a-pull), `ttl` and the `as` query of a view or materialized view preserve whitespace inside string literals, heredocs and quoted identifiers. [Review existing TTLs after upgrading](/cli/generate/#review-ttl-whitespace-after-upgrading). Other fragments in this section still collapse whitespace inside literals.
 
-Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with a separate parser that keeps whitespace inside string literals and recognizes only `--` and non-nested `/* */` comments.
+For [full-text indexes](#full-text-indexes), use only `--` or non-nested `/* */` comments. Spaces inside literals are significant.
 
 ### Interpolating schema SQL in TypeScript
 
@@ -1313,7 +1199,7 @@ export const cityEvents = view({
 })
 ```
 
-- Interpolate a value without surrounding quotes. Strings become ClickHouse string literals, including strings that look like SQL. Interpolated spaces, tabs and newlines survive schema normalization. Template text follows the [usual whitespace rules](#sql-fragments).
+- Interpolate values without surrounding quotes. Use interpolation to preserve spaces, tabs and newlines in string literals. For template text, see [SQL fragments](#sql-fragments).
 - `sql` also accepts booleans, `null`, finite numbers and `bigint` values in the Int64 or UInt64 range. Integer `number` values must be safe integers. It rejects `undefined`, arrays, dates and arbitrary objects.
 - `sql.id(name)` quotes one identifier, including any dots in the name. Use a separate call for each part of a qualified name. Empty names and ASCII control characters are rejected.
 - Nest fragments to compose SQL. Add parentheses in the template where needed. The fragment’s `.sql` property is plain text. Interpolating it again quotes it as a string. Use `.sql` for string fields such as `partitionBy`, `ttl`, constraint expressions, index expressions and both `query` and `index` on projections.
@@ -1433,7 +1319,7 @@ Set `renamedFrom` on a dictionary definition to rename a dictionary. This emits 
 
 The `database` field in `renamedFrom` is optional and defaults to the dictionary's current database.
 
-Table, column, and dictionary renames can all be overridden by CLI flags: `--rename-table`, `--rename-column`, and `--rename-dictionary`.
+See [rename flags and multi-step renames](/cli/generate/#rename-workflow).
 
 ## Plugin configuration
 
@@ -1500,7 +1386,7 @@ chkit validates schema definitions and throws a `ChxValidationError` if any issu
 - **Duplicate projection names** -- repeated projection name within a table
 - **Duplicate constraint names** (`duplicate_constraint_name`) -- repeated constraint name within a table
 - **Invalid constraint** (`constraint_invalid`) -- a constraint sets both `check` and `assume`, neither, or an empty expression
-- **Invalid vector similarity index** (`vector_index_invalid_parameters`) -- an unknown `method`, `distanceFunction` or `quantization`, a non-positive `dimensions` or `granularity`, only some of the three tuning fields, `hnswMaxConnectionsPerLayer: 1`, or `b1` quantization without `cosineDistance` or with dimensions not divisible by 8
+- **Invalid vector similarity index** (`vector_index_invalid_parameters`) — check the [method, dimensions and tuning options](#vector-similarity-indexes)
 - **Raw index without a type** (`raw_index_invalid_type`) -- a `raw` index with an empty `rawType`
 - **Ambiguous projection kind** (`projection_ambiguous_kind`) -- a projection sets both `query` and `index`; use one or the other (see [Projections](#projections))
 - **Empty projection index** (`projection_empty_index`) -- an index-only projection whose `index` expression is empty
@@ -1508,7 +1394,7 @@ chkit validates schema definitions and throws a `ChxValidationError` if any issu
 - **Order by references missing column** -- `orderBy` includes a bare column name not in `columns` (function expressions like `toStartOfHour(ts)` are passed through to ClickHouse unchecked)
 - **Empty codec chain** (`codec_chain_empty`) -- a `codec` array with no steps; provide at least one codec or omit the field
 - **Unknown codec** (`codec_unknown`) -- a codec atom without a `kind`, a `kind` chkit does not know (kinds are case-sensitive: `Zstd` is not `ZSTD`), or a raw atom such as `zstd` that names a codec in the wrong case
-- **Invalid codec parameter** (`codec_parameter_invalid`) -- a field the codec does not take, or a value out of range: a non-integer level, an `LZ4HC` or `ZSTD` level outside -9007199254740991 to 9007199254740991, `ZSTD` level above 22 or `windowLog` other than 0 or an integer in 10–31, `FPC` level outside 1–28, a `size` other than 1, 2, 4 or 8, a `floatSize` other than 4 or 8, a `T64` mode other than `'byte'` or `'bit'`, an empty raw expression, or a raw atom such as `Delta(3)` or `ZSTD(1.0)` whose arguments ClickHouse rejects (raw arguments are integers written as ClickHouse reads them: decimal, `0x` hex or `0b` binary, with `_` between digits, and at most 2^53 - 1 in size)
+- **Invalid codec parameter** (`codec_parameter_invalid`) — check the [codec arguments and ranges](#codec-columncodecspec-optional). Raw integer arguments accept decimal, `0x` hex and `0b` binary with `_` between digits. Keep integer magnitudes within 2^53 − 1.
 - **NONE combined** (`codec_none_combined`) -- `NONE` with any other codec
 - **Multiple general codecs** (`codec_chain_multiple_general`) -- more than one of `LZ4`, `LZ4HC`, `ZSTD` and `Default` in a chain
 - **Codec after the general codec** (`codec_chain_must_end_with_general`) -- a transform or compression codec after the general codec; only encryption codecs may follow it
@@ -1518,14 +1404,11 @@ chkit validates schema definitions and throws a `ChxValidationError` if any issu
 - **Codec type unsupported** (`codec_type_unsupported`) -- a codec on a column type it does not accept, such as `T64` on `Float64` or `Delta` on `String` (see the codec tables in [`codec`](#codec-columncodecspec-optional))
 - **Column expression required** (`column_expression_required`) -- a `MATERIALIZED` or `ALIAS` column has no `default`, or a `default` expression is empty: `{ expression: '' }`, an expression made only of comments, or a bare `'fn:'`
 - **Invalid column kind** (`column_default_kind_invalid`) -- `defaultKind` is not `DEFAULT`, `MATERIALIZED`, `ALIAS`, or `EPHEMERAL` (Python rejects it when the column is constructed)
-- **Default looks like an expression** (`column_default_looks_like_expression`) -- the plain string default of a `DEFAULT` or `EPHEMERAL` column starts with a function call, such as `'now64(3)'`, and the column type cannot hold a string; use `{ expression: 'now64(3)' }` (see [`default`](#default-string--number--boolean--sqlexpression-optional))
-- **Plain string expression** (`column_expression_requires_fn`) -- a `MATERIALIZED` or `ALIAS` column has a plain string `default`, which renders as a quoted literal instead of SQL; use `{ expression: 'toDate(ts)' }`, or `{ expression: "'text'" }` for a constant string (see [`defaultKind`](#defaultkind-optional))
-- **Invalid default** (`column_default_invalid`) -- `default` is an object other than `{ expression: string }`, an expression that keeps the legacy prefix, such as `{ expression: 'fn:now()' }`, or an expression with an unterminated string, quoted identifier, or block comment, such as `{ expression: 'now() /* set on insert' }`, or with a `#` that starts no comment, such as `{ expression: 'now() #' }`
+- `column_default_looks_like_expression` or `column_expression_requires_fn` — use an [expression default](#default-string--number--boolean--sqlexpression-optional) for SQL
+- `column_default_invalid` — supply a literal or `{ expression: string }`. Omit `fn:` inside expressions, close quotes and comments and follow `#` with a space or `!`
 - **Invalid sampling key** (`invalid_sampling_key`) -- an empty [sampling expression](#sampling-in-typescript), unsupported engine, missing primary key entry, missing column or invalid direct column type (TypeScript)
 - **Key on an engine without sort order** (`engine_unsupported_clause`) -- `partitionBy`, `primaryKey`, or `orderBy` is set on an engine that rejects them, such as `Distributed`, `Memory`, or `Null` (see [Distributed tables](#distributed-tables))
-- **Unstored column in a key** (`column_kind_not_stored`) -- an `ALIAS` or `EPHEMERAL` column is named directly in `orderBy`, `primaryKey`, `partitionBy` or an engine argument, or an `EPHEMERAL` column is a skip index expression
-- **EPHEMERAL column in a projection** (`column_ephemeral_in_projection`) -- a projection reads an `EPHEMERAL` column
-- **Codec on an unstored column** (`column_kind_codec_unsupported`) -- an `ALIAS` column, or an `EPHEMERAL` column without a default or comment, has a `codec`
+- `column_kind_not_stored`, `column_ephemeral_in_projection` or `column_kind_codec_unsupported` — check [generated column restrictions](#defaultkind-optional)
 - **Dictionary missing primary key** (`dictionary_missing_primary_key`) -- a dictionary's `primaryKey` is empty
 - **Dictionary primary key references missing attribute** (`dictionary_primary_key_missing_attribute`) -- a `primaryKey` entry doesn't name a declared attribute
 - **Dictionary missing source/layout/lifetime** (`dictionary_missing_source`, `dictionary_missing_layout`, `dictionary_missing_lifetime`) -- one of these raw-string fields is empty
@@ -1537,37 +1420,25 @@ chkit validates schema definitions and throws a `ChxValidationError` if any issu
 
 The table rules below apply to MergeTree-family tables. Kafka changes require an
 [explicit replacement](/schema/kafka/#changing-a-queue); chkit refuses generic ALTERs.
-A [Distributed table](#distributed-tables) follows the same rules, but its recreate
-drop is `risk=caution` because it holds no rows.
-
-When a property changes, chkit determines whether the table can be altered in place or must be dropped and recreated.
+See [Distributed tables](#distributed-tables) for queued insert risks.
 
 **Structural** (drop + recreate): `engine`, `primaryKey`, `orderBy` (except [compatible TypeScript extensions](/cli/generate/#extend-a-sorting-key)), `partitionBy`, `uniqueKey`, and the settings ClickHouse refuses to change on an existing table: `index_granularity`, `index_granularity_bytes`, `enable_mixed_granularity_parts`, `table_disk`, the `add_minmax_index_for_*` settings, and on ObsessionDB also `allow_tuple_element_aggregation` and `share_nested_offsets`
 
 **Alterable** (ALTER in place): columns, indexes, projections, constraints, other settings, TTL, `sampleBy` (TypeScript), comment
 
-A MergeTree table that does not declare `index_granularity` is treated as having the server's default, the value ClickHouse stores for it: 8192, or [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) when the server uses another. `CREATE TABLE` writes `SETTINGS index_granularity = 8192`, and a schema with or without it plans nothing. Setting values compare by value: `8192` and `"8192"`, `2.0` and `2.`, `1e6` and `1000000` are the same, and `true` and `false` equal `1` and `0`. Numbers compare exactly, so two large integers that differ only past the 15th digit are different values.
-
-What `chkit pull` reads back plans nothing against the schema it came from:
-
-- A column type compares in the spacing ClickHouse stores: `Decimal(10,2)` and `Decimal(10, 2)` are the same type. Text in quotes, such as an `Enum` label or a time zone, compares as written. chkit writes the type as you declared it.
-- A default that is one number or string literal compares by value: `2.0` and `2.`, `1e21` and `1e+21`, `'it\'s'` and `"it's"` are the same default. A string escape whose meaning chkit does not know for certain (such as `\N` or `\u0041`) compares as text, so it can show a change that is not one, but never hides one.
-- Indexes, projections, constraints and columns compare whatever order their keys are written in.
-- A key (`orderBy`, `primaryKey`, `uniqueKey`) compares token by token as chkit renders it: whitespace, how a name is quoted, and how an expression is split across entries (`['cityHash64(a', 'b)']`) don't matter. A quoted name keeps its commas and spaces, so a key on a column named `a, b` is not the key on columns `a` and `b`.
-
-The `auto_minmax_index_*` skip indexes ClickHouse creates for the `add_minmax_index_for_*` settings are not part of the schema.
+For an omitted `index_granularity`, set [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) to the server default. Before adopting pulled definitions, [review the plan](/plugins/pull/#generated-output-format).
 
 Except for [ordinary views with `orReplace`](#creation-modes), views and materialized views use drop + recreate when the query or security policy changes, or when a materialized view's `TO` target or refresh mode changes. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT` in place; see [Comments](#comments).
 
-Dictionaries have no ALTER for their definition: any change to `attributes`, `primaryKey`, `layout`, `lifetime`, or `source` (including a password change) renders as a single `CREATE OR REPLACE DICTIONARY` (`risk=caution`), which carries the new `comment`. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT`. A `source` still carrying the `[HIDDEN]` introspection placeholder is excluded from the diff entirely (see [Credentials in `source`](#credentials-in-source)). Removing a dictionary from schema emits `DROP DICTIONARY` (`risk=danger`, requires `--allow-destructive`).
+[Dictionary replacements](#no-alter-dictionary) include the new comment. Removing a dictionary emits `DROP DICTIONARY` (`risk=danger`).
 
 :::danger
-Changing a structural property on an existing table generates a `DROP TABLE` followed by `CREATE TABLE` — **all rows are permanently deleted and the table is recreated empty**. The data is not copied over. The drop is classified `risk=danger` (blocked without `--allow-destructive`) and `chkit migrate` flags it with the distinct `table_recreate_data_loss` warning. To preserve data, migrate by hand instead: create a new table with the desired structure, `INSERT INTO new SELECT ... FROM old`, then swap names and drop the old table.
+Structural changes to MergeTree tables generate `DROP TABLE` and `CREATE TABLE`. **All rows are lost** (`risk=danger`, `table_recreate_data_loss`). Review [destructive operation safety](/cli/migrate/#destructive-operation-safety). To preserve rows, use a [cutover](/cli/generate/#zero-downtime-cutover) or a reviewed [manual migration](/cli/generate/#when-a-cutover-does-not-fit).
 :::
 
 ### Comments
 
-`comment` on a table, column, view, materialized view or dictionary is stored as written: chkit escapes backslashes and quotes, so the text `C:\new` (`'C:\\new'` in TypeScript) reaches `system.tables.comment` (or `system.columns.comment`) as `C:\new`, not with a newline. Leading and trailing whitespace is trimmed, and an empty comment is the same as none, so switching between `comment: ''` and no `comment` plans nothing.
+Leading and trailing whitespace is trimmed. An empty comment removes the comment.
 
 | Change | Planned statement | Risk |
 |--------|-------------------|------|
@@ -1577,6 +1448,4 @@ Changing a structural property on an existing table generates a `DROP TABLE` fol
 | Column comment removed, nothing else | `ALTER TABLE <table> MODIFY COLUMN <column> REMOVE COMMENT` | `safe` |
 | Column comment and type or default changed | `MODIFY COLUMN` with the new `COMMENT`; a removed comment runs `REMOVE COMMENT` first | `caution` |
 
-A comment change never recreates a view, materialized view or dictionary: recreating a materialized view would lose the rows its source receives in between. A change that recreates the object anyway, such as a new query, carries the new comment in its `CREATE`.
-
-On ObsessionDB, `MODIFY COMMENT` currently changes only the replica that runs it, so `chkit drift` may report a `comment_mismatch` for a table, view, materialized view or dictionary until the server fix ships. Column comments are not affected.
+On ObsessionDB, `MODIFY COMMENT` can affect only the executing replica, resulting in `comment_mismatch` on other replicas. Column comments are unaffected.

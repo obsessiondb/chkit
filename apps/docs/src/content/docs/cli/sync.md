@@ -63,7 +63,7 @@ Register the Sync plugin in `plugins`. The modules loaded from `entry` or `schem
 
 `run`, `status`, `doctor`, and `repair` require a direct `clickhouse` connection in the config. An executor that a plugin provides is rejected. `list` needs no ClickHouse connection.
 
-Create and apply destination schema migrations before ingestion. The journal uses ordinary ClickHouse CREATE, SELECT, and INSERT operations. Overlapping runs record independent histories, and valid legacy journal evidence remains readable.
+Apply destination migrations first. See [journal permissions](/plugins/sync/#journal-and-overlapping-runs).
 
 ### Stream selection
 
@@ -77,13 +77,11 @@ With `status`, `doctor`, or `repair`, select one partitioned stream and pass `--
 
 ### `run`
 
-Executes the selected streams from validated checkpoints in the ingestion journal (`_chkit_ingestion_journal` by default). Each run records its starting checkpoint and local event sequence. Progress advances after writes succeed; a later run resumes from a selected valid checkpoint.
+Runs selected streams from their last committed [checkpoints](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery). A retry can reread rows.
 
-The run ends when every selected stream finishes, the execution budget is exhausted, or the process receives `SIGINT` or `SIGTERM`. A budget-exhausted or interrupted run keeps committed progress and exits with code 1. Each stream reports one outcome: `succeeded`, `failed`, `budget_exhausted`, or `cancelled`. The summary prints each distinct error once, with the streams it affected, so a missing credential shared by six streams appears as one message. `--json` keeps the error on every stream.
+Each stream reports `succeeded`, `failed`, `budget_exhausted` or `cancelled`. On `SIGINT`, `SIGTERM` or budget exhaustion, the command retains committed progress and exits 1. Text output groups identical errors. `--json` reports each stream's error.
 
 A partitioned stream reports one outcome per selected key. A failure in one partition allows its siblings to continue. With no explicit partition filter, an error discovering or validating a dynamic inventory is reported on its stream and other selected streams can continue. The run exits with code 1 when any selected work is incomplete.
-
-Overlapping processes write independent run-scoped identities. A stale valid read can replay work without colliding with another run's event sequence. Snapshot validation diagnoses malformed tails and retains valid acknowledged progress. Destination delivery remains at-least-once. See [Scheduling and recovery](/api-sync/operations/).
 
 ### Backfills
 
@@ -97,23 +95,19 @@ Prints each selected stream with its destination table, effective tags, and sele
 
 ### `status`
 
-Prints the committed checkpoint of each selected namespace. Omitting `--backfill` shows scheduled progress. Namespaces that have never committed progress show `(no checkpoint)`.
-
-`status` only reads, so any user that can `SELECT` the journal table can run it, including a `readonly` user. It does not create the journal: when the journal table (or the database) does not exist, every selected stream shows `v0 (no checkpoint)`, since nothing has run yet. Its checkpoint read validates the complete namespace snapshot and selects valid progress. A `readonly = 1` user cannot change settings, so its read omits `select_sequential_consistency` and may show a slightly stale checkpoint on a replicated journal; `run` always reads with it.
+Shows the scheduled checkpoint unless `--backfill` selects a historical run. A missing journal or database shows `v0 (no checkpoint)`. Grant `SELECT` on the journal. With `readonly = 1`, a replicated journal can show a stale checkpoint.
 
 ### `doctor`
 
-Reads one complete source-table snapshot and validates the selected namespaces' run histories. Reports the selected checkpoint, run count, evidence counts, and malformed tails. Valid overlapping runs are healthy. The journal inspection is read-only and does not execute the stream reader.
+Checks the selected journal histories without running readers or changing data. Reports the checkpoint, run count, evidence counts and any malformed history.
 
-`doctor` and `repair` stream the snapshot, so memory grows with the selected namespaces' histories. On large journals they sort evidence through the system temporary directory, which needs free space about the size of the journal table.
+For large journals, reserve temporary disk space roughly the size of the journal table for `doctor` and `repair`.
 
 ### `repair`
 
-Without `--apply`, prints a read-only recovery plan for each selected namespace with its fingerprint, selected valid checkpoint, evidence counts, and activation instructions. Materializing a plan requires exactly one selected namespace and the fingerprint from its preview. Use `--tag stream:<id> --partition <key>` to select one partition. Stop all writers using the journal table before previewing and applying recovery. Any source-table change invalidates the fingerprint and requires a new review.
+Preview [journal recovery](/api-sync/operations/#review-and-materialize-journal-recovery) without `--apply`. Stop all journal writers before previewing. Select exactly one namespace to apply a reviewed fingerprint. Use `--tag stream:<id> --partition <key>` for one partition.
 
-Applied repair verifies a full archive and a separate replacement journal. The replacement retains the selected namespace's valid facts and copies other targets and namespaces unchanged. The original journal remains intact. A failed verification leaves the active configuration unchanged. Missing source evidence requires restoration before repair.
-
-Keep writers stopped after materialization. Configure `sync({ journalTable: '<replacementTable>' })` with the returned table, then restart them. `--apply` creates the reviewed artifacts; activation remains this explicit configuration change. Uncertain destination writes may be replayed and duplicated.
+`--apply` creates an archive and a replacement journal. Configure the returned `journalTable` before restarting writers. Uncertain writes can replay.
 
 ## Examples
 
@@ -157,8 +151,9 @@ chkit sync doctor --tag stream:helpdesk.tickets --backfill jan --json
 **Preview and materialize reviewed recovery:**
 
 ```sh
+# Stop all journal writers first.
 chkit sync repair --tag stream:helpdesk.tickets --json
-# Stop all journal writers, review the output, and use the printed fingerprint.
+# Review the plan and use its fingerprint.
 chkit sync repair --tag stream:helpdesk.tickets --apply <fingerprint>
 # Keep writers stopped; configure sync({ journalTable: '<replacementTable>' }).
 ```

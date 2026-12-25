@@ -5,7 +5,7 @@ sidebar:
   order: 8
 ---
 
-Shortcut for `chkit plugin pull schema`. Introspects your live ClickHouse instance and generates a deterministic schema file (TypeScript, or Python under chkit-py).
+Import a live ClickHouse schema into TypeScript or Python. `chkit pull` is a shortcut for `chkit plugin pull schema`.
 
 ## Synopsis
 
@@ -17,20 +17,22 @@ chkit pull [flags]
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `-o`, `--out-file <path>` | string | — | Override output file path |
+| `-o`, `--out-file <path>` | string | [Plugin default](/plugins/pull/#options) or `src/db/schema/pulled.py` in Python | Output file |
 | `-d`, `--database <db>` | string | — | Limit pull to specific databases (repeat or comma-separate) |
-| `--dryrun` | boolean | `false` | Print the operation plan without writing files |
-| `-f`, `--force` | boolean | `false` | Allow overwriting an existing output file |
+| `--dryrun` | boolean | `false` | Preview the generated schema without writing it |
+| `-f`, `--force`, `--overwrite` | boolean | `false` | Allow overwriting an existing output file |
 
 Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ## Behavior
 
-This command delegates to the pull plugin's `schema` command. Register the pull plugin in your config's `plugins` array to set its options (`outFile`, `databases`, ...). Without a registration, `chkit pull` and `chkit plugin pull schema` run the installed pull plugin with its defaults, as chkit-py does. A pull plugin registered with `enabled: false` stays off: the command then fails with exit code 1 and _"Pull plugin is not configured. Add it to config.plugins first."_
+In TypeScript, [install the pull plugin](/plugins/pull/#plugin-setup). Setting `enabled: false` disables both command forms (exit 1).
 
 In TypeScript, selecting an existing empty database with `--database` or the plugin's `databases` option emits a [database declaration](/schema/dsl-reference/#databases) with the target default engine. Populated databases keep string names on the pulled objects.
 
-In chkit-py, `pull` is a built-in command, so there is no plugin to register; `chkit pull schema` and `chkit plugin pull schema` run it too.
+In chkit-py, `pull` is built in. `chkit pull schema` and `chkit plugin pull schema` are aliases.
+
+With `--json`, check `skippedObjects` and `warnings` before adopting the schema. The pull result uses `command: "schema"`. A dry run also includes the generated file in `content`.
 
 ## Examples
 
@@ -47,8 +49,8 @@ chkit pull --database analytics --dryrun
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | Error |
-| 2 | Invalid plugin options |
+| 1 | Runtime error |
+| 2 | Invalid pull configuration or an existing file without `--force` or `overwrite: true` |
 
 ## Related
 

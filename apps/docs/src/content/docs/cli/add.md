@@ -35,9 +35,9 @@ See [CLI Overview](/cli/overview/#global-flags) for global flags.
 
 ### Resolution and compatibility
 
-A name selects the registry's current item; `name@version` selects an immutable template version. By default, names resolve through the chkit GitHub repository: the manifest declares the current version, and committed release JSON supplies the installable files. An item URL or local JSON path loads a built item directly. Source manifests must first pass through [`chkit registry build`](/cli/registry/).
+Use a name for the current template or `name@version` to pin an immutable release. Pass a built item URL or local JSON path to install directly. Build source manifests first with [`chkit registry build`](/cli/registry/).
 
-The installer validates the artifact, file hashes, running CLI version, and declared package ranges before applying changes. Incompatible existing dependencies fail instead of being replaced. The template's ClickHouse range describes its destination requirement; installation does not connect to the database to verify the server version.
+Check the required CLI and package versions before installing. Incompatible dependencies block installation. Verify the destination's ClickHouse version separately.
 
 ### Project changes
 
@@ -49,9 +49,7 @@ The install plan can include:
 - Required packages in `package.json` and missing example values in `.env.example`.
 - Provenance, version, and installed file hashes in `.chkit/registry-lock.json`.
 
-Existing `schema` paths remain in place; the provider entry is added to them. Existing `entry` configs gain named exports while retaining prior schema definitions. Existing connection settings, plugin registrations, and environment examples are preserved.
-
-Computed config shapes, ambiguous exports, package conflicts, and unsupported paths fail before writes and report the required manual integration. Project code is parsed for installation planning rather than imported to discover its shape.
+Review `--dry-run` for changes to an existing config. Computed configs, ambiguous exports and unsupported paths can require manual integration.
 
 ### Optional fixture tests
 
@@ -62,19 +60,19 @@ chkit add attio --with-tests
 bun test src/integrations/attio/tests/attio.test.ts
 ```
 
-Use `--with-tests` on the initial installation or add the test set later by repeating the same version and path with the flag. Test files follow the same ownership and conflict checks as source files. Adjust the test path when using `--path`. `chkit registry inspect` labels optional test files and their development dependencies; the integration guide gives the test command.
+To add tests later, repeat the same version and path with `--with-tests`. Adjust the test path for `--path`. Use `chkit registry inspect` to check test files and development dependencies.
 
 ### Package installation
 
 Package-manager selection uses `--package-manager`, then the project's `packageManager` field, then a single recognized lockfile, then CLI environment detection. Multiple package-manager lockfiles require an explicit choice.
 
-By default the selected package manager runs `install` after files are written. `--no-install` still records dependencies in `package.json`. The registry lock tracks whether package installation completed: rerun the same `add` command without `--no-install` to finish a deferred or failed install. Copied files remain after a package-install failure, and the error also reports the direct package-manager command.
+Use `--no-install` to defer package installation. After a deferred or failed install, rerun the same command without `--no-install`. Files and dependency declarations stay in place.
 
 ### File ownership and conflicts
 
-Source files become project-owned code. Repeating the same template reference at the same version and path leaves identical files unchanged. Locally modified or deleted template files are conflicts, and a reinstall does not overwrite or restore them.
+The copied source belongs to your project. Reinstalling at the same version and path leaves identical files alone and reports modified or deleted files as conflicts.
 
-Changing the installed version, origin, or root is not an automatic update operation. Review such changes manually in a separate checkout. Installation uses defaults without an interactive prompt; `--yes` is accepted for scripted workflows and does not override conflicts.
+Review changes of version, origin or root in a separate checkout. `--yes` does not override conflicts.
 
 Installations made through the previous docs-site default keep that origin in their lock file. For those projects, repeat `add` with the original reference and `--registry https://chkit.obsessiondb.com/r/registry.json`, for example:
 
@@ -158,7 +156,7 @@ Each planned file has a project-relative `path`, an `action` of `create` or `upd
 }
 ```
 
-The same command with `--dry-run` returns `dryRun: true`. A first install reports the files it would create or update instead of the empty array. Applied results also include planned file contents; `dryRun` distinguishes planning from writing.
+Check `dryRun` to distinguish a plan from an applied install. Both include the contents of planned files.
 
 **Error:**
 

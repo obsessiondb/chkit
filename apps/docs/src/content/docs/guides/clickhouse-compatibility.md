@@ -34,12 +34,12 @@ A few schema features depend on the ClickHouse version of your target:
 
 | Feature | Requirement |
 |---------|-------------|
-| [Zero-downtime cutover (`chkit generate --cutover`)](/cli/generate/#zero-downtime-cutover) | Requires **24.9+** for `ATTACH PARTITION ALL FROM`. The cutover's first statement refuses an older replica before creating anything. A cutover generated before chkit added this check stops at the `ATTACH` instead, after creating its shadow table, mirror and snapshot. A cutover that writes `flatten_nested` into a `CREATE TABLE`, for `Nested` columns or from the schema, requires **25.1+** and refuses an older server at the first statement. |
+| [Zero-downtime cutover (`chkit generate --cutover`)](/cli/generate/#zero-downtime-cutover) | Use **24.9+** on every replica, or **25.1+** for `Nested` columns or an explicit `flatten_nested` setting. If an older migration stopped at `ATTACH`, inspect the shadow table, mirror and snapshot before retrying. |
 | Native `JSON` columns | Native JSON is production-ready on **25.3+**. For older targets, choose column types supported by the target server. See the [ClickHouse JSON reference](https://clickhouse.com/docs/reference/data-types/newjson). |
 | [Refreshable materialized views](/schema/refreshable-views/) | Production-ready on **24.10+** (no flag). Experimental and flag-gated on 23.12–24.9. chkit targets 24.10+. |
-| `set` data-skipping index | **ClickHouse 26+** requires the `set(0)` form rather than a bare `set`; chkit emits `set(maxRows)` accordingly. See the [DSL reference](/schema/dsl-reference/). |
+| `set` data-skipping index | On **26+**, use `set(0)` for an unlimited set. See the [DSL reference](/schema/dsl-reference/). |
 | `uniqueKey` | Renders `UNIQUE KEY` DDL, which is supported on ObsessionDB / ClickHouse Cloud engines but rejected by vanilla `MergeTree`. |
-| [`dictionary()`](/schema/dsl-reference/#dictionary) | DDL `CREATE DICTIONARY` only: supported broadly on 21.x+. chkit does not model XML-config dictionaries or `RENAME`/`SYSTEM RELOAD DICTIONARY`. |
+| [`dictionary()`](/schema/dsl-reference/#dictionary) | DDL dictionaries only, including [renames](/schema/dsl-reference/#dictionary-rename). Manage XML dictionaries and `SYSTEM RELOAD DICTIONARY` separately. |
 
 If you target a single-node open-source ClickHouse, prefer the standard `MergeTree` engine family and avoid the Cloud/Shared-only features above.
 

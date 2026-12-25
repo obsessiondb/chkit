@@ -8,7 +8,7 @@ chkit is an open-source CLI for defining ClickHouse schemas in code, generating 
 
 ## TL;DR
 
-**Define → generate → preview → migrate → check.** TypeScript schemas use `@chkit/core`. Python support is in beta and uses [`chkit-py`](https://pypi.org/project/chkit-py/), which shares the snapshot and ClickHouse journal formats. See [differences from TypeScript](https://chkit.obsessiondb.com/python/overview/#differences-from-the-typescript-version) before switching planners.
+**Define → generate → preview → migrate → check.** Use `@chkit/core` for TypeScript or [`chkit-py`](https://pypi.org/project/chkit-py/) for Python. Check [snapshot compatibility](https://chkit.obsessiondb.com/python/overview/#interoperability-with-typescript-chkit) before switching planners.
 
 ## Features
 
@@ -38,7 +38,7 @@ Initialize the config and starter schema:
 bunx chkit init
 ```
 
-Set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, and `CLICKHOUSE_PASSWORD` for your ClickHouse instance or ObsessionDB service. Edit the starter definition in `src/db/schema/example.ts` to match the intended table, then run the schema workflow:
+Set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` and `CLICKHOUSE_DB` for the target. Edit `src/db/schema/example.ts`, then run the schema workflow.
 
 ```sh
 # Generate SQL from the schema definitions
@@ -55,13 +55,13 @@ bunx chkit status
 bunx chkit check
 ```
 
-Without `--apply`, JSON mode only prints the pending migration plan. Commit the schema definitions, migration files, and `chkit/meta/` together. Repeat the workflow after changing a definition, and use `chkit drift` for a detailed schema comparison.
+Commit the schema definitions, migration files and `chkit/meta/` together. Use `chkit drift` for a detailed schema comparison.
 
 All commands support `--json` for machine-readable output and `--config <path>` for a custom config file. The [first-schema tutorial](https://chkit.obsessiondb.com/tutorials/first-schema/) includes a complete definition, database setup, queries, and a schema change.
 
 ## Python (beta)
 
-Python support is in beta. Install the Python implementation and initialize a project:
+Install and initialize a Python project.
 
 ```sh
 pip install chkit-py
@@ -102,7 +102,7 @@ See [Agent skills](https://chkit.obsessiondb.com/ai-agents/) for supported tools
 
 chkit is pre-1.0: the public API is still evolving, and releases may contain breaking changes. Pin versions for reproducible installs.
 
-- All publishable packages release in lockstep. Install matching versions of `chkit`, `@chkit/core`, and plugins.
+- Install matching versions of the npm packages `chkit`, `@chkit/core` and plugins.
 - The supported public API is the CLI, `@chkit/core`, and `@chkit/plugin-*`. `@chkit/clickhouse` and `@chkit/codegen` are internal packages.
 - At 1.0, chkit will follow SemVer with breaking changes in major releases.
 

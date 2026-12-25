@@ -29,9 +29,7 @@ bunx chkit add attio --dry-run
 bunx chkit add attio
 ```
 
-The installer copies the provider source, installs compatible dependencies, registers the Sync plugin, and connects the exported schemas and pipeline to the project's config. An existing project's schema definitions and connection settings remain in place. See [installation behavior](/cli/add/) for supported config shapes and conflicts.
-
-`add` prepares the project. Migrations create the ClickHouse objects, and `chkit sync run` performs the API calls. The registry is only used to obtain source files; subsequent syncs execute the installed code.
+Check the [installation plan](/cli/add/#project-changes) before adapting an existing config.
 
 ### Configure the ClickHouse connection
 
@@ -79,7 +77,7 @@ Bun loads the project's `.env`; a scheduler must supply `ATTIO_API_TOKEN` throug
 
 The installed `config.ts` passes `ATTIO_API_TOKEN` as `apiToken`; set `apiToken` there to use another token, for example for a second installation. The reader sends the token in an `Authorization: Bearer` header when a request runs. Schema inspection, migration generation, and `chkit sync list` do not need an Attio token. An existing OAuth access token also works, but this integration does not obtain or refresh OAuth tokens; see [Attio authentication](https://docs.attio.com/rest-api/guides/authentication).
 
-A token's permissions also determine which data the API returns. A `401` or `403` fails the affected stream with a diagnostic; the reader does not turn a permission error into an empty result.
+Check access to the affected resource on `401` or `403`.
 
 ## Choose objects, lists, and destination names
 
@@ -126,11 +124,11 @@ export const attioConfig: AttioConfig = {
 | `notesPageSize` | Positive integer up to `50`, default `50`, for notes |
 | `apiToken` | Attio access token, default `ATTIO_API_TOKEN` |
 
-The shared client validates the reader settings (all except `database` and `tablePrefix`) with Zod when the first stream runs. Invalid settings or a missing token fail that stream before any request. Schema imports, `chkit check`, `generate`, `migrate`, and `chkit sync list` do not validate them.
+Run each configured stream to check provider credentials and reader settings. Schema commands and `chkit sync list` do not validate them.
 
 Add `deals` or a custom slug to `objects` to collect that type, and add list slugs or IDs to `lists` to collect their entries. Empty arrays disable the corresponding child streams. The objects and lists catalog streams retain all accessible metadata independently of these selections. An unknown or inaccessible configured slug or ID fails its stream visibly. Notes, tasks, and members remain workspace-wide; their readers need separate changes to narrow their coverage.
 
-The pipeline creates its stream graph from these explicit arrays without API discovery. People and Companies have independent readers and journal progress, while both write to `attio_records_raw`. An object stream's ID ends in `.records.<ref>` or `.object_attributes.<ref>`; a list stream's ID ends in `.entries.<ref>` or `.list_attributes.<ref>`. Keep each configured reference stable: switching a slug to an equivalent UUID changes the stream ID.
+People and Companies have separate checkpoints but share `attio_records_raw`. Object stream IDs end in `.records.<ref>` or `.object_attributes.<ref>`. List stream IDs end in `.entries.<ref>` or `.list_attributes.<ref>`. Switching a slug to its UUID changes the stream ID.
 
 Keep `sourceId` stable after ingestion starts. For a second workspace, use a distinct source identity and a separate table prefix or database. Copying the directory alone does not isolate pipeline IDs or destination tables.
 
@@ -182,49 +180,25 @@ Every API path in the resource table is relative to `https://api.attio.com/v2`. 
 | `tasks` | `limit` and `offset` query parameters; `sort=created_at:asc`; no completion filter |
 | `members` | Single collection request |
 
-Paginated reads use `Sync.forEachPage`. They start at offset zero, advance by the number of returned entities, and stop when a page is shorter than the requested limit. Each reader resolves only its configured object/list, so running People records does not depend on the objects catalog having run first. The pipeline's stream array does not establish dependencies.
+Paginated reads start at offset zero and stop on a short page. Each reader can run independently of the catalog streams.
 
 ## How the sync works
 
 <RegistryReference name="attio" section="sync" />
 
-1. The CLI loads the installed pipeline and selects streams by their tags.
-2. Each selected reader resolves its one configured object/list where needed and fetches that collection's pages.
-3. The client validates the response's `data` array and required entity IDs. Record `values` and entry `entry_values` must contain arrays.
-4. The reader wraps each entity with its source identity and relevant parent slug, then assigns a stable composite row ID.
-5. The runtime batches rows and writes them to ClickHouse. The journal records execution and load progress.
-6. SQL views project the raw records and reconcile repeated row IDs at query time with `FINAL`.
-
 ### Full reads and independent recovery
 
-Every stream uses `fullSync()` and begins its next execution at offset zero. Attio's offsets describe positions in mutable collections and are not durable change cursors. A failed Companies reader therefore replays Companies independently of People; it does not maintain an outer loop over object types or a completed-parent ledger. The executor journal records execution and load completion, including successful empty reads, without custom provider checkpoint state.
+Each stream reads its whole collection. Rerun just the failed stream to start from offset zero. Removing a configured type stops future reads and retains existing rows.
 
-Child response workspace and parent IDs are checked against the reader's resolved object/list before rows are published. Adding a configured type creates a new stream; removing it stops future reads without removing existing rows. Every scheduled run rereads the selected collections, so edits remain observable.
-
-Upgrading from `0.1.2` to `0.2.0` changes the former combined records, object-attributes, entries, and list-attributes stream IDs to per-type/per-list IDs. Those streams begin with fresh journal progress; the raw table schemas, row IDs for the same `sourceId`, and views are unchanged. Installed files are not automatically overwritten by a newer registry release.
-
-The destination stores the latest **observed** entity. New observations replace earlier observations for the same row identity when ClickHouse reconciles versions. Freshness depends on the external schedule, scan duration, and successful API responses. There are no webhooks or continuous change capture in this integration.
+When upgrading from `0.1.2` to `0.2.0`, expect new checkpoints per object type and list for records, entries and attributes. Keep `sourceId` stable to reuse row IDs.
 
 ### Batching, retries, and failures
 
-| Control | Attio integration default |
-|---|---|
-| Active streams, fetches, and loads | One of each per pipeline within a run |
-| Destination batch threshold | `500` rows; pages are accumulated without splitting a source chunk |
-| HTTP request timeout | `30` seconds |
-| Rate limits | A `429` pauses the pipeline's requests until its `Retry-After`; these waits do not use up retries |
-| Source retry budget | Five retries after the initial attempt |
-| Backoff | Exponential, starting at `1` second, capped at `60` seconds, with jitter |
-| Retry time budget | `10` minutes per retry boundary, subject to the overall execution budget |
-| Default run duration | `3600` seconds; override with `--max-duration` |
-
-HTTP `429` responses honor `Retry-After`. Network failures and HTTP `408`, `425`, and `5xx` responses are retried within the budget. Other `4xx` responses, invalid configuration, invalid JSON, and invalid entity shapes fail without retries. Exhausting a page request's retries fails the stream; restarting the reader does not multiply that request's retry budget.
+The Attio pipeline runs one stream, request and load at a time. Batches flush at 500 rows without splitting source pages. See [request retries](/plugins/sync/#retry-policy) and [execution budgets](/api-sync/operations/#execution-budgets) for defaults and overrides.
 
 Requests run without fixed delays. Attio can apply lower limits, including query-complexity limits; repeatedly expensive record or entry queries may require simpler filters or sorts after customization. See [Attio rate limits](https://docs.attio.com/rest-api/guides/rate-limiting).
 
-Destination writes have a separate retry policy and reuse an insert deduplication token. Physical duplicate suppression depends on ClickHouse's deduplication settings and window. The logical row identity and `FINAL` queries reconcile repeated observations; this is not an exactly-once delivery guarantee.
-
-Writes become visible batch by batch. A failed or interrupted run can leave already loaded pages visible, with no rollback to the previous complete workspace snapshot. A normal stream failure allows other selected streams to be attempted. `chkit sync run` exits with `0` only when all selected streams succeed; an incomplete execution exits with `1`.
+An interrupted run can leave partial results visible. Use `FINAL` to reconcile repeated observations.
 
 ## Included people, company, and deal views
 
@@ -329,7 +303,7 @@ After the first successful run, schedule this finite command through cron, CI, o
 bunx chkit sync run --tag provider:attio --max-duration 3600 --json
 ```
 
-The scheduler supplies the project directory, credentials, runtime, and cadence. ChKit records independent journal histories for overlapping runs. Scheduler concurrency controls limit provider requests and resource use; pipeline limits govern concurrency within one process. See [overlapping runs and checkpoint recovery](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery).
+Supply credentials in the scheduler and [limit concurrency](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery) to control request volume.
 
 For a narrower run, select all configured records streams:
 
@@ -341,7 +315,7 @@ bunx chkit sync status --tag provider:attio --json
 
 Repeated tags use AND matching. Add `--tag object:people` to select only People records. Its record stream carries `resource:records` and `object:people`; its attribute stream carries `resource:object_attributes` and `object:people`. With the default source ID, `--tag stream:attio.primary.records.people` selects the People record stream. List readers carry `list:<ref>` together with `resource:entries` or `resource:list_attributes`.
 
-Inspect the run's per-stream outcomes and error messages. `status` reports committed execution state rather than complete run history. Keep the ingestion journal as durable operational state. After fixing a token, permission, or destination issue, rerun the affected stream; its collection starts at offset zero.
+Check [run outcomes](/cli/sync/#json-output) for errors. `status` shows checkpoints.
 
 Verify a known Attio record against its retained `raw.data`, update that record in a test workspace, rerun the sync, and confirm its view reflects the new observation. A row count alone does not establish full API coverage. These full-sync readers ignore date bounds and do not support date-range backfills; implementing historical selection requires a source-specific strategy.
 
@@ -380,7 +354,7 @@ Remove a stream entry from `pipeline.ts` to stop collecting a resource. Keep its
 
 Edit the view SQL in `sources/records.ts` to expose custom fields, then generate and apply a reviewed migration. Existing raw payloads support new projections without another API fetch. Reader changes apply to subsequent ingestion runs. Test modified readers with fixtures before scheduling them.
 
-Installed files belong to the project. Reinstalling does not overwrite local edits or automatically merge a newer integration version. See [provider templates](/api-sync/templates/) for version pinning and updates.
+See [provider templates](/api-sync/templates/#repeated-installs-and-updates) for version pinning and updates.
 
 ### Install and run the fixture tests
 
@@ -391,9 +365,7 @@ bunx chkit add attio --with-tests
 bun test src/integrations/attio/tests/attio.test.ts
 ```
 
-The tests pass fixture responses to the ingestion runtime's `fetch` and use an in-memory destination and journal. They exercise reader behavior without Attio credentials or a ClickHouse server. Edit the fixtures and assertions alongside customized readers. With `--path`, adjust the test command to the chosen installation directory.
-
-Repository-only packaging and live-database tests remain outside the installed test set. The manifest selects the portable tests explicitly.
+Run the fixtures without Attio credentials or a ClickHouse server. Update the assertions alongside customized readers. Adjust the test command if you installed with `--path`.
 
 ## Changelog
 

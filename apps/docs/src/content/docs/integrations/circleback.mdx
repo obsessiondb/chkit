@@ -23,13 +23,13 @@ Set `CIRCLEBACK_API_KEY`, or pass `apiKey` in the configuration. Create a key th
 
 Edit `src/integrations/circleback/config.ts` for a stable `sourceId`, meeting ownership, and setup-time database. `ownership: 'All'` includes shared meetings accessible to the authenticated user. People, companies, and action items use the provider's own authenticated-user collections; these endpoints do not promise a full organization export.
 
-`pipeline.ts` composes the five resources, `sources/` owns raw schemas and readers, and `client.ts` handles requests and Link pagination. The factory `createCirclebackPipeline(config)` binds a snapshot of reader configuration, including `apiKey`; each stream checks it when it runs, before any request. Runtime factories use existing exported schemas; storage changes belong before schema discovery and migration generation.
+Set storage options before generating migrations. `createCirclebackPipeline(config)` captures reader settings and the API key when creating the pipeline.
 
 <RegistryReference name="circleback" section="resources" />
 
 ## Raw resource boundaries
 
-Meetings, meeting transcripts, action items, people, and companies have separate streams, tables, and journal completion. Each runs alone and owns any required discovery. The transcript reader lists its own eligible meetings; selecting transcripts does not depend on a prior meetings run, and transcript failure does not block raw meeting publication.
+Run meetings, transcripts, action items, people and companies independently. Transcripts discover eligible meetings directly.
 
 Raw provider fields remain under `data` with `source_id` metadata. Provider-returned meeting attendee/action-item summaries and recording URLs remain intact; readers do not assemble a meeting by fetching its child streams. The requested tag projection stores all returned tag names as `string[]`, without a tag-definition stream. No calendar-event or binary-download reader is included.
 
@@ -42,13 +42,13 @@ bunx chkit sync status --tag provider:circleback --json
 
 ## Full sync and recovery
 
-Circleback exposes [paginated full collections](https://circleback.ai/docs/api) without a reliable modification feed. Every resource uses `fullSync()` completion and `Sync.forEachPage`. Each run exhausts its own provider pages; failed or interrupted reads restart from the first page, and empty successful reads still record completion. Progress never declares successful completion before destination acknowledgement. Loaded rows may remain visible after a later failure.
+[Circleback collections](https://circleback.ai/docs/api) use full reads. An interrupted stream restarts at the first page. Previously loaded rows remain visible.
 
-Link pagination preserves ownership, assignee and completion filters even on cursor-only continuations. Conflicting filters, repeated/unsafe links and malformed provider responses fail visibly. Requests go through the ingestion runtime, which forwards cancellation, times out after 30 seconds, and retries only transient failures; HTTP 429 retries honor `Retry-After`, falling back to Circleback's `RateLimit-Reset` seconds when `Retry-After` is absent or not parsed by the shared HTTP parser. Blank and negative `Retry-After` values currently parse as zero and bypass the fallback. Without either parsed delay, normal executor backoff applies. This fallback is fixture-tested hardening, not evidence of a live provider incident.
+For HTTP 429, the reader uses `Retry-After`, then Circleback's `RateLimit-Reset` in seconds, then [standard backoff](/plugins/sync/#retry-policy). A blank or negative `Retry-After` counts as zero.
 
-Transcripts are rechecked for every listed meeting, including unchanged old meetings. A meeting's `updatedAt` is not treated as transcript readiness. The [action-item listing](https://circleback.ai/docs/api/action-items/list-action-items) explicitly uses `assigneeType=Anyone` and separately exhausts `PENDING` and `DONE`, the native statuses verified in the [official OpenAPI](https://circleback.ai/docs/api/openapi.json) and [update contract](https://circleback.ai/docs/api/action-items/update-action-item). Unexpected statuses fail instead of silently producing a partial export.
+Transcripts are rechecked for every listed meeting regardless of `updatedAt`. [Action items](https://circleback.ai/docs/api/action-items/list-action-items) include `PENDING` and `DONE` for `assigneeType=Anyone`.
 
-Full reads and status partitions are mutable, not atomic snapshots. A subsequent full run reconciles late availability, edits and status changes. Absent resources remain stored, and inaccessible transcripts do not prove deletion. Full-sync readers ignore date backfill bounds and provide no date-range backfill. Use an external scheduler; ChKit supports [overlapping runs with independent journal histories](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery).
+Schedule [repeat runs](/api-sync/operations/) for edits and late transcripts. Scans can miss changes during pagination, ignore date bounds and retain absent records. An inaccessible transcript does not establish deletion.
 
 ## Identities and joins
 
@@ -56,7 +56,7 @@ Row IDs are `[sourceId, nativeId]` for meetings, action items and people; compan
 
 Company responses preserve listing and [same-company detail](https://circleback.ai/docs/api/companies/get-company) fields. The `company_id` envelope metadata preserves a native list/detail ID or a consistent non-null company ID from returned people. Conflicting numeric IDs fail. Empty companies without a numeric ID remain valid domain-keyed rows with `company_id: null`; no numeric mapping is invented. Join person `data.companyId` to company `company_id` only when known.
 
-Account or filter changes require a new `sourceId` and deliberately configured destinations. Version 0.1.0 used direct meeting JSON and unscoped keys. The 0.2.0 source envelopes, scoped IDs, string tags and additional tables require deliberate migration or reingestion; earlier rows are not automatically rewritten.
+Use a new `sourceId` and separate destinations after account or filter changes. When upgrading from 0.1.0 to 0.2.0, migrate or reingest older rows for the new envelopes, scoped IDs, string tags and tables.
 
 ## Transcript content and read outcomes
 
@@ -97,7 +97,7 @@ bunx chkit add circleback --with-tests
 bun test src/integrations/circleback/tests/basic.test.ts
 ```
 
-The installed fixture suite requires no credentials or live database and verifies independently selected resources, complete status partitions, source/sink replay, late transcripts, retained content, native joins and pagination failures.
+Run these fixtures without Circleback credentials or a live database.
 
 ## Changelog
 

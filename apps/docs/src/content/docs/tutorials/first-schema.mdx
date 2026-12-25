@@ -9,7 +9,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 A hands-on walkthrough from an empty folder to a live, version-controlled table. You'll scaffold a chkit project, deploy the starter `events` table it generates, put data in it, query it back, then add a column and ship the change — the full chkit loop, start to finish.
 
-Every step is a real command. Run them in order and you'll end with a working project you can keep building on. Pick your language once — the tabs stay in sync. [Python support is in beta](/python/overview/); its API and CLI behavior may change between releases.
+Use the tabs to choose TypeScript or [Python (beta)](/python/overview/).
 
 ## What you'll need
 
@@ -44,7 +44,7 @@ Start in a new, empty folder and run `chkit init`:
   </TabItem>
 </Tabs>
 
-`init` connects to nothing. The scaffolded config reads the connection from environment variables, so set them for your database. For an ObsessionDB service, use the endpoint, user and password ObsessionDB provided for it:
+Set the connection variables before running the first query. This tutorial uses `default`. For another database, change the namespace in the commands and the Python starter table as well.
 
 ```sh
 export CLICKHOUSE_URL=https://<your-service-host>
@@ -98,8 +98,13 @@ A single row back means you're connected.
     // src/db/schema/example.ts
     import { schema, table } from '@chkit/core'
 
+    const database = process.env.CLICKHOUSE_DB
+    if (!database?.trim()) {
+      throw new Error('Set CLICKHOUSE_DB to the intended database before generating migrations.')
+    }
+
     const events = table({
-      database: 'default',
+      database,
       name: 'events',
       engine: 'MergeTree',
       columns: [
@@ -127,7 +132,7 @@ A single row back means you're connected.
         columns=[
             {"name": "id", "type": "UInt64"},
             {"name": "source", "type": "String"},
-            {"name": "ingested_at", "type": "DateTime64(3)", "default": "fn:now64(3)"},
+            {"name": "ingested_at", "type": "DateTime64(3)", "default": {"expression": "now64(3)"}},
         ],
         primaryKey=["id"],
         orderBy=["id"],
@@ -217,7 +222,7 @@ Check migration state, confirm the live schema matches your code, and look at th
   </TabItem>
 </Tabs>
 
-`status` lists the applied migration, `check` confirms the database matches your schema definitions, and `DESCRIBE` shows the live columns.
+Look for the applied migration in `status` and the three columns in `DESCRIBE`. `check` compares the live schema with the snapshot.
 
 :::caution
 ClickHouse and ObsessionDB DDL is eventually consistent — it isn't instant. If `status` or `check` runs immediately after `migrate --apply`, give it a moment and re-run so it doesn't race the cluster.
@@ -230,12 +235,12 @@ The table is empty. Put a couple of rows in with `chkit query` — `ingested_at`
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
     ```sh
-    bunx chkit query "INSERT INTO events (id, source) VALUES (1, 'web'), (2, 'mobile')"
+    bunx chkit query "INSERT INTO events (id, source) SELECT 1, 'web' UNION ALL SELECT 2, 'mobile'"
     ```
   </TabItem>
   <TabItem label="Python">
     ```sh
-    chkit query "INSERT INTO events (id, source) VALUES (1, 'web'), (2, 'mobile')"
+    chkit query "INSERT INTO events (id, source) SELECT 1, 'web' UNION ALL SELECT 2, 'mobile'"
     ```
   </TabItem>
 </Tabs>
@@ -256,8 +261,6 @@ Then read them back:
     ```
   </TabItem>
 </Tabs>
-
-You now have a schema in code and matching data in a live database.
 
 ## 7. Evolve the schema
 
@@ -280,7 +283,7 @@ Schemas change. Add a `level` column to the `events` table:
             {"name": "id", "type": "UInt64"},
             {"name": "source", "type": "String"},
             {"name": "level", "type": "String"},
-            {"name": "ingested_at", "type": "DateTime64(3)", "default": "fn:now64(3)"},
+            {"name": "ingested_at", "type": "DateTime64(3)", "default": {"expression": "now64(3)"}},
         ],
     ```
   </TabItem>
@@ -325,7 +328,7 @@ Apply it and confirm the column landed:
   </TabItem>
 </Tabs>
 
-`check` passes again, and `DESCRIBE` now lists `level`. That's the whole chkit loop: **edit the schema → `generate` → review the SQL → `migrate` → verify** — repeat it for every change from here on.
+Look for `level` in the `DESCRIBE` output. Commit the updated schema, migration SQL and snapshot together.
 
 ## Where to next
 

@@ -24,9 +24,7 @@ Official templates from version `0.4.0` use [native Effect readers](/api-sync/re
 
 For a fresh install with generator readers on chkit `0.2.0-beta.19` through `0.2.0-beta.21`, use `chkit add <name>@0.3.2` for any of the eight providers, including `chkit add linear@0.3.2`. Linear `0.3.3` already requires beta.22. Generator readers can still run without Effect.
 
-The installer copies the full provider, wires its exports into the project, and installs the required packages. [Attio](/integrations/attio/) includes object and list metadata, records, list entries, notes, tasks, members, and query views. [Slack](/integrations/slack/) includes conversation metadata, users, message history, and thread replies in raw tables. Each template declares its exact coverage and limitations.
-
-The installed files belong to the project. Edit them, commit them, remove unneeded streams, or adapt their schemas. The registry is used to obtain source code; ingestion reads the installed files.
+Edit and commit the copied TypeScript files in your project. Check the [integration guides](/integrations/) for coverage and limitations.
 
 ## Include the integration tests
 
@@ -37,7 +35,7 @@ bunx chkit add attio --with-tests
 bun test src/integrations/attio/tests/attio.test.ts
 ```
 
-Attio's test set uses fixtures, mocked HTTP, and an in-memory destination. It runs without API credentials or a database. Keep these tests with the copied readers when changing pagination, payload validation, or row identities. Repository-only installation and live-database tests are excluded from consumer projects.
+Run the portable tests after changing pagination, validation or row identities. The Attio fixtures need no API credentials or database.
 
 ## Inspect before installing
 
@@ -47,7 +45,7 @@ bunx chkit registry inspect attio
 bunx chkit add attio --dry-run
 ```
 
-Inspection shows the template's version, files, dependencies, environment variables, credential setup instructions, resource coverage and API references, derived views, sync limitations, and compatibility requirements. A dry run shows the planned project changes without writing files or installing packages.
+[`registry inspect`](/cli/registry/#inspect) shows provider requirements. `add --dry-run` shows the planned project changes.
 
 Pin an item version for a reproducible installation:
 
@@ -78,9 +76,9 @@ bunx chkit sync run --tag provider:attio
 
 ## Existing schema and config
 
-The installer preserves the project's discovery mode. With `entry`, it adds explicit re-exports to that module. With `schema`, it adds the provider entry path alongside the existing schema paths. If no config exists, it creates one pointing to the provider entry. Connection settings and existing plugins stay in place. When a registration is needed, the installer adds `sync()` for new templates or `ingest()` for pinned legacy templates.
+[`chkit add`](/cli/add/#project-changes) adds the provider's exports to the existing `entry` module or its path to `schema`. It creates a config if needed and registers `sync()` (or `ingest()` for legacy templates).
 
-Computed configs, ambiguous exports, and other unsupported shapes produce manual integration guidance before any files are written. Review planned changes with `--dry-run`. Existing schema objects must remain discoverable: omitting them changes the desired schema and can produce drop operations during migration generation.
+Review `--dry-run` before installation. Keep existing schema objects discoverable. Omitting an export can cause `generate` to plan a drop.
 
 ## Remove unneeded resources
 
@@ -90,15 +88,13 @@ Removing a table or view export changes the desired database schema. Generate an
 
 ## Repeated installs and updates
 
-The installer records the resolved item version and installed file hashes in the project. Reinstalling the same unmodified template is safe. A file changed locally is a conflict; the installer does not overwrite it to match the registry.
-
-There is no automatic update merge or uninstall command. To review a newer template, install it in a separate checkout and compare it with the owned source. Preserve stable stream IDs when adopting changes so checkpoint ownership stays consistent.
+Review newer releases in a separate checkout and compare them with your local source. Preserve stream IDs to retain checkpoints. See [file conflicts](/cli/add/#file-ownership-and-conflicts).
 
 ### Existing installs
 
-Upgrade the CLI to use `chkit sync` with already installed templates. Their files and registry lock records stay in place. To switch copied source and fixture imports to the new package, follow the [Sync plugin upgrade guide](/plugins/sync/#upgrade-from-the-ingest-plugin).
+To switch copied source and fixture imports, follow the [Sync plugin upgrade guide](/plugins/sync/#upgrade-from-the-ingest-plugin).
 
-When repeating an existing installation, use its original registry and version.
+To repeat an installation, use its [original registry and version](/cli/add/#file-ownership-and-conflicts).
 
 ## Custom registries
 

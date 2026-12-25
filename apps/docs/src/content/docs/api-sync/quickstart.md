@@ -11,7 +11,7 @@ Use a TypeScript project, Bun, a direct ClickHouse connection, and a chkit relea
 
 Destination tables use chkit Schema's generate, review, and migrate workflow. Read the [first schema tutorial](/tutorials/first-schema/) for an introduction; this quickstart includes the destination definitions and migration commands needed for the example.
 
-Grant CREATE, SELECT, and INSERT permissions for the journal and destination tables. ChKit records independent run histories entirely in ClickHouse; see [overlapping runs and checkpoint recovery](/api-sync/operations/#overlapping-runs-and-checkpoint-recovery).
+Grant CREATE, SELECT and INSERT permissions for the journal and destination tables.
 
 JSONPlaceholder is a public demonstration API with a small dataset, so use a full sync. For larger sources, add [pagination](/api-sync/readers/) and [incremental reads](/api-sync/incremental-syncs/) based on the provider API.
 
@@ -102,7 +102,7 @@ Keep the current connection and plugin registrations; add `sync()` to them. With
 
 Only exported pipelines are active. Importing a source module for side effects does not activate it, and a table referenced by a stream must still be exported to participate in schema migrations. Inspect the generated SQL for unintended removals before applying it.
 
-Keep a small first source in one entry file. As sources grow, move each provider's client, schema, and streams into modules and re-export them from that same entry. Group streams into a pipeline when they share retry defaults, tags, or concurrency limits; use separate stream IDs for independently resumable resources. Pipelines do not sequence dependencies.
+Group streams in a pipeline when they share tags or concurrency limits. Give independently resumable resources distinct stream IDs.
 
 ## Related pages
 
