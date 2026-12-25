@@ -66,11 +66,11 @@ Check the preview for views too. If the snapshot lost whitespace in a view query
 
 ### Constraints and dictionary sources after upgrading
 
-If `generate` or `snapshot rebuild` reports ambiguous whitespace in a constraint, dictionary source or layout, it stops before writing files. Compare the schema with the deployed definition on each target.
+If `generate` or `snapshot rebuild` reports ambiguous whitespace in a constraint, dictionary source or layout, it stops before writing files. Check `SHOW CREATE TABLE` or `SHOW CREATE DICTIONARY` on every target sharing the snapshot.
 
-Keep the snapshot value in the schema only if it matches the intended spacing. For any other spacing, even if already deployed, use [SQL interpolation](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) with `.sql` or ClickHouse escapes.
+If every target already has the intended spacing, start the [snapshot repair](/plugins/pull/#repair-whitespace-after-an-older-pull) with the snapshot value in the schema. Confirm both previews show no changes in step 1. Encode the verified correction only in step 2.
 
-If every target already has the intended value, follow the [snapshot repair steps](/plugins/pull/#repair-whitespace-after-an-older-pull). Otherwise, review `chkit generate --dryrun` before generating a migration.
+Use [SQL interpolation](/schema/dsl-reference/#interpolating-schema-sql-in-typescript) with `.sql` or ClickHouse escapes to encode the value. If the database needs a change, review `chkit generate --dryrun` before generating a migration.
 
 ### Partition literals after a pull
 
