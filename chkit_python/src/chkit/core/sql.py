@@ -44,6 +44,7 @@ from chkit.core.sql_normalizer import (
     escape_quoted_cr,
     normalize_sql_fragment,
     sql_expression_fingerprint,
+    view_query_fingerprint,
 )
 from chkit.core.table_settings import render_setting_value
 from chkit.core.text_index import TEXT_INDEX_GRANULARITY, render_text_index_type
@@ -137,13 +138,15 @@ def key_fingerprint(definition: TableDefinition, keys: list[str] | None) -> str:
     Its tokens as chkit renders them, so whitespace, identifier quoting and how
     the parts are split across entries (``['cityHash64(a', 'b)']``) carry no
     meaning (#176, #178), while a declared column named ``a, b`` stays one name
-    rather than reading as columns ``a`` and ``b`` (#558). The planner and the
+    rather than reading as columns ``a`` and ``b`` (#558). String literals compare
+    by value, since ClickHouse prints a raw tab as ``\\t``. The planner and the
     cutover compare keys through it, so they agree on whether a key changed.
     """
     column_names = {column.name for column in definition.columns}
-    return key_clause_fingerprint(
-        escape_quoted_cr(render_key_clause_columns(keys or [], column_names))
-    )
+    sql = escape_quoted_cr(render_key_clause_columns(keys or [], column_names))
+    # A string here means the literals' spelling can matter, as in a `::` cast.
+    literal_values = not isinstance(view_query_fingerprint(sql), str)
+    return key_clause_fingerprint(sql, literal_values=literal_values)
 
 
 def _render_index_type(idx: SkipIndexDefinition) -> str:  # noqa: PLR0911

@@ -189,7 +189,10 @@ def _requires_table_recreate(old: TableDefinition, new: TableDefinition) -> bool
             (old.engine, new.engine),
             (key_fingerprint(old, old.primary_key), key_fingerprint(new, new.primary_key)),
             (key_fingerprint(old, old.order_by), key_fingerprint(new, new.order_by)),
-            (old.partition_by or "", new.partition_by or ""),
+            (
+                view_query_fingerprint(old.partition_by or ""),
+                view_query_fingerprint(new.partition_by or ""),
+            ),
             (key_fingerprint(old, old.unique_key), key_fingerprint(new, new.unique_key)),
             # ClickHouse refuses to change or reset these on an existing table (#466).
             (

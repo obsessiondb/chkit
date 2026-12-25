@@ -1276,6 +1276,26 @@ def test_refuses_keys_that_differ_only_in_spelling() -> None:
     assert "only the engine arguments change" in found[0]
 
 
+def test_refuses_a_key_and_partition_that_differ_only_in_literal_spelling() -> None:
+    def spelled(path: str, tab: str) -> TableDefinition:
+        key = f"splitByChar('{tab}', payload)[1]"
+        return table(
+            database="app",
+            name="events",
+            engine=f"ReplicatedMergeTree('{path}', '{{replica}}')",
+            columns=COLUMNS,
+            order_by=[key],
+            partition_by=key,
+        )
+
+    old = spelled("/t/{uuid}", "\t")
+    found = messages(old_def=old, new_def=spelled("/t2/{uuid}", r"\t"), cluster="c2")
+    assert len(found) == 1
+    assert "only the engine arguments change" in found[0]
+    # A different value is a layout change, which the cutover supports.
+    assert plan(old_def=old, new_def=spelled("/t2/{uuid}", r"\n"), cluster="c2")
+
+
 def test_cuts_over_a_key_on_a_column_named_with_a_comma() -> None:
     # A key on column `a,b` to one on columns a and b, as the planner reads it;
     # TS cutover.test.ts asserts the same.

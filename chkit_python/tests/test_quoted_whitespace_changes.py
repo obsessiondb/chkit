@@ -92,14 +92,59 @@ def test_a_cast_keeps_its_exact_spelling_in_the_ttl_comparison() -> None:
     ]
 
 
-def test_a_pulled_key_that_only_escapes_a_raw_cr_plans_nothing() -> None:
-    before = _events("s = ''", order_by=["concat(s, 'a\rb')"])
-    assert _planned(before, _events("s = ''", order_by=[r"concat(s, 'a\rb')"])) == []
-    for edited in ("concat(s, 'a b')", r"concat(s, 'a\nb')", r"concat(s, 'a\r')"):
-        assert _planned(before, _events("s = ''", order_by=[edited])) == [
-            "drop_table",
-            "create_table",
-        ]
+def _keyed(field: str, clause: str) -> list[SchemaDefinition]:
+    columns = [{"name": name, "type": "String"} for name in ("d", "s", "S", "a b", "a  b")]
+    value = clause if field == "partition_by" else [clause]
+    return _events("s = ''", columns=columns, **{field: value})
+
+
+_KEY_FIELDS = pytest.mark.parametrize("field", ["order_by", "primary_key", "partition_by"])
+
+
+@_KEY_FIELDS
+@pytest.mark.parametrize(
+    ("written", "pulled"),
+    [
+        ("a\tb", r"a\tb"),
+        ("a\nb", r"a\nb"),
+        ("a\rb", r"a\rb"),
+        ("a\r\nb", r"a\r\nb"),
+        ("a  b", r"a\x20\x20b"),
+        (r"\x41''\/", r"A\'/"),
+    ],
+)
+def test_a_key_that_only_spells_a_literal_differently_plans_nothing(
+    field: str, written: str, pulled: str
+) -> None:
+    before = _keyed(field, f"concat(s, '{written}')")
+    assert _planned(before, _keyed(field, f"concat(s, '{pulled}')")) == []
+    for edited in (
+        "concat(s, 'a b')",
+        rf"concat(s, '{pulled}\0')",
+        rf"concat(s, '{pulled} ')",
+        f"concat(S, '{pulled}')",
+        f"concat('{pulled}', s)",
+        f"concatWithSeparator(s, '{pulled}')",
+        f"concat(s, `{pulled}`)",
+    ):
+        assert _planned(before, _keyed(field, edited)) == ["drop_table", "create_table"]
+
+
+@_KEY_FIELDS
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("concat(s, 'a\tb'::String)", r"concat(s, 'a\tb'::String)"),
+        ("concat(s, x'41')", "concat(s, x'A')"),
+        (r"concat(s, '\xff')", r"concat(s, '\xfe')"),
+        (r"concat(s, 'a\\tb')", r"concat(s, 'a\tb')"),
+        ("concat(s, 'a', 'b')", "concat(s, 'a\\', \\'b')"),
+        ("concat(s, `a b`)", "concat(s, `a  b`)"),
+        ("concat(s, 's')", "concat(s, s)"),
+    ],
+)
+def test_a_key_whose_meaning_can_differ_is_recreated(field: str, before: str, after: str) -> None:
+    assert _planned(_keyed(field, before), _keyed(field, after)) == ["drop_table", "create_table"]
 
 
 def test_pulled_whitespace_is_escaped_only_inside_quotes() -> None:
