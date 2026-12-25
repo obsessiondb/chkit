@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer'
 import {
+  type IntrospectedTable,
   parseAttributeListTextFromCreateDictionaryQuery,
   parseDictionaryPrimaryKeyFromCreateDictionaryQuery,
   parseDictionaryRangeFromCreateDictionaryQuery,
@@ -22,6 +23,7 @@ import {
   constraintExpression,
   constraintKind,
   identifierName,
+  quoteIdentifier,
   normalizeEngine as coreNormalizeEngine,
   isKafkaEngine,
   parseKafkaSettings,
@@ -146,6 +148,7 @@ interface ActualDictionaryShape {
 }
 
 interface ActualTableShape {
+  ambiguousKeys?: IntrospectedTable['ambiguousKeys']
   columns: ColumnDefinition[]
   settings: Record<string, string>
   indexes: SkipIndexDefinition[]
@@ -508,8 +511,37 @@ function clauseElements(sql: string): string[] {
   return splitTopLevelComma(wrapped?.[1] ?? sql)
 }
 
-/** The key/partition clauses compared for a table, schema side vs live side. */
+// Give quoted literal names a distinct spelling before formatting. ClickHouse
+// can drop their quotes and duplicate an operand when expanding BETWEEN.
 function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
+  const clauses = rawTableClauses(expected, actual)
+  for (const key of ['primaryKey', 'orderBy', 'sampleBy', 'partitionBy'] as const) {
+    const pair = clauses[key]
+    if (actual.ambiguousKeys?.includes(key) || !pair.some(sql => sql && /[`"“]/.test(sql))) continue
+    const sides = pair.map(sql => tokenizeSQL(sql ?? ''))
+    const used = new Set(sides.flat().map(identifierName))
+    for (const column of expected.columns) used.add(column.name)
+    for (const column of actual.columns) used.add(column.name)
+    for (const [index, tokens] of sides.entries()) {
+      let previous = ''
+      pair[index] = tokens.map(token => {
+        if (isTrivia(token)) return token.text
+        const qualified = previous === '.'
+        previous = token.text
+        if (qualified || token.kind !== 'quoted_identifier') return token.text
+        const name = identifierName(token)
+        if (!name || !/^(true|false|inf|infinity|nan)$/i.test(name)) return token.text
+        let alias = `__chkit_${name}`
+        while (used.has(alias)) alias = `_${alias}`
+        return quoteIdentifier(alias)
+      }).join('')
+    }
+  }
+  return clauses
+}
+
+/** The key/partition clauses compared for a table, schema side vs live side. */
+function rawTableClauses(expected: TableDefinition, actual: ActualTableShape) {
   // ClickHouse derives PRIMARY KEY from ORDER BY when it is omitted, then omits
   // it from SHOW CREATE — so a table with only ORDER BY reports no primary key.
   // Mirror that on both sides (as canonical.ts does for the schema), else every

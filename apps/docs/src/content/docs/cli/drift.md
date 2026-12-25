@@ -102,7 +102,7 @@ A changed query reports `query_mismatch` and a changed target `target_mismatch`,
 
 ### Keys and partition
 
-`ORDER BY`, `PRIMARY KEY`, the unique key and `PARTITION BY` are compared token by token with the clauses ClickHouse stores, ignoring whitespace, comments, one pair of parentheses around the whole clause, and how a name is quoted (`` `a\x41` `` and `aA` are the same column; a bare `NULL` is the literal, not a column named `null`). A quoted name keeps its commas and spaces: a key on a column named `a, b` is not the key on columns `a` and `b`, and a column named `a b` is not `ab`.
+In TypeScript, if chkit cannot tell whether a key expression refers to a column or a constant, `drift` warns and continues comparing other fields. `check` fails by default. Before adopting the table, check the original `CREATE TABLE` statement for quoted column names in the affected key.
 
 For TypeScript `PARTITION BY` expressions, whitespace inside quoted values counts. If the server cannot format the expression, `drift` and `check` use the same [literal comparison as `generate`](/cli/generate/#partition-literals-after-a-pull).
 

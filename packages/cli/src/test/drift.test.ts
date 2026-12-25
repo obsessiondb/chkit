@@ -34,6 +34,31 @@ import {
   summarizeDriftReasons,
 } from '../commands/drift/compare.js'
 
+test('ambiguous keys warn without hiding other differences or exposing expressions', async () => {
+  const schema = ['a', 'b'].map(name => table({
+    name, database: 'app', engine: 'MergeTree',
+    columns: [{ name: 'id', type: 'UInt64' }, { name: 'true', type: 'UInt8' }],
+    orderBy: ['id'], partitionBy: "cityHash64('private', `true`, true)",
+  }))
+  const live = schema.map(({ database, name, engine, columns }) => ({
+    database, name, engine, columns, orderBy: 'id', settings: {}, indexes: [], projections: [],
+    partitionBy: "cityHash64('private', true, true)", ambiguousKeys: ['partitionBy'],
+  }))
+  const db = {
+    listSchemaObjects: async () => schema,
+    listTableDetails: async () => live,
+    query: async () => [],
+  } as unknown as ClickHouseExecutor
+  const drift = () => buildDriftPayload({}, '/tmp/meta', createSnapshot(schema), undefined, db)
+  const before = await drift()
+  expect(before.drifted).toBe(true)
+  expect(before.tableDrift).toEqual([])
+  expect(before.warning).toContain('app.a.partitionBy, app.b.partitionBy')
+  expect(before.warning).not.toContain('private')
+  for (const item of live) item.columns = [...item.columns, { name: 'more', type: 'UInt8' }]
+  expect((await drift()).tableDrift.map(item => item.extraColumns)).toEqual([['more'], ['more']])
+})
+
 test('one bounded warning names owners of unreadable SQL without revealing queries', async () => {
   const names = ['good', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth']
   const objects = names.map((name) => ({ database: 'app', name, kind: 'view' }))
@@ -1461,15 +1486,51 @@ describe('@chkit/cli drift comparer: a quoted key column holding a comma or spac
     expect(compareTableShape(schema, live, canonicalizer)).toBeNull()
   })
 
-  test('a column named null drifts against the NULL literal, a column named true does not', () => {
-    // ClickHouse always quotes a column named null, and writes one named true bare.
+  test('key bindings survive formatter rewrites and cannot collide with a real column', () => {
+    const formatter = {
+      expression: (sql: string) => sql.replaceAll('`', '')
+        .replace(/(\w+) BETWEEN 1 AND 5/, '($1 >= 1) AND ($1 <= 5)')
+        .replace('isNotNull(id)', 'id IS NOT NULL'),
+      query: () => null,
+    }
+    for (const [input, stored] of [
+      ['if(`true` BETWEEN 1 AND 5, 1, 0)', 'if((`true` >= 1) AND (`true` <= 5), 1, 0)'],
+      ['if(isNotNull(id), `true`, 0)', 'if(id IS NOT NULL, `true`, 0)'],
+    ] as const) {
+      const schema = expected([input])
+      expect(compareTableShape(schema, actual(stored), formatter)).toBeNull()
+      for (const replacement of ['true', '__chkit_true', '"__chkit_true"', '`__chkit_\\x74rue`']) {
+        expect(compareTableShape(schema, actual(stored.replaceAll('`true`', replacement)), formatter)?.orderByMismatch).toBe(true)
+      }
+    }
+  })
+
+  test('unique key comparisons retain the server’s bare name spelling', () => {
+    const schema = { ...expected(['id']), uniqueKey: ['true'] }
+    expect(compareTableShape(schema, { ...actual('id'), uniqueKey: '(true)' })).toBeNull()
+  })
+
+  test('a column named null drifts against the NULL literal but a qualified null is a name', () => {
     expect(compareTableShape(expected(['id', 'if(`null` = 1, id, 0)']), actual('id, if(NULL = 1, id, 0)'))?.reasonCodes).toEqual([
       'primary_key_mismatch',
       'order_by_mismatch',
     ])
-    expect(compareTableShape(expected(['id', 'if(`true` = 1, id, 0)']), actual('id, if(true = 1, id, 0)'))).toBeNull()
     // A null after a dot is the null map of a Nullable column, which ClickHouse quotes.
     expect(compareTableShape(expected(['id', 'if(a.null, 0, 1)']), actual('id, if(a.`null`, 0, 1)'))).toBeNull()
+  })
+
+  test.each(['true', 'false', 'inf', 'infinity', 'nan'])('a column named %s stays distinct when formatting drops quotes', name => {
+    const key = (args: string) => `cityHash64(id, ${args})`
+    const column = `\`${name}\``
+    const formatter = { expression: (sql: string) => sql.replaceAll('`', ''), query: () => null }
+    for (const [a, b] of [[column, name], [name, column], [`${column}, ${name}`, `${name}, ${column}`]] as const) {
+      const schema = { ...expected([key(a)]), sampleBy: key(a), partitionBy: key(a) }
+      const live = (value: string) => ({ ...actual(key(value)), sampleBy: key(value), partitionBy: key(value) })
+      expect(compareTableShape(schema, live(a), formatter)).toBeNull()
+      expect(compareTableShape(schema, live(b), formatter)?.reasonCodes).toEqual([
+        'primary_key_mismatch', 'order_by_mismatch', 'sample_by_mismatch', 'partition_by_mismatch',
+      ])
+    }
   })
 
   test('an expression split across entries or spaced differently reads clean', () => {
