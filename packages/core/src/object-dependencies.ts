@@ -557,6 +557,8 @@ function startsWithTable(tokens: SQLToken[], i: number): boolean {
   if (next?.kind === 'punctuation' ? !/^[.,)]$/.test(next.text) : /^(number|string)$/.test(next?.kind ?? '')) return false
   for (let at = i + 1; at < tokens.length && tokens[at]?.text !== ')'; at += 1) {
     if (tokens[at]?.text === '(') at = closingParenthesis(tokens, at)
+    // `select ARRAY JOIN [1, 2]`: an array, not a table, follows this JOIN.
+    if (/^array$/i.test(tokens[at]?.text ?? '') && /^join$/i.test(tokens[at + 1]?.text ?? '')) return true
     if (!opensTables(tokens, at) || isDistinctFrom(tokens, at)) continue
     if (/^join$/i.test(tokens[at]?.text ?? '')) return true
     // In `select AS from JOIN t`, `from` is an alias. The word before a real FROM can be a column called `from`.

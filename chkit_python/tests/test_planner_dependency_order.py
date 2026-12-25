@@ -346,6 +346,8 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "SELECT id FROM (select JOIN (SELECT id FROM app.b) AS b USING (id))",
         "SELECT id FROM (with AS w, app.b AS b)",
         "SELECT id FROM (select FINAL, app.b AS b)",
+        "SELECT id FROM (select ARRAY JOIN [1, 2] AS n)",
+        "SELECT id FROM (with LEFT ARRAY JOIN [1, 2] AS n)",
         # Names that look like clauses don't end the list of tables.
         "SELECT e.id AS id FROM app.settings AS e, lookup AS l",
         "SELECT e.id AS id FROM app.group AS e, lookup AS l",
@@ -378,6 +380,7 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "WITH [1, 2] AS ids SELECT id FROM app.src "
         "WHERE id IN (SELECT id FROM app.src WHERE in(id, ids))",
         "SELECT id FROM app.src WHERE position('x' IN kind) = 1",
+        "SELECT id FROM (SELECT id, n FROM app.src ARRAY JOIN [1, 2] AS n)",
         "SELECT id FROM app.src CROSS JOIN (SELECT toUInt64(100) AS delta) AS j",
         "SELECT id FROM app.src CROSS JOIN (SELECT now() AS a, today() AS b) AS j",
         "SELECT id FROM app.src CROSS JOIN (WITH toUInt64(100) AS d SELECT d AS delta) AS j",

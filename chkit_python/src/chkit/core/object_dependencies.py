@@ -564,6 +564,12 @@ def _starts_with_table(tokens: list[SQLToken], i: int) -> bool:
     while at < len(tokens) and tokens[at].text != ")":
         if tokens[at].text == "(":
             at = _closing_parenthesis(tokens, at)
+        # `select ARRAY JOIN [1, 2]`: an array, not a table, follows this JOIN.
+        if (
+            _text_at(tokens, at).lower() == "array"
+            and _text_at(tokens, at + 1).lower() == "join"
+        ):
+            return True
         if _opens_tables(tokens, at) and not _is_distinct_from(tokens, at):
             if tokens[at].text.lower() == "join":
                 return True
