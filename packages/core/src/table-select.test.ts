@@ -142,6 +142,8 @@ test('insert settings follow implicit table and projection aliases', () => {
     ...sources.map((alias) => `SELECT x.number AS id FROM numbers(128) x, numbers(1) ${alias}`),
     'SELECT 1 AS distinct FROM numbers(1) and',
     'SELECT id, 7 then FROM t and',
+    'SELECT id, FROM t and',
+    'WITH 7 AS `select` FROM numbers(9) AS union SELECT select AS or',
     'SELECT id FROM t ORDER BY NOT in',
     'SELECT id FROM t then WHERE NOT from',
     'WITH 1 AS settings SELECT row_number() OVER () AS id FROM t QUALIFY settings',
@@ -208,6 +210,8 @@ test('word operators consume settings as an operand before an implicit alias', (
     'WITH 1 AS settings FROM t AS select SELECT NOT settings id',
     'WITH 1 AS settings FROM t select SELECT NOT NOT settings id',
     'SELECT id, 7 when FROM t and ORDER BY settings DESC',
+    'SELECT id, FROM t and ORDER BY settings DESC',
+    'SELECT id, from AND settings x FROM t',
     'SELECT id, 7 then FROM settings s',
     'WITH 1 AS settings FROM t SELECT join AND settings id UNION ALL SELECT 1 id',
     ...['select', 'AS select', '`select`'].map((alias) =>

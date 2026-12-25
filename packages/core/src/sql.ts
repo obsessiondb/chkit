@@ -198,7 +198,8 @@ function splitLoadSettings(sql: string): [string, string] {
       let j = i + 1
       while (j < words.length && words[j] !== 'select' && !LOAD_SET_OPERATOR.test(words[j]!)) j++
       const operator = following === 'not' ? words[i + 3] ?? '' : following
-      const selectIsColumn = following === 'settings' || LOAD_OPERATOR.test(operator) || (following === '*' && words[i + 3] === 'settings')
+      const selectIsColumn = following === 'as' || following === 'settings' || LOAD_OPERATOR.test(operator)
+        || (following === '*' && words[i + 3] === 'settings')
       if (words[j] === 'select' && (next === 'join' || following === 'join' || (next === 'select' && !selectIsColumn))) continue
     }
     if (clause === 'select' && previous === 'top' && (token.kind === 'number' || word === ')')) {
@@ -220,7 +221,8 @@ function splitLoadSettings(sql: string): [string, string] {
       || (LOAD_SET_OPERATOR.test(next) && LOAD_BRANCH_START.test(following))
       || (clause === 'from-first' && next === 'select')
       || ((clause === 'from' || clause === 'from-first') && word !== 'qualify' && LOAD_CLAUSE.test(next))
-    afterValue = endsLoadExpression(token, word, previous, afterValue, beforeClause ? clause : '')
+    const trailingComma = word === ',' && beforeSource && !LOAD_CLAUSE.test(following) && following !== 'as'
+    afterValue = trailingComma || endsLoadExpression(token, word, previous, afterValue, beforeClause ? clause : '')
     // Each wildcard EXCEPT consumes a name or one parenthesized list.
     if (afterValue && clause === 'select' && (word === '*' || (word === ')' && previous === 'columns'))) {
       while (words[i + 1] === 'except') i += 2
