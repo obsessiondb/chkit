@@ -18,7 +18,7 @@ type ProjectionDefinitionShape =
 type TableClause = 'ENGINE' | 'PRIMARY KEY' | 'ORDER BY' | 'PARTITION BY' | 'UNIQUE KEY' | 'TTL' | 'SETTINGS'
 
 const TWO_WORD_CLAUSES: ReadonlySet<string> = new Set(['PRIMARY KEY', 'ORDER BY', 'PARTITION BY', 'UNIQUE KEY', 'SAMPLE BY'])
-const OPERATOR_WORDS: ReadonlySet<string> = new Set(['AND', 'OR', 'LIKE', 'ILIKE'])
+const OPERATOR_WORDS: ReadonlySet<string> = new Set(['AND', 'OR', 'LIKE', 'ILIKE', 'FROM'])
 
 /**
  * The first top-level clause of each kind in the text after the column list.

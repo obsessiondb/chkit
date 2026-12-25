@@ -74,7 +74,7 @@ _INDEX_PROJECTION_RE = re.compile(
 _TWO_WORD_CLAUSES: Final = frozenset(
     {"PRIMARY KEY", "ORDER BY", "PARTITION BY", "UNIQUE KEY", "SAMPLE BY"}
 )
-_OPERATOR_WORDS: Final = frozenset({"AND", "OR", "LIKE", "ILIKE"})
+_OPERATOR_WORDS: Final = frozenset({"AND", "OR", "LIKE", "ILIKE", "FROM"})
 
 
 def _read_table_clauses(options: str) -> dict[str, str]:

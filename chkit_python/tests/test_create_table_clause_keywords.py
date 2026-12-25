@@ -23,7 +23,7 @@ from chkit.clickhouse.create_table_parser import (
 
 KEYWORD_COLUMNS = [
     "settings", "ttl", "comment", "engine", "primary", "order", "partition",
-    "unique", "sample", "key", "by", "and", "like", "SETTINGS", "TTL",
+    "unique", "sample", "key", "by", "and", "like", "from", "SETTINGS", "TTL",
 ]  # fmt: skip
 
 COLUMN_CLAUSES: list[tuple[str, Callable[[str], str | None]]] = [
@@ -117,6 +117,9 @@ def test_a_keyword_column_in_a_ttl_expression() -> None:
     ("order_by", "ttl"),
     [
         ("NOT ttl", "d + toIntervalDay(1)"),
+        ("k IS DISTINCT FROM ttl", "d + toIntervalDay(1)"),
+        ("k IS DISTINCT FROM and", "d + toIntervalDay(1)"),
+        ("k IS DISTINCT FROM or", "d + toIntervalDay(1)"),
         ("a AND ttl", "d + toIntervalDay(ttl)"),
         (
             "engine = 1",

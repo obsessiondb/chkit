@@ -28,6 +28,7 @@ const KEYWORD_COLUMNS = [
   'by',
   'and',
   'like',
+  'from',
   'SETTINGS',
   'TTL',
 ]
@@ -103,6 +104,9 @@ describe('a column named after a clause keyword', () => {
   for (const [orderBy, ttl] of [
     ['NOT ttl', 'd + toIntervalDay(1)'],
     ['a AND ttl', 'd + toIntervalDay(ttl)'],
+    ['k IS DISTINCT FROM ttl', 'd + toIntervalDay(1)'],
+    ['k IS DISTINCT FROM and', 'd + toIntervalDay(1)'],
+    ['k IS DISTINCT FROM or', 'd + toIntervalDay(1)'],
     ['engine = 1', 'd + toIntervalDay(1) GROUP BY settings, ttl SET v = max(v), comment = any(comment)'],
     ['t.settings', 'd + toIntervalDay(1) RECOMPRESS CODEC(ZSTD(3)), d + toIntervalDay(2) WHERE settings'],
     ['tags[1]', 'd + toIntervalDay(1) WHERE a IN (SELECT 1 SETTINGS max_threads = 1)'],
