@@ -489,16 +489,25 @@ function membershipTarget(tokens: SQLToken[], at: number): number {
   return target
 }
 
+// `* EXCEPT a` and `* EXCEPT (a, b)` drop columns, while a query follows the set
+// operator. `EXCEPT from` is a column only if a comma or the real FROM comes next.
+function dropsColumns(tokens: SQLToken[], except: number): boolean {
+  const next = tokens[except + 1]
+  if (next?.text === '(') return /^[,)]$/.test(tokens[except + 3]?.text ?? '')
+  if (/^from$/i.test(next?.text ?? '')) return /^(,|from)$/i.test(tokens[except + 2]?.text ?? '')
+  return next !== undefined && next.kind !== 'punctuation' && !/^(select|with|all|distinct)$/i.test(next.text)
+}
+
 // A query has one FROM and its JOINs come after it, so a `from` or `join` with
 // `FROM db.` or `FROM (` still to come at its level is a column of that name.
 function isSelectedColumn(tokens: SQLToken[], i: number): boolean {
   if (/^join$/i.test(tokens[i]?.text ?? '') && tokens[i - 1]?.text === ',') return true
   for (let at = i + 1; at < tokens.length; at += 1) {
     const text = tokens[at]?.text.toLowerCase() ?? ''
-    // `* EXCEPT (a, b)` drops columns; the set operator is followed by a query.
-    const dropsColumns = text === 'except' && tokens[at + 1]?.text === '(' && /^[,)]$/.test(tokens[at + 3]?.text ?? '')
-    if (/^(\)|union|except|intersect)$/.test(text) && !dropsColumns) return false
-    if (text === '(') at = closingParenthesis(tokens, at)
+    if (text === 'except' && dropsColumns(tokens, at)) {
+      if (tokens[at + 1]?.text !== '(') at += 1
+    } else if (/^(\)|union|except|intersect)$/.test(text)) return false
+    else if (text === '(') at = closingParenthesis(tokens, at)
     else if (text === 'from' && (tokens[at + 1]?.text === '(' || tokens[at + 2]?.text === '.') && !isDistinctFrom(tokens, at)) return true
   }
   return false

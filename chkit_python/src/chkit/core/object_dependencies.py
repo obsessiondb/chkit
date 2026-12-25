@@ -466,6 +466,21 @@ def _membership_target(tokens: list[SQLToken], at: int) -> int:
     return target
 
 
+def _drops_columns(tokens: list[SQLToken], at: int) -> bool:
+    # `* EXCEPT a` and `* EXCEPT (a, b)` drop columns, while a query follows the set
+    # operator. `EXCEPT from` is a column only if a comma or the real FROM comes next.
+    following = _text_at(tokens, at + 1).lower()
+    if following == "(":
+        return _text_at(tokens, at + 3) in (",", ")")
+    if following == "from":
+        return _text_at(tokens, at + 2).lower() in (",", "from")
+    return (
+        at + 1 < len(tokens)
+        and tokens[at + 1].kind != "punctuation"
+        and following not in ("select", "with", "all", "distinct")
+    )
+
+
 def _is_selected_column(tokens: list[SQLToken], i: int) -> bool:
     # A query has one FROM and its JOINs come after it, so a `from` or `join` with
     # `FROM db.` or `FROM (` still to come at its level is a column of that name.
@@ -474,15 +489,11 @@ def _is_selected_column(tokens: list[SQLToken], i: int) -> bool:
     at = i + 1
     while at < len(tokens):
         text = tokens[at].text.lower()
-        # `* EXCEPT (a, b)` drops columns; the set operator is followed by a query.
-        drops_columns = (
-            text == "except"
-            and _text_at(tokens, at + 1) == "("
-            and _text_at(tokens, at + 3) in (",", ")")
-        )
-        if text in (")", "union", "except", "intersect") and not drops_columns:
+        if text == "except" and _drops_columns(tokens, at):
+            at += _text_at(tokens, at + 1) != "("
+        elif text in (")", "union", "except", "intersect"):
             return False
-        if text == "(":
+        elif text == "(":
             at = _closing_parenthesis(tokens, at)
         elif (
             text == "from"
