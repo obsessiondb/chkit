@@ -1226,10 +1226,6 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
 | `comment` | `string` | Dictionary comment |
 | `renamedFrom` | `{ database?: string; name: string }` | Previous identity for rename tracking |
 
-:::note
-Supply `source`, `layout` and `lifetime` as [SQL fragments](#sql-fragments). ClickHouse validates the key, layout and required parameters when it applies the DDL.
-:::
-
 ### Dictionary attributes
 
 Each entry in the `attributes` array is a `DictionaryAttribute`.
