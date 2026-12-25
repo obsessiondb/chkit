@@ -260,23 +260,24 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
         text = token.text
         scope = scopes[-1]
         if text == "(":
-            query = _text_at(tokens, i + 1).lower() in ("select", "with") or _opens_tables(
-                tokens, i + 1
+            previous = _text_at(tokens, i - 1).lower()
+            lists_tables = (
+                scope.in_from
+                and not scope.brackets
+                and not _is_distinct_from(tokens, i - 1)
+                and previous in ("from", "join", ",", "(")
+            )
+            query = _opens_tables(tokens, i + 1) or (
+                _text_at(tokens, i + 1).lower() in ("select", "with")
+                and not (lists_tables and _starts_with_table(tokens, i + 1))
             )
             # A CTE's column list is a parenthesis of its own; only the body declares.
             declares_on_close: str | None = None
             if scope.pending_cte is not None and scope.pending_cte.body_at == i:
                 declares_on_close = scope.pending_cte.name
                 scope.pending_cte = None
-            previous = _text_at(tokens, i - 1).lower()
             # FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
-            table_list = (
-                not query
-                and scope.in_from
-                and not scope.brackets
-                and not _is_distinct_from(tokens, i - 1)
-                and previous in ("from", "join", ",", "(")
-            )
+            table_list = not query and lists_tables
             scopes.append(
                 _QueryScope(
                     query=query or table_list,
@@ -548,6 +549,37 @@ def _expects_name(tokens: list[SQLToken], i: int) -> bool:
     return previous.text.lower() in _BEFORE_NAME
 
 
+def _starts_with_table(tokens: list[SQLToken], i: int) -> bool:
+    # Whether `select` or `with` at `i`, first in a parenthesis that can hold tables,
+    # is a table of that name: a query has its own FROM, or starts with a constant.
+    if i + 1 < len(tokens):
+        following = tokens[i + 1]
+        if following.kind in ("number", "string") or (
+            following.kind == "punctuation" and following.text not in (".", ",", ")")
+        ):
+            return False
+    at = i + 1
+    while at < len(tokens) and tokens[at].text != ")":
+        if tokens[at].text == "(":
+            at = _closing_parenthesis(tokens, at)
+        elif (
+            tokens[at].text.lower() == "from"
+            and _opens_tables(tokens, at)
+            and not _is_distinct_from(tokens, at)
+            # The word before FROM can be a column called `from`.
+            and (
+                not _expects_name(tokens, at)
+                or (
+                    _text_at(tokens, at - 1).lower() == "from"
+                    and not _opens_tables(tokens, at - 1)
+                )
+            )
+        ):
+            return False
+        at += 1
+    return True
+
+
 def _ends_from(tokens: list[SQLToken], i: int) -> bool:
     # Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
     # accepts most keywords as names (`app.settings`, `t AS group`), and missing a
@@ -621,7 +653,10 @@ def _unqualified_table_target(
         return None
     index = _membership_target(tokens, i) if membership else i + 1
     target = identifier_name(tokens[index]) if index < len(tokens) else None
-    if target is None or _text_at(tokens, index + 1) in (".", "("):
+    after = _text_at(tokens, index + 1)
+    # In `(from JOIN (a …))` the table is `from`: there is no function `join(…)`.
+    called = after == "(" and _text_at(tokens, index).lower() != "join"
+    if target is None or after == "." or called:
         return None
     # A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
     if membership and (

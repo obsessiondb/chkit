@@ -333,6 +333,16 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "l USING id",
         "SELECT s.id AS id FROM app.src AS s JOIN app.b AS b ON s.id = array JOIN lookup AS "
         "l USING id",
+        "SELECT id FROM (select JOIN lookup USING (id))",
+        "SELECT id FROM (select AS s JOIN app.src AS t USING (id))",
+        "SELECT id FROM (with AS w CROSS JOIN lookup AS l)",
+        "SELECT id FROM (select, app.src)",
+        "SELECT id FROM (select.src, lookup)",
+        "SELECT id FROM app.src JOIN (with JOIN app.b USING (id)) USING (id)",
+        "SELECT id FROM app.src, (select AS from JOIN app.b USING (id))",
+        "SELECT id FROM ((select id JOIN app.b USING (id)) JOIN app.src USING (id))",
+        "SELECT id FROM app.src JOIN (SELECT id FROM lookup) AS l USING (id)",
+        "SELECT id FROM (from JOIN (SELECT id FROM app.b) AS b USING (id))",
         # Names that look like clauses don't end the list of tables.
         "SELECT e.id AS id FROM app.settings AS e, lookup AS l",
         "SELECT e.id AS id FROM app.group AS e, lookup AS l",
@@ -365,6 +375,15 @@ def test_mv_query_recreates_view_when_either_query_uses_unqualified_object_name(
         "WITH [1, 2] AS ids SELECT id FROM app.src "
         "WHERE id IN (SELECT id FROM app.src WHERE in(id, ids))",
         "SELECT id FROM app.src WHERE position('x' IN kind) = 1",
+        "SELECT id FROM app.src JOIN (SELECT id, delta FROM app.`select`) AS b USING (id)",
+        "SELECT id FROM app.src JOIN (FROM app.`select` SELECT id) AS b USING (id)",
+        "SELECT id FROM app.src JOIN (SELECT id FROM app.b) AS b USING (id)",
+        "SELECT id FROM app.src CROSS JOIN (SELECT 1 AS one) AS o",
+        "SELECT id FROM app.src JOIN (WITH 1 AS one SELECT id FROM app.b) AS b USING (id)",
+        "SELECT id FROM app.src JOIN (WITH b AS (SELECT id FROM app.b) SELECT id FROM b) AS "
+        "c USING (id)",
+        "SELECT id FROM (select.src AS s JOIN app.b AS b USING (id))",
+        "SELECT id FROM ((SELECT id FROM app.src) UNION ALL (SELECT id FROM app.b))",
         "SELECT s.id AS id FROM app.src AS s JOIN app.b AS b USING array JOIN app.c AS c "
         "USING id",
         "SELECT s.id AS id FROM app.src AS s JOIN app.b AS b USING (id) LEFT ARRAY JOIN tags "

@@ -329,12 +329,14 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
     const text = tokens[i]?.text
     const scope = scopes[scopes.length - 1] ?? root
     if (text === '(') {
-      const query = /^(select|with)$/i.test(tokens[i + 1]?.text ?? '') || opensTables(tokens, i + 1)
+      const listsTables = scope.inFrom === true && !scope.brackets && !isDistinctFrom(tokens, i - 1) && /^(from|join|,|\()$/i.test(tokens[i - 1]?.text ?? '')
+      const query = opensTables(tokens, i + 1) ||
+        (/^(select|with)$/i.test(tokens[i + 1]?.text ?? '') && !(listsTables && startsWithTable(tokens, i + 1)))
       // A CTE's column list is a parenthesis of its own; only the body declares.
       const declaresOnClose = scope.pendingCte?.bodyAt === i ? scope.pendingCte.name : undefined
       if (declaresOnClose !== undefined) scope.pendingCte = undefined
       // FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
-      const tableList = !query && scope.inFrom === true && !scope.brackets && !isDistinctFrom(tokens, i - 1) && /^(from|join|,|\()$/i.test(tokens[i - 1]?.text ?? '')
+      const tableList = !query && listsTables
       scopes.push({
         query: query || tableList, cteNames: new Set(), literalAliases: new Set(), withList: 'none', brackets: 0, declaresOnClose,
         position: /^position$/i.test(identifier(tokens[i - 1])), inFrom: tableList,
@@ -547,6 +549,20 @@ function expectsName(token: SQLToken | undefined): boolean {
   return token?.kind === 'punctuation' ? !/^[()\]}*]$/.test(token.text) : BEFORE_NAME.test(token?.text ?? '')
 }
 
+// Whether `select` or `with` at `i`, first in a parenthesis that can hold tables,
+// is a table of that name: a query has its own FROM, or starts with a constant.
+function startsWithTable(tokens: SQLToken[], i: number): boolean {
+  const next = tokens[i + 1]
+  if (next?.kind === 'punctuation' ? !/^[.,)]$/.test(next.text) : /^(number|string)$/.test(next?.kind ?? '')) return false
+  for (let at = i + 1; at < tokens.length && tokens[at]?.text !== ')'; at += 1) {
+    if (tokens[at]?.text === '(') at = closingParenthesis(tokens, at)
+    if (!/^from$/i.test(tokens[at]?.text ?? '') || !opensTables(tokens, at) || isDistinctFrom(tokens, at)) continue
+    // The word before FROM can be a column called `from`.
+    if (!expectsName(tokens[at - 1]) || (/^from$/i.test(tokens[at - 1]?.text ?? '') && !opensTables(tokens, at - 1))) return false
+  }
+  return true
+}
+
 // Whether the word at `i` starts a clause that ends the FROM list. ClickHouse
 // accepts most keywords as names (`app.settings`, `t AS group`), and missing a
 // bare table is worse than reading one too many, so anything doubtful is a name.
@@ -612,7 +628,8 @@ function unqualifiedTableTarget(
   const next = tokens[index]
   const target = next ? identifierName(next) : undefined
   const after = tokens[index + 1]?.text
-  if (target === undefined || after === '.' || after === '(') return undefined
+  // In `(from JOIN (a …))` the table is `from`: there is no function `join(…)`.
+  if (target === undefined || after === '.' || (after === '(' && !/^join$/i.test(next?.text ?? ''))) return undefined
   // A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
   const subquery = tokens[index - 1]?.text === '(' && after !== ')' && after !== ',' && /^(select|with|from)$/i.test(next?.text ?? '')
   if (membership && (subquery || /^(null|true|false)$/i.test(next?.text ?? '') || tokens[index + 1]?.kind === 'string')) return undefined
