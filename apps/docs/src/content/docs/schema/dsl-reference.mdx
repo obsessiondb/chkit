@@ -1287,7 +1287,7 @@ const meetingCompany = view({
 
 Before chkit compares a fragment, stores it in `snapshot.json`, or writes it into a migration, it removes the comments and collapses whitespace between tokens to one space. Comment syntax follows ClickHouse: `--`, `//`, `#!`, and `#` followed by a space start a comment that runs to the end of the line, and `/* */` comments can nest. Comment markers inside string literals (`'--'`) and quoted identifiers are text and stay in place. An unterminated block comment or string literal is left as written, so ClickHouse reports it when the migration runs.
 
-If an older snapshot has different spacing, see [how to review whitespace before rebuilding](/plugins/pull/#repair-whitespace-after-an-older-pull).
+In TypeScript, whitespace inside quotes and heredocs is significant. In Python, use ClickHouse escapes for repeated spaces in string literals. If an older snapshot has different spacing, see [how to review whitespace before rebuilding](/plugins/pull/#repair-whitespace-after-an-older-pull).
 
 Full-text indexes (`type: 'text'`) are the exception: chkit reads their SQL with a separate parser that keeps whitespace inside string literals and recognizes only `--` and non-nested `/* */` comments.
 
