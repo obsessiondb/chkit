@@ -77,10 +77,16 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
     after: [u64('a'), u64('z', '0'), { ...u64('t', 'a + z'), defaultKind }],
     inserted: '0,42',
   })
+  const removed = (defaultKind: ColumnDefinition['defaultKind']) => ({
+    label: `removed${defaultKind?.toLowerCase()}`,
+    before: [u64('w'), { ...u64('a', 'intDiv(100, b)'), defaultKind }, u64('b', '10')],
+    after: [u64('w'), { ...u64('a', 'b + 1'), defaultKind }, { name: 'b', type: 'Int32' }],
+    inserted: '1,0',
+  })
+  const kinds = ['DEFAULT', 'MATERIALIZED', 'ALIAS'] as const
   test.each<{ label: string; before: ColumnDefinition[]; after: ColumnDefinition[]; inserted: string }>([
-    nullable('DEFAULT'),
-    nullable('MATERIALIZED'),
-    nullable('ALIAS'),
+    ...kinds.map(nullable),
+    ...kinds.map(removed),
     {
       label: 'crossed',
       before: [u64('s'), { ...text('b'), default: { expression: 'toString(s)' } }, u64('c', 's + 1'), u64('d', 'length(b)')],
@@ -97,12 +103,6 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
       before: [text('a'), { ...text('b'), default: { expression: "''" } }, u64('c', '0'), u64('t', 'length(toString(a))')],
       after: [u64('a'), { ...text('b'), default: { expression: "'0'" } }, u64('c', '10'), u64('t', 'intDiv(a, c) + toUInt64(b)')],
       inserted: '0,10,4',
-    },
-    {
-      label: 'removed',
-      before: [u64('w'), u64('a', 'intDiv(100, b)'), u64('b', '10')],
-      after: [u64('w'), u64('a', 'b + 1'), { name: 'b', type: 'Int32' }],
-      inserted: '1,0',
     },
     {
       label: 'ephemeral',
