@@ -108,6 +108,7 @@ from chkit.core.validate import (
     assert_snapshot_setting_keys,
     collect_definition_warnings,
     validate_definitions,
+    validate_quoted_whitespace_changes,
 )
 from chkit.plugins import (
     ChxOnPlanCreatedContext,
@@ -537,6 +538,17 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         )
         for mapping in mappings
     }
+    scoped_definitions = (
+        build_scoped_snapshot_definitions(
+            previous_definitions=old_defs,
+            next_definitions=canonical,
+            matched_tables=set(table_scope.matched_tables),
+            rename_mappings=active_table_mappings,  # type: ignore[arg-type]
+        )
+        if table_scope.enabled
+        else canonical
+    )
+
     # Mirror TS ``generate.command``: surface validation failures as a
     # structured JSON envelope (or an issue list in human mode) rather than
     # letting them escape as a stack trace. ``plan_diff`` itself may raise a
@@ -548,6 +560,8 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             index_granularity=index_granularity,
             renamed=renamed,
         )
+        if issues := validate_quoted_whitespace_changes(remapped_old_defs, scoped_definitions):
+            raise ChxValidationError(issues)
         plan = apply_explicit_table_renames(plan, active_table_mappings)
         plan = apply_explicit_dictionary_renames(plan, active_dictionary_mappings)
         assert_cli_column_mappings_resolvable(cli_column_mappings, plan, canonical)
@@ -672,16 +686,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
                 typer.echo(f"  Confirm with: {suggestion.confirmation_sql}")
         return
 
-    scoped_definitions = (
-        build_scoped_snapshot_definitions(
-            previous_definitions=old_defs,
-            next_definitions=canonical,
-            matched_tables=set(table_scope.matched_tables),
-            rename_mappings=active_table_mappings,  # type: ignore[arg-type]
-        )
-        if table_scope.enabled
-        else canonical
-    )
     # A keep-mode cutover leaves the old table as <table>_previous: record it so
     # drift, check and the next generate treat it as managed.
     artifact_definitions = [

@@ -418,3 +418,72 @@ def test_rename_recreates_view_whose_query_follows_it_and_changes_another_in_pla
         "drop_materialized_view by_dict",
         "drop_materialized_view by_table",
     ]
+
+
+@pytest.mark.parametrize("flags", [(), ("--rename-table", "app.old=app.new")])
+def test_ambiguous_ttl_on_a_renamed_table_blocks_only_the_scopes_it_is_in(
+    project: _Project, flags: tuple[str, ...]
+) -> None:
+    def write(name: str, gap: str, *, edited: bool) -> None:
+        columns = [{"name": "id", "type": "UInt64"}, {"name": "kind", "type": "String"}]
+        added = [{"name": "extra", "type": "String"}] if edited else []
+        base = {"database": "app", "engine": "MergeTree", "order_by": ["id"], "columns": columns}
+        hint = {"renamed_from": {"name": "old"}} if edited and not flags else {}
+        tables = [
+            {**base, "name": name, "ttl": f"toDate(id) WHERE kind = 'x{gap}y'", **hint},
+            {**base, "name": "events"},
+            {**base, "name": "sink"},
+            {**base, "name": "other", "columns": [*columns, *added]},
+        ]
+        to = {"database": "app", "name": "sink"}
+        views = [
+            {"name": "by_table", "as_": f"SELECT id, kind FROM app.{name}"},
+            {"name": "plain", "as_": f"SELECT id, kind FROM app.events WHERE id > {int(edited)}"},
+        ]
+        definitions = [f"table(**{fields!r})" for fields in tables]
+        definitions += [
+            f"materialized_view(**{ {'database': 'app', 'to': to, **fields}!r})" for fields in views
+        ]
+        (project.root / "schema.py").write_text(
+            "from chkit import materialized_view, schema, table\n\n"
+            f"definitions = schema({', '.join(definitions)})\n",
+            encoding="utf-8",
+        )
+
+    def files() -> dict[Path, bytes]:
+        return {
+            path: path.read_bytes()
+            for path in project.root.rglob("*")
+            if path.is_file() and path.suffix in (".json", ".sql")
+        }
+
+    def plan(*args: str, code: int = 0) -> Any:
+        result = project.invoke(["generate", *args, "--json"])
+        assert result.exit_code == code, format_test_diagnostic(f"generate {args}", result)
+        return json.loads(result.stdout)
+
+    write("old", " ", edited=False)
+    project.generate("init")
+    write("new", "  ", edited=True)
+    before = files()
+    for scope in ((), ("--table", "app.new")):
+        for dryrun in (("--dryrun",), ()):
+            issues = plan(*flags, *scope, *dryrun, code=1)["issues"]
+            assert [issue["code"] for issue in issues] == ["ambiguous_ttl_whitespace"]
+    assert files() == before
+
+    scoped = plan(*flags, "--table", "app.other", "--dryrun")["operations"]
+    assert [op["type"] for op in scoped] == ["alter_table_add_column"]
+
+    write("new", " ", edited=True)
+    keys = {(op["type"], op["key"]) for op in plan(*flags, "--dryrun")["operations"]}
+    prefix = "materialized_view:app."
+    assert {op for op in keys if op[1].startswith(prefix)} == {
+        ("drop_materialized_view", f"{prefix}by_table"),
+        ("create_materialized_view", f"{prefix}by_table"),
+        ("alter_materialized_view_modify_query", f"{prefix}plain:query"),
+    }
+
+    write("new", "  ", edited=True)
+    plan(*flags, "--table", "app.other", "--name", "other")
+    assert plan(*flags, "--dryrun", code=1)["issues"]

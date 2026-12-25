@@ -47,7 +47,7 @@ from chkit.core.model import (
     configured_index_granularity,
 )
 from chkit.core.snapshot import create_snapshot
-from chkit.core.validate import validate_definitions
+from chkit.core.validate import validate_definitions, validate_quoted_whitespace_changes
 from chkit.plugins import ChxPlugin
 
 SNAPSHOT_USAGE = "Usage: chkit snapshot rebuild [--dryrun] [--json]"
@@ -164,14 +164,18 @@ def run_snapshot_rebuild(
     # stores canonical definitions, so canonicalize once and validate, compare,
     # count and write that same list. A table that a keep-mode cutover retained
     # is declared in the snapshot only, so the rebuild keeps it, as `generate` does.
+    previous_definitions = _read_previous_definitions(meta_dir, index_granularity)
     definitions = carry_retained_definitions(
-        previous_definitions=_read_retained_source(meta_dir, index_granularity),
+        previous_definitions=previous_definitions,
         definitions=canonicalize_definitions(loaded, index_granularity=index_granularity),
         drop_retained=[],
     )
 
     # Same validation and error contract as `chkit generate`.
-    issues = validate_definitions(definitions)
+    issues = [
+        *validate_definitions(definitions),
+        *validate_quoted_whitespace_changes(previous_definitions, definitions),
+    ]
     if issues:
         if json_mode:
             emit_json(
@@ -208,7 +212,7 @@ def run_snapshot_rebuild(
     return 0
 
 
-def _read_retained_source(meta_dir: Path, index_granularity: int) -> list[SchemaDefinition]:
+def _read_previous_definitions(meta_dir: Path, index_granularity: int) -> list[SchemaDefinition]:
     """The definitions of the current snapshot, or none when it is missing or unreadable."""
     try:
         snapshot = read_snapshot(meta_dir, index_granularity=index_granularity)
