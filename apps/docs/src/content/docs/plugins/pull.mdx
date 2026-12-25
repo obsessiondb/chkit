@@ -196,28 +196,17 @@ ClickHouse normally returns `[HIDDEN]` for inline dictionary passwords. Pull cop
   </TabItem>
 </Tabs>
 
-Replace `[HIDDEN]` with a credential before generating SQL. [Environment variables](/schema/dsl-reference/#credentials-in-source) still expose the resolved value in generated files.
+Search the pulled file for `[HIDDEN]` before generating SQL. `generate --dryrun` can include this literal password in the SQL without warning.
 
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
-    ```ts
-    source: `MYSQL(host 'db' port 3306 user 'reader' password '${process.env.MYSQL_PASSWORD}' db 'app' table 'users')`,
-    ```
-  </TabItem>
-  <TabItem label="Python">
-    ```python
-    source=f"MYSQL(host 'db' port 3306 user 'reader' password '{os.environ['MYSQL_PASSWORD']}' db 'app' table 'users')",
-    ```
-  </TabItem>
-</Tabs>
+Replace the redacted `source` with a [named collection](/schema/dsl-reference/#dictionary) configured on every target.
 
-Use [named collections](https://clickhouse.com/docs/operations/named-collections) to avoid inline passwords.
+If you use an environment variable instead, [check which files contain the password](/schema/dsl-reference/#credentials-in-source).
 
 Run `chkit generate --dryrun` to check for [dictionary password warnings](/cli/generate/#dictionary-password-warnings).
 
 ### Recovering the real password instead
 
-Enabling `display_secrets_in_show_and_select` and granting `displaySecretsInShowAndSelect` exposes real passwords. Pull warns about inline passwords and writes them **in plain text**. Remove credentials before committing.
+Enabling `display_secrets_in_show_and_select` and granting `displaySecretsInShowAndSelect` exposes real passwords. Pull warns about inline passwords and writes them **in plain text**. Keep that file out of version control.
 
 ## Current limits
 

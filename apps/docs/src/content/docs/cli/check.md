@@ -17,7 +17,7 @@ chkit check [flags]
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--strict` | boolean | `false` | Enable pending, checksum and drift checks regardless of config |
+| `--strict` | boolean | `false` | Fail on pending migrations, checksum mismatches and drift regardless of config |
 | `-t`, `--table <selector>` | string | — | [Scope drift and plugin checks](/cli/overview/#table-scope). An empty match skips the check. |
 
 Global flags documented on [CLI Overview](/cli/overview/#global-flags).

@@ -1060,7 +1060,7 @@ Drift checks declared security clauses. With `CURRENT_USER` it checks only that 
 
 ## `dictionary()`
 
-Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dictionaries) definition — a key-value lookup structure backed by an external or in-database source, queried with `dictGet()`.
+Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dictionaries) definition — a key-value lookup structure backed by an external or in-database source, queried with `dictGet()`. This example requires a [named collection](#credentials-in-source) called `app_mysql` on each target.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -1076,7 +1076,7 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
         { name: 'email', type: 'String', default: '' },
       ],
       primaryKey: ['id'],
-      source: `MYSQL(host 'db' port 3306 user 'reader' password '${process.env.MYSQL_PASSWORD}' db 'app' table 'users')`,
+      source: "MYSQL(NAME app_mysql TABLE 'users')",
       layout: `HASHED()`,
       lifetime: `300`,
       comment: 'User lookup dictionary',
@@ -1085,8 +1085,6 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
   </TabItem>
   <TabItem label="Python">
     ```python
-    import os
-
     from chkit import dictionary
 
     users_dict = dictionary(
@@ -1098,10 +1096,7 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
             {"name": "email", "type": "String", "default": ""},
         ],
         primary_key=["id"],
-        source=(
-            f"MYSQL(host 'db' port 3306 user 'reader' "
-            f"password '{os.environ['MYSQL_PASSWORD']}' db 'app' table 'users')"
-        ),
+        source="MYSQL(NAME app_mysql TABLE 'users')",
         layout="HASHED()",
         lifetime="300",
         comment="User lookup dictionary",
@@ -1118,7 +1113,7 @@ Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dict
 | `name` | `string` | Dictionary name |
 | `attributes` | `DictionaryAttribute[]` | Attribute definitions (see [Dictionary attributes](#dictionary-attributes)) |
 | `primaryKey` | `string[]` | Key attribute name(s) — every entry must name a declared attribute |
-| `source` | `string` | Raw `SOURCE(...)` body, e.g. `` `MYSQL(host '...' password '...' ...)` `` |
+| `source` | `string` | Raw `SOURCE(...)` body. See [credentials](#credentials-in-source). |
 | `layout` | `string` | Raw `LAYOUT(...)` body, e.g. `` `HASHED()` `` or `` `COMPLEX_KEY_HASHED()` `` |
 | `lifetime` | `string` | Raw `LIFETIME(...)` body, e.g. `300` or `MIN 300 MAX 360` |
 
@@ -1149,9 +1144,9 @@ Each entry in the `attributes` array is a `DictionaryAttribute`.
 
 ### Credentials in `source`
 
-Prefer a [named collection](https://clickhouse.com/docs/operations/named-collections).
+Use a [named collection](https://clickhouse.com/docs/operations/named-collections) if you commit snapshots and migration SQL. Even a password read from an environment variable appears in both files.
 
-With an environment variable, the resolved value still appears in snapshots and generated migrations. Remove credentials before committing.
+Removing it from the snapshot can trigger a dictionary replacement. Editing an applied migration breaks its checksum.
 
 If [`pull` redacts a credential](/plugins/pull/#credential-handling-hidden-passwords), [restore it before generating a migration](/cli/generate/#dictionary-password-warnings).
 

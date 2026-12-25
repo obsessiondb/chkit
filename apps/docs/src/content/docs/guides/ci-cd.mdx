@@ -97,7 +97,7 @@ Configure [check policies](/cli/check/#built-in-policies) per environment. For e
       check: {
         failOnPending: true,
         failOnChecksumMismatch: true,
-        failOnDrift: false, // disable drift checking
+        failOnDrift: false,
       },
     })
     ```
@@ -110,7 +110,7 @@ Configure [check policies](/cli/check/#built-in-policies) per environment. For e
             "check": {
                 "failOnPending": True,
                 "failOnChecksumMismatch": True,
-                "failOnDrift": False,  # disable drift checking
+                "failOnDrift": False,
             },
         }
     )
@@ -118,11 +118,11 @@ Configure [check policies](/cli/check/#built-in-policies) per environment. For e
   </TabItem>
 </Tabs>
 
-`--strict` enables pending, checksum and drift checks even with this config. Set `failOnExtraObjects` separately. See [plugin checks](/cli/check/#plugin-check-integration) for additional failure conditions.
+`--strict` makes pending migrations, checksum mismatches and drift fail the check even with this config. Set `failOnExtraObjects` separately. See [plugin checks](/cli/check/#plugin-check-integration) for additional failure conditions.
 
 ## GitHub Actions: schema validation on PRs
 
-Point `clickhouse.test.config.ts` or `clickhouse.test.config.py` at a separate test database with the branch's migrations applied. Pending migrations fail `check --strict`. Use the default config for deployment.
+For each validation job below, provision a disposable ClickHouse instance and point `clickhouse.test.config.ts` or `clickhouse.test.config.py` at it. Apply the branch's migrations there before running `check --strict`. Keep deployment credentials out of validation jobs.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
@@ -141,6 +141,9 @@ Point `clickhouse.test.config.ts` or `clickhouse.test.config.py` at a separate t
               bun-version: '1.3.5'
 
           - run: bun install --frozen-lockfile
+
+          - name: Apply migrations to the test instance
+            run: bunx chkit migrate --apply --json --config clickhouse.test.config.ts
 
           - name: Check schema consistency
             run: bunx chkit check --strict --json --config clickhouse.test.config.ts
@@ -165,6 +168,9 @@ Point `clickhouse.test.config.ts` or `clickhouse.test.config.py` at a separate t
               python-version: '3.12'
 
           - run: pip install chkit-py
+
+          - name: Apply migrations to the test instance
+            run: chkit migrate --apply --json --config clickhouse.test.config.py
 
           - name: Check schema consistency
             run: chkit check --strict --json --config clickhouse.test.config.py
@@ -260,6 +266,7 @@ This workflow does **not** pass `--allow-destructive`. If a migration contains d
       <<: *bun-setup
       stage: validate
       script:
+        - bunx chkit migrate --apply --json --config clickhouse.test.config.ts
         - bunx chkit check --strict --json --config clickhouse.test.config.ts
         - bunx chkit codegen --check --json --config clickhouse.test.config.ts
       rules:
@@ -294,6 +301,7 @@ This workflow does **not** pass `--allow-destructive`. If a migration contains d
       <<: *py-setup
       stage: validate
       script:
+        - chkit migrate --apply --json --config clickhouse.test.config.py
         - chkit check --strict --json --config clickhouse.test.config.py
         - chkit codegen --check --json --config clickhouse.test.config.py
       rules:
@@ -328,6 +336,7 @@ For any CI system, use this shell script:
     bun install --frozen-lockfile
 
     # Validate schema
+    bunx chkit migrate --apply --json --config clickhouse.test.config.ts
     bunx chkit check --strict --json --config clickhouse.test.config.ts
     bunx chkit codegen --check --json --config clickhouse.test.config.ts
 
@@ -345,6 +354,7 @@ For any CI system, use this shell script:
     pip install chkit-py
 
     # Validate schema
+    chkit migrate --apply --json --config clickhouse.test.config.py
     chkit check --strict --json --config clickhouse.test.config.py
     chkit codegen --check --json --config clickhouse.test.config.py
 
@@ -458,7 +468,7 @@ Use `command` and `schemaVersion` to identify the [check](/cli/check/#json-outpu
 
 ```sh
 if ! result=$(bunx chkit check --strict --json --config clickhouse.test.config.ts); then
-  echo "$result" | jq '.failedChecks'
+  printf '%s\n' "$result" | jq '.error // .failedChecks'
   exit 1
 fi
 ```
@@ -476,7 +486,9 @@ echo "Pending migrations: $pending"
 status=0
 result=$(bunx chkit migrate --apply --json) || status=$?
 if [ "$status" = 3 ]; then
-  echo "$result" | jq '.destructiveOperations[] | {migration, type, key, impact}'
+  printf '%s\n' "$result" | jq '.destructiveOperations[] | {migration, type, key, impact}'
+else
+  printf '%s\n' "$result"
 fi
 exit "$status"
 ```
@@ -503,6 +515,9 @@ jobs:
           bun-version: '1.3.5'
 
       - run: bun install --frozen-lockfile
+
+      - name: Apply migrations to the test instance
+        run: bunx chkit migrate --apply --json --config clickhouse.test.config.ts
 
       - name: Schema check
         run: bunx chkit check --strict --json --config clickhouse.test.config.ts
