@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Set
 from typing import Final
 
-from chkit.core.sql_lexer import SQLToken, is_trivia, iter_sql_tokens, js_trim
+from chkit.core.sql_lexer import (
+    SQLToken,
+    is_trivia,
+    iter_sql_tokens,
+    js_trim,
+    string_literal_value,
+)
 from chkit.core.text_index_sql import string_literal
 
 _PLAIN_COLUMN_REFERENCE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -77,7 +84,7 @@ def normalize_key_columns(
     return out
 
 
-def key_clause_fingerprint(sql: str) -> str:
+def key_clause_fingerprint(sql: str, *, literal_values: bool = False) -> str:
     """A key clause reduced to what it means, for comparing two clauses only.
 
     Never rendered. It keeps one entry per token: whitespace and comments go,
@@ -88,14 +95,19 @@ def key_clause_fingerprint(sql: str) -> str:
     ``toStartOfHour( ts )`` matches ``toStartOfHour(ts)`` and ``` `user-id` ```
     matches ``"user-id"``. Pass the clause as rendered
     (``render_key_clause_columns``): a declared column such as ``user-id`` must
-    already be quoted, or it reads as ``user - id``.
+    already be quoted, or it reads as ``user - id``. ``literal_values`` compares
+    string literals by their bytes instead of their spelling.
     """
     parts: list[str] = []
     for token in iter_sql_tokens(sql):
         if is_trivia(token):
             continue
         name = _name_fingerprint(token, qualified=bool(parts) and parts[-1] == ".")
-        parts.append(token.text if name is None else name)
+        value = string_literal_value(token, preserve_bytes=True) if literal_values else None
+        if value is not None:
+            parts.append(f"'{json.dumps(value)}")
+        else:
+            parts.append(token.text if name is None else name)
     return " ".join(parts)
 
 

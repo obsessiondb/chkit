@@ -48,6 +48,7 @@ from chkit.core.model import (
 )
 from chkit.core.projection import is_index_projection, normalize_projection_index
 from chkit.core.sql_lexer import (
+    JS_WHITESPACE_RUN,
     SQLToken,
     identifier_name,
     js_regex,
@@ -486,7 +487,9 @@ def _validate_unstored_column_references(
     # Fragments are read without their comments, as canonicalization stores
     # them (#232), so raw definitions (to_create_sql) and canonical ones
     # (plan_diff) check the same fragment text.
-    partition = strip_wrapping_parens(normalize_sql_fragment(definition.partition_by or ""))
+    partition = strip_wrapping_parens(
+        normalize_sql_fragment(definition.partition_by or "", preserve_quoted=True)
+    )
     references = [
         *(("orderBy", part) for part in normalize_key_columns(definition.order_by, column_set)),
         *(
@@ -906,6 +909,52 @@ def _validate_view_security(
             issues, definition, "invalid_view_security",
             f"{subject} definer must be a non-empty ClickHouse user name or CURRENT_USER",
         )
+
+
+def _has_ambiguous_quoted_whitespace(previous: str, next_: str) -> bool:
+    def quoted(sql: str) -> set[str]:
+        return {
+            token.text
+            for token in tokenize_sql(sql)
+            if token.kind in ("string", "quoted_identifier")
+        }
+
+    known = quoted(previous)
+    return any(JS_WHITESPACE_RUN.sub(" ", text) in known for text in quoted(next_) - known)
+
+
+def validate_quoted_whitespace_changes(
+    previous: Iterable[SchemaDefinition], next_: Iterable[SchemaDefinition]
+) -> list[ValidationIssue]:
+    """TTL changes that a snapshot with collapsed whitespace cannot show were intended.
+
+    Keys and partitions are not checked: changing one drops the table, which
+    ``migrate`` already blocks by default.
+    """
+    before = {definition_key(definition): definition for definition in previous}
+    issues: list[ValidationIssue] = []
+    for definition in next_:
+        if not isinstance(definition, TableDefinition) or not definition.ttl:
+            continue
+        old = before.get(definition_key(definition))
+        source = definition.renamed_from
+        if old is None and source is not None:
+            old = before.get(f"table:{source.database or definition.database}.{source.name}")
+        if not isinstance(old, TableDefinition) or not old.ttl:
+            continue
+        if _has_ambiguous_quoted_whitespace(old.ttl, definition.ttl):
+            _push(
+                issues,
+                definition,
+                "ambiguous_ttl_whitespace",
+                f"{definition.database}.{definition.name}: older chkit versions collapsed quoted "
+                f"whitespace. Changing the TTL from {json.dumps(old.ttl, ensure_ascii=False)} to "
+                f"{json.dumps(definition.ttl, ensure_ascii=False)} may expire different rows. Keep "
+                "the snapshot value in your schema, or write the intended whitespace as ClickHouse "
+                "escapes in a raw Python string, such as r\"label = 'A\\x20\\x20B'\", then run "
+                "chkit generate.",
+            )
+    return issues
 
 
 def validate_definitions(definitions: Iterable[SchemaDefinition]) -> list[ValidationIssue]:
