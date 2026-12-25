@@ -301,3 +301,25 @@ def test_unescapes_a_backtick_in_a_quoted_projection_or_constraint_name() -> Non
         TableConstraintDefinition(name="c`k", check="a > 0"),
         TableConstraintDefinition(name="c k2", assume="b > 0"),
     ]
+
+
+def test_keeps_array_commas_inside_constraints_and_index_projections() -> None:
+    query = """CREATE TABLE app.t (
+        id UInt64,
+        CONSTRAINT valid CHECK [id, 1][1] > 0,
+        CONSTRAINT listed CHECK id IN [1, 2],
+        CONSTRAINT nested ASSUME [[id, 1], [id, 2]][1][1] > 0,
+        PROJECTION array_key INDEX [id, 1][1] TYPE basic,
+        PROJECTION nested_key INDEX [[id, 1], [id, 2]][1][1] TYPE basic,
+        PROJECTION next_key INDEX id + 1 TYPE basic
+    ) ENGINE = MergeTree ORDER BY id"""
+    assert parse_constraints_from_create_table_query(query) == [
+        TableConstraintDefinition(name="valid", check="[id, 1][1] > 0"),
+        TableConstraintDefinition(name="listed", check="id IN [1, 2]"),
+        TableConstraintDefinition(name="nested", assume="[[id, 1], [id, 2]][1][1] > 0"),
+    ]
+    assert parse_projections_from_create_table_query(query) == [
+        ProjectionDefinitionShape(name="array_key", index="[id, 1][1]", type="basic"),
+        ProjectionDefinitionShape(name="nested_key", index="[[id, 1], [id, 2]][1][1]", type="basic"),
+        ProjectionDefinitionShape(name="next_key", index="id + 1", type="basic"),
+    ]

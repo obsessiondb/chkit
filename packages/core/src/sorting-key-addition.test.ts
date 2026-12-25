@@ -45,6 +45,19 @@ test('the rendered prefix and suffix respect expression commas, quoted names and
   expect(planDiff([next], [next]).operations).toEqual([])
 })
 
+test('extends a key whose array was split across entries in an older snapshot', () => {
+  for (const parts of [['[id', '1][1]'], ['[id', '1', '2][1]']]) {
+    const old = { ...events, primaryKey: parts, orderBy: parts }
+    const key = parts.join(', ')
+    const next = { ...extended, primaryKey: [key], orderBy: [key, 'seq'] }
+    expect(planDiff([old], [next]).operations.map(op => op.sql)).toEqual([
+      `ALTER TABLE app.events ADD COLUMN IF NOT EXISTS \`seq\` UInt64, MODIFY ORDER BY (${key}, \`seq\`);`,
+    ])
+    const changed = { ...next, orderBy: [key.replace('[1]', '[2]'), 'seq'] }
+    expect(planDiff([old], [changed]).operations.map(op => op.type)).toEqual(['drop_table', 'create_table'])
+  }
+})
+
 test('incompatible sorting changes retain the destructive recreation guard', () => {
   for (const next of [
     { ...extended, primaryKey: extended.orderBy },

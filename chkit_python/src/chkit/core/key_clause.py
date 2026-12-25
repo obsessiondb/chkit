@@ -23,9 +23,9 @@ def is_plain_column_reference(token: str) -> bool:
 
 
 def split_top_level_comma(text: str) -> list[str]:
-    """Split on commas outside parentheses.
+    """Split on commas outside parentheses and square brackets.
 
-    The input is read with the SQL lexer, so a comma or paren in a string,
+    The input is read with the SQL lexer, so a delimiter in a string,
     quoted name, heredoc (``$$a, b$$``) or comment is text (#596). Comments are
     dropped, each leaving one space so the tokens around it never fuse: a part
     is trimmed and its callers rejoin parts on one line, where a kept ``--``
@@ -40,9 +40,9 @@ def split_top_level_comma(text: str) -> list[str]:
             current.append(" ")
             continue
         if token.kind == "punctuation":
-            if token.text == "(":
+            if token.text in ("(", "["):
                 depth += 1
-            elif token.text == ")":
+            elif token.text in (")", "]"):
                 depth = max(0, depth - 1)
             elif token.text == "," and depth == 0:
                 part = js_trim("".join(current))
