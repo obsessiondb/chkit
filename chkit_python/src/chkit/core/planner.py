@@ -703,7 +703,7 @@ def _diff_tables(  # noqa: PLR0915 — mirrors TS diffTables
             )
         )
 
-    if (old.ttl or "") != (new.ttl or ""):
+    if view_query_fingerprint(old.ttl or "") != view_query_fingerprint(new.ttl or ""):
         ops.append(
             MigrationOperation(
                 type="alter_table_modify_ttl",

@@ -180,7 +180,11 @@ def test_collapsed_ttl_in_an_older_snapshot_stops_before_changing_which_rows_exp
             f"{{'name': 'd', 'type': 'Date'}}], ttl={ttl!r})\n"
             f"raw_cr = table(database={database!r}, name='raw_cr', engine='MergeTree', "
             "order_by=[\"concat(label, 'a\\rb')\"], columns=[{'name': 'label', 'type': 'String'}])\n"
-            "definitions = schema(events, raw_cr)\n"
+            f"spaced = table(database={database!r}, name='spaced', engine='MergeTree', "
+            "order_by=['id'], columns=[{'name': 'id', 'type': 'UInt8'}, "
+            "{'name': 'label', 'type': 'String'}, {'name': 'd', 'type': 'Date'}], "
+            "ttl=\"d + toIntervalDay(1) WHERE label = 'z  b'\")\n"
+            "definitions = schema(events, raw_cr, spaced)\n"
         )
 
     def kept() -> list[int]:
@@ -230,7 +234,7 @@ def test_collapsed_ttl_in_an_older_snapshot_stops_before_changing_which_rows_exp
             assert chkit("check", "--strict")["drifted"] is False
 
             chkit("pull", "--database", database, "--out-file", "schema.py", "--force")
-            assert chkit("generate", "--dryrun", "--table", "events")["operationCount"] == 0
+            assert chkit("generate", "--dryrun")["operationCount"] == 0
             assert chkit("drift")["drifted"] is False
         finally:
             db.execute(f"DROP DATABASE IF EXISTS {database} SYNC")

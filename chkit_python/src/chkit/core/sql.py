@@ -141,7 +141,9 @@ def key_fingerprint(definition: TableDefinition, keys: list[str] | None) -> str:
     cutover compare keys through it, so they agree on whether a key changed.
     """
     column_names = {column.name for column in definition.columns}
-    return key_clause_fingerprint(render_key_clause_columns(keys or [], column_names))
+    return key_clause_fingerprint(
+        escape_quoted_cr(render_key_clause_columns(keys or [], column_names))
+    )
 
 
 def _render_index_type(idx: SkipIndexDefinition) -> str:  # noqa: PLR0911

@@ -554,7 +554,7 @@ export function buildIntrospectedTables(
 			return {
 				database: row.database,
 				name: row.name,
-					engine: clauses.engine ?? row.engine,
+				engine: clauses.engine ?? row.engine,
 				sampleBy: isMergeTreeEngine(row.engine) ? readKey('sampleBy', row.sampling_key || undefined) : undefined,
 				primaryKey: readKey('primaryKey', clauses.primaryKey ?? (row.primary_key || undefined), row.primary_key),
 				orderBy: readKey('orderBy', clauses.orderBy, row.sorting_key),
