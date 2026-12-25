@@ -1,5 +1,46 @@
 # chkit
 
+## 0.2.0-beta.26
+
+### Patch Changes
+
+- 8bd5b76: `drift` and `check` recognize ClickHouse’s default aggregate state versions and still report version changes. `pull` preserves version zero for states such as `uniq` and `sumMap` that could otherwise change format on replay.
+- 87da4c1: `pull` preserves invalid UTF-8 bytes in table definitions, views and dictionaries as `\xHH` escapes, and `drift` and `check` distinguish them from the Unicode replacement character. On ClickHouse 24.3 and 25.3, `drift` and `check` also report changes inside a view’s scalar subqueries that they previously missed.
+- a569f5a: `pull`, `drift` and `check` read the keys, TTL and settings of tables whose columns are named after a clause, such as `ORDER BY settings` or `PARTITION BY ttl`.
+
+  - Breaking: If an older pull saved such a table with a missing or cut-off key, generating after a fresh pull plans to recreate it. Once you confirm that every target already matches the pulled schema, run [`chkit snapshot rebuild`](https://chkit.obsessiondb.com/cli/snapshot/) instead; it records the whole schema as migrated.
+
+- 1287a43: Set `createMode: 'strict'` to fail on a name collision or use `'orReplace'` on ordinary views to create and update them in one statement. The TypeScript CLI checks the live target before replacing a view.
+- b57d175: Use `database()` to declare an empty database or specify its engine in TypeScript. Schema objects accept a database reference anywhere they take a database name, and removing a declaration warns without dropping the database.
+- 1662765: `chkit drift` and `chkit check` no longer report drift when ClickHouse omits `DELETE` from a TTL expiry rule, including one in a list of rules, or stores a column type alias such as `BIGINT` as `Int64`. They also recognize equivalent decimal precision and scale spellings, sized decimals and enum labels that ClickHouse numbers or reorders.
+- 29589cf: `chkit generate` now preserves existing rows when appending a new column without a default to a compatible MergeTree sorting key with an unchanged primary key.
+- 48ed90a: `pull`, `drift` and `check` distinguish columns named `true`, `false`, `inf`, `infinity` or `nan` from constants in MergeTree keys. For ambiguous repeated names, `pull` leaves the schema file intact, `drift` warns and continues, and `check` fails by default.
+- 354c910: `chkit migrate` now warns when pending manual SQL may cause schema drift. Previews and apply results include the file and statement number, also available in `--json` as `schemaWarnings`.
+- 5b04054: `chkit drift` and `chkit check` no longer report false changes when a parameterized view without `UNION ALL` uses a scalar `WITH` alias in `IN` or `NOT IN` in the same `SELECT`.
+- ed4181e: `chkit generate` preserves quoted whitespace in `partitionBy` and avoids rebuilding a table when `pull` changes only redundant parentheses around the whole key, spacing around punctuation, the `tuple` spelling of a multi-column key or the spelling of a string or the quoting of an ordinary column name. `drift` and `check` also recognize equivalent escapes such as `\x09` and `\t` without the server formatter.
+
+  - Breaking: If a previous snapshot collapsed partition whitespace, review the old and new expressions and explicitly choose which bytes to keep before generating or rebuilding the snapshot. Replace any unpaired UTF-16 surrogates in `partitionBy` with valid Unicode or explicit byte escapes.
+
+- 451575a: `chkit drift` and `chkit check` no longer report drift when ClickHouse reformats an index-only projection or uses an equivalent escape such as `\t` for `\x09`. `chkit pull`, `drift` and `check` now preserve projections and constraints that contain multi-element array literals.
+- b0ff549: `pull` and `drift` now preserve whitespace inside quoted names and literals in view queries and table expressions, including both forms of projection. Replaying older migrations can still restore the collapsed spacing.
+
+  - Breaking: If an older pull lost spacing and every target is already correct, [review a fresh pull](https://chkit.obsessiondb.com/plugins/pull/#repair-whitespace-after-an-older-pull) and run `chkit snapshot rebuild`. Generating a migration can drop a table.
+
+- 31ae8ee: `chkit generate` now rejects renames that would silently omit a replacement table or dictionary, including a table's initial `SELECT`. Apply the rename first, then remove the rename hint and generate the replacement or rebuild separately.
+- 856cfeb: TypeScript schemas preserve quoted whitespace in sampling keys, constraints, skip indexes, projections, dictionary sources and dictionary layouts, and keep tables and views when a pull respells supported literal escapes. Generation keeps views, projections, skip indexes and constraints when a pull changes `flag = TRUE` to `flag = true`, distinguishes quoted columns from literals in key expressions and warns before writing redacted dictionary credentials.
+
+  - Breaking: If a snapshot may have lost whitespace in a constraint, dictionary source or layout, [keep the stored value or encode the intended value explicitly](https://chkit.obsessiondb.com/cli/generate/#constraints-and-dictionary-sources-after-upgrading) before generating or rebuilding the snapshot.
+
+- e254290: Declare a MergeTree sampling key with `sampleBy` in TypeScript and change or remove it in place. Pull preserves the key and drift reports missing, changed or undeclared keys.
+
+  - Breaking: By default, `chkit check` now fails on undeclared live sampling keys. Add `sampleBy` to those tables, then generate and apply the migration. Projects sharing snapshots with chkit-py must keep `sampleBy` out of the shared snapshot.
+
+- d72066b: TypeScript schemas now preserve quoted whitespace in TTLs and view queries, including heredocs. Preview any view replacements after upgrading, since a materialized view can miss inserts while it is being recreated.
+
+  - Breaking: If a previous snapshot collapsed the whitespace in a TTL, [review the predicate](https://chkit.obsessiondb.com/cli/generate/#review-ttl-whitespace-after-upgrading) and keep the stored value or explicitly encode the intended value before generating.
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.26`, `@chkit/clickhouse@0.2.0-beta.26`, `@chkit/codegen@0.2.0-beta.26`
+
 ## 0.2.0-beta.25
 
 ### Patch Changes

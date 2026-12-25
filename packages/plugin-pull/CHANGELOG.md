@@ -1,5 +1,19 @@
 # @chkit/plugin-pull
 
+## 0.2.0-beta.26
+
+### Patch Changes
+
+- 8bd5b76: `drift` and `check` recognize ClickHouse’s default aggregate state versions and still report version changes. `pull` preserves version zero for states such as `uniq` and `sumMap` that could otherwise change format on replay.
+- 87da4c1: `pull` preserves invalid UTF-8 bytes in table definitions, views and dictionaries as `\xHH` escapes, and `drift` and `check` distinguish them from the Unicode replacement character. On ClickHouse 24.3 and 25.3, `drift` and `check` also report changes inside a view’s scalar subqueries that they previously missed.
+- 48ed90a: `pull`, `drift` and `check` distinguish columns named `true`, `false`, `inf`, `infinity` or `nan` from constants in MergeTree keys. For ambiguous repeated names, `pull` leaves the schema file intact, `drift` warns and continues, and `check` fails by default.
+- 451575a: `chkit drift` and `chkit check` no longer report drift when ClickHouse reformats an index-only projection or uses an equivalent escape such as `\t` for `\x09`. `chkit pull`, `drift` and `check` now preserve projections and constraints that contain multi-element array literals.
+- b0ff549: `pull` and `drift` now preserve whitespace inside quoted names and literals in view queries and table expressions, including both forms of projection. Replaying older migrations can still restore the collapsed spacing.
+
+  - Breaking: If an older pull lost spacing and every target is already correct, [review a fresh pull](https://chkit.obsessiondb.com/plugins/pull/#repair-whitespace-after-an-older-pull) and run `chkit snapshot rebuild`. Generating a migration can drop a table.
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.26`, `@chkit/clickhouse@0.2.0-beta.26`
+
 ## 0.2.0-beta.25
 
 ### Patch Changes
