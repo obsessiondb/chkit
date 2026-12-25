@@ -1060,7 +1060,9 @@ Drift checks declared security clauses. With `CURRENT_USER` it checks only that 
 
 ## `dictionary()`
 
-Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dictionaries) definition — a key-value lookup structure backed by an external or in-database source, queried with `dictGet()`. This example requires a [named collection](#credentials-in-source) called `app_mysql` on each target.
+Creates a [ClickHouse dictionary](https://clickhouse.com/docs/sql-reference/dictionaries) definition — a key-value lookup structure backed by an external or in-database source, queried with `dictGet()`.
+
+For this example, configure the [named collection](#credentials-in-source) `app_mysql` on each target and grant the migration user `NAMED COLLECTION ON app_mysql`.
 
 <Tabs syncKey="lang">
   <TabItem label="TypeScript">
