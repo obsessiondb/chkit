@@ -68,9 +68,11 @@ The TypeScript CLI reads `system.data_type_families` once per live table compari
 
 ClickHouse discards display widths such as `VARCHAR(255)`, `Int32(11)` and `FLOAT(10,2)`, so these match `String`, `Int32` and `Float32`. Bare `Decimal` and its aliases default to `Decimal(10, 0)`, and `Decimal(P)` matches `Decimal(P, 0)`. Stored arguments and signedness still matter. For example, `FixedString(12)` differs from `FixedString(13)`, and `INT(11) UNSIGNED` differs from `Int32`.
 
-Sized decimals such as `Decimal64(4)` are separate type families and can still report drift. Use the stored form from `SHOW CREATE TABLE`, such as `Decimal(18, 4)`.
-
 If the server denies access, chkit warns and compares types without resolving aliases. Equivalent spellings can then report `changed_column`. The warning appears in `drift --json` as `warning` and in `check --json` under `warnings`. Offline commands such as `generate` do not query the registry.
+
+### Aggregate state versions
+
+After a ClickHouse upgrade, an existing `AggregateFunction` column can keep its old format while the default changes. If `drift` reports `changed_column` even though the schema matches `SHOW CREATE TABLE`, specify the stored version before the function name, as in `AggregateFunction(0, uniq, UInt64)`.
 
 ### Nested columns
 

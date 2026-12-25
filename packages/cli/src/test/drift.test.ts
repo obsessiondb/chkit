@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import { diffNamedShapeMaps, diffSettings } from '../commands/drift/diff.js'
+import { loadTypeResolver } from '../commands/drift/type-families.js'
 import { buildDriftPayload } from '../commands/drift/payload.js'
 
 import {
@@ -1302,7 +1303,7 @@ describe('@chkit/cli drift comparer', () => {
   })
 })
 
-function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition) {
+function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition, resolveType?: (type: string) => string) {
   return compareTableShape(table({
     database: 'app',
     name: 'events',
@@ -1315,7 +1316,7 @@ function compareColumn(expected: ColumnDefinition, actual: ColumnDefinition) {
     settings: {},
     indexes: [],
     projections: [],
-  })
+  }, undefined, undefined, resolveType)
 }
 
 describe('@chkit/cli drift comparer with Nested columns', () => {
@@ -2192,6 +2193,83 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
     ] as const) expect(differs(left, right)).toBe(true)
   })
 
+  test('only declared aggregate states inherit the server version', async () => {
+    for (const version of [0, 1]) {
+      const prefix = version ? '1, ' : ''
+      const queries: string[] = []
+      const resolve = await loadTypeResolver({
+        query: async (sql: string) => {
+          queries.push(sql)
+          return ['AggregateFunction', 'Array', 'Tuple'].map((name) => ({
+            name, alias_to: '', case_insensitive: 0,
+            state_versions: { uniq: version, groupConcat: version, quantile: version, mappedArrays: 1 },
+          }))
+        },
+      } as unknown as ClickHouseExecutor, [{ columns: [
+        { name: 'c', type: `Array(AggregateFunction(${prefix}string_aggOrNullTuple(';'), Tuple(String, String)))` },
+      ] }])
+      expect(queries).toHaveLength(1)
+      expect(queries[0]).toContain('groupConcatState')
+      const differs = (type: string, live: string) =>
+        compareColumn({ name: 'c', type }, { name: 'c', type: live }, resolve) !== null
+      for (const fn of [
+        'uniq, UInt64', 'uniqIf, UInt64, UInt8', 'uniqOrNull, UInt64', "groupConcat(';'), String",
+        "groupConcatResample('),(', -3, 10, 2), String, Int64",
+        "string_aggResampleTuple(';', 0, 10, 1), Tuple(String, String), Tuple(Int64, Int64)",
+        'quantileDeterministicIf(0.5), UInt64, UInt64, UInt8', 'quantilesDeterministic(0.2, 0.8), UInt64, UInt64',
+      ]) {
+        const implicit = `AggregateFunction(${fn})`
+        const one = `AggregateFunction(1, ${fn})`
+        expect(differs(implicit, implicit)).toBe(version === 1)
+        expect(differs(implicit, one)).toBe(version === 0)
+        expect(differs(`AggregateFunction(0, ${fn})`, implicit)).toBe(false)
+        expect(differs(`AggregateFunction(0, ${fn})`, one)).toBe(true)
+        expect(differs(`AggregateFunction(2, ${fn})`, one)).toBe(true)
+      }
+      for (const fn of [
+        'sumMapIf, Array(UInt8), Array(UInt64), UInt8', 'minMap, Tuple(Array(UInt8), Array(UInt64))',
+        'maxMap, Array(UInt8), Array(UInt64)', 'sumMapWithOverflow, Array(UInt8), Array(UInt64)',
+        'sumMapSimpleState, Array(UInt8), Array(UInt64)', 'sumMapArgMax, Array(UInt8), Array(UInt64), Map(UInt8, UInt8)',
+        'sumMapFilteredMap([1, 2]), Map(UInt16, Tuple(Array(UInt8), Array(UInt64)))',
+        'sumMappedArraysTuple, Tuple(Array(UInt8), Array(UInt64)), Tuple(Array(UInt8), Array(UInt64))',
+      ]) {
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(false)
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(true)
+      }
+      for (const fn of [
+        'sumMap, Map(UInt8, UInt64)', 'sumMapIf, Map(UInt8, UInt64), UInt8', "groupConcat(''), String",
+        'sumMapForEach, Array(Map(UInt16, UInt64))', 'sumMapArgMax, Map(UInt8, UInt64), Array(UInt8)',
+        'groupConcat, String', "groupConcat(',', 3), String",
+        "groupConcatResample(';', 3, 0, 10, 1), String, UInt64", "groupConcatResample('', 0, 10, 1), String, UInt64",
+      ]) {
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(${fn})`)).toBe(false)
+        expect(differs(`AggregateFunction(${fn})`, `AggregateFunction(1, ${fn})`)).toBe(true)
+      }
+      expect(resolve('Array(AggregateFunction(uniqArrayIf, Array(UInt64), UInt8))'))
+        .toBe(`Array(AggregateFunction(${prefix}uniqArrayIf, Array(UInt64), UInt8))`)
+      expect(resolve('AggregateFunction(uniqMerge, AggregateFunction(uniq, UInt64))'))
+        .toBe(`AggregateFunction(${prefix}uniqMerge, AggregateFunction(uniq, UInt64))`)
+      expect(resolve('AggregateFunction(sumMapMerge, AggregateFunction(sumMap, Array(UInt8), Array(UInt64)))'))
+        .toBe('AggregateFunction(1, sumMapMerge, AggregateFunction(1, sumMap, Array(UInt8), Array(UInt64)))')
+      expect(resolve('AggregateFunction(uniqExact, UInt64)')).toBe('AggregateFunction(uniqExact, UInt64)')
+      expect(resolve('AggregateFunction(uniq(), UInt64)')).toBe(`AggregateFunction(${prefix}uniq, UInt64)`)
+      expect(resolve("AggregateFunction(GROUP_CONCAT(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
+      expect(resolve("AggregateFunction(string_agg(';'), String)")).toBe(`AggregateFunction(${prefix}groupConcat(';'), String)`)
+      expect(resolve("AggregateFunction(string_aggTuple(';'), Tuple(String, String))"))
+        .toBe(`AggregateFunction(${prefix}groupConcatTuple(';'), Tuple(String, String))`)
+      expect(resolve("AggregateFunction(0, STRING_AGGIf(';'), String, UInt8)"))
+        .toBe("AggregateFunction(groupConcatIf(';'), String, UInt8)")
+      expect(resolve('AggregateFunction(0, medianDeterministic, UInt64, UInt64)'))
+        .toBe('AggregateFunction(quantileDeterministic, UInt64, UInt64)')
+      expect(resolve('AggregateFunction(sumMappedArrays, Array(UInt8), Array(UInt64))'))
+        .toBe('AggregateFunction(1, sumMap, Array(UInt8), Array(UInt64))')
+      expect(resolve('AggregateFunction(0, quantile(0.5), UInt64)')).toBe('AggregateFunction(quantile(0.5), UInt64)')
+      expect(differs('AggregateFunction(0, quantile(0.5), UInt64)', 'AggregateFunction(quantile(0.75), UInt64)')).toBe(true)
+      expect(differs('AggregateFunction(1, sum, UInt64)', 'AggregateFunction(1, max, UInt64)')).toBe(true)
+      expect(differs('AggregateFunction(1, uniq, UInt64)', 'AggregateFunction(1, uniq, UInt32)')).toBe(true)
+    }
+  })
+
   test('reads aliases once per comparison on the supplied server and warns on denial', async () => {
     const matching = [
       ['Array(Nullable(bigint))', 'Array(Nullable(Int64))'],
@@ -2203,6 +2281,33 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['BIGINT(11) UNSIGNED', 'UInt64'],
       ['Decimal', 'Decimal(10, 0)'],
       ['Decimal(15)', 'Decimal(15, 0)'],
+      ['Nullable(Decimal32(0))', 'Nullable(Decimal(9, 0))'],
+      ["Array(Enum('a, b'=127,'x  y'=-128))", "Array(Enum8('x  y' = -128, 'a, b' = 127))"],
+      ['Decimal32(+2)', 'Decimal(9, 2)'],
+      ['Decimal64(0x2)', 'Decimal(18, 2)'],
+      ['Decimal128(0b11)', 'Decimal(38, 3)'],
+      ['Decimal256(1_2)', 'Decimal(76, 12)'],
+      ['Decimal(018, 02)', 'Decimal(18, 2)'],
+      ['DECIMAL(+10, +02)', 'Decimal(10, 2)'],
+      ['NUMERIC(010, 02)', 'Decimal(10, 2)'],
+      ['Decimal(10, 02)', 'Decimal(10, 2)'],
+      ['Array(Decimal(+ 0x12, 0b10))', 'Array(Decimal(18, 2))'],
+      ['Decimal(0xA)', 'Decimal(10, 0)'],
+      ['Decimal()', 'Decimal(10, 0)'],
+      ['Decimal(10, 02,)', 'Decimal(10, 2)'],
+      ['Decimal512(4)', 'Decimal(153, 4)'],
+      ["Enum('new','ready','done')", "Enum8('new'=1,'ready'=2,'done'=3)"],
+      ["Enum('new'=126,'ready','done')", "Enum16('new'=126,'ready'=127,'done'=128)"],
+      ["Enum('b'=-129,'a')", "Enum16('b'=-129,'a'=-128)"],
+      ["Enum('a','b'=4,'c'=6)", "Enum8('a'=1,'b'=4,'c'=6)"],
+      ["Enum8('OK','idle')", "Enum8('OK'=1,'idle'=2)"],
+      ["Enum16('idle'=3,'ok'=1)", "Enum16('ok'=1,'idle'=3)"],
+      ["Enum8('x'=5,'y'=3)", "Enum8('y'=3,'x'=5)"],
+      ["Nullable(Enum('x','y'))", "Nullable(Enum8('x'=1,'y'=2))"],
+      ["Array(Enum('x'=128,'y'))", "Array(Enum16('x'=128,'y'=129))"],
+      ["Enum('red'=+3,'green'=-1)", "Enum8('green'=-1,'red'=3)"],
+      ["Enum('x'=0x7F,'y')", "Enum16('x'=127,'y'=128)"],
+      ["Enum('x'=1,'y'=- 2)", "Enum8('y'=-2,'x'=1)"],
       ['Nullable(NUMERIC(15))', 'Nullable(Decimal(15, 0))'],
       ['UInt32(11)', 'UInt32'],
       ['String(9)', 'String'],
@@ -2215,11 +2320,43 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['Tuple(`BIGINT` String)', 'Tuple(`Int64` String)'],
       ['Tuple(BIGINT String)', 'Tuple(Int64 String)'],
       ["Enum8('BIGINT'=1)", "Enum8('Int64'=1)"],
+      ["Enum8('a'=1)", "Enum8('AggregateFunction(groupConcat('=1)"],
+      ['Tuple(a UInt32)', 'Tuple(groupConcat UInt32)'],
       ['AggregateFunction(BIGINT, BIGINT)', 'AggregateFunction(Int64, Int64)'],
       ['Nullable(BIGINT)', 'Int64'],
       ['BIGINT(11) UNSIGNED', 'Int64'],
       ['FixedString(12)', 'FixedString(13)'],
       ['Decimal(10, 2)', 'Decimal(10, 3)'],
+      ['Decimal32(2)', 'Decimal(8, 2)'],
+      ['Decimal32(2)', 'Decimal(9, 3)'],
+      ['Decimal32(2, 0)', 'Decimal(9, 2)'],
+      ['Decimal32(0xA)', 'Decimal(9, 10)'],
+      ['Decimal32(-1)', 'Decimal(9, -1)'],
+      ['Decimal32(2.0)', 'Decimal(9, 2)'],
+      ['Decimal64(1+1)', 'Decimal(18, 2)'],
+      ['Decimal(,02)', 'Decimal(2, 0)'],
+      ['Decimal(10,,02)', 'Decimal(10, 2)'],
+      ['NUMERIC(0,0)', 'Decimal(0,0)'],
+      ['NUMERIC(154,1)', 'Decimal(154,1)'],
+      ['NUMERIC(10,11)', 'Decimal(10,11)'],
+      ['NUMERIC(010,02)', 'Decimal(11, 2)'],
+      ['Decimal64(0x2)', 'Decimal(18, 3)'],
+      ['Tuple(px Decimal32(2))', 'Tuple(PX Decimal(9, 2))'],
+      ['Array(Decimal32(2))', 'Array(Decimal(18, 2))'],
+      ['Nullable(Decimal32(2))', 'Decimal(9, 2)'],
+      ["Enum('ok'=1)", "Enum16('ok'=1)"],
+      ["Enum('ok'=1)", "Enum8('OK'=1)"],
+      ["Enum('a  b'=1)", "Enum8('a b'=1)"],
+      ["Enum('ok'=1,'off'=2)", "Enum8('off'=1,'ok'=2)"],
+      ["Enum16('ok','off')", "Enum8('ok'=1,'off'=2)"],
+      ["Enum('ok','off')", "Enum8('ok'=1,'off'=3)"],
+      ["Enum('a'=3,'b'=1,'c')", "Enum8('b'=1,'c'=2,'a'=3)"],
+      ["Enum('a','b','c'=3)", "Enum8('a'=1,'b'=2,'c'=3)"],
+      ["Enum('a'=18446744073709551615)", "Enum8('a'=-1)"],
+      ["Enum('a'=32767,'b')", "Enum16('a'=32767,'b'=32768)"],
+      ["Enum('a'=1,'a'=2)", "Enum8('a'=1,'a'=2)"],
+      ["Enum('ok'=1,,'off'=2)", "Enum8('ok'=1,'off'=2)"],
+      ["Enum('ok'=1,'off'=1)", "Enum8('off'=1)"],
     ] as const
     const types = [...matching, ...changed]
     const columns = (side: 0 | 1) => types.map((pair, index) => ({ name: `c${index}`, type: pair[side] }))
@@ -2238,7 +2375,11 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
           lookups.push(sql)
           if (!target) throw new Error('access denied')
           return [
-            ...['Tuple', 'Array', 'Nullable', 'AggregateFunction', 'Decimal', 'UInt32', 'String', 'Int32', 'Float64'].map((name) => ({ name, alias_to: '', case_insensitive: 0 })),
+            ...[
+              'Tuple', 'Array', 'Nullable', 'AggregateFunction', 'Decimal32', 'Decimal64', 'Decimal128', 'Decimal256', 'Decimal512',
+              'Enum', 'Enum8', 'Enum16', 'UInt32', 'String', 'Int32', 'Float64',
+            ].map((name) => ({ name, alias_to: '', case_insensitive: 0 })),
+            { name: 'Decimal', alias_to: '', case_insensitive: 1 },
             { name: 'NUMERIC', alias_to: 'Decimal', case_insensitive: 1 },
             { name: 'BIGINT', alias_to: target, case_insensitive: 1 },
             { name: 'BIGINT UNSIGNED', alias_to: 'UInt64', case_insensitive: 1 },
@@ -2249,7 +2390,9 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
         },
       } as unknown as ClickHouseExecutor
       const payload = await buildDriftPayload({}, '/tmp/meta', snapshot, undefined, db)
-      expect(lookups).toEqual(['SELECT name, alias_to, case_insensitive FROM system.data_type_families'])
+      expect(lookups).toHaveLength(1)
+      expect(lookups[0]).toContain('toTypeName(uniqState(toUInt64(1)))')
+      expect(lookups[0]).not.toContain('groupConcatState')
       return payload
     }
     const first = await compare('Int64')

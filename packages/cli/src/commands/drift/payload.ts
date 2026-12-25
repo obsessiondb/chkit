@@ -263,7 +263,7 @@ export async function buildDriftPayload(
   const unreadable = new Set<string>()
   const canonicalizer = await buildSqlCanonicalizer(db, expressions, queries, storedQueryPairs, unreadable)
   let warning: string | undefined
-  const resolveType = pairs.length ? await loadTypeResolver(db).catch((error: unknown) => {
+  const resolveType = pairs.length ? await loadTypeResolver(db, actualTables).catch((error: unknown) => {
     debug('drift', `type family registry unavailable: ${String(error)}`)
     warning = 'Could not read system.data_type_families. Equivalent type aliases may report column drift.'
     return undefined

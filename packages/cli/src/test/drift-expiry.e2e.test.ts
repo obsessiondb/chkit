@@ -94,11 +94,22 @@ export default schema(table({
     { name: 'label', type: 'VARCHAR(255)' },
     { name: 'size', type: 'INT(11) UNSIGNED' },
     { name: 'ratio', type: 'FLOAT(10,2)' },
-    { name: 'amount', type: 'NUMERIC(10,2)' },
+    { name: 'amount', type: 'NUMERIC(010, 02)' },
     { name: 'price', type: 'DEC' },
     { name: 'total', type: 'FIXED(18)' },
     { name: 'counted', type: 'UInt64(16)' },
     { name: 'values', type: 'Array(Nullable(BIGINT))' },
+    { name: 'd32', type: 'Decimal32(+2)' },
+    { name: 'd64', type: 'Decimal64(4)' },
+    { name: 'd128', type: 'Decimal128(8)' },
+    { name: 'd256', type: 'Decimal256(1_2)' },
+    { name: 'prices', type: 'Array(Decimal32(0x2))' },
+    { name: 'quote', type: 'Tuple(px Decimal32(2),t UInt32)' },
+    { name: 'small', type: "Enum('ok'=1,'off'=2)" },
+    { name: 'wide', type: "Enum('ok'=128,'off'=-1)" },
+    { name: 'steps', type: "Array(Enum('new'=0x7E,'ready','done'))" },
+    { name: 'forced', type: "Enum16('idle'=3,'ok'=1)" },
+    { name: 'padded', type: 'Nullable(Decimal64(02))' },
   ],
   ttl: "ts + INTERVAL 1 DAY DELETE WHERE tag = 'DELETE WHERE'",
 }))
@@ -119,12 +130,14 @@ export default schema(table({
       (rows) => rows.map((row) => row.id).join(',') === '2,3', 'expired matching row removed')
 
     await db.command(`ALTER TABLE ${object} MODIFY COLUMN id Int32, MODIFY COLUMN price Decimal(11,0),
+      MODIFY COLUMN d32 Decimal(9,3), MODIFY COLUMN d64 Decimal(17,4),
+      MODIFY COLUMN small Enum16('ok'=1,'off'=2), MODIFY COLUMN prices Array(Nullable(Decimal32(2))),
       MODIFY COLUMN total Decimal(18,1), MODIFY TTL ts + INTERVAL 1 DAY WHERE tag = 'keep'`)
     await waitForRows<{ create_table_query: string }>(db,
       `SELECT create_table_query FROM system.tables WHERE database = '${database}' AND name = '${name}'`,
       (rows) => rows[0]?.create_table_query.includes("'keep'") === true, 'changed TTL predicate')
     expect(run(['drift', ...scope])).toMatchObject({
-      drifted: true, tableDrift: [{ changedColumns: ['id', 'price', 'total'], ttlMismatch: true }],
+      drifted: true, tableDrift: [{ changedColumns: ['d32', 'd64', 'id', 'price', 'prices', 'small', 'total'], ttlMismatch: true }],
     })
     expect(run(['check', '--strict', ...scope], 1)).toMatchObject({ failedChecks: ['schema_drift'] })
   } finally {

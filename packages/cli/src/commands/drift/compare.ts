@@ -739,13 +739,13 @@ export function compareTableShape(
   indexGranularity: number = DEFAULT_INDEX_GRANULARITY,
   resolveType?: (type: string) => string
 ): TableDriftDetail | null {
+  // Only declarations inherit server defaults. Live types already describe the stored state.
+  const declared = storedColumns(expected.columns, actual.columns)
   const columnDiff = diffByName(
-    storedColumns(expected.columns, actual.columns),
+    resolveType ? declared.map((column) => ({ ...column, type: resolveType(column.type) })) : declared,
     liveColumns(actual),
     (column: ColumnDefinition) => column.name,
-    (column: ColumnDefinition) => normalizeColumnShape(
-      resolveType ? { ...column, type: resolveType(column.type) } : column, canonicalizer
-    )
+    (column: ColumnDefinition) => normalizeColumnShape(column, canonicalizer)
   )
   const missingColumns = columnDiff.missing
   const extraColumns = columnDiff.extra
