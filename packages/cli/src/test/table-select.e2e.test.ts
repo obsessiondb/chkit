@@ -63,7 +63,12 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     expect(offline.stdout + offline.stderr).toContain('requires a ClickHouse connection')
     await configure(true)
     await executor.command(`CREATE DATABASE ${database}`)
-    const missing = run('generate')
+    const missing = spawnWithTimeout(['node', cli, 'generate', '--config', config, '--json'], {
+      cwd, env: { CHKIT_JOURNAL_TABLE: journal, CHKIT_DEBUG: '1' },
+    })
+    // ClickHouse 24.3 requires parentheses around the inference query.
+    expect(missing.stderr.match(/query: DESCRIBE /g)).toHaveLength(1)
+    expect(missing.stderr).toContain(`DESCRIBE (${original}`)
     expect(missing.exitCode).toBe(1)
     expect(missing.stdout + missing.stderr).toContain('z_source')
     await configure(false)
@@ -252,6 +257,8 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       ['negated_order', 'WITH 1 AS settings SELECT 1 AS id ORDER BY NOT settings DESC, id = 1', [1]],
       ['negated_second', 'WITH 1 AS settings SELECT 1 AS id ORDER BY id, NOT settings DESC, id = 1', [1]],
       ['case_else', 'SELECT number AS id FROM (SELECT number, number % 2 AS settings FROM numbers(64)) WHERE CASE WHEN number % 2 = 0 THEN 1 ELSE settings END', Array.from({ length: 64 }, (_, i) => i)],
+      ['case_then', 'WITH 1 AS settings SELECT 1 AS id WHERE CASE WHEN settings THEN settings END = 1', [1]],
+      ['distinct_from', 'WITH 1 AS settings SELECT 1 IS DISTINCT FROM 2 AND settings id', [1]],
       ['trailing_comma', 'WITH settings AS (SELECT 1 AS id, 2 AS value) SELECT id, value, FROM settings s', [1]],
       ['negated_clause', 'WITH 1 AS settings SELECT NOT settings id SETTINGS use_query_cache, max_threads = 1', [0]],
       ['product', 'SELECT a * settings id, n = 1 AS same FROM (SELECT 3 AS a, 5 AS settings, 1 AS n)', [15]],
@@ -260,6 +267,7 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       ['equality', 'SELECT settings id, n = 1 AS same FROM (SELECT toUInt64(7) AS settings, toUInt8(1) AS n)', [7]],
       ['sorted', 'SELECT id FROM (SELECT number AS id, number % 2 AS settings FROM numbers(5)) ORDER BY settings DESC, id = 1', [0, 1, 2, 3, 4]],
       ['widened', 'SELECT toUInt8(1) AS id SETTINGS max_threads = 1 UNION ALL SELECT toUInt16(2) AS id', [1, 2]],
+      ['commented_set', 'WITH 1 AS n SELECT n AS id /* keep */ UNION ALL -- next\nSELECT 2 AS id', [1, 2]],
       ['grouped', 'SELECT number AS id FROM numbers(3) UNION ALL SELECT number AS id FROM numbers(10, 3) SETTINGS max_threads = 1 INTERSECT SELECT number AS id FROM numbers(11, 1)', [0, 1, 2, 11]],
       ['remaining', 'SELECT number AS id FROM numbers(3) SETTINGS max_threads = 1 EXCEPT SELECT toUInt64(1) AS id', [0, 2]],
     ] as const
@@ -269,6 +277,11 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
       `)
     }
     const partitioned = {
+      alias_then: 'SELECT number AS id FROM numbers(128) then',
+      alias_when: 'SELECT number AS id FROM numbers(128) when',
+      alias_and: 'SELECT id FROM (SELECT number AS id FROM numbers(128)) and',
+      comma_join: 'SELECT x.number AS id FROM numbers(128) x, numbers(1) then',
+      second: 'SELECT arrayJoin(range(128)) AS id, 7 then',
       div: 'SELECT number AS id FROM numbers(128) AS div',
       like: 'SELECT number AS id, number AS like FROM numbers(128) ORDER BY like',
       grouped: 'SELECT number AS id, number AS from FROM numbers(128) GROUP BY id, from',
@@ -291,6 +304,10 @@ test('initial SELECT is ordered, pinned and replayed only from the original migr
     for (const key of Object.keys(partitioned)) {
       const name = `expr_keys_${key}`
       await waitForTable(executor, database, name)
+      if (key === 'second') {
+        expect(await executor.query(`SELECT toUInt32(sum(id)) AS ids, toUInt32(sum(\`then\`)) AS total FROM ${database}.${name}`))
+          .toEqual([{ ids: 8128, total: 896 }])
+      }
       expect(await executor.query(`SELECT toUInt32(count()) AS n FROM ${database}.${name}`)).toEqual([{ n: 128 }])
     }
     for (const [name, , expected] of expressions) {

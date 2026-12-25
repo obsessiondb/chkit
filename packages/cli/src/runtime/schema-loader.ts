@@ -67,7 +67,7 @@ export async function loadSchemaDefinitionsWithHooks(
       throw new Error(`${name}: columns: 'infer' requires a ClickHouse connection. ${advice}`)
     }
     try {
-      const rows = await deps.pluginContext.executor.query<{ name: string; type: string }>(`DESCRIBE ${def.as}`)
+      const rows = await deps.pluginContext.executor.query<{ name: string; type: string }>(`DESCRIBE (${def.as}\n)`)
       if (!rows.length) throw new Error('DESCRIBE returned no columns')
       def.inferredColumns = rows.map(({ name, type }) => ({ name, type }))
       def.columns = structuredClone(def.inferredColumns)
