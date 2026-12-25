@@ -72,7 +72,7 @@ If the server denies access, chkit warns and compares types without resolving al
 
 ### Aggregate state versions
 
-A ClickHouse upgrade can change the default state format for new `AggregateFunction` columns. To preserve an existing format when recreating a column, specify the version before the function name, as in `AggregateFunction(0, uniq, UInt64)`.
+After a ClickHouse upgrade, an existing `AggregateFunction` column can keep its old format while the default changes. If `drift` reports `changed_column` even though the schema matches `SHOW CREATE TABLE`, specify the stored version before the function name, as in `AggregateFunction(0, uniq, UInt64)`.
 
 ### Nested columns
 
