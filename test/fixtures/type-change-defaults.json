@@ -184,6 +184,61 @@
       "rows": ["2", "47"]
     },
     {
+      "label": "index into a named tuple",
+      "before": ["p Tuple(x UInt32)", "t UInt64 DEFAULT length(toString(p))"],
+      "after": ["p Tuple(x UInt64)", "t UInt64 DEFAULT p.1 + 1"],
+      "value": "tuple(42)",
+      "plan": [
+        "MODIFY COLUMN `p` Tuple(x UInt64), MODIFY COLUMN `t` UInt64 DEFAULT materialize(CAST(`p`, 'Tuple(x UInt64)')).1 + 1",
+        "MODIFY COLUMN `t` UInt64 DEFAULT p.1 + 1"
+      ],
+      "rows": ["4", "43"]
+    },
+    {
+      "label": "array path of a JSON column",
+      "before": ["a String", "t UInt64 DEFAULT length(toString(a))"],
+      "after": ["a JSON", "t UInt64 DEFAULT length(a.b[])"],
+      "value": "'{\"b\":[{\"c\":1}]}'",
+      "plan": [
+        "MODIFY COLUMN `a` JSON",
+        "MODIFY COLUMN `t` UInt64 DEFAULT length(a.b[])"
+      ],
+      "rows": ["15", "1"]
+    },
+    {
+      "label": "lambda parameter with an index",
+      "before": ["arr Array(Tuple(UInt64))", "a UInt64 DEFAULT 7", "t UInt64 DEFAULT toUInt64(a)"],
+      "after": ["arr Array(Tuple(UInt64))", "a String DEFAULT '7'", "t UInt64 DEFAULT arraySum(arrayMap(a -> a.1, arr)) + length(a)"],
+      "value": "[tuple(42)]",
+      "plan": [
+        "MODIFY COLUMN `a` String DEFAULT '7', MODIFY COLUMN `t` UInt64 DEFAULT arraySum(arrayMap(a -> a.1, arr)) + length(materialize(CAST(`a`, 'String')))",
+        "MODIFY COLUMN `t` UInt64 DEFAULT arraySum(arrayMap(a -> a.1, arr)) + length(a)"
+      ],
+      "rows": ["7,7", "7,43"]
+    },
+    {
+      "label": "named element behind an index",
+      "before": ["p Tuple(k Tuple(x UInt32))", "t UInt64 DEFAULT length(toString(p))"],
+      "after": ["p Tuple(k Tuple(x UInt64))", "t UInt64 DEFAULT p.1.x + p.k.1"],
+      "value": "tuple(tuple(42))",
+      "plan": [
+        "MODIFY COLUMN `p` Tuple(k Tuple(x UInt64))",
+        "MODIFY COLUMN `t` UInt64 DEFAULT p.1.x + p.k.1"
+      ],
+      "rows": ["6", "84"]
+    },
+    {
+      "label": "path of a JSON column",
+      "before": ["a String", "t UInt64 DEFAULT length(lower(a))"],
+      "after": ["a JSON", "t UInt64 DEFAULT length(toString(a.b.c)) + 5"],
+      "value": "'{\"b\":{\"c\":42}}'",
+      "plan": [
+        "MODIFY COLUMN `a` JSON, MODIFY COLUMN `t` UInt64 DEFAULT length(toString(getSubcolumn(materialize(CAST(`a`, 'JSON')), 'b.c'))) + 5",
+        "MODIFY COLUMN `t` UInt64 DEFAULT length(toString(a.b.c)) + 5"
+      ],
+      "rows": ["14", "7"]
+    },
+    {
       "label": "chain with an added column",
       "before": ["a String", "x String DEFAULT lower(a)", "y UInt64 DEFAULT length(x)"],
       "after": ["a UInt64", "n UInt64", "x UInt64 DEFAULT a + n", "y UInt64 DEFAULT x + 1"],
