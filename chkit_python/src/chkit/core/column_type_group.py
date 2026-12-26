@@ -1,431 +1,390 @@
-"""Set changed expressions in the ALTER that changes the type they read (TS column-type-group)."""
+"""Put a type change and the expressions that read it into one ALTER (TS column-type-group)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from functools import cache
-from itertools import pairwise
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal
 
-from chkit.core.column_default import parse_column_default, render_default
+from chkit.core.column_default import render_default
+from chkit.core.column_order import _statement_object_ids
 from chkit.core.column_reads import (
     _EXPRESSION_KEYWORDS,
-    _cast_column_reads,
+    _LITERAL_WORDS,
+    _SPECIAL_ARGUMENT_FUNCTIONS,
+    _column_default_reads,
     _column_object_id,
-    _object_table,
-    _ttl_object_id,
+    _longest_column_prefix,
+    _not_column_names,
 )
 from chkit.core.column_shape import _normalized_column
+from chkit.core.identifier import quote_identifier, render_qualified_name
 from chkit.core.model import (
     ColumnDefinition,
-    MaterializedViewDefinition,
     MigrationOperation,
     SchemaDefinition,
+    SQLExpression,
     TableDefinition,
-    ViewDefinition,
 )
-from chkit.core.object_dependencies import order_by_dependencies
-from chkit.core.sql import render_alter_modify_column, render_column_type
+from chkit.core.sql import (
+    column_type_fingerprint,
+    render_alter_add_column,
+    render_alter_modify_column,
+    render_alter_remove_column_expression,
+    render_column_type,
+)
 from chkit.core.sql_lexer import SQLToken, identifier_name, is_trivia, tokenize_sql
+from chkit.core.table_settings import _string_literal
 
-_Reads = Mapping[str, set[str]]
+_NO_DEFAULT_VALUE = re.compile(r"^Nested\b|\bAggregateFunction\b")
+_NULLABLE = re.compile(r"(LowCardinality\()?Nullable\(")
+_REMOVE_EXPRESSION = re.compile(r" REMOVE (DEFAULT|MATERIALIZED);\Z")
 
 
-def _group_type_changes(
-    order: Sequence[int],
-    statements: list[MigrationOperation],
-    ids: Sequence[str],
+@dataclass(frozen=True, slots=True)
+class _TypeChangeTable:
+    definition: TableDefinition
+    # The columns whose type changes.
+    types: list[str]
+    columns: Mapping[str, ColumnDefinition]
+    old_columns: Mapping[str, ColumnDefinition]
+    reads: Mapping[str, set[str]]
+    old_reads: Mapping[str, set[str]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Statement:
+    op: MigrationOperation
+    id: str
+    # ``set`` is a MODIFY of the whole definition, ``remove`` takes the expression
+    # away before it, and ``clause`` is any other MODIFY.
+    kind: Literal["add", "drop", "set", "remove", "clause", "other"]
+
+
+@dataclass(slots=True)
+class _Run:
+    first: int
+    last: int
+    conflict: bool = False
+
+
+def group_type_changes(
+    operations: Sequence[MigrationOperation],
     *,
-    required: Sequence[Sequence[int]],
-    slot_runs: Sequence[int],
     previous: Sequence[SchemaDefinition],
     next_: Sequence[SchemaDefinition],
-    changed: Sequence[Sequence[str]],
-    reads: _Reads,
-    old_reads: _Reads,
-    ttl_reads: tuple[_Reads, _Reads],
-    closes_cycle: Callable[[Sequence[int], Mapping[int, Sequence[str]]], bool],
-) -> list[int]:
-    """Set the changed expressions that read a column X in the ALTER that changes the type
-    of X, where the order alone may not fit (#927, TS ``groupTypeChanges``).
+) -> list[MigrationOperation]:
+    """Merge the statements from a column's type change to a changed expression
+    that reads it into one ALTER, where no order of the two may work (#927).
 
-    The old expression may reject the new type and the new expression the old
-    type, and nothing here can tell. One ALTER replaces both at once, so inserts
-    never see a missing default. ClickHouse 26.3 checks its new expressions
-    against the new type of a column that the ALTER gives an expression, and
-    against the old type of any other. They read the latter through a cast to
-    the new type: the cast the type change itself needs, and no change once it
-    ran. The column's own MODIFY then runs after it and sets the expression as
-    declared.
+    The old expression may reject the new type, and the new expression the old
+    type. The statements already ran one after the other, so a merge skips
+    states of the table and, but for a DROP or an ADD that has to go first,
+    adds none.
 
-    An expression whose reads are not certain (``_cast_column_reads``) stays out.
-    A table keeps its ``order`` when the group would break a prerequisite, close
-    a default cycle, reorder ADDs and DROPs, move past another operation, or show
-    an expression a state of the columns it reads that ``order`` never does.
-
-    ``statements`` are in key order, and a type change that takes other columns
-    gets its new SQL there. ``required`` holds the statements that must run
-    before each one, without the type-change order, ``slot_runs`` the run of
-    each statement slot between the other operations, and ``changed`` the ids of
-    the columns whose type changes, per table.
+    The other statements stay after it, for their risk and propagation wait.
+    They set the exact expressions, and each can run again if it could before.
     """
-    result = list(order)
-    tables = _tables_by_id(next_)
-    old_tables = _tables_by_id(previous)
-    slots: dict[str, list[int]] = {}
-    for slot, index in enumerate(order):
-        slots.setdefault(_object_table(ids[index]), []).append(slot)
-    all_reads = {**reads, **ttl_reads[0]}
-    all_old_reads = {**old_reads, **ttl_reads[1]}
-    # Each table looks at every view. The cache lives as long as this plan.
-    names_of = cache(_sql_names)
-    for columns in changed:
-        if not columns:
+    result = list(operations)
+    old_tables = {
+        (definition.database, definition.name): definition
+        for definition in previous
+        if isinstance(definition, TableDefinition)
+    }
+    tables: list[_TypeChangeTable] = []
+    for definition in next_:
+        old = old_tables.get((definition.database, definition.name))
+        if not isinstance(definition, TableDefinition) or old is None:
             continue
-        table = _object_table(columns[0])
-        if table in tables and table in old_tables:
-            _group_table(
-                result,
-                statements,
-                ids,
-                slots=slots.get(table, []),
-                changed=columns,
-                definition=tables[table],
-                old_definition=old_tables[table],
-                previous=previous,
-                next_=next_,
-                names_of=names_of,
-                required=required,
-                slot_runs=slot_runs,
-                reads=all_reads,
-                old_reads=all_old_reads,
-                closes_cycle=closes_cycle,
+        columns, old_columns = _columns_by_id(definition), _columns_by_id(old)
+        types = [
+            id_
+            for id_, column in columns.items()
+            if id_ in old_columns
+            and column_type_fingerprint(old_columns[id_]) != column_type_fingerprint(column)
+        ]
+        if types:
+            reads, old_reads = (
+                _column_default_reads([side], column_key_of=_column_object_id)
+                for side in (definition, old)
             )
+            tables.append(
+                _TypeChangeTable(definition, types, columns, old_columns, reads, old_reads)
+            )
+    if not tables:
+        return result
+    ids = _statement_object_ids(operations, previous, next_, [])
+    for table in tables:
+        name = render_qualified_name(table.definition.database, table.definition.name)
+        alter = f"ALTER TABLE {name} "
+        if any(
+            op.type == "alter_table_rename_column" and op.sql.startswith(alter)
+            for op in operations
+        ):
+            continue
+        statements = [
+            _table_statement(op, id_, table) for op, id_ in zip(operations, ids, strict=True)
+        ]
+        for run in _conflicting_runs(statements, table):
+            span = slice(run.first, run.last + 1)
+            result[span] = _merge_statements(statements[span], table, alter)
     return result
 
 
-def _tables_by_id(definitions: Sequence[SchemaDefinition]) -> dict[str, TableDefinition]:
+def _columns_by_id(definition: TableDefinition) -> dict[str, ColumnDefinition]:
     return {
-        _object_table(_column_object_id(definition.database, definition.name, "")): definition
-        for definition in definitions
-        if isinstance(definition, TableDefinition)
+        _column_object_id(definition.database, definition.name, column.name): column
+        for column in definition.columns
     }
 
 
-def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
-    order: list[int],
-    statements: list[MigrationOperation],
-    ids: Sequence[str],
-    *,
-    slots: Sequence[int],
-    changed: Sequence[str],
-    definition: TableDefinition,
-    old_definition: TableDefinition,
-    previous: Sequence[SchemaDefinition],
-    next_: Sequence[SchemaDefinition],
-    names_of: Callable[[str], tuple[set[str], bool]],
-    required: Sequence[Sequence[int]],
-    slot_runs: Sequence[int],
-    reads: _Reads,
-    old_reads: _Reads,
-    closes_cycle: Callable[[Sequence[int], Mapping[int, Sequence[str]]], bool],
-) -> None:
-    own = [order[slot] for slot in slots]
-    at = {index: position for position, index in enumerate(own)}
+def _table_statement(op: MigrationOperation, id_: str, table: _TypeChangeTable) -> _Statement:
+    column = table.columns.get(id_)
+    kind: Literal["add", "drop", "set", "remove", "clause", "other"] = "other"
+    if op.type == "alter_table_drop_column" and id_ in table.old_columns:
+        kind = "drop"
+    elif column is None:
+        pass
+    elif op.type == "alter_table_add_column":
+        # Not the ADD that also extends the sorting key.
+        if op.sql == render_alter_add_column(table.definition, column):
+            kind = "add"
+    elif op.type == "alter_table_modify_column":
+        if op.sql == render_alter_modify_column(table.definition, column):
+            kind = "set"
+        else:
+            kind = "remove" if _REMOVE_EXPRESSION.search(op.sql) else "clause"
+    return _Statement(op, id_, kind)
 
-    def by_id(table: TableDefinition) -> dict[str, ColumnDefinition]:
-        return {
-            _column_object_id(definition.database, definition.name, column.name): column
-            for column in table.columns
-        }
 
-    columns = by_id(definition)
-    old_columns = by_id(old_definition)
-    # Each column's MODIFY of its whole definition, the last of its statements.
-    modifies = {
-        ids[index]: index
-        for index in own
-        if ids[index] in columns
-        and statements[index].sql == render_alter_modify_column(definition, columns[ids[index]])
-    }
-    types = {id_: columns[id_] for id_ in changed if id_ in modifies}
-
-    def types_read(id_: str) -> list[str]:
-        found = old_reads.get(id_, set()) | reads.get(id_, set())
-        return sorted(read for read in found if read in types)
-
-    # Column -> the type change whose ALTER also sets it.
-    group_of: dict[str, int] = {}
-
-    def type_change(id_: str) -> int:
-        return group_of.get(id_, modifies[id_])
-
-    def default_changes(id_: str) -> bool:
-        old, new = _normalized_column(old_columns[id_]), _normalized_column(columns[id_])
-        return bool(old["default"] != new["default"])
-
-    def unordered(id_: str, index: int, read: str) -> bool:
-        before = read in old_reads.get(id_, ())
-        if before and read in reads.get(id_, ()):
-            return default_changes(id_)
-        change = at[type_change(read)]
-        return change < at[index] if before else at[index] < change
-
-    add_or_drop = ("alter_table_add_column", "alter_table_drop_column")
-    adds_and_drops = [index for index in own if statements[index].type in add_or_drop]
-    previous_add_or_drop = {second: first for first, second in pairwise(adds_and_drops)}
-
-    def needs_later_add(index: int, change: int) -> bool:
-        """Whether ``index`` needs an ADD that itself reads a type this ``change`` sets, so it
-        can't join that ALTER."""
-        seen = {index}
-        pending = [index]
-        while pending:
-            statement = pending.pop()
-            if statements[statement].type == "alter_table_add_column" and any(
-                type_change(type_) == change and at[modifies[type_]] < at[statement]
-                for type_ in types_read(ids[statement])
-            ):
-                return True
-            before_it = [*required[statement]]
-            if statement in previous_add_or_drop:
-                before_it.append(previous_add_or_drop[statement])
-            added = [other for other in before_it if other not in seen]
-            seen.update(added)
-            pending.extend(added)
-        return False
-
-    names = {column.name for column in definition.columns}
-    casted: dict[str, ColumnDefinition] = {}
-    readers = [id_ for id_ in modifies if types_read(id_)]
-    for id_ in order_by_dependencies(readers, str, types_read):
-        read = types_read(id_)
-        if not any(unordered(id_, modifies[id_], type_) for type_ in read):
+def _conflicting_runs(statements: Sequence[_Statement], table: _TypeChangeTable) -> list[_Run]:
+    """The runs of statements in which an old or a new expression may meet a type
+    it doesn't take."""
+    sets = {item.id: index for index, item in enumerate(statements) if item.kind == "set"}
+    removals = {item.id: index for index, item in enumerate(statements) if item.kind == "remove"}
+    # A removed expression stays with its column's type change.
+    spans = [_Run(index, sets.get(id_, index)) for id_, index in removals.items()]
+    for id_, index in {**sets, **removals}.items():
+        column, old = table.columns.get(id_), table.old_columns.get(id_)
+        if column is None or old is None:
             continue
-        change = min((type_change(type_) for type_ in read), key=lambda index: at[index])
-        if needs_later_add(modifies[id_], change):
+        if _normalized_column(old).get("default") == _normalized_column(column).get("default"):
             continue
-        # A cast can't stand in for a later type change: an omitted number is 0, so '0' as a
-        # String, not ''.
-        if any(type_change(type_) != change for type_ in read if type_ in reads.get(id_, ())):
-            continue
-        casts = {
-            types[type_].name: render_column_type(types[type_])
-            if types[type_].default is None
-            else None
-            for type_ in read
-        }
-        cast = _cast_types(columns[id_], casts, names)
-        if cast is None:
-            continue
-        casted[id_] = cast
-        group_of[id_] = change
-    if not group_of:
-        return
-
-    before: dict[int, list[int]] = {index: [] for index in own}
-
-    def run(first: int, second: int) -> None:
-        if first != second:
-            before[second].append(first)
-
-    for index in own:
-        for other in required[index]:
-            if at[other] < at[index]:
-                run(other, index)
-    for first, second in pairwise(adds_and_drops):
-        run(first, second)
-    # An expression may not accept every state of the columns it reads, so it meets no
-    # combination of them that ``order`` doesn't have: it keeps its side of each statement that
-    # changes their type or default, and the ones it meets keep their order. An omitted column
-    # is filled from its own default, so what that reads counts too.
-    ttl = _ttl_object_id(definition.database, definition.name)
-    statements_of: dict[str, list[int]] = {}
-    for index in own:
-        statements_of.setdefault(ids[index], []).append(index)
-
-    changes: dict[str, list[int]] = {}
-    for id_, indexes in statements_of.items():
-        sets = id_ in types or (id_ in modifies and id_ in old_columns and default_changes(id_))
-        changes[id_] = [
-            index
-            for index in indexes
-            if statements[index].type != "alter_table_add_column"
-            and (sets or index != modifies.get(id_))
-        ]
-
-    def statement_of(id_: str, index: int) -> int:
-        return type_change(id_) if index == modifies.get(id_) else index
-
-    def reached(direct: set[str]) -> set[str]:
-        seen = set(direct)
-        pending = list(direct)
-        while pending:
-            read = pending.pop()
-            found = (old_reads.get(read, set()) | reads.get(read, set())) - seen
-            seen |= found
-            pending.extend(found)
-        return seen
-
-    # No column statement sets these, so they meet every change of the columns they read.
-    fixed: dict[str, set[str]] = {}
-    for table, schema in ((definition, next_), (old_definition, previous)):
-        for found in _fixed_reads(table, schema, names_of):
-            fixed[f"fixed {len(fixed)}"] = {
-                _column_object_id(definition.database, definition.name, name) for name in found
-            }
-
-    all_reads = {**reads, **fixed}
-    for id_ in dict.fromkeys([*columns, *old_columns, ttl, *fixed]):
-        steps = [(at[index], statement_of(id_, index)) for index in statements_of.get(id_, [])]
-        for graph, is_new in ((all_reads, True), (old_reads, False)):
-            met: list[tuple[int, int]] = []
-            for column in reached(graph.get(id_, set())):
-                for index in changes.get(column, []):
-                    position, change = at[index], statement_of(column, index)
-                    for step_at, step in steps:
-                        if is_new and position < step_at:
-                            run(change, step)
-                        if not is_new and step_at < position:
-                            run(step, change)
-                    if all(
-                        step_at < position if is_new else position < step_at for step_at, _ in steps
-                    ):
-                        met.append((position, change))
-            met.sort()
-            for (_, earlier), (_, later) in pairwise(met):
-                run(earlier, later)
-    grouped: dict[int, list[str]] = {}
-    for id_, change in group_of.items():
-        grouped.setdefault(change, []).append(id_)
-        run(change, modifies[id_])
-        for type_ in types_read(id_):
-            if type_ in old_reads.get(id_, ()):
-                run(change, type_change(type_))
-        for other in required[modifies[id_]]:
-            run(other, change)
-
-    ordered = order_by_dependencies(
-        own, str, lambda key: [str(other) for other in before[int(key)]]
-    )
-    ordered_at = {index: position for position, index in enumerate(ordered)}
-    valid = all(
-        slot_runs[slots[position]] == slot_runs[slots[at[index]]]
-        and all(ordered_at[other] < position for other in before[index])
-        for position, index in enumerate(ordered)
-    )
-    if not valid or closes_cycle(ordered, grouped):
-        return
-    for slot, index in zip(slots, ordered, strict=True):
-        order[slot] = index
-    for change, members in grouped.items():
-        sql = render_alter_modify_column(
-            definition, columns[ids[change]], *(casted[id_] for id_ in members)
-        )
-        statements[change] = statements[change].model_copy(update={"sql": sql})
-
-
-def _fixed_reads(
-    table: TableDefinition,
-    schema: Sequence[SchemaDefinition],
-    names_of: Callable[[str], tuple[set[str], bool]],
-) -> list[set[str]]:
-    """What each expression outside the columns may read: the keys, indexes, constraints and
-    projections of ``table``, and views of it."""
-    columns = [(column.name, _dotted_prefixes(column.name)) for column in table.columns]
-    expressions = [
-        *table.primary_key,
-        *table.order_by,
-        *(table.unique_key or []),
-        table.partition_by or "",
-        *(index.expression for index in table.indexes or []),
-        *(constraint.check or constraint.assume or "" for constraint in table.constraints or []),
-        *(projection.query or projection.index or "" for projection in table.projections or []),
-        *(
-            view.as_
-            for view in schema
-            if isinstance(view, (ViewDefinition, MaterializedViewDefinition))
-            and table.name in names_of(view.as_)[0]
-        ),
-    ]
-    return [
-        {name for name, prefixes in columns if wildcard or not names.isdisjoint(prefixes)}
-        for names, wildcard in map(names_of, expressions)
-    ]
-
-
-def _sql_names(sql: str) -> tuple[set[str], bool]:
-    """The names in ``sql``, with the columns they can be a subcolumn of, and whether it has a
-    ``*`` or ``COLUMNS`` that can stand for any column. In a query a name can also be an alias,
-    a table or a database, which only parsing it would tell apart, so every name counts."""
-    tokens = [token for token in tokenize_sql(sql) if not is_trivia(token)]
-    # `SELECT TOP 1 *` and `SELECT DISTINCT ON (x) *` put an operand before a wildcard.
-    modified = any(token.text.lower() in ("top", "distinct") for token in tokens)
-    names = {
-        prefix for token in tokens for prefix in _dotted_prefixes(identifier_name(token) or "")
-    }
-    wildcard = any(
-        token.text.upper() == "COLUMNS"
-        or (token.text == "*" and (modified or not _is_count_or_product(tokens, i)))
-        for i, token in enumerate(tokens)
-    )
-    return names, wildcard
-
-
-def _is_count_or_product(tokens: list[SQLToken], i: int) -> bool:
-    """Whether the ``*`` at ``i`` is that of ``count(*)``, which reads no column, or multiplies
-    the operand before it."""
-    if i == 0:
-        return False
-    before = tokens[i - 1]
-    if before.text == "(":
-        call = [token.text.lower() for token in tokens[max(i - 2, 0) : i + 2]]
-        return call == ["count", "(", "*", ")"]
-    if before.kind == "identifier":
-        return before.text.lower() not in _EXPRESSION_KEYWORDS
-    return before.kind in ("number", "quoted_identifier") or before.text in (")", "]")
-
-
-def _dotted_prefixes(name: str) -> list[str]:
-    """``a.b.c`` -> ``a``, ``a.b`` and ``a.b.c``."""
-    parts = name.split(".")
-    return [".".join(parts[: i + 1]) for i in range(len(parts))]
-
-
-def _cast_types(
-    column: ColumnDefinition, casts: Mapping[str, str | None], names: set[str]
-) -> ColumnDefinition | None:
-    """``column`` with its expression reading the columns of ``casts`` through a cast to
-    their type, if they have one, or None when it may not read one of them at all."""
-    # MODIFY COLUMN without an expression keeps the old one.
-    if column.default is None:
-        return None
-    if parse_column_default(column.default).kind == "literal":
-        return column
-    expression = _cast_column_reads(render_default(column.default), casts, names)
-    return None if expression is None else column.model_copy(update={"default": f"fn:{expression}"})
-
-
-def _without_grouped_columns(
-    statements: list[MigrationOperation], ids: Sequence[str], next_: Sequence[SchemaDefinition]
-) -> None:
-    """Undo ``_group_type_changes`` in ``statements`` that are ordered again (TS
-    ``withoutGroupedColumns``): the CLI adds renames after planning."""
-    grouped = {
-        ids[index]: index
-        for index, op in enumerate(statements)
-        if op.type == "alter_table_modify_column" and ", MODIFY COLUMN " in op.sql
-    }
-    if not grouped:
-        return
-    for definition in next_:
-        if not isinstance(definition, TableDefinition):
-            continue
-        for column in definition.columns:
-            index = grouped.get(
-                _column_object_id(definition.database, definition.name, column.name)
-            )
-            if index is None:
+        for type_ in table.types:
+            change = sets.get(type_)
+            if change is None:
                 continue
-            sql = render_alter_modify_column(definition, column)
-            if statements[index].sql.startswith(f"{sql[:-1]}, MODIFY COLUMN "):
-                statements[index] = statements[index].model_copy(update={"sql": sql})
+            before = type_ in table.old_reads.get(id_, ())
+            after = type_ in table.reads.get(id_, ())
+            if (before and (after or change < index)) or (after and index < change):
+                spans.append(_Run(min(index, change), max(index, change), conflict=True))
+    runs: list[_Run] = []
+    for span in sorted(spans, key=lambda span: span.first):
+        if runs and span.first <= runs[-1].last:
+            runs[-1].last = max(runs[-1].last, span.last)
+            runs[-1].conflict = runs[-1].conflict or span.conflict
+        else:
+            runs.append(span)
+    return [run for run in runs if run.conflict]
+
+
+def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
+    run: Sequence[_Statement], table: _TypeChangeTable, alter: str
+) -> list[MigrationOperation]:
+    """The statements with the run's changes in one ALTER, or unchanged when they can't be."""
+    definition, reads, old_reads = table.definition, table.reads, table.old_reads
+    unchanged = [item.op for item in run]
+    removed = {item.id for item in run if item.kind == "remove"}
+    # ClickHouse checks a reader against the old type of a column without an expression,
+    # and puts a constant expression into the reader, where its value can fail.
+    casts = {
+        item.id
+        for item in run
+        if (column := table.columns.get(item.id)) is not None
+        and not reads.get(item.id)
+        and item.id not in removed
+        and (
+            item.kind == "add"
+            or (
+                item.kind == "set"
+                and (
+                    item.id in table.types
+                    or column.default is not None
+                    or column.default_kind == "EPHEMERAL"
+                )
+            )
+        )
+    }
+    # An ADD that no merged expression reads can stay where it is.
+    needed: set[str] = set()
+    for item in reversed(run):
+        if item.kind != "add" or item.id in needed:
+            needed |= reads.get(item.id, set())
+    commands: list[str] = []
+    front: list[MigrationOperation] = []
+    rest: list[MigrationOperation] = []
+    merged: list[str] = []
+    carrier: int | None = None
+    for item in run:
+        op, id_ = item.op, item.id
+        column, old = table.columns.get(id_), table.old_columns.get(id_)
+        if item.kind == "drop" and old is not None:
+            # ClickHouse refuses to drop a column in the ALTER that changes its last reader.
+            if not any(id_ in old_reads.get(other, ()) for other in merged):
+                front.append(op)
+                continue
+            if any(other.id in old_reads.get(id_, ()) for other in run):
+                unread = _with_implicit_default(old)
+                if unread is None:
+                    return unchanged
+                sql = render_alter_modify_column(definition, unread)
+                commands.append(
+                    sql.replace(" MODIFY COLUMN ", " MODIFY COLUMN IF EXISTS ", 1)
+                )
+        elif column is None or item.kind == "other":
+            return unchanged
+        elif item.kind == "remove":
+            implicit = _with_implicit_default(column.model_copy(update={"default_kind": "DEFAULT"}))
+            if implicit is None:
+                return unchanged
+            commands.append(render_alter_modify_column(definition, implicit))
+            sql = render_alter_remove_column_expression(definition, column, implicit) or op.sql
+            rest.append(op.model_copy(update={"sql": sql}))
+            merged.append(id_)
+            continue
+        elif item.kind != "clause" and (item.kind != "add" or id_ in needed):
+            read = [other for other in table.columns if other in reads.get(id_, ())]
+            cast = column
+            if not casts.isdisjoint(read):
+                with_casts = _with_casts(column, read, table.columns, casts)
+                if with_casts is None:
+                    return unchanged
+                cast = with_casts
+            if item.kind == "add":
+                # ClickHouse converts a NULL to the default, which can't read a column
+                # that the same ALTER adds.
+                if any(
+                    id_ in reads.get(other.id, ())
+                    and _loses_null(table.old_columns.get(other.id), table.columns.get(other.id))
+                    for other in run
+                ):
+                    if any(other in reads.get(id_, ()) for other in merged):
+                        return unchanged
+                    front.append(op)
+                    continue
+                # ClickHouse skips the ADD of `k` while `k.x` exists, and drops `k.x` with `k`.
+                dropped = [
+                    table.old_columns[other].name for other in merged if other not in table.columns
+                ]
+                if any(
+                    name.startswith(f"{column.name}.") or column.name.startswith(f"{name}.")
+                    for name in dropped
+                ):
+                    return unchanged
+                commands.append(render_alter_add_column(definition, cast))
+                if cast is not column:
+                    exact = render_alter_modify_column(definition, column).removeprefix(alter)
+                    rest.append(op.model_copy(update={"sql": f"{op.sql[:-1]}, {exact}"}))
+                    merged.append(id_)
+                    continue
+            else:
+                if id_ not in removed:
+                    commands.append(render_alter_modify_column(definition, cast))
+                if cast is column and carrier is None:
+                    carrier = len(rest)
+        rest.append(op)
+        merged.append(id_)
+    if carrier is None:
+        return unchanged
+    changes = ", ".join(sql.removeprefix(alter)[:-1] for sql in commands)
+    carried = rest.pop(carrier).model_copy(update={"sql": f"{alter}{changes};"})
+    return [*front, carried, *rest]
+
+
+def _loses_null(old: ColumnDefinition | None, column: ColumnDefinition | None) -> bool:
+    return (
+        old is not None
+        and column is not None
+        and _NULLABLE.match(render_column_type(old)) is not None
+        and _NULLABLE.match(render_column_type(column)) is None
+    )
+
+
+def _with_implicit_default(column: ColumnDefinition) -> ColumnDefinition | None:
+    """None for a type without a default value in some releases."""
+    type_ = render_column_type(column)
+    if _NO_DEFAULT_VALUE.search(type_):
+        return None
+    expression = f"materialize(defaultValueOfTypeName({_string_literal(type_)}))"
+    return column.model_copy(update={"default": SQLExpression(expression=expression)})
+
+
+def _is_keyword(token: SQLToken) -> bool:
+    return token.kind == "identifier" and token.text.lower() in _EXPRESSION_KEYWORDS
+
+
+def _is_column_read(tokens: Sequence[SQLToken], start: int, end: int, names: set[str]) -> bool:
+    """Whether the name can only be a column, so a cast can take its place."""
+    if _is_keyword(tokens[start]) or (end + 1 < len(tokens) and tokens[end + 1].kind == "string"):
+        return False
+    if start == 0:
+        return True
+    before = tokens[start - 1]
+    caller = tokens[start - 2].text.lower() if start > 1 else ""
+    if before.text == "(" and caller in _SPECIAL_ARGUMENT_FUNCTIONS:
+        return False
+    if before.kind == "punctuation":
+        return before.text not in (")", "]", "}")
+    return _is_keyword(before) and before.text not in names
+
+
+def _with_casts(
+    column: ColumnDefinition,
+    read: Sequence[str],
+    columns: Mapping[str, ColumnDefinition],
+    casts: set[str],
+) -> ColumnDefinition | None:
+    """Cast the reads of changed columns to their new types and keep the rest of the expression.
+
+    None when a subcolumn other than a tuple element is read, or when a name
+    may be an alias, a keyword or a unit instead.
+    """
+    expression = "" if column.default is None else render_default(column.default)
+    names = {columns[id_].name for id_ in read}
+    types = {columns[id_].name: render_column_type(columns[id_]) for id_ in read if id_ in casts}
+    tokens = [token for token in tokenize_sql(expression) if not is_trivia(token)]
+    skipped = _not_column_names(tokens)
+    path: list[str] = []
+    start = copied = 0
+    result = ""
+    for i, token in enumerate(tokens):
+        if token.text == ".":
+            continue
+        name = identifier_name(token)
+        before = tokens[i - 1].text if i > 0 else ""
+        if name in types and i not in skipped and before.upper() == "AS":
+            return None
+        if path and before == ".":
+            path.append(name or "")
+        else:
+            path, start = [] if name is None else [name], i
+        after = tokens[i + 1].text if i + 1 < len(tokens) else ""
+        if not path or i in skipped or after == "." or (len(path) == 1 and after == "("):
+            continue
+        prefix = _longest_column_prefix(path, names)
+        if prefix is None and len(path) > 1:
+            return None
+        # A bare `true` is the literal, whatever the columns.
+        literal = token.kind == "identifier" and token.text.lower() in _LITERAL_WORDS
+        if prefix not in types or (literal and len(path) == 1):
+            continue
+        whole = prefix == ".".join(path)
+        element = prefix == ".".join(path[:-1]) and types[prefix].startswith("Tuple(")
+        if not (whole or element) or not _is_column_read(tokens, start, i, names):
+            return None
+        cast = f"CAST({quote_identifier(prefix)}, {_string_literal(types[prefix])})"
+        result += f"{expression[copied : tokens[start].start]}materialize({cast})"
+        copied = tokens[i if whole else i - 2].end
+    default = SQLExpression(expression=result + expression[copied:])
+    return column.model_copy(update={"default": default})

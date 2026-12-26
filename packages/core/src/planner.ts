@@ -46,6 +46,7 @@ import {
 } from './sql.js'
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { orderColumnStatements } from './column-order.js'
+import { groupTypeChanges } from './column-type-group.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
 import { constraintExpression, constraintKind } from './constraint.js'
 import { isIndexProjection } from './projection.js'
@@ -702,7 +703,7 @@ function constraintWarning(def: TableDefinition, constraint: TableConstraintDefi
 export function planDiff(
   oldDefinitions: SchemaDefinition[],
   newDefinitions: SchemaDefinition[],
-  options: CanonicalizeOptions & { cluster?: string; deferInitialLoadValidation?: boolean } = {}
+  options: CanonicalizeOptions & { cluster?: string; deferInitialLoadValidation?: boolean; deferTypeChangeGroups?: boolean } = {}
 ): MigrationPlan {
   for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
@@ -809,7 +810,8 @@ export function planDiff(
   }
 
   return {
-    operations: ordered,
+    // The CLI groups them after it adds renames, which change the order.
+    operations: options.deferTypeChangeGroups ? ordered : groupTypeChanges(ordered, { previous: oldCanonical, next: newCanonical }),
     riskSummary,
     renameSuggestions: renameSuggestions.sort((a, b) => {
       const tableOrder = compareCodePoints(`${a.database}.${a.table}`, `${b.database}.${b.table}`)

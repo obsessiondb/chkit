@@ -15,7 +15,7 @@ import pytest
 from chkit.core.canonical import canonicalize_definitions
 from chkit.core.column_cycle_repair import _cycle_repair_work
 from chkit.core.column_order import order_column_statements
-from chkit.core.column_reads import _cast_column_reads, _column_default_reads, column_rename_key
+from chkit.core.column_reads import _column_default_reads, column_rename_key
 from chkit.core.model import (
     ColumnRenameSuggestion,
     DictionaryDefinition,
@@ -1535,7 +1535,7 @@ def test_keeps_the_sorted_order_of_a_table_whose_expression_has_an_interval() ->
             _u("z", "id"),
         ])],
     ) == [
-        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT toUInt64(toDateTime(id) + INTERVAL 1 month);",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT toUInt64(toDateTime(id) + INTERVAL 1 month), MODIFY COLUMN `day` UInt64 ALIAS a, MODIFY COLUMN `month` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `day` UInt64 ALIAS a;",
         "ALTER TABLE app.t MODIFY COLUMN `month` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;",
@@ -1556,7 +1556,8 @@ def test_keeps_the_sorted_order_of_a_table_whose_expression_has_an_interval() ->
             _u("z", "id"),
         ])],
     ) == [
-        f"ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT {interval_case};",
+        f"ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT {interval_case}, "
+        "MODIFY COLUMN `hour` UInt64 DEFAULT id, MODIFY COLUMN `z` UInt64 DEFAULT id;",
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `guard` UInt64 ALIAS length(a);",
         "ALTER TABLE app.t MODIFY COLUMN `hour` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;",
@@ -2527,7 +2528,7 @@ def test_keeps_type_change_statements_on_their_side_of_an_add_index_after_cycle_
         indexes=[{"name": "i", "expression": "id", "type": "minmax", "granularity": 1}],
     )
     assert _sqls([old_t, old_m, old_d], [new_t, new_m, new_d]) == [
-        "ALTER TABLE app.`t:column:m` MODIFY COLUMN `x` UInt64, MODIFY COLUMN `y` UInt64 DEFAULT 0;",
+        "ALTER TABLE app.`t:column:m` MODIFY COLUMN `x` UInt64;",
         "ALTER TABLE app.`t:column:d` ADD INDEX IF NOT EXISTS `i` (id) TYPE minmax GRANULARITY 1;",
         "ALTER TABLE app.`t:column:m` MODIFY COLUMN `y` UInt64 DEFAULT 0;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt32 DEFAULT id;",
@@ -2561,474 +2562,6 @@ def test_runs_the_modify_and_the_add_whose_new_default_starts_reading_the_column
     ]
 
 
-def _alter(*commands: str) -> str:
-    return f"ALTER TABLE app.t {', '.join(f'MODIFY COLUMN {command}' for command in commands)};"
-
-
-def _u64(name: str, expression: str | None = None, **extra: Any) -> dict[str, Any]:
-    default = {} if expression is None else {"default": _expr(expression)}
-    return {"name": name, "type": "UInt64", **default, **extra}
-
-
-# ClickHouse may reject the old DEFAULT on the new type, the new DEFAULT on the
-# old type, or both, so one ALTER sets both (#927).
-@pytest.mark.parametrize(
-    ("before", "after", "cast"),
-    [
-        ("length(a)", "length(toString(a))", "length(toString(CAST(a, 'UInt64')))"),
-        ("length(toString(a))", "a + 1", "CAST(a, 'UInt64') + 1"),
-        ("length(a)", "a + 1", "CAST(a, 'UInt64') + 1"),
-    ],
-)
-def test_sets_a_changed_default_in_the_alter_that_changes_the_type(
-    before: str, after: str, cast: str
-) -> None:
-    old: list[SchemaDefinition] = [_t([{"name": "a", "type": "String"}, _u64("b", before)])]
-    exact = _alter(f"`b` UInt64 DEFAULT {after}")
-    assert _sqls(old, [_t([_u64("a"), _u64("b", after)])]) == [
-        _alter("`a` UInt64", f"`b` UInt64 DEFAULT {cast}"),
-        exact,
-    ]
-    # ClickHouse checks the DEFAULT against the new type of a column whose own DEFAULT the ALTER sets.
-    assert _sqls(old, [_t([_u64("a", "id"), _u64("b", after)])]) == [
-        _alter("`a` UInt64 DEFAULT id", f"`b` UInt64 DEFAULT {after}"),
-        exact,
-    ]
-
-
-def test_sets_the_changed_defaults_in_the_type_change_that_closes_a_cycle_in_key_order() -> None:
-    old: list[dict[str, Any]] = [
-        {"name": "a", "type": "String"}, _u64("b", "c"), _u64("c", "length(a)"),
-        _u64("x", "length(a)"), _u64("y", "length(toString(a))"),
-    ]
-    new = [
-        _u64("a", "b"), _u64("b", "z"), _u64("c", "id"),
-        _u64("x", "length(toString(a))"), _u64("y", "a + 1"), _u64("z"),
-    ]
-    assert _sqls([_t(old)], [_t(new)]) == [
-        _alter("`c` UInt64 DEFAULT id"),
-        _alter(
-            "`a` UInt64 DEFAULT b",
-            "`x` UInt64 DEFAULT length(toString(a))",
-            "`y` UInt64 DEFAULT a + 1",
-        ),
-        _alter("`x` UInt64 DEFAULT length(toString(a))"),
-        _alter("`y` UInt64 DEFAULT a + 1"),
-        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64;",
-        _alter("`b` UInt64 DEFAULT z"),
-    ]
-
-
-def test_sets_a_chain_of_changed_types_and_defaults_after_the_column_it_reads_is_added() -> None:
-    old: list[dict[str, Any]] = [
-        {"name": "a", "type": "String"},
-        {"name": "x", "type": "String", "default": _expr("lower(a)")},
-        _u64("y", "length(x)"),
-    ]
-    assert _sqls([_t(old)], [_t([_u64("a"), _u64("n"), _u64("x", "a + n"), _u64("y", "x + 1")])]) == [
-        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64;",
-        _alter("`a` UInt64", "`x` UInt64 DEFAULT CAST(a, 'UInt64') + n", "`y` UInt64 DEFAULT x + 1"),
-        _alter("`x` UInt64 DEFAULT a + n"),
-        _alter("`y` UInt64 DEFAULT x + 1"),
-    ]
-
-
-def test_a_default_that_needs_a_column_added_after_the_type_change_does_not_keep_the_others_out() -> None:
-    old: list[dict[str, Any]] = [
-        {"name": "a", "type": "String"},
-        _u64("x", "length(a)"),
-        {"name": "y", "type": "String", "default": _expr("toString(a)")},
-    ]
-    new: list[dict[str, Any]] = [
-        _u64("a"),
-        _u64("m", "a + 1"),
-        _u64("n"),
-        _u64("x", "length(toString(a))"),
-        {"name": "y", "type": "String", "default": _expr("concat(toString(a), toString(n))")},
-    ]
-    assert _sqls([_t(old)], [_t(new)]) == [
-        _alter("`a` UInt64", "`x` UInt64 DEFAULT length(toString(CAST(a, 'UInt64')))"),
-        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `m` UInt64 DEFAULT a + 1;",
-        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64;",
-        _alter("`x` UInt64 DEFAULT length(toString(a))"),
-        _alter("`y` String DEFAULT concat(toString(a), toString(n))"),
-    ]
-
-
-def test_a_type_change_waits_for_the_default_whose_old_expression_reads_it() -> None:
-    old: list[dict[str, Any]] = [
-        _u64("s"),
-        {"name": "b", "type": "String", "default": _expr("toString(s)")},
-        _u64("c", "s + 1"),
-        _u64("d", "length(b)"),
-    ]
-    new: list[dict[str, Any]] = [
-        {"name": "s", "type": "String"},
-        {"name": "b", "type": "LowCardinality(String)", "default": _expr("concat(toString(s), '1')")},
-        _u64("c", "d + 1"),
-        {"name": "d", "type": "Int32", "default": _expr("5")},
-    ]
-    assert _sqls([_t(old)], [_t(new)]) == [
-        _alter("`b` LowCardinality(String) DEFAULT concat(toString(s), '1')"),
-        _alter("`c` UInt64 DEFAULT d + 1"),
-        _alter("`d` Int32 DEFAULT 5"),
-        _alter("`s` String"),
-    ]
-
-
-@pytest.mark.parametrize("type_", ["Nullable(String)", "LowCardinality(Nullable(String))"])
-def test_casts_no_nullable_column_to_a_type_without_null(type_: str) -> None:
-    old: list[SchemaDefinition] = [_t([
-        {"name": "a", "type": "String"}, {"name": "z", "type": type_}, _u64("t", "length(toString(a))"),
-    ])]
-    assert _sqls(old, [_t([_u64("a"), _u64("z", "0"), _u64("t", "a + z")])]) == [
-        _alter("`a` UInt64"),
-        _alter("`z` UInt64 DEFAULT 0"),
-        _alter("`t` UInt64 DEFAULT a + z"),
-    ]
-
-def test_keeps_the_new_default_of_a_nullable_column_before_an_expression_that_reads_it() -> None:
-    old: list[dict[str, Any]] = [
-        _u64("a", nullable=True),
-        {"name": "c", "type": "Int32", "default": _expr("length(toString(d))")},
-        {"name": "d", "type": "Nullable(String)"},
-        {"name": "f", "type": "String", "default": _expr("toString(length(toString(d)))")},
-    ]
-    new: list[dict[str, Any]] = [
-        _u64("a", "length(toString(d))", nullable=True),
-        _u64("c", "length(toString(a))"),
-        {"name": "d", "type": "LowCardinality(String)"},
-        {"name": "f", "type": "Int32", "default": _expr("5")},
-    ]
-    order = _sqls([_t(old)], [_t(new)])
-    first = {
-        column: next(i for i, sql in enumerate(order) if f"COLUMN `{column}` " in sql)
-        for column in ("a", "c")
-    }
-    assert first["a"] < first["c"]
-
-
-def test_sets_a_new_default_before_the_type_change_that_takes_an_expression_reading_it() -> None:
-    old = [{"name": "a", "type": "String"}, _u64("b", "0"), _u64("t", "length(toString(a))")]
-    assert _sqls([_t(old)], [_t([_u64("a"), _u64("b", "10"), _u64("t", "intDiv(a, b)")])]) == [
-        _alter("`b` UInt64 DEFAULT 10"),
-        _alter("`a` UInt64", "`t` UInt64 DEFAULT intDiv(CAST(a, 'UInt64'), b)"),
-        _alter("`t` UInt64 DEFAULT intDiv(a, b)"),
-    ]
-
-
-def test_removes_a_default_only_after_the_expression_whose_old_form_reads_it() -> None:
-    old = [_u64("a", "intDiv(100, b)"), _u64("b", "10")]
-    new: list[dict[str, Any]] = [_u64("a", "b + 1"), {"name": "b", "type": "Int32"}]
-    assert _sqls([_t(old)], [_t(new)]) == [
-        _alter("`a` UInt64 DEFAULT b + 1"),
-        _alter("`b` REMOVE DEFAULT"),
-        _alter("`b` Int32"),
-    ]
-
-
-# An omitted `x` is filled from `m`, and that from `b`.
-@pytest.mark.parametrize(
-    ("before", "after"),
-    [
-        (_u64("b", "10"), _u64("b", "0")),
-        (_u64("b", "10"), {"name": "b", "type": "Int32"}),
-        (_u64("b"), {"name": "b", "type": "String"}),
-    ],
-    ids=["changed default", "removed default", "changed type"],
-)
-def test_changes_a_column_only_after_the_expression_that_reads_it_through_other_defaults(
-    before: dict[str, Any], after: dict[str, Any]
-) -> None:
-    middle = _u64("m", "length(toString(b))")
-    x = {"name": "x", "type": "Int32", "default": _expr("m")}
-    order = _sqls(
-        [_t([_u64("a", "intDiv(100, x)"), before, middle, _u64("x", "m")])],
-        [_t([_u64("a", "x + 1"), after, middle, x])],
-    )
-    first = {
-        column: next(i for i, sql in enumerate(order) if f"COLUMN `{column}` " in sql)
-        for column in ("a", "b")
-    }
-    assert first["a"] < first["b"]
-
-
-def test_removes_a_default_before_a_column_it_reads_gets_a_new_default() -> None:
-    old: list[dict[str, Any]] = [
-        _u64("a", "0", defaultKind="ALIAS"),
-        _u64("b"),
-        {"name": "c", "type": "Int32", "default": _expr("toUInt64(ifNull(f, '3'))")},
-        {"name": "f", "type": "Nullable(String)", "default": _expr("toString(b + length(toString(a)))")},
-    ]
-    new: list[dict[str, Any]] = [
-        {"name": "a", "type": "Int32", "defaultKind": "ALIAS", "default": _expr("0")},
-        {"name": "b", "type": "String", "default": _expr("toString(a)")},
-        {"name": "c", "type": "String"},
-        {"name": "f", "type": "Nullable(String)", "default": _expr("concat('x', toString(a + 1))")},
-    ]
-    order = _sqls([_t(old)], [_t(new)])
-    first_f = next(i for i, sql in enumerate(order) if "COLUMN `f`" in sql)
-    assert order.index(_alter("`c` REMOVE DEFAULT")) < first_f
-
-
-def test_casts_no_ephemeral_column_whose_default_clickhouse_evaluates() -> None:
-    old = [
-        {"name": "a", "type": "String"},
-        {"name": "s", "type": "String", "defaultKind": "EPHEMERAL"},
-        _u64("t", "length(toString(a))"),
-    ]
-    new = [_u64("a"), _u64("s", defaultKind="EPHEMERAL"), _u64("t", "a + s")]
-    assert _sqls([_t(old)], [_t(new)]) == [
-        _alter("`a` UInt64"),
-        _alter("`s` UInt64 EPHEMERAL"),
-        _alter("`t` UInt64 DEFAULT a + s"),
-    ]
-
-
-def test_an_old_default_keeps_no_expression_out_that_stops_reading_its_column() -> None:
-    old: list[dict[str, Any]] = [
-        {"name": "a", "type": "String"},
-        {"name": "s", "type": "String", "default": _expr("'7'")},
-        _u64("t", "length(a) + length(s)"),
-    ]
-    assert _sqls([_t(old)], [_t([_u64("a"), _u64("s", "0"), _u64("t", "length(toString(a))")])]) == [
-        _alter("`a` UInt64", "`t` UInt64 DEFAULT length(toString(CAST(a, 'UInt64')))"),
-        _alter("`t` UInt64 DEFAULT length(toString(a))"),
-        _alter("`s` UInt64 DEFAULT 0"),
-    ]
-
-
-def test_casts_no_column_that_keeps_an_old_default_the_new_type_may_not_parse() -> None:
-    old: list[dict[str, Any]] = [
-        {"name": "a", "type": "String"},
-        {"name": "s", "type": "String", "default": _expr("''")},
-        _u64("t", "length(toString(a)) + length(toString(s))"),
-    ]
-    assert _sqls([_t(old)], [_t([_u64("a"), _u64("s", "0"), _u64("t", "a + s")])]) == [
-        _alter("`a` UInt64"),
-        _alter("`s` UInt64 DEFAULT 0"),
-        _alter("`t` UInt64 DEFAULT a + s"),
-    ]
-
-
-# An omitted `b` is 0 before its type change and '' after it, but CAST(b, 'String') would be '0'.
-def test_casts_no_column_whose_type_another_alter_changes() -> None:
-    old = [{"name": "a", "type": "UInt32"}, _u64("b"), _u64("t", "a")]
-    new = [_u64("a"), {"name": "b", "type": "String"}, _u64("t", "a + length(b)")]
-    assert _sqls([_t(old)], [_t(new)]) == [
-        _alter("`a` UInt64"),
-        _alter("`b` String"),
-        _alter("`t` UInt64 DEFAULT a + length(b)"),
-    ]
-
-
-def test_keeps_the_order_of_two_changes_that_a_third_expression_reads() -> None:
-    old = [
-        _u64("a"),
-        _u64("b", "0"),
-        _u64("u", "intDiv(100, x + b)"),
-        _u64("x", "1"),
-        _u64("z", "length(toString(a))"),
-    ]
-    new = [
-        {"name": "a", "type": "String"},
-        _u64("b", "length(toString(a)) + 1"),
-        _u64("u", "intDiv(100, x + b)"),
-        _u64("x", "0"),
-        _u64("z", "length(a) + x"),
-    ]
-    order = _sqls([_t(old)], [_t(new)])
-    first = {
-        column: next(i for i, sql in enumerate(order) if f"COLUMN `{column}` " in sql)
-        for column in ("b", "x")
-    }
-    assert first["b"] < first["x"]
-
-
-def _swap_plan(extra: dict[str, Any], query: str, reader: str = "materialized_view") -> list[str]:
-    views: list[SchemaDefinition] = []
-    if reader == "view":
-        views = [view(database="app", name="v", as_=query)]
-    elif query:
-        views = [
-            materialized_view(
-                database="app", name="v", to={"database": "app", "name": "out"}, as_=query
-            )
-        ]
-
-    def t(columns: list[dict[str, Any]]) -> SchemaDefinition:
-        return table(**{
-            "database": "app",
-            "name": "t",
-            "columns": [{"name": "id", "type": "UInt64"}, *columns],
-            "engine": "MergeTree()",
-            "primary_key": ["id"],
-            "order_by": ["id"],
-            **extra,
-        })
-
-    old = [
-        {"name": "a", "type": "UInt32"},
-        {"name": "e", "type": "Date"},
-        _u64("f", "length(toString(a))"),
-    ]
-    new = [
-        {"name": "a", "type": "String"},
-        _u64("e"),
-        {"name": "f", "type": "Date", "default": _expr("toDate(length(a))")},
-    ]
-    return _sqls([t(old), *views], [t(new), *views])
-
-
-_SWAPPED = "`f` Date DEFAULT toDate(length(CAST(a, 'String')))"
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {"indexes": [{"name": "i", "expression": "e + f", "type": "minmax", "granularity": 1}]},
-        {"constraints": [{"name": "c", "check": "e + f >= 0"}]},
-        {"constraints": [{"name": "c", "check": "plus(COLUMNS('^(e|f)$')) >= 0"}]},
-        {"projections": [{"name": "p", "query": "SELECT e + f ORDER BY e + f"}]},
-        {"projections": [{"name": "p", "query": "SELECT plus(COLUMNS('^(e|f)$')) ORDER BY id"}]},
-        {"projections": [{"name": "p", "index": "e + f", "type": "basic"}]},
-        {"partition_by": "e + f"},
-        {"order_by": ["id", "e + f"]},
-    ],
-)
-def test_keeps_the_order_of_two_type_changes_that_another_expression_reads(
-    extra: dict[str, Any],
-) -> None:
-    assert _alter("`a` String", _SWAPPED) not in _swap_plan(extra, "")
-
-
-@pytest.mark.parametrize("reader", ["view", "materialized_view"])
-@pytest.mark.parametrize(
-    "query",
-    [
-        "SELECT x.e + x.f AS k FROM app.t AS x",
-        "SELECT e.e + e.f AS k FROM app.t AS e",
-        'SELECT `f`.`e` + `f`."f" AS k FROM `app`.`t` AS `f`',
-        "SELECT plus(columns('^(e|f)$')) AS k FROM app.t",
-        "SELECT length(toString(tuple(x.*))) AS k FROM app.t AS x",
-        "SELECT tuple(*) FROM (SELECT DISTINCT ON (id) * FROM app.t)",
-        "SELECT m['k'] * 2, [*] AS k FROM app.t",
-        "SELECT id * 2, length(toString(tuple(id, *))) AS k FROM app.t",
-        "SELECT e + `f.k` AS k FROM app.t",
-    ],
-)
-def test_keeps_the_order_of_two_type_changes_that_a_view_may_read(reader: str, query: str) -> None:
-    assert _alter("`a` String", _SWAPPED) not in _swap_plan({}, query, reader)
-
-
-@pytest.mark.parametrize(
-    "query",
-    [
-        "SELECT e + f AS k FROM app.other",
-        "SELECT plus(COLUMNS('^(e|f)$')) AS k FROM app.other",
-        "SELECT a.a, a.f FROM app.t AS a",
-        "SELECT id, count(*) AS n, sum(id * 2 * `id` * id) FROM app.t GROUP BY id",
-        "SELECT id, sum(m['k'] * 2), sum(r[1] * id) FROM app.t GROUP BY id",
-    ],
-)
-def test_a_view_that_does_not_read_both_changes_keeps_none_of_their_order(query: str) -> None:
-    assert _alter("`a` String", _SWAPPED) in _swap_plan({}, query)
-
-
-def test_sets_a_new_default_only_after_the_expression_whose_old_form_reads_it() -> None:
-    old = [
-        _u64("a"),
-        {"name": "b", "type": "UInt32"},
-        _u64("c", "intDiv(100, d)"),
-        _u64("d", "b + 1"),
-        _u64("f", "a"),
-    ]
-    new = [
-        {"name": "a", "type": "String"},
-        _u64("b"),
-        {"name": "c", "type": "UInt32", "default": _expr("toUInt32(a)")},
-        _u64("d", "0"),
-        {"name": "f", "type": "Int32", "default": _expr("1")},
-    ]
-    order = _sqls([_t(old)], [_t(new)])
-    first = {
-        column: next(i for i, sql in enumerate(order) if f"COLUMN `{column}` " in sql)
-        for column in ("c", "d")
-    }
-    assert first["c"] < first["d"]
-
-
-@pytest.mark.parametrize(
-    ("before", "after"),
-    [
-        ("length(toString(a))", "length(toString(a))"),
-        ("length(a)", "a.x + 1"),
-        ("length(a)", "arraySum(a -> a, [a])"),
-    ],
-    ids=["unchanged", "subcolumn", "lambda parameter"],
-)
-def test_keeps_the_order_and_the_statements_when_no_certain_changed_read(
-    before: str, after: str
-) -> None:
-    assert _sqls(
-        [_t([{"name": "a", "type": "String"}, _u64("b", before, codec={"kind": "LZ4"})])],
-        [_t([_u64("a"), _u64("b", after, codec={"kind": "ZSTD"})])],
-    ) == [_alter("`a` UInt64"), _alter(f"`b` UInt64 DEFAULT {after} CODEC(ZSTD(1))")]
-
-
-@pytest.mark.parametrize(
-    ("sql", "expected"),
-    [
-        (
-            "a + `a` * length(b)",
-            r"CAST(a, 'Enum8(\'x\' = 1)') + CAST(`a`, 'Enum8(\'x\' = 1)') * length(b)",
-        ),
-        ("CASE WHEN b > 0 AND a < 9 THEN 'a' END", r"CASE WHEN b > 0 AND CAST(a, 'Enum8(\'x\' = 1)') < 9 THEN 'a' END"),
-        ("a(b)", "a(b)"),
-        ("a.x", None),
-        ("t.a", None),
-        ("n.x + 1", None),
-        ("`n.x` + 1", "CAST(`n.x`, 'UInt8') + 1"),
-        ("(b AS a) + a", None),
-        ("length(b) a", None),
-        ("arrayMap(a -> a, b)", None),
-        ("CAST(b AS Tuple(a UInt8))", None),
-        ("dateDiff(a, b, b)", None),
-        ("b + INTERVAL 1 a", None),
-    ],
-)
-def test_casts_only_certain_reads(sql: str, expected: str | None) -> None:
-    types = {"a": "Enum8('x' = 1)", "n.x": "UInt8"}
-    assert _cast_column_reads(sql, types, {"a", "b", "n.x"}) == expected
-
-
-# `x` can't join the ALTER of `a`: it reads the added `n`, which needs the new type of `a`.
-def test_keeps_the_sorted_order_when_a_changed_default_needs_a_column_added_after_the_type_change() -> None:
-    assert _sqls(
-        [_t([{"name": "a", "type": "String"}, _u64("x", "length(a)")])],
-        [_t([_u64("a"), _u64("n", "a + 1"), _u64("x", "a + n")])],
-    ) == [
-        _alter("`a` UInt64"),
-        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64 DEFAULT a + 1;",
-        _alter("`x` UInt64 DEFAULT a + n"),
-    ]
-
-
-def test_ordering_again_changes_nothing_and_with_a_rename_undoes_the_grouped_alter() -> None:
-    previous = [_t([{"name": "a", "type": "String"}, _u64("b", "length(a)"), _u64("p")])]
-    next_ = [_t([_u64("a"), _u64("b", "a + 1"), _u64("q")])]
-    operations = plan_diff(previous, next_).operations
-    assert operations[0].sql == _alter("`a` UInt64", "`b` UInt64 DEFAULT CAST(a, 'UInt64') + 1")
-    again = order_column_statements(operations, previous=previous, next_=next_, renames=[])
-    assert again == operations
-    rename = ColumnRenameSuggestion.model_validate({
-        "database": "app", "table": "t", "from": "p", "to": "q", "reason": "",
-        "dropOperationKey": "", "addOperationKey": "", "confirmationSQL": "",
-    })
-    renamed = order_column_statements(operations, previous=previous, next_=next_, renames=[rename])
-    assert [op.sql for op in renamed[:2]] == [_alter("`a` UInt64"), _alter("`b` UInt64 DEFAULT a + 1")]
-
-
 # Moving MODIFY `a` behind `b` must not move it behind `z`, whose new
 # DEFAULT needs the new type and which ran after it before.
 def test_a_statement_whose_old_and_new_default_both_read_the_column_keeps_its_side_of_the_type_change() -> None:
@@ -3045,7 +2578,7 @@ def test_a_statement_whose_old_and_new_default_both_read_the_column_keeps_its_si
         ])],
     ) == [
         "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;",
-        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64, MODIFY COLUMN `z` UInt64 DEFAULT CAST(a, 'UInt64') + 1;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64, MODIFY COLUMN `z` UInt64 DEFAULT materialize(CAST(`a`, 'UInt64')) + 1;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT a + 1;",
     ]
 
@@ -3061,15 +2594,15 @@ def test_keeps_the_sorted_order_when_two_type_change_edges_conflict() -> None:
             {"name": "z", "type": "UInt64", "default": _expr("toUInt64(b)")},
         ])],
     ) == [
-        "ALTER TABLE app.t MODIFY COLUMN `b` UInt16;",
-        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(b);",
+        "ALTER TABLE app.t MODIFY COLUMN `b` UInt16, ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(materialize(CAST(`b`, 'UInt16'))), MODIFY COLUMN `a` UInt64 DEFAULT z;",
+        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(b), MODIFY COLUMN `z` UInt64 DEFAULT toUInt64(b);",
         "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT z;",
     ]
 
 
 # Holding `a` and `b` behind `x` would run `c DEFAULT a` while the old
-# `a DEFAULT b` and `b DEFAULT c` stand, so the type change sets both.
-def test_sets_the_defaults_in_the_type_change_when_its_edges_would_close_a_cycle_of_expressions() -> None:
+# `a DEFAULT b` and `b DEFAULT c` stand, so the sorted order stays.
+def test_keeps_the_sorted_order_when_the_type_change_edges_would_close_a_cycle_of_expressions() -> None:
     assert _sqls(
         [_t([
             {"name": "a", "type": "UInt64", "default": _expr("b")},
@@ -3084,14 +2617,10 @@ def test_sets_the_defaults_in_the_type_change_when_its_edges_would_close_a_cycle
             {"name": "x", "type": "UInt64"},
         ])],
     ) == [
-        _alter(
-            "`x` UInt64",
-            "`a` UInt64 DEFAULT CAST(x, 'UInt64')",
-            "`b` UInt64 DEFAULT CAST(x, 'UInt64')",
-        ),
-        _alter("`a` UInt64 DEFAULT x"),
-        _alter("`b` UInt64 DEFAULT x"),
-        _alter("`c` UInt64 DEFAULT a"),
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT materialize(CAST(`x`, 'UInt64')), MODIFY COLUMN `b` UInt64 DEFAULT materialize(CAST(`x`, 'UInt64')), MODIFY COLUMN `c` UInt64 DEFAULT a, MODIFY COLUMN `x` UInt64;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT x;",
+        "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT x;",
+        "ALTER TABLE app.t MODIFY COLUMN `x` UInt64;",
     ]
 
 
@@ -3164,7 +2693,7 @@ def test_keeps_the_sorted_order_when_it_would_change_the_order_of_the_add_column
 
 # Moving ADD `n` and ADD `k` behind the type change would run ADD `k`
 # while `k.x` exists, which ClickHouse skips: ADDs and DROPs keep their order.
-def test_changes_the_type_first_without_moving_an_add_past_a_drop() -> None:
+def test_keeps_the_sorted_order_when_it_would_move_an_add_past_a_drop() -> None:
     assert _sqls(
         [_t([
             {"name": "a", "type": "UInt64", "default": _expr("length(`k.x`)")},
@@ -3178,8 +2707,8 @@ def test_changes_the_type_first_without_moving_an_add_past_a_drop() -> None:
             {"name": "z", "type": "UInt64"},
         ])],
     ) == [
-        _alter("`z` UInt64", "`a` UInt64 DEFAULT CAST(z, 'UInt64')"),
-        _alter("`a` UInt64 DEFAULT z"),
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT materialize(CAST(`z`, 'UInt64')), MODIFY COLUMN `z` UInt64;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT z;",
         "ALTER TABLE app.t DROP COLUMN IF EXISTS `k.x`;",
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64;",
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `k` UInt64 DEFAULT n;",

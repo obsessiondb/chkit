@@ -450,9 +450,8 @@ export function renderAlterAddColumn(def: TableDefinition, column: ColumnDefinit
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ADD COLUMN IF NOT EXISTS ${renderColumn(column)}${order};`
 }
 
-export function renderAlterModifyColumn(def: TableDefinition, ...columns: ColumnDefinition[]): string {
-  const commands = columns.map((column) => `MODIFY COLUMN ${renderColumn(column)}`).join(', ')
-  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} ${commands};`
+export function renderAlterModifyColumn(def: TableDefinition, column: ColumnDefinition): string {
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY COLUMN ${renderColumn(column)};`
 }
 
 /** Sets a column comment without restating the column's type. */

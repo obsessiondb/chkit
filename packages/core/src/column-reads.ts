@@ -3,7 +3,6 @@ import { EXPRESSION_KEYWORDS, LITERAL_WORDS, SPECIAL_ARGUMENT_FUNCTIONS } from '
 import type { ColumnRenameSuggestion, SchemaDefinition } from './model.js'
 import type { DependencyGraph } from './object-dependencies.js'
 import { type SQLToken, identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
-import { stringLiteral } from './sql-literal.js'
 
 /** The columns a RENAME COLUMN operation renames. */
 export type ColumnRename = Pick<ColumnRenameSuggestion, 'database' | 'table' | 'from' | 'to'>
@@ -111,51 +110,6 @@ export function plainFacts(
     }
   }
   return { plain, uncertain }
-}
-
-// Keywords an operand always follows.
-const OPERAND_KEYWORDS: ReadonlySet<string> = new Set([
-  'and', 'between', 'case', 'else', 'ilike', 'interval', 'like', 'not', 'or', 'then', 'when',
-])
-
-/**
- * `sql` with every read of a column of `types` cast to that type, if it has
- * one, or undefined when a use of its name may be anything but a plain read
- * (an alias, a lambda parameter, a subcolumn, a keyword). `columns` are the
- * table's column names.
- */
-export function castColumnReads(
-  sql: string,
-  types: ReadonlyMap<string, string | undefined>,
-  columns: ReadonlySet<string>
-): string | undefined {
-  const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
-  const skipped = notColumnNames(tokens)
-  const operandFollows = (token: SQLToken | undefined) => {
-    if (token === undefined) return true
-    if (token.kind === 'punctuation') return ![')', ']', '}', '.'].includes(token.text)
-    return token.kind === 'identifier' && OPERAND_KEYWORDS.has(token.text.toLowerCase()) && !columns.has(token.text)
-  }
-  let cast = ''
-  let copied = 0
-  for (const [i, token] of tokens.entries()) {
-    const name = identifierName(token)
-    const next = tokens[i + 1]
-    if (name === undefined || next?.text === '(') continue
-    // The first part of an unquoted dotted name: `n.x`.
-    if (next?.text === '.' && [...types.keys()].some((column) => column.startsWith(`${name}.`))) return undefined
-    if (!types.has(name)) continue
-    const word = name.toLowerCase()
-    const keyword = LITERAL_WORDS.has(word) || (token.kind === 'identifier' && EXPRESSION_KEYWORDS.has(word))
-    // The unit in `dateDiff(day, a, b)`.
-    const unit = tokens[i - 1]?.text === '(' && SPECIAL_ARGUMENT_FUNCTIONS.has(tokens[i - 2]?.text.toLowerCase() ?? '')
-    if (keyword || unit || skipped.has(i) || !operandFollows(tokens[i - 1]) || next?.text === '.' || next?.kind === 'string') return undefined
-    const type = types.get(name)
-    if (type === undefined) continue
-    cast += `${sql.slice(copied, token.start)}CAST(${token.text}, ${stringLiteral(type)})`
-    copied = token.end
-  }
-  return cast + sql.slice(copied)
 }
 
 /** Columns read by defaults, table TTLs and sampling expressions. */
@@ -353,7 +307,7 @@ function namesRead(tokens: SQLToken[], columns: ReadonlySet<string>): string[] {
   return found
 }
 
-function longestColumnPrefix(parts: string[], columns: ReadonlySet<string>): string | undefined {
+export function longestColumnPrefix(parts: string[], columns: Pick<ReadonlySet<string>, 'has'>): string | undefined {
   for (let end = parts.length; end > 0; end -= 1) {
     const name = parts.slice(0, end).join('.')
     if (columns.has(name)) return name
@@ -369,7 +323,7 @@ function longestColumnPrefix(parts: string[], columns: ReadonlySet<string>): str
  * to the first `,` or unmatched closing bracket at its own depth, so a name
  * after the lambda still reads a column.
  */
-function notColumnNames(tokens: SQLToken[]): Set<number> {
+export function notColumnNames(tokens: SQLToken[]): Set<number> {
   const skipped = new Set<number>()
   const isPair = (i: number, first: string, second: string) => {
     const a = tokens[i]

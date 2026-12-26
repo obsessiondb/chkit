@@ -92,6 +92,7 @@ from chkit.cli.table_scope import (
     table_keys_from_definitions,
 )
 from chkit.core.canonical import canonicalize_definitions
+from chkit.core.column_type_group import group_type_changes
 from chkit.core.cutover import PlannedCutover
 from chkit.core.model import (
     ChxConfigEnv,
@@ -544,7 +545,12 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     # letting them escape as a stack trace. ``plan_diff`` itself may raise a
     # ChxValidationError for invariant violations or unsupported changes.
     try:
-        plan = plan_diff(remapped_old_defs, canonical, index_granularity=index_granularity)
+        plan = plan_diff(
+            remapped_old_defs,
+            canonical,
+            index_granularity=index_granularity,
+            defer_type_change_groups=True,
+        )
         if issues := validate_quoted_whitespace_changes(remapped_old_defs, scoped_definitions):
             raise ChxValidationError(issues)
         plan = apply_explicit_table_renames(plan, active_table_mappings)
@@ -556,6 +562,10 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             previous_definitions=remapped_old_defs,
             next_definitions=canonical,
         )
+        operations = group_type_changes(
+            plan.operations, previous=remapped_old_defs, next_=canonical
+        )
+        plan = plan.model_copy(update={"operations": operations})
     except ChxValidationError as error:
         _exit_validation_failed(error, output_json=output_json)
 

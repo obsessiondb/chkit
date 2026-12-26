@@ -10,7 +10,6 @@ import {
   columnStatementReads,
   tableExpressionId,
 } from './column-reads.js'
-import { groupTypeChanges, withoutGroupedColumns } from './column-type-group.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import type { MigrationOperation, TableDefinition } from './model.js'
 import { type DependencyGraph, orderByDependencies } from './object-dependencies.js'
@@ -49,9 +48,7 @@ export function isColumnStatement(op: MigrationOperation): boolean {
  * - when the order still closes a cycle in a table whose reads are certain
  *   (`repairedOrder`), the first breaker in key order runs before the
  *   MODIFY that closes it (`breakClosedCycles`, #775);
- * - statements of the same column keep their order;
- * - a MODIFY of an expression that no order fits around a type change is also
- *   set in the ALTER that changes the type (`groupTypeChanges`, #927).
+ * - statements of the same column keep their order.
  * Members of a cycle keep their key order. The statements fill the positions
  * the column statements had, so every other operation keeps its place, and a
  * table's statements never move past another table's (they share no edge).
@@ -72,7 +69,6 @@ export function orderColumnStatements(
     .filter(isColumnStatement)
     .sort((a, b) => compareCodePoints(a.key, b.key))
   const ids = statementObjectIds(statements, definitions, renames)
-  withoutGroupedColumns(statements, ids, definitions.next)
   // The statements of one object (`ids`) are next to each other in key order.
   const lastOf = new Map<string, number>()
   const previousOf = ids.map((id, index) => {
@@ -119,7 +115,6 @@ export function orderColumnStatements(
     found.delete(index)
     return [...found]
   })
-  const required = prerequisites.map((before) => [...before])
   addTypeChangeOrder(prerequisites, statements, ids, operations, modifies, definitions, renames, {
     reads,
     oldReads,
@@ -127,21 +122,7 @@ export function orderColumnStatements(
     oldCycleReads,
   })
 
-  const repaired = repairedOrder(prerequisites, statements, definitions, renames)
-  const ordered = hasUnresolvedColumnStatement(statements, ids, definitions)
-    ? repaired
-    : groupTypeChanges(repaired, {
-        statements,
-        ids,
-        required,
-        slotRuns: columnStatementRuns(operations),
-        definitions,
-        changed: typeChangedColumns(definitions, renames),
-        reads,
-        oldReads,
-        closesCycle: (order, grouped) =>
-          cycleClosingTables(order, statements, ids, { reads: cycleReads, oldReads: oldCycleReads }, grouped).size > 0,
-      })
+  const ordered = repairedOrder(prerequisites, statements, definitions, renames)
   let next = 0
   return operations.map((op) => (isColumnStatement(op) ? (statements[ordered[next++] ?? -1] ?? op) : op))
 }
@@ -158,7 +139,7 @@ export function orderColumnStatements(
  * and whose old one doesn't. They can't tell which types an expression
  * accepts, so the rest keeps the order of the sort without them (`base`): a
  * statement whose old and new expressions both read X keeps its side of the
- * MODIFY of X (`groupTypeChanges` handles a changed expression), and the
+ * MODIFY of X (no order helps when both need their own type of X), and the
  * type changes keep their order among themselves (a third expression can read
  * two of them). A prerequisite that would close a cycle is left out, and
  * those the base order satisfies go in first, so a conflict keeps that order.
@@ -286,20 +267,8 @@ function addTypeChangeOrder(
     statements[index]?.type === 'alter_table_add_column' || statements[index]?.type === 'alter_table_drop_column'
   const fixed = (list: number[]) =>
     [list.filter(addOrDrop).join(), list.filter((index) => types.has(index)).join()].join(';')
-  const runs = columnStatementRuns(operations)
-  const moved = order.some((index, slot) => runs[slot] !== runs[at(index)])
-  if (moved || fixed(order) !== fixed(base)) {
-    prerequisites.forEach((before, index) => {
-      before.length = lengths[index] ?? before.length
-    })
-  }
-}
-
-/**
- * The statements fill the column statement slots of `operations` in order:
- * each must stay in the run of slots between the same other operations.
- */
-function columnStatementRuns(operations: MigrationOperation[]): number[] {
+  // The statements fill the column statement slots of `operations` in order:
+  // each must stay in the run of slots between the same other operations.
   const runs: number[] = []
   let run = 0
   let previousIsColumn = false
@@ -308,7 +277,12 @@ function columnStatementRuns(operations: MigrationOperation[]): number[] {
     else if (previousIsColumn) run += 1
     previousIsColumn = isColumnStatement(op)
   }
-  return runs
+  const moved = order.some((index, slot) => runs[slot] !== runs[at(index)])
+  if (moved || fixed(order) !== fixed(base)) {
+    prerequisites.forEach((before, index) => {
+      before.length = lengths[index] ?? before.length
+    })
+  }
 }
 
 /**
@@ -358,15 +332,13 @@ function hasUnresolvedColumnStatement(
  * ClickHouse rejects (`Cyclic alias detected`). It starts from the old
  * expressions, takes a column's new expression at its last statement and
  * drops a column at its DROP. A REMOVE before the last statement is not
- * replayed, so this sees more reads than ClickHouse, never fewer. `grouped`
- * names the other columns a statement sets (`groupTypeChanges`).
+ * replayed, so this sees more reads than ClickHouse, never fewer.
  */
 function cycleClosingTables(
   order: number[],
   statements: MigrationOperation[],
   ids: readonly string[],
-  graphs: { reads: DependencyGraph; oldReads: DependencyGraph },
-  grouped: ReadonlyMap<number, readonly string[]> = new Map()
+  graphs: { reads: DependencyGraph; oldReads: DependencyGraph }
 ): Set<string> {
   const cycling = new Set<string>()
   const current = new Map<string, ReadonlySet<string>>(graphs.oldReads)
@@ -379,24 +351,22 @@ function cycleClosingTables(
     if (op.type !== 'alter_table_add_column' && op.type !== 'alter_table_modify_column') continue
     // An object's new expression is set at its last statement.
     if (last.get(id) !== index) continue
+    current.set(id, graphs.reads.get(id) ?? new Set<string>())
     const table = objectTable(id)
-    const set = [id, ...(grouped.get(index) ?? [])]
-    for (const column of set) current.set(column, graphs.reads.get(column) ?? new Set<string>())
-    if (!cycling.has(table) && set.some((column) => reachesItself(column, current))) cycling.add(table)
+    if (cycling.has(table)) continue
+    const seen = new Set<string>()
+    const pending = [...(current.get(id) ?? [])]
+    for (let column = pending.pop(); column !== undefined; column = pending.pop()) {
+      if (column === id) {
+        cycling.add(table)
+        break
+      }
+      if (seen.has(column)) continue
+      seen.add(column)
+      pending.push(...(current.get(column) ?? []))
+    }
   }
   return cycling
-}
-
-function reachesItself(id: string, reads: DependencyGraph): boolean {
-  const seen = new Set<string>()
-  const pending = [...(reads.get(id) ?? [])]
-  for (let column = pending.pop(); column !== undefined; column = pending.pop()) {
-    if (column === id) return true
-    if (seen.has(column)) continue
-    seen.add(column)
-    pending.push(...(reads.get(column) ?? []))
-  }
-  return false
 }
 
 /** Ids of the columns whose type `definitions` changes, per table with no rename in `renames`. */
@@ -429,7 +399,7 @@ function typeChangedColumns(definitions: ColumnStatementDefinitions, renames: re
  * is. A statement that is still not one object's keeps its key as its id,
  * so it reads and provides nothing.
  */
-function statementObjectIds(
+export function statementObjectIds(
   statements: MigrationOperation[],
   definitions: ColumnStatementDefinitions,
   renames: readonly ColumnRename[]

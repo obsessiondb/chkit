@@ -26,6 +26,7 @@ export { effectiveViewSecurity } from './view-security.js'
 export { assertViewReplacementSafe, viewReplacementScope, VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
 export { alterRank, assertInitialLoadsSafe, operationKeyComparator, planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'
+export { groupTypeChanges } from './column-type-group.js'
 export type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 export { columnRenameKey, type ColumnRename } from './column-reads.js'
 export {
