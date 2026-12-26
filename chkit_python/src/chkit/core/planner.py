@@ -350,15 +350,31 @@ def _refresh_equal(
     return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
 
 
+def _recreate_materialized_view(new: MaterializedViewDefinition) -> list[MigrationOperation]:
+    return [
+        MigrationOperation(
+            type="drop_materialized_view",
+            key=definition_key(new),
+            risk="caution",
+            sql=f"DROP TABLE IF EXISTS {render_qualified_name(new.database, new.name)} SYNC;",
+        ),
+        MigrationOperation(
+            type="create_materialized_view",
+            key=definition_key(new),
+            risk="caution",
+            sql=to_create_sql(new),
+        ),
+    ]
+
+
 def _diff_materialized_view(
-    old: MaterializedViewDefinition, new: MaterializedViewDefinition, *, reads_change: bool
+    old: MaterializedViewDefinition, new: MaterializedViewDefinition
 ) -> list[MigrationOperation]:
     """Plan a changed materialized view (TS diffMaterializedView).
 
     MODIFY QUERY keeps a view feeding its target, so a new query misses no
-    INSERT. The view is recreated instead when that could fail or read another
-    table: the migration changes what either query reads (``reads_change``), or
-    a query names a table without its database.
+    INSERT. A query that names a table without its database could then read
+    another one, so its view is recreated.
     """
     old_append = old.refresh is not None and old.refresh.append is True
     new_append = new.refresh is not None and new.refresh.append is True
@@ -370,8 +386,7 @@ def _diff_materialized_view(
         (
             query_changed
             and (
-                reads_change
-                or has_new_refresh
+                has_new_refresh
                 or has_unqualified_reference(old.as_)
                 or has_unqualified_reference(new.as_)
             )
@@ -384,20 +399,7 @@ def _diff_materialized_view(
     )
 
     if structural:
-        return [
-            MigrationOperation(
-                type="drop_materialized_view",
-                key=definition_key(new),
-                risk="caution",
-                sql=f"DROP TABLE IF EXISTS {render_qualified_name(new.database, new.name)} SYNC;",
-            ),
-            MigrationOperation(
-                type="create_materialized_view",
-                key=definition_key(new),
-                risk="caution",
-                sql=to_create_sql(new),
-            ),
-        ]
+        return _recreate_materialized_view(new)
 
     query_ops = (
         [
@@ -439,39 +441,39 @@ def _reachable(graph: DependencyGraph, start: str) -> set[str]:
 
 def _diff_materialized_views(
     views: Sequence[tuple[MaterializedViewDefinition, MaterializedViewDefinition]],
-    changed: set[str],
+    operations: Sequence[MigrationOperation],
+    changed_objects: set[str],
     old_graph: DependencyGraph,
     new_graph: DependencyGraph,
 ) -> list[MigrationOperation]:
     """Plan changed materialized views once the other operations are known.
 
-    ``changed`` holds the objects this migration creates, drops, renames or alters.
+    A view is recreated when its new query is not valid until the migration
+    has run, or its old query would break before that. ``changed_objects`` are
+    renamed or have column statements, which affects both.
     """
-    # ClickHouse analyzes a new query through every view it reads, so none of them may change too.
-    altered = {
-        definition_key(new)
-        for old, new in views
-        if any(
-            op.type != "alter_table_modify_comment"
-            for op in _diff_materialized_view(old, new, reads_change=False)
-        )
-    }
-    operations: list[MigrationOperation] = []
-    # A recreated view is dropped, so every view whose old query reads it comes later
-    # and is recreated too.
-    for old, new in order_by_dependencies(
-        views, lambda pair: definition_key(pair[0]), lambda key: _reachable(old_graph, key)
+    # CREATE OR REPLACE creates an object without dropping it, so old queries can keep reading it.
+    created = changed_objects | {op.key for op in operations if op.type.startswith("create_")}
+    dropped = changed_objects | {op.key for op in operations if op.type.startswith("drop_")}
+    definitions = {definition_key(new): new for _, new in views}
+    plans = {definition_key(new): _diff_materialized_view(old, new) for old, new in views}
+    types = {key: {op.type for op in plan} for key, plan in plans.items()}
+    altered = [key for key in plans if types[key] - {"alter_table_modify_comment"}]
+    created.update(altered)
+    # A recreated view is dropped, so views whose old query reads it come after it.
+    for key in order_by_dependencies(
+        altered, lambda key: key, lambda key: _reachable(old_graph, key)
     ):
-        key = definition_key(new)
-        reads_change = not (
-            _reachable(new_graph, key).isdisjoint(changed | altered)
-            and _reachable(old_graph, key).isdisjoint(changed)
-        )
-        planned = _diff_materialized_view(old, new, reads_change=reads_change)
-        if any(op.type == "drop_materialized_view" for op in planned):
-            changed.add(key)
-        operations.extend(planned)
-    return operations
+        recreated = "drop_materialized_view" in types[key]
+        if "alter_materialized_view_modify_query" in types[key] and not (
+            created.isdisjoint(_reachable(new_graph, key))
+            and dropped.isdisjoint(_reachable(old_graph, key))
+        ):
+            plans[key] = _recreate_materialized_view(definitions[key])
+            recreated = True
+        if recreated:
+            dropped.add(key)
+    return [op for plan in plans.values() for op in plan]
 
 
 def _recreate_drop_risk(old: TableDefinition) -> RiskLevel:
@@ -996,7 +998,7 @@ def plan_diff(  # noqa: PLR0915
     old_map = _map_by_key(old_canonical)
     new_map = _map_by_key(new_canonical)
     create_graph = build_dependency_graph(new_canonical)
-    # Renamed objects and tables with column statements, then every object created or dropped.
+    # Renamed objects and tables with column statements.
     changed_objects = set((renamed or {}).values())
     operations: list[MigrationOperation] = []
     rename_suggestions: list[ColumnRenameSuggestion] = []
@@ -1057,10 +1059,11 @@ def plan_diff(  # noqa: PLR0915
         _push_create(operations, new_def, "safe")
 
     if changed_views:
-        changed_objects |= {op.key for op in operations if op.type.startswith(("create_", "drop_"))}
         old_graph = build_dependency_graph(old_canonical, renamed)
         operations.extend(
-            _diff_materialized_views(changed_views, changed_objects, old_graph, create_graph)
+            _diff_materialized_views(
+                changed_views, operations, changed_objects, old_graph, create_graph
+            )
         )
 
     for database in sorted(databases_to_create):

@@ -52,7 +52,7 @@ def _definitions(schema: dict[str, Any], shared: dict[str, Any]) -> list[SchemaD
                 primary_key=["id"],
                 source="HTTP(URL 'http://localhost/rows' FORMAT 'CSV')",
                 layout="FLAT()",
-                lifetime="0",
+                lifetime=merged.get("lifetime", "0"),
             )
         )
     for name, mv in merged["mvs"].items():

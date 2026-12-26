@@ -337,16 +337,31 @@ function refreshEqual(
   return shapeKey(oldRefresh ?? null) === shapeKey(newRefresh ?? null)
 }
 
+function recreateMaterializedView(newDef: MaterializedViewDefinition): MigrationOperation[] {
+  return [
+    {
+      type: 'drop_materialized_view',
+      key: definitionKey(newDef),
+      risk: 'caution',
+      sql: `DROP TABLE IF EXISTS ${renderQualifiedName(newDef.database, newDef.name)} SYNC;`,
+    },
+    {
+      type: 'create_materialized_view',
+      key: definitionKey(newDef),
+      risk: 'caution',
+      sql: toCreateSQL(newDef),
+    },
+  ]
+}
+
 /**
  * MODIFY QUERY keeps a view feeding its target, so a new query misses no INSERT.
- * The view is recreated instead when that could fail or read another table: the
- * migration changes what either query reads (`readsChange`), or a query names
- * a table without its database.
+ * A query that names a table without its database could then read another one,
+ * so its view is recreated.
  */
 function diffMaterializedView(
   oldDef: MaterializedViewDefinition,
-  newDef: MaterializedViewDefinition,
-  readsChange: boolean
+  newDef: MaterializedViewDefinition
 ): MigrationOperation[] {
   const oldAppend = oldDef.refresh?.append === true
   const newAppend = newDef.refresh?.append === true
@@ -356,7 +371,7 @@ function diffMaterializedView(
   const queryChanged = !sameStoredSQL(oldDef.as, newDef.as)
 
   const structuralChange =
-    (queryChanged && (readsChange || hasNewRefresh || hasUnqualifiedReference(oldDef.as) || hasUnqualifiedReference(newDef.as))) ||
+    (queryChanged && (hasNewRefresh || hasUnqualifiedReference(oldDef.as) || hasUnqualifiedReference(newDef.as))) ||
     newDef.to.database !== oldDef.to.database ||
     newDef.to.name !== oldDef.to.name ||
     viewSecurityChanged(oldDef, newDef) ||
@@ -364,20 +379,7 @@ function diffMaterializedView(
     oldAppend !== newAppend
 
   if (structuralChange) {
-    return [
-      {
-        type: 'drop_materialized_view',
-        key: definitionKey(newDef),
-        risk: 'caution',
-        sql: `DROP TABLE IF EXISTS ${renderQualifiedName(newDef.database, newDef.name)} SYNC;`,
-      },
-      {
-        type: 'create_materialized_view',
-        key: definitionKey(newDef),
-        risk: 'caution',
-        sql: toCreateSQL(newDef),
-      },
-    ]
+    return recreateMaterializedView(newDef)
   }
 
   const queryOps: MigrationOperation[] = queryChanged
@@ -398,29 +400,35 @@ function diffMaterializedView(
 }
 
 /**
- * Plans changed materialized views once the other operations are known.
- * `changed` holds the objects this migration creates, drops, renames or alters.
+ * Plans changed materialized views once the other operations are known, and
+ * recreates a view whose new query is not valid until the migration has run, or
+ * whose old query would break before that. `changedObjects` are renamed or have
+ * column statements, which affects both.
  */
 function diffMaterializedViews(
   views: ReadonlyArray<[MaterializedViewDefinition, MaterializedViewDefinition]>,
-  changed: Set<string>,
+  operations: readonly MigrationOperation[],
+  changedObjects: ReadonlySet<string>,
   oldGraph: DependencyGraph,
   newGraph: DependencyGraph
 ): MigrationOperation[] {
-  // ClickHouse analyzes a new query through every view it reads, so none of them may change too.
-  const altered = new Set(views.filter(([oldDef, newDef]) =>
-    diffMaterializedView(oldDef, newDef, false).some((op) => op.type !== 'alter_table_modify_comment')
-  ).map(([, newDef]) => definitionKey(newDef)))
-  // A recreated view is dropped, so every view whose old query reads it comes later and is recreated too.
-  const inOrder = orderByDependencies(views, ([oldDef]) => definitionKey(oldDef), (key) => reachable(oldGraph, key))
-  return inOrder.flatMap(([oldDef, newDef]) => {
-    const key = definitionKey(newDef)
-    const readsChange = [...reachable(newGraph, key)].some((read) => changed.has(read) || altered.has(read)) ||
-      [...reachable(oldGraph, key)].some((read) => changed.has(read))
-    const operations = diffMaterializedView(oldDef, newDef, readsChange)
-    if (operations.some((op) => op.type === 'drop_materialized_view')) changed.add(key)
-    return operations
-  })
+  const withKeys = (prefix: string) =>
+    new Set([...changedObjects, ...operations.filter((op) => op.type.startsWith(prefix)).map((op) => op.key)])
+  // CREATE OR REPLACE creates an object without dropping it, so old queries can keep reading it.
+  const created = withKeys('create_')
+  const dropped = withKeys('drop_')
+  const plans = views.map(([oldDef, newDef]) => ({ newDef, key: definitionKey(newDef), operations: diffMaterializedView(oldDef, newDef) }))
+  const altered = plans.filter((plan) => plan.operations.some((op) => op.type !== 'alter_table_modify_comment'))
+  for (const { key } of altered) created.add(key)
+  // A recreated view is dropped, so views whose old query reads it come after it.
+  for (const plan of orderByDependencies(altered, ({ key }) => key, (key) => reachable(oldGraph, key))) {
+    if (plan.operations.some((op) => op.type === 'alter_materialized_view_modify_query') && (
+      [...reachable(newGraph, plan.key)].some((read) => created.has(read)) ||
+      [...reachable(oldGraph, plan.key)].some((read) => dropped.has(read))
+    )) plan.operations = recreateMaterializedView(plan.newDef)
+    if (plan.operations.some((op) => op.type === 'drop_materialized_view')) dropped.add(plan.key)
+  }
+  return plans.flatMap((plan) => plan.operations)
 }
 
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
@@ -766,7 +774,7 @@ export function planDiff(
   }
   const oldMap = createMap(oldCanonical)
   const newMap = createMap(newCanonical)
-  // Renamed objects and tables with column statements, then every object created or dropped.
+  // Renamed objects and tables with column statements.
   const changedObjects = new Set(options.renamed?.values())
   const operations: MigrationOperation[] = []
   const renameSuggestions: ColumnRenameSuggestion[] = []
@@ -836,9 +844,8 @@ export function planDiff(
   }
 
   if (changedViews.length) {
-    for (const op of operations) if (/^(create|drop)_/.test(op.type)) changedObjects.add(op.key)
     const oldGraph = buildDependencyGraph(oldCanonical, 'order', [], options.renamed)
-    operations.push(...diffMaterializedViews(changedViews, changedObjects, oldGraph, buildDependencyGraph(newCanonical)))
+    operations.push(...diffMaterializedViews(changedViews, operations, changedObjects, oldGraph, buildDependencyGraph(newCanonical)))
   }
 
   for (const name of databasesToCreate) {

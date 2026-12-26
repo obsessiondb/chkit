@@ -113,6 +113,19 @@
       "old": {"mvs": {"z_up": {"as": "SELECT id FROM app.src", "to": "up_out"}, "a_down": "SELECT id FROM app.z_up"}},
       "new": {"mvs": {"z_up": {"as": "SELECT id FROM src WHERE id > 0", "to": "up_out"}, "a_down": "SELECT id FROM app.src"}},
       "plan": ["drop_materialized_view materialized_view:app.a_down", "drop_materialized_view materialized_view:app.z_up", "create_materialized_view materialized_view:app.a_down", "create_materialized_view materialized_view:app.z_up"]
+    },
+    {
+      "name": "only the old query reads a replaced dictionary",
+      "shared": {"dictionary": "dict"},
+      "old": {"mvs": {"mv": "SELECT id FROM app.src WHERE dictHas('app.dict', id)"}},
+      "new": {"lifetime": "600"},
+      "plan": ["alter_materialized_view_modify_query materialized_view:app.mv:query", "create_dictionary dictionary:app.dict"]
+    },
+    {
+      "name": "the new query reads a replaced dictionary",
+      "shared": {"dictionary": "dict"},
+      "new": {"lifetime": "600", "mvs": {"mv": "SELECT id FROM app.src WHERE dictHas('app.dict', id)"}},
+      "plan": ["drop_materialized_view materialized_view:app.mv", "create_dictionary dictionary:app.dict", "create_materialized_view materialized_view:app.mv"]
     }
   ],
   "recreated": {
@@ -311,6 +324,8 @@
     "SELECT id, sum(n) OVER w AS total FROM app.src WINDOW w AS (PARTITION BY id, kind ORDER BY ts, n), v AS (ORDER BY ts)",
     "SELECT id FROM app.src WHERE kind IS NOT DISTINCT FROM tag GROUP BY id WITH TOTALS",
     "SELECT s.id AS id FROM app.src AS s JOIN app.b AS b USING id, kind, (app.c AS c CROSS JOIN app.d AS d)",
-    "SELECT [from AS a, to] AS pair, id FROM app.src"
+    "SELECT [from AS a, to] AS pair, id FROM app.src",
+    "SELECT id, tag FROM app.src ARRAY JOIN (tags) AS tag",
+    "SELECT id, tag, n FROM app.src ARRAY JOIN (arrayFilter(x -> x != '', tags)) AS tag, names AS n"
   ]
 }

@@ -13,6 +13,7 @@ interface Schema {
   orderBy?: Record<string, string>
   views?: Record<string, string>
   dictionary?: string
+  lifetime?: string
   mvs?: Record<string, View>
 }
 
@@ -21,7 +22,7 @@ const before = 'SELECT id FROM app.src'
 const after = 'SELECT id FROM app.src WHERE id > 0'
 
 function definitions(schema: Schema, shared: Schema = {}): SchemaDefinition[] {
-  const { orderBy, dictionary: name, mvs = {} } = { ...shared, ...schema }
+  const { orderBy, dictionary: name, lifetime = '0', mvs = {} } = { ...shared, ...schema }
   return [
     ...Object.entries({ src: {}, out: {}, ...shared.tables, ...schema.tables }).map(([name, columns]) => table({
       database, name, engine: 'MergeTree', orderBy: [orderBy?.[name] ?? 'id'],
@@ -30,7 +31,7 @@ function definitions(schema: Schema, shared: Schema = {}): SchemaDefinition[] {
     ...Object.entries(shared.views ?? {}).map(([name, as]) => view({ database, name, as })),
     ...(name ? [dictionary({
       database, name, attributes: [{ name: 'id', type: 'UInt64' }], primaryKey: ['id'],
-      source: "HTTP(URL 'http://localhost/rows' FORMAT 'CSV')", layout: 'FLAT()', lifetime: '0',
+      source: "HTTP(URL 'http://localhost/rows' FORMAT 'CSV')", layout: 'FLAT()', lifetime,
     })] : []),
     ...Object.entries(mvs).map(([name, mv]) => {
       const { to = 'out', security, ...rest } = typeof mv === 'string' ? { as: mv } : mv
@@ -58,6 +59,24 @@ describe('a materialized view whose query changes', () => {
       }
     }
   )
+
+  // chkit-py has no createMode for views.
+  test.each([
+    ['only the old query', true, ['alter_materialized_view_modify_query', 'create_view']],
+    ['the new query', false, ['drop_materialized_view', 'create_view', 'create_materialized_view']],
+  ] as const)('when %s reads a view that is replaced, through an unchanged view', (_name, oldReads, expected) => {
+    const reader = 'SELECT id FROM app.src WHERE id IN (SELECT id FROM app.outer_view)'
+    const schema = (allowed: string, mv: string) => [
+      ...definitions({ tables: { permitted: {} }, mvs: { mv } }),
+      view({ database, name: 'outer_view', as: 'SELECT id FROM app.allowed' }),
+      view({ database, name: 'allowed', as: allowed, createMode: 'orReplace' }),
+    ]
+    const { operations } = planDiff(
+      schema('SELECT id FROM app.permitted', oldReads ? reader : before),
+      schema('SELECT id FROM app.permitted WHERE id < 101', oldReads ? before : reader)
+    )
+    expect(operations.map((op) => op.type)).toEqual([...expected])
+  })
 
   describe.each(Object.entries(fixture.recreated))('%s', (_reason, queries) => {
     test.each(queries)('recreates the view for %s', (query) => {

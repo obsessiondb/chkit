@@ -268,8 +268,11 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
             continue
         if text == "(":
             previous = _word(tokens, i - 1)
-            lists_tables = scope.comma_adds is not None and (
+            # Only a comma leads back from USING or ARRAY JOIN: `USING a, (c JOIN d)`.
+            lists_tables = (
                 previous in (",", "(") or _opens_tables(tokens, i - 1)
+                if scope.comma_adds == "table"
+                else scope.comma_adds == "column" and previous == ","
             )
             query = _opens_tables(tokens, i + 1) or (
                 _word(tokens, i + 1) in ("select", "with")
@@ -282,7 +285,6 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
                 scope.pending_cte = None
             # FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
             table_list = not query and lists_tables
-            # `USING a, (c JOIN d)` is back in the FROM list.
             if lists_tables:
                 scope.comma_adds = "table"
             scopes.append(

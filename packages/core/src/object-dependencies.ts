@@ -339,7 +339,10 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
       continue
     }
     if (text === '(') {
-      const listsTables = scope.commaAdds !== undefined && (/^[,(]$/.test(word(tokens, i - 1)) || opensTables(tokens, i - 1))
+      // Only a comma leads back from USING or ARRAY JOIN: `USING a, (c JOIN d)`.
+      const listsTables = scope.commaAdds === 'table'
+        ? /^[,(]$/.test(word(tokens, i - 1)) || opensTables(tokens, i - 1)
+        : scope.commaAdds === 'column' && word(tokens, i - 1) === ','
       const query = opensTables(tokens, i + 1) ||
         (/^(select|with)$/.test(word(tokens, i + 1)) && !(listsTables && startsWithTable(tokens, i + 1)))
       // A CTE's column list is a parenthesis of its own; only the body declares.
@@ -347,7 +350,6 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
       if (declaresOnClose !== undefined) scope.pendingCte = undefined
       // FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
       const tableList = !query && listsTables
-      // `USING a, (c JOIN d)` is back in the FROM list.
       if (listsTables) scope.commaAdds = 'table'
       scopes.push({
         ...level(query || tableList), declaresOnClose, commaAdds: tableList ? 'table' : undefined,
