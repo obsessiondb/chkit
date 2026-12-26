@@ -39,7 +39,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint src",
     "test": "env -u CLICKHOUSE_URL -u CLICKHOUSE_HOST bun run ../../scripts/infra-up.ts && bun test src --parallel --timeout 15000",
-    "test:26.8": "../../scripts/with-clickhouse-26.8.sh bun test type-change-defaults mv-modify-query --parallel --timeout 15000",
+    "test:26.8": "../../scripts/with-clickhouse-26.8.sh sh -c 'bun test type-change-defaults --timeout 15000 && bun test mv-modify-query --timeout 15000'",
     "clean": "rm -rf dist"
   },
   "dependencies": {

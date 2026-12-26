@@ -76,7 +76,7 @@ Tests use the local stack unless `CLICKHOUSE_URL` or `CLICKHOUSE_HOST` is set; t
 - `CLICKHOUSE_PASSWORD` — required for a remote target
 - `CLICKHOUSE_DB` — target database (optional, defaults to `default`)
 
-`bun run verify` also runs `test:26.8` in `packages/cli` and `chkit_python`: the type-change and materialized view E2Es on ClickHouse 26.8, the version ObsessionDB is built on, which checks some `ALTER`s differently from 26.3. `scripts/with-clickhouse-26.8.sh` starts that server in its own Compose project, 10000 above the port of the default stack, and `infra:down` removes both. Add an E2E file to these scripts when it depends on such a difference.
+`bun run verify` also runs `test:26.8` in `packages/cli` and `chkit_python`: the type-change and materialized view E2Es on ClickHouse 26.8, the version ObsessionDB is built on, which checks some `ALTER`s differently from 26.3. `scripts/with-clickhouse-26.8.sh` starts that server in its own Compose project, 10000 above the port of the default stack (so `CHKIT_TEST_PORT` can't be 18123 or above 55535), and `infra:down` removes both. Add an E2E file to these scripts when it depends on such a difference, each with its own `bun test`, which fails when no file matches.
 
 `bun run test:obsessiondb` runs the suite against ObsessionDB (set the variables above, e.g. through Doppler). It sets `CHKIT_E2E_TARGET=obsessiondb` and leaves out the Kafka suite, whose broker only exists in the local stack.
 
