@@ -1535,7 +1535,7 @@ def test_keeps_the_sorted_order_of_a_table_whose_expression_has_an_interval() ->
             _u("z", "id"),
         ])],
     ) == [
-        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT toUInt64(toDateTime(id) + INTERVAL 1 month);",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT toUInt64(toDateTime(id) + INTERVAL 1 month), MODIFY COLUMN `day` UInt64 ALIAS a, MODIFY COLUMN `month` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `day` UInt64 ALIAS a;",
         "ALTER TABLE app.t MODIFY COLUMN `month` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;",
@@ -1556,7 +1556,8 @@ def test_keeps_the_sorted_order_of_a_table_whose_expression_has_an_interval() ->
             _u("z", "id"),
         ])],
     ) == [
-        f"ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT {interval_case};",
+        f"ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT {interval_case}, "
+        "MODIFY COLUMN `hour` UInt64 DEFAULT id, MODIFY COLUMN `z` UInt64 DEFAULT id;",
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `guard` UInt64 ALIAS length(a);",
         "ALTER TABLE app.t MODIFY COLUMN `hour` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;",

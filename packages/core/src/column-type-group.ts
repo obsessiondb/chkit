@@ -118,7 +118,8 @@ function conflictingRuns(statements: Statement[], { types, columns, oldColumns, 
 }
 
 /** The statements with the run's changes in one ALTER, or unchanged when they can't be. */
-function mergeStatements(run: Statement[], { def, types, columns, oldColumns, reads, oldReads }: TypeChangeTable, alter: string): MigrationOperation[] {
+function mergeStatements(run: Statement[], table: TypeChangeTable, alter: string): MigrationOperation[] {
+  const { def, types, columns, oldColumns, reads, oldReads } = table
   const unchanged = run.map(({ op }) => op)
   const removed = new Set(run.flatMap(({ id, kind }) => (kind === 'remove' ? [id] : [])))
   // ClickHouse checks a reader against the old type of a column without an expression, and
@@ -198,15 +199,32 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
     merged.push(id)
   }
   const [carried] = carrier === undefined ? [] : rest.splice(carrier, 1)
-  if (!carried) return unchanged
+  if (!carried) {
+    // Every statement needs a cast. An ADD that reads nothing can run first, and its readers then need none.
+    const adds = run.filter(({ id, kind }) => kind === 'add' && !reads.get(id)?.size)
+    if (adds.length === 0 || run.some(({ kind }) => kind === 'drop')) return unchanged
+    const others = mergeStatements(run.filter((statement) => !adds.includes(statement)), table, alter)
+    return others.every((op) => unchanged.includes(op)) ? unchanged : [...adds.map(({ op }) => op), ...others]
+  }
   return [...front, { ...carried, sql: `${alter}${commands.map((sql) => sql.slice(alter.length, -1)).join(', ')};` }, ...rest]
 }
 
-/** ClickHouse can change the type of a column it doesn't store to one that the old type can't be cast to. */
+const SCALAR_TYPE = /^(LowCardinality\()?(Nullable\()?(String|Bool|U?Int\d+|Float\d+|Date(32)?|DateTime(\('[^']*'\))?|UUID|IPv[46])\)*$/
+const STRING_TYPE = /^(LowCardinality\()?(Nullable\()?String\b/
+const NUMBER_OR_TIME_TYPE = /^(LowCardinality\()?(Nullable\()?(Bool|U?Int(8|16|32|64)|Float\d+|Date(32|Time|Time64)?|Decimal)\b/
+
+/**
+ * ClickHouse can change a column it doesn't store to a type the old one can't
+ * be cast to. Every type has a cast to a scalar, a string to all but a Map,
+ * and a number or a time to DateTime64 and Decimal.
+ */
 function mayRefuseCast(old: ColumnDefinition | undefined, column: ColumnDefinition): boolean {
-  if (!old || columnTypeFingerprint(old) === columnTypeFingerprint(column)) return false
-  return [old, column].some(({ defaultKind }) => defaultKind === 'ALIAS' || defaultKind === 'EPHEMERAL')
-    && [old, column].some((other) => !/^(LowCardinality\()?(Nullable\()?(String|U?Int\d+|Float\d+)\)*$/.test(renderColumnType(other)))
+  if (!old || ![old, column].some(({ defaultKind }) => defaultKind === 'ALIAS' || defaultKind === 'EPHEMERAL')) return false
+  const [from, to] = [renderColumnType(old), renderColumnType(column)]
+  return columnTypeFingerprint(old) !== columnTypeFingerprint(column)
+    && !SCALAR_TYPE.test(to)
+    && !(STRING_TYPE.test(from) && !to.startsWith('Map('))
+    && !(NUMBER_OR_TIME_TYPE.test(from) && /^(Nullable\()?(DateTime64|Decimal)\b/.test(to))
 }
 
 function losesNull(old: ColumnDefinition | undefined, column: ColumnDefinition | undefined): boolean {
@@ -228,8 +246,7 @@ function isColumnRead(tokens: SQLToken[], start: number, end: number, columns: R
   if (keyword(token) || after?.kind === 'string' || (before?.text === '(' && SPECIAL_ARGUMENT_FUNCTIONS.has(caller.toLowerCase()))) return false
   if (before === undefined) return true
   if (before.kind === 'punctuation') return ![')', ']', '}'].includes(before.text)
-  // `END hour` is the unit of an INTERVAL.
-  return keyword(before) && before.text.toLowerCase() !== 'end' && !columns.has(before.text)
+  return keyword(before) && !columns.has(before.text)
 }
 
 /**
@@ -261,9 +278,11 @@ function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: Re
     const type = renderColumnType(other)
     const whole = other.name === path.join('.')
     const element = path.slice(0, -1).join('.') === other.name && type.startsWith('Tuple(')
+    // The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
+    if (whole && /^(\d+|end)$/i.test(tokens[start - 1]?.text ?? '')) continue
     if (!(whole || element) || !isColumnRead(tokens, start, i, columns)) return undefined
     result += `${expression.slice(copied, tokens[start]?.start)}materialize(CAST(${quoteIdentifier(other.name)}, ${stringLiteral(type)}))`
     copied = tokens[whole ? i : i - 2]?.end ?? 0
   }
-  return { ...column, default: { expression: result + expression.slice(copied) } }
+  return copied === 0 ? column : { ...column, default: { expression: result + expression.slice(copied) } }
 }

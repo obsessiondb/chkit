@@ -40,9 +40,17 @@ from chkit.core.table_settings import _string_literal
 _NO_DEFAULT_VALUE = re.compile(r"^Nested\b|\bAggregateFunction\b")
 _NULLABLE = re.compile(r"(LowCardinality\()?Nullable\(")
 _REMOVE_EXPRESSION = re.compile(r" REMOVE (DEFAULT|MATERIALIZED);\Z")
-_PLAIN_TYPE = re.compile(
-    r"(LowCardinality\()?(Nullable\()?(String|U?Int[0-9]+|Float[0-9]+)\)*\Z"
+_SCALAR_TYPE = re.compile(
+    r"(LowCardinality\()?(Nullable\()?(String|Bool|U?Int[0-9]+|Float[0-9]+|Date(32)?"
+    r"|DateTime(\('[^']*'\))?|UUID|IPv[46])\)*\Z"
 )
+_STRING_TYPE = re.compile(r"(LowCardinality\()?(Nullable\()?String\b")
+_NUMBER_OR_TIME_TYPE = re.compile(
+    r"(LowCardinality\()?(Nullable\()?(Bool|U?Int(8|16|32|64)|Float[0-9]+|Date(32|Time|Time64)?"
+    r"|Decimal)\b"
+)
+_DATETIME64_OR_DECIMAL = re.compile(r"(Nullable\()?(DateTime64|Decimal)\b")
+_UNIT_PREFIX = re.compile(r"([0-9]+|end)\Z", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,18 +320,35 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
         rest.append(op)
         merged.append(id_)
     if carrier is None:
-        return unchanged
+        # Every statement needs a cast. An ADD that reads nothing can run first, and its
+        # readers then need none.
+        adds = [item for item in run if item.kind == "add" and not reads.get(item.id)]
+        if not adds or any(item.kind == "drop" for item in run):
+            return unchanged
+        others = _merge_statements([item for item in run if item not in adds], table, alter)
+        if all(op in unchanged for op in others):
+            return unchanged
+        return [*(item.op for item in adds), *others]
     changes = ", ".join(sql.removeprefix(alter)[:-1] for sql in commands)
     carried = rest.pop(carrier).model_copy(update={"sql": f"{alter}{changes};"})
     return [*front, carried, *rest]
 
 
 def _may_refuse_cast(old: ColumnDefinition | None, column: ColumnDefinition) -> bool:
-    """ClickHouse can change a column it doesn't store to a type the old one can't be cast to."""
+    """ClickHouse can change a column it doesn't store to a type the old one can't be cast to.
+
+    Every type has a cast to a scalar, a string to all but a Map, and a number or a time
+    to DateTime64 and Decimal.
+    """
     if old is None or column_type_fingerprint(old) == column_type_fingerprint(column):
         return False
-    return any(other.default_kind in ("ALIAS", "EPHEMERAL") for other in (old, column)) and any(
-        not _PLAIN_TYPE.match(render_column_type(other)) for other in (old, column)
+    if not any(other.default_kind in ("ALIAS", "EPHEMERAL") for other in (old, column)):
+        return False
+    from_, to = render_column_type(old), render_column_type(column)
+    return not (
+        _SCALAR_TYPE.match(to)
+        or (_STRING_TYPE.match(from_) and not to.startswith("Map("))
+        or (_NUMBER_OR_TIME_TYPE.match(from_) and _DATETIME64_OR_DECIMAL.match(to))
     )
 
 
@@ -361,8 +386,7 @@ def _is_column_read(tokens: Sequence[SQLToken], start: int, end: int, names: set
         return False
     if before.kind == "punctuation":
         return before.text not in (")", "]", "}")
-    # `END hour` is the unit of an INTERVAL.
-    return _is_keyword(before) and before.text.lower() != "end" and before.text not in names
+    return _is_keyword(before) and before.text not in names
 
 
 def _with_casts(
@@ -407,10 +431,15 @@ def _with_casts(
             continue
         whole = prefix == ".".join(path)
         element = prefix == ".".join(path[:-1]) and types[prefix].startswith("Tuple(")
+        # The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
+        if whole and start > 0 and _UNIT_PREFIX.match(tokens[start - 1].text):
+            continue
         if not (whole or element) or not _is_column_read(tokens, start, i, names):
             return None
         cast = f"CAST({quote_identifier(prefix)}, {_string_literal(types[prefix])})"
         result += f"{expression[copied : tokens[start].start]}materialize({cast})"
         copied = tokens[i if whole else i - 2].end
+    if copied == 0:
+        return column
     default = SQLExpression(expression=result + expression[copied:])
     return column.model_copy(update={"default": default})

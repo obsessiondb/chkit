@@ -67,9 +67,40 @@
       "before": ["a String DEFAULT toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour)", "hour String"],
       "after": ["a String DEFAULT concat(toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour), 'x')", "hour UInt64"],
       "plan": [
-        "MODIFY COLUMN `a` String DEFAULT concat(toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour), 'x')",
+        "MODIFY COLUMN `a` String DEFAULT concat(toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour), 'x'), MODIFY COLUMN `hour` UInt64",
         "MODIFY COLUMN `hour` UInt64"
       ]
+    },
+    {
+      "label": "ALIAS that becomes a String",
+      "before": ["w UInt64", "a Date ALIAS toDate(intDiv(id, 100))", "x UInt64 DEFAULT toYear(a)"],
+      "after": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x UInt64 DEFAULT length(a)"],
+      "plan": [
+        "MODIFY COLUMN `a` String ALIAS toString(intDiv(id, 100)), MODIFY COLUMN `x` UInt64 DEFAULT length(materialize(CAST(`a`, 'String')))",
+        "MODIFY COLUMN `x` UInt64 DEFAULT length(a)"
+      ],
+      "rows": ["0,1970", "0,1"]
+    },
+    {
+      "label": "ALIAS that becomes a DateTime64",
+      "before": ["w UInt64", "a UInt64 ALIAS intDiv(id, 100)", "x UInt64 DEFAULT a + 1"],
+      "after": ["w UInt64", "a DateTime64(3) ALIAS toDateTime64(intDiv(id, 100), 3)", "x UInt64 DEFAULT toYear(a)"],
+      "plan": [
+        "MODIFY COLUMN `a` DateTime64(3) ALIAS toDateTime64(intDiv(id, 100), 3), MODIFY COLUMN `x` UInt64 DEFAULT toYear(materialize(CAST(`a`, 'DateTime64(3)')))",
+        "MODIFY COLUMN `x` UInt64 DEFAULT toYear(a)"
+      ],
+      "rows": ["1970-01-01 00:00:00.000,1", "1970-01-01 00:00:00.000,1970"]
+    },
+    {
+      "label": "changed column that reads an added one",
+      "before": ["w UInt64", "a UInt64 MATERIALIZED intDiv(id, 100)", "b UInt64 DEFAULT a + 1"],
+      "after": ["w UInt64", "a String MATERIALIZED toString(c + 1)", "b UInt64 DEFAULT length(a)", "c UInt64"],
+      "plan": [
+        "ADD COLUMN IF NOT EXISTS `c` UInt64",
+        "MODIFY COLUMN `b` UInt64 DEFAULT length(materialize(CAST(`a`, 'String'))), MODIFY COLUMN `a` String MATERIALIZED toString(c + 1)",
+        "MODIFY COLUMN `b` UInt64 DEFAULT length(a)"
+      ],
+      "rows": ["0,1,0", "1,1,0"]
     },
     {
       "label": "ALIAS whose old type has no cast to the new one",
