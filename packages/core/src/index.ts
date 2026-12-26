@@ -23,6 +23,7 @@ export {
   type CanonicalizeOptions,
 } from './canonical.js'
 export { effectiveViewSecurity } from './view-security.js'
+export { assertViewOutputsInTarget, parseMaterializedViewTarget } from './view-outputs.js'
 export { assertViewReplacementSafe, viewReplacementScope, VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
 export { alterRank, assertInitialLoadsSafe, operationKeyComparator, planDiff } from './planner.js'
 export { isColumnStatement, orderColumnStatements } from './column-order.js'

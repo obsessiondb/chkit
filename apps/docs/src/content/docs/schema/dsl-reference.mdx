@@ -1432,7 +1432,7 @@ For an omitted `index_granularity`, set [`clickhouse.indexGranularity`](/configu
 
 Except for [ordinary views with `orReplace`](#creation-modes), a view uses drop + recreate when its query or security policy changes. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT` in place; see [Comments](#comments).
 
-A query change on a materialized view is an `ALTER TABLE ... MODIFY QUERY` (`risk=caution`): the view keeps feeding its target, and rows already there stay as they are. Make sure every output column exists in the target, because `MODIFY QUERY` silently ignores one that doesn't.
+A query change on a materialized view is an `ALTER TABLE ... MODIFY QUERY` (`risk=caution`): the view keeps feeding its target, and rows already there stay as they are. Before the change, chkit compares the query's output names with the live target. If the target lacks one, `migrate` and the generated runner stop and the view keeps its old query, because ClickHouse would silently drop those values. The migration user needs `SHOW COLUMNS` on the view and its target.
 
 chkit drops and recreates the materialized view instead, which misses rows inserted in between, when:
 

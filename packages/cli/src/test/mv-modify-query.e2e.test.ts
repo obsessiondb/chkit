@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { generateMigrationArtifacts } from '../../../plugin-codegen/src/generators/migration-artifacts.js'
 import {
   CORE_ENTRY,
   createJournalTableName,
@@ -252,6 +253,65 @@ describe('materialized view query change e2e (#760)', () => {
       await project.migrate('switch', '--allow-destructive')
       await project.insertKinds('view', 'heartbeat')
       await project.expectCounts({ click: 1, view: 1 })
+      project.expectNoDrift()
+    }), 240_000)
+
+  test('a query with an output its target lacks stops before the view changes, in migrate and the generated runner', () =>
+    withProject('mvq_outputs', async (project) => {
+      const { database, dir, executor } = project
+      const migrationsDir = join(dir, 'chkit', 'migrations')
+      const events = { ts: 'DateTime', kind: 'String' }
+      const query = (outputs: string) => `SELECT kind, ${outputs} FROM ${database}.events WHERE kind != 'heartbeat' GROUP BY kind`
+      const pending = async (name: string) => {
+        const file = (await readdir(migrationsDir)).find((entry) => entry.endsWith(`_${name}.sql`)) ?? ''
+        return join(migrationsDir, file)
+      }
+      const runGenerated = async (name: string) => {
+        const { content } = await generateMigrationArtifacts({ migrationsDir })
+        const file = join(dir, `runner-${name}.ts`)
+        await writeFile(file, content.replace('@chkit/core', CORE_ENTRY))
+        return (await import(file)).runMigrations(executor, { journalTable: `${quoteIdent(database)}.runner_journal` })
+      }
+      const journaled = async (table: string) =>
+        (await executor.query(`SELECT name FROM ${table} WHERE name LIKE '%typo%'`)).length
+
+      await project.writeSchema(events, `SELECT kind, count() AS events FROM ${database}.events GROUP BY kind`)
+      await project.migrate('init')
+      await project.insertKinds('click', 'heartbeat')
+
+      await project.writeSchema(events, query('count() AS event_count'))
+      project.generate('typo')
+      const refusal = `The new query of ${database}.counts_mv outputs "event_count", but its target ${database}.counts has no such column`
+      await expect(runGenerated('typo')).rejects.toThrow(refusal)
+      const refused = await project.startMigrate().result
+      expect(refused.exitCode, formatTestDiagnostic('migrate typo', refused)).toBe(1)
+      expect(refused.stderr).toContain(refusal)
+      expect(await journaled(project.journal)).toBe(0)
+      expect(await journaled(`${quoteIdent(database)}.runner_journal`)).toBe(0)
+      await project.insertKinds('click', 'heartbeat')
+      await project.expectCounts({ click: 2, heartbeat: 2 })
+
+      const typo = await pending('typo')
+      await writeFile(typo, (await readFile(typo, 'utf8')).replace('event_count', 'events'))
+      await runGenerated('corrected')
+      await executor.command(`DROP TABLE ${quoteIdent(database)}.runner_journal SYNC`)
+      await project.apply()
+      await project.insertKinds('click', 'heartbeat')
+      await project.expectCounts({ click: 3, heartbeat: 2 })
+
+      // The view itself does not list a column its target gains, so the check has to read the target.
+      const wider = { ...counts, columns: { ...counts.columns, seen: 'UInt64' } }
+      await project.writeSchema(events, query('count() AS events'), wider)
+      await project.migrate('sync')
+      await executor.command(`ALTER TABLE ${quoteIdent(database)}.counts DROP COLUMN seen`)
+      await project.writeSchema(events, query('count() AS events, count() AS seen'), wider)
+      project.generate('seen')
+      const seen = await pending('seen')
+      await writeFile(seen, `ALTER TABLE ${quoteIdent(database)}.counts ADD COLUMN seen UInt64;\n\n${await readFile(seen, 'utf8')}`)
+      await project.apply()
+      await project.insertKinds('click')
+      await project.expectCounts({ click: 4, heartbeat: 2 })
+      expect(await executor.query(`SELECT toUInt32(sum(seen)) AS seen FROM ${quoteIdent(database)}.counts`)).toEqual([{ seen: 1 }])
       project.expectNoDrift()
     }), 240_000)
 })

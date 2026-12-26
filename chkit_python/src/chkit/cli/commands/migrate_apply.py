@@ -80,6 +80,7 @@ from chkit.clickhouse.ddl_propagation import (
     wait_for_exchange,
 )
 from chkit.clickhouse.insert_barrier import wait_for_insert_barrier
+from chkit.clickhouse.view_outputs import assert_view_outputs_in_target
 from chkit.core.model import ChxResolvedConfig
 from chkit.core.sql_fingerprint import statement_fingerprint
 from chkit.core.sql_lexer import JS_WHITESPACE_RUN, js_trim
@@ -362,6 +363,13 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                     raise statement_error(
                         file=file, index=index, total=total, statement=statement, error=error
                     ) from error
+        if operation is not None and operation.type == "alter_materialized_view_modify_query":
+            try:
+                assert_view_outputs_in_target(input_.client, statement, input_.settings)
+            except Exception as error:
+                raise statement_error(
+                    file=file, index=index, total=total, statement=statement, error=error
+                ) from error
         swapped = (
             _swapped_tables(operation.type, operation.key, statement)
             if operation is not None

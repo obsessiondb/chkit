@@ -435,3 +435,57 @@ def test_ambiguous_ttl_on_a_renamed_table_blocks_only_the_scopes_it_is_in(
     write("new", "  ", edited=True)
     project.run("generate", *flags, "--table", "app.other", "--name", "other")
     assert project.run("generate", *flags, "--dryrun", code=1)["issues"]
+
+
+def test_output_its_target_lacks_stops_before_the_view_changes(project: _Project) -> None:
+    database, client = project.database, project.client
+    counts = f"{quote_ident(database)}.counts"
+
+    def query(outputs: str) -> str:
+        return (
+            f"SELECT kind, {outputs} FROM {database}.events "
+            "WHERE kind != 'heartbeat' GROUP BY kind"
+        )
+
+    def pending(name: str) -> Path:
+        return next((project.root / "chkit" / "migrations").glob(f"*_{name}.sql"))
+
+    project.write_view(
+        [_TS, _KIND], f"SELECT kind, count() AS events FROM {database}.events GROUP BY kind"
+    )
+    project.migrate("init")
+    project.insert_kinds("click", "heartbeat")
+
+    project.write_view([_TS, _KIND], query("count() AS event_count"))
+    project.run("generate", "--name", "typo")
+    refused = project.invoke(["migrate", "--apply", "--json"])
+    assert refused.exit_code == 1, format_test_diagnostic("migrate typo", refused)
+    assert (
+        f'The new query of {database}.counts_mv outputs "event_count", '
+        f"but its target {database}.counts has no such column"
+    ) in refused.stderr
+    journal = quote_ident(os.environ["CHKIT_JOURNAL_TABLE"])
+    assert client.query(f"SELECT name FROM {journal} WHERE name LIKE '%typo%'").result_rows == []
+    project.insert_kinds("click", "heartbeat")
+    project.assert_counts({"click": 2, "heartbeat": 2})
+
+    typo = pending("typo")
+    typo.write_text(typo.read_text().replace("event_count", "events"))
+    project.apply()
+    project.insert_kinds("click", "heartbeat")
+    project.assert_counts({"click": 3, "heartbeat": 2})
+
+    # The view itself does not list a column its target gains, so the check has to read the target.
+    wider = {**_COUNTS, "columns": [*_COUNTS["columns"], {"name": "seen", "type": "UInt64"}]}
+    project.write_view([_TS, _KIND], query("count() AS events"), wider)
+    project.migrate("sync")
+    client.command(f"ALTER TABLE {counts} DROP COLUMN seen")
+    project.write_view([_TS, _KIND], query("count() AS events, count() AS seen"), wider)
+    project.run("generate", "--name", "seen")
+    seen = pending("seen")
+    seen.write_text(f"ALTER TABLE {counts} ADD COLUMN seen UInt64;\n\n{seen.read_text()}")
+    project.apply()
+    project.insert_kinds("click")
+    project.assert_counts({"click": 4, "heartbeat": 2})
+    assert client.query(f"SELECT sum(seen) FROM {counts}").result_rows == [(1,)]
+    project.assert_no_drift()
