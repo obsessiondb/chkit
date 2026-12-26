@@ -40,7 +40,7 @@ def test_compares_only_the_query_of_the_statement_with_the_target() -> None:
     server = _Server(["id"])
     query = "SELECT id FROM app.src WHERE s = ' MODIFY QUERY ;'"
     _check(server, query)
-    assert server.described == ["app.out", f"(\n{query}\n)"]
+    assert server.described == ["app.out", f"view(SELECT * FROM (\n{query}\n))"]
 
 
 @pytest.mark.parametrize("name", ["ID", "day", "label"])

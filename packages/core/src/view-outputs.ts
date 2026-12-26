@@ -29,7 +29,8 @@ export async function assertViewOutputsInTarget(sql: string, query: <T>(sql: str
   const target = renderQualifiedName(to.database, to.name)
   const columns = await describe(target)
   const end = tokens.at(-1)?.text === ';' ? tokens.at(-1)?.start : undefined
-  const missing = (await describe(`(${sql.slice(tokens[modify + 1]?.end, end)}\n)`)).filter((column) => !columns.includes(column))
+  // Describing the bare query would run its scalar subqueries, which can scan the whole source.
+  const missing = (await describe(`view(SELECT * FROM (${sql.slice(tokens[modify + 1]?.end, end)}\n))`)).filter((column) => !columns.includes(column))
   if (missing.length === 0) return
   throw new Error(
     `The new query of ${label} outputs ${missing.map((column) => JSON.stringify(column)).join(', ')}, but its target ${target} has no such column to write to, so ClickHouse would silently drop the values. The view was not changed. Fix the name with AS, remove the output, or add the column to the target first.`

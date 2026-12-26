@@ -23,7 +23,7 @@ describe('assertViewOutputsInTarget', () => {
   test('compares only the query of the statement with the target', async () => {
     const { described, query } = server(['id'], target)
     await assertViewOutputsInTarget(modify("SELECT id FROM app.src WHERE s = ' MODIFY QUERY ;'"), query)
-    expect(described).toEqual(['app.out', "(\nSELECT id FROM app.src WHERE s = ' MODIFY QUERY ;'\n)"])
+    expect(described).toEqual(['app.out', "view(SELECT * FROM (\nSELECT id FROM app.src WHERE s = ' MODIFY QUERY ;'\n))"])
   })
 
   test.each(['ID', 'day', 'label'])('refuses the output %s', async (name) => {

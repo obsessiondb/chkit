@@ -52,7 +52,8 @@ def assert_view_outputs_in_target(
     target = render_qualified_name(*to)
     columns = describe(target)
     end = tokens[-1].start if words[-1] == ";" else None
-    outputs = describe(f"({sql[tokens[modify + 1].end : end]}\n)")
+    # Describing the bare query would run its scalar subqueries, which can scan the whole source.
+    outputs = describe(f"view(SELECT * FROM ({sql[tokens[modify + 1].end : end]}\n))")
     missing = [column for column in outputs if column not in columns]
     if missing:
         listed = ", ".join(json.dumps(column, ensure_ascii=False) for column in missing)
