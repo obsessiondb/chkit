@@ -66,7 +66,7 @@ interface TypeChangeTable {
 interface Statement {
   op: MigrationOperation
   id: string
-  /** `set` is a MODIFY of the whole definition, `remove` takes the expression away before it, and `clause` is any other MODIFY. */
+  /** `set` is a MODIFY of the whole definition, `remove` takes the expression away before it, and `clause` removes its codec or changes its comment. */
   kind: 'add' | 'drop' | 'set' | 'remove' | 'clause' | 'other'
 }
 
@@ -141,6 +141,11 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
   let carrier: number | undefined
   for (const { op, id, kind } of run) {
     const [column, old] = [columns.get(id), oldColumns.get(id)]
+    // A codec has to go before the type it may not take.
+    if (kind === 'clause') {
+      front.push(op)
+      continue
+    }
     if (kind === 'drop' && old) {
       // ClickHouse refuses to drop a column in the ALTER that changes its last reader.
       if (!merged.some((other) => oldReads.get(other)?.has(id))) {
@@ -160,7 +165,7 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
       rest.push({ ...op, sql: renderAlterRemoveColumnExpression(def, column, implicit) ?? op.sql })
       merged.push(id)
       continue
-    } else if (kind !== 'clause' && (kind !== 'add' || needed.has(id))) {
+    } else if (kind !== 'add' || needed.has(id)) {
       const read = [...columns].flatMap(([other, definition]) => (reads.get(id)?.has(other) ? [definition] : []))
       const cast = read.some((other) => casts.has(other)) ? withCasts(column, read, casts) : column
       if (!cast) return unchanged

@@ -58,7 +58,7 @@ class _Statement:
     op: MigrationOperation
     id: str
     # ``set`` is a MODIFY of the whole definition, ``remove`` takes the expression
-    # away before it, and ``clause`` is any other MODIFY.
+    # away before it, and ``clause`` removes its codec or changes its comment.
     kind: Literal["add", "drop", "set", "remove", "clause", "other"]
 
 
@@ -229,6 +229,10 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
     for item in run:
         op, id_ = item.op, item.id
         column, old = table.columns.get(id_), table.old_columns.get(id_)
+        # A codec has to go before the type it may not take.
+        if item.kind == "clause":
+            front.append(op)
+            continue
         if item.kind == "drop" and old is not None:
             # ClickHouse refuses to drop a column in the ALTER that changes its last reader.
             if not any(id_ in old_reads.get(other, ()) for other in merged):
@@ -253,7 +257,7 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
             rest.append(op.model_copy(update={"sql": sql}))
             merged.append(id_)
             continue
-        elif item.kind != "clause" and (item.kind != "add" or id_ in needed):
+        elif item.kind != "add" or id_ in needed:
             read = [other for other in table.columns if other in reads.get(id_, ())]
             cast = column
             if not casts.isdisjoint(read):

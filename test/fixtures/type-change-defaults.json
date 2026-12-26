@@ -728,6 +728,18 @@
       "rows": ["2", "43"]
     },
     {
+      "label": "removed codec",
+      "value": "42",
+      "before": ["a UInt64 CODEC(T64)", "b String DEFAULT toString(a)"],
+      "after": ["a String", "b String DEFAULT concat('c', toString(a))"],
+      "plan": [
+        "MODIFY COLUMN `a` REMOVE CODEC",
+        "MODIFY COLUMN `a` String, MODIFY COLUMN `b` String DEFAULT concat('c', toString(materialize(CAST(`a`, 'String'))))",
+        "MODIFY COLUMN `b` String DEFAULT concat('c', toString(a))"
+      ],
+      "rows": ["42", "c42"]
+    },
+    {
       "label": "type without a default value",
       "before": ["w UInt64", "s String DEFAULT 'a'", "x UInt64 DEFAULT length(s)"],
       "after": [
