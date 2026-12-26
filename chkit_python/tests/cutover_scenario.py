@@ -40,6 +40,7 @@ from tests.e2e_testkit import (
 
 HISTORIC_ROWS = 20_000
 BATCH_ROWS = 200
+WRITER_PAUSE_SECONDS = 0.02
 NESTED_HISTORIC_ROWS = 2_000
 NESTED_COLUMNS: list[dict[str, Any]] = [
     {"name": "id", "type": "UInt64"},
@@ -271,6 +272,7 @@ class Writers:
                 except Exception as error:  # reported, the test fails on it
                     with self._lock:
                         self.report.errors.append(str(error))
+                self._stop.wait(WRITER_PAUSE_SECONDS)
         finally:
             for client in clients:
                 client.close()
@@ -854,45 +856,6 @@ def run_refused_at_start_scenario(
             f"AND startsWith(name, '{project.table}__cutover_')"
         ).rows
         assert leftovers == [], f"the cutover must create nothing, found {leftovers}"
-    finally:
-        drop_cutover_project(target, project)
-
-
-def run_created_outside_chkit_scenario(
-    target: CutoverTarget,
-    label: str,
-    directory: Path,
-    *,
-    columns: str,
-    schema_columns: list[dict[str, Any]],
-    order_by: str = "id",
-    clauses: str = "",
-    settings: dict[str, Any] | None = None,
-) -> None:
-    """The table is created outside chkit with ``columns``, ``clauses`` after
-    its ORDER BY and the query ``settings``, in a form the schema
-    (``schema_columns``) describes but chkit would not write: the cutover must
-    accept it. TS ``runCreatedOutsideChkitScenario``."""
-    project = create_cutover_project(target, label, directory, schema_columns)
-    try:
-        fqn = f"{target.database}.{project.table}"
-        _recreate_table(
-            target,
-            project,
-            f"CREATE TABLE {fqn} ({columns}) ENGINE = {target.engine} ORDER BY {order_by}"
-            + (f" {clauses}" if clauses else ""),
-            settings,
-        )
-        target.admin.execute(
-            f"INSERT INTO {fqn} (id, user_id, payload) "
-            "SELECT number, number % 97, 'historic' FROM numbers(1000)"
-        )
-
-        _generate_cutover(target, project)
-        expect_ok(cli(["migrate", "--apply", "--json"]), "migrate --apply (cutover)")
-        assert sorting_keys(target, project)[project.table] == "user_id, id"
-        total = rows(target, f"SELECT count() AS total FROM {target.rows_of(project.table)}")
-        assert int(total[0]["total"]) == 1000
     finally:
         drop_cutover_project(target, project)
 

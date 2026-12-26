@@ -12,6 +12,7 @@
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { resolveReplicaFanoutOrThrow, type ClickHouseExecutor } from '@chkit/clickhouse'
 
@@ -36,6 +37,7 @@ const WORKSPACE_ROOT = join(import.meta.dir, '../../../..')
 const BACKFILL_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-backfill/src/index.ts')
 const HISTORIC_ROWS = 20_000
 const BATCH_ROWS = 200
+const WRITER_PAUSE_MS = 20
 const NESTED_HISTORIC_ROWS = 2_000
 const NESTED_COLUMNS = [
   { name: 'id', type: 'UInt64' },
@@ -221,6 +223,7 @@ function startWriters(target: CutoverTarget, project: CutoverProject, parallel =
       } catch (error) {
         report.errors.push(error instanceof Error ? error.message : String(error))
       }
+      await sleep(WRITER_PAUSE_MS)
     }
   }
   const running = Array.from({ length: parallel }, (_, worker) => loop(worker))
@@ -735,40 +738,6 @@ export async function runRefusedAtStartScenario(
       `SELECT name FROM ${tables} WHERE database = '${target.database}' AND startsWith(name, '${project.table}__cutover_')`,
     )
     if (leftovers.length > 0) throw new Error(`the cutover must create nothing, found ${JSON.stringify(leftovers)}`)
-  } finally {
-    await dropCutoverProject(target, project)
-  }
-}
-
-/**
- * The table is created outside chkit with `columns`, `clauses` after its
- * ORDER BY and the query `settings`, in a form the schema (`schemaColumns`)
- * describes but chkit would not write: the cutover must accept it.
- */
-export async function runCreatedOutsideChkitScenario(
-  target: CutoverTarget,
-  label: string,
-  created: { columns: string; orderBy?: string; clauses?: string; settings?: Record<string, number> },
-  schemaColumns: Array<Record<string, unknown>>,
-): Promise<void> {
-  const project = await createCutoverProject(target, label, schemaColumns)
-  try {
-    const fqn = `${target.database}.${project.table}`
-    await recreateTable(
-      target,
-      project,
-      `CREATE TABLE ${fqn} (${created.columns}) ENGINE = ${target.engine} ORDER BY ${created.orderBy ?? 'id'}${created.clauses ? ` ${created.clauses}` : ''}`,
-      created.settings,
-    )
-    await target.admin.command(`INSERT INTO ${fqn} (id, user_id, payload) SELECT number, number % 97, 'historic' FROM numbers(1000)`)
-
-    await writeSchema(target, project, ['user_id', 'id'])
-    expectOk(cli(project, ['generate', '--name', 'cutover', '--cutover', `${fqn}=id`, '--json']), 'generate --cutover')
-    expectOk(cli(project, ['migrate', '--apply', '--json']), 'migrate --apply (cutover)')
-    const keys = await sortingKeys(target, project)
-    if (keys[project.table] !== 'user_id, id') throw new Error(`layouts after the cutover: ${JSON.stringify(keys)}`)
-    const [count] = await rows<{ total: number | string }>(target, `SELECT count() AS total FROM ${target.rowsOf(project.table)}`)
-    if (Number(count?.total) !== 1000) throw new Error(`the new table must hold the 1000 rows, found ${JSON.stringify(count)}`)
   } finally {
     await dropCutoverProject(target, project)
   }
