@@ -382,7 +382,7 @@ def _is_count_or_product(tokens: list[SQLToken], i: int) -> bool:
         return call == ["count", "(", "*", ")"]
     if before.kind == "identifier":
         return before.text.lower() not in _EXPRESSION_KEYWORDS
-    return before.kind in ("number", "quoted_identifier") or before.text == ")"
+    return before.kind in ("number", "quoted_identifier") or before.text in (")", "]")
 
 
 def _dotted_prefixes(name: str) -> list[str]:

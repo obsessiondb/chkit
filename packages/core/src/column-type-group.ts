@@ -287,7 +287,7 @@ function isCountOrProduct(tokens: SQLToken[], i: number): boolean {
   const before = tokens[i - 1]
   if (before?.text === '(') return tokens[i - 2]?.text.toLowerCase() === 'count' && tokens[i + 1]?.text === ')'
   if (before?.kind === 'identifier') return !EXPRESSION_KEYWORDS.has(before.text.toLowerCase())
-  return before?.kind === 'number' || before?.kind === 'quoted_identifier' || before?.text === ')'
+  return before?.kind === 'number' || before?.kind === 'quoted_identifier' || before?.text === ')' || before?.text === ']'
 }
 
 /** `a.b.c` → `a`, `a.b` and `a.b.c`. */
