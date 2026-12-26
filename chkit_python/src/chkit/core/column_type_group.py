@@ -45,6 +45,7 @@ _SCALAR_TYPE = re.compile(
     r"|DateTime(\('[^']*'\))?|UUID|IPv[46])\)*\Z"
 )
 _STRING_TYPE = re.compile(r"(LowCardinality\()?(Nullable\()?String\b")
+_MAP_TYPE = re.compile(r"(SimpleAggregateFunction\(\w+, *)?Map\(")
 _NUMBER_OR_TIME_TYPE = re.compile(
     r"(LowCardinality\()?(Nullable\()?(Bool|U?Int(8|16|32|64)|Float[0-9]+|Date(32|Time|Time64)?"
     r"|Decimal)\b"
@@ -347,7 +348,7 @@ def _may_refuse_cast(old: ColumnDefinition | None, column: ColumnDefinition) -> 
     from_, to = render_column_type(old), render_column_type(column)
     return not (
         _SCALAR_TYPE.match(to)
-        or (_STRING_TYPE.match(from_) and "Map(" not in to)
+        or (_STRING_TYPE.match(from_) and not _MAP_TYPE.match(to))
         or (_NUMBER_OR_TIME_TYPE.match(from_) and _DATETIME64_OR_DECIMAL.match(to))
     )
 
@@ -397,8 +398,7 @@ def _with_casts(
 ) -> ColumnDefinition | None:
     """Cast the reads of changed columns to their new types and keep the rest of the expression.
 
-    None when a subcolumn other than a tuple element is read, or when a name
-    may be an alias, a keyword or a unit instead.
+    None when a name may be an alias, a keyword or a unit instead.
     """
     expression = "" if column.default is None else render_default(column.default)
     names = {columns[id_].name for id_ in read}
@@ -416,7 +416,7 @@ def _with_casts(
         if name in types and i not in skipped and before.upper() == "AS":
             return None
         if path and before == ".":
-            path.append(name or "")
+            path.append(name or (token.text if token.kind == "number" else ""))
         else:
             path, start = [] if name is None else [name], i
         after = tokens[i + 1].text if i + 1 < len(tokens) else ""
@@ -429,16 +429,19 @@ def _with_casts(
         literal = token.kind == "identifier" and token.text.lower() in _LITERAL_WORDS
         if prefix not in types or (literal and len(path) == 1):
             continue
-        whole = prefix == ".".join(path)
-        element = prefix == ".".join(path[:-1]) and types[prefix].startswith("Tuple(")
+        subcolumn = ".".join(path)[len(prefix) + 1 :]
         # The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
-        if whole and start > 0 and _UNIT_PREFIX.match(tokens[start - 1].text):
+        if not subcolumn and start > 0 and _UNIT_PREFIX.match(tokens[start - 1].text):
             continue
-        if not (whole or element) or not _is_column_read(tokens, start, i, names):
+        # Not the `a.b.:UInt64` and `a.^b` of a JSON column.
+        if "" in path or not _is_column_read(tokens, start, i, names):
             return None
         cast = f"CAST({quote_identifier(prefix)}, {_string_literal(types[prefix])})"
-        result += f"{expression[copied : tokens[start].start]}materialize({cast})"
-        copied = tokens[i if whole else i - 2].end
+        cast = f"materialize({cast})"
+        if subcolumn:
+            cast = f"getSubcolumn({cast}, {_string_literal(subcolumn)})"
+        result += expression[copied : tokens[start].start] + cast
+        copied = token.end
     if copied == 0:
         return column
     default = SQLExpression(expression=result + expression[copied:])
