@@ -15,7 +15,6 @@ import {
   planDiff,
   type PlannedCutover,
   type SchemaDefinition,
-  groupTypeChanges,
 } from '@chkit/core'
 
 import { defineFlags, typedFlags, type ChxPluginCommand } from '../../plugins.js'
@@ -224,7 +223,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   let plan: ReturnType<typeof planDiff>
   try {
     plan = planDiff(remappedPreviousDefinitions, definitions, {
-      indexGranularity, cluster: config.clickhouse?.cluster, deferInitialLoadValidation: true, deferTypeChangeGroups: true,
+      indexGranularity, cluster: config.clickhouse?.cluster, deferInitialLoadValidation: true,
       renamed: new Map(renames.map((rename) => [
         `${rename.oldDatabase}.${rename.oldName}`, `${rename.kind}:${rename.newDatabase}.${rename.newName}`,
       ])),
@@ -241,10 +240,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     previous: remappedPreviousDefinitions,
     next: definitions,
   })
-  plan = {
-    ...plan,
-    operations: groupTypeChanges(plan.operations, { previous: remappedPreviousDefinitions, next: definitions }),
-  }
 
   plan = await pluginRuntime.runOnPlanCreated(
     {

@@ -307,7 +307,7 @@ function namesRead(tokens: SQLToken[], columns: ReadonlySet<string>): string[] {
   return found
 }
 
-export function longestColumnPrefix(parts: string[], columns: Pick<ReadonlySet<string>, 'has'>): string | undefined {
+function longestColumnPrefix(parts: string[], columns: ReadonlySet<string>): string | undefined {
   for (let end = parts.length; end > 0; end -= 1) {
     const name = parts.slice(0, end).join('.')
     if (columns.has(name)) return name
@@ -323,7 +323,7 @@ export function longestColumnPrefix(parts: string[], columns: Pick<ReadonlySet<s
  * to the first `,` or unmatched closing bracket at its own depth, so a name
  * after the lambda still reads a column.
  */
-export function notColumnNames(tokens: SQLToken[]): Set<number> {
+function notColumnNames(tokens: SQLToken[]): Set<number> {
   const skipped = new Set<number>()
   const isPair = (i: number, first: string, second: string) => {
     const a = tokens[i]

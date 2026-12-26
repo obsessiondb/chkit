@@ -47,7 +47,6 @@ import {
 } from './sql.js'
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { isColumnStatement, orderColumnStatements } from './column-order.js'
-import { groupTypeChanges } from './column-type-group.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
 import { constraintExpression, constraintKind } from './constraint.js'
 import { isIndexProjection } from './projection.js'
@@ -756,7 +755,6 @@ function constraintWarning(def: TableDefinition, constraint: TableConstraintDefi
 type PlanDiffOptions = CanonicalizeOptions & {
   cluster?: string
   deferInitialLoadValidation?: boolean
-  deferTypeChangeGroups?: boolean
   /** Names from before each table or dictionary rename, mapped to the renamed definition's key. */
   renamed?: ReadonlyMap<string, string>
 }
@@ -881,8 +879,7 @@ export function planDiff(
   }
 
   return {
-    // The CLI groups them after it adds renames, which change the order.
-    operations: options.deferTypeChangeGroups ? ordered : groupTypeChanges(ordered, { previous: oldCanonical, next: newCanonical }),
+    operations: ordered,
     riskSummary,
     renameSuggestions: renameSuggestions.sort((a, b) => {
       const tableOrder = compareCodePoints(`${a.database}.${a.table}`, `${b.database}.${b.table}`)

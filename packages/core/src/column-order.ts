@@ -399,7 +399,7 @@ function typeChangedColumns(definitions: ColumnStatementDefinitions, renames: re
  * is. A statement that is still not one object's keeps its key as its id,
  * so it reads and provides nothing.
  */
-export function statementObjectIds(
+function statementObjectIds(
   statements: MigrationOperation[],
   definitions: ColumnStatementDefinitions,
   renames: readonly ColumnRename[]

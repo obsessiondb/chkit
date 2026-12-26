@@ -48,13 +48,6 @@
       "plan": ["drop_materialized_view materialized_view:app.mv", "alter_table_modify_column table:app.src:column:tag", "create_materialized_view materialized_view:app.mv"]
     },
     {
-      "name": "a source column changes its type with the default that reads it, and another view reads neither",
-      "shared": {"tables": {"other": {}, "other_out": {}}},
-      "old": {"tables": {"src": {"a": "String", "b": {"type": "UInt64", "default": {"expression": "length(a)"}}}}, "mvs": {"mv": "SELECT b AS id FROM app.src", "w": {"as": "SELECT id FROM app.other", "to": "other_out"}}},
-      "new": {"tables": {"src": {"a": "UInt64", "b": {"type": "UInt64", "default": {"expression": "a * 2"}}}}, "mvs": {"mv": "SELECT a + b AS id FROM app.src", "w": {"as": "SELECT id FROM app.other WHERE id > 0", "to": "other_out"}}},
-      "plan": ["drop_materialized_view materialized_view:app.mv", "alter_materialized_view_modify_query materialized_view:app.w:query", "alter_table_modify_column table:app.src:column:a", "alter_table_modify_column table:app.src:column:b", "create_materialized_view materialized_view:app.mv"]
-    },
-    {
       "name": "a nested source column becomes a scalar",
       "old": {"tables": {"src": {"k.x": "Array(UInt32)"}}},
       "new": {"tables": {"src": {"k": {"type": "UInt64", "default": {"expression": "n"}}, "n": "UInt64"}}},

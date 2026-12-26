@@ -1535,7 +1535,7 @@ def test_keeps_the_sorted_order_of_a_table_whose_expression_has_an_interval() ->
             _u("z", "id"),
         ])],
     ) == [
-        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT toUInt64(toDateTime(id) + INTERVAL 1 month), MODIFY COLUMN `day` UInt64 ALIAS a, MODIFY COLUMN `month` UInt64 DEFAULT id;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT toUInt64(toDateTime(id) + INTERVAL 1 month);",
         "ALTER TABLE app.t MODIFY COLUMN `day` UInt64 ALIAS a;",
         "ALTER TABLE app.t MODIFY COLUMN `month` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;",
@@ -1556,8 +1556,7 @@ def test_keeps_the_sorted_order_of_a_table_whose_expression_has_an_interval() ->
             _u("z", "id"),
         ])],
     ) == [
-        f"ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT {interval_case}, "
-        "MODIFY COLUMN `hour` UInt64 DEFAULT id, MODIFY COLUMN `z` UInt64 DEFAULT id;",
+        f"ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT {interval_case};",
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `guard` UInt64 ALIAS length(a);",
         "ALTER TABLE app.t MODIFY COLUMN `hour` UInt64 DEFAULT id;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;",
@@ -2499,7 +2498,7 @@ def test_keeps_type_change_order_in_t_when_u_closes_a_cycle(type_change: bool) -
         "ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;",
         "ALTER TABLE app.u MODIFY COLUMN `c` UInt64 DEFAULT id;",
         *([
-            "ALTER TABLE app.u MODIFY COLUMN `d` UInt64, MODIFY COLUMN `e` UInt64 DEFAULT 0;",
+            "ALTER TABLE app.u MODIFY COLUMN `d` UInt64;",
             "ALTER TABLE app.u MODIFY COLUMN `e` UInt64 DEFAULT 0;",
         ] if type_change else []),
     ]
@@ -2562,6 +2561,14 @@ def test_runs_the_modify_and_the_add_whose_new_default_starts_reading_the_column
     ]
 
 
+# No order of the two MODIFYs applies when both DEFAULTs need their own type of `a`.
+def test_keeps_key_order_when_the_old_and_the_new_default_both_read_the_column() -> None:
+    assert _sqls(
+        [_t([{"name": "a", "type": "String"}, {"name": "b", "type": "UInt64", "default": _expr("length(a)")}])],
+        [_t([{"name": "a", "type": "UInt64"}, {"name": "b", "type": "UInt64", "default": _expr("a + 1")}])],
+    ) == ["ALTER TABLE app.t MODIFY COLUMN `a` UInt64;", "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT a + 1;"]
+
+
 # Moving MODIFY `a` behind `b` must not move it behind `z`, whose new
 # DEFAULT needs the new type and which ran after it before.
 def test_a_statement_whose_old_and_new_default_both_read_the_column_keeps_its_side_of_the_type_change() -> None:
@@ -2578,7 +2585,7 @@ def test_a_statement_whose_old_and_new_default_both_read_the_column_keeps_its_si
         ])],
     ) == [
         "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;",
-        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64, MODIFY COLUMN `z` UInt64 DEFAULT materialize(CAST(`a`, 'UInt64')) + 1;",
+        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64;",
         "ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT a + 1;",
     ]
 
@@ -2594,8 +2601,8 @@ def test_keeps_the_sorted_order_when_two_type_change_edges_conflict() -> None:
             {"name": "z", "type": "UInt64", "default": _expr("toUInt64(b)")},
         ])],
     ) == [
-        "ALTER TABLE app.t MODIFY COLUMN `b` UInt16, ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(materialize(CAST(`b`, 'UInt16'))), MODIFY COLUMN `a` UInt64 DEFAULT z;",
-        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(b), MODIFY COLUMN `z` UInt64 DEFAULT toUInt64(b);",
+        "ALTER TABLE app.t MODIFY COLUMN `b` UInt16;",
+        "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(b);",
         "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT z;",
     ]
 
@@ -2617,9 +2624,9 @@ def test_keeps_the_sorted_order_when_the_type_change_edges_would_close_a_cycle_o
             {"name": "x", "type": "UInt64"},
         ])],
     ) == [
-        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT materialize(CAST(`x`, 'UInt64')), MODIFY COLUMN `b` UInt64 DEFAULT materialize(CAST(`x`, 'UInt64')), MODIFY COLUMN `c` UInt64 DEFAULT a, MODIFY COLUMN `x` UInt64;",
         "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT x;",
         "ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT x;",
+        "ALTER TABLE app.t MODIFY COLUMN `c` UInt64 DEFAULT a;",
         "ALTER TABLE app.t MODIFY COLUMN `x` UInt64;",
     ]
 
@@ -2707,11 +2714,11 @@ def test_keeps_the_sorted_order_when_it_would_move_an_add_past_a_drop() -> None:
             {"name": "z", "type": "UInt64"},
         ])],
     ) == [
-        "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT materialize(CAST(`z`, 'UInt64')), MODIFY COLUMN `z` UInt64;",
         "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT z;",
         "ALTER TABLE app.t DROP COLUMN IF EXISTS `k.x`;",
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64;",
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `k` UInt64 DEFAULT n;",
+        "ALTER TABLE app.t MODIFY COLUMN `z` UInt64;",
     ]
 
 

@@ -80,7 +80,7 @@ Creates follow dependencies within the migration and drops reverse them. Qualify
 
 Review the order in `chkit generate --dryrun`, especially for cycles, renames and complex expressions. Column and TTL changes account for dependencies, but some changes need separate migrations.
 
-- **Type changes** — When a column's type and a default that reads it change together, one `ALTER` sets both, and the default may temporarily contain a `CAST`. Keep the statement that follows, which sets the default as declared. If `migrate` still fails with code 43, for example because a TTL reads the column, remove the old expression in an earlier migration.
+- **Type changes** — If `a` changes from `String` to `UInt64` and `b DEFAULT length(a)` becomes `b DEFAULT a + 1`, remove the old default first. Then change the type and add the new default.
 - **Dictionary lookups** — Create a dictionary before adding a column expression that calls `dictGet` on it. Remove the expression before dropping the dictionary.
 
 ### Risk levels

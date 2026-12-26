@@ -69,7 +69,7 @@ class _Project:
         )
 
     def write_view(
-        self, columns: list[dict[str, Any]], query: str, target: dict[str, Any] = _COUNTS
+        self, columns: list[dict[str, str]], query: str, target: dict[str, Any] = _COUNTS
     ) -> None:
         name = target["name"]
         tables = [
@@ -435,57 +435,6 @@ def test_ambiguous_ttl_on_a_renamed_table_blocks_only_the_scopes_it_is_in(
     write("new", "  ", edited=True)
     project.run("generate", *flags, "--table", "app.other", "--name", "other")
     assert project.run("generate", *flags, "--dryrun", code=1)["issues"]
-
-
-def test_type_change_with_its_default_recreates_the_view_between_the_tables_statements(
-    project: _Project,
-) -> None:
-    events, client = f"{quote_ident(project.database)}.events", project.client
-
-    def write(kind: str) -> None:
-        client.command(
-            f"INSERT INTO {events} (ts, kind, size) VALUES (now(), '{kind}', '21')",
-            settings={"async_insert": 0, "insert_deduplicate": 0},
-        )
-
-    def write_view(type_: str, expression: str, value: str) -> None:
-        total = {"name": "total", "type": "UInt64", "default": {"expression": expression}}
-        project.write_view(
-            [_TS, _KIND, {"name": "size", "type": type_}, total],
-            f"SELECT kind, sum({value}) AS events FROM {project.database}.events GROUP BY kind",
-        )
-
-    write_view("String", "length(size)", "total")
-    project.migrate("init")
-    write("before")
-
-    write_view("UInt64", "size * 2", "size + total")
-    plan = project.plan()
-    assert [
-        op["sql"][op["sql"].index("MODIFY") :]
-        if op["type"] == "alter_table_modify_column"
-        else op["type"]
-        for op in plan
-    ] == [
-        "drop_materialized_view",
-        "MODIFY COLUMN `size` UInt64, "
-        "MODIFY COLUMN `total` UInt64 DEFAULT materialize(CAST(`size`, 'UInt64')) * 2;",
-        "MODIFY COLUMN `total` UInt64 DEFAULT size * 2;",
-        "create_materialized_view",
-    ]
-    for index, op in enumerate(plan, 1):
-        client.command(op["sql"].removesuffix(";"))
-        write(f"after {index}")
-    # The view is missing between its DROP and its CREATE, as in every migration that recreates one.
-    project.assert_counts({"before": 2, "after 4": 63})
-    totals = {"after 1": 2, "after 2": 42, "after 3": 42, "after 4": 42, "before": 2}
-    assert client.query(f"SELECT kind, size, total FROM {events} ORDER BY kind").result_rows == [
-        (kind, 21, total) for kind, total in totals.items()
-    ]
-    project.migrate("type")
-    write("migrated")
-    project.assert_counts({"before": 2, "after 4": 63, "migrated": 63})
-    project.assert_no_drift()
 
 
 def test_output_its_target_lacks_stops_before_the_view_changes(project: _Project) -> None:

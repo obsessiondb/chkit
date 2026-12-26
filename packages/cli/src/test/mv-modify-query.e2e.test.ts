@@ -29,11 +29,10 @@ import {
 
 const env = getLiveEnv()
 const session = env.clickhouseDatabase
-type Columns = Record<string, string | { type: string; default: { expression: string } }>
 interface TableShape {
   name: string
   engine: string
-  columns: Columns
+  columns: Record<string, string>
   orderBy: string[]
 }
 
@@ -80,9 +79,9 @@ async function createProject(label: string) {
     dir, database, executor, apply,
     events: `${quoteIdent(database)}.events`,
     journal: `${quoteIdent(session)}.${quoteIdent(journalTable)}`,
-    async writeSchema(eventColumns: Columns, as: string, target = counts) {
+    async writeSchema(eventColumns: Record<string, string>, as: string, target = counts) {
       const table = ({ columns, ...rest }: TableShape) =>
-        `table(${JSON.stringify({ database, ...rest, columns: Object.entries(columns).map(([name, type]) => typeof type === 'string' ? { name, type } : { name, ...type }) })})`
+        `table(${JSON.stringify({ database, ...rest, columns: Object.entries(columns).map(([name, type]) => ({ name, type })) })})`
       const view = { database, name: `${target.name}_mv`, to: { database, name: target.name }, as }
       await writeFile(join(dir, 'schema.ts'), `import { schema, table, materializedView } from '${CORE_ENTRY}'
 export default schema(${table({ name: 'events', engine: 'MergeTree()', columns: eventColumns, orderBy: ['ts'] })}, ${table(target)}, materializedView(${JSON.stringify(view)}))\n`)
@@ -254,39 +253,6 @@ describe('materialized view query change e2e (#760)', () => {
       await project.migrate('switch', '--allow-destructive')
       await project.insertKinds('view', 'heartbeat')
       await project.expectCounts({ click: 1, view: 1 })
-      project.expectNoDrift()
-    }), 240_000)
-
-  test("a type change with the default that reads it recreates the view between the table's statements", () =>
-    withProject('mvq_type', async (project) => {
-      const { database, events, executor } = project
-      const write = (kind: string) => executor.command(`INSERT INTO ${events} (ts, kind, size) SETTINGS insert_deduplicate = 0 VALUES (now(), '${kind}', '21')`)
-      const query = (value: string) => `SELECT kind, sum(${value}) AS events FROM ${database}.events GROUP BY kind`
-      const columns = (type: string, expression: string) => ({ ts: 'DateTime', kind: 'String', size: type, total: { type: 'UInt64', default: { expression } } })
-      await project.writeSchema(columns('String', 'length(size)'), query('total'))
-      await project.migrate('init')
-      await write('before')
-
-      await project.writeSchema(columns('UInt64', 'size * 2'), query('size + total'))
-      const plan = project.plan()
-      expect(plan.map(({ type, sql }) => type === 'alter_table_modify_column' ? sql.slice(sql.indexOf('MODIFY')) : type)).toEqual([
-        'drop_materialized_view',
-        "MODIFY COLUMN `size` UInt64, MODIFY COLUMN `total` UInt64 DEFAULT materialize(CAST(`size`, 'UInt64')) * 2;",
-        'MODIFY COLUMN `total` UInt64 DEFAULT size * 2;',
-        'create_materialized_view',
-      ])
-      for (const [index, { sql }] of plan.entries()) {
-        await executor.command(sql)
-        await write(`after ${index + 1}`)
-      }
-      // The view is missing between its DROP and its CREATE, as in every migration that recreates one.
-      await project.expectCounts({ before: 2, 'after 4': 63 })
-      expect(await executor.query(`SELECT kind, toString(size) AS size, toString(total) AS total FROM ${events} ORDER BY kind`)).toEqual(
-        Object.entries({ 'after 1': '2', 'after 2': '42', 'after 3': '42', 'after 4': '42', before: '2' }).map(([kind, total]) => ({ kind, size: '21', total }))
-      )
-      await project.migrate('type')
-      await write('migrated')
-      await project.expectCounts({ before: 2, 'after 4': 63, migrated: 63 })
       project.expectNoDrift()
     }), 240_000)
 
