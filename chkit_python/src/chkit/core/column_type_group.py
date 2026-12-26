@@ -347,7 +347,7 @@ def _may_refuse_cast(old: ColumnDefinition | None, column: ColumnDefinition) -> 
     from_, to = render_column_type(old), render_column_type(column)
     return not (
         _SCALAR_TYPE.match(to)
-        or (_STRING_TYPE.match(from_) and not to.startswith("Map("))
+        or (_STRING_TYPE.match(from_) and "Map(" not in to)
         or (_NUMBER_OR_TIME_TYPE.match(from_) and _DATETIME64_OR_DECIMAL.match(to))
     )
 

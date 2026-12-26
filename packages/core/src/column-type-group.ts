@@ -223,7 +223,7 @@ function mayRefuseCast(old: ColumnDefinition | undefined, column: ColumnDefiniti
   const [from, to] = [renderColumnType(old), renderColumnType(column)]
   return columnTypeFingerprint(old) !== columnTypeFingerprint(column)
     && !SCALAR_TYPE.test(to)
-    && !(STRING_TYPE.test(from) && !to.startsWith('Map('))
+    && !(STRING_TYPE.test(from) && !to.includes('Map('))
     && !(NUMBER_OR_TIME_TYPE.test(from) && /^(Nullable\()?(DateTime64|Decimal)\b/.test(to))
 }
 

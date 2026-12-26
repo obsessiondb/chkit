@@ -113,6 +113,26 @@
       "rows": ["[0],0", "[0],[0]", "[0],1"]
     },
     {
+      "label": "ALIAS from a String to an Array",
+      "before": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x UInt64 DEFAULT length(lower(a))"],
+      "after": ["w UInt64", "a Array(UInt64) ALIAS [intDiv(id, 100)]", "x UInt64 DEFAULT arraySum(a) + 5"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(UInt64) ALIAS [intDiv(id, 100)], MODIFY COLUMN `x` UInt64 DEFAULT arraySum(materialize(CAST(`a`, 'Array(UInt64)'))) + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT arraySum(a) + 5"
+      ],
+      "rows": ["[0],1", "[0],5"]
+    },
+    {
+      "label": "ALIAS from a String to a Map, which has no cast",
+      "before": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x String DEFAULT toString(a)"],
+      "after": ["w UInt64", "a Map(String, UInt64) ALIAS map('k', intDiv(id, 100))", "x String DEFAULT toString(length(mapKeys(a)))"],
+      "plan": [
+        "MODIFY COLUMN `a` Map(String, UInt64) ALIAS map('k', intDiv(id, 100))",
+        "MODIFY COLUMN `x` String DEFAULT toString(length(mapKeys(a)))"
+      ],
+      "rows": ["{'k':0},0", "{'k':0},{'k':0}", "{'k':0},1"]
+    },
+    {
       "label": "chain with an added column",
       "before": ["a String", "x String DEFAULT lower(a)", "y UInt64 DEFAULT length(x)"],
       "after": ["a UInt64", "n UInt64", "x UInt64 DEFAULT a + n", "y UInt64 DEFAULT x + 1"],
