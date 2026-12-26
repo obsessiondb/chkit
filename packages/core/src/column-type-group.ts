@@ -169,6 +169,7 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
       continue
     } else if (kind !== 'add' || needed.has(id)) {
       const read = [...columns].flatMap(([other, definition]) => (reads.get(id)?.has(other) ? [definition] : []))
+      if (read.some((other) => casts.has(other) && mayRefuseCast(oldColumns.get(columnObjectId(def.database, def.name, other.name)), other))) return unchanged
       const cast = read.some((other) => casts.has(other)) ? withCasts(column, read, casts) : column
       if (!cast) return unchanged
       if (kind === 'add') {
@@ -199,6 +200,13 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
   const [carried] = carrier === undefined ? [] : rest.splice(carrier, 1)
   if (!carried) return unchanged
   return [...front, { ...carried, sql: `${alter}${commands.map((sql) => sql.slice(alter.length, -1)).join(', ')};` }, ...rest]
+}
+
+/** ClickHouse can change the type of a column it doesn't store to one that the old type can't be cast to. */
+function mayRefuseCast(old: ColumnDefinition | undefined, column: ColumnDefinition): boolean {
+  if (!old || columnTypeFingerprint(old) === columnTypeFingerprint(column)) return false
+  return [old, column].some(({ defaultKind }) => defaultKind === 'ALIAS' || defaultKind === 'EPHEMERAL')
+    && [old, column].some((other) => !/^(LowCardinality\()?(Nullable\()?(String|U?Int\d+|Float\d+)\)*$/.test(renderColumnType(other)))
 }
 
 function losesNull(old: ColumnDefinition | undefined, column: ColumnDefinition | undefined): boolean {

@@ -40,6 +40,9 @@ from chkit.core.table_settings import _string_literal
 _NO_DEFAULT_VALUE = re.compile(r"^Nested\b|\bAggregateFunction\b")
 _NULLABLE = re.compile(r"(LowCardinality\()?Nullable\(")
 _REMOVE_EXPRESSION = re.compile(r" REMOVE (DEFAULT|MATERIALIZED);\Z")
+_PLAIN_TYPE = re.compile(
+    r"(LowCardinality\()?(Nullable\()?(String|U?Int[0-9]+|Float[0-9]+)\)*\Z"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +265,12 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
         elif item.kind != "add" or id_ in needed:
             read = [other for other in table.columns if other in reads.get(id_, ())]
             cast = column
+            if any(
+                other in casts
+                and _may_refuse_cast(table.old_columns.get(other), table.columns[other])
+                for other in read
+            ):
+                return unchanged
             if not casts.isdisjoint(read):
                 with_casts = _with_casts(column, read, table.columns, casts)
                 if with_casts is None:
@@ -307,6 +316,15 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
     changes = ", ".join(sql.removeprefix(alter)[:-1] for sql in commands)
     carried = rest.pop(carrier).model_copy(update={"sql": f"{alter}{changes};"})
     return [*front, carried, *rest]
+
+
+def _may_refuse_cast(old: ColumnDefinition | None, column: ColumnDefinition) -> bool:
+    """ClickHouse can change a column it doesn't store to a type the old one can't be cast to."""
+    if old is None or column_type_fingerprint(old) == column_type_fingerprint(column):
+        return False
+    return any(other.default_kind in ("ALIAS", "EPHEMERAL") for other in (old, column)) and any(
+        not _PLAIN_TYPE.match(render_column_type(other)) for other in (old, column)
+    )
 
 
 def _loses_null(old: ColumnDefinition | None, column: ColumnDefinition | None) -> bool:

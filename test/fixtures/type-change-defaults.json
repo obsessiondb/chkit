@@ -72,6 +72,16 @@
       ]
     },
     {
+      "label": "ALIAS whose old type has no cast to the new one",
+      "before": ["w UInt64", "a UInt64 ALIAS intDiv(id, 100)", "x String DEFAULT toString(a)"],
+      "after": ["w UInt64", "a Array(UInt64) ALIAS [intDiv(id, 100)]", "x String DEFAULT toString(length(a))"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(UInt64) ALIAS [intDiv(id, 100)]",
+        "MODIFY COLUMN `x` String DEFAULT toString(length(a))"
+      ],
+      "rows": ["[0],0", "[0],[0]", "[0],1"]
+    },
+    {
       "label": "chain with an added column",
       "before": ["a String", "x String DEFAULT lower(a)", "y UInt64 DEFAULT length(x)"],
       "after": ["a UInt64", "n UInt64", "x UInt64 DEFAULT a + n", "y UInt64 DEFAULT x + 1"],
