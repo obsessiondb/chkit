@@ -1430,27 +1430,41 @@ describe('planDiff orders a column type change against the expressions that read
     expect(first('b')).toBeLessThan(first('x'))
   })
 
-  test.each<{ label: string; extra?: Partial<TableDefinition>; reader?: 'view' | 'materialized view' }>([
+  const plan = ({ extra, as, reader = 'materialized view' }: { extra?: Partial<TableDefinition>; as?: string; reader?: string }) => {
+    const views = as === undefined
+      ? []
+      : [reader === 'view' ? view({ database: 'app', name: 'v', as }) : materializedView({ database: 'app', name: 'v', to: { database: 'app', name: 'out' }, as })]
+    const old = [{ ...u64('a'), type: 'UInt32' }, { ...u64('e'), type: 'Date' }, u64('f', 'length(toString(a))')]
+    const next = [{ ...u64('a'), type: 'String' }, u64('e'), { ...u64('f', 'toDate(length(a))'), type: 'Date' }]
+    return sqls([{ ...t(old), ...extra }, ...views], [{ ...t(next), ...extra }, ...views])
+  }
+  const swapped = alter('`a` String', "`f` Date DEFAULT toDate(length(CAST(a, 'String')))")
+
+  test.each<{ label: string } & Parameters<typeof plan>[0]>([
     { label: 'skip index', extra: { indexes: [{ name: 'i', expression: 'e + f', type: 'minmax', granularity: 1 }] } },
     { label: 'constraint', extra: { constraints: [{ name: 'c', check: 'e + f >= 0' }] } },
+    { label: 'constraint with COLUMNS', extra: { constraints: [{ name: 'c', check: "plus(COLUMNS('^(e|f)$')) >= 0" }] } },
     { label: 'projection', extra: { projections: [{ name: 'p', query: 'SELECT e + f ORDER BY e + f' }] } },
+    { label: 'projection with COLUMNS', extra: { projections: [{ name: 'p', query: "SELECT plus(COLUMNS('^(e|f)$')) ORDER BY id" }] } },
     { label: 'index projection', extra: { projections: [{ name: 'p', index: 'e + f', type: 'basic' }] } },
     { label: 'partition key', extra: { partitionBy: 'e + f' } },
     { label: 'sorting key', extra: { orderBy: ['id', 'e + f'] } },
-    { label: 'view', reader: 'view' },
-    { label: 'materialized view', reader: 'materialized view' },
-  ])('keeps the order of two type changes that a $label reads', ({ extra, reader }) => {
-    const plan = (table: Partial<TableDefinition> | undefined, as: string) => {
-      const views = reader === undefined
-        ? []
-        : [reader === 'view' ? view({ database: 'app', name: 'v', as }) : materializedView({ database: 'app', name: 'v', to: { database: 'app', name: 'out' }, as })]
-      const old = [{ ...u64('a'), type: 'UInt32' }, { ...u64('e'), type: 'Date' }, u64('f', 'length(toString(a))')]
-      const next = [{ ...u64('a'), type: 'String' }, u64('e'), { ...u64('f', 'toDate(length(a))'), type: 'Date' }]
-      return sqls([{ ...t(old), ...table }, ...views], [{ ...t(next), ...table }, ...views])
-    }
-    const grouped = alter('`a` String', "`f` Date DEFAULT toDate(length(CAST(a, 'String')))")
-    expect(plan(extra, 'SELECT x.e + x.f AS k FROM app.t AS x')).not.toContain(grouped)
-    expect(plan(undefined, 'SELECT e + f AS k FROM app.other')).toContain(grouped)
+    { label: 'view', reader: 'view', as: 'SELECT x.e + x.f AS k FROM app.t AS x' },
+    { label: 'materialized view', as: 'SELECT x.e + x.f AS k FROM app.t AS x' },
+    { label: 'view whose table alias is a column', as: 'SELECT e.e + e.f AS k FROM app.t AS e' },
+    { label: 'view whose quoted table alias is a column', as: 'SELECT `f`.`e` + `f`."f" AS k FROM `app`.`t` AS `f`' },
+    { label: 'view with COLUMNS', as: "SELECT plus(columns('^(e|f)$')) AS k FROM app.t" },
+    { label: 'view with *', as: 'SELECT length(toString(tuple(x.*))) AS k FROM app.t AS x' },
+  ])('keeps the order of two type changes that a $label reads', (reader) => {
+    expect(plan(reader)).not.toContain(swapped)
+  })
+
+  test.each([
+    'SELECT e + f AS k FROM app.other',
+    "SELECT plus(COLUMNS('^(e|f)$')) AS k FROM app.other",
+    'SELECT a.a, a.f FROM app.t AS a',
+  ])('a view that does not read both changes keeps none of their order: %s', (as) => {
+    expect(plan({ as })).toContain(swapped)
   })
 
   test('sets a new DEFAULT only after the expression whose old form reads it', () => {

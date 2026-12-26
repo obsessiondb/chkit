@@ -32,7 +32,7 @@ async function migrateWhileWriting(
   const output = `${quoteIdent(database)}.${quoteIdent(`${name}_out`)}`
   const views = viewed === undefined
     ? []
-    : [materializedView({ database, name: `${name}_mv`, to: { database, name: `${name}_out` }, as: `SELECT id, ${viewed} AS k FROM ${target}` })]
+    : [materializedView({ database, name: `${name}_mv`, to: { database, name: `${name}_out` }, as: `SELECT x.id AS id, ${viewed} AS k FROM ${target} AS x` })]
   // An EPHEMERAL column can't be read.
   const readers = after.slice(1).filter((column) => column.defaultKind !== 'EPHEMERAL').map((column) => `toString(${column.name})`)
   const writeAndRead = async (id: number) => {
@@ -169,11 +169,18 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
     { label: 'constraint', reader: { constraints: [{ name: 'c', check: `${divided} > 0` }] }, inserted: '3,0,2' },
     { label: 'projection', reader: { projections: [{ name: 'p', query: `SELECT id, ${divided} ORDER BY id` }] }, inserted: '3,0,2' },
     { label: 'partition', reader: { partitionBy: divided }, inserted: '3,0,2' },
-    { label: 'matview', reader: { viewed: divided }, inserted: '33' },
+    // The view names the table `x`, like the column.
+    { label: 'matview', reader: { viewed: 'intDiv(100, x.x + x.b)' }, inserted: '33' },
+    { label: 'matcher', reader: { viewed: "intDiv(100, plus(COLUMNS('^(x|b)$')))" }, inserted: '33' },
   ])('$label: an expression outside the columns accepts every write while the migration runs', async ({ label, reader, inserted }) => {
     const before = [u64('a'), u64('b', '0'), u64('x', '1'), u64('z', 'length(toString(a))')]
     const after = [text('a'), u64('b', 'length(toString(a)) + 1'), u64('x', '0'), u64('z', 'length(a) + x')]
     expect((await migrateWhileWriting(`fixed${label}`, before, after, reader)).at(-1)).toBe(inserted)
+  }, 120_000)
+
+  test('a type changes with its DEFAULT while a materialized view reads every column', async () => {
+    const rows = await migrateWhileWriting('viewed', [text('a'), u64('x', 'length(a)')], [u64('a'), u64('x', 'a + 1')], { viewed: 'length(toString(a)) + x' })
+    expect(rows).toEqual(['4', ...rows.slice(1).map(() => '45')])
   }, 120_000)
 
   test('a type change whose key order closes a temporary cycle applies with the CLI', async () => {

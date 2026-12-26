@@ -1,10 +1,11 @@
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { parseColumnDefault, renderDefault } from './column-default.js'
-import { castColumnReads, columnObjectId, dottedNames, objectTable, tableExpressionId } from './column-reads.js'
+import { castColumnReads, columnObjectId, objectTable, tableExpressionId } from './column-reads.js'
 import { normalizeColumn } from './column-shape.js'
 import type { ColumnDefinition, MigrationOperation, SchemaDefinition, TableDefinition } from './model.js'
 import { type DependencyGraph, orderByDependencies } from './object-dependencies.js'
 import { renderAlterModifyColumn, renderColumnType } from './sql.js'
+import { identifierName, tokenizeSQL } from './sql-lexer.js'
 
 interface TypeGroupInput {
   /** The column statements in key order; a type change that takes other columns gets its new SQL here. */
@@ -175,10 +176,9 @@ function groupTable(
   // No column statement sets these, so they meet every change of the columns they read.
   const allReads = new Map(reads)
   for (const [table, schema] of [[def, definitions.next], [oldDef, definitions.previous]] as const) {
-    const tableNames = new Set(table.columns.map((column) => column.name))
-    for (const sql of fixedExpressions(table, schema)) {
+    for (const names of fixedReads(table, schema)) {
       const id = JSON.stringify(['fixed', allReads.size])
-      allReads.set(id, new Set(dottedNames(sql, tableNames).map(columnId)))
+      allReads.set(id, new Set(names.map(columnId)))
       expressions.add(id)
     }
   }
@@ -230,9 +230,9 @@ function groupTable(
   }
 }
 
-/** The expressions outside the columns that read `table`: its keys, indexes, constraints and projections, and views of it. */
-function fixedExpressions(table: TableDefinition, schema: SchemaDefinition[]): string[] {
-  const name = new Set([table.name])
+/** What each expression outside the columns may read: the keys, indexes, constraints and projections of `table`, and views of it. */
+function fixedReads(table: TableDefinition, schema: SchemaDefinition[]): string[][] {
+  const columns = table.columns.map((column) => column.name)
   return [
     ...table.primaryKey,
     ...table.orderBy,
@@ -242,9 +242,24 @@ function fixedExpressions(table: TableDefinition, schema: SchemaDefinition[]): s
     ...(table.constraints ?? []).map((constraint) => constraint.check ?? constraint.assume ?? ''),
     ...(table.projections ?? []).map((projection) => ('query' in projection ? projection.query : projection.index)),
     ...schema.flatMap((def) =>
-      (def.kind === 'view' || def.kind === 'materialized_view') && dottedNames(def.as, name).length > 0 ? [def.as] : []
+      (def.kind === 'view' || def.kind === 'materialized_view') && sqlNames(def.as).has(table.name) ? [def.as] : []
     ),
-  ]
+  ].map((sql) => possibleReads(sql, columns))
+}
+
+/**
+ * The `columns` that `sql` may read. A name in a query can also be an alias, a
+ * table or a database, which only parsing it would tell apart, so every name
+ * counts. `*` and `COLUMNS` can stand for any column.
+ */
+function possibleReads(sql: string, columns: string[]): string[] {
+  if (tokenizeSQL(sql).some((token) => token.text === '*' || token.text.toUpperCase() === 'COLUMNS')) return columns
+  const names = sqlNames(sql)
+  return columns.filter((column) => names.has(column) || [...names].some((name) => column.startsWith(`${name}.`)))
+}
+
+function sqlNames(sql: string): Set<string> {
+  return new Set(tokenizeSQL(sql).flatMap((token) => identifierName(token) ?? []))
 }
 
 /**

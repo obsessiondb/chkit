@@ -602,7 +602,7 @@ def _migrate_while_writing(
     if viewed is not None:
         views.append(materialized_view(
             database=db, name=f"{name}_mv", to={"database": db, "name": f"{name}_out"},
-            as_=f"SELECT id, {viewed} AS k FROM {target}",
+            as_=f"SELECT x.id AS id, {viewed} AS k FROM {target} AS x",
         ))
     read = (
         f"SELECT {readers} FROM {target} ORDER BY id"
@@ -812,9 +812,11 @@ _DIVIDED = "intDiv(100, x + b)"
             ("3", "0", "2"),
         ),
         ({"partition_by": _DIVIDED}, ("3", "0", "2")),
-        ({"viewed": _DIVIDED}, ("33",)),
+        # The view names the table `x`, like the column.
+        ({"viewed": "intDiv(100, x.x + x.b)"}, ("33",)),
+        ({"viewed": "intDiv(100, plus(COLUMNS('^(x|b)$')))"}, ("33",)),
     ],
-    ids=["index", "constraint", "projection", "partition key", "materialized view"],
+    ids=["index", "constraint", "projection", "partition key", "materialized view", "matcher"],
 )
 def test_an_expression_outside_the_columns_accepts_every_write_while_a_type_changes(
     reader: dict[str, Any], inserted: tuple[str, ...]
@@ -835,6 +837,15 @@ def test_an_expression_outside_the_columns_accepts_every_write_while_a_type_chan
         **reader,
     )
     assert rows[-1] == inserted
+
+
+def test_a_type_changes_with_its_default_while_a_materialized_view_reads_every_column() -> None:
+    rows = _migrate_while_writing(
+        [_column("a", "String"), _column("x", "UInt64", "length(a)")],
+        [_column("a", "UInt64"), _column("x", "UInt64", "a + 1")],
+        viewed="length(toString(a)) + x",
+    )
+    assert rows == [("4",), *[("45",)] * (len(rows) - 1)]
 
 
 @pytest.mark.parametrize("change", _COLUMN_CHANGES, ids=[c["label"] for c in _COLUMN_CHANGES])

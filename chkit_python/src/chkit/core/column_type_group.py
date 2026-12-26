@@ -9,7 +9,6 @@ from chkit.core.column_default import parse_column_default, render_default
 from chkit.core.column_reads import (
     _cast_column_reads,
     _column_object_id,
-    _dotted_names,
     _object_table,
     _ttl_object_id,
 )
@@ -24,6 +23,7 @@ from chkit.core.model import (
 )
 from chkit.core.object_dependencies import order_by_dependencies
 from chkit.core.sql import render_alter_modify_column, render_column_type
+from chkit.core.sql_lexer import identifier_name, tokenize_sql
 
 _Reads = Mapping[str, set[str]]
 
@@ -263,11 +263,9 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
     # No column statement sets these, so they meet every change of the columns they read.
     fixed: dict[str, set[str]] = {}
     for table, schema in ((definition, next_), (old_definition, previous)):
-        table_names = {column.name for column in table.columns}
-        for sql in _fixed_expressions(table, schema):
+        for found in _fixed_reads(table, schema):
             fixed[f"fixed {len(fixed)}"] = {
-                _column_object_id(definition.database, definition.name, name)
-                for name in _dotted_names(sql, table_names)
+                _column_object_id(definition.database, definition.name, name) for name in found
             }
 
     all_reads = {**reads, **fixed}
@@ -320,10 +318,11 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         statements[change] = statements[change].model_copy(update={"sql": sql})
 
 
-def _fixed_expressions(table: TableDefinition, schema: Sequence[SchemaDefinition]) -> list[str]:
-    """The expressions outside the columns that read ``table``: its keys, indexes, constraints
-    and projections, and views of it."""
-    return [
+def _fixed_reads(table: TableDefinition, schema: Sequence[SchemaDefinition]) -> list[set[str]]:
+    """What each expression outside the columns may read: the keys, indexes, constraints and
+    projections of ``table``, and views of it."""
+    columns = {column.name for column in table.columns}
+    expressions = [
         *table.primary_key,
         *table.order_by,
         *(table.unique_key or []),
@@ -335,9 +334,28 @@ def _fixed_expressions(table: TableDefinition, schema: Sequence[SchemaDefinition
             view.as_
             for view in schema
             if isinstance(view, (ViewDefinition, MaterializedViewDefinition))
-            and _dotted_names(view.as_, {table.name})
+            and table.name in _sql_names(view.as_)
         ),
     ]
+    return [_possible_reads(sql, columns) for sql in expressions]
+
+
+def _possible_reads(sql: str, columns: set[str]) -> set[str]:
+    """The ``columns`` that ``sql`` may read. A name in a query can also be an alias, a table
+    or a database, which only parsing it would tell apart, so every name counts. ``*`` and
+    ``COLUMNS`` can stand for any column."""
+    if any(token.text == "*" or token.text.upper() == "COLUMNS" for token in tokenize_sql(sql)):
+        return columns
+    names = _sql_names(sql)
+    return {
+        column
+        for column in columns
+        if column in names or any(column.startswith(f"{name}.") for name in names)
+    }
+
+
+def _sql_names(sql: str) -> set[str]:
+    return {name for token in tokenize_sql(sql) if (name := identifier_name(token)) is not None}
 
 
 def _cast_types(

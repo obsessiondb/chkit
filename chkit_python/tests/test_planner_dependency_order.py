@@ -2845,59 +2845,88 @@ def test_keeps_the_order_of_two_changes_that_a_third_expression_reads() -> None:
     assert first["b"] < first["x"]
 
 
+def _swap_plan(extra: dict[str, Any], query: str, reader: str = "materialized_view") -> list[str]:
+    views: list[SchemaDefinition] = []
+    if reader == "view":
+        views = [view(database="app", name="v", as_=query)]
+    elif query:
+        views = [
+            materialized_view(
+                database="app", name="v", to={"database": "app", "name": "out"}, as_=query
+            )
+        ]
+
+    def t(columns: list[dict[str, Any]]) -> SchemaDefinition:
+        return table(**{
+            "database": "app",
+            "name": "t",
+            "columns": [{"name": "id", "type": "UInt64"}, *columns],
+            "engine": "MergeTree()",
+            "primary_key": ["id"],
+            "order_by": ["id"],
+            **extra,
+        })
+
+    old = [
+        {"name": "a", "type": "UInt32"},
+        {"name": "e", "type": "Date"},
+        _u64("f", "length(toString(a))"),
+    ]
+    new = [
+        {"name": "a", "type": "String"},
+        _u64("e"),
+        {"name": "f", "type": "Date", "default": _expr("toDate(length(a))")},
+    ]
+    return _sqls([t(old), *views], [t(new), *views])
+
+
+_SWAPPED = "`f` Date DEFAULT toDate(length(CAST(a, 'String')))"
+
+
 @pytest.mark.parametrize(
-    ("extra", "reader"),
+    "extra",
     [
-        ({"indexes": [{"name": "i", "expression": "e + f", "type": "minmax", "granularity": 1}]}, ""),
-        ({"constraints": [{"name": "c", "check": "e + f >= 0"}]}, ""),
-        ({"projections": [{"name": "p", "query": "SELECT e + f ORDER BY e + f"}]}, ""),
-        ({"projections": [{"name": "p", "index": "e + f", "type": "basic"}]}, ""),
-        ({"partition_by": "e + f"}, ""),
-        ({"order_by": ["id", "e + f"]}, ""),
-        ({}, "view"),
-        ({}, "materialized_view"),
+        {"indexes": [{"name": "i", "expression": "e + f", "type": "minmax", "granularity": 1}]},
+        {"constraints": [{"name": "c", "check": "e + f >= 0"}]},
+        {"constraints": [{"name": "c", "check": "plus(COLUMNS('^(e|f)$')) >= 0"}]},
+        {"projections": [{"name": "p", "query": "SELECT e + f ORDER BY e + f"}]},
+        {"projections": [{"name": "p", "query": "SELECT plus(COLUMNS('^(e|f)$')) ORDER BY id"}]},
+        {"projections": [{"name": "p", "index": "e + f", "type": "basic"}]},
+        {"partition_by": "e + f"},
+        {"order_by": ["id", "e + f"]},
     ],
 )
 def test_keeps_the_order_of_two_type_changes_that_another_expression_reads(
-    extra: dict[str, Any], reader: str
+    extra: dict[str, Any],
 ) -> None:
-    def plan(extra: dict[str, Any], query: str) -> list[str]:
-        views: list[SchemaDefinition] = []
-        if reader == "view":
-            views = [view(database="app", name="v", as_=query)]
-        elif reader:
-            views = [
-                materialized_view(
-                    database="app", name="v", to={"database": "app", "name": "out"}, as_=query
-                )
-            ]
+    assert _alter("`a` String", _SWAPPED) not in _swap_plan(extra, "")
 
-        def t(columns: list[dict[str, Any]]) -> SchemaDefinition:
-            return table(**{
-                "database": "app",
-                "name": "t",
-                "columns": [{"name": "id", "type": "UInt64"}, *columns],
-                "engine": "MergeTree()",
-                "primary_key": ["id"],
-                "order_by": ["id"],
-                **extra,
-            })
 
-        old = [
-            {"name": "a", "type": "UInt32"},
-            {"name": "e", "type": "Date"},
-            _u64("f", "length(toString(a))"),
-        ]
-        new = [
-            {"name": "a", "type": "String"},
-            _u64("e"),
-            {"name": "f", "type": "Date", "default": _expr("toDate(length(a))")},
-        ]
-        return _sqls([t(old), *views], [t(new), *views])
+@pytest.mark.parametrize("reader", ["view", "materialized_view"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT x.e + x.f AS k FROM app.t AS x",
+        "SELECT e.e + e.f AS k FROM app.t AS e",
+        'SELECT `f`.`e` + `f`."f" AS k FROM `app`.`t` AS `f`',
+        "SELECT plus(columns('^(e|f)$')) AS k FROM app.t",
+        "SELECT length(toString(tuple(x.*))) AS k FROM app.t AS x",
+    ],
+)
+def test_keeps_the_order_of_two_type_changes_that_a_view_may_read(reader: str, query: str) -> None:
+    assert _alter("`a` String", _SWAPPED) not in _swap_plan({}, query, reader)
 
-    grouped = _alter("`a` String", "`f` Date DEFAULT toDate(length(CAST(a, 'String')))")
-    assert grouped not in plan(extra, "SELECT x.e + x.f AS k FROM app.t AS x")
-    assert grouped in plan({}, "SELECT e + f AS k FROM app.other")
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT e + f AS k FROM app.other",
+        "SELECT plus(COLUMNS('^(e|f)$')) AS k FROM app.other",
+        "SELECT a.a, a.f FROM app.t AS a",
+    ],
+)
+def test_a_view_that_does_not_read_both_changes_keeps_none_of_their_order(query: str) -> None:
+    assert _alter("`a` String", _SWAPPED) in _swap_plan({}, query)
 
 
 def test_sets_a_new_default_only_after_the_expression_whose_old_form_reads_it() -> None:
