@@ -51,6 +51,8 @@ _NUMBER_OR_TIME_TYPE = re.compile(
     r"|Decimal)\b"
 )
 _DATETIME64_OR_DECIMAL = re.compile(r"(Nullable\()?(DateTime64|Decimal)\b")
+# The types whose parts getSubcolumn() reads as `a.b` does.
+_SUBCOLUMN_TYPE = re.compile(r"(Array|Dynamic|JSON|Map|Nested|Nullable|Tuple|Variant)\b")
 _UNIT_PREFIX = re.compile(r"([0-9]+|end)\Z", re.IGNORECASE)
 
 
@@ -390,7 +392,23 @@ def _is_column_read(tokens: Sequence[SQLToken], start: int, end: int, names: set
     return _is_keyword(before) and before.text not in names
 
 
-def _with_casts(
+def _is_index(tokens: Sequence[SQLToken], i: int) -> bool:
+    """Whether an index such as `.1` is at ``i``.
+
+    It stays after the cast: a named tuple has no subcolumn `1`.
+    """
+    return i + 1 < len(tokens) and tokens[i].text == "." and tokens[i + 1].kind == "number"
+
+
+def _ends_after_indexes(tokens: Sequence[SQLToken], i: int) -> bool:
+    """Whether no further name and no `[]` follows the indexes at ``i``."""
+    while _is_index(tokens, i):
+        i += 2
+    rest = [token.text for token in tokens[i : i + 2]]
+    return rest[:1] != ["."] and rest != ["[", "]"]
+
+
+def _with_casts(  # noqa: PLR0912
     column: ColumnDefinition,
     read: Sequence[str],
     columns: Mapping[str, ColumnDefinition],
@@ -398,7 +416,9 @@ def _with_casts(
 ) -> ColumnDefinition | None:
     """Cast the reads of changed columns to their new types and keep the rest of the expression.
 
-    None when a name may be an alias, a keyword or a unit instead.
+    None when a name may be an alias, a keyword or a unit instead, or for a part of a
+    column that is more than names and then indexes, such as the `a.b[]`, `a.b.:UInt64`
+    and `a.^b` of a JSON column.
     """
     expression = "" if column.default is None else render_default(column.default)
     names = {columns[id_].name for id_ in read}
@@ -415,12 +435,19 @@ def _with_casts(
         before = tokens[i - 1].text if i > 0 else ""
         if name in types and i not in skipped and before.upper() == "AS":
             return None
-        if path and before == ".":
-            path.append(name or (token.text if token.kind == "number" else ""))
+        if before == ".":
+            # A part of another expression, as in `f(x).a`, or of what an index gives.
+            if token.kind == "number":
+                path = []
+            if not path:
+                continue
+            path.append(name or "")
         else:
             path, start = [] if name is None else [name], i
         after = tokens[i + 1].text if i + 1 < len(tokens) else ""
-        if not path or i in skipped or after == "." or (len(path) == 1 and after == "("):
+        if not path or start in skipped or i in skipped or (len(path) == 1 and after == "("):
+            continue
+        if after == "." and not _is_index(tokens, i + 1):
             continue
         prefix = _longest_column_prefix(path, names)
         if prefix is None and len(path) > 1:
@@ -433,8 +460,13 @@ def _with_casts(
         # The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
         if not subcolumn and start > 0 and _UNIT_PREFIX.match(tokens[start - 1].text):
             continue
-        # Not the `a.b.:UInt64` and `a.^b` of a JSON column.
-        if "" in path or not _is_column_read(tokens, start, i, names):
+        part = subcolumn != "" or _is_index(tokens, i + 1)
+        if (
+            "" in path
+            or not _ends_after_indexes(tokens, i + 1)
+            or (part and not _SUBCOLUMN_TYPE.match(types[prefix]))
+            or not _is_column_read(tokens, start, i, names)
+        ):
             return None
         cast = f"CAST({quote_identifier(prefix)}, {_string_literal(types[prefix])})"
         cast = f"materialize({cast})"

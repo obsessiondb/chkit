@@ -233,6 +233,9 @@ function losesNull(old: ColumnDefinition | undefined, column: ColumnDefinition |
   return old !== undefined && column !== undefined && nullable(old) && !nullable(column)
 }
 
+/** The types whose parts getSubcolumn() reads as `a.b` does. */
+const SUBCOLUMN_TYPE = /^(Array|Dynamic|JSON|Map|Nested|Nullable|Tuple|Variant)\b/
+
 /** Undefined for a type without a default value in some releases. */
 function withImplicitDefault(column: ColumnDefinition): ColumnDefinition | undefined {
   const type = renderColumnType(column)
@@ -253,13 +256,16 @@ function isColumnRead(tokens: SQLToken[], start: number, end: number, columns: R
 /**
  * Casts the reads of changed columns to their new types and keeps the rest of
  * the expression. Undefined when a name may be an alias, a keyword or a unit
- * instead.
+ * instead, or for a part of a column that is more than names and then indexes,
+ * such as the `a.b[]`, `a.b.:UInt64` and `a.^b` of a JSON column.
  */
 function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: ReadonlySet<ColumnDefinition>): ColumnDefinition | undefined {
   const expression = column.default === undefined ? '' : renderDefault(column.default)
   const columns = new Map(read.map((other) => [other.name, other]))
   const tokens = tokenizeSQL(expression).filter((token) => !isTrivia(token))
   const skipped = notColumnNames(tokens)
+  // An index such as `.1` stays after the cast: a named tuple has no subcolumn `1`.
+  const isIndex = (i: number) => tokens[i]?.text === '.' && tokens[i + 1]?.kind === 'number'
   let path: string[] = []
   let start = 0
   let result = ''
@@ -269,9 +275,14 @@ function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: Re
     const name = identifierName(token)
     const named = columns.get(name ?? '')
     if (named && casts.has(named) && !skipped.has(i) && tokens[i - 1]?.text.toUpperCase() === 'AS') return undefined
-    if (path.length > 0 && tokens[i - 1]?.text === '.') path.push(name ?? (token.kind === 'number' ? token.text : ''))
+    if (tokens[i - 1]?.text === '.') {
+      // A part of another expression, as in `f(x).a`, or of what an index gives.
+      if (token.kind === 'number') path = []
+      if (path.length === 0) continue
+      path.push(name ?? '')
+    }
     else [path, start] = [name === undefined ? [] : [name], i]
-    if (path.length === 0 || skipped.has(i) || tokens[i + 1]?.text === '.' || (path.length === 1 && tokens[i + 1]?.text === '(')) continue
+    if (path.length === 0 || skipped.has(start) || skipped.has(i) || (tokens[i + 1]?.text === '.' && !isIndex(i + 1)) || (path.length === 1 && tokens[i + 1]?.text === '(')) continue
     const other = columns.get(longestColumnPrefix(path, columns) ?? '')
     if (!other && path.length > 1) return undefined
     // A bare `true` is the literal, whatever the columns.
@@ -279,9 +290,12 @@ function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: Re
     const subcolumn = path.join('.').slice(other.name.length + 1)
     // The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
     if (!subcolumn && /^(\d+|end)$/i.test(tokens[start - 1]?.text ?? '')) continue
-    // Not the `a.b.:UInt64` and `a.^b` of a JSON column.
-    if (path.includes('') || !isColumnRead(tokens, start, i, columns)) return undefined
-    const cast = `materialize(CAST(${quoteIdentifier(other.name)}, ${stringLiteral(renderColumnType(other))}))`
+    let next = i + 1
+    while (isIndex(next)) next += 2
+    const type = renderColumnType(other)
+    if (path.includes('') || tokens[next]?.text === '.' || (tokens[next]?.text === '[' && tokens[next + 1]?.text === ']')) return undefined
+    if (((subcolumn || next > i + 1) && !SUBCOLUMN_TYPE.test(type)) || !isColumnRead(tokens, start, i, columns)) return undefined
+    const cast = `materialize(CAST(${quoteIdentifier(other.name)}, ${stringLiteral(type)}))`
     result += expression.slice(copied, tokens[start]?.start) + (subcolumn ? `getSubcolumn(${cast}, ${stringLiteral(subcolumn)})` : cast)
     copied = token.end
   }
