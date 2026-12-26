@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from chkit.core.canonical import canonicalize_definitions, definition_key
 from chkit.core.column_order import is_column_statement, order_column_statements
 from chkit.core.column_shape import _column_identity, _columns_equal, _normalized_column
+from chkit.core.column_type_group import group_type_changes
 from chkit.core.constraint import constraint_kind
 from chkit.core.diff_primitives import diff_by_name, diff_clauses, diff_settings
 from chkit.core.engine import is_distributed_engine
@@ -988,6 +989,7 @@ def plan_diff(  # noqa: PLR0915
     new_definitions: Sequence[SchemaDefinition],
     *,
     index_granularity: int | None = None,
+    defer_type_change_groups: bool = False,
     renamed: Mapping[str, str] | None = None,
 ) -> MigrationPlan:
     """Plan a diff.
@@ -1084,6 +1086,9 @@ def plan_diff(  # noqa: PLR0915
         previous=old_canonical,
         next_=new_canonical,
     )
+    # The CLI groups them after it adds renames, which change the order.
+    if not defer_type_change_groups:
+        operations = group_type_changes(operations, previous=old_canonical, next_=new_canonical)
 
     counts: dict[RiskLevel, int] = {"safe": 0, "caution": 0, "danger": 0}
     for op in operations:

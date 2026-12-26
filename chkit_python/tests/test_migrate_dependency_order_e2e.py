@@ -536,6 +536,18 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "order": ["column:b", "column:a", "column_rename:x:y"],
         "columns": ["a", "b", "id", "y"],
     },
+    # #927: a type change whose key order closes a temporary cycle.
+    {
+        "label": "typecycle",
+        "before": f"{{'name': 'a', 'type': 'String'}}, {{'name': 'b', 'type': 'UInt64', {_e('c')}}}, "
+        f"{{'name': 'c', 'type': 'UInt64', {_e('length(a)')}}}, "
+        f"{{'name': 'x', 'type': 'UInt64', {_e('length(a)')}}}",
+        "after": f"{{'name': 'a', 'type': 'UInt64', {_e('b')}}}, {{'name': 'b', 'type': 'UInt64', {_e('z')}}}, "
+        f"{{'name': 'c', 'type': 'UInt64', {_e('id')}}}, "
+        f"{{'name': 'x', 'type': 'UInt64', {_e('length(toString(a))')}}}, {{'name': 'z', 'type': 'UInt64'}}",
+        "order": ["column:c", "column:a", "column:x", "column:z", "column:b"],
+        "columns": ["a", "b", "c", "id", "x", "z"],
+    },
 ]
 
 

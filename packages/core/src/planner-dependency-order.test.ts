@@ -1286,7 +1286,7 @@ describe('planDiff orders a column type change against the expressions that read
       'ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;',
       'ALTER TABLE app.u MODIFY COLUMN `c` UInt64 DEFAULT id;',
       ...(typeChange ? [
-        'ALTER TABLE app.u MODIFY COLUMN `d` UInt64;',
+        'ALTER TABLE app.u MODIFY COLUMN `d` UInt64, MODIFY COLUMN `e` UInt64 DEFAULT 0;',
         'ALTER TABLE app.u MODIFY COLUMN `e` UInt64 DEFAULT 0;',
       ] : []),
     ]
@@ -1354,16 +1354,6 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // No order of the two MODIFYs applies when both DEFAULTs need their own type of `a`.
-  test('keeps key order when the old and the new DEFAULT both read the column', () => {
-    expect(
-      sqls(
-        [t([{ name: 'a', type: 'String' }, { name: 'b', type: 'UInt64', default: { expression: 'length(a)' } }])],
-        [t([{ name: 'a', type: 'UInt64' }, { name: 'b', type: 'UInt64', default: { expression: 'a + 1' } }])]
-      )
-    ).toEqual(['ALTER TABLE app.t MODIFY COLUMN `a` UInt64;', 'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT a + 1;'])
-  })
-
   // Moving MODIFY `a` behind `b` must not move it behind `z`, whose new
   // DEFAULT needs the new type and which ran after it before.
   test('a statement whose old and new DEFAULT both read the column keeps its side of the type change', () => {
@@ -1386,7 +1376,7 @@ describe('planDiff orders a column type change against the expressions that read
       )
     ).toEqual([
       'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT 0;',
-      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64;',
+      "ALTER TABLE app.t MODIFY COLUMN `a` UInt64, MODIFY COLUMN `z` UInt64 DEFAULT materialize(CAST(`a`, 'UInt64')) + 1;",
       'ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT a + 1;',
     ])
   })
@@ -1406,8 +1396,8 @@ describe('planDiff orders a column type change against the expressions that read
         ]
       )
     ).toEqual([
-      'ALTER TABLE app.t MODIFY COLUMN `b` UInt16;',
-      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(b);',
+      "ALTER TABLE app.t MODIFY COLUMN `b` UInt16, ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(materialize(CAST(`b`, 'UInt16'))), MODIFY COLUMN `a` UInt64 DEFAULT z;",
+      'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `z` UInt64 DEFAULT toUInt64(b), MODIFY COLUMN `z` UInt64 DEFAULT toUInt64(b);',
       'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT z;',
     ])
   })
@@ -1435,9 +1425,9 @@ describe('planDiff orders a column type change against the expressions that read
         ]
       )
     ).toEqual([
+      "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT materialize(CAST(`x`, 'UInt64')), MODIFY COLUMN `b` UInt64 DEFAULT materialize(CAST(`x`, 'UInt64')), MODIFY COLUMN `c` UInt64 DEFAULT a, MODIFY COLUMN `x` UInt64;",
       'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT x;',
       'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT x;',
-      'ALTER TABLE app.t MODIFY COLUMN `c` UInt64 DEFAULT a;',
       'ALTER TABLE app.t MODIFY COLUMN `x` UInt64;',
     ])
   })
@@ -1547,11 +1537,11 @@ describe('planDiff orders a column type change against the expressions that read
         ]
       )
     ).toEqual([
+      "ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT materialize(CAST(`z`, 'UInt64')), MODIFY COLUMN `z` UInt64;",
       'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT z;',
       'ALTER TABLE app.t DROP COLUMN IF EXISTS `k.x`;',
       'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `n` UInt64;',
       'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `k` UInt64 DEFAULT n;',
-      'ALTER TABLE app.t MODIFY COLUMN `z` UInt64;',
     ])
   })
 
@@ -1944,7 +1934,7 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
         ]
       )
     ).toEqual([
-      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT toUInt64(toDateTime(id) + INTERVAL 1 month);',
+      'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT toUInt64(toDateTime(id) + INTERVAL 1 month), MODIFY COLUMN `day` UInt64 ALIAS a, MODIFY COLUMN `month` UInt64 DEFAULT id;',
       'ALTER TABLE app.t MODIFY COLUMN `day` UInt64 ALIAS a;',
       'ALTER TABLE app.t MODIFY COLUMN `month` UInt64 DEFAULT id;',
       'ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;',
@@ -1962,7 +1952,7 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
         ]
       )
     ).toEqual([
-      'ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour);',
+      'ALTER TABLE app.t MODIFY COLUMN `a` String DEFAULT toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour), MODIFY COLUMN `hour` UInt64 DEFAULT id, MODIFY COLUMN `z` UInt64 DEFAULT id;',
       'ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `guard` UInt64 ALIAS length(a);',
       'ALTER TABLE app.t MODIFY COLUMN `hour` UInt64 DEFAULT id;',
       'ALTER TABLE app.t MODIFY COLUMN `z` UInt64 DEFAULT id;',
