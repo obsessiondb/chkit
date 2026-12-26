@@ -211,6 +211,7 @@ function mergeStatements(run: Statement[], table: TypeChangeTable, alter: string
 
 const SCALAR_TYPE = /^(LowCardinality\()?(Nullable\()?(String|Bool|U?Int\d+|Float\d+|Date(32)?|DateTime(\('[^']*'\))?|UUID|IPv[46])\)*$/
 const STRING_TYPE = /^(LowCardinality\()?(Nullable\()?String\b/
+const MAP_TYPE = /^(SimpleAggregateFunction\(\w+, *)?Map\(/
 const NUMBER_OR_TIME_TYPE = /^(LowCardinality\()?(Nullable\()?(Bool|U?Int(8|16|32|64)|Float\d+|Date(32|Time|Time64)?|Decimal)\b/
 
 /**
@@ -223,7 +224,7 @@ function mayRefuseCast(old: ColumnDefinition | undefined, column: ColumnDefiniti
   const [from, to] = [renderColumnType(old), renderColumnType(column)]
   return columnTypeFingerprint(old) !== columnTypeFingerprint(column)
     && !SCALAR_TYPE.test(to)
-    && !(STRING_TYPE.test(from) && !to.includes('Map('))
+    && !(STRING_TYPE.test(from) && !MAP_TYPE.test(to))
     && !(NUMBER_OR_TIME_TYPE.test(from) && /^(Nullable\()?(DateTime64|Decimal)\b/.test(to))
 }
 
@@ -251,8 +252,8 @@ function isColumnRead(tokens: SQLToken[], start: number, end: number, columns: R
 
 /**
  * Casts the reads of changed columns to their new types and keeps the rest of
- * the expression. Undefined when a subcolumn other than a tuple element is
- * read, or when a name may be an alias, a keyword or a unit instead.
+ * the expression. Undefined when a name may be an alias, a keyword or a unit
+ * instead.
  */
 function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: ReadonlySet<ColumnDefinition>): ColumnDefinition | undefined {
   const expression = column.default === undefined ? '' : renderDefault(column.default)
@@ -268,21 +269,21 @@ function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: Re
     const name = identifierName(token)
     const named = columns.get(name ?? '')
     if (named && casts.has(named) && !skipped.has(i) && tokens[i - 1]?.text.toUpperCase() === 'AS') return undefined
-    if (path.length > 0 && tokens[i - 1]?.text === '.') path.push(name ?? '')
+    if (path.length > 0 && tokens[i - 1]?.text === '.') path.push(name ?? (token.kind === 'number' ? token.text : ''))
     else [path, start] = [name === undefined ? [] : [name], i]
     if (path.length === 0 || skipped.has(i) || tokens[i + 1]?.text === '.' || (path.length === 1 && tokens[i + 1]?.text === '(')) continue
     const other = columns.get(longestColumnPrefix(path, columns) ?? '')
     if (!other && path.length > 1) return undefined
     // A bare `true` is the literal, whatever the columns.
     if (!other || !casts.has(other) || (token.kind === 'identifier' && path.length === 1 && LITERAL_WORDS.has(token.text.toLowerCase()))) continue
-    const type = renderColumnType(other)
-    const whole = other.name === path.join('.')
-    const element = path.slice(0, -1).join('.') === other.name && type.startsWith('Tuple(')
+    const subcolumn = path.join('.').slice(other.name.length + 1)
     // The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
-    if (whole && /^(\d+|end)$/i.test(tokens[start - 1]?.text ?? '')) continue
-    if (!(whole || element) || !isColumnRead(tokens, start, i, columns)) return undefined
-    result += `${expression.slice(copied, tokens[start]?.start)}materialize(CAST(${quoteIdentifier(other.name)}, ${stringLiteral(type)}))`
-    copied = tokens[whole ? i : i - 2]?.end ?? 0
+    if (!subcolumn && /^(\d+|end)$/i.test(tokens[start - 1]?.text ?? '')) continue
+    // Not the `a.b.:UInt64` and `a.^b` of a JSON column.
+    if (path.includes('') || !isColumnRead(tokens, start, i, columns)) return undefined
+    const cast = `materialize(CAST(${quoteIdentifier(other.name)}, ${stringLiteral(renderColumnType(other))}))`
+    result += expression.slice(copied, tokens[start]?.start) + (subcolumn ? `getSubcolumn(${cast}, ${stringLiteral(subcolumn)})` : cast)
+    copied = token.end
   }
   return copied === 0 ? column : { ...column, default: { expression: result + expression.slice(copied) } }
 }

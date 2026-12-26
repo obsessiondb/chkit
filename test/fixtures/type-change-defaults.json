@@ -133,6 +133,57 @@
       "rows": ["{'k':0},0", "{'k':0},{'k':0}", "{'k':0},1"]
     },
     {
+      "label": "ALIAS from a String to an Array of Maps",
+      "before": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x UInt64 DEFAULT length(lower(a))"],
+      "after": ["w UInt64", "a Array(Map(String, UInt64)) ALIAS [map('k', intDiv(id, 100))]", "x UInt64 DEFAULT length(mapKeys(a[1])) + 5"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(Map(String, UInt64)) ALIAS [map('k', intDiv(id, 100))], MODIFY COLUMN `x` UInt64 DEFAULT length(mapKeys(materialize(CAST(`a`, 'Array(Map(String, UInt64))'))[1])) + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT length(mapKeys(a[1])) + 5"
+      ],
+      "rows": ["[{'k':0}],1", "[{'k':0}],6"]
+    },
+    {
+      "label": "ALIAS from a String to an aggregated Map, which has no cast",
+      "before": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x String DEFAULT toString(a)"],
+      "after": ["w UInt64", "a SimpleAggregateFunction(maxMap, Map(String, UInt64)) ALIAS map('k', intDiv(id, 100))", "x String DEFAULT toString(length(mapKeys(a)))"],
+      "plan": [
+        "MODIFY COLUMN `a` SimpleAggregateFunction(maxMap, Map(String, UInt64)) ALIAS map('k', intDiv(id, 100))",
+        "MODIFY COLUMN `x` String DEFAULT toString(length(mapKeys(a)))"
+      ],
+      "rows": ["{'k':0},0", "{'k':0},{'k':0}", "{'k':0},1"]
+    },
+    {
+      "label": "subcolumn of an array of tuples",
+      "before": ["w UInt64", "a Array(Tuple(k UInt64, v UInt64)) DEFAULT [(w, w)]", "x UInt64 DEFAULT arraySum(a.k)"],
+      "after": ["w UInt64", "a Array(Tuple(k String, v UInt64)) DEFAULT [(toString(w), w)]", "x UInt64 DEFAULT length(arrayStringConcat(a.k)) + 5"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(Tuple(k String, v UInt64)) DEFAULT [(toString(w), w)], MODIFY COLUMN `x` UInt64 DEFAULT length(arrayStringConcat(getSubcolumn(materialize(CAST(`a`, 'Array(Tuple(k String, v UInt64))')), 'k'))) + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT length(arrayStringConcat(a.k)) + 5"
+      ],
+      "rows": ["[('42',42)],42", "[('42',42)],7"]
+    },
+    {
+      "label": "subcolumn that the old type doesn't have",
+      "before": ["w UInt64", "a String DEFAULT '[]'", "x UInt64 DEFAULT length(lower(a))"],
+      "after": ["w UInt64", "a Array(String) DEFAULT [toString(w)]", "x UInt64 DEFAULT a.size0 + 5"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(String) DEFAULT [toString(w)], MODIFY COLUMN `x` UInt64 DEFAULT getSubcolumn(materialize(CAST(`a`, 'Array(String)')), 'size0') + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT a.size0 + 5"
+      ],
+      "rows": ["[],2", "['42'],6"]
+    },
+    {
+      "label": "keys of a Map without an expression",
+      "before": ["a Map(String, UInt64)", "x UInt64 DEFAULT length(arrayStringConcat(a.keys))"],
+      "after": ["a Map(UInt64, UInt64)", "x UInt64 DEFAULT arraySum(a.keys) + 5"],
+      "value": "map('42', 1)",
+      "plan": [
+        "MODIFY COLUMN `a` Map(UInt64, UInt64), MODIFY COLUMN `x` UInt64 DEFAULT arraySum(getSubcolumn(materialize(CAST(`a`, 'Map(UInt64, UInt64)')), 'keys')) + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT arraySum(a.keys) + 5"
+      ],
+      "rows": ["2", "47"]
+    },
+    {
       "label": "chain with an added column",
       "before": ["a String", "x String DEFAULT lower(a)", "y UInt64 DEFAULT length(x)"],
       "after": ["a UInt64", "n UInt64", "x UInt64 DEFAULT a + n", "y UInt64 DEFAULT x + 1"],
@@ -750,7 +801,7 @@
       "before": ["p Tuple(x UInt32)", "t UInt64 DEFAULT length(toString(p))"],
       "after": ["p Tuple(x UInt64)", "t UInt64 DEFAULT p.x + 1"],
       "plan": [
-        "MODIFY COLUMN `p` Tuple(x UInt64), MODIFY COLUMN `t` UInt64 DEFAULT materialize(CAST(`p`, 'Tuple(x UInt64)')).x + 1",
+        "MODIFY COLUMN `p` Tuple(x UInt64), MODIFY COLUMN `t` UInt64 DEFAULT getSubcolumn(materialize(CAST(`p`, 'Tuple(x UInt64)')), 'x') + 1",
         "MODIFY COLUMN `t` UInt64 DEFAULT p.x + 1"
       ],
       "rows": ["3", "5"]
