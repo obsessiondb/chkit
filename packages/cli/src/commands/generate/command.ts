@@ -224,6 +224,9 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   try {
     plan = planDiff(remappedPreviousDefinitions, definitions, {
       indexGranularity, cluster: config.clickhouse?.cluster, deferInitialLoadValidation: true,
+      renamed: new Map(renames.map((rename) => [
+        `${rename.oldDatabase}.${rename.oldName}`, `${rename.kind}:${rename.newDatabase}.${rename.newName}`,
+      ])),
     })
     const whitespaceIssues = validateQuotedWhitespaceChanges(remappedPreviousDefinitions, scopedDefinitions)
     if (whitespaceIssues.length) throw new ChxValidationError(whitespaceIssues)

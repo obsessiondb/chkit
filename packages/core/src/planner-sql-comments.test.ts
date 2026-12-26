@@ -77,7 +77,13 @@ describe('stored SQL literal whitespace', () => {
     expect(planDiff([...before], [v, mv]).operations).toEqual([])
     const slash = views(query(String.raw`a\  b`))
     expect(planDiff([...slash], [...views(query(String.raw`a\\\x20\x20b`))]).operations).toEqual([])
-    expect(planDiff([...slash], [...views(query('a  b'))]).operations).toHaveLength(4)
+    expect(planDiff([...slash], [...views(query('a  b'))]).operations.map((op) => op.sql)).toEqual([
+      'DROP VIEW IF EXISTS app.v;',
+      `ALTER TABLE app.mv MODIFY QUERY\n${query('a  b')};`,
+      `CREATE VIEW IF NOT EXISTS app.v AS\n${query('a  b')};`,
+    ])
+    expect(planDiff([mv], [views(query('x').replace("'x'", '‘a;  b’'))[1]]).operations.map((op) => op.sql))
+      .toEqual([`ALTER TABLE app.mv MODIFY QUERY\n${query('a;  b')};`])
     expect(operationTypes(planDiff([...before], [{ ...v, comment: 'v' }, { ...mv, comment: 'mv' }])))
       .toEqual(['alter_table_modify_comment', 'alter_table_modify_comment'])
     expect(operationTypes(planDiff([before[0]], [{ ...v, sqlSecurity: 'DEFINER' }])))
@@ -92,7 +98,7 @@ describe('stored SQL literal whitespace', () => {
       ['SELECT id!=0', 'SELECT id! =0'],
     ] as const) {
       const ops = planDiff([...views(left)], [...views(right)]).operations
-      expect(ops.map(op => op.type).sort()).toEqual(['create_materialized_view', 'create_view', 'drop_materialized_view', 'drop_view'])
+      expect(ops.map(op => op.type).sort()).toEqual(['alter_materialized_view_modify_query', 'create_view', 'drop_view'])
       expect(ops.every(op => op.risk === 'caution')).toBe(true)
     }
   })
@@ -282,8 +288,9 @@ describe('stored SQL literal whitespace', () => {
     expect(planDiff(before, schema('true')).operations).toEqual([])
     for (const changed of [schema('false'), schema('true', 'alt')]) {
       expect(operationTypes(planDiff(before, changed)).sort()).toEqual([
+        'alter_materialized_view_modify_query',
         'alter_table_add_constraint', 'alter_table_add_projection', 'alter_table_drop_constraint', 'alter_table_drop_projection',
-        'create_materialized_view', 'create_view', 'drop_materialized_view', 'drop_view',
+        'create_view', 'drop_view',
       ])
     }
     expect(operationTypes(planDiff(before, schema('true', 'flag', 'other'))))
@@ -475,12 +482,12 @@ describe('planDiff against a snapshot written before #232', () => {
     expect(operationTypes(plan)).toEqual(['drop_view', 'create_view'])
   })
 
-  test('a materialized view cut short by a comment is recreated in full', () => {
+  test('a materialized view cut short by a comment gets its full query', () => {
     const mv = (as: string) =>
       materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'agg' }, as })
     const source = 'SELECT id -- per id\nFROM app.events GROUP BY id'
     const plan = planDiff([mv(legacyNormalize(source))], [mv(source)])
-    expect(operationTypes(plan)).toEqual(['drop_materialized_view', 'create_materialized_view'])
+    expect(operationTypes(plan)).toEqual(['alter_materialized_view_modify_query'])
   })
 
   test('block comments and trailing comments plan nothing', () => {

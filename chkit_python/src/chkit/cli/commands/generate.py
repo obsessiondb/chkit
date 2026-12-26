@@ -528,6 +528,14 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             typer.echo(f"{warning} No changes planned.")
         return
 
+    renamed = {
+        f"{m.old_database}.{m.old_name}": f"{kind}:{m.new_database}.{m.new_name}"
+        for kind, mappings in (
+            ("table", active_table_mappings),
+            ("dictionary", active_dictionary_mappings),
+        )
+        for m in mappings
+    }
     scoped_definitions = (
         build_scoped_snapshot_definitions(
             previous_definitions=old_defs,
@@ -544,7 +552,9 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     # letting them escape as a stack trace. ``plan_diff`` itself may raise a
     # ChxValidationError for invariant violations or unsupported changes.
     try:
-        plan = plan_diff(remapped_old_defs, canonical, index_granularity=index_granularity)
+        plan = plan_diff(
+            remapped_old_defs, canonical, index_granularity=index_granularity, renamed=renamed
+        )
         if issues := validate_quoted_whitespace_changes(remapped_old_defs, scoped_definitions):
             raise ChxValidationError(issues)
         plan = apply_explicit_table_renames(plan, active_table_mappings)

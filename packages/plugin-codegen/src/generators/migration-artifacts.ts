@@ -46,7 +46,7 @@ export async function generateMigrationArtifacts(
   const content = [
     ...header,
     '',
-    "import { assertInitialLoadTargetAbsent, assertViewReplacementSafe, extractExecutableStatementsWithComments } from '@chkit/core'",
+    "import { assertInitialLoadTargetAbsent, assertViewOutputsInTarget, assertViewReplacementSafe, extractExecutableStatementsWithComments } from '@chkit/core'",
     '',
     'export interface MigrationEntry {',
     '  name: string',
@@ -112,6 +112,9 @@ export async function runMigrations(
       const marker = commentBlocks.flat().reverse().find(line => line.startsWith('-- operation:'))
       if (marker?.startsWith('-- operation: create_table key=')) {
         await assertInitialLoadTargetAbsent(sql, query => executor.query(query))
+      }
+      if (marker?.startsWith('-- operation: alter_materialized_view_modify_query key=')) {
+        await assertViewOutputsInTarget(sql, query => executor.query(query))
       }
       await assertViewReplacementSafe(executor, sql, { manual: !marker })
       await executor.command(sql)

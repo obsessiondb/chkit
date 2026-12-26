@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import { waitForDDLPropagation } from './ddl-propagation.js'
-import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
+import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable, waitForView } from './e2e-testkit.js'
 import type { ClickHouseExecutor, ClickHouseSettings } from './index.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 
@@ -23,7 +23,7 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
     const view = `${p}v`
     const materializedView = `${p}mv`
     const object = (name: string) => `${quoteIdent(db)}.${quoteIdent(name)}`
-    const { pollingQueries, listed, listedAsView, columnListed } = await recordPollingQueries(executor)
+    const { pollingQueries, listed, listedAsView, queriesListed } = await recordPollingQueries(executor)
 
     try {
       await executor.command(`CREATE TABLE ${object(source)} (id UInt64) ENGINE = MergeTree ORDER BY id`)
@@ -44,6 +44,11 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
       expect(
         await pollingQueries('alter_materialized_view_modify_refresh', `materialized_view:${db}.${materializedView}:refresh`)
       ).toEqual([listed(db, materializedView)])
+      // After MODIFY QUERY every replica must list the view with one query.
+      await executor.command(`ALTER TABLE ${object(materializedView)} MODIFY QUERY SELECT id FROM ${object(source)} WHERE id > 1`)
+      expect(
+        await pollingQueries('alter_materialized_view_modify_query', `materialized_view:${db}.${materializedView}:query`)
+      ).toEqual([queriesListed(db, materializedView)])
 
       await executor.command(`DROP VIEW ${object(view)}`)
       expect(await pollingQueries('drop_view', `view:${db}.${view}`)).toEqual([listed(db, view)])
@@ -99,8 +104,9 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
     const view = `${p}v:1`
     // Ends like a MODIFY REFRESH key, so only the key's last `:refresh` is cut.
     const materializedView = `${p}mv:refresh`
+    const queryView = `${p}mv:query`
     const object = (name: string) => `${quoteIdent(db)}.${quoteIdent(name)}`
-    const { pollingQueries, listed, listedAsView, columnListed, indexListed } = await recordPollingQueries(executor)
+    const { pollingQueries, listed, listedAsView, columnListed, indexListed, queriesListed } = await recordPollingQueries(executor)
 
     try {
       await executor.command(`CREATE TABLE ${object(table)} (id UInt64) ENGINE = MergeTree ORDER BY id`)
@@ -131,6 +137,14 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
       expect(
         await pollingQueries('alter_materialized_view_modify_refresh', `materialized_view:${db}.${materializedView}:refresh`)
       ).toEqual([listed(db, materializedView)])
+      await executor.command(
+        `CREATE MATERIALIZED VIEW ${object(queryView)} TO ${object(target)} AS SELECT id FROM ${object(table)}`
+      )
+      await waitForView(executor, db, queryView)
+      await executor.command(`ALTER TABLE ${object(queryView)} MODIFY QUERY SELECT id FROM ${object(table)} WHERE id > 1`)
+      expect(
+        await pollingQueries('alter_materialized_view_modify_query', `materialized_view:${db}.${queryView}:query`)
+      ).toEqual([queriesListed(db, queryView)])
 
       // A drop wait that polled a shortened name would pass without waiting.
       await executor.command(`DROP VIEW ${object(view)}`)
@@ -144,6 +158,7 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
     } finally {
       await executor.command(`DROP VIEW IF EXISTS ${object(view)}`)
       await executor.command(`DROP VIEW IF EXISTS ${object(materializedView)}`)
+      await executor.command(`DROP VIEW IF EXISTS ${object(queryView)}`)
       await executor.command(`DROP TABLE IF EXISTS ${object(table)}`)
       await executor.command(`DROP TABLE IF EXISTS ${object(target)}`)
       await executor.close()
@@ -224,6 +239,8 @@ async function recordPollingQueries(executor: ClickHouseExecutor) {
     listed,
     listedAsView: (db: string, name: string) =>
       polled('system.tables', `database = '${db}' AND name = '${name}' AND engine LIKE '%View%'`),
+    queriesListed: (db: string, name: string) =>
+      `SELECT count(DISTINCT hostName()) AS replicas, uniqExact(as_select) AS queries FROM ${fanout ? allReplicas(fanout, 'system.tables') : 'system.tables'} WHERE database = '${db}' AND name = '${name}'`,
     // A column wait reads every replica's definition, not a count.
     columnListed: (db: string, table: string, column: string) =>
       `SELECT hostName() AS replica, type, default_kind, default_expression, comment, compression_codec FROM ${fanout ? allReplicas(fanout, 'system.columns') : 'system.columns'} WHERE database = '${db}' AND table = '${table}' AND name = '${column}'`,

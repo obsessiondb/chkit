@@ -1430,7 +1430,15 @@ See [Distributed tables](#distributed-tables) for queued insert risks.
 
 For an omitted `index_granularity`, set [`clickhouse.indexGranularity`](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) to the server default. Before adopting pulled definitions, [review the plan](/plugins/pull/#generated-output-format).
 
-Except for [ordinary views with `orReplace`](#creation-modes), views and materialized views use drop + recreate when the query or security policy changes, or when a materialized view's `TO` target or refresh mode changes. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT` in place; see [Comments](#comments).
+Except for [ordinary views with `orReplace`](#creation-modes), a view uses drop + recreate when its query or security policy changes. A comment-only change is an `ALTER TABLE ... MODIFY COMMENT` in place; see [Comments](#comments).
+
+A query change on a materialized view is an `ALTER TABLE ... MODIFY QUERY` (`risk=caution`): the view keeps feeding its target, and rows already there stay as they are. Before the change, chkit compares the query's output names with the live target. If the target lacks one, `migrate` and the generated runner stop and the view keeps its old query, because ClickHouse would silently drop those values. The migration user needs `SHOW COLUMNS` on the view and its target.
+
+chkit drops and recreates the materialized view instead, which misses rows inserted in between, when:
+
+- its `TO` target, refresh mode or security policy changes, or the query of a [refreshable view](/schema/refreshable-views/) changes;
+- the same migration creates or replaces an object the new query uses, drops one the old query uses, renames one either query uses, or changes columns of a source or the target;
+- either query names a table, dictionary or `IN` operand without its database, or uses `merge`, `cluster` or `remote`. Write `db.table` to keep the view running.
 
 [Dictionary replacements](#no-alter-dictionary) include the new comment. Removing a dictionary emits `DROP DICTIONARY` (`risk=danger`).
 

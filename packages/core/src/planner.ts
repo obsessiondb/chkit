@@ -31,6 +31,7 @@ import {
   renderAlterDropProjection,
   renderAlterModifyColumn,
   renderAlterModifyComment,
+  renderAlterModifyQuery,
   renderAlterModifyRefresh,
   renderAlterModifySetting,
   renderAlterModifySampleBy,
@@ -45,7 +46,7 @@ import {
   toCreateSQL,
 } from './sql.js'
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
-import { orderColumnStatements } from './column-order.js'
+import { isColumnStatement, orderColumnStatements } from './column-order.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
 import { constraintExpression, constraintKind } from './constraint.js'
 import { isIndexProjection } from './projection.js'
@@ -64,6 +65,7 @@ import { engineName, isDistributedEngine } from './engine.js'
 import { isKafkaEngine, kafkaSettingFingerprint } from './kafka.js'
 import {
   buildDependencyGraph,
+  hasUnqualifiedReference,
   isIndirectLoadEngine,
   invertDependencyGraph,
   orderByDependencies,
@@ -335,6 +337,28 @@ function refreshEqual(
   return shapeKey(oldRefresh ?? null) === shapeKey(newRefresh ?? null)
 }
 
+function recreateMaterializedView(newDef: MaterializedViewDefinition): MigrationOperation[] {
+  return [
+    {
+      type: 'drop_materialized_view',
+      key: definitionKey(newDef),
+      risk: 'caution',
+      sql: `DROP TABLE IF EXISTS ${renderQualifiedName(newDef.database, newDef.name)} SYNC;`,
+    },
+    {
+      type: 'create_materialized_view',
+      key: definitionKey(newDef),
+      risk: 'caution',
+      sql: toCreateSQL(newDef),
+    },
+  ]
+}
+
+/**
+ * MODIFY QUERY keeps a view feeding its target, so a new query misses no INSERT.
+ * A query that names a table without its database could then read another one,
+ * so its view is recreated.
+ */
 function diffMaterializedView(
   oldDef: MaterializedViewDefinition,
   newDef: MaterializedViewDefinition
@@ -344,8 +368,10 @@ function diffMaterializedView(
   const hasOldRefresh = oldDef.refresh !== undefined
   const hasNewRefresh = newDef.refresh !== undefined
 
+  const queryChanged = !sameStoredSQL(oldDef.as, newDef.as)
+
   const structuralChange =
-    !sameStoredSQL(oldDef.as, newDef.as) ||
+    (queryChanged && (hasNewRefresh || hasUnqualifiedReference(oldDef.as) || hasUnqualifiedReference(newDef.as))) ||
     newDef.to.database !== oldDef.to.database ||
     newDef.to.name !== oldDef.to.name ||
     viewSecurityChanged(oldDef, newDef) ||
@@ -353,22 +379,12 @@ function diffMaterializedView(
     oldAppend !== newAppend
 
   if (structuralChange) {
-    return [
-      {
-        type: 'drop_materialized_view',
-        key: definitionKey(newDef),
-        risk: 'caution',
-        sql: `DROP TABLE IF EXISTS ${renderQualifiedName(newDef.database, newDef.name)} SYNC;`,
-      },
-      {
-        type: 'create_materialized_view',
-        key: definitionKey(newDef),
-        risk: 'caution',
-        sql: toCreateSQL(newDef),
-      },
-    ]
+    return recreateMaterializedView(newDef)
   }
 
+  const queryOps: MigrationOperation[] = queryChanged
+    ? [{ type: 'alter_materialized_view_modify_query', key: `${definitionKey(newDef)}:query`, risk: 'caution', sql: renderAlterModifyQuery(newDef) }]
+    : []
   const refreshOps: MigrationOperation[] =
     hasNewRefresh && !refreshEqual(oldDef.refresh, newDef.refresh)
       ? [
@@ -380,7 +396,44 @@ function diffMaterializedView(
           },
         ]
       : []
-  return [...refreshOps, ...diffComment(oldDef, newDef)]
+  return [...queryOps, ...refreshOps, ...diffComment(oldDef, newDef)]
+}
+
+/**
+ * Plans changed materialized views once the other operations are known, and
+ * recreates a view whose new query is not valid until the migration has run, or
+ * whose old query would break before that. `changedObjects` are renamed or have
+ * column statements, which affects both.
+ */
+function diffMaterializedViews(
+  views: ReadonlyArray<[MaterializedViewDefinition, MaterializedViewDefinition]>,
+  operations: readonly MigrationOperation[],
+  changedObjects: ReadonlySet<string>,
+  oldGraph: DependencyGraph,
+  newGraph: DependencyGraph
+): MigrationOperation[] {
+  const withKeys = (prefix: string) =>
+    new Set([...changedObjects, ...operations.filter((op) => op.type.startsWith(prefix)).map((op) => op.key)])
+  // CREATE OR REPLACE creates an object without dropping it, so old queries can keep reading it.
+  const created = withKeys('create_')
+  const dropped = withKeys('drop_')
+  const plans = views.map(([oldDef, newDef]) => ({ newDef, key: definitionKey(newDef), operations: diffMaterializedView(oldDef, newDef) }))
+  for (const { key, operations } of plans) {
+    if (operations.some((op) => op.type !== 'alter_table_modify_comment')) created.add(key)
+  }
+  const recreateReaders = (graph: DependencyGraph, changed: ReadonlySet<string>) => {
+    for (const plan of plans) {
+      if (plan.operations.some((op) => op.type === 'alter_materialized_view_modify_query') &&
+        [...reachable(graph, plan.key)].some((read) => read !== plan.key && changed.has(read))) plan.operations = recreateMaterializedView(plan.newDef)
+    }
+  }
+  recreateReaders(newGraph, created)
+  for (const { key, operations } of plans) {
+    if (operations.some((op) => op.type === 'drop_materialized_view')) dropped.add(key)
+  }
+  // `reachable` follows every dependency, so one pass finds every reader of a recreated view.
+  recreateReaders(oldGraph, dropped)
+  return plans.flatMap((plan) => plan.operations)
 }
 
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
@@ -699,10 +752,17 @@ function constraintWarning(def: TableDefinition, constraint: TableConstraintDefi
     : `${subject} is an ASSUME constraint: ClickHouse never validates it, and queries optimized with optimize_using_constraints trust it, so an assumption that does not hold returns wrong results.`
 }
 
+type PlanDiffOptions = CanonicalizeOptions & {
+  cluster?: string
+  deferInitialLoadValidation?: boolean
+  /** Names from before each table or dictionary rename, mapped to the renamed definition's key. */
+  renamed?: ReadonlyMap<string, string>
+}
+
 export function planDiff(
   oldDefinitions: SchemaDefinition[],
   newDefinitions: SchemaDefinition[],
-  options: CanonicalizeOptions & { cluster?: string; deferInitialLoadValidation?: boolean } = {}
+  options: PlanDiffOptions = {}
 ): MigrationPlan {
   for (const def of oldDefinitions) assertSnapshotSettingKeys(def)
   const oldCanonical = canonicalizeDefinitions(oldDefinitions, options)
@@ -719,10 +779,13 @@ export function planDiff(
   }
   const oldMap = createMap(oldCanonical)
   const newMap = createMap(newCanonical)
+  // Renamed objects and tables with column statements.
+  const changedObjects = new Set(options.renamed?.values())
   const operations: MigrationOperation[] = []
   const renameSuggestions: ColumnRenameSuggestion[] = []
   const previousDatabases = new Set(oldCanonical.map((def) => def.database))
   const databasesToCreate = new Set<string>()
+  const changedViews: Array<[MaterializedViewDefinition, MaterializedViewDefinition]> = []
 
   for (const oldDef of oldCanonical) {
     if (oldDef.kind === 'database' || newMap.has(definitionKey(oldDef))) continue
@@ -736,6 +799,9 @@ export function planDiff(
 
     if (newDef.kind === 'table' && oldDef.kind === 'table') {
       const diffResult = diffTables(oldDef, newDef)
+      if (diffResult.operations.some((op) => isColumnStatement(op) && op.type !== 'alter_table_modify_ttl')) {
+        changedObjects.add(key)
+      }
       operations.push(...diffResult.operations)
       renameSuggestions.push(...diffResult.renameSuggestions)
       continue
@@ -756,8 +822,7 @@ export function planDiff(
       newDef.kind === 'materialized_view' &&
       oldDef.kind === 'materialized_view'
     ) {
-      const mvOps = diffMaterializedView(oldDef, newDef)
-      operations.push(...mvOps)
+      changedViews.push([oldDef, newDef])
       continue
     }
 
@@ -781,6 +846,11 @@ export function planDiff(
     }
     if (!newMap.has(`database:${newDef.database}`)) databasesToCreate.add(newDef.database)
     pushCreateOperation(operations, newDef, 'safe')
+  }
+
+  if (changedViews.length) {
+    const oldGraph = buildDependencyGraph(oldCanonical, 'order', [], options.renamed)
+    operations.push(...diffMaterializedViews(changedViews, operations, changedObjects, oldGraph, buildDependencyGraph(newCanonical)))
   }
 
   for (const name of databasesToCreate) {
@@ -889,6 +959,7 @@ export function assertInitialLoadsSafe(
     if (op.type === 'alter_table_drop_column' || (op.type === 'alter_table_modify_column' && op.risk !== 'safe')) {
       changed.add(op.key.replace(/:column:.*/s, ''))
     }
+    if (op.type === 'alter_materialized_view_modify_query') shapeChanges.add(op.key.replace(/:query$/, ''))
     if (op.type === 'alter_table_add_column' || op.type === 'alter_table_rename_column') {
       shapeChanges.add(op.key.replace(/:column(?:_rename)?:.*/s, ''))
     }

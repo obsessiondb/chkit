@@ -1,7 +1,9 @@
-import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type ViewSecurity } from '@chkit/core'
+import { identifierName, isTrivia, parseMaterializedViewTarget, stringLiteralValue, tokenizeSQL, type ViewSecurity } from '@chkit/core'
 
 import type { ClickHouseExecutor, SystemTableRow } from './index.js'
 import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
+
+export { parseMaterializedViewTarget }
 
 export interface IntrospectedView extends ViewSecurity {
   kind: 'view' | 'materialized_view'
@@ -60,43 +62,6 @@ WHERE is_temporary = 0
       ...(to ? { to } : {}),
     }
   })
-}
-
-/**
- * The `TO [db.]name` of a `CREATE MATERIALIZED VIEW` statement: the first
- * top-level `TO` after the view name and before `AS`. A materialized view with
- * an inner table has none.
- */
-export function parseMaterializedViewTarget(
-  createQuery: string | undefined,
-  fallbackDatabase: string
-): { database: string; name: string } | undefined {
-  if (!createQuery) return undefined
-  const tokens = tokenizeSQL(createQuery).filter((token) => !isTrivia(token))
-  const nameAt = (i: number): string | undefined => {
-    const token = tokens[i]
-    return token ? identifierName(token) : undefined
-  }
-  // Skip `CREATE MATERIALIZED VIEW <db>.<name>`.
-  let i = tokens[4]?.text === '.' ? 6 : 4
-  let depth = 0
-  for (; i < tokens.length; i++) {
-    const token = tokens[i]
-    if (!token) continue
-    if (token.text === '(') depth++
-    else if (token.text === ')') depth--
-    if (depth !== 0 || token.kind !== 'identifier') continue
-    const keyword = token.text.toUpperCase()
-    // A materialized view with an inner table has an engine and no `TO`.
-    if (keyword === 'AS' || keyword === 'ENGINE') return undefined
-    if (keyword !== 'TO') continue
-    const first = nameAt(i + 1)
-    if (first === undefined) return undefined
-    if (tokens[i + 2]?.text !== '.') return { database: fallbackDatabase, name: first }
-    const second = nameAt(i + 3)
-    return second === undefined ? undefined : { database: first, name: second }
-  }
-  return undefined
 }
 
 function parseViewSecurity(createQuery: string | undefined): ViewSecurity {
