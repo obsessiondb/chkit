@@ -2,6 +2,8 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { LiveEnv } from '@chkit/clickhouse/e2e-testkit'
+
 import { CORE_ENTRY, getLiveEnv } from './e2e-testkit.js'
 
 export interface E2EFixture {
@@ -13,6 +15,7 @@ export interface E2EFixture {
 export async function createFixture(input: {
   database: string
   usersTableName: string
+  env?: LiveEnv
 }): Promise<E2EFixture> {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-cli-drift-e2e-'))
   const schemaPath = join(dir, 'schema.ts')
@@ -21,7 +24,7 @@ export async function createFixture(input: {
   const migrationsDir = join(outDir, 'migrations')
   const metaDir = join(outDir, 'meta')
 
-  const { clickhouseUrl, clickhouseUser, clickhousePassword } = getLiveEnv()
+  const { clickhouseUrl, clickhouseUser, clickhousePassword } = input.env ?? getLiveEnv()
 
   await writeFile(schemaPath, renderBaseSchema(input.database, input.usersTableName), 'utf8')
   await writeFile(
