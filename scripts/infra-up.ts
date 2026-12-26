@@ -4,14 +4,15 @@
  * it is healthy. Every test script that needs the stack runs this first, so a
  * fully cached `turbo run test` starts no Docker. Test tasks start in
  * parallel: the first one starts the stack under a lock, the others wait for
- * it and find it current: both services healthy and running the configuration
+ * it and find it current: the services healthy and running the configuration
  * the compose file describes now, so a changed image or setting still recreates
  * them, as `compose up` does. A service whose bind-mounted files no longer match
  * the checkout's is recreated too: a single-file bind mount follows the inode,
  * and git replaces a file it changes, so the container would keep the old file
  * or lose it (ClickHouse then drops that config on its next reload).
  * CHKIT_TEST_PORT selects the port and compose project (default 8123 /
- * chkit-test).
+ * chkit-test), and CHKIT_TEST_CLICKHOUSE the ClickHouse version. Arguments
+ * name the services to start (default both).
  *
  * With CLICKHOUSE_URL or CLICKHOUSE_HOST set, the tests target that server
  * instead (the ObsessionDB job), so there is nothing to start.
@@ -35,6 +36,8 @@ const compose = [
 	'-f',
 	`${root}/test/infra/docker-compose.yml`,
 ]
+const wantedServices =
+	process.argv.length > 2 ? process.argv.slice(2) : ['clickhouse', 'kafka']
 const options = { cwd: root, stdout: 'inherit', stderr: 'inherit' } as const
 const lockPath = join(
 	tmpdir(),
@@ -49,7 +52,7 @@ process.exit(exitCode)
 async function ensureStack(): Promise<number> {
 	if (!stackCurrent()) {
 		// `compose up` leaves a service with unchanged settings as it is, stale mounts included.
-		const up = await startStack([])
+		const up = await startStack(wantedServices)
 		if (up !== 0) return up
 	}
 	const stale = servicesWithStaleMounts()
@@ -61,7 +64,7 @@ async function ensureStack(): Promise<number> {
 }
 
 /**
- * Both services are healthy and carry the config hash `compose up` would give
+ * The wanted services are healthy and carry the config hash `compose up` would give
  * them now. `compose ps` prints an array or one object per line, depending on
  * its version.
  */
@@ -88,7 +91,7 @@ function stackCurrent(): boolean {
 					.split('\n')
 					.filter(Boolean)
 					.map((line) => JSON.parse(line))
-	return ['clickhouse', 'kafka'].every((name) => {
+	return wantedServices.every((name) => {
 		const service = services.find((candidate) => candidate.Service === name)
 		return (
 			service?.Health === 'healthy' &&

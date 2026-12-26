@@ -36,6 +36,12 @@
       "env": ["CHKIT_E2E_TARGET", "CLICKHOUSE_DB", "CLICKHOUSE_HOST", "CLICKHOUSE_URL", "CLICKHOUSE_USER"],
       "passThroughEnv": ["CHKIT_TEST_PORT", "CLICKHOUSE_PASSWORD"]
     },
+    "test:26.8": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/test/infra/**", "$TURBO_ROOT$/test/fixtures/**", "$TURBO_ROOT$/scripts/infra-up.ts", "$TURBO_ROOT$/scripts/with-clickhouse-26.8.sh"],
+      "outputs": [],
+      "passThroughEnv": ["CHKIT_TEST_PORT"]
+    },
     "deploy": {
       "dependsOn": ["build"],
       "cache": false,

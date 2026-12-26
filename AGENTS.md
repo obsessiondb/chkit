@@ -76,6 +76,8 @@ Tests use the local stack unless `CLICKHOUSE_URL` or `CLICKHOUSE_HOST` is set; t
 - `CLICKHOUSE_PASSWORD` — required for a remote target
 - `CLICKHOUSE_DB` — target database (optional, defaults to `default`)
 
+`bun run verify` also runs `test:26.8` in `packages/cli` and `chkit_python`: the type-change and materialized view E2Es on ClickHouse 26.8, the version ObsessionDB is built on, which checks some `ALTER`s differently from 26.3. `scripts/with-clickhouse-26.8.sh` starts that server in its own Compose project, 10000 above the port of the default stack, and `infra:down` removes both. Add an E2E file to these scripts when it depends on such a difference.
+
 `bun run test:obsessiondb` runs the suite against ObsessionDB (set the variables above, e.g. through Doppler). It sets `CHKIT_E2E_TARGET=obsessiondb` and leaves out the Kafka suite, whose broker only exists in the local stack.
 
 The Sync package's normal `test` includes the staged-loader E2Es and builds their public Node consumers through `packages/plugin-sync/turbo.json`. These destructive failure/recovery fixtures always use disposable local databases and honor `CHKIT_TEST_PORT`, even when other tests target a remote server. The package ensures the existing local test stack is running, so Docker is also required for these cases during `test:obsessiondb`; they do not verify managed staged-loader support.
@@ -98,7 +100,7 @@ Key conventions:
 
 Turbo orchestrates; GitHub Actions only checks out, installs and calls one script. Keep it that way: no version matrices and no extra jobs.
 
-**verify** runs on every pull request and push to `main`: `bun run verify`, the same command as locally (workspace deps check, `turbo run typecheck lint test test:release build`, packed deps check). Pull requests also get a non-blocking Fallow report.
+**verify** runs on every pull request and push to `main`: `bun run verify`, the same command as locally (workspace deps check, `turbo run typecheck lint test test:26.8 test:release build`, packed deps check). Pull requests also get a non-blocking Fallow report.
 
 `test/infra/clickhouse.xml` configures a one-node `cluster` for the backfill status queries, a `parallel_replicas` cluster whose three replicas are the same server (for `cluster_for_parallel_replicas`), an embedded one-node Keeper with `{shard}`/`{replica}` macros so ReplicatedMergeTree works (a bare `ReplicatedMergeTree` replicates under `/clickhouse/tables/{database}/{table}/{shard}`, so give each table a new name or `DROP` it `SYNC` before creating it again), a short query-log flush interval, and Kafka consumers that read topics from the start. `test/infra/clickhouse-port.xml`, mounted only by Compose, sets the HTTP port from `CHKIT_TEST_PORT`; `scripts/codex-cloud-setup.sh` installs `clickhouse.xml` alone, so its server keeps 8123, and restarts the server to apply it (Keeper starts only on a restart). The replicated clusters in `test/cluster/` remain opt-in.
 

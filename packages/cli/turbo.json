@@ -13,6 +13,9 @@
         "$TURBO_ROOT$/packages/plugin-ingest/src/**",
         "$TURBO_ROOT$/packages/plugin-sync/src/**"
       ]
+    },
+    "test:26.8": {
+      "dependsOn": ["$TURBO_EXTENDS$", "build"]
     }
   }
 }
