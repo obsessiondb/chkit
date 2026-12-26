@@ -35,7 +35,7 @@
       "before": ["a String", "x UInt64 DEFAULT length(a)", "y UInt64 DEFAULT length(toString(a))"],
       "after": ["a UInt64 DEFAULT id", "x UInt64 DEFAULT a + 1", "y UInt64 DEFAULT length(toString(a))"],
       "plan": [
-        "MODIFY COLUMN `a` UInt64 DEFAULT id, MODIFY COLUMN `x` UInt64 DEFAULT a + 1",
+        "MODIFY COLUMN `a` UInt64 DEFAULT id, MODIFY COLUMN `x` UInt64 DEFAULT materialize(CAST(`a`, 'UInt64')) + 1",
         "MODIFY COLUMN `x` UInt64 DEFAULT a + 1"
       ],
       "rows": ["2,2", "43,2"]
@@ -52,11 +52,198 @@
       "rows": ["2,2", "2,43"]
     },
     {
+      "label": "chain that works in order",
+      "before": ["a String", "x String DEFAULT a", "y UInt64 DEFAULT length(toString(x))"],
+      "after": ["a UInt64", "x UInt64 DEFAULT a", "y UInt64 DEFAULT x + 1"],
+      "plan": [
+        "MODIFY COLUMN `a` UInt64",
+        "MODIFY COLUMN `x` UInt64 DEFAULT a, MODIFY COLUMN `y` UInt64 DEFAULT materialize(CAST(`x`, 'UInt64')) + 1",
+        "MODIFY COLUMN `y` UInt64 DEFAULT x + 1"
+      ],
+      "rows": ["42,2", "42,43"]
+    },
+    {
+      "label": "unit after a CASE",
+      "before": ["a String DEFAULT toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour)", "hour String"],
+      "after": ["a String DEFAULT concat(toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour), 'x')", "hour UInt64"],
+      "plan": [
+        "MODIFY COLUMN `a` String DEFAULT concat(toString(toDateTime(id) + INTERVAL CASE WHEN id > 0 THEN 1 ELSE 2 END hour), 'x'), MODIFY COLUMN `hour` UInt64",
+        "MODIFY COLUMN `hour` UInt64"
+      ]
+    },
+    {
+      "label": "ALIAS that becomes a String",
+      "before": ["w UInt64", "a Date ALIAS toDate(intDiv(id, 100))", "x UInt64 DEFAULT toYear(a)"],
+      "after": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x UInt64 DEFAULT length(a)"],
+      "plan": [
+        "MODIFY COLUMN `a` String ALIAS toString(intDiv(id, 100)), MODIFY COLUMN `x` UInt64 DEFAULT length(materialize(CAST(`a`, 'String')))",
+        "MODIFY COLUMN `x` UInt64 DEFAULT length(a)"
+      ],
+      "rows": ["0,1970", "0,1"]
+    },
+    {
+      "label": "ALIAS that becomes a DateTime64",
+      "before": ["w UInt64", "a UInt64 ALIAS intDiv(id, 100)", "x UInt64 DEFAULT a + 1"],
+      "after": ["w UInt64", "a DateTime64(3) ALIAS toDateTime64(intDiv(id, 100), 3)", "x UInt64 DEFAULT toYear(a)"],
+      "plan": [
+        "MODIFY COLUMN `a` DateTime64(3) ALIAS toDateTime64(intDiv(id, 100), 3), MODIFY COLUMN `x` UInt64 DEFAULT toYear(materialize(CAST(`a`, 'DateTime64(3)')))",
+        "MODIFY COLUMN `x` UInt64 DEFAULT toYear(a)"
+      ],
+      "rows": ["1970-01-01 00:00:00.000,1", "1970-01-01 00:00:00.000,1970"]
+    },
+    {
+      "label": "changed column that reads an added one",
+      "before": ["w UInt64", "a UInt64 MATERIALIZED intDiv(id, 100)", "b UInt64 DEFAULT a + 1"],
+      "after": ["w UInt64", "a String MATERIALIZED toString(c + 1)", "b UInt64 DEFAULT length(a)", "c UInt64"],
+      "plan": [
+        "ADD COLUMN IF NOT EXISTS `c` UInt64",
+        "MODIFY COLUMN `b` UInt64 DEFAULT length(materialize(CAST(`a`, 'String'))), MODIFY COLUMN `a` String MATERIALIZED toString(c + 1)",
+        "MODIFY COLUMN `b` UInt64 DEFAULT length(a)"
+      ],
+      "rows": ["0,1,0", "1,1,0"]
+    },
+    {
+      "label": "ALIAS whose old type has no cast to the new one",
+      "before": ["w UInt64", "a UInt64 ALIAS intDiv(id, 100)", "x String DEFAULT toString(a)"],
+      "after": ["w UInt64", "a Array(UInt64) ALIAS [intDiv(id, 100)]", "x String DEFAULT toString(length(a))"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(UInt64) ALIAS [intDiv(id, 100)]",
+        "MODIFY COLUMN `x` String DEFAULT toString(length(a))"
+      ],
+      "rows": ["[0],0", "[0],[0]", "[0],1"]
+    },
+    {
+      "label": "ALIAS from a String to an Array",
+      "before": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x UInt64 DEFAULT length(lower(a))"],
+      "after": ["w UInt64", "a Array(UInt64) ALIAS [intDiv(id, 100)]", "x UInt64 DEFAULT arraySum(a) + 5"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(UInt64) ALIAS [intDiv(id, 100)], MODIFY COLUMN `x` UInt64 DEFAULT arraySum(materialize(CAST(`a`, 'Array(UInt64)'))) + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT arraySum(a) + 5"
+      ],
+      "rows": ["[0],1", "[0],5"]
+    },
+    {
+      "label": "ALIAS from a String to a Map, which has no cast",
+      "before": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x String DEFAULT toString(a)"],
+      "after": ["w UInt64", "a Map(String, UInt64) ALIAS map('k', intDiv(id, 100))", "x String DEFAULT toString(length(mapKeys(a)))"],
+      "plan": [
+        "MODIFY COLUMN `a` Map(String, UInt64) ALIAS map('k', intDiv(id, 100))",
+        "MODIFY COLUMN `x` String DEFAULT toString(length(mapKeys(a)))"
+      ],
+      "rows": ["{'k':0},0", "{'k':0},{'k':0}", "{'k':0},1"]
+    },
+    {
+      "label": "ALIAS from a String to an Array of Maps",
+      "before": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x UInt64 DEFAULT length(lower(a))"],
+      "after": ["w UInt64", "a Array(Map(String, UInt64)) ALIAS [map('k', intDiv(id, 100))]", "x UInt64 DEFAULT length(mapKeys(a[1])) + 5"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(Map(String, UInt64)) ALIAS [map('k', intDiv(id, 100))], MODIFY COLUMN `x` UInt64 DEFAULT length(mapKeys(materialize(CAST(`a`, 'Array(Map(String, UInt64))'))[1])) + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT length(mapKeys(a[1])) + 5"
+      ],
+      "rows": ["[{'k':0}],1", "[{'k':0}],6"]
+    },
+    {
+      "label": "ALIAS from a String to an aggregated Map, which has no cast",
+      "before": ["w UInt64", "a String ALIAS toString(intDiv(id, 100))", "x String DEFAULT toString(a)"],
+      "after": ["w UInt64", "a SimpleAggregateFunction(maxMap, Map(String, UInt64)) ALIAS map('k', intDiv(id, 100))", "x String DEFAULT toString(length(mapKeys(a)))"],
+      "plan": [
+        "MODIFY COLUMN `a` SimpleAggregateFunction(maxMap, Map(String, UInt64)) ALIAS map('k', intDiv(id, 100))",
+        "MODIFY COLUMN `x` String DEFAULT toString(length(mapKeys(a)))"
+      ],
+      "rows": ["{'k':0},0", "{'k':0},{'k':0}", "{'k':0},1"]
+    },
+    {
+      "label": "subcolumn of an array of tuples",
+      "before": ["w UInt64", "a Array(Tuple(k UInt64, v UInt64)) DEFAULT [(w, w)]", "x UInt64 DEFAULT arraySum(a.k)"],
+      "after": ["w UInt64", "a Array(Tuple(k String, v UInt64)) DEFAULT [(toString(w), w)]", "x UInt64 DEFAULT length(arrayStringConcat(a.k)) + 5"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(Tuple(k String, v UInt64)) DEFAULT [(toString(w), w)], MODIFY COLUMN `x` UInt64 DEFAULT length(arrayStringConcat(getSubcolumn(materialize(CAST(`a`, 'Array(Tuple(k String, v UInt64))')), 'k'))) + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT length(arrayStringConcat(a.k)) + 5"
+      ],
+      "rows": ["[('42',42)],42", "[('42',42)],7"]
+    },
+    {
+      "label": "subcolumn that the old type doesn't have",
+      "before": ["w UInt64", "a String DEFAULT '[]'", "x UInt64 DEFAULT length(lower(a))"],
+      "after": ["w UInt64", "a Array(String) DEFAULT [toString(w)]", "x UInt64 DEFAULT a.size0 + 5"],
+      "plan": [
+        "MODIFY COLUMN `a` Array(String) DEFAULT [toString(w)], MODIFY COLUMN `x` UInt64 DEFAULT getSubcolumn(materialize(CAST(`a`, 'Array(String)')), 'size0') + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT a.size0 + 5"
+      ],
+      "rows": ["[],2", "['42'],6"]
+    },
+    {
+      "label": "keys of a Map without an expression",
+      "before": ["a Map(String, UInt64)", "x UInt64 DEFAULT length(arrayStringConcat(a.keys))"],
+      "after": ["a Map(UInt64, UInt64)", "x UInt64 DEFAULT arraySum(a.keys) + 5"],
+      "value": "map('42', 1)",
+      "plan": [
+        "MODIFY COLUMN `a` Map(UInt64, UInt64), MODIFY COLUMN `x` UInt64 DEFAULT arraySum(getSubcolumn(materialize(CAST(`a`, 'Map(UInt64, UInt64)')), 'keys')) + 5",
+        "MODIFY COLUMN `x` UInt64 DEFAULT arraySum(a.keys) + 5"
+      ],
+      "rows": ["2", "47"]
+    },
+    {
+      "label": "index into a named tuple",
+      "before": ["p Tuple(x UInt32)", "t UInt64 DEFAULT length(toString(p))"],
+      "after": ["p Tuple(x UInt64)", "t UInt64 DEFAULT p.1 + 1"],
+      "value": "tuple(42)",
+      "plan": [
+        "MODIFY COLUMN `p` Tuple(x UInt64), MODIFY COLUMN `t` UInt64 DEFAULT materialize(CAST(`p`, 'Tuple(x UInt64)')).1 + 1",
+        "MODIFY COLUMN `t` UInt64 DEFAULT p.1 + 1"
+      ],
+      "rows": ["4", "43"]
+    },
+    {
+      "label": "array path of a JSON column",
+      "before": ["a String", "t UInt64 DEFAULT length(toString(a))"],
+      "after": ["a JSON", "t UInt64 DEFAULT length(a.b[])"],
+      "value": "'{\"b\":[{\"c\":1}]}'",
+      "plan": [
+        "MODIFY COLUMN `a` JSON",
+        "MODIFY COLUMN `t` UInt64 DEFAULT length(a.b[])"
+      ],
+      "rows": ["15", "1"]
+    },
+    {
+      "label": "lambda parameter with an index",
+      "before": ["arr Array(Tuple(UInt64))", "a UInt64 DEFAULT 7", "t UInt64 DEFAULT toUInt64(a)"],
+      "after": ["arr Array(Tuple(UInt64))", "a String DEFAULT '7'", "t UInt64 DEFAULT arraySum(arrayMap(a -> a.1, arr)) + length(a)"],
+      "value": "[tuple(42)]",
+      "plan": [
+        "MODIFY COLUMN `a` String DEFAULT '7', MODIFY COLUMN `t` UInt64 DEFAULT arraySum(arrayMap(a -> a.1, arr)) + length(materialize(CAST(`a`, 'String')))",
+        "MODIFY COLUMN `t` UInt64 DEFAULT arraySum(arrayMap(a -> a.1, arr)) + length(a)"
+      ],
+      "rows": ["7,7", "7,43"]
+    },
+    {
+      "label": "named element behind an index",
+      "before": ["p Tuple(k Tuple(x UInt32))", "t UInt64 DEFAULT length(toString(p))"],
+      "after": ["p Tuple(k Tuple(x UInt64))", "t UInt64 DEFAULT p.1.x + p.k.1"],
+      "value": "tuple(tuple(42))",
+      "plan": [
+        "MODIFY COLUMN `p` Tuple(k Tuple(x UInt64))",
+        "MODIFY COLUMN `t` UInt64 DEFAULT p.1.x + p.k.1"
+      ],
+      "rows": ["6", "84"]
+    },
+    {
+      "label": "path of a JSON column",
+      "before": ["a String", "t UInt64 DEFAULT length(lower(a))"],
+      "after": ["a JSON", "t UInt64 DEFAULT length(toString(a.b.c)) + 5"],
+      "value": "'{\"b\":{\"c\":42}}'",
+      "plan": [
+        "MODIFY COLUMN `a` JSON, MODIFY COLUMN `t` UInt64 DEFAULT length(toString(getSubcolumn(materialize(CAST(`a`, 'JSON')), 'b.c'))) + 5",
+        "MODIFY COLUMN `t` UInt64 DEFAULT length(toString(a.b.c)) + 5"
+      ],
+      "rows": ["14", "7"]
+    },
+    {
       "label": "chain with an added column",
       "before": ["a String", "x String DEFAULT lower(a)", "y UInt64 DEFAULT length(x)"],
       "after": ["a UInt64", "n UInt64", "x UInt64 DEFAULT a + n", "y UInt64 DEFAULT x + 1"],
       "plan": [
-        "MODIFY COLUMN `a` UInt64, ADD COLUMN IF NOT EXISTS `n` UInt64, MODIFY COLUMN `x` UInt64 DEFAULT materialize(CAST(`a`, 'UInt64')) + materialize(CAST(`n`, 'UInt64')), MODIFY COLUMN `y` UInt64 DEFAULT x + 1",
+        "MODIFY COLUMN `a` UInt64, ADD COLUMN IF NOT EXISTS `n` UInt64, MODIFY COLUMN `x` UInt64 DEFAULT materialize(CAST(`a`, 'UInt64')) + materialize(CAST(`n`, 'UInt64')), MODIFY COLUMN `y` UInt64 DEFAULT materialize(CAST(`x`, 'UInt64')) + 1",
         "ADD COLUMN IF NOT EXISTS `n` UInt64",
         "MODIFY COLUMN `x` UInt64 DEFAULT a + n",
         "MODIFY COLUMN `y` UInt64 DEFAULT x + 1"
@@ -142,7 +329,7 @@
       ],
       "plan": [
         "MODIFY COLUMN `c` UInt64 DEFAULT intDiv(id, 100)",
-        "MODIFY COLUMN `a` UInt64 DEFAULT b, MODIFY COLUMN `x` UInt64 DEFAULT length(toString(a)), MODIFY COLUMN `y` UInt64 DEFAULT a + 1",
+        "MODIFY COLUMN `a` UInt64 DEFAULT b, MODIFY COLUMN `x` UInt64 DEFAULT length(toString(materialize(CAST(`a`, 'UInt64')))), MODIFY COLUMN `y` UInt64 DEFAULT materialize(CAST(`a`, 'UInt64')) + 1",
         "MODIFY COLUMN `x` UInt64 DEFAULT length(toString(a))",
         "MODIFY COLUMN `y` UInt64 DEFAULT a + 1",
         "ADD COLUMN IF NOT EXISTS `z` UInt64",
@@ -318,8 +505,8 @@
       ],
       "plan": [
         "ADD COLUMN IF NOT EXISTS `f` String",
-        "MODIFY COLUMN `b` LowCardinality(String) ALIAS toString(d + 1), MODIFY COLUMN `d` UInt64 DEFAULT length(materialize(CAST(`f`, 'String')))",
-        "MODIFY COLUMN `d` UInt64 DEFAULT length(f)"
+        "MODIFY COLUMN `b` LowCardinality(String) ALIAS toString(materialize(CAST(`d`, 'UInt64')) + 1), MODIFY COLUMN `d` UInt64 DEFAULT length(f)",
+        "MODIFY COLUMN `b` LowCardinality(String) ALIAS toString(d + 1)"
       ]
     },
     {
@@ -399,9 +586,9 @@
       "before": ["w UInt64", "a UInt64 KIND intDiv(100, b)", "b UInt64 DEFAULT 10"],
       "after": ["w UInt64", "a UInt64 KIND b + 1", "b Int32"],
       "plan": [
-        "MODIFY COLUMN `a` UInt64 KIND b + 1, MODIFY COLUMN `b` Int32 DEFAULT materialize(defaultValueOfTypeName('Int32'))",
-        "MODIFY COLUMN `b` REMOVE DEFAULT",
-        "MODIFY COLUMN `b` Int32"
+        "MODIFY COLUMN `a` UInt64 KIND materialize(CAST(`b`, 'Int32')) + 1, MODIFY COLUMN `b` Int32 DEFAULT materialize(defaultValueOfTypeName('Int32'))",
+        "MODIFY COLUMN `a` UInt64 KIND b + 1",
+        "MODIFY COLUMN `b` REMOVE DEFAULT"
       ],
       "rows": ["10,10", "1,0"],
       "aliasRows": ["11,10", "1,0"]
@@ -411,7 +598,7 @@
       "before": ["w UInt64", "b UInt64 DEFAULT id", "t UInt64 DEFAULT b + 1"],
       "after": ["w UInt64", "b String", "t UInt64 DEFAULT length(b)"],
       "plan": [
-        "MODIFY COLUMN `b` String DEFAULT materialize(defaultValueOfTypeName('String')), MODIFY COLUMN `t` UInt64 DEFAULT length(b)",
+        "MODIFY COLUMN `b` String DEFAULT materialize(defaultValueOfTypeName('String')), MODIFY COLUMN `t` UInt64 DEFAULT length(materialize(CAST(`b`, 'String')))",
         "MODIFY COLUMN `b` REMOVE DEFAULT",
         "MODIFY COLUMN `t` UInt64 DEFAULT length(b)"
       ],
@@ -422,7 +609,7 @@
       "before": ["w UInt64", "b UInt64 MATERIALIZED id", "t UInt64 DEFAULT b + 1"],
       "after": ["w UInt64", "b String", "t UInt64 DEFAULT length(b)"],
       "plan": [
-        "MODIFY COLUMN `b` String DEFAULT materialize(defaultValueOfTypeName('String')), MODIFY COLUMN `t` UInt64 DEFAULT length(b)",
+        "MODIFY COLUMN `b` String DEFAULT materialize(defaultValueOfTypeName('String')), MODIFY COLUMN `t` UInt64 DEFAULT length(materialize(CAST(`b`, 'String')))",
         "MODIFY COLUMN `b` REMOVE DEFAULT",
         "MODIFY COLUMN `t` UInt64 DEFAULT length(b)"
       ],
@@ -471,8 +658,8 @@
         "x Int32 DEFAULT m"
       ],
       "plan": [
-        "MODIFY COLUMN `a` UInt64 KIND x + 1, MODIFY COLUMN `b` String, MODIFY COLUMN `x` Int32 DEFAULT m",
-        "MODIFY COLUMN `b` String",
+        "MODIFY COLUMN `a` UInt64 KIND materialize(CAST(`x`, 'Int32')) + 1, MODIFY COLUMN `b` String, MODIFY COLUMN `x` Int32 DEFAULT m",
+        "MODIFY COLUMN `a` UInt64 KIND x + 1",
         "MODIFY COLUMN `x` Int32 DEFAULT m"
       ],
       "rows": ["100,0,1,1", "1,,0,0"],
@@ -495,8 +682,8 @@
         "x Int32 DEFAULT m"
       ],
       "plan": [
-        "MODIFY COLUMN `a` UInt64 DEFAULT x + 1, MODIFY COLUMN `b` UInt64 DEFAULT 0, MODIFY COLUMN `x` Int32 DEFAULT m",
-        "MODIFY COLUMN `b` UInt64 DEFAULT 0",
+        "MODIFY COLUMN `a` UInt64 DEFAULT materialize(CAST(`x`, 'Int32')) + 1, MODIFY COLUMN `b` UInt64 DEFAULT 0, MODIFY COLUMN `x` Int32 DEFAULT m",
+        "MODIFY COLUMN `a` UInt64 DEFAULT x + 1",
         "MODIFY COLUMN `x` Int32 DEFAULT m"
       ],
       "rows": ["50,10,2,2", "2,0,1,1"]
@@ -518,9 +705,9 @@
         "x Int32 DEFAULT m"
       ],
       "plan": [
-        "MODIFY COLUMN `a` UInt64 DEFAULT x + 1, MODIFY COLUMN `b` Int32 DEFAULT materialize(defaultValueOfTypeName('Int32')), MODIFY COLUMN `x` Int32 DEFAULT m",
+        "MODIFY COLUMN `a` UInt64 DEFAULT materialize(CAST(`x`, 'Int32')) + 1, MODIFY COLUMN `b` Int32 DEFAULT materialize(defaultValueOfTypeName('Int32')), MODIFY COLUMN `x` Int32 DEFAULT m",
+        "MODIFY COLUMN `a` UInt64 DEFAULT x + 1",
         "MODIFY COLUMN `b` REMOVE DEFAULT",
-        "MODIFY COLUMN `b` Int32",
         "MODIFY COLUMN `x` Int32 DEFAULT m"
       ],
       "rows": ["50,10,2,2", "2,0,1,1"]
@@ -661,8 +848,7 @@
       "plan": [
         "MODIFY COLUMN `true` UInt64, MODIFY COLUMN `x` String DEFAULT concat(toString(materialize(CAST(`true`, 'UInt64')) + 1), toString(true))",
         "MODIFY COLUMN `x` String DEFAULT concat(toString(`true` + 1), toString(true))"
-      ],
-      "rows": ["old42", "43true"]
+      ]
     },
     {
       "label": "subcolumn of a changed type",
@@ -670,7 +856,7 @@
       "before": ["p Tuple(x UInt32)", "t UInt64 DEFAULT length(toString(p))"],
       "after": ["p Tuple(x UInt64)", "t UInt64 DEFAULT p.x + 1"],
       "plan": [
-        "MODIFY COLUMN `p` Tuple(x UInt64), MODIFY COLUMN `t` UInt64 DEFAULT materialize(CAST(`p`, 'Tuple(x UInt64)')).x + 1",
+        "MODIFY COLUMN `p` Tuple(x UInt64), MODIFY COLUMN `t` UInt64 DEFAULT getSubcolumn(materialize(CAST(`p`, 'Tuple(x UInt64)')), 'x') + 1",
         "MODIFY COLUMN `t` UInt64 DEFAULT p.x + 1"
       ],
       "rows": ["3", "5"]

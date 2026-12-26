@@ -118,16 +118,19 @@ function conflictingRuns(statements: Statement[], { types, columns, oldColumns, 
 }
 
 /** The statements with the run's changes in one ALTER, or unchanged when they can't be. */
-function mergeStatements(run: Statement[], { def, types, columns, oldColumns, reads, oldReads }: TypeChangeTable, alter: string): MigrationOperation[] {
+function mergeStatements(run: Statement[], table: TypeChangeTable, alter: string): MigrationOperation[] {
+  const { def, types, columns, oldColumns, reads, oldReads } = table
   const unchanged = run.map(({ op }) => op)
   const removed = new Set(run.flatMap(({ id, kind }) => (kind === 'remove' ? [id] : [])))
-  // ClickHouse checks a reader against the old type of a column without an expression,
-  // and puts a constant expression into the reader, where its value can fail.
+  // ClickHouse checks a reader against the old type of a column without an expression, and
+  // 26.8 to 26.10 of any column. It also puts a constant expression into the reader, where
+  // its value can fail.
   const casts = new Set(run.flatMap(({ id, kind }) => {
     const column = columns.get(id)
-    if (!column || reads.get(id)?.size || removed.has(id)) return []
-    const changes = kind === 'add' || (kind === 'set' && (types.includes(id) || column.default !== undefined || column.defaultKind === 'EPHEMERAL'))
-    return changes ? [column] : []
+    if (!column) return []
+    if (kind === 'set' && types.includes(id)) return [column]
+    if (reads.get(id)?.size || removed.has(id)) return []
+    return kind === 'add' || (kind === 'set' && (column.default !== undefined || column.defaultKind === 'EPHEMERAL')) ? [column] : []
   }))
   // An ADD that no merged expression reads can stay where it is.
   const needed = new Set<string>()
@@ -167,6 +170,7 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
       continue
     } else if (kind !== 'add' || needed.has(id)) {
       const read = [...columns].flatMap(([other, definition]) => (reads.get(id)?.has(other) ? [definition] : []))
+      if (read.some((other) => casts.has(other) && mayRefuseCast(oldColumns.get(columnObjectId(def.database, def.name, other.name)), other))) return unchanged
       const cast = read.some((other) => casts.has(other)) ? withCasts(column, read, casts) : column
       if (!cast) return unchanged
       if (kind === 'add') {
@@ -174,6 +178,7 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
         if (run.some((other) => reads.get(other.id)?.has(id) && losesNull(oldColumns.get(other.id), columns.get(other.id)))) {
           if (merged.some((other) => reads.get(id)?.has(other))) return unchanged
           front.push(op)
+          casts.delete(column)
           continue
         }
         // ClickHouse skips the ADD of `k` while `k.x` exists, and drops `k.x` with `k`.
@@ -194,14 +199,42 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
     merged.push(id)
   }
   const [carried] = carrier === undefined ? [] : rest.splice(carrier, 1)
-  if (!carried) return unchanged
+  if (!carried) {
+    // Every statement needs a cast. An ADD that reads nothing can run first, and its readers then need none.
+    const adds = run.filter(({ id, kind }) => kind === 'add' && !reads.get(id)?.size)
+    if (adds.length === 0 || run.some(({ kind }) => kind === 'drop')) return unchanged
+    const others = mergeStatements(run.filter((statement) => !adds.includes(statement)), table, alter)
+    return others.every((op) => unchanged.includes(op)) ? unchanged : [...adds.map(({ op }) => op), ...others]
+  }
   return [...front, { ...carried, sql: `${alter}${commands.map((sql) => sql.slice(alter.length, -1)).join(', ')};` }, ...rest]
+}
+
+const SCALAR_TYPE = /^(LowCardinality\()?(Nullable\()?(String|Bool|U?Int\d+|Float\d+|Date(32)?|DateTime(\('[^']*'\))?|UUID|IPv[46])\)*$/
+const STRING_TYPE = /^(LowCardinality\()?(Nullable\()?String\b/
+const MAP_TYPE = /^(SimpleAggregateFunction\(\w+, *)?Map\(/
+const NUMBER_OR_TIME_TYPE = /^(LowCardinality\()?(Nullable\()?(Bool|U?Int(8|16|32|64)|Float\d+|Date(32|Time|Time64)?|Decimal)\b/
+
+/**
+ * ClickHouse can change a column it doesn't store to a type the old one can't
+ * be cast to. Every type has a cast to a scalar, a string to all but a Map,
+ * and a number or a time to DateTime64 and Decimal.
+ */
+function mayRefuseCast(old: ColumnDefinition | undefined, column: ColumnDefinition): boolean {
+  if (!old || ![old, column].some(({ defaultKind }) => defaultKind === 'ALIAS' || defaultKind === 'EPHEMERAL')) return false
+  const [from, to] = [renderColumnType(old), renderColumnType(column)]
+  return columnTypeFingerprint(old) !== columnTypeFingerprint(column)
+    && !SCALAR_TYPE.test(to)
+    && !(STRING_TYPE.test(from) && !MAP_TYPE.test(to))
+    && !(NUMBER_OR_TIME_TYPE.test(from) && /^(Nullable\()?(DateTime64|Decimal)\b/.test(to))
 }
 
 function losesNull(old: ColumnDefinition | undefined, column: ColumnDefinition | undefined): boolean {
   const nullable = (other: ColumnDefinition) => /^(LowCardinality\()?Nullable\(/.test(renderColumnType(other))
   return old !== undefined && column !== undefined && nullable(old) && !nullable(column)
 }
+
+/** The types whose parts getSubcolumn() reads as `a.b` does. */
+const SUBCOLUMN_TYPE = /^(Array|Dynamic|JSON|Map|Nested|Nullable|Tuple|Variant)\b/
 
 /** Undefined for a type without a default value in some releases. */
 function withImplicitDefault(column: ColumnDefinition): ColumnDefinition | undefined {
@@ -222,14 +255,17 @@ function isColumnRead(tokens: SQLToken[], start: number, end: number, columns: R
 
 /**
  * Casts the reads of changed columns to their new types and keeps the rest of
- * the expression. Undefined when a subcolumn other than a tuple element is
- * read, or when a name may be an alias, a keyword or a unit instead.
+ * the expression. Undefined when a name may be an alias, a keyword or a unit
+ * instead, or for a part of a column that is more than names and then indexes,
+ * such as the `a.b[]`, `a.b.:UInt64` and `a.^b` of a JSON column.
  */
 function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: ReadonlySet<ColumnDefinition>): ColumnDefinition | undefined {
   const expression = column.default === undefined ? '' : renderDefault(column.default)
   const columns = new Map(read.map((other) => [other.name, other]))
   const tokens = tokenizeSQL(expression).filter((token) => !isTrivia(token))
   const skipped = notColumnNames(tokens)
+  // An index such as `.1` stays after the cast: a named tuple has no subcolumn `1`.
+  const isIndex = (i: number) => tokens[i]?.text === '.' && tokens[i + 1]?.kind === 'number'
   let path: string[] = []
   let start = 0
   let result = ''
@@ -239,19 +275,29 @@ function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: Re
     const name = identifierName(token)
     const named = columns.get(name ?? '')
     if (named && casts.has(named) && !skipped.has(i) && tokens[i - 1]?.text.toUpperCase() === 'AS') return undefined
-    if (path.length > 0 && tokens[i - 1]?.text === '.') path.push(name ?? '')
+    if (tokens[i - 1]?.text === '.') {
+      // A part of another expression, as in `f(x).a`, or of what an index gives.
+      if (token.kind === 'number') path = []
+      if (path.length === 0) continue
+      path.push(name ?? '')
+    }
     else [path, start] = [name === undefined ? [] : [name], i]
-    if (path.length === 0 || skipped.has(i) || tokens[i + 1]?.text === '.' || (path.length === 1 && tokens[i + 1]?.text === '(')) continue
+    if (path.length === 0 || skipped.has(start) || skipped.has(i) || (tokens[i + 1]?.text === '.' && !isIndex(i + 1)) || (path.length === 1 && tokens[i + 1]?.text === '(')) continue
     const other = columns.get(longestColumnPrefix(path, columns) ?? '')
     if (!other && path.length > 1) return undefined
     // A bare `true` is the literal, whatever the columns.
     if (!other || !casts.has(other) || (token.kind === 'identifier' && path.length === 1 && LITERAL_WORDS.has(token.text.toLowerCase()))) continue
+    const subcolumn = path.join('.').slice(other.name.length + 1)
+    // The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
+    if (!subcolumn && /^(\d+|end)$/i.test(tokens[start - 1]?.text ?? '')) continue
+    let next = i + 1
+    while (isIndex(next)) next += 2
     const type = renderColumnType(other)
-    const whole = other.name === path.join('.')
-    const element = path.slice(0, -1).join('.') === other.name && type.startsWith('Tuple(')
-    if (!(whole || element) || !isColumnRead(tokens, start, i, columns)) return undefined
-    result += `${expression.slice(copied, tokens[start]?.start)}materialize(CAST(${quoteIdentifier(other.name)}, ${stringLiteral(type)}))`
-    copied = tokens[whole ? i : i - 2]?.end ?? 0
+    if (path.includes('') || tokens[next]?.text === '.' || (tokens[next]?.text === '[' && tokens[next + 1]?.text === ']')) return undefined
+    if (((subcolumn || next > i + 1) && !SUBCOLUMN_TYPE.test(type)) || !isColumnRead(tokens, start, i, columns)) return undefined
+    const cast = `materialize(CAST(${quoteIdentifier(other.name)}, ${stringLiteral(type)}))`
+    result += expression.slice(copied, tokens[start]?.start) + (subcolumn ? `getSubcolumn(${cast}, ${stringLiteral(subcolumn)})` : cast)
+    copied = token.end
   }
-  return { ...column, default: { expression: result + expression.slice(copied) } }
+  return copied === 0 ? column : { ...column, default: { expression: result + expression.slice(copied) } }
 }

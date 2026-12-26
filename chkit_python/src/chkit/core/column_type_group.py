@@ -40,6 +40,20 @@ from chkit.core.table_settings import _string_literal
 _NO_DEFAULT_VALUE = re.compile(r"^Nested\b|\bAggregateFunction\b")
 _NULLABLE = re.compile(r"(LowCardinality\()?Nullable\(")
 _REMOVE_EXPRESSION = re.compile(r" REMOVE (DEFAULT|MATERIALIZED);\Z")
+_SCALAR_TYPE = re.compile(
+    r"(LowCardinality\()?(Nullable\()?(String|Bool|U?Int[0-9]+|Float[0-9]+|Date(32)?"
+    r"|DateTime(\('[^']*'\))?|UUID|IPv[46])\)*\Z"
+)
+_STRING_TYPE = re.compile(r"(LowCardinality\()?(Nullable\()?String\b")
+_MAP_TYPE = re.compile(r"(SimpleAggregateFunction\(\w+, *)?Map\(")
+_NUMBER_OR_TIME_TYPE = re.compile(
+    r"(LowCardinality\()?(Nullable\()?(Bool|U?Int(8|16|32|64)|Float[0-9]+|Date(32|Time|Time64)?"
+    r"|Decimal)\b"
+)
+_DATETIME64_OR_DECIMAL = re.compile(r"(Nullable\()?(DateTime64|Decimal)\b")
+# The types whose parts getSubcolumn() reads as `a.b` does.
+_SUBCOLUMN_TYPE = re.compile(r"(Array|Dynamic|JSON|Map|Nested|Nullable|Tuple|Variant)\b")
+_UNIT_PREFIX = re.compile(r"([0-9]+|end)\Z", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,21 +211,23 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
     unchanged = [item.op for item in run]
     removed = {item.id for item in run if item.kind == "remove"}
     # ClickHouse checks a reader against the old type of a column without an expression,
-    # and puts a constant expression into the reader, where its value can fail.
+    # and 26.8 to 26.10 of any column. It also puts a constant expression into the reader,
+    # where its value can fail.
     casts = {
         item.id
         for item in run
         if (column := table.columns.get(item.id)) is not None
-        and not reads.get(item.id)
-        and item.id not in removed
         and (
-            item.kind == "add"
+            (item.kind == "set" and item.id in table.types)
             or (
-                item.kind == "set"
+                not reads.get(item.id)
+                and item.id not in removed
                 and (
-                    item.id in table.types
-                    or column.default is not None
-                    or column.default_kind == "EPHEMERAL"
+                    item.kind == "add"
+                    or (
+                        item.kind == "set"
+                        and (column.default is not None or column.default_kind == "EPHEMERAL")
+                    )
                 )
             )
         )
@@ -260,6 +276,12 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
         elif item.kind != "add" or id_ in needed:
             read = [other for other in table.columns if other in reads.get(id_, ())]
             cast = column
+            if any(
+                other in casts
+                and _may_refuse_cast(table.old_columns.get(other), table.columns[other])
+                for other in read
+            ):
+                return unchanged
             if not casts.isdisjoint(read):
                 with_casts = _with_casts(column, read, table.columns, casts)
                 if with_casts is None:
@@ -276,6 +298,7 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
                     if any(other in reads.get(id_, ()) for other in merged):
                         return unchanged
                     front.append(op)
+                    casts.discard(id_)
                     continue
                 # ClickHouse skips the ADD of `k` while `k.x` exists, and drops `k.x` with `k`.
                 dropped = [
@@ -300,10 +323,36 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
         rest.append(op)
         merged.append(id_)
     if carrier is None:
-        return unchanged
+        # Every statement needs a cast. An ADD that reads nothing can run first, and its
+        # readers then need none.
+        adds = [item for item in run if item.kind == "add" and not reads.get(item.id)]
+        if not adds or any(item.kind == "drop" for item in run):
+            return unchanged
+        others = _merge_statements([item for item in run if item not in adds], table, alter)
+        if all(op in unchanged for op in others):
+            return unchanged
+        return [*(item.op for item in adds), *others]
     changes = ", ".join(sql.removeprefix(alter)[:-1] for sql in commands)
     carried = rest.pop(carrier).model_copy(update={"sql": f"{alter}{changes};"})
     return [*front, carried, *rest]
+
+
+def _may_refuse_cast(old: ColumnDefinition | None, column: ColumnDefinition) -> bool:
+    """ClickHouse can change a column it doesn't store to a type the old one can't be cast to.
+
+    Every type has a cast to a scalar, a string to all but a Map, and a number or a time
+    to DateTime64 and Decimal.
+    """
+    if old is None or column_type_fingerprint(old) == column_type_fingerprint(column):
+        return False
+    if not any(other.default_kind in ("ALIAS", "EPHEMERAL") for other in (old, column)):
+        return False
+    from_, to = render_column_type(old), render_column_type(column)
+    return not (
+        _SCALAR_TYPE.match(to)
+        or (_STRING_TYPE.match(from_) and not _MAP_TYPE.match(to))
+        or (_NUMBER_OR_TIME_TYPE.match(from_) and _DATETIME64_OR_DECIMAL.match(to))
+    )
 
 
 def _loses_null(old: ColumnDefinition | None, column: ColumnDefinition | None) -> bool:
@@ -343,7 +392,23 @@ def _is_column_read(tokens: Sequence[SQLToken], start: int, end: int, names: set
     return _is_keyword(before) and before.text not in names
 
 
-def _with_casts(
+def _is_index(tokens: Sequence[SQLToken], i: int) -> bool:
+    """Whether an index such as `.1` is at ``i``.
+
+    It stays after the cast: a named tuple has no subcolumn `1`.
+    """
+    return i + 1 < len(tokens) and tokens[i].text == "." and tokens[i + 1].kind == "number"
+
+
+def _ends_after_indexes(tokens: Sequence[SQLToken], i: int) -> bool:
+    """Whether no further name and no `[]` follows the indexes at ``i``."""
+    while _is_index(tokens, i):
+        i += 2
+    rest = [token.text for token in tokens[i : i + 2]]
+    return rest[:1] != ["."] and rest != ["[", "]"]
+
+
+def _with_casts(  # noqa: PLR0912
     column: ColumnDefinition,
     read: Sequence[str],
     columns: Mapping[str, ColumnDefinition],
@@ -351,8 +416,9 @@ def _with_casts(
 ) -> ColumnDefinition | None:
     """Cast the reads of changed columns to their new types and keep the rest of the expression.
 
-    None when a subcolumn other than a tuple element is read, or when a name
-    may be an alias, a keyword or a unit instead.
+    None when a name may be an alias, a keyword or a unit instead, or for a part of a
+    column that is more than names and then indexes, such as the `a.b[]`, `a.b.:UInt64`
+    and `a.^b` of a JSON column.
     """
     expression = "" if column.default is None else render_default(column.default)
     names = {columns[id_].name for id_ in read}
@@ -369,12 +435,19 @@ def _with_casts(
         before = tokens[i - 1].text if i > 0 else ""
         if name in types and i not in skipped and before.upper() == "AS":
             return None
-        if path and before == ".":
+        if before == ".":
+            # A part of another expression, as in `f(x).a`, or of what an index gives.
+            if token.kind == "number":
+                path = []
+            if not path:
+                continue
             path.append(name or "")
         else:
             path, start = [] if name is None else [name], i
         after = tokens[i + 1].text if i + 1 < len(tokens) else ""
-        if not path or i in skipped or after == "." or (len(path) == 1 and after == "("):
+        if not path or start in skipped or i in skipped or (len(path) == 1 and after == "("):
+            continue
+        if after == "." and not _is_index(tokens, i + 1):
             continue
         prefix = _longest_column_prefix(path, names)
         if prefix is None and len(path) > 1:
@@ -383,12 +456,25 @@ def _with_casts(
         literal = token.kind == "identifier" and token.text.lower() in _LITERAL_WORDS
         if prefix not in types or (literal and len(path) == 1):
             continue
-        whole = prefix == ".".join(path)
-        element = prefix == ".".join(path[:-1]) and types[prefix].startswith("Tuple(")
-        if not (whole or element) or not _is_column_read(tokens, start, i, names):
+        subcolumn = ".".join(path)[len(prefix) + 1 :]
+        # The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
+        if not subcolumn and start > 0 and _UNIT_PREFIX.match(tokens[start - 1].text):
+            continue
+        part = subcolumn != "" or _is_index(tokens, i + 1)
+        if (
+            "" in path
+            or not _ends_after_indexes(tokens, i + 1)
+            or (part and not _SUBCOLUMN_TYPE.match(types[prefix]))
+            or not _is_column_read(tokens, start, i, names)
+        ):
             return None
         cast = f"CAST({quote_identifier(prefix)}, {_string_literal(types[prefix])})"
-        result += f"{expression[copied : tokens[start].start]}materialize({cast})"
-        copied = tokens[i if whole else i - 2].end
+        cast = f"materialize({cast})"
+        if subcolumn:
+            cast = f"getSubcolumn({cast}, {_string_literal(subcolumn)})"
+        result += expression[copied : tokens[start].start] + cast
+        copied = token.end
+    if copied == 0:
+        return column
     default = SQLExpression(expression=result + expression[copied:])
     return column.model_copy(update={"default": default})
