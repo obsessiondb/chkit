@@ -121,13 +121,15 @@ function conflictingRuns(statements: Statement[], { types, columns, oldColumns, 
 function mergeStatements(run: Statement[], { def, types, columns, oldColumns, reads, oldReads }: TypeChangeTable, alter: string): MigrationOperation[] {
   const unchanged = run.map(({ op }) => op)
   const removed = new Set(run.flatMap(({ id, kind }) => (kind === 'remove' ? [id] : [])))
-  // ClickHouse checks a reader against the old type of a column without an expression,
-  // and puts a constant expression into the reader, where its value can fail.
+  // ClickHouse checks a reader against the old type of a column without an expression, and
+  // 26.8 to 26.10 of any column. It also puts a constant expression into the reader, where
+  // its value can fail.
   const casts = new Set(run.flatMap(({ id, kind }) => {
     const column = columns.get(id)
-    if (!column || reads.get(id)?.size || removed.has(id)) return []
-    const changes = kind === 'add' || (kind === 'set' && (types.includes(id) || column.default !== undefined || column.defaultKind === 'EPHEMERAL'))
-    return changes ? [column] : []
+    if (!column) return []
+    if (kind === 'set' && types.includes(id)) return [column]
+    if (reads.get(id)?.size || removed.has(id)) return []
+    return kind === 'add' || (kind === 'set' && (column.default !== undefined || column.defaultKind === 'EPHEMERAL')) ? [column] : []
   }))
   // An ADD that no merged expression reads can stay where it is.
   const needed = new Set<string>()
@@ -174,6 +176,7 @@ function mergeStatements(run: Statement[], { def, types, columns, oldColumns, re
         if (run.some((other) => reads.get(other.id)?.has(id) && losesNull(oldColumns.get(other.id), columns.get(other.id)))) {
           if (merged.some((other) => reads.get(id)?.has(other))) return unchanged
           front.push(op)
+          casts.delete(column)
           continue
         }
         // ClickHouse skips the ADD of `k` while `k.x` exists, and drops `k.x` with `k`.
@@ -217,7 +220,8 @@ function isColumnRead(tokens: SQLToken[], start: number, end: number, columns: R
   if (keyword(token) || after?.kind === 'string' || (before?.text === '(' && SPECIAL_ARGUMENT_FUNCTIONS.has(caller.toLowerCase()))) return false
   if (before === undefined) return true
   if (before.kind === 'punctuation') return ![')', ']', '}'].includes(before.text)
-  return keyword(before) && !columns.has(before.text)
+  // `END hour` is the unit of an INTERVAL.
+  return keyword(before) && before.text.toLowerCase() !== 'end' && !columns.has(before.text)
 }
 
 /**

@@ -21,6 +21,9 @@ import pytest
 from typer.testing import CliRunner
 
 from chkit.cli.main import app
+from chkit.clickhouse.client import ClickHouseClient
+from chkit.clickhouse.ddl_propagation import wait_for_ddl_propagation
+from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import (
     create_journal_table_name,
     create_prefix,
@@ -441,6 +444,15 @@ def test_type_change_with_its_default_recreates_the_view_between_the_tables_stat
     project: _Project,
 ) -> None:
     events, client = f"{quote_ident(project.database)}.events", project.client
+    env = resolve_live_env()
+    waiter = ClickHouseClient(
+        client,
+        ChxResolvedClickHouseConfig(
+            url=env.clickhouse_url, username=env.clickhouse_user,
+            password=env.clickhouse_password, database=env.clickhouse_database,
+            secure=env.clickhouse_url.startswith("https:"),
+        ),
+    )
 
     def write(kind: str) -> None:
         client.command(
@@ -475,6 +487,7 @@ def test_type_change_with_its_default_recreates_the_view_between_the_tables_stat
     ]
     for index, op in enumerate(plan, 1):
         client.command(op["sql"].removesuffix(";"))
+        wait_for_ddl_propagation(waiter, op["type"], op["key"], statement=op["sql"])
         write(f"after {index}")
     # The view is missing between its DROP and its CREATE, as in every migration that recreates one.
     project.assert_counts({"before": 2, "after 4": 63})

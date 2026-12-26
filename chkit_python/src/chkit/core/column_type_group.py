@@ -197,21 +197,23 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
     unchanged = [item.op for item in run]
     removed = {item.id for item in run if item.kind == "remove"}
     # ClickHouse checks a reader against the old type of a column without an expression,
-    # and puts a constant expression into the reader, where its value can fail.
+    # and 26.8 to 26.10 of any column. It also puts a constant expression into the reader,
+    # where its value can fail.
     casts = {
         item.id
         for item in run
         if (column := table.columns.get(item.id)) is not None
-        and not reads.get(item.id)
-        and item.id not in removed
         and (
-            item.kind == "add"
+            (item.kind == "set" and item.id in table.types)
             or (
-                item.kind == "set"
+                not reads.get(item.id)
+                and item.id not in removed
                 and (
-                    item.id in table.types
-                    or column.default is not None
-                    or column.default_kind == "EPHEMERAL"
+                    item.kind == "add"
+                    or (
+                        item.kind == "set"
+                        and (column.default is not None or column.default_kind == "EPHEMERAL")
+                    )
                 )
             )
         )
@@ -276,6 +278,7 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
                     if any(other in reads.get(id_, ()) for other in merged):
                         return unchanged
                     front.append(op)
+                    casts.discard(id_)
                     continue
                 # ClickHouse skips the ADD of `k` while `k.x` exists, and drops `k.x` with `k`.
                 dropped = [
@@ -340,7 +343,8 @@ def _is_column_read(tokens: Sequence[SQLToken], start: int, end: int, names: set
         return False
     if before.kind == "punctuation":
         return before.text not in (")", "]", "}")
-    return _is_keyword(before) and before.text not in names
+    # `END hour` is the unit of an INTERVAL.
+    return _is_keyword(before) and before.text.lower() != "end" and before.text not in names
 
 
 def _with_casts(
