@@ -6,7 +6,7 @@ name: chkit-test${CHKIT_TEST_PORT:+-$CHKIT_TEST_PORT}
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3
+    image: clickhouse/clickhouse-server:${CHKIT_TEST_CLICKHOUSE:-26.3}
     environment:
       CLICKHOUSE_PASSWORD: chkit-ci
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1

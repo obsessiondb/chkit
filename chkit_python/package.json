@@ -7,6 +7,7 @@
     "build": "bash scripts/build.sh",
     "lint": "uv run --locked --extra dev ruff check src tests tests_cluster",
     "typecheck": "uv run --locked --extra dev mypy src tests tests_cluster",
-    "test": "env -u CLICKHOUSE_URL -u CLICKHOUSE_HOST bun run ../scripts/infra-up.ts && uv run --locked --extra dev pytest -n 8 --dist loadgroup"
+    "test": "env -u CLICKHOUSE_URL -u CLICKHOUSE_HOST bun run ../scripts/infra-up.ts && uv run --locked --extra dev pytest -n 8 --dist loadgroup",
+    "test:26.8": "../scripts/with-clickhouse-26.8.sh uv run --locked --extra dev pytest -n 4 tests/test_migrate_type_change_defaults_e2e.py tests/test_mv_modify_query_e2e.py"
   }
 }
