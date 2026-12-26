@@ -2,10 +2,11 @@ import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { parseColumnDefault, renderDefault } from './column-default.js'
 import { castColumnReads, columnObjectId, objectTable, tableExpressionId } from './column-reads.js'
 import { normalizeColumn } from './column-shape.js'
+import { EXPRESSION_KEYWORDS } from './expression-keywords.js'
 import type { ColumnDefinition, MigrationOperation, SchemaDefinition, TableDefinition } from './model.js'
 import { type DependencyGraph, orderByDependencies } from './object-dependencies.js'
 import { renderAlterModifyColumn, renderColumnType } from './sql.js'
-import { identifierName, tokenizeSQL } from './sql-lexer.js'
+import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from './sql-lexer.js'
 
 interface TypeGroupInput {
   /** The column statements in key order; a type change that takes other columns gets its new SQL here. */
@@ -52,11 +53,18 @@ export function groupTypeChanges(order: number[], input: TypeGroupInput): number
     if (found === undefined) slots.set(table, [slot])
     else found.push(slot)
   })
+  // Each table looks at every view.
+  const analyzed = new Map<string, SQLNames>()
+  const namesOf = (sql: string): SQLNames => {
+    const names = analyzed.get(sql) ?? sqlNames(sql)
+    analyzed.set(sql, names)
+    return names
+  }
   for (const changed of input.changed) {
     const table = objectTable(changed[0] ?? '[]')
     const def = tables.get(table)
     const oldDef = previous.get(table)
-    if (changed.length > 0 && def && oldDef) groupTable(result, input, slots.get(table) ?? [], changed, def, oldDef)
+    if (changed.length > 0 && def && oldDef) groupTable(result, input, slots.get(table) ?? [], changed, def, oldDef, namesOf)
   }
   return result
 }
@@ -73,7 +81,8 @@ function groupTable(
   slots: readonly number[],
   changed: readonly string[],
   def: TableDefinition,
-  oldDef: TableDefinition
+  oldDef: TableDefinition,
+  namesOf: (sql: string) => SQLNames
 ): void {
   const own = slots.map((slot) => order[slot] ?? 0)
   const position = new Map(own.map((index, at) => [index, at]))
@@ -176,7 +185,7 @@ function groupTable(
   // No column statement sets these, so they meet every change of the columns they read.
   const allReads = new Map(reads)
   for (const [table, schema] of [[def, definitions.next], [oldDef, definitions.previous]] as const) {
-    for (const names of fixedReads(table, schema)) {
+    for (const names of fixedReads(table, schema, namesOf)) {
       const id = JSON.stringify(['fixed', allReads.size])
       allReads.set(id, new Set(names.map(columnId)))
       expressions.add(id)
@@ -231,8 +240,8 @@ function groupTable(
 }
 
 /** What each expression outside the columns may read: the keys, indexes, constraints and projections of `table`, and views of it. */
-function fixedReads(table: TableDefinition, schema: SchemaDefinition[]): string[][] {
-  const columns = table.columns.map((column) => column.name)
+function fixedReads(table: TableDefinition, schema: SchemaDefinition[], namesOf: (sql: string) => SQLNames): string[][] {
+  const columns = table.columns.map((column) => ({ name: column.name, prefixes: dottedPrefixes(column.name) }))
   return [
     ...table.primaryKey,
     ...table.orderBy,
@@ -242,24 +251,48 @@ function fixedReads(table: TableDefinition, schema: SchemaDefinition[]): string[
     ...(table.constraints ?? []).map((constraint) => constraint.check ?? constraint.assume ?? ''),
     ...(table.projections ?? []).map((projection) => ('query' in projection ? projection.query : projection.index)),
     ...schema.flatMap((def) =>
-      (def.kind === 'view' || def.kind === 'materialized_view') && sqlNames(def.as).has(table.name) ? [def.as] : []
+      (def.kind === 'view' || def.kind === 'materialized_view') && namesOf(def.as).names.has(table.name) ? [def.as] : []
     ),
-  ].map((sql) => possibleReads(sql, columns))
+  ].map((sql) => {
+    const { names, wildcard } = namesOf(sql)
+    return columns.flatMap(({ name, prefixes }) => (wildcard || prefixes.some((prefix) => names.has(prefix)) ? [name] : []))
+  })
+}
+
+interface SQLNames {
+  names: ReadonlySet<string>
+  /** It has a `*` or `COLUMNS` that can stand for any column. */
+  wildcard: boolean
 }
 
 /**
- * The `columns` that `sql` may read. A name in a query can also be an alias, a
- * table or a database, which only parsing it would tell apart, so every name
- * counts. `*` and `COLUMNS` can stand for any column.
+ * The names in `sql`, with the columns they can be a subcolumn of. In a query
+ * a name can also be an alias, a table or a database, which only parsing it
+ * would tell apart, so every name counts.
  */
-function possibleReads(sql: string, columns: string[]): string[] {
-  if (tokenizeSQL(sql).some((token) => token.text === '*' || token.text.toUpperCase() === 'COLUMNS')) return columns
-  const names = sqlNames(sql)
-  return columns.filter((column) => names.has(column) || [...names].some((name) => column.startsWith(`${name}.`)))
+function sqlNames(sql: string): SQLNames {
+  const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
+  // `SELECT TOP 1 *` and `SELECT DISTINCT ON (x) *` put an operand before a wildcard.
+  const modified = tokens.some((token) => /^(top|distinct)$/i.test(token.text))
+  return {
+    names: new Set(tokens.flatMap((token) => dottedPrefixes(identifierName(token) ?? ''))),
+    wildcard: tokens.some((token, i) =>
+      token.text.toUpperCase() === 'COLUMNS' || (token.text === '*' && (modified || !isCountOrProduct(tokens, i)))
+    ),
+  }
 }
 
-function sqlNames(sql: string): Set<string> {
-  return new Set(tokenizeSQL(sql).flatMap((token) => identifierName(token) ?? []))
+/** Whether the `*` at `i` is that of `count(*)`, which reads no column, or multiplies the operand before it. */
+function isCountOrProduct(tokens: SQLToken[], i: number): boolean {
+  const before = tokens[i - 1]
+  if (before?.text === '(') return tokens[i - 2]?.text.toLowerCase() === 'count' && tokens[i + 1]?.text === ')'
+  if (before?.kind === 'identifier') return !EXPRESSION_KEYWORDS.has(before.text.toLowerCase())
+  return before?.kind === 'number' || before?.kind === 'quoted_identifier' || before?.text === ')'
+}
+
+/** `a.b.c` → `a`, `a.b` and `a.b.c`. */
+function dottedPrefixes(name: string): string[] {
+  return name.split('.').map((_, i, parts) => parts.slice(0, i + 1).join('.'))
 }
 
 /**

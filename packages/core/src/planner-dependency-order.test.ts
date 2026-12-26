@@ -1454,6 +1454,9 @@ describe('planDiff orders a column type change against the expressions that read
     { label: 'view whose table alias is a column', as: 'SELECT e.e + e.f AS k FROM app.t AS e' },
     { label: 'view whose quoted table alias is a column', as: 'SELECT `f`.`e` + `f`."f" AS k FROM `app`.`t` AS `f`' },
     { label: 'view with COLUMNS', as: "SELECT plus(columns('^(e|f)$')) AS k FROM app.t" },
+    { label: 'view with DISTINCT ON', as: 'SELECT tuple(*) FROM (SELECT DISTINCT ON (id) * FROM app.t)' },
+    { label: 'view with a product and *', as: 'SELECT id * 2, length(toString(tuple(id, *))) AS k FROM app.t' },
+    { label: 'view with a quoted subcolumn', as: 'SELECT e + `f.k` AS k FROM app.t' },
     { label: 'view with *', as: 'SELECT length(toString(tuple(x.*))) AS k FROM app.t AS x' },
   ])('keeps the order of two type changes that a $label reads', (reader) => {
     expect(plan(reader)).not.toContain(swapped)
@@ -1463,6 +1466,7 @@ describe('planDiff orders a column type change against the expressions that read
     'SELECT e + f AS k FROM app.other',
     "SELECT plus(COLUMNS('^(e|f)$')) AS k FROM app.other",
     'SELECT a.a, a.f FROM app.t AS a',
+    'SELECT id, count(*) AS n, sum(id * 2 * `id` * id) FROM app.t GROUP BY id',
   ])('a view that does not read both changes keeps none of their order: %s', (as) => {
     expect(plan({ as })).toContain(swapped)
   })

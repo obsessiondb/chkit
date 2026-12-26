@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from functools import cache
 from itertools import pairwise
 
 from chkit.core.column_default import parse_column_default, render_default
 from chkit.core.column_reads import (
+    _EXPRESSION_KEYWORDS,
     _cast_column_reads,
     _column_object_id,
     _object_table,
@@ -23,7 +25,7 @@ from chkit.core.model import (
 )
 from chkit.core.object_dependencies import order_by_dependencies
 from chkit.core.sql import render_alter_modify_column, render_column_type
-from chkit.core.sql_lexer import identifier_name, tokenize_sql
+from chkit.core.sql_lexer import SQLToken, identifier_name, is_trivia, tokenize_sql
 
 _Reads = Mapping[str, set[str]]
 
@@ -74,6 +76,8 @@ def _group_type_changes(
         slots.setdefault(_object_table(ids[index]), []).append(slot)
     all_reads = {**reads, **ttl_reads[0]}
     all_old_reads = {**old_reads, **ttl_reads[1]}
+    # Each table looks at every view. The cache lives as long as this plan.
+    names_of = cache(_sql_names)
     for columns in changed:
         if not columns:
             continue
@@ -89,6 +93,7 @@ def _group_type_changes(
                 old_definition=old_tables[table],
                 previous=previous,
                 next_=next_,
+                names_of=names_of,
                 required=required,
                 slot_runs=slot_runs,
                 reads=all_reads,
@@ -117,6 +122,7 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
     old_definition: TableDefinition,
     previous: Sequence[SchemaDefinition],
     next_: Sequence[SchemaDefinition],
+    names_of: Callable[[str], tuple[set[str], bool]],
     required: Sequence[Sequence[int]],
     slot_runs: Sequence[int],
     reads: _Reads,
@@ -263,7 +269,7 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
     # No column statement sets these, so they meet every change of the columns they read.
     fixed: dict[str, set[str]] = {}
     for table, schema in ((definition, next_), (old_definition, previous)):
-        for found in _fixed_reads(table, schema):
+        for found in _fixed_reads(table, schema, names_of):
             fixed[f"fixed {len(fixed)}"] = {
                 _column_object_id(definition.database, definition.name, name) for name in found
             }
@@ -318,10 +324,14 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
         statements[change] = statements[change].model_copy(update={"sql": sql})
 
 
-def _fixed_reads(table: TableDefinition, schema: Sequence[SchemaDefinition]) -> list[set[str]]:
+def _fixed_reads(
+    table: TableDefinition,
+    schema: Sequence[SchemaDefinition],
+    names_of: Callable[[str], tuple[set[str], bool]],
+) -> list[set[str]]:
     """What each expression outside the columns may read: the keys, indexes, constraints and
     projections of ``table``, and views of it."""
-    columns = {column.name for column in table.columns}
+    columns = [(column.name, _dotted_prefixes(column.name)) for column in table.columns]
     expressions = [
         *table.primary_key,
         *table.order_by,
@@ -334,28 +344,51 @@ def _fixed_reads(table: TableDefinition, schema: Sequence[SchemaDefinition]) -> 
             view.as_
             for view in schema
             if isinstance(view, (ViewDefinition, MaterializedViewDefinition))
-            and table.name in _sql_names(view.as_)
+            and table.name in names_of(view.as_)[0]
         ),
     ]
-    return [_possible_reads(sql, columns) for sql in expressions]
+    return [
+        {name for name, prefixes in columns if wildcard or not names.isdisjoint(prefixes)}
+        for names, wildcard in map(names_of, expressions)
+    ]
 
 
-def _possible_reads(sql: str, columns: set[str]) -> set[str]:
-    """The ``columns`` that ``sql`` may read. A name in a query can also be an alias, a table
-    or a database, which only parsing it would tell apart, so every name counts. ``*`` and
-    ``COLUMNS`` can stand for any column."""
-    if any(token.text == "*" or token.text.upper() == "COLUMNS" for token in tokenize_sql(sql)):
-        return columns
-    names = _sql_names(sql)
-    return {
-        column
-        for column in columns
-        if column in names or any(column.startswith(f"{name}.") for name in names)
+def _sql_names(sql: str) -> tuple[set[str], bool]:
+    """The names in ``sql``, with the columns they can be a subcolumn of, and whether it has a
+    ``*`` or ``COLUMNS`` that can stand for any column. In a query a name can also be an alias,
+    a table or a database, which only parsing it would tell apart, so every name counts."""
+    tokens = [token for token in tokenize_sql(sql) if not is_trivia(token)]
+    # `SELECT TOP 1 *` and `SELECT DISTINCT ON (x) *` put an operand before a wildcard.
+    modified = any(token.text.lower() in ("top", "distinct") for token in tokens)
+    names = {
+        prefix for token in tokens for prefix in _dotted_prefixes(identifier_name(token) or "")
     }
+    wildcard = any(
+        token.text.upper() == "COLUMNS"
+        or (token.text == "*" and (modified or not _is_count_or_product(tokens, i)))
+        for i, token in enumerate(tokens)
+    )
+    return names, wildcard
 
 
-def _sql_names(sql: str) -> set[str]:
-    return {name for token in tokenize_sql(sql) if (name := identifier_name(token)) is not None}
+def _is_count_or_product(tokens: list[SQLToken], i: int) -> bool:
+    """Whether the ``*`` at ``i`` is that of ``count(*)``, which reads no column, or multiplies
+    the operand before it."""
+    if i == 0:
+        return False
+    before = tokens[i - 1]
+    if before.text == "(":
+        call = [token.text.lower() for token in tokens[max(i - 2, 0) : i + 2]]
+        return call == ["count", "(", "*", ")"]
+    if before.kind == "identifier":
+        return before.text.lower() not in _EXPRESSION_KEYWORDS
+    return before.kind in ("number", "quoted_identifier") or before.text == ")"
+
+
+def _dotted_prefixes(name: str) -> list[str]:
+    """``a.b.c`` -> ``a``, ``a.b`` and ``a.b.c``."""
+    parts = name.split(".")
+    return [".".join(parts[: i + 1]) for i in range(len(parts))]
 
 
 def _cast_types(

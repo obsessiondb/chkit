@@ -2911,6 +2911,9 @@ def test_keeps_the_order_of_two_type_changes_that_another_expression_reads(
         'SELECT `f`.`e` + `f`."f" AS k FROM `app`.`t` AS `f`',
         "SELECT plus(columns('^(e|f)$')) AS k FROM app.t",
         "SELECT length(toString(tuple(x.*))) AS k FROM app.t AS x",
+        "SELECT tuple(*) FROM (SELECT DISTINCT ON (id) * FROM app.t)",
+        "SELECT id * 2, length(toString(tuple(id, *))) AS k FROM app.t",
+        "SELECT e + `f.k` AS k FROM app.t",
     ],
 )
 def test_keeps_the_order_of_two_type_changes_that_a_view_may_read(reader: str, query: str) -> None:
@@ -2923,6 +2926,7 @@ def test_keeps_the_order_of_two_type_changes_that_a_view_may_read(reader: str, q
         "SELECT e + f AS k FROM app.other",
         "SELECT plus(COLUMNS('^(e|f)$')) AS k FROM app.other",
         "SELECT a.a, a.f FROM app.t AS a",
+        "SELECT id, count(*) AS n, sum(id * 2 * `id` * id) FROM app.t GROUP BY id",
     ],
 )
 def test_a_view_that_does_not_read_both_changes_keeps_none_of_their_order(query: str) -> None:
