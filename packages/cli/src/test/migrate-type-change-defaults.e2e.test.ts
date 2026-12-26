@@ -85,7 +85,7 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
       after: "{ name: 'a', type: 'UInt64', default: { expression: 'b' } }, { name: 'b', type: 'UInt64', default: { expression: 'z' } }, { name: 'c', type: 'UInt64', default: { expression: 'id' } }, { name: 'x', type: 'UInt64', default: { expression: 'length(toString(a))' } }, { name: 'z', type: 'UInt64' }",
       order: [
         'MODIFY COLUMN `c` UInt64 DEFAULT id;',
-        'MODIFY COLUMN `a` UInt64 DEFAULT b, MODIFY COLUMN `x` UInt64 DEFAULT length(toString(a));',
+        "MODIFY COLUMN `a` UInt64 DEFAULT b, MODIFY COLUMN `x` UInt64 DEFAULT length(toString(materialize(CAST(`a`, 'UInt64'))));",
         'ADD COLUMN IF NOT EXISTS `z` UInt64;',
         'MODIFY COLUMN `b` UInt64 DEFAULT z;',
       ],

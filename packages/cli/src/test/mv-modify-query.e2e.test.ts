@@ -4,6 +4,8 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { waitForDDLPropagation } from '@chkit/clickhouse'
+
 import { generateMigrationArtifacts } from '../../../plugin-codegen/src/generators/migration-artifacts.js'
 import {
   CORE_ENTRY,
@@ -93,8 +95,7 @@ export default schema(${table({ name: 'events', engine: 'MergeTree()', columns: 
       run('generate', '--name', name)
       await apply(...flags)
     },
-    plan: (): Array<{ type: string; sql: string }> =>
-      run('generate', '--dryrun').operations.map(({ type, sql }: { type: string; sql: string }) => ({ type, sql })),
+    plan: (): Array<{ type: string; key: string; sql: string }> => run('generate', '--dryrun').operations,
     planTypes(): string[] {
       return this.plan().map((op) => op.type)
     },
@@ -150,7 +151,7 @@ describe('materialized view query change e2e (#760)', () => {
       // Only the kind with two spaces is filtered out.
       const changed = `${query} WHERE kind != 'heart  beat'`
       await project.writeSchema({ ts: 'DateTime', ...row }, changed, delivered)
-      expect(project.plan()).toEqual([
+      expect(project.plan()).toMatchObject([
         { type: 'alter_materialized_view_modify_query', sql: `ALTER TABLE ${database}.delivered_mv MODIFY QUERY\n${changed};` },
       ])
       project.generate('filter')
@@ -275,8 +276,9 @@ describe('materialized view query change e2e (#760)', () => {
         'MODIFY COLUMN `total` UInt64 DEFAULT size * 2;',
         'create_materialized_view',
       ])
-      for (const [index, { sql }] of plan.entries()) {
+      for (const [index, { type, key, sql }] of plan.entries()) {
         await executor.command(sql)
+        await waitForDDLPropagation(executor, type, key, { statement: sql })
         await write(`after ${index + 1}`)
       }
       // The view is missing between its DROP and its CREATE, as in every migration that recreates one.
