@@ -351,23 +351,39 @@ def _refresh_equal(
 
 
 def _diff_materialized_view(
-    old: MaterializedViewDefinition,
-    new: MaterializedViewDefinition,
-    *,
-    recreate: bool,
+    old: MaterializedViewDefinition, new: MaterializedViewDefinition, *, reads_change: bool
 ) -> list[MigrationOperation]:
     """Plan a changed materialized view (TS diffMaterializedView).
 
-    A new query on the same target is a MODIFY QUERY, which swaps the query of
-    a view that keeps feeding its target, so no INSERT into its source is
-    missed. Recreate it for structural or refreshable query changes,
-    unqualified names in either query, or dependencies that cannot safely
-    span the swap (object changes, column statements and table renames).
+    MODIFY QUERY keeps a view feeding its target, so a new query misses no
+    INSERT. The view is recreated instead when that could fail or read another
+    table: the migration changes what either query reads (``reads_change``), or
+    a query names a table without its database.
     """
+    old_append = old.refresh is not None and old.refresh.append is True
+    new_append = new.refresh is not None and new.refresh.append is True
+    has_old_refresh = old.refresh is not None
     has_new_refresh = new.refresh is not None
     query_changed = view_query_fingerprint(new.as_) != view_query_fingerprint(old.as_)
 
-    if recreate:
+    structural = (
+        (
+            query_changed
+            and (
+                reads_change
+                or has_new_refresh
+                or has_unqualified_reference(old.as_)
+                or has_unqualified_reference(new.as_)
+            )
+        )
+        or new.to.database != old.to.database
+        or new.to.name != old.to.name
+        or effective_view_security(old) != effective_view_security(new)
+        or has_old_refresh != has_new_refresh
+        or old_append != new_append
+    )
+
+    if structural:
         return [
             MigrationOperation(
                 type="drop_materialized_view",
@@ -411,81 +427,51 @@ def _diff_materialized_view(
 
 
 def _reachable(graph: DependencyGraph, start: str) -> set[str]:
-    """Every key reachable from ``start`` along ``graph``'s edges, ``start`` excluded."""
+    """Every key reachable from ``start`` along ``graph``'s edges."""
     seen: set[str] = set()
     pending = [start]
     while pending:
-        for following in graph.get(pending.pop(), ()):
-            if following not in seen:
-                seen.add(following)
-                pending.append(following)
-    seen.discard(start)
+        found = graph.get(pending.pop(), set[str]()) - seen
+        seen |= found
+        pending.extend(found)
     return seen
 
 
 def _diff_materialized_views(
-    changed_views: Sequence[tuple[MaterializedViewDefinition, MaterializedViewDefinition]],
-    operations: Sequence[MigrationOperation],
-    create_graph: DependencyGraph,
-    drop_graph: DependencyGraph,
-    changed_objects: set[str],
+    views: Sequence[tuple[MaterializedViewDefinition, MaterializedViewDefinition]],
+    changed: set[str],
+    old_graph: DependencyGraph,
+    new_graph: DependencyGraph,
 ) -> list[MigrationOperation]:
-    """Plan materialized views after the operations on their dependencies are known."""
-    query_changes = {
+    """Plan changed materialized views once the other operations are known.
+
+    ``changed`` holds the objects this migration creates, drops, renames or alters.
+    """
+    # ClickHouse analyzes a new query through every view it reads, so none of them may change too.
+    altered = {
         definition_key(new)
-        for old, new in changed_views
-        if view_query_fingerprint(old.as_) != view_query_fingerprint(new.as_)
+        for old, new in views
+        if any(
+            op.type != "alter_table_modify_comment"
+            for op in _diff_materialized_view(old, new, reads_change=False)
+        )
     }
-    unavailable = query_changes | {op.key for op in operations if op.type.startswith("create_")}
-    dropped = {op.key for op in operations if op.type.startswith("drop_")}
-    for old, new in changed_views:
+    operations: list[MigrationOperation] = []
+    # A recreated view is dropped, so every view whose old query reads it comes later
+    # and is recreated too.
+    for old, new in order_by_dependencies(
+        views, lambda pair: definition_key(pair[0]), lambda key: _reachable(old_graph, key)
+    ):
         key = definition_key(new)
-        old_append = old.refresh is not None and old.refresh.append is True
-        new_append = new.refresh is not None and new.refresh.append is True
-        if (
-            new.to.database != old.to.database
-            or new.to.name != old.to.name
-            or effective_view_security(old) != effective_view_security(new)
-            or (old.refresh is None) != (new.refresh is None)
-            or old_append != new_append
-            or (new.refresh is not None and key in query_changes)
-        ):
-            unavailable.add(key)
-            dropped.add(key)
-        elif not _refresh_equal(old.refresh, new.refresh):
-            unavailable.add(key)
-    # The objects whose old definitions read a changed object, through unchanged views too.
-    changed_object_readers = {
-        reader for changed in changed_objects for reader in _reachable(drop_graph, changed)
-    }
-    for old, new in changed_views:
-        key = definition_key(new)
-        if key not in query_changes or key in dropped:
-            continue
-        # Through unchanged views too: ClickHouse analyzes the new query, views included.
-        reads = _reachable(create_graph, key)
-        if (
-            any(dependency in unavailable for dependency in reads)
-            or any(changed in reads for changed in changed_objects)
-            or key in changed_object_readers
-            or has_unqualified_reference(old.as_)
-            or has_unqualified_reference(new.as_)
-        ):
-            dropped.add(key)
-    # Every old query that switches away from a dropped object must already be
-    # gone when that object is dropped. Recreating a view can expose more such reads.
-    pending = list(dropped)
-    for key in pending:
-        for dependent in _reachable(drop_graph, key):
-            if dependent not in query_changes or dependent in dropped:
-                continue
-            dropped.add(dependent)
-            pending.append(dependent)
-    return [
-        op
-        for old, new in changed_views
-        for op in _diff_materialized_view(old, new, recreate=definition_key(new) in dropped)
-    ]
+        reads_change = not (
+            _reachable(new_graph, key).isdisjoint(changed | altered)
+            and _reachable(old_graph, key).isdisjoint(changed)
+        )
+        planned = _diff_materialized_view(old, new, reads_change=reads_change)
+        if any(op.type == "drop_materialized_view" for op in planned):
+            changed.add(key)
+        operations.extend(planned)
+    return operations
 
 
 def _recreate_drop_risk(old: TableDefinition) -> RiskLevel:
@@ -1010,8 +996,7 @@ def plan_diff(  # noqa: PLR0915
     old_map = _map_by_key(old_canonical)
     new_map = _map_by_key(new_canonical)
     create_graph = build_dependency_graph(new_canonical)
-    drop_graph = invert_dependency_graph(build_dependency_graph(old_canonical, renamed))
-    # Tables with column statements, and renamed objects.
+    # Renamed objects and tables with column statements, then every object created or dropped.
     changed_objects = set((renamed or {}).values())
     operations: list[MigrationOperation] = []
     rename_suggestions: list[ColumnRenameSuggestion] = []
@@ -1072,10 +1057,10 @@ def plan_diff(  # noqa: PLR0915
         _push_create(operations, new_def, "safe")
 
     if changed_views:
+        changed_objects |= {op.key for op in operations if op.type.startswith(("create_", "drop_"))}
+        old_graph = build_dependency_graph(old_canonical, renamed)
         operations.extend(
-            _diff_materialized_views(
-                changed_views, operations, create_graph, drop_graph, changed_objects
-            )
+            _diff_materialized_views(changed_views, changed_objects, old_graph, create_graph)
         )
 
     for database in sorted(databases_to_create):

@@ -32,83 +32,112 @@ from tests.e2e_testkit import (
     run_once_visible,
 )
 
+_ID = {"name": "id", "type": "UInt64"}
+_KIND = {"name": "kind", "type": "String"}
+_TS = {"name": "ts", "type": "DateTime"}
 _COUNTS: dict[str, Any] = {
     "name": "counts",
     "engine": "SummingMergeTree()",
-    "columns": [{"name": "kind", "type": "String"}, {"name": "events", "type": "UInt64"}],
+    "columns": [_KIND, {"name": "events", "type": "UInt64"}],
     "order_by": ["kind"],
 }
 
 
 class _Project:
-    def __init__(self, root: Path, database: str) -> None:
+    """A chkit project whose ``events`` table one materialized view reads."""
+
+    def __init__(self, root: Path, database: str, client: Any) -> None:
         self.runner = CliRunner()
         self.root = root
         self.database = database
+        self.client = client
 
     def invoke(self, args: list[str]) -> Any:
         return self.runner.invoke(app, args)
 
-    def write_schema(
-        self,
-        events_columns: list[dict[str, str]],
-        view_query: str,
-        target: dict[str, Any] | None = None,
-    ) -> None:
-        database = self.database
-        events = {
-            "database": database,
-            "name": "events",
-            "engine": "MergeTree()",
-            "columns": events_columns,
-            "order_by": ["ts"],
-        }
-        target = {"database": database, **(target or _COUNTS)}
-        view = {
-            "database": database,
-            "name": f"{target['name']}_mv",
-            "to": {"database": database, "name": target["name"]},
-            "as_": view_query,
-        }
+    def run(self, *args: str, code: int = 0) -> Any:
+        result = self.invoke([*args, "--json"])
+        assert result.exit_code == code, format_test_diagnostic(" ".join(args), result)
+        return json.loads(result.stdout)
+
+    def write(self, *definitions: tuple[str, dict[str, Any]]) -> None:
+        calls = ", ".join(f"{factory}(**{fields!r})" for factory, fields in definitions)
         (self.root / "schema.py").write_text(
-            "from chkit import materialized_view, schema, table\n\n"
-            f"definitions = schema(table(**{events!r}), table(**{target!r}), "
-            f"materialized_view(**{view!r}))\n",
+            "from chkit import dictionary, materialized_view, schema, table\n\n"
+            f"definitions = schema({calls})\n",
             encoding="utf-8",
         )
 
-    def generate(self, name: str) -> None:
-        generate = self.invoke(["generate", "--name", name, "--json"])
-        assert generate.exit_code == 0, format_test_diagnostic(f"generate {name}", generate)
+    def write_view(
+        self, columns: list[dict[str, str]], query: str, target: dict[str, Any] = _COUNTS
+    ) -> None:
+        name = target["name"]
+        tables = [
+            {"name": "events", "engine": "MergeTree()", "columns": columns, "order_by": ["ts"]},
+            target,
+        ]
+        view = {
+            "database": self.database,
+            "name": f"{name}_mv",
+            "to": {"database": self.database, "name": name},
+            "as_": query,
+        }
+        self.write(
+            *(("table", {"database": self.database, **fields}) for fields in tables),
+            ("materialized_view", view),
+        )
 
-    def migrate(self, name: str, flags: list[str]) -> None:
-        self.generate(name)
-        self.apply(name, flags)
+    def migrate(self, name: str, *flags: str) -> None:
+        self.run("generate", "--name", name)
+        self.apply(*flags)
 
-    def apply(self, name: str, flags: list[str]) -> None:
+    def apply(self, *flags: str) -> None:
         migrate = self.invoke(["migrate", "--apply", *flags, "--json"])
         for _ in range(4):
             if migrate.exit_code == 0:
                 break
             time.sleep(2)
             migrate = self.invoke(["migrate", "--apply", *flags, "--json"])
-        assert migrate.exit_code == 0, format_test_diagnostic(f"migrate {name}", migrate)
+        assert migrate.exit_code == 0, format_test_diagnostic("migrate", migrate)
 
-    def plan(self) -> list[tuple[str, str]]:
-        plan = self.invoke(["generate", "--dryrun", "--json"])
-        assert plan.exit_code == 0, format_test_diagnostic("generate --dryrun", plan)
-        return [(op["type"], op["sql"]) for op in json.loads(plan.stdout)["operations"]]
+    def plan(self, *flags: str) -> list[dict[str, str]]:
+        operations: list[dict[str, str]] = self.run("generate", *flags, "--dryrun")["operations"]
+        return operations
 
     def plan_types(self) -> list[str]:
-        return [type_ for type_, _ in self.plan()]
+        return [op["type"] for op in self.plan()]
+
+    def plan_views(self, *flags: str) -> set[str]:
+        prefix = "materialized_view:app."
+        return {
+            f"{op['type']} {op['key'].removeprefix(prefix)}"
+            for op in self.plan(*flags)
+            if op["key"].startswith(prefix)
+        }
 
     def assert_no_drift(self) -> None:
-        drift = self.invoke(["drift", "--json"])
-        assert drift.exit_code == 0, format_test_diagnostic("drift", drift)
-        payload = json.loads(drift.stdout)
-        assert payload["objectDrift"] == []
-        assert payload["tableDrift"] == []
-        assert payload["drifted"] is False
+        drift = self.run("drift")
+        assert (drift["drifted"], drift["objectDrift"], drift["tableDrift"]) == (False, [], [])
+
+    def insert_kinds(self, *kinds: str) -> None:
+        self.insert([f"(now(), '{kind}')" for kind in kinds])
+
+    def insert(self, rows: list[str], using: Any = None) -> None:
+        # Replicated and Shared tables drop an insert whose block repeats an earlier
+        # one (two clicks in the same second), so every insert is counted on its own.
+        (using or self.client).command(
+            f"INSERT INTO {quote_ident(self.database)}.events VALUES {', '.join(rows)}",
+            settings={"async_insert": 0, "insert_deduplicate": 0},
+        )
+
+    def assert_counts(self, expected: dict[str, int]) -> None:
+        def counts() -> dict[str, int]:
+            rows = self.client.query(
+                f"SELECT kind, sum(events) FROM {quote_ident(self.database)}.counts GROUP BY kind"
+            ).result_rows
+            return {str(kind): int(events) for kind, events in rows}
+
+        assert poll_until(counts, lambda found: found == expected) == expected
 
 
 @pytest.fixture
@@ -141,10 +170,10 @@ def project(
         f'    "clickhouse": {clickhouse},\n'
         "})\n"
     )
+    client = ch_client._client
     try:
-        yield _Project(tmp_path, database)
+        yield _Project(tmp_path, database, client)
     finally:
-        client = ch_client._client
         client.command(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
         client.command(
             f"DROP TABLE IF EXISTS {quote_ident(env.clickhouse_database)}."
@@ -152,30 +181,11 @@ def project(
         )
 
 
-def _insert(client: Any, database: str, *kinds: str) -> None:
-    # Replicated and Shared tables drop an insert whose block repeats an earlier
-    # one (two clicks in the same second), so every insert is counted on its own.
-    values = ", ".join(f"(now(), '{kind}')" for kind in kinds)
-    client.command(
-        f"INSERT INTO {quote_ident(database)}.events VALUES {values}",
-        settings={"async_insert": 0, "insert_deduplicate": 0},
-    )
-
-
-def _target_counts(ch_client: Any, database: str) -> dict[str, int]:
-    rows = ch_client._client.query(
-        f"SELECT kind, sum(events) FROM {quote_ident(database)}.counts GROUP BY kind"
-    ).result_rows
-    return {str(kind): int(events) for kind, events in rows}
-
-
 def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_lost_journal(  # noqa: PLR0915
-    project: _Project, ch_client: Any
+    project: _Project,
 ) -> None:
-    database = project.database
-    client = ch_client._client
-    row_columns = [{"name": "id", "type": "UUID"}, {"name": "kind", "type": "String"}]
-    columns = [{"name": "ts", "type": "DateTime"}, *row_columns]
+    database, client = project.database, project.client
+    row_columns = [{"name": "id", "type": "UUID"}, _KIND]
     delivered = {
         "name": "delivered",
         "engine": "MergeTree()",
@@ -184,16 +194,11 @@ def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_
     }
     expected: list[tuple[str, str]] = []
 
-    def insert(kind: str, *, reaches: bool = True, using: Any = client) -> None:
-        # One new row and one duplicate pair. Shared tables drop an insert
-        # whose block repeats an earlier one, so that is off.
+    def insert(kind: str, *, reaches: bool = True, using: Any = None) -> None:
+        # One new row and one duplicate pair.
         single, twice = str(uuid.uuid4()), str(uuid.uuid4())
         rows = [single, twice, twice]
-        values = ", ".join(f"(now(), '{row}', '{kind}')" for row in rows)
-        using.command(
-            f"INSERT INTO {quote_ident(database)}.events VALUES {values}",
-            settings={"async_insert": 0, "insert_deduplicate": 0},
-        )
+        project.insert([f"(now(), '{row}', '{kind}')" for row in rows], using)
         if reaches:
             expected.extend((row, kind) for row in rows)
 
@@ -205,21 +210,21 @@ def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_
         assert poll_until(rows, lambda found: found == sorted(expected)) == sorted(expected)
 
     query = f"SELECT id, kind FROM {database}.events"
-    project.write_schema(columns, query, delivered)
-    project.migrate("init", [])
+    project.write_view([_TS, *row_columns], query, delivered)
+    project.migrate("init")
     insert("click")
     insert("heart  beat")
 
     # Only the kind with two spaces is filtered out.
     changed = f"{query} WHERE kind != 'heart  beat'"
-    project.write_schema(columns, changed, delivered)
-    assert project.plan() == [
+    project.write_view([_TS, *row_columns], changed, delivered)
+    assert [(op["type"], op["sql"]) for op in project.plan()] == [
         (
             "alter_materialized_view_modify_query",
             f"ALTER TABLE {database}.delivered_mv MODIFY QUERY\n{changed};",
         )
     ]
-    project.generate("filter")
+    project.run("generate", "--name", "filter")
 
     finished = threading.Event()
     before = len(expected)
@@ -250,20 +255,18 @@ def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_
     # A retry that no longer knows what ran applies the statement again.
     journal = os.environ["CHKIT_JOURNAL_TABLE"]
     client.command(f"TRUNCATE TABLE {quote_ident(client.database)}.{quote_ident(journal)}")
-    project.apply("again", [])
+    project.apply()
     insert("click")
     insert("heart  beat", reaches=False)
     assert_delivered()
 
 
 def test_query_omitting_database_keeps_session_database_and_local_in_alias_changes_in_place(
-    project: _Project, ch_client: Any
+    project: _Project,
 ) -> None:
-    database = project.database
-    client = ch_client._client
+    database, client = project.database, project.client
     session = client.database
     lookup = f"{database}_lookup"
-    columns = [{"name": "ts", "type": "DateTime"}, {"name": "kind", "type": "String"}]
 
     def joined(where: str) -> str:
         return (
@@ -277,10 +280,10 @@ def test_query_omitting_database_keeps_session_database_and_local_in_alias_chang
             f"WHERE kind IN {lookup} AND position('s' IN kind) > 0 GROUP BY kind"
         )
 
-    def insert_and_expect(expected: dict[str, int]) -> None:
-        _insert(client, database, "ours", "theirs")
-        counted = poll_until(lambda: _target_counts(ch_client, database), lambda c: c == expected)
-        assert counted == expected
+    def migrate_and_count(name: str, expected: dict[str, int]) -> None:
+        project.migrate(name)
+        project.insert_kinds("ours", "theirs")
+        project.assert_counts(expected)
 
     client.command(f"CREATE DATABASE IF NOT EXISTS {quote_ident(database)}")
     try:
@@ -289,42 +292,37 @@ def test_query_omitting_database_keeps_session_database_and_local_in_alias_chang
             client.command(f"CREATE TABLE {table} (kind String) ENGINE = MergeTree ORDER BY kind")
             insert = f"INSERT INTO {table} VALUES ('{kind}')"
             run_once_visible(partial(client.command, insert))
-        project.write_schema(columns, joined(""))
-        project.migrate("init", [])
-        insert_and_expect({"ours": 1})
+        project.write_view([_TS, _KIND], joined(""))
+        migrate_and_count("init", {"ours": 1})
 
-        project.write_schema(columns, joined(" AND settings.kind != ''"))
+        project.write_view([_TS, _KIND], joined(" AND settings.kind != ''"))
         assert project.plan_types() == ["drop_materialized_view", "create_materialized_view"]
-        project.migrate("filter", [])
-        insert_and_expect({"ours": 2})
+        migrate_and_count("filter", {"ours": 2})
 
-        project.write_schema(columns, literal("'theirs', 'x'"))
-        project.migrate("literal", [])
-        insert_and_expect({"ours": 2, "theirs": 1})
+        project.write_view([_TS, _KIND], literal("'theirs', 'x'"))
+        migrate_and_count("literal", {"ours": 2, "theirs": 1})
 
-        project.write_schema(columns, literal("'ours', 'x'"))
+        project.write_view([_TS, _KIND], literal("'ours', 'x'"))
         assert project.plan_types() == ["alter_materialized_view_modify_query"]
-        project.migrate("alias", [])
-        insert_and_expect({"ours": 3, "theirs": 1})
+        migrate_and_count("alias", {"ours": 3, "theirs": 1})
     finally:
         client.command(f"DROP TABLE IF EXISTS {quote_ident(session)}.{quote_ident(lookup)} SYNC")
 
 
 def test_recreates_view_when_query_switches_from_dropped_column_to_added_column(
-    project: _Project, ch_client: Any
+    project: _Project,
 ) -> None:
-    database = project.database
-    project.write_schema(
-        [{"name": "ts", "type": "DateTime"}, {"name": "legacy_kind", "type": "String"}],
-        f"SELECT legacy_kind AS kind, count() AS events FROM {database}.events GROUP BY kind",
+    events = f"{project.database}.events"
+    project.write_view(
+        [_TS, {"name": "legacy_kind", "type": "String"}],
+        f"SELECT legacy_kind AS kind, count() AS events FROM {events} GROUP BY kind",
     )
-    project.migrate("init", [])
-    _insert(ch_client._client, database, "click")
+    project.migrate("init")
+    project.insert_kinds("click")
 
-    project.write_schema(
-        [{"name": "ts", "type": "DateTime"}, {"name": "kind", "type": "LowCardinality(String)"}],
-        f"SELECT kind, count() AS events FROM {database}.events "
-        "WHERE kind != 'heartbeat' GROUP BY kind",
+    project.write_view(
+        [_TS, {"name": "kind", "type": "LowCardinality(String)"}],
+        f"SELECT kind, count() AS events FROM {events} WHERE kind != 'heartbeat' GROUP BY kind",
     )
     assert project.plan_types() == [
         "drop_materialized_view",
@@ -332,92 +330,63 @@ def test_recreates_view_when_query_switches_from_dropped_column_to_added_column(
         "alter_table_drop_column",
         "create_materialized_view",
     ]
-    project.migrate("switch", ["--allow-destructive"])
-    _insert(ch_client._client, database, "view", "heartbeat")
-
-    expected = {"click": 1, "view": 1}
-    counted = poll_until(lambda: _target_counts(ch_client, database), lambda c: c == expected)
-    assert counted == expected
+    project.migrate("switch", "--allow-destructive")
+    project.insert_kinds("view", "heartbeat")
+    project.assert_counts({"click": 1, "view": 1})
     project.assert_no_drift()
+
+
+def _app_table(name: str, *columns: dict[str, Any], **extra: Any) -> tuple[str, dict[str, Any]]:
+    fields = {"name": name, "engine": "MergeTree", "columns": [_ID, *columns], "order_by": ["id"]}
+    return "table", {"database": "app", **fields, **extra}
+
+
+def _app_view(name: str, query: str) -> tuple[str, dict[str, Any]]:
+    to = {"database": "app", "name": "sink"}
+    return "materialized_view", {"database": "app", "name": name, "to": to, "as_": query}
 
 
 def test_rename_recreates_view_whose_query_follows_it_and_changes_another_in_place(
     project: _Project,
 ) -> None:
-    def write(name: str, column: str, *, hint: bool) -> None:
+    def write(name: str, *, hint: bool) -> None:
         def renamed(value: Any) -> dict[str, Any]:
             return {"renamed_from": value} if hint else {}
-
-        id_column = {"name": "id", "type": "UInt64"}
-
-        def app_table(table: str, *columns: dict[str, Any], **extra: Any) -> str:
-            fields = {
-                "database": "app",
-                "name": table,
-                "engine": "MergeTree",
-                "columns": [id_column, *columns],
-                "order_by": ["id"],
-                **extra,
-            }
-            return f"table(**{fields!r})"
-
-        def view(view_name: str, query: str) -> str:
-            fields = {
-                "database": "app",
-                "name": view_name,
-                "to": {"database": "app", "name": "sink"},
-                "as_": query,
-            }
-            return f"materialized_view(**{fields!r})"
 
         lookup = {
             "database": "app",
             "name": f"{name}_dict",
-            "attributes": [id_column],
+            "attributes": [_ID],
             "primary_key": ["id"],
             "source": "FILE(path '/dev/null' format 'CSV')",
             "layout": "FLAT()",
             "lifetime": "300",
             **renamed({"name": "old_dict"}),
         }
-        definitions = [
-            app_table("events"),
-            app_table("sink"),
-            app_table(f"{name}_table", **renamed({"name": "old_table"})),
-            app_table("wide", {"name": column, "type": "String", **renamed("old_column")}),
-            f"dictionary(**{lookup!r})",
-            view("by_table", f"SELECT id FROM app.events WHERE id IN app.{name}_table"),
-            view("by_dict", f"SELECT id FROM app.events WHERE dictHas('app.{name}_dict', id)"),
-            view("by_column", f"SELECT id FROM app.wide WHERE {column} != ''"),
-            view("unrelated", f"SELECT id FROM app.events WHERE id > {int(hint)}"),
-        ]
-        (project.root / "schema.py").write_text(
-            "from chkit import dictionary, materialized_view, schema, table\n\n"
-            f"definitions = schema({', '.join(definitions)})\n",
-            encoding="utf-8",
+        column = {"name": f"{name}_column", "type": "String", **renamed("old_column")}
+        project.write(
+            _app_table("events"),
+            _app_table("sink"),
+            _app_table(f"{name}_table", **renamed({"name": "old_table"})),
+            _app_table("wide", column),
+            ("dictionary", lookup),
+            _app_view("by_table", f"SELECT id FROM app.events WHERE id IN app.{name}_table"),
+            _app_view("by_dict", f"SELECT id FROM app.events WHERE dictHas('app.{name}_dict', id)"),
+            _app_view("by_column", f"SELECT id FROM app.wide WHERE {name}_column != ''"),
+            _app_view("unrelated", f"SELECT id FROM app.events WHERE id > {int(hint)}"),
         )
 
-    write("old", "old_column", hint=False)
-    project.generate("init")
-    write("new", "new_column", hint=True)
-    plan = project.invoke(["generate", "--dryrun", "--json"])
-    assert plan.exit_code == 0, format_test_diagnostic("generate --dryrun", plan)
-    operations = json.loads(plan.stdout)["operations"]
-    prefix = "materialized_view:app."
-    views = sorted(
-        f"{op['type']} {op['key'].removeprefix(prefix)}"
-        for op in operations
-        if op["key"].startswith(prefix)
-    )
-    assert views == [
+    write("old", hint=False)
+    project.run("generate", "--name", "init")
+    write("new", hint=True)
+    assert project.plan_views() == {
         "alter_materialized_view_modify_query unrelated:query",
-        "create_materialized_view by_column",
-        "create_materialized_view by_dict",
-        "create_materialized_view by_table",
-        "drop_materialized_view by_column",
-        "drop_materialized_view by_dict",
-        "drop_materialized_view by_table",
-    ]
+        *(
+            f"{action}_materialized_view {view}"
+            for action in ("create", "drop")
+            for view in ("by_column", "by_dict", "by_table")
+        ),
+    }
 
 
 @pytest.mark.parametrize("flags", [(), ("--rename-table", "app.old=app.new")])
@@ -425,29 +394,15 @@ def test_ambiguous_ttl_on_a_renamed_table_blocks_only_the_scopes_it_is_in(
     project: _Project, flags: tuple[str, ...]
 ) -> None:
     def write(name: str, gap: str, *, edited: bool) -> None:
-        columns = [{"name": "id", "type": "UInt64"}, {"name": "kind", "type": "String"}]
-        added = [{"name": "extra", "type": "String"}] if edited else []
-        base = {"database": "app", "engine": "MergeTree", "order_by": ["id"], "columns": columns}
         hint = {"renamed_from": {"name": "old"}} if edited and not flags else {}
-        tables = [
-            {**base, "name": name, "ttl": f"toDate(id) WHERE kind = 'x{gap}y'", **hint},
-            {**base, "name": "events"},
-            {**base, "name": "sink"},
-            {**base, "name": "other", "columns": [*columns, *added]},
-        ]
-        to = {"database": "app", "name": "sink"}
-        views = [
-            {"name": "by_table", "as_": f"SELECT id, kind FROM app.{name}"},
-            {"name": "plain", "as_": f"SELECT id, kind FROM app.events WHERE id > {int(edited)}"},
-        ]
-        definitions = [f"table(**{fields!r})" for fields in tables]
-        definitions += [
-            f"materialized_view(**{ {'database': 'app', 'to': to, **fields}!r})" for fields in views
-        ]
-        (project.root / "schema.py").write_text(
-            "from chkit import materialized_view, schema, table\n\n"
-            f"definitions = schema({', '.join(definitions)})\n",
-            encoding="utf-8",
+        added = [{"name": "extra", "type": "String"}] if edited else []
+        project.write(
+            _app_table(name, _KIND, ttl=f"toDate(id) WHERE kind = 'x{gap}y'", **hint),
+            _app_table("events", _KIND),
+            _app_table("sink", _KIND),
+            _app_table("other", _KIND, *added),
+            _app_view("by_table", f"SELECT id, kind FROM app.{name}"),
+            _app_view("plain", f"SELECT id, kind FROM app.events WHERE id > {int(edited)}"),
         )
 
     def files() -> dict[Path, bytes]:
@@ -457,33 +412,26 @@ def test_ambiguous_ttl_on_a_renamed_table_blocks_only_the_scopes_it_is_in(
             if path.is_file() and path.suffix in (".json", ".sql")
         }
 
-    def plan(*args: str, code: int = 0) -> Any:
-        result = project.invoke(["generate", *args, "--json"])
-        assert result.exit_code == code, format_test_diagnostic(f"generate {args}", result)
-        return json.loads(result.stdout)
-
     write("old", " ", edited=False)
-    project.generate("init")
+    project.run("generate", "--name", "init")
     write("new", "  ", edited=True)
     before = files()
     for scope in ((), ("--table", "app.new")):
         for dryrun in (("--dryrun",), ()):
-            issues = plan(*flags, *scope, *dryrun, code=1)["issues"]
+            issues = project.run("generate", *flags, *scope, *dryrun, code=1)["issues"]
             assert [issue["code"] for issue in issues] == ["ambiguous_ttl_whitespace"]
     assert files() == before
 
-    scoped = plan(*flags, "--table", "app.other", "--dryrun")["operations"]
+    scoped = project.plan(*flags, "--table", "app.other")
     assert [op["type"] for op in scoped] == ["alter_table_add_column"]
 
     write("new", " ", edited=True)
-    keys = {(op["type"], op["key"]) for op in plan(*flags, "--dryrun")["operations"]}
-    prefix = "materialized_view:app."
-    assert {op for op in keys if op[1].startswith(prefix)} == {
-        ("drop_materialized_view", f"{prefix}by_table"),
-        ("create_materialized_view", f"{prefix}by_table"),
-        ("alter_materialized_view_modify_query", f"{prefix}plain:query"),
+    assert project.plan_views(*flags) == {
+        "drop_materialized_view by_table",
+        "create_materialized_view by_table",
+        "alter_materialized_view_modify_query plain:query",
     }
 
     write("new", "  ", edited=True)
-    plan(*flags, "--table", "app.other", "--name", "other")
-    assert plan(*flags, "--dryrun", code=1)["issues"]
+    project.run("generate", *flags, "--table", "app.other", "--name", "other")
+    assert project.run("generate", *flags, "--dryrun", code=1)["issues"]

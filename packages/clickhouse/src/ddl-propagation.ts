@@ -261,11 +261,8 @@ async function waitForViewQuery(
   const sql = `SELECT count(DISTINCT hostName()) AS replicas, uniqExact(as_select) AS queries FROM ${source} WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(viewName)}`
   await waitUntilApplied(executor, `${database}.${viewName} query`, options, async (reader) => {
     const [row] = await reader.query<{ replicas: number | string; queries: number | string }>(sql)
-    const listed = Number(row?.replicas ?? 0)
-    if (listed < replicas) return `the view is listed on ${listed} of ${replicas} replicas`
-    const queries = Number(row?.queries ?? 0)
-    if (queries > 1) return `the replicas report ${queries} different queries`
-    return undefined
+    if (Number(row?.replicas) >= replicas && Number(row?.queries) === 1) return undefined
+    return `${row?.replicas} of ${replicas} replicas list the view, with ${row?.queries} different queries`
   })
 }
 

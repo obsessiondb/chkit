@@ -529,14 +529,12 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         return
 
     renamed = {
-        f"{mapping.old_database}.{mapping.old_name}": (
-            f"{kind}:{mapping.new_database}.{mapping.new_name}"
-        )
+        f"{m.old_database}.{m.old_name}": f"{kind}:{m.new_database}.{m.new_name}"
         for kind, mappings in (
             ("table", active_table_mappings),
             ("dictionary", active_dictionary_mappings),
         )
-        for mapping in mappings
+        for m in mappings
     }
     scoped_definitions = (
         build_scoped_snapshot_definitions(
@@ -555,10 +553,7 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     # ChxValidationError for invariant violations or unsupported changes.
     try:
         plan = plan_diff(
-            remapped_old_defs,
-            canonical,
-            index_granularity=index_granularity,
-            renamed=renamed,
+            remapped_old_defs, canonical, index_granularity=index_granularity, renamed=renamed
         )
         if issues := validate_quoted_whitespace_changes(remapped_old_defs, scoped_definitions):
             raise ChxValidationError(issues)

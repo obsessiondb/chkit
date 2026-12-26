@@ -469,15 +469,11 @@ def wait_for_view_query(
     )
 
     def _check(reader: Any) -> str | None:
-        rows = reader.query(sql).rows
-        row = rows[0] if rows else {}
-        listed = int(row.get("replicas") or 0)
-        if listed < replicas:
-            return f"the view is listed on {listed} of {replicas} replicas"
-        queries = int(row.get("queries") or 0)
-        if queries > 1:
-            return f"the replicas report {queries} different queries"
-        return None
+        row = reader.query(sql).rows[0]
+        listed, queries = int(row["replicas"]), int(row["queries"])
+        if listed >= replicas and queries == 1:
+            return None
+        return f"{listed} of {replicas} replicas list the view, with {queries} different queries"
 
     _wait_until_applied(client, f"{database}.{view_name} query", _check)
 
