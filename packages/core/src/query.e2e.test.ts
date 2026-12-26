@@ -12,25 +12,14 @@ import { z } from 'zod'
 
 import { createQuery, p, type QueryInterpolation, query, renderColumnType, t, table, toCreateSQL } from './index.js'
 
-// Same target rules as getLiveEnv in @chkit/clickhouse/e2e-testkit, which core
-// cannot depend on: without CLICKHOUSE_URL or CLICKHOUSE_HOST, use the local
-// test stack (test/infra).
-function getLiveEnv() {
-  const host = process.env.CLICKHOUSE_HOST?.trim()
-  const url = process.env.CLICKHOUSE_URL?.trim() || (host ? `https://${host}` : '')
-  if (!url) {
-    return { url: `http://localhost:${process.env.CHKIT_TEST_PORT?.trim() || '8123'}`, username: 'default', password: 'chkit-ci', database: 'default' }
-  }
-  const username = process.env.CLICKHOUSE_USER?.trim() || 'default'
-  const password = process.env.CLICKHOUSE_PASSWORD?.trim() || ''
-  const database = process.env.CLICKHOUSE_DB?.trim() || 'default'
-
-  if (!password) throw new Error('Missing CLICKHOUSE_PASSWORD')
-
-  return { url, username, password, database }
+// LOCAL_STACK_ENV of @chkit/clickhouse/e2e-testkit, which core cannot depend on.
+const env = {
+  url: `http://localhost:${process.env.CHKIT_TEST_PORT?.trim() || '8123'}`,
+  username: 'default',
+  password: 'chkit-ci',
+  database: 'default',
 }
 
-const env = getLiveEnv()
 const client = createClient({ url: env.url, username: env.username, password: env.password, database: env.database })
 const run = createQuery(client)
 const suffix = `${Date.now()}_${Math.floor(Math.random() * 100000)}`
@@ -128,10 +117,6 @@ beforeAll(async () => {
   await pollUntil(() => countOnEveryReplica(), (rows) => rows.length === replicas && rows.every((row) => row.n === 3))
 }, 90_000)
 
-// ObsessionDB users have no CREATE USER (or any access-management) grant
-// (#430), so the tests that create users run in verify, against the local
-// stack, only.
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 const users: string[] = []
 const userClients: Array<ReturnType<typeof createClient>> = []
 
@@ -372,7 +357,7 @@ describe('query execution', () => {
 })
 
 describe('named queries and log_comment', () => {
-  test.skipIf(onObsessionDB)('a readonly = 1 user gets a clear error for a named query, and runs it with logComment: false', async () => {
+  test('a readonly = 1 user gets a clear error for a named query, and runs it with logComment: false', async () => {
     const readonly = await createUser('readonly', 'SETTINGS readonly = 1')
     const name = `readonly_${suffix}`
     const one = createQuery(readonly)({ name })`SELECT toUInt8(1) AS one`
@@ -388,7 +373,7 @@ describe('named queries and log_comment', () => {
     expect(await createQuery(readonly, { logComment: false })({ name })`SELECT toUInt8(1) AS one`()).toEqual([{ one: 1 }])
   })
 
-  test.skipIf(onObsessionDB)('a user with only GRANT SELECT runs named queries with attribution', async () => {
+  test('a user with only GRANT SELECT runs named queries with attribution', async () => {
     const reader = await createUser('reader', '')
     const name = `reader_${suffix}`
     const queryId = `chkit_e2e_reader_${suffix}`

@@ -1,4 +1,4 @@
-"""Port of ``migrate-type-change-defaults.e2e.test.ts`` (#927).
+"""Port of ``migrate-type-change-defaults.obsessiondb.e2e.test.ts`` (#927).
 
 ClickHouse rejects a type change while an expression needs the old type, and an
 expression that needs a type the column doesn't have yet, with code 43.
@@ -18,6 +18,8 @@ from chkit.core.planner import plan_diff
 from chkit.core.sql import to_create_sql
 from tests.e2e_testkit import create_prefix, poll_until, quote_ident, resolve_live_env
 from tests.type_change_cases import FIXTURE, cases, definition
+
+pytestmark = pytest.mark.obsessiondb
 
 _LIVE = [case for case in cases() if "rows" in case]
 

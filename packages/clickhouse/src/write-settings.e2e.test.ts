@@ -3,15 +3,11 @@ import { describe, expect, test } from 'bun:test'
 import { createClickHouseExecutor } from './index.js'
 import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
 
-// ObsessionDB users have no CREATE USER (or any access-management) grant
-// (#430), so this test runs in verify, against the local stack, only.
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
-
 // #767: a write is stored when it returns, also for a user whose profile turns
 // on fire-and-forget async inserts. chkit-py sends the same setting
 // (test_clickhouse_write_settings_e2e.py).
 describe('@chkit/clickhouse write settings e2e (#767)', () => {
-  test.skipIf(onObsessionDB)('a command is no asynchronous insert under a fire-and-forget profile', async () => {
+  test('a command is no asynchronous insert under a fire-and-forget profile', async () => {
     const env = getLiveEnv()
     const admin = createLiveExecutor(env)
     const prefix = createPrefix('write_settings')
@@ -49,7 +45,7 @@ describe('@chkit/clickhouse write settings e2e (#767)', () => {
   // #790: a table's own async_insert setting makes an INSERT asynchronous even
   // with async_insert = 0 in the query; it is stored when it returns only
   // because it waits for the flush.
-  test.skipIf(onObsessionDB)('a write into a table that turns on async inserts waits for the flush', async () => {
+  test('a write into a table that turns on async inserts waits for the flush', async () => {
     const env = getLiveEnv()
     const admin = createLiveExecutor(env)
     const prefix = createPrefix('write_settings_table')

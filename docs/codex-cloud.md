@@ -53,6 +53,7 @@ agent phase. The password is the public, disposable test password used in CI.
 
 | Name | Value |
 | --- | --- |
+| CHKIT_TEST_STACK | `external` |
 | CLICKHOUSE_URL | `http://127.0.0.1:8123` |
 | CLICKHOUSE_USER | `default` |
 | CLICKHOUSE_PASSWORD | `chkit-ci` |

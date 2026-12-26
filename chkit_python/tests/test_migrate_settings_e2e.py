@@ -10,7 +10,6 @@ and a run without ``--setting`` sends none.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -43,7 +42,6 @@ from tests.e2e_testkit import (
 )
 
 # ObsessionDB users cannot create a settings profile (#430).
-_ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 
 
 @pytest.fixture
@@ -190,6 +188,7 @@ def test_merge_migration_settings() -> None:
     assert merge_migration_settings(None, None) is None
 
 
+@pytest.mark.obsessiondb
 def test_migrate_sends_settings_with_every_statement(
     live: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -291,7 +290,6 @@ def test_migrate_sends_settings_with_every_statement(
         live.execute(f"DROP TABLE IF EXISTS {quote_ident(db)}.{quote_ident(journal_table)} SYNC")
 
 
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="ObsessionDB users have no CREATE USER grant (#430)")
 def test_insert_setting_overrides_are_sent_as_written_after_a_profile_with_one_warning(  # noqa: PLR0915
     live: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

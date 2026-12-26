@@ -25,8 +25,7 @@ import {
 // migrate with nothing pending exits without taking the lock (E).
 
 const TIMEOUT_MS = 180_000
-// The declared cluster: the local stack's one-node `cluster`, or ObsessionDB's `default`.
-const CLUSTER = process.env.CHKIT_E2E_TARGET === 'obsessiondb' ? 'default' : 'cluster'
+const CLUSTER = 'cluster'
 const PASSWORD = 'Restricted-e2e-Pw-733'
 
 interface Fixture {

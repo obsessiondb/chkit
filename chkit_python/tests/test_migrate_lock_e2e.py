@@ -2,9 +2,7 @@
 
 Port of ``packages/cli/src/test/migrate-lock.e2e.test.ts``. On a
 multi-replica target the claims land on whichever replica takes each request,
-so these runs check that every acknowledged claim is read back. Runs against
-the server in ``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an unreachable server
-fails the test.
+so these runs check that every acknowledged claim is read back.
 """
 
 from __future__ import annotations

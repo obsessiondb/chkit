@@ -16,8 +16,6 @@ import {
   getLiveEnv,
   pollUntil,
   quoteIdent,
-  runCli,
-  runCliWithRetry,
   startCli,
   waitForTable,
 } from './e2e-testkit.js'
@@ -68,14 +66,14 @@ async function createProject(label: string) {
     clickhouse: { url: env.clickhouseUrl, username: env.clickhouseUser, password: env.clickhousePassword, database: session },
   })}\n`)
 
-  const run = (command: string, ...flags: string[]) => {
-    const result = runCli(dir, [command, '--config', configPath, ...flags, '--json'], cliEnv)
+  const run = async (command: string, ...flags: string[]) => {
+    const result = await startCli(dir, [command, '--config', configPath, ...flags, '--json'], cliEnv).result
     expect(result.exitCode, formatTestDiagnostic(`${command} ${flags.join(' ')}`, result)).toBe(0)
     return JSON.parse(result.stdout)
   }
   const migrateArgs = ['migrate', '--config', configPath, '--apply', '--json']
   const apply = async (...flags: string[]) => {
-    const migrate = await runCliWithRetry(dir, [...migrateArgs, ...flags], { extraEnv: cliEnv })
+    const migrate = await startCli(dir, [...migrateArgs, ...flags], cliEnv).result
     expect(migrate.exitCode, formatTestDiagnostic('migrate', migrate)).toBe(0)
   }
   return {
@@ -92,14 +90,14 @@ export default schema(${table({ name: 'events', engine: 'MergeTree()', columns: 
     generate: (name: string) => run('generate', '--name', name),
     startMigrate: () => startCli(dir, migrateArgs, cliEnv),
     async migrate(name: string, ...flags: string[]) {
-      run('generate', '--name', name)
+      await run('generate', '--name', name)
       await apply(...flags)
     },
-    plan: (): Array<{ type: string; key: string; sql: string }> => run('generate', '--dryrun').operations,
-    planTypes(): string[] {
-      return this.plan().map((op) => op.type)
+    plan: async (): Promise<Array<{ type: string; key: string; sql: string }>> => (await run('generate', '--dryrun')).operations,
+    async planTypes(): Promise<string[]> {
+      return (await this.plan()).map((op) => op.type)
     },
-    expectNoDrift: () => expect(run('drift')).toMatchObject({ drifted: false, objectDrift: [], tableDrift: [] }),
+    expectNoDrift: async () => expect(await run('drift')).toMatchObject({ drifted: false, objectDrift: [], tableDrift: [] }),
     async insertKinds(...kinds: string[]) {
       // Replicated and Shared tables drop an insert whose block repeats an earlier one.
       await executor.command(`INSERT INTO ${this.events} SETTINGS insert_deduplicate = 0 VALUES ${kinds.map((kind) => `(now(), '${kind}')`).join(', ')}`)
@@ -117,7 +115,7 @@ export default schema(${table({ name: 'events', engine: 'MergeTree()', columns: 
 }
 
 describe('materialized view query change e2e (#760)', () => {
-  test('a query-only change delivers every row once while migrate runs, and again after a lost journal', () =>
+  test.concurrent('a query-only change delivers every row once while migrate runs, and again after a lost journal', () =>
     withProject('mvq_live', async (project) => {
       const { database, executor } = project
       const row = { id: 'UUID', kind: 'String' }
@@ -151,10 +149,10 @@ describe('materialized view query change e2e (#760)', () => {
       // Only the kind with two spaces is filtered out.
       const changed = `${query} WHERE kind != 'heart  beat'`
       await project.writeSchema({ ts: 'DateTime', ...row }, changed, delivered)
-      expect(project.plan()).toMatchObject([
+      expect(await project.plan()).toMatchObject([
         { type: 'alter_materialized_view_modify_query', sql: `ALTER TABLE ${database}.delivered_mv MODIFY QUERY\n${changed};` },
       ])
-      project.generate('filter')
+      await project.generate('filter')
 
       const before = expected.length
       const migrate = project.startMigrate()
@@ -183,7 +181,7 @@ describe('materialized view query change e2e (#760)', () => {
       await insert('heart beat')
       await insert('heart  beat', { reaches: false })
       await expectDelivered()
-      project.expectNoDrift()
+      await project.expectNoDrift()
 
       // A retry that no longer knows what ran applies the statement again.
       await executor.command(`TRUNCATE TABLE ${project.journal}`)
@@ -193,7 +191,7 @@ describe('materialized view query change e2e (#760)', () => {
       await expectDelivered()
     }), 240_000)
 
-  test('a query that omits a database keeps reading the session database, and a local IN alias changes in place', () =>
+  test.concurrent('a query that omits a database keeps reading the session database, and a local IN alias changes in place', () =>
     withProject('mvq_bind', async (project) => {
       const { database, executor } = project
       const lookup = `${database}_lookup`
@@ -218,21 +216,21 @@ describe('materialized view query change e2e (#760)', () => {
         await migrateAndCount('init', { ours: 1 })
 
         await writeQuery(joined(" AND settings.kind != ''"))
-        expect(project.planTypes()).toEqual(['drop_materialized_view', 'create_materialized_view'])
+        expect(await project.planTypes()).toEqual(['drop_materialized_view', 'create_materialized_view'])
         await migrateAndCount('filter', { ours: 2 })
 
         await writeQuery(literal("'theirs', 'x'"))
         await migrateAndCount('literal', { ours: 2, theirs: 1 })
 
         await writeQuery(literal("'ours', 'x'"))
-        expect(project.planTypes()).toEqual(['alter_materialized_view_modify_query'])
+        expect(await project.planTypes()).toEqual(['alter_materialized_view_modify_query'])
         await migrateAndCount('alias', { ours: 3, theirs: 1 })
       } finally {
         await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(session)}.${quoteIdent(lookup)} SYNC`)
       }
     }), 240_000)
 
-  test('recreates the view when its query switches from a dropped column to an added column', () =>
+  test.concurrent('recreates the view when its query switches from a dropped column to an added column', () =>
     withProject('mvq_cols', async (project) => {
       const { database } = project
       await project.writeSchema(
@@ -246,7 +244,7 @@ describe('materialized view query change e2e (#760)', () => {
         { ts: 'DateTime', kind: 'LowCardinality(String)' },
         `SELECT kind, count() AS events FROM ${database}.events WHERE kind != 'heartbeat' GROUP BY kind`
       )
-      expect(project.planTypes()).toEqual([
+      expect(await project.planTypes()).toEqual([
         'drop_materialized_view',
         'alter_table_add_column',
         'alter_table_drop_column',
@@ -255,10 +253,10 @@ describe('materialized view query change e2e (#760)', () => {
       await project.migrate('switch', '--allow-destructive')
       await project.insertKinds('view', 'heartbeat')
       await project.expectCounts({ click: 1, view: 1 })
-      project.expectNoDrift()
+      await project.expectNoDrift()
     }), 240_000)
 
-  test("a type change with the default that reads it recreates the view between the table's statements", () =>
+  test.concurrent("a type change with the default that reads it recreates the view between the table's statements", () =>
     withProject('mvq_type', async (project) => {
       const { database, events, executor } = project
       const write = (kind: string) => executor.command(`INSERT INTO ${events} (ts, kind, size) SETTINGS insert_deduplicate = 0 VALUES (now(), '${kind}', '21')`)
@@ -269,7 +267,7 @@ describe('materialized view query change e2e (#760)', () => {
       await write('before')
 
       await project.writeSchema(columns('UInt64', 'size * 2'), query('size + total'))
-      const plan = project.plan()
+      const plan = await project.plan()
       expect(plan.map(({ type, sql }) => type === 'alter_table_modify_column' ? sql.slice(sql.indexOf('MODIFY')) : type)).toEqual([
         'drop_materialized_view',
         "MODIFY COLUMN `size` UInt64, MODIFY COLUMN `total` UInt64 DEFAULT materialize(CAST(`size`, 'UInt64')) * 2;",
@@ -289,10 +287,10 @@ describe('materialized view query change e2e (#760)', () => {
       await project.migrate('type')
       await write('migrated')
       await project.expectCounts({ before: 2, 'after 4': 63, migrated: 63 })
-      project.expectNoDrift()
+      await project.expectNoDrift()
     }), 240_000)
 
-  test('a query with an output its target lacks stops before the view changes, in migrate and the generated runner', () =>
+  test.concurrent('a query with an output its target lacks stops before the view changes, in migrate and the generated runner', () =>
     withProject('mvq_outputs', async (project) => {
       const { database, dir, executor } = project
       const migrationsDir = join(dir, 'chkit', 'migrations')
@@ -316,7 +314,7 @@ describe('materialized view query change e2e (#760)', () => {
       await project.insertKinds('click', 'heartbeat')
 
       await project.writeSchema(events, query('count() AS event_count'))
-      project.generate('typo')
+      await project.generate('typo')
       const refusal = `The new query of ${database}.counts_mv outputs "event_count", but its target ${database}.counts has no such column`
       await expect(runGenerated('typo')).rejects.toThrow(refusal)
       const refused = await project.startMigrate().result
@@ -341,13 +339,13 @@ describe('materialized view query change e2e (#760)', () => {
       await project.migrate('sync')
       await executor.command(`ALTER TABLE ${quoteIdent(database)}.counts DROP COLUMN seen`)
       await project.writeSchema(events, query('count() AS events, count() AS seen'), wider)
-      project.generate('seen')
+      await project.generate('seen')
       const seen = await pending('seen')
       await writeFile(seen, `ALTER TABLE ${quoteIdent(database)}.counts ADD COLUMN seen UInt64;\n\n${await readFile(seen, 'utf8')}`)
       await project.apply()
       await project.insertKinds('click')
       await project.expectCounts({ click: 4, heartbeat: 2 })
       expect(await executor.query(`SELECT toUInt32(sum(seen)) AS seen FROM ${quoteIdent(database)}.counts`)).toEqual([{ seen: 1 }])
-      project.expectNoDrift()
+      await project.expectNoDrift()
     }), 240_000)
 })

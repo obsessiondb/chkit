@@ -1,13 +1,11 @@
 """migrate --cancel-lock-queries (#732).
 
-Port of ``packages/cli/src/test/migrate-cancel-lock-queries.e2e.test.ts``: a
+Port of ``packages/cli/src/test/migrate-cancel-lock-queries.obsessiondb.e2e.test.ts``: a
 run killed while its INSERT still loads on the server. The next run with
 --cancel-lock-queries replaces the target (new UUID, empty) before it reloads,
 so the stopped INSERT cannot add rows to the reloaded table.
 
-The first run is killed, so the CLI runs in subprocesses. Runs against the
-server in ``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an unreachable server fails
-the test.
+The first run is killed, so the CLI runs in subprocesses.
 """
 
 from __future__ import annotations
@@ -82,6 +80,9 @@ config = define_config(
     }}
 )
 """
+
+
+pytestmark = pytest.mark.obsessiondb
 
 
 @pytest.fixture

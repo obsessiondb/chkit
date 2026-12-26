@@ -1,4 +1,4 @@
-"""Port of ``packages/plugin-backfill/src/async-backfill-replicas.e2e.test.ts`` (#289).
+"""Port of ``packages/plugin-backfill/src/async-backfill-replicas.obsessiondb.e2e.test.ts`` (#289).
 
 A chunk query runs on the replica that received it. On a multi-replica
 service (ObsessionDB, without ``clickhouse.cluster``) a resume whose reads
@@ -14,6 +14,8 @@ from __future__ import annotations
 import functools
 import threading
 
+import pytest
+
 from chkit.clickhouse.client import ClickHouseClient, QueryResult, QueryStatus
 from chkit.clickhouse.replicas import ReplicaFanout, all_replicas, resolve_replica_fanout
 from chkit.core.model import ChxResolvedClickHouseConfig
@@ -22,6 +24,8 @@ from chkit_plugin_backfill.types import BackfillChunkState, BackfillProgress
 from tests.e2e_testkit import LiveEnv, create_prefix, poll_until, resolve_live_env
 
 # About 10 s, long enough to resume while it runs.
+pytestmark = pytest.mark.obsessiondb
+
 _CHUNK_SQL = "SELECT sleepEachRow(0.5) FROM numbers(20) SETTINGS max_block_size = 1"
 _MAX_SUBMITS = 8
 

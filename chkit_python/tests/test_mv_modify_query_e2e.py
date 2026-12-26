@@ -1,6 +1,6 @@
 """A materialized view's query change, end to end (#760).
 
-Port of ``packages/cli/src/test/mv-modify-query.e2e.test.ts``: the same cases, through the CLI.
+Port of ``packages/cli/src/test/mv-modify-query.obsessiondb.e2e.test.ts``: the same cases, through the CLI.
 """
 
 from __future__ import annotations
@@ -184,6 +184,7 @@ def project(
         )
 
 
+@pytest.mark.obsessiondb
 def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_lost_journal(  # noqa: PLR0915
     project: _Project,
 ) -> None:
@@ -264,6 +265,7 @@ def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_
     assert_delivered()
 
 
+@pytest.mark.obsessiondb
 def test_query_omitting_database_keeps_session_database_and_local_in_alias_changes_in_place(
     project: _Project,
 ) -> None:
@@ -312,6 +314,7 @@ def test_query_omitting_database_keeps_session_database_and_local_in_alias_chang
         client.command(f"DROP TABLE IF EXISTS {quote_ident(session)}.{quote_ident(lookup)} SYNC")
 
 
+@pytest.mark.obsessiondb
 def test_recreates_view_when_query_switches_from_dropped_column_to_added_column(
     project: _Project,
 ) -> None:
@@ -349,6 +352,7 @@ def _app_view(name: str, query: str) -> tuple[str, dict[str, Any]]:
     return "materialized_view", {"database": "app", "name": name, "to": to, "as_": query}
 
 
+@pytest.mark.obsessiondb
 def test_rename_recreates_view_whose_query_follows_it_and_changes_another_in_place(
     project: _Project,
 ) -> None:
@@ -440,6 +444,7 @@ def test_ambiguous_ttl_on_a_renamed_table_blocks_only_the_scopes_it_is_in(
     assert project.run("generate", *flags, "--dryrun", code=1)["issues"]
 
 
+@pytest.mark.obsessiondb
 def test_type_change_with_its_default_recreates_the_view_between_the_tables_statements(
     project: _Project,
 ) -> None:
@@ -501,6 +506,7 @@ def test_type_change_with_its_default_recreates_the_view_between_the_tables_stat
     project.assert_no_drift()
 
 
+@pytest.mark.obsessiondb
 def test_output_its_target_lacks_stops_before_the_view_changes(project: _Project) -> None:
     database, client = project.database, project.client
     counts = f"{quote_ident(database)}.counts"

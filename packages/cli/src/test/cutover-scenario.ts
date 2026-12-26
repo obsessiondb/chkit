@@ -63,7 +63,7 @@ export interface CutoverTarget {
   settle?: (tables: string[]) => Promise<void>
 }
 
-/** The default test target: the local stack, or ObsessionDB (CHKIT_E2E_TARGET=obsessiondb). */
+/** The default test target: the local stack, or ObsessionDB during test:obsessiondb. */
 export function liveCutoverTarget(): CutoverTarget {
   const env = getLiveEnv()
   const remote = env.clickhouseUrl.startsWith('https://')

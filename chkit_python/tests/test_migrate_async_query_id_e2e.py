@@ -6,8 +6,7 @@ load must run its own query: a run never attaches to, or takes the result of,
 the other database's query of the same statement.
 
 The runs overlap, so the CLI runs in subprocesses (``python -m
-chkit.cli.main``) instead of ``CliRunner``. Runs against the server in
-``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an unreachable server fails the test.
+chkit.cli.main``) instead of ``CliRunner``.
 """
 
 from __future__ import annotations

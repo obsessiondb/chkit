@@ -9,7 +9,6 @@ obsessiondb plugin rejects the table at generate time with a clear message.
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -29,7 +28,6 @@ from tests.e2e_testkit import (
 
 # The local stack defines a one-node cluster named `cluster` (test/infra/clickhouse.xml).
 CLUSTER = "cluster"
-_ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 
 
 def test_distributed_table_lifecycle(
@@ -38,8 +36,7 @@ def test_distributed_table_lifecycle(
     client = ch_client._client
     env = resolve_live_env()
     prefix = create_prefix("dist_py")
-    # ObsessionDB users cannot create databases; the rejection never gets that far.
-    database = env.clickhouse_database if _ON_OBSESSIONDB else f"{prefix}db"
+    database = f"{prefix}db"
     local, distributed = f"{prefix}events_local", f"{prefix}events"
     journal_table = create_journal_table_name("dist_py")
     monkeypatch.chdir(tmp_path)
@@ -66,13 +63,9 @@ def test_distributed_table_lifecycle(
     )
     project = _Project(CliRunner(), tmp_path, database, local, distributed)
     try:
-        if _ON_OBSESSIONDB:
-            _assert_obsessiondb_rejects(project)
-        else:
-            _assert_distributed_lifecycle(project, client)
+        _assert_distributed_lifecycle(project, client)
     finally:
-        if not _ON_OBSESSIONDB:
-            client.command(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
+        client.command(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
         client.command(
             f"DROP TABLE IF EXISTS {quote_ident(env.clickhouse_database)}."
             f"{quote_ident(journal_table)} SYNC"
@@ -125,17 +118,6 @@ class _Project:
         payload = json.loads(drift.stdout)
         assert payload["tableDrift"] == [], format_test_diagnostic("drift", drift)
         assert payload["drifted"] is False
-
-
-def _assert_obsessiondb_rejects(project: _Project) -> None:
-    project.write_schema([])
-    generate = project.invoke(["generate", "--name", "init", "--json"])
-    assert generate.exit_code != 0, format_test_diagnostic("generate should fail", generate)
-    # A failing plugin hook prints its message as one stderr line, as for every hook.
-    assert (
-        f"Table {project.database}.{project.distributed} uses the Distributed engine, "
-        "which ObsessionDB does not support: ObsessionDB has no shards"
-    ) in generate.stderr
 
 
 def _assert_distributed_lifecycle(project: _Project, client: Any) -> None:

@@ -4,9 +4,6 @@ Port of ``packages/cli/src/test/migrate-ordinary-tracking.e2e.test.ts``: query
 tracking must not change what an ordinary migrate needs or does. A user
 without the REMOTE grant applies as before, and a migrate with nothing pending
 exits without taking the lock.
-
-Runs against the server in ``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an
-unreachable server fails the test.
 """
 
 from __future__ import annotations
@@ -36,7 +33,7 @@ from tests.e2e_testkit import (
 
 _CLI_TIMEOUT_SECONDS = 150.0
 # The declared cluster: the local stack's one-node `cluster`, or ObsessionDB's `default`.
-_CLUSTER = "default" if os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb" else "cluster"
+_CLUSTER = "cluster"
 _PASSWORD = "Restricted-e2e-Pw-733"
 
 
