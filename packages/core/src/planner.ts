@@ -418,16 +418,21 @@ function diffMaterializedViews(
   const created = withKeys('create_')
   const dropped = withKeys('drop_')
   const plans = views.map(([oldDef, newDef]) => ({ newDef, key: definitionKey(newDef), operations: diffMaterializedView(oldDef, newDef) }))
-  const altered = plans.filter((plan) => plan.operations.some((op) => op.type !== 'alter_table_modify_comment'))
-  for (const { key } of altered) created.add(key)
-  // A recreated view is dropped, so views whose old query reads it come after it.
-  for (const plan of orderByDependencies(altered, ({ key }) => key, (key) => reachable(oldGraph, key))) {
-    if (plan.operations.some((op) => op.type === 'alter_materialized_view_modify_query') && (
-      [...reachable(newGraph, plan.key)].some((read) => created.has(read)) ||
-      [...reachable(oldGraph, plan.key)].some((read) => dropped.has(read))
-    )) plan.operations = recreateMaterializedView(plan.newDef)
-    if (plan.operations.some((op) => op.type === 'drop_materialized_view')) dropped.add(plan.key)
+  for (const { key, operations } of plans) {
+    if (operations.some((op) => op.type !== 'alter_table_modify_comment')) created.add(key)
   }
+  const recreateReaders = (graph: DependencyGraph, changed: ReadonlySet<string>) => {
+    for (const plan of plans) {
+      if (plan.operations.some((op) => op.type === 'alter_materialized_view_modify_query') &&
+        [...reachable(graph, plan.key)].some((read) => read !== plan.key && changed.has(read))) plan.operations = recreateMaterializedView(plan.newDef)
+    }
+  }
+  recreateReaders(newGraph, created)
+  for (const { key, operations } of plans) {
+    if (operations.some((op) => op.type === 'drop_materialized_view')) dropped.add(key)
+  }
+  // `reachable` follows every dependency, so one pass finds every reader of a recreated view.
+  recreateReaders(oldGraph, dropped)
   return plans.flatMap((plan) => plan.operations)
 }
 

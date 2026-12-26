@@ -126,6 +126,26 @@
       "shared": {"dictionary": "dict"},
       "new": {"lifetime": "600", "mvs": {"mv": "SELECT id FROM app.src WHERE dictHas('app.dict', id)"}},
       "plan": ["drop_materialized_view materialized_view:app.mv", "create_dictionary dictionary:app.dict", "create_materialized_view materialized_view:app.mv"]
+    },
+    {
+      "name": "the old query reads a recreated view whose column app.a looks like a view",
+      "shared": {"tables": {"src": {"a": "UInt64"}, "up_out": {}}},
+      "old": {"mvs": {"b": {"as": "SELECT app.a AS id FROM app.src AS app", "to": "up_out"}, "a": "SELECT id FROM app.src WHERE id IN (SELECT id FROM app.b)"}},
+      "new": {"mvs": {"b": {"as": "SELECT id FROM src", "to": "up_out"}, "a": "SELECT id FROM app.src"}},
+      "plan": ["drop_materialized_view materialized_view:app.a", "drop_materialized_view materialized_view:app.b", "create_materialized_view materialized_view:app.a", "create_materialized_view materialized_view:app.b"]
+    },
+    {
+      "name": "the old query reads a recreated view through an unchanged view",
+      "shared": {"tables": {"src": {"a": "UInt64"}, "up_out": {}}, "views": {"outer_view": "SELECT id FROM app.b"}},
+      "old": {"mvs": {"b": {"as": "SELECT id FROM app.src", "to": "up_out"}, "a": "SELECT id FROM app.src WHERE id IN (SELECT id FROM app.outer_view)"}},
+      "new": {"mvs": {"b": {"as": "SELECT id FROM src", "to": "up_out"}, "a": "SELECT id FROM app.src"}},
+      "plan": ["drop_materialized_view materialized_view:app.a", "drop_materialized_view materialized_view:app.b", "create_materialized_view materialized_view:app.a", "create_materialized_view materialized_view:app.b"]
+    },
+    {
+      "name": "its column app.a looks like a view that reads it",
+      "shared": {"tables": {"src": {"a": "UInt64"}, "up_out": {}}, "views": {"a": "SELECT id FROM app.mv"}},
+      "new": {"mvs": {"mv": "SELECT app.a AS id FROM app.src AS app"}},
+      "plan": ["alter_materialized_view_modify_query materialized_view:app.mv:query"]
     }
   ],
   "recreated": {

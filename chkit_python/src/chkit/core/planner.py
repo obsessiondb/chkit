@@ -457,22 +457,27 @@ def _diff_materialized_views(
     dropped = changed_objects | {op.key for op in operations if op.type.startswith("drop_")}
     definitions = {definition_key(new): new for _, new in views}
     plans = {definition_key(new): _diff_materialized_view(old, new) for old, new in views}
-    types = {key: {op.type for op in plan} for key, plan in plans.items()}
-    altered = [key for key in plans if types[key] - {"alter_table_modify_comment"}]
-    created.update(altered)
-    # A recreated view is dropped, so views whose old query reads it come after it.
-    for key in order_by_dependencies(
-        altered, lambda key: key, lambda key: _reachable(old_graph, key)
-    ):
-        recreated = "drop_materialized_view" in types[key]
-        if "alter_materialized_view_modify_query" in types[key] and not (
-            created.isdisjoint(_reachable(new_graph, key))
-            and dropped.isdisjoint(_reachable(old_graph, key))
-        ):
-            plans[key] = _recreate_materialized_view(definitions[key])
-            recreated = True
-        if recreated:
-            dropped.add(key)
+    created.update(
+        key
+        for key, plan in plans.items()
+        if any(op.type != "alter_table_modify_comment" for op in plan)
+    )
+
+    def recreate_readers(graph: DependencyGraph, changed: set[str]) -> None:
+        for key, plan in plans.items():
+            if any(
+                op.type == "alter_materialized_view_modify_query" for op in plan
+            ) and not changed.isdisjoint(_reachable(graph, key) - {key}):
+                plans[key] = _recreate_materialized_view(definitions[key])
+
+    recreate_readers(new_graph, created)
+    dropped.update(
+        key
+        for key, plan in plans.items()
+        if any(op.type == "drop_materialized_view" for op in plan)
+    )
+    # ``_reachable`` follows every dependency, so one pass finds every reader of a recreated view.
+    recreate_readers(old_graph, dropped)
     return [op for plan in plans.values() for op in plan]
 
 
