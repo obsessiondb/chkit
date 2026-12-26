@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import { waitForDDLPropagation } from '@chkit/clickhouse'
-import { type ColumnDefinition, planDiff, table, toCreateSQL } from '@chkit/core'
+import { type ColumnDefinition, materializedView, planDiff, table, type TableDefinition, toCreateSQL } from '@chkit/core'
 
 import { createLiveExecutor, createPrefix, getLiveEnv, pollUntil, quoteIdent } from './e2e-testkit.js'
 import { migrateColumnChange } from './migrate-column-change.js'
@@ -13,23 +13,33 @@ const text = (name: string): ColumnDefinition => ({ name, type: 'String' })
 /**
  * Applies the plan to a table with a row, writes a row that sets only the
  * first column and reads every column after each statement, and returns the
- * other columns of each row.
+ * other columns of each row. With `viewed`, it returns what a materialized view
+ * of the table wrote for that expression instead.
  */
-async function migrateWhileWriting(label: string, before: ColumnDefinition[], after: ColumnDefinition[]): Promise<string[]> {
+async function migrateWhileWriting(
+  label: string,
+  before: ColumnDefinition[],
+  after: ColumnDefinition[],
+  { viewed, ...extra }: Pick<TableDefinition, 'indexes' | 'constraints' | 'projections' | 'partitionBy'> & { viewed?: string } = {}
+): Promise<string[]> {
   const liveEnv = getLiveEnv()
   const executor = createLiveExecutor(liveEnv)
   const database = liveEnv.clickhouseDatabase
   const name = `${createPrefix(label)}t`
   const target = `${quoteIdent(database)}.${quoteIdent(name)}`
   const definition = (columns: ColumnDefinition[]) =>
-    table({ database, name, columns: [u64('id'), ...columns], engine: 'MergeTree()', primaryKey: ['id'], orderBy: ['id'] })
+    table({ database, name, columns: [u64('id'), ...columns], engine: 'MergeTree()', primaryKey: ['id'], orderBy: ['id'], ...extra })
+  const output = `${quoteIdent(database)}.${quoteIdent(`${name}_out`)}`
+  const views = viewed === undefined
+    ? []
+    : [materializedView({ database, name: `${name}_mv`, to: { database, name: `${name}_out` }, as: `SELECT id, ${viewed} AS k FROM ${target}` })]
   // An EPHEMERAL column can't be read.
   const readers = after.slice(1).filter((column) => column.defaultKind !== 'EPHEMERAL').map((column) => `toString(${column.name})`)
   const writeAndRead = async (id: number) => {
     await executor.command(`INSERT INTO ${target} (id, ${after[0]?.name}) VALUES (${id}, '42')`)
     const rows = await pollUntil(
       () => executor.query<{ value: string }>(
-        `SELECT arrayStringConcat([${readers.map((reader) => `ifNull(${reader}, 'NULL')`).join(', ')}], ',') AS value FROM ${target} ORDER BY id`
+        viewed !== undefined ? `SELECT toString(k) AS value FROM ${output} ORDER BY id` : `SELECT arrayStringConcat([${readers.map((reader) => `ifNull(${reader}, 'NULL')`).join(', ')}], ',') AS value FROM ${target} ORDER BY id`
       ),
       (found) => found.length > id
     )
@@ -38,8 +48,14 @@ async function migrateWhileWriting(label: string, before: ColumnDefinition[], af
   try {
     await executor.command(toCreateSQL(definition(before)))
     await waitForDDLPropagation(executor, 'create_table', `table:${database}.${name}`)
+    for (const view of views) {
+      await executor.command(`CREATE TABLE ${output} (id UInt64, k UInt64) ENGINE = MergeTree ORDER BY id`)
+      await waitForDDLPropagation(executor, 'create_table', `table:${database}.${name}_out`)
+      await executor.command(toCreateSQL(view))
+      await waitForDDLPropagation(executor, 'create_materialized_view', `materialized_view:${database}.${name}_mv`)
+    }
     let rows = await writeAndRead(0)
-    const { operations } = planDiff([definition(before)], [definition(after)])
+    const { operations } = planDiff([definition(before), ...views], [definition(after), ...views])
     for (const [index, op] of operations.entries()) {
       await executor.command(op.sql)
       await waitForDDLPropagation(executor, op.type, op.key, { statement: op.sql })
@@ -47,6 +63,10 @@ async function migrateWhileWriting(label: string, before: ColumnDefinition[], af
     }
     return rows
   } finally {
+    if (viewed !== undefined) {
+      await executor.command(`DROP VIEW IF EXISTS ${quoteIdent(database)}.${quoteIdent(`${name}_mv`)}`)
+      await executor.command(`DROP TABLE IF EXISTS ${output}`)
+    }
     await executor.command(`DROP TABLE IF EXISTS ${target}`)
     await executor.close()
   }
@@ -140,6 +160,20 @@ describe('@chkit/cli migrate changes a column type together with the DEFAULTs th
     },
   ])('$label: every write and read works while the migration runs', async ({ label, before, after, inserted }) => {
     expect((await migrateWhileWriting(label, before, after)).at(-1)).toBe(inserted)
+  }, 120_000)
+
+  // `x + b` is 0, which intDiv rejects, if `x` changes before `b`.
+  const divided = 'intDiv(100, x + b)'
+  test.each<{ label: string; reader: Parameters<typeof migrateWhileWriting>[3]; inserted: string }>([
+    { label: 'index', reader: { indexes: [{ name: 'i', expression: divided, type: 'minmax', granularity: 1 }] }, inserted: '3,0,2' },
+    { label: 'constraint', reader: { constraints: [{ name: 'c', check: `${divided} > 0` }] }, inserted: '3,0,2' },
+    { label: 'projection', reader: { projections: [{ name: 'p', query: `SELECT id, ${divided} ORDER BY id` }] }, inserted: '3,0,2' },
+    { label: 'partition', reader: { partitionBy: divided }, inserted: '3,0,2' },
+    { label: 'matview', reader: { viewed: divided }, inserted: '33' },
+  ])('$label: an expression outside the columns accepts every write while the migration runs', async ({ label, reader, inserted }) => {
+    const before = [u64('a'), u64('b', '0'), u64('x', '1'), u64('z', 'length(toString(a))')]
+    const after = [text('a'), u64('b', 'length(toString(a)) + 1'), u64('x', '0'), u64('z', 'length(a) + x')]
+    expect((await migrateWhileWriting(`fixed${label}`, before, after, reader)).at(-1)).toBe(inserted)
   }, 120_000)
 
   test('a type change whose key order closes a temporary cycle applies with the CLI', async () => {

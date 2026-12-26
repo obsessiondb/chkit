@@ -1,6 +1,6 @@
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { parseColumnDefault, renderDefault } from './column-default.js'
-import { castColumnReads, columnObjectId, objectTable, tableExpressionId } from './column-reads.js'
+import { castColumnReads, columnObjectId, dottedNames, objectTable, tableExpressionId } from './column-reads.js'
 import { normalizeColumn } from './column-shape.js'
 import type { ColumnDefinition, MigrationOperation, SchemaDefinition, TableDefinition } from './model.js'
 import { type DependencyGraph, orderByDependencies } from './object-dependencies.js'
@@ -68,7 +68,7 @@ function tablesById(definitions: SchemaDefinition[]): Map<string, TableDefinitio
 
 function groupTable(
   order: number[],
-  { statements, ids, required, slotRuns, reads, oldReads, closesCycle }: TypeGroupInput,
+  { statements, ids, required, slotRuns, definitions, reads, oldReads, closesCycle }: TypeGroupInput,
   slots: readonly number[],
   changed: readonly string[],
   def: TableDefinition,
@@ -172,9 +172,19 @@ function groupTable(
     )]
   }))
   const statementOf = (id: string, index: number) => (index === modifies.get(id) ? typeChange(id) : index)
+  // No column statement sets these, so they meet every change of the columns they read.
+  const allReads = new Map(reads)
+  for (const [table, schema] of [[def, definitions.next], [oldDef, definitions.previous]] as const) {
+    const tableNames = new Set(table.columns.map((column) => column.name))
+    for (const sql of fixedExpressions(table, schema)) {
+      const id = JSON.stringify(['fixed', allReads.size])
+      allReads.set(id, new Set(dottedNames(sql, tableNames).map(columnId)))
+      expressions.add(id)
+    }
+  }
   for (const id of expressions) {
     const steps = (statementsOf.get(id) ?? []).map((index) => ({ at: at(index), statement: statementOf(id, index) }))
-    for (const [graph, isNew] of [[reads, true], [oldReads, false]] as const) {
+    for (const [graph, isNew] of [[allReads, true], [oldReads, false]] as const) {
       const reached = new Set(graph.get(id))
       for (const read of reached) {
         for (const other of [...(oldReads.get(read) ?? NO_READS), ...(reads.get(read) ?? NO_READS)]) reached.add(other)
@@ -218,6 +228,23 @@ function groupTable(
     const column = columns.get(ids[change] ?? '')
     if (op && column) statements[change] = { ...op, sql: renderAlterModifyColumn(def, column, ...members.flatMap((id) => casted.get(id) ?? [])) }
   }
+}
+
+/** The expressions outside the columns that read `table`: its keys, indexes, constraints and projections, and views of it. */
+function fixedExpressions(table: TableDefinition, schema: SchemaDefinition[]): string[] {
+  const name = new Set([table.name])
+  return [
+    ...table.primaryKey,
+    ...table.orderBy,
+    ...(table.uniqueKey ?? []),
+    table.partitionBy ?? '',
+    ...(table.indexes ?? []).map((index) => index.expression),
+    ...(table.constraints ?? []).map((constraint) => constraint.check ?? constraint.assume ?? ''),
+    ...(table.projections ?? []).map((projection) => ('query' in projection ? projection.query : projection.index)),
+    ...schema.flatMap((def) =>
+      (def.kind === 'view' || def.kind === 'materialized_view') && dottedNames(def.as, name).length > 0 ? [def.as] : []
+    ),
+  ]
 }
 
 /**

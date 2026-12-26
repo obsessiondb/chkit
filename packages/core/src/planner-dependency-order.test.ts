@@ -9,7 +9,7 @@ import {
   table,
   view,
 } from './index'
-import type { ColumnDefinition, SchemaDefinition } from './index'
+import type { ColumnDefinition, SchemaDefinition, TableDefinition } from './index'
 import type { MigrationOperation } from './index'
 import { buildDependencyGraph, orderByDependencies } from './object-dependencies.js'
 import { cycleRepairWork } from './column-cycle-repair.js'
@@ -1428,6 +1428,29 @@ describe('planDiff orders a column type change against the expressions that read
     const order = sqls([t(old)], [t(next)])
     const first = (column: string) => order.findIndex((sql) => sql.includes(`COLUMN \`${column}\` `))
     expect(first('b')).toBeLessThan(first('x'))
+  })
+
+  test.each<{ label: string; extra?: Partial<TableDefinition>; reader?: 'view' | 'materialized view' }>([
+    { label: 'skip index', extra: { indexes: [{ name: 'i', expression: 'e + f', type: 'minmax', granularity: 1 }] } },
+    { label: 'constraint', extra: { constraints: [{ name: 'c', check: 'e + f >= 0' }] } },
+    { label: 'projection', extra: { projections: [{ name: 'p', query: 'SELECT e + f ORDER BY e + f' }] } },
+    { label: 'index projection', extra: { projections: [{ name: 'p', index: 'e + f', type: 'basic' }] } },
+    { label: 'partition key', extra: { partitionBy: 'e + f' } },
+    { label: 'sorting key', extra: { orderBy: ['id', 'e + f'] } },
+    { label: 'view', reader: 'view' },
+    { label: 'materialized view', reader: 'materialized view' },
+  ])('keeps the order of two type changes that a $label reads', ({ extra, reader }) => {
+    const plan = (table: Partial<TableDefinition> | undefined, as: string) => {
+      const views = reader === undefined
+        ? []
+        : [reader === 'view' ? view({ database: 'app', name: 'v', as }) : materializedView({ database: 'app', name: 'v', to: { database: 'app', name: 'out' }, as })]
+      const old = [{ ...u64('a'), type: 'UInt32' }, { ...u64('e'), type: 'Date' }, u64('f', 'length(toString(a))')]
+      const next = [{ ...u64('a'), type: 'String' }, u64('e'), { ...u64('f', 'toDate(length(a))'), type: 'Date' }]
+      return sqls([{ ...t(old), ...table }, ...views], [{ ...t(next), ...table }, ...views])
+    }
+    const grouped = alter('`a` String', "`f` Date DEFAULT toDate(length(CAST(a, 'String')))")
+    expect(plan(extra, 'SELECT x.e + x.f AS k FROM app.t AS x')).not.toContain(grouped)
+    expect(plan(undefined, 'SELECT e + f AS k FROM app.other')).toContain(grouped)
   })
 
   test('sets a new DEFAULT only after the expression whose old form reads it', () => {

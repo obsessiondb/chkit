@@ -9,15 +9,18 @@ from chkit.core.column_default import parse_column_default, render_default
 from chkit.core.column_reads import (
     _cast_column_reads,
     _column_object_id,
+    _dotted_names,
     _object_table,
     _ttl_object_id,
 )
 from chkit.core.column_shape import _normalized_column
 from chkit.core.model import (
     ColumnDefinition,
+    MaterializedViewDefinition,
     MigrationOperation,
     SchemaDefinition,
     TableDefinition,
+    ViewDefinition,
 )
 from chkit.core.object_dependencies import order_by_dependencies
 from chkit.core.sql import render_alter_modify_column, render_column_type
@@ -84,6 +87,8 @@ def _group_type_changes(
                 changed=columns,
                 definition=tables[table],
                 old_definition=old_tables[table],
+                previous=previous,
+                next_=next_,
                 required=required,
                 slot_runs=slot_runs,
                 reads=all_reads,
@@ -110,6 +115,8 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
     changed: Sequence[str],
     definition: TableDefinition,
     old_definition: TableDefinition,
+    previous: Sequence[SchemaDefinition],
+    next_: Sequence[SchemaDefinition],
     required: Sequence[Sequence[int]],
     slot_runs: Sequence[int],
     reads: _Reads,
@@ -253,9 +260,20 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
             pending.extend(found)
         return seen
 
-    for id_ in dict.fromkeys([*columns, *old_columns, ttl]):
+    # No column statement sets these, so they meet every change of the columns they read.
+    fixed: dict[str, set[str]] = {}
+    for table, schema in ((definition, next_), (old_definition, previous)):
+        table_names = {column.name for column in table.columns}
+        for sql in _fixed_expressions(table, schema):
+            fixed[f"fixed {len(fixed)}"] = {
+                _column_object_id(definition.database, definition.name, name)
+                for name in _dotted_names(sql, table_names)
+            }
+
+    all_reads = {**reads, **fixed}
+    for id_ in dict.fromkeys([*columns, *old_columns, ttl, *fixed]):
         steps = [(at[index], statement_of(id_, index)) for index in statements_of.get(id_, [])]
-        for graph, is_new in ((reads, True), (old_reads, False)):
+        for graph, is_new in ((all_reads, True), (old_reads, False)):
             met: list[tuple[int, int]] = []
             for column in reached(graph.get(id_, set())):
                 for index in changes.get(column, []):
@@ -300,6 +318,26 @@ def _group_table(  # noqa: PLR0912, PLR0915 — mirrors TS groupTable
             definition, columns[ids[change]], *(casted[id_] for id_ in members)
         )
         statements[change] = statements[change].model_copy(update={"sql": sql})
+
+
+def _fixed_expressions(table: TableDefinition, schema: Sequence[SchemaDefinition]) -> list[str]:
+    """The expressions outside the columns that read ``table``: its keys, indexes, constraints
+    and projections, and views of it."""
+    return [
+        *table.primary_key,
+        *table.order_by,
+        *(table.unique_key or []),
+        table.partition_by or "",
+        *(index.expression for index in table.indexes or []),
+        *(constraint.check or constraint.assume or "" for constraint in table.constraints or []),
+        *(projection.query or projection.index or "" for projection in table.projections or []),
+        *(
+            view.as_
+            for view in schema
+            if isinstance(view, (ViewDefinition, MaterializedViewDefinition))
+            and _dotted_names(view.as_, {table.name})
+        ),
+    ]
 
 
 def _cast_types(

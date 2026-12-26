@@ -26,11 +26,11 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from chkit import SQLExpression, TableDefinition, table
+from chkit import SQLExpression, TableDefinition, materialized_view, table
 from chkit.cli.main import app
 from chkit.clickhouse.client import ClickHouseClient
 from chkit.clickhouse.ddl_propagation import wait_for_ddl_propagation
-from chkit.core.model import ChxResolvedClickHouseConfig
+from chkit.core.model import ChxResolvedClickHouseConfig, SchemaDefinition
 from chkit.core.planner import plan_diff
 from chkit.core.sql import to_create_sql
 from tests.e2e_testkit import (
@@ -565,9 +565,16 @@ def _column(name: str, type_: str, expression: str | None = None, kind: str = "D
     return {"name": name, "type": type_, "defaultKind": kind, "default": default}
 
 
-def _migrate_while_writing(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> list[tuple[str, ...]]:
+def _migrate_while_writing(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    *,
+    viewed: str | None = None,
+    **extra: Any,
+) -> list[tuple[str, ...]]:
     """Apply the plan to a table with a row, write a row that sets only the first column and
-    read every column after each statement, and return the other columns of each row."""
+    read every column after each statement, and return the other columns of each row.
+    With ``viewed``, return what a materialized view of the table wrote for that expression."""
     env = resolve_live_env()
     db = env.clickhouse_database
     client = ClickHouseClient.connect(
@@ -587,13 +594,26 @@ def _migrate_while_writing(before: list[dict[str, Any]], after: list[dict[str, A
     def definition(columns: list[dict[str, Any]]) -> TableDefinition:
         return table(
             database=db, name=name, engine="MergeTree()", primary_key=["id"], order_by=["id"],
-            columns=[{"name": "id", "type": "UInt64"}, *columns],
+            columns=[{"name": "id", "type": "UInt64"}, *columns], **extra,
         )
+
+    output = f"{quote_ident(db)}.{quote_ident(f'{name}_out')}"
+    views: list[SchemaDefinition] = []
+    if viewed is not None:
+        views.append(materialized_view(
+            database=db, name=f"{name}_mv", to={"database": db, "name": f"{name}_out"},
+            as_=f"SELECT id, {viewed} AS k FROM {target}",
+        ))
+    read = (
+        f"SELECT {readers} FROM {target} ORDER BY id"
+        if viewed is None
+        else f"SELECT k FROM {output} ORDER BY id"
+    )
 
     def write_and_read(id_: int) -> list[tuple[str, ...]]:
         client.execute(f"INSERT INTO {target} (id, {after[0]['name']}) VALUES ({id_}, '42')")
         rows = poll_until(
-            lambda: client.query(f"SELECT {readers} FROM {target} ORDER BY id").rows,
+            lambda: client.query(read).rows,
             lambda found: len(found) > id_,
         )
         return [tuple(str(value) for value in row.values()) for row in rows]
@@ -602,13 +622,23 @@ def _migrate_while_writing(before: list[dict[str, Any]], after: list[dict[str, A
     try:
         client.execute(to_create_sql(old))
         wait_for_ddl_propagation(client, "create_table", f"table:{db}.{name}")
+        for view in views:
+            client.execute(
+                f"CREATE TABLE {output} (id UInt64, k UInt64) ENGINE = MergeTree ORDER BY id")
+            wait_for_ddl_propagation(client, "create_table", f"table:{db}.{name}_out")
+            client.execute(to_create_sql(view))
+            wait_for_ddl_propagation(
+                client, "create_materialized_view", f"materialized_view:{db}.{name}_mv")
         rows = write_and_read(0)
-        for index, op in enumerate(plan_diff([old], [new]).operations, 1):
+        for index, op in enumerate(plan_diff([old, *views], [new, *views]).operations, 1):
             client.execute(op.sql)
             wait_for_ddl_propagation(client, op.type, op.key, statement=op.sql)
             rows = write_and_read(index)
         return rows
     finally:
+        if viewed is not None:
+            client.execute(f"DROP VIEW IF EXISTS {quote_ident(db)}.{quote_ident(f'{name}_mv')}")
+            client.execute(f"DROP TABLE IF EXISTS {output}")
         client.execute(f"DROP TABLE IF EXISTS {target}")
         client.close()
 
@@ -763,6 +793,48 @@ def test_writes_and_reads_work_while_a_default_stops_reading_a_column_with_an_ol
         [_column("a", "UInt64"), _column("s", "UInt64", "0"), _column("t", "UInt64", "length(toString(a))")],
     )
     assert rows[-1] == ("0", "2")
+
+
+# `x + b` is 0, which intDiv rejects, if `x` changes before `b`.
+_DIVIDED = "intDiv(100, x + b)"
+
+
+@pytest.mark.parametrize(
+    ("reader", "inserted"),
+    [
+        (
+            {"indexes": [{"name": "i", "expression": _DIVIDED, "type": "minmax", "granularity": 1}]},
+            ("3", "0", "2"),
+        ),
+        ({"constraints": [{"name": "c", "check": f"{_DIVIDED} > 0"}]}, ("3", "0", "2")),
+        (
+            {"projections": [{"name": "p", "query": f"SELECT id, {_DIVIDED} ORDER BY id"}]},
+            ("3", "0", "2"),
+        ),
+        ({"partition_by": _DIVIDED}, ("3", "0", "2")),
+        ({"viewed": _DIVIDED}, ("33",)),
+    ],
+    ids=["index", "constraint", "projection", "partition key", "materialized view"],
+)
+def test_an_expression_outside_the_columns_accepts_every_write_while_a_type_changes(
+    reader: dict[str, Any], inserted: tuple[str, ...]
+) -> None:
+    rows = _migrate_while_writing(
+        [
+            _column("a", "UInt64"),
+            _column("b", "UInt64", "0"),
+            _column("x", "UInt64", "1"),
+            _column("z", "UInt64", "length(toString(a))"),
+        ],
+        [
+            _column("a", "String"),
+            _column("b", "UInt64", "length(toString(a)) + 1"),
+            _column("x", "UInt64", "0"),
+            _column("z", "UInt64", "length(a) + x"),
+        ],
+        **reader,
+    )
+    assert rows[-1] == inserted
 
 
 @pytest.mark.parametrize("change", _COLUMN_CHANGES, ids=[c["label"] for c in _COLUMN_CHANGES])

@@ -2845,6 +2845,61 @@ def test_keeps_the_order_of_two_changes_that_a_third_expression_reads() -> None:
     assert first["b"] < first["x"]
 
 
+@pytest.mark.parametrize(
+    ("extra", "reader"),
+    [
+        ({"indexes": [{"name": "i", "expression": "e + f", "type": "minmax", "granularity": 1}]}, ""),
+        ({"constraints": [{"name": "c", "check": "e + f >= 0"}]}, ""),
+        ({"projections": [{"name": "p", "query": "SELECT e + f ORDER BY e + f"}]}, ""),
+        ({"projections": [{"name": "p", "index": "e + f", "type": "basic"}]}, ""),
+        ({"partition_by": "e + f"}, ""),
+        ({"order_by": ["id", "e + f"]}, ""),
+        ({}, "view"),
+        ({}, "materialized_view"),
+    ],
+)
+def test_keeps_the_order_of_two_type_changes_that_another_expression_reads(
+    extra: dict[str, Any], reader: str
+) -> None:
+    def plan(extra: dict[str, Any], query: str) -> list[str]:
+        views: list[SchemaDefinition] = []
+        if reader == "view":
+            views = [view(database="app", name="v", as_=query)]
+        elif reader:
+            views = [
+                materialized_view(
+                    database="app", name="v", to={"database": "app", "name": "out"}, as_=query
+                )
+            ]
+
+        def t(columns: list[dict[str, Any]]) -> SchemaDefinition:
+            return table(**{
+                "database": "app",
+                "name": "t",
+                "columns": [{"name": "id", "type": "UInt64"}, *columns],
+                "engine": "MergeTree()",
+                "primary_key": ["id"],
+                "order_by": ["id"],
+                **extra,
+            })
+
+        old = [
+            {"name": "a", "type": "UInt32"},
+            {"name": "e", "type": "Date"},
+            _u64("f", "length(toString(a))"),
+        ]
+        new = [
+            {"name": "a", "type": "String"},
+            _u64("e"),
+            {"name": "f", "type": "Date", "default": _expr("toDate(length(a))")},
+        ]
+        return _sqls([t(old), *views], [t(new), *views])
+
+    grouped = _alter("`a` String", "`f` Date DEFAULT toDate(length(CAST(a, 'String')))")
+    assert grouped not in plan(extra, "SELECT x.e + x.f AS k FROM app.t AS x")
+    assert grouped in plan({}, "SELECT e + f AS k FROM app.other")
+
+
 def test_sets_a_new_default_only_after_the_expression_whose_old_form_reads_it() -> None:
     old = [
         _u64("a"),
