@@ -17,7 +17,7 @@ import {
   waitForView,
 } from './e2e-testkit.js'
 
-test('generated recreation keeps a source-only writer working through a definer MV', async () => {
+test('a generated recreation or query change keeps a source-only writer working through a definer MV', async () => {
   const database = createPrefix('view_security')
   const writerName = `${database}writer`
   const ownerName = `${database}view owner`
@@ -91,7 +91,8 @@ export default schema(raw, target, feed, ordinary)
     expect(cli('generate', '--dryrun')).toMatchObject({ operationCount: 0 })
 
     await writeSchema(true, 'x + 1')
-    expect(cli('generate', '--name', 'change_query')).toMatchObject({ operationCount: 2 })
+    // MODIFY QUERY keeps the view's definer.
+    expect(cli('generate', '--name', 'change_query')).toMatchObject({ operationCount: 1 })
     cli('migrate', '--execute')
     await waitForView(db, database, 'feed')
     expect((await readSecurity()).feed).toEqual({ sqlSecurity: 'DEFINER', definer: 'default' })

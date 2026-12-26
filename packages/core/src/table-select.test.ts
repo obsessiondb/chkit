@@ -69,6 +69,17 @@ test('inference requires stable upstream columns and views, including CREATE wit
   expect(toCreateSQL({ ...archive, inferredColumns: undefined })).toEndWith('AS\nSELECT * FROM app.orders;')
 })
 
+test('an inferred load is rejected when the view it reads gets a new query in place', () => {
+  const source = table({ ...base, columns })
+  const sink = table({ ...base, name: 'sink', columns })
+  const mv = (as: string) => materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: 'sink' }, as })
+  const copy = table({ ...base, name: 'copy', columns, as: 'SELECT * FROM app.mv' })
+  const before = [source, sink, mv('SELECT id FROM app.daily')]
+  const after = [source, sink, mv('SELECT id, 1 AS extra FROM app.daily')]
+  expect(() => planDiff(before, [...after, { ...copy, inferredColumns: columns }])).toThrow()
+  expect(planDiff(before, [...after, copy]).operations[0]?.type).toBe('alter_materialized_view_modify_query')
+})
+
 test('loads follow dictionary and Distributed sources and allow source comments', () => {
   const source = table({ ...base, columns: [...columns, { name: 'v', type: 'Float64' }] })
   const changed = { ...source, columns: [...columns, { name: 'v', type: 'Int64' }] }

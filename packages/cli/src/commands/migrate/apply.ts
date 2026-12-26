@@ -15,7 +15,7 @@ import {
   type QualifiedTable,
 } from '@chkit/clickhouse'
 import {
-  assertInitialLoadTargetAbsent, assertViewReplacementSafe, extractLegacyExecutableStatements,
+  assertInitialLoadTargetAbsent, assertViewOutputsInTarget, assertViewReplacementSafe, extractLegacyExecutableStatements,
   statementFingerprint, type ResolvedChxConfig, viewReplacementScope,
 } from '@chkit/core'
 
@@ -493,6 +493,9 @@ export async function applyMigration(input: {
         await assertInitialLoadTargetAbsent(statement, (sql) => db.query(sql, STRICT_CONTROL_SETTINGS))
       }
       await assertViewReplacementSafe(db, statement, { manual })
+      if (operation?.type === 'alter_materialized_view_modify_query') {
+        await assertViewOutputsInTarget(statement, (sql) => db.query(sql, settings))
+      }
     } catch (error) {
       throw statementError({ file, index: i, total: statements.length, statement, error })
     }

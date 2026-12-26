@@ -10,6 +10,7 @@ export type DependencyGraph = ReadonlyMap<string, ReadonlySet<string>>
 interface ObjectReference {
   database: string
   name: string
+  unqualified?: boolean
 }
 
 interface LoadSources {
@@ -17,13 +18,20 @@ interface LoadSources {
   conservative: boolean
 }
 
-/** One parenthesis level of a SQL text; the whole text is the outermost level. */
+/** One parenthesis or bracket level of a SQL text; the whole text is the outermost level. */
 interface QueryScope {
   /** The level holds a query, so `FROM`/`JOIN` name tables here. */
   query: boolean
-  inFrom?: boolean
+  /** What a comma adds here: a table in a FROM list, a column after `USING a` or ARRAY JOIN. */
+  commaAdds?: 'table' | 'column'
   /** CTE names declared by this level's WITH list so far. */
   cteNames: Set<string>
+  /** Literal aliases (`WITH (1, 2) AS ids`) declared by this level's WITH list so far. */
+  literalAliases: Set<string>
+  /** The first token of the WITH entry being read. */
+  entryAt?: number
+  /** Inside `position(`, before its first `IN` or comma. */
+  position?: boolean
   /** This level's WITH list, from `WITH` to its SELECT. */
   withList: 'none' | 'open' | 'recursive'
   /** A CTE whose body opens at token `bodyAt`; its name is declared when that body closes. */
@@ -35,9 +43,21 @@ interface QueryScope {
 // Functions whose first argument names a dictionary or Join table, plus the
 // dictionary() table function.
 const OBJECT_NAME_FUNCTION = /^(dictGet\w*|dictHas|dictIsIn|joinGet|joinGetOrNull|dictionary)$/i
+// Table functions that find their tables by name or pattern.
+const INDIRECT_TABLE_FUNCTION = /^(merge|cluster(AllReplicas)?|remote(Secure)?)$/i
 // `WITH TOTALS`, `WITH ROLLUP`, `WITH CUBE`, `WITH FILL` and `WITH TIES` are
 // modifiers, not the start of a WITH list.
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
+// The words a WITH list can follow, besides `(` and the start of the query.
+const BEFORE_WITH_LIST = /^(\(|union|except|intersect|all|distinct)$/i
+// After these words comes an operand or a name, never a clause.
+const BEFORE_NAME = /^(as|from|join|using|on|and|or|not|in|is|like|ilike|between|case|when|then|else|div|mod)$/
+// The clauses after a FROM list that can hold commas, matched on three words.
+// ClickHouse accepts most keywords as names (`app.settings`, `t AS group`), and
+// missing a bare table is worse than reading one too many, so doubt keeps the list open.
+const AFTER_FROM_LIST = /^(select (?![.,=)]? )|(group|order) by |settings .* =$|window .* as$|limit [\d({-]|(union|except|intersect) (all|distinct|select|with|from|\() )/
+// `USING a, b`, not `USING (a, b)`.
+const USING_COLUMN = /^using [\w`"]/
 
 function overlayMatches(sources: string[], snapshot: SchemaDefinition[]): Map<string, string> {
   const matches = new Map<string, string>()
@@ -54,11 +74,13 @@ function overlayMatches(sources: string[], snapshot: SchemaDefinition[]): Map<st
 /**
  * Edges from every definition to the definitions it reads, restricted to the
  * given set. Expects canonical definitions (`canonicalizeDefinitions`).
+ * `renamed` maps names from before a rename to the renamed definitions' keys.
  */
 export function buildDependencyGraph(
   next: SchemaDefinition[],
   purpose: 'order' | 'validate' = 'order',
   previous: SchemaDefinition[] = [],
+  renamed: ReadonlyMap<string, string> = new Map(),
 ): DependencyGraph {
   const definitions = previous.length ? [...previous, ...next] : next
   const keysByName = new Map<string, string[]>()
@@ -66,6 +88,9 @@ export function buildDependencyGraph(
   for (const def of objects) {
     const name = `${def.database}.${def.name}`
     keysByName.set(name, [...(keysByName.get(name) ?? []), definitionKey(def)])
+  }
+  for (const [name, key] of renamed) {
+    keysByName.set(name, [...(keysByName.get(name) ?? []), key])
   }
 
   // A new first match can hide the source a load needs before it runs.
@@ -302,21 +327,39 @@ function dictionarySourceReferences(def: DictionaryDefinition, sources?: LoadSou
  */
 function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources): ObjectReference[] {
   const tokens = significantTokens(sql)
-  const root: QueryScope = { query: true, cteNames: new Set(), withList: 'none' }
+  const level = (query: boolean): QueryScope => ({ query, cteNames: new Set(), literalAliases: new Set(), withList: 'none' })
+  const root = level(true)
   const scopes = [root]
   const references: ObjectReference[] = []
   for (let i = 0; i < tokens.length; i += 1) {
     const text = tokens[i]?.text
     const scope = scopes[scopes.length - 1] ?? root
+    if (text === '[') {
+      scopes.push(level(false))
+      continue
+    }
     if (text === '(') {
-      const query = /^(select|with)$/i.test(tokens[i + 1]?.text ?? '')
+      // Only a comma leads back from USING or ARRAY JOIN: `USING a, (c JOIN d)`.
+      const listsTables = scope.commaAdds === 'table'
+        ? /^[,(]$/.test(word(tokens, i - 1)) || opensTables(tokens, i - 1)
+        : scope.commaAdds === 'column' && word(tokens, i - 1) === ','
+      const query = opensTables(tokens, i + 1) ||
+        (/^(select|with)$/.test(word(tokens, i + 1)) && !(listsTables && startsWithTable(tokens, i + 1)))
       // A CTE's column list is a parenthesis of its own; only the body declares.
       const declaresOnClose = scope.pendingCte?.bodyAt === i ? scope.pendingCte.name : undefined
       if (declaresOnClose !== undefined) scope.pendingCte = undefined
-      scopes.push({ query, cteNames: new Set(), withList: 'none', declaresOnClose })
+      // FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
+      const tableList = !query && listsTables
+      if (listsTables) scope.commaAdds = 'table'
+      scopes.push({
+        ...level(query || tableList), declaresOnClose, commaAdds: tableList ? 'table' : undefined,
+        position: /^position$/i.test(identifier(tokens[i - 1])),
+      })
+      const first = tableList ? unqualifiedTableTarget(tokens, i, ownDatabase, scopes) : undefined
+      if (first) references.push(first)
       continue
     }
-    if (text === ')') {
+    if (text === ')' || text === ']') {
       if (scopes.length === 1) continue
       scopes.pop()
       const declared = scope.declaresOnClose
@@ -324,7 +367,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
       continue
     }
     trackWithList(tokens, i, scope)
-    if (sources && tokens[i + 1]?.text === '(' && /^(merge|cluster(AllReplicas)?|remote(Secure)?)$/i.test(identifier(tokens[i]))) {
+    if (sources && tokens[i + 1]?.text === '(' && INDIRECT_TABLE_FUNCTION.test(identifier(tokens[i]))) {
       references.push(...indirectSources(tokens, i, sources))
     }
     const found = [
@@ -349,9 +392,11 @@ function trackWithList(tokens: SQLToken[], i: number, scope: QueryScope): void {
   if (!token) return
   const keyword = token.kind === 'identifier' ? token.text.toLowerCase() : ''
   const next = tokens[i + 1]?.text ?? ''
+  if (keyword === 'with' || token.text === ',') scope.entryAt = i + 1
   if (keyword === 'with') {
     if (WITH_MODIFIER.test(next)) scope.withList = 'none'
-    else scope.withList = /^recursive$/i.test(next) ? 'recursive' : 'open'
+    // A column can be named `with`.
+    else if (i === 0 || BEFORE_WITH_LIST.test(tokens[i - 1]?.text ?? '')) scope.withList = /^recursive$/i.test(next) ? 'recursive' : 'open'
     return
   }
   if (keyword === 'select') {
@@ -360,12 +405,24 @@ function trackWithList(tokens: SQLToken[], i: number, scope: QueryScope): void {
   }
   const name = identifierName(token)
   if (name === undefined || scope.withList === 'none') return
+  if (keyword === 'as' && /^(,|select)$/i.test(tokens[i + 2]?.text ?? '') && isLiteral(tokens.slice(scope.entryAt, i))) {
+    scope.literalAliases.add(identifier(tokens[i + 1]))
+    return
+  }
   const previous = tokens[i - 1]?.text.toLowerCase()
   const startsEntry = previous === 'with' || previous === 'recursive' || previous === ','
   const bodyAt = startsEntry ? cteBodyStart(tokens, i + 1) : undefined
   if (bodyAt === undefined) return
   if (scope.withList === 'recursive') scope.cteNames.add(name)
   else scope.pendingCte = { name, bodyAt }
+}
+
+// ClickHouse 26.3 substitutes only literal aliases before it binds an `IN`
+// operand to a table. A computed alias loses to a table there, but not on 26.12.
+function isLiteral(tokens: SQLToken[]): boolean {
+  const shape = tokens.map(({ kind, text }) => (kind === 'number' || kind === 'string' || /^null$/i.test(text) ? '1' : text)).join('')
+  // An operator or an index, as in `1 - 2` and `[1][1]`, puts two of these side by side.
+  return /^[-1,()[\]]+$/.test(shape) && !/[1)\]][-1([]|-[^1]|[([,][,)\]]/.test(shape)
 }
 
 // The `(` that opens a CTE body, after the CTE name: an optional column list
@@ -417,23 +474,94 @@ function objectNameArgument(tokens: SQLToken[], i: number, ownDatabase: string):
   if (value !== undefined) return parseObjectName(value, ownDatabase)
   const name = identifierName(argument)
   const after = tokens[i + 3]?.text
-  return name !== undefined && (after === ',' || after === ')') ? { database: ownDatabase, name } : undefined
+  return name !== undefined && (after === ',' || after === ')') ? { database: ownDatabase, name, unqualified: true } : undefined
+}
+
+// The token's text in lower case. A quoted name keeps its quotes, so it never equals a keyword.
+function word(tokens: SQLToken[], i: number): string {
+  return tokens[i]?.text.toLowerCase() ?? ''
+}
+
+// The tokens after `i` at its parenthesis level, without what nested parentheses hold.
+function restOfLevel(tokens: SQLToken[], i: number): number[] {
+  const rest: number[] = []
+  for (let at = i + 1; at < tokens.length && tokens[at]?.text !== ')'; at += 1) {
+    rest.push(at)
+    if (tokens[at]?.text === '(') at = closingParenthesis(tokens, at)
+  }
+  return rest
+}
+
+// Whether an operand or a name, not a clause, comes after this token.
+function expectsName(token: SQLToken | undefined): boolean {
+  return token?.kind === 'punctuation' ? !/^[()\]}*]$/.test(token.text) : BEFORE_NAME.test(token?.text.toLowerCase() ?? '')
 }
 
 // x IN ((t)) and in(x, t) can both read a table as a set.
 function membershipTarget(tokens: SQLToken[], at: number): number {
   let target = at + 1
-  if (tokens[target]?.text === '(') {
-    for (let i = target + 1; i < tokens.length && tokens[i]?.text !== ')'; i++) {
-      if (tokens[i]?.text === '(') i = closingParenthesis(tokens, i)
-      else if (tokens[i]?.text === ',') {
-        target = i + 1
-        break
-      }
-    }
+  // The commas of x IN (SELECT a, b …) belong to the subquery. A column can be named `select`.
+  const subquery = /^(select|with)$/.test(word(tokens, at + 2)) && (word(tokens, at + 3) === '(' ||
+    (tokens[at + 3]?.kind !== 'punctuation' && !expectsName(tokens[at + 3])))
+  if (tokens[target]?.text === '(' && !subquery) {
+    const comma = restOfLevel(tokens, target).find((i) => tokens[i]?.text === ',')
+    if (comma !== undefined) target = comma + 1
   }
   while (tokens[target]?.text === '(') target++
   return target
+}
+
+// `* EXCEPT a` and `* EXCEPT (a, b)` drop columns, while a query follows the set
+// operator. `EXCEPT from` is a column only before a comma, the real FROM or another
+// such EXCEPT: `EXCEPT FROM except SELECT a` reads a table.
+function dropsColumns(tokens: SQLToken[], except: number): boolean {
+  const next = tokens[except + 1]
+  const after = word(tokens, except + 2)
+  if (next?.text === '(') return /^[,)]$/.test(word(tokens, except + 3))
+  if (word(tokens, except + 1) === 'from') return /^(,|from)$/.test(after) || (after === 'except' && dropsColumns(tokens, except + 2))
+  return next !== undefined && next.kind !== 'punctuation' && !/^(select|with|all|distinct|union|except|intersect)$/i.test(next.text)
+}
+
+// A query has one FROM and its JOINs come after it, so a `from` or `join` with
+// `FROM db.` or `FROM (` still to come at its level is a column of that name.
+function isSelectedColumn(tokens: SQLToken[], i: number): boolean {
+  if (word(tokens, i) === 'join' && word(tokens, i - 1) === ',') return true
+  const end = restOfLevel(tokens, i).find((at) => {
+    const text = word(tokens, at)
+    if (text === 'from' && word(tokens, at - 1) !== 'except') return (word(tokens, at + 1) === '(' || word(tokens, at + 2) === '.') && !isDistinctFrom(tokens, at)
+    return /^(union|intersect)$/.test(text) || (text === 'except' && !dropsColumns(tokens, at))
+  })
+  return end !== undefined && word(tokens, end) === 'from'
+}
+
+// `x IS [NOT] DISTINCT FROM y`, with FROM at `i`.
+function isDistinctFrom(tokens: SQLToken[], i: number): boolean {
+  return /(^| )is (not )?distinct from$/.test([i - 3, i - 2, i - 1, i].map((at) => word(tokens, at)).join(' '))
+}
+
+// Whether `from` or `join` at `i` starts a list of tables, not a column of that name.
+function opensTables(tokens: SQLToken[], i: number): boolean {
+  const next = tokens[i + 1]
+  // The dot of `1. FROM` belongs to the number.
+  const path = tokens[i - 1]?.text === '.' && tokens[i - 2]?.kind !== 'number'
+  return /^(from|join)$/.test(word(tokens, i)) && !path && next !== undefined && (next.kind !== 'punctuation' || /^[({]$/.test(next.text)) &&
+    !isDistinctFrom(tokens, i) && !isSelectedColumn(tokens, i)
+}
+
+// Whether `select` or `with` at `i`, first in a parenthesis that can hold tables,
+// is a table of that name. Tables reach a JOIN before any FROM; without either,
+// only a token that can follow a table name makes it one.
+function startsWithTable(tokens: SQLToken[], i: number): boolean {
+  const next = tokens[i + 1]
+  if (next?.kind === 'punctuation' ? !/^[.,)]$/.test(next.text) : /^(number|string)$/.test(next?.kind ?? '')) return false
+  const first = restOfLevel(tokens, i).find((at) => opensTables(tokens, at) || (word(tokens, at) === 'array' && word(tokens, at + 1) === 'join'))
+  return first === undefined ? /^([.,]|as|final|sample)$/.test(word(tokens, i + 1)) : word(tokens, first) !== 'from'
+}
+
+// Whether the word at `i` is the clause `clause`, not a name.
+function isClause(tokens: SQLToken[], i: number, clause: RegExp): boolean {
+  if (expectsName(tokens[i - 1])) return false
+  return clause.test([i, i + 1, i + 2].map((at) => word(tokens, at)).join(' '))
 }
 
 // `FROM name` / `JOIN name` in query context. Skips `ARRAY JOIN expr`,
@@ -445,28 +573,36 @@ function unqualifiedTableTarget(
   ownDatabase: string,
   scopes: QueryScope[]
 ): ObjectReference | undefined {
-  const token = tokens[i]
-  const keyword = token?.kind === 'identifier' ? token.text.toLowerCase() : ''
-  const previous = tokens[i - 1]?.text.toLowerCase()
   const scope = scopes.at(-1)
-  const membership = !ownDatabase && (keyword === 'in' ||
-    (tokens[i + 1]?.text === '(' && /^(global)?(not)?(null)?in$/i.test(identifier(token))))
-  if (!scope?.query && !membership) return undefined
+  const keyword = word(tokens, i)
+  const comma = keyword === ','
+  // position(needle IN haystack) is not a membership test.
+  const positionIn = scope?.position && keyword === 'in'
+  if (scope?.position && (keyword === 'in' || comma)) scope.position = false
+  const membership = !ownDatabase && !positionIn && (keyword === 'in' ||
+    (tokens[i + 1]?.text === '(' && /^(global)?(not)?(null)?in$/i.test(identifier(tokens[i]))))
+  if (!membership && (positionIn || !scope?.query)) return undefined
+  // In `USING array JOIN t` and `ON a = array JOIN t`, `array` is a column.
+  const arrayJoin = keyword === 'join' && word(tokens, i - 1) === 'array' && !expectsName(tokens[i - 2]) && word(tokens, i - 2) !== '*'
+  const joined = !arrayJoin && opensTables(tokens, i)
   if (scope && !ownDatabase) {
-    if (keyword === 'from' && previous !== 'distinct') scope.inFrom = true
-    if (/^(prewhere|where|group|having|window|qualify|order|limit|settings|union|except|intersect|select)$/.test(keyword)
-      || (keyword === 'join' && previous === 'array')) scope.inFrom = false
+    if (joined) scope.commaAdds = 'table'
+    else if (arrayJoin || (scope.commaAdds && isClause(tokens, i, USING_COLUMN))) scope.commaAdds = 'column'
+    else if (isClause(tokens, i, AFTER_FROM_LIST)) scope.commaAdds = undefined
   }
-  if (!membership && keyword !== 'from' && keyword !== 'join' && !(scope?.inFrom && token?.text === ',')) return undefined
-  if (keyword === 'join' && previous === 'array') return undefined
-  if (keyword === 'from' && previous === 'distinct') return undefined
+  const listed = scope?.commaAdds === 'table' && (comma || keyword === '(')
+  if (!membership && !joined && !listed) return undefined
   const index = membership ? membershipTarget(tokens, i) : i + 1
   const next = tokens[index]
   const target = next ? identifierName(next) : undefined
-  const after = tokens[index + 1]?.text
-  if (target === undefined || after === '.' || after === '(') return undefined
-  if (scopes.some((scope) => scope.cteNames.has(target))) return undefined
-  return { database: ownDatabase, name: target }
+  const after = word(tokens, index + 1)
+  // In `(from JOIN (a …))` the table is `from`: there is no function `join(…)`.
+  if (target === undefined || after === '.' || (after === '(' && word(tokens, index) !== 'join')) return undefined
+  // A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
+  const subquery = tokens[index - 1]?.text === '(' && !/^[,)]$/.test(after) && /^(select|with|from)$/.test(word(tokens, index))
+  if (membership && (subquery || /^(null|true|false)$/.test(word(tokens, index)) || tokens[index + 1]?.kind === 'string')) return undefined
+  if (scopes.some((scope) => scope.cteNames.has(target) || (membership && scope.literalAliases.has(target)))) return undefined
+  return { database: ownDatabase, name: target, unqualified: true }
 }
 
 // Mirrors ClickHouse's QualifiedTableName::tryParseFromString: one dot splits
@@ -476,7 +612,17 @@ function parseObjectName(value: string, ownDatabase: string): ObjectReference | 
   if (parts.some((part) => part.length === 0) || parts.length > 2) return undefined
   const [first, second] = parts
   if (first === undefined) return undefined
-  return second === undefined ? { database: ownDatabase, name: first } : { database: first, name: second }
+  return second === undefined ? { database: ownDatabase, name: first, unqualified: true } : { database: first, name: second }
+}
+
+/**
+ * Whether a materialized view query names an object without its database.
+ * CREATE binds such a name to the session's database, MODIFY QUERY to the
+ * view's. The table functions can resolve names of their own the same way.
+ */
+export function hasUnqualifiedReference(sql: string): boolean {
+  return sqlReferences(sql, '').some((ref) => ref.unqualified) ||
+    significantTokens(sql).some((token, i, tokens) => tokens[i + 1]?.text === '(' && INDIRECT_TABLE_FUNCTION.test(identifier(token)))
 }
 
 function significantTokens(sql: string): SQLToken[] {

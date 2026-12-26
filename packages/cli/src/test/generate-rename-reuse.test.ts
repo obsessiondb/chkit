@@ -232,3 +232,45 @@ test('a retained source needs --drop-retained with the rename mapping', async ()
     await rm(fixture.dir, { recursive: true, force: true })
   }
 }, 30000)
+
+test('a rename recreates a materialized view whose query follows it, and leaves another changing in place', async () => {
+  const definitions = (name: string, column: string, hint: boolean) => {
+    const from = (old: string) => (hint ? `renamedFrom: ${old},` : '')
+    const mv = (view: string, as: string) =>
+      `materializedView({ database: 'app', name: '${view}', to: { database: 'app', name: 'sink' }, as: "${as}" })`
+    return `${schema.replace('table, dictionary', 'table, dictionary, materializedView, schema')}
+export default schema(
+  table({ ...fields, name: 'events' }), table({ ...fields, name: 'sink' }),
+  table({ ...fields, name: '${name}_table', ${from("{ name: 'old_table' }")} }),
+  dictionary({ ...lookup, name: '${name}_dict', ${from("{ name: 'old_dict' }")} }),
+  table({ ...fields, name: 'wide', columns: [...fields.columns, { name: '${column}', type: 'String', ${from("'old_column'")} }] }),
+  ${mv('by_table', `SELECT id FROM app.events WHERE id IN app.${name}_table`)},
+  ${mv('by_dict', `SELECT id FROM app.events WHERE dictHas('app.${name}_dict', id)`)},
+  ${mv('by_column', `SELECT id FROM app.wide WHERE ${column} != ''`)},
+  ${mv('unrelated', `SELECT id FROM app.events WHERE id > ${hint ? 1 : 0}`)},
+)`
+  }
+  const fixture = await createFixture(definitions('old', 'old_column', false))
+  const generate = (...args: string[]) => runCli(['generate', '--config', fixture.configPath, '--json', ...args])
+  try {
+    const init = generate()
+    expect(init.exitCode, formatTestDiagnostic('init', init)).toBe(0)
+    await writeFile(fixture.schemaPath, definitions('new', 'new_column', true))
+    const plan = generate('--dryrun')
+    expect(plan.exitCode, formatTestDiagnostic('rename', plan)).toBe(0)
+    const views = JSON.parse(plan.stdout).operations
+      .filter((op: { key: string }) => op.key.startsWith('materialized_view:'))
+      .map((op: { type: string; key: string }) => `${op.type} ${op.key.replace('materialized_view:app.', '')}`)
+    expect(views.sort()).toEqual([
+      'alter_materialized_view_modify_query unrelated:query',
+      'create_materialized_view by_column',
+      'create_materialized_view by_dict',
+      'create_materialized_view by_table',
+      'drop_materialized_view by_column',
+      'drop_materialized_view by_dict',
+      'drop_materialized_view by_table',
+    ])
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+}, 30000)
