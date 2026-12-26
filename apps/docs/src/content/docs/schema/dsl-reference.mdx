@@ -1437,7 +1437,7 @@ A query change on a materialized view is an `ALTER TABLE ... MODIFY QUERY` (`ris
 chkit drops and recreates the materialized view instead, which misses rows inserted in between, when:
 
 - its `TO` target, refresh mode or security policy changes, or the query of a [refreshable view](/schema/refreshable-views/) changes;
-- the same migration creates, recreates, renames or drops an object either query uses, or changes columns of a source or the target;
+- the same migration creates or replaces an object the new query uses, drops one the old query uses, or renames or changes columns of a source or the target;
 - either query names a table, dictionary or `IN` operand without its database, or uses `merge`, `cluster` or `remote`. Write `db.table` to keep the view running.
 
 [Dictionary replacements](#no-alter-dictionary) include the new comment. Removing a dictionary emits `DROP DICTIONARY` (`risk=danger`).
