@@ -1558,6 +1558,9 @@ def format_connection_error(
             f"Authentication failed for {who} at {shown_url}. "
             "Check CLICKHOUSE_USER / CLICKHOUSE_PASSWORD."
         )
+    # A ClickHouse exception can say "timed out" of a server it reads from.
+    if _CLICKHOUSE_CODE_RE.search(text):
+        return None
     label = next(
         (label for pattern, label in _NETWORK_ERROR_PATTERNS if pattern.search(text)), None
     )
