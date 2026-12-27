@@ -101,7 +101,7 @@ Key conventions:
 
 ### ClickHouse versions
 
-Pull requests and `main` test one version, the newest LTS, pinned in `test/infra/docker-compose.yml`. Other versions are tested only at a release: preparing a stable release first runs `bun run test:clickhouse-versions`, which runs the ObsessionDB group and the cutover tests on the previous LTS and on the newest stable version, about 2 minutes on 4 vCPU. Both versions are in `scripts/test-clickhouse-versions.sh`; update them when a new LTS comes out.
+Pull requests and `main` test one version, the newest LTS, pinned in `test/infra/docker-compose.yml`. Other versions are tested only at a release: preparing a stable release first runs `bun run test:clickhouse-versions`, which runs the ObsessionDB group and the cutover tests on the previous LTS and on the newest stable version, about 2 minutes on 4 vCPU. Both versions are in `scripts/test-clickhouse-versions.sh`; update them when a new LTS comes out. If only `latest` fails, a new ClickHouse release changed something: reproduce it with `CHKIT_TEST_CLICKHOUSE=latest`, fix chkit when users would hit it, or else pin the last passing version in the script and open an issue, then prepare the release again.
 
 ### CI
 
