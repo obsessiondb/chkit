@@ -618,7 +618,10 @@ function networkLabelFromError(error: Error): string | undefined {
 	return undefined
 }
 
-/** What each address of the host answered, e.g. `: IPv4 ETIMEDOUT, IPv6 ENETUNREACH`, or '' when the label says it all. */
+/**
+ * What each address of the host answered, e.g. `: IPv4 ETIMEDOUT, IPv6 ENETUNREACH`, or '' when the label says it all.
+ * Bun reports an address with no route as ECONNREFUSED, not ENETUNREACH.
+ */
 function connectAttempts(error: Error): string {
 	if (!(error instanceof AggregateError)) return ''
 	if (new Set(error.errors.map((attempt: NodeJS.ErrnoException) => attempt.code)).size < 2) return ''

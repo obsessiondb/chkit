@@ -1519,6 +1519,7 @@ _NETWORK_ERROR_PATTERNS = (
     (re.compile(r"ETIMEDOUT|timed out", re.IGNORECASE), "connection timed out"),
     (re.compile(r"ECONNRESET|Connection reset", re.IGNORECASE), "connection reset"),
     (re.compile(r"EHOSTUNREACH|No route to host", re.IGNORECASE), "host unreachable"),
+    (re.compile(r"ENETUNREACH|Network is unreachable", re.IGNORECASE), "network unreachable"),
 )
 _LOCALHOST_DEFAULT_URL_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1):8123/?$")
 
