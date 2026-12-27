@@ -6,8 +6,8 @@ on:
 jobs:
   test:
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    # Fixture tables are shared on the managed test database. Let an active
-    # run finish before another run reseeds them.
+    # The runs share the service's two servers, and a cancelled one could not
+    # drop what it created. Let an active run finish first.
     concurrency:
       group: obsessiondb-tests
       cancel-in-progress: false

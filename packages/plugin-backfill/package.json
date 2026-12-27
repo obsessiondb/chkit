@@ -43,7 +43,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint src",
     "test": "bun run ../../scripts/infra-up.ts && bun run src/chunking/e2e/seed-datasets.script.ts && bun test src --parallel",
-    "test:obsessiondb": "bun run src/chunking/e2e/seed-datasets.script.ts && bun test .obsessiondb.e2e --parallel",
+    "test:obsessiondb": "bun --conditions=source ../../scripts/with-test-database.ts 'bun run src/chunking/e2e/seed-datasets.script.ts && bun test .obsessiondb.e2e --parallel'",
     "clean": "rm -rf dist"
   },
   "dependencies": {

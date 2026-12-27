@@ -39,7 +39,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint src",
     "test": "bun run ../../scripts/infra-up.ts && bun test src --parallel --timings=test-timings.json --timeout 15000",
-    "test:obsessiondb": "bun test .obsessiondb.e2e --parallel=8 --max-concurrency=10 --timings=test-timings.obsessiondb.json --timeout 15000",
+    "test:obsessiondb": "bun --conditions=source ../../scripts/with-test-database.ts 'bun test .obsessiondb.e2e --parallel=8 --max-concurrency=10 --timings=test-timings.obsessiondb.json --timeout 15000'",
     "clean": "rm -rf dist"
   },
   "dependencies": {

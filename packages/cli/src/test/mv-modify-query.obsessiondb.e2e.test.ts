@@ -8,6 +8,7 @@ import { waitForDDLPropagation } from '@chkit/clickhouse'
 
 import { generateMigrationArtifacts } from '../../../plugin-codegen/src/generators/migration-artifacts.js'
 import {
+  dropDatabase,
   CORE_ENTRY,
   createJournalTableName,
   createLiveExecutor,
@@ -47,7 +48,7 @@ async function withProject(label: string, run: (project: Awaited<ReturnType<type
     await run(project)
   } finally {
     await rm(dir, { recursive: true, force: true })
-    await executor.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
+    await dropDatabase(executor, database)
     await executor.command(`DROP TABLE IF EXISTS ${journal} SYNC`)
     await executor.close()
   }
@@ -110,7 +111,7 @@ export default schema(${table({ name: 'events', engine: 'MergeTree()', columns: 
     async expectCounts(expected: Record<string, number>) {
       const read = async () => {
         const rows = await executor.query<{ kind: string; events: string | number }>(
-          `SELECT kind, sum(events) AS events FROM ${quoteIdent(database)}.counts GROUP BY kind`
+          `SELECT kind, sum(events) AS events FROM ${quoteIdent(database)}.counts GROUP BY kind SETTINGS select_sequential_consistency = 1`
         )
         return Object.fromEntries(rows.map((row) => [row.kind, Number(row.events)]))
       }
@@ -139,7 +140,7 @@ describe('materialized view query change e2e (#760)', () => {
       }
       const expectDelivered = async () => {
         const read = async () => {
-          const rows = await executor.query<{ row: string }>(`SELECT concat(toString(id), ' ', kind) AS row FROM ${quoteIdent(database)}.delivered`)
+          const rows = await executor.query<{ row: string }>(`SELECT concat(toString(id), ' ', kind) AS row FROM ${quoteIdent(database)}.delivered SETTINGS select_sequential_consistency = 1`)
           return rows.map((found) => found.row).sort()
         }
         const wanted = expected.toSorted()
