@@ -10,7 +10,6 @@ and a run without ``--setting`` sends none.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -37,13 +36,11 @@ from tests.e2e_testkit import (
     create_journal_table_name,
     create_prefix,
     format_test_diagnostic,
+    poll_until,
     quote_ident,
     resolve_live_env,
     wait_for_table_on_every_replica,
 )
-
-# ObsessionDB users cannot create a settings profile (#430).
-_ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 
 
 @pytest.fixture
@@ -190,6 +187,7 @@ def test_merge_migration_settings() -> None:
     assert merge_migration_settings(None, None) is None
 
 
+@pytest.mark.obsessiondb
 def test_migrate_sends_settings_with_every_statement(
     live: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -253,6 +251,7 @@ def test_migrate_sends_settings_with_every_statement(
     def count(sql: str) -> int:
         return int(live.query(sql).rows[0]["n"])
 
+    sequential = " SETTINGS select_sequential_consistency = 1"
     try:
         live.execute(f"CREATE TABLE {fqn} (id UInt64) ENGINE = MergeTree ORDER BY id")
         wait_for_table_on_every_replica(live, db, table)
@@ -264,7 +263,7 @@ def test_migrate_sends_settings_with_every_statement(
         refused = migrate("max_table_size_to_drop=1", f"log_comment={tag}")
         assert refused.exit_code != 0, format_test_diagnostic("drop was not refused", refused)
         assert "max_[table/partition]_size_to_drop" in refused.output, refused.output
-        assert count(f"SELECT count() AS n FROM {fqn}") == 1000
+        assert count(f"SELECT count() AS n FROM {fqn}{sequential}") == 1000
 
         # Without --setting no setting is sent: the before-retry guard of the
         # failed DROP finds log_comment unset and stops the run.
@@ -273,17 +272,20 @@ def test_migrate_sends_settings_with_every_statement(
         assert "--setting log_comment is not set for the before-retry SQL" in unset.output, (
             unset.output
         )
-        assert count(f"SELECT count() AS n FROM {fqn}") == 1000
+        assert count(f"SELECT count() AS n FROM {fqn}{sequential}") == 1000
 
         # 0 lifts the limit: the run resumes at the DROP, and the before-retry
         # SQL, the async INSERT and the barrier all see the settings.
         applied = migrate("max_table_size_to_drop=0", f"log_comment={tag}")
         assert applied.exit_code == 0, format_test_diagnostic("migrate --apply failed", applied)
-        remaining = count(
-            f"SELECT count() AS n FROM system.tables WHERE database = '{db}' AND name = '{table}'"
+        remaining = poll_until(
+            lambda: count(
+                f"SELECT count() AS n FROM system.tables WHERE database = '{db}' AND name = '{table}'"
+            ),
+            lambda n: n == 0,
         )
         assert remaining == 0
-        written = live.query(f"SELECT comment FROM {sink_fqn}").rows
+        written = live.query(f"SELECT comment FROM {sink_fqn}{sequential}").rows
         assert written == [{"comment": tag}]
     finally:
         live.execute(f"DROP TABLE IF EXISTS {fqn} SYNC", {"max_table_size_to_drop": 0})
@@ -291,7 +293,6 @@ def test_migrate_sends_settings_with_every_statement(
         live.execute(f"DROP TABLE IF EXISTS {quote_ident(db)}.{quote_ident(journal_table)} SYNC")
 
 
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="ObsessionDB users have no CREATE USER grant (#430)")
 def test_insert_setting_overrides_are_sent_as_written_after_a_profile_with_one_warning(  # noqa: PLR0915
     live: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

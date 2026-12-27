@@ -25,8 +25,7 @@ import {
 // migrate with nothing pending exits without taking the lock (E).
 
 const TIMEOUT_MS = 180_000
-// The declared cluster: the local stack's one-node `cluster`, or ObsessionDB's `default`.
-const CLUSTER = process.env.CHKIT_E2E_TARGET === 'obsessiondb' ? 'default' : 'cluster'
+const CLUSTER = 'cluster'
 const PASSWORD = 'Restricted-e2e-Pw-733'
 
 interface Fixture {
@@ -103,7 +102,7 @@ async function createFixture(label: string): Promise<Fixture> {
   await executor.command(`CREATE TABLE ${table(fixture, 'events')} (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1`)
   // A cluster journal is created ON CLUSTER with a replicated engine. The
   // test creates it first, as a plain table, so it does not depend on ON
-  // CLUSTER DDL and runs the same on the local stack and on ObsessionDB.
+  // CLUSTER DDL.
   await executor.command(
     `CREATE TABLE ${table(fixture, fixture.journalTable)} (name String, applied_at DateTime64(3, 'UTC'), checksum String, ` +
       "chkit_version String, migration_completed Bool DEFAULT true, operations Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status LowCardinality(String), started_at DateTime64(3, 'UTC'), finished_at Nullable(DateTime64(3, 'UTC')), last_error String)) DEFAULT [], " +

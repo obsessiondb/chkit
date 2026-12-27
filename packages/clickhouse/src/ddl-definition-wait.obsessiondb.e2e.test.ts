@@ -7,8 +7,6 @@ import { createLiveExecutor, createPrefix, getLiveEnv } from './e2e-testkit.js'
 import type { ClickHouseExecutor } from './index.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
-
 /**
  * `migrate` waits after each statement until every replica shows what the
  * statement set (#290). These run the planner's statements against the live
@@ -145,42 +143,6 @@ describe('@chkit/clickhouse column definition wait e2e', () => {
           statement: `ALTER TABLE ${qualified} MODIFY COLUMN \`s\` String DEFAULT 'new';`,
         }),
       ).rejects.toThrow(`reports default_expression "'old'", the statement sets "'new'"`)
-    } finally {
-      await executor.command(`DROP TABLE IF EXISTS ${qualified} SYNC`)
-      await executor.close()
-    }
-  }, 60_000)
-
-  // ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without changing
-  // the default (https://github.com/obsessiondb/chkit/issues/285), so there the
-  // wait fails as it should. The verify job runs this against ClickHouse.
-  test.skipIf(onObsessionDB)('an EPHEMERAL default change passes the wait once every replica stores it', async () => {
-    const env = getLiveEnv()
-    const executor = createLiveExecutor(env)
-    const name = `${createPrefix('defwait_eph')}t`
-    const qualified = renderQualifiedName(env.clickhouseDatabase, name)
-    const key = `table:${env.clickhouseDatabase}.${name}:column:raw`
-
-    try {
-      await executor.command(`CREATE TABLE ${qualified} (id UInt32, raw String EPHEMERAL) ENGINE = MergeTree ORDER BY id`)
-      await waitForDDLPropagation(executor, 'create_table', `table:${env.clickhouseDatabase}.${name}`)
-      for (const statement of [
-        `ALTER TABLE ${qualified} MODIFY COLUMN \`raw\` String EPHEMERAL 'seed';`,
-        `ALTER TABLE ${qualified} MODIFY COLUMN \`raw\` String EPHEMERAL;`,
-        `ALTER TABLE ${qualified} MODIFY COLUMN \`raw\` String EPHEMERAL concat('se', 'ed');`,
-      ]) {
-        await executor.command(statement)
-        await waitForDDLPropagation(executor, 'alter_table_modify_column', key, { statement })
-      }
-      const columns = await everyReplica(
-        executor,
-        'system.columns',
-        'default_kind, default_expression',
-        `database = ${stringLiteral(env.clickhouseDatabase)} AND table = ${stringLiteral(name)} AND name = 'raw'`,
-      )
-      for (const replica of columns) {
-        expect(replica).toEqual([{ default_kind: 'EPHEMERAL', default_expression: "concat('se', 'ed')" }])
-      }
     } finally {
       await executor.command(`DROP TABLE IF EXISTS ${qualified} SYNC`)
       await executor.close()

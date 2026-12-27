@@ -29,6 +29,8 @@ from tests.e2e_testkit import (
     resolve_live_env,
 )
 
+pytestmark = pytest.mark.obsessiondb
+
 
 def test_pull_then_generate_plans_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

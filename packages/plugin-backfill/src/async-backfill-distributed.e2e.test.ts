@@ -30,12 +30,7 @@ import type { Chunk } from './chunking/types.js'
 // A profile with materialized_views_ignore_errors = 1 let a chunk end done
 // although a materialized view on its target failed to write its rows (to a
 // shard it could not reach, once delivery is in the foreground).
-//
-// ObsessionDB has no shards, no Distributed grant and no CREATE USER, so
-// there the chunk goes into a plain table, and the failing view runs with
-// the default profile.
 
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 const CLUSTER = 'cluster'
 const SOURCE_ROWS = 1000
 
@@ -111,39 +106,33 @@ afterAll(async () => {
   for (const table of ['dist', 'mv', 'sink', 'mv_target', 'local', 'source']) {
     await ddl?.command(`DROP TABLE IF EXISTS ${fqn(table)} SYNC`)
   }
-  if (!onObsessionDB) await ddl?.command(`DROP USER IF EXISTS ${quoteIdent(`${prefix}user`)}`)
+  await ddl?.command(`DROP USER IF EXISTS ${quoteIdent(`${prefix}user`)}`)
   await runExecutor?.close()
   await ddl?.close()
 }, 60_000)
 
 describe('e2e: a backfill chunk is done only once its rows are written', () => {
   test(
-    onObsessionDB
-      ? 'a chunk runs with the pinned settings on ObsessionDB'
-      : 'a chunk into a Distributed table is done only once its rows reached the shards, not while they sit in the distribution queue',
+    'a chunk into a Distributed table is done only once its rows reached the shards, not while they sit in the distribution queue',
     async () => {
-      if (!onObsessionDB) {
-        await ddl.command(
-          `CREATE TABLE ${fqn('dist')} AS ${fqn('local')} ENGINE = Distributed(${CLUSTER}, ${quoteIdent(database)}, ${quoteIdent(`${prefix}local`)}, rand())`,
-        )
-        await ddl.command(`SYSTEM STOP DISTRIBUTED SENDS ${fqn('dist')}`)
-      }
+      await ddl.command(
+        `CREATE TABLE ${fqn('dist')} AS ${fqn('local')} ENGINE = Distributed(${CLUSTER}, ${quoteIdent(database)}, ${quoteIdent(`${prefix}local`)}, rand())`,
+      )
+      await ddl.command(`SYSTEM STOP DISTRIBUTED SENDS ${fqn('dist')}`)
       const result = await runChunk(
         runExecutor,
-        onObsessionDB ? 'local' : 'dist',
+        'dist',
         `${prefix}dist_plan`,
-        onObsessionDB ? '' : ', prefer_localhost_replica = 0',
+        ', prefer_localhost_replica = 0',
       )
       expect(result.failed).toBe(0)
       expect(result.completed).toBe(1)
       expect(result.progress[chunk.id]?.status).toBe('done')
 
-      if (!onObsessionDB) {
-        const [queue] = await ddl.query<{ files: string }>(
-          `SELECT toString(sum(data_files)) AS files FROM system.distribution_queue WHERE database = '${database}' AND table = '${prefix}dist'`,
-        )
-        expect(Number(queue?.files ?? 0), 'files still queued for background delivery once the chunk is done').toBe(0)
-      }
+      const [queue] = await ddl.query<{ files: string }>(
+        `SELECT toString(sum(data_files)) AS files FROM system.distribution_queue WHERE database = '${database}' AND table = '${prefix}dist'`,
+      )
+      expect(Number(queue?.files ?? 0), 'files still queued for background delivery once the chunk is done').toBe(0)
       expect(await pollUntil(() => countRows(ddl, 'local'), (rows) => rows === SOURCE_ROWS)).toBe(SOURCE_ROWS)
     },
     90_000,
@@ -156,16 +145,13 @@ describe('e2e: a backfill chunk is done only once its rows are written', () => {
     await waitForTable(ddl, database, `${prefix}mv_target`)
     await waitForView(ddl, database, `${prefix}mv`)
 
-    let executor = runExecutor
-    if (!onObsessionDB) {
-      const user = `${prefix}user`
-      const password = `p_${prefix}`
-      await ddl.command(`CREATE USER ${quoteIdent(user)} IDENTIFIED BY '${password}' SETTINGS materialized_views_ignore_errors = 1`)
-      await ddl.command(`GRANT ALL ON ${quoteIdent(database)}.* TO ${quoteIdent(user)}`)
-      await ddl.command(`GRANT SELECT ON system.processes TO ${quoteIdent(user)}`)
-      await ddl.command(`GRANT SELECT ON system.query_log TO ${quoteIdent(user)}`)
-      executor = createStatelessLiveExecutor({ ...env, clickhouseUser: user, clickhousePassword: password })
-    }
+    const user = `${prefix}user`
+    const password = `p_${prefix}`
+    await ddl.command(`CREATE USER ${quoteIdent(user)} IDENTIFIED BY '${password}' SETTINGS materialized_views_ignore_errors = 1`)
+    await ddl.command(`GRANT ALL ON ${quoteIdent(database)}.* TO ${quoteIdent(user)}`)
+    await ddl.command(`GRANT SELECT ON system.processes TO ${quoteIdent(user)}`)
+    await ddl.command(`GRANT SELECT ON system.query_log TO ${quoteIdent(user)}`)
+    const executor = createStatelessLiveExecutor({ ...env, clickhouseUser: user, clickhousePassword: password })
     try {
       // The INSERT's error can come back as its send's response, which stops
       // the run, or later through system.query_log, which records it failed.

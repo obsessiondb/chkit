@@ -3,7 +3,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { LOCAL_STACK_ENV } from '@chkit/clickhouse/e2e-testkit'
 import { createFixture } from './drift-fixture.js'
-import { createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, waitForTable } from './e2e-testkit.js'
+import { createStatelessLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, waitForTable } from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
 
 // Always on the local stack: once the stored key loses the quotes around `true`,
@@ -11,9 +11,9 @@ import { spawnWithTimeout } from './spawn-cli.js'
 // every read of system.tables on it fails.
 test('pull --force preserves the existing file when ClickHouse loses key quotes', async () => {
   const database = createPrefix('key_pull')
-  const db = createLiveExecutor(LOCAL_STACK_ENV)
+  const db = createStatelessLiveExecutor(LOCAL_STACK_ENV)
   const { dir, configPath, schemaPath } = await createFixture({ database, usersTableName: 'events', env: LOCAL_STACK_ENV })
-  // Unlike `finally`, this also runs when the test times out.
+  // Unlike `finally`, this also runs when the test times out. A session would still be locked then, so db has none.
   onTestFinished(async () => {
     await dropDatabase(db, database)
     await db.close()

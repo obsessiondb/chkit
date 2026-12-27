@@ -10,6 +10,7 @@ import {
   dropDatabase,
   formatTestDiagnostic,
   getLiveEnv,
+  pollUntil,
   waitForColumn,
   waitForRows,
   waitForTable,
@@ -69,7 +70,7 @@ export const events = {
     expect(cli('drift').tableDrift[0].reasonCodes).toContain('order_by_mismatch')
     expect(cli('migrate', '--execute').applied).toHaveLength(1)
     await waitForColumn(db, database, 'events', 'seq')
-    expect(await keys()).toEqual(expected)
+    expect(await pollUntil(keys, (found) => Bun.deepEquals(found, expected))).toEqual(expected)
     await db.command(`INSERT INTO ${database}.events VALUES (1, 7, 2), (1, 7, 1)`)
     const rows = await waitForRows(db,
       `SELECT tenant, id, toUInt32(seq) AS n FROM ${database}.events ORDER BY tenant, cityHash64(id), seq`,

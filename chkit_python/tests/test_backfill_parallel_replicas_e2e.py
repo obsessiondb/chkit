@@ -6,8 +6,7 @@ query's query_log row says it wrote none. A failure of such an attempt proves
 nothing, and the chunk INSERT pins settings that keep it from running any
 secondary query. The local stack's embedded Keeper and its
 ``parallel_replicas`` cluster (``test/infra/clickhouse.xml``) make that real,
-so this always targets the local stack (``LOCAL_STACK_ENV``), also when the
-rest of the suite targets ObsessionDB. Hard-fails when it is unreachable.
+so this always targets the local stack (``LOCAL_STACK_ENV``).
 """
 
 from __future__ import annotations

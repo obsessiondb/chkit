@@ -26,7 +26,6 @@ import {
 
 const WORKSPACE_ROOT = resolve(import.meta.dir, '../../../..')
 const PULL_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-pull/src/index.ts')
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 const env = getLiveEnv()
 
 const EDGE_COMMENTS = [`it's "q"`, 'a\\b C:\\new\\t', 'trail\\', 'l1\nl2', 'héllo 世界 🚀', 'x AS y']
@@ -118,9 +117,7 @@ describe('comments e2e (#464)', () => {
     240_000
   )
 
-  // ObsessionDB applies MODIFY COMMENT on one replica only, a server bug. chkit
-  // emits the same SQL on every target, and verify still runs these cases.
-  test.skipIf(onObsessionDB)(
+  test(
     'table, view, materialized view and dictionary comments: create, change, remove, empty, pull round trip and server drift',
     async () => {
       const fixture = await createFixture('cmt_obj')

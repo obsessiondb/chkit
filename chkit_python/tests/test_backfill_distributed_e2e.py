@@ -13,15 +13,10 @@ stopped: rows that go through the queue stay in it.
 A profile with materialized_views_ignore_errors = 1 let a chunk end done
 although a materialized view on its target failed to write its rows (to a
 shard it could not reach, once delivery is in the foreground).
-
-ObsessionDB has no shards, no Distributed grant and no CREATE USER, so there
-the chunk goes into a plain table, and the failing view runs with the default
-profile.
 """
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterator
 
@@ -43,7 +38,6 @@ from tests.e2e_testkit import (
 )
 from tests.test_backfill_async_e2e import _clickhouse_config, _connect_or_fail
 
-ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 CLUSTER = "cluster"
 SOURCE_ROWS = 1000
 
@@ -148,8 +142,7 @@ def ctx() -> Iterator[_Ctx]:
     yield context
     for table in ("dist", "mv", "sink", "mv_target", "local", "source"):
         ddl.execute(f"DROP TABLE IF EXISTS {context.fqn(table)} SYNC")
-    if not ON_OBSESSIONDB:
-        ddl.execute(f"DROP USER IF EXISTS {quote_ident(context.prefix + 'user')}")
+    ddl.execute(f"DROP USER IF EXISTS {quote_ident(context.prefix + 'user')}")
     context.run_executor.close()
     ddl.close()
 
@@ -157,29 +150,27 @@ def ctx() -> Iterator[_Ctx]:
 def test_a_chunk_into_a_distributed_table_is_done_only_once_its_rows_reached_the_shards(
     ctx: _Ctx,
 ) -> None:
-    if not ON_OBSESSIONDB:
-        ctx.ddl.execute(
-            f"CREATE TABLE {ctx.fqn('dist')} AS {ctx.fqn('local')} ENGINE = Distributed("
-            f"{CLUSTER}, {quote_ident(ctx.database)}, {quote_ident(ctx.prefix + 'local')}, rand())"
-        )
-        ctx.ddl.execute(f"SYSTEM STOP DISTRIBUTED SENDS {ctx.fqn('dist')}")
+    ctx.ddl.execute(
+        f"CREATE TABLE {ctx.fqn('dist')} AS {ctx.fqn('local')} ENGINE = Distributed("
+        f"{CLUSTER}, {quote_ident(ctx.database)}, {quote_ident(ctx.prefix + 'local')}, rand())"
+    )
+    ctx.ddl.execute(f"SYSTEM STOP DISTRIBUTED SENDS {ctx.fqn('dist')}")
     result = ctx.run_chunk(
         ctx.run_executor,
-        "local" if ON_OBSESSIONDB else "dist",
+        "dist",
         f"{ctx.prefix}dist_plan",
-        "" if ON_OBSESSIONDB else ", prefer_localhost_replica = 0",
+        ", prefer_localhost_replica = 0",
     )
     assert result.failed == 0
     assert result.completed == 1
     assert result.progress[CHUNK.id].status == "done"
 
-    if not ON_OBSESSIONDB:
-        queue = ctx.ddl.query(
-            "SELECT toString(sum(data_files)) AS files FROM system.distribution_queue "
-            f"WHERE database = '{ctx.database}' AND table = '{ctx.prefix}dist'"
-        ).rows
-        files = int(queue[0]["files"]) if queue else 0
-        assert files == 0, "files still queued for background delivery once the chunk is done"
+    queue = ctx.ddl.query(
+        "SELECT toString(sum(data_files)) AS files FROM system.distribution_queue "
+        f"WHERE database = '{ctx.database}' AND table = '{ctx.prefix}dist'"
+    ).rows
+    files = int(queue[0]["files"]) if queue else 0
+    assert files == 0, "files still queued for background delivery once the chunk is done"
     assert (
         poll_until(lambda: ctx.count_rows(ctx.ddl, "local"), lambda rows: rows == SOURCE_ROWS)
         == SOURCE_ROWS
@@ -199,18 +190,17 @@ def test_a_chunk_whose_materialized_view_fails_to_write_is_not_done(ctx: _Ctx) -
     wait_for_table_on_every_replica(ctx.ddl, ctx.database, ctx.prefix + "mv")
 
     executor = ctx.run_executor
-    if not ON_OBSESSIONDB:
-        user = quote_ident(ctx.prefix + "user")
-        password = f"p_{ctx.prefix}"
-        ctx.ddl.execute(
-            f"CREATE USER {user} IDENTIFIED BY '{password}' SETTINGS materialized_views_ignore_errors = 1"
-        )
-        ctx.ddl.execute(f"GRANT ALL ON {quote_ident(ctx.database)}.* TO {user}")
-        ctx.ddl.execute(f"GRANT SELECT ON system.processes TO {user}")
-        ctx.ddl.execute(f"GRANT SELECT ON system.query_log TO {user}")
-        executor = _ThreadLocalExecutor(
-            ctx.config.model_copy(update={"username": ctx.prefix + "user", "password": password})
-        )
+    user = quote_ident(ctx.prefix + "user")
+    password = f"p_{ctx.prefix}"
+    ctx.ddl.execute(
+        f"CREATE USER {user} IDENTIFIED BY '{password}' SETTINGS materialized_views_ignore_errors = 1"
+    )
+    ctx.ddl.execute(f"GRANT ALL ON {quote_ident(ctx.database)}.* TO {user}")
+    ctx.ddl.execute(f"GRANT SELECT ON system.processes TO {user}")
+    ctx.ddl.execute(f"GRANT SELECT ON system.query_log TO {user}")
+    executor = _ThreadLocalExecutor(
+        ctx.config.model_copy(update={"username": ctx.prefix + "user", "password": password})
+    )
     statuses: list[str | None] = []
 
     def on_progress(progress: BackfillProgress) -> None:

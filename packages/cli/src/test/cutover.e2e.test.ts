@@ -21,8 +21,7 @@ const BASE = [
 ]
 
 // Zero-downtime cutover of a sort-key change (#202) under concurrent writers,
-// against the local stack or ObsessionDB (CHKIT_E2E_TARGET=obsessiondb).
-// The keep, backfill and retry scenarios live in their own files so
+// against the local stack. The keep, backfill and retry scenarios live in their own files so
 // `bun test --parallel` runs them beside this one. The 2-shard cluster runs
 // the same scenarios in test/cluster-2shard-cutover.e2e.test.ts.
 describe('generate --cutover e2e (#202)', () => {

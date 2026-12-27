@@ -8,7 +8,6 @@ sends the same setting.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 
 import pytest
@@ -16,10 +15,6 @@ import pytest
 from chkit.clickhouse.client import ClickHouseClient
 from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import create_prefix, quote_ident, resolve_live_env
-
-# ObsessionDB users have no CREATE USER (or any access-management) grant
-# (#430), so this test runs in verify, against the local stack, only.
-_ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 
 
 def _config(username: str, password: str) -> ChxResolvedClickHouseConfig:
@@ -40,7 +35,6 @@ def admin() -> Iterator[ClickHouseClient]:
         yield client
 
 
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="ObsessionDB users have no CREATE USER grant (#430)")
 def test_a_statement_is_no_asynchronous_insert_under_a_fire_and_forget_profile(
     admin: ClickHouseClient,
 ) -> None:
@@ -76,7 +70,6 @@ def test_a_statement_is_no_asynchronous_insert_under_a_fire_and_forget_profile(
         admin.execute(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="ObsessionDB users have no CREATE USER grant (#430)")
 def test_a_write_into_a_table_that_turns_on_async_inserts_waits_for_the_flush(
     admin: ClickHouseClient,
 ) -> None:

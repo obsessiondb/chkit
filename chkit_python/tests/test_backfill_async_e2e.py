@@ -63,7 +63,7 @@ def _connect_or_fail(
         pytest.fail(
             f"Failed to connect to ClickHouse at {env.clickhouse_url} "
             f"(user={env.clickhouse_user}, database={env.clickhouse_database}). "
-            f"Set CLICKHOUSE_URL/CLICKHOUSE_PASSWORD to override defaults. "
+            f"Start it with bun run infra:up. "
             f"Original error: {exc!r}",
             pytrace=False,
         )

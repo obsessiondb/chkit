@@ -12,9 +12,6 @@ import { createIngestPlugin } from './plugin.js'
 
 const env = getLiveEnv()
 const database = env.clickhouseDatabase
-// ObsessionDB users have no CREATE USER (or any access-management) grant
-// (#403), so the read-only users exist in verify, against the local stack, only.
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 
 interface User {
   name: string
@@ -27,7 +24,7 @@ const configured: User = { name: env.clickhouseUser, password: env.clickhousePas
 describe('ingest status as a read-only user (#414)', () => {
   for (const readonly of [undefined, 1, 2] as const) {
     const label = readonly === undefined ? 'the configured user' : `a readonly = ${readonly} user`
-    test.skipIf(readonly !== undefined && onObsessionDB)(
+    test(
       `${label} sees a missing journal as v0 without creating it, then the checkpoint a run committed`,
       async () => {
         const admin = createStatelessLiveExecutor(env)

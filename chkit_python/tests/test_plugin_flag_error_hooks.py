@@ -77,7 +77,7 @@ def probe():
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
-    # Its own module name: test_hook_flags imports another `probe_plugin`.
+    # Its own module name: test_hook_flags_e2e imports another `probe_plugin`.
     (tmp_path / "flag_error_probe.py").write_text(PROBE_PLUGIN, encoding="utf-8")
     (tmp_path / "schema.py").write_text(
         "from chkit import schema\n\ndefinitions = schema()\n", encoding="utf-8"

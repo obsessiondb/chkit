@@ -5,9 +5,7 @@ with an edited file, ``--abandon`` (preview and perform), the automatic
 restart of an edited file once nothing has completed, and the refusal of
 pending files without executable statements.
 
-Runs the CLI in-process through ``typer.testing.CliRunner`` against the
-server in ``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an unreachable server
-fails the test.
+Runs the CLI in-process through ``typer.testing.CliRunner``.
 """
 
 from __future__ import annotations

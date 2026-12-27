@@ -6,9 +6,6 @@ lines come while the load runs. The submit request holds its HTTP session
 until the query ends, so it runs in a session of its own; sent in the session
 the polls use, a poll would fail with ``Session ... is locked by a concurrent
 client`` (or the driver's own concurrent-session error).
-
-Runs against the server in ``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an
-unreachable server fails the test.
 """
 
 from __future__ import annotations

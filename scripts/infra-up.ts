@@ -13,18 +13,16 @@
  * CHKIT_TEST_PORT selects the port and compose project (default 8123 /
  * chkit-test).
  *
- * With CLICKHOUSE_URL or CLICKHOUSE_HOST set, the tests target that server
- * instead (the ObsessionDB job), so there is nothing to start.
+ * CHKIT_TEST_STACK=external says that machine already runs the stack's servers
+ * itself (Codex Cloud, which has no Docker), so there is nothing to start.
  */
 import { readFileSync } from 'node:fs'
 import { open, readFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-if (process.env.CLICKHOUSE_URL?.trim() || process.env.CLICKHOUSE_HOST?.trim()) {
-	console.log(
-		'CLICKHOUSE_URL or CLICKHOUSE_HOST is set; not starting the local test stack.',
-	)
+if (process.env.CHKIT_TEST_STACK?.trim() === 'external') {
+	console.log('CHKIT_TEST_STACK=external: using the servers already running here.')
 	process.exit(0)
 }
 

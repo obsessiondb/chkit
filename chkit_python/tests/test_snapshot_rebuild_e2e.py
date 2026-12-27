@@ -4,8 +4,7 @@ Two branches each generate and apply a migration; their snapshots merge with
 conflict markers. ``chkit snapshot rebuild`` must write view entries that match
 the views ClickHouse holds after both migrations ran, leaving nothing to plan.
 
-Runs the CLI in-process against the server in ``CLICKHOUSE_URL`` /
-``CLICKHOUSE_HOST``; an unreachable server fails the test.
+Runs the CLI in-process.
 """
 
 from __future__ import annotations
