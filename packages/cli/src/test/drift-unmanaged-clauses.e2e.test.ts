@@ -46,7 +46,7 @@ async function createProject(label: string) {
 test('clauses without a schema field are reported by drift, check and pull, and by migrate before a rebuild drops them', async () => {
   const { database, text, json, writeSchema } = await createProject('unmanaged')
   const events = `${database}.events`
-  const writeEvents = (partitionBy: string) => writeSchema(`
+  const writeEvents = (partitionBy: string, projection = 'SELECT id ORDER BY ts', mvQuery = 'SELECT id') => writeSchema(`
 const events = table({
   database, name: 'events', engine: 'MergeTree()', orderBy: ['id'], partitionBy: '${partitionBy}',
   columns: [
@@ -61,12 +61,14 @@ const events = table({
     { name: 'payload', type: 'String', default: { expression: "if(raw = 1, concat('SETTINGS (a = 1)', toString(id)), 'x')" } },
   ],
   indexes: [{ name: 'i', type: 'minmax', expression: 'ts', granularity: 1 }],
-  projections: [{ name: 'p', query: 'SELECT id ORDER BY ts' }],
+  projections: [{ name: 'p', query: '${projection}' }, { name: 'pi', index: 'ts', type: 'basic' }],
   constraints: [{ name: 'c', check: 'id >= 0' }],
   ttl: 'ts + INTERVAL 1 YEAR',
 })
 const recent = view({ database, name: 'recent', as: 'SELECT id, label FROM ${events}' })
-export default schema(events, recent)`)
+const ids = table({ database, name: 'ids', engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }] })
+const mv = materializedView({ database, name: 'mv', to: { database, name: 'ids' }, as: '${mvQuery} FROM ${events}' })
+export default schema(events, recent, ids, mv)`)
   try {
     await writeEvents('toYYYYMM(ts)')
     text('generate')
@@ -82,15 +84,22 @@ export default schema(events, recent)`)
     await db.command(`ALTER TABLE ${events} DROP PROJECTION p`)
     await db.command(`ALTER TABLE ${events} ADD PROJECTION p (SELECT id ORDER BY ts) WITH SETTINGS (index_granularity = 1024)`)
 
-    const unmanagedClauses = [
+    await db.command(`ALTER TABLE ${events} DROP PROJECTION pi`)
+    await db.command(`ALTER TABLE ${events} ADD PROJECTION pi INDEX ts TYPE basic WITH SETTINGS (index_granularity = 1024)`)
+    await db.command(`ALTER TABLE ${database}.mv COMMENT COLUMN id 'c'`)
+
+    const eventClauses = [
       { object: events, column: 'id', clause: 'STATISTICS', sql: 'STATISTICS(tdigest)' },
       { object: events, column: 'payload', clause: 'TTL', sql: 'TTL ts + toIntervalDay(7)' },
       { object: events, column: 'payload', clause: 'SETTINGS', sql: 'SETTINGS (min_compress_block_size = 1024)' },
       { object: events, projection: 'p', clause: 'WITH SETTINGS', sql: 'WITH SETTINGS (index_granularity = 1024)' },
+      { object: events, projection: 'pi', clause: 'WITH SETTINGS', sql: 'WITH SETTINGS (index_granularity = 1024)' },
     ]
+    const mvClause = { object: `${database}.mv`, column: 'id', clause: 'COMMENT', sql: "COMMENT 'c'" }
+    const unmanagedClauses = [...eventClauses, mvClause]
     expect(json('drift')).toMatchObject({ drifted: false, unmanagedClauses })
     expect(text('drift')).toContain(`- ${events} column payload: TTL ts + toIntervalDay(7)`)
-    expect(json('check', ['--strict'])).toMatchObject({ ok: true, failedChecks: [], warnings: [expect.stringContaining('4 live clause(s)')] })
+    expect(json('check', ['--strict'])).toMatchObject({ ok: true, failedChecks: [], warnings: [expect.stringContaining('6 live clause(s)')] })
     expect(json('pull', ['--dryrun', '--database', database]).warnings).toEqual(
       expect.arrayContaining([
         expect.stringContaining(`${events} column payload: TTL ts + toIntervalDay(7)`),
@@ -98,14 +107,28 @@ export default schema(events, recent)`)
       ])
     )
 
-    await writeEvents('toYYYYMMDD(ts)')
+    await writeEvents('toYYYYMM(ts)', 'SELECT id ORDER BY kind', 'SELECT id + 1 AS id')
     text('generate')
-    const schemaWarnings = [{ statement: 1, operation: 'DROP TABLE', message: expect.stringContaining(events), lostClauses: unmanagedClauses }]
+    const inPlace = json('migrate', ['--apply', '--allow-destructive']).schemaWarnings
+    const { unmanagedClauses: remaining } = json('drift')
+    const eventsRemaining = eventClauses.filter(({ projection }) => projection !== 'p')
+    // ClickHouse keeps the comment since 26.10.
+    const keepsComment = remaining.length > eventsRemaining.length
+    expect(remaining).toEqual(keepsComment ? [...eventsRemaining, mvClause] : eventsRemaining)
+    expect(inPlace).toHaveLength(keepsComment ? 1 : 2)
+    expect(inPlace).toEqual(expect.arrayContaining([
+      expect.objectContaining({ operation: 'DROP PROJECTION', lostClauses: [eventClauses[3]] }),
+      ...(keepsComment ? [] : [expect.objectContaining({ operation: 'MODIFY QUERY', lostClauses: [mvClause] })]),
+    ]))
+
+    await writeEvents('toYYYYMMDD(ts)', 'SELECT id ORDER BY kind', 'SELECT id + 1 AS id')
+    text('generate')
+    const schemaWarnings = [{ statement: 1, operation: 'DROP TABLE', message: expect.stringContaining(events), lostClauses: eventsRemaining }]
     expect(json('migrate')).toMatchObject({ mode: 'plan', schemaWarnings })
-    expect(text('migrate')).toContain(`${events} projection p: WITH SETTINGS (index_granularity = 1024)`)
+    expect(text('migrate')).toContain(`${events} projection pi: WITH SETTINGS (index_granularity = 1024)`)
     expect(json('migrate', ['--apply'], 3)).toMatchObject({ schemaWarnings })
     expect(json('migrate', ['--apply', '--allow-destructive'])).toMatchObject({ mode: 'execute', schemaWarnings })
-    expect(json('drift')).toMatchObject({ drifted: false, unmanagedClauses: [] })
+    expect(json('drift')).toMatchObject({ drifted: false, unmanagedClauses: keepsComment ? [mvClause] : [] })
   } finally {
     await dropDatabase(db, database)
   }

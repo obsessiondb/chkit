@@ -8,7 +8,14 @@ import type { SchemaWarning } from './pending-sql.js'
 
 type Site = Pick<SchemaWarning, 'migration' | 'statement' | 'operation'>
 
-/** Warns about live clauses that are gone once the pending migrations recreate their object. */
+/** A live object, or the part of it, that the migrations replace with a new one. */
+interface Replacement {
+  object: string
+  part?: { projection: string } | { column: string } | 'query'
+  site: Site
+}
+
+/** Warns about live clauses that are gone once the pending migrations replace what they belong to. */
 export async function lostClauseWarnings(
   migrationsDir: string,
   pending: readonly string[],
@@ -18,28 +25,54 @@ export async function lostClauseWarnings(
   const files = await Promise.all(
     pending.map(async (migration) => ({ migration, sql: await readFile(join(migrationsDir, migration), 'utf8') })),
   )
-  const recreated = findRecreatedObjects(files, defaultDatabase ?? 'default')
-  if (recreated.size === 0) return []
-  let clauses: UnmanagedClause[]
+  const replacements = findReplacements(files, defaultDatabase ?? 'default')
+  if (replacements.length === 0) return []
+  let losses: Array<{ replacement: Replacement; lostClauses: UnmanagedClause[] }>
   try {
-    clauses = await liveUnmanagedClauses(db, [...recreated.keys()])
+    const clauses = await liveUnmanagedClauses(db, [...new Set(replacements.map(({ object }) => object))])
+    losses = replacements
+      .map((replacement) => ({ replacement, lostClauses: clauses.filter((clause) => isLost(clause, replacement)) }))
+      .filter(({ lostClauses }) => lostClauses.length > 0)
+    if (losses.some(({ replacement }) => replacement.part === 'query') && (await modifyQueryKeepsComments(db))) {
+      losses = losses.filter(({ replacement }) => replacement.part !== 'query')
+    }
   } catch (error) {
     if (isUnknownDatabaseError(error)) return []
     const reason = error instanceof Error ? error.message : String(error)
-    return [...recreated].map(([object, site]) => ({
-      ...site,
-      message: `Could not check whether recreating ${object} drops clauses that the schema has no field for: ${reason}`,
+    return replacements.map((replacement) => ({
+      ...replacement.site,
+      message: `Could not check whether ${describe(replacement)} drops clauses that the schema has no field for: ${reason}`,
     }))
   }
-  return [...recreated].flatMap(([object, site]) => {
-    const lostClauses = clauses.filter((clause) => clause.object === object)
-    if (lostClauses.length === 0) return []
-    return [{
-      ...site,
-      message: `Recreating ${object} drops clauses that the schema has no field for. Unless the migration already restores them, add statements after the CREATE that do.`,
+  return losses.map(({ replacement, lostClauses }) => {
+    const action = describe(replacement)
+    return {
+      ...replacement.site,
+      message: `${action[0]?.toUpperCase()}${action.slice(1)} drops clauses that the schema has no field for. Edit the migration to restore them, unless it already does.`,
       lostClauses,
-    }]
+    }
   })
+}
+
+/** Since ClickHouse 26.10, a view column that keeps its name keeps its comment. */
+async function modifyQueryKeepsComments(db: ClickHouseExecutor): Promise<boolean> {
+  const [server] = await db.query<{ version: string }>('SELECT version() AS version')
+  const [major = 0, minor = 0] = (server?.version ?? '').split('.').map(Number)
+  return major * 100 + minor >= 2610
+}
+
+function isLost(clause: UnmanagedClause, { object, part }: Replacement): boolean {
+  if (clause.object !== object) return false
+  if (part === undefined) return true
+  // MODIFY QUERY rebuilds the view's column list.
+  if (part === 'query') return clause.column !== undefined
+  return 'column' in part ? clause.column === part.column : clause.projection === part.projection
+}
+
+function describe({ object, part }: Replacement): string {
+  if (part === undefined) return `recreating ${object}`
+  if (part === 'query') return `changing the query of ${object}`
+  return 'column' in part ? `recreating column ${part.column} of ${object}` : `recreating projection ${part.projection} of ${object}`
 }
 
 async function liveUnmanagedClauses(db: ClickHouseExecutor, objects: string[]): Promise<UnmanagedClause[]> {
@@ -50,35 +83,62 @@ async function liveUnmanagedClauses(db: ClickHouseExecutor, objects: string[]): 
 }
 
 /**
- * The objects whose name the migrations take from the live object and give to
- * a new one, with the statement that takes it: DROP then CREATE, CREATE OR
- * REPLACE, or a RENAME or EXCHANGE with a table the migrations create.
+ * What the migrations replace, with the statement that removes the live one.
+ * An object: DROP then CREATE, CREATE OR REPLACE, or a RENAME or EXCHANGE with
+ * a table the migrations create. A part of an object that stays: DROP then ADD
+ * of a projection or column, or MODIFY QUERY.
  */
-export function findRecreatedObjects(
+export function findReplacements(
   files: ReadonlyArray<{ migration: string; sql: string }>,
   defaultDatabase: string,
-): Map<string, Site> {
+): Replacement[] {
   const removed = new Map<string, Site>()
   const created = new Set<string>()
   const recreated = new Map<string, Site>()
+  const removedParts = new Map<string, Site>()
+  const parts = new Map<string, Replacement>()
   const create = (name: string, replaces?: Site) => {
     const site = replaces ?? removed.get(name)
     if (site && !created.has(name)) recreated.set(name, site)
     created.add(name)
   }
+  const alter = (object: string, tokens: Tokens, site: Omit<Site, 'operation'>) => {
+    let depth = 0
+    for (const [i, { text }] of tokens.entries()) {
+      if (text === '(') depth += 1
+      else if (text === ')') depth -= 1
+      const command = depth === 0 ? ALTER_COMMAND.exec(wordsOf(tokens.slice(i, i + 5))) : null
+      if (!command) continue
+      const [prefix, verb = '', kind] = command
+      if (kind === 'QUERY') {
+        parts.set(`${object} QUERY`, { object, part: 'query', site: { ...site, operation: 'MODIFY QUERY' } })
+        return
+      }
+      const nameToken = tokens[i + prefix.trim().split(' ').length]
+      const name = nameToken && identifierName(nameToken)
+      if (!name) continue
+      const key = `${object} ${kind} ${name}`
+      const dropped = removedParts.get(key)
+      if (verb === 'DROP') removedParts.set(key, { ...site, operation: `DROP ${kind}` })
+      else if (verb === 'ADD' && dropped && !parts.has(key)) {
+        parts.set(key, { object, part: kind === 'COLUMN' ? { column: name } : { projection: name }, site: dropped })
+      }
+    }
+  }
   for (const { migration, sql } of files) {
     for (const [index, statement] of extractExecutableStatements(sql).entries()) {
       const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
-      const words = tokens.slice(0, 8).map((token) => (token.kind === 'identifier' ? token.text.toUpperCase() : '?')).join(' ')
-      const operation = DDL.exec(words)
+      const operation = DDL.exec(wordsOf(tokens.slice(0, 8)))
       if (!operation) continue
       const [prefix, verb = '', kind = ''] = operation
       const site = { migration, statement: index + 1, operation: `${verb} ${kind}` }
       const names = readNames(tokens.slice(prefix.trim().split(' ').length), defaultDatabase)
       const [first, second] = names
       if (!first) continue
-      if (verb === 'DROP') {
-        if (!created.delete(first)) removed.set(first, site)
+      if (verb === 'ALTER') {
+        if (!created.has(first)) alter(first, tokens, { migration, statement: index + 1 })
+      } else if (verb === 'DROP') {
+        for (const name of names) if (!created.delete(name)) removed.set(name, site)
       } else if (verb === 'EXCHANGE' && second) {
         if (created.has(second)) create(first, site)
         if (created.has(first)) create(second, site)
@@ -92,14 +152,25 @@ export function findRecreatedObjects(
       } else create(first, verb === 'CREATE' ? undefined : site)
     }
   }
-  return recreated
+  return [
+    ...[...recreated].map(([object, site]) => ({ object, site })),
+    ...[...parts.values()].filter(({ object }) => !recreated.has(object)),
+  ]
 }
 
+type Tokens = ReturnType<typeof tokenizeSQL>
+
 const DDL =
-  /^(CREATE OR REPLACE|REPLACE|CREATE|DROP|RENAME|EXCHANGE) (TABLES?|VIEW|MATERIALIZED VIEW)(?: IF(?: NOT)? EXISTS)?(?= |$)/
+  /^(CREATE OR REPLACE|REPLACE|CREATE|DROP|RENAME|EXCHANGE|ALTER) (TABLES?|VIEW|MATERIALIZED VIEW)(?: IF(?: NOT)? EXISTS)?(?= |$)/
+const ALTER_COMMAND = /^(DROP|ADD|MODIFY) (PROJECTION|COLUMN|QUERY)(?: IF(?: NOT)? EXISTS)?(?= |$)/
+
+/** The bare words in upper case, with `?` for every other token. */
+function wordsOf(tokens: Tokens): string {
+  return tokens.map((token) => (token.kind === 'identifier' ? token.text.toUpperCase() : '?')).join(' ')
+}
 
 /** The object names of `a`, `a AND b` or `a TO b, c TO d`, qualified. */
-function readNames(tokens: ReturnType<typeof tokenizeSQL>, defaultDatabase: string): string[] {
+function readNames(tokens: Tokens, defaultDatabase: string): string[] {
   const names: string[] = []
   for (let i = 0; i < tokens.length; i += 2) {
     const [token, separator, following] = tokens.slice(i, i + 3)

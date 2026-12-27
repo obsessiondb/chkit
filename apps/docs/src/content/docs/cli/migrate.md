@@ -55,7 +55,7 @@ The scan covers common `CREATE`, `DROP`, `RENAME` and structural `ALTER` stateme
 
 ### Clauses lost in a rebuild
 
-In TypeScript, the preview and `--apply` warn when pending migrations recreate a table or view that has [clauses without a schema field](/cli/drift/#live-clauses-without-a-schema-field). To keep a clause, add the `ALTER TABLE` statement that sets it after the `CREATE` in the migration file before applying. The warning stays, because chkit does not look for that statement. In `--json`, the entry in [`schemaWarnings`](#manual-sql-warnings) lists the clauses as `lostClauses`.
+In TypeScript, the preview and `--apply` warn when pending migrations drop [clauses without a schema field](/cli/drift/#live-clauses-without-a-schema-field) because they recreate a table, view, projection or column, or change the query of a materialized view whose columns have comments (before ClickHouse 26.10). To keep a clause, edit the migration file before applying: add the `ALTER TABLE` statement that sets it after the change, or for a projection put the settings in its `ADD PROJECTION`. The warning stays, because chkit does not look for your edit. In `--json`, the entry in [`schemaWarnings`](#manual-sql-warnings) lists the clauses as `lostClauses`.
 
 ### CI / non-interactive detection
 

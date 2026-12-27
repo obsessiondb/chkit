@@ -214,7 +214,7 @@ export function parseProjectionsFromCreateTableQuery(
     // Index-only projections have no SELECT body, so they must be matched
     // before the parenthesized SELECT form.
     const indexMatch = part.match(
-      /^\s*PROJECTION\s+(`(?:[^`\\]|\\.|``)+`|[A-Za-z_][A-Za-z0-9_]*)\s+INDEX\s+([\s\S]+?)\s+TYPE\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i
+      /^\s*PROJECTION\s+(`(?:[^`\\]|\\.|``)+`|[A-Za-z_][A-Za-z0-9_]*)\s+INDEX\s+([\s\S]+?)\s+TYPE\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+WITH\s+SETTINGS\s*\([\s\S]*\))?\s*$/i
     )
     if (indexMatch) {
       const name = unquoteIdentifiers(indexMatch[1] ?? '').trim()

@@ -18,7 +18,9 @@ describe('unmanaged clauses', () => {
         '`future` String FOO bar(1), ' +
         'INDEX i plain TYPE set(1) GRANULARITY 1, CONSTRAINT c CHECK ttl > 0, ' +
         'PROJECTION p (SELECT ttl ORDER BY plain), ' +
-        'PROJECTION q (SELECT ttl ORDER BY plain) WITH SETTINGS (index_granularity = 1024)',
+        'PROJECTION q (SELECT ttl ORDER BY plain) WITH SETTINGS (index_granularity = 1024), ' +
+        'PROJECTION r INDEX (type, ttl) TYPE basic, ' +
+        'PROJECTION s INDEX type TYPE basic WITH SETTINGS (index_granularity = 1024)',
       {
         plain: "'TTL'",
         reads_ttl: 'ttl',
@@ -40,16 +42,17 @@ describe('unmanaged clauses', () => {
       ['every', 'SETTINGS', 'SETTINGS (a = 1, b = 2)'],
       ['future', 'FOO', 'FOO bar(1)'],
       ['q', 'WITH SETTINGS', 'WITH SETTINGS (index_granularity = 1024)'],
+      ['s', 'WITH SETTINGS', 'WITH SETTINGS (index_granularity = 1024)'],
     ])
   })
 
   test('reads a projection apart from its settings', () => {
     const [table] = buildIntrospectedTables(
-      [tableRow('`id` UInt8, PROJECTION p (SELECT id ORDER BY id) WITH SETTINGS (index_granularity = 1024)')],
+      [tableRow('`id` UInt8, PROJECTION p (SELECT id ORDER BY id) WITH SETTINGS (index_granularity = 1024), PROJECTION i INDEX id TYPE basic WITH SETTINGS (index_granularity = 1024)')],
       [],
       []
     )
-    expect(table?.projections).toEqual([{ name: 'p', query: 'SELECT id ORDER BY id' }])
+    expect(table?.projections).toEqual([{ name: 'p', query: 'SELECT id ORDER BY id' }, { name: 'i', index: 'id', type: 'basic' }])
   })
 
   test('reads the clauses of a view and keeps the ones chkit does not know', () => {

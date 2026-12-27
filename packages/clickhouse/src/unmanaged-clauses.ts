@@ -51,8 +51,10 @@ export function unmanagedElementClauses(columnList: string, defaults?: ReadonlyM
     }
     const keyword = keywordOf(first)
     if (keyword === 'PROJECTION' && second) {
-      const [tail, next] = tokens.slice(skipGroup(tokens, 2))
-      if (tokens[2]?.text !== '(' || !tail) return []
+      // `PROJECTION p (<query>)` or `PROJECTION p INDEX <expression> TYPE <type>`.
+      const end = tokens[2]?.text === '(' ? skipGroup(tokens, 2) : tokens.map(keywordOf).lastIndexOf('TYPE') + 2
+      const [tail, next] = tokens.slice(end)
+      if (!tail) return []
       return [{ projection: identifierName(second) ?? second.text, clause: `${keywordOf(tail)} ${keywordOf(next)}`.trim(), sql: element.slice(tail.start).trim() }]
     }
     return TABLE_ELEMENTS.has(keyword) ? [] : [{ clause: keyword, sql: element.trim() }]

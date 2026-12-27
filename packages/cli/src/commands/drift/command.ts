@@ -132,7 +132,7 @@ export const driftCommand: ChxPluginCommand = {
       }
     }
     if (payload.unmanagedClauses.length > 0) {
-      console.log('\nLive clauses the schema has no field for (not drift; chkit drops them if it recreates the object):')
+      console.log('\nLive clauses the schema has no field for (not drift; chkit drops them if it recreates what they belong to):')
       for (const clause of payload.unmanagedClauses) console.log(`- ${describeUnmanagedClause(clause)}`)
     }
     return 0
