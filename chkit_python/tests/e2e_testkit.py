@@ -146,6 +146,25 @@ def quote_ident(value: str) -> str:
     return f"`{escaped}`"
 
 
+def create_database(client: Any, database: str, *, timeout: float = 30.0) -> None:
+    """Create a test database and wait until every replica lists it: a statement
+    that lands on one that does not fails with ``UNKNOWN_DATABASE``.
+
+    Port of TS ``createDatabase``. ``client`` is chkit's.
+    """
+    client.execute(f"CREATE DATABASE {quote_ident(database)}")
+    fanout = resolve_replica_fanout_or_raise(client)
+    source = all_replicas(fanout, "system.databases") if fanout else "system.databases"
+    want = fanout.replicas if fanout else 1
+    sql = f"SELECT count(DISTINCT hostName()) AS listed FROM {source} WHERE name = {string_literal(database)}"
+    listed = poll_until(
+        lambda: int(client.query(sql).rows[0]["listed"]), lambda count: count >= want, timeout=timeout
+    )
+    if listed < want:
+        msg = f"database {database} is listed on {listed} of {want} replicas after {timeout}s"
+        raise AssertionError(msg)
+
+
 def drop_database(
     client: Any, database: str, *, timeout: float = 30.0, interval: float = 0.5
 ) -> None:
@@ -472,6 +491,7 @@ def format_test_diagnostic(
 __all__ = [
     "LOCAL_STACK_ENV",
     "LiveEnv",
+    "create_database",
     "create_journal_table_name",
     "create_prefix",
     "create_run_tag",

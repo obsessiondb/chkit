@@ -8,6 +8,7 @@ import { waitForDDLPropagation } from '@chkit/clickhouse'
 
 import { generateMigrationArtifacts } from '../../../plugin-codegen/src/generators/migration-artifacts.js'
 import {
+  createDatabase,
   dropDatabase,
   CORE_ENTRY,
   createJournalTableName,
@@ -212,7 +213,7 @@ describe('materialized view query change e2e (#760)', () => {
         await project.expectCounts(expected)
       }
       try {
-        await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(database)}`)
+        await createDatabase(executor, database)
         for (const [db, kind] of [[session, 'ours'], [database, 'theirs']] as const) {
           await executor.command(`CREATE TABLE ${quoteIdent(db)}.${quoteIdent(lookup)} (kind String) ENGINE = MergeTree ORDER BY kind`)
           await waitForTable(executor, db, lookup)

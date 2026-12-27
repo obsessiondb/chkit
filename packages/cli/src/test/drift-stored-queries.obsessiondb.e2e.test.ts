@@ -7,6 +7,7 @@ import { expect, test } from 'bun:test'
 import { waitForDDLPropagation } from '@chkit/clickhouse'
 
 import {
+	createDatabase,
 	dropDatabase,
 	CORE_ENTRY,
 	createLiveExecutor,
@@ -15,7 +16,6 @@ import {
 	quoteIdent,
 	runCli,
 	runCliWithRetry,
-	waitForTable,
 } from './e2e-testkit.js'
 
 const UNION =
@@ -40,7 +40,7 @@ async function withStoredQueries(
 	const args = ['--config', config, '--json']
 	const chkit = (...command: string[]) => runCli(dir, [...command, ...args])
 	try {
-		await db.command(`CREATE DATABASE ${quoteIdent(database)}`)
+		await createDatabase(db, database)
 		await db.command(
 			`CREATE FUNCTION ${udf} AS (text, categories) -> CAST(tuple(if(length(text) + length(toString(categories)) >= 0, 'unknown', 'unknown'), toFloat64(0)), 'Tuple(category String, confidence Float64)')`,
 		)
@@ -96,7 +96,7 @@ export default schema(
 	}
 }
 
-test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check; a user table fails it', () =>
+test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check', () =>
 	withStoredQueries(async ({ db, database, chkit }) => {
 		// Keep a real replacement refresh in flight while the catalog is inspected.
 		await db.command(`SYSTEM REFRESH VIEW ${quoteIdent(database)}.snapshot`)
@@ -110,18 +110,6 @@ test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check; a user t
 		expect(drift.objectDrift).toEqual([])
 		expect(chkit('generate', '--dryrun').exitCode).toBe(0)
 
-		await db.command(
-			`CREATE TABLE ${quoteIdent(database)}.${quoteIdent('.tmp.inner_id.user_table')} (id UInt64) ENGINE=Memory`,
-		)
-		await waitForTable(db, database, '.tmp.inner_id.user_table')
-		expect(chkit('check', '--strict').exitCode).toBe(1)
-		const extra = JSON.parse(chkit('drift').stdout)
-		expect(extra.objectDrift).toContainEqual(
-			expect.objectContaining({
-				code: 'extra_object',
-				object: `table:${database}..tmp.inner_id.user_table`,
-			}),
-		)
 		expect(
 			await db.query(
 				`SELECT name FROM system.tables WHERE database='${database}' AND name='_chkit_drift_syntax'`,

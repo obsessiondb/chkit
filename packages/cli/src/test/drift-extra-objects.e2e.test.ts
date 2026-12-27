@@ -41,7 +41,8 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
     const journalTable = createJournalTableName('drift_extra')
     const prefix = createPrefix('drift_extra')
     const managed = `${prefix}managed`
-    const unmanaged = `${prefix}unmanaged`
+    // Named like the temporary table of a refresh, which chkit hides only when a view owns it.
+    const unmanaged = `.tmp.inner_id.${prefix}unmanaged`
     const dir = await mkdtemp(join(tmpdir(), 'chkit-drift-extra-e2e-'))
     const defaultConfig = join(dir, 'clickhouse.config.ts')
     const strictConfig = join(dir, 'clickhouse.strict.config.ts')
@@ -84,7 +85,7 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
       expect(driftPayload.missing).toEqual([])
       expect(driftPayload.drifted).toBe(false)
       expect(
-        driftPayload.objectDrift.some((d) => d.code === 'extra_object' && d.object.includes(unmanaged)),
+        driftPayload.objectDrift.some((d) => d.code === 'extra_object' && d.object === `table:${database}.${unmanaged}`),
       ).toBe(true)
 
       // check passes (the CI gate is not broken by unmanaged tables).
@@ -98,6 +99,7 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
       const strictDrift = runCli(dir, ['drift', '--config', strictConfig, '--json'], cliEnv)
       const strictPayload = JSON.parse(strictDrift.stdout) as { drifted: boolean }
       expect(strictPayload.drifted).toBe(true)
+      expect(runCli(dir, ['check', '--strict', '--config', strictConfig, '--json'], cliEnv).exitCode).toBe(1)
     } finally {
       await rm(dir, { recursive: true, force: true })
       await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(database)}.${quoteIdent(managed)}`)

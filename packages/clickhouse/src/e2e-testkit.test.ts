@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import { getLiveEnv, LOCAL_STACK_ENV, runOnceVisible } from './e2e-testkit.js'
+import { createDatabase, getLiveEnv, LOCAL_STACK_ENV, runOnceVisible } from './e2e-testkit.js'
+import type { ClickHouseExecutor } from './index.js'
 
 function failingThen<T>(errors: Error[], value: T): { run: () => Promise<T>; calls: () => number } {
   let calls = 0
@@ -37,6 +38,18 @@ describe('getLiveEnv', () => {
     process.env.CLICKHOUSE_PASSWORD = 'pw'
     expect(getLiveEnv()).toMatchObject({ clickhouseUrl: 'https://example.invalid', clickhousePassword: 'pw' })
   })
+})
+
+test('createDatabase waits until both replicas list the database', async () => {
+  const listed = [0, 1, 2]
+  const executor = {
+    command: async () => {},
+    query: async (sql: string) =>
+      sql.includes('system.databases') ? [{ listed: listed.shift() }] : [{ replicas: 2 }],
+  } as unknown as ClickHouseExecutor
+
+  await createDatabase(executor, 'db')
+  expect(listed).toEqual([])
 })
 
 describe('runOnceVisible (#712)', () => {

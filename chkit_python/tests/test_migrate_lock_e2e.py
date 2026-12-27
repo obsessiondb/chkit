@@ -30,6 +30,7 @@ from chkit.clickhouse.client import ClickHouseClient
 from chkit.clickhouse.replicas import resolve_replica_fanout
 from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import (
+    create_database,
     create_prefix,
     drop_database,
     quote_ident,
@@ -77,7 +78,7 @@ def live() -> Iterator[Live]:
     other = _connect()
     database = f"{create_prefix('py_lock')}db"
     table = "_chkit_migrations"
-    db.execute(f"CREATE DATABASE {quote_ident(database)}")
+    create_database(db, database)
     try:
         db.execute(
             f"CREATE TABLE {quote_ident(database)}.{table} (name String, "

@@ -135,11 +135,12 @@ describe('@chkit/clickhouse column definition wait e2e', () => {
       await executor.command(`CREATE TABLE ${qualified} (id UInt32, s String DEFAULT 'old') ENGINE = MergeTree ORDER BY id`)
       await waitForDDLPropagation(executor, 'create_table', `table:${env.clickhouseDatabase}.${name}`)
       // The statement never runs, as if the server accepted it without applying
-      // it. A wait that only checks the column is listed would pass.
+      // it. A wait that only checks the column is listed would pass. With a poll
+      // interval as long as the deadline, the wait ends after one check, which
+      // may take until the deadline to answer.
       await expect(
         waitForDDLPropagation(executor, 'alter_table_modify_column', `table:${env.clickhouseDatabase}.${name}:column:s`, {
-          pollIntervalMs: 50,
-          deadlineMs: 2_000,
+          pollIntervalMs: 30_000,
           statement: `ALTER TABLE ${qualified} MODIFY COLUMN \`s\` String DEFAULT 'new';`,
         }),
       ).rejects.toThrow(`reports default_expression "'old'", the statement sets "'new'"`)

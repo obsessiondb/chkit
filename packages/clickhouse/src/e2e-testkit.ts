@@ -99,6 +99,28 @@ export function quoteIdent(value: string): string {
 }
 
 /**
+ * Creates a test database and waits until every replica lists it: a statement
+ * that lands on one that does not fails with `UNKNOWN_DATABASE`.
+ * chkit-py's twin is `create_database`.
+ */
+export async function createDatabase(executor: ClickHouseExecutor, database: string): Promise<void> {
+  await executor.command(`CREATE DATABASE ${quoteIdent(database)}`)
+  const fanout = await resolveReplicaFanoutOrThrow(executor)
+  const source = fanout ? allReplicas(fanout, 'system.databases') : 'system.databases'
+  const want = fanout?.replicas ?? 1
+  const listed = await pollUntil(
+    async () => {
+      const [row] = await executor.query<{ listed: number | string }>(
+        `SELECT count(DISTINCT hostName()) AS listed FROM ${source} WHERE name = ${stringLiteral(database)}`,
+      )
+      return Number(row?.listed)
+    },
+    (count) => count >= want,
+  )
+  if (listed < want) throw new Error(`Database ${database} is listed on ${listed} of ${want} replicas`)
+}
+
+/**
  * Drops a test database, re-running the DROP while it fails with
  * `DATABASE_NOT_EMPTY`.
  *

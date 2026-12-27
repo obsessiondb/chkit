@@ -21,6 +21,7 @@ export {
   getLiveEnv,
   createLiveExecutor,
   createStatelessLiveExecutor,
+  createDatabase,
   dropDatabase,
   quoteIdent,
   createPrefix,

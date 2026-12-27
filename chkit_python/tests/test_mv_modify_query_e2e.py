@@ -299,7 +299,8 @@ def test_query_omitting_database_keeps_session_database_and_local_in_alias_chang
     try:
         for db, kind in ((session, "ours"), (database, "theirs")):
             table = f"{quote_ident(db)}.{quote_ident(lookup)}"
-            client.command(f"CREATE TABLE {table} (kind String) ENGINE = MergeTree ORDER BY kind")
+            create = f"CREATE TABLE {table} (kind String) ENGINE = MergeTree ORDER BY kind"
+            run_once_visible(partial(client.command, create))
             insert = f"INSERT INTO {table} VALUES ('{kind}')"
             run_once_visible(partial(client.command, insert))
         project.write_view([_TS, _KIND], joined(""))

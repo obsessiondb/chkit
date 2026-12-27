@@ -7,6 +7,7 @@ import {
   createJournalTableName,
   createLiveExecutor,
   createPrefix,
+  createDatabase,
   dropDatabase,
   formatTestDiagnostic,
   getLiveEnv,
@@ -43,7 +44,7 @@ export const events = {
 }`)
   const keys = () => db.query<{ primary_key: string, sorting_key: string }>(`SELECT primary_key, sorting_key FROM system.tables WHERE database = '${database}' AND name = 'events'`)
   try {
-    await db.command(`CREATE DATABASE ${database}`)
+    await createDatabase(db, database)
     await writeFile(join(dir, 'clickhouse.config.ts'), `export default ${JSON.stringify({
       schema, outDir: join(dir, 'chkit'),
       clickhouse: {
@@ -86,7 +87,7 @@ export const events = {
     await dropDatabase(db, database)
     await waitForTableAbsent(db, database, 'events')
     await waitForTableAbsent(db, database, journal)
-    await db.command(`CREATE DATABASE ${database}`)
+    await createDatabase(db, database)
     expect(cli('migrate', '--execute').applied).toHaveLength(2)
     await waitForColumn(db, database, 'events', 'seq')
     expect(await keys()).toEqual(expected)

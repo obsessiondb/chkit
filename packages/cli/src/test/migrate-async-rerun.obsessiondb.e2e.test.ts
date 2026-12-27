@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import {
+  createDatabase,
   dropDatabase,
   type CliResult,
   createJournalTableName,
@@ -152,7 +153,7 @@ async function createFixture(label: string): Promise<Fixture> {
     migration,
     executor: createLiveExecutor(env),
   }
-  await fixture.executor.command(`CREATE DATABASE ${quoteIdent(database)}`)
+  await createDatabase(fixture.executor, database)
   await fixture.executor.command(`CREATE TABLE ${quoteIdent(database)}.events (id UInt64) ENGINE = MergeTree ORDER BY id`)
   await waitForTable(fixture.executor, database, 'events')
   return fixture

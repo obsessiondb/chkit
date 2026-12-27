@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import {
+  createDatabase,
   dropDatabase,
   CORE_ENTRY,
   createJournalTableName,
@@ -518,8 +519,8 @@ export default schema(target, rmv)
       const usersView = `${prefix}users_view`
 
       // The CLI connects with this database as its default, so it must exist
-      // before any command runs. CREATE DATABASE is visible immediately.
-      await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(database)}`)
+      // before any command runs.
+      await createDatabase(executor, database)
 
       const fixture = await createFixture({
         database,

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from tests.e2e_testkit import (
     LOCAL_STACK_ENV,
     LiveEnv,
+    create_database,
     get_required_env,
     live_env_to_client_kwargs,
     resolve_live_env,
@@ -174,6 +177,20 @@ def _failing_then(errors: list[Exception], value: str) -> tuple[list[int], Calla
         return value
 
     return calls, run
+
+
+def test_create_database_waits_until_both_replicas_list_the_database() -> None:
+    listed = [0, 1, 2]
+
+    class Client:
+        def execute(self, _sql: str) -> None: ...
+
+        def query(self, sql: str, **_: Any) -> Any:
+            row = {"listed": listed.pop(0)} if "system.databases" in sql else {"replicas": 2}
+            return SimpleNamespace(rows=[row])
+
+    create_database(Client(), "db")
+    assert listed == []
 
 
 def test_run_once_visible_reruns_while_a_replica_answers_unknown_table_or_database() -> None:
