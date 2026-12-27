@@ -66,6 +66,24 @@ test('finds columns that pending migrations replace through a rename', () => {
   expect(recreated('ALTER TABLE t ADD COLUMN n.b UInt8, DROP COLUMN n.a, RENAME COLUMN n.b TO n.a;')).toEqual([['app.t {"column":"n.a"}', '0.sql:1 DROP COLUMN']])
 })
 
+test('finds a live object behind a pending baseline or a new name', () => {
+  const baseline = 'CREATE TABLE IF NOT EXISTS app.t (id UInt8) ENGINE = Memory;'
+  expect(recreated(baseline, 'DROP TABLE IF EXISTS app.t SYNC; CREATE TABLE IF NOT EXISTS app.t (id UInt8) ENGINE = Memory;')).toEqual([['app.t', '1.sql:1 DROP TABLE']])
+  expect(recreated(baseline, 'ALTER TABLE app.t DROP COLUMN IF EXISTS c; ALTER TABLE app.t ADD COLUMN IF NOT EXISTS c UInt8;')).toEqual([
+    ['app.t {"column":"c"}', '1.sql:1 DROP COLUMN'],
+  ])
+  expect(
+    recreated('RENAME TABLE IF EXISTS app.t TO app.u; ALTER TABLE app.u DROP PROJECTION IF EXISTS `p`; ALTER TABLE app.u ADD PROJECTION IF NOT EXISTS `p` (SELECT id ORDER BY x);')
+  ).toEqual([['app.t {"projection":"p"}', '0.sql:2 DROP PROJECTION']])
+  expect(recreated('RENAME TABLE a TO tmp, b TO a, tmp TO b; ALTER TABLE a DROP COLUMN c, ADD COLUMN c UInt8;')).toEqual([['app.b {"column":"c"}', '0.sql:2 DROP COLUMN']])
+  expect(recreated('EXCHANGE TABLES a AND b; ALTER TABLE a MODIFY QUERY SELECT 1;')).toEqual([['app.b "query"', '0.sql:2 MODIFY QUERY']])
+})
+
+test('names an object once when several pending cutovers replace it', () => {
+  const cutover = 'CREATE TABLE IF NOT EXISTS s (id UInt8) ENGINE = Memory; EXCHANGE TABLES t AND s; DROP TABLE s;'
+  expect(recreated(cutover, cutover)).toEqual([['app.t', '0.sql:2 EXCHANGE TABLES']])
+})
+
 test('ignores columns that are only renamed, swapped or dropped', () => {
   expect(
     recreated(

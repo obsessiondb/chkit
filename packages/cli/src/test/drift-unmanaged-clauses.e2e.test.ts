@@ -173,6 +173,30 @@ test('migrate warns about clauses lost through formatted ALTERs and a rename acr
   }
 }, TIMEOUT_MS)
 
+test('migrate warns about clauses of a table that has a pending baseline and a pending rename', async () => {
+  const { database, text, json, writeSchema } = await createProject('adopted')
+  const writeTable = (name: string, orderBy: string) => writeSchema(`export default schema(table({
+  database, name: '${name}', engine: 'MergeTree()', orderBy: ['id'],
+  columns: [{ name: 'id', type: 'UInt64' }, { name: 'ts', type: 'DateTime' }],
+  projections: [{ name: 'p', query: 'SELECT id ORDER BY ${orderBy}' }],
+}))`)
+  try {
+    await db.command(
+      `CREATE TABLE ${database}.t (id UInt64, ts DateTime, PROJECTION p (SELECT id ORDER BY ts) WITH SETTINGS (index_granularity = 1024)) ENGINE = MergeTree ORDER BY id`
+    )
+    await writeTable('t', 'ts')
+    text('generate')
+    await writeTable('u', 'id')
+    text('generate', ['--rename-table', `${database}.t=${database}.u`])
+    expect(json('migrate', ['--apply', '--allow-destructive']).schemaWarnings).toMatchObject([
+      { operation: 'DROP PROJECTION', lostClauses: [{ object: `${database}.t`, projection: 'p', clause: 'WITH SETTINGS' }] },
+    ])
+    expect(json('drift')).toMatchObject({ drifted: false, unmanagedClauses: [] })
+  } finally {
+    await dropDatabase(db, database)
+  }
+}, TIMEOUT_MS)
+
 test('a live refresh schedule drifts only when it differs from the declared one', async () => {
   const { database, text, json, writeSchema } = await createProject('refresh_drift')
   const refreshes = [
