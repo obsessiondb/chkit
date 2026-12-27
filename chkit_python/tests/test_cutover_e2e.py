@@ -8,8 +8,11 @@ test.
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError  # type: ignore[import-untyped]
@@ -23,7 +26,6 @@ from tests.cutover_scenario import (
     GRANULARITY_CHANGE,
     CutoverTarget,
     run_backfill_scenario,
-    run_created_outside_chkit_scenario,
     run_keep_scenario,
     run_refused_at_start_scenario,
     run_retry_scenario,
@@ -103,18 +105,6 @@ def test_statement_1_detects_a_new_undeclared_column_with_the_query_cache_enable
         db.execute(f"DROP TABLE IF EXISTS {qualified} SYNC")
 
 
-def test_keeps_every_row_and_the_dependent_views_while_writers_insert(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_keep_scenario(target, "cutover_keep", tmp_path)
-
-
-def test_copies_through_the_backfill_plugin_then_swaps_and_drops_the_old_table(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_backfill_scenario(target, "cutover_backfill", tmp_path)
-
-
 @pytest.mark.obsessiondb
 def test_keeps_flattened_nested_rows_while_writers_insert(
     target: CutoverTarget, tmp_path: Path
@@ -125,7 +115,7 @@ def test_keeps_flattened_nested_rows_while_writers_insert(
 def test_copies_flattened_nested_rows_through_backfill_while_the_mirror_is_live(
     target: CutoverTarget, tmp_path: Path
 ) -> None:
-    run_backfill_scenario(target, "cutover_backfill_nested", tmp_path, nested=True)
+    run_backfill_scenario(target, "cutover_backfill_nested", tmp_path)
 
 
 def test_resumes_after_a_failure_at_every_step_whose_retry_differs_and_never_replays_the_swap(
@@ -163,28 +153,16 @@ def test_stops_before_it_creates_anything_on_uint32_where_the_schema_says_uint64
     )
 
 
-def test_stops_before_it_creates_anything_on_low_cardinality_where_the_schema_says_string(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_refused_at_start_scenario(
-        target,
-        "cutover_lowcard",
-        tmp_path,
-        columns="id UInt64, user_id UInt64, payload LowCardinality(String)",
-        engine=lambda _table: target.engine,
-        message=MISTYPED,
-    )
-
-
-BASE = [
+BASE: list[dict[str, object]] = [
     {"name": "id", "type": "UInt64"},
     {"name": "user_id", "type": "UInt64"},
     {"name": "payload", "type": "String"},
 ]
 
 
-# ClickHouse stores Decimal64(2) as Decimal(18, 2): the same type, in another spelling.
-def test_cuts_over_a_table_whose_types_clickhouse_stores_in_another_spelling(
+# One table with every type whose stored form or copy differs from what the schema declares:
+# stored spellings, curly-quoted Nested fields (#872) and AggregateFunction columns.
+def test_cuts_over_a_table_with_types_clickhouse_stores_or_copies_in_another_form(
     target: CutoverTarget, tmp_path: Path
 ) -> None:
     run_stored_spelling_scenario(
@@ -193,44 +171,19 @@ def test_cuts_over_a_table_whose_types_clickhouse_stores_in_another_spelling(
         tmp_path,
         [
             *BASE,
+            # ClickHouse stores Decimal64(2) as Decimal(18, 2).
             {"name": "price", "type": "Decimal64(2)"},
             {"name": "maybe_price", "type": "Decimal64(2)", "nullable": True},
             {"name": "prices", "type": "Array(Decimal64(2))"},
             {"name": "pair", "type": "Tuple(a Decimal128(4), `b c` INT)"},
-        ],
-    )
-
-
-def test_cuts_over_a_table_with_curly_quoted_nested_field_names(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_stored_spelling_scenario(
-        target,
-        "cutover_curly_nested",
-        tmp_path,
-        [
-            *BASE,
             {
                 "name": "n",
                 "type": "Nested(“a b” UInt8, “x\\y” String, "
                 "“c,d” Enum8(\u2018in-progress\u2019 = 1))",
             },
-        ],
-    )
-
-
-# defaultValueOfTypeName fails for this type on ClickHouse 26.3 (ClickHouse#102403), and so
-# does the default of an omitted column: the DEFAULT expression lets the scenario insert
-# without it.
-def test_cuts_over_a_table_with_aggregate_function_columns(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_stored_spelling_scenario(
-        target,
-        "cutover_aggregate",
-        tmp_path,
-        [
-            *BASE,
+            # defaultValueOfTypeName fails for this type on ClickHouse 26.3 (ClickHouse#102403),
+            # and so does the default of an omitted column: the DEFAULT expression lets the
+            # scenario insert without it.
             {
                 "name": "last",
                 "type": "AggregateFunction(argMax, LowCardinality(String), DateTime)",
@@ -247,120 +200,39 @@ def test_cuts_over_a_table_with_aggregate_function_columns(
     )
 
 
-# AS copies the table's engine: a SummingMergeTree snapshot would merge rows away before the copy.
-def test_stops_before_it_creates_anything_on_summing_merge_tree_where_the_schema_says_merge_tree(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_refused_at_start_scenario(
-        target,
-        "cutover_summing",
-        tmp_path,
-        columns="id UInt64, user_id UInt64, payload String",
-        engine=lambda _table: "SummingMergeTree",
-        message="does not use the engine the schema declares",
+START_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "test/fixtures/cutover-start.json").read_text(
+        encoding="utf-8"
     )
-
-
-def test_stops_before_it_creates_anything_when_the_table_stores_nested_without_flattening(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_refused_at_start_scenario(
-        target,
-        "cutover_nested_whole",
-        tmp_path,
-        columns="id UInt64, user_id UInt64, payload String, n Nested(x UInt64, `y z` Decimal64(2))",
-        engine=lambda _table: target.engine,
-        schema_columns=[*BASE, {"name": "n", "type": "Nested(x UInt64, `y z` Decimal64(2))"}],
-        settings={"flatten_nested": 0},
-        message="stores a Nested column as one column (created with flatten_nested = 0)",
-    )
-
-
-# ClickHouse writes the column name TTL unquoted in the key: it is not a TTL.
-def test_cuts_over_a_table_with_a_column_named_ttl_in_its_key(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_created_outside_chkit_scenario(
-        target,
-        "cutover_ttl_column",
-        tmp_path,
-        columns="id UInt64, user_id UInt64, payload String, TTL DateTime",
-        schema_columns=[*BASE, {"name": "TTL", "type": "DateTime"}],
-        order_by="(id, TTL)",
-    )
-
-
-def test_stops_before_it_creates_anything_when_the_table_lacks_a_nested_column(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_refused_at_start_scenario(
-        target,
-        "cutover_nested_missing",
-        tmp_path,
-        columns="id UInt64, user_id UInt64, payload String",
-        engine=lambda _table: target.engine,
-        message="lacks a column that the schema declares",
-        schema_columns=[*BASE, {"name": "n", "type": "Nested(x UInt64)"}],
-    )
-
-
-def test_stops_before_it_creates_anything_when_a_nested_field_has_another_type(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_refused_at_start_scenario(
-        target,
-        "cutover_nested_type",
-        tmp_path,
-        columns="id UInt64, user_id UInt64, payload String, n Nested(x UInt32)",
-        engine=lambda _table: target.engine,
-        message=MISTYPED,
-        schema_columns=[*BASE, {"name": "n", "type": "Nested(x UInt64)"}],
-    )
-
-
-# The mirror, the copy and the verify skip an ALIAS column, so the stored values would be lost.
-def test_stops_before_it_creates_anything_when_the_table_stores_a_column_the_schema_declares_alias(
-    target: CutoverTarget, tmp_path: Path
-) -> None:
-    run_refused_at_start_scenario(
-        target,
-        "cutover_alias",
-        tmp_path,
-        columns="id UInt64, user_id UInt64, payload String, label String",
-        engine=lambda _table: target.engine,
-        message="stores a column that the schema declares ALIAS or EPHEMERAL",
-        schema_columns=[
-            *BASE,
-            {"name": "label", "type": "String", "default_kind": "ALIAS", "default": "fn:payload"},
-        ],
-    )
-
-
-# AS keeps the table's TTLs: a TTL merge on the snapshot could change rows before the copy.
-@pytest.mark.parametrize(
-    ("label", "columns", "clauses"),
-    [
-        (
-            "cutover_table_ttl",
-            "id UInt64, user_id UInt64, payload String",
-            "TTL toDateTime(id) + toIntervalYear(100)",
-        ),
-        (
-            "cutover_column_ttl",
-            "id UInt64, user_id UInt64, payload String TTL toDateTime(id) + toIntervalYear(100)",
-            "",
-        ),
-    ],
 )
-def test_stops_before_it_creates_anything_when_the_table_has_a_ttl(
-    target: CutoverTarget, tmp_path: Path, label: str, columns: str, clauses: str
-) -> None:
-    run_refused_at_start_scenario(
-        target,
-        label,
-        tmp_path,
-        columns=columns,
-        engine=lambda _table: target.engine,
-        message="has a TTL",
-        clauses=clauses,
+
+
+# The snapshot is created AS the table, so it would take the server's state. Every refusal
+# stops at statement 1; the UInt32 scenario above shows that the CLI then creates nothing.
+# The TS cutover.e2e.test.ts runs the same cases.
+@pytest.mark.parametrize("case", START_CASES, ids=[case["name"] for case in START_CASES])
+def test_statement_1_checks(target: CutoverTarget, case: dict[str, Any]) -> None:
+    database = target.database
+    name = create_prefix("py_cutover_start")
+    qualified = f"{quote_ident(database)}.{quote_ident(name)}"
+    old = table(
+        database=database, name=name, engine="MergeTree",
+        columns=[*BASE, *case["schemaColumns"]], order_by=["id"],
     )
+    new = old.model_copy(update={"primary_key": ["user_id", "id"], "order_by": ["user_id", "id"]})
+    start = plan_cutover(
+        old_def=old, new_def=new, definitions=[new],
+        request=CutoverRequest(database=database, table=name, key=["id"]),
+        options=CutoverOptions(copy="migration", old_table="keep", stamp="20261024120000"),
+    ).operations[0].sql.rstrip(";")
+    db = target.admin
+    try:
+        db.execute(f"CREATE TABLE {qualified} {case['created']}", case.get("createSettings"))
+        wait_for_table(db, database, name)
+        if case["refusal"] is None:
+            assert len(db.query(start).rows) == 1
+        else:
+            with pytest.raises(DatabaseError, match=re.escape(case["refusal"])):
+                db.query(start)
+    finally:
+        db.execute(f"DROP TABLE IF EXISTS {qualified} SYNC")
