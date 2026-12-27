@@ -202,7 +202,7 @@ describe('applyAsyncStatement', () => {
     const { db } = createFakeExecutor([
       { status: 'unknown' }, // initial in-flight check
       { status: 'unknown' },
-      new Error('HTTP 502: bad gateway'),
+      { status: 'running', writtenRows: 0 },
       { status: 'running', writtenRows: 1 },
       { status: 'running', writtenRows: 2 },
       { status: 'running', writtenRows: 3 },
@@ -216,6 +216,23 @@ describe('applyAsyncStatement', () => {
     })
     expect(sleeps).toEqual([250, 750, 1_500, 2_500, 5_000, 5_000])
     expect(lines.filter((line) => !line.includes('submitting')).map((line) => /written=\S+/.exec(line)?.[0])).toEqual(['written=2', 'written=3', 'written=4'])
+  })
+
+  test('a failed poll ends the early checks without a log line', async () => {
+    const { db } = createFakeExecutor([
+      { status: 'unknown' }, // initial in-flight check
+      new Error('HTTP 524: gateway timeout'),
+      new Error('HTTP 524: gateway timeout'),
+      { status: 'finished', writtenRows: 4, durationMs: 11_000 },
+    ])
+    const lines: string[] = []
+    const sleeps: number[] = []
+    await applyAsyncStatement({
+      ...BASE_INPUT, pollIntervalMs: 5_000, db, journalStore: createFakeJournalStore().store, now: FIXED_NOW,
+      log: (line) => lines.push(line), sleep: async (ms) => void sleeps.push(ms),
+    })
+    expect(sleeps).toEqual([250, 5_000, 5_000])
+    expect(lines.filter((line) => line.includes('poll request failed'))).toHaveLength(1)
   })
 
   test('an unknown status in the first interval counts once toward the limit', async () => {

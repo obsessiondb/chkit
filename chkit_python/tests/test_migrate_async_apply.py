@@ -349,7 +349,7 @@ def _input(
     return AsyncApplyInput(**defaults)
 
 
-# async-apply.test.ts runs the same two cases.
+# async-apply.test.ts runs the same three cases.
 def test_polls_early_in_the_first_interval_without_a_log_line(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -359,7 +359,7 @@ def test_polls_early_in_the_first_interval_without_a_log_line(
         statuses=[
             QueryStatus(status="unknown"),  # initial in-flight check
             QueryStatus(status="unknown"),
-            RuntimeError("HTTP 502: bad gateway"),
+            QueryStatus(status="running", written_rows=0),
             QueryStatus(status="running", written_rows=1),
             QueryStatus(status="running", written_rows=2),
             QueryStatus(status="running", written_rows=3),
@@ -375,6 +375,27 @@ def test_polls_early_in_the_first_interval_without_a_log_line(
     assert [re.findall(r"written=\S+", line) for line in progress] == [
         ["written=2"], ["written=3"], ["written=4"],
     ]
+
+
+def test_a_failed_poll_ends_the_early_checks_without_a_log_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("chkit.cli.commands.migrate_async_apply.time.sleep", sleeps.append)
+    client = _ScriptedClient(
+        statuses=[
+            QueryStatus(status="unknown"),  # initial in-flight check
+            RuntimeError("HTTP 524: gateway timeout"),
+            RuntimeError("HTTP 524: gateway timeout"),
+            QueryStatus(status="finished", written_rows=4, duration_ms=11_000),
+        ]
+    )
+    lines: list[str] = []
+    apply_async_statement(
+        _input(client=client, journal=_FakeJournalStore(), poll_interval_seconds=5.0, log=lines.append)
+    )
+    assert sleeps == [0.25, 5, 5]
+    assert len([line for line in lines if "poll request failed" in line]) == 1
 
 
 def test_an_unknown_status_in_the_first_interval_counts_once_toward_the_limit(
