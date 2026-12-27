@@ -7,6 +7,7 @@
       "inputs": [
         "$TURBO_EXTENDS$",
         "$TURBO_ROOT$/clickhouse.config.ts",
+        "!../plugin-*/src/**/*.test.ts",
         "$TURBO_ROOT$/packages/plugin-backfill/src/**",
         "$TURBO_ROOT$/packages/plugin-codegen/src/**",
         "$TURBO_ROOT$/packages/plugin-obsessiondb/src/**",
