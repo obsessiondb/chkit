@@ -17,6 +17,7 @@
   - Breaking: `generate` can plan to recreate a table whose key or partition an older version saved cut off or with collapsed spaces. Keep the snapshot value only if every live table has it and it is the key you want. Otherwise, once you confirm that every target already matches a complete fresh pull, run `chkit snapshot rebuild`, which records the whole schema as migrated.
 
   (#918)
+- `generate` no longer plans a table recreate, a `MODIFY TTL` or a view recreate when a partition, TTL or view query differs only in spacing outside quotes or in an equivalent escape, such as `\x09` and `\t`. `pull` now writes repeated spaces inside quoted TTL values as escapes such as `\x20\x20`, so the next pull can change your schema file.
 - `generate` changes a column's type and the changed `DEFAULT`, `MATERIALIZED` or `ALIAS` expressions that read it in one `ALTER`, so `migrate` no longer fails with code 43 when an expression accepts only the old or only the new type. (#927)
 - A ClickHouse error that mentions a timeout to another server is no longer reported as "Could not connect to ClickHouse". A missing network route is now reported as "network unreachable".
 - `chkit migrate --apply` no longer gets stuck on ObsessionDB when it creates or changes a `Memory` table, which only one server keeps. Run a stuck migration again to finish it.
