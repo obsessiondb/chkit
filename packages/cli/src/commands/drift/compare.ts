@@ -726,7 +726,7 @@ export function collectTableSqlFragments(
   for (const constraint of [...(expected.constraints ?? []), ...(actual.constraints ?? [])]) {
     expressions.push(normalizeStoredSQL(constraintExpression(constraint)))
   }
-  for (const ttl of [expected.ttl, actual.ttl]) {
+  for (const { ttl } of [expected, actual, ...expected.columns, ...actual.columns]) {
     if (ttl) queries.push(ttlQuery(ttl))
   }
   for (const clause of Object.values(tableClauses(expected, actual)).flat()) {
@@ -758,7 +758,11 @@ export function compareTableShape(
   )
   const missingColumns = columnDiff.missing
   const extraColumns = columnDiff.extra
-  const changedColumns = columnDiff.changed
+  const live = new Map(actual.columns.map((column) => [column.name, column]))
+  const changedColumns = [...new Set([...columnDiff.changed, ...declared.flatMap((column) => {
+    const stored = live.get(column.name)
+    return stored && !ttlMatches(column.ttl, stored.ttl, canonicalizer) ? [column.name] : []
+  })])]
 
   const kafka = isKafkaEngine(expected.engine)
   const expectedSettings = kafka

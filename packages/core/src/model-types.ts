@@ -120,6 +120,11 @@ export interface ColumnDefinition {
   defaultKind?: ColumnDefaultKind
   comment?: string
   codec?: ColumnCodecSpec
+  /**
+   * Expiry of single values: after it, a merge resets the value to the column's
+   * default and keeps the row. `'ts + INTERVAL 1 DAY'` renders `TTL ts + INTERVAL 1 DAY`.
+   */
+  ttl?: string
 }
 
 interface SkipIndexBase {
@@ -293,8 +298,9 @@ export interface TableDefinition {
 }
 
 /** A column as `table()` takes it: its type is a type string or a `t` type. */
-export interface ColumnInput extends Omit<ColumnDefinition, 'type'> {
+export interface ColumnInput extends Omit<ColumnDefinition, 'type' | 'ttl'> {
   type: ColumnDefinition['type'] | z.ZodType
+  ttl?: string | SQLFragment
 }
 
 /** A table from `table()`. */
@@ -678,6 +684,7 @@ export type ValidationIssueCode =
   | 'projection_ambiguous_kind'
   | 'projection_empty_index'
   | 'invalid_sampling_key'
+  | 'invalid_column_ttl'
   | 'primary_key_missing_column'
   | 'order_by_missing_column'
   | 'refresh_requires_every_or_after'

@@ -17,7 +17,7 @@ export type MigrateMode = 'plan' | 'execute'
 
 // A regenerated migration plans the statements that completed again.
 const REPEATED_STATEMENTS_HINT =
-  'The new migration may repeat statements that completed; remove those that cannot run twice, such as a REMOVE DEFAULT or REMOVE MATERIALIZED, before you apply it.'
+  'The new migration may repeat statements that completed; remove those that cannot run twice, such as a REMOVE DEFAULT, REMOVE MATERIALIZED or REMOVE TTL, before you apply it.'
 
 interface ChecksumMismatch {
   name: string
@@ -279,7 +279,7 @@ export function renderAbandonText(
     return
   }
   console.log(
-    `Next: edit ${migration} if needed and run chkit migrate --apply. It runs again from statement 1, including the statements that completed, so they must be safe to run twice (for example CREATE ... IF NOT EXISTS), or remove them from the file. A column's MODIFY COLUMN ... REMOVE DEFAULT or REMOVE MATERIALIZED is not safe: it fails once the column has no such expression.`,
+    `Next: edit ${migration} if needed and run chkit migrate --apply. It runs again from statement 1, including the statements that completed, so they must be safe to run twice (for example CREATE ... IF NOT EXISTS), or remove them from the file. A column's MODIFY COLUMN ... REMOVE DEFAULT, REMOVE MATERIALIZED or REMOVE TTL is not safe: it fails once the column has no such expression.`,
   )
   // chkit runs -- before-retry: only for a record whose operation type and key
   // still match (rebaseInProgressState).

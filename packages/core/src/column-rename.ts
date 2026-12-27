@@ -71,6 +71,7 @@ function renameTableColumns(def: TableDefinition, names: ReadonlyMap<string, str
       ...column,
       name: names.get(column.name) ?? column.name,
       ...(column.default === undefined ? {} : { default: rewriteDefault(column.default, column.name) }),
+      ...(column.ttl === undefined ? {} : { ttl: rewrite(column.ttl, `the TTL of column ${column.name}`, JSON.stringify(['column_ttl', names.get(column.name) ?? column.name])) }),
     })),
     ...(def.ttl === undefined ? {} : { ttl: rewrite(def.ttl, 'the table TTL') }),
     ...(def.sampleBy === undefined ? {} : { sampleBy: rewrite(def.sampleBy, 'the sampling key') }),

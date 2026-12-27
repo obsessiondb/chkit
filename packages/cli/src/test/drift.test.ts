@@ -2223,6 +2223,18 @@ describe('@chkit/cli drift: dictionary SOURCE (#492)', () => {
 })
 
 describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
+  test('compares a column TTL like a table TTL and reports one the schema lacks', () => {
+    const changed = (expected: string | undefined, actual: string | undefined) => compareTableShape(
+      table({ database: 'app', name: 'events', columns: [{ name: 's', type: 'String', ttl: expected }], engine: 'MergeTree()', orderBy: [] }),
+      { engine: 'MergeTree()', columns: [{ name: 's', type: 'String', ttl: actual }], settings: {}, indexes: [], projections: [] }
+    )?.changedColumns ?? []
+    expect(changed('ts + INTERVAL 1 DAY /* expiry */', 'ts + INTERVAL 1 DAY')).toEqual([])
+    expect(changed(undefined, 'ts')).toEqual(['s'])
+    expect(changed('ts', undefined)).toEqual(['s'])
+    expect(changed("if(tag = 'A  B', ts, other)", "if(tag = 'A\\x20\\x20B', ts, other)")).toEqual([])
+    expect(changed("if(tag = 'A  B', ts, other)", "if(tag = 'A B', ts, other)")).toEqual(['s'])
+  })
+
   test('without a formatter only a single expiry action has an optional DELETE', () => {
     const differs = (expected: string, actual: string) => compareTableShape(
       table({ database: 'app', name: 'events', columns: [], engine: 'MergeTree()', orderBy: [], ttl: expected }),

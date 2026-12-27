@@ -832,6 +832,12 @@ function assertCutoverSupported(input: {
       )
     }
   }
+  const expiring = [...new Set([oldDef, newDef].flatMap((def) => def.columns.filter((column) => column.ttl).map((column) => column.name)))]
+  if (expiring.length > 0) {
+    problems.push(
+      `the TTL of column ${expiring.join(', ')} resets values in the background, at different times in the old and the new table, so the copy cannot be verified. Remove it for the cutover and add it back in a separate migration.`
+    )
+  }
   if ([oldDef, newDef].some((def) => setsFlattenNested(def) && hasNestedColumns(def))) {
     problems.push('settings.flatten_nested is set on a table with Nested columns: the cutover creates its tables with flatten_nested = 1.')
   }

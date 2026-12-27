@@ -2,6 +2,7 @@ import { constraintExpression, constraintKind, constraintProblem } from './const
 import { renderTextIndexType } from './text-index.js'
 import { renderVectorIndexType } from './vector-index.js'
 import { samplingKeyProblem } from './sampling-key.js'
+import { columnTTLProblem } from './column-ttl.js'
 import { definitionKey, previousDefinition } from './canonical.js'
 import { columnCodecProblem } from './codec-rules.js'
 import {
@@ -446,6 +447,12 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
   const problem = samplingKeyProblem(def, columnSet)
   if (problem) {
     pushValidationIssue(issues, def, 'invalid_sampling_key', `Table ${def.database}.${def.name} sampleBy ${problem}`)
+  }
+  for (const column of def.columns) {
+    const ttlProblem = columnTTLProblem(def, column, columnSet)
+    if (ttlProblem) {
+      pushValidationIssue(issues, def, 'invalid_column_ttl', `Table ${def.database}.${def.name} column "${column.name}": ttl ${ttlProblem}`)
+    }
   }
   validateUnstoredColumnReferences(def, columnSet, issues)
 }

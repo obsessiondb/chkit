@@ -40,6 +40,7 @@ import {
   renderAlterRemoveCodec,
   renderAlterRemoveColumnComment,
   renderAlterRemoveColumnExpression,
+  renderAlterRemoveColumnTTL,
   renderAlterResetSetting,
   renderDictionarySQL,
   keyFingerprint,
@@ -238,20 +239,6 @@ function recreateDropRisk(oldDef: TableDefinition): RiskLevel {
 interface TableDiffResult {
   operations: MigrationOperation[]
   renameSuggestions: ColumnRenameSuggestion[]
-}
-
-function normalizeColumnWithoutCodec(
-  column: ColumnDefinition
-): Omit<ColumnDefinition, 'name' | 'renamedFrom' | 'nullable' | 'codec'> {
-  const { codec: _codec, ...rest } = normalizeColumn(column)
-  return rest
-}
-
-/** A column without its codec, and without its comment when the plan removes that in its own operation. */
-function columnAfterRemovals(column: ColumnDefinition, removeComment: boolean): Omit<ColumnDefinition, 'name' | 'renamedFrom' | 'nullable' | 'codec'> {
-  const normalized = normalizeColumnWithoutCodec(column)
-  const { comment: _comment, ...rest } = normalized
-  return removeComment ? rest : normalized
 }
 
 function isCommentOnlyChange(oldCol: ColumnDefinition, newCol: ColumnDefinition): boolean {
@@ -531,8 +518,12 @@ function columnChangeOperations(newDef: TableDefinition, { name, oldItem, newIte
   // REMOVE CODEC, its own operation before any other change (#465).
   const codecRemoved = Boolean(oldItem.codec) && !newItem.codec
   if (codecRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveCodec(newDef, name) })
+  // MODIFY COLUMN without a TTL keeps the stored one.
+  const ttlRemoved = oldItem.ttl !== undefined && newItem.ttl === undefined
+  if (ttlRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveColumnTTL(newDef, name) })
   // The removals above already reach the schema when nothing else changed.
-  if (codecRemoved && shapeKey(columnAfterRemovals(oldItem, removeComment)) === shapeKey(columnAfterRemovals(newItem, removeComment))) return ops
+  const removed = { ...(removeComment && { comment: undefined }), ...(codecRemoved && { codec: undefined }), ...(ttlRemoved && { ttl: undefined }) }
+  if ((codecRemoved || ttlRemoved) && shapeKey({ ...normalizeColumn(oldItem), ...removed }) === shapeKey({ ...normalizeColumn(newItem), ...removed })) return ops
   ops.push( {
     type: 'alter_table_modify_column',
     key,

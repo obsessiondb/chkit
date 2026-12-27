@@ -126,7 +126,7 @@ Check the codec arguments in `SHOW CREATE TABLE`. ClickHouse can supply defaults
 |------|---------|
 | `missing_column` | Column in snapshot not found in live table |
 | `extra_column` | Column in live table not in snapshot |
-| `changed_column` | Column exists but type, default, column kind, comment, or codec differs |
+| `changed_column` | Column exists but type, default, column kind, comment, codec, or [TTL](/schema/dsl-reference/#ttl-string--sqlfragment-optional) differs |
 | `setting_mismatch` | Table setting value differs |
 | `index_mismatch` | Index definition differs |
 | `ttl_mismatch` | TTL expression differs |

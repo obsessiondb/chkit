@@ -63,6 +63,7 @@ function renderColumn(col: ColumnDefinition): string {
   else if (col.defaultKind === 'EPHEMERAL') out += ' EPHEMERAL'
   if (col.comment) out += ` COMMENT ${commentLiteral(col.comment)}`
   if (col.codec) out += ` ${renderCodec(col.codec)}`
+  if (col.ttl) out += ` TTL ${withPlainQuotes(normalizeStoredSQL(col.ttl))}`
   return out
 }
 
@@ -497,6 +498,10 @@ export function renderAlterDropColumn(def: TableDefinition, columnName: string):
 
 export function renderAlterRemoveCodec(def: TableDefinition, columnName: string): string {
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY COLUMN ${quoteIdentifier(columnName)} REMOVE CODEC;`
+}
+
+export function renderAlterRemoveColumnTTL(def: TableDefinition, columnName: string): string {
+  return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY COLUMN ${quoteIdentifier(columnName)} REMOVE TTL;`
 }
 
 export function renderAlterAddIndex(def: TableDefinition, index: SkipIndexDefinition): string {
