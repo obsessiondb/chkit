@@ -584,7 +584,10 @@ def test_a_memory_table_on_one_server_passes_and_a_mergetree_table_does_not(
 ) -> None:
     memory = _Target([rows], engines=MEMORY_ON_R1)
     wait_for_ddl_propagation(memory, operation, key, statement=statement)
-    assert len(memory.polled("clusterAllReplicas('default', system.")) == 1
+    # A table may still reach the other servers for 5 s; a column change settles at once.
+    waits_for_table = operation in {"create_table", "alter_table_rename_table"}
+    polls = memory.polled("clusterAllReplicas('default', system.")
+    assert len(polls) == (11 if waits_for_table else 1)
 
     for engines in (
         [{"replica": "r1", "engine": "MergeTree"}],
@@ -596,6 +599,34 @@ def test_a_memory_table_on_one_server_passes_and_a_mergetree_table_does_not(
             wait_for_ddl_propagation(
                 _Target([rows], engines=engines), operation, key, statement=statement
             )
+
+
+@pytest.mark.parametrize(
+    ("operation", "key", "statement", "rows"), [c for c in _LOCAL_CASES if "column" in c[0]]
+)
+def test_every_server_that_lists_the_memory_table_must_show_a_column_change(
+    operation: str, key: str, statement: str | None, rows: list[dict[str, Any]]
+) -> None:
+    target = _Target([rows], engines=[*MEMORY_ON_R1, {"replica": "r2", "engine": "Memory"}])
+    with pytest.raises(RuntimeError, match="1 of 2 replicas"):
+        wait_for_ddl_propagation(target, operation, key, statement=statement)
+
+
+def test_a_memory_table_that_reaches_every_server_within_5_s_is_not_called_server_local() -> None:
+    lines: list[str] = []
+    lagging = _Target(
+        [[{"replicas": 1}], [{"replicas": 1}], [{"replicas": 2}]], engines=MEMORY_ON_R1
+    )
+    wait_for_ddl_propagation(lagging, "create_table", "table:app.m", log=lines.append)
+    assert len(lagging.polled("system.tables")) == 3
+
+    arrived_between_queries = _Target(
+        [[{"replicas": 1}]], engines=[*MEMORY_ON_R1, {"replica": "r2", "engine": "Memory"}]
+    )
+    wait_for_ddl_propagation(
+        arrived_between_queries, "create_table", "table:app.m", log=lines.append
+    )
+    assert lines == []
 
 
 def test_says_which_server_holds_a_created_memory_table() -> None:

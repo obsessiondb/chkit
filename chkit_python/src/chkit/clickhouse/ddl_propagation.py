@@ -126,6 +126,15 @@ def _poll(check_fn: Callable[[], bool]) -> None:
 _SERVER_LOCAL_ENGINES = frozenset(
     {"Memory", "Log", "TinyLog", "StripeLog", "Set", "Join", "Buffer"}
 )
+# A Replicated database copies such a table to every server, so give it time to.
+_SERVER_LOCAL_GRACE_SECONDS = 5.0
+
+
+@dataclass(frozen=True)
+class _ServerLocalTable:
+    engine: str
+    servers: str
+    count: int
 
 
 def _server_local_table(
@@ -135,7 +144,7 @@ def _server_local_table(
     table_name: str,
     *,
     cluster: str | None,
-) -> tuple[str, str] | None:
+) -> _ServerLocalTable | None:
     """The engine and servers of a table that lives only where it was created,
     or None when every replica must list it. With ``clickhouse.cluster`` the
     statement ran ``ON CLUSTER``, so every server must have it."""
@@ -148,7 +157,8 @@ def _server_local_table(
     ).rows
     if not rows or any(row.get("engine") not in _SERVER_LOCAL_ENGINES for row in rows):
         return None
-    return str(rows[0]["engine"]), ", ".join(str(row["replica"]) for row in rows)
+    servers = ", ".join(str(row["replica"]) for row in rows)
+    return _ServerLocalTable(str(rows[0]["engine"]), servers, len(rows))
 
 
 def _required_replicas(
@@ -165,7 +175,7 @@ def _required_replicas(
     if listed == 0 or listed >= replicas:
         return replicas
     local = _server_local_table(reader, fanout, database, table_name, cluster=cluster)
-    return 1 if local else replicas
+    return local.count if local else replicas
 
 
 def wait_for_table(
@@ -181,19 +191,22 @@ def wait_for_table(
     ``log`` is told when the wait passes for a table that only some servers list.
     """
     where = f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'"
+    label = f"waitForTable: {database}.{table_name} not yet visible"
     fanout = resolve_replica_fanout(client, cluster)
+    grace_end = time.monotonic() + _SERVER_LOCAL_GRACE_SECONDS
 
     def _check() -> bool:
         if _system_rows_match(client, "system.tables", where, "present", fanout):
             return True
+        if time.monotonic() < grace_end:
+            raise RuntimeError(label)
         local = _server_local_table(client, fanout, database, table_name, cluster=cluster)
         if local is None:
-            msg = f"waitForTable: {database}.{table_name} not yet visible"
-            raise RuntimeError(msg)
-        engine, servers = local
-        if log is not None:
+            raise RuntimeError(label)
+        if fanout is not None and local.count < fanout.replicas and log is not None:
             log(
-                f"{database}.{table_name} is a {engine} table listed only on server {servers}. "
+                f"{database}.{table_name} is a {local.engine} table listed only on server "
+                f"{local.servers}. "
                 "This engine does not replicate, so migrate does not wait for the other servers; "
                 "a query that reaches one of them does not find the table."
             )
@@ -295,11 +308,10 @@ def wait_for_table_absent(
             local = None
         if local is None:
             raise
-        engine, servers = local
         msg = (
-            f"{label}: it is a {engine} table on server {servers}, and the DROP reached another "
-            "server. Run DROP TABLE for it with another client, repeating it until it reaches "
-            "that server, then run chkit migrate --apply again."
+            f"{label}: it is a {local.engine} table on server {local.servers}, "
+            "and the DROP reached another server. Run DROP TABLE for it with another client, "
+            "repeating it until it reaches that server, then run chkit migrate --apply again."
         )
         raise RuntimeError(msg) from error
 

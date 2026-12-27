@@ -500,7 +500,9 @@ describe('waitForDDLPropagation: tables that only the server that created them h
   test.each(cases)('%s: a Memory table on one server passes and a MergeTree table does not', async (operation, key, statement, rows) => {
     const { db, polled } = fakeTarget([rows], { engines: memory })
     await waitForDDLPropagation(db, operation, key, { ...FAST, statement })
-    expect(polled("clusterAllReplicas('default', system.")).toHaveLength(1)
+    // A table may still reach the other servers for 5 s; a column change settles at once.
+    const waitsForTable = operation === 'create_table' || operation === 'alter_table_rename_table'
+    expect(polled("clusterAllReplicas('default', system.")).toHaveLength(waitsForTable ? 10 : 1)
 
     for (const engines of [
       [{ replica: 'r1', engine: 'MergeTree' }],
@@ -512,6 +514,26 @@ describe('waitForDDLPropagation: tables that only the server that created them h
         waitForDDLPropagation(fakeTarget([rows], { engines }).db, operation, key, { ...FAST, statement }),
       ).rejects.toThrow(/not yet visible|1 of 2 replicas/)
     }
+  })
+
+  test.each(cases.filter(([operation]) => operation.includes('column')))(
+    '%s: every server that lists the Memory table must show the change',
+    async (operation, key, statement, rows) => {
+      const { db } = fakeTarget([rows], { engines: [...memory, { replica: 'r2', engine: 'Memory' }] })
+      await expect(waitForDDLPropagation(db, operation, key, { ...FAST, statement })).rejects.toThrow('1 of 2 replicas')
+    },
+  )
+
+  test('a Memory table that reaches every server within 5 s is not called server-local', async () => {
+    const lines: string[] = []
+    const log = (line: string) => lines.push(line)
+    const lagging = fakeTarget([[{ replicas: 1 }], [{ replicas: 1 }], [{ replicas: 2 }]], { engines: memory })
+    await waitForDDLPropagation(lagging.db, 'create_table', 'table:app.m', { ...FAST, log })
+    expect(lagging.polled('system.tables')).toHaveLength(3)
+
+    const arrivedBetweenQueries = fakeTarget([[{ replicas: 1 }]], { engines: [...memory, { replica: 'r2', engine: 'Memory' }] })
+    await waitForDDLPropagation(arrivedBetweenQueries.db, 'create_table', 'table:app.m', { ...FAST, log })
+    expect(lines).toEqual([])
   })
 
   test('says which server holds a created Memory table', async () => {

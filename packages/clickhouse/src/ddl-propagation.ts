@@ -72,6 +72,8 @@ export interface PropagationOptions {
 // keeps a Memory table on the server that created it; the others are expected
 // to behave the same there, but that is untested.
 const SERVER_LOCAL_ENGINES: ReadonlySet<string> = new Set(['Memory', 'Log', 'TinyLog', 'StripeLog', 'Set', 'Join', 'Buffer'])
+// A Replicated database copies such a table to every server, so give it time to.
+const SERVER_LOCAL_GRACE_MS = 5_000
 
 /**
  * The engine and servers of a table that lives only where it was created, or
@@ -84,14 +86,14 @@ async function serverLocalTable(
   database: string,
   tableName: string,
   options: PropagationOptions | undefined,
-): Promise<{ engine: string; servers: string } | undefined> {
+): Promise<{ engine: string; servers: string; count: number } | undefined> {
   if (!fanout || options?.cluster) return undefined
   const rows = await reader.query<{ replica: string; engine: string }>(
     `SELECT hostName() AS replica, engine FROM ${allReplicas(fanout, 'system.tables')} WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(tableName)} ORDER BY replica`,
   )
   const [first] = rows
   if (!first || !rows.every((row) => SERVER_LOCAL_ENGINES.has(row.engine))) return undefined
-  return { engine: first.engine, servers: rows.map((row) => row.replica).join(', ') }
+  return { engine: first.engine, servers: rows.map((row) => row.replica).join(', '), count: rows.length }
 }
 
 /** How many replicas must show a change to a table that `listed` of them show it on. */
@@ -105,7 +107,8 @@ async function requiredReplicas(
 ): Promise<number> {
   const replicas = fanout?.replicas ?? 1
   if (listed === 0 || listed >= replicas) return replicas
-  return (await serverLocalTable(reader, fanout, database, tableName, options)) ? 1 : replicas
+  const local = await serverLocalTable(reader, fanout, database, tableName, options)
+  return local?.count ?? replicas
 }
 
 export async function waitForTable(
@@ -121,10 +124,13 @@ export async function waitForTable(
     label: `waitForTable: ${database}.${tableName} not yet visible`,
   }
   const fanout = await resolveReplicaFanout(executor, options?.cluster)
+  const graceEnd = performance.now() + SERVER_LOCAL_GRACE_MS
   await pollUntilDeadline(async () => {
     if (await systemRowsMatch(executor, wait, fanout)) return
+    if (performance.now() < graceEnd) throw new Error(wait.label)
     const local = await serverLocalTable(executor, fanout, database, tableName, options)
     if (!local) throw new Error(wait.label)
+    if (local.count >= (fanout?.replicas ?? 1)) return
     options?.log?.(
       `${database}.${tableName} is a ${local.engine} table listed only on server ${local.servers}. This engine does not replicate, so migrate does not wait for the other servers; a query that reaches one of them does not find the table.`,
     )
