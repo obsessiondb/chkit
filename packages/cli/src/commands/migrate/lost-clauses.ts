@@ -66,7 +66,9 @@ function isLost(clause: UnmanagedClause, { object, part }: Replacement): boolean
   if (part === undefined) return true
   // MODIFY QUERY rebuilds the view's column list.
   if (part === 'query') return clause.column !== undefined
-  return 'column' in part ? clause.column === part.column : clause.projection === part.projection
+  if ('projection' in part) return clause.projection === part.projection
+  // `DROP COLUMN n` also drops the subcolumns of a Nested `n`.
+  return clause.column === part.column || clause.column?.startsWith(`${part.column}.`) === true
 }
 
 function describe({ object, part }: Replacement): string {

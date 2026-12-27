@@ -41,7 +41,8 @@ export function unmanagedElementClauses(columnList: string, defaults?: ReadonlyM
   return splitTopLevelComma(columnList).flatMap((element): ClauseLocation[] => {
     const tokens = codeTokens(element)
     const [first, second] = tokens
-    if (!first) return []
+    // A lone name has no clause, as in the alias list of a view: `(a, b)`.
+    if (!first || !second) return []
     const column = identifierName(first) ?? first.text
     // ClickHouse quotes every column name here, and no element keyword.
     if (first.kind === 'quoted_identifier' || defaults?.has(column)) {
@@ -50,7 +51,7 @@ export function unmanagedElementClauses(columnList: string, defaults?: ReadonlyM
         .map((clause) => ({ column, ...clause }))
     }
     const keyword = keywordOf(first)
-    if (keyword === 'PROJECTION' && second) {
+    if (keyword === 'PROJECTION') {
       // `PROJECTION p (<query>)` or `PROJECTION p INDEX <expression> TYPE <type>`.
       const end = tokens[2]?.text === '(' ? skipGroup(tokens, 2) : tokens.map(keywordOf).lastIndexOf('TYPE') + 2
       const [tail, next] = tokens.slice(end)

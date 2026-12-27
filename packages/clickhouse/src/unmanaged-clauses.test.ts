@@ -55,6 +55,10 @@ describe('unmanaged clauses', () => {
     expect(table?.projections).toEqual([{ name: 'p', query: 'SELECT id ORDER BY id' }, { name: 'i', index: 'id', type: 'basic' }])
   })
 
+  test('reads the alias list of a view as names', () => {
+    expect(readViewHeader('CREATE VIEW app.v (`a` UInt64, `b c` DateTime) (a, `b c`) AS SELECT id AS a, ts AS `b c` FROM app.src').unmanaged).toEqual([])
+  })
+
   test('reads the clauses of a view and keeps the ones chkit does not know', () => {
     expect(
       readViewHeader(
