@@ -134,6 +134,38 @@ export default schema(events, recent, ids, mv)`)
   }
 }, TIMEOUT_MS)
 
+test('migrate warns about clauses lost through formatted ALTERs and a rename across migrations', async () => {
+  const { database, text, json, writeSchema } = await createProject('manual_replace')
+  const events = `${database}.events`
+  try {
+    await writeSchema(`export default schema(table({
+  database, name: 'events', engine: 'MergeTree()', orderBy: ['id'],
+  columns: [{ name: 'id', type: 'UInt64' }, { name: 'ts', type: 'DateTime' }, { name: 'x', type: 'String' }],
+}))`)
+    text('generate')
+    text('migrate', ['--apply'])
+    await db.command(`ALTER TABLE ${events} MODIFY COLUMN x String TTL ts + INTERVAL 7 DAY`)
+    await db.command(`ALTER TABLE ${events} ADD PROJECTION p (SELECT id ORDER BY ts) WITH SETTINGS (index_granularity = 1024)`)
+
+    const [formatted] = await db.query<{ sql: string }>(
+      `SELECT formatQuery('ALTER TABLE ${events} DROP PROJECTION p, ADD PROJECTION p (SELECT ts ORDER BY id)') AS sql`
+    )
+    expect(formatted?.sql).toContain('(DROP PROJECTION p)')
+    const migrations = join(dir, 'manual_replace', 'migrations')
+    await writeFile(join(migrations, '29990101000000_a.sql'), `${formatted?.sql};\nALTER TABLE ${events} ADD COLUMN x2 LowCardinality(String);`)
+    await writeFile(join(migrations, '29990101000001_b.sql'), `ALTER TABLE ${events} DROP COLUMN x;\nALTER TABLE ${events} RENAME COLUMN x2 TO x;`)
+
+    const { schemaWarnings } = json('migrate', ['--apply', '--allow-destructive'])
+    expect(schemaWarnings.filter((warning: { lostClauses?: unknown }) => warning.lostClauses)).toMatchObject([
+      { migration: '29990101000000_a.sql', statement: 1, operation: 'DROP PROJECTION', lostClauses: [{ projection: 'p', clause: 'WITH SETTINGS' }] },
+      { migration: '29990101000001_b.sql', statement: 1, operation: 'DROP COLUMN', lostClauses: [{ column: 'x', clause: 'TTL' }] },
+    ])
+    expect(json('drift').unmanagedClauses).toEqual([])
+  } finally {
+    await dropDatabase(db, database)
+  }
+}, TIMEOUT_MS)
+
 test('a live refresh schedule drifts only when it differs from the declared one', async () => {
   const { database, text, json, writeSchema } = await createProject('refresh_drift')
   const refreshes = [

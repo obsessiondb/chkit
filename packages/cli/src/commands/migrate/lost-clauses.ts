@@ -86,7 +86,7 @@ async function liveUnmanagedClauses(db: ClickHouseExecutor, objects: string[]): 
  * What the migrations replace, with the statement that removes the live one.
  * An object: DROP then CREATE, CREATE OR REPLACE, or a RENAME or EXCHANGE with
  * a table the migrations create. A part of an object that stays: DROP then ADD
- * of a projection or column, or MODIFY QUERY.
+ * of a projection or column, the same through RENAME COLUMN, or MODIFY QUERY.
  */
 export function findReplacements(
   files: ReadonlyArray<{ migration: string; sql: string }>,
@@ -95,35 +95,11 @@ export function findReplacements(
   const removed = new Map<string, Site>()
   const created = new Set<string>()
   const recreated = new Map<string, Site>()
-  const removedParts = new Map<string, Site>()
-  const parts = new Map<string, Replacement>()
+  const parts = replacedParts()
   const create = (name: string, replaces?: Site) => {
     const site = replaces ?? removed.get(name)
     if (site && !created.has(name)) recreated.set(name, site)
     created.add(name)
-  }
-  const alter = (object: string, tokens: Tokens, site: Omit<Site, 'operation'>) => {
-    let depth = 0
-    for (const [i, { text }] of tokens.entries()) {
-      if (text === '(') depth += 1
-      else if (text === ')') depth -= 1
-      const command = depth === 0 ? ALTER_COMMAND.exec(wordsOf(tokens.slice(i, i + 5))) : null
-      if (!command) continue
-      const [prefix, verb = '', kind] = command
-      if (kind === 'QUERY') {
-        parts.set(`${object} QUERY`, { object, part: 'query', site: { ...site, operation: 'MODIFY QUERY' } })
-        return
-      }
-      const nameToken = tokens[i + prefix.trim().split(' ').length]
-      const name = nameToken && identifierName(nameToken)
-      if (!name) continue
-      const key = `${object} ${kind} ${name}`
-      const dropped = removedParts.get(key)
-      if (verb === 'DROP') removedParts.set(key, { ...site, operation: `DROP ${kind}` })
-      else if (verb === 'ADD' && dropped && !parts.has(key)) {
-        parts.set(key, { object, part: kind === 'COLUMN' ? { column: name } : { projection: name }, site: dropped })
-      }
-    }
   }
   for (const { migration, sql } of files) {
     for (const [index, statement] of extractExecutableStatements(sql).entries()) {
@@ -136,7 +112,7 @@ export function findReplacements(
       const [first, second] = names
       if (!first) continue
       if (verb === 'ALTER') {
-        if (!created.has(first)) alter(first, tokens, { migration, statement: index + 1 })
+        if (!created.has(first)) parts.alter(first, tokens, { migration, statement: index + 1 })
       } else if (verb === 'DROP') {
         for (const name of names) if (!created.delete(name)) removed.set(name, site)
       } else if (verb === 'EXCHANGE' && second) {
@@ -154,15 +130,78 @@ export function findReplacements(
   }
   return [
     ...[...recreated].map(([object, site]) => ({ object, site })),
-    ...[...parts.values()].filter(({ object }) => !recreated.has(object)),
+    ...parts.list().filter(({ object }) => !recreated.has(object)),
   ]
 }
 
 type Tokens = ReturnType<typeof tokenizeSQL>
 
+/** Follows each column and projection through the ALTER statements of the migrations. */
+function replacedParts() {
+  const parts = new Map<string, Replacement>()
+  /** The live part a name holds now, when that is not the one it started with; `''` for an added one. */
+  const holds = new Map<string, string>()
+  const vacated = new Map<string, { live: string; dropped: boolean; site: Site }>()
+
+  const alter = (object: string, tokens: Tokens, site: Omit<Site, 'operation'>): void => {
+    let depth = 0
+    for (const [i, { text }] of tokens.entries()) {
+      if (text === '(') depth += 1
+      else if (text === ')') depth -= 1
+      // ClickHouse's formatter wraps each action in parentheses.
+      const starts = depth === 0 || (depth === 1 && tokens[i - 1]?.text === '(')
+      const command = starts ? ALTER_COMMAND.exec(wordsOf(tokens.slice(i, i + 5))) : null
+      if (!command) continue
+      const [prefix, verb = '', kind = ''] = command
+      const operation = `${verb} ${kind}`
+      if (operation === 'MODIFY QUERY') {
+        parts.set(`${object} QUERY`, { object, part: 'query', site: { ...site, operation } })
+        return
+      }
+      const { name, end } = readPartName(tokens, i + prefix.split(' ').length)
+      if (!name) continue
+      const keyOf = (part: string) => `${object} ${kind} ${part}`
+      const held = holds.get(keyOf(name)) ?? name
+      const fill = (to: string, live: string) => {
+        const key = keyOf(to)
+        holds.set(key, live)
+        const before = vacated.get(key)
+        // A live part that only moved to another name lost nothing, unless a new one took its place.
+        if (!before || live === before.live || !(before.dropped || live === '')) return
+        parts.set(key, { object, part: kind === 'COLUMN' ? { column: before.live } : { projection: before.live }, site: before.site })
+      }
+      if (verb === 'ADD') fill(name, '')
+      else if (verb === 'DROP' || operation === 'RENAME COLUMN') {
+        const key = keyOf(name)
+        const dropped = verb === 'DROP'
+        parts.delete(key)
+        if (dropped ? held !== '' || !vacated.has(key) : held === name) {
+          vacated.set(key, { live: held || name, dropped, site: { ...site, operation } })
+        }
+        const to = dropped ? undefined : readPartName(tokens, end + 1).name
+        if (to) fill(to, held)
+      }
+    }
+  }
+  return { alter, list: () => [...parts.values()] }
+}
+
+/** A column or projection name, such as `a` or the nested `n.a`, and the index after it. */
+function readPartName(tokens: Tokens, start: number): { name: string; end: number } {
+  const names: string[] = []
+  let end = start
+  for (; ; end += 2) {
+    const token = tokens[end]
+    const name = token && identifierName(token)
+    if (!name) return { name: '', end }
+    names.push(name)
+    if (tokens[end + 1]?.text !== '.') return { name: names.join('.'), end: end + 1 }
+  }
+}
+
 const DDL =
   /^(CREATE OR REPLACE|REPLACE|CREATE|DROP|RENAME|EXCHANGE|ALTER) (TABLES?|VIEW|MATERIALIZED VIEW)(?: IF(?: NOT)? EXISTS)?(?= |$)/
-const ALTER_COMMAND = /^(DROP|ADD|MODIFY) (PROJECTION|COLUMN|QUERY)(?: IF(?: NOT)? EXISTS)?(?= |$)/
+const ALTER_COMMAND = /^(DROP|ADD|MODIFY|RENAME) (PROJECTION|COLUMN|QUERY)(?: IF(?: NOT)? EXISTS)?(?= |$)/
 
 /** The bare words in upper case, with `?` for every other token. */
 function wordsOf(tokens: Tokens): string {

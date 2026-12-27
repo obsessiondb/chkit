@@ -42,6 +42,40 @@ test('finds parts of a live object that pending migrations replace in place', ()
   ])
 })
 
+test('reads ALTER actions in parentheses, as formatQuery prints them', () => {
+  expect(
+    recreated('ALTER TABLE app.t (DROP PROJECTION p), (ADD PROJECTION p (SELECT id ORDER BY x)), (DROP COLUMN c), (ADD COLUMN c UInt8); ALTER TABLE app.mv (MODIFY QUERY SELECT 1);')
+  ).toEqual([
+    ['app.t {"projection":"p"}', '0.sql:1 DROP PROJECTION'],
+    ['app.t {"column":"c"}', '0.sql:1 DROP COLUMN'],
+    ['app.mv "query"', '0.sql:2 MODIFY QUERY'],
+  ])
+})
+
+test('finds columns that pending migrations replace through a rename', () => {
+  const x = 'app.t {"column":"x"}'
+  expect(recreated('ALTER TABLE t ADD COLUMN x2 String; ALTER TABLE t DROP COLUMN x; ALTER TABLE t RENAME COLUMN x2 TO x;')).toEqual([[x, '0.sql:2 DROP COLUMN']])
+  expect(recreated('ALTER TABLE t ADD COLUMN x2 String;', 'ALTER TABLE t DROP COLUMN x;', 'ALTER TABLE t (RENAME COLUMN IF EXISTS `x2` TO `x`);')).toEqual([
+    [x, '1.sql:1 DROP COLUMN'],
+  ])
+  expect(recreated('ALTER TABLE t DROP COLUMN x, RENAME COLUMN live TO x;')).toEqual([[x, '0.sql:1 DROP COLUMN']])
+  expect(recreated('ALTER TABLE t ADD COLUMN x2 String; ALTER TABLE t RENAME COLUMN x TO old, RENAME COLUMN x2 TO x; ALTER TABLE t DROP COLUMN old;')).toEqual([
+    [x, '0.sql:2 RENAME COLUMN'],
+  ])
+  expect(recreated('ALTER TABLE t RENAME COLUMN x TO y;', 'ALTER TABLE t DROP COLUMN y; ALTER TABLE t ADD COLUMN y String;')).toEqual([[x, '1.sql:1 DROP COLUMN']])
+  expect(recreated('ALTER TABLE t ADD COLUMN n.b UInt8, DROP COLUMN n.a, RENAME COLUMN n.b TO n.a;')).toEqual([['app.t {"column":"n.a"}', '0.sql:1 DROP COLUMN']])
+})
+
+test('ignores columns that are only renamed, swapped or dropped', () => {
+  expect(
+    recreated(
+      'ALTER TABLE t RENAME COLUMN a TO b; ALTER TABLE t RENAME COLUMN b TO a; ALTER TABLE t ADD COLUMN b UInt8;',
+      'ALTER TABLE t RENAME COLUMN c TO tmp, RENAME COLUMN d TO c, RENAME COLUMN tmp TO d;',
+      'ALTER TABLE t DROP COLUMN e; ALTER TABLE t ADD COLUMN e UInt8; ALTER TABLE t DROP COLUMN e; ALTER TABLE t DROP COLUMN n.x, ADD COLUMN n.y UInt8;'
+    )
+  ).toEqual([])
+})
+
 test('ignores objects that are only dropped, created, renamed or swapped', () => {
   expect(
     recreated(
