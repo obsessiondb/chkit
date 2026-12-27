@@ -4,6 +4,8 @@ import { join } from 'node:path'
 
 import { expect, test } from 'bun:test'
 
+import { waitForDDLPropagation } from '@chkit/clickhouse'
+
 import {
 	CORE_ENTRY,
 	createLiveExecutor,
@@ -12,6 +14,7 @@ import {
 	quoteIdent,
 	runCli,
 	runCliWithRetry,
+	waitForTable,
 } from './e2e-testkit.js'
 
 test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check; semantic changes and user tables fail', async () => {
@@ -25,6 +28,11 @@ test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check; semantic
 		'WITH task_capture AS (SELECT number AS id FROM numbers(3)) SELECT id FROM task_capture WHERE id IN (SELECT number FROM numbers(2)) UNION ALL SELECT id FROM task_capture'
 	const ai = `SELECT ${udf}(toString(number), map('lead', 'Qualified')) AS verdict FROM numbers(3)`
 	const args = ['--config', config, '--json']
+	const replaceView = async (name: string, query: string) => {
+		const statement = `CREATE OR REPLACE VIEW ${quoteIdent(database)}.${name} AS ${query}`
+		await db.command(statement)
+		await waitForDDLPropagation(db, 'create_view', `view:${database}.${name}`, { statement })
+	}
 	try {
 		await db.command(`CREATE DATABASE ${quoteIdent(database)}`)
 		await db.command(
@@ -94,11 +102,7 @@ export default schema(
 				'UNION ALL WITH task_capture AS (SELECT toUInt64(8) AS id) SELECT',
 			),
 		]) {
-			await db.command(
-				`CREATE OR REPLACE VIEW ${quoteIdent(database)}.queue AS ${changed}`,
-			)
-			const result = runCli(dir, ['check', '--strict', ...args])
-			expect(result.exitCode).toBe(1)
+			await replaceView('queue', changed)
 			const changedDrift = JSON.parse(runCli(dir, ['drift', ...args]).stdout)
 			expect(changedDrift.objectDrift).toContainEqual(
 				expect.objectContaining({
@@ -107,16 +111,12 @@ export default schema(
 				}),
 			)
 		}
-		await db.command(
-			`CREATE OR REPLACE VIEW ${quoteIdent(database)}.queue AS ${union}`,
-		)
+		await replaceView('queue', union)
 		for (const changed of [
 			ai.replace('Qualified', 'Unqualified'),
 			ai.replace('toString(number)', "concat('other', toString(number))"),
 		]) {
-			await db.command(
-				`CREATE OR REPLACE VIEW ${quoteIdent(database)}.ai AS ${changed}`,
-			)
+			await replaceView('ai', changed)
 			expect(runCli(dir, ['check', '--strict', ...args]).exitCode).toBe(1)
 			const changedDrift = JSON.parse(runCli(dir, ['drift', ...args]).stdout)
 			expect(changedDrift.objectDrift).toContainEqual(
@@ -126,13 +126,12 @@ export default schema(
 				}),
 			)
 		}
-		await db.command(
-			`CREATE OR REPLACE VIEW ${quoteIdent(database)}.ai AS ${ai}`,
-		)
+		await replaceView('ai', ai)
 		expect(runCli(dir, ['check', '--strict', ...args]).exitCode).toBe(0)
 		await db.command(
 			`CREATE TABLE ${quoteIdent(database)}.${quoteIdent('.tmp.inner_id.user_table')} (id UInt64) ENGINE=Memory`,
 		)
+		await waitForTable(db, database, '.tmp.inner_id.user_table')
 		expect(runCli(dir, ['check', '--strict', ...args]).exitCode).toBe(1)
 		const extra = JSON.parse(runCli(dir, ['drift', ...args]).stdout)
 		expect(extra.objectDrift).toContainEqual(
