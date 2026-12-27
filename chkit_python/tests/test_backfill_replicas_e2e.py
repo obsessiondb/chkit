@@ -23,9 +23,9 @@ from chkit_plugin_backfill.async_backfill import execute_backfill
 from chkit_plugin_backfill.types import BackfillChunkState, BackfillProgress
 from tests.e2e_testkit import LiveEnv, create_prefix, poll_until, resolve_live_env
 
-# About 10 s, long enough to resume while it runs.
 pytestmark = pytest.mark.obsessiondb
 
+# About 10 s, long enough to resume while it runs.
 _CHUNK_SQL = "SELECT sleepEachRow(0.5) FROM numbers(20) SETTINGS max_block_size = 1"
 _MAX_SUBMITS = 8
 

@@ -165,9 +165,8 @@ def test_a_definition_the_server_does_not_show_fails_the_wait_naming_the_field(
         live.execute(f"DROP TABLE IF EXISTS {qualified} SYNC")
 
 
-# ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without changing the
-# default (https://github.com/obsessiondb/chkit/issues/285), so there the wait
-# fails as it should. The verify job runs this against ClickHouse.
+# Local only: ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without
+# changing the default (https://github.com/obsessiondb/chkit/issues/285).
 def test_an_ephemeral_default_change_passes_the_wait_once_every_replica_stores_it(
     live: ClickHouseClient,
 ) -> None:

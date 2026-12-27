@@ -1,8 +1,6 @@
 """The migrate lock against a live server, with a short lease (#716).
 
-Port of ``packages/cli/src/test/migrate-lock.e2e.test.ts``. On a
-multi-replica target the claims land on whichever replica takes each request,
-so these runs check that every acknowledged claim is read back.
+Port of ``packages/cli/src/test/migrate-lock*.e2e.test.ts``.
 """
 
 from __future__ import annotations
@@ -199,6 +197,9 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
         held.release()
 
 
+# On ObsessionDB the claims land on whichever server takes each request, so this
+# checks that every acknowledged claim is read back from both.
+@pytest.mark.obsessiondb
 def test_of_runs_that_claim_at_once_at_most_one_takes_the_lock(live: Live) -> None:
     def run(client: ClickHouseClient, minted: list[str]) -> MigrateLock | MigrateError:
         def new_id() -> str:

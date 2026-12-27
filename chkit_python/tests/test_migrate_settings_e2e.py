@@ -41,8 +41,6 @@ from tests.e2e_testkit import (
     wait_for_table_on_every_replica,
 )
 
-# ObsessionDB users cannot create a settings profile (#430).
-
 
 @pytest.fixture
 def live() -> Iterator[ClickHouseClient]:

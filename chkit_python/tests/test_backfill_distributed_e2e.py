@@ -13,10 +13,6 @@ stopped: rows that go through the queue stay in it.
 A profile with materialized_views_ignore_errors = 1 let a chunk end done
 although a materialized view on its target failed to write its rows (to a
 shard it could not reach, once delivery is in the foreground).
-
-ObsessionDB has no shards, no Distributed grant and no CREATE USER, so there
-the chunk goes into a plain table, and the failing view runs with the default
-profile.
 """
 
 from __future__ import annotations

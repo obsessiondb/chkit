@@ -32,7 +32,6 @@ from tests.e2e_testkit import (
 )
 
 _CLI_TIMEOUT_SECONDS = 150.0
-# The declared cluster: the local stack's one-node `cluster`, or ObsessionDB's `default`.
 _CLUSTER = "cluster"
 _PASSWORD = "Restricted-e2e-Pw-733"
 

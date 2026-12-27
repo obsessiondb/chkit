@@ -24,10 +24,6 @@ import { BACKFILL_PLUGIN_ENTRY, CORE_ENTRY, createFixture, runCli } from './test
 // through the CLI. That cluster writes its local shard in place, so the user's
 // insertSettings also set prefer_localhost_replica = 0, and delivery is
 // stopped: rows that go through the queue stay in it.
-//
-// ObsessionDB has no shards and no Distributed grant, so there the view
-// writes to a plain table, and the run only shows the override is accepted
-// and warned about.
 
 const env = getLiveEnv()
 const DATABASE = env.clickhouseDatabase

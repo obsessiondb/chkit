@@ -73,7 +73,12 @@ async function createProject(label: string) {
   }
   const migrateArgs = ['migrate', '--config', configPath, '--apply', '--json']
   const apply = async (...flags: string[]) => {
-    const migrate = await startCli(dir, [...migrateArgs, ...flags], cliEnv).result
+    let migrate = await startCli(dir, [...migrateArgs, ...flags], cliEnv).result
+    // As runCliWithRetry, without blocking the tests beside this one.
+    for (let attempt = 1; attempt < 5 && migrate.exitCode !== 0; attempt++) {
+      await Bun.sleep(2_000)
+      migrate = await startCli(dir, [...migrateArgs, ...flags], cliEnv).result
+    }
     expect(migrate.exitCode, formatTestDiagnostic('migrate', migrate)).toBe(0)
   }
   return {

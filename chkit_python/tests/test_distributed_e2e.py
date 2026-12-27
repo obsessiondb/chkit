@@ -2,8 +2,7 @@
 
 On open-source ClickHouse a local table and a Distributed table over it go
 through generate, migrate, insert, drift, pull, ALTER and a resharding
-recreate. ObsessionDB has no shards and no Distributed grant, so there the
-obsessiondb plugin rejects the table at generate time with a clear message.
+recreate.
 """
 
 from __future__ import annotations

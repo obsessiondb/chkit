@@ -1,56 +1,12 @@
-import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 
 import { describe, expect, test } from 'bun:test'
 
-import { resolveReplicaFanout, type ClickHouseExecutor } from '@chkit/clickhouse'
-
-import { acquireMigrateLock, claimsSelectSql, LOCK_ROW_PREFIX, LOCK_TIMINGS, type LockTarget, type MigrateLock } from '../commands/migrate/lock.js'
+import { acquireMigrateLock, claimsSelectSql, LOCK_ROW_PREFIX } from '../commands/migrate/lock.js'
 import { MigrateError } from '../commands/migrate/errors.js'
-import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
+import { quiet, SHORT, TIMEOUT_MS, tryAcquire, withTarget } from './migrate-lock-fixture.js'
 
-// #716: the migrate lock against a live server, with a short lease. On a
-// multi-replica target the claims land on whichever replica takes each
-// request, so these runs check that every acknowledged claim is read back.
-
-const TIMEOUT_MS = 180_000
-// Two consecutive heartbeat write+read-back cycles plus the interval must fit
-// within validMs on a remote replicated target. Keep the lease longer so the
-// expiry test's crashed run has lapsed by the time its claim expires.
-const SHORT = { ...LOCK_TIMINGS, leaseMs: 25_000, validMs: 20_000, heartbeatMs: 1_000, observeMarginMs: 2_000, attempts: 1 }
-const quiet = { log: () => {} }
-
-async function withTarget(
-  label: string,
-  run: (db: ClickHouseExecutor, target: LockTarget, other: ClickHouseExecutor) => Promise<void>,
-): Promise<void> {
-  const db = createLiveExecutor(getLiveEnv())
-  // Another run's connection: an executor takes one request at a time.
-  const other = createLiveExecutor(getLiveEnv())
-  const database = `${createPrefix(label)}db`
-  const journalTable = '_chkit_migrations'
-  await db.command(`CREATE DATABASE ${quoteIdent(database)}`)
-  try {
-    await db.command(
-      `CREATE TABLE ${quoteIdent(database)}.${journalTable} (name String, applied_at DateTime64(3, 'UTC'), checksum String, ` +
-        "chkit_version String, migration_completed Bool DEFAULT true, operations Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status LowCardinality(String), started_at DateTime64(3, 'UTC'), finished_at Nullable(DateTime64(3, 'UTC')), last_error String)) DEFAULT []) " +
-        'ENGINE = ReplacingMergeTree(applied_at) ORDER BY (name) SETTINGS index_granularity = 1',
-    )
-    await waitForTable(db, database, journalTable)
-    await run(db, { database, journalTable, fanout: await resolveReplicaFanout(db) }, other)
-  } finally {
-    await db.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
-    await db.close()
-    await other.close()
-  }
-}
-
-async function tryAcquire(db: ClickHouseExecutor, target: LockTarget, newId: () => string = randomUUID): Promise<MigrateLock | MigrateError> {
-  return await acquireMigrateLock(db, target, quiet, { timings: SHORT, newId }).catch((error: unknown) => {
-    if (error instanceof MigrateError) return error
-    throw error
-  })
-}
+// #716: the migrate lock against a live server, with a short lease.
 
 describe('migrate lock on a live server (#716)', () => {
   test('a held lock stops another run until it is released', async () => {
@@ -115,38 +71,6 @@ describe('migrate lock on a live server (#716)', () => {
         expect(String((await readCrashed())?.released)).toMatch(/^(true|1)$/)
       } finally {
         await next.release()
-      }
-    })
-  }, TIMEOUT_MS)
-
-  test('of runs that claim at once, at most one takes the lock', async () => {
-    await withTarget('lock_race', async (_db, target) => {
-      const executors = Array.from({ length: 4 }, () => createLiveExecutor(getLiveEnv()))
-      try {
-        for (let round = 0; round < 10; round++) {
-          const runs = executors.map((executor) => {
-            const minted: string[] = []
-            const result = tryAcquire(executor, target, () => {
-              const id = randomUUID()
-              minted.push(id)
-              return id
-            })
-            return { minted, result }
-          })
-          const results = await Promise.all(runs.map((run) => run.result))
-          const holders = results.filter((result): result is MigrateLock => !(result instanceof MigrateError))
-          expect(holders.length).toBeLessThanOrEqual(1)
-          for (const holder of holders) await holder.release()
-          for (const [index, result] of results.entries()) {
-            if (result instanceof MigrateError) {
-              expect(result.code).toBe('migrate_locked')
-              const competingIds = runs.filter((_, owner) => owner !== index).flatMap((run) => run.minted)
-              expect(competingIds.some((id) => result.message.includes(`claim ${id}:`)), result.message).toBe(true)
-            }
-          }
-        }
-      } finally {
-        await Promise.all(executors.map((executor) => executor.close()))
       }
     })
   }, TIMEOUT_MS)
