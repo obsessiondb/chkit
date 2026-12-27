@@ -86,7 +86,7 @@ test('migrate creates, changes and drops a Memory table that one of two servers 
 
     await node1.command(`CREATE TABLE ${local}.t (id UInt64) ENGINE = MergeTree ORDER BY id`)
     await expect(
-      waitForDDLPropagation(node1, 'create_table', `table:${local}.t`, { deadlineMs: 1_500 }),
+      waitForDDLPropagation(node1, 'create_table', `table:${local}.t`, { deadlineMs: 7_000 }),
     ).rejects.toThrow(`waitForTable: ${local}.t not yet visible`)
   } finally {
     for (const node of nodes) {
