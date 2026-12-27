@@ -576,24 +576,23 @@ def run_keep_scenario(
 
 
 def run_backfill_scenario(
-    target: CutoverTarget, label: str, directory: Path, *, nested: bool = False
+    target: CutoverTarget, label: str, directory: Path
 ) -> None:
     """The backfill copy: migrate stops at the copy check, the backfill plugin
     copies the snapshot, and the next apply verifies and swaps. The old table
     is dropped."""
-    project = create_cutover_project(target, label, directory, NESTED_COLUMNS if nested else None)
+    project = create_cutover_project(target, label, directory, NESTED_COLUMNS)
     fqn = f"{target.database}.{project.table}"
     try:
-        before = _seed_nested(target, project) if nested else None
+        before = _seed_nested(target, project)
         _generate_cutover(target, project, "--cutover-copy", "backfill", "--cutover-old", "drop")
-        writers = Writers(target, project, nested=nested)
+        writers = Writers(target, project, nested=True)
         try:
             stopped = cli(["migrate", "--apply", "--allow-destructive", "--json"])
             assert stopped.exit_code == 1, stopped.output
             assert f"chkit plugin backfill plan --cutover {fqn}" in stopped.output, stopped.output
-            if nested:
-                target.admin.execute(_insert_nested_sql(fqn, project.historic, BATCH_ROWS, "nested-paused"))
-                project.historic += BATCH_ROWS
+            target.admin.execute(_insert_nested_sql(fqn, project.historic, BATCH_ROWS, "nested-paused"))
+            project.historic += BATCH_ROWS
             plan = json_of(
                 cli(["plugin", "backfill", "plan", "--cutover", fqn, "--json"]), "backfill plan"
             )
@@ -617,11 +616,10 @@ def run_backfill_scenario(
         assert not report.errors, report.errors[0]
         assert_cutover_rows(target, project, report)
         assert sorting_keys(target, project) == {project.table: "user_id, id"}
-        if before is not None:
-            _assert_nested_rows(
-                target, project, before, NESTED_HISTORIC_ROWS + report.nested_rows + BATCH_ROWS
-            )
-        assert_chkit_clean(nested=nested)
+        _assert_nested_rows(
+            target, project, before, NESTED_HISTORIC_ROWS + report.nested_rows + BATCH_ROWS
+        )
+        assert_chkit_clean(nested=True)
     finally:
         drop_cutover_project(target, project)
 
@@ -743,7 +741,6 @@ def _recreate_table(
     target: CutoverTarget,
     project: CutoverProject,
     create_sql: str,
-    settings: dict[str, Any] | None = None,
     *,
     on_cluster: str = "",
 ) -> None:
@@ -758,7 +755,7 @@ def _recreate_table(
         timeout=RECREATE_WAIT_SECONDS,
         cluster=target.cluster,
     )
-    target.admin.execute(create_sql, settings)
+    target.admin.execute(create_sql)
     wait_for_table_on_every_replica(
         target.admin,
         target.database,
@@ -816,17 +813,14 @@ def run_refused_at_start_scenario(
     engine: Callable[[str], str],
     message: str,
     order_by: str = "id",
-    clauses: str = "",
-    settings: dict[str, Any] | None = None,
-    schema_columns: list[dict[str, Any]] | None = None,
 ) -> None:
     """The table is created outside chkit with ``columns`` and the engine that
     ``engine`` returns for its name, which differ from the schema
-    (``schema_columns``, or id, user_id and payload). The snapshot is created AS
+    (id, user_id and payload). The snapshot is created AS
     the table, so it would take the server's state: the cutover must stop at its
     first statement, before it creates anything. TS
     ``runRefusedAtStartScenario``."""
-    project = create_cutover_project(target, label, directory, schema_columns)
+    project = create_cutover_project(target, label, directory)
     try:
         fqn = f"{target.database}.{project.table}"
         on_cluster = f" ON CLUSTER '{target.cluster}'" if target.cluster else ""
@@ -834,9 +828,7 @@ def run_refused_at_start_scenario(
             target,
             project,
             f"CREATE TABLE {fqn}{on_cluster} ({columns}) "
-            f"ENGINE = {engine(project.table)} ORDER BY {order_by}"
-            + (f" {clauses}" if clauses else ""),
-            settings,
+            f"ENGINE = {engine(project.table)} ORDER BY {order_by}",
             on_cluster=on_cluster,
         )
 

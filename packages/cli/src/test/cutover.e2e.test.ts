@@ -114,6 +114,7 @@ describe('generate --cutover e2e (#202)', () => {
     const db = createLiveExecutor(env)
     try {
       await db.command(`CREATE TABLE ${quoteIdent(database)}.${quoteIdent(name)} ${created}`, createSettings)
+      await waitForTable(db, database, name)
       if (refusal) await expect(db.query(start)).rejects.toThrow(refusal)
       else expect(await db.query(start)).toHaveLength(1)
     } finally {

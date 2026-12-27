@@ -482,26 +482,24 @@ export async function runKeepScenario(target: CutoverTarget, label: string, nest
  * plugin copies the snapshot, and the next apply verifies and swaps. The old
  * table is dropped.
  */
-export async function runBackfillScenario(target: CutoverTarget, label: string, nested = false): Promise<void> {
-  const project = await createCutoverProject(target, label, nested ? NESTED_COLUMNS : undefined)
+export async function runBackfillScenario(target: CutoverTarget, label: string): Promise<void> {
+  const project = await createCutoverProject(target, label, NESTED_COLUMNS)
   try {
-    const before = nested ? await seedNested(target, project) : undefined
+    const before = await seedNested(target, project)
     await writeSchema(target, project, ['user_id', 'id'])
     const fqn = `${target.database}.${project.table}`
     expectOk(
       cli(project, ['generate', '--name', 'cutover', '--cutover', `${fqn}=id`, '--cutover-copy', 'backfill', '--cutover-old', 'drop', '--json']),
       'generate --cutover backfill',
     )
-    const writers = startWriters(target, project, 2, nested)
+    const writers = startWriters(target, project, 2, true)
     const copied = (async () => {
       const stopped = await cliAsync(project, ['migrate', '--apply', '--allow-destructive', '--json'])
       if (stopped.exitCode !== 1 || !`${stopped.stdout}${stopped.stderr}`.includes(`chkit plugin backfill plan --cutover ${fqn}`)) {
         throw new Error(formatTestDiagnostic('migrate must stop at the copy check', stopped))
       }
-      if (nested) {
-        await target.admin.command(insertNestedSQL(fqn, project.historic, BATCH_ROWS, 'nested-paused'))
-        project.historic += BATCH_ROWS
-      }
+      await target.admin.command(insertNestedSQL(fqn, project.historic, BATCH_ROWS, 'nested-paused'))
+      project.historic += BATCH_ROWS
       const plan = JSON.parse(expectOk(await cliAsync(project, ['plugin', 'backfill', 'plan', '--cutover', fqn, '--json']), 'backfill plan').stdout) as {
         planId: string
         strategy: string
@@ -524,7 +522,7 @@ export async function runBackfillScenario(target: CutoverTarget, label: string, 
     if (JSON.stringify(keys) !== JSON.stringify({ [project.table]: 'user_id, id' })) {
       throw new Error(`only the cut-over table may remain, found ${JSON.stringify(keys)}`)
     }
-    if (before) await assertNestedRows(target, project, before, NESTED_HISTORIC_ROWS + report.nestedRows + BATCH_ROWS)
+    await assertNestedRows(target, project, before, NESTED_HISTORIC_ROWS + report.nestedRows + BATCH_ROWS)
     assertChkitClean(project)
   } finally {
     await dropCutoverProject(target, project)
@@ -653,7 +651,6 @@ async function recreateTable(
   target: CutoverTarget,
   project: CutoverProject,
   createSql: string,
-  settings?: Record<string, number>,
   onCluster = '',
 ): Promise<void> {
   const options = { cluster: target.connection.cluster, deadlineMs: RECREATE_WAIT_MS }
@@ -664,7 +661,7 @@ async function recreateTable(
   // ObsessionDB service can take longer than chkit's 30 s wait to show a drop
   // on every replica (#864).
   await waitForTableAbsent(target.admin, target.database, project.table, options)
-  await target.admin.command(createSql, settings)
+  await target.admin.command(createSql)
   await waitForTable(target.admin, target.database, project.table, options)
 }
 
@@ -701,19 +698,18 @@ export async function runUndeclaredPrimaryKeyScenario(target: CutoverTarget, lab
 
 /**
  * The table is created outside chkit with `columns` and the engine that
- * `engine` returns for its name, which differ from the schema (`schemaColumns`,
- * or id, user_id and payload). The snapshot is created AS the table, so it
+ * `engine` returns for its name, which differ from the schema (id, user_id and
+ * payload). The snapshot is created AS the table, so it
  * would take the server's state: the cutover must stop at its first statement,
  * before it creates anything.
  */
 export async function runRefusedAtStartScenario(
   target: CutoverTarget,
   label: string,
-  created: { columns: string; engine: (table: string) => string; orderBy?: string; clauses?: string; settings?: Record<string, number> },
+  created: { columns: string; engine: (table: string) => string; orderBy?: string },
   message: string,
-  schemaColumns?: Array<Record<string, unknown>>,
 ): Promise<void> {
-  const project = await createCutoverProject(target, label, schemaColumns)
+  const project = await createCutoverProject(target, label)
   try {
     const fqn = `${target.database}.${project.table}`
     const cluster = target.connection.cluster
@@ -721,8 +717,7 @@ export async function runRefusedAtStartScenario(
     await recreateTable(
       target,
       project,
-      `CREATE TABLE ${fqn}${onCluster} (${created.columns}) ENGINE = ${created.engine(project.table)} ORDER BY ${created.orderBy ?? 'id'}${created.clauses ? ` ${created.clauses}` : ''}`,
-      created.settings,
+      `CREATE TABLE ${fqn}${onCluster} (${created.columns}) ENGINE = ${created.engine(project.table)} ORDER BY ${created.orderBy ?? 'id'}`,
       onCluster,
     )
 

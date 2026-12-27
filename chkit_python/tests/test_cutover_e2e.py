@@ -115,7 +115,7 @@ def test_keeps_flattened_nested_rows_while_writers_insert(
 def test_copies_flattened_nested_rows_through_backfill_while_the_mirror_is_live(
     target: CutoverTarget, tmp_path: Path
 ) -> None:
-    run_backfill_scenario(target, "cutover_backfill_nested", tmp_path, nested=True)
+    run_backfill_scenario(target, "cutover_backfill_nested", tmp_path)
 
 
 def test_resumes_after_a_failure_at_every_step_whose_retry_differs_and_never_replays_the_swap(
@@ -228,6 +228,7 @@ def test_statement_1_checks(target: CutoverTarget, case: dict[str, Any]) -> None
     db = target.admin
     try:
         db.execute(f"CREATE TABLE {qualified} {case['created']}", case.get("createSettings"))
+        wait_for_table(db, database, name)
         if case["refusal"] is None:
             assert len(db.query(start).rows) == 1
         else:
