@@ -168,6 +168,6 @@ async function journalStatuses(fixture: Fixture): Promise<string> {
 }
 
 async function countEvents(fixture: Fixture): Promise<number> {
-  const [row] = await fixture.executor.query<{ n: string }>(`SELECT toString(count()) AS n FROM ${table(fixture, 'events')}`)
+  const [row] = await fixture.executor.query<{ n: string }>(`SELECT toString(count()) AS n FROM ${table(fixture, 'events')} SETTINGS select_sequential_consistency = 1`)
   return Number(row?.n)
 }

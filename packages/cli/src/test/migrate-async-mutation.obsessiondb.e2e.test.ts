@@ -81,7 +81,7 @@ describe('async mutations', () => {
 
         const result = await run.result
         expect(result.exitCode, formatTestDiagnostic('migrate', result)).toBe(0)
-        const seen = await fixture.executor.query<{ s: number | string }>(`SELECT s FROM ${db}.seen`)
+        const seen = await fixture.executor.query<{ s: number | string }>(`SELECT s FROM ${db}.seen SETTINGS select_sequential_consistency = 1`)
         expect(seen.map((row) => Number(row.s))).toEqual([sum])
       } finally {
         try {
@@ -111,7 +111,7 @@ describe('async mutations', () => {
         expect(result.exitCode, formatTestDiagnostic('migrate', result)).toBe(1)
         expect(JSON.parse(result.stdout).error.code).toBe('async_outcome_unknown')
         const db = quoteIdent(fixture.database)
-        expect(await fixture.executor.query(`SELECT s FROM ${db}.seen`)).toEqual([])
+        expect(await fixture.executor.query(`SELECT s FROM ${db}.seen SETTINGS select_sequential_consistency = 1`)).toEqual([])
       } finally {
         await dropFixture(fixture)
       }

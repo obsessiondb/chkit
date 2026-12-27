@@ -64,9 +64,12 @@ def _migrate_while_writing(
     result = f"SELECT arrayStringConcat([{values}], ',') AS row FROM {target} ORDER BY id"
     if view is not None:
         result = f"SELECT toString(k) AS row FROM {output} ORDER BY id"
+    # Each read below may land on the server that did not take the write.
+    result += " SETTINGS select_sequential_consistency = 1"
     every_column = (
         f"SELECT * FROM {target if view is None else output} "
-        "SETTINGS asterisk_include_alias_columns = 1, asterisk_include_materialized_columns = 1"
+        "SETTINGS asterisk_include_alias_columns = 1, asterisk_include_materialized_columns = 1, "
+        "select_sequential_consistency = 1"
     )
     written = 0
 

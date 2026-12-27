@@ -30,8 +30,9 @@ async function migrateWhileWriting(
   const [first, ...others] = after.map(columnOf)
   // An EPHEMERAL column can't be read.
   const values = others.filter((column) => column.defaultKind !== 'EPHEMERAL').map((column) => `ifNull(toString(${quoteIdent(column.name)}), 'NULL')`)
-  const result = view === undefined ? `SELECT arrayStringConcat([${values.join(', ')}], ',') AS row FROM ${quoted()} ORDER BY id` : `SELECT toString(k) AS row FROM ${quoted('_out')} ORDER BY id`
-  const everyColumn = `SELECT * FROM ${quoted(view === undefined ? '' : '_out')} SETTINGS asterisk_include_alias_columns = 1, asterisk_include_materialized_columns = 1`
+  const result = view === undefined ? `SELECT arrayStringConcat([${values.join(', ')}], ',') AS row FROM ${quoted()} ORDER BY id SETTINGS select_sequential_consistency = 1` : `SELECT toString(k) AS row FROM ${quoted('_out')} ORDER BY id SETTINGS select_sequential_consistency = 1`
+  const everyColumn = `SELECT * FROM ${quoted(view === undefined ? '' : '_out')} SETTINGS asterisk_include_alias_columns = 1, asterisk_include_materialized_columns = 1, select_sequential_consistency = 1`
+  // Each read below may land on the server that did not take the write.
   let written = 0
   const writeAndRead = async () => {
     await executor.command(`INSERT INTO ${quoted()} (id, ${quoteIdent(first?.name ?? '')}) VALUES (${written++}, ${value})`)

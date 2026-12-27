@@ -286,7 +286,7 @@ describe('materialized view query change e2e (#760)', () => {
       }
       // The view is missing between its DROP and its CREATE, as in every migration that recreates one.
       await project.expectCounts({ before: 2, 'after 4': 63 })
-      expect(await executor.query(`SELECT kind, toString(size) AS size, toString(total) AS total FROM ${events} ORDER BY kind`)).toEqual(
+      expect(await executor.query(`SELECT kind, toString(size) AS size, toString(total) AS total FROM ${events} ORDER BY kind SETTINGS select_sequential_consistency = 1`)).toEqual(
         Object.entries({ 'after 1': '2', 'after 2': '42', 'after 3': '42', 'after 4': '42', before: '2' }).map(([kind, total]) => ({ kind, size: '21', total }))
       )
       await project.migrate('type')
@@ -312,7 +312,7 @@ describe('materialized view query change e2e (#760)', () => {
         return (await import(file)).runMigrations(executor, { journalTable: `${quoteIdent(database)}.runner_journal` })
       }
       const journaled = async (table: string) =>
-        (await executor.query(`SELECT name FROM ${table} WHERE name LIKE '%typo%'`)).length
+        (await executor.query(`SELECT name FROM ${table} WHERE name LIKE '%typo%' SETTINGS select_sequential_consistency = 1`)).length
 
       await project.writeSchema(events, `SELECT kind, count() AS events FROM ${database}.events GROUP BY kind`)
       await project.migrate('init')
@@ -350,7 +350,7 @@ describe('materialized view query change e2e (#760)', () => {
       await project.apply()
       await project.insertKinds('click')
       await project.expectCounts({ click: 4, heartbeat: 2 })
-      expect(await executor.query(`SELECT toUInt32(sum(seen)) AS seen FROM ${quoteIdent(database)}.counts`)).toEqual([{ seen: 1 }])
+      expect(await executor.query(`SELECT toUInt32(sum(seen)) AS seen FROM ${quoteIdent(database)}.counts SETTINGS select_sequential_consistency = 1`)).toEqual([{ seen: 1 }])
       await project.expectNoDrift()
     }), 240_000)
 })

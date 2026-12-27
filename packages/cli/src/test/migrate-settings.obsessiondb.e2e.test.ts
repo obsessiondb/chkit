@@ -10,6 +10,7 @@ import {
   createPrefix,
   formatTestDiagnostic,
   getLiveEnv,
+  pollUntil,
   quoteIdent,
   runCli,
   waitForTable,
@@ -90,23 +91,26 @@ describe('@chkit/cli migrate --setting e2e (#321)', () => {
       const refused = migrate(['max_table_size_to_drop=1', `log_comment=${tag}`])
       expect(refused.exitCode, formatTestDiagnostic('drop was not refused', refused)).not.toBe(0)
       expect(`${refused.stdout}\n${refused.stderr}`).toContain('max_[table/partition]_size_to_drop')
-      expect(await rowCount(`SELECT count() AS n FROM ${qualified}`)).toBe(1000)
+      expect(await rowCount(`SELECT count() AS n FROM ${qualified} SETTINGS select_sequential_consistency = 1`)).toBe(1000)
 
       // Without --setting no setting is sent: the before-retry guard of the
       // failed DROP finds log_comment unset and stops the run.
       const unset = migrate([])
       expect(unset.exitCode, formatTestDiagnostic('guard did not stop the run', unset)).not.toBe(0)
       expect(`${unset.stdout}\n${unset.stderr}`).toContain('--setting log_comment is not set for the before-retry SQL')
-      expect(await rowCount(`SELECT count() AS n FROM ${qualified}`)).toBe(1000)
+      expect(await rowCount(`SELECT count() AS n FROM ${qualified} SETTINGS select_sequential_consistency = 1`)).toBe(1000)
 
       // 0 lifts the limit: the run resumes at the DROP, and the before-retry
       // SQL, the async INSERT and the barrier all see the settings.
       const applied = migrate(['max_table_size_to_drop=0', `log_comment=${tag}`])
       expect(applied.exitCode, formatTestDiagnostic('migrate --apply failed', applied)).toBe(0)
       expect(
-        await rowCount(`SELECT count() AS n FROM system.tables WHERE database = '${database}' AND name = '${table}'`),
+        await pollUntil(
+          () => rowCount(`SELECT count() AS n FROM system.tables WHERE database = '${database}' AND name = '${table}'`),
+          (n) => n === 0,
+        ),
       ).toBe(0)
-      const written = await executor.query<{ comment: string }>(`SELECT comment FROM ${qualifiedSink}`)
+      const written = await executor.query<{ comment: string }>(`SELECT comment FROM ${qualifiedSink} SETTINGS select_sequential_consistency = 1`)
       expect(written).toEqual([{ comment: tag }])
     } finally {
       await executor.command(`DROP TABLE IF EXISTS ${qualified} SETTINGS max_table_size_to_drop = 0`).catch(() => {})

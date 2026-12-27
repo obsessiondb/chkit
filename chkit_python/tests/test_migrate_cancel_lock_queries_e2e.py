@@ -186,7 +186,8 @@ def _diagnostic(label: str, result: CliResult) -> str:
 
 def _count(fixture: Fixture) -> int:
     rows = fixture.client.query(
-        f"SELECT toString(count()) AS n FROM {quote_ident(fixture.database)}.events"
+        f"SELECT toString(count()) AS n FROM {quote_ident(fixture.database)}.events "
+        "SETTINGS select_sequential_consistency = 1"
     ).rows
     return int(rows[0]["n"])
 

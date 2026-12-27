@@ -497,7 +497,9 @@ def test_type_change_with_its_default_recreates_the_view_between_the_tables_stat
     # The view is missing between its DROP and its CREATE, as in every migration that recreates one.
     project.assert_counts({"before": 2, "after 4": 63})
     totals = {"after 1": 2, "after 2": 42, "after 3": 42, "after 4": 42, "before": 2}
-    assert client.query(f"SELECT kind, size, total FROM {events} ORDER BY kind").result_rows == [
+    assert client.query(
+        f"SELECT kind, size, total FROM {events} ORDER BY kind SETTINGS select_sequential_consistency = 1"
+    ).result_rows == [
         (kind, 21, total) for kind, total in totals.items()
     ]
     project.migrate("type")
@@ -535,7 +537,9 @@ def test_output_its_target_lacks_stops_before_the_view_changes(project: _Project
         f"but its target {database}.counts has no such column"
     ) in refused.stderr
     journal = quote_ident(os.environ["CHKIT_JOURNAL_TABLE"])
-    assert client.query(f"SELECT name FROM {journal} WHERE name LIKE '%typo%'").result_rows == []
+    assert client.query(
+        f"SELECT name FROM {journal} WHERE name LIKE '%typo%' SETTINGS select_sequential_consistency = 1"
+    ).result_rows == []
     project.insert_kinds("click", "heartbeat")
     project.assert_counts({"click": 2, "heartbeat": 2})
 
@@ -557,5 +561,7 @@ def test_output_its_target_lacks_stops_before_the_view_changes(project: _Project
     project.apply()
     project.insert_kinds("click")
     project.assert_counts({"click": 4, "heartbeat": 2})
-    assert client.query(f"SELECT sum(seen) FROM {counts}").result_rows == [(1,)]
+    assert client.query(
+        f"SELECT sum(seen) FROM {counts} SETTINGS select_sequential_consistency = 1"
+    ).result_rows == [(1,)]
     project.assert_no_drift()

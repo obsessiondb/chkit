@@ -3,9 +3,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { planDiff, table, toCreateSQL, type TableDefinition, type TextSkipIndex } from '@chkit/core'
+import { waitForDDLPropagation } from '@chkit/clickhouse'
 import { renderSchemaFile } from '../../../plugin-pull/src/render-schema.js'
 import { compareTableShape } from '../commands/drift/compare.js'
-import { CORE_ENTRY, createLiveExecutor, createPrefix, getLiveEnv } from './e2e-testkit.js'
+import { CORE_ENTRY, createLiveExecutor, createPrefix, getLiveEnv, waitForTable } from './e2e-testkit.js'
 
 const env = getLiveEnv()
 const docs = (name: string, index: TextSkipIndex): TableDefinition =>
@@ -56,11 +57,14 @@ test('text index tuning, newer options, and materializing existing rows', async 
   const dir = await mkdtemp(join(tmpdir(), 'chkit-text-options-'))
   try {
     await executor.command(toCreateSQL({ ...definition, indexes: [] }))
+    await waitForTable(executor, definition.database, name)
     await executor.command(
       `INSERT INTO ${fullName} VALUES (1, 'hello world'), (2, 'goodbye world')`,
     )
-    for (const op of planDiff([{ ...definition, indexes: [] }], [definition]).operations)
+    for (const op of planDiff([{ ...definition, indexes: [] }], [definition]).operations) {
       await executor.command(op.sql)
+      await waitForDDLPropagation(executor, op.type, op.key, { statement: op.sql })
+    }
     await executor.command(
       `ALTER TABLE ${fullName} MATERIALIZE INDEX idx SETTINGS mutations_sync = 2`,
     )
@@ -73,7 +77,7 @@ test('text index tuning, newer options, and materializing existing rows', async 
     expect(planDiff([definition], [pulled]).operations).toEqual([])
     const fn = newerOptions ? "hasPhrase(body, 'hello world')" : "hasAllTokens(body, ['hello'])"
     expect(
-      (await executor.query<{ id: number }>(`SELECT id FROM ${fullName} WHERE ${fn}`)).map((row) =>
+      (await executor.query<{ id: number }>(`SELECT id FROM ${fullName} WHERE ${fn} SETTINGS select_sequential_consistency = 1`)).map((row) =>
         Number(row.id),
       ),
     ).toEqual([1])
