@@ -9,7 +9,7 @@
  *
  *   bun --conditions=source scripts/with-test-database.ts '<shell command>'
  */
-import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -28,6 +28,9 @@ import {
 	stringLiteral,
 } from '../packages/clickhouse/src/replicas.ts'
 
+/** What createPrefix and create_prefix return: label, time in ms, and a random number (TypeScript) or 8 hex digits (Python). */
+const GENERATED_PREFIX = /^chkit_e2e_\w+_\d{13}_(\d{1,5}|[0-9a-f]{8})_$/
+
 const command = process.argv[2]
 if (!command) throw new Error('Usage: with-test-database.ts <shell command>')
 
@@ -37,8 +40,9 @@ const everywhere = (table: string) => (fanout ? allReplicas(fanout, table) : tab
 
 const scratch = await mkdtemp(join(tmpdir(), 'chkit-test-run-'))
 const prefixFile = join(scratch, 'prefixes')
-const database = `${createPrefix('run')}db`
-await appendFile(prefixFile, `${database}\n`)
+await writeFile(prefixFile, '')
+const runPrefix = createPrefix('run')
+const database = `${runPrefix}db`
 
 let child: Bun.Subprocess | undefined
 let exitCode = 1
@@ -81,7 +85,13 @@ try {
 	exitCode = await child.exited
 } finally {
 	stopTests()
-	const failures = await dropEverything()
+	// Anything but a whole prefix could match objects this run did not create.
+	const lines = (await readFile(prefixFile, 'utf8')).replace(/\n$/, '').split('\n')
+	const recorded = lines.length === 1 && lines[0] === '' ? [] : lines
+	const failures = recorded
+		.filter((line) => !GENERATED_PREFIX.test(line))
+		.map((line) => `whatever ${JSON.stringify(line)} stands for: not a generated prefix`)
+	failures.push(...(await dropEverything([runPrefix, ...recorded.filter((line) => GENERATED_PREFIX.test(line))])))
 	await executor.close()
 	await rm(scratch, { recursive: true, force: true })
 	for (const failure of failures) console.error(`Not cleaned up: ${failure}`)
@@ -94,8 +104,7 @@ process.exit(exitCode)
  * stopped test, apply a DROP late or refuse a request. Returns what failed
  * last when that takes more than a minute.
  */
-async function dropEverything(): Promise<string[]> {
-	const prefixes = (await readFile(prefixFile, 'utf8')).trim().split('\n')
+async function dropEverything(prefixes: string[]): Promise<string[]> {
 	const created = `arrayExists(prefix -> startsWith(name, prefix), [${prefixes.map(stringLiteral).join(', ')}])`
 	const deadline = Date.now() + 60_000
 	for (;;) {
@@ -109,6 +118,7 @@ async function dropEverything(): Promise<string[]> {
 			failures = await Promise.all(
 				objects.map(async ({ kind, name }) => {
 					try {
+						if (!prefixes.some((prefix) => GENERATED_PREFIX.test(prefix) && name.startsWith(prefix))) throw new Error('not created by this run')
 						if (kind === 'database') await dropDatabase(executor, name)
 						else await executor.command(`DROP FUNCTION IF EXISTS ${quoteIdent(name)}`)
 						return `${kind} ${name} is still listed`
