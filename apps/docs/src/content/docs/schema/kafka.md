@@ -113,7 +113,7 @@ For an intentional replacement:
 3. Review both migrations, the interruption window, and the consumer group and
    offset behavior. Apply with `chkit migrate --apply --allow-destructive`.
 
-Replacement interrupts consumption. Coordinate other consumers and unmanaged views. chkit leaves offsets unchanged. Consumer-group offsets, broker retention and in-flight batches determine whether messages resume, replay or are lost. [Manual migrations](/cli/generate/#empty-mode) do not update the snapshot.
+Replacement interrupts consumption. On ClickHouse 26.8 the new queue receives messages only once the old consumer's session has timed out, 45 seconds by default. Coordinate other consumers and unmanaged views. chkit leaves offsets unchanged. Consumer-group offsets, broker retention and in-flight batches determine whether messages resume, replay or are lost. [Manual migrations](/cli/generate/#empty-mode) do not update the snapshot.
 
 ## Pull, drift, and scope
 

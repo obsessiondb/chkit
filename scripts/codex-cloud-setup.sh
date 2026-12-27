@@ -54,8 +54,8 @@ curl -fsSL https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key \
 printf 'deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg arch=%s] https://packages.clickhouse.com/deb stable main\n' \
   "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/clickhouse.list
 apt-get update -qq
-chkit_clickhouse_version="$(apt-cache madison clickhouse-common-static | awk '$3 ~ /^26\.3\./ && !found { print $3; found = 1 }')"
-test -n "$chkit_clickhouse_version" || { echo 'ClickHouse 26.3 package not found.' >&2; exit 1; }
+chkit_clickhouse_version="$(apt-cache madison clickhouse-common-static | awk '$3 ~ /^26\.8\./ && !found { print $3; found = 1 }')"
+test -n "$chkit_clickhouse_version" || { echo 'ClickHouse 26.8 package not found.' >&2; exit 1; }
 # The package installer interprets CLICKHOUSE_USER/GROUP as Unix service accounts.
 # Keep the database connection variables configured in Codex out of this process.
 env -u CLICKHOUSE_USER -u CLICKHOUSE_GROUP -u CLICKHOUSE_PASSWORD \
