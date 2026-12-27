@@ -1,5 +1,12 @@
 # @chkit/clickhouse
 
+## 0.2.0-beta.27
+
+### Patch Changes
+
+- a0277a5: chkit no longer gives up on a slow connection after 250 ms when the host also has an IPv6 address that cannot be reached. It now waits 2 seconds per address, and the error names what each address answered. A ClickHouse error that mentions a timeout to another server is no longer reported as "Could not connect to ClickHouse".
+- Updated dependencies: `@chkit/core@0.2.0-beta.27`
+
 ## 0.2.0-beta.26
 
 ### Patch Changes
