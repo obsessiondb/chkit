@@ -3,31 +3,52 @@ name: Code review
 on:
   pull_request:
     types: [opened, synchronize]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Number of a pull request from a branch in this repository
+        type: number
+        required: true
 
-permissions: {}
+permissions:
+  pull-requests: read
 
 concurrency:
-  group: code-review-${{ github.event.pull_request.number }}
+  group: code-review-${{ inputs.pull_request || github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   start:
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]'
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      PULL_REQUEST: ${{ inputs.pull_request || github.event.pull_request.number }}
     steps:
+      - name: Require a branch in this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: test "$(gh pr view "$PULL_REQUEST" --json isCrossRepository --jq .isCrossRepository)" = false
+
       - name: Wait for further pushes
-        if: github.event.action == 'synchronize'
+        if: github.event.action != 'opened'
         run: sleep 180
 
       - name: Start the review
         env:
           WEBHOOK_URL: ${{ secrets.CODE_REVIEW_WEBHOOK_URL }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-        run: >-
-          curl --fail --silent --show-error --output /dev/null --max-time 30
-          --header 'Content-Type: application/json'
-          --data "{\"pull_request\": $PULL_REQUEST}"
-          "$WEBHOOK_URL"
+        run: |
+          : "${WEBHOOK_URL:?Set the CODE_REVIEW_WEBHOOK_URL repository secret}"
+          status="$(curl --fail --silent --show-error --output /dev/null --max-time 30 \
+            --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' \
+            --data "{\"pull_request\": $PULL_REQUEST}" \
+            "$WEBHOOK_URL")"
+          if [[ "$status" != 2* ]]; then
+            echo "The webhook answered $status" >&2
+            exit 1
+          fi
