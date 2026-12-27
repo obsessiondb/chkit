@@ -1,5 +1,16 @@
 # chkit
 
+## 0.2.0-beta.27
+
+### Patch Changes
+
+- 990aeaa: `chkit migrate --apply` now also checks an async statement 0.25, 1 and 2.5 seconds after it starts, not only every 5 seconds. A short statement ends sooner when the server writes its `system.query_log` often; by default that takes up to 7.5 seconds.
+- a0277a5: chkit no longer gives up on a slow connection after 250 ms when the host also has an IPv6 address that cannot be reached. It now waits 2 seconds per address, and the error names what each address answered. A ClickHouse error that mentions a timeout to another server is no longer reported as "Could not connect to ClickHouse".
+- b803e99: `chkit migrate --apply` no longer gets stuck on ObsessionDB when it creates or changes a `Memory` table, which only one server keeps. Run a stuck migration again to finish it.
+- 6e6bb64: `generate` changes a materialized view's query in place with `ALTER TABLE ... MODIFY QUERY`, so rows inserted during `migrate` still reach its target. It still recreates the view when the change could fail or read another table, such as when a query omits a database name. A query with an output column its target lacks now stops the migration, which needs `SHOW COLUMNS` on the view and its target.
+- 2ea16fa: `generate` changes a column's type and the changed `DEFAULT`, `MATERIALIZED` or `ALIAS` expressions that read it in one `ALTER`, so `migrate` no longer fails with code 43 when an expression accepts only the old or only the new type.
+- Updated dependencies: `@chkit/clickhouse@0.2.0-beta.27`, `@chkit/core@0.2.0-beta.27`, `@chkit/codegen@0.2.0-beta.27`
+
 ## 0.2.0-beta.26
 
 ### Patch Changes
