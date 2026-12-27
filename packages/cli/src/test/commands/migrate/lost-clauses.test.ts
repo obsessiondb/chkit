@@ -87,10 +87,13 @@ test('finds a live object behind a pending baseline or a new name', () => {
 
 test('starts from the live names when an earlier run completed some statements', () => {
   const sql = 'RENAME TABLE t TO u; ALTER TABLE u DROP COLUMN c, ADD COLUMN c UInt8;'
-  const find = (completed?: Set<number>) => findReplacements([{ migration: '0.sql', sql, completed }], 'app').map(({ object }) => object)
+  const find = (completed?: Set<number>, text = sql) => findReplacements([{ migration: '0.sql', sql: text, completed }], 'app').map(({ object }) => object)
   expect(find()).toEqual(['app.t'])
   expect(find(new Set([0]))).toEqual(['app.u'])
   expect(find(new Set([0, 1]))).toEqual([])
+  const cutover = 'CREATE TABLE s (id UInt8) ENGINE = Memory; EXCHANGE TABLES t AND s; DROP TABLE s;'
+  expect(find(new Set([0]), cutover)).toEqual(['app.t'])
+  expect(find(new Set([0, 1]), cutover)).toEqual([])
 })
 
 test('names an object once when several pending cutovers replace it', () => {

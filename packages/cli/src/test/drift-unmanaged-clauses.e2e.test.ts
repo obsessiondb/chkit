@@ -228,6 +228,32 @@ test('migrate --retry warns about a table that the failed run already renamed', 
   }
 }, TIMEOUT_MS)
 
+test('a cutover warns before the swap, also in the run after a separate backfill', async () => {
+  const { database, text, json, writeSchema } = await createProject('cutover_resumed')
+  const writeTable = (orderBy: string) => writeSchema(`export default schema(table({
+  database, name: 't', engine: 'MergeTree()', orderBy: ${orderBy}, columns: [{ name: 'id', type: 'UInt64' }, { name: 'x', type: 'String' }],
+}))`)
+  try {
+    await writeTable("['id']")
+    text('generate')
+    text('migrate', ['--apply'])
+    await db.command(`INSERT INTO ${database}.t VALUES (1, 'a')`)
+    await db.command(`ALTER TABLE ${database}.t MODIFY COLUMN x MODIFY SETTING min_compress_block_size = 1024`)
+    await writeTable("['id', 'x']")
+    text('generate', ['--cutover', `${database}.t=id`, '--cutover-copy', 'backfill'])
+    const lost = expect.objectContaining({ lostClauses: [{ object: `${database}.t`, column: 'x', clause: 'SETTINGS', sql: 'SETTINGS (min_compress_block_size = 1024)' }] })
+    expect(json('migrate').schemaWarnings).toContainEqual(lost)
+    json('migrate', ['--apply', '--allow-destructive'], 1)
+
+    const [shadow] = await db.query<{ name: string }>(`SELECT name FROM system.tables WHERE database = '${database}' AND name != 't' AND name NOT LIKE '\\_chkit%'`)
+    await db.command(`INSERT INTO ${database}.${shadow?.name} SELECT * FROM ${database}.t`)
+    expect(json('migrate').schemaWarnings).toContainEqual(lost)
+    expect(json('migrate', ['--apply', '--allow-destructive']).schemaWarnings).toContainEqual(lost)
+  } finally {
+    await dropDatabase(db, database)
+  }
+}, TIMEOUT_MS)
+
 test('a live refresh schedule drifts only when it differs from the declared one', async () => {
   const { database, text, json, writeSchema } = await createProject('refresh_drift')
   const refreshes = [

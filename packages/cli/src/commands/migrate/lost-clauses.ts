@@ -115,7 +115,6 @@ export function findReplacements(
   const parts = new Map<string, ObjectParts>()
   for (const { migration, sql, completed } of files) {
     for (const [index, statement] of extractExecutableStatements(sql).entries()) {
-      if (completed?.has(index)) continue
       const tokens = codeTokens(statement)
       const ddl = DDL.exec(tokens.slice(0, 8).map(wordOf).join(' '))
       if (!ddl) continue
@@ -124,7 +123,10 @@ export function findReplacements(
       const names = readNames(tokens.slice(prefix.split(' ').length), defaultDatabase)
       const [first] = names
       if (!first) continue
-      if (verb === 'ALTER') {
+      if (completed?.has(index)) {
+        // Live now, but still new to the table that a resumed cutover swaps it with.
+        if (verb.startsWith('CREATE')) objects.add(first, true)
+      } else if (verb === 'ALTER') {
         const { live } = objects.held(first)
         const altered = parts.get(live) ?? { COLUMN: new LiveNames<Site>(), PROJECTION: new LiveNames<Site>() }
         if (live) parts.set(live, altered)
