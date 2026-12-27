@@ -4,9 +4,6 @@ Port of ``packages/cli/src/test/migrate-ordinary-tracking.e2e.test.ts``: query
 tracking must not change what an ordinary migrate needs or does. A user
 without the REMOTE grant applies as before, and a migrate with nothing pending
 exits without taking the lock.
-
-Runs against the server in ``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an
-unreachable server fails the test.
 """
 
 from __future__ import annotations
@@ -35,8 +32,7 @@ from tests.e2e_testkit import (
 )
 
 _CLI_TIMEOUT_SECONDS = 150.0
-# The declared cluster: the local stack's one-node `cluster`, or ObsessionDB's `default`.
-_CLUSTER = "default" if os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb" else "cluster"
+_CLUSTER = "cluster"
 _PASSWORD = "Restricted-e2e-Pw-733"
 
 
@@ -85,7 +81,7 @@ def make_fixture() -> Iterator[Fixture]:
         )
         # A cluster journal is created ON CLUSTER with a replicated engine. The
         # test creates it first, as a plain table, so it does not depend on ON
-        # CLUSTER DDL and runs the same on the local stack and on ObsessionDB.
+        # CLUSTER DDL.
         client.execute(
             f"CREATE TABLE {db}.{quote_ident(fixture.journal_table)} (name String, "
             "applied_at DateTime64(3, 'UTC'), checksum String, chkit_version String, "

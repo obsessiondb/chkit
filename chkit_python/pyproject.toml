@@ -157,3 +157,6 @@ timeout_method = "thread"
 minversion = "8.0"
 addopts = "-ra --strict-markers --strict-config"
 testpaths = ["tests"]
+markers = [
+    "obsessiondb: also runs against the managed ObsessionDB service (bun run test:obsessiondb)",
+]

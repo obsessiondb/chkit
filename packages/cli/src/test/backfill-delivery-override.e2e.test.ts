@@ -24,12 +24,7 @@ import { BACKFILL_PLUGIN_ENTRY, CORE_ENTRY, createFixture, runCli } from './test
 // through the CLI. That cluster writes its local shard in place, so the user's
 // insertSettings also set prefer_localhost_replica = 0, and delivery is
 // stopped: rows that go through the queue stay in it.
-//
-// ObsessionDB has no shards and no Distributed grant, so there the view
-// writes to a plain table, and the run only shows the override is accepted
-// and warned about.
 
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 const env = getLiveEnv()
 const DATABASE = env.clickhouseDatabase
 const SOURCE_ROWS = 1000
@@ -37,13 +32,10 @@ const WARNING = "Warning: insertSettings overrides what every backfill chunk INS
 
 describe('backfill insertSettings override of a delivery default', () => {
   test(
-    onObsessionDB
-      ? 'distributed_foreground_insert = 0 from insertSettings is accepted and warned about'
-      : 'distributed_foreground_insert = 0 from insertSettings leaves a done chunk queued, with one warning',
+    'distributed_foreground_insert = 0 from insertSettings leaves a done chunk queued, with one warning',
     async () => {
       const prefix = createPrefix('bf_override')
       const fqn = (table: string) => `${quoteIdent(DATABASE)}.${quoteIdent(`${prefix}${table}`)}`
-      const target = onObsessionDB ? 'local' : 'dist'
       const db = createLiveExecutor(env)
       const fixture = await createFixture()
       try {
@@ -51,10 +43,8 @@ describe('backfill insertSettings override of a delivery default', () => {
         await db.command(`CREATE TABLE ${fqn('local')} (id UInt64, event_time DateTime) ENGINE = MergeTree() PARTITION BY toYYYYMMDD(event_time) ORDER BY (event_time, id)`)
         await waitForTable(db, DATABASE, `${prefix}source`)
         await waitForTable(db, DATABASE, `${prefix}local`)
-        if (!onObsessionDB) {
-          await db.command(`CREATE TABLE ${fqn('dist')} AS ${fqn('local')} ENGINE = Distributed(cluster, ${quoteIdent(DATABASE)}, ${quoteIdent(`${prefix}local`)}, rand())`)
-          await db.command(`SYSTEM STOP DISTRIBUTED SENDS ${fqn('dist')}`)
-        }
+        await db.command(`CREATE TABLE ${fqn('dist')} AS ${fqn('local')} ENGINE = Distributed(cluster, ${quoteIdent(DATABASE)}, ${quoteIdent(`${prefix}local`)}, rand())`)
+        await db.command(`SYSTEM STOP DISTRIBUTED SENDS ${fqn('dist')}`)
         await db.command(`INSERT INTO ${fqn('source')} SELECT number, toDateTime('2026-01-01 12:00:00') FROM numbers(${SOURCE_ROWS})`)
         expect(await pollUntil(() => countRows(db, fqn('source')), (rows) => rows === SOURCE_ROWS)).toBe(SOURCE_ROWS)
 
@@ -64,13 +54,11 @@ describe('backfill insertSettings override of a delivery default', () => {
 export default schema(materializedView({
   database: '${DATABASE}',
   name: '${prefix}mv',
-  to: { database: '${DATABASE}', name: '${prefix}${target}' },
+  to: { database: '${DATABASE}', name: '${prefix}dist' },
   as: 'SELECT id, event_time FROM ${DATABASE}.${prefix}source',
 }))
 `, 'utf8')
-        const insertSettings = onObsessionDB
-          ? '{ distributed_foreground_insert: 0 }'
-          : '{ distributed_foreground_insert: 0, prefer_localhost_replica: 0 }'
+        const insertSettings = '{ distributed_foreground_insert: 0, prefer_localhost_replica: 0 }'
         const pluginPath = join(fixture.dir, 'backfill-plugin.ts')
         await writeFile(pluginPath, `import { createBackfillPlugin } from '${BACKFILL_PLUGIN_ENTRY}'\n\nexport const plugin = createBackfillPlugin({ insertSettings: ${insertSettings} })\n`, 'utf8')
         await writeFile(fixture.configPath, `import { plugin } from '${pluginPath}'
@@ -90,7 +78,7 @@ export default {
 }
 `, 'utf8')
 
-        const plan = runCli(['plugin', 'backfill', 'plan', '--target', `${DATABASE}.${prefix}${target}`, '--config', fixture.configPath, '--json'])
+        const plan = runCli(['plugin', 'backfill', 'plan', '--target', `${DATABASE}.${prefix}dist`, '--config', fixture.configPath, '--json'])
         expect(plan.exitCode, formatTestDiagnostic('backfill plan', plan)).toBe(0)
         const planned = JSON.parse(plan.stdout) as { planId: string; strategy: string }
         expect(planned.strategy).toBe('mv_replay')
@@ -100,15 +88,11 @@ export default {
         expect((JSON.parse(run.stdout) as { status: string }).status).toBe('completed')
         expect(run.stderr.split('\n').filter((line) => line.startsWith('Warning: insertSettings'))).toEqual([WARNING])
 
-        if (onObsessionDB) {
-          expect(await pollUntil(() => countRows(db, fqn('local')), (rows) => rows === SOURCE_ROWS)).toBe(SOURCE_ROWS)
-        } else {
-          const [queue] = await db.query<{ files: string }>(
-            `SELECT toString(sum(data_files)) AS files FROM system.distribution_queue WHERE database = '${DATABASE}' AND table = '${prefix}dist'`,
-          )
-          expect(Number(queue?.files ?? 0), 'files queued for background delivery once the chunk is done').toBeGreaterThan(0)
-          expect(await countRows(db, fqn('local')), 'rows on the shard while delivery is stopped').toBe(0)
-        }
+        const [queue] = await db.query<{ files: string }>(
+          `SELECT toString(sum(data_files)) AS files FROM system.distribution_queue WHERE database = '${DATABASE}' AND table = '${prefix}dist'`,
+        )
+        expect(Number(queue?.files ?? 0), 'files queued for background delivery once the chunk is done').toBeGreaterThan(0)
+        expect(await countRows(db, fqn('local')), 'rows on the shard while delivery is stopped').toBe(0)
       } finally {
         await rm(fixture.dir, { recursive: true, force: true })
         for (const table of ['dist', 'local', 'source']) {

@@ -1,4 +1,4 @@
-"""Port of ``packages/cli/src/test/migrate-consecutive-alters.e2e.test.ts`` (#240).
+"""Port of ``packages/cli/src/test/migrate-consecutive-alters.obsessiondb.e2e.test.ts`` (#240).
 
 One migration of consecutive dependent ALTERs on one column. Each statement
 only succeeds, or only does what it says, when the replica that runs it has
@@ -25,6 +25,8 @@ from tests.e2e_testkit import (
     quote_ident,
     resolve_live_env,
 )
+
+pytestmark = pytest.mark.obsessiondb
 
 FINAL_COLUMNS = ["id UInt32  ", "ts DateTime  ", "z String DEFAULT 'z'"]
 

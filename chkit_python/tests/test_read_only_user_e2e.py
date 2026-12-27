@@ -11,7 +11,6 @@ per-operation tracking says it needs a user that can ALTER it.
 from __future__ import annotations
 
 import json
-import os
 import secrets
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -31,11 +30,6 @@ from tests.e2e_testkit import (
     quote_ident,
     resolve_live_env,
 )
-
-# ObsessionDB users have no CREATE USER (or any access-management) grant
-# (#430), so the tests that create read-only users run in verify, against the
-# local stack, only.
-_ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 
 SQL = (
     "SELECT toUInt64(18446744073709551615) AS u64max, "
@@ -148,7 +142,6 @@ def test_a_missing_journal_reads_as_empty_and_is_not_created(
     assert not _journal_exists(admin, journal_table)
 
 
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="ObsessionDB users have no CREATE USER grant (#430)")
 @pytest.mark.parametrize("readonly", [1, 2])
 def test_a_read_only_user_runs_the_read_only_commands(
     admin: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readonly: int
@@ -227,7 +220,6 @@ def test_a_read_only_user_runs_the_read_only_commands(
             )
 
 
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="ObsessionDB users have no CREATE USER grant (#430)")
 def test_a_user_without_alter_on_an_older_journal_migrates_with_one_warning_on_stderr(
     admin: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -278,7 +270,6 @@ def test_a_user_without_alter_on_an_older_journal_migrates_with_one_warning_on_s
             admin.execute(f"DROP TABLE IF EXISTS {database}.{quote_ident(name)} SYNC")
 
 
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="ObsessionDB users have no CREATE USER grant (#430)")
 def test_migrate_apply_refuses_a_user_with_async_insert_fixed_before_the_journal_is_upgraded(
     admin: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

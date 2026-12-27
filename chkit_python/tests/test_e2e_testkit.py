@@ -71,7 +71,7 @@ def test_get_required_env_returns_all_overrides(
 
 def _clear_clickhouse_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("CLICKHOUSE_URL", "CLICKHOUSE_HOST", "CLICKHOUSE_USER",
-                 "CLICKHOUSE_PASSWORD", "CLICKHOUSE_DB"):
+                 "CLICKHOUSE_PASSWORD", "CLICKHOUSE_DB", "CHKIT_E2E_TARGET"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -86,18 +86,20 @@ def test_resolve_live_env_defaults_to_local_test_stack(
     assert env.clickhouse_database == "default"
 
 
-def test_resolve_live_env_ignores_password_without_url(
+def test_resolve_live_env_ignores_an_inherited_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_clickhouse_env(monkeypatch)
+    monkeypatch.setenv("CLICKHOUSE_HOST", "example.invalid")
     monkeypatch.setenv("CLICKHOUSE_PASSWORD", "other")
     assert resolve_live_env() == LOCAL_STACK_ENV
 
 
-def test_resolve_live_env_env_overrides_win(
+def test_resolve_live_env_reads_the_obsessiondb_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_clickhouse_env(monkeypatch)
+    monkeypatch.setenv("CHKIT_E2E_TARGET", "obsessiondb")
     monkeypatch.setenv("CLICKHOUSE_URL", "https://custom:9000")
     monkeypatch.setenv("CLICKHOUSE_PASSWORD", "pw")
     env = resolve_live_env()
@@ -105,10 +107,13 @@ def test_resolve_live_env_env_overrides_win(
     assert env.clickhouse_password == "pw"
 
 
-def test_resolve_live_env_remote_target_requires_password(
+def test_resolve_live_env_obsessiondb_target_requires_a_server_and_password(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_clickhouse_env(monkeypatch)
+    monkeypatch.setenv("CHKIT_E2E_TARGET", "obsessiondb")
+    with pytest.raises(RuntimeError, match="CLICKHOUSE_HOST"):
+        resolve_live_env()
     monkeypatch.setenv("CLICKHOUSE_HOST", "example.invalid")
     with pytest.raises(RuntimeError, match="CLICKHOUSE_PASSWORD"):
         resolve_live_env()

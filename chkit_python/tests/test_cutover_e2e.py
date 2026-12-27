@@ -1,8 +1,7 @@
 """Zero-downtime cutover of a sort-key change (#202) under concurrent writers.
 
 Port of the ``packages/cli/src/test/cutover*.e2e.test.ts`` files: against the local stack,
-or ObsessionDB when ``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST`` point at it. The
-2-shard cluster runs the same scenarios in
+and the nested keep scenario on ObsessionDB too. The 2-shard cluster runs the same scenarios in
 ``tests_cluster/test_cutover_cluster_e2e.py``. An unreachable server fails the
 test.
 """
@@ -116,6 +115,7 @@ def test_copies_through_the_backfill_plugin_then_swaps_and_drops_the_old_table(
     run_backfill_scenario(target, "cutover_backfill", tmp_path)
 
 
+@pytest.mark.obsessiondb
 def test_keeps_flattened_nested_rows_while_writers_insert(
     target: CutoverTarget, tmp_path: Path
 ) -> None:

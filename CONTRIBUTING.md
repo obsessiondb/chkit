@@ -20,13 +20,13 @@ bun install
 ```bash
 bun run typecheck    # type-check all packages
 bun run lint         # lint all packages
-bun run test         # run unit tests
+bun run test         # run unit and E2E tests
 bun run build        # build all packages
 ```
 
-E2E tests run against a live ClickHouse instance and require `CLICKHOUSE_HOST` (or `CLICKHOUSE_URL`) and `CLICKHOUSE_PASSWORD` to be set. See [AGENTS.md](AGENTS.md#testing) for the full list.
+E2E tests run against a local ClickHouse that `bun run test` starts in Docker. See [AGENTS.md](AGENTS.md#testing).
 
-Pull request CI starts its own ClickHouse service and seeds the test fixtures, including for contributions from forks. After changes land on `main`, CI also runs the test suite against ObsessionDB.
+Pull request CI starts its own ClickHouse service and seeds the test fixtures, including for contributions from forks. After changes land on `main`, CI also runs the ObsessionDB tests against the managed service.
 
 ## Pull requests
 

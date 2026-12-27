@@ -11,9 +11,6 @@ import {
 import { allReplicas, createClickHouseExecutor, resolveReplicaFanout, type ClickHouseExecutor } from './index.js'
 
 const env = getLiveEnv()
-// ObsessionDB users have no CREATE USER (or any access-management) grant
-// (#403), so the read-only users exist in verify, against the local stack, only.
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 
 interface LoggedSettings {
   progress: string
@@ -50,7 +47,7 @@ describe('progress headers on reads (#412)', () => {
     [1, { progress: '', interval: '' }],
     [2, { progress: '1', interval: '30000' }],
   ] as const) {
-    test.skipIf(onObsessionDB)(
+    test(
       `a readonly = ${readonly} user reads${readonly === 1 ? ' without' : ' with'} the progress settings`,
       async () => {
         const admin = createLiveExecutor(env)

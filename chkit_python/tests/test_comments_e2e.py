@@ -6,7 +6,6 @@ Port of ``packages/cli/src/test/comments.e2e.test.ts``: the same cases, through 
 from __future__ import annotations
 
 import json
-import os
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -28,8 +27,6 @@ from tests.e2e_testkit import (
     resolve_live_env,
     run_once_visible,
 )
-
-_ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 
 EDGE_COMMENTS = ['it\'s "q"', "a\\b C:\\new\\t", "trail\\", "l1\nl2", "héllo 世界 🚀", "x AS y"]
 EDGE_COUNT = len(EDGE_COMMENTS)
@@ -239,9 +236,7 @@ def test_column_comments(project: _Project, ch_client: Any) -> None:
     ] == [(f"{database}.events", ["c2"], ["changed_column"])]
 
 
-# ObsessionDB applies MODIFY COMMENT on one replica only, a server bug. chkit
-# emits the same SQL on every target, and verify still runs these cases.
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="MODIFY COMMENT is replica-local on ObsessionDB")
+# Local only: ObsessionDB applies MODIFY COMMENT on one replica only, a server bug.
 def test_object_comments(project: _Project, ch_client: Any) -> None:
     database = project.database
 

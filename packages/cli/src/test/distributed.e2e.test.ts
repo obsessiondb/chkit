@@ -24,7 +24,6 @@ const PULL_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-pull/src/index.t
 
 // The local stack defines a one-node cluster named `cluster` (test/infra/clickhouse.xml).
 const CLUSTER = 'cluster'
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 const env = getLiveEnv()
 
 interface Fixture {
@@ -42,23 +41,19 @@ interface Fixture {
  * #279: a Distributed table used to render `PRIMARY KEY () ORDER BY ()`, which
  * ClickHouse rejects. On open-source ClickHouse the local table and the
  * Distributed table over it go through generate, migrate, insert, drift, pull
- * and ALTER. ObsessionDB has no shards and no Distributed grant, so there the
- * obsessiondb plugin rejects the table at generate time with a clear message.
+ * and ALTER.
  */
 describe('Distributed tables e2e', () => {
   test(
-    onObsessionDB
-      ? 'obsessiondb plugin rejects a Distributed table on ObsessionDB'
-      : 'Distributed table: create, insert, drift, pull, ALTER and recreate',
+    'Distributed table: create, insert, drift, pull, ALTER and recreate',
     async () => {
       const fixture = await createFixture()
       const executor = createLiveExecutor(env)
       try {
-        if (onObsessionDB) await assertObsessionDBRejects(fixture)
-        else await assertDistributedLifecycle(fixture, executor)
+        await assertDistributedLifecycle(fixture, executor)
       } finally {
         await rm(fixture.dir, { recursive: true, force: true })
-        if (!onObsessionDB) await executor.command(`DROP DATABASE IF EXISTS ${quoteIdent(fixture.database)} SYNC`)
+        await executor.command(`DROP DATABASE IF EXISTS ${quoteIdent(fixture.database)} SYNC`)
         await executor.command(
           `DROP TABLE IF EXISTS ${quoteIdent(env.clickhouseDatabase)}.${quoteIdent(fixture.cliEnv.CHKIT_JOURNAL_TABLE ?? '')} SYNC`
         )
@@ -68,15 +63,6 @@ describe('Distributed tables e2e', () => {
     240_000
   )
 })
-
-async function assertObsessionDBRejects(fixture: Fixture): Promise<void> {
-  await writeSchema(fixture, [])
-  const generate = runCli(fixture.dir, ['generate', '--config', fixture.configPath, '--name', 'init', '--json'], fixture.cliEnv)
-  expect(generate.exitCode, formatTestDiagnostic('generate should fail', generate)).not.toBe(0)
-  expect(`${generate.stdout}\n${generate.stderr}`).toContain(
-    `Table ${fixture.database}.${fixture.distributed} uses the Distributed engine, which ObsessionDB does not support: ObsessionDB has no shards`
-  )
-}
 
 async function assertDistributedLifecycle(
   fixture: Fixture,
@@ -173,8 +159,7 @@ async function createFixture(): Promise<Fixture> {
     schemaPath: join(dir, 'schema.ts'),
     pulledPath: join(dir, 'pulled.ts'),
     cliEnv: { CHKIT_JOURNAL_TABLE: createJournalTableName('dist'), XDG_CONFIG_HOME: join(dir, 'xdg') },
-    // ObsessionDB users cannot create databases; the rejection never gets that far.
-    database: onObsessionDB ? env.clickhouseDatabase : `${prefix}db`,
+    database: `${prefix}db`,
     local: `${prefix}events_local`,
     distributed: `${prefix}events`,
   }

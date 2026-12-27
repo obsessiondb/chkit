@@ -2,9 +2,7 @@
 
 The private workspace `@chkit/kafka-e2e` runs the real CLI against the Redpanda
 broker and ClickHouse in the local test stack (`test/infra`). It is part of
-`bun run test` and CI's **verify** job; Turbo starts the stack first. It is left
-out of `bun run test:obsessiondb`, because a managed ClickHouse cannot reach the
-local broker.
+`bun run test` and CI's **verify** job; Turbo starts the stack first.
 
 ```sh
 bun run test --filter=@chkit/kafka-e2e

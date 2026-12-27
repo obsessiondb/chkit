@@ -190,7 +190,7 @@ describe('e2e: skewed power law', () => {
     let totalCounted = 0
     for (const chunk of plan.chunks) {
       const where = buildWhereClauseFromChunk(chunk, plan.table)
-      const countSql = `SELECT count() AS cnt FROM ${db}.${table} WHERE ${where}`
+      const countSql = `SELECT count() AS cnt FROM ${db}.${table} WHERE ${where} SETTINGS select_sequential_consistency = 1`
       const [row] = await executor.query<{ cnt: string }>(countSql)
       totalCounted += Number(row?.cnt ?? 0)
     }
@@ -273,7 +273,7 @@ describe('e2e: multiple hot keys', () => {
     let totalCounted = 0
     for (const chunk of plan.chunks) {
       const where = buildWhereClauseFromChunk(chunk, plan.table)
-      const countSql = `SELECT count() AS cnt FROM ${db}.${table} WHERE ${where}`
+      const countSql = `SELECT count() AS cnt FROM ${db}.${table} WHERE ${where} SETTINGS select_sequential_consistency = 1`
       const [row] = await executor.query<{ cnt: string }>(countSql)
       totalCounted += Number(row?.cnt ?? 0)
     }

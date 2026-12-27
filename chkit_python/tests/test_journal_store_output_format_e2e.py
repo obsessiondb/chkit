@@ -3,8 +3,7 @@
 Port of ``packages/cli/src/test/journal-store-output-format.e2e.test.ts``: a
 user profile can set ``date_time_output_format``, which changes how a
 DateTime64 is rendered inside ``toJSONString``. The journal reads its times the
-same way under every format. Runs against the server in ``CLICKHOUSE_URL`` /
-``CLICKHOUSE_HOST``; an unreachable server fails the test.
+same way under every format.
 """
 
 from __future__ import annotations

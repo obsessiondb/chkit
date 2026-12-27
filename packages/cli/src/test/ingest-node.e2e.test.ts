@@ -8,9 +8,6 @@ import { spawnWithTimeout } from './spawn-cli.js'
 import { WORKSPACE_ROOT } from './testkit.test'
 
 const CHUNK_ROWS = 200_000
-// ObsessionDB stores every MergeTree as SharedMergeTree and runs without
-// clickhouse.cluster, so a node-local journal cannot exist there.
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 
 describe('chkit Sync through the published Node entry', () => {
   const env = getLiveEnv()
@@ -121,7 +118,7 @@ export default defineConfig({
   }, 60_000)
 
   // The local stack defines a one-node cluster named `cluster` (test/infra/clickhouse.xml).
-  test.skipIf(onObsessionDB)('with clickhouse.cluster, refuses a local journal before ingesting', async () => {
+  test('with clickhouse.cluster, refuses a local journal before ingesting', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'chkit-ingest-cluster-'))
     directories.push(directory)
     await symlink(join(WORKSPACE_ROOT, 'node_modules'), join(directory, 'node_modules'), 'dir')

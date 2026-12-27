@@ -151,7 +151,6 @@ describe('independent ingestion processes', () => {
 
   function startWorker(namespaceId: string, startedAt: string, loseLoadAcknowledgements = false) {
     const child = spawn(Bun.which('bun') ?? 'bun', [fileURLToPath(new URL('../test/ingest-worker.ts', import.meta.url))], {
-      env: { ...Bun.env, CLICKHOUSE_URL: live.clickhouseUrl, CLICKHOUSE_USER: live.clickhouseUser, CLICKHOUSE_PASSWORD: live.clickhousePassword, CLICKHOUSE_DB: database },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     children.add(child)

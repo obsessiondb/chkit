@@ -6,8 +6,7 @@ only, so the statements the journal records as completed do not run again, as
 they do after --abandon.
 
 The CLI runs in subprocesses (``python -m chkit.cli.main``), so a run can be
-killed. Runs against the server in ``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an
-unreachable server fails the test.
+killed.
 """
 
 from __future__ import annotations

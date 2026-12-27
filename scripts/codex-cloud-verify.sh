@@ -2,6 +2,8 @@
 # Run the main CI checks within the cloud container's resource limits.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# The container runs its own ClickHouse; it has no Docker for the test stack.
+export CHKIT_TEST_STACK=external
 
 bun run check:workspace-deps
 bunx turbo run typecheck lint build --concurrency=1
