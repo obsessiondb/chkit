@@ -53,6 +53,15 @@ test('orders the TTL after the columns it reads and before their removal', () =>
   expect(plan([s, { ...until, type: 'String' }], [read, until]).map(([, statement]) => statement?.split(' ')[2])).toEqual(['`until`', '`s`'])
 })
 
+test('a type change and the TTL rewritten for it start with one ALTER, whichever name sorts first', () => {
+  for (const name of ['a', 'z']) {
+    const read = (type: string, expression: string) => [{ name, type }, { ...s, ttl: `${expression} + INTERVAL 1 DAY` }]
+    const operations = plan(read('UInt32', `toDateTime(${name})`), read('DateTime', name))
+    expect(operations[0]?.[1]).toContain(`MODIFY COLUMN \`${name}\` DateTime`)
+    expect(operations[0]?.[1]).toContain(`TTL ${name} + INTERVAL 1 DAY`)
+  }
+})
+
 test('rejects only what every ClickHouse version rejects', () => {
   const problems = (column: ColumnInput, options = {}) =>
     validateDefinitions([{ ...table({ ...base, columns: [...keys, column] }), ...options }]).map((issue) => issue.code)

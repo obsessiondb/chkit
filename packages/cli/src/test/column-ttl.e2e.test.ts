@@ -86,8 +86,13 @@ test('an expired value resets to its default, the row and unexpired values stay,
     await waitForRows(executor, `SELECT toString(id) AS id, s FROM ${target} ORDER BY id`,
       (rows) => JSON.stringify(rows) === JSON.stringify(reset), 'the ALTER expired the value')
 
+    const until = (type: string, ttl: string) => migrate(s(day), `{ name: 'n', type: 'String', ttl: '${ttl}' }, { name: 'until', type: '${type}' }`)
+    await until('UInt32', 'toDateTime(until)')
+    await until('DateTime', 'until')
+    clean()
+
     const renamed = (rest: string) => s(rest).replace("name: 's'", "name: 'v', renamedFrom: 's'")
-    await migrate(renamed(day), "{ name: 'n', type: 'String', ttl: \"ts + toIntervalDay(if(v = 'a  b', 1, 2))\" }")
+    await migrate(renamed(day), "{ name: 'n', type: 'String', ttl: \"ts + toIntervalDay(if(v = 'a  b', 1, 2))\" }, { name: 'until', type: 'DateTime' }")
     await stored(definition('String', ' TTL ts + toIntervalDay(1)').replace('`s`', '`v`'))
     clean()
     expect(await executor.query(`SELECT v FROM ${target} ORDER BY id`)).toEqual([{ v: 'gone' }, { v: 'new' }])

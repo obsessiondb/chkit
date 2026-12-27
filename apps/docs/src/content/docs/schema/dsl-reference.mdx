@@ -709,7 +709,7 @@ export const sessions = table({
 })
 ```
 
-Adding or changing the TTL of an existing column generates `MODIFY COLUMN` with the full definition. Removing it generates `MODIFY COLUMN ... REMOVE TTL`. All three have risk `caution`. By default, ClickHouse applies an added or changed TTL to existing rows at once, so expired values are lost. If the server setting `materialize_ttl_after_modify` is 0, they expire in later merges.
+Adding or changing the TTL of an existing column generates `MODIFY COLUMN` with the full definition. Removing it generates `MODIFY COLUMN ... REMOVE TTL`. All three have risk `caution`. By default, ClickHouse applies an added or changed TTL to existing rows at once, so expired values are lost. To let them expire in later merges instead, apply the migration with [`--setting materialize_ttl_after_modify=0`](/cli/migrate/#query-settings).
 
 On older versions, such as 26.3, ClickHouse does not apply the TTL to existing rows when the same statement changes the column type. Run `ALTER TABLE ... MATERIALIZE TTL` afterwards, or change the type in a separate migration first.
 

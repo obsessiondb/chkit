@@ -40,7 +40,8 @@ describe('parseModifyColumnIntent', () => {
     expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `code` UInt64 CODEC(Delta, ZSTD);', 'code')).toEqual({})
   })
 
-  test('reads REMOVE of a default, a codec and a comment', () => {
+  test('reads REMOVE of a default, a codec, a comment and a TTL', () => {
+    expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `day` REMOVE TTL;', 'day')).toEqual({ ttlRemoved: true })
     expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `day` REMOVE MATERIALIZED;', 'day')).toEqual({ defaultKind: '' })
     expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `day` REMOVE CODEC;', 'day')).toEqual({ codecRemoved: true })
     expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `day` REMOVE COMMENT;', 'day')).toEqual({ comment: '' })

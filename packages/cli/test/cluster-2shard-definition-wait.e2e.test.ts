@@ -76,4 +76,43 @@ describe('chkit cluster mode — column definition wait', () => {
       for (const node of executors) await node.close()
     }
   }, 120_000)
+
+  test('REMOVE TTL waits for a lagging replica, which would refuse to drop the column the TTL reads', async () => {
+    const table = `${createPrefix('twoshard_ttlwait')}t`
+    const qualified = `${DATABASE}.${table}`
+    const executors = NODES.map(executorFor)
+    const [shard1, lagging, shard2] = executors as [
+      ReturnType<typeof executorFor>,
+      ReturnType<typeof executorFor>,
+      ReturnType<typeof executorFor>,
+    ]
+    const statement = `ALTER TABLE ${qualified} MODIFY COLUMN \`s\` REMOVE TTL;`
+    try {
+      await shard1.command(
+        `CREATE TABLE ${qualified} ON CLUSTER '${CLUSTER}' (id UInt32, until DateTime, s String TTL until) ENGINE = ReplicatedMergeTree ORDER BY id`,
+      )
+      for (const node of executors) await waitForTable(node, DATABASE, table)
+      await lagging.command(`SYSTEM STOP REPLICATION QUEUES ${qualified}`)
+      await shard1.command(statement)
+      await shard2.command(statement)
+
+      let settled = false
+      const waiting = waitForDDLPropagation(shard1, 'alter_table_modify_column', `table:${qualified}:column:s`, {
+        cluster: CLUSTER,
+        statement,
+      }).finally(() => {
+        settled = true
+      })
+      await Bun.sleep(3_000)
+      expect(settled).toBe(false)
+
+      await lagging.command(`SYSTEM START REPLICATION QUEUES ${qualified}`)
+      await waiting
+      await lagging.command(`ALTER TABLE ${qualified} DROP COLUMN until`)
+    } finally {
+      await lagging.command(`SYSTEM START REPLICATION QUEUES ${qualified}`)
+      await shard1.command(`DROP TABLE IF EXISTS ${qualified} ON CLUSTER '${CLUSTER}' SYNC`)
+      for (const node of executors) await node.close()
+    }
+  }, 120_000)
 })

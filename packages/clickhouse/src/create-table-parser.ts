@@ -146,7 +146,7 @@ function extractCreateTableBody(createTableQuery: string | undefined): string | 
 }
 
 /** Column name → its TTL. Columns come first in the list, so later entries (`INDEX i ttl ...`) are not read. */
-export function parseColumnTTLs(createTableQuery: string | undefined, columnCount: number): Map<string, string> {
+export function parseColumnTTLs(createTableQuery: string | undefined, columnCount?: number): Map<string, string> {
   const ttls = new Map<string, string>()
   const body = createTableQuery && /\bTTL\b/.test(createTableQuery) ? extractCreateTableBody(createTableQuery) : undefined
   for (const part of splitTopLevelComma(body ?? '').slice(0, columnCount)) {

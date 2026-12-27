@@ -15,6 +15,8 @@ export interface ColumnIntent {
   comment?: string
   /** `REMOVE CODEC`. A codec the statement sets is compared between replicas only. */
   codecRemoved?: boolean
+  /** `REMOVE TTL`. A TTL the statement sets is compared between replicas only. */
+  ttlRemoved?: boolean
 }
 
 const DEFAULT_KINDS = new Set(['DEFAULT', 'MATERIALIZED', 'ALIAS', 'EPHEMERAL'])
@@ -41,6 +43,7 @@ export function parseModifyColumnIntent(statement: string, column: string): Colu
     if (DEFAULT_KINDS.has(removed)) return { defaultKind: '' }
     if (removed === 'CODEC') return { codecRemoved: true }
     if (removed === 'COMMENT') return { comment: '' }
+    if (removed === 'TTL') return { ttlRemoved: true }
     return {}
   }
 
