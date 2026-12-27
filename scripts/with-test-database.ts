@@ -107,30 +107,31 @@ process.exit(exitCode)
 async function dropEverything(prefixes: string[]): Promise<string[]> {
 	const created = `arrayExists(prefix -> startsWith(name, prefix), [${prefixes.map(stringLiteral).join(', ')}])`
 	const deadline = Date.now() + 60_000
+	const failed = new Map<string, unknown>()
 	for (;;) {
-		let failures: string[]
+		const expired = Date.now() >= deadline
 		try {
 			const objects = await executor.query<{ kind: 'database' | 'function'; name: string }>(
 				`SELECT DISTINCT 'database' AS kind, name FROM ${everywhere('system.databases')} WHERE ${created} ` +
 					`UNION ALL SELECT DISTINCT 'function' AS kind, name FROM ${everywhere('system.functions')} WHERE origin = 'SQLUserDefined' AND ${created}`,
 			)
 			if (objects.length === 0) return []
-			failures = await Promise.all(
+			if (expired) return objects.map(({ kind, name }) => `${kind} ${name}: ${failed.get(name) ?? 'still listed'}`)
+			failed.clear()
+			await Promise.all(
 				objects.map(async ({ kind, name }) => {
 					try {
 						if (!prefixes.some((prefix) => GENERATED_PREFIX.test(prefix) && name.startsWith(prefix))) throw new Error('not created by this run')
 						if (kind === 'database') await dropDatabase(executor, name)
 						else await executor.command(`DROP FUNCTION IF EXISTS ${quoteIdent(name)}`)
-						return `${kind} ${name} is still listed`
 					} catch (error) {
-						return `${kind} ${name}: ${error}`
+						failed.set(name, error)
 					}
 				}),
 			)
 		} catch (error) {
-			failures = [`could not list what the run created: ${error}`]
+			if (expired) return [`could not list what the run created: ${error}`]
 		}
-		if (Date.now() >= deadline) return failures
 		await sleep(500)
 	}
 }
