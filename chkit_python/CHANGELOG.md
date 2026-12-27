@@ -2,7 +2,7 @@
 
 <!-- towncrier release notes start -->
 
-## 0.4.1 — 2026-12-27
+## 0.5.0 — 2026-12-27
 
 ### Changed
 
