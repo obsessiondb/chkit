@@ -148,7 +148,7 @@ describe('generate --cutover e2e (#202)', () => {
 
   // The snapshot is created AS the table, so it would take the server's state. Every refusal
   // stops at statement 1; the UInt32 scenario above shows that the CLI then creates nothing.
-  // chkit-py's test_cutover_e2e.py runs the same cases.
+  // chkit-py plans the same SQL (cutover-plans.json), so only chkit runs these cases.
   test.each(startCases)('statement 1 checks $name', async ({ created, createSettings, schemaColumns, refusal }) => {
     const env = getLiveEnv()
     const database = env.clickhouseDatabase
