@@ -130,6 +130,9 @@ function prepareRelease({ stable, auto }: PrepareArgs): void {
 	const baseSha = gitHead()
 	if (!mainIsCurrent(baseSha, auto)) return
 
+	// A push to main refreshes the beta PR each time, too often for this run.
+	if (stable) runCommand('bun', ['run', 'test:clickhouse-versions'])
+
 	const openPrs = listReleasePullRequests()
 	if (auto && listUnreleasedChangesets().length === 0) {
 		logLine('No pending changesets.')
@@ -142,9 +145,6 @@ function prepareRelease({ stable, auto }: PrepareArgs): void {
 		logLine('Leaving the open stable release for an admin.')
 		return
 	}
-
-	// A push to main refreshes the beta PR each time, too often for this run.
-	if (stable) runCommand('bun', ['run', 'test:clickhouse-versions'])
 
 	// 2. Prerelease mode: enter beta (default) or exit to graduate to GA. A
 	// stable release from pre mode may have nothing new to add: it graduates
