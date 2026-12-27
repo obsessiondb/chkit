@@ -142,6 +142,7 @@ const NO_SLEEP = (_ms: number) => Promise.resolve()
 const FIXED_NOW = () => 1_700_000_000_000
 
 const BASE_INPUT = {
+  pollIntervalMs: 0,
   sql: 'INSERT INTO t SELECT 1',
   migrationName: 'm.sql',
   migrationChecksum: 'deadbeef',
@@ -194,6 +195,54 @@ describe('applyAsyncStatement', () => {
     ]
     expect(new Set([a, ...others]).size).toBe(5)
     expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  })
+
+  // chkit-py's test_migrate_async_apply.py runs the same cases.
+  test('polls early in the first interval, without a log line, and then once per interval', async () => {
+    const { db } = createFakeExecutor([
+      { status: 'unknown' }, // initial in-flight check
+      { status: 'unknown' },
+      { status: 'running', writtenRows: 0 },
+      { status: 'running', writtenRows: 1 },
+      { status: 'running', writtenRows: 2 },
+      { status: 'running', writtenRows: 3 },
+      { status: 'finished', writtenRows: 4, durationMs: 11_000 },
+    ])
+    const lines: string[] = []
+    const sleeps: number[] = []
+    await applyAsyncStatement({
+      ...BASE_INPUT, pollIntervalMs: 5_000, db, journalStore: createFakeJournalStore().store, now: FIXED_NOW,
+      log: (line) => lines.push(line), sleep: async (ms) => void sleeps.push(ms),
+    })
+    expect(sleeps).toEqual([250, 750, 1_500, 2_500, 5_000, 5_000])
+    expect(lines.filter((line) => !line.includes('submitting')).map((line) => /written=\S+/.exec(line)?.[0])).toEqual(['written=2', 'written=3', 'written=4'])
+  })
+
+  test('a failed poll ends the early checks without a log line', async () => {
+    const { db } = createFakeExecutor([
+      { status: 'unknown' }, // initial in-flight check
+      new Error('HTTP 524: gateway timeout'),
+      new Error('HTTP 524: gateway timeout'),
+      { status: 'finished', writtenRows: 4, durationMs: 11_000 },
+    ])
+    const lines: string[] = []
+    const sleeps: number[] = []
+    await applyAsyncStatement({
+      ...BASE_INPUT, pollIntervalMs: 5_000, db, journalStore: createFakeJournalStore().store, now: FIXED_NOW,
+      log: (line) => lines.push(line), sleep: async (ms) => void sleeps.push(ms),
+    })
+    expect(sleeps).toEqual([250, 5_000, 5_000])
+    expect(lines.filter((line) => line.includes('poll request failed'))).toHaveLength(1)
+  })
+
+  test('an unknown status in the first interval counts once toward the limit', async () => {
+    const { db } = createFakeExecutor(Array.from({ length: 50 }, () => ({ status: 'unknown' as const })))
+    const sleeps: number[] = []
+    await expect(applyAsyncStatement({
+      ...BASE_INPUT, pollIntervalMs: 5_000, db, journalStore: createFakeJournalStore().store, now: FIXED_NOW,
+      log: () => {}, sleep: async (ms) => void sleeps.push(ms),
+    })).rejects.toThrow('20× in a row')
+    expect(sleeps.slice(0, 23).reduce((sum, ms) => sum + ms)).toBe(20 * 5_000)
   })
 
   test('first attempt: writes started, submits, polls to completion', async () => {

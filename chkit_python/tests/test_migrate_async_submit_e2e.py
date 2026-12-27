@@ -169,10 +169,10 @@ config = define_config(
 def test_migrate_prints_progress_while_the_load_runs(fixture: Fixture) -> None:
     migrations = fixture.dir / "chkit/migrations"
     migrations.mkdir(parents=True)
-    # About 12 s, so the 5 s polls find it running.
+    # About 7 s, so the poll at 5 s finds it running.
     (migrations / "20990101000000_load.sql").write_text(
         "-- operation: load_table_data key=table:events risk=caution mode=async\n"
-        f"{_load_sql('events', 1)};\n",
+        f"{_load_sql('events', 0.6)};\n",
         encoding="utf-8",
     )
     config = fixture.dir / "clickhouse.config.py"

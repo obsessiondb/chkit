@@ -349,6 +349,68 @@ def _input(
     return AsyncApplyInput(**defaults)
 
 
+# async-apply.test.ts runs the same three cases.
+def test_polls_early_in_the_first_interval_without_a_log_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("chkit.cli.commands.migrate_async_apply.time.sleep", sleeps.append)
+    client = _ScriptedClient(
+        statuses=[
+            QueryStatus(status="unknown"),  # initial in-flight check
+            QueryStatus(status="unknown"),
+            QueryStatus(status="running", written_rows=0),
+            QueryStatus(status="running", written_rows=1),
+            QueryStatus(status="running", written_rows=2),
+            QueryStatus(status="running", written_rows=3),
+            QueryStatus(status="finished", written_rows=4, duration_ms=11_000),
+        ]
+    )
+    lines: list[str] = []
+    apply_async_statement(
+        _input(client=client, journal=_FakeJournalStore(), poll_interval_seconds=5.0, log=lines.append)
+    )
+    assert sleeps == [0.25, 0.75, 1.5, 2.5, 5, 5]
+    progress = [line for line in lines if "submitting" not in line]
+    assert [re.findall(r"written=\S+", line) for line in progress] == [
+        ["written=2"], ["written=3"], ["written=4"],
+    ]
+
+
+def test_a_failed_poll_ends_the_early_checks_without_a_log_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("chkit.cli.commands.migrate_async_apply.time.sleep", sleeps.append)
+    client = _ScriptedClient(
+        statuses=[
+            QueryStatus(status="unknown"),  # initial in-flight check
+            RuntimeError("HTTP 524: gateway timeout"),
+            RuntimeError("HTTP 524: gateway timeout"),
+            QueryStatus(status="finished", written_rows=4, duration_ms=11_000),
+        ]
+    )
+    lines: list[str] = []
+    apply_async_statement(
+        _input(client=client, journal=_FakeJournalStore(), poll_interval_seconds=5.0, log=lines.append)
+    )
+    assert sleeps == [0.25, 5, 5]
+    assert len([line for line in lines if "poll request failed" in line]) == 1
+
+
+def test_an_unknown_status_in_the_first_interval_counts_once_toward_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("chkit.cli.commands.migrate_async_apply.time.sleep", sleeps.append)
+    client = _ScriptedClient(statuses=[QueryStatus(status="unknown") for _ in range(50)])
+    with pytest.raises(MigrateError, match="20\u00d7 in a row"):
+        apply_async_statement(
+            _input(client=client, journal=_FakeJournalStore(), poll_interval_seconds=5.0)
+        )
+    assert sum(sleeps[:23]) == 20 * 5
+
+
 def test_apply_async_happy_path_writes_started_then_completed() -> None:
     client = _ScriptedClient(
         statuses=[
