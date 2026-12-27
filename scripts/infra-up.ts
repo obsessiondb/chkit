@@ -5,8 +5,8 @@
  * fully cached `turbo run test` starts no Docker. Test tasks start in
  * parallel: the first one starts the stack under a lock, the others wait for
  * it and find it current: both services healthy and running the configuration
- * the compose file describes now, so a changed image or setting still recreates
- * them, as `compose up` does. A service whose bind-mounted files no longer match
+ * the compose file describes now, so a changed image or setting recreates them.
+ * A service whose bind-mounted files no longer match
  * the checkout's is recreated too: a single-file bind mount follows the inode,
  * and git replaces a file it changes, so the container would keep the old file
  * or lose it (ClickHouse then drops that config on its next reload).
@@ -47,17 +47,13 @@ await unlink(lockPath).catch(() => {})
 process.exit(exitCode)
 
 async function ensureStack(): Promise<number> {
-	if (!stackCurrent()) {
-		// `compose up` leaves a service with unchanged settings as it is, stale mounts included.
-		const up = await startStack([])
-		if (up !== 0) return up
-	}
+	if (!stackCurrent()) return await startStack([])
 	const stale = servicesWithStaleMounts()
 	if (stale.length === 0) return 0
 	console.log(
 		`The files mounted into ${stale.join(', ')} changed or went missing since the stack started; recreating it.`,
 	)
-	return await startStack(['--force-recreate', ...stale])
+	return await startStack(stale)
 }
 
 /**
@@ -147,13 +143,13 @@ function servicesWithStaleMounts(): string[] {
 }
 
 /**
- * `compose up`, with `extraArgs` (such as `--force-recreate <service>`) appended.
- * `-V` gives a recreated service a new data volume: an older ClickHouse cannot
- * read what a newer one wrote.
+ * Creates `services` anew, or the whole stack when empty. Their data volumes go
+ * too: an older ClickHouse cannot read what a newer one wrote.
  */
-async function startStack(extraArgs: string[]): Promise<number> {
+async function startStack(services: string[]): Promise<number> {
+	await Bun.spawn([...compose, 'rm', '-fsv', ...services], options).exited
 	const up = await Bun.spawn(
-		[...compose, 'up', '-d', '--wait', '-V', ...extraArgs],
+		[...compose, 'up', '-d', '--wait', ...services],
 		options,
 	).exited
 	if (up !== 0) return up
