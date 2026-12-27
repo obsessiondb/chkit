@@ -64,6 +64,35 @@ export interface PropagationOptions {
   pollIntervalMs?: number
   /** Upper bound on a wait. Defaults to 30 s. */
   deadlineMs?: number
+  /** Told when a wait passes for a table that only some servers list. */
+  log?: (line: string) => void
+}
+
+// Engines that keep their rows on one server. Only Memory is proven to stay on
+// the server that created it on ObsessionDB.
+const SERVER_LOCAL_ENGINES: ReadonlySet<unknown> = new Set(['Memory', 'Log', 'TinyLog', 'StripeLog', 'Set', 'Join', 'Buffer'])
+// A Replicated database copies such a table to every server, so give it time to.
+const SERVER_LOCAL_GRACE_MS = 5_000
+
+/**
+ * The replicas that must show a change to a table: only the servers that list
+ * it, named in `onlyOn`, when its engine is server-local. With `clickhouse.cluster`
+ * the statement ran on every server, so all of them.
+ */
+async function tableFanout(
+  reader: ClickHouseExecutor,
+  fanout: ReplicaFanout | undefined,
+  database: string,
+  tableName: string,
+  options: PropagationOptions | undefined,
+): Promise<(ReplicaFanout & { onlyOn?: string }) | undefined> {
+  if (!fanout || options?.cluster) return fanout
+  const rows = await reader.query<{ replica: string; engine: string }>(
+    `SELECT hostName() AS replica, engine FROM ${allReplicas(fanout, 'system.tables')} WHERE ${tableWhere(database, tableName)}`,
+  )
+  const servers = [...new Set(rows.map((row) => row.replica))]
+  const local = servers.length > 0 && servers.length < fanout.replicas && rows.every((row) => SERVER_LOCAL_ENGINES.has(row.engine))
+  return local ? { ...fanout, replicas: servers.length, onlyOn: servers.join(', ') } : fanout
 }
 
 export async function waitForTable(
@@ -72,11 +101,16 @@ export async function waitForTable(
   tableName: string,
   options?: PropagationOptions,
 ): Promise<void> {
-  await waitForSystemRows(executor, {
-    source: 'system.tables',
-    where: `database = ${stringLiteral(database)} AND name = ${stringLiteral(tableName)}`,
-    want: 'present',
-    label: `waitForTable: ${database}.${tableName} not yet visible`,
+  const where = tableWhere(database, tableName)
+  const wait: SystemRowsWait = { source: 'system.tables', where, want: 'present', label: `waitForTable: ${database}.${tableName} not yet visible` }
+  const everyReplica = await resolveReplicaFanout(executor, options?.cluster)
+  const graceEnd = performance.now() + SERVER_LOCAL_GRACE_MS
+  await pollUntilDeadline(async () => {
+    const fanout = performance.now() < graceEnd ? everyReplica : await tableFanout(executor, everyReplica, database, tableName, options)
+    if (!(await systemRowsMatch(executor, wait, fanout))) throw new Error(wait.label)
+    if (fanout && 'onlyOn' in fanout) {
+      options?.log?.(`${database}.${tableName} is listed only on server ${fanout.onlyOn}: its engine does not replicate, so queries on other servers do not find it.`)
+    }
   }, options)
 }
 
@@ -199,9 +233,10 @@ async function waitForColumnDefinition(
   const expected = await expectedColumnValues(executor, intent)
   const source = fanout ? allReplicas(fanout, 'system.columns') : 'system.columns'
   const sql = `SELECT hostName() AS replica, ${COLUMN_FIELDS.join(', ')} FROM ${source} WHERE ${columnWhere(database, tableName, columnName)}`
-  await waitUntilApplied(executor, `${database}.${tableName}.${columnName} definition`, options, async (reader) =>
-    columnDefinitionMismatch(await reader.query<ColumnDefinitionRow>(sql), fanout?.replicas ?? 1, expected),
-  )
+  await waitUntilApplied(executor, `${database}.${tableName}.${columnName} definition`, options, async (reader) => {
+    const target = await tableFanout(reader, fanout, database, tableName, options)
+    return columnDefinitionMismatch(await reader.query<ColumnDefinitionRow>(sql), target?.replicas ?? 1, expected)
+  })
 }
 
 /** Waits until no replica lists the old name and every replica lists the new one. */
@@ -213,10 +248,10 @@ async function waitForColumnRename(
   options?: PropagationOptions,
 ): Promise<void> {
   const fanout = await resolveReplicaFanout(executor, options?.cluster)
-  const replicas = fanout?.replicas ?? 1
   const source = fanout ? allReplicas(fanout, 'system.columns') : 'system.columns'
   const sql = `SELECT hostName() AS replica, name FROM ${source} WHERE database = ${stringLiteral(database)} AND table = ${stringLiteral(tableName)} AND name IN (${stringLiteral(rename.from)}, ${stringLiteral(rename.to)})`
   await waitUntilApplied(executor, `${database}.${tableName} rename of column ${rename.from} to ${rename.to}`, options, async (reader) => {
+    const replicas = (await tableFanout(reader, fanout, database, tableName, options))?.replicas ?? 1
     const rows = await reader.query<{ replica: string; name: string }>(sql)
     const stale = rows.filter((row) => row.name === rename.from).map((row) => row.replica)
     if (stale.length > 0) return `replica ${stale.join(', ')} still lists column ${rename.from}`
@@ -331,7 +366,8 @@ export async function waitForExchange(
     const rows = await reader.query<{ database: string; name: string; replicas: number | string; uuids: number | string; sample_uuid: string }>(sql)
     if (rows.length < 2) return `only ${rows.length} of the 2 tables are listed`
     for (const row of rows) {
-      if (Number(row.replicas) < fanout.replicas) return `${row.database}.${row.name} is listed on ${row.replicas} of ${fanout.replicas} replicas`
+      const { replicas } = (await tableFanout(reader, fanout, row.database, row.name, options)) ?? fanout
+      if (Number(row.replicas) < replicas) return `${row.database}.${row.name} is listed on ${row.replicas} of ${replicas} replicas`
       if (Number(row.uuids) !== 1) return `replicas disagree on the uuid of ${row.database}.${row.name}`
     }
     if (rows[0]?.sample_uuid === rows[1]?.sample_uuid) return 'both names report the same uuid'
@@ -636,6 +672,10 @@ async function systemRowsMatch(
   )
   const replicas = Number(rows[0]?.replicas ?? 0)
   return wait.want === 'present' ? replicas >= fanout.replicas : replicas === 0
+}
+
+function tableWhere(database: string, tableName: string): string {
+  return `database = ${stringLiteral(database)} AND name = ${stringLiteral(tableName)}`
 }
 
 function columnWhere(database: string, tableName: string, columnName: string): string {

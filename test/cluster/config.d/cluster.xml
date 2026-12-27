@@ -28,6 +28,14 @@
                 </replica>
             </shard>
         </test_cluster>
+        <!-- The same servers under the name chkit probes without `clickhouse.cluster`. -->
+        <default>
+            <secret>chkit_cluster_secret</secret>
+            <shard>
+                <replica><host>ch1</host><port>9000</port></replica>
+                <replica><host>ch2</host><port>9000</port></replica>
+            </shard>
+        </default>
     </remote_servers>
 
     <!-- Distributed DDL queue lives in Keeper at this path -->

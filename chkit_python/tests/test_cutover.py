@@ -1717,6 +1717,8 @@ def test_wait_for_exchange_waits_for_uuid_agreement(monkeypatch: pytest.MonkeyPa
         def query(self, sql: str, settings: object = None) -> _Rows:
             if "system.one" in sql:
                 return _Rows([{"replicas": 2}])
+            if sql.startswith("SELECT hostName() AS replica, engine"):
+                return _Rows([])
             polls.append(sql)
             return _Rows(answers[min(len(polls) - 1, len(answers) - 1)])
 

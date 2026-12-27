@@ -234,7 +234,7 @@ async function recordPollingQueries(executor: ClickHouseExecutor) {
     async pollingQueries(operationType: string, operationKey: string): Promise<string[]> {
       queries.length = 0
       await waitForDDLPropagation(recording, operationType, operationKey)
-      return [...new Set(queries)]
+      return [...new Set(queries)].filter((sql) => !sql.startsWith('SELECT hostName() AS replica, engine'))
     },
     listed,
     listedAsView: (db: string, name: string) =>

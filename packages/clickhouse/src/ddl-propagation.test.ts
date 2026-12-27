@@ -51,7 +51,7 @@ afterEach(() => {
  * table answers with the next entry of `polls` (the last one repeats) and
  * takes 500 ms; `formatQuerySingleLine` answers from `formatted`, or echoes its input.
  */
-function fakeTarget(polls: object[][], options: { replicas?: number; formatted?: Record<string, string> } = {}) {
+function fakeTarget(polls: object[][], options: { replicas?: number; formatted?: Record<string, string>; engines?: object[] } = {}) {
   const queries: string[] = []
   let poll = 0
   freezeClock()
@@ -59,6 +59,7 @@ function fakeTarget(polls: object[][], options: { replicas?: number; formatted?:
     async query<T>(sql: string): Promise<T[]> {
       queries.push(sql)
       if (sql.includes('system.one')) return [{ replicas: options.replicas ?? 2 }] as T[]
+      if (sql.startsWith('SELECT hostName() AS replica, engine')) return (options.engines ?? []) as T[]
       const format = sql.match(/^SELECT formatQuerySingleLine\('SELECT (.*)'\) AS formatted$/)
       if (format) {
         const input = (format[1] ?? '').replace(/\\(.)/g, '$1')
@@ -70,7 +71,7 @@ function fakeTarget(polls: object[][], options: { replicas?: number; formatted?:
       return rows as T[]
     },
   } as unknown as ClickHouseExecutor
-  const polled = (source: string) => queries.filter((sql) => sql.includes(source) && !sql.includes('system.one'))
+  const polled = (source: string) => queries.filter((sql) => sql.includes(source) && !/system\.one|replica, engine/.test(sql))
   return { db, queries, polled }
 }
 
@@ -267,6 +268,7 @@ describe('waitForDDLPropagation: deadline', () => {
     const db = {
       async query<T>(sql: string): Promise<T[]> {
         if (sql.includes('system.one')) return [{ replicas: 2 }] as T[]
+        if (sql.startsWith('SELECT hostName() AS replica, engine')) return []
         polls += 1
         if (polls > 3) return new Promise<T[]>(() => {})
         return [row('r1', { type: 'UInt64' }), row('r2', { type: 'UInt32' })] as T[]
@@ -473,5 +475,39 @@ describe('waitForDDLPropagation: other column and index operations', () => {
     const dropped = fakeTarget([[{ replicas: 1 }], [{ replicas: 0 }]])
     await waitForDDLPropagation(dropped.db, 'alter_table_drop_index', 'table:app.events:index:idx', FAST)
     expect(dropped.polled('system.data_skipping_indices')).toHaveLength(2)
+  })
+})
+
+describe('waitForDDLPropagation: tables that only some servers keep', () => {
+  const memory = (...replicas: string[]) => replicas.map((replica) => ({ replica, engine: 'Memory' }))
+  const listedOnOne = (engines: object[]) => fakeTarget([[{ replicas: 1 }]], { engines })
+
+  test('a Memory table on one server passes after 5 s, and the server is named', async () => {
+    const lines: string[] = []
+    await waitForDDLPropagation(listedOnOne(memory('r1')).db, 'create_table', 'table:app.m', { ...FAST, log: (line) => lines.push(line) })
+    expect(now).toBeGreaterThanOrEqual(5_000)
+    expect(lines).toEqual(['app.m is listed only on server r1: its engine does not replicate, so queries on other servers do not find it.'])
+  })
+
+  test('a MergeTree table on one server fails, and so does a Memory table with clickhouse.cluster', async () => {
+    const mergeTree = listedOnOne([{ replica: 'r1', engine: 'MergeTree' }])
+    await expect(waitForDDLPropagation(mergeTree.db, 'create_table', 'table:app.m', FAST)).rejects.toThrow('not yet visible')
+    await expect(
+      waitForDDLPropagation(listedOnOne(memory('r1')).db, 'create_table', 'table:app.m', { ...FAST, cluster: 'prod' }),
+    ).rejects.toThrow('not yet visible')
+  })
+
+  test('a column change must show on every server that lists the Memory table', async () => {
+    const add = (engines: object[]) => waitForDDLPropagation(fakeTarget([[row('r1')]], { engines }).db, 'alter_table_add_column', KEY, FAST)
+    await add(memory('r1'))
+    await expect(add(memory('r1', 'r2'))).rejects.toThrow('1 of 2 replicas')
+  })
+
+  test('a column rename and an exchange pass when only one server lists the Memory table', async () => {
+    const renamed = fakeTarget([[{ replica: 'r1', name: 'b' }]], { engines: memory('r1') })
+    await waitForDDLPropagation(renamed.db, 'alter_table_rename_column', 'table:app.m:column_rename:a:b', FAST)
+    const swapped = ['a', 'b'].map((name) => ({ database: 'app', name, replicas: 1, uuids: 1, sample_uuid: name }))
+    const exchanged = fakeTarget([swapped], { engines: memory('r1') })
+    await waitForDDLPropagation(exchanged.db, 'exchange_tables', 'x', { ...FAST, statement: 'EXCHANGE TABLES app.a AND app.b' })
   })
 })

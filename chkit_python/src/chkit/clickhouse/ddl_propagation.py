@@ -27,7 +27,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from chkit.clickhouse.alter_column_statement import (
@@ -120,18 +120,70 @@ def _poll(check_fn: Callable[[], bool]) -> None:
     raise RuntimeError(msg)
 
 
+# Engines that keep their rows on one server. Only Memory is proven to stay on
+# the server that created it on ObsessionDB.
+_SERVER_LOCAL_ENGINES = {"Memory", "Log", "TinyLog", "StripeLog", "Set", "Join", "Buffer"}
+# A Replicated database copies such a table to every server, so give it time to.
+_SERVER_LOCAL_GRACE_SECONDS = 5.0
+
+
+def _table_fanout(
+    reader: Any,
+    fanout: ReplicaFanout | None,
+    database: str,
+    table_name: str,
+    *,
+    cluster: str | None,
+) -> tuple[ReplicaFanout | None, str | None]:
+    """The replicas that must show a change to a table: only the servers that
+    list it, also returned by name, when its engine is server-local. With
+    ``clickhouse.cluster`` the statement ran on every server, so all of them
+    (TS ``tableFanout``)."""
+    if fanout is None or cluster:
+        return fanout, None
+    rows = reader.query(
+        "SELECT hostName() AS replica, engine "
+        f"FROM {all_replicas(fanout, 'system.tables')} "
+        f"WHERE {_table_where(database, table_name)}"
+    ).rows
+    servers = list(dict.fromkeys(row.get("replica") for row in rows))
+    local = all(row.get("engine") in _SERVER_LOCAL_ENGINES for row in rows)
+    if not local or not 0 < len(servers) < fanout.replicas:
+        return fanout, None
+    return replace(fanout, replicas=len(servers)), ", ".join(servers)
+
+
 def wait_for_table(
-    client: Any, database: str, table_name: str, *, cluster: str | None = None
+    client: Any,
+    database: str,
+    table_name: str,
+    *,
+    cluster: str | None = None,
+    log: Callable[[str], None] | None = None,
 ) -> None:
-    """Poll ``system.tables`` until ``database.table_name`` appears."""
-    _wait_for_system_rows(
-        client,
-        source="system.tables",
-        where=f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'",
-        want="present",
-        label=f"waitForTable: {database}.{table_name} not yet visible",
-        cluster=cluster,
-    )
+    """Poll ``system.tables`` until ``database.table_name`` appears. ``log`` is
+    told when the wait passes for a table that only some servers list."""
+    where = _table_where(database, table_name)
+    every_replica = resolve_replica_fanout(client, cluster)
+    grace_end = time.monotonic() + _SERVER_LOCAL_GRACE_SECONDS
+
+    def _check() -> bool:
+        fanout, only_on = every_replica, None
+        if time.monotonic() >= grace_end:
+            fanout, only_on = _table_fanout(
+                client, every_replica, database, table_name, cluster=cluster
+            )
+        if not _system_rows_match(client, "system.tables", where, "present", fanout):
+            msg = f"waitForTable: {database}.{table_name} not yet visible"
+            raise RuntimeError(msg)
+        if only_on and log is not None:
+            log(
+                f"{database}.{table_name} is listed only on server {only_on}: its engine does "
+                "not replicate, so queries on other servers do not find it."
+            )
+        return True
+
+    _poll(_check)
 
 def wait_for_view(
     client: Any, database: str, view_name: str, *, cluster: str | None = None
@@ -410,12 +462,13 @@ def wait_for_column_definition(
         f"WHERE database = '{_quote(database)}' AND table = '{_quote(table_name)}' "
         f"AND name = '{_quote(column_name)}'"
     )
-    replicas = fanout.replicas if fanout else 1
-    _wait_until_applied(
-        client,
-        f"{database}.{table_name}.{column_name} definition",
-        lambda reader: _column_definition_mismatch(reader.query(sql).rows, replicas, expected),
-    )
+
+    def _check(reader: Any) -> str | None:
+        target, _ = _table_fanout(reader, fanout, database, table_name, cluster=cluster)
+        replicas = target.replicas if target else 1
+        return _column_definition_mismatch(reader.query(sql).rows, replicas, expected)
+
+    _wait_until_applied(client, f"{database}.{table_name}.{column_name} definition", _check)
 
 
 def wait_for_column_rename(
@@ -429,7 +482,6 @@ def wait_for_column_rename(
 ) -> None:
     """Wait until no replica lists the old name and every replica lists the new one."""
     fanout = resolve_replica_fanout(client, cluster)
-    replicas = fanout.replicas if fanout else 1
     source = all_replicas(fanout, "system.columns") if fanout else "system.columns"
     sql = (
         f"SELECT hostName() AS replica, name FROM {source} "
@@ -438,6 +490,8 @@ def wait_for_column_rename(
     )
 
     def _check(reader: Any) -> str | None:
+        target, _ = _table_fanout(reader, fanout, database, table_name, cluster=cluster)
+        replicas = target.replicas if target else 1
         rows = reader.query(sql).rows
         stale = [str(row.get("replica")) for row in rows if row.get("name") == from_]
         if stale:
@@ -583,10 +637,14 @@ def wait_for_exchange(client: Any, statement: str, *, cluster: str | None = None
         if len(rows) < 2:  # noqa: PLR2004 - the two exchanged tables
             return f"only {len(rows)} of the 2 tables are listed"
         for row in rows:
-            if int(row.get("replicas", 0)) < fanout.replicas:
+            target, _ = _table_fanout(
+                reader, fanout, row["database"], row["name"], cluster=cluster
+            )
+            replicas = target.replicas if target else 1
+            if int(row.get("replicas", 0)) < replicas:
                 return (
                     f"{row.get('database')}.{row.get('name')} is listed on "
-                    f"{row.get('replicas')} of {fanout.replicas} replicas"
+                    f"{row.get('replicas')} of {replicas} replicas"
                 )
             if int(row.get("uuids", 0)) != 1:
                 return f"replicas disagree on the uuid of {row.get('database')}.{row.get('name')}"
@@ -736,6 +794,10 @@ def _renamed_column(member: str, statement: str | None) -> tuple[str, str] | Non
     return None
 
 
+def _table_where(database: str, table_name: str) -> str:
+    return f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'"
+
+
 def _constraint_where(database: str, table_name: str, constraint_name: str) -> str:
     # ClickHouse writes a constraint name bare when it is a plain identifier
     # and backquoted otherwise (`backQuoteIfNeed`), so match either spelling.
@@ -864,6 +926,7 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
     *,
     cluster: str | None = None,
     statement: str | None = None,
+    log: Callable[[str], None] | None = None,
 ) -> None:
     """Dispatch the right ``wait_for_*`` based on the operation type + key.
 
@@ -907,7 +970,7 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
     database, table, column, index, projection = parsed
 
     if operation_type in {"create_table", "alter_rename_table"}:
-        wait_for_table(client, database, table, cluster=cluster)
+        wait_for_table(client, database, table, cluster=cluster, log=log)
         return
     if operation_type in {"create_view", "create_materialized_view"}:
         wait_for_view(client, database, table, cluster=cluster)
@@ -936,7 +999,7 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
         if rename is not None:
             wait_for_column_rename(client, database, table, *rename, cluster=cluster)
         else:
-            wait_for_table(client, database, table, cluster=cluster)
+            wait_for_table(client, database, table, cluster=cluster, log=log)
         return
     if operation_type == "alter_table_drop_column":
         if column is not None:
@@ -974,4 +1037,4 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
 
     # alter_table_modify_setting, alter_table_modify_ttl, alter_table_reset_setting,
     # alter_materialized_view_modify_refresh, etc. → basic table presence check.
-    wait_for_table(client, database, table, cluster=cluster)
+    wait_for_table(client, database, table, cluster=cluster, log=log)

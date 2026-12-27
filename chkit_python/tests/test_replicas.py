@@ -139,6 +139,8 @@ class _ColumnReplicaClient(_ReplicaClient):
     """A column wait reads every replica's definition: one row per replica."""
 
     def query(self, sql: str, settings: object = None) -> _Result:
+        if sql.startswith("SELECT hostName() AS replica, engine"):
+            return _Result([])
         result = super().query(sql)
         if "system.columns" not in sql:
             return result

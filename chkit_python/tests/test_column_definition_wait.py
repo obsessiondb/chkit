@@ -20,6 +20,7 @@ from chkit.clickhouse.alter_column_statement import (
     parse_rename_column,
 )
 from chkit.clickhouse.ddl_propagation import wait_for_ddl_propagation
+from tests.conftest import PropagationClock
 
 KEY = "table:app.events:column:raw"
 _FORMAT = re.compile(r"^SELECT formatQuerySingleLine\('SELECT (.*)'\) AS formatted$")
@@ -45,6 +46,7 @@ class _Target:
     polls: list[list[dict[str, Any]]]
     replicas: int = 2
     formatted: dict[str, str] = field(default_factory=dict[str, str])
+    engines: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     queries: list[str] = field(default_factory=list[str])
     _poll: int = 0
 
@@ -52,6 +54,8 @@ class _Target:
         self.queries.append(sql)
         if "system.one" in sql:
             return _Result([{"replicas": self.replicas}])
+        if sql.startswith("SELECT hostName() AS replica, engine"):
+            return _Result(self.engines)
         match = _FORMAT.match(sql)
         if match:
             given = re.sub(r"\\(.)", r"\1", match.group(1))
@@ -395,6 +399,8 @@ class _HangsAfterTarget:
     def query(self, sql: str, settings: object = None) -> _Result:
         if "system.one" in sql:
             return _Result([{"replicas": 2}])
+        if sql.startswith("SELECT hostName() AS replica, engine"):
+            return _Result([])
         self._poll += 1
         if self._poll > self.answered:
             self.release.wait(10)
@@ -539,3 +545,60 @@ def test_rename_column_without_the_statement_splits_a_key_with_one_colon() -> No
     wait_for_ddl_propagation(target, "alter_table_rename_column", "table:app.events:column_rename:x:y")
 
     assert "name IN ('x', 'y')" in target.polled("system.columns")[0]
+
+
+# ---------- tables that only some servers keep ----------
+
+
+def _listed_on(engine: str, *replicas: str) -> list[dict[str, Any]]:
+    return [{"replica": replica, "engine": engine} for replica in replicas]
+
+
+def test_a_memory_table_on_one_server_passes_after_5_s_and_the_server_is_named(
+    propagation_clock: PropagationClock,
+) -> None:
+    lines: list[str] = []
+    target = _Target([[{"replicas": 1}]], engines=_listed_on("Memory", "r1"))
+    wait_for_ddl_propagation(target, "create_table", "table:app.m", log=lines.append)
+    assert propagation_clock.now >= 5
+    assert lines == [
+        "app.m is listed only on server r1: its engine does not replicate, "
+        "so queries on other servers do not find it."
+    ]
+
+
+@pytest.mark.parametrize(("engine", "cluster"), [("MergeTree", None), ("Memory", "prod")])
+def test_a_mergetree_table_or_a_configured_cluster_needs_every_server(
+    engine: str, cluster: str | None
+) -> None:
+    target = _Target([[{"replicas": 1}]], engines=_listed_on(engine, "r1"))
+    with pytest.raises(RuntimeError, match="not yet visible"):
+        wait_for_ddl_propagation(target, "create_table", "table:app.m", cluster=cluster)
+
+
+def test_a_column_change_must_show_on_every_server_that_lists_the_memory_table() -> None:
+    def add(*servers: str) -> None:
+        target = _Target([[_row("r1")]], engines=_listed_on("Memory", *servers))
+        wait_for_ddl_propagation(target, "alter_table_add_column", KEY)
+
+    add("r1")
+    with pytest.raises(RuntimeError, match="1 of 2 replicas"):
+        add("r1", "r2")
+
+
+def test_a_column_rename_and_an_exchange_pass_when_only_one_server_lists_the_memory_table() -> None:
+    engines = _listed_on("Memory", "r1")
+    renamed = _Target([[{"replica": "r1", "name": "b"}]], engines=engines)
+    wait_for_ddl_propagation(
+        renamed, "alter_table_rename_column", "table:app.m:column_rename:a:b"
+    )
+    swapped = [
+        {"database": "app", "name": name, "replicas": 1, "uuids": 1, "sample_uuid": name}
+        for name in ("a", "b")
+    ]
+    wait_for_ddl_propagation(
+        _Target([swapped], engines=engines),
+        "exchange_tables",
+        "x",
+        statement="EXCHANGE TABLES app.a AND app.b",
+    )

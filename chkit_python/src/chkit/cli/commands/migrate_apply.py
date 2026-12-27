@@ -553,7 +553,7 @@ def _complete_propagation(
     """Wait until a sync statement's DDL reaches every replica, then clear its
     pending marker (TS ``completePropagation``). A resumed run calls it with
     the same inputs as the first."""
-    _wait_for_propagation(input_.client, operation, statement, cluster)
+    _wait_for_propagation(input_.client, operation, statement, cluster, input_.log)
     state = input_.journal_store.read_migration_state(input_.file) or fallback_state
     input_.journal_store.write_migration_state(
         upsert_operation(
@@ -569,6 +569,7 @@ def _wait_for_propagation(
     operation: MigrationOperationSummary | None,
     statement: str,
     cluster: str | None,
+    log: Callable[[str], None],
 ) -> None:
     """Wait until a sync statement's DDL reaches every replica. A wait that
     times out stops the migration, as in TS."""
@@ -588,6 +589,7 @@ def _wait_for_propagation(
             operation.key,
             cluster=cluster,
             statement=statement,
+            log=log,
         )
 
 
