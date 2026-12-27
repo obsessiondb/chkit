@@ -3,23 +3,23 @@ title: ClickHouse compatibility
 description: Which ClickHouse versions and engines chkit supports, and which features are version-gated.
 ---
 
-The chkit team develops and tests against [ObsessionDB](/obsessiondb/overview/) (managed ClickHouse with `SharedMergeTree`) and recent open-source ClickHouse releases.
+The chkit team develops and tests against [ObsessionDB](/obsessiondb/overview/) (managed ClickHouse with `SharedMergeTree`) and open-source ClickHouse.
 
 ## Supported versions
 
 Use **ClickHouse 24.x or newer**, whether self-hosted, ClickHouse Cloud, or ObsessionDB. chkit uses SQL DDL and the HTTP interface. The team does not test older versions; they may reject generated DDL.
 
-The continuous test suite runs against ObsessionDB, so the `SharedMergeTree`/`Shared*` engine families and ObsessionDB-specific DDL are the main test targets. Vanilla single-node ClickHouse is supported for standard `MergeTree`-family engines.
+The full test suite runs on open-source ClickHouse **26.8** (LTS) for every change. The tests whose result depends on the server, such as the `SharedMergeTree`/`Shared*` engine families, also run against ObsessionDB after each merge and nightly. Other versions are not part of these runs.
 
 ## Version-gated features
 
 [Kafka engine tables](/schema/kafka/) support creation, pull, and schema drift,
-validated on self-hosted ClickHouse 25.3 and 26.3. Existing queue changes require
+validated on self-hosted ClickHouse 25.3, 26.3 and 26.8. Existing queue changes require
 explicit replacement; generic Kafka column/settings ALTERs are not generated.
 The server must provide the Kafka engine and broker connectivity.
 
 [Distributed tables](/schema/dsl-reference/#distributed-tables) support creation,
-column ALTERs, pull, and schema drift, validated on open-source ClickHouse 26.3 and
+column ALTERs, pull, and schema drift, validated on open-source ClickHouse 26.3 and 26.8, and
 on a 2-shard ReplicatedMergeTree cluster on 25.3. ObsessionDB has no shards, so the
 [ObsessionDB plugin](/obsessiondb/engine-rewriting/#distributed-tables) rejects
 Distributed tables when targeting it.

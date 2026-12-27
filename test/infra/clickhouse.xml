@@ -70,10 +70,14 @@
     <query_log>
         <flush_interval_milliseconds>1000</flush_interval_milliseconds>
     </query_log>
-    <!-- The Kafka test produces messages before its consumers attach. -->
+    <!-- The Kafka test produces messages before its consumers attach. A dropped
+         queue's consumer keeps its partitions until its session times out (45 s
+         by default), which the test's replacement queue would wait for. -->
     <kafka>
         <consumer>
             <auto_offset_reset>earliest</auto_offset_reset>
+            <session_timeout_ms>6000</session_timeout_ms>
+            <heartbeat_interval_ms>1000</heartbeat_interval_ms>
         </consumer>
     </kafka>
 </clickhouse>

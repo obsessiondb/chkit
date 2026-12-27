@@ -59,6 +59,10 @@ describe('@chkit/plugin-tinybird fixture parity (test stack)', () => {
         const [row] = await executor.query<{ q: string }>(`SELECT formatQuerySingleLine(${stringLiteral(sql)}) AS q`)
         return row?.q ?? ''
       },
+      versionNormalizations: [{
+        description: 'ClickHouse 26.8 keeps the parentheses around a single key or index column, which the recorded server drops',
+        apply: (ddl) => ddl.replace(/( (?:ORDER BY|PRIMARY KEY|INDEX \w+)) \((\w+)\)(?= |$)/g, '$1 $2'),
+      }],
     })
 
     expect(entries.filter((entry) => entry.status === 'different')).toEqual([])
