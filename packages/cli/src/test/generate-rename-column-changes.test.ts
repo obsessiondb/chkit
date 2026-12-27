@@ -57,6 +57,13 @@ test('a dependent default that rejects the other type changes in the same ALTER 
   ])
 }, 30_000)
 
+test('a plain rename keeps its order when the default that reads a part of the column goes away', async () => {
+  expect(await plan(
+    "{ name: 's', type: 'Tuple(k UInt64)' }, { name: 'b', type: 'UInt64', default: { expression: 's.k' } }",
+    "{ name: 's2', type: 'Tuple(k UInt64)' }, { name: 'b', type: 'UInt64' }",
+  )).toEqual(['caution: MODIFY COLUMN `b` REMOVE DEFAULT;', 'caution: MODIFY COLUMN `b` UInt64;', `caution: ${RENAME}`])
+}, 30_000)
+
 test('indexes and constraints that read the column are dropped before and added after its changes', async () => {
   const extra = (name: string) => `indexes: [{ name: 'i', expression: '${name}', type: 'minmax', granularity: 1 }], constraints: [{ name: 'c', check: "${name} != 'x'" }]`
   const sql = await plan("{ name: 's', type: 'String' }", "{ name: 's2', type: 'LowCardinality(String)' }", extra('s'), extra('s2'))
@@ -71,10 +78,12 @@ test('a stale hint does not rename onto a column the table already has', async (
   try {
     generate('--migration-id', '20260101000000')
     await writeFile(fixture.schemaPath, schema("{ name: 's2', renamedFrom: 's', type: 'LowCardinality(String)' }"))
-    expect(generate('--dryrun').operations).toMatchObject([
+    const { operations, warnings } = generate('--dryrun')
+    expect(operations).toMatchObject([
       { type: 'alter_table_drop_column', risk: 'danger' },
       { type: 'alter_table_modify_column', risk: 'caution' },
     ])
+    expect(warnings).toContain('renamedFrom on app.t.s2 is ignored because s2 already exists. This migration drops s and its data.')
   } finally {
     await rm(fixture.dir, { recursive: true, force: true })
   }
@@ -84,6 +93,8 @@ test.each([
   ['an unsupported kind change', "{ name: 's', type: 'UInt64' }", "{ name: 's2', renamedFrom: 's', type: 'UInt64', defaultKind: 'ALIAS', default: { expression: 'id' } }",
     'column_kind_change_unsupported', 'app.t.s2 from DEFAULT to ALIAS'],
   ['a default that reads a part of the column', "{ name: 's', type: 'Tuple(k UInt64)' }, { name: 'b', type: 'UInt64', default: { expression: 's.k' } }", "{ name: 's2', renamedFrom: 's', type: 'Tuple(k UInt32)' }, { name: 'b', type: 'UInt64', default: { expression: 's2.k' } }",
+    'column_rename_part_read', 'the expression of column b reads a part of it'],
+  ['a plain rename of a column whose part a default keeps reading', "{ name: 's', type: 'Tuple(k UInt64)' }, { name: 'b', type: 'UInt64', default: { expression: 's.k' } }", "{ name: 's2', renamedFrom: 's', type: 'Tuple(k UInt64)' }, { name: 'b', type: 'UInt64', default: { expression: 's2.k' } }",
     'column_rename_part_read', 'the expression of column b reads a part of it'],
 ])('%s with a rename stops before anything is written', async (_label, before, after, code, message) => {
   const fixture = await createFixture(schema(before))

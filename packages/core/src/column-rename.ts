@@ -28,13 +28,17 @@ export function renameChangedColumns(
     const renamed = renameTableColumns(def, names, parts)
     const renamedTo = new Set(names.values())
     const changed = changedColumns(renamed, after).some(({ name }) => renamedTo.has(name))
-    if (!changed) return def
-    if (parts.length > 0) {
-      throw new ChxValidationError(parts.map(({ column, reader }) => ({
+    // Without another change, a statement that stops reading the part runs before the rename.
+    const kept: ColumnPartRead[] = []
+    if (!changed) renameTableColumns(after, new Map([...renamedTo].map((name) => [name, name])), kept)
+    const blocked = changed ? parts : parts.filter((part) => kept.some(({ to, id }) => to === part.to && id === part.id))
+    if (blocked.length > 0) {
+      throw new ChxValidationError(blocked.map(({ column, to, reader }) => ({
         code: 'column_rename_part_read', kind: 'table', database: def.database, name: def.name,
-        message: `Cannot rename column ${def.database}.${def.name}.${column} to ${names.get(column)} and change it in one migration: ${reader} reads a part of it, and ClickHouse does not rename that read. Generate and apply a migration that removes this expression first.`,
+        message: `Cannot rename column ${def.database}.${def.name}.${column} to ${to} in this migration: ${reader} reads a part of it, and ClickHouse does not rename that read. Generate and apply a migration that removes this expression first.`,
       })))
     }
+    if (!changed) return def
     return renamed
   })
 }
@@ -47,20 +51,26 @@ export function changedColumns(oldDef: TableDefinition, newDef: TableDefinition)
 
 interface ColumnPartRead {
   column: string
+  to: string
   reader: string
+  /** The reader under its new name. */
+  id: string
 }
 
 function renameTableColumns(def: TableDefinition, names: ReadonlyMap<string, string>, parts: ColumnPartRead[]): TableDefinition {
   const columns = new Set(def.columns.map((column) => column.name))
-  const rewrite = (sql: string, reader: string) => renameReads(sql, columns, names, (column) => parts.push({ column, reader }))
-  const rewriteDefault = (value: ColumnDefaultValue, reader: string): ColumnDefaultValue =>
-    parseColumnDefault(value).kind === 'expression' ? { expression: rewrite(renderDefault(value), reader) } : value
+  const rewrite = (sql: string, reader: string, id = reader) =>
+    renameReads(sql, columns, names, (column) => parts.push({ column, to: names.get(column) ?? column, reader, id }))
+  const rewriteDefault = (value: ColumnDefaultValue, column: string): ColumnDefaultValue =>
+    parseColumnDefault(value).kind === 'expression'
+      ? { expression: rewrite(renderDefault(value), `the expression of column ${column}`, JSON.stringify(['column', names.get(column) ?? column])) }
+      : value
   return {
     ...def,
     columns: def.columns.map((column) => ({
       ...column,
       name: names.get(column.name) ?? column.name,
-      ...(column.default === undefined ? {} : { default: rewriteDefault(column.default, `the expression of column ${column.name}`) }),
+      ...(column.default === undefined ? {} : { default: rewriteDefault(column.default, column.name) }),
     })),
     ...(def.ttl === undefined ? {} : { ttl: rewrite(def.ttl, 'the table TTL') }),
     ...(def.sampleBy === undefined ? {} : { sampleBy: rewrite(def.sampleBy, 'the sampling key') }),

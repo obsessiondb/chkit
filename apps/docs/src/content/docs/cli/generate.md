@@ -118,7 +118,7 @@ See [dictionary rename](/schema/dsl-reference/#dictionary-rename) for the genera
 
 Validation errors are raised for conflicting, chained, or cyclic rename mappings.
 
-In TypeScript, use separate migrations to reuse a name, rebuild a renamed table or replace a renamed dictionary. Changes such as `ADD COLUMN` and `MODIFY TTL` can accompany a rename. A renamed column can also change its type, default, codec or comment in the same migration.
+In TypeScript, use separate migrations to reuse a name, rebuild a renamed table or replace a renamed dictionary. Changes such as `ADD COLUMN` and `MODIFY TTL` can accompany a rename. A renamed column can also change its type, default, codec or comment in the same migration. If a default or the table TTL reads a named part of a renamed column, such as `s.k`, `generate` stops with `column_rename_part_read`: remove that expression in a migration of its own first.
 
 1. Verify the source and move it to an unused name, for example `events` to `events_old`. Keep any other objects in the schema. Generate, review and apply the rename.
 2. Verify the move and remove its `renamedFrom` or flag. Then create the replacement `events` or rename `events_new` to `events`. Generate, review and apply the second migration.
