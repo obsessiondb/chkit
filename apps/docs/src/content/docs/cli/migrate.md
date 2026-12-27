@@ -297,7 +297,7 @@ On a multi-replica cluster (`clickhouse.cluster` or `default`), `migrate` reads 
 
 A propagation timeout after 30 seconds leaves the statement completed with `lastError` set to `executed; waiting for the change to reach every replica`. Restore replica health and run `chkit migrate --apply` to repeat the wait without replaying the statement.
 
-ObsessionDB keeps a `Memory` table only on the server that created it. Without `clickhouse.cluster`, `migrate` therefore waits 5 seconds for the other servers, then continues if at least one server lists the table, and prints which one. It does the same for `Log`, `TinyLog`, `StripeLog`, `Set`, `Join` and `Buffer` tables. A query that reaches another server does not find the table, and `drift` and `check` report it as missing there, so use a MergeTree engine for data that every query must see. If a `DROP` reaches another server, `migrate` stops and names the server that still has the table.
+ObsessionDB keeps a `Memory` table only on the server that created it, so after 5 seconds `migrate` accepts one server and names it. The same applies to `Log`, `TinyLog`, `StripeLog`, `Set`, `Join` and `Buffer` tables. Queries, `drift` and `check` on another server do not find the table; use a MergeTree engine for data every query must see.
 
 On any target, a column change may time out if ClickHouse accepted the statement but the definition still differs. Check the named field and repair the column before resuming. ObsessionDB [ignores changes to an `EPHEMERAL` default](https://github.com/obsessiondb/chkit/issues/285).
 

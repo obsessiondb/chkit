@@ -14,7 +14,7 @@
 name: chkit-cluster
 
 x-ch-common: &ch-common
-  image: clickhouse/clickhouse-server:${CHKIT_TEST_CLICKHOUSE:-25.3}
+  image: clickhouse/clickhouse-server:25.3
   environment:
     CLICKHOUSE_PASSWORD: clusterpass
   ulimits:

@@ -7,13 +7,12 @@ import { probeReplicaAccess, resolveReplicaFanout, resolveReplicaFanoutOrThrow }
 const FAST = { pollIntervalMs: 1 }
 
 // A target with two replicas behind one endpoint (#265): `visible` lists how
-// many replicas report the object, a MergeTree table, on each successive poll.
+// many replicas report the object on each successive poll.
 function twoReplicaExecutor(visible: number[]): { db: ClickHouseExecutor; queries: string[] } {
   const queries: string[] = []
   let poll = 0
   const db = {
     async query<T>(sql: string): Promise<T[]> {
-      if (sql.startsWith('SELECT hostName() AS replica, engine ')) return [{ replica: 'r1', engine: 'MergeTree' }] as T[]
       queries.push(sql)
       if (sql.includes('system.one')) return [{ replicas: 2 }] as T[]
       const replicas = visible[Math.min(poll, visible.length - 1)]

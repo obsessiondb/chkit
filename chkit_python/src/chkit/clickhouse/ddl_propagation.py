@@ -27,7 +27,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from chkit.clickhouse.alter_column_statement import (
@@ -120,62 +120,31 @@ def _poll(check_fn: Callable[[], bool]) -> None:
     raise RuntimeError(msg)
 
 
-# Engines that store rows on one server and never replicate them. ObsessionDB
-# keeps a Memory table on the server that created it; the others are expected
-# to behave the same there, but that is untested.
-_SERVER_LOCAL_ENGINES = frozenset(
-    {"Memory", "Log", "TinyLog", "StripeLog", "Set", "Join", "Buffer"}
-)
+# Engines that keep their rows on one server. Only Memory is proven to stay on
+# the server that created it on ObsessionDB.
+_SERVER_LOCAL_ENGINES = {"Memory", "Log", "TinyLog", "StripeLog", "Set", "Join", "Buffer"}
 # A Replicated database copies such a table to every server, so give it time to.
 _SERVER_LOCAL_GRACE_SECONDS = 5.0
 
 
-@dataclass(frozen=True)
-class _ServerLocalTable:
-    engine: str
-    servers: str
-    count: int
-
-
-def _server_local_table(
-    reader: Any,
-    fanout: ReplicaFanout | None,
-    database: str,
-    table_name: str,
-    *,
-    cluster: str | None,
-) -> _ServerLocalTable | None:
-    """The engine and servers of a table that lives only where it was created,
-    or None when every replica must list it. With ``clickhouse.cluster`` the
-    statement ran ``ON CLUSTER``, so every server must have it."""
+def _table_fanout(
+    reader: Any, fanout: ReplicaFanout | None, where: str, cluster: str | None
+) -> tuple[ReplicaFanout | None, str | None]:
+    """The replicas that must show a change to the tables ``where`` selects: only
+    the servers that list them, also returned by name, when their engines are
+    server-local. With ``clickhouse.cluster`` the statement ran on every server,
+    so all of them (TS ``tableFanout``)."""
     if fanout is None or cluster:
-        return None
+        return fanout, None
     rows = reader.query(
         "SELECT hostName() AS replica, engine "
-        f"FROM {all_replicas(fanout, 'system.tables')} "
-        f"WHERE database = '{_quote(database)}' AND name = '{_quote(table_name)}' ORDER BY replica"
+        f"FROM {all_replicas(fanout, 'system.tables')} WHERE {where}"
     ).rows
-    if not rows or any(row.get("engine") not in _SERVER_LOCAL_ENGINES for row in rows):
-        return None
-    servers = ", ".join(str(row["replica"]) for row in rows)
-    return _ServerLocalTable(str(rows[0]["engine"]), servers, len(rows))
-
-
-def _required_replicas(
-    reader: Any,
-    fanout: ReplicaFanout | None,
-    listed: int,
-    database: str,
-    table_name: str,
-    *,
-    cluster: str | None,
-) -> int:
-    """How many replicas must show a change to a table that ``listed`` of them show it on."""
-    replicas = fanout.replicas if fanout else 1
-    if listed == 0 or listed >= replicas:
-        return replicas
-    local = _server_local_table(reader, fanout, database, table_name, cluster=cluster)
-    return local.count if local else replicas
+    servers = list(dict.fromkeys(row.get("replica") for row in rows))
+    local = all(row.get("engine") in _SERVER_LOCAL_ENGINES for row in rows)
+    if not local or not 0 < len(servers) < fanout.replicas:
+        return fanout, None
+    return replace(fanout, replicas=len(servers)), ", ".join(servers)
 
 
 def wait_for_table(
@@ -186,29 +155,23 @@ def wait_for_table(
     cluster: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> None:
-    """Poll ``system.tables`` until ``database.table_name`` appears.
-
-    ``log`` is told when the wait passes for a table that only some servers list.
-    """
-    where = f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'"
-    label = f"waitForTable: {database}.{table_name} not yet visible"
-    fanout = resolve_replica_fanout(client, cluster)
+    """Poll ``system.tables`` until ``database.table_name`` appears. ``log`` is
+    told when the wait passes for a table that only some servers list."""
+    where = _table_where(database, table_name)
+    every_replica = resolve_replica_fanout(client, cluster)
     grace_end = time.monotonic() + _SERVER_LOCAL_GRACE_SECONDS
 
     def _check() -> bool:
-        if _system_rows_match(client, "system.tables", where, "present", fanout):
-            return True
-        if time.monotonic() < grace_end:
-            raise RuntimeError(label)
-        local = _server_local_table(client, fanout, database, table_name, cluster=cluster)
-        if local is None:
-            raise RuntimeError(label)
-        if fanout is not None and local.count < fanout.replicas and log is not None:
+        fanout, only_on = every_replica, None
+        if time.monotonic() >= grace_end:
+            fanout, only_on = _table_fanout(client, every_replica, where, cluster)
+        if not _system_rows_match(client, "system.tables", where, "present", fanout):
+            msg = f"waitForTable: {database}.{table_name} not yet visible"
+            raise RuntimeError(msg)
+        if only_on and log is not None:
             log(
-                f"{database}.{table_name} is a {local.engine} table listed only on server "
-                f"{local.servers}. "
-                "This engine does not replicate, so migrate does not wait for the other servers; "
-                "a query that reaches one of them does not find the table."
+                f"{database}.{table_name} is listed only on server {only_on}: its engine does "
+                "not replicate, so queries on other servers do not find it."
             )
         return True
 
@@ -288,32 +251,14 @@ def wait_for_table_absent(
     client: Any, database: str, table_name: str, *, cluster: str | None = None
 ) -> None:
     """Poll ``system.tables`` until ``database.table_name`` no longer appears."""
-    label = f"waitForTableAbsent: {database}.{table_name} still present"
-    try:
-        _wait_for_system_rows(
-            client,
-            source="system.tables",
-            where=f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'",
-            want="absent",
-            label=label,
-            cluster=cluster,
-        )
-    except RuntimeError as error:
-        if str(error) != label:
-            raise
-        fanout = resolve_replica_fanout(client, cluster)
-        try:
-            local = _server_local_table(client, fanout, database, table_name, cluster=cluster)
-        except Exception:
-            local = None
-        if local is None:
-            raise
-        msg = (
-            f"{label}: it is a {local.engine} table on server {local.servers}, "
-            "and the DROP reached another server. Run DROP TABLE for it with another client, "
-            "repeating it until it reaches that server, then run chkit migrate --apply again."
-        )
-        raise RuntimeError(msg) from error
+    _wait_for_system_rows(
+        client,
+        source="system.tables",
+        where=f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'",
+        want="absent",
+        label=f"waitForTableAbsent: {database}.{table_name} still present",
+        cluster=cluster,
+    )
 
 def wait_for_column_absent(
     client: Any,
@@ -511,12 +456,9 @@ def wait_for_column_definition(
     )
 
     def _check(reader: Any) -> str | None:
-        rows = reader.query(sql).rows
-        listed = len({row.get("replica") for row in rows})
-        replicas = _required_replicas(
-            reader, fanout, listed, database, table_name, cluster=cluster
-        )
-        return _column_definition_mismatch(rows, replicas, expected)
+        target, _ = _table_fanout(reader, fanout, _table_where(database, table_name), cluster)
+        replicas = target.replicas if target else 1
+        return _column_definition_mismatch(reader.query(sql).rows, replicas, expected)
 
     _wait_until_applied(client, f"{database}.{table_name}.{column_name} definition", _check)
 
@@ -540,14 +482,13 @@ def wait_for_column_rename(
     )
 
     def _check(reader: Any) -> str | None:
+        target, _ = _table_fanout(reader, fanout, _table_where(database, table_name), cluster)
+        replicas = target.replicas if target else 1
         rows = reader.query(sql).rows
         stale = [str(row.get("replica")) for row in rows if row.get("name") == from_]
         if stale:
             return f"replica {', '.join(stale)} still lists column {from_}"
         renamed = {row.get("replica") for row in rows if row.get("name") == to}
-        replicas = _required_replicas(
-            reader, fanout, len(renamed), database, table_name, cluster=cluster
-        )
         if len(renamed) < replicas:
             return f"column {to} is listed on {len(renamed)} of {replicas} replicas"
         return None
@@ -673,10 +614,7 @@ def wait_for_exchange(client: Any, statement: str, *, cluster: str | None = None
     if fanout is None:
         return
     (db1, t1), (db2, t2) = tables
-    where = (
-        f"(database = '{_quote(db1)}' AND name = '{_quote(t1)}') OR "
-        f"(database = '{_quote(db2)}' AND name = '{_quote(t2)}')"
-    )
+    where = f"({_table_where(db1, t1)}) OR ({_table_where(db2, t2)})"
     sql = (
         "SELECT database, name, count(DISTINCT hostName()) AS replicas, "
         "uniqExact(uuid) AS uuids, any(toString(uuid)) AS sample_uuid "
@@ -684,17 +622,17 @@ def wait_for_exchange(client: Any, statement: str, *, cluster: str | None = None
     )
 
     def _check(reader: Any) -> str | None:
+        target, _ = _table_fanout(reader, fanout, where, cluster)
+        replicas = target.replicas if target else 1
         rows = reader.query(sql).rows
         if len(rows) < 2:  # noqa: PLR2004 - the two exchanged tables
             return f"only {len(rows)} of the 2 tables are listed"
         for row in rows:
-            listed = int(row.get("replicas", 0))
-            database, name = str(row.get("database")), str(row.get("name"))
-            replicas = _required_replicas(
-                reader, fanout, listed, database, name, cluster=cluster
-            )
-            if listed < replicas:
-                return f"{database}.{name} is listed on {listed} of {replicas} replicas"
+            if int(row.get("replicas", 0)) < replicas:
+                return (
+                    f"{row.get('database')}.{row.get('name')} is listed on "
+                    f"{row.get('replicas')} of {replicas} replicas"
+                )
             if int(row.get("uuids", 0)) != 1:
                 return f"replicas disagree on the uuid of {row.get('database')}.{row.get('name')}"
         if rows[0].get("sample_uuid") == rows[1].get("sample_uuid"):
@@ -841,6 +779,10 @@ def _renamed_column(member: str, statement: str | None) -> tuple[str, str] | Non
     if len(parts) == 2 and parts[0] and parts[1]:  # noqa: PLR2004
         return parts[0], parts[1]
     return None
+
+
+def _table_where(database: str, table_name: str) -> str:
+    return f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'"
 
 
 def _constraint_where(database: str, table_name: str, constraint_name: str) -> str:

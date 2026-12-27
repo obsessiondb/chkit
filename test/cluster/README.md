@@ -22,10 +22,7 @@ run it on demand for cluster e2e verification.
 | ch1  | `http://localhost:8123` | `localhost:9000` | shard=01, replica=ch1 |
 | ch2  | `http://localhost:8124` | `localhost:9001` | shard=01, replica=ch2 |
 
-Auth: user `default`, password `clusterpass`. Cluster name: `test_cluster`. The same
-two servers are also the cluster `default`, which chkit probes without
-`clickhouse.cluster`, as on ObsessionDB. Set `CHKIT_TEST_CLICKHOUSE` (e.g. `26.8`) for
-`cluster:up` to run another ClickHouse version.
+Auth: user `default`, password `clusterpass`. Cluster name: `test_cluster`.
 
 ## Run
 

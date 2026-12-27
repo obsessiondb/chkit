@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -232,5 +232,42 @@ export default schema(table({
 
     await node1.command(`DROP TABLE IF EXISTS ${DATABASE}.${renamed} ON CLUSTER '${CLUSTER}' SYNC`)
     await node1.command(`DROP TABLE IF EXISTS ${DATABASE}.\`${journalTable}\` ON CLUSTER '${CLUSTER}' SYNC`)
+  }, 90_000)
+
+  // Without `clickhouse.cluster`, as on ObsessionDB: the Atomic database keeps
+  // the tables on ch1, and the Replicated one gives both servers the journal.
+  test('migrate creates and changes a Memory table that one of two servers holds', async () => {
+    const prefix = createPrefix('serverlocal')
+    const local = `${prefix}local`
+    const replicated = `${prefix}replicated`
+    const project = await scaffold('')
+    const config = configFor(project.schemaPath, project.dir, NODE1)
+    await writeFile(project.configPath, config.replace(`cluster: '${CLUSTER}',`, '').replace(`database: '${DATABASE}'`, `database: '${replicated}'`))
+    const statements = [
+      ['create_table', `${local}.m`, `CREATE TABLE ${local}.m (id UInt64) ENGINE = Memory`],
+      ['create_table', `${local}.other`, `CREATE TABLE ${local}.other (id UInt64) ENGINE = Memory`],
+      ['alter_table_add_column', `${local}.m:column:a`, `ALTER TABLE ${local}.m ADD COLUMN a UInt8`],
+      ['alter_table_rename_column', `${local}.m:column_rename:a:b`, `ALTER TABLE ${local}.m RENAME COLUMN a TO b`],
+      ['exchange_tables', `${local}.m:exchange`, `EXCHANGE TABLES ${local}.m AND ${local}.other`],
+    ]
+    await mkdir(project.migrationsDir, { recursive: true })
+    await writeFile(
+      join(project.migrationsDir, '20990101000000_memory.sql'),
+      statements.map(([type, key, sql]) => `-- operation: ${type} key=table:${key} risk=safe\n${sql};\n`).join('\n'),
+    )
+    try {
+      for (const node of [node1, node2]) {
+        await node.command(`CREATE DATABASE ${local}`)
+        await node.command(`CREATE DATABASE ${replicated} ENGINE = Replicated('/chkit/${replicated}', '{shard}', '{replica}')`)
+      }
+      const migrate = runCli(project.dir, ['migrate', '--config', project.configPath, '--apply', '--json'])
+      expect(migrate.exitCode, formatTestDiagnostic('migrate', migrate)).toBe(0)
+      expect(migrate.stderr).toContain(`${local}.m is listed only on server ch1`)
+    } finally {
+      for (const node of [node1, node2]) {
+        await node.command(`DROP DATABASE IF EXISTS ${local} SYNC`)
+        await node.command(`DROP DATABASE IF EXISTS ${replicated} SYNC`)
+      }
+    }
   }, 90_000)
 })

@@ -47,7 +47,8 @@ def _recorder(live: _LiveClient) -> Callable[[str, str], list[str]]:
     def run(operation_type: str, operation_key: str) -> list[str]:
         live.queries.clear()
         wait_for_ddl_propagation(live, operation_type, operation_key)
-        return list(dict.fromkeys(live.queries))
+        engine_lookup = "SELECT hostName() AS replica, engine"
+        return [sql for sql in dict.fromkeys(live.queries) if not sql.startswith(engine_lookup)]
 
     return run
 
