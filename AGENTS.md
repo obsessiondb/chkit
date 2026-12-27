@@ -95,7 +95,7 @@ Key conventions:
 - **Never skip** — an unreachable server fails the test; never `test.skip()` or silently pass.
 - **State-based polling** — use `waitForTable()`, `waitForView()`, `waitForColumn()` instead of blind retry loops. ObsessionDB DDL is eventually consistent.
 - **Unique naming** — every test run uses `createPrefix()` / `createJournalTableName()` with timestamps and random suffixes to avoid collisions.
-- **Independent tests** — test files run side by side (`bun test --parallel` in the packages with E2E files; pytest-xdist hands out single tests), so no test may depend on another test's objects or order. Give a scenario that takes minutes its own file, so it runs beside the rest. chkit's slowest files start first, by `packages/cli/test-timings.json`; after adding or removing a slow one, refresh it in `packages/cli` with `bun run test --update-timings`.
+- **Independent tests** — test files run side by side (`bun test --parallel` in the packages with E2E files; pytest-xdist hands out single tests), so no test may depend on another test's objects or order. Give a scenario that takes minutes its own file, so it runs beside the rest. chkit's slowest files start first, by `packages/cli/test-timings.json`; after adding a slow one, refresh it in `packages/cli` with `bun run test --update-timings`.
 - **One live run per behavior** — when chkit and chkit-py plan the same SQL, a fixture in `test/fixtures` that both check proves it, and only chkit runs that SQL live. A port runs its own live tests for its own client code (lock, async queries, retries).
 - **Structured diagnostics** — use `formatTestDiagnostic()` for CLI failure messages.
 
