@@ -1,6 +1,7 @@
 {
   "version": 1,
   "files": {
+    "src/test/drift-unmanaged-clauses.e2e.test.ts": 62640,
     "src/test/migrate-async-query-id.e2e.test.ts": 37484,
     "src/test/cutover-retry.e2e.test.ts": 36284,
     "src/test/arg-errors-before-config.test.ts": 34470,
