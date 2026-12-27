@@ -5,7 +5,7 @@
  * fully cached `turbo run test` starts no Docker. Test tasks start in
  * parallel: the first one starts the stack under a lock, the others wait for
  * it and find it current: both services healthy and running the configuration
- * the compose file describes now, so a changed image or setting recreates them.
+ * the compose file describes now, so a changed image or setting recreates its service.
  * A service whose bind-mounted files no longer match
  * the checkout's is recreated too: a single-file bind mount follows the inode,
  * and git replaces a file it changes, so the container would keep the old file
@@ -45,7 +45,11 @@ await unlink(lockPath).catch(() => {})
 process.exit(exitCode)
 
 async function ensureStack(): Promise<number> {
-	if (!stackCurrent()) return await startStack([])
+	const outdated = outdatedServices()
+	if (outdated.length > 0) {
+		const up = await startStack(outdated)
+		if (up !== 0) return up
+	}
 	const stale = servicesWithStaleMounts()
 	if (stale.length === 0) return 0
 	console.log(
@@ -55,18 +59,19 @@ async function ensureStack(): Promise<number> {
 }
 
 /**
- * Both services are healthy and carry the config hash `compose up` would give
- * them now. `compose ps` prints an array or one object per line, depending on
+ * Services that are not healthy, or whose config hash is not the one `compose up`
+ * would give them now; both when Docker does not answer. `compose ps` prints an array or one object per line, depending on
  * its version.
  */
-function stackCurrent(): boolean {
+function outdatedServices(): string[] {
+	const names = ['clickhouse', 'kafka']
 	const hashes = Bun.spawnSync([...compose, 'config', '--hash', '*'], {
 		cwd: root,
 	})
 	const ps = Bun.spawnSync([...compose, 'ps', '--format', 'json'], {
 		cwd: root,
 	})
-	if (hashes.exitCode !== 0 || ps.exitCode !== 0) return false
+	if (hashes.exitCode !== 0 || ps.exitCode !== 0) return names
 	const wanted = new Map(
 		hashes.stdout
 			.toString()
@@ -82,9 +87,9 @@ function stackCurrent(): boolean {
 					.split('\n')
 					.filter(Boolean)
 					.map((line) => JSON.parse(line))
-	return ['clickhouse', 'kafka'].every((name) => {
+	return names.filter((name) => {
 		const service = services.find((candidate) => candidate.Service === name)
-		return (
+		return !(
 			service?.Health === 'healthy' &&
 			service.Labels.split(',').includes(
 				`com.docker.compose.config-hash=${wanted.get(name)}`,
@@ -141,8 +146,7 @@ function servicesWithStaleMounts(): string[] {
 }
 
 /**
- * Creates `services` anew, or the whole stack when empty. Their data volumes go
- * too: an older ClickHouse cannot read what a newer one wrote.
+ * Creates `services` anew. Their data volumes go too: an older ClickHouse cannot read what a newer one wrote.
  */
 async function startStack(services: string[]): Promise<number> {
 	await Bun.spawn([...compose, 'rm', '-fsv', ...services], options).exited
