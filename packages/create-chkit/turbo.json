@@ -1,0 +1,14 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_EXTENDS$",
+        "$TURBO_ROOT$/examples/manifest.json",
+        "$TURBO_ROOT$/examples/*/package.json",
+        "$TURBO_ROOT$/scripts/check-examples-manifest.ts"
+      ]
+    }
+  }
+}

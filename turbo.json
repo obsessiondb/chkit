@@ -7,23 +7,26 @@
   "tasks": {
     "@chkit/registry#build": {
       "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/registry-catalog.ts", "$TURBO_ROOT$/scripts/registry-consumer.ts", "$TURBO_ROOT$/packages/cli/src/test/e2e-testkit.ts", "$TURBO_ROOT$/packages/cli/src/test/spawn-cli.ts"],
       "outputs": []
     },
     "@chkit/docs#build": {
       "dependsOn": ["^build"],
       "env": ["PUBLIC_AGENTATION_ENABLED"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/registry/**", "$TURBO_ROOT$/scripts/build-registry.ts", "$TURBO_ROOT$/scripts/registry-catalog.ts", "$TURBO_ROOT$/scripts/check-registry-docs.ts", "$TURBO_ROOT$/packages/cli/src/registry/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/registry/**", "!$TURBO_ROOT$/registry/.turbo/**", "!$TURBO_ROOT$/registry/node_modules/**", "$TURBO_ROOT$/scripts/build-registry.ts", "$TURBO_ROOT$/scripts/registry-catalog.ts", "$TURBO_ROOT$/scripts/check-registry-docs.ts", "$TURBO_ROOT$/packages/cli/src/registry/**"],
       "outputs": ["dist/**", "public/r/**"]
     },
     "build": {
       "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "!src/**/*.test.ts", "!src/test/**", "!test/**", "!typecheck/**", "$TURBO_ROOT$/tsconfig.base.json"],
       "outputs": ["dist/**"]
     },
     "typecheck": {
-      "dependsOn": ["^typecheck"]
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig.base.json"]
     },
     "lint": {
-      "dependsOn": ["^lint"]
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/biome.json"]
     },
     "//#test:release": {
       "inputs": ["scripts/manual-release*.ts", "scripts/workspace-deps.ts", ".github/workflows/release-prepare.yml"],
