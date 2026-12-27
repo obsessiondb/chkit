@@ -98,6 +98,7 @@ describe('waitForExchange', () => {
     const db = {
       async query<T>(sql: string): Promise<T[]> {
         if (sql.includes('system.one')) return [{ replicas: 2 }] as T[]
+        if (sql.startsWith('SELECT hostName() AS replica, engine')) return []
         const rows = answers[Math.min(poll, answers.length - 1)]
         poll += 1
         return rows as T[]
