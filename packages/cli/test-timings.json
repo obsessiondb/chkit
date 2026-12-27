@@ -1,13 +1,13 @@
 {
   "version": 1,
   "files": {
-    "src/test/drift-unmanaged-clauses.e2e.test.ts": 62640,
     "src/test/migrate-async-query-id.e2e.test.ts": 37484,
     "src/test/cutover-retry.e2e.test.ts": 36284,
     "src/test/arg-errors-before-config.test.ts": 34470,
     "src/test/table-select.e2e.test.ts": 34434,
     "src/test/sync-partitions-node.e2e.test.ts": 33570,
     "src/test/cutover-nested-backfill.obsessiondb.e2e.test.ts": 32811,
+    "src/test/drift-unmanaged-clauses.e2e.test.ts": 27770,
     "src/test/migrate-interrupt.e2e.test.ts": 27671,
     "src/test/table-select-load.e2e.test.ts": 26357,
     "src/test/plugin.e2e.test.ts": 26145,
