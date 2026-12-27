@@ -9,7 +9,7 @@ The chkit team develops and tests against [ObsessionDB](/obsessiondb/overview/) 
 
 Use **ClickHouse 24.x or newer**, whether self-hosted, ClickHouse Cloud, or ObsessionDB. chkit uses SQL DDL and the HTTP interface. The team does not test older versions; they may reject generated DDL.
 
-The full test suite runs on open-source ClickHouse **26.8** (LTS) for every change. The tests whose result depends on the server, such as the `SharedMergeTree`/`Shared*` engine families, also run against ObsessionDB after each merge and nightly. Other versions are not part of these runs.
+The full test suite runs on open-source ClickHouse **26.8** (LTS) for every change. The tests whose result depends on the server, such as the `SharedMergeTree`/`Shared*` engine families, also run against ObsessionDB after each merge and nightly. Before each stable release, they also run on ClickHouse **26.3**, the previous LTS, and on the newest stable version.
 
 ## Version-gated features
 

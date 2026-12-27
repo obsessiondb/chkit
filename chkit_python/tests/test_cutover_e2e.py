@@ -23,6 +23,8 @@ from tests.cutover_scenario import (
 )
 from tests.e2e_testkit import resolve_live_env
 
+pytestmark = pytest.mark.clickhouse_version
+
 
 @pytest.fixture
 def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[CutoverTarget]:

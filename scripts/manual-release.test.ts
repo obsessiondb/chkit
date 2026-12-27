@@ -108,6 +108,7 @@ esac
 			scripts: {
 				changeset: 'changeset',
 				'version-packages': 'changeset version',
+				'test:clickhouse-versions': 'echo versions >> ../actions',
 			},
 		}),
 	)
@@ -166,6 +167,9 @@ test('automatic beta follows main until merged, including late changesets (#922)
 		)
 		expect(prepare(undefined, { stable: true })).toContain(
 			'branch=release/v0.1.1\n',
+		)
+		expect(readFileSync(join(dir, 'actions'), 'utf8')).toBe(
+			'create\nedit\nedit\nversions\ncreate\n',
 		)
 		expect(readFileSync(join(dir, 'body'), 'utf8')).toContain('channel: stable')
 	} finally {

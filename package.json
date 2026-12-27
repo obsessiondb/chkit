@@ -31,6 +31,7 @@
     "test": "turbo run test test:release",
     "test:release": "bun test scripts/manual-release.test.ts",
     "test:obsessiondb": "CHKIT_E2E_TARGET=obsessiondb turbo run test:obsessiondb --continue=dependencies-successful",
+    "test:clickhouse-versions": "scripts/test-clickhouse-versions.sh",
     "infra:up": "bun run scripts/infra-up.ts",
     "infra:down": "docker compose -f test/infra/docker-compose.yml down -v",
     "cluster:up": "docker compose -f test/cluster/docker-compose.yml up -d --wait",
