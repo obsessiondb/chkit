@@ -51,7 +51,13 @@ const stopTests = () => {
 		if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
 	}
 }
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, stopTests)
+let cancelled = false
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+	process.on(signal, () => {
+		cancelled = true
+		stopTests()
+	})
+}
 
 try {
 	await executor.command(`CREATE DATABASE ${quoteIdent(database)}`)
@@ -66,6 +72,7 @@ try {
 		(n) => n >= replicas,
 	)
 	if (listed < replicas) throw new Error(`${database} is on ${listed} of ${replicas} servers`)
+	if (cancelled) throw new Error('Cancelled before the tests started')
 	child = Bun.spawn(['sh', '-c', command], {
 		env: { ...process.env, CLICKHOUSE_DB: database, CHKIT_TEST_PREFIX_FILE: prefixFile },
 		stdio: ['inherit', 'inherit', 'inherit'],
@@ -82,28 +89,38 @@ try {
 }
 process.exit(exitCode)
 
-/** Drops until no server lists anything: one may still finish a CREATE of a stopped test, or apply a DROP late. */
+/**
+ * Drops until no server lists anything: one may still finish a CREATE of a
+ * stopped test, apply a DROP late or refuse a request. Returns what failed
+ * last when that takes more than a minute.
+ */
 async function dropEverything(): Promise<string[]> {
 	const prefixes = (await readFile(prefixFile, 'utf8')).trim().split('\n')
 	const created = `arrayExists(prefix -> startsWith(name, prefix), [${prefixes.map(stringLiteral).join(', ')}])`
 	const deadline = Date.now() + 60_000
 	for (;;) {
-		const objects = await executor.query<{ kind: 'database' | 'function'; name: string }>(
-			`SELECT DISTINCT 'database' AS kind, name FROM ${everywhere('system.databases')} WHERE ${created} ` +
-				`UNION ALL SELECT DISTINCT 'function' AS kind, name FROM ${everywhere('system.functions')} WHERE origin = 'SQLUserDefined' AND ${created}`,
-		)
-		if (objects.length === 0) return []
-		if (Date.now() >= deadline) return objects.map(({ kind, name }) => `${kind} ${name} is still listed`)
-		const drops = await Promise.allSettled(
-			objects.map(async ({ kind, name }) => {
-				if (kind === 'database') await dropDatabase(executor, name)
-				else await executor.command(`DROP FUNCTION IF EXISTS ${quoteIdent(name)}`)
-			}),
-		)
-		const failures = drops.flatMap((drop, i) =>
-			drop.status === 'rejected' ? [`${objects[i]?.kind} ${objects[i]?.name}: ${drop.reason}`] : [],
-		)
-		if (failures.length > 0) return failures
+		let failures: string[]
+		try {
+			const objects = await executor.query<{ kind: 'database' | 'function'; name: string }>(
+				`SELECT DISTINCT 'database' AS kind, name FROM ${everywhere('system.databases')} WHERE ${created} ` +
+					`UNION ALL SELECT DISTINCT 'function' AS kind, name FROM ${everywhere('system.functions')} WHERE origin = 'SQLUserDefined' AND ${created}`,
+			)
+			if (objects.length === 0) return []
+			failures = await Promise.all(
+				objects.map(async ({ kind, name }) => {
+					try {
+						if (kind === 'database') await dropDatabase(executor, name)
+						else await executor.command(`DROP FUNCTION IF EXISTS ${quoteIdent(name)}`)
+						return `${kind} ${name} is still listed`
+					} catch (error) {
+						return `${kind} ${name}: ${error}`
+					}
+				}),
+			)
+		} catch (error) {
+			failures = [`could not list what the run created: ${error}`]
+		}
+		if (Date.now() >= deadline) return failures
 		await sleep(500)
 	}
 }
