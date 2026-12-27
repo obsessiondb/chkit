@@ -128,17 +128,23 @@ _SERVER_LOCAL_GRACE_SECONDS = 5.0
 
 
 def _table_fanout(
-    reader: Any, fanout: ReplicaFanout | None, where: str, cluster: str | None
+    reader: Any,
+    fanout: ReplicaFanout | None,
+    database: str,
+    table_name: str,
+    *,
+    cluster: str | None,
 ) -> tuple[ReplicaFanout | None, str | None]:
-    """The replicas that must show a change to the tables ``where`` selects: only
-    the servers that list them, also returned by name, when their engines are
-    server-local. With ``clickhouse.cluster`` the statement ran on every server,
-    so all of them (TS ``tableFanout``)."""
+    """The replicas that must show a change to a table: only the servers that
+    list it, also returned by name, when its engine is server-local. With
+    ``clickhouse.cluster`` the statement ran on every server, so all of them
+    (TS ``tableFanout``)."""
     if fanout is None or cluster:
         return fanout, None
     rows = reader.query(
         "SELECT hostName() AS replica, engine "
-        f"FROM {all_replicas(fanout, 'system.tables')} WHERE {where}"
+        f"FROM {all_replicas(fanout, 'system.tables')} "
+        f"WHERE {_table_where(database, table_name)}"
     ).rows
     servers = list(dict.fromkeys(row.get("replica") for row in rows))
     local = all(row.get("engine") in _SERVER_LOCAL_ENGINES for row in rows)
@@ -164,7 +170,9 @@ def wait_for_table(
     def _check() -> bool:
         fanout, only_on = every_replica, None
         if time.monotonic() >= grace_end:
-            fanout, only_on = _table_fanout(client, every_replica, where, cluster)
+            fanout, only_on = _table_fanout(
+                client, every_replica, database, table_name, cluster=cluster
+            )
         if not _system_rows_match(client, "system.tables", where, "present", fanout):
             msg = f"waitForTable: {database}.{table_name} not yet visible"
             raise RuntimeError(msg)
@@ -456,7 +464,7 @@ def wait_for_column_definition(
     )
 
     def _check(reader: Any) -> str | None:
-        target, _ = _table_fanout(reader, fanout, _table_where(database, table_name), cluster)
+        target, _ = _table_fanout(reader, fanout, database, table_name, cluster=cluster)
         replicas = target.replicas if target else 1
         return _column_definition_mismatch(reader.query(sql).rows, replicas, expected)
 
@@ -482,7 +490,7 @@ def wait_for_column_rename(
     )
 
     def _check(reader: Any) -> str | None:
-        target, _ = _table_fanout(reader, fanout, _table_where(database, table_name), cluster)
+        target, _ = _table_fanout(reader, fanout, database, table_name, cluster=cluster)
         replicas = target.replicas if target else 1
         rows = reader.query(sql).rows
         stale = [str(row.get("replica")) for row in rows if row.get("name") == from_]
@@ -614,7 +622,10 @@ def wait_for_exchange(client: Any, statement: str, *, cluster: str | None = None
     if fanout is None:
         return
     (db1, t1), (db2, t2) = tables
-    where = f"({_table_where(db1, t1)}) OR ({_table_where(db2, t2)})"
+    where = (
+        f"(database = '{_quote(db1)}' AND name = '{_quote(t1)}') OR "
+        f"(database = '{_quote(db2)}' AND name = '{_quote(t2)}')"
+    )
     sql = (
         "SELECT database, name, count(DISTINCT hostName()) AS replicas, "
         "uniqExact(uuid) AS uuids, any(toString(uuid)) AS sample_uuid "
@@ -622,12 +633,14 @@ def wait_for_exchange(client: Any, statement: str, *, cluster: str | None = None
     )
 
     def _check(reader: Any) -> str | None:
-        target, _ = _table_fanout(reader, fanout, where, cluster)
-        replicas = target.replicas if target else 1
         rows = reader.query(sql).rows
         if len(rows) < 2:  # noqa: PLR2004 - the two exchanged tables
             return f"only {len(rows)} of the 2 tables are listed"
         for row in rows:
+            target, _ = _table_fanout(
+                reader, fanout, row["database"], row["name"], cluster=cluster
+            )
+            replicas = target.replicas if target else 1
             if int(row.get("replicas", 0)) < replicas:
                 return (
                     f"{row.get('database')}.{row.get('name')} is listed on "

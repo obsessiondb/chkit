@@ -75,19 +75,20 @@ const SERVER_LOCAL_ENGINES: ReadonlySet<unknown> = new Set(['Memory', 'Log', 'Ti
 const SERVER_LOCAL_GRACE_MS = 5_000
 
 /**
- * The replicas that must show a change to the tables `where` selects: only the
- * servers that list them, named in `onlyOn`, when their engines are server-local.
- * With `clickhouse.cluster` the statement ran on every server, so all of them.
+ * The replicas that must show a change to a table: only the servers that list
+ * it, named in `onlyOn`, when its engine is server-local. With `clickhouse.cluster`
+ * the statement ran on every server, so all of them.
  */
 async function tableFanout(
   reader: ClickHouseExecutor,
   fanout: ReplicaFanout | undefined,
-  where: string,
+  database: string,
+  tableName: string,
   options: PropagationOptions | undefined,
 ): Promise<(ReplicaFanout & { onlyOn?: string }) | undefined> {
   if (!fanout || options?.cluster) return fanout
   const rows = await reader.query<{ replica: string; engine: string }>(
-    `SELECT hostName() AS replica, engine FROM ${allReplicas(fanout, 'system.tables')} WHERE ${where}`,
+    `SELECT hostName() AS replica, engine FROM ${allReplicas(fanout, 'system.tables')} WHERE ${tableWhere(database, tableName)}`,
   )
   const servers = [...new Set(rows.map((row) => row.replica))]
   const local = servers.length > 0 && servers.length < fanout.replicas && rows.every((row) => SERVER_LOCAL_ENGINES.has(row.engine))
@@ -105,7 +106,7 @@ export async function waitForTable(
   const everyReplica = await resolveReplicaFanout(executor, options?.cluster)
   const graceEnd = performance.now() + SERVER_LOCAL_GRACE_MS
   await pollUntilDeadline(async () => {
-    const fanout = performance.now() < graceEnd ? everyReplica : await tableFanout(executor, everyReplica, where, options)
+    const fanout = performance.now() < graceEnd ? everyReplica : await tableFanout(executor, everyReplica, database, tableName, options)
     if (!(await systemRowsMatch(executor, wait, fanout))) throw new Error(wait.label)
     if (fanout && 'onlyOn' in fanout) {
       options?.log?.(`${database}.${tableName} is listed only on server ${fanout.onlyOn}: its engine does not replicate, so queries on other servers do not find it.`)
@@ -233,7 +234,7 @@ async function waitForColumnDefinition(
   const source = fanout ? allReplicas(fanout, 'system.columns') : 'system.columns'
   const sql = `SELECT hostName() AS replica, ${COLUMN_FIELDS.join(', ')} FROM ${source} WHERE ${columnWhere(database, tableName, columnName)}`
   await waitUntilApplied(executor, `${database}.${tableName}.${columnName} definition`, options, async (reader) => {
-    const target = await tableFanout(reader, fanout, tableWhere(database, tableName), options)
+    const target = await tableFanout(reader, fanout, database, tableName, options)
     return columnDefinitionMismatch(await reader.query<ColumnDefinitionRow>(sql), target?.replicas ?? 1, expected)
   })
 }
@@ -250,7 +251,7 @@ async function waitForColumnRename(
   const source = fanout ? allReplicas(fanout, 'system.columns') : 'system.columns'
   const sql = `SELECT hostName() AS replica, name FROM ${source} WHERE database = ${stringLiteral(database)} AND table = ${stringLiteral(tableName)} AND name IN (${stringLiteral(rename.from)}, ${stringLiteral(rename.to)})`
   await waitUntilApplied(executor, `${database}.${tableName} rename of column ${rename.from} to ${rename.to}`, options, async (reader) => {
-    const replicas = (await tableFanout(reader, fanout, tableWhere(database, tableName), options))?.replicas ?? 1
+    const replicas = (await tableFanout(reader, fanout, database, tableName, options))?.replicas ?? 1
     const rows = await reader.query<{ replica: string; name: string }>(sql)
     const stale = rows.filter((row) => row.name === rename.from).map((row) => row.replica)
     if (stale.length > 0) return `replica ${stale.join(', ')} still lists column ${rename.from}`
@@ -359,13 +360,13 @@ export async function waitForExchange(
   const fanout = await resolveReplicaFanout(executor)
   if (!fanout) return
   const [first, second] = tables
-  const where = `(${tableWhere(first.database, first.name)}) OR (${tableWhere(second.database, second.name)})`
+  const where = `(database = ${stringLiteral(first.database)} AND name = ${stringLiteral(first.name)}) OR (database = ${stringLiteral(second.database)} AND name = ${stringLiteral(second.name)})`
   const sql = `SELECT database, name, count(DISTINCT hostName()) AS replicas, uniqExact(uuid) AS uuids, any(toString(uuid)) AS sample_uuid FROM ${allReplicas(fanout, 'system.tables')} WHERE ${where} GROUP BY database, name`
   await waitUntilApplied(executor, `EXCHANGE TABLES ${first.database}.${first.name} AND ${second.database}.${second.name}`, options, async (reader) => {
-    const { replicas } = (await tableFanout(reader, fanout, where, options)) ?? fanout
     const rows = await reader.query<{ database: string; name: string; replicas: number | string; uuids: number | string; sample_uuid: string }>(sql)
     if (rows.length < 2) return `only ${rows.length} of the 2 tables are listed`
     for (const row of rows) {
+      const { replicas } = (await tableFanout(reader, fanout, row.database, row.name, options)) ?? fanout
       if (Number(row.replicas) < replicas) return `${row.database}.${row.name} is listed on ${row.replicas} of ${replicas} replicas`
       if (Number(row.uuids) !== 1) return `replicas disagree on the uuid of ${row.database}.${row.name}`
     }

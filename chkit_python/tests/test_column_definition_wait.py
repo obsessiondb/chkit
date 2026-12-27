@@ -584,3 +584,21 @@ def test_a_column_change_must_show_on_every_server_that_lists_the_memory_table()
     add("r1")
     with pytest.raises(RuntimeError, match="1 of 2 replicas"):
         add("r1", "r2")
+
+
+def test_a_column_rename_and_an_exchange_pass_when_only_one_server_lists_the_memory_table() -> None:
+    engines = _listed_on("Memory", "r1")
+    renamed = _Target([[{"replica": "r1", "name": "b"}]], engines=engines)
+    wait_for_ddl_propagation(
+        renamed, "alter_table_rename_column", "table:app.m:column_rename:a:b"
+    )
+    swapped = [
+        {"database": "app", "name": name, "replicas": 1, "uuids": 1, "sample_uuid": name}
+        for name in ("a", "b")
+    ]
+    wait_for_ddl_propagation(
+        _Target([swapped], engines=engines),
+        "exchange_tables",
+        "x",
+        statement="EXCHANGE TABLES app.a AND app.b",
+    )

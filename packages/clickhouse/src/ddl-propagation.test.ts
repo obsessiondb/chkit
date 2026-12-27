@@ -502,4 +502,12 @@ describe('waitForDDLPropagation: tables that only some servers keep', () => {
     await add(memory('r1'))
     await expect(add(memory('r1', 'r2'))).rejects.toThrow('1 of 2 replicas')
   })
+
+  test('a column rename and an exchange pass when only one server lists the Memory table', async () => {
+    const renamed = fakeTarget([[{ replica: 'r1', name: 'b' }]], { engines: memory('r1') })
+    await waitForDDLPropagation(renamed.db, 'alter_table_rename_column', 'table:app.m:column_rename:a:b', FAST)
+    const swapped = ['a', 'b'].map((name) => ({ database: 'app', name, replicas: 1, uuids: 1, sample_uuid: name }))
+    const exchanged = fakeTarget([swapped], { engines: memory('r1') })
+    await waitForDDLPropagation(exchanged.db, 'exchange_tables', 'x', { ...FAST, statement: 'EXCHANGE TABLES app.a AND app.b' })
+  })
 })
