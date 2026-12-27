@@ -1,5 +1,6 @@
 import http from 'node:http'
 import https from 'node:https'
+import { getDefaultAutoSelectFamilyAttemptTimeout } from 'node:net'
 
 /**
  * Asked once, as a submit's HTTP request is created (#765). Returning false
@@ -171,6 +172,22 @@ function once(fn: () => void): () => void {
 }
 
 /**
+ * How long one address of a host may take to connect before the next is tried.
+ * Node's 250 ms and Bun's 500 ms are shorter than TCP's 1 s retry of a lost
+ * packet. With no IPv6 route, trying the next address then fails at once, and
+ * the whole connection with it. A higher limit set for the runtime is kept.
+ */
+const CONNECT_ATTEMPT_TIMEOUT_MS = 2_000
+
+export function createHttpAgent(url: string, options: http.AgentOptions): http.Agent {
+  const agentOptions = {
+    ...options,
+    autoSelectFamilyAttemptTimeout: Math.max(CONNECT_ATTEMPT_TIMEOUT_MS, getDefaultAutoSelectFamilyAttemptTimeout()),
+  }
+  return new URL(url).protocol === 'https:' ? new https.Agent(agentOptions) : new http.Agent(agentOptions)
+}
+
+/**
  * An agent that asks the admission registered under a request's query_id
  * when Node (or Bun) creates that request, before any socket is assigned.
  * The caller reads the refusal from its own record (see `recordingAdmission`):
@@ -182,10 +199,10 @@ export function createAdmissionAgent(
   connectTimeoutMs: number = SEND_CONNECT_TIMEOUT_MS,
 ): http.Agent {
   // The socket limit is the send queue's: the agent never queues a request.
-  const options = { keepAlive: urlConnectionOptions(url).keepAlive, maxSockets: Number.POSITIVE_INFINITY }
-  const agent = (new URL(url).protocol === 'https:'
-    ? new https.Agent(options)
-    : new http.Agent(options)) as RequestAgent
+  const agent = createHttpAgent(url, {
+    keepAlive: urlConnectionOptions(url).keepAlive,
+    maxSockets: Number.POSITIVE_INFINITY,
+  }) as RequestAgent
   const addRequest = agent.addRequest.bind(agent)
   agent.addRequest = (req, requestOptions) => {
     // Admission is decided before the agent touches a socket. A refused

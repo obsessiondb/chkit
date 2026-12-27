@@ -886,6 +886,25 @@ def test_format_connection_error_names_the_network_failure_as_ts(
     ) == "Could not connect to ClickHouse at http://localhost:8199 (connection refused)"
 
 
+def test_format_connection_error_names_a_missing_route() -> None:
+    error = DatabaseError(
+        CONNECTION_REFUSED_ERROR.replace(
+            "[Errno 61] Connection refused", "[Errno 101] Network is unreachable"
+        )
+    )
+    assert format_connection_error(error, "https://ch.example.com") == (
+        "Could not connect to ClickHouse at https://ch.example.com (network unreachable)"
+    )
+
+
+def test_format_connection_error_leaves_a_server_exception_about_another_server() -> None:
+    error = DatabaseError(
+        "Received ClickHouse exception, code: 1000, server response: Poco::Exception. "
+        "Code: 1000, e.code() = 0, Timeout: connect timed out: 10.255.255.1:81"
+    )
+    assert format_connection_error(error, "http://localhost:8199") is None
+
+
 def test_format_connection_error_hints_at_the_default_localhost_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

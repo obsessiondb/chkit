@@ -1,4 +1,6 @@
+import type { Agent } from 'node:http'
 import { createRequire } from 'node:module'
+import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import { buffer } from 'node:stream/consumers'
 import {
@@ -29,6 +31,7 @@ import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 import {
 	acquireSendSlot,
 	createAdmissionAgent,
+	createHttpAgent,
 	createSendQueue,
 	isSendNotAdmitted,
 	recordingAdmission,
@@ -341,7 +344,7 @@ type ClickHouseClient = ReturnType<typeof createClient>
 type ClickHouseConfig = NonNullable<ChxConfig['clickhouse']>
 type ClickHouseClientOptions = {
 	keepAlive?: boolean
-	httpAgent?: import('node:http').Agent
+	httpAgent?: Agent
 	compression?: {
 		request?: boolean
 		response?: boolean
@@ -585,6 +588,7 @@ const NETWORK_ERROR_LABELS: Record<string, string> = {
 	ETIMEDOUT: 'connection timed out',
 	ECONNRESET: 'connection reset',
 	EHOSTUNREACH: 'host unreachable',
+	ENETUNREACH: 'network unreachable',
 }
 
 /**
@@ -597,9 +601,11 @@ const NETWORK_ERROR_LABELS: Record<string, string> = {
 const NETWORK_MESSAGE_PATTERNS: Array<[RegExp, string]> = [
 	[/ENOTFOUND|getaddrinfo|EAI_AGAIN|Was there a typo/i, 'host not found'],
 	[/ECONNREFUSED/i, 'connection refused'],
-	[/ETIMEDOUT|timed out/i, 'connection timed out'],
+	// Not "timed out": a ClickHouse exception can say that of a server it reads from.
+	[/ETIMEDOUT/i, 'connection timed out'],
 	[/ECONNRESET/i, 'connection reset'],
 	[/EHOSTUNREACH/i, 'host unreachable'],
+	[/ENETUNREACH/i, 'network unreachable'],
 ]
 
 function networkLabelFromError(error: Error): string | undefined {
@@ -610,6 +616,19 @@ function networkLabelFromError(error: Error): string | undefined {
 		if (pattern.test(error.message)) return label
 	}
 	return undefined
+}
+
+/**
+ * What each address of the host answered, e.g. `: IPv4 ETIMEDOUT, IPv6 ENETUNREACH`, or '' when the label says it all.
+ * Bun reports an address with no route as ECONNREFUSED, not ENETUNREACH.
+ */
+function connectAttempts(error: Error): string {
+	if (!(error instanceof AggregateError)) return ''
+	if (new Set(error.errors.map((attempt: NodeJS.ErrnoException) => attempt.code)).size < 2) return ''
+	const attempts = error.errors.map((attempt: NodeJS.ErrnoException & { address?: string }) =>
+		[attempt.address && `IPv${isIP(attempt.address)}`, attempt.code].filter(Boolean).join(' '),
+	)
+	return `: ${attempts.join(', ')}`
 }
 
 /**
@@ -653,7 +672,7 @@ export function formatConnectionError(
 			isLocalhostDefault && envUnset
 				? '\n  Hint: CLICKHOUSE_URL is not set — chkit fell back to the default localhost endpoint. Set CLICKHOUSE_URL to point at your ClickHouse instance.'
 				: ''
-		return `Could not connect to ClickHouse at ${shownUrl} (${label})${hint}`
+		return `Could not connect to ClickHouse at ${shownUrl} (${label}${connectAttempts(error)})${hint}`
 	}
 	return undefined
 }
@@ -948,6 +967,17 @@ function credentialOptions(config: ClickHouseConfig): { username?: string; passw
 	}
 }
 
+/**
+ * Without keep-alive (cancellation), every query connects within one shared
+ * deadline, which a longer limit per address would use up: the client's own
+ * agent keeps the runtime's limit. An invalid URL is left for the client to report.
+ */
+function agentOptions(url: string, keepAlive = true): { http_agent?: Agent } {
+	if (!keepAlive || !URL.canParse(url)) return {}
+	const fromUrl = urlConnectionOptions(url)
+	return { http_agent: createHttpAgent(url, { keepAlive: fromUrl.keepAlive, maxSockets: fromUrl.maxOpenConnections }) }
+}
+
 export function createStatelessClickHouseClient(
 	config: ClickHouseConfig,
 	clickhouseSettings: ClickHouseSettings = DEFAULT_CLICKHOUSE_SETTINGS,
@@ -963,7 +993,7 @@ export function createStatelessClickHouseClient(
 		log: SILENT_CLIENT_LOG,
 		...(options.compression ? { compression: options.compression } : {}),
 		...(options.keepAlive !== undefined ? { keep_alive: { enabled: options.keepAlive } } : {}),
-		...(options.httpAgent ? { http_agent: options.httpAgent, set_basic_auth_header: true } : {}),
+		...(options.httpAgent ? { http_agent: options.httpAgent, set_basic_auth_header: true } : agentOptions(config.url, options.keepAlive)),
 	})
 }
 
@@ -990,6 +1020,7 @@ export function createSessionClickHouseClient(
 		log: SILENT_CLIENT_LOG,
 		...(options.compression ? { compression: options.compression } : {}),
 		...(options.keepAlive !== undefined ? { keep_alive: { enabled: options.keepAlive } } : {}),
+		...agentOptions(config.url, options.keepAlive),
 	})
 }
 
@@ -1070,6 +1101,7 @@ export function createExecutorWithClient(
 					// last; a client default would put them before a profile (#790).
 					clickhouse_settings: { wait_end_of_query: 1 },
 					log: SILENT_CLIENT_LOG,
+					...agentOptions(config.url),
 				})
 				try {
 					const fallbackResult = await fallback.command({
