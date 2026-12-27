@@ -97,6 +97,37 @@ export function startCli(
   return { result, kill: (signal = 'SIGKILL') => proc.kill(signal) }
 }
 
+/**
+ * Reads until `predicate` accepts the value, for a state that only a CLI still
+ * running can reach. Throws with the CLI's output once `run` ends without it.
+ * A failing read counts as not there yet: the run may still create the table.
+ */
+export async function waitDuringRun<T>(
+  run: { result: Promise<CliResult> },
+  read: () => Promise<T>,
+  predicate: (value: T) => boolean,
+  label: string,
+): Promise<T> {
+  let ended: CliResult | undefined
+  void run.result.then((result) => {
+    ended = result
+  })
+  for (;;) {
+    let last: unknown
+    try {
+      const value = await read()
+      if (predicate(value)) return value
+      last = value
+    } catch (error) {
+      last = error instanceof Error ? error.message : error
+    }
+    if (ended) {
+      throw new Error(formatTestDiagnostic(`the run ended before ${label}; last read: ${JSON.stringify(last)}`, ended))
+    }
+    await sleep(200)
+  }
+}
+
 function isValidJson(str: string): boolean {
   try {
     JSON.parse(str)

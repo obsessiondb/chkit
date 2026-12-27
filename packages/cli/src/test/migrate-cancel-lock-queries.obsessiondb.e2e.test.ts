@@ -18,6 +18,7 @@ import {
   heldLockClaim,
   quoteIdent,
   startCli,
+  waitDuringRun,
   waitForTable,
 } from './e2e-testkit.js'
 
@@ -44,13 +45,7 @@ describe('migrate --cancel-lock-queries (#732)', () => {
     const fixture = await createFixture('cancel_lock')
     try {
       const killed = migrate(fixture)
-      // Its first row shows that the load runs. The run ends only after the load.
-      let ended: CliResult | undefined
-      void killed.result.then((result) => { ended = result })
-      while ((await countEvents(fixture)) === 0) {
-        if (ended) throw new Error(formatTestDiagnostic('the run ended before a row of its load was visible', ended))
-        await Bun.sleep(200)
-      }
+      await waitDuringRun(killed, () => countEvents(fixture), (rows) => rows > 0, 'the load stored a row')
       killed.kill()
       expect((await killed.result).exitCode).not.toBe(0)
       const before = await targetUUID(fixture)
