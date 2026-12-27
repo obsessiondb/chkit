@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import {
+  createDatabase,
   dropDatabase,
   type CliResult,
   createJournalTableName,
@@ -18,7 +19,7 @@ import {
   pollUntil,
   quoteIdent,
   startCli,
-  waitForRows,
+  waitDuringRun,
   waitForTable,
 } from './e2e-testkit.js'
 
@@ -43,7 +44,7 @@ describe('async migrate re-run of a started step (#672)', () => {
     const fixture = await createFixture('rerun_finished')
     try {
       const killed = migrate(fixture)
-      const queryId = await waitForStartedQueryId(fixture)
+      const queryId = await waitForStartedQueryId(fixture, killed)
       await pollUntil(
         () => fixture.executor.queryStatus(queryId, { everyReplica: true }),
         (found) => found.status === 'running',
@@ -80,7 +81,7 @@ describe('async migrate re-run of a started step (#672)', () => {
     const fixture = await createFixture('rerun_flush')
     try {
       const killed = migrate(fixture)
-      const queryId = await waitForStartedQueryId(fixture)
+      const queryId = await waitForStartedQueryId(fixture, killed)
       await pollUntil(
         () => fixture.executor.queryStatus(queryId, { everyReplica: true, runningOnly: true }),
         (found) => found.status === 'running',
@@ -152,7 +153,7 @@ async function createFixture(label: string): Promise<Fixture> {
     migration,
     executor: createLiveExecutor(env),
   }
-  await fixture.executor.command(`CREATE DATABASE ${quoteIdent(database)}`)
+  await createDatabase(fixture.executor, database)
   await fixture.executor.command(`CREATE TABLE ${quoteIdent(database)}.events (id UInt64) ENGINE = MergeTree ORDER BY id`)
   await waitForTable(fixture.executor, database, 'events')
   return fixture
@@ -181,12 +182,12 @@ function journalQuery(fixture: Fixture): string {
   )
 }
 
-async function waitForStartedQueryId(fixture: Fixture): Promise<string> {
-  const [row] = await waitForRows<{ statuses: string; queryId: string }>(
-    fixture.executor,
-    journalQuery(fixture),
+async function waitForStartedQueryId(fixture: Fixture, run: ReturnType<typeof migrate>): Promise<string> {
+  const [row] = await waitDuringRun(
+    run,
+    () => fixture.executor.query<{ statuses: string; queryId: string }>(journalQuery(fixture)),
     (rows) => rows[0]?.statuses === 'started',
-    'journal reads started',
+    'the journal read started',
   )
   return row?.queryId ?? ''
 }

@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import {
+  createDatabase,
   dropDatabase,
   type CliResult,
   createJournalTableName,
@@ -18,6 +19,7 @@ import {
   quoteIdent,
   runOnEveryReplica,
   startCli,
+  waitDuringRun,
   waitForRows,
   waitForTable,
 } from './e2e-testkit.js'
@@ -63,7 +65,7 @@ describe('async mutations', () => {
         mergesStopped = true
         await runOnEveryReplica(fixture.executor, getLiveEnv(), `SYSTEM STOP MERGES ${db}.t`)
         run = migrate(fixture, args)
-        const queryId = await waitForStartedQueryId(fixture)
+        const queryId = await waitForStartedQueryId(fixture, run)
         await pollUntil(
           () => fixture.executor.queryStatus(queryId, { everyReplica: true }),
           (found) => found.status === 'running',
@@ -159,7 +161,7 @@ async function createFixture(label: string, statement: string): Promise<Fixture>
   )
   const executor = createLiveExecutor(env)
   const db = quoteIdent(database)
-  await executor.command(`CREATE DATABASE ${db}`)
+  await createDatabase(executor, database)
   await executor.command(`CREATE TABLE ${db}.t (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY k`)
   await executor.command(`CREATE TABLE ${db}.seen (s UInt64) ENGINE = MergeTree ORDER BY s`)
   await waitForTable(executor, database, 't')
@@ -192,12 +194,12 @@ function journalSQL(fixture: Fixture): string {
 }
 
 // The query id of the async attempt, once the journal records it as started.
-async function waitForStartedQueryId(fixture: Fixture): Promise<string> {
-  const [row] = await waitForRows<{ status: string; queryId: string }>(
-    fixture.executor,
-    journalSQL(fixture),
+async function waitForStartedQueryId(fixture: Fixture, run: ReturnType<typeof migrate>): Promise<string> {
+  const [row] = await waitDuringRun(
+    run,
+    () => fixture.executor.query<{ status: string; queryId: string }>(journalSQL(fixture)),
     (rows) => rows[0]?.status === 'started' && rows[0]?.queryId !== '',
-    'the journal records the attempt as started',
+    'the journal recorded the attempt as started',
   )
   return row?.queryId ?? ''
 }

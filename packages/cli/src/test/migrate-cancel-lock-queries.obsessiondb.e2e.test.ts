@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import {
+  createDatabase,
   dropDatabase,
   type CliResult,
   createJournalTableName,
@@ -17,7 +18,7 @@ import {
   heldLockClaim,
   quoteIdent,
   startCli,
-  waitForRows,
+  waitDuringRun,
   waitForTable,
 } from './e2e-testkit.js'
 
@@ -44,7 +45,7 @@ describe('migrate --cancel-lock-queries (#732)', () => {
     const fixture = await createFixture('cancel_lock')
     try {
       const killed = migrate(fixture)
-      await waitForRows<{ n: string }>(fixture.executor, `SELECT toString(count()) AS n FROM ${table(fixture, 'events')}`, (rows) => Number(rows[0]?.n) > 0, 'the load stores rows')
+      await waitDuringRun(killed, () => countEvents(fixture), (rows) => rows > 0, 'the load stored a row')
       killed.kill()
       expect((await killed.result).exitCode).not.toBe(0)
       const before = await targetUUID(fixture)
@@ -120,7 +121,7 @@ async function createFixture(label: string): Promise<Fixture> {
     executor: createLiveExecutor(env),
   }
   const { executor } = fixture
-  await executor.command(`CREATE DATABASE ${quoteIdent(database)}`)
+  await createDatabase(executor, database)
   // One-row granules keep the sleep per block below the server's limit.
   await executor.command(`CREATE TABLE ${table(fixture, 'frozen')} (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1`)
   await executor.command(`CREATE TABLE ${table(fixture, 'events')} (id UInt64) ENGINE = MergeTree ORDER BY id`)

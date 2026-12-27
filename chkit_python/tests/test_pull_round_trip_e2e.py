@@ -20,6 +20,7 @@ from chkit.cli.main import app
 from chkit.clickhouse.client import ClickHouseClient
 from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import (
+    create_database,
     create_journal_table_name,
     create_prefix,
     drop_database,
@@ -287,7 +288,7 @@ def test_pull_uses_order_by_as_the_primary_key_a_table_does_not_declare(
         )
     ) as client:
         try:
-            client.execute(f"CREATE DATABASE {quote_ident(database)}")
+            create_database(client, database)
             client.execute(
                 f"CREATE TABLE {quote_ident(database)}.events (a UInt8, b UInt8) "
                 "ENGINE = MergeTree ORDER BY (b, a)"

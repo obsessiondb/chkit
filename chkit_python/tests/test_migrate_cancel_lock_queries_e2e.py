@@ -25,6 +25,7 @@ import pytest
 from chkit.clickhouse.client import ClickHouseClient
 from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import (
+    create_database,
     create_journal_table_name,
     create_prefix,
     drop_database,
@@ -120,7 +121,7 @@ def make_fixture() -> Iterator[Fixture]:
     )
     try:
         db = quote_ident(database)
-        client.execute(f"CREATE DATABASE {db}")
+        create_database(client, database)
         # One-row granules keep the sleep per block below the server's limit.
         client.execute(
             f"CREATE TABLE {db}.frozen (id UInt64) ENGINE = MergeTree ORDER BY id "

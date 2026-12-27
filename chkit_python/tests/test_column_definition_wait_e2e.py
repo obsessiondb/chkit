@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from chkit import TableDefinition, table
+from chkit.clickhouse import ddl_propagation
 from chkit.clickhouse.client import ClickHouseClient
 from chkit.clickhouse.ddl_propagation import wait_for_ddl_propagation
 from chkit.clickhouse.replicas import all_replicas, resolve_replica_fanout
@@ -140,8 +141,6 @@ def test_planned_modify_remove_rename_and_index_statements_pass_the_wait(
 def test_a_definition_the_server_does_not_show_fails_the_wait_naming_the_field(
     live: ClickHouseClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("chkit.clickhouse.ddl_propagation.RETRY_DELAY_SECONDS", 0.05)
-    monkeypatch.setattr("chkit.clickhouse.ddl_propagation.DEFINITION_WAIT_DEADLINE_SECONDS", 2.0)
     db = live.database
     name = f"{create_prefix('defwait_py_miss')}t"
     qualified = f"{quote_ident(db)}.{quote_ident(name)}"
@@ -152,6 +151,9 @@ def test_a_definition_the_server_does_not_show_fails_the_wait_naming_the_field(
         wait_for_ddl_propagation(live, "create_table", f"table:{db}.{name}")
         # The statement never runs, as if the server accepted it without
         # applying it. A wait that only checks the column is listed would pass.
+        # With a poll interval as long as the deadline, the wait ends after one
+        # check, which may take until the deadline to answer.
+        monkeypatch.setattr(ddl_propagation, "RETRY_DELAY_SECONDS", ddl_propagation.DEFINITION_WAIT_DEADLINE_SECONDS)
         with pytest.raises(
             RuntimeError, match="reports default_expression \"'old'\", the statement sets \"'new'\""
         ):
