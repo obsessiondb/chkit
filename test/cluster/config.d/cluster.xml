@@ -28,6 +28,22 @@
                 </replica>
             </shard>
         </test_cluster>
+        <!-- ObsessionDB names its cluster `default`, and chkit probes it when
+             `clickhouse.cluster` is not set. -->
+        <default>
+            <secret>chkit_cluster_secret</secret>
+            <shard>
+                <internal_replication>true</internal_replication>
+                <replica>
+                    <host>ch1</host>
+                    <port>9000</port>
+                </replica>
+                <replica>
+                    <host>ch2</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </default>
     </remote_servers>
 
     <!-- Distributed DDL queue lives in Keeper at this path -->

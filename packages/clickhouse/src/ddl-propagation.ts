@@ -64,6 +64,48 @@ export interface PropagationOptions {
   pollIntervalMs?: number
   /** Upper bound on a wait. Defaults to 30 s. */
   deadlineMs?: number
+  /** Told when a wait passes for a table that only some servers list. */
+  log?: (line: string) => void
+}
+
+// Engines that store rows on one server and never replicate them. ObsessionDB
+// keeps a Memory table on the server that created it; the others are expected
+// to behave the same there, but that is untested.
+const SERVER_LOCAL_ENGINES: ReadonlySet<string> = new Set(['Memory', 'Log', 'TinyLog', 'StripeLog', 'Set', 'Join', 'Buffer'])
+
+/**
+ * The engine and servers of a table that lives only where it was created, or
+ * undefined when every replica must list it. With `clickhouse.cluster` the
+ * statement ran `ON CLUSTER`, so every server must have it.
+ */
+async function serverLocalTable(
+  reader: ClickHouseExecutor,
+  fanout: ReplicaFanout | undefined,
+  database: string,
+  tableName: string,
+  options: PropagationOptions | undefined,
+): Promise<{ engine: string; servers: string } | undefined> {
+  if (!fanout || options?.cluster) return undefined
+  const rows = await reader.query<{ replica: string; engine: string }>(
+    `SELECT hostName() AS replica, engine FROM ${allReplicas(fanout, 'system.tables')} WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(tableName)} ORDER BY replica`,
+  )
+  const [first] = rows
+  if (!first || !rows.every((row) => SERVER_LOCAL_ENGINES.has(row.engine))) return undefined
+  return { engine: first.engine, servers: rows.map((row) => row.replica).join(', ') }
+}
+
+/** How many replicas must show a change to a table that `listed` of them show it on. */
+async function requiredReplicas(
+  reader: ClickHouseExecutor,
+  fanout: ReplicaFanout | undefined,
+  listed: number,
+  database: string,
+  tableName: string,
+  options: PropagationOptions | undefined,
+): Promise<number> {
+  const replicas = fanout?.replicas ?? 1
+  if (listed === 0 || listed >= replicas) return replicas
+  return (await serverLocalTable(reader, fanout, database, tableName, options)) ? 1 : replicas
 }
 
 export async function waitForTable(
@@ -72,11 +114,20 @@ export async function waitForTable(
   tableName: string,
   options?: PropagationOptions,
 ): Promise<void> {
-  await waitForSystemRows(executor, {
+  const wait: SystemRowsWait = {
     source: 'system.tables',
     where: `database = ${stringLiteral(database)} AND name = ${stringLiteral(tableName)}`,
     want: 'present',
     label: `waitForTable: ${database}.${tableName} not yet visible`,
+  }
+  const fanout = await resolveReplicaFanout(executor, options?.cluster)
+  await pollUntilDeadline(async () => {
+    if (await systemRowsMatch(executor, wait, fanout)) return
+    const local = await serverLocalTable(executor, fanout, database, tableName, options)
+    if (!local) throw new Error(wait.label)
+    options?.log?.(
+      `${database}.${tableName} is a ${local.engine} table listed only on server ${local.servers}. This engine does not replicate, so migrate does not wait for the other servers; a query that reaches one of them does not find the table.`,
+    )
   }, options)
 }
 
@@ -199,9 +250,11 @@ async function waitForColumnDefinition(
   const expected = await expectedColumnValues(executor, intent)
   const source = fanout ? allReplicas(fanout, 'system.columns') : 'system.columns'
   const sql = `SELECT hostName() AS replica, ${COLUMN_FIELDS.join(', ')} FROM ${source} WHERE ${columnWhere(database, tableName, columnName)}`
-  await waitUntilApplied(executor, `${database}.${tableName}.${columnName} definition`, options, async (reader) =>
-    columnDefinitionMismatch(await reader.query<ColumnDefinitionRow>(sql), fanout?.replicas ?? 1, expected),
-  )
+  await waitUntilApplied(executor, `${database}.${tableName}.${columnName} definition`, options, async (reader) => {
+    const rows = await reader.query<ColumnDefinitionRow>(sql)
+    const listed = new Set(rows.map((row) => row.replica)).size
+    return columnDefinitionMismatch(rows, await requiredReplicas(reader, fanout, listed, database, tableName, options), expected)
+  })
 }
 
 /** Waits until no replica lists the old name and every replica lists the new one. */
@@ -213,7 +266,6 @@ async function waitForColumnRename(
   options?: PropagationOptions,
 ): Promise<void> {
   const fanout = await resolveReplicaFanout(executor, options?.cluster)
-  const replicas = fanout?.replicas ?? 1
   const source = fanout ? allReplicas(fanout, 'system.columns') : 'system.columns'
   const sql = `SELECT hostName() AS replica, name FROM ${source} WHERE database = ${stringLiteral(database)} AND table = ${stringLiteral(tableName)} AND name IN (${stringLiteral(rename.from)}, ${stringLiteral(rename.to)})`
   await waitUntilApplied(executor, `${database}.${tableName} rename of column ${rename.from} to ${rename.to}`, options, async (reader) => {
@@ -221,6 +273,7 @@ async function waitForColumnRename(
     const stale = rows.filter((row) => row.name === rename.from).map((row) => row.replica)
     if (stale.length > 0) return `replica ${stale.join(', ')} still lists column ${rename.from}`
     const renamed = new Set(rows.filter((row) => row.name === rename.to).map((row) => row.replica))
+    const replicas = await requiredReplicas(reader, fanout, renamed.size, database, tableName, options)
     if (renamed.size < replicas) return `column ${rename.to} is listed on ${renamed.size} of ${replicas} replicas`
     return undefined
   })
@@ -331,7 +384,8 @@ export async function waitForExchange(
     const rows = await reader.query<{ database: string; name: string; replicas: number | string; uuids: number | string; sample_uuid: string }>(sql)
     if (rows.length < 2) return `only ${rows.length} of the 2 tables are listed`
     for (const row of rows) {
-      if (Number(row.replicas) < fanout.replicas) return `${row.database}.${row.name} is listed on ${row.replicas} of ${fanout.replicas} replicas`
+      const replicas = await requiredReplicas(reader, fanout, Number(row.replicas), row.database, row.name, options)
+      if (Number(row.replicas) < replicas) return `${row.database}.${row.name} is listed on ${row.replicas} of ${replicas} replicas`
       if (Number(row.uuids) !== 1) return `replicas disagree on the uuid of ${row.database}.${row.name}`
     }
     if (rows[0]?.sample_uuid === rows[1]?.sample_uuid) return 'both names report the same uuid'
@@ -393,12 +447,23 @@ export async function waitForTableAbsent(
   tableName: string,
   options?: PropagationOptions,
 ): Promise<void> {
-  await waitForSystemRows(executor, {
-    source: 'system.tables',
-    where: `database = ${stringLiteral(database)} AND name = ${stringLiteral(tableName)}`,
-    want: 'absent',
-    label: `waitForTableAbsent: ${database}.${tableName} still present`,
-  }, options)
+  const label = `waitForTableAbsent: ${database}.${tableName} still present`
+  try {
+    await waitForSystemRows(executor, {
+      source: 'system.tables',
+      where: `database = ${stringLiteral(database)} AND name = ${stringLiteral(tableName)}`,
+      want: 'absent',
+      label,
+    }, options)
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== label) throw error
+    const fanout = await resolveReplicaFanout(executor, options?.cluster)
+    const local = await serverLocalTable(executor, fanout, database, tableName, options).catch(() => undefined)
+    if (!local) throw error
+    throw new Error(
+      `${label}: it is a ${local.engine} table on server ${local.servers}, and the DROP reached another server. Run DROP TABLE for it with another client, repeating it until it reaches that server, then run chkit migrate --apply again.`,
+    )
+  }
 }
 
 /**

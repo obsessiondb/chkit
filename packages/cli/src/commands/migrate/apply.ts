@@ -118,10 +118,11 @@ async function completePropagation(input: {
   operation: MigrationOperationSummary | undefined
   statement: string
   cluster: string | undefined
+  log: (line: string) => void
 }): Promise<void> {
-  const { db, journalStore, file, index, identity, operation, statement, cluster } = input
+  const { db, journalStore, file, index, identity, operation, statement, cluster, log } = input
   if (hasPropagationWait(operation)) {
-    await waitForDDLPropagation(db, operation.type, operation.key, { cluster, statement })
+    await waitForDDLPropagation(db, operation.type, operation.key, { cluster, statement, log })
   }
   const state = (await journalStore.readMigrationState(file)) ?? input.fallbackState
   await journalStore.writeMigrationState(
@@ -459,6 +460,7 @@ export async function applyMigration(input: {
           operation,
           statement,
           cluster: config.clickhouse?.cluster,
+          log,
         })
       } else {
         debug('migrate', `${file}#${i}: already completed in a prior run — skipping`)
@@ -571,6 +573,7 @@ export async function applyMigration(input: {
         operation,
         statement,
         cluster: config.clickhouse?.cluster,
+        log,
       })
     }
   }

@@ -120,18 +120,86 @@ def _poll(check_fn: Callable[[], bool]) -> None:
     raise RuntimeError(msg)
 
 
+# Engines that store rows on one server and never replicate them. ObsessionDB
+# keeps a Memory table on the server that created it; the others are expected
+# to behave the same there, but that is untested.
+_SERVER_LOCAL_ENGINES = frozenset(
+    {"Memory", "Log", "TinyLog", "StripeLog", "Set", "Join", "Buffer"}
+)
+
+
+def _server_local_table(
+    reader: Any,
+    fanout: ReplicaFanout | None,
+    database: str,
+    table_name: str,
+    *,
+    cluster: str | None,
+) -> tuple[str, str] | None:
+    """The engine and servers of a table that lives only where it was created,
+    or None when every replica must list it. With ``clickhouse.cluster`` the
+    statement ran ``ON CLUSTER``, so every server must have it."""
+    if fanout is None or cluster:
+        return None
+    rows = reader.query(
+        "SELECT hostName() AS replica, engine "
+        f"FROM {all_replicas(fanout, 'system.tables')} "
+        f"WHERE database = '{_quote(database)}' AND name = '{_quote(table_name)}' ORDER BY replica"
+    ).rows
+    if not rows or any(row.get("engine") not in _SERVER_LOCAL_ENGINES for row in rows):
+        return None
+    return str(rows[0]["engine"]), ", ".join(str(row["replica"]) for row in rows)
+
+
+def _required_replicas(
+    reader: Any,
+    fanout: ReplicaFanout | None,
+    listed: int,
+    database: str,
+    table_name: str,
+    *,
+    cluster: str | None,
+) -> int:
+    """How many replicas must show a change to a table that ``listed`` of them show it on."""
+    replicas = fanout.replicas if fanout else 1
+    if listed == 0 or listed >= replicas:
+        return replicas
+    local = _server_local_table(reader, fanout, database, table_name, cluster=cluster)
+    return 1 if local else replicas
+
+
 def wait_for_table(
-    client: Any, database: str, table_name: str, *, cluster: str | None = None
+    client: Any,
+    database: str,
+    table_name: str,
+    *,
+    cluster: str | None = None,
+    log: Callable[[str], None] | None = None,
 ) -> None:
-    """Poll ``system.tables`` until ``database.table_name`` appears."""
-    _wait_for_system_rows(
-        client,
-        source="system.tables",
-        where=f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'",
-        want="present",
-        label=f"waitForTable: {database}.{table_name} not yet visible",
-        cluster=cluster,
-    )
+    """Poll ``system.tables`` until ``database.table_name`` appears.
+
+    ``log`` is told when the wait passes for a table that only some servers list.
+    """
+    where = f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'"
+    fanout = resolve_replica_fanout(client, cluster)
+
+    def _check() -> bool:
+        if _system_rows_match(client, "system.tables", where, "present", fanout):
+            return True
+        local = _server_local_table(client, fanout, database, table_name, cluster=cluster)
+        if local is None:
+            msg = f"waitForTable: {database}.{table_name} not yet visible"
+            raise RuntimeError(msg)
+        engine, servers = local
+        if log is not None:
+            log(
+                f"{database}.{table_name} is a {engine} table listed only on server {servers}. "
+                "This engine does not replicate, so migrate does not wait for the other servers; "
+                "a query that reaches one of them does not find the table."
+            )
+        return True
+
+    _poll(_check)
 
 def wait_for_view(
     client: Any, database: str, view_name: str, *, cluster: str | None = None
@@ -207,14 +275,33 @@ def wait_for_table_absent(
     client: Any, database: str, table_name: str, *, cluster: str | None = None
 ) -> None:
     """Poll ``system.tables`` until ``database.table_name`` no longer appears."""
-    _wait_for_system_rows(
-        client,
-        source="system.tables",
-        where=f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'",
-        want="absent",
-        label=f"waitForTableAbsent: {database}.{table_name} still present",
-        cluster=cluster,
-    )
+    label = f"waitForTableAbsent: {database}.{table_name} still present"
+    try:
+        _wait_for_system_rows(
+            client,
+            source="system.tables",
+            where=f"database = '{_quote(database)}' AND name = '{_quote(table_name)}'",
+            want="absent",
+            label=label,
+            cluster=cluster,
+        )
+    except RuntimeError as error:
+        if str(error) != label:
+            raise
+        fanout = resolve_replica_fanout(client, cluster)
+        try:
+            local = _server_local_table(client, fanout, database, table_name, cluster=cluster)
+        except Exception:
+            local = None
+        if local is None:
+            raise
+        engine, servers = local
+        msg = (
+            f"{label}: it is a {engine} table on server {servers}, and the DROP reached another "
+            "server. Run DROP TABLE for it with another client, repeating it until it reaches "
+            "that server, then run chkit migrate --apply again."
+        )
+        raise RuntimeError(msg) from error
 
 def wait_for_column_absent(
     client: Any,
@@ -410,12 +497,16 @@ def wait_for_column_definition(
         f"WHERE database = '{_quote(database)}' AND table = '{_quote(table_name)}' "
         f"AND name = '{_quote(column_name)}'"
     )
-    replicas = fanout.replicas if fanout else 1
-    _wait_until_applied(
-        client,
-        f"{database}.{table_name}.{column_name} definition",
-        lambda reader: _column_definition_mismatch(reader.query(sql).rows, replicas, expected),
-    )
+
+    def _check(reader: Any) -> str | None:
+        rows = reader.query(sql).rows
+        listed = len({row.get("replica") for row in rows})
+        replicas = _required_replicas(
+            reader, fanout, listed, database, table_name, cluster=cluster
+        )
+        return _column_definition_mismatch(rows, replicas, expected)
+
+    _wait_until_applied(client, f"{database}.{table_name}.{column_name} definition", _check)
 
 
 def wait_for_column_rename(
@@ -429,7 +520,6 @@ def wait_for_column_rename(
 ) -> None:
     """Wait until no replica lists the old name and every replica lists the new one."""
     fanout = resolve_replica_fanout(client, cluster)
-    replicas = fanout.replicas if fanout else 1
     source = all_replicas(fanout, "system.columns") if fanout else "system.columns"
     sql = (
         f"SELECT hostName() AS replica, name FROM {source} "
@@ -443,6 +533,9 @@ def wait_for_column_rename(
         if stale:
             return f"replica {', '.join(stale)} still lists column {from_}"
         renamed = {row.get("replica") for row in rows if row.get("name") == to}
+        replicas = _required_replicas(
+            reader, fanout, len(renamed), database, table_name, cluster=cluster
+        )
         if len(renamed) < replicas:
             return f"column {to} is listed on {len(renamed)} of {replicas} replicas"
         return None
@@ -583,11 +676,13 @@ def wait_for_exchange(client: Any, statement: str, *, cluster: str | None = None
         if len(rows) < 2:  # noqa: PLR2004 - the two exchanged tables
             return f"only {len(rows)} of the 2 tables are listed"
         for row in rows:
-            if int(row.get("replicas", 0)) < fanout.replicas:
-                return (
-                    f"{row.get('database')}.{row.get('name')} is listed on "
-                    f"{row.get('replicas')} of {fanout.replicas} replicas"
-                )
+            listed = int(row.get("replicas", 0))
+            database, name = str(row.get("database")), str(row.get("name"))
+            replicas = _required_replicas(
+                reader, fanout, listed, database, name, cluster=cluster
+            )
+            if listed < replicas:
+                return f"{database}.{name} is listed on {listed} of {replicas} replicas"
             if int(row.get("uuids", 0)) != 1:
                 return f"replicas disagree on the uuid of {row.get('database')}.{row.get('name')}"
         if rows[0].get("sample_uuid") == rows[1].get("sample_uuid"):
@@ -864,6 +959,7 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
     *,
     cluster: str | None = None,
     statement: str | None = None,
+    log: Callable[[str], None] | None = None,
 ) -> None:
     """Dispatch the right ``wait_for_*`` based on the operation type + key.
 
@@ -907,7 +1003,7 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
     database, table, column, index, projection = parsed
 
     if operation_type in {"create_table", "alter_rename_table"}:
-        wait_for_table(client, database, table, cluster=cluster)
+        wait_for_table(client, database, table, cluster=cluster, log=log)
         return
     if operation_type in {"create_view", "create_materialized_view"}:
         wait_for_view(client, database, table, cluster=cluster)
@@ -936,7 +1032,7 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
         if rename is not None:
             wait_for_column_rename(client, database, table, *rename, cluster=cluster)
         else:
-            wait_for_table(client, database, table, cluster=cluster)
+            wait_for_table(client, database, table, cluster=cluster, log=log)
         return
     if operation_type == "alter_table_drop_column":
         if column is not None:
@@ -974,4 +1070,4 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
 
     # alter_table_modify_setting, alter_table_modify_ttl, alter_table_reset_setting,
     # alter_materialized_view_modify_refresh, etc. → basic table presence check.
-    wait_for_table(client, database, table, cluster=cluster)
+    wait_for_table(client, database, table, cluster=cluster, log=log)

@@ -22,6 +22,7 @@ from chkit.clickhouse.alter_column_statement import (
 from chkit.clickhouse.ddl_propagation import wait_for_ddl_propagation
 
 KEY = "table:app.events:column:raw"
+_ENGINES = "SELECT hostName() AS replica, engine "
 _FORMAT = re.compile(r"^SELECT formatQuerySingleLine\('SELECT (.*)'\) AS formatted$")
 
 
@@ -39,12 +40,13 @@ class _Target:
 
     Each poll of a system table answers with the next entry of ``polls`` (the
     last one repeats); ``formatQuerySingleLine`` answers from ``formatted``, or
-    echoes its input.
+    echoes its input, and the engine lookup from ``engines``.
     """
 
     polls: list[list[dict[str, Any]]]
     replicas: int = 2
     formatted: dict[str, str] = field(default_factory=dict[str, str])
+    engines: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     queries: list[str] = field(default_factory=list[str])
     _poll: int = 0
 
@@ -52,6 +54,8 @@ class _Target:
         self.queries.append(sql)
         if "system.one" in sql:
             return _Result([{"replicas": self.replicas}])
+        if sql.startswith(_ENGINES):
+            return _Result(list(self.engines))
         match = _FORMAT.match(sql)
         if match:
             given = re.sub(r"\\(.)", r"\1", match.group(1))
@@ -61,7 +65,11 @@ class _Target:
         return _Result(rows)
 
     def polled(self, source: str) -> list[str]:
-        return [q for q in self.queries if source in q and "system.one" not in q]
+        return [
+            q
+            for q in self.queries
+            if source in q and "system.one" not in q and not q.startswith(_ENGINES)
+        ]
 
 
 def _row(replica: str, **fields: str) -> dict[str, Any]:
@@ -539,3 +547,93 @@ def test_rename_column_without_the_statement_splits_a_key_with_one_colon() -> No
     wait_for_ddl_propagation(target, "alter_table_rename_column", "table:app.events:column_rename:x:y")
 
     assert "name IN ('x', 'y')" in target.polled("system.columns")[0]
+
+
+# ---------- tables that only the server that created them holds ----------
+
+MEMORY_ON_R1 = [{"replica": "r1", "engine": "Memory"}]
+_EXCHANGED = [
+    {"database": "app", "name": "a", "replicas": 1, "uuids": 1, "sample_uuid": "1"},
+    {"database": "app", "name": "b", "replicas": 1, "uuids": 1, "sample_uuid": "2"},
+]
+_LOCAL_CASES: list[tuple[str, str, str | None, list[dict[str, Any]]]] = [
+    ("create_table", "table:app.m", None, [{"replicas": 1}]),
+    ("alter_table_rename_table", "table:app.m:rename_table", None, [{"replicas": 1}]),
+    ("alter_table_add_column", "table:app.m:column:raw", None, [_row("r1")]),
+    (
+        "alter_table_modify_column",
+        "table:app.m:column:raw",
+        "ALTER TABLE app.m MODIFY COLUMN raw String",
+        [_row("r1")],
+    ),
+    (
+        "alter_table_rename_column",
+        "table:app.m:column_rename:a:b",
+        "ALTER TABLE app.m RENAME COLUMN a TO b",
+        [{"replica": "r1", "name": "b"}],
+    ),
+    ("exchange_tables", "x", "EXCHANGE TABLES app.a AND app.b", _EXCHANGED),
+]
+
+
+@pytest.mark.parametrize(
+    ("operation", "key", "statement", "rows"), _LOCAL_CASES, ids=[case[0] for case in _LOCAL_CASES]
+)
+def test_a_memory_table_on_one_server_passes_and_a_mergetree_table_does_not(
+    operation: str, key: str, statement: str | None, rows: list[dict[str, Any]]
+) -> None:
+    memory = _Target([rows], engines=MEMORY_ON_R1)
+    wait_for_ddl_propagation(memory, operation, key, statement=statement)
+    assert len(memory.polled("clusterAllReplicas('default', system.")) == 1
+
+    for engines in (
+        [{"replica": "r1", "engine": "MergeTree"}],
+        [{"replica": "r1", "engine": "SharedMergeTree"}],
+        [{"replica": "r1", "engine": "Null"}],
+        [*MEMORY_ON_R1, {"replica": "r2", "engine": "MergeTree"}],
+    ):
+        with pytest.raises(RuntimeError, match=r"not yet visible|1 of 2 replicas"):
+            wait_for_ddl_propagation(
+                _Target([rows], engines=engines), operation, key, statement=statement
+            )
+
+
+def test_says_which_server_holds_a_created_memory_table() -> None:
+    lines: list[str] = []
+    wait_for_ddl_propagation(
+        _Target([[{"replicas": 1}]], engines=MEMORY_ON_R1),
+        "create_table",
+        "table:app.m",
+        log=lines.append,
+    )
+    assert lines == [
+        "app.m is a Memory table listed only on server r1. This engine does not replicate, so "
+        "migrate does not wait for the other servers; a query that reaches one of them does not "
+        "find the table."
+    ]
+
+
+def test_with_a_cluster_every_server_must_list_a_memory_table() -> None:
+    with pytest.raises(RuntimeError, match=r"waitForTable: app\.m not yet visible"):
+        wait_for_ddl_propagation(
+            _Target([[{"replicas": 1}]], engines=MEMORY_ON_R1),
+            "create_table",
+            "table:app.m",
+            cluster="prod",
+        )
+
+
+def test_a_memory_table_is_not_created_until_a_server_lists_it() -> None:
+    with pytest.raises(RuntimeError, match=r"waitForTable: app\.m not yet visible"):
+        wait_for_ddl_propagation(_Target([[{"replicas": 0}]]), "create_table", "table:app.m")
+
+
+def test_a_drop_that_reached_another_server_says_where_the_memory_table_is() -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=r"waitForTableAbsent: app\.m still present: it is a Memory table on server r1, "
+        "and the DROP reached another server",
+    ):
+        wait_for_ddl_propagation(
+            _Target([[{"replicas": 1}]], engines=MEMORY_ON_R1), "drop_table", "table:app.m"
+        )

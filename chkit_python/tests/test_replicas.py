@@ -32,10 +32,13 @@ class _Result:
     rows: list[dict[str, Any]]
 
 
+_ENGINES = "SELECT hostName() AS replica, engine "
+
+
 @dataclass
 class _ReplicaClient:
     """Two replicas behind one endpoint; ``visible`` is how many replicas report
-    the object on each successive poll."""
+    the object, a MergeTree table, on each successive poll."""
 
     visible: list[int]
     replicas: int = 2
@@ -43,6 +46,8 @@ class _ReplicaClient:
     journal_rows: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
 
     def query(self, sql: str, settings: object = None) -> _Result:
+        if sql.startswith(_ENGINES):
+            return _Result([{"replica": "r1", "engine": "MergeTree"}])
         self.queries.append(sql)
         if "system.one" in sql:
             return _Result([{"replicas": self.replicas}])
