@@ -15,7 +15,6 @@ import {
   planDiff,
   type PlannedCutover,
   type SchemaDefinition,
-  groupTypeChanges,
 } from '@chkit/core'
 
 import { defineFlags, typedFlags, type ChxPluginCommand } from '../../plugins.js'
@@ -40,6 +39,7 @@ import {
   applySelectedRenameSuggestions,
   assertCliColumnMappingsResolvable,
   buildExplicitColumnRenameSuggestions,
+  ignoredColumnRenameWarnings,
 } from './plan-pipeline.js'
 import {
   assertCliDictionaryMappingsResolvable,
@@ -237,13 +237,13 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   plan = applyExplicitRenames(plan, renames, definitions)
   assertCliColumnMappingsResolvable(cliColumnMappings, plan, definitions)
-  plan = applySelectedRenameSuggestions(plan, buildExplicitColumnRenameSuggestions(plan, columnMappings), {
-    previous: remappedPreviousDefinitions,
-    next: definitions,
-  })
-  plan = {
-    ...plan,
-    operations: groupTypeChanges(plan.operations, { previous: remappedPreviousDefinitions, next: definitions }),
+  try {
+    plan = applySelectedRenameSuggestions(plan, buildExplicitColumnRenameSuggestions(plan, columnMappings), {
+      previous: remappedPreviousDefinitions,
+      next: definitions,
+    })
+  } catch (error) {
+    return reportValidationError(error, jsonMode)
   }
 
   plan = await pluginRuntime.runOnPlanCreated(
@@ -296,6 +296,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     .map((def) => [`${def.database}.${def.name}`, def]))
   const warnings = [
     ...databaseWarnings(previousDefinitions, scopedDefinitions),
+    ...ignoredColumnRenameWarnings(plan, columnMappings, remappedPreviousDefinitions),
     ...definitions.flatMap((def) => {
       if (def.kind !== 'table') return []
       const name = `${def.database}.${def.name}`

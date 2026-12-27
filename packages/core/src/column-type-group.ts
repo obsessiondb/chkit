@@ -44,7 +44,9 @@ export function groupTypeChanges(operations: MigrationOperation[], definitions: 
   const result = [...operations]
   for (const table of tables) {
     const alter = `ALTER TABLE ${renderQualifiedName(table.def.database, table.def.name)} `
-    if (operations.some((op) => op.type === 'alter_table_rename_column' && op.sql.startsWith(alter))) continue
+    // The old definition has the new name of a column whose rename runs first (`renameChangedColumns`).
+    const renamed = [...table.oldColumns.values()].map(({ name }) => ` TO ${quoteIdentifier(name)};`)
+    if (operations.some((op) => op.type === 'alter_table_rename_column' && op.sql.startsWith(alter) && !renamed.some((to) => op.sql.endsWith(to)))) continue
     const statements = operations.map((op, index) => tableStatement(op, ids[index] ?? '', table))
     for (const [first, last] of conflictingRuns(statements, table)) {
       result.splice(first, last - first + 1, ...mergeStatements(statements.slice(first, last + 1), table, alter))

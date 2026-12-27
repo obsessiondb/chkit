@@ -1,12 +1,17 @@
 import type {
+  ColumnRename,
   ColumnRenameSuggestion,
   MigrationOperation,
   MigrationPlan,
   RiskLevel,
   SchemaDefinition,
+  TableDefinition,
 } from '@chkit/core'
 import {
   columnRenameKey,
+  groupTypeChanges,
+  planRenamedColumnChanges,
+  renameChangedColumns,
   operationKeyComparator,
   isColumnStatement,
   orderColumnStatements,
@@ -31,7 +36,8 @@ export function addsSortingColumn(op: MigrationOperation): boolean {
 
 /**
  * Replaces each selected (DROP, ADD) column pair with a RENAME COLUMN, then
- * orders the column statements again with the renames (#746, #758):
+ * orders the column statements again with the renames (#746, #758) and groups
+ * the type changes:
  * `definitions` is the schema the plan was made from, after table and
  * dictionary renames, and the schema it reaches.
  */
@@ -40,19 +46,17 @@ export function applySelectedRenameSuggestions(
   selectedSuggestions: ColumnRenameSuggestion[],
   definitions: ColumnStatementDefinitions
 ): MigrationPlan {
-  if (selectedSuggestions.length === 0) return plan
+  if (selectedSuggestions.length === 0) return { ...plan, operations: groupTypeChanges(plan.operations, definitions) }
 
   const operationKeysToRemove = new Set<string>()
-  const renameOperations: MigrationOperation[] = []
+  const renameOperations: Array<{ rename: ColumnRename; operation: MigrationOperation }> = []
 
   for (const suggestion of selectedSuggestions) {
     operationKeysToRemove.add(suggestion.dropOperationKey)
     operationKeysToRemove.add(suggestion.addOperationKey)
     renameOperations.push({
-      type: 'alter_table_rename_column',
-      key: columnRenameKey(suggestion),
-      risk: 'caution',
-      sql: suggestion.confirmationSQL,
+      rename: suggestion,
+      operation: { type: 'alter_table_rename_column', key: columnRenameKey(suggestion), risk: 'caution', sql: suggestion.confirmationSQL },
     })
   }
 
@@ -64,15 +68,28 @@ export function applySelectedRenameSuggestions(
     }
   }
 
-  const operations = orderColumnStatements(
+  // A renamed column that also changes: its table runs the renames first, and
+  // the rest is planned as if the columns already had their new names.
+  const previous = renameChangedColumns(definitions, selectedSuggestions)
+  const renamedFirst = previous.filter((def, index): def is TableDefinition => def.kind === 'table' && def !== definitions.previous[index])
+  const runsFirst = (rename: ColumnRename) => renamedFirst.some((def) => def.database === rename.database && def.name === rename.table)
+  const ordered = orderColumnStatements(
     mergeOperations(
       plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-      renameOperations,
+      [
+        ...renamedFirst.flatMap((def) => planRenamedColumnChanges(def, definitions.next, selectedSuggestions)),
+        ...renameOperations.filter(({ rename }) => !runsFirst(rename)).map(({ operation }) => operation),
+      ],
       definitions.next
     ),
-    definitions,
-    selectedSuggestions
+    { previous, next: definitions.next },
+    selectedSuggestions.filter((rename) => !runsFirst(rename))
   )
+  for (const { rename, operation } of renameOperations.filter(({ rename }) => runsFirst(rename)).reverse()) {
+    const alter = `ALTER TABLE ${renderQualifiedName(rename.database, rename.table)} `
+    ordered.splice(ordered.findIndex((op) => isColumnStatement(op) && op.sql.startsWith(alter)), 0, operation)
+  }
+  const operations = groupTypeChanges(ordered, { previous, next: definitions.next })
 
   return {
     operations,
@@ -153,13 +170,15 @@ export function buildExplicitColumnRenameSuggestions(
   mappings: ColumnRenameMapping[]
 ): ColumnRenameSuggestion[] {
   if (mappings.length === 0) return []
-  const operationKeys = new Set(plan.operations.map((operation) => operation.key))
+  const keysOf = (type: MigrationOperation['type']) => new Set(plan.operations.flatMap((op) => (op.type === type ? [op.key] : [])))
+  const dropped = keysOf('alter_table_drop_column')
+  const added = keysOf('alter_table_add_column')
 
   const suggestions: ColumnRenameSuggestion[] = []
   for (const mapping of mappings) {
     const dropOperationKey = `table:${mapping.database}.${mapping.table}:column:${mapping.from}`
     const addOperationKey = `table:${mapping.database}.${mapping.table}:column:${mapping.to}`
-    if (!operationKeys.has(dropOperationKey) || !operationKeys.has(addOperationKey)) continue
+    if (!dropped.has(dropOperationKey) || !added.has(addOperationKey)) continue
     suggestions.push({
       kind: 'column',
       database: mapping.database,
@@ -178,6 +197,16 @@ export function buildExplicitColumnRenameSuggestions(
   }
 
   return suggestions
+}
+
+/** Warns where a column is dropped although the schema says that it is renamed. */
+export function ignoredColumnRenameWarnings(plan: MigrationPlan, mappings: ColumnRenameMapping[], previous: SchemaDefinition[]): string[] {
+  const dropped = new Set(plan.operations.flatMap((op) => (op.type === 'alter_table_drop_column' ? [op.key] : [])))
+  return mappings.flatMap(({ database, table, from, to }) => {
+    const before = previous.find((def): def is TableDefinition => def.kind === 'table' && def.database === database && def.name === table)
+    if (!dropped.has(`table:${database}.${table}:column:${from}`) || !before?.columns.some((column) => column.name === to)) return []
+    return [`renamedFrom on ${database}.${table}.${to} is ignored because ${to} already exists. This migration drops ${from} and its data.`]
+  })
 }
 
 export function assertCliColumnMappingsResolvable(

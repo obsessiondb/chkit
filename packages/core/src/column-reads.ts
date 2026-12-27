@@ -1,5 +1,6 @@
 import { parseColumnDefault } from './column-default.js'
 import { EXPRESSION_KEYWORDS, LITERAL_WORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
+import { quoteIdentifier, renderIdentifier } from './identifier.js'
 import type { ColumnRenameSuggestion, SchemaDefinition } from './model.js'
 import type { DependencyGraph } from './object-dependencies.js'
 import { type SQLToken, identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
@@ -274,8 +275,33 @@ export function dottedNames(sql: string, columns: ReadonlySet<string>): string[]
   )
 }
 
-/** `dottedNames` over the `tokens` of an expression, without trivia. */
-function namesRead(tokens: SQLToken[], columns: ReadonlySet<string>): string[] {
+/** `sql` with its reads of the renamed columns under their new names. `onPart` gets each one it reads only a part of, as in `a.keys`. */
+export function renameReads(
+  sql: string,
+  columns: ReadonlySet<string>,
+  names: ReadonlyMap<string, string>,
+  onPart?: (column: string) => void
+): string {
+  const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
+  let result = ''
+  let copied = 0
+  namesRead(tokens, columns, (name, first, last) => {
+    const to = names.get(name)
+    const [start, end] = [tokens[first], tokens[last]]
+    if (to === undefined || !start || !end) return
+    result += sql.slice(copied, start.start) + (start.kind === 'quoted_identifier' ? quoteIdentifier(to) : renderIdentifier(to))
+    copied = end.end
+    if (tokens[last + 1]?.text === '.' && tokens[last + 2]?.kind !== 'number') onPart?.(name)
+  })
+  return result + sql.slice(copied)
+}
+
+/** `dottedNames` over the `tokens` of an expression, without trivia. `onRead` gets the first and last token of each. */
+function namesRead(
+  tokens: SQLToken[],
+  columns: ReadonlySet<string>,
+  onRead?: (name: string, first: number, last: number) => void
+): string[] {
   const skipped = notColumnNames(tokens)
   const found: string[] = []
   const keywords = keywordNames(tokens, columns, skipped)
@@ -301,6 +327,10 @@ function namesRead(tokens: SQLToken[], columns: ReadonlySet<string>): string[] {
       const name = longestColumnPrefix(run.slice(start), columns)
       if (name === undefined) continue
       found.push(name)
+      // The dots between the parts are tokens too.
+      let end = start + 1
+      while (run.slice(start, end).join('.') !== name) end += 1
+      onRead?.(name, first + 2 * start, first + 2 * (end - 1))
       break
     }
   }
