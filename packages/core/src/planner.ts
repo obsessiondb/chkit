@@ -60,7 +60,7 @@ import { textIndexFingerprint } from './text-index.js'
 import { assertSnapshotSettingKeys, assertValidDefinitions, dictionarySourceIsHidden, validateQuotedWhitespaceChanges } from './validate.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
-import { type ColumnRename, dottedNames } from './column-reads.js'
+import { type ColumnRename, dottedNames, ttlCycleColumns } from './column-reads.js'
 import { keyClauseFingerprint, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
 import { findTopLevelSQLPattern, stripAllWrappingParens } from './sql-scan.js'
 import { identifierName, tokenizeSQL } from './sql-lexer.js'
@@ -592,19 +592,25 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
   )
   const droppedColumns = columnDiff.removed
   assertColumnKinds(newDef, columnDiff.changed)
+  const addedCycle = ttlCycleColumns(newDef, columnDiff.added)
   for (const column of columnDiff.added) {
+    const key = `table:${newDef.database}.${newDef.name}:column:${column.name}`
     ops.push( {
       type: 'alter_table_add_column',
-      key: `table:${newDef.database}.${newDef.name}:column:${column.name}`,
+      key,
       risk: column === addition ? 'caution' : 'safe',
-      sql: renderAlterAddColumn(newDef, column, column === addition),
+      sql: renderAlterAddColumn(newDef, addedCycle.has(column) ? { ...column, ttl: undefined } : column, column === addition),
     })
+    if (addedCycle.has(column)) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterModifyColumn(newDef, column) })
   }
   for (const change of columnDiff.changed) ops.push(...columnChangeOperations(newDef, change))
+  const removedCycle = ttlCycleColumns(oldDef, columnDiff.removed)
   for (const column of columnDiff.removed) {
+    const key = `table:${newDef.database}.${newDef.name}:column:${column.name}`
+    if (removedCycle.has(column)) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveColumnTTL(newDef, column.name) })
     ops.push( {
       type: 'alter_table_drop_column',
-      key: `table:${newDef.database}.${newDef.name}:column:${column.name}`,
+      key,
       risk: 'danger',
       sql: renderAlterDropColumn(newDef, column.name),
     })

@@ -24,10 +24,10 @@ async function columnFixture() {
       columns: [{ name: 'id', type: 'UInt64' }, { name: 'ts', type: 'DateTime' }, ${column}, ${extra}],
     }))
   `)
-  const migrate = async (column: string, extra?: string) => {
+  const migrate = async (column: string, extra?: string, ...flags: string[]) => {
     await writeSchema(column, extra)
     cli('generate', '--migration-id', `209901010000${String(++step).padStart(2, '0')}`)
-    cli('migrate', '--execute')
+    cli('migrate', '--execute', ...flags)
   }
   const drift = () => cli('drift', '--table', `${database}.${name}`).tableDrift
   const clean = () => {
@@ -137,6 +137,25 @@ test('a TTL added by hand is drift, is never removed, and pull adopts it', async
     const invalid = run('generate')
     expect(invalid.exitCode).toBe(1)
     expect(invalid.stdout + invalid.stderr).toContain('must be one expiry expression')
+  } finally {
+    await close()
+  }
+}, 180_000)
+
+test('columns that read each other through a TTL are added and dropped', async () => {
+  const { database, name, executor, migrate, clean, stored, close } = await columnFixture()
+  const plain = "{ name: 's', type: 'String' }"
+  const pair = `{ name: 'body', type: 'String', ttl: 'expires' },
+    { name: 'expires', type: 'DateTime', defaultKind: 'MATERIALIZED', default: { expression: "toDateTime(JSONExtractUInt(body, 'exp'))" } },
+    { name: 'a', type: 'DateTime', ttl: 'b' }, { name: 'b', type: 'DateTime', ttl: 'a' }`
+  try {
+    await migrate(plain)
+    await waitForTable(executor, database, name)
+    await migrate(plain, pair)
+    await stored('`body` String TTL expires')
+    clean()
+    await migrate(plain, '', '--allow-destructive')
+    clean()
   } finally {
     await close()
   }

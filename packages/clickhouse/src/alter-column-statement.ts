@@ -79,6 +79,22 @@ export function parseModifyColumnIntent(statement: string, column: string): Colu
   }
 }
 
+/** The columns an `ALTER TABLE` adds or modifies. */
+export function changedColumnNames(statement: string): Set<string> {
+  const tokens = significantTokens(statement)
+  const names = new Set<string>()
+  let depth = 0
+  for (const [i, token] of tokens.entries()) {
+    depth += nesting(token)
+    if (depth !== 0 || word(token) !== 'COLUMN' || !['ADD', 'MODIFY'].includes(word(tokens[i - 1]))) continue
+    let at = i + 1
+    if (word(tokens[at]) === 'IF') at += word(tokens[at + 1]) === 'NOT' ? 3 : 2
+    const name = tokens[at] && identifierName(tokens[at] as SQLToken)
+    if (name !== undefined) names.add(name)
+  }
+  return names
+}
+
 function parseCommentColumnIntent(tokens: SQLToken[], column: string): ColumnIntent {
   let i = findTopLevel(tokens, ['COMMENT', 'COLUMN'])
   if (i < 0) return {}

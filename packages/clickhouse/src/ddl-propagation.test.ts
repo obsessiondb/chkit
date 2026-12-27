@@ -133,7 +133,8 @@ describe('waitForDDLPropagation: MODIFY COLUMN waits for the definition it sets'
 
   test('waits until every replica shows a changed or removed TTL', async () => {
     const columns = [row('r1'), row('r2')]
-    const stored = (replica: string, ttl: string) => ({ replica, query: `CREATE TABLE app.events (\`raw\` String${ttl}) ENGINE = MergeTree ORDER BY tuple()` })
+    // `other` has a TTL on one replica only, which no statement here changes.
+    const stored = (replica: string, ttl: string) => ({ replica, query: `CREATE TABLE app.events (\`raw\` String${ttl}, \`other\` String${replica === 'r1' ? ' TTL ts' : ''}) ENGINE = MergeTree ORDER BY tuple()` })
     const removed = fakeTarget([
       columns, [stored('r1', ''), stored('r2', ' TTL ts')],
       columns, [stored('r1', ' TTL ts'), stored('r2', ' TTL ts')],

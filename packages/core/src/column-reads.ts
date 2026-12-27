@@ -1,8 +1,8 @@
 import { parseColumnDefault } from './column-default.js'
 import { EXPRESSION_KEYWORDS, LITERAL_WORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
 import { quoteIdentifier, renderIdentifier } from './identifier.js'
-import type { ColumnRenameSuggestion, SchemaDefinition } from './model.js'
-import type { DependencyGraph } from './object-dependencies.js'
+import type { ColumnDefinition, ColumnRenameSuggestion, SchemaDefinition, TableDefinition } from './model.js'
+import { type DependencyGraph, stronglyConnectedComponents } from './object-dependencies.js'
 import { type SQLToken, identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
 
 /** The columns a RENAME COLUMN operation renames. */
@@ -133,6 +133,16 @@ export function columnStatementReads(definitions: SchemaDefinition[]): Dependenc
     }
   }
   return graph
+}
+
+/** Those of `columns` whose TTL is on a cycle of reads among them. ClickHouse stores one, but no order adds or drops its columns whole. */
+export function ttlCycleColumns(def: TableDefinition, columns: ColumnDefinition[]): Set<ColumnDefinition> {
+  if (columns.every((column) => column.ttl === undefined)) return new Set()
+  const reads = columnStatementReads([def])
+  const position = new Map(columns.map((column, index) => [columnObjectId(def.database, def.name, column.name), index]))
+  const edges = [...position.keys()].map((id) => [...(reads.get(id) ?? [])].flatMap((read) => position.get(read) ?? []))
+  const cyclic = new Set(stronglyConnectedComponents(edges).filter((members) => members.length > 1).flat())
+  return new Set(columns.filter((column, index) => column.ttl !== undefined && cyclic.has(index)))
 }
 
 /**

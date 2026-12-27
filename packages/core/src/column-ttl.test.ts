@@ -53,6 +53,29 @@ test('orders the TTL after the columns it reads and before their removal', () =>
   expect(plan([s, { ...until, type: 'String' }], [read, until]).map(([, statement]) => statement?.split(' ')[2])).toEqual(['`until`', '`s`'])
 })
 
+test('adds and drops columns that read each other through a TTL', () => {
+  const pairs: ColumnInput[][] = [
+    [{ name: 'body', type: 'String', ttl: 'expires' }, { name: 'expires', type: 'DateTime', defaultKind: 'MATERIALIZED', default: { expression: 'toDateTime(length(body))' } }],
+    [{ name: 'expires', type: 'DateTime', default: { expression: 'toDateTime(length(z))' } }, { name: 'z', type: 'String', ttl: 'expires' }],
+  ]
+  for (const pair of pairs) {
+    const reader = pair.find((column) => column.ttl)?.name
+    expect(plan([], pair).map(([, statement]) => statement)).toEqual([
+      `ADD COLUMN IF NOT EXISTS \`${reader}\` String;`,
+      expect.stringContaining('ADD COLUMN IF NOT EXISTS `expires` DateTime'),
+      `MODIFY COLUMN \`${reader}\` String TTL expires;`,
+    ])
+    expect(plan(pair, [])).toEqual([
+      ['caution', `MODIFY COLUMN \`${reader}\` REMOVE TTL;`],
+      ['danger', 'DROP COLUMN IF EXISTS `expires`;'],
+      ['danger', `DROP COLUMN IF EXISTS \`${reader}\`;`],
+    ])
+  }
+  const mutual = [{ name: 'a', type: 'DateTime', ttl: 'b' }, { name: 'b', type: 'DateTime', ttl: 'a' }]
+  expect(plan([], mutual).map(([, statement]) => statement?.split(' ')[0])).toEqual(['ADD', 'ADD', 'MODIFY', 'MODIFY'])
+  expect(plan(mutual, []).map(([, statement]) => statement?.split(' ').at(-1))).toEqual(['TTL;', 'TTL;', '`a`;', '`b`;'])
+})
+
 test('a type change and the TTL rewritten for it start with one ALTER, whichever name sorts first', () => {
   for (const name of ['a', 'z']) {
     const read = (type: string, expression: string) => [{ name, type }, { ...s, ttl: `${expression} + INTERVAL 1 DAY` }]

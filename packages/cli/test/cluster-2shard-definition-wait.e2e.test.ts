@@ -89,9 +89,11 @@ describe('chkit cluster mode — column definition wait', () => {
     const statement = `ALTER TABLE ${qualified} MODIFY COLUMN \`s\` REMOVE TTL;`
     try {
       await shard1.command(
-        `CREATE TABLE ${qualified} ON CLUSTER '${CLUSTER}' (id UInt32, until DateTime, s String TTL until) ENGINE = ReplicatedMergeTree ORDER BY id`,
+        `CREATE TABLE ${qualified} ON CLUSTER '${CLUSTER}' (id UInt32, until DateTime, s String TTL until, other String) ENGINE = ReplicatedMergeTree ORDER BY id`,
       )
       for (const node of executors) await waitForTable(node, DATABASE, table)
+      // A TTL added by hand on one shard, to a column the statement leaves alone.
+      await shard2.command(`ALTER TABLE ${qualified} MODIFY COLUMN other String TTL until + INTERVAL 9 DAY`)
       await lagging.command(`SYSTEM STOP REPLICATION QUEUES ${qualified}`)
       await shard1.command(statement)
       await shard2.command(statement)

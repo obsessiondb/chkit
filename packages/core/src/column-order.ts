@@ -61,6 +61,9 @@ export function orderColumnStatements(
 ): MigrationOperation[] {
   const reads = columnStatementReads(definitions.next)
   const oldReads = columnStatementReads(definitions.previous)
+  // An ADD before the MODIFY that sets its TTL, and a DROP after a REMOVE TTL, only wait for the default's reads (`ttlCycleColumns`).
+  const defaultReads = columnDefaultReads(definitions.next, false, columnObjectId)
+  const oldDefaultReads = columnDefaultReads(definitions.previous, false, columnObjectId)
   // ALTER's check for cyclic defaults also reads lambda parameters (#799).
   const cycleReads = columnDefaultReads(definitions.next, true, columnObjectId)
   const oldCycleReads = columnDefaultReads(definitions.previous, true, columnObjectId)
@@ -89,7 +92,8 @@ export function orderColumnStatements(
     if (op.type === 'alter_table_rename_column' && renamed !== undefined) append(providers, renamed, index)
     if (op.type === 'alter_table_modify_column') append(modifies, id, index)
     if (op.type !== 'alter_table_add_column' && op.type !== 'alter_table_rename_column') {
-      for (const read of oldReads.get(id) ?? []) append(releasers, read, index)
+      const withoutTTL = op.type === 'alter_table_drop_column' && previousOf[index] !== undefined
+      for (const read of (withoutTTL ? oldDefaultReads : oldReads).get(id) ?? []) append(releasers, read, index)
     }
   })
 
@@ -99,7 +103,8 @@ export function orderColumnStatements(
     const id = ids[index] ?? ''
     const found = new Set<number>()
     if (op.type !== 'alter_table_drop_column' && op.type !== 'alter_table_rename_column') {
-      for (const read of reads.get(id) ?? []) for (const other of providers.get(read) ?? []) found.add(other)
+      const withoutTTL = op.type === 'alter_table_add_column' && lastOf.get(id) !== index
+      for (const read of (withoutTTL ? defaultReads : reads).get(id) ?? []) for (const other of providers.get(read) ?? []) found.add(other)
     }
     if (op.type === 'alter_table_drop_column') {
       for (const other of releasers.get(id) ?? []) found.add(other)
