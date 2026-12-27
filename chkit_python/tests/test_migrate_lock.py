@@ -450,7 +450,8 @@ def test_a_failed_read_of_a_heartbeat_is_tried_again_and_counts_from_its_send_ti
 
     server.fail_next_read = fail
     clock.now = 10_000
-    _wait_for(lambda: failed[0] and len(server.claims_of(name)) >= 3)
+    # The third heartbeat is sent only once the lock has read back the second.
+    _wait_for(lambda: failed[0] and len(server.claims_of(name)) >= 4)
     assert 1_000 in sleeps
     clock.now = 20_000 + LOCK_TIMINGS.valid_ms
     lock.assert_held()
