@@ -5,6 +5,9 @@
  * and adds CLI runner helpers (Bun-specific).
  */
 
+import { mkdtempSync } from 'node:fs'
+import { readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -68,21 +71,28 @@ export function startCli(
   { timeoutMs = 120_000 }: { timeoutMs?: number } = {}
 ): { result: Promise<CliResult>; kill: (signal?: NodeJS.Signals) => void } {
   const isolated = createIsolatedCliEnv(extraEnv)
+  // Files, not pipes: Bun 1.4.4 sometimes never ends the stdout stream of a
+  // child that has exited, and the test then waits until its time limit.
+  const output = mkdtempSync(join(tmpdir(), 'chkit-test-cli-'))
+  const [stdout, stderr] = [join(output, 'stdout'), join(output, 'stderr')]
   const proc = Bun.spawn(['bun', CLI_ENTRY, ...args], {
     cwd,
     env: isolated.env,
-    stdout: 'pipe',
-    stderr: 'pipe',
+    stdout: Bun.file(stdout),
+    stderr: Bun.file(stderr),
     timeout: timeoutMs,
     killSignal: 'SIGKILL',
   })
-  const result = Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
-    .then(([stdout, stderr, exitCode]) => ({ exitCode, stdout, stderr }))
-    .finally(isolated.cleanup)
+  const result = proc.exited
+    .then(async (exitCode) => ({
+      exitCode,
+      stdout: await readFile(stdout, 'utf8'),
+      stderr: await readFile(stderr, 'utf8'),
+    }))
+    .finally(async () => {
+      isolated.cleanup()
+      await rm(output, { recursive: true, force: true })
+    })
   return { result, kill: (signal = 'SIGKILL') => proc.kill(signal) }
 }
 
