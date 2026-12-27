@@ -148,21 +148,26 @@ def quote_ident(value: str) -> str:
 
 def create_database(client: Any, database: str, *, timeout: float = 30.0) -> None:
     """Create a test database and wait until every replica lists it: a statement
-    that lands on one that does not fails with ``UNKNOWN_DATABASE``.
+    that lands on one that does not fails with ``UNKNOWN_DATABASE``. A name
+    dropped just before must first be gone everywhere, or its old entry would count.
 
     Port of TS ``createDatabase``. ``client`` is chkit's.
     """
-    client.execute(f"CREATE DATABASE {quote_ident(database)}")
     fanout = resolve_replica_fanout_or_raise(client)
     source = all_replicas(fanout, "system.databases") if fanout else "system.databases"
-    want = fanout.replicas if fanout else 1
     sql = f"SELECT count(DISTINCT hostName()) AS listed FROM {source} WHERE name = {string_literal(database)}"
-    listed = poll_until(
-        lambda: int(client.query(sql).rows[0]["listed"]), lambda count: count >= want, timeout=timeout
-    )
-    if listed < want:
-        msg = f"database {database} is listed on {listed} of {want} replicas after {timeout}s"
-        raise AssertionError(msg)
+
+    def wait_for_replicas(want: int) -> None:
+        listed = poll_until(
+            lambda: int(client.query(sql).rows[0]["listed"]), lambda count: count == want, timeout=timeout
+        )
+        if listed != want:
+            msg = f"database {database} is listed on {listed} replicas instead of {want}"
+            raise AssertionError(msg)
+
+    wait_for_replicas(0)
+    client.execute(f"CREATE DATABASE {quote_ident(database)}")
+    wait_for_replicas(fanout.replicas if fanout else 1)
 
 
 def drop_database(

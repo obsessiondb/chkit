@@ -15,11 +15,11 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import {
+	createDatabase,
 	createPrefix,
 	createStatelessLiveExecutor,
 	dropDatabase,
 	getLiveEnv,
-	pollUntil,
 	quoteIdent,
 } from '../packages/clickhouse/src/e2e-testkit.ts'
 import {
@@ -64,18 +64,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 try {
-	await executor.command(`CREATE DATABASE ${quoteIdent(database)}`)
-	const replicas = fanout?.replicas ?? 1
-	const listed = await pollUntil(
-		async () => {
-			const [row] = await executor.query<{ n: number | string }>(
-				`SELECT count() AS n FROM ${everywhere('system.databases')} WHERE name = ${stringLiteral(database)}`,
-			)
-			return Number(row?.n ?? 0)
-		},
-		(n) => n >= replicas,
-	)
-	if (listed < replicas) throw new Error(`${database} is on ${listed} of ${replicas} servers`)
+	await createDatabase(executor, database)
 	if (cancelled) throw new Error('Cancelled before the tests started')
 	child = Bun.spawn(['sh', '-c', command], {
 		env: { ...process.env, CLICKHOUSE_DB: database, CHKIT_TEST_PREFIX_FILE: prefixFile },

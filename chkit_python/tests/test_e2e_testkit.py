@@ -179,11 +179,12 @@ def _failing_then(errors: list[Exception], value: str) -> tuple[list[int], Calla
     return calls, run
 
 
-def test_create_database_waits_until_both_replicas_list_the_database() -> None:
-    listed = [0, 1, 2]
+def test_create_database_waits_for_both_replicas_to_drop_the_old_one_and_list_the_new_one() -> None:
+    listed = [1, 0, 0, 1, 2]
 
     class Client:
-        def execute(self, _sql: str) -> None: ...
+        def execute(self, _sql: str) -> None:
+            assert listed == [0, 1, 2]
 
         def query(self, sql: str, **_: Any) -> Any:
             row = {"listed": listed.pop(0)} if "system.databases" in sql else {"replicas": 2}

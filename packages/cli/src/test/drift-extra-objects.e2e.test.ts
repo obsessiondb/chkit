@@ -6,9 +6,11 @@ import { describe, expect, test } from 'bun:test'
 
 import {
   CORE_ENTRY,
+  createDatabase,
   createJournalTableName,
   createLiveExecutor,
   createPrefix,
+  dropDatabase,
   getLiveEnv,
   quoteIdent,
   runCli,
@@ -37,18 +39,21 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
   test('unmanaged tables are reported but do not fail drift/check by default; opt-in flips it', async () => {
     const env = getLiveEnv()
     const executor = createLiveExecutor(env)
-    const database = env.clickhouseDatabase
     const journalTable = createJournalTableName('drift_extra')
-    const prefix = createPrefix('drift_extra')
-    const managed = `${prefix}managed`
+    // Its own, so that no other test's table can fail the strict check.
+    const database = `${createPrefix('drift_extra')}db`
+    const managed = 'managed'
     // Named like the temporary table of a refresh, which chkit hides only when a view owns it.
-    const unmanaged = `.tmp.inner_id.${prefix}unmanaged`
+    const unmanaged = '.tmp.inner_id.unmanaged'
     const dir = await mkdtemp(join(tmpdir(), 'chkit-drift-extra-e2e-'))
     const defaultConfig = join(dir, 'clickhouse.config.ts')
     const strictConfig = join(dir, 'clickhouse.strict.config.ts')
     const cliEnv = { CHKIT_JOURNAL_TABLE: journalTable }
 
+    const strictCheck = () => runCli(dir, ['check', '--strict', '--config', strictConfig, '--json'], cliEnv).exitCode
+
     try {
+      await createDatabase(executor, database)
       await writeFile(
         join(dir, 'schema.ts'),
         `import { schema, table } from '${CORE_ENTRY}'\n\n` +
@@ -69,6 +74,7 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
       })
       expect(migrated.exitCode).toBe(0)
       await waitForTable(executor, database, managed)
+      expect(strictCheck()).toBe(0)
       await executor.command(
         `CREATE TABLE ${quoteIdent(database)}.${quoteIdent(unmanaged)} (x UInt64) ENGINE = MergeTree ORDER BY x`,
       )
@@ -99,12 +105,10 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
       const strictDrift = runCli(dir, ['drift', '--config', strictConfig, '--json'], cliEnv)
       const strictPayload = JSON.parse(strictDrift.stdout) as { drifted: boolean }
       expect(strictPayload.drifted).toBe(true)
-      expect(runCli(dir, ['check', '--strict', '--config', strictConfig, '--json'], cliEnv).exitCode).toBe(1)
+      expect(strictCheck()).toBe(1)
     } finally {
       await rm(dir, { recursive: true, force: true })
-      await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(database)}.${quoteIdent(managed)}`)
-      await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(database)}.${quoteIdent(unmanaged)}`)
-      await executor.command(`DROP TABLE IF EXISTS ${quoteIdent(database)}.${quoteIdent(journalTable)}`)
+      await dropDatabase(executor, database)
       await executor.close()
     }
   }, 180_000)

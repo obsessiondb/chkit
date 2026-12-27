@@ -40,10 +40,12 @@ describe('getLiveEnv', () => {
   })
 })
 
-test('createDatabase waits until both replicas list the database', async () => {
-  const listed = [0, 1, 2]
+test('createDatabase waits until both replicas dropped the old database, then until both list the new one', async () => {
+  const listed = [1, 0, 0, 1, 2]
   const executor = {
-    command: async () => {},
+    command: async () => {
+      expect(listed).toEqual([0, 1, 2])
+    },
     query: async (sql: string) =>
       sql.includes('system.databases') ? [{ listed: listed.shift() }] : [{ replicas: 2 }],
   } as unknown as ClickHouseExecutor
