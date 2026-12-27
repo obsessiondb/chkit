@@ -159,4 +159,5 @@ addopts = "-ra --strict-markers --strict-config"
 testpaths = ["tests"]
 markers = [
     "obsessiondb: also runs against the managed ObsessionDB service (bun run test:obsessiondb)",
+    "clickhouse_version: also runs on other ClickHouse versions at release (bun run test:clickhouse-versions)",
 ]

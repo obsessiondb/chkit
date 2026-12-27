@@ -11,7 +11,7 @@
  * and git replaces a file it changes, so the container would keep the old file
  * or lose it (ClickHouse then drops that config on its next reload).
  * CHKIT_TEST_PORT selects the port and compose project (default 8123 /
- * chkit-test).
+ * chkit-test), and CHKIT_TEST_CLICKHOUSE the ClickHouse version.
  *
  * CHKIT_TEST_STACK=external says that machine already runs the stack's servers
  * itself (Codex Cloud, which has no Docker), so there is nothing to start.

@@ -8,6 +8,7 @@
     "lint": "uv run --locked --extra dev ruff check src tests tests_cluster",
     "typecheck": "uv run --locked --extra dev mypy src tests tests_cluster",
     "test": "bun run ../scripts/infra-up.ts && uv run --locked --extra dev pytest -n 16 --dist loadgroup",
+    "test:clickhouse-version": "bun run ../scripts/infra-up.ts && uv run --locked --extra dev pytest -n 16 -m 'obsessiondb or clickhouse_version'",
     "test:obsessiondb": "uv run --locked --extra dev pytest -n 16 -m obsessiondb"
   }
 }

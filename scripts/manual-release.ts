@@ -143,6 +143,9 @@ function prepareRelease({ stable, auto }: PrepareArgs): void {
 		return
 	}
 
+	// A push to main refreshes the beta PR each time, too often for this run.
+	if (stable) runCommand('bun', ['run', 'test:clickhouse-versions'])
+
 	// 2. Prerelease mode: enter beta (default) or exit to graduate to GA. A
 	// stable release from pre mode may have nothing new to add: it graduates
 	// what the beta line already shipped.

@@ -16,6 +16,9 @@
         "$TURBO_ROOT$/packages/plugin-sync/src/**"
       ]
     },
+    "test:clickhouse-version": {
+      "dependsOn": ["$TURBO_EXTENDS$", "build", "@chkit/plugin-ingest#build", "@chkit/plugin-sync#build"]
+    },
     "test:obsessiondb": {
       "dependsOn": ["$TURBO_EXTENDS$", "build", "@chkit/plugin-ingest#build", "@chkit/plugin-sync#build"]
     }

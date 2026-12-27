@@ -38,6 +38,11 @@
       "outputs": [],
       "passThroughEnv": ["CHKIT_TEST_PORT", "CHKIT_TEST_STACK"]
     },
+    "test:clickhouse-version": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["CHKIT_TEST_CLICKHOUSE", "CHKIT_TEST_PORT"]
+    },
     "test:obsessiondb": {
       "dependsOn": ["^build"],
       "cache": false,
