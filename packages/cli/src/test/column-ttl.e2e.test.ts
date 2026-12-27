@@ -96,6 +96,15 @@ test('an expired value resets to its default, the row and unexpired values stay,
     await stored(definition('String', ' TTL ts + toIntervalDay(1)').replace('`s`', '`v`'))
     clean()
     expect(await executor.query(`SELECT v FROM ${target} ORDER BY id`)).toEqual([{ v: 'gone' }, { v: 'new' }])
+
+    const reader = (column: string, ttl: string) => migrate(
+      s(day).replace("name: 's'", "name: 'v'"), `{ name: 'n', type: 'String', ttl: '${ttl}' }, ${column}`)
+    await reader("{ name: 'expiry', renamedFrom: 'until', type: 'DateTime', comment: 'r' }", 'expiry')
+    clean()
+    await reader("{ name: 'expiry', type: 'DateTime', comment: 'r', ttl: 'expiry' }", 'expiry')
+    clean()
+    await reader("{ name: 'expires', renamedFrom: 'expiry', type: 'DateTime', comment: 'r', ttl: 'expires + INTERVAL 1 DAY' }", 'expires')
+    clean()
   } finally {
     await close()
   }

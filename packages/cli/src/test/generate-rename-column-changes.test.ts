@@ -41,6 +41,9 @@ test.each([
   ['a removed codec', "type: 'String', codec: { kind: 'ZSTD', level: 3 }", "type: 'String'", ['caution: MODIFY COLUMN `s2` REMOVE CODEC;']],
   ['comment', "type: 'String', comment: 'a'", "type: 'String', comment: 'b'", ["safe: COMMENT COLUMN `s2` 'b';"]],
   ['a removed comment', "type: 'String', comment: 'a'", "type: 'String'", ['safe: MODIFY COLUMN `s2` REMOVE COMMENT;']],
+  ['ttl', "type: 'DateTime', ttl: 's + 1'", "type: 'DateTime', ttl: 's2 + 2'", ['caution: MODIFY COLUMN `s2` DateTime TTL s2 + 2;']],
+  ['a removed ttl', "type: 'DateTime', ttl: 's + 1'", "type: 'DateTime'", ['caution: MODIFY COLUMN `s2` REMOVE TTL;']],
+  ['nothing else and its ttl follows', "type: 'DateTime', ttl: 's + 1'", "type: 'DateTime', ttl: 's2 + 1'", []],
   ['nothing else', "type: 'String'", "type: 'String'", []],
 ])('a rename also changes %s', async (_label, before, after, expected) => {
   expect(await plan(`{ name: 's', ${before} }`, `{ name: 's2', ${after} }`)).toEqual([`caution: ${RENAME}`, ...expected])
