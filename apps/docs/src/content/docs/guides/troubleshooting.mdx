@@ -79,7 +79,7 @@ The endpoint is unreachable. The reason narrows it down:
 
 - **connection refused** — nothing is listening on that host/port. Confirm the server is up and the port is right.
 - **host not found** — the host does not resolve. Check for a typo in `CLICKHOUSE_URL`.
-- **connection timed out** / **host unreachable** — a network or firewall issue between you and the server. When the host has several addresses, the message lists what each one answered, such as `IPv4 ETIMEDOUT, IPv6 ENETUNREACH`.
+- **connection timed out** / **host unreachable** / **network unreachable** — a network or firewall issue between you and the server. When the host's addresses fail for different reasons, the message lists each one, such as `IPv4 ETIMEDOUT, IPv6 ENETUNREACH`.
 
 If `CLICKHOUSE_URL` is unset, chkit falls back to `http://localhost:8123`; the message says so when that is what happened.
 

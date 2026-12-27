@@ -1,5 +1,6 @@
 import http from 'node:http'
 import https from 'node:https'
+import { getDefaultAutoSelectFamilyAttemptTimeout } from 'node:net'
 
 /**
  * Asked once, as a submit's HTTP request is created (#765). Returning false
@@ -174,12 +175,15 @@ function once(fn: () => void): () => void {
  * How long one address of a host may take to connect before the next is tried.
  * Node's 250 ms and Bun's 500 ms are shorter than TCP's 1 s retry of a lost
  * packet. With no IPv6 route, trying the next address then fails at once, and
- * the whole connection with it.
+ * the whole connection with it. A higher limit set for the runtime is kept.
  */
 const CONNECT_ATTEMPT_TIMEOUT_MS = 2_000
 
 export function createHttpAgent(url: string, options: http.AgentOptions): http.Agent {
-  const agentOptions = { ...options, autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS }
+  const agentOptions = {
+    ...options,
+    autoSelectFamilyAttemptTimeout: Math.max(CONNECT_ATTEMPT_TIMEOUT_MS, getDefaultAutoSelectFamilyAttemptTimeout()),
+  }
   return new URL(url).protocol === 'https:' ? new https.Agent(agentOptions) : new http.Agent(agentOptions)
 }
 

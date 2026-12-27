@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import http from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { type AddressInfo, getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net'
 
 import {
   type ClickHouseExecutor,
@@ -8,6 +8,7 @@ import {
   createStatelessClickHouseExecutor,
   formatConnectionError,
 } from './index.js'
+import { createHttpAgent } from './send-admission.js'
 
 const attempt = (code: string, address: string) =>
   Object.assign(new Error(`connect ${code} ${address}:8443`), { code, syscall: 'connect', address })
@@ -47,6 +48,30 @@ describe('connect limit per address', () => {
       await executor.close()
     }
   })
+
+  test('cancellation keeps the runtime limit: it connects per query, within one deadline', async () => {
+    const connect = spyOn(http.Agent.prototype as unknown as { createConnection(options: unknown): unknown }, 'createConnection')
+    const executor = createStatelessClickHouseExecutor(config('default'))
+    try {
+      await executor.queryControl?.("KILL QUERY WHERE query_id = 'x' ASYNC", 5_000)
+      expect(connect.mock.calls.length).toBe(1)
+      expect(connect.mock.calls[0]?.[0]).not.toHaveProperty('autoSelectFamilyAttemptTimeout')
+    } finally {
+      connect.mockRestore()
+      await executor.close()
+    }
+  })
+
+  test.each(['http://x', 'https://x'])('the agent for %s has the limit, or a higher one set for the runtime', (target) => {
+    const runtimeLimit = getDefaultAutoSelectFamilyAttemptTimeout()
+    try {
+      expect(createHttpAgent(target, {}).options).toMatchObject({ autoSelectFamilyAttemptTimeout: 2_000 })
+      setDefaultAutoSelectFamilyAttemptTimeout(5_000)
+      expect(createHttpAgent(target, {}).options).toMatchObject({ autoSelectFamilyAttemptTimeout: 5_000 })
+    } finally {
+      setDefaultAutoSelectFamilyAttemptTimeout(runtimeLimit)
+    }
+  })
 })
 
 describe('formatConnectionError after several addresses', () => {
@@ -55,6 +80,15 @@ describe('formatConnectionError after several addresses', () => {
     expect(formatConnectionError(error, 'https://x')).toBe(
       'Could not connect to ClickHouse at https://x (connection timed out: IPv4 ETIMEDOUT, IPv6 ENETUNREACH)',
     )
+  })
+
+  test('an unreachable first address still gives a message, and one shared answer is not repeated', () => {
+    const unreachable = Object.assign(new AggregateError([attempt('ENETUNREACH', '2001:db8::2'), attempt('ECONNREFUSED', '10.99.0.2')]), { code: 'ENETUNREACH' })
+    expect(formatConnectionError(unreachable, 'https://x')).toBe(
+      'Could not connect to ClickHouse at https://x (network unreachable: IPv6 ENETUNREACH, IPv4 ECONNREFUSED)',
+    )
+    const refused = Object.assign(new AggregateError([attempt('ECONNREFUSED', '::1'), attempt('ECONNREFUSED', '127.0.0.1')]), { code: 'ECONNREFUSED' })
+    expect(formatConnectionError(refused, 'https://x')).toBe('Could not connect to ClickHouse at https://x (connection refused)')
   })
 
   test('a ClickHouse exception about another server stays as it is', () => {

@@ -588,6 +588,7 @@ const NETWORK_ERROR_LABELS: Record<string, string> = {
 	ETIMEDOUT: 'connection timed out',
 	ECONNRESET: 'connection reset',
 	EHOSTUNREACH: 'host unreachable',
+	ENETUNREACH: 'network unreachable',
 }
 
 /**
@@ -604,6 +605,7 @@ const NETWORK_MESSAGE_PATTERNS: Array<[RegExp, string]> = [
 	[/ETIMEDOUT/i, 'connection timed out'],
 	[/ECONNRESET/i, 'connection reset'],
 	[/EHOSTUNREACH/i, 'host unreachable'],
+	[/ENETUNREACH/i, 'network unreachable'],
 ]
 
 function networkLabelFromError(error: Error): string | undefined {
@@ -616,13 +618,14 @@ function networkLabelFromError(error: Error): string | undefined {
 	return undefined
 }
 
-/** What each address of the host answered, e.g. `: IPv4 ETIMEDOUT, IPv6 ENETUNREACH`, or '' for a single attempt. */
+/** What each address of the host answered, e.g. `: IPv4 ETIMEDOUT, IPv6 ENETUNREACH`, or '' when the label says it all. */
 function connectAttempts(error: Error): string {
 	if (!(error instanceof AggregateError)) return ''
+	if (new Set(error.errors.map((attempt: NodeJS.ErrnoException) => attempt.code)).size < 2) return ''
 	const attempts = error.errors.map((attempt: NodeJS.ErrnoException & { address?: string }) =>
 		[attempt.address && `IPv${isIP(attempt.address)}`, attempt.code].filter(Boolean).join(' '),
 	)
-	return attempts.length > 0 ? `: ${attempts.join(', ')}` : ''
+	return `: ${attempts.join(', ')}`
 }
 
 /**
@@ -961,17 +964,15 @@ function credentialOptions(config: ClickHouseConfig): { username?: string; passw
 	}
 }
 
-/** Left to the client when the URL is invalid, so that it reports the error. */
+/**
+ * Without keep-alive (cancellation), every query connects within one shared
+ * deadline, which a longer limit per address would use up: the client's own
+ * agent keeps the runtime's limit. An invalid URL is left for the client to report.
+ */
 function agentOptions(url: string, keepAlive = true): { http_agent?: Agent } {
-	if (!URL.canParse(url)) return {}
+	if (!keepAlive || !URL.canParse(url)) return {}
 	const fromUrl = urlConnectionOptions(url)
-	return {
-		http_agent: createHttpAgent(url, {
-			// The client lets the URL override its own options too.
-			keepAlive: new URL(url).searchParams.has('keep_alive_enabled') ? fromUrl.keepAlive : keepAlive,
-			maxSockets: fromUrl.maxOpenConnections,
-		}),
-	}
+	return { http_agent: createHttpAgent(url, { keepAlive: fromUrl.keepAlive, maxSockets: fromUrl.maxOpenConnections }) }
 }
 
 export function createStatelessClickHouseClient(
