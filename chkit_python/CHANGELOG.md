@@ -2,6 +2,29 @@
 
 <!-- towncrier release notes start -->
 
+## 0.4.1 — 2026-12-27
+
+### Changed
+
+- `chkit migrate --apply` now also checks an async statement 0.25, 1 and 2.5 seconds after it starts, not only every 5 seconds. A short statement ends sooner when the server writes its `system.query_log` often; by default that takes up to 7.5 seconds.
+
+### Fixed
+
+- `generate` changes a materialized view's query in place with `ALTER TABLE ... MODIFY QUERY`, so rows inserted during `migrate` still reach its target. It still recreates the view when the change could fail or read another table, such as when a query omits a database name. A query with an output column its target lacks now stops the migration, which needs `SHOW COLUMNS` on the view and its target. (#760)
+- `pull`, `drift` and `check` read the keys, TTL and settings of tables whose columns are named after a clause, such as `ORDER BY settings` or `PARTITION BY ttl`, and `generate` and drift checks keep whitespace inside quoted values in keys, partitions and TTLs.
+
+  - Breaking: `generate` and `snapshot rebuild` stop with `ambiguous_ttl_whitespace` when a quoted TTL value differs from the snapshot only by whitespace that an older version collapsed. Keep the snapshot value only if every live table has it and it is the rule you want; otherwise [write the intended whitespace as escapes](https://chkit.obsessiondb.com/cli/generate/#review-ttl-whitespace-after-upgrading).
+  - Breaking: `generate` can plan to recreate a table whose key or partition an older version saved cut off or with collapsed spaces. Keep the snapshot value only if every live table has it and it is the key you want. Otherwise, once you confirm that every target already matches a complete fresh pull, run `chkit snapshot rebuild`, which records the whole schema as migrated.
+
+  (#918)
+- `generate` changes a column's type and the changed `DEFAULT`, `MATERIALIZED` or `ALIAS` expressions that read it in one `ALTER`, so `migrate` no longer fails with code 43 when an expression accepts only the old or only the new type. (#927)
+- A ClickHouse error that mentions a timeout to another server is no longer reported as "Could not connect to ClickHouse". A missing network route is now reported as "network unreachable".
+- `chkit migrate --apply` no longer gets stuck on ObsessionDB when it creates or changes a `Memory` table, which only one server keeps. Run a stuck migration again to finish it.
+- `chkit pull` keeps projections and constraints with multi-element array literals, and `drift` and `check` no longer report them as missing or changed.
+- `drift` and `check` no longer report a view as changed when its query uses a scalar `WITH` alias in `IN` or `NOT IN` in the same `SELECT`. A changed filter is still reported.
+- `generate`, `pull` and drift checks now preserve whitespace in view and materialized view literals and recognize equivalent escapes. If an earlier migration collapsed spaces that are still in your schema, review the proposed view replacement before applying it.
+
+
 ## 0.4.0 — 2026-12-21
 
 ### Added
