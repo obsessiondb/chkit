@@ -81,7 +81,7 @@ def make_fixture() -> Iterator[Fixture]:
         )
         # A cluster journal is created ON CLUSTER with a replicated engine. The
         # test creates it first, as a plain table, so it does not depend on ON
-        # CLUSTER DDL and runs the same on the local stack and on ObsessionDB.
+        # CLUSTER DDL.
         client.execute(
             f"CREATE TABLE {db}.{quote_ident(fixture.journal_table)} (name String, "
             "applied_at DateTime64(3, 'UTC'), checksum String, chkit_version String, "

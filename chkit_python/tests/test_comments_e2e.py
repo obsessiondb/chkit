@@ -236,8 +236,7 @@ def test_column_comments(project: _Project, ch_client: Any) -> None:
     ] == [(f"{database}.events", ["c2"], ["changed_column"])]
 
 
-# ObsessionDB applies MODIFY COMMENT on one replica only, a server bug. chkit
-# emits the same SQL on every target, and verify still runs these cases.
+# Local only: ObsessionDB applies MODIFY COMMENT on one replica only, a server bug.
 def test_object_comments(project: _Project, ch_client: Any) -> None:
     database = project.database
 

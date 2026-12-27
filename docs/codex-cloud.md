@@ -48,16 +48,11 @@ and [gh authentication](https://cli.github.com/manual/gh_auth_login).
 
 ## 3. Add environment variables
 
-Add these as ordinary **Environment variables** so tests can read them during the
-agent phase. The password is the public, disposable test password used in CI.
+Add these as ordinary **Environment variables**, so the agent phase has them too.
 
 | Name | Value |
 | --- | --- |
 | CHKIT_TEST_STACK | `external` |
-| CLICKHOUSE_URL | `http://127.0.0.1:8123` |
-| CLICKHOUSE_USER | `default` |
-| CLICKHOUSE_PASSWORD | `chkit-ci` |
-| CLICKHOUSE_DB | `default` |
 | NO_PROXY | `127.0.0.1,localhost,::1` |
 | no_proxy | `127.0.0.1,localhost,::1` |
 

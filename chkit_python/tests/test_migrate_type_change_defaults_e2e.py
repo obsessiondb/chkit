@@ -19,7 +19,7 @@ from chkit.core.sql import to_create_sql
 from tests.e2e_testkit import create_prefix, poll_until, quote_ident, resolve_live_env
 from tests.type_change_cases import FIXTURE, cases, definition
 
-pytestmark = pytest.mark.obsessiondb
+# Local only: chkit runs the same cases, with the same SQL, on ObsessionDB.
 
 _LIVE = [case for case in cases() if "rows" in case]
 
