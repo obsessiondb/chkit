@@ -65,8 +65,8 @@ from chkit.cli.journal_store import (
     OperationState,
     resolve_journal_table_name,
 )
-from chkit.cli.safety_markers import rejection_runs_nothing
 from chkit.cli.logging_setup import debug
+from chkit.cli.safety_markers import rejection_runs_nothing
 from chkit.clickhouse.client import (
     SUBMIT_CONNECT_TIMEOUT_SECONDS,
     ClickHouseClient,
@@ -847,7 +847,8 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
             transient_errors = 0
         except Exception as poll_error:
             if early:
-                # A gateway can hold each failing poll for minutes, so one failure ends the early checks.
+                # A gateway can hold each failing poll for minutes, so one failure
+                # ends the early checks.
                 first_waits.clear()
                 debug(
                     "migrate:async",
