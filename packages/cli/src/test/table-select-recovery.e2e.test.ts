@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { appendFile, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { dropDatabase, waitForColumn, waitForTable } from './e2e-testkit.js'
-import { core } from './node-cli-fixture.js'
+import { core } from './built-cli-fixture.js'
 import { withSelect } from './table-select-fixture.js'
 
 test('scoped inference follows both sides of a rename before pinning a query', withSelect(async ({ database, executor, connection, config, schema: path, run, ok }) => {

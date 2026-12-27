@@ -12,7 +12,7 @@ const CLI_ENTRY = join(WORKSPACE_ROOT, 'packages/cli/dist/bin/chkit.js')
 const PULL_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-pull/src/index.ts')
 
 function runCli(args: string[], cwd = WORKSPACE_ROOT) {
-  return spawnWithTimeout(['node', CLI_ENTRY, ...args], { cwd })
+  return spawnWithTimeout(['bun', CLI_ENTRY, ...args], { cwd })
 }
 
 async function createPullFixture(): Promise<{ dir: string; configPath: string }> {

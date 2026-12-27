@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+
+import plans from '../../../test/fixtures/cutover-plans.json'
 
 import {
   cutoverNames,
@@ -64,6 +67,19 @@ function messages(run: () => unknown): string[] {
   }
   throw new Error('expected a ChxValidationError')
 }
+
+// chkit-py's test_cutover.py checks the same operations (a hash of each one's SQL), so the live scenarios in
+// packages/cli/src/test/cutover*.e2e.test.ts cover its SQL too.
+// After an intended change of the SQL, copy the received operations into the fixture.
+test.each(plans)('plans the shared cutover of $name', ({ columns, change, copy, oldTable, operations }) => {
+  const oldDef = events({ columns: columns as TableDefinition['columns'] })
+  const newDef = { ...oldDef, ...(change as Partial<TableDefinition>) }
+  const planned = plan({ oldDef, newDef, options: { copy, oldTable } as CutoverOptions }).operations
+  expect(planned.map(({ type, key, risk, mode, sql, beforeRetry }) => {
+    const hash = createHash('sha256').update([risk, mode ?? '', sql, beforeRetry ?? ''].join('\n')).digest('hex')
+    return `${type} ${key} ${hash}`
+  })).toEqual(operations)
+})
 
 describe('parseCutoverRequest', () => {
   test('reads the table and its key columns', () => {

@@ -35,7 +35,8 @@ from tests.e2e_testkit import (
     wait_for_table_on_every_replica,
 )
 
-_ROWS = 8
+# About 6 s at 0.25 s per row, so a second run starts while a killed run's load still runs.
+_ROWS = 24
 # The load fails on this row while the database's fail_marker has a row.
 _FAIL_AT = 3
 _CLI_TIMEOUT_SECONDS = 120.0
@@ -99,7 +100,7 @@ def make_fixture() -> Iterator[Fixture]:
         "-- before-retry: TRUNCATE TABLE events\n"
         f"INSERT INTO events SELECT number + throwIf(number = {_FAIL_AT} AND "
         "(SELECT count() FROM fail_marker) > 0, 'failure in this database') "
-        f"FROM numbers({_ROWS}) WHERE sleepEachRow(1) = 0 SETTINGS max_block_size = 1;\n",
+        f"FROM numbers({_ROWS}) WHERE sleepEachRow(0.25) = 0 SETTINGS max_block_size = 1;\n",
         encoding="utf-8",
     )
     (dir_ / "clickhouse.config.py").write_text(_config_source(dir_, database), encoding="utf-8")

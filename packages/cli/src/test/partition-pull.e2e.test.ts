@@ -16,7 +16,7 @@ test('adopting a pulled partition literal keeps the existing migration and table
   const core = JSON.stringify(join(import.meta.dir, '../../../core/dist/index.js'))
   const cli = (command: string, ...flags: string[]) => {
     const entry = join(import.meta.dir, '../../dist/bin/chkit.js')
-    const result = spawnWithTimeout(['node', entry, command, '--json', ...flags], { cwd: dir })
+    const result = spawnWithTimeout(['bun', entry, command, '--json', ...flags], { cwd: dir })
     expect(result.exitCode, formatTestDiagnostic(command, result)).toBe(0)
     return JSON.parse(result.stdout)
   }

@@ -1,11 +1,12 @@
 """The migrate lock against a live server, with a short lease (#716).
 
-Port of ``packages/cli/src/test/migrate-lock*.e2e.test.ts``.
+Port of ``packages/cli/src/test/migrate-lock*.e2e.test.ts``. A lock held through
+its renewals, its refusal of another run and its release are in
+``test_migrate_lock_long_statement_e2e.py``.
 """
 
 from __future__ import annotations
 
-import os
 import time
 import uuid
 from collections.abc import Iterator
@@ -35,15 +36,12 @@ from tests.e2e_testkit import (
     wait_for_table_on_every_replica,
 )
 
-# Two consecutive heartbeat write+read-back cycles plus the interval must fit
-# within valid_ms on a remote replicated target. Keep the lease longer so the
-# expiry test's crashed run has lapsed by the time its claim expires.
 SHORT = replace(
     LOCK_TIMINGS,
-    lease_ms=25_000,
-    valid_ms=20_000,
-    heartbeat_ms=1_000,
-    observe_margin_ms=2_000,
+    lease_ms=5_000,
+    valid_ms=4_000,
+    heartbeat_ms=250,
+    observe_margin_ms=500,
     attempts=1,
 )
 
@@ -126,21 +124,6 @@ def _refused(client: ClickHouseClient, target: LockTarget) -> MigrateError:
     result = _try_acquire(client, target)
     assert isinstance(result, MigrateError), "the lock was taken twice"
     return result
-
-
-def test_a_held_lock_stops_another_run_until_it_is_released(live: Live) -> None:
-    held = _acquire(live.db, live.target)
-    refused = _refused(live.other, live.target)
-    assert refused.code == "migrate_locked"
-    assert f"pid {os.getpid()}" in refused.message
-    # Heartbeats keep it held past the lease. The first renewal is sent
-    # within valid_ms of the claim and holds for valid_ms from its send, so
-    # a run still holding after 2 * valid_ms renewed at least twice.
-    time.sleep((2 * SHORT.valid_ms + 1_000) / 1000)
-    held.assert_held()
-    assert _refused(live.other, live.target).code == "migrate_locked"
-    held.release()
-    _acquire(live.db, live.target).release()
 
 
 def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:

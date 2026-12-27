@@ -223,6 +223,7 @@ def test_reports_failed_chunks() -> None:
         build_query=lambda _chunk_id: "SELECT 1",
         concurrency=2,
         poll_interval_ms=1,
+        outcome_recheck_interval_ms=1,
     )
 
     assert result.completed == 1

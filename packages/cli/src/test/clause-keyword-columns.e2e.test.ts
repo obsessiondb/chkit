@@ -13,7 +13,7 @@ test('tables with columns named after clauses survive pull, replay and drift', a
   const db = createLiveExecutor(LOCAL_STACK_ENV)
   const fixture = await createFixture()
   const cli = (...args: string[]) => {
-    const result = spawnWithTimeout(['node', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--json'],
+    const result = spawnWithTimeout(['bun', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--json'],
       { cwd: fixture.dir, env: { CHKIT_JOURNAL_TABLE: journal } })
     expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(0)
     return JSON.parse(result.stdout)

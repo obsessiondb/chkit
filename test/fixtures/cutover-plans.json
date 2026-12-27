@@ -1,0 +1,461 @@
+[
+  {
+    "name": "a new sorting key, keeping the old table",
+    "columns": [
+      {
+        "name": "id",
+        "type": "UInt64"
+      },
+      {
+        "name": "user_id",
+        "type": "UInt64"
+      },
+      {
+        "name": "payload",
+        "type": "String"
+      }
+    ],
+    "change": {
+      "primaryKey": [
+        "user_id",
+        "id"
+      ],
+      "orderBy": [
+        "user_id",
+        "id"
+      ]
+    },
+    "copy": "migration",
+    "oldTable": "keep",
+    "operations": [
+      "cutover_validate table:app.events:cutover:start 144bbfa519b60d7b6ca27c859e57c8cdcef38b5cc2d60f05d76cf5e850223eb7",
+      "create_table table:app.events__cutover_20261024120000 4030a0c8bb2903d74258a6a3ce43feb4e171c04c6d900c9be4e931e143addf1d",
+      "create_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 784042d8ff9d412c7d2df84f4d8d31784dc37b26f34f1cc08cdb5b2de7bdf328",
+      "cutover_wait_for_inserts table:app.events:cutover:mirror_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "create_table table:app.events__cutover_20261024120000_snapshot a08c6ab06f21496d6252158e367fefe3724cc86ade922c18f1bf6dfdefeadcf0",
+      "cutover_snapshot table:app.events:cutover:snapshot 0dcee1c293cc2fa29d3b7c2b773baf994374821ff3d1f53e2f709f7413874003",
+      "cutover_wait_for_inserts table:app.events:cutover:snapshot_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_copy table:app.events:cutover:copy 5732b8a5f44266298846f6189ecb0fdf0ea9c68889fd8497c5781f21790fa7ef",
+      "cutover_verify table:app.events:cutover:verify 727284a76c7968ac66d9c799442e244c522c03cb7b939f4ce52ad029f10fd1af",
+      "cutover_validate table:app.events:cutover:before_exchange 2acdad7f0395cb444fef30bb8d53f5960ebdc2513c319cc998005869bbdac90f",
+      "exchange_tables table:app.events 7cca247c34a34756d638ca5070ab10708b0e91af5b0298e0986cd29673467128",
+      "drop_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 847b75b26824f1f4df85fa350250ad50a5b49dc8a56f441a125062134a566634",
+      "cutover_validate table:app.events:cutover:after_exchange c3f5cd1db039e95e6b87f2ca16906d53b09fc91bf51e1e4c5717f17fce45f6be",
+      "cutover_wait_for_inserts table:app.events:cutover:exchange_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_reconcile table:app.events:cutover:reconcile_unmirrored 3e81566332d1ec92c4b642ced636af440ceb87e613463eeb4c5d9146c01f3b4c",
+      "create_table table:app.events__cutover_20261024120000_reconcile d5b9e4bdf4e7ddd29157b41f64e956b7c5b4ab20faca1b41cfded6ec4ea96805",
+      "cutover_reconcile table:app.events:cutover:reconcile 8cdc9857c0429116e7eccae7a95a775f934e08e02ebd4e7ee5be89b1a9d522ce",
+      "cutover_attach table:app.events:cutover:attach_reconciled 708164527d92d4d59a08744c3f69aebca157820e4d6d00247c497d402b52f02b",
+      "drop_table table:app.events__cutover_20261024120000_reconcile b937b36b00d192860152145db96b4ed4d87925640a080cc8b2b69c56fab5887d",
+      "alter_table_rename_table table:app.events_previous:rename_table d35a44e2d2b7dafc4d2a34a60550626b5de9a0eefc7a5cd2f1e074a099aabde9",
+      "drop_table table:app.events__cutover_20261024120000_snapshot dd51f917e0461687cd6d87b9e5749bd865a237104bedab593b104fb2d077e79c"
+    ]
+  },
+  {
+    "name": "a new sorting key, dropping the old table",
+    "columns": [
+      {
+        "name": "id",
+        "type": "UInt64"
+      },
+      {
+        "name": "user_id",
+        "type": "UInt64"
+      },
+      {
+        "name": "payload",
+        "type": "String"
+      }
+    ],
+    "change": {
+      "primaryKey": [
+        "user_id",
+        "id"
+      ],
+      "orderBy": [
+        "user_id",
+        "id"
+      ]
+    },
+    "copy": "migration",
+    "oldTable": "drop",
+    "operations": [
+      "cutover_validate table:app.events:cutover:start 144bbfa519b60d7b6ca27c859e57c8cdcef38b5cc2d60f05d76cf5e850223eb7",
+      "create_table table:app.events__cutover_20261024120000 4030a0c8bb2903d74258a6a3ce43feb4e171c04c6d900c9be4e931e143addf1d",
+      "create_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 784042d8ff9d412c7d2df84f4d8d31784dc37b26f34f1cc08cdb5b2de7bdf328",
+      "cutover_wait_for_inserts table:app.events:cutover:mirror_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "create_table table:app.events__cutover_20261024120000_snapshot a08c6ab06f21496d6252158e367fefe3724cc86ade922c18f1bf6dfdefeadcf0",
+      "cutover_snapshot table:app.events:cutover:snapshot 0dcee1c293cc2fa29d3b7c2b773baf994374821ff3d1f53e2f709f7413874003",
+      "cutover_wait_for_inserts table:app.events:cutover:snapshot_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_copy table:app.events:cutover:copy 5732b8a5f44266298846f6189ecb0fdf0ea9c68889fd8497c5781f21790fa7ef",
+      "cutover_verify table:app.events:cutover:verify 727284a76c7968ac66d9c799442e244c522c03cb7b939f4ce52ad029f10fd1af",
+      "cutover_validate table:app.events:cutover:before_exchange 2acdad7f0395cb444fef30bb8d53f5960ebdc2513c319cc998005869bbdac90f",
+      "exchange_tables table:app.events 7cca247c34a34756d638ca5070ab10708b0e91af5b0298e0986cd29673467128",
+      "drop_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 847b75b26824f1f4df85fa350250ad50a5b49dc8a56f441a125062134a566634",
+      "cutover_validate table:app.events:cutover:after_exchange c3f5cd1db039e95e6b87f2ca16906d53b09fc91bf51e1e4c5717f17fce45f6be",
+      "cutover_wait_for_inserts table:app.events:cutover:exchange_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_reconcile table:app.events:cutover:reconcile_unmirrored 3e81566332d1ec92c4b642ced636af440ceb87e613463eeb4c5d9146c01f3b4c",
+      "create_table table:app.events__cutover_20261024120000_reconcile d5b9e4bdf4e7ddd29157b41f64e956b7c5b4ab20faca1b41cfded6ec4ea96805",
+      "cutover_reconcile table:app.events:cutover:reconcile 8cdc9857c0429116e7eccae7a95a775f934e08e02ebd4e7ee5be89b1a9d522ce",
+      "cutover_attach table:app.events:cutover:attach_reconciled 708164527d92d4d59a08744c3f69aebca157820e4d6d00247c497d402b52f02b",
+      "drop_table table:app.events__cutover_20261024120000_reconcile b937b36b00d192860152145db96b4ed4d87925640a080cc8b2b69c56fab5887d",
+      "drop_table table:app.events__cutover_20261024120000 34716723501491cd1b89b62bd78382c71f7192f4b1a6292795c3ae05bf6dc19b",
+      "drop_table table:app.events__cutover_20261024120000_snapshot dd51f917e0461687cd6d87b9e5749bd865a237104bedab593b104fb2d077e79c"
+    ]
+  },
+  {
+    "name": "a new index_granularity, dropping the old table",
+    "columns": [
+      {
+        "name": "id",
+        "type": "UInt64"
+      },
+      {
+        "name": "user_id",
+        "type": "UInt64"
+      },
+      {
+        "name": "payload",
+        "type": "String"
+      }
+    ],
+    "change": {
+      "settings": {
+        "index_granularity": 4096
+      }
+    },
+    "copy": "migration",
+    "oldTable": "drop",
+    "operations": [
+      "cutover_validate table:app.events:cutover:start 144bbfa519b60d7b6ca27c859e57c8cdcef38b5cc2d60f05d76cf5e850223eb7",
+      "create_table table:app.events__cutover_20261024120000 f1ae3f73937bb2c9127630dd1e09c5ca114921afbe296cfc5b9f2498ff16b837",
+      "create_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 784042d8ff9d412c7d2df84f4d8d31784dc37b26f34f1cc08cdb5b2de7bdf328",
+      "cutover_wait_for_inserts table:app.events:cutover:mirror_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "create_table table:app.events__cutover_20261024120000_snapshot a08c6ab06f21496d6252158e367fefe3724cc86ade922c18f1bf6dfdefeadcf0",
+      "cutover_snapshot table:app.events:cutover:snapshot 0dcee1c293cc2fa29d3b7c2b773baf994374821ff3d1f53e2f709f7413874003",
+      "cutover_wait_for_inserts table:app.events:cutover:snapshot_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_copy table:app.events:cutover:copy 5732b8a5f44266298846f6189ecb0fdf0ea9c68889fd8497c5781f21790fa7ef",
+      "cutover_verify table:app.events:cutover:verify 727284a76c7968ac66d9c799442e244c522c03cb7b939f4ce52ad029f10fd1af",
+      "cutover_validate table:app.events:cutover:before_exchange 2acdad7f0395cb444fef30bb8d53f5960ebdc2513c319cc998005869bbdac90f",
+      "exchange_tables table:app.events 7cca247c34a34756d638ca5070ab10708b0e91af5b0298e0986cd29673467128",
+      "drop_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 847b75b26824f1f4df85fa350250ad50a5b49dc8a56f441a125062134a566634",
+      "cutover_validate table:app.events:cutover:after_exchange c3f5cd1db039e95e6b87f2ca16906d53b09fc91bf51e1e4c5717f17fce45f6be",
+      "cutover_wait_for_inserts table:app.events:cutover:exchange_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_reconcile table:app.events:cutover:reconcile_unmirrored 3e81566332d1ec92c4b642ced636af440ceb87e613463eeb4c5d9146c01f3b4c",
+      "create_table table:app.events__cutover_20261024120000_reconcile 3ad170ad6b977cb4edc0e6b71fe8b76a15e878fb7d75490d2a3894baace2a564",
+      "cutover_reconcile table:app.events:cutover:reconcile 8cdc9857c0429116e7eccae7a95a775f934e08e02ebd4e7ee5be89b1a9d522ce",
+      "cutover_attach table:app.events:cutover:attach_reconciled 708164527d92d4d59a08744c3f69aebca157820e4d6d00247c497d402b52f02b",
+      "drop_table table:app.events__cutover_20261024120000_reconcile b937b36b00d192860152145db96b4ed4d87925640a080cc8b2b69c56fab5887d",
+      "drop_table table:app.events__cutover_20261024120000 34716723501491cd1b89b62bd78382c71f7192f4b1a6292795c3ae05bf6dc19b",
+      "drop_table table:app.events__cutover_20261024120000_snapshot dd51f917e0461687cd6d87b9e5749bd865a237104bedab593b104fb2d077e79c"
+    ]
+  },
+  {
+    "name": "a Nested column",
+    "columns": [
+      {
+        "name": "id",
+        "type": "UInt64"
+      },
+      {
+        "name": "user_id",
+        "type": "UInt64"
+      },
+      {
+        "name": "payload",
+        "type": "String"
+      },
+      {
+        "name": "n",
+        "type": "Nested(x UInt64, `y z` Decimal64(2))"
+      }
+    ],
+    "change": {
+      "primaryKey": [
+        "user_id",
+        "id"
+      ],
+      "orderBy": [
+        "user_id",
+        "id"
+      ]
+    },
+    "copy": "migration",
+    "oldTable": "keep",
+    "operations": [
+      "cutover_validate table:app.events:cutover:start 2e43c9f17af46d8f50482d844108ea10e4d83176fade3aebbdaca45751dd87c3",
+      "create_table table:app.events__cutover_20261024120000 68b68491dbb93097adf37e3380fe0cbb6b2db1656924c3c0e876ec5e24fdd601",
+      "create_materialized_view materialized_view:app.events__cutover_20261024120000_mirror c8d66b5eae442a69042b23612665db6265ac2b05d9bf42f35e5faed1e979fdf8",
+      "cutover_wait_for_inserts table:app.events:cutover:mirror_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "create_table table:app.events__cutover_20261024120000_snapshot 690f6e438f14926e582d7817e71a93952af3778cb0a445f2194b17ae92fe8078",
+      "cutover_snapshot table:app.events:cutover:snapshot 0dcee1c293cc2fa29d3b7c2b773baf994374821ff3d1f53e2f709f7413874003",
+      "cutover_wait_for_inserts table:app.events:cutover:snapshot_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_copy table:app.events:cutover:copy 42571585b3f134196ca9784dc0182967537c9f82232d92154818e648d01195e1",
+      "cutover_verify table:app.events:cutover:verify cff787a751f98d93802cb8250dccd2a73f39125fe095d22825f37d7c53d3d77f",
+      "cutover_validate table:app.events:cutover:before_exchange 2acdad7f0395cb444fef30bb8d53f5960ebdc2513c319cc998005869bbdac90f",
+      "exchange_tables table:app.events 7cca247c34a34756d638ca5070ab10708b0e91af5b0298e0986cd29673467128",
+      "drop_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 847b75b26824f1f4df85fa350250ad50a5b49dc8a56f441a125062134a566634",
+      "cutover_validate table:app.events:cutover:after_exchange c3f5cd1db039e95e6b87f2ca16906d53b09fc91bf51e1e4c5717f17fce45f6be",
+      "cutover_wait_for_inserts table:app.events:cutover:exchange_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_reconcile table:app.events:cutover:reconcile_unmirrored c2838eea8b6f6df2220e91684f454eadb0734dc0e34b36125a6de429701194ea",
+      "create_table table:app.events__cutover_20261024120000_reconcile 16a13163785ba94f27b25dba15c7974bef149c9192b90ccd8c47c2cb2d8f8ccc",
+      "cutover_reconcile table:app.events:cutover:reconcile eb4546aa76782f920e0aecf34dacaee8a68d411bf25061d239a56b74e5373831",
+      "cutover_attach table:app.events:cutover:attach_reconciled 708164527d92d4d59a08744c3f69aebca157820e4d6d00247c497d402b52f02b",
+      "drop_table table:app.events__cutover_20261024120000_reconcile b937b36b00d192860152145db96b4ed4d87925640a080cc8b2b69c56fab5887d",
+      "alter_table_rename_table table:app.events_previous:rename_table d35a44e2d2b7dafc4d2a34a60550626b5de9a0eefc7a5cd2f1e074a099aabde9",
+      "drop_table table:app.events__cutover_20261024120000_snapshot dd51f917e0461687cd6d87b9e5749bd865a237104bedab593b104fb2d077e79c"
+    ]
+  },
+  {
+    "name": "a Nested column, copied by the backfill plugin",
+    "columns": [
+      {
+        "name": "id",
+        "type": "UInt64"
+      },
+      {
+        "name": "user_id",
+        "type": "UInt64"
+      },
+      {
+        "name": "payload",
+        "type": "String"
+      },
+      {
+        "name": "n",
+        "type": "Nested(x UInt64, `y z` Decimal64(2))"
+      }
+    ],
+    "change": {
+      "primaryKey": [
+        "user_id",
+        "id"
+      ],
+      "orderBy": [
+        "user_id",
+        "id"
+      ]
+    },
+    "copy": "backfill",
+    "oldTable": "drop",
+    "operations": [
+      "cutover_validate table:app.events:cutover:start 2e43c9f17af46d8f50482d844108ea10e4d83176fade3aebbdaca45751dd87c3",
+      "create_table table:app.events__cutover_20261024120000 68b68491dbb93097adf37e3380fe0cbb6b2db1656924c3c0e876ec5e24fdd601",
+      "create_materialized_view materialized_view:app.events__cutover_20261024120000_mirror c8d66b5eae442a69042b23612665db6265ac2b05d9bf42f35e5faed1e979fdf8",
+      "cutover_wait_for_inserts table:app.events:cutover:mirror_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "create_table table:app.events__cutover_20261024120000_snapshot 690f6e438f14926e582d7817e71a93952af3778cb0a445f2194b17ae92fe8078",
+      "cutover_snapshot table:app.events:cutover:snapshot 0dcee1c293cc2fa29d3b7c2b773baf994374821ff3d1f53e2f709f7413874003",
+      "cutover_wait_for_inserts table:app.events:cutover:snapshot_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_verify table:app.events:cutover:verify a580c6b218a7279722cf8de260f6c032405c7a52b4f8237f3237bcd4adc9d829",
+      "cutover_validate table:app.events:cutover:before_exchange 2acdad7f0395cb444fef30bb8d53f5960ebdc2513c319cc998005869bbdac90f",
+      "exchange_tables table:app.events 7cca247c34a34756d638ca5070ab10708b0e91af5b0298e0986cd29673467128",
+      "drop_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 847b75b26824f1f4df85fa350250ad50a5b49dc8a56f441a125062134a566634",
+      "cutover_validate table:app.events:cutover:after_exchange c3f5cd1db039e95e6b87f2ca16906d53b09fc91bf51e1e4c5717f17fce45f6be",
+      "cutover_wait_for_inserts table:app.events:cutover:exchange_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_reconcile table:app.events:cutover:reconcile_unmirrored c2838eea8b6f6df2220e91684f454eadb0734dc0e34b36125a6de429701194ea",
+      "create_table table:app.events__cutover_20261024120000_reconcile 16a13163785ba94f27b25dba15c7974bef149c9192b90ccd8c47c2cb2d8f8ccc",
+      "cutover_reconcile table:app.events:cutover:reconcile eb4546aa76782f920e0aecf34dacaee8a68d411bf25061d239a56b74e5373831",
+      "cutover_attach table:app.events:cutover:attach_reconciled 708164527d92d4d59a08744c3f69aebca157820e4d6d00247c497d402b52f02b",
+      "drop_table table:app.events__cutover_20261024120000_reconcile b937b36b00d192860152145db96b4ed4d87925640a080cc8b2b69c56fab5887d",
+      "drop_table table:app.events__cutover_20261024120000 34716723501491cd1b89b62bd78382c71f7192f4b1a6292795c3ae05bf6dc19b",
+      "drop_table table:app.events__cutover_20261024120000_snapshot dd51f917e0461687cd6d87b9e5749bd865a237104bedab593b104fb2d077e79c"
+    ]
+  },
+  {
+    "name": "types ClickHouse stores or copies in another form",
+    "columns": [
+      {
+        "name": "id",
+        "type": "UInt64"
+      },
+      {
+        "name": "user_id",
+        "type": "UInt64"
+      },
+      {
+        "name": "payload",
+        "type": "String"
+      },
+      {
+        "name": "price",
+        "type": "Decimal64(2)"
+      },
+      {
+        "name": "maybe_price",
+        "type": "Decimal64(2)",
+        "nullable": true
+      },
+      {
+        "name": "prices",
+        "type": "Array(Decimal64(2))"
+      },
+      {
+        "name": "pair",
+        "type": "Tuple(a Decimal128(4), `b c` INT)"
+      },
+      {
+        "name": "n",
+        "type": "Nested(“a b” UInt8, “x\\y” String, “c,d” Enum8(‘in-progress’ = 1))"
+      },
+      {
+        "name": "last",
+        "type": "AggregateFunction(argMax, LowCardinality(String), DateTime)",
+        "default": "fn:arrayReduce('argMaxState', [toLowCardinality('')], [toDateTime(0)])"
+      },
+      {
+        "name": "users",
+        "type": "AggregateFunction(uniq, UInt64)",
+        "default": "fn:arrayReduce('uniqState', arrayMap(i -> cityHash64(id, i), range(300)))"
+      }
+    ],
+    "change": {
+      "primaryKey": [
+        "user_id",
+        "id"
+      ],
+      "orderBy": [
+        "user_id",
+        "id"
+      ]
+    },
+    "copy": "migration",
+    "oldTable": "keep",
+    "operations": [
+      "cutover_validate table:app.events:cutover:start 75315339b6e62bfe0da11eaf6aa9fe21d91387e832be15eb7bcabf77ce819ea5",
+      "create_table table:app.events__cutover_20261024120000 38cfaf99135b8b20b928070a3bf2c826840605bf8d71cb0438cce204e880cc47",
+      "create_materialized_view materialized_view:app.events__cutover_20261024120000_mirror c31a6d5f6c9e01a76e8bbe467b4a1479cf42afce20f05f7c7e58e7675f134cc1",
+      "cutover_wait_for_inserts table:app.events:cutover:mirror_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "create_table table:app.events__cutover_20261024120000_snapshot 9ddeae531291ccfe7564d5ca67e08292f35cd052c42d87a1c85177675e212418",
+      "cutover_snapshot table:app.events:cutover:snapshot 0dcee1c293cc2fa29d3b7c2b773baf994374821ff3d1f53e2f709f7413874003",
+      "cutover_wait_for_inserts table:app.events:cutover:snapshot_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_copy table:app.events:cutover:copy a191fae3c995e6735c89fd9474b38707b9c509e2c0afc1037452b7ce29f2c8fe",
+      "cutover_verify table:app.events:cutover:verify e52b7a99ead17020e7665020b128385668c42f7a0d0e1b301453bb0aa5bf6ba1",
+      "cutover_validate table:app.events:cutover:before_exchange 2acdad7f0395cb444fef30bb8d53f5960ebdc2513c319cc998005869bbdac90f",
+      "exchange_tables table:app.events 7cca247c34a34756d638ca5070ab10708b0e91af5b0298e0986cd29673467128",
+      "drop_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 847b75b26824f1f4df85fa350250ad50a5b49dc8a56f441a125062134a566634",
+      "cutover_validate table:app.events:cutover:after_exchange c3f5cd1db039e95e6b87f2ca16906d53b09fc91bf51e1e4c5717f17fce45f6be",
+      "cutover_wait_for_inserts table:app.events:cutover:exchange_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_reconcile table:app.events:cutover:reconcile_unmirrored a98a5030b7a7870df71e10c497ce6b0cf0f5b1214a4055d63ce81e92519fd127",
+      "create_table table:app.events__cutover_20261024120000_reconcile 51f0cc4cd2800ef843ba2c750a585fb94f5297452ecf57176694fe99f0aceca0",
+      "cutover_reconcile table:app.events:cutover:reconcile cc6a86244d03ba81e23fa0e62679a20db25eeb3d05e7d649776bc3137df46003",
+      "cutover_attach table:app.events:cutover:attach_reconciled 708164527d92d4d59a08744c3f69aebca157820e4d6d00247c497d402b52f02b",
+      "drop_table table:app.events__cutover_20261024120000_reconcile b937b36b00d192860152145db96b4ed4d87925640a080cc8b2b69c56fab5887d",
+      "alter_table_rename_table table:app.events_previous:rename_table d35a44e2d2b7dafc4d2a34a60550626b5de9a0eefc7a5cd2f1e074a099aabde9",
+      "drop_table table:app.events__cutover_20261024120000_snapshot dd51f917e0461687cd6d87b9e5749bd865a237104bedab593b104fb2d077e79c"
+    ]
+  },
+  {
+    "name": "an ALIAS column",
+    "columns": [
+      {
+        "name": "id",
+        "type": "UInt64"
+      },
+      {
+        "name": "user_id",
+        "type": "UInt64"
+      },
+      {
+        "name": "payload",
+        "type": "String"
+      },
+      {
+        "name": "label",
+        "type": "String",
+        "defaultKind": "ALIAS",
+        "default": "fn:payload"
+      }
+    ],
+    "change": {
+      "primaryKey": [
+        "user_id",
+        "id"
+      ],
+      "orderBy": [
+        "user_id",
+        "id"
+      ]
+    },
+    "copy": "migration",
+    "oldTable": "keep",
+    "operations": [
+      "cutover_validate table:app.events:cutover:start 1024dc8408d948f543cb8c7e80285ecdbb91033172a686bda7aaf1d181d35712",
+      "create_table table:app.events__cutover_20261024120000 f5d6b6ec814cef780ba58bead39fc7e02dd2b31ea4228675d53146d5248953d5",
+      "create_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 784042d8ff9d412c7d2df84f4d8d31784dc37b26f34f1cc08cdb5b2de7bdf328",
+      "cutover_wait_for_inserts table:app.events:cutover:mirror_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "create_table table:app.events__cutover_20261024120000_snapshot a08c6ab06f21496d6252158e367fefe3724cc86ade922c18f1bf6dfdefeadcf0",
+      "cutover_snapshot table:app.events:cutover:snapshot 0dcee1c293cc2fa29d3b7c2b773baf994374821ff3d1f53e2f709f7413874003",
+      "cutover_wait_for_inserts table:app.events:cutover:snapshot_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_copy table:app.events:cutover:copy 5732b8a5f44266298846f6189ecb0fdf0ea9c68889fd8497c5781f21790fa7ef",
+      "cutover_verify table:app.events:cutover:verify 727284a76c7968ac66d9c799442e244c522c03cb7b939f4ce52ad029f10fd1af",
+      "cutover_validate table:app.events:cutover:before_exchange 2acdad7f0395cb444fef30bb8d53f5960ebdc2513c319cc998005869bbdac90f",
+      "exchange_tables table:app.events 7cca247c34a34756d638ca5070ab10708b0e91af5b0298e0986cd29673467128",
+      "drop_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 847b75b26824f1f4df85fa350250ad50a5b49dc8a56f441a125062134a566634",
+      "cutover_validate table:app.events:cutover:after_exchange c3f5cd1db039e95e6b87f2ca16906d53b09fc91bf51e1e4c5717f17fce45f6be",
+      "cutover_wait_for_inserts table:app.events:cutover:exchange_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_reconcile table:app.events:cutover:reconcile_unmirrored 3e81566332d1ec92c4b642ced636af440ceb87e613463eeb4c5d9146c01f3b4c",
+      "create_table table:app.events__cutover_20261024120000_reconcile 761dc8c58e69958fcc29b15c18f42f8fee193ae5f937d594fe2c7704c2ec1016",
+      "cutover_reconcile table:app.events:cutover:reconcile 8cdc9857c0429116e7eccae7a95a775f934e08e02ebd4e7ee5be89b1a9d522ce",
+      "cutover_attach table:app.events:cutover:attach_reconciled 708164527d92d4d59a08744c3f69aebca157820e4d6d00247c497d402b52f02b",
+      "drop_table table:app.events__cutover_20261024120000_reconcile b937b36b00d192860152145db96b4ed4d87925640a080cc8b2b69c56fab5887d",
+      "alter_table_rename_table table:app.events_previous:rename_table d35a44e2d2b7dafc4d2a34a60550626b5de9a0eefc7a5cd2f1e074a099aabde9",
+      "drop_table table:app.events__cutover_20261024120000_snapshot dd51f917e0461687cd6d87b9e5749bd865a237104bedab593b104fb2d077e79c"
+    ]
+  },
+  {
+    "name": "a column named TTL",
+    "columns": [
+      {
+        "name": "id",
+        "type": "UInt64"
+      },
+      {
+        "name": "user_id",
+        "type": "UInt64"
+      },
+      {
+        "name": "payload",
+        "type": "String"
+      },
+      {
+        "name": "TTL",
+        "type": "DateTime"
+      }
+    ],
+    "change": {
+      "primaryKey": [
+        "user_id",
+        "id"
+      ],
+      "orderBy": [
+        "user_id",
+        "id"
+      ]
+    },
+    "copy": "migration",
+    "oldTable": "keep",
+    "operations": [
+      "cutover_validate table:app.events:cutover:start 5554fda7e1dac206d6ee224df42810d5b2be65f6fd34596ad268c34d8704038f",
+      "create_table table:app.events__cutover_20261024120000 f4d540a2d3a424a9d5acda4c2266b5c8a6b6faa778609f070ab0b964964fcb9c",
+      "create_materialized_view materialized_view:app.events__cutover_20261024120000_mirror bcec8ee268afe9919a91eef6aba16e1883f3a7f01cf28611510cb487bce41316",
+      "cutover_wait_for_inserts table:app.events:cutover:mirror_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "create_table table:app.events__cutover_20261024120000_snapshot 30b9f161a594aafcd830a6ea9d42b8c5506adf5a7fdcae7ffd4f2769fe454931",
+      "cutover_snapshot table:app.events:cutover:snapshot 0dcee1c293cc2fa29d3b7c2b773baf994374821ff3d1f53e2f709f7413874003",
+      "cutover_wait_for_inserts table:app.events:cutover:snapshot_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_copy table:app.events:cutover:copy 85f0bb9f1dcddc7304a2b630d5724650be1f4502c8b11840c4c6018653828911",
+      "cutover_verify table:app.events:cutover:verify 328284c868a2974cdfc9577d265280993dcba0cc9511eedddba3c9be072bc28f",
+      "cutover_validate table:app.events:cutover:before_exchange 2acdad7f0395cb444fef30bb8d53f5960ebdc2513c319cc998005869bbdac90f",
+      "exchange_tables table:app.events 7cca247c34a34756d638ca5070ab10708b0e91af5b0298e0986cd29673467128",
+      "drop_materialized_view materialized_view:app.events__cutover_20261024120000_mirror 847b75b26824f1f4df85fa350250ad50a5b49dc8a56f441a125062134a566634",
+      "cutover_validate table:app.events:cutover:after_exchange c3f5cd1db039e95e6b87f2ca16906d53b09fc91bf51e1e4c5717f17fce45f6be",
+      "cutover_wait_for_inserts table:app.events:cutover:exchange_barrier 635eae1123823f9d6f59d553a0f4d472402033fdae1a86d1f7c010eb8e116c5f",
+      "cutover_reconcile table:app.events:cutover:reconcile_unmirrored 867db6538c02293a2cc3e2ccfdce8044ab0df320acd22d24b7a183dbf1a327ea",
+      "create_table table:app.events__cutover_20261024120000_reconcile e88f49d3f2b1677ab491b101a64f71b4b467ff832e0b3792638e55796d8a8c8d",
+      "cutover_reconcile table:app.events:cutover:reconcile 803b64f177bf82b190cc216efb304d3aba0b21dd95e26fb47b03f761f754b7b8",
+      "cutover_attach table:app.events:cutover:attach_reconciled 708164527d92d4d59a08744c3f69aebca157820e4d6d00247c497d402b52f02b",
+      "drop_table table:app.events__cutover_20261024120000_reconcile b937b36b00d192860152145db96b4ed4d87925640a080cc8b2b69c56fab5887d",
+      "alter_table_rename_table table:app.events_previous:rename_table d35a44e2d2b7dafc4d2a34a60550626b5de9a0eefc7a5cd2f1e074a099aabde9",
+      "drop_table table:app.events__cutover_20261024120000_snapshot dd51f917e0461687cd6d87b9e5749bd865a237104bedab593b104fb2d077e79c"
+    ]
+  }
+]

@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from typer.testing import CliRunner
 
@@ -171,7 +171,6 @@ def write_schema(
     target: CutoverTarget,
     project: CutoverProject,
     order_by: list[str],
-    settings: dict[str, int] | None = None,
 ) -> None:
     # The chained source is a MergeTree table here, not Null as in the TS
     # scenario: chkit-py's live drift reports a Null table as engine_mismatch
@@ -189,7 +188,7 @@ columns = [
 table_columns = {project.columns!r} or columns
 
 events = table(database={db!r}, name={project.table!r}, engine={engine!r}, columns=table_columns,
-               primary_key={order_by!r}, order_by={order_by!r}, settings={settings!r})
+               primary_key={order_by!r}, order_by={order_by!r})
 by_user = table(database={db!r}, name={project.by_user!r}, engine={engine!r},
                 columns=[{{"name": "user_id", "type": "UInt64"}}, {{"name": "id", "type": "UInt64"}}],
                 primary_key=["user_id"], order_by=["user_id", "id"])
@@ -417,37 +416,6 @@ def _assert_nested_rows(
     assert _nested_drift(f"{target.database}.{project.table}") == drift
 
 
-@dataclass(frozen=True)
-class CutoverChange:
-    """A cutover's change: the new sort key and settings, and the layout
-    ``layouts`` reports after it."""
-
-    order_by: list[str]
-    layout: str
-    settings: dict[str, int] | None = None
-
-
-ORDER_BY_CHANGE = CutoverChange(order_by=["user_id", "id"], layout="user_id, id|8192")
-# Only a read-only setting changes (#511): the guards must tell the tables apart by it.
-GRANULARITY_CHANGE = CutoverChange(
-    order_by=["id"], layout="id|4096", settings={"index_granularity": 4096}
-)
-
-
-def layouts(target: CutoverTarget, project: CutoverProject) -> dict[str, str]:
-    """Sorting key and index_granularity of the table and every cutover table next to it."""
-    result = target.admin.query(
-        "SELECT name, sorting_key, extract(engine_full, 'index_granularity = ([0-9]+)') "
-        f"AS granularity FROM system.tables WHERE database = '{target.database}' AND "
-        f"(name IN ('{project.table}', '{project.previous}') OR "
-        f"startsWith(name, '{project.table}__cutover_')) ORDER BY name"
-    ).rows
-    return {
-        str(row["name"]): f"{str(row['sorting_key']).strip('()')}|{row['granularity'] or '8192'}"
-        for row in result
-    }
-
-
 def sorting_keys(target: CutoverTarget, project: CutoverProject) -> dict[str, str]:
     result = target.admin.query(
         "SELECT name, sorting_key FROM system.tables "
@@ -513,9 +481,8 @@ def _generate_cutover(
     target: CutoverTarget,
     project: CutoverProject,
     *flags: str,
-    change: CutoverChange = ORDER_BY_CHANGE,
 ) -> dict[str, Any]:
-    write_schema(target, project, change.order_by, change.settings)
+    write_schema(target, project, ["user_id", "id"])
     return json_of(
         cli(
             [
@@ -624,23 +591,15 @@ def run_backfill_scenario(
         drop_cutover_project(target, project)
 
 
-RetryFailures = Literal["retries", "layout guards"]
-"""Which statements of the cutover fail once. ``retries``: every statement whose
-retry runs other SQL than its first run (before-retry SQL, or the lookup of an
-async attempt), and the statement after each one whose acknowledgement is
-lost. A retry of any other statement only runs it again, which the migrate
-resume unit tests cover. ``layout guards``: the EXCHANGE and the
-drop of the old table, whose guards compare the tables' layouts."""
-
-
 def run_retry_scenario(
     target: CutoverTarget,
     label: str,
     directory: Path,
-    change: CutoverChange = ORDER_BY_CHANGE,
-    failures: RetryFailures = "retries",
 ) -> None:
-    """Fail statements of the cutover once (see RetryFailures) and resume them
+    """Fail once every statement whose retry runs other SQL than its first run
+    (before-retry SQL, or the lookup of an async attempt), and the statement
+    after each one whose acknowledgement is lost. A retry of any other statement
+    only runs it again, which the migrate resume unit tests cover. Resume them
     with --retry, and replay the statements whose acknowledgement can be lost:
     the snapshot (re-taken after a TRUNCATE), the copy (skips what it wrote),
     the EXCHANGE (refuses: it must never swap back) and the drop of the old
@@ -648,7 +607,7 @@ def run_retry_scenario(
     project = create_cutover_project(target, label, directory)
     writers: Writers | None = None
     try:
-        _generate_cutover(target, project, "--cutover-old", "drop", change=change)
+        _generate_cutover(target, project, "--cutover-old", "drop")
         writers = Writers(target, project, parallel=1)
         file = cutover_migration(project)
         path = project.dir / "chkit/migrations" / file
@@ -671,7 +630,7 @@ def run_retry_scenario(
                 ["migrate", "--apply", "--allow-destructive", "--json", *(["--retry", file] if retry else [])]
             )
 
-        steps = _retry_steps(blocks, types, drop_old, replayed, failures)
+        steps = _retry_steps(blocks, types, replayed)
         for attempt, step in enumerate(steps):
             path.write_text(_inject_failure(blocks, step), encoding="utf-8")
             failed = migrate(retry=attempt > 0)
@@ -707,8 +666,8 @@ def run_retry_scenario(
             if lost == "refuses":
                 assert replay.exit_code != 0, replay.output
                 assert "the EXCHANGE may already have run" in replay.output, replay.output
-                keys = layouts(target, project)
-                assert keys[project.table] == change.layout, f"swapped back: {keys}"
+                keys = sorting_keys(target, project)
+                assert keys[project.table] == "user_id, id", f"swapped back: {keys}"
             elif "the ATTACH may already have run" not in replay.output:
                 # Nothing was staged, so the replayed ATTACH ran and the next statement failed.
                 assert f"injected failure at statement {step + 2}" in replay.output, replay.output
@@ -725,7 +684,7 @@ def run_retry_scenario(
         writers = None
         assert not report.errors, report.errors[0]
         assert_cutover_rows(target, project, report)
-        assert layouts(target, project) == {project.table: change.layout}
+        assert sorting_keys(target, project) == {project.table: "user_id, id"}
         assert_chkit_clean()
     finally:
         if writers is not None:
@@ -763,45 +722,6 @@ def _recreate_table(
         timeout=RECREATE_WAIT_SECONDS,
         cluster=target.cluster,
     )
-
-
-def run_undeclared_primary_key_scenario(
-    target: CutoverTarget, label: str, directory: Path
-) -> None:
-    """A table created with only ORDER BY, as outside chkit (#524). Before
-    ClickHouse 26.7 its parts attach only to a table that leaves PRIMARY KEY
-    out too, so the snapshot must copy the table's stored definition."""
-    project = create_cutover_project(target, label, directory)
-    try:
-        fqn = f"{target.database}.{project.table}"
-        _recreate_table(
-            target,
-            project,
-            f"CREATE TABLE {fqn} (id UInt64, user_id UInt64, payload String) "
-            f"ENGINE = {target.engine} ORDER BY id",
-        )
-        created = target.admin.query(
-            "SELECT engine_full FROM system.tables "
-            f"WHERE database = '{target.database}' AND name = '{project.table}'"
-        ).rows
-        assert created, "the table is not listed"
-        assert " PRIMARY KEY " not in str(created[0]["engine_full"]), created
-        target.admin.execute(
-            f"INSERT INTO {fqn} (id, user_id, payload) "
-            "SELECT number, number % 97, 'historic' FROM numbers(1000)"
-        )
-
-        _generate_cutover(target, project)
-        expect_ok(cli(["migrate", "--apply", "--json"]), "migrate --apply (cutover)")
-        assert sorting_keys(target, project) == {
-            project.table: "user_id, id",
-            project.previous: "id",
-        }
-        total = rows(target, f"SELECT count() AS total FROM {target.rows_of(project.table)}")
-        assert int(total[0]["total"]) == 1000
-        assert_chkit_clean()
-    finally:
-        drop_cutover_project(target, project)
 
 
 def run_refused_at_start_scenario(
@@ -852,37 +772,11 @@ def run_refused_at_start_scenario(
         drop_cutover_project(target, project)
 
 
-def run_stored_spelling_scenario(
-    target: CutoverTarget, label: str, directory: Path, columns: list[dict[str, Any]]
-) -> None:
-    """The schema declares ``columns``, and chkit creates the table from it.
-    ClickHouse stores some types in another spelling (``Decimal64(2)`` as
-    ``Decimal(18, 2)``), and the cutover must still accept the unchanged table.
-    TS ``runStoredSpellingScenario``."""
-    project = create_cutover_project(target, label, directory, columns)
-    try:
-        _generate_cutover(target, project)
-        expect_ok(cli(["migrate", "--apply", "--json"]), "migrate --apply (cutover)")
-        assert sorting_keys(target, project)[project.table] == "user_id, id"
-        total = rows(target, f"SELECT count() AS total FROM {target.rows_of(project.table)}")
-        assert int(total[0]["total"]) == project.historic
-        # No assert_chkit_clean: chkit drift reports Decimal64(2) against the stored
-        # Decimal(18, 2) on its own.
-    finally:
-        drop_cutover_project(target, project)
-
-
 def _retry_steps(
     blocks: list[str],
     types: list[str],
-    drop_old: int,
     replayed: dict[int, str],
-    failures: RetryFailures,
 ) -> list[int]:
-    if failures == "layout guards":
-        exchange = types.index("exchange_tables")
-        return [exchange, exchange + 1, drop_old]
-
     def retry_runs_other_sql(step: int) -> bool:
         lines = blocks[step + 1].split("\n")
         return any(line.startswith("-- before-retry:") for line in lines) or " mode=async" in lines[0]

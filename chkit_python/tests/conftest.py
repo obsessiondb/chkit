@@ -147,9 +147,9 @@ def _isolated_user_config_dir(
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Run the cutover scenarios first: each takes over a minute.
+    """Run the cutover scenarios first: they take the longest.
 
-    ``bun run test`` runs the suite with ``-n 8 --dist loadgroup``, which hands
+    ``bun run test`` runs the suite with ``-n 16 --dist loadgroup``, which hands
     out one test at a time in this order, so each scenario starts at once on
     its own worker and the rest of the suite fills the other workers.
     ``--dist load`` would send them to one worker in a single batch.

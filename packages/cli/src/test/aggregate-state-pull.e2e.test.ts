@@ -18,7 +18,7 @@ test('pull and replay preserve mixed aggregate state versions in a fresh databas
   const journal = createJournalTableName('agg_state')
   function run(...args: string[]) {
     const result = spawnWithTimeout(
-      ['node', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--config', fixture.configPath, '--json'],
+      ['bun', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--config', fixture.configPath, '--json'],
       { cwd: fixture.dir, env: { CHKIT_JOURNAL_TABLE: journal } }
     )
     if (result.exitCode !== 0) throw new Error(formatTestDiagnostic(args.join(' '), result))

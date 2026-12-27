@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
-import { groupTypeChanges, type MigrationOperation, planDiff, table } from './index'
-import { columnOf, typeChanges } from '../../../test/fixtures/type-change-defaults'
+import { groupTypeChanges, materializedView, type MigrationOperation, planDiff, table } from './index'
+import { columnOf, otherReaders, typeChanges } from '../../../test/fixtures/type-change-defaults'
 
 const definition = (columns: string[], extra = {}) =>
   table({ database: 'app', name: 't', columns: ['id UInt64', ...columns].map(columnOf), engine: 'MergeTree()', primaryKey: ['id'], orderBy: ['id'], ...extra })
@@ -10,6 +10,15 @@ describe('planDiff merges a type change with the changed expressions that read i
   test.each(typeChanges)('$label', ({ before, after, plan }) => {
     expect(planDiff([definition(before)], [definition(after)]).operations.map((op) => op.sql)).toEqual(
       plan.map((commands) => `ALTER TABLE app.t ${commands};`)
+    )
+  })
+
+  test.each(otherReaders)('plans the same with an expression outside the columns: $label', ({ table: extra, view }) => {
+    const change = typeChanges.find(({ label }) => label === 'columns read by a third expression')
+    if (change === undefined) throw new Error('missing fixture case')
+    const views = view === undefined ? [] : [materializedView({ database: 'app', name: 'v', to: { database: 'app', name: 'out' }, as: view.replace('TABLE', 'app.t') })]
+    expect(planDiff([definition(change.before, extra), ...views], [definition(change.after, extra), ...views]).operations.map((op) => op.sql)).toEqual(
+      change.plan.map((commands) => `ALTER TABLE app.t ${commands};`)
     )
   })
 

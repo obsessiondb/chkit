@@ -263,7 +263,7 @@ describe('e2e: executeBackfill against a live cluster', () => {
       chunks: chunkIds.map((id) => ({ id })),
       buildQuery: ({ id }) => sqlForChunk(id, planId),
       concurrency: 3,
-      pollIntervalMs: 1500,
+      pollIntervalMs: 250,
     })
 
     const initial = await runChunks(`${plan.planId}-full`, plan.chunks.map((chunk) => chunk.id))
@@ -310,7 +310,7 @@ describe('e2e: executeBackfill against a live cluster', () => {
       chunks: plan.chunks,
       buildQuery: ({ id }) => sqlForChunk(id),
       concurrency: 3,
-      pollIntervalMs: 1500,
+      pollIntervalMs: 250,
       resumeFrom,
       // Progress this release saved: a chunk it does not list never ran.
       checkpointVersion: CHECKPOINT_VERSION,
@@ -359,7 +359,9 @@ describe('e2e: executeBackfill against a live cluster', () => {
       chunks: plan.chunks,
       buildQuery: ({ id }) => sqlForChunk(id),
       concurrency: 3,
-      pollIntervalMs: 1500,
+      pollIntervalMs: 250,
+      // No outcome will ever appear, so there is nothing to wait for between the reads.
+      outcomeRecheckIntervalMs: 50,
       resumeFrom,
       replayFailed: true,
       acceptUnknown,
@@ -517,6 +519,8 @@ describe('e2e: executeBackfill against a live cluster', () => {
       chunks: plan.chunks,
       buildQuery: ({ id }) => sqlForChunk(id),
       pollIntervalMs: 100,
+      // No outcome will ever appear, so there is nothing to wait for between the reads.
+      outcomeRecheckIntervalMs: 50,
       acceptUnknown,
       resumeFrom: {
         [recordedId]: { status: 'pending', queryId: attemptId, submittedAt: new Date(Date.now() - 60 * 60_000).toISOString() },

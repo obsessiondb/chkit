@@ -22,7 +22,7 @@ test('pull --force preserves the existing file when ClickHouse loses key quotes'
   const outFile = resolve(dir, 'pulled.ts')
   const run = (code: number, ...args: string[]) => {
     const result = spawnWithTimeout(
-      ['node', resolve(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--config', configPath, '--json'],
+      ['bun', resolve(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--config', configPath, '--json'],
       { cwd: dir, env: { CI: '1' } }
     )
     expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(code)

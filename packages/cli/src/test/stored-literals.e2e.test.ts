@@ -17,7 +17,7 @@ test('TTL and view literals survive generation, migration and pull, including ad
   const journal = createJournalTableName('literals')
   const cli = join(import.meta.dir, '../../dist/bin/chkit.js')
   function run(args: string[], code = 0) {
-    const result = spawnWithTimeout(['node', cli, ...args, '--config', fixture.configPath, '--json'],
+    const result = spawnWithTimeout(['bun', cli, ...args, '--config', fixture.configPath, '--json'],
       { cwd: fixture.dir, env: { CHKIT_JOURNAL_TABLE: journal } })
     expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(code)
     return JSON.parse(result.stdout)
