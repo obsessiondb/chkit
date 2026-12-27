@@ -108,6 +108,9 @@ export const checkCommand: ChxPluginCommand = {
       database,
       warnings: [
         ...(drift?.warning ? [drift.warning] : []),
+        ...(drift?.unmanagedClauses.length
+          ? [`${drift.unmanagedClauses.length} live clause(s) have no schema field. Run chkit drift to list them.`]
+          : []),
         ...collectDefinitionWarnings(snapshot?.definitions ?? []).map((issue) => issue.message),
         ...await collectMigrationDataCopyWarnings(migrationsDir, pending),
       ],

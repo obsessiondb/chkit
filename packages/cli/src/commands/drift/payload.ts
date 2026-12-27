@@ -8,6 +8,7 @@ import {
   listViewDetails,
   type ClickHouseExecutor,
   type SchemaObjectRef,
+  type UnmanagedClause,
 } from '@chkit/clickhouse'
 import {
   compareCodePoints,
@@ -101,6 +102,8 @@ export interface DriftPayload {
   kindMismatches: Array<{ expected: string; actual: string; object: string }>
   objectDrift: ObjectDriftDetail[]
   tableDrift: TableDriftDetail[]
+  /** Live clauses the schema has no field for. They never count as drift. */
+  unmanagedClauses: UnmanagedClause[]
 }
 
 /**
@@ -179,6 +182,7 @@ export async function buildDriftPayload(
         kindMismatches: [],
         objectDrift: [],
         tableDrift: [],
+        unmanagedClauses: [],
       }
     }
     throw error
@@ -314,5 +318,8 @@ export async function buildDriftPayload(
     kindMismatches,
     objectDrift: objectDriftWithViews,
     tableDrift,
+    unmanagedClauses: [...pairs, ...viewPairs]
+      .flatMap(({ actual }) => actual.unmanagedClauses ?? [])
+      .sort((a, b) => compareCodePoints(a.object, b.object)),
   }
 }

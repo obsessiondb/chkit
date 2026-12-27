@@ -32,7 +32,7 @@ In TypeScript, selecting an existing empty database with `--database` or the plu
 
 In chkit-py, `pull` is built in. `chkit pull schema` and `chkit plugin pull schema` are aliases.
 
-With `--json`, check `skippedObjects` and `warnings` before adopting the schema. The pull result uses `command: "schema"`. A dry run also includes the generated file in `content`.
+With `--json`, check `skippedObjects` and `warnings` before adopting the schema. In TypeScript, the warnings name live [clauses without a schema field](/cli/drift/#live-clauses-without-a-schema-field), which the pulled schema leaves out. The pull result uses `command: "schema"`. A dry run also includes the generated file in `content`.
 
 ## Examples
 

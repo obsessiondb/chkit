@@ -1,0 +1,145 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { LOCAL_STACK_ENV } from '@chkit/clickhouse/e2e-testkit'
+
+import { CORE_ENTRY, createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, runCli } from './e2e-testkit.js'
+
+const db = createLiveExecutor(LOCAL_STACK_ENV)
+const TIMEOUT_MS = 120_000
+let dir: string
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'chkit-unmanaged-'))
+})
+afterAll(async () => {
+  await db.close()
+  await rm(dir, { recursive: true, force: true })
+})
+
+async function createProject(label: string) {
+  const database = createPrefix(label)
+  const configPath = join(dir, `${label}.config.ts`)
+  const schemaPath = join(dir, `${label}.schema.ts`)
+  await writeFile(configPath, `export default ${JSON.stringify({
+    schema: schemaPath,
+    outDir: join(dir, label),
+    clickhouse: { url: LOCAL_STACK_ENV.clickhouseUrl, username: LOCAL_STACK_ENV.clickhouseUser, password: LOCAL_STACK_ENV.clickhousePassword, database },
+  })}`)
+  await db.command(`CREATE DATABASE ${database}`)
+  const text = (command: string, args: string[] = [], exitCode = 0) => {
+    const result = runCli(dir, [command, '--config', configPath, ...args], { CI: '1' })
+    expect(result.exitCode, formatTestDiagnostic(command, result)).toBe(exitCode)
+    return result.stdout
+  }
+  return {
+    database,
+    text,
+    json: (command: string, args: string[] = [], exitCode = 0) => JSON.parse(text(command, [...args, '--json'], exitCode)),
+    writeSchema: (body: string) =>
+      writeFile(schemaPath, `import { materializedView, schema, table, view } from ${JSON.stringify(CORE_ENTRY)}\nconst database = '${database}'\n${body}`),
+  }
+}
+
+test('clauses without a schema field are reported by drift, check and pull, and by migrate before a rebuild drops them', async () => {
+  const { database, text, json, writeSchema } = await createProject('unmanaged')
+  const events = `${database}.events`
+  const writeEvents = (partitionBy: string) => writeSchema(`
+const events = table({
+  database, name: 'events', engine: 'MergeTree()', orderBy: ['id'], partitionBy: '${partitionBy}',
+  columns: [
+    { name: 'id', type: 'UInt64' },
+    { name: 'ttl', type: 'DateTime', comment: 'TTL ts' },
+    { name: 'ts', type: 'DateTime', default: 'fn:ttl' },
+    { name: 'kind', type: "Enum8('a' = 1, 'b, TTL' = 2)", default: 'a' },
+    { name: 'day', type: 'Date', defaultKind: 'MATERIALIZED', default: 'fn:toDate(ts)' },
+    { name: 'twice', type: 'UInt64', defaultKind: 'ALIAS', default: 'fn:id*2' },
+    { name: 'raw', type: 'UInt8', defaultKind: 'EPHEMERAL' },
+    { name: 'label', type: 'LowCardinality(Nullable(String))', codec: { kind: 'ZSTD', level: 3 }, comment: "it's, a (comment)" },
+    { name: 'payload', type: 'String', default: { expression: "if(raw = 1, concat('SETTINGS (a = 1)', toString(id)), 'x')" } },
+  ],
+  indexes: [{ name: 'i', type: 'minmax', expression: 'ts', granularity: 1 }],
+  projections: [{ name: 'p', query: 'SELECT id ORDER BY ts' }],
+  constraints: [{ name: 'c', check: 'id >= 0' }],
+  ttl: 'ts + INTERVAL 1 YEAR',
+})
+const recent = view({ database, name: 'recent', as: 'SELECT id, label FROM ${events}' })
+export default schema(events, recent)`)
+  try {
+    await writeEvents('toYYYYMM(ts)')
+    text('generate')
+    text('migrate', ['--apply'])
+    expect(json('drift')).toMatchObject({ drifted: false, unmanagedClauses: [] })
+    expect(json('check')).toMatchObject({ ok: true, warnings: [] })
+    expect(json('pull', ['--dryrun', '--database', database]).warnings).toEqual([])
+
+    await db.command(`ALTER TABLE ${events} MODIFY COLUMN payload String TTL ts + INTERVAL 7 DAY`)
+    await db.command(`ALTER TABLE ${events} MODIFY COLUMN payload MODIFY SETTING min_compress_block_size = 1024`)
+    await db.command(`ALTER TABLE ${events} ADD STATISTICS id TYPE tdigest SETTINGS allow_experimental_statistics = 1`)
+    await db.command(`ALTER TABLE ${database}.recent MODIFY SQL SECURITY NONE`)
+    await db.command(`ALTER TABLE ${events} DROP PROJECTION p`)
+    await db.command(`ALTER TABLE ${events} ADD PROJECTION p (SELECT id ORDER BY ts) WITH SETTINGS (index_granularity = 1024)`)
+
+    const unmanagedClauses = [
+      { object: events, column: 'id', clause: 'STATISTICS', sql: 'STATISTICS(tdigest)' },
+      { object: events, column: 'payload', clause: 'TTL', sql: 'TTL ts + toIntervalDay(7)' },
+      { object: events, column: 'payload', clause: 'SETTINGS', sql: 'SETTINGS (min_compress_block_size = 1024)' },
+      { object: events, projection: 'p', clause: 'WITH SETTINGS', sql: 'WITH SETTINGS (index_granularity = 1024)' },
+    ]
+    expect(json('drift')).toMatchObject({ drifted: false, unmanagedClauses })
+    expect(text('drift')).toContain(`- ${events} column payload: TTL ts + toIntervalDay(7)`)
+    expect(json('check', ['--strict'])).toMatchObject({ ok: true, failedChecks: [], warnings: [expect.stringContaining('4 live clause(s)')] })
+    expect(json('pull', ['--dryrun', '--database', database]).warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(`${events} column payload: TTL ts + toIntervalDay(7)`),
+        expect.stringContaining(`SQL SECURITY NONE of "${database}.recent"`),
+      ])
+    )
+
+    await writeEvents('toYYYYMMDD(ts)')
+    text('generate')
+    const schemaWarnings = [{ statement: 1, operation: 'DROP TABLE', message: expect.stringContaining(events), lostClauses: unmanagedClauses }]
+    expect(json('migrate')).toMatchObject({ mode: 'plan', schemaWarnings })
+    expect(text('migrate')).toContain(`${events} projection p: WITH SETTINGS (index_granularity = 1024)`)
+    expect(json('migrate', ['--apply'], 3)).toMatchObject({ schemaWarnings })
+    expect(json('migrate', ['--apply', '--allow-destructive'])).toMatchObject({ mode: 'execute', schemaWarnings })
+    expect(json('drift')).toMatchObject({ drifted: false, unmanagedClauses: [] })
+  } finally {
+    await dropDatabase(db, database)
+  }
+}, TIMEOUT_MS)
+
+test('a live refresh schedule drifts only when it differs from the declared one', async () => {
+  const { database, text, json, writeSchema } = await createProject('refresh_drift')
+  const refreshes = [
+    { every: '90 MINUTE' },
+    { every: '7 day' },
+    { every: '1 YEAR 2 MONTH' },
+    { every: '1 DAY', offset: '150 MINUTE', randomize: '3600 SECOND', append: true },
+    { after: '60 SECOND', empty: true },
+    { every: '1 HOUR', settings: { refresh_retries: 3, refresh_retry_initial_backoff_ms: '200' } },
+    { every: '1 DAY', dependsOn: [{ database, name: 'mv1' }, { database, name: 'mv0' }] },
+  ]
+  try {
+    await writeSchema(`
+const columns = [{ name: 'n', type: 'UInt64' }]
+export default schema(${JSON.stringify(refreshes)}.flatMap((refresh, i) => [
+  table({ database, name: 't' + i, engine: 'MergeTree()', orderBy: ['n'], columns }),
+  materializedView({ database, name: 'mv' + i, to: { database, name: 't' + i }, refresh, as: 'SELECT toUInt64(1) AS n SETTINGS max_threads = 1' }),
+]))`)
+    text('generate')
+    text('migrate', ['--apply'])
+    expect(json('drift')).toMatchObject({ drifted: false, objectDrift: [], unmanagedClauses: [] })
+
+    await db.command(`ALTER TABLE ${database}.mv0 MODIFY REFRESH EVERY 3 HOUR`)
+    expect(json('drift')).toMatchObject({
+      drifted: true,
+      objectDrift: [{ code: 'refresh_mismatch', object: `${database}.mv0`, expected: 'REFRESH EVERY 90 MINUTE', actual: 'REFRESH EVERY 3 HOUR' }],
+    })
+    expect(json('check', [], 1)).toMatchObject({ failedChecks: ['schema_drift'], driftReasonCounts: { refresh_mismatch: 1 } })
+  } finally {
+    await dropDatabase(db, database)
+  }
+}, TIMEOUT_MS)

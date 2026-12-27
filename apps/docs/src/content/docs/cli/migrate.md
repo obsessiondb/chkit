@@ -53,6 +53,10 @@ Before recreating a table from an older TypeScript snapshot, run `chkit drift` t
 
 The scan covers common `CREATE`, `DROP`, `RENAME` and structural `ALTER` statements, including database drops and renames. It excludes user-defined functions and database creates and alters. Review edits with `-- operation:` markers, unusual SQL and plugin rewrites manually. The scan covers the whole file even on resume.
 
+### Clauses lost in a rebuild
+
+In TypeScript, the preview and `--apply` warn when pending migrations recreate a table or view that has [clauses without a schema field](/cli/drift/#live-clauses-without-a-schema-field). To keep a clause, add the `ALTER TABLE` statement that sets it after the `CREATE` in the migration file before applying. The warning stays, because chkit does not look for that statement. In `--json`, the entry in [`schemaWarnings`](#manual-sql-warnings) lists the clauses as `lostClauses`.
+
 ### CI / non-interactive detection
 
 The CLI detects non-interactive contexts when any of these conditions are true:

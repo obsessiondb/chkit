@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 
-import { assertServerIndexGranularity } from '@chkit/clickhouse'
+import { assertServerIndexGranularity, describeUnmanagedClause } from '@chkit/clickhouse'
 import { configuredIndexGranularity } from '@chkit/core'
 
 import { typedFlags, type ChxPluginCommand } from '../../plugins.js'
@@ -38,6 +38,7 @@ export const driftCommand: ChxPluginCommand = {
         kindMismatches: [],
         objectDrift: [],
         tableDrift: [],
+        unmanagedClauses: [],
       }
       if (jsonMode) {
         emitJson('drift', {
@@ -129,6 +130,10 @@ export const driftCommand: ChxPluginCommand = {
         }
         console.log(`  reasonCodes=${item.reasonCodes.join(',')}`)
       }
+    }
+    if (payload.unmanagedClauses.length > 0) {
+      console.log('\nLive clauses the schema has no field for (not drift; chkit drops them if it recreates the object):')
+      for (const clause of payload.unmanagedClauses) console.log(`- ${describeUnmanagedClause(clause)}`)
     }
     return 0
   },

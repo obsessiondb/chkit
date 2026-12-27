@@ -1,4 +1,5 @@
 import {
+  findMatchingParen,
   findQuoteEnd,
   isQuoteChar,
   isTrivia,
@@ -136,7 +137,7 @@ function findColumnListBounds(
   return undefined
 }
 
-function extractCreateTableBody(createTableQuery: string | undefined): string | undefined {
+export function extractCreateTableBody(createTableQuery: string | undefined): string | undefined {
   if (!createTableQuery) return undefined
   const bounds = findColumnListBounds(createTableQuery)
   if (!bounds) return undefined
@@ -224,12 +225,11 @@ export function parseProjectionsFromCreateTableQuery(
       continue
     }
 
-    const match = part.match(
-      /^\s*PROJECTION\s+(`(?:[^`\\]|\\.|``)+`|[A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)\s*$/i
-    )
+    const match = part.match(/^\s*PROJECTION\s+(`(?:[^`\\]|\\.|``)+`|[A-Za-z_][A-Za-z0-9_]*)\s*\(/i)
     if (!match) continue
     const name = unquoteIdentifiers(match[1] ?? '').trim()
-    const query = normalizeStoredSQL(match[2] ?? '')
+    // `WITH SETTINGS (...)` can follow the query.
+    const query = normalizeStoredSQL(part.slice(match[0].length, findMatchingParen(part, match[0].length - 1)))
     if (!name || !query) continue
     projections.push({ name, query })
   }

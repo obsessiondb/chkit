@@ -40,10 +40,12 @@ import {
 	type SubmitAdmission,
 } from './send-admission.js'
 import {
+	extractCreateTableBody,
 	parseConstraintsFromCreateTableQuery,
 	parseProjectionsFromCreateTableQuery,
 	parseTableClauses,
 } from './create-table-parser.js'
+import { unmanagedElementClauses, type UnmanagedClause } from './unmanaged-clauses.js'
 
 const pkg = createRequire(import.meta.url)('../package.json') as {
 	version: string
@@ -338,6 +340,7 @@ export interface IntrospectedTable {
 	constraints?: TableConstraintDefinition[]
 	ttl?: string
 	comment?: string
+	unmanagedClauses?: UnmanagedClause[]
 }
 
 type ClickHouseClient = ReturnType<typeof createClient>
@@ -364,6 +367,8 @@ export {
 } from './create-table-parser.js'
 export { canonicalizeSqlFragments, createSqlFormatter } from './canonicalize.js'
 export { listNonTableRows, listViewDetails, parseMaterializedViewTarget, type IntrospectedView } from './view-details.js'
+export { describeUnmanagedClause, type UnmanagedClause } from './unmanaged-clauses.js'
+export { readViewHeader } from './view-header.js'
 export { listDatabaseEngines } from './database-details.js'
 export { listDictionaryDetails, type IntrospectedDictionary } from './dictionary-details.js'
 export {
@@ -573,6 +578,10 @@ export function buildIntrospectedTables(
 				constraints: parseConstraintsFromCreateTableQuery(row.create_table_query),
 				ttl: clauses.ttl,
 				...(row.comment ? { comment: row.comment } : {}),
+				unmanagedClauses: unmanagedElementClauses(
+					extractCreateTableBody(row.create_table_query) ?? '',
+					new Map(columnRows.map((column) => [column.name, column.default_expression])),
+				).map((clause) => ({ object: key, ...clause })),
 			}
 		})
 		.sort((a, b) => {
