@@ -1,0 +1,33 @@
+name: Code review
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: code-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  start:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Wait for further pushes
+        if: github.event.action == 'synchronize'
+        run: sleep 180
+
+      - name: Start the review
+        env:
+          WEBHOOK_URL: ${{ secrets.CODE_REVIEW_WEBHOOK_URL }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: >-
+          curl --fail --silent --show-error --output /dev/null --max-time 30
+          --header 'Content-Type: application/json'
+          --data "{\"pull_request\": $PULL_REQUEST}"
+          "$WEBHOOK_URL"
