@@ -197,9 +197,7 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
         held.release()
 
 
-# On ObsessionDB the claims land on whichever server takes each request, so this
-# checks that every acknowledged claim is read back from both.
-@pytest.mark.obsessiondb
+# Local only: chkit runs the same race on ObsessionDB, where the claims land on two servers.
 def test_of_runs_that_claim_at_once_at_most_one_takes_the_lock(live: Live) -> None:
     def run(client: ClickHouseClient, minted: list[str]) -> MigrateLock | MigrateError:
         def new_id() -> str:
