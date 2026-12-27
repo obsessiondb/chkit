@@ -1,0 +1,9 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": ["$TURBO_EXTENDS$", "$TURBO_ROOT$/packages/cli/src/test/e2e-testkit.ts", "$TURBO_ROOT$/packages/cli/src/test/spawn-cli.ts"]
+    }
+  }
+}
