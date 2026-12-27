@@ -1,6 +1,6 @@
 import { settingValueFingerprint } from './table-settings.js'
 
-interface NamedDiffChange<T> {
+export interface NamedDiffChange<T> {
   name: string
   oldItem: T
   newItem: T

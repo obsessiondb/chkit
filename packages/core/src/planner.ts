@@ -2,7 +2,7 @@ import { type CanonicalizeOptions, canonicalizeDefinitions, definitionKey } from
 import { VIEW_REPLACEMENT_WARNING } from './view-replacement.js'
 import { viewSecurityChanged } from './view-security.js'
 import { compareCodePoints } from './order.js'
-import { diffByName, diffClauses, diffSettings } from './diff-primitives.js'
+import { diffByName, diffClauses, diffSettings, type NamedDiffChange } from './diff-primitives.js'
 import type {
   ColumnDefinition,
   ColumnRenameSuggestion,
@@ -47,6 +47,7 @@ import {
 } from './sql.js'
 import type { ColumnStatementDefinitions } from './column-cycle-repair.js'
 import { isColumnStatement, orderColumnStatements } from './column-order.js'
+import { changedColumns } from './column-rename.js'
 import { groupTypeChanges } from './column-type-group.js'
 import { normalizeColumn, shapeKey } from './column-shape.js'
 import { constraintExpression, constraintKind } from './constraint.js'
@@ -58,7 +59,7 @@ import { textIndexFingerprint } from './text-index.js'
 import { assertSnapshotSettingKeys, assertValidDefinitions, dictionarySourceIsHidden, validateQuotedWhitespaceChanges } from './validate.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
-import { dottedNames } from './column-reads.js'
+import { type ColumnRename, dottedNames } from './column-reads.js'
 import { keyClauseFingerprint, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
 import { findTopLevelSQLPattern, stripAllWrappingParens } from './sql-scan.js'
 import { identifierName, tokenizeSQL } from './sql-lexer.js'
@@ -492,6 +493,68 @@ function diffDictionary(
   ]
 }
 
+/** Reports every blocked column of the table at once, not one per generate run. */
+function assertColumnKinds(newDef: TableDefinition, changes: NamedDiffChange<ColumnDefinition>[]): void {
+  const issues = changes.flatMap(({ name, oldItem, newItem }): ValidationIssue[] => {
+    const oldKind = oldItem.defaultKind ?? 'DEFAULT'
+    const newKind = newItem.defaultKind ?? 'DEFAULT'
+    if (oldKind === newKind || ![oldKind, newKind].some((kind) => kind === 'ALIAS' || kind === 'EPHEMERAL')) return []
+    return [{
+      code: 'column_kind_change_unsupported', kind: 'table', database: newDef.database, name: newDef.name,
+      message: `Cannot automatically change column ${newDef.database}.${newDef.name}.${name} from ${oldKind} to ${newKind}; storage-kind conversions involving ALIAS or EPHEMERAL are not supported. Keep the column declared as ${oldKind} in the schema.`,
+    }]
+  })
+  if (issues.length > 0) throw new ChxValidationError(issues)
+}
+
+function columnChangeOperations(newDef: TableDefinition, { name, oldItem, newItem }: NamedDiffChange<ColumnDefinition>): MigrationOperation[] {
+  const ops: MigrationOperation[] = []
+  const oldKind = oldItem.defaultKind ?? 'DEFAULT'
+  const newKind = newItem.defaultKind ?? 'DEFAULT'
+  const key = `table:${newDef.database}.${newDef.name}:column:${name}`
+  const removeComment = oldItem.comment !== undefined && newItem.comment === undefined
+  if (isCommentOnlyChange(oldItem, newItem)) {
+    ops.push({
+      type: 'alter_table_modify_column',
+      key,
+      risk: 'safe',
+      sql: removeComment ? renderAlterRemoveColumnComment(newDef, name) : renderAlterCommentColumn(newDef, newItem),
+    })
+    return ops
+  }
+  const removeExpression = renderAlterRemoveColumnExpression(newDef, newItem, oldItem)
+  // Its own operation: migrate pairs each `-- operation:` marker with exactly one statement.
+  if (removeExpression) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: removeExpression })
+  // MODIFY COLUMN without COMMENT keeps the old comment.
+  if (removeComment) ops.push({ type: 'alter_table_modify_column', key, risk: 'safe', sql: renderAlterRemoveColumnComment(newDef, name) })
+  // MODIFY COLUMN without a codec keeps the stored one: a removal is always
+  // REMOVE CODEC, its own operation before any other change (#465).
+  const codecRemoved = Boolean(oldItem.codec) && !newItem.codec
+  if (codecRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveCodec(newDef, name) })
+  // The removals above already reach the schema when nothing else changed.
+  if (codecRemoved && shapeKey(columnAfterRemovals(oldItem, removeComment)) === shapeKey(columnAfterRemovals(newItem, removeComment))) return ops
+  ops.push( {
+    type: 'alter_table_modify_column',
+    key,
+    risk: 'caution',
+    sql: renderAlterModifyColumn(newDef, newItem),
+    ...((oldKind === 'DEFAULT' || oldKind === 'MATERIALIZED' || newKind === 'DEFAULT' || newKind === 'MATERIALIZED') && (oldItem.default !== newItem.default || oldKind !== newKind)
+      ? { warning: `Changing the expression for ${newDef.database}.${newDef.name}.${name} does not rewrite stored historical values. Review a separate MATERIALIZE COLUMN migration if a rewrite is required; never reconstruct values from discarded EPHEMERAL inputs.` }
+      : {}),
+  })
+  return ops
+}
+
+/** The other changes of the renamed columns of a table that `renameChangedColumns` renamed. */
+export function planRenamedColumnChanges(renamed: TableDefinition, next: SchemaDefinition[], renames: readonly ColumnRename[]): MigrationOperation[] {
+  const newDef = next.find((def): def is TableDefinition => def.kind === 'table' && def.database === renamed.database && def.name === renamed.name)
+  if (!newDef) return []
+  const names = new Set(renames.flatMap((rename) => (rename.database === newDef.database && rename.table === newDef.name ? [rename.to] : [])))
+  const changed = changedColumns(renamed, newDef).filter(({ name }) => names.has(name))
+  assertColumnKinds(newDef, changed)
+  return changed.flatMap((change) => columnChangeOperations(newDef, change))
+}
+
 function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiffResult {
   if (isKafkaEngine(oldDef.engine) || isKafkaEngine(newDef.engine)) {
     const settings = (def: TableDefinition) => Object.fromEntries(
@@ -537,17 +600,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
     (left, right) => shapeKey(normalizeColumn(left)) === shapeKey(normalizeColumn(right))
   )
   const droppedColumns = columnDiff.removed
-  // Report every blocked column of the table at once, not one per generate run.
-  const kindChangeIssues = columnDiff.changed.flatMap(({ name, oldItem, newItem }): ValidationIssue[] => {
-    const oldKind = oldItem.defaultKind ?? 'DEFAULT'
-    const newKind = newItem.defaultKind ?? 'DEFAULT'
-    if (oldKind === newKind || ![oldKind, newKind].some((kind) => kind === 'ALIAS' || kind === 'EPHEMERAL')) return []
-    return [{
-      code: 'column_kind_change_unsupported', kind: 'table', database: newDef.database, name: newDef.name,
-      message: `Cannot automatically change column ${newDef.database}.${newDef.name}.${name} from ${oldKind} to ${newKind}; storage-kind conversions involving ALIAS or EPHEMERAL are not supported. Keep the column declared as ${oldKind} in the schema.`,
-    }]
-  })
-  if (kindChangeIssues.length > 0) throw new ChxValidationError(kindChangeIssues)
+  assertColumnKinds(newDef, columnDiff.changed)
   for (const column of columnDiff.added) {
     ops.push( {
       type: 'alter_table_add_column',
@@ -556,41 +609,7 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
       sql: renderAlterAddColumn(newDef, column, column === addition),
     })
   }
-  for (const { name, oldItem, newItem } of columnDiff.changed) {
-    const oldKind = oldItem.defaultKind ?? 'DEFAULT'
-    const newKind = newItem.defaultKind ?? 'DEFAULT'
-    const key = `table:${newDef.database}.${newDef.name}:column:${name}`
-    const removeComment = oldItem.comment !== undefined && newItem.comment === undefined
-    if (isCommentOnlyChange(oldItem, newItem)) {
-      ops.push({
-        type: 'alter_table_modify_column',
-        key,
-        risk: 'safe',
-        sql: removeComment ? renderAlterRemoveColumnComment(newDef, name) : renderAlterCommentColumn(newDef, newItem),
-      })
-      continue
-    }
-    const removeExpression = renderAlterRemoveColumnExpression(newDef, newItem, oldItem)
-    // Its own operation: migrate pairs each `-- operation:` marker with exactly one statement.
-    if (removeExpression) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: removeExpression })
-    // MODIFY COLUMN without COMMENT keeps the old comment.
-    if (removeComment) ops.push({ type: 'alter_table_modify_column', key, risk: 'safe', sql: renderAlterRemoveColumnComment(newDef, name) })
-    // MODIFY COLUMN without a codec keeps the stored one: a removal is always
-    // REMOVE CODEC, its own operation before any other change (#465).
-    const codecRemoved = Boolean(oldItem.codec) && !newItem.codec
-    if (codecRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveCodec(newDef, name) })
-    // The removals above already reach the schema when nothing else changed.
-    if (codecRemoved && shapeKey(columnAfterRemovals(oldItem, removeComment)) === shapeKey(columnAfterRemovals(newItem, removeComment))) continue
-    ops.push( {
-      type: 'alter_table_modify_column',
-      key,
-      risk: 'caution',
-      sql: renderAlterModifyColumn(newDef, newItem),
-      ...((oldKind === 'DEFAULT' || oldKind === 'MATERIALIZED' || newKind === 'DEFAULT' || newKind === 'MATERIALIZED') && (oldItem.default !== newItem.default || oldKind !== newKind)
-        ? { warning: `Changing the expression for ${newDef.database}.${newDef.name}.${name} does not rewrite stored historical values. Review a separate MATERIALIZE COLUMN migration if a rewrite is required; never reconstruct values from discarded EPHEMERAL inputs.` }
-        : {}),
-    })
-  }
+  for (const change of columnDiff.changed) ops.push(...columnChangeOperations(newDef, change))
   for (const column of columnDiff.removed) {
     ops.push( {
       type: 'alter_table_drop_column',

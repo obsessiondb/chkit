@@ -665,6 +665,7 @@ export type ValidationIssueCode =
   | 'kafka_invalid_setting'
   | 'kafka_change_requires_replacement'
   | 'column_kind_change_unsupported'
+  | 'column_rename_part_read'
   | 'duplicate_object_name'
   | 'duplicate_column_name'
   | 'duplicate_index_name'

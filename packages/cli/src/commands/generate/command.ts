@@ -13,6 +13,7 @@ import {
   engineName,
   splitTopLevelComma,
   planDiff,
+  renameChangedColumns,
   type PlannedCutover,
   type SchemaDefinition,
   groupTypeChanges,
@@ -237,13 +238,16 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   plan = applyExplicitRenames(plan, renames, definitions)
   assertCliColumnMappingsResolvable(cliColumnMappings, plan, definitions)
-  plan = applySelectedRenameSuggestions(plan, buildExplicitColumnRenameSuggestions(plan, columnMappings), {
-    previous: remappedPreviousDefinitions,
-    next: definitions,
-  })
+  const columnRenames = buildExplicitColumnRenameSuggestions(plan, columnMappings)
+  const columnDefinitions = { previous: remappedPreviousDefinitions, next: definitions }
+  try {
+    plan = applySelectedRenameSuggestions(plan, columnRenames, columnDefinitions)
+  } catch (error) {
+    return reportValidationError(error, jsonMode)
+  }
   plan = {
     ...plan,
-    operations: groupTypeChanges(plan.operations, { previous: remappedPreviousDefinitions, next: definitions }),
+    operations: groupTypeChanges(plan.operations, { previous: renameChangedColumns(columnDefinitions, columnRenames), next: definitions }),
   }
 
   plan = await pluginRuntime.runOnPlanCreated(

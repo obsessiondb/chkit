@@ -1,12 +1,16 @@
 import type {
+  ColumnRename,
   ColumnRenameSuggestion,
   MigrationOperation,
   MigrationPlan,
   RiskLevel,
   SchemaDefinition,
+  TableDefinition,
 } from '@chkit/core'
 import {
   columnRenameKey,
+  planRenamedColumnChanges,
+  renameChangedColumns,
   operationKeyComparator,
   isColumnStatement,
   orderColumnStatements,
@@ -43,16 +47,14 @@ export function applySelectedRenameSuggestions(
   if (selectedSuggestions.length === 0) return plan
 
   const operationKeysToRemove = new Set<string>()
-  const renameOperations: MigrationOperation[] = []
+  const renameOperations: Array<{ rename: ColumnRename; operation: MigrationOperation }> = []
 
   for (const suggestion of selectedSuggestions) {
     operationKeysToRemove.add(suggestion.dropOperationKey)
     operationKeysToRemove.add(suggestion.addOperationKey)
     renameOperations.push({
-      type: 'alter_table_rename_column',
-      key: columnRenameKey(suggestion),
-      risk: 'caution',
-      sql: suggestion.confirmationSQL,
+      rename: suggestion,
+      operation: { type: 'alter_table_rename_column', key: columnRenameKey(suggestion), risk: 'caution', sql: suggestion.confirmationSQL },
     })
   }
 
@@ -64,15 +66,27 @@ export function applySelectedRenameSuggestions(
     }
   }
 
+  // A renamed column that also changes: its table runs the renames first, and
+  // the rest is planned as if the columns already had their new names.
+  const previous = renameChangedColumns(definitions, selectedSuggestions)
+  const renamedFirst = previous.filter((def, index): def is TableDefinition => def.kind === 'table' && def !== definitions.previous[index])
+  const runsFirst = (rename: ColumnRename) => renamedFirst.some((def) => def.database === rename.database && def.name === rename.table)
   const operations = orderColumnStatements(
     mergeOperations(
       plan.operations.filter((operation) => !operationKeysToRemove.has(operation.key)),
-      renameOperations,
+      [
+        ...renamedFirst.flatMap((def) => planRenamedColumnChanges(def, definitions.next, selectedSuggestions)),
+        ...renameOperations.filter(({ rename }) => !runsFirst(rename)).map(({ operation }) => operation),
+      ],
       definitions.next
     ),
-    definitions,
-    selectedSuggestions
+    { previous, next: definitions.next },
+    selectedSuggestions.filter((rename) => !runsFirst(rename))
   )
+  for (const { rename, operation } of renameOperations.filter(({ rename }) => runsFirst(rename)).reverse()) {
+    const alter = `ALTER TABLE ${renderQualifiedName(rename.database, rename.table)} `
+    operations.splice(operations.findIndex((op) => isColumnStatement(op) && op.sql.startsWith(alter)), 0, operation)
+  }
 
   return {
     operations,
@@ -153,13 +167,15 @@ export function buildExplicitColumnRenameSuggestions(
   mappings: ColumnRenameMapping[]
 ): ColumnRenameSuggestion[] {
   if (mappings.length === 0) return []
-  const operationKeys = new Set(plan.operations.map((operation) => operation.key))
+  const keysOf = (type: MigrationOperation['type']) => new Set(plan.operations.flatMap((op) => (op.type === type ? [op.key] : [])))
+  const dropped = keysOf('alter_table_drop_column')
+  const added = keysOf('alter_table_add_column')
 
   const suggestions: ColumnRenameSuggestion[] = []
   for (const mapping of mappings) {
     const dropOperationKey = `table:${mapping.database}.${mapping.table}:column:${mapping.from}`
     const addOperationKey = `table:${mapping.database}.${mapping.table}:column:${mapping.to}`
-    if (!operationKeys.has(dropOperationKey) || !operationKeys.has(addOperationKey)) continue
+    if (!dropped.has(dropOperationKey) || !added.has(addOperationKey)) continue
     suggestions.push({
       kind: 'column',
       database: mapping.database,
