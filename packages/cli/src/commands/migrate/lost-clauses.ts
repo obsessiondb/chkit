@@ -4,10 +4,19 @@ import { join } from 'node:path'
 import { isUnknownDatabaseError, listViewDetails, type ClickHouseExecutor, type UnmanagedClause } from '@chkit/clickhouse'
 import { extractExecutableStatements, identifierName, isTrivia, tokenizeSQL } from '@chkit/core'
 
+import type { JournalStore } from '../../runtime/journal-store.js'
+
 import { LiveNames } from './live-names.js'
 import type { SchemaWarning } from './pending-sql.js'
 
 type Site = Pick<SchemaWarning, 'migration' | 'statement' | 'operation'>
+
+interface MigrationFile {
+  migration: string
+  sql: string
+  /** The indexes of the statements that an earlier run completed. */
+  completed?: ReadonlySet<number>
+}
 
 /** A live object, or the part of it, that the migrations replace with a new one. */
 interface Replacement {
@@ -22,10 +31,17 @@ export async function lostClauseWarnings(
   pending: readonly string[],
   defaultDatabase: string | undefined,
   db: ClickHouseExecutor,
+  journalStore: Pick<JournalStore, 'readMigrationState'>,
 ): Promise<SchemaWarning[]> {
-  const files = await Promise.all(
+  const files: MigrationFile[] = await Promise.all(
     pending.map(async (migration) => ({ migration, sql: await readFile(join(migrationsDir, migration), 'utf8') })),
   )
+  if (findReplacements(files, defaultDatabase ?? 'default').length === 0) return []
+  // A resumed migration skips what it completed, so the live names are already the ones after that.
+  for (const file of files) {
+    const state = await journalStore.readMigrationState(file.migration)
+    file.completed = new Set(state?.operations.filter((op) => op.status === 'completed').map((op) => op.operationIndex))
+  }
   const replacements = findReplacements(files, defaultDatabase ?? 'default')
   if (replacements.length === 0) return []
   let losses: Array<{ replacement: Replacement; lostClauses: UnmanagedClause[] }>
@@ -93,20 +109,21 @@ async function liveUnmanagedClauses(db: ClickHouseExecutor, objects: string[]): 
  * All names are the live ones, from before the migrations.
  */
 export function findReplacements(
-  files: ReadonlyArray<{ migration: string; sql: string }>,
+  files: readonly MigrationFile[],
   defaultDatabase: string,
 ): Replacement[] {
   const objects = new LiveNames<Site>()
   const parts = new Map<string, ObjectParts>()
-  for (const { migration, sql } of files) {
+  for (const { migration, sql, completed } of files) {
     for (const [index, statement] of extractExecutableStatements(sql).entries()) {
+      if (completed?.has(index)) continue
       const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
       const ddl = DDL.exec(wordsOf(tokens.slice(0, 8)))
       if (!ddl) continue
       const [prefix, verb = '', kind = ''] = ddl
       const site = { migration, statement: index + 1, operation: `${verb} ${kind}` }
       const names = readNames(tokens.slice(prefix.split(' ').length), defaultDatabase)
-      const [first, second] = names
+      const [first] = names
       if (!first) continue
       if (verb === 'ALTER') {
         const { live } = objects.held(first)
@@ -115,12 +132,10 @@ export function findReplacements(
         readAlter(altered, tokens, site)
       } else if (verb === 'DROP') {
         for (const name of names) objects.drop(name, site)
-      } else if (verb === 'EXCHANGE') {
-        if (second) objects.move([[first, second], [second, first]], site)
-      } else if (verb === 'RENAME') {
+      } else if (verb === 'RENAME' || verb === 'EXCHANGE') {
         for (let i = 0; i + 1 < names.length; i += 2) {
           const [from, to] = [names[i], names[i + 1]]
-          if (from && to) objects.move([[from, to]], site)
+          if (from && to) objects.move(verb === 'RENAME' ? [[from, to]] : [[from, to], [to, from]], site)
         }
       } else {
         if (verb !== 'CREATE') objects.drop(first, site)
@@ -198,7 +213,7 @@ function wordsOf(tokens: Tokens): string {
   return tokens.map((token) => (token.kind === 'identifier' ? token.text.toUpperCase() : '?')).join(' ')
 }
 
-/** The object names of `a`, `a AND b` or `a TO b, c TO d`, qualified. */
+/** The object names of `a, b`, `a AND b, c AND d` or `a TO b, c TO d`, qualified. */
 function readNames(tokens: Tokens, defaultDatabase: string): string[] {
   const names: string[] = []
   for (let i = 0; i < tokens.length; i += 2) {

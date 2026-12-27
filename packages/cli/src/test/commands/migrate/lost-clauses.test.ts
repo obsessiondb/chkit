@@ -23,6 +23,12 @@ test('finds objects that pending migrations replace with a new one', () => {
   expect(recreated('CREATE TABLE t_new (id UInt8) ENGINE = Memory; EXCHANGE TABLES app.t AND t_new; RENAME TABLE t_new TO t_old;')).toEqual([
     ['app.t', '0.sql:2 EXCHANGE TABLES'],
   ])
+  expect(
+    recreated('CREATE TABLE a2 (id UInt8) ENGINE = Memory; CREATE TABLE b2 (id UInt8) ENGINE = Memory; EXCHANGE TABLES app.a AND app.a2, app.b AND app.b2;')
+  ).toEqual([
+    ['app.a', '0.sql:3 EXCHANGE TABLES'],
+    ['app.b', '0.sql:3 EXCHANGE TABLES'],
+  ])
   expect(recreated('CREATE TABLE n (id UInt8) ENGINE = Memory; RENAME TABLE t TO o, n TO t;')).toEqual([['app.t', '0.sql:2 RENAME TABLE']])
 })
 
@@ -77,6 +83,14 @@ test('finds a live object behind a pending baseline or a new name', () => {
   ).toEqual([['app.t {"projection":"p"}', '0.sql:2 DROP PROJECTION']])
   expect(recreated('RENAME TABLE a TO tmp, b TO a, tmp TO b; ALTER TABLE a DROP COLUMN c, ADD COLUMN c UInt8;')).toEqual([['app.b {"column":"c"}', '0.sql:2 DROP COLUMN']])
   expect(recreated('EXCHANGE TABLES a AND b; ALTER TABLE a MODIFY QUERY SELECT 1;')).toEqual([['app.b "query"', '0.sql:2 MODIFY QUERY']])
+})
+
+test('starts from the live names when an earlier run completed some statements', () => {
+  const sql = 'RENAME TABLE t TO u; ALTER TABLE u DROP COLUMN c, ADD COLUMN c UInt8;'
+  const find = (completed?: Set<number>) => findReplacements([{ migration: '0.sql', sql, completed }], 'app').map(({ object }) => object)
+  expect(find()).toEqual(['app.t'])
+  expect(find(new Set([0]))).toEqual(['app.u'])
+  expect(find(new Set([0, 1]))).toEqual([])
 })
 
 test('names an object once when several pending cutovers replace it', () => {

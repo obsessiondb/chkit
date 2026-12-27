@@ -570,7 +570,7 @@ async function resolvePendingPlan(ctx: MigrateContext): Promise<PendingPlan> {
   const { migrationsDir, retryTarget, journalStore, appliedNames, pluginRuntime } = ctx
   const scope = await resolvePendingScope(ctx)
   const { emptyMigrations, schemaWarnings } = await inspectPendingSql(migrationsDir, scope.pending)
-  schemaWarnings.push(...await lostClauseWarnings(migrationsDir, scope.pending, ctx.config.clickhouse?.database, ctx.db))
+  schemaWarnings.push(...await lostClauseWarnings(migrationsDir, scope.pending, ctx.config.clickhouse?.database, ctx.db, journalStore))
   const pluginsRewriteStatements = pluginRuntime.plugins.some((item) => item.plugin.hooks?.onBeforeApply !== undefined)
   const retry =
     retryTarget === undefined

@@ -197,6 +197,37 @@ test('migrate warns about clauses of a table that has a pending baseline and a p
   }
 }, TIMEOUT_MS)
 
+test('migrate --retry warns about a table that the failed run already renamed', async () => {
+  const { database, text, json, writeSchema } = await createProject('resumed')
+  try {
+    await writeSchema(`export default schema(table({
+  database, name: 't', engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }, { name: 'ts', type: 'DateTime' }],
+}))`)
+    text('generate')
+    text('migrate', ['--apply'])
+    await db.command(`ALTER TABLE ${database}.t ADD PROJECTION p (SELECT id ORDER BY ts) WITH SETTINGS (index_granularity = 1024)`)
+    const migration = '29990101000000_rename.sql'
+    const writeMigration = (second: string) =>
+      writeFile(
+        join(dir, 'resumed', 'migrations', migration),
+        `RENAME TABLE ${database}.t TO ${database}.u;\n${second};\nALTER TABLE ${database}.u DROP PROJECTION p, ADD PROJECTION p (SELECT ts ORDER BY id);`
+      )
+    await writeMigration('SELECT throwIf(1)')
+    json('migrate', ['--apply', '--allow-destructive'], 1)
+
+    await writeMigration('SELECT 1')
+    const lost = {
+      migration, statement: 3, operation: 'DROP PROJECTION', lostClauses: [{ object: `${database}.u`, projection: 'p', clause: 'WITH SETTINGS' }],
+    }
+    for (const args of [[], ['--apply', '--allow-destructive']]) {
+      const { schemaWarnings } = json('migrate', ['--retry', migration, ...args])
+      expect(schemaWarnings.filter((warning: { lostClauses?: unknown }) => warning.lostClauses)).toMatchObject([lost])
+    }
+  } finally {
+    await dropDatabase(db, database)
+  }
+}, TIMEOUT_MS)
+
 test('a live refresh schedule drifts only when it differs from the declared one', async () => {
   const { database, text, json, writeSchema } = await createProject('refresh_drift')
   const refreshes = [
