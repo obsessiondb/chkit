@@ -1,6 +1,6 @@
 """Async mutations (#812).
 
-Port of ``packages/cli/src/test/migrate-async-mutation.e2e.test.ts``. An async
+Port of ``packages/cli/src/test/migrate-async-mutation.obsessiondb.e2e.test.ts``. An async
 statement is journaled complete at its QueryFinish. Without mutations_sync an
 ALTER ... UPDATE finishes once its mutation is queued (a lightweight DELETE
 likewise without lightweight_deletes_sync), so the next statement read the

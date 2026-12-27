@@ -29,8 +29,7 @@ import {
 const TIMEOUT_MS = 180_000
 const ROWS = 16
 const SRC = resolve(import.meta.dir, '..')
-// The declared cluster: the local stack's one-node `cluster`, or ObsessionDB's `default`.
-const CLUSTER = process.env.CHKIT_E2E_TARGET === 'obsessiondb' ? 'default' : 'cluster'
+const CLUSTER = 'cluster'
 const CLICKHOUSE_TESTKIT = resolve(import.meta.dir, '../../../clickhouse/src/e2e-testkit.ts')
 
 /** An async load of about 4 s, at 0.25 s per row. */
@@ -184,10 +183,9 @@ async function expectNothingSent(fixture: Fixture): Promise<void> {
 async function runHeldAfterWrite(fixture: Fixture, holdAfter: string): Promise<{ exitCode: number; stderr: string; writesAfterSignal: string[] }> {
   const script = join(fixture.dir, 'held.ts')
   await writeFile(script, heldScript(fixture, holdAfter), 'utf8')
-  const env = getLiveEnv()
   const child = Bun.spawn(['bun', script], {
     cwd: fixture.dir,
-    env: { ...process.env, CHKIT_JOURNAL_TABLE: fixture.journalTable, CLICKHOUSE_DB: fixture.database, CLICKHOUSE_URL: env.clickhouseUrl, CLICKHOUSE_PASSWORD: env.clickhousePassword, CLICKHOUSE_USER: env.clickhouseUser },
+    env: { ...process.env, CHKIT_JOURNAL_TABLE: fixture.journalTable },
     stdout: 'pipe',
     stderr: 'pipe',
     timeout: 60_000,
@@ -220,11 +218,11 @@ function heldScript(fixture: Fixture, holdAfter: string): string {
     import { assertNotInterrupted, withInterrupt } from ${JSON.stringify(join(SRC, 'commands/migrate/interrupt.ts'))}
     import { guardExecutor } from ${JSON.stringify(join(SRC, 'commands/migrate/lock.ts'))}
     import { createJournalStore } from ${JSON.stringify(join(SRC, 'runtime/journal-store.ts'))}
-    import { createLiveExecutor, getLiveEnv } from ${JSON.stringify(CLICKHOUSE_TESTKIT)}
+    import { createLiveExecutor } from ${JSON.stringify(CLICKHOUSE_TESTKIT)}
 
     const controller = new AbortController()
     // As migrate guards its executor.
-    const db = guardExecutor(createLiveExecutor(getLiveEnv()), () => assertNotInterrupted(controller.signal))
+    const db = guardExecutor(createLiveExecutor(${JSON.stringify({ ...getLiveEnv(), clickhouseDatabase: fixture.database })}), () => assertNotInterrupted(controller.signal))
     const store = createJournalStore(db)
     let held = false
     const journalStore = new Proxy(store, {

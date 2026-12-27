@@ -1,9 +1,8 @@
-"""Port of ``packages/cli/src/test/drift-nested.e2e.test.ts`` (#867)."""
+"""Port of ``packages/cli/src/test/drift-nested.obsessiondb.e2e.test.ts`` (#867)."""
 
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -23,8 +22,6 @@ from tests.e2e_testkit import (
     quote_ident,
     resolve_live_env,
 )
-
-_ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 
 
 def test_nested_drift_compares_flattened_leaves_and_whole_columns(  # noqa: PLR0915
@@ -97,7 +94,7 @@ definitions = schema(
             (flat, "n.y") not in columns
             and (flat, "n.w") in columns
             and columns.get((flat, "n.x")) == "Array(UInt64)"
-            and (_ON_OBSESSIONDB or columns.get((whole, "n")) == "Nested(x UInt64, y String)")
+            and columns.get((whole, "n")) == "Nested(x UInt64, y String)"
         )
 
     chkit_config = ChxResolvedClickHouseConfig(
@@ -150,11 +147,8 @@ definitions = schema(
         alter(f"ALTER TABLE {flat_obj} DROP COLUMN `n.y`", "alter_table_drop_column", flat, "n.y")
         alter(f"ALTER TABLE {flat_obj} ADD COLUMN `n.w` Array(String)",
               "alter_table_add_column", flat, "n.w")
-        # ObsessionDB splits the whole column into its leaves on this ALTER (#930),
-        # so there the table stays as declared and must not drift.
-        if not _ON_OBSESSIONDB:
-            alter(f"ALTER TABLE {whole_obj} MODIFY COLUMN n Nested(x UInt64, y String)",
-                  "alter_table_modify_column", whole, "n")
+        alter(f"ALTER TABLE {whole_obj} MODIFY COLUMN n Nested(x UInt64, y String)",
+              "alter_table_modify_column", whole, "n")
         stored = poll_until(read_columns, columns_changed)
         assert columns_changed(stored), stored
 
@@ -166,7 +160,7 @@ definitions = schema(
         assert flat_drift["missingColumns"] == ["n.y"]
         assert flat_drift["extraColumns"] == ["n.w"]
         assert flat_drift["changedColumns"] == ["n.x"]
-        assert len(whole_drifts) == (0 if _ON_OBSESSIONDB else 1)
+        assert len(whole_drifts) == 1
         for whole_drift in whole_drifts:
             assert whole_drift["table"] == f"{database}.{whole}"
             assert whole_drift["reasonCodes"] == ["changed_column"]

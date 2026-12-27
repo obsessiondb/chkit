@@ -25,7 +25,7 @@ docker run -d --name chkit-guide-adopt \
   -e CLICKHOUSE_PASSWORD=guide-local-only \
   -e CLICKHOUSE_DB=analytics \
   -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
-  clickhouse/clickhouse-server:26.3
+  clickhouse/clickhouse-server:26.8
 
 export CLICKHOUSE_URL=http://localhost:18123
 export CLICKHOUSE_USER=guide

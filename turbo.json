@@ -33,8 +33,12 @@
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/test/infra/**", "$TURBO_ROOT$/test/fixtures/**", "$TURBO_ROOT$/scripts/infra-up.ts"],
       "outputs": [],
-      "env": ["CHKIT_E2E_TARGET", "CLICKHOUSE_DB", "CLICKHOUSE_HOST", "CLICKHOUSE_URL", "CLICKHOUSE_USER"],
-      "passThroughEnv": ["CHKIT_TEST_PORT", "CLICKHOUSE_PASSWORD"]
+      "passThroughEnv": ["CHKIT_TEST_PORT", "CHKIT_TEST_STACK"]
+    },
+    "test:obsessiondb": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["CHKIT_E2E_TARGET", "CLICKHOUSE_DB", "CLICKHOUSE_HOST", "CLICKHOUSE_PASSWORD", "CLICKHOUSE_URL", "CLICKHOUSE_USER", "GITHUB_RUN_ID"]
     },
     "deploy": {
       "dependsOn": ["build"],

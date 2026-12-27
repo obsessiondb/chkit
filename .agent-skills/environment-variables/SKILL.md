@@ -73,7 +73,7 @@ Check in order:
 
 - Adding passthrough in the wrong `turbo.json`
 - Using a var in code/tests without validation
-- Expecting `bun run test` to hit ObsessionDB: without `CLICKHOUSE_URL`/`CLICKHOUSE_HOST` it targets the local stack
+- Expecting `bun run test` to hit ObsessionDB: it always targets the local stack; `bun run test:obsessiondb` reads `CLICKHOUSE_*`
 - Adding a var in Doppler but forgetting CI mapping
 
 ## Quick Commands
@@ -82,6 +82,6 @@ Check in order:
 # Run workspace tests against the local test stack
 bun run test
 
-# Run them against ObsessionDB with Doppler-provided credentials
+# Run the ObsessionDB tests with Doppler-provided credentials
 doppler run --project chkit --config ci -- bun run test:obsessiondb
 ```

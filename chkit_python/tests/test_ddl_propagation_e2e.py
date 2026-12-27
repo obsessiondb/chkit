@@ -1,4 +1,4 @@
-"""Port of ``packages/clickhouse/src/ddl-propagation.e2e.test.ts`` (#231).
+"""Port of ``packages/clickhouse/src/ddl-propagation.obsessiondb.e2e.test.ts`` (#231).
 
 ``migrate`` calls ``wait_for_ddl_propagation`` after every statement. On
 managed ClickHouse (e.g. ObsessionDB) DDL propagates asynchronously, so
@@ -13,9 +13,13 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from chkit.clickhouse.ddl_propagation import wait_for_ddl_propagation, wait_for_table
 from chkit.clickhouse.replicas import ReplicaFanout, all_replicas, resolve_replica_fanout
 from tests.e2e_testkit import create_prefix, quote_ident, run_once_visible
+
+pytestmark = pytest.mark.obsessiondb
 
 
 class _LiveClient:

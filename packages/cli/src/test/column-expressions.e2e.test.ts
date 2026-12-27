@@ -32,8 +32,6 @@ import {
 	quoteIdent,
 } from './e2e-testkit.js'
 
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
-
 test('column expressions survive create, pull, drift, inserts and ALTER on live ClickHouse', async () => {
 	const env = getLiveEnv()
 	const client = createClient({
@@ -253,22 +251,18 @@ test('column expressions survive create, pull, drift, inserts and ALTER on live 
 					: column,
 			),
 		})
-		// ObsessionDB's SharedMergeTree accepts MODIFY COLUMN ... EPHEMERAL <default>
-		// without changing the default (#285); the verify job still runs these steps.
-		if (!onObsessionDB) {
-			await migrate({
-				...def,
-				columns: def.columns.map((column) =>
-					column.name === 'raw' ? { ...column, default: 'seed' } : column,
-				),
-			})
-			await migrate({
-				...def,
-				columns: def.columns.map((column) =>
-					column.name === 'raw' ? { ...column, default: undefined } : column,
-				),
-			})
-		}
+		await migrate({
+			...def,
+			columns: def.columns.map((column) =>
+				column.name === 'raw' ? { ...column, default: 'seed' } : column,
+			),
+		})
+		await migrate({
+			...def,
+			columns: def.columns.map((column) =>
+				column.name === 'raw' ? { ...column, default: undefined } : column,
+			),
+		})
 		// In one ALTER, ClickHouse casts the retained 'abc' to UInt64 before the REMOVE.
 		// A fresh single-part table: merging older parts that lack `code` would store 'abc'.
 		def = table({

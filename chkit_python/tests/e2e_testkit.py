@@ -11,7 +11,7 @@ depend on the runtime shape:
 
 - ``LiveEnv`` — validated ClickHouse env resolution (hard-fail variant).
 - ``resolve_live_env`` — port of TS ``getLiveEnv``: the local test stack
-  (``LOCAL_STACK_ENV``) unless ``CLICKHOUSE_URL``/``CLICKHOUSE_HOST`` is set.
+  (``LOCAL_STACK_ENV``), or ObsessionDB during ``test:obsessiondb``.
 - ``create_prefix`` / ``create_journal_table_name`` / ``create_run_tag`` —
   unique name builders for isolating parallel runs.
 - ``quote_ident`` — backtick identifier quoter for hand-built DDL.
@@ -102,19 +102,12 @@ def get_required_env() -> LiveEnv:
 
 
 def resolve_live_env() -> LiveEnv:
-    """Read the ClickHouse target from env vars, like TS ``getLiveEnv``.
-
-    Without ``CLICKHOUSE_URL`` or ``CLICKHOUSE_HOST`` the tests run against the
-    local test stack (``test/infra``, started by ``bun run infra:up``):
-    :data:`LOCAL_STACK_ENV`. A remote target must also set
-    ``CLICKHOUSE_PASSWORD``; a missing one raises instead of silently
-    connecting without credentials.
+    """The server the E2Es run against, like TS ``getLiveEnv``: the local test
+    stack, or the ObsessionDB service in ``CLICKHOUSE_*`` when
+    ``test:obsessiondb`` sets ``CHKIT_E2E_TARGET``. An inherited
+    ``CLICKHOUSE_HOST`` alone never redirects a test.
     """
-    host = (os.environ.get("CLICKHOUSE_HOST") or "").strip()
-    url = (os.environ.get("CLICKHOUSE_URL") or "").strip()
-    if not url and host:
-        url = f"https://{host}"
-    if not url:
+    if os.environ.get("CHKIT_E2E_TARGET") != "obsessiondb":
         return LOCAL_STACK_ENV
     return get_required_env()
 

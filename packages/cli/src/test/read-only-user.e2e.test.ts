@@ -17,10 +17,6 @@ import {
 } from './e2e-testkit.js'
 
 const env = getLiveEnv()
-// ObsessionDB users have no CREATE USER (or any access-management) grant
-// (#430), so the tests that create read-only users run in verify, against the
-// local stack, only.
-const onObsessionDB = process.env.CHKIT_E2E_TARGET === 'obsessiondb'
 
 const SQL =
   "SELECT toUInt64(18446744073709551615) AS u64max, toDecimal128('12345678901234567890.123456789', 9) AS d128, " +
@@ -107,7 +103,7 @@ describe('read-only commands (#402)', () => {
   }, 120_000)
 
   for (const readonly of [1, 2]) {
-    test.skipIf(onObsessionDB)(
+    test(
       `a readonly = ${readonly} user runs query, status, check, drift and migrate (plan); migrate --apply fails`,
       async () => {
         const executor = createLiveExecutor(env)
@@ -181,7 +177,7 @@ describe('read-only commands (#402)', () => {
 
   // A user that cannot ALTER a journal an older release created migrates
   // without fingerprints and says so, once, on stderr only (#599).
-  test.skipIf(onObsessionDB)(
+  test(
     'a user without ALTER on an older journal migrates with one warning on stderr and one JSON document',
     async () => {
       const executor = createLiveExecutor(env)
@@ -229,7 +225,7 @@ describe('read-only commands (#402)', () => {
   // #790: a user whose constraints fix async_insert = 1 stops with
   // insert_settings_fixed before --apply writes anything, the journal schema
   // upgrade included; plan mode does not check. chkit-py: test_read_only_user_e2e.py.
-  test.skipIf(onObsessionDB)('migrate --apply refuses a user with async_insert fixed at 1 before the journal is upgraded', async () => {
+  test('migrate --apply refuses a user with async_insert fixed at 1 before the journal is upgraded', async () => {
     const executor = createLiveExecutor(env)
     const user: User = { name: `${createPrefix('fixed_insert')}user`, password: crypto.randomUUID() }
     const project = await createProject('fixed_insert', [admin, user])

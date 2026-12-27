@@ -1,4 +1,4 @@
-"""Port of ``packages/clickhouse/src/ddl-definition-wait.e2e.test.ts`` (#290).
+"""Port of ``packages/clickhouse/src/ddl-definition-wait.obsessiondb.e2e.test.ts`` (#290).
 
 ``migrate`` waits after each statement until every replica shows what the
 statement set. These run the planner's statements against the live target, so a
@@ -8,7 +8,6 @@ time out here.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from typing import Any
 
@@ -22,8 +21,6 @@ from chkit.core.model import ChxResolvedClickHouseConfig
 from chkit.core.planner import plan_diff
 from chkit.core.sql import to_create_sql
 from tests.e2e_testkit import create_prefix, quote_ident, resolve_live_env
-
-_ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 
 
 @pytest.fixture
@@ -41,6 +38,7 @@ def live() -> Iterator[ClickHouseClient]:
         yield client
 
 
+@pytest.mark.obsessiondb
 def test_planned_modify_remove_rename_and_index_statements_pass_the_wait(
     live: ClickHouseClient,
 ) -> None:
@@ -138,6 +136,7 @@ def test_planned_modify_remove_rename_and_index_statements_pass_the_wait(
         live.execute(f"DROP TABLE IF EXISTS {qualified} SYNC")
 
 
+@pytest.mark.obsessiondb
 def test_a_definition_the_server_does_not_show_fails_the_wait_naming_the_field(
     live: ClickHouseClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -166,10 +165,8 @@ def test_a_definition_the_server_does_not_show_fails_the_wait_naming_the_field(
         live.execute(f"DROP TABLE IF EXISTS {qualified} SYNC")
 
 
-# ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without changing the
-# default (https://github.com/obsessiondb/chkit/issues/285), so there the wait
-# fails as it should. The verify job runs this against ClickHouse.
-@pytest.mark.skipif(_ON_OBSESSIONDB, reason="ObsessionDB ignores EPHEMERAL default changes (#285)")
+# Local only: ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without
+# changing the default (https://github.com/obsessiondb/chkit/issues/285).
 def test_an_ephemeral_default_change_passes_the_wait_once_every_replica_stores_it(
     live: ClickHouseClient,
 ) -> None:

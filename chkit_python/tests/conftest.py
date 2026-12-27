@@ -65,8 +65,9 @@ def ch_client() -> Any:
         msg = (
             f"Failed to connect to ClickHouse at {params['host']}:{params['port']} "
             f"(secure={params['secure']}, user={params['username']}, "
-            f"database={params['database']}). Set CLICKHOUSE_URL/CLICKHOUSE_PASSWORD "
-            f"to override defaults. Original error: {exc!r}"
+            f"database={params['database']}). Start the local "
+            f"stack with bun run infra:up, or check CLICKHOUSE_* for test:obsessiondb. "
+            f"Original error: {exc!r}"
         )
         pytest.fail(msg, pytrace=False)
     wrapper = _QueryClient(client)

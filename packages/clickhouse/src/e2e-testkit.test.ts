@@ -1,6 +1,6 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 
-import { runOnceVisible } from './e2e-testkit.js'
+import { getLiveEnv, LOCAL_STACK_ENV, runOnceVisible } from './e2e-testkit.js'
 
 function failingThen<T>(errors: Error[], value: T): { run: () => Promise<T>; calls: () => number } {
   let calls = 0
@@ -14,6 +14,30 @@ function failingThen<T>(errors: Error[], value: T): { run: () => Promise<T>; cal
     calls: () => calls,
   }
 }
+
+describe('getLiveEnv', () => {
+  const names = ['CHKIT_E2E_TARGET', 'CLICKHOUSE_HOST', 'CLICKHOUSE_URL', 'CLICKHOUSE_PASSWORD', 'CLICKHOUSE_USER', 'CLICKHOUSE_DB']
+  const before = names.map((name) => [name, process.env[name]] as const)
+  const setEnv = (values: Record<string, string>) => {
+    for (const name of names) delete process.env[name]
+    Object.assign(process.env, values)
+  }
+  afterEach(() => setEnv(Object.fromEntries(before.filter((entry): entry is [string, string] => entry[1] !== undefined))))
+
+  test('ignores an inherited server', () => {
+    setEnv({ CLICKHOUSE_HOST: 'example.invalid', CLICKHOUSE_PASSWORD: 'other' })
+    expect(getLiveEnv()).toEqual(LOCAL_STACK_ENV)
+  })
+
+  test('reads CLICKHOUSE_* for the ObsessionDB target, and throws without a server or password', () => {
+    setEnv({ CHKIT_E2E_TARGET: 'obsessiondb' })
+    expect(() => getLiveEnv()).toThrow('CLICKHOUSE_HOST')
+    process.env.CLICKHOUSE_HOST = 'example.invalid'
+    expect(() => getLiveEnv()).toThrow('CLICKHOUSE_PASSWORD')
+    process.env.CLICKHOUSE_PASSWORD = 'pw'
+    expect(getLiveEnv()).toMatchObject({ clickhouseUrl: 'https://example.invalid', clickhousePassword: 'pw' })
+  })
+})
 
 describe('runOnceVisible (#712)', () => {
   test('re-runs a statement while a replica answers UNKNOWN_TABLE or UNKNOWN_DATABASE', async () => {

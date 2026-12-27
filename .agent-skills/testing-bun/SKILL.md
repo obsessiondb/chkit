@@ -12,7 +12,7 @@ metadata:
 - Use `bun:test` imports (`describe`, `test`, `expect`, etc.)
 - Use Bun test runner (`bun test`), typically via workspace scripts (`bun run test`)
 - Do not introduce Vitest/Jest in this repo
-- `bun run test` starts the local test stack (ClickHouse + Kafka, `test/infra`) through Turbo; e2e tests target it unless `CLICKHOUSE_URL`/`CLICKHOUSE_HOST` is set
+- `bun run test` starts the local test stack (ClickHouse + Kafka, `test/infra`) through Turbo; every test runs against it. Which tests also run on ObsessionDB: AGENTS.md, "Test boundaries"
 
 ## Critical Rules
 
@@ -68,7 +68,7 @@ if (!process.env.CLICKHOUSE_URL) {
   test.skip('requires CLICKHOUSE_URL', () => {})
 }
 
-// Good: getLiveEnv() targets the local stack unless CLICKHOUSE_* points elsewhere
+// Good: getLiveEnv() targets the local stack, or ObsessionDB during test:obsessiondb
 import { createLiveExecutor, getLiveEnv } from '@chkit/clickhouse/e2e-testkit'
 
 describe('integration', () => {
@@ -86,7 +86,7 @@ describe('integration', () => {
 # Unit and e2e tests together, against the local test stack
 bun run test
 
-# The same suite against ObsessionDB (CLICKHOUSE_* from Doppler)
+# The tests whose result can differ on ObsessionDB (CLICKHOUSE_* from Doppler)
 doppler run --project chkit --config ci -- bun run test:obsessiondb
 ```
 

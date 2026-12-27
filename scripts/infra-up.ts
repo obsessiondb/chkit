@@ -5,26 +5,24 @@
  * fully cached `turbo run test` starts no Docker. Test tasks start in
  * parallel: the first one starts the stack under a lock, the others wait for
  * it and find it current: both services healthy and running the configuration
- * the compose file describes now, so a changed image or setting still recreates
- * them, as `compose up` does. A service whose bind-mounted files no longer match
+ * the compose file describes now, so a changed image or setting recreates its service.
+ * A service whose bind-mounted files no longer match
  * the checkout's is recreated too: a single-file bind mount follows the inode,
  * and git replaces a file it changes, so the container would keep the old file
  * or lose it (ClickHouse then drops that config on its next reload).
  * CHKIT_TEST_PORT selects the port and compose project (default 8123 /
  * chkit-test).
  *
- * With CLICKHOUSE_URL or CLICKHOUSE_HOST set, the tests target that server
- * instead (the ObsessionDB job), so there is nothing to start.
+ * CHKIT_TEST_STACK=external says that machine already runs the stack's servers
+ * itself (Codex Cloud, which has no Docker), so there is nothing to start.
  */
 import { readFileSync } from 'node:fs'
 import { open, readFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-if (process.env.CLICKHOUSE_URL?.trim() || process.env.CLICKHOUSE_HOST?.trim()) {
-	console.log(
-		'CLICKHOUSE_URL or CLICKHOUSE_HOST is set; not starting the local test stack.',
-	)
+if (process.env.CHKIT_TEST_STACK?.trim() === 'external') {
+	console.log('CHKIT_TEST_STACK=external: using the servers already running here.')
 	process.exit(0)
 }
 
@@ -47,9 +45,9 @@ await unlink(lockPath).catch(() => {})
 process.exit(exitCode)
 
 async function ensureStack(): Promise<number> {
-	if (!stackCurrent()) {
-		// `compose up` leaves a service with unchanged settings as it is, stale mounts included.
-		const up = await startStack([])
+	const outdated = outdatedServices()
+	if (outdated.length > 0) {
+		const up = await startStack(outdated)
 		if (up !== 0) return up
 	}
 	const stale = servicesWithStaleMounts()
@@ -57,22 +55,23 @@ async function ensureStack(): Promise<number> {
 	console.log(
 		`The files mounted into ${stale.join(', ')} changed or went missing since the stack started; recreating it.`,
 	)
-	return await startStack(['--force-recreate', ...stale])
+	return await startStack(stale)
 }
 
 /**
- * Both services are healthy and carry the config hash `compose up` would give
- * them now. `compose ps` prints an array or one object per line, depending on
+ * Services that are not healthy, or whose config hash is not the one `compose up`
+ * would give them now; both when Docker does not answer. `compose ps` prints an array or one object per line, depending on
  * its version.
  */
-function stackCurrent(): boolean {
+function outdatedServices(): string[] {
+	const names = ['clickhouse', 'kafka']
 	const hashes = Bun.spawnSync([...compose, 'config', '--hash', '*'], {
 		cwd: root,
 	})
 	const ps = Bun.spawnSync([...compose, 'ps', '--format', 'json'], {
 		cwd: root,
 	})
-	if (hashes.exitCode !== 0 || ps.exitCode !== 0) return false
+	if (hashes.exitCode !== 0 || ps.exitCode !== 0) return names
 	const wanted = new Map(
 		hashes.stdout
 			.toString()
@@ -88,9 +87,9 @@ function stackCurrent(): boolean {
 					.split('\n')
 					.filter(Boolean)
 					.map((line) => JSON.parse(line))
-	return ['clickhouse', 'kafka'].every((name) => {
+	return names.filter((name) => {
 		const service = services.find((candidate) => candidate.Service === name)
-		return (
+		return !(
 			service?.Health === 'healthy' &&
 			service.Labels.split(',').includes(
 				`com.docker.compose.config-hash=${wanted.get(name)}`,
@@ -146,10 +145,13 @@ function servicesWithStaleMounts(): string[] {
 		.map(([name]) => name)
 }
 
-/** `compose up`, with `extraArgs` (such as `--force-recreate <service>`) appended. */
-async function startStack(extraArgs: string[]): Promise<number> {
+/**
+ * Creates `services` anew. Their data volumes go too: an older ClickHouse cannot read what a newer one wrote.
+ */
+async function startStack(services: string[]): Promise<number> {
+	await Bun.spawn([...compose, 'rm', '-fsv', ...services], options).exited
 	const up = await Bun.spawn(
-		[...compose, 'up', '-d', '--wait', ...extraArgs],
+		[...compose, 'up', '-d', '--wait', ...services],
 		options,
 	).exited
 	if (up !== 0) return up

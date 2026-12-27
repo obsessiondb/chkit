@@ -1,13 +1,12 @@
 """Async migrate re-run of a started step (#672).
 
-Port of ``packages/cli/src/test/migrate-async-rerun.e2e.test.ts``: a run can
+Port of ``packages/cli/src/test/migrate-async-rerun.obsessiondb.e2e.test.ts``: a run can
 leave an async step started although its load finished on the server. A
 re-run reads the attempt's outcome from ``system.query_log`` instead of
 submitting the load again.
 
 The first run is killed, so the CLI runs in subprocesses (``python -m
-chkit.cli.main``) instead of ``CliRunner``. Runs against the server in
-``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an unreachable server fails the test.
+chkit.cli.main``) instead of ``CliRunner``.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 # Codex Cloud setup for chkit
 
 This setup follows the repository's CI: Bun 1.4.4, Node.js 22, a disposable
-ClickHouse 26.3 server, the one-node `cluster` configuration, and chunking fixtures.
+ClickHouse 26.8 server, the one-node `cluster` configuration, and chunking fixtures.
 ClickHouse runs directly inside the cloud container; Docker is not required there.
 
 ## 1. Create the environment
@@ -48,15 +48,11 @@ and [gh authentication](https://cli.github.com/manual/gh_auth_login).
 
 ## 3. Add environment variables
 
-Add these as ordinary **Environment variables** so tests can read them during the
-agent phase. The password is the public, disposable test password used in CI.
+Add these as ordinary **Environment variables**, so the agent phase has them too.
 
 | Name | Value |
 | --- | --- |
-| CLICKHOUSE_URL | `http://127.0.0.1:8123` |
-| CLICKHOUSE_USER | `default` |
-| CLICKHOUSE_PASSWORD | `chkit-ci` |
-| CLICKHOUSE_DB | `default` |
+| CHKIT_TEST_STACK | `external` |
 | NO_PROXY | `127.0.0.1,localhost,::1` |
 | no_proxy | `127.0.0.1,localhost,::1` |
 
@@ -101,7 +97,7 @@ already has internet access independently of this setting. See
 ## 6. Verify
 
 Run the environment setup test. It should end with `Cloud environment ready`,
-Bun `1.4.4`, and a ClickHouse `26.3.x` version. Then start a cloud task on `main`
+Bun `1.4.4`, and a ClickHouse `26.8.x` version. Then start a cloud task on `main`
 with this prompt:
 
 ```text

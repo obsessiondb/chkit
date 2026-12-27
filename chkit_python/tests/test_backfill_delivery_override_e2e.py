@@ -12,10 +12,6 @@ CLI. That cluster writes its local shard in place, so the user's
 insertSettings also set ``prefer_localhost_replica = 0``, and delivery is
 stopped: rows that go through the queue stay in it.
 
-ObsessionDB has no shards and no Distributed grant, so there the view writes
-to a plain table, and the run only shows the override is accepted and warned
-about.
-
 Requires a reachable ClickHouse (see ``tests/e2e_testkit.py``). Hard-fails when
 the server is unreachable; never skips.
 """
@@ -23,7 +19,6 @@ the server is unreachable; never skips.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -35,7 +30,6 @@ from chkit.clickhouse.ddl_propagation import wait_for_table
 from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import create_prefix, poll_until, quote_ident, resolve_live_env
 
-ON_OBSESSIONDB = os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb"
 SOURCE_ROWS = 1000
 WARNING = (
     "Warning: insertSettings overrides what every backfill chunk INSERT sets by default: "
@@ -91,7 +85,6 @@ def test_distributed_foreground_insert_0_from_insert_settings_leaves_a_done_chun
 
     database = env.clickhouse_database
     prefix = create_prefix("bf_override")
-    target = "local" if ON_OBSESSIONDB else "dist"
 
     def fqn(table: str) -> str:
         return f"{quote_ident(database)}.{quote_ident(prefix + table)}"
@@ -103,12 +96,11 @@ def test_distributed_foreground_insert_0_from_insert_settings_leaves_a_done_chun
                 "PARTITION BY toYYYYMMDD(event_time) ORDER BY (event_time, id)"
             )
             wait_for_table(db, database, prefix + table)
-        if not ON_OBSESSIONDB:
-            db.execute(
-                f"CREATE TABLE {fqn('dist')} AS {fqn('local')} ENGINE = Distributed(cluster, "
-                f"{quote_ident(database)}, {quote_ident(prefix + 'local')}, rand())"
-            )
-            db.execute(f"SYSTEM STOP DISTRIBUTED SENDS {fqn('dist')}")
+        db.execute(
+            f"CREATE TABLE {fqn('dist')} AS {fqn('local')} ENGINE = Distributed(cluster, "
+            f"{quote_ident(database)}, {quote_ident(prefix + 'local')}, rand())"
+        )
+        db.execute(f"SYSTEM STOP DISTRIBUTED SENDS {fqn('dist')}")
         db.execute(
             f"INSERT INTO {fqn('source')} SELECT number, toDateTime('2026-01-01 12:00:00') "
             f"FROM numbers({SOURCE_ROWS})"
@@ -127,18 +119,14 @@ definitions = schema(
     materialized_view(
         database={database!r},
         name={prefix + "mv"!r},
-        to={{"database": {database!r}, "name": {prefix + target!r}}},
+        to={{"database": {database!r}, "name": {prefix + "dist"!r}}},
         as_={f"SELECT id, event_time FROM {database}.{prefix}source"!r},
     )
 )
 """,
             encoding="utf-8",
         )
-        insert_settings: dict[str, int] = (
-            {"distributed_foreground_insert": 0}
-            if ON_OBSESSIONDB
-            else {"distributed_foreground_insert": 0, "prefer_localhost_replica": 0}
-        )
+        insert_settings = {"distributed_foreground_insert": 0, "prefer_localhost_replica": 0}
         (tmp_path / "clickhouse.config.py").write_text(
             CONFIG_TEMPLATE.format(
                 url=env.clickhouse_url,
@@ -153,7 +141,7 @@ definitions = schema(
         runner = CliRunner()
 
         plan = runner.invoke(
-            app, ["plugin", "backfill", "plan", "--target", f"{database}.{prefix}{target}", "--json"]
+            app, ["plugin", "backfill", "plan", "--target", f"{database}.{prefix}dist", "--json"]
         )
         assert plan.exit_code == 0, plan.output
         planned = json.loads(plan.stdout)
@@ -171,19 +159,13 @@ definitions = schema(
         ]
         assert warnings == [WARNING]
 
-        if ON_OBSESSIONDB:
-            assert (
-                poll_until(lambda: _count_rows(db, fqn("local")), lambda rows: rows == SOURCE_ROWS)
-                == SOURCE_ROWS
-            )
-        else:
-            queue = db.query(
-                "SELECT toString(sum(data_files)) AS files FROM system.distribution_queue "
-                f"WHERE database = '{database}' AND table = '{prefix}dist'"
-            ).rows
-            files = int(str(queue[0]["files"])) if queue else 0
-            assert files > 0, "files queued for background delivery once the chunk is done"
-            assert _count_rows(db, fqn("local")) == 0, "rows on the shard while delivery is stopped"
+        queue = db.query(
+            "SELECT toString(sum(data_files)) AS files FROM system.distribution_queue "
+            f"WHERE database = '{database}' AND table = '{prefix}dist'"
+        ).rows
+        files = int(str(queue[0]["files"])) if queue else 0
+        assert files > 0, "files queued for background delivery once the chunk is done"
+        assert _count_rows(db, fqn("local")) == 0, "rows on the shard while delivery is stopped"
     finally:
         for table in ("dist", "local", "source"):
             db.execute(f"DROP TABLE IF EXISTS {fqn(table)} SYNC")

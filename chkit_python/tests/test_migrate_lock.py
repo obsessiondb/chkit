@@ -438,19 +438,17 @@ def test_a_heartbeat_whose_row_does_not_read_back_stops_the_run() -> None:
 
 def test_a_failed_read_of_a_heartbeat_is_tried_again_and_counts_from_its_send_time() -> None:
     server = FakeServer()
-    name = f"{LOCK_ROW_PREFIX}run-1"
     clock = Clock()
     sleeps: list[float] = []
     lock = _acquire(server, _deps(clock, sleeps, heartbeat_ms=1))
-    failed = [False]
 
     def fail() -> None:
-        failed[0] = True
         clock.now = 20_000
 
     server.fail_next_read = fail
     clock.now = 10_000
-    _wait_for(lambda: failed[0] and len(server.claims_of(name)) >= 3)
+    # Only the failed read moves the clock to 20 000.
+    _wait_for(lambda: lock._confirmed_at == 20_000)
     assert 1_000 in sleeps
     clock.now = 20_000 + LOCK_TIMINGS.valid_ms
     lock.assert_held()

@@ -1,7 +1,7 @@
 /**
  * Shared E2E test utilities for live ClickHouse tests.
  *
- * Targets the local test stack (test/infra) unless CLICKHOUSE_* points elsewhere.
+ * Targets the local test stack (test/infra), or ObsessionDB during test:obsessiondb.
  * Never skips: an unreachable server fails the test.
  * Uses ClickHouseExecutor so any package that depends on @chkit/clickhouse can import this.
  */
@@ -40,15 +40,17 @@ export const LOCAL_STACK_ENV: LiveEnv = {
 }
 
 /**
- * Reads the ClickHouse target from env vars. Without CLICKHOUSE_URL or
- * CLICKHOUSE_HOST, tests run against the local test stack. A remote target
- * must also set CLICKHOUSE_PASSWORD.
+ * The server the E2Es run against: the local test stack, or the ObsessionDB
+ * service in CLICKHOUSE_* when `test:obsessiondb` sets CHKIT_E2E_TARGET. An
+ * inherited CLICKHOUSE_HOST alone never redirects a test.
  */
 export function getLiveEnv(): LiveEnv {
+  if (process.env.CHKIT_E2E_TARGET !== 'obsessiondb') return LOCAL_STACK_ENV
+
   const clickhouseHost = process.env.CLICKHOUSE_HOST?.trim()
   const clickhouseUrl =
     process.env.CLICKHOUSE_URL?.trim() || (clickhouseHost ? `https://${clickhouseHost}` : '')
-  if (!clickhouseUrl) return LOCAL_STACK_ENV
+  if (!clickhouseUrl) throw new Error('Missing CLICKHOUSE_HOST or CLICKHOUSE_URL')
 
   const clickhouseUser = process.env.CLICKHOUSE_USER?.trim() || 'default'
   const clickhousePassword = process.env.CLICKHOUSE_PASSWORD?.trim() || ''

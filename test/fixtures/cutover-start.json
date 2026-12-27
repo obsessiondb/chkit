@@ -1,0 +1,63 @@
+[
+  {
+    "name": "UInt32 where the schema says UInt64",
+    "created": "(id UInt32, user_id UInt64, payload String) ENGINE = MergeTree ORDER BY id",
+    "schemaColumns": [],
+    "refusal": "stores a column with another type than the schema declares"
+  },
+  {
+    "name": "LowCardinality(String) where the schema says String",
+    "created": "(id UInt64, user_id UInt64, payload LowCardinality(String)) ENGINE = MergeTree ORDER BY id",
+    "schemaColumns": [],
+    "refusal": "stores a column with another type than the schema declares"
+  },
+  {
+    "name": "SummingMergeTree where the schema says MergeTree: a snapshot AS it would merge rows away before the copy",
+    "created": "(id UInt64, user_id UInt64, payload String) ENGINE = SummingMergeTree ORDER BY id",
+    "schemaColumns": [],
+    "refusal": "does not use the engine the schema declares"
+  },
+  {
+    "name": "a Nested column stored without flattening",
+    "created": "(id UInt64, user_id UInt64, payload String, n Nested(x UInt64, `y z` Decimal64(2))) ENGINE = MergeTree ORDER BY id",
+    "createSettings": { "flatten_nested": 0 },
+    "schemaColumns": [{ "name": "n", "type": "Nested(x UInt64, `y z` Decimal64(2))" }],
+    "refusal": "stores a Nested column as one column (created with flatten_nested = 0)"
+  },
+  {
+    "name": "no Nested column where the schema declares one",
+    "created": "(id UInt64, user_id UInt64, payload String) ENGINE = MergeTree ORDER BY id",
+    "schemaColumns": [{ "name": "n", "type": "Nested(x UInt64)" }],
+    "refusal": "lacks a column that the schema declares"
+  },
+  {
+    "name": "a Nested field with another type",
+    "created": "(id UInt64, user_id UInt64, payload String, n Nested(x UInt32)) ENGINE = MergeTree ORDER BY id",
+    "schemaColumns": [{ "name": "n", "type": "Nested(x UInt64)" }],
+    "refusal": "stores a column with another type than the schema declares"
+  },
+  {
+    "name": "stored values in a column the schema declares ALIAS: the mirror, the copy and the verify skip it",
+    "created": "(id UInt64, user_id UInt64, payload String, label String) ENGINE = MergeTree ORDER BY id",
+    "schemaColumns": [{ "name": "label", "type": "String", "defaultKind": "ALIAS", "default": "fn:payload" }],
+    "refusal": "stores a column that the schema declares ALIAS or EPHEMERAL"
+  },
+  {
+    "name": "a table TTL: a merge on the snapshot could change rows before the copy",
+    "created": "(id UInt64, user_id UInt64, payload String) ENGINE = MergeTree ORDER BY id TTL toDateTime(id) + toIntervalYear(100)",
+    "schemaColumns": [],
+    "refusal": "has a TTL"
+  },
+  {
+    "name": "a column TTL",
+    "created": "(id UInt64, user_id UInt64, payload String TTL toDateTime(id) + toIntervalYear(100)) ENGINE = MergeTree ORDER BY id",
+    "schemaColumns": [],
+    "refusal": "has a TTL"
+  },
+  {
+    "name": "a key column named TTL, which ClickHouse writes unquoted: it is not a TTL",
+    "created": "(id UInt64, user_id UInt64, payload String, TTL DateTime) ENGINE = MergeTree ORDER BY (id, TTL)",
+    "schemaColumns": [{ "name": "TTL", "type": "DateTime" }],
+    "refusal": null
+  }
+]

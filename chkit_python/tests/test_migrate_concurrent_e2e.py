@@ -1,12 +1,11 @@
 """Concurrent migrate runs (#716).
 
-Port of ``packages/cli/src/test/migrate-concurrent.e2e.test.ts``: two
+Port of ``packages/cli/src/test/migrate-concurrent.obsessiondb.e2e.test.ts``: two
 ``migrate --apply`` runs at once against one target both applied the same
 pending migration. The migrate lock lets one of them apply it.
 
 The runs go at once, so the CLI runs in subprocesses (``python -m
-chkit.cli.main``) instead of ``CliRunner``. Runs against the server in
-``CLICKHOUSE_URL`` / ``CLICKHOUSE_HOST``; an unreachable server fails the test.
+chkit.cli.main``) instead of ``CliRunner``.
 """
 
 from __future__ import annotations
@@ -77,6 +76,9 @@ config = define_config(
     }}
 )
 """
+
+
+pytestmark = pytest.mark.obsessiondb
 
 
 @pytest.fixture

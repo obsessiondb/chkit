@@ -4,6 +4,9 @@
   "tasks": {
     "test": {
       "dependsOn": ["$TURBO_EXTENDS$", "build"]
+    },
+    "test:obsessiondb": {
+      "dependsOn": ["$TURBO_EXTENDS$", "build"]
     }
   }
 }

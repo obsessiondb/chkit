@@ -12,7 +12,7 @@ import {
 } from './sql.js'
 import type { Chunk } from './types.js'
 
-// Port of chkit-py's tests/test_backfill_insert_settings.py: the same inputs
+// Port of chkit-py's tests/test_backfill_insert_settings_e2e.py: the same inputs
 // render the same SQL and the same messages in both ports.
 
 const chunk: Chunk = {
