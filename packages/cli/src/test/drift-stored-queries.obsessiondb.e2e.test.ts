@@ -166,4 +166,9 @@ test('drift reports every semantic change of a stored query', () =>
 			await replaceView('queue', changed)
 			expectQueryMismatch('queue')
 		}
+
+		// Recreated unchanged, neither view drifts: the mismatches above come from the queries.
+		await replaceView('queue', UNION)
+		await replaceView('ai', ai)
+		expect(JSON.parse(chkit('drift').stdout).objectDrift).toEqual([])
 	}), 180_000)
