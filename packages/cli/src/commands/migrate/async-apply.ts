@@ -509,7 +509,12 @@ async function pollUntilTerminal(input: PollUntilTerminalInput): Promise<AsyncAp
         transientPollErrors = 0
       } catch (pollError) {
         stopIfInterrupted()
-        if (early) continue
+        if (early) {
+          // A gateway can hold each failing poll for minutes, so one failure ends the early checks.
+          firstWaits.length = 0
+          debug('migrate:async', `${migrationName}#${statementIndex} early poll failed: ${describeError(pollError)}`)
+          continue
+        }
         // The poll request itself failed (e.g. HTTP 524 gateway timeout). The async
         // query is very likely still running server-side, so don't abort the migration —
         // keep polling up to a bounded budget. A re-run re-attaches by the id the journal records.
