@@ -74,8 +74,8 @@ describe('async mutations', () => {
           (rows) => rows.length === 1,
           'the mutation is queued',
         )
-        // Polls run every 5 s: across two of them, the statement stays started.
-        expect(await statusesDuring(fixture, 11_000)).toEqual(['started'])
+        // Polls run 1, 2.5 and 5 s after the submit: across them, the statement stays started.
+        expect(await statusesDuring(fixture, 5_500)).toEqual(['started'])
         await runOnEveryReplica(fixture.executor, getLiveEnv(), `SYSTEM START MERGES ${db}.t`)
         mergesStopped = false
 

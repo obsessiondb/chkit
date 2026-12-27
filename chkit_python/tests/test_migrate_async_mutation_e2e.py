@@ -245,8 +245,8 @@ def test_the_next_statement_runs_only_once_the_mutation_is_done(
             ),
             lambda rows: len(rows) == 1,
         )
-        # Polls run every 5 s: across two of them, the statement stays started.
-        assert _statuses_during(waiting, 11.0) == ["started"]
+        # Polls run 1, 2.5 and 5 s after the submit: across them, the statement stays started.
+        assert _statuses_during(waiting, 5.5) == ["started"]
         run_on_every_replica(waiting.client, env, f"SYSTEM START MERGES {db}.t")
         merges_stopped = False
 
