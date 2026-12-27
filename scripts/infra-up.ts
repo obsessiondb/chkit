@@ -146,10 +146,14 @@ function servicesWithStaleMounts(): string[] {
 		.map(([name]) => name)
 }
 
-/** `compose up`, with `extraArgs` (such as `--force-recreate <service>`) appended. */
+/**
+ * `compose up`, with `extraArgs` (such as `--force-recreate <service>`) appended.
+ * `-V` gives a recreated service a new data volume: an older ClickHouse cannot
+ * read what a newer one wrote.
+ */
 async function startStack(extraArgs: string[]): Promise<number> {
 	const up = await Bun.spawn(
-		[...compose, 'up', '-d', '--wait', ...extraArgs],
+		[...compose, 'up', '-d', '--wait', '-V', ...extraArgs],
 		options,
 	).exited
 	if (up !== 0) return up

@@ -3,13 +3,13 @@ title: ClickHouse compatibility
 description: Which ClickHouse versions and engines chkit supports, and which features are version-gated.
 ---
 
-The chkit team develops and tests against [ObsessionDB](/obsessiondb/overview/) (managed ClickHouse with `SharedMergeTree`) and recent open-source ClickHouse releases.
+The chkit team develops and tests against [ObsessionDB](/obsessiondb/overview/) (managed ClickHouse with `SharedMergeTree`) and open-source ClickHouse.
 
 ## Supported versions
 
 Use **ClickHouse 24.x or newer**, whether self-hosted, ClickHouse Cloud, or ObsessionDB. chkit uses SQL DDL and the HTTP interface. The team does not test older versions; they may reject generated DDL.
 
-The full test suite runs on open-source ClickHouse **26.8** (LTS) for every change. The tests whose result depends on the server, such as the `SharedMergeTree`/`Shared*` engine families, also run against ObsessionDB. Other versions are not part of these runs.
+The full test suite runs on open-source ClickHouse **26.8** (LTS) for every change. The tests whose result depends on the server, such as the `SharedMergeTree`/`Shared*` engine families, also run against ObsessionDB after each merge and nightly. Other versions are not part of these runs.
 
 ## Version-gated features
 
