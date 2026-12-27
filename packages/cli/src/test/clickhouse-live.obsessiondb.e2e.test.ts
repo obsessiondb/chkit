@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import {
+  dropDatabase,
   CORE_ENTRY,
   createJournalTableName,
   createLiveExecutor,
@@ -509,10 +510,10 @@ export default schema(target, rmv)
     'runs non-danger additive migrate path and ends with successful check',
     async () => {
       const executor = createLiveExecutor(liveEnv)
-      const database = `chkit_e2e_check_${Date.now()}_${Math.floor(Math.random() * 100000)}`
       const journalTable = createJournalTableName('check')
       const cliEnv = { CHKIT_JOURNAL_TABLE: journalTable }
       const prefix = createPrefix('check')
+      const database = `${prefix}db`
       const usersTable = `${prefix}users`
       const usersView = `${prefix}users_view`
 
@@ -617,7 +618,7 @@ export default schema(target, rmv)
       } finally {
         await rm(fixture.dir, { recursive: true, force: true })
         // Dropping the throwaway database removes the table, view, and journal in one step.
-        await executor.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
+        await dropDatabase(executor, database)
         await executor.close()
       }
     },

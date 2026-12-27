@@ -45,7 +45,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint src",
     "test": "bun run ../../scripts/infra-up.ts && bun test src --parallel",
-    "test:obsessiondb": "bun test .obsessiondb.e2e --parallel",
+    "test:obsessiondb": "bun --conditions=source ../../scripts/with-test-database.ts 'bun test .obsessiondb.e2e --parallel'",
     "clean": "rm -rf dist"
   },
   "dependencies": {

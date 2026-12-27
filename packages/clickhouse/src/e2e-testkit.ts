@@ -6,6 +6,7 @@
  * Uses ClickHouseExecutor so any package that depends on @chkit/clickhouse can import this.
  */
 
+import { appendFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { quoteIdentifier } from '@chkit/core'
@@ -136,8 +137,16 @@ export function createRunTag(): string {
   return `${process.pid}_${Date.now()}_${Math.floor(Math.random() * 100000)}`
 }
 
+/**
+ * A unique prefix for the names a test creates. In an ObsessionDB run,
+ * scripts/with-test-database.ts drops the databases and SQL functions that
+ * start with it.
+ */
 export function createPrefix(label: string): string {
-  return `chkit_e2e_${label}_${Date.now()}_${Math.floor(Math.random() * 100000)}_`
+  const prefix = `chkit_e2e_${label}_${Date.now()}_${Math.floor(Math.random() * 100000)}_`
+  const recorded = process.env.CHKIT_TEST_PREFIX_FILE
+  if (recorded) appendFileSync(recorded, `${prefix}\n`)
+  return prefix
 }
 
 export function createJournalTableName(label: string): string {

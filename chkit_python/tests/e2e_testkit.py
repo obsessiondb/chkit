@@ -156,12 +156,13 @@ def drop_database(
     happens when the replica applies an earlier CREATE during the drop; the
     server answers "Try again". Any other error raises at once. ``timeout``
     stops the re-runs; it does not cut short a DROP that is still running.
-    Port of TS ``dropDatabase``.
+    Port of TS ``dropDatabase``. ``client`` is chkit's or clickhouse-connect's.
     """
+    run = client.execute if hasattr(client, "execute") else client.command
     deadline = time.monotonic() + timeout
     while True:
         try:
-            client.execute(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
+            run(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
             return
         except Exception as error:
             if time.monotonic() >= deadline or "DATABASE_NOT_EMPTY" not in str(error):
@@ -193,9 +194,15 @@ def create_prefix(label: str = "test") -> str:
 
     Suffix with the object name to isolate parallel test workers on a shared
     ClickHouse. The trailing ``_`` mirrors the TS behavior — callers append
-    the base name directly.
+    the base name directly. In an ObsessionDB run,
+    ``scripts/with-test-database.ts`` drops the databases that start with it.
     """
-    return f"chkit_e2e_{label}_{int(time.time() * 1000)}_{_random_suffix()}_"
+    prefix = f"chkit_e2e_{label}_{int(time.time() * 1000)}_{_random_suffix()}_"
+    recorded = os.environ.get("CHKIT_TEST_PREFIX_FILE")
+    if recorded:
+        with open(recorded, "a", encoding="utf-8") as file:
+            file.write(f"{prefix}\n")
+    return prefix
 
 
 def create_journal_table_name(label: str) -> str:

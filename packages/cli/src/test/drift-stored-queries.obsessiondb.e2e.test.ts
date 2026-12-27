@@ -7,6 +7,7 @@ import { expect, test } from 'bun:test'
 import { waitForDDLPropagation } from '@chkit/clickhouse'
 
 import {
+	dropDatabase,
 	CORE_ENTRY,
 	createLiveExecutor,
 	createPrefix,
@@ -88,7 +89,7 @@ export default schema(
 		])
 		await run({ db, database, ai, chkit })
 	} finally {
-		await db.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
+		await dropDatabase(db, database)
 		await db.command(`DROP FUNCTION IF EXISTS ${udf}`)
 		await db.close()
 		await rm(dir, { recursive: true, force: true })

@@ -5,7 +5,7 @@ import { resolveReplicaFanout } from '@chkit/clickhouse'
 
 import { acquireMigrateLock, LOCK_TIMINGS, type LockTarget, type MigrateLock } from '../commands/migrate/lock.js'
 import { MigrateError } from '../commands/migrate/errors.js'
-import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
+import { dropDatabase, createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
 
 export const TIMEOUT_MS = 180_000
 // Two consecutive heartbeat write+read-back cycles plus the interval must fit
@@ -35,7 +35,7 @@ export async function withTarget(
     await waitForTable(db, database, journalTable)
     await run(db, { database, journalTable, fanout: await resolveReplicaFanout(db) }, other)
   } finally {
-    await db.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
+    await dropDatabase(db, database)
     await db.close()
     await other.close()
   }

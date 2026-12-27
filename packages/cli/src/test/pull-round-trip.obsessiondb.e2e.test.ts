@@ -188,7 +188,7 @@ export default schema(
       tableDrift: [{ table: `${database}.keyed`, reasonCodes: ['primary_key_mismatch', 'order_by_mismatch'] }],
     })
   } finally {
-    await executor.command(`DROP DATABASE IF EXISTS ${quoteIdent(database)} SYNC`)
+    await dropDatabase(executor, database)
     await executor.close()
     await rm(dir, { recursive: true, force: true })
   }

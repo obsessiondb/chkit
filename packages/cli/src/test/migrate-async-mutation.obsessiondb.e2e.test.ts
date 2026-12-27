@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 
 import {
+  dropDatabase,
   type CliResult,
   createJournalTableName,
   createLiveExecutor,
@@ -169,7 +170,7 @@ async function createFixture(label: string, statement: string): Promise<Fixture>
 
 async function dropFixture(fixture: Fixture): Promise<void> {
   await fixture.executor.command(`KILL MUTATION WHERE database = '${fixture.database}'`).catch(() => {})
-  await fixture.executor.command(`DROP DATABASE IF EXISTS ${quoteIdent(fixture.database)} SYNC`)
+  await dropDatabase(fixture.executor, fixture.database)
   await fixture.executor.close()
   await rm(fixture.dir, { recursive: true, force: true })
 }

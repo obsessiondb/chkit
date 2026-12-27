@@ -31,6 +31,7 @@ from chkit.clickhouse.replicas import resolve_replica_fanout
 from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import (
     create_prefix,
+    drop_database,
     quote_ident,
     resolve_live_env,
     wait_for_table_on_every_replica,
@@ -97,7 +98,7 @@ def live() -> Iterator[Live]:
             ),
         )
     finally:
-        db.execute(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
+        drop_database(db, database)
         db.close()
         other.close()
 

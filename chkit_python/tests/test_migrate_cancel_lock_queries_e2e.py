@@ -27,6 +27,7 @@ from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import (
     create_journal_table_name,
     create_prefix,
+    drop_database,
     held_lock_claim,
     poll_until,
     quote_ident,
@@ -144,7 +145,7 @@ def make_fixture() -> Iterator[Fixture]:
         client.execute(f"INSERT INTO {db}.frozen SELECT number FROM numbers({_ROWS})")
         yield fixture
     finally:
-        client.execute(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
+        drop_database(client, database)
         client.close()
         shutil.rmtree(dir_, ignore_errors=True)
 
