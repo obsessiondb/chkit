@@ -216,7 +216,7 @@ definitions = schema(
                 secure=env.clickhouse_url.startswith("https:"),
             )
         ) as client:
-            client.execute(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
+            drop_database(client, database)
 
 
 def _assert_rekeyed_table_recreates_and_drifts(
@@ -306,7 +306,7 @@ def test_pull_uses_order_by_as_the_primary_key_a_table_does_not_declare(
                 "chkit drift", drift
             )
         finally:
-            client.execute(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
+            drop_database(client, database)
 
 
 def test_pull_then_generate_plans_nothing_for_objects_whose_names_need_escapes(

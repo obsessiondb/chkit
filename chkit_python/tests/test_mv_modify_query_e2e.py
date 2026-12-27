@@ -27,6 +27,7 @@ from chkit.core.model import ChxResolvedClickHouseConfig
 from tests.e2e_testkit import (
     create_journal_table_name,
     create_prefix,
+    drop_database,
     format_test_diagnostic,
     live_env_to_client_kwargs,
     poll_until,
@@ -137,6 +138,7 @@ class _Project:
         def counts() -> dict[str, int]:
             rows = self.client.query(
                 f"SELECT kind, sum(events) FROM {quote_ident(self.database)}.counts GROUP BY kind"
+                " SETTINGS select_sequential_consistency = 1"
             ).result_rows
             return {str(kind): int(events) for kind, events in rows}
 
@@ -177,7 +179,7 @@ def project(
     try:
         yield _Project(tmp_path, database, client)
     finally:
-        client.command(f"DROP DATABASE IF EXISTS {quote_ident(database)} SYNC")
+        drop_database(client, database)
         client.command(
             f"DROP TABLE IF EXISTS {quote_ident(env.clickhouse_database)}."
             f"{quote_ident(journal_table)} SYNC"
@@ -208,7 +210,10 @@ def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_
 
     def assert_delivered() -> None:
         def rows() -> list[tuple[str, str]]:
-            found = client.query(f"SELECT id, kind FROM {quote_ident(database)}.delivered")
+            found = client.query(
+                f"SELECT id, kind FROM {quote_ident(database)}.delivered"
+                " SETTINGS select_sequential_consistency = 1"
+            )
             return sorted((str(row), str(kind)) for row, kind in found.result_rows)
 
         assert poll_until(rows, lambda found: found == sorted(expected)) == sorted(expected)
