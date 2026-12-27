@@ -36,14 +36,17 @@ from tests.e2e_testkit import (
     wait_for_table_on_every_replica,
 )
 
+# A claim and its read-back took up to 4.5 s on ObsessionDB (#861).
 SHORT = replace(
     LOCK_TIMINGS,
-    lease_ms=5_000,
-    valid_ms=4_000,
-    heartbeat_ms=250,
-    observe_margin_ms=500,
+    lease_ms=25_000,
+    valid_ms=20_000,
+    heartbeat_ms=1_000,
+    observe_margin_ms=2_000,
     attempts=1,
 )
+# For tests that run only on the local server.
+LOCAL = replace(SHORT, lease_ms=5_000, valid_ms=4_000, heartbeat_ms=250, observe_margin_ms=500)
 
 
 def _connect() -> ClickHouseClient:
@@ -128,9 +131,9 @@ def _refused(client: ClickHouseClient, target: LockTarget) -> MigrateError:
 
 def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
     # No heartbeat within the test: the run stopped.
-    crashed = _acquire(live.db, live.target, LockDeps(timings=replace(SHORT, heartbeat_ms=600_000)))
+    crashed = _acquire(live.db, live.target, LockDeps(timings=replace(LOCAL, heartbeat_ms=600_000)))
     assert _refused(live.other, live.target).code == "migrate_locked"
-    time.sleep((SHORT.lease_ms + 500) / 1000)
+    time.sleep((LOCAL.lease_ms + 500) / 1000)
     with pytest.raises(MigrateError, match="lost the migrate lock"):
         crashed.assert_held()
     name = LOCK_ROW_PREFIX + crashed.claim_id
@@ -160,11 +163,11 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
         live.target,
         break_lock=None,
         log=events.append,
-        deps=LockDeps(timings=SHORT, sleep=sleep),
+        deps=LockDeps(timings=LOCAL, sleep=sleep),
     )
     try:
-        assert (time.monotonic() - started) * 1000 >= SHORT.valid_ms + SHORT.observe_margin_ms
-        waited = events.index(f"sleep {SHORT.valid_ms + SHORT.observe_margin_ms:g}")
+        assert (time.monotonic() - started) * 1000 >= LOCAL.valid_ms + LOCAL.observe_margin_ms
+        waited = events.index(f"sleep {LOCAL.valid_ms + LOCAL.observe_margin_ms:g}")
         released = next(
             index
             for index, line in enumerate(events)
