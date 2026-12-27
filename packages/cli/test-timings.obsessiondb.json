@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "files": {
+    "src/test/migrate-type-change-defaults.obsessiondb.e2e.test.ts": 180000,
+    "src/test/pull-round-trip.obsessiondb.e2e.test.ts": 143000,
+    "src/test/clickhouse-live.obsessiondb.e2e.test.ts": 139000,
+    "src/test/migrate-async-mutation.obsessiondb.e2e.test.ts": 114000,
+    "src/test/migrate-cancel-lock-queries.obsessiondb.e2e.test.ts": 102000,
+    "src/test/mv-modify-query.obsessiondb.e2e.test.ts": 100000,
+    "src/test/cutover-nested.obsessiondb.e2e.test.ts": 100000,
+    "src/test/drift-codec.obsessiondb.e2e.test.ts": 100000,
+    "src/test/drift-stored-queries.obsessiondb.e2e.test.ts": 99000,
+    "src/test/cutover-nested-backfill.obsessiondb.e2e.test.ts": 69000,
+    "src/test/sorting-key-addition.obsessiondb.e2e.test.ts": 65000,
+    "src/test/drift-nested.obsessiondb.e2e.test.ts": 62000,
+    "src/test/migrate-async-rerun.obsessiondb.e2e.test.ts": 59000,
+    "src/test/migrate-settings.obsessiondb.e2e.test.ts": 52000,
+    "src/test/migrate-concurrent.obsessiondb.e2e.test.ts": 51000,
+    "src/test/migrate-consecutive-alters.obsessiondb.e2e.test.ts": 45000,
+    "src/test/migrate-lock-race.obsessiondb.e2e.test.ts": 32000,
+    "src/test/text-index-options.obsessiondb.e2e.test.ts": 11000
+  }
+}
