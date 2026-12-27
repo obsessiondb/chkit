@@ -113,6 +113,8 @@ After **verify** passes on a same-repository pull request, **deploy** builds and
 
 Local-stack test results are cached by their inputs, in CI through Turbo's remote cache, so verify reruns only the test tasks whose inputs changed. A `test` task's hash covers its package files, the `^build` hashes of its workspace dependencies, `test/infra/**`, `test/fixtures/**`, and `scripts/infra-up.ts`. `CHKIT_TEST_PORT` and `CHKIT_TEST_STACK` (`external` where Docker is missing and the servers already run, as in Codex Cloud) are passed through without being hashed. A test that reads files outside its package must declare them as `inputs`, as `packages/cli`, `registry` and `apps/docs` do in their `turbo.json`. Fork PRs get no `TURBO_TOKEN`, so they run everything and never write to the remote cache.
 
+A `build` hash leaves test files out, so editing a test reruns only its own package. Keep workspace packages out of the root `package.json`: Turbo adds them and their dependencies to every task's hash, so an edit there would rerun everything, Python included.
+
 ## Release
 
 User-facing npm package changes use changesets. Run `bun run changeset` to create a changeset, then `bun run version-packages` to bump package versions. Write each changeset and `meta.chkit.changelog` entry as one or two user-facing sentences, as the `pr-creation` skill describes. Registry templates have independent versions and changelogs; template-only updates must not add package changesets or bump `chkit` or the fixed npm package group.
