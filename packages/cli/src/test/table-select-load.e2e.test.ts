@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { formatTestDiagnostic, waitForTable, waitForView, waitForColumn } from './e2e-testkit.js'
-import { core } from './node-cli-fixture.js'
+import { core } from './built-cli-fixture.js'
 import { withSelect } from './table-select-fixture.js'
 
 test('inferred loads track view order, drift and changed result types', withSelect(

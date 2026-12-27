@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promise
 import { join } from 'node:path'
 import { formatTestDiagnostic, waitForTable } from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
-import { cli, core, root } from './node-cli-fixture.js'
+import { cli, core, root } from './built-cli-fixture.js'
 import { withSelect } from './table-select-fixture.js'
 
 test('initial SELECT is ordered and pinned without reloading edited rows', withSelect(
@@ -13,7 +13,7 @@ test('initial SELECT is ordered and pinned without reloading edited rows', withS
     const codegen = run('codegen')
     expect(codegen.exitCode).toBe(1)
     expect(codegen.stdout + codegen.stderr).toContain('Run chkit generate to infer columns')
-    const offline = spawnWithTimeout(['node', cli, 'generate', '--config', config, '--json'], {
+    const offline = spawnWithTimeout(['bun', cli, 'generate', '--config', config, '--json'], {
       cwd, env: { CHKIT_JOURNAL_TABLE: journal, CHKIT_DEBUG: '1' },
     })
     expect(offline.stderr).not.toContain('query: DESCRIBE ')
@@ -21,7 +21,7 @@ test('initial SELECT is ordered and pinned without reloading edited rows', withS
     expect(offline.stdout + offline.stderr).toContain('requires a ClickHouse connection')
     await configure(true)
     await executor.command(`CREATE DATABASE ${database}`)
-    const missing = spawnWithTimeout(['node', cli, 'generate', '--config', config, '--json'], {
+    const missing = spawnWithTimeout(['bun', cli, 'generate', '--config', config, '--json'], {
       cwd, env: { CHKIT_JOURNAL_TABLE: journal, CHKIT_DEBUG: '1' },
     })
     // ClickHouse 24.3 requires parentheses around the inference query.

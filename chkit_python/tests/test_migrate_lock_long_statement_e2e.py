@@ -4,12 +4,12 @@ Port of ``packages/cli/src/test/migrate-lock-long-statement.e2e.test.ts``. The
 run's statements go through a session client, which takes one query at a time,
 while its heartbeats renew the claim on a session-less client of their own
 (``open_concurrent``, as migrate does). Heartbeats on the main client would wait
-for the statement or be refused, and the lock would lapse during it. Its own
-file: the statement outlasts valid_ms.
+for the statement or be refused, and the lock would lapse during it.
 """
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import replace
 
@@ -34,14 +34,16 @@ from tests.e2e_testkit import (
 
 SHORT = replace(
     LOCK_TIMINGS,
-    lease_ms=25_000,
-    valid_ms=20_000,
-    heartbeat_ms=1_000,
-    observe_margin_ms=2_000,
+    lease_ms=5_000,
+    valid_ms=4_000,
+    heartbeat_ms=250,
+    observe_margin_ms=500,
     attempts=1,
 )
-# About 30 s at 0.25 s per row: longer than valid_ms.
-ROWS = 120
+# About 9 s at 0.25 s per row. The first renewal is sent within valid_ms of the
+# claim and holds for valid_ms from its send, so a run still holding after
+# 2 * valid_ms renewed at least twice.
+ROWS = 36
 
 
 def _connect() -> ClickHouseClient:
@@ -98,8 +100,7 @@ def test_heartbeats_keep_the_migrate_lock_held_through_a_long_statement_on_the_m
                     f"INSERT INTO {events} SELECT number FROM numbers({ROWS}) "
                     "WHERE sleepEachRow(0.25) = 0 SETTINGS max_block_size = 1"
                 )
-                # A statement shorter than valid_ms would hold the lock without a renewal.
-                assert (time.monotonic() - started) * 1000 > SHORT.valid_ms
+                assert (time.monotonic() - started) * 1000 > 2 * SHORT.valid_ms
                 held.assert_held()
                 with pytest.raises(MigrateError) as refused:
                     acquire_migrate_lock(
@@ -107,6 +108,7 @@ def test_heartbeats_keep_the_migrate_lock_held_through_a_long_statement_on_the_m
                     )
                 assert refused.value.code == "migrate_locked"
                 assert f"claim {held.claim_id}:" in refused.value.message
+                assert f"pid {os.getpid()}" in refused.value.message
             finally:
                 held.release()
             acquire_migrate_lock(

@@ -13,7 +13,7 @@ const CLI_ENTRY = join(WORKSPACE_ROOT, 'packages/cli/dist/bin/chkit.js')
 function runCli(args: string[], cwd = WORKSPACE_ROOT) {
   // No ObsessionDB login from this machine's profile, which would add its own output.
   const home = join(tmpdir(), 'chkit-end-of-flags-home')
-  return spawnWithTimeout(['node', CLI_ENTRY, ...args], { cwd, env: { HOME: home, XDG_CONFIG_HOME: home } })
+  return spawnWithTimeout(['bun', CLI_ENTRY, ...args], { cwd, env: { HOME: home, XDG_CONFIG_HOME: home } })
 }
 
 function extraArgs(args: string): string {

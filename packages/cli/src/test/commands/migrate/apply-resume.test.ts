@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as timersPromises from 'node:timers/promises'
 
-import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, type Mock, mock, spyOn, test } from 'bun:test'
 
 import type { ClickHouseExecutor } from '@chkit/clickhouse'
 import { statementFingerprint } from '@chkit/core'
@@ -544,6 +545,11 @@ describe('applyMigration backfill assertions (#274)', () => {
 })
 
 describe('applyMigration with an edited in-progress migration (#233)', () => {
+  // A re-run waits 10 s for a query_log entry that never appears here.
+  const timers = { ...timersPromises }
+  beforeAll(() => mock.module('node:timers/promises', () => ({ ...timers, setTimeout: () => timers.setTimeout(0) })))
+  afterAll(() => mock.module('node:timers/promises', () => timers))
+
   test('refuses an edited file when a statement already completed and --retry was not given', async () => {
     const dir = writeMigration(EDITED_SQL)
     const { db, commandCalls } = recordingDb()

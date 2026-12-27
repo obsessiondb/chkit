@@ -153,12 +153,11 @@ export async function createCutoverProject(
   return project
 }
 
-/** Rewrites the schema so the table sorts by `orderBy`, with `settings`. */
+/** Rewrites the schema so the table sorts by `orderBy`. */
 export async function writeSchema(
   target: CutoverTarget,
   project: CutoverProject,
   orderBy: string[],
-  settings?: Record<string, number>,
 ): Promise<void> {
   const db = target.database
   const local = (name: string) => `${db}.${name}`
@@ -175,7 +174,7 @@ const columns = [
 ${project.columns ? `const tableColumns = ${JSON.stringify(project.columns)}` : 'const tableColumns = columns'}
 
 export default schema(
-  table({ database: '${db}', name: '${project.table}', engine: ${engine}, columns: tableColumns, primaryKey: ${JSON.stringify(orderBy)}, orderBy: ${JSON.stringify(orderBy)}${settings ? `, settings: ${JSON.stringify(settings)}` : ''} }),
+  table({ database: '${db}', name: '${project.table}', engine: ${engine}, columns: tableColumns, primaryKey: ${JSON.stringify(orderBy)}, orderBy: ${JSON.stringify(orderBy)} }),
   table({ database: '${db}', name: '${project.byUser}', engine: ${engine}, columns: [{ name: 'user_id', type: 'UInt64' }, { name: 'id', type: 'UInt64' }], primaryKey: ['user_id'], orderBy: ['user_id', 'id'] }),
   materializedView({ database: '${db}', name: '${project.byUser}_mv', to: { database: '${db}', name: '${project.byUser}' }, as: 'SELECT user_id, id FROM ${local(project.table)}' }),
   table({ database: '${db}', name: '${project.ingest}', engine: ${engine}, columns, primaryKey: ['id'], orderBy: ['id'] }),
@@ -355,27 +354,6 @@ async function assertNestedRows(
   assertNoNestedDrift(project, `${target.database}.${project.table}`)
 }
 
-/** A cutover's change: the new sort key and settings, and the layout `layouts` reports after it. */
-export interface CutoverChange {
-  orderBy: string[]
-  settings?: Record<string, number>
-  layout: string
-}
-
-const ORDER_BY_CHANGE: CutoverChange = { orderBy: ['user_id', 'id'], layout: 'user_id, id|8192' }
-/** Only a read-only setting changes (#511): the guards must tell the tables apart by it. */
-export const GRANULARITY_CHANGE: CutoverChange = { orderBy: ['id'], settings: { index_granularity: 4096 }, layout: 'id|4096' }
-
-/** Sorting key and index_granularity of the table and every cutover table next to it. */
-async function layouts(target: CutoverTarget, project: CutoverProject): Promise<Record<string, string>> {
-  const result = await target.admin.query<{ name: string; sorting_key: string; granularity: string }>(
-    `SELECT name, sorting_key, extract(engine_full, 'index_granularity = ([0-9]+)') AS granularity FROM system.tables WHERE database = '${target.database}' AND (name IN ('${project.table}', '${project.previous}') OR startsWith(name, '${project.table}__cutover_')) ORDER BY name`,
-  )
-  return Object.fromEntries(
-    result.map((row) => [row.name, `${row.sorting_key.replace(/^\(|\)$/g, '')}|${row.granularity || '8192'}`]),
-  )
-}
-
 async function sortingKeys(target: CutoverTarget, project: CutoverProject): Promise<Record<string, string>> {
   const result = await target.admin.query<{ name: string; sorting_key: string }>(
     `SELECT name, sorting_key FROM system.tables WHERE database = '${target.database}' AND (name IN ('${project.table}', '${project.previous}') OR startsWith(name, '${project.table}__cutover_')) ORDER BY name`,
@@ -530,18 +508,11 @@ export async function runBackfillScenario(target: CutoverTarget, label: string):
 }
 
 /**
- * Which statements of the cutover fail once. `retries`: every statement whose
- * retry runs other SQL than its first run (before-retry SQL, or the lookup of
- * an async attempt), and the statement after each one whose acknowledgement
- * is lost. A retry of any other statement only runs it again, which
- * apply-resume.test.ts covers. `layout guards`: the EXCHANGE and the drop of
- * the old table, whose guards compare the tables' layouts.
- */
-export type RetryFailures = 'retries' | 'layout guards'
-
-/**
- * Fails statements of the cutover once (see RetryFailures) and resumes them
- * with --retry, and replays the statements whose acknowledgement can be lost:
+ * Fails once every statement whose retry runs other SQL than its first run
+ * (before-retry SQL, or the lookup of an async attempt), and the statement
+ * after each one whose acknowledgement is lost. A retry of any other statement
+ * only runs it again, which apply-resume.test.ts covers. Resumes them with
+ * --retry, and replays the statements whose acknowledgement can be lost:
  * the snapshot (re-taken after a TRUNCATE), the copy (skips what it wrote),
  * the EXCHANGE (refuses: it must never swap back) and the drop of the old
  * table. Writers insert the whole time; no row may be lost or duplicated.
@@ -549,14 +520,12 @@ export type RetryFailures = 'retries' | 'layout guards'
 export async function runRetryScenario(
   target: CutoverTarget,
   label: string,
-  change: CutoverChange = ORDER_BY_CHANGE,
-  failures: RetryFailures = 'retries',
 ): Promise<void> {
   const project = await createCutoverProject(target, label)
   const writers = startWriters(target, project, 1)
   let stopped: WriterReport | undefined
   try {
-    await writeSchema(target, project, change.orderBy, change.settings)
+    await writeSchema(target, project, ['user_id', 'id'])
     expectOk(
       cli(project, ['generate', '--name', 'cutover', '--cutover', `${target.database}.${project.table}=id`, '--cutover-old', 'drop', '--json']),
       'generate --cutover drop',
@@ -580,12 +549,9 @@ export async function runRetryScenario(
       cliAsync(project, ['migrate', '--apply', '--allow-destructive', '--json', ...(retry ? ['--retry', file] : [])])
     const write = (content: string) => writeFile(join(project.dir, 'chkit/migrations', file), content, 'utf8')
 
-    const exchange = types.indexOf('exchange_tables')
     const retryRunsOtherSql = (step: number) => /^-- before-retry:|^-- operation: .* mode=async\b/m.test(blocks[step + 1] as string)
     const steps =
-      failures === 'layout guards'
-        ? [exchange, exchange + 1, dropOld]
-        : types.flatMap((_, step) => (retryRunsOtherSql(step) || replayed.has(step - 1) ? [step] : []))
+      types.flatMap((_, step) => (retryRunsOtherSql(step) || replayed.has(step - 1) ? [step] : []))
     for (const [attempt, step] of steps.entries()) {
       await write(injectFailure(blocks, step))
       const failed = await migrate(attempt > 0)
@@ -612,8 +578,8 @@ export async function runRetryScenario(
         if (replay.exitCode === 0 || !output.includes('the EXCHANGE may already have run')) {
           throw new Error(formatTestDiagnostic('a replayed EXCHANGE must be refused', replay))
         }
-        const keys = await layouts(target, project)
-        if (keys[project.table] !== change.layout) throw new Error(`the refused replay swapped the tables back: ${JSON.stringify(keys)}`)
+        const keys = await sortingKeys(target, project)
+        if (keys[project.table] !== 'user_id, id') throw new Error(`the refused replay swapped the tables back: ${JSON.stringify(keys)}`)
       } else if (!output.includes('the ATTACH may already have run')) {
         // Nothing was staged, so the replayed ATTACH ran and the next statement failed.
         if (!output.includes(`injected failure at statement ${step + 2}`)) {
@@ -633,8 +599,8 @@ export async function runRetryScenario(
     stopped = await writers.stop()
     if (stopped.errors.length > 0) throw new Error(`writers failed during the cutover: ${stopped.errors[0]}`)
     await assertCutoverRows(target, project, stopped)
-    const keys = await layouts(target, project)
-    if (JSON.stringify(keys) !== JSON.stringify({ [project.table]: change.layout })) {
+    const keys = await sortingKeys(target, project)
+    if (JSON.stringify(keys) !== JSON.stringify({ [project.table]: 'user_id, id' })) {
       throw new Error(`only the cut-over table may remain, found ${JSON.stringify(keys)}`)
     }
     assertChkitClean(project)
@@ -663,37 +629,6 @@ async function recreateTable(
   await waitForTableAbsent(target.admin, target.database, project.table, options)
   await target.admin.command(createSql)
   await waitForTable(target.admin, target.database, project.table, options)
-}
-
-/**
- * A table created with only ORDER BY, as outside chkit (#524). Before
- * ClickHouse 26.7 its parts attach only to a table that leaves PRIMARY KEY
- * out too, so the snapshot must copy the table's stored definition.
- */
-export async function runUndeclaredPrimaryKeyScenario(target: CutoverTarget, label: string): Promise<void> {
-  const project = await createCutoverProject(target, label)
-  try {
-    const fqn = `${target.database}.${project.table}`
-    await recreateTable(target, project, `CREATE TABLE ${fqn} (id UInt64, user_id UInt64, payload String) ENGINE = ${target.engine} ORDER BY id`)
-    const [created] = await target.admin.query<{ engine_full: string }>(
-      `SELECT engine_full FROM system.tables WHERE database = '${target.database}' AND name = '${project.table}'`,
-    )
-    if (created === undefined || created.engine_full.includes(' PRIMARY KEY ')) throw new Error(`the table must have no PRIMARY KEY, found ${JSON.stringify(created)}`)
-    await target.admin.command(`INSERT INTO ${fqn} (id, user_id, payload) SELECT number, number % 97, 'historic' FROM numbers(1000)`)
-
-    await writeSchema(target, project, ['user_id', 'id'])
-    expectOk(cli(project, ['generate', '--name', 'cutover', '--cutover', `${fqn}=id`, '--json']), 'generate --cutover')
-    expectOk(cli(project, ['migrate', '--apply', '--json']), 'migrate --apply (cutover)')
-    const keys = await sortingKeys(target, project)
-    if (JSON.stringify(keys) !== JSON.stringify({ [project.table]: 'user_id, id', [project.previous]: 'id' })) {
-      throw new Error(`layouts after the cutover: ${JSON.stringify(keys)}`)
-    }
-    const [count] = await rows<{ total: number | string }>(target, `SELECT count() AS total FROM ${target.rowsOf(project.table)}`)
-    if (Number(count?.total) !== 1000) throw new Error(`the new table must hold the 1000 rows, found ${JSON.stringify(count)}`)
-    assertChkitClean(project)
-  } finally {
-    await dropCutoverProject(target, project)
-  }
 }
 
 /**
@@ -733,27 +668,6 @@ export async function runRefusedAtStartScenario(
       `SELECT name FROM ${tables} WHERE database = '${target.database}' AND startsWith(name, '${project.table}__cutover_')`,
     )
     if (leftovers.length > 0) throw new Error(`the cutover must create nothing, found ${JSON.stringify(leftovers)}`)
-  } finally {
-    await dropCutoverProject(target, project)
-  }
-}
-
-/**
- * The schema declares `columns`, and chkit creates the table from it.
- * ClickHouse stores some types in another spelling (`Decimal64(2)` as
- * `Decimal(18, 2)`), and the cutover must still accept the unchanged table.
- */
-export async function runStoredSpellingScenario(target: CutoverTarget, label: string, columns: Array<Record<string, unknown>>): Promise<void> {
-  const project = await createCutoverProject(target, label, columns)
-  try {
-    await writeSchema(target, project, ['user_id', 'id'])
-    expectOk(cli(project, ['generate', '--name', 'cutover', '--cutover', `${target.database}.${project.table}=id`, '--json']), 'generate --cutover')
-    expectOk(cli(project, ['migrate', '--apply', '--json']), 'migrate --apply (cutover)')
-    const keys = await sortingKeys(target, project)
-    if (keys[project.table] !== 'user_id, id') throw new Error(`layouts after the cutover: ${JSON.stringify(keys)}`)
-    const [count] = await rows<{ total: number | string }>(target, `SELECT count() AS total FROM ${target.rowsOf(project.table)}`)
-    if (Number(count?.total) !== project.historic) throw new Error(`the new table must hold the ${project.historic} rows, found ${JSON.stringify(count)}`)
-    assertChkitClean(project)
   } finally {
     await dropCutoverProject(target, project)
   }

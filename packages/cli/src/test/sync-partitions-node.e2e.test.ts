@@ -23,8 +23,9 @@ test('published Node Sync CLI discovers, selects, and recovers individual partit
   const range = ['--backfill', 'old', '--from', '2020-01-01T00:00:00Z', '--to', '2020-02-01T00:00:00Z']
 
   const runWithDiscovery = (discovery: string, exitCode: number, ...command: string[]) => {
+    // Node for the commands that run or repair streams; Bun, which starts faster, for those that only report.
     const result = spawnWithTimeout([
-      'node', join(ROOT, 'packages/cli/dist/bin/chkit.js'), 'sync', ...command, '--json', '--config', configPath,
+      ['run', 'repair'].includes(command[0] ?? '') ? 'node' : 'bun', join(ROOT, 'packages/cli/dist/bin/chkit.js'), 'sync', ...command, '--json', '--config', configPath,
     ], { cwd: directory, timeoutMs: 15_000, env: { SYNC_TEST_DISCOVERY: discovery } })
     expect(result.exitCode, formatTestDiagnostic(`sync ${command.join(' ')}`, result)).toBe(exitCode)
     return JSON.parse(result.stdout)

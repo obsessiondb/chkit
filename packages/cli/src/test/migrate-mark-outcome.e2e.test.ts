@@ -26,7 +26,8 @@ import {
 // as completed do not run again, as they do after --abandon.
 
 const TIMEOUT_MS = 180_000
-const ROWS = 8
+// About 6 s at 0.25 s per row, so a second run starts while a killed run's load still runs.
+const ROWS = 24
 // The load fails on this row while the database's fail_marker has a row.
 const FAIL_AT = 3
 
@@ -127,7 +128,7 @@ async function createFixture(label: string): Promise<Fixture> {
       'INSERT INTO audit VALUES (1);',
       '-- operation: load_table_data key=table:events risk=caution mode=async',
       '-- before-retry: TRUNCATE TABLE events',
-      `INSERT INTO events SELECT number + throwIf(number = ${FAIL_AT} AND (SELECT count() FROM fail_marker) > 0, 'failure in this database') FROM numbers(${ROWS}) WHERE sleepEachRow(1) = 0 SETTINGS max_block_size = 1;`,
+      `INSERT INTO events SELECT number + throwIf(number = ${FAIL_AT} AND (SELECT count() FROM fail_marker) > 0, 'failure in this database') FROM numbers(${ROWS}) WHERE sleepEachRow(0.25) = 0 SETTINGS max_block_size = 1;`,
       '',
     ].join('\n'),
     'utf8',

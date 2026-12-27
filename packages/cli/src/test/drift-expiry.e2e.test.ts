@@ -75,7 +75,7 @@ test('expiry with DELETE and type aliases round-trip, but predicate and width ch
   const object = `${quoteIdent(database)}.${quoteIdent(name)}`
   function run(args: string[], code = 0) {
     const result = spawnWithTimeout(
-      ['node', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--config', fixture.configPath, '--json'],
+      ['bun', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--config', fixture.configPath, '--json'],
       { cwd: fixture.dir, env: { CHKIT_JOURNAL_TABLE: journal } }
     )
     if (result.exitCode !== code) throw new Error(formatTestDiagnostic(args.join(' '), result))

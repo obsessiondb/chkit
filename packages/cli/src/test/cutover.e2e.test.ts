@@ -8,8 +8,6 @@ import startCases from '../../../../test/fixtures/cutover-start.json'
 import {
   liveCutoverTarget,
   runRefusedAtStartScenario,
-  runStoredSpellingScenario,
-  runUndeclaredPrimaryKeyScenario,
 } from './cutover-scenario.js'
 import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForColumn, waitForTable } from './e2e-testkit.js'
 
@@ -63,9 +61,67 @@ describe('generate --cutover e2e (#202)', () => {
     await runRefusedAtStartScenario(target, 'cutover_uint', { columns: 'id UInt32, user_id UInt64, payload String', engine: () => target.engine }, MISTYPED)
   }, 300_000)
 
+  // Runs the planned statements in order, with no CLI and no concurrent writers, and checks each
+  // guard of a retry. The other cutover files run the CLI.
+  async function runPlannedStatements(
+    columns: TableDefinition['columns'],
+    change: Partial<TableDefinition>,
+    createSQL = (oldDef: TableDefinition) => toCreateSQL(oldDef),
+  ): Promise<{ sorting_key: string; engine_full: string } | undefined> {
+    const env = getLiveEnv()
+    const database = env.clickhouseDatabase
+    const name = createPrefix('cutover_sql')
+    const qualified = `${quoteIdent(database)}.${quoteIdent(name)}`
+    const oldDef = table({ database, name, engine: 'MergeTree', orderBy: ['id'], columns })
+    const newDef = { ...oldDef, ...change }
+    const { operations } = planCutover({
+      oldDef, newDef, definitions: [newDef], request: { database, table: name, key: ['id'] },
+      options: { copy: 'migration', oldTable: 'drop', stamp: '20261024120000' },
+    })
+    const dropGuard = operations.find(({ risk }) => risk === 'danger')?.beforeRetry
+    assert(dropGuard, 'expected a guard on the drop of the old table')
+    const db = createLiveExecutor(env)
+    const rows = () => db.query(`SELECT count() AS n, toString(groupBitXor(cityHash64(id, user_id, payload))) AS hash FROM ${qualified}`)
+    const tables = (order = 'name') =>
+      db.query<{ name: string; sorting_key: string; engine_full: string }>(`SELECT name, sorting_key, engine_full FROM system.tables WHERE database = '${database}' AND startsWith(name, '${name}') ORDER BY ${order}`)
+    try {
+      await db.command(createSQL(oldDef))
+      await db.command(`INSERT INTO ${qualified} (id, user_id, payload) SELECT number, number % 97, 'historic' FROM numbers(1000)`)
+      const before = await rows()
+      for (const { type, sql, beforeRetry } of operations) {
+        if (beforeRetry) await db.command(beforeRetry)
+        if (type === 'exchange_tables') await expect(db.command(dropGuard)).rejects.toThrow('is not the pre-cutover table')
+        await db.command(sql)
+        if (type === 'exchange_tables') await expect(db.command(beforeRetry ?? '')).rejects.toThrow('the EXCHANGE may already have run')
+      }
+      expect(await rows()).toEqual(before)
+      const left = await tables()
+      expect(left.map((found) => found.name)).toEqual([name])
+      return left[0]
+    } finally {
+      for (const left of await tables("engine != 'MaterializedView'")) {
+        await db.command(`DROP TABLE IF EXISTS ${quoteIdent(database)}.${quoteIdent(left.name)} SYNC`)
+      }
+      await db.close()
+    }
+  }
+  const NEW_KEY = { primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }
+
+  test('the layout guards tell the tables apart when only index_granularity changes (#511)', async () => {
+    expect((await runPlannedStatements(BASE, { settings: { index_granularity: 4096 } }))?.engine_full).toContain('index_granularity = 4096')
+  })
+
+  // Before ClickHouse 26.7 the parts of such a table attach only to a table that leaves PRIMARY KEY
+  // out too, so the snapshot must copy the table's stored definition.
+  test('cuts over a table created with only ORDER BY, without PRIMARY KEY (#524)', async () => {
+    const created = await runPlannedStatements(BASE, NEW_KEY, ({ database, name }) =>
+      `CREATE TABLE ${quoteIdent(database)}.${quoteIdent(name)} (id UInt64, user_id UInt64, payload String) ENGINE = MergeTree ORDER BY id`)
+    expect(created?.sorting_key).toBe('user_id, id')
+  })
+
   // One table with every type whose stored form or copy differs from what the schema declares.
   test('cuts over a table with types stored in another spelling, curly-quoted Nested fields (#872) and AggregateFunction columns', async () => {
-    await runStoredSpellingScenario(liveCutoverTarget(), 'cutover_spelling', [
+    const created = await runPlannedStatements([
       ...BASE,
       // ClickHouse stores Decimal64(2) as Decimal(18, 2).
       { name: 'price', type: 'Decimal64(2)' },
@@ -86,16 +142,13 @@ describe('generate --cutover e2e (#202)', () => {
         type: 'AggregateFunction(uniq, UInt64)',
         default: { expression: "arrayReduce('uniqState', arrayMap(i -> cityHash64(id, i), range(300)))" },
       },
-    ])
-  }, 300_000)
-
-  test('cuts over a table created with only ORDER BY, without PRIMARY KEY (#524)', async () => {
-    await runUndeclaredPrimaryKeyScenario(liveCutoverTarget(), 'cutover_pk')
-  }, 300_000)
+    ], NEW_KEY)
+    expect(created?.sorting_key).toBe('user_id, id')
+  })
 
   // The snapshot is created AS the table, so it would take the server's state. Every refusal
   // stops at statement 1; the UInt32 scenario above shows that the CLI then creates nothing.
-  // chkit-py's test_cutover_e2e.py runs the same cases.
+  // chkit-py plans the same SQL (cutover-plans.json), so only chkit runs these cases.
   test.each(startCases)('statement 1 checks $name', async ({ created, createSettings, schemaColumns, refusal }) => {
     const env = getLiveEnv()
     const database = env.clickhouseDatabase
@@ -104,7 +157,7 @@ describe('generate --cutover e2e (#202)', () => {
       database, name, engine: 'MergeTree', orderBy: ['id'],
       columns: [...BASE, ...(schemaColumns as TableDefinition['columns'])],
     })
-    const newDef = { ...oldDef, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }
+    const newDef = { ...oldDef, ...NEW_KEY }
     const start = planCutover({
       oldDef, newDef, definitions: [newDef], request: { database, table: name, key: ['id'] },
       options: { copy: 'migration', oldTable: 'keep', stamp: '20261024120000' },

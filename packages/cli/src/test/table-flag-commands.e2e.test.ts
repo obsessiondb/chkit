@@ -11,7 +11,7 @@ const CLI_ENTRY = join(WORKSPACE_ROOT, 'packages/cli/dist/bin/chkit.js')
 function runCli(args: string[], fixtureDir?: string) {
   // An empty XDG_CONFIG_HOME keeps a developer's ObsessionDB login out of the run.
   const env = fixtureDir ? { XDG_CONFIG_HOME: join(fixtureDir, 'xdg') } : undefined
-  return spawnWithTimeout(['node', CLI_ENTRY, ...args], { cwd: WORKSPACE_ROOT, env })
+  return spawnWithTimeout(['bun', CLI_ENTRY, ...args], { cwd: WORKSPACE_ROOT, env })
 }
 
 async function createPluginFixture(): Promise<{ dir: string; configPath: string }> {

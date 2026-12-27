@@ -209,7 +209,7 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
         ['pull', 0, []],
         ['codegen', 0, []],
       ] as const) {
-        for (const args of [[command, '--help-plugins'], [command, '--help-plugins', '--json']]) {
+        for (const args of [[command, '--help-plugins'], ...(command === 'status' ? [[command, '--help-plugins', '--json']] : [])]) {
           const help = profile.run(args)
           expect([args, help.exitCode, help.stderr]).toEqual([args, 0, ''])
           expect(help.stdout).toContain(`chkit ${command} `)

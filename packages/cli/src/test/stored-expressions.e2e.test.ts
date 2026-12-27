@@ -14,7 +14,7 @@ test('stored expressions and dictionary query survive CREATE, pull and a real on
   const fixture = await createFixture()
   const core = JSON.stringify(join(import.meta.dir, '../../../core/dist/index.js'))
   const cli = (...args: string[]) => {
-    const result = spawnWithTimeout(['node', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--json'],
+    const result = spawnWithTimeout(['bun', join(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--json'],
       { cwd: fixture.dir, env: { CHKIT_JOURNAL_TABLE: journal } })
     expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(0)
     return JSON.parse(result.stdout)

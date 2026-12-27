@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createJournalTableName, createLiveExecutor, createPrefix, dropDatabase, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
-import { core, nodeCli, root } from './node-cli-fixture.js'
+import { core, builtCli, root } from './built-cli-fixture.js'
 
 async function selectFixture() {
   const cwd = await mkdtemp(join(tmpdir(), 'chkit-select-'))
@@ -36,7 +36,7 @@ async function selectFixture() {
     export const copy = table({ ...fields, name: '${name}', renamedFrom: ${renamedFrom ? JSON.stringify({ name: renamedFrom }) : 'undefined'}, columns: ${infer ? "'infer'" : 'columns'}, as: ${JSON.stringify(query)} })
   `)
   const journal = createJournalTableName('ctas')
-  const { run, ok } = nodeCli(cwd, config, journal)
+  const { run, ok } = builtCli(cwd, config, journal)
   const loadExpressions = async (
     expressions: readonly (readonly [string, string, readonly number[]])[],
     partitioned: Record<string, string> = {},

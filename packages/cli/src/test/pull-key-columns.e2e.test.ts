@@ -22,6 +22,7 @@ test('pull --force preserves the existing file when ClickHouse loses key quotes'
   const outFile = resolve(dir, 'pulled.ts')
   const run = (code: number, ...args: string[]) => {
     const result = spawnWithTimeout(
+      // The one test of `chkit pull` on Node, which loads the config through jiti.
       ['node', resolve(import.meta.dir, '../../dist/bin/chkit.js'), ...args, '--config', configPath, '--json'],
       { cwd: dir, env: { CI: '1' } }
     )

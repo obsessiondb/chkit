@@ -5,7 +5,7 @@ import {
   createJournalTableName, createLiveExecutor, createPrefix,
   getLiveEnv, quoteIdent, waitForRows, waitForTable, waitForTableAbsent,
 } from './e2e-testkit.js'
-import { core, nodeCli } from './node-cli-fixture.js'
+import { core, builtCli } from './built-cli-fixture.js'
 
 const history = {
   1: 'sampleBy: sql`cityHash64( "id" )`',
@@ -22,7 +22,7 @@ async function samplingFixture() {
   const journal = createJournalTableName('sampling')
   const target = `${quoteIdent(database)}.${quoteIdent(name)}`
   const { dir, configPath, schemaPath } = await createFixture({ database, usersTableName: name })
-  const { run, ok: cli } = nodeCli(dir, configPath, journal)
+  const { run, ok: cli } = builtCli(dir, configPath, journal, 'node')
   const writeSchema = (sample: string) => writeFile(schemaPath, `
     import { schema, table, sql } from '${core}'
     export default schema(table({

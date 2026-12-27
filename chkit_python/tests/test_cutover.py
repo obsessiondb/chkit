@@ -10,6 +10,8 @@ case of ``plugin-backfill/src/chunking/sql.test.ts``.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,6 +69,36 @@ from chkit.core.read_settings import STRICT_READ_SETTINGS
 from chkit.core.sql_splitter import split_sql_statements
 from chkit_plugin_backfill.chunking.sql import build_chunk_execution_sql
 from chkit_plugin_backfill.chunking.types import Chunk, TableProfile
+
+PLANS: list[dict[str, Any]] = json.loads(
+    (Path(__file__).resolve().parents[2] / "test/fixtures/cutover-plans.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+# The TS cutover.test.ts checks the same operations (a hash of each one's SQL), so the live
+# scenarios in packages/cli/src/test/cutover*.e2e.test.ts cover this SQL too.
+@pytest.mark.parametrize("case", PLANS, ids=[case["name"] for case in PLANS])
+def test_plans_the_shared_cutover(case: dict[str, Any]) -> None:
+    old: dict[str, Any] = {
+        "database": "app", "name": "events", "engine": "MergeTree",
+        "columns": case["columns"], "primaryKey": ["id"], "orderBy": ["id"],
+    }
+    new = table(**{**old, **case["change"]})
+    operations = plan_cutover(
+        old_def=table(**old), new_def=new, definitions=[new],
+        request=CutoverRequest(database="app", table="events", key=["id"]),
+        options=CutoverOptions(copy=case["copy"], old_table=case["oldTable"], stamp="20261024120000"),
+    ).operations
+    assert [
+        f"{op.type} {op.key} "
+        + hashlib.sha256(
+            "\n".join([op.risk, op.mode or "", op.sql, op.before_retry or ""]).encode()
+        ).hexdigest()
+        for op in operations
+    ] == case["operations"]
+
 
 COLUMNS: list[Any] = [
     {"name": "id", "type": "UInt64"},
@@ -1971,7 +2003,7 @@ def test_apply_stops_when_the_exchange_does_not_reach_every_replica(
         "chkit.clickhouse.ddl_propagation.resolve_replica_fanout",
         lambda *_: ReplicaFanout(cluster="default", replicas=2),
     )
-    monkeypatch.setattr("chkit.clickhouse.ddl_propagation.time.sleep", lambda _: None)
+    monkeypatch.setattr("chkit.clickhouse.ddl_propagation.DEFINITION_WAIT_DEADLINE_SECONDS", 1)
     client = _QueryLogClient(lambda _sql: [])
     store = _FakeStore()
     with pytest.raises(
