@@ -2,10 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { isUnknownDatabaseError, listViewDetails, type ClickHouseExecutor, type UnmanagedClause } from '@chkit/clickhouse'
-import { extractExecutableStatements, identifierName, isTrivia, tokenizeSQL } from '@chkit/core'
+import { extractExecutableStatements, identifierName, isTrivia, splitTopLevelComma, tokenizeSQL } from '@chkit/core'
 
 import type { JournalStore } from '../../runtime/journal-store.js'
-
 import { LiveNames } from './live-names.js'
 import type { SchemaWarning } from './pending-sql.js'
 
@@ -117,8 +116,8 @@ export function findReplacements(
   for (const { migration, sql, completed } of files) {
     for (const [index, statement] of extractExecutableStatements(sql).entries()) {
       if (completed?.has(index)) continue
-      const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
-      const ddl = DDL.exec(wordsOf(tokens.slice(0, 8)))
+      const tokens = codeTokens(statement)
+      const ddl = DDL.exec(tokens.slice(0, 8).map(wordOf).join(' '))
       if (!ddl) continue
       const [prefix, verb = '', kind = ''] = ddl
       const site = { migration, statement: index + 1, operation: `${verb} ${kind}` }
@@ -129,13 +128,16 @@ export function findReplacements(
         const { live } = objects.held(first)
         const altered = parts.get(live) ?? { COLUMN: new LiveNames<Site>(), PROJECTION: new LiveNames<Site>() }
         if (live) parts.set(live, altered)
-        readAlter(altered, tokens, site)
+        readAlter(altered, statement, site)
       } else if (verb === 'DROP') {
         for (const name of names) objects.drop(name, site)
       } else if (verb === 'RENAME' || verb === 'EXCHANGE') {
         for (let i = 0; i + 1 < names.length; i += 2) {
           const [from, to] = [names[i], names[i + 1]]
-          if (from && to) objects.move(verb === 'RENAME' ? [[from, to]] : [[from, to], [to, from]], site)
+          if (!from || !to) continue
+          if (verb === 'EXCHANGE') objects.rename(to, SWAP, site)
+          objects.rename(from, to, site)
+          if (verb === 'EXCHANGE') objects.rename(SWAP, from, site)
         }
       } else {
         if (verb !== 'CREATE') objects.drop(first, site)
@@ -143,12 +145,12 @@ export function findReplacements(
       }
     }
   }
-  const recreated = objects.list()
+  const recreated = objects.replaced()
   return [
     ...[...recreated].map(([object, site]) => ({ object, site })),
     ...[...parts].filter(([object]) => !recreated.has(object)).flatMap(([object, { COLUMN, PROJECTION, query }]): Replacement[] => [
-      ...[...PROJECTION.list()].map(([projection, site]) => ({ object, part: { projection }, site })),
-      ...[...COLUMN.list()].map(([column, site]) => ({ object, part: { column }, site })),
+      ...[...PROJECTION.replaced()].map(([projection, site]) => ({ object, part: { projection }, site })),
+      ...[...COLUMN.replaced()].map(([column, site]) => ({ object, part: { column }, site })),
       ...(query ? [{ object, part: 'query' as const, site: query }] : []),
     ]),
   ]
@@ -163,31 +165,26 @@ interface ObjectParts {
 
 type Tokens = ReturnType<typeof tokenizeSQL>
 
-function readAlter(parts: ObjectParts, tokens: Tokens, statement: Site): void {
-  let depth = 0
-  for (const [i, { text }] of tokens.entries()) {
-    if (text === '(') depth += 1
-    else if (text === ')') depth -= 1
-    // ClickHouse's formatter wraps each action in parentheses.
-    const starts = depth === 0 || (depth === 1 && tokens[i - 1]?.text === '(')
-    const command = starts ? ALTER_COMMAND.exec(wordsOf(tokens.slice(i, i + 5))) : null
-    if (!command) continue
-    const [prefix, ...groups] = command
-    const [verb, kind] = groups.filter(Boolean)
+function readAlter(parts: ObjectParts, sql: string, statement: Site): void {
+  for (const action of splitTopLevelComma(sql)) {
+    const tokens = codeTokens(action)
+    // `ALTER TABLE t` comes before the first action, and ClickHouse's formatter puts each action in parentheses.
+    const words = tokens.map(wordOf)
+    const start = words.findIndex((word, i) => ACTION.test(`${word} ${words[i + 1]}`))
+    if (start === -1) continue
+    const [verb, kind] = words.slice(start, start + 2)
     const site = { ...statement, operation: `${verb} ${kind}` }
     if (kind === 'QUERY') {
       parts.query = site
       return
     }
-    const { name, end } = readPartName(tokens, i + prefix.split(' ').length)
+    const guard = /^IF (NOT )?EXISTS/.exec(words.slice(start + 2, start + 5).join(' '))
+    const { name, end } = readPartName(tokens, start + 2 + (guard ? guard[0].split(' ').length : 0))
     if (!name) continue
-    const names = parts[kind === 'COLUMN' ? 'COLUMN' : 'PROJECTION']
-    if (verb === 'ADD') names.add(name, prefix.endsWith('IF NOT EXISTS'))
+    const names = kind === 'COLUMN' ? parts.COLUMN : parts.PROJECTION
+    if (verb === 'ADD') names.add(name, guard !== null)
     else if (verb === 'DROP') names.drop(name, site)
-    else {
-      const to = readPartName(tokens, end + 1).name
-      if (to) names.move([[name, to]], site)
-    }
+    else names.rename(name, readPartName(tokens, end + 1).name, site)
   }
 }
 
@@ -206,11 +203,17 @@ function readPartName(tokens: Tokens, start: number): { name: string; end: numbe
 
 const DDL =
   /^(CREATE OR REPLACE|REPLACE|CREATE|DROP|RENAME|EXCHANGE|ALTER) (TABLES?|VIEW|MATERIALIZED VIEW)(?: IF(?: NOT)? EXISTS)?(?= |$)/
-const ALTER_COMMAND = /^(?:(ADD|DROP) (COLUMN|PROJECTION)|(RENAME) (COLUMN)|(MODIFY) (QUERY))(?: IF(?: NOT)? EXISTS)?(?= |$)/
+const ACTION = /^((ADD|DROP) (COLUMN|PROJECTION)|RENAME COLUMN|MODIFY QUERY)$/
+/** Holds one side of an EXCHANGE. No object has this name. */
+const SWAP = ''
 
-/** The bare words in upper case, with `?` for every other token. */
-function wordsOf(tokens: Tokens): string {
-  return tokens.map((token) => (token.kind === 'identifier' ? token.text.toUpperCase() : '?')).join(' ')
+function codeTokens(sql: string): Tokens {
+  return tokenizeSQL(sql).filter((token) => !isTrivia(token))
+}
+
+/** A bare word in upper case, or `?` for any other token. */
+function wordOf(token: Tokens[number]): string {
+  return token.kind === 'identifier' ? token.text.toUpperCase() : '?'
 }
 
 /** The object names of `a, b`, `a AND b, c AND d` or `a TO b, c TO d`, qualified. */

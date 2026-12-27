@@ -66,7 +66,7 @@ test('finds columns that pending migrations replace through a rename', () => {
   ])
   expect(recreated('ALTER TABLE t DROP COLUMN x, RENAME COLUMN live TO x;')).toEqual([[x, '0.sql:1 DROP COLUMN']])
   expect(recreated('ALTER TABLE t ADD COLUMN x2 String; ALTER TABLE t RENAME COLUMN x TO old, RENAME COLUMN x2 TO x; ALTER TABLE t DROP COLUMN old;')).toEqual([
-    [x, '0.sql:2 RENAME COLUMN'],
+    [x, '0.sql:3 DROP COLUMN'],
   ])
   expect(recreated('ALTER TABLE t RENAME COLUMN x TO y;', 'ALTER TABLE t DROP COLUMN y; ALTER TABLE t ADD COLUMN y String;')).toEqual([[x, '1.sql:1 DROP COLUMN']])
   expect(recreated('ALTER TABLE t ADD COLUMN n.b UInt8, DROP COLUMN n.a, RENAME COLUMN n.b TO n.a;')).toEqual([['app.t {"column":"n.a"}', '0.sql:1 DROP COLUMN']])
@@ -95,7 +95,7 @@ test('starts from the live names when an earlier run completed some statements',
 
 test('names an object once when several pending cutovers replace it', () => {
   const cutover = 'CREATE TABLE IF NOT EXISTS s (id UInt8) ENGINE = Memory; EXCHANGE TABLES t AND s; DROP TABLE s;'
-  expect(recreated(cutover, cutover)).toEqual([['app.t', '0.sql:2 EXCHANGE TABLES']])
+  expect(recreated(cutover, cutover)).toEqual([['app.t', '0.sql:3 DROP TABLE']])
 })
 
 test('ignores columns that are only renamed, swapped or dropped', () => {
