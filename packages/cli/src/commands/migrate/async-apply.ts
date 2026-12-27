@@ -21,6 +21,9 @@ import { checkViewBeforeSend, clearRefusedAttempt, UnsentViewReplacement } from 
 import type { QueryTracker } from './query-intents.js'
 
 const POLL_INTERVAL_MS = 5_000
+// How the first poll interval is split, so a short statement ends early. Only
+// its last poll counts toward the limits below and logs, as each later one does.
+const FIRST_INTERVAL_WAITS = [0.05, 0.15, 0.3, 0.5]
 // Every attempt, the first included, submits under a random query id of its
 // own, recorded in the journal before the submit (#767), so every
 // system.query_log entry of that id is the attempt's. The bound on them only
@@ -468,6 +471,7 @@ async function pollUntilTerminal(input: PollUntilTerminalInput): Promise<AsyncAp
   // Whether a poll found the query on the server: then its submit was sent,
   // whatever its error says (#800).
   let seenOnServer = false
+  const firstWaits = pollIntervalMs > 0 ? [...FIRST_INTERVAL_WAITS] : []
   const signal = input.signal
   // Ctrl-C ends the wait at once.
   let onAbort: (() => void) | undefined
@@ -483,7 +487,9 @@ async function pollUntilTerminal(input: PollUntilTerminalInput): Promise<AsyncAp
   }
   try {
     for (;;) {
-      await (interrupted ? Promise.race([sleep(pollIntervalMs), interrupted]) : sleep(pollIntervalMs))
+      const waitMs = pollIntervalMs * (firstWaits.shift() ?? 1)
+      const early = firstWaits.length > 0
+      await (interrupted ? Promise.race([sleep(waitMs), interrupted]) : sleep(waitMs))
       stopIfInterrupted()
       // A submit the executor proved was never sent (a refused connect, a
       // failed host lookup) ran nothing: the attempt goes back to prepared and
@@ -503,6 +509,7 @@ async function pollUntilTerminal(input: PollUntilTerminalInput): Promise<AsyncAp
         transientPollErrors = 0
       } catch (pollError) {
         stopIfInterrupted()
+        if (early) continue
         // The poll request itself failed (e.g. HTTP 524 gateway timeout). The async
         // query is very likely still running server-side, so don't abort the migration —
         // keep polling up to a bounded budget. A re-run re-attaches by the id the journal records.
@@ -525,7 +532,7 @@ async function pollUntilTerminal(input: PollUntilTerminalInput): Promise<AsyncAp
       // record for the id decides it. After the budget, every replica is
       // read once more, through a query_log flush, before the run stops with
       // the attempt still recorded as started.
-      unknownPolls = status.status === 'unknown' ? unknownPolls + 1 : 0
+      if (!early) unknownPolls = status.status === 'unknown' ? unknownPolls + 1 : 0
       if (unknownPolls >= MAX_UNKNOWN_POLLS) {
         try {
           status = await finalOutcomeCheck({ db, queryId, operationType, pollAfterTime, sleep })
@@ -541,6 +548,7 @@ async function pollUntilTerminal(input: PollUntilTerminalInput): Promise<AsyncAp
       }
       // After the final check too: it can find the query (#800).
       if (status.status !== 'unknown') seenOnServer = true
+      if (early && (status.status === 'unknown' || status.status === 'running')) continue
 
       if (status.status === 'finished') {
         const finishedSec = Math.round((status.durationMs ?? 0) / 1000)

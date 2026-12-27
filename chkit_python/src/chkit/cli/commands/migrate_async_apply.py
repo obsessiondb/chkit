@@ -76,6 +76,9 @@ from chkit.clickhouse.client import (
 from chkit.core.jsnum import js_math_round, js_number_to_string, js_to_fixed
 
 POLL_INTERVAL_SECONDS = 5.0
+# How the first poll interval is split, so a short statement ends early. Only
+# its last poll counts toward the limits below and logs, as each later one does.
+_FIRST_INTERVAL_WAITS = (0.05, 0.15, 0.3, 0.5)
 # Every attempt, the first included, submits under a random query id of its
 # own, recorded in the journal before the submit (#767), so every
 # system.query_log entry of that id is the attempt's. The bound on them only
@@ -812,8 +815,11 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
     # whatever its error says (#800).
     seen_on_server = False
 
+    first_waits = list(_FIRST_INTERVAL_WAITS) if input_.poll_interval_seconds > 0 else []
     while True:
-        time.sleep(input_.poll_interval_seconds)
+        share = first_waits.pop(0) if first_waits else 1
+        early = len(first_waits) > 0
+        time.sleep(input_.poll_interval_seconds * share)
         # A submit the executor proved was never sent (a refused connect, a
         # failed host lookup) ran nothing: the attempt goes back to prepared and
         # the run stops, so a re-run submits it again without an abandon (#800).
@@ -839,6 +845,8 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
             )
             transient_errors = 0
         except Exception as poll_error:
+            if early:
+                continue
             transient_errors += 1
             unknown_polls = 0
             elapsed_sec = int(time.monotonic() - poll_started_at)
@@ -867,7 +875,8 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
         # record for the id decides it. After the budget, every replica is
         # read once more, through a query_log flush, before the run stops
         # with the attempt still recorded as started.
-        unknown_polls = unknown_polls + 1 if status.status == "unknown" else 0
+        if not early:
+            unknown_polls = unknown_polls + 1 if status.status == "unknown" else 0
         if unknown_polls >= MAX_UNKNOWN_POLLS:
             try:
                 status = _final_outcome_check(
@@ -894,6 +903,8 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
         # After the final check too: it can find the query (#800).
         if status.status != "unknown":
             seen_on_server = True
+        if early and status.status in ("unknown", "running"):
+            continue
 
         if status.status == "finished":
             finished_op = OperationState(
