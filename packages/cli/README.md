@@ -16,7 +16,7 @@ chkit is an open-source CLI for defining ClickHouse schemas in code, generating 
 - **Migration generation** — Diff definitions against the previous snapshot and generate timestamped SQL migrations with rename metadata.
 - **Migration risk checks** — Review risk levels and approve destructive operations before applying them.
 - **Drift detection** — Compare the schema snapshot against a live ClickHouse instance to catch out-of-band changes.
-- **CI gate** — Run `chkit check` to fail builds on pending migrations, checksum mismatches, or schema drift.
+- **CI gate** — Run `chkit check` to fail builds on pending migrations, checksum mismatches, schema drift, or broken views.
 - **TypeScript codegen** — Generate row types and optional Zod schemas with `@chkit/plugin-codegen`.
 - **Schema pulling** — Import a live ClickHouse schema into local files with `@chkit/plugin-pull`.
 - **Data backfill (beta)** — Run checkpointed SQL backfills for data migrations with `@chkit/plugin-backfill`.

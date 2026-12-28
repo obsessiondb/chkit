@@ -6,41 +6,68 @@ import { checkViews } from '../../../commands/check/views.js'
 
 const serverError = (code: string) => Object.assign(new Error(`server said ${code}`), { code })
 
-/** `answer` fails or answers the probe of view app.v. */
-function check(answer: (settings: ClickHouseSettings | undefined) => void, canChangeSettings = true) {
+/** `answer` fails or answers each DESCRIBE of view app.v. */
+async function check(answer: (sql: string, settings: ClickHouseSettings | undefined) => void, { analyzer = true, rejected = '' } = {}) {
+  const probes: string[] = []
   const db = {
-    canChangeSettings: async () => canChangeSettings,
     async query(sql: string, settings?: ClickHouseSettings) {
-      if (sql.startsWith('DESCRIBE')) answer(settings)
-      return []
+      if (sql.includes('getSetting')) {
+        if (rejected) throw serverError(rejected)
+        return [{ analyzer }]
+      }
+      if (sql.startsWith('DESCRIBE')) {
+        probes.push(`${sql}${settings ? ' limited' : ''}`)
+        answer(sql, settings)
+        return []
+      }
+      return [{ database: 'app', name: 'v', engine: 'View', query: [1, 'SELECT 1'], ddl: [1, 'CREATE VIEW app.v AS SELECT 1'] }]
     },
   } as unknown as ClickHouseExecutor
-  return checkViews(db, [view({ database: 'app', name: 'v', as: 'SELECT 1' })])
+  return { result: await checkViews(db, [view({ database: 'app', name: 'v', as: 'SELECT 1' })]), probes }
 }
 
+const LIMITED = 'DESCRIBE (SELECT * FROM app.v) limited'
+
 describe('checkViews', () => {
-  for (const code of ['159', '241', '202', '210', '999']) {
+  for (const code of ['210', '999']) {
     test(`server error ${code} says nothing about the view`, async () => {
-      expect(await check(() => { throw serverError(code) })).toEqual({
+      expect((await check(() => { throw serverError(code) })).result).toEqual({
         checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'server_error', error: `server said ${code}` }],
       })
     })
   }
+
+  for (const code of ['159', '202', '241']) {
+    test(`server limit ${code} is not tried again without the read limits`, async () => {
+      const { result, probes } = await check(() => { throw serverError(code) })
+      expect(result.notChecked).toMatchObject([{ reason: 'server_error' }])
+      expect(probes).toEqual([LIMITED])
+    })
+  }
+
+  test('an unknown column is not tried again without the read limits', async () => {
+    const { result, probes } = await check(() => { throw serverError('47') })
+    expect(result.broken).toEqual([{ view: 'app.v', error: 'server said 47' }])
+    expect(probes).toEqual([LIMITED])
+  })
 
   test('a lost connection fails the command', async () => {
     const lost = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
     await expect(check(() => { throw lost })).rejects.toBe(lost)
   })
 
-  test('an error only the read limits cause is not reported', async () => {
-    expect(await check((settings) => {
-      if (settings?.max_rows_to_read) throw serverError('125')
-    })).toEqual({ checked: 1, broken: [], notChecked: [] })
-  })
+  // Each comes from a healthy view when its scalar subquery is cut short.
+  for (const code of ['38', '60', '81', '376', '675', '676', '691']) {
+    test(`error ${code} counts only when the full query confirms it`, async () => {
+      const healthy = await check((_, settings) => { if (settings) throw serverError(code) })
+      expect(healthy.result).toEqual({ checked: 1, broken: [], notChecked: [] })
+      expect((await check(() => { throw serverError(code) })).result.broken).toHaveLength(1)
+    })
+  }
 
-  test('a readonly = 1 user sends no settings', async () => {
-    const seen: unknown[] = []
-    await check((settings) => { seen.push(settings) }, false)
-    expect(seen).toEqual([undefined])
-  })
+  for (const [name, options] of [['readonly = 1', { rejected: '164' }], ['locked settings', { rejected: '452' }], ['the old analyzer', { analyzer: false }]] as const) {
+    test(`a user with ${name} sends no settings and runs no scalar subquery`, async () => {
+      expect((await check(() => {}, options)).probes).toEqual(['DESCRIBE TABLE view(SELECT 1)'])
+    })
+  }
 })

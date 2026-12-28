@@ -50,7 +50,7 @@ export default defineConfig(({ command }) => ({
     password: required('CLICKHOUSE_PASSWORD'),
     database: required('CLICKHOUSE_DB'),
   },
-  check: { failOnPending: true, failOnChecksumMismatch: true, failOnDrift: true },
+  check: { failOnPending: true, failOnChecksumMismatch: true, failOnDrift: true, failOnBrokenViews: true },
   safety: { allowDestructive: false },
 }))
 ```

@@ -118,7 +118,7 @@ Configure [check policies](/cli/check/#built-in-policies) per environment. For e
   </TabItem>
 </Tabs>
 
-`--strict` makes pending migrations, checksum mismatches and drift fail the check even with this config. Set `failOnExtraObjects` and `failOnBrokenViews` separately. See [plugin checks](/cli/check/#plugin-check-integration) for additional failure conditions.
+`--strict` makes pending migrations, checksum mismatches, drift and [broken views](/cli/check/#broken-views) (TypeScript only) fail the check even with this config. Set `failOnExtraObjects` separately. See [plugin checks](/cli/check/#plugin-check-integration) for additional failure conditions.
 
 ## GitHub Actions: schema validation on PRs
 

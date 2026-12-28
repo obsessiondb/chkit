@@ -86,7 +86,7 @@ export function resolveConfig(config: ChxUserConfig): ChxResolvedConfig {
       failOnChecksumMismatch: config.check?.failOnChecksumMismatch ?? true,
       failOnDrift: config.check?.failOnDrift ?? true,
       failOnExtraObjects: config.check?.failOnExtraObjects ?? false,
-      failOnBrokenViews: config.check?.failOnBrokenViews ?? false,
+      failOnBrokenViews: config.check?.failOnBrokenViews ?? true,
     },
     safety: {
       allowDestructive: config.safety?.allowDestructive ?? false,

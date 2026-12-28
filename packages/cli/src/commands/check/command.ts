@@ -90,7 +90,7 @@ export const checkCommand: ChxPluginCommand = {
 
     const drift = snapshot ? await buildDriftPayload(config, metaDir, snapshot, tableScope, db) : null
     const policy = resolvePolicy(strict, config.check)
-    const views = policy.failOnBrokenViews && snapshot && !databaseMissing ? await checkViews(db, snapshot.definitions) : null
+    const views = policy.failOnBrokenViews && snapshot && !databaseMissing ? await checkViews(db, snapshot.definitions, { pending: pending.length > 0 }) : null
 
     await pluginRuntime.runOnConfigLoaded({
       command: 'check',

@@ -17,7 +17,7 @@ chkit check [flags]
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--strict` | boolean | `false` | Fail on pending migrations, checksum mismatches and drift regardless of config |
+| `--strict` | boolean | `false` | Fail on pending migrations, checksum mismatches, drift and broken views regardless of config |
 | `-t`, `--table <selector>` | string | — | [Scope drift and plugin checks](/cli/overview/#table-scope). An empty match skips the check. |
 | `--only-views` | boolean | `false` | [Only try every view](#after-a-deploy), whatever the config. TypeScript only |
 
@@ -33,9 +33,9 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 | Fail on checksum mismatch | `check.failOnChecksumMismatch` | `true` | Applied migration files have been modified |
 | Fail on drift | `check.failOnDrift` | `true` | Live ClickHouse schema differs from snapshot ([not every property is compared](/cli/drift/#what-drift-does-not-compare)) |
 | Fail on extra objects | `check.failOnExtraObjects` | `false` | Objects exist in ClickHouse that are not in your schema |
-| Fail on broken views | `check.failOnBrokenViews` | `false` | A view or materialized view no longer works ([details](#broken-views)). TypeScript only |
+| Fail on broken views | `check.failOnBrokenViews` | `true` | A view or materialized view no longer works ([details](#broken-views)). TypeScript only |
 
-[Drift](/cli/drift/) reports `extra_object` even on shared databases. Set `check.failOnExtraObjects: true` to count unmanaged objects as drift when chkit owns the whole database. `--strict` leaves this option and `check.failOnBrokenViews` unchanged.
+[Drift](/cli/drift/) reports `extra_object` even on shared databases. Set `check.failOnExtraObjects: true` to count unmanaged objects as drift when chkit owns the whole database. `--strict` leaves this option unchanged.
 
 ### Drift evaluation
 
@@ -43,9 +43,11 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### Broken views
 
-A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. With `check.failOnBrokenViews: true`, `check` tries every view and materialized view in the snapshot on the live server, four at a time, and names each broken one with its ClickHouse error. A view missing on the server counts as broken. `--table` does not limit the views.
+A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server, four at a time, and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. `--table` does not limit the views. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
 
-`check` plans each query with `DESCRIBE (SELECT …)`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar subqueries, and `check` stops each one after its first rows. It repeats a failed attempt without that limit, and always runs without it for a `readonly = 1` user, who cannot change settings.
+`check` plans each query with `DESCRIBE (SELECT …)`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar subqueries, and `check` stops each one after its first rows. It repeats an attempt without that limit only when the shortened subquery could have caused the error.
+
+For a user who cannot change these settings (`readonly = 1` or a locked setting) or uses the old analyzer, `check` plans the view's stored query with `view(…)`, which doesn't run scalar subqueries. It then names the view with the error, but not other views that read it. The old analyzer also misses errors inside `IN` subqueries, a removed enum value and an unsupported `FINAL`.
 
 For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns, because ClickHouse drops those values.
 
@@ -54,7 +56,8 @@ Some views are listed as not checked:
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
 | `parameterized` | The view needs parameters | No |
-| `access_denied` | The user may not read the view or something it reads | No |
+| `access_denied` | The user may not read the view, its definition or something it reads | No |
+| `not_created` | The view is missing on the server and migrations are pending | No |
 | `server_error` | Another error, such as a timeout or memory limit, that doesn't show the view is broken | Yes, as `views_not_checked` |
 
 A lost connection fails the command.
@@ -63,7 +66,7 @@ Not detected: errors that depend on the rows, such as a view that still converts
 
 #### After a deploy
 
-Run `chkit check --only-views` as the last deploy step. It needs only the snapshot and a connection, and skips pending migrations, checksums, drift and plugins, so they cannot decide the result. It works without `check.failOnBrokenViews` and cannot be combined with `--table`.
+Run `chkit check --only-views` as the last deploy step. It needs only the snapshot and a connection, and skips pending migrations, checksums, drift and plugins, so they cannot decide the result. It ignores `check.failOnBrokenViews`, counts a missing view as broken and cannot be combined with `--table`.
 
 ```
 Check status: failed

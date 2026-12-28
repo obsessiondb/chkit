@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,121 +8,174 @@ import { LOCAL_STACK_ENV } from '@chkit/clickhouse/e2e-testkit'
 import { CORE_ENTRY, createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, runCli } from './e2e-testkit.js'
 
 const db = createLiveExecutor(LOCAL_STACK_ENV)
-const database = createPrefix('broken_views')
-const user = `${database}reader`
-const password = crypto.randomUUID()
-let dir: string
-
-beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'chkit-broken-views-'))
-  await db.command(`CREATE DATABASE ${database}`)
-})
+const cleanups: (() => Promise<unknown>)[] = []
 afterAll(async () => {
-  await db.command(`DROP USER IF EXISTS ${user}`)
-  await dropDatabase(db, database)
+  for (const cleanup of cleanups.reverse()) await cleanup()
   await db.close()
-  await rm(dir, { recursive: true, force: true })
 })
 
-async function writeConfig(name: string, check: object, credentials = { username: LOCAL_STACK_ENV.clickhouseUser, password: LOCAL_STACK_ENV.clickhousePassword }) {
-  await writeFile(join(dir, `${name}.config.ts`), `export default ${JSON.stringify({
-    schema: join(dir, 'schema.ts'),
-    outDir: join(dir, 'chkit'),
-    check,
-    clickhouse: { url: LOCAL_STACK_ENV.clickhouseUrl, database, ...credentials },
-  })}`)
-}
+const EVENTS = "{ name: 'day', type: 'Date' }, { name: 'amount', type: 'UInt64' }"
+const DAY_REMOVED = "{ name: 'amount', type: 'String' }"
 
-function run(args: string[], { exitCode = 0, config = 'on' } = {}): string {
-  const result = runCli(dir, [...args, '--config', join(dir, `${config}.config.ts`)], { CI: '1' })
-  expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(exitCode)
-  return result.stdout
-}
-const json = (args: string[], options?: { exitCode?: number; config?: string }) => JSON.parse(run([...args, '--json'], options))
+/** A project with its own databases, applied to the server. `check` is its check config, none by default. */
+async function createProject(views = true) {
+  const database = createPrefix('broken_views')
+  const other = `${database}other`
+  const dir = await mkdtemp(join(tmpdir(), 'chkit-broken-views-'))
+  cleanups.push(() => rm(dir, { recursive: true, force: true }))
+  for (const name of [database, other]) {
+    await db.command(`CREATE DATABASE ${name}`)
+    cleanups.push(() => dropDatabase(db, name))
+  }
 
-const writeSchema = (columns: string) => writeFile(join(dir, 'schema.ts'), `
-import { materializedView, schema, table, view } from ${JSON.stringify(CORE_ENTRY)}
+  const run = async (args: string[], { exitCode = 0, check, user }: { exitCode?: number; check?: object; user?: { username: string; password: string } } = {}) => {
+    const configPath = join(dir, 'clickhouse.config.ts')
+    const credentials = user ?? { username: LOCAL_STACK_ENV.clickhouseUser, password: LOCAL_STACK_ENV.clickhousePassword }
+    await writeFile(configPath, `export default ${JSON.stringify({
+      schema: join(dir, 'schema.ts'), outDir: join(dir, 'chkit'), check, clickhouse: { url: LOCAL_STACK_ENV.clickhouseUrl, database, ...credentials },
+    })}`)
+    const result = runCli(dir, [...args, '--config', configPath], { CI: '1' })
+    expect(result.exitCode, formatTestDiagnostic(args.join(' '), result)).toBe(exitCode)
+    return result.stdout
+  }
+  const json = async (args: string[], options?: Parameters<typeof run>[1]) => JSON.parse(await run([...args, '--json'], options))
+
+  const generate = async (events: string, extraView = '') => {
+    await writeFile(join(dir, 'schema.ts'), `
+import { dictionary, materializedView, schema, table, view } from ${JSON.stringify(CORE_ENTRY)}
 const database = '${database}'
 const v = (name, as) => view({ database, name, as })
 const mv = (name, as, extra) => materializedView({ database, name, to: { database, name: 'target' }, as, ...extra })
-const t = (name, columns) => table({ database, name, engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }, ...columns] })
+const t = (name, columns, db = database) => table({ database: db, name, engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }, ...columns] })
 export default schema(
-  t('events', [${columns}]),
+  t('events', [${events}]),
   t('source', []),
   t('target', [{ name: 'label', type: 'String' }]),
-  v('ids', 'SELECT id FROM ${database}.events'),
+  t('remote', [], '${other}'),
+  ${views ? `v('ids', 'SELECT id FROM ${database}.events'),
   v('huge_scalar', 'SELECT id, (SELECT max(number) FROM numbers(1000000000000)) AS n FROM ${database}.events'),
   v('days', 'SELECT id, day FROM ${database}.events'),
   v('days_chain', 'SELECT id FROM ${database}.days'),
   v('days_in', "SELECT id FROM ${database}.source WHERE id IN (SELECT id FROM ${database}.events WHERE day > '2020-01-01')"),
   v('totals', 'SELECT sum(amount) AS total FROM ${database}.events'),
   v('by_id', 'SELECT id FROM ${database}.events WHERE id = {id:UInt64}'),
+  v('other_database', 'SELECT id FROM ${other}.remote'),
+  v('from_dictionary', "SELECT dictGet('${database}.labels_dict', 'label', id) AS label FROM ${database}.source"),
   mv('labels', "SELECT id, 'x' AS label FROM ${database}.source"),
   mv('labels_join', 'SELECT s.id AS id, toString(e.day) AS label FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.id'),
-  mv('labels_refresh', "SELECT id, 'x' AS label FROM ${database}.ids", { refresh: { every: '1 YEAR', append: true } }),
+  mv('labels_refresh', "SELECT id, 'x' AS label FROM ${database}.ids", { refresh: { every: '1 YEAR', append: true } }),` : ''}
+  ${extraView}
 )`)
+    await run(['generate'])
+  }
 
-const parameterized = { view: `${database}.by_id`, reason: 'parameterized' }
+  await db.command(`CREATE TABLE ${database}.labels_source (id UInt64, label String) ENGINE = MergeTree ORDER BY id`)
+  await db.command(`CREATE DICTIONARY ${database}.labels_dict (id UInt64, label String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'labels_source' DB '${database}' USER '${LOCAL_STACK_ENV.clickhouseUser}' PASSWORD '${LOCAL_STACK_ENV.clickhousePassword}')) LAYOUT(HASHED()) LIFETIME(0)`)
+  await generate(EVENTS)
+  await run(['migrate', '--apply'])
 
-test('names exactly the views a migration broke, while drift stays clean', async () => {
-  await writeConfig('on', { failOnBrokenViews: true })
-  await writeConfig('off', {})
-  await writeSchema("{ name: 'day', type: 'Date' }, { name: 'amount', type: 'UInt64' }")
-  run(['generate'])
-  run(['migrate', '--apply'])
+  return {
+    database, other, dir, run, json, generate,
+    parameterized: { view: `${database}.by_id`, reason: 'parameterized' },
+    async migrate(events: string) {
+      await generate(events)
+      await run(['migrate', '--apply', '--allow-destructive'])
+    },
+    async createUser(name: string, settings: string, grants: string[]) {
+      const user = { username: `${database}${name}`, password: crypto.randomUUID() }
+      await db.command(`CREATE USER ${user.username} IDENTIFIED BY '${user.password}' ${settings && `SETTINGS ${settings}`}`)
+      cleanups.push(() => db.command(`DROP USER IF EXISTS ${user.username}`))
+      for (const grant of grants) await db.command(`GRANT ${grant} TO ${user.username}`)
+      return user
+    },
+  }
+}
+
+const names = (views: { view: string }[]) => views.map(({ view }) => view.split('.')[1])
+
+test('without a check config, names exactly the views a migration broke, while drift stays clean', async () => {
+  const { database, run, json, migrate, parameterized } = await createProject()
   await db.command(`INSERT INTO ${database}.events SELECT number, today(), 1 FROM numbers(10)`)
   const rows = () => db.query(`SELECT count() AS n FROM ${database}.target`)
   const before = await rows()
-
-  expect(json(['check'])).toMatchObject({
-    ok: true, failedChecks: [], policy: { failOnBrokenViews: true }, views: { checked: 9, broken: [], notChecked: [parameterized] },
-  })
-
-  await writeSchema("{ name: 'amount', type: 'String' }")
-  run(['generate'])
-  run(['migrate', '--apply', '--allow-destructive'])
+  await migrate(DAY_REMOVED)
 
   const broken = ['days', 'days_chain', 'days_in', 'labels_join', 'totals'].map((name) => ({
     view: `${database}.${name}`,
     error: expect.stringContaining(name === 'totals' ? 'String' : 'day'),
   }))
-  const views = { checked: 9, broken, notChecked: [parameterized] }
-  expect(json(['check'], { exitCode: 1 })).toMatchObject({ ok: false, failedChecks: ['broken_views'], drifted: false, pendingCount: 0, views })
-  const text = run(['check'], { exitCode: 1 })
-  expect(text).toContain('Broken views: 5 (9 checked)\n')
+  const views = { checked: 11, broken, notChecked: [parameterized] }
+  const failed = { ok: false, failedChecks: ['broken_views'], drifted: false, pendingCount: 0, policy: { failOnBrokenViews: true }, views }
+  expect(await json(['check'], { exitCode: 1 })).toMatchObject(failed)
+  const text = await run(['check'], { exitCode: 1 })
+  expect(text).toContain('Broken views: 5 (11 checked)\n')
   expect(text).toContain(`Views not checked: 1\n- ${database}.by_id: parameterized\n`)
 
-  for (const args of [['check'], ['check', '--strict']]) {
-    const payload = json(args, { config: 'off' })
-    expect(payload).toMatchObject({ ok: true, policy: { failOnBrokenViews: false } })
-    expect(payload).not.toHaveProperty('views')
-  }
-
-  await writeFile(join(dir, 'chkit/migrations/29990101000000_pending.sql'), 'SELECT 1;\n')
-  await db.command(`ALTER TABLE ${database}.source ADD COLUMN extra UInt8`)
-  expect(json(['check', '--only-views'], { exitCode: 1, config: 'off' })).toEqual({
+  const off = { failOnBrokenViews: false }
+  const payload = await json(['check'], { check: off })
+  expect(payload).toMatchObject({ ok: true, policy: { failOnBrokenViews: false } })
+  expect(payload).not.toHaveProperty('views')
+  expect(await json(['check', '--strict'], { check: off, exitCode: 1 })).toMatchObject(failed)
+  expect(await json(['check', '--only-views'], { check: off, exitCode: 1 })).toEqual({
     command: 'check', schemaVersion: 1, ok: false, failedChecks: ['broken_views'], views,
   })
   expect(await rows()).toEqual(before)
 }, 180_000)
 
-test('--only-views passes despite pending migrations and drift, and lists what the user may not read', async () => {
-  await db.command(`ALTER TABLE ${database}.events ADD COLUMN day Date, MODIFY COLUMN amount UInt64`)
-  expect(json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 9, broken: [] } })
-  expect(json(['check'], { exitCode: 1 }).failedChecks).toEqual(['pending_migrations', 'schema_drift'])
+test('a healthy project passes without a check config for every kind of user', async () => {
+  const { database, other, json, migrate, createUser, parameterized } = await createProject()
+  // What check needs without this policy.
+  const basic = [`SELECT ON ${database}.*`, `SHOW COLUMNS ON ${other}.*`, 'SELECT ON system.data_skipping_indices', 'SELECT ON system.projections']
+  const all = [...basic, `SELECT ON ${other}.*`, `dictGet ON ${database}.*`]
+  const users = {
+    readonly: await createUser('readonly', 'readonly = 1', all),
+    locked: await createUser('locked', 'max_threads = 2 CONST', all),
+    old_analyzer: await createUser('old_analyzer', 'allow_experimental_analyzer = 0', all),
+  }
+  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 11, broken: [], notChecked: [parameterized] } }
+  for (const user of [undefined, ...Object.values(users)]) expect(await json(['check'], { user })).toMatchObject(healthy)
 
-  await db.command(`CREATE USER ${user} IDENTIFIED BY '${password}'`)
-  await db.command(`GRANT SELECT ON ${database}.ids TO ${user}`)
-  await db.command(`GRANT SELECT ON ${database}.events TO ${user}`)
-  await writeConfig('reader', {}, { username: user, password })
-  const { ok, views } = json(['check', '--only-views'], { config: 'reader' })
-  expect(ok).toBe(true)
-  expect(views).toMatchObject({ checked: 1, broken: [] })
-  expect(views.notChecked).toHaveLength(9)
-  expect(views.notChecked).toContainEqual({ view: `${database}.days`, reason: 'access_denied', error: expect.stringContaining('SELECT') })
+  const own = await json(['check'], { user: await createUser('basic', '', basic) })
+  expect(own).toMatchObject({ ok: true, views: { checked: 9, broken: [] } })
+  expect(own.views.notChecked).toMatchObject([
+    parameterized,
+    { view: `${database}.from_dictionary`, reason: 'access_denied', error: expect.stringContaining('dictGet') },
+    { view: `${database}.other_database`, reason: 'access_denied', error: expect.stringContaining('SELECT') },
+  ])
+  // SELECT on two tables: 26.12 also hides the query of a materialized view.
+  const narrow = await json(['check', '--only-views'], { user: await createUser('narrow', '', [`SHOW TABLES ON ${database}.*`, `SELECT ON ${database}.source`, `SELECT ON ${database}.target`]) })
+  expect(narrow).toMatchObject({ ok: true, views: { broken: [] } })
+  expect(narrow.views.notChecked).toContainEqual({ view: `${database}.days`, reason: 'access_denied', error: expect.any(String) })
+
+  // A user without the read limits gets every view with an error of its own, not the one that only reads a broken view.
+  await migrate(DAY_REMOVED)
+  for (const user of [users.readonly, users.locked]) {
+    expect(names((await json(['check'], { user, exitCode: 1 })).views.broken)).toEqual(['days', 'days_in', 'labels_join', 'totals'])
+  }
+}, 180_000)
+
+test('a project without views passes', async () => {
+  const { json } = await createProject(false)
+  expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 0, broken: [], notChecked: [] } })
+}, 180_000)
+
+test('a view that a pending migration creates is not broken', async () => {
+  const { database, json, generate } = await createProject()
+  await generate(EVENTS, `v('later', 'SELECT id FROM ${database}.events'),`)
+  const payload = await json(['check'], { check: { failOnPending: false, failOnDrift: false } })
+  expect(payload).toMatchObject({ ok: true, pendingCount: 1, views: { broken: [] } })
+  expect(payload.views.notChecked).toContainEqual({ view: `${database}.later`, reason: 'not_created', error: expect.stringContaining('later') })
+}, 180_000)
+
+test('--only-views passes despite pending migrations and drift, and finds a target without an output column', async () => {
+  const { database, dir, json } = await createProject()
+  await writeFile(join(dir, 'chkit/migrations/29990101000000_pending.sql'), 'SELECT 1;\n')
+  await db.command(`ALTER TABLE ${database}.source ADD COLUMN extra UInt8`)
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 11, broken: [] } })
+  expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['pending_migrations', 'schema_drift'])
 
   await db.command(`ALTER TABLE ${database}.target RENAME COLUMN label TO text`)
-  const target = json(['check', '--only-views'], { exitCode: 1 }).views.broken
-  expect(target.map(({ view }: { view: string }) => view)).toEqual(['labels', 'labels_join', 'labels_refresh'].map((name) => `${database}.${name}`))
-  expect(target[0].error).toBe(`Its target ${database}.target has no column "label", so ClickHouse drops the values.`)
+  const { broken } = (await json(['check', '--only-views'], { exitCode: 1 })).views
+  expect(names(broken)).toEqual(['labels', 'labels_join', 'labels_refresh'])
+  expect(broken[0].error).toBe(`Its target ${database}.target has no column "label", so ClickHouse drops the values.`)
 }, 180_000)

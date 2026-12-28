@@ -172,6 +172,6 @@ export function resolvePolicy(strict: boolean, configCheck: { failOnPending?: bo
     failOnPending: strict ? true : configCheck?.failOnPending ?? true,
     failOnChecksumMismatch: strict ? true : configCheck?.failOnChecksumMismatch ?? true,
     failOnDrift: strict ? true : configCheck?.failOnDrift ?? true,
-    failOnBrokenViews: configCheck?.failOnBrokenViews ?? false,
+    failOnBrokenViews: strict ? true : configCheck?.failOnBrokenViews ?? true,
   }
 }
