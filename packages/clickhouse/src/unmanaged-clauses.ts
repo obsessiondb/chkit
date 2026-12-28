@@ -13,16 +13,16 @@ export interface UnmanagedClause {
   object: string
   column?: string
   projection?: string
-  /** Its keyword, e.g. `TTL`. */
+  /** Its keyword, e.g. `STATISTICS`. */
   clause: string
-  /** The whole clause as ClickHouse stores it, e.g. `TTL ts + toIntervalDay(1)`. */
+  /** The whole clause as ClickHouse stores it, e.g. `STATISTICS(tdigest)`. */
   sql: string
 }
 
 type ClauseLocation = Omit<UnmanagedClause, 'object'>
 
 /** The schema field of each table column clause. Every other clause is unmanaged, and so is any clause on a view's column. */
-const COLUMN_CLAUSE_FIELDS: Readonly<Record<string, keyof ColumnDefinition>> = { COMMENT: 'comment', CODEC: 'codec' }
+const COLUMN_CLAUSE_FIELDS: Readonly<Record<string, keyof ColumnDefinition>> = { COMMENT: 'comment', CODEC: 'codec', TTL: 'ttl' }
 const TABLE_ELEMENTS: ReadonlySet<string> = new Set(['INDEX', 'CONSTRAINT'])
 const DEFAULT_KINDS: ReadonlySet<string> = new Set(['DEFAULT', 'MATERIALIZED', 'ALIAS', 'EPHEMERAL'])
 const PAREN_CLAUSES: ReadonlySet<string> = new Set(['CODEC', 'STATISTICS', 'STATISTIC', 'SETTINGS'])
@@ -69,7 +69,7 @@ function columnClauses(element: string, tokens: SQLToken[], defaultExpression: s
     i += 1
     const expression = codeTokens(defaultExpression ?? '')
     if (expression.every((token, n) => token.text === tokens[i + n]?.text)) i += expression.length
-    // Without a known end, a TTL after the expression looks like part of it and stays unreported.
+    // Without a known end, the expression runs to the next clause with a mark of its own.
     // A bare EPHEMERAL has no expression here, only in system.columns.
     else if (!isSyntheticEphemeralDefault(defaultExpression ?? '')) while (i < tokens.length && !hasFixedEnd(tokens, i)) i = skipGroup(tokens, i, i + 1)
   }
