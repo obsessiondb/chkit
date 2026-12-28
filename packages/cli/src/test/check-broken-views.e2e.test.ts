@@ -130,6 +130,7 @@ test('a healthy project passes without a check config for every kind of user', a
   const users = {
     readonly: await createUser('readonly', 'readonly = 1', all),
     locked: await createUser('locked', 'max_threads = 2 CONST', all),
+    time_capped: await createUser('time_capped', 'max_execution_time = 30 MAX 30', all),
     query_cache: await createUser('query_cache', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'ignore'", all),
     old_analyzer: await createUser('old_analyzer', 'allow_experimental_analyzer = 0', all),
   }
@@ -150,6 +151,7 @@ test('a healthy project passes without a check config for every kind of user', a
 
   // A user without the read limits gets every view with an error of its own, not the one that only reads a broken view.
   await migrate(DAY_REMOVED)
+  expect(names((await json(['check'], { user: users.time_capped, exitCode: 1 })).views.broken)).toEqual(['days', 'days_chain', 'days_in', 'labels_join', 'totals'])
   for (const user of [users.readonly, users.locked]) {
     expect(names((await json(['check'], { user, exitCode: 1 })).views.broken)).toEqual(['days', 'days_in', 'labels_join', 'totals'])
   }

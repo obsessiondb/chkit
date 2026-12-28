@@ -18,9 +18,7 @@ export interface ViewCheck {
 const CONCURRENT_VIEWS = 4
 
 // DESCRIBE runs scalar subqueries. These stop each one after its first rows.
-const TIME_LIMIT: ClickHouseSettings = { max_execution_time: 60 }
 const LIMITS: ClickHouseSettings = {
-  ...TIME_LIMIT,
   max_threads: 1,
   max_block_size: '1',
   max_rows_to_read: '1',
@@ -33,6 +31,7 @@ const ACCESS_DENIED = 497
 const EMPTY_LIST_OF_COLUMNS_QUERIED = 51
 const UNKNOWN_TABLE = 60
 const UNKNOWN_DATABASE = 81
+const SETTING_CONSTRAINT_VIOLATION = 452
 /**
  * Not tried again: errors a shortened scalar subquery does not cause, unless it picks the table `merge()`
  * reads (47) or an aggregate function by name (43), and server limits a second try would only strain.
@@ -126,8 +125,8 @@ async function canLimit(db: ClickHouseExecutor): Promise<boolean> {
     const [row] = await db.query<{ analyzer: boolean | number }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer", LIMITS)
     return Number(row?.analyzer) === 1
   } catch (error) {
-    // READONLY, SETTING_CONSTRAINT_VIOLATION
-    if ([164, 452].includes(serverCode(error) ?? 0)) return false
+    // READONLY
+    if ([164, SETTING_CONSTRAINT_VIOLATION].includes(serverCode(error) ?? 0)) return false
     throw error
   }
 }
@@ -156,7 +155,15 @@ async function checkView(
       // A subquery cut short or not run can fail on its own, so only the full query proves these errors.
       const code = serverCode(failure)
       if (code === undefined || CONCLUSIVE_CODES.has(code)) throw failure
-      return describe(db, `(${query})`, limited ? TIME_LIMIT : undefined).catch((second: unknown) => {
+      const full = (settings?: ClickHouseSettings) => describe(db, `(${query})`, settings)
+      // A user who may not set 60 seconds, such as one capped at 30, keeps their own time limit.
+      const confirmed = limited
+        ? full({ max_execution_time: 60 }).catch((second: unknown) => {
+            if (serverCode(second) !== SETTING_CONSTRAINT_VIOLATION) throw second
+            return full()
+          })
+        : full()
+      return confirmed.catch((second: unknown) => {
         if (failure instanceof Error && second instanceof Error && [159, 202, 241].includes(serverCode(second) ?? 0)) {
           second.message = `${failure.message.trim()} Not confirmed: ${second.message}`
         }

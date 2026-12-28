@@ -50,6 +50,15 @@ describe('checkViews', () => {
     expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'server said 60 Not confirmed: server said 159' }])
   })
 
+  test('a user who may not set the time limit confirms an error without it', async () => {
+    const { result, probes } = await check((_, settings) => {
+      if (settings?.max_rows_to_read) throw serverError('60')
+      if (settings?.max_execution_time) throw serverError('452')
+    })
+    expect(result).toEqual({ checked: 1, broken: [], notChecked: [] })
+    expect(probes).toHaveLength(3)
+  })
+
   test('an unknown column is not tried again without the read limits', async () => {
     const { result, probes } = await check(() => { throw serverError('47') })
     expect(result.broken).toEqual([{ view: 'app.v', error: 'server said 47' }])
