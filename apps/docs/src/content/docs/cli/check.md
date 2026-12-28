@@ -43,7 +43,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### Broken views
 
-A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server, four at a time, and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. `--table` does not limit the views. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
+A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. `--table` does not limit the views. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
 
 `check` plans each query with `DESCRIBE` and `EXPLAIN`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar and `IN` subqueries, and `check` stops each one after its first rows. If that could have caused an error, `check` repeats the query without this limit, for at most 60 seconds or the user's own limit.
 
@@ -56,10 +56,8 @@ Some views are listed as not checked:
 | `parameterized` | The view needs parameters | No |
 | `access_denied` | The user may not read the view, its definition or something it reads | No |
 | `not_created` | The view is missing on the server and migrations are pending | No |
-| `settings_locked` | The user may not change query settings (`readonly = 1` or a locked setting) or uses the old analyzer, so no view is tried. `readonly = 2` works | No |
-| `server_error` | A timeout, memory limit or similar error, which says nothing about the view | Yes, as `views_not_checked` |
-
-A lost connection fails the command.
+| `settings_locked` | The user may not change query settings (`readonly = 1` or a locked setting) or uses the old analyzer, so no view is tried. `readonly = 2` works | Only with `--only-views` |
+| `server_error` | A timeout, memory limit, lost connection or similar error, which says nothing about the view | Yes, as `views_not_checked` |
 
 Known limits:
 

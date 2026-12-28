@@ -65,9 +65,9 @@ describe('checkViews', () => {
     expect((await explain('386')).broken).toHaveLength(1)
   })
 
-  test('a lost connection fails the command', async () => {
+  test('a lost connection is a server error', async () => {
     const lost = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
-    await expect(check(() => { throw lost })).rejects.toBe(lost)
+    expect((await check(() => { throw lost })).result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'socket hang up' }])
   })
 
   for (const [name, options] of [['readonly = 1', { rejected: '164' }], ['locked settings', { rejected: '452' }], ['the old analyzer', { analyzer: false }]] as const) {

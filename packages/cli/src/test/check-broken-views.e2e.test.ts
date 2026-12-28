@@ -138,6 +138,7 @@ test('a healthy project passes without a check config for every kind of user', a
   expect([ok, views.checked, views.broken, views.notChecked.length]).toEqual([true, 0, [], 15])
   expect(views.notChecked[0]).toEqual({ view: `${database}.all_events`, reason: 'settings_locked', error: expect.stringContaining('readonly = 2') })
   expect((await run(['check'], { user: readonly })).match(/settings_locked/g)).toHaveLength(1)
+  expect((await json(['check', '--only-views'], { user: readonly, exitCode: 1 })).error.message).toContain('readonly = 2')
 
   const own = await json(['check'], { user: await createUser('basic', '', basic) })
   expect(own).toMatchObject({ ok: true, views: { checked: 12, broken: [] } })

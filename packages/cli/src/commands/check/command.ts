@@ -49,7 +49,9 @@ export const checkCommand: ChxPluginCommand = {
     if (onlyViews) {
       const snapshot = await readSnapshot(metaDir)
       if (!snapshot) throw new Error(`No snapshot in ${metaDir}, so there are no views to check. Run chkit generate first.`)
-      reportViews(await checkViews(db, snapshot.definitions), jsonMode)
+      const views = await checkViews(db, snapshot.definitions)
+      if (views.notChecked[0]?.reason === 'settings_locked') throw new Error(views.notChecked[0].error)
+      reportViews(views, jsonMode)
       return 0
     }
     const database = config.clickhouse?.database

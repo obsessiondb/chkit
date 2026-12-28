@@ -15,8 +15,6 @@ export interface ViewCheck {
   notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'not_created' | 'settings_locked' | 'server_error'; error?: string }[]
 }
 
-const CONCURRENT_VIEWS = 4
-
 // DESCRIBE and EXPLAIN run subqueries. These stop each one after its first rows.
 const LIMITS: ClickHouseSettings = {
   max_threads: 1,
@@ -63,17 +61,7 @@ export async function checkViews(db: ClickHouseExecutor, definitions: readonly S
 
   const details = await listViewDetails(db, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
   const live = new Map(details.map((view) => [`${view.database}.${view.name}`, view]))
-  const concurrent = db.openConcurrent?.()
-  try {
-    const queue = views.values()
-    await Promise.all(Array.from({ length: CONCURRENT_VIEWS }, async () => {
-      for (const view of queue) await checkView(concurrent ?? db, view, live.get(view.key), pending, result)
-    }))
-  } finally {
-    await concurrent?.close()
-  }
-  result.broken.sort((a, b) => compareCodePoints(a.view, b.view))
-  result.notChecked.sort((a, b) => compareCodePoints(a.view, b.view))
+  for (const view of views) await checkView(db, view, live.get(view.key), pending, result)
   return result
 }
 
@@ -114,14 +102,13 @@ async function checkView(
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
     const code = serverCode(failure)
-    if (code === undefined) throw failure
     const error = failure instanceof Error ? failure.message.trim() : String(failure)
     // A parameterized view reports this even to a user without grants, who cannot see its query.
     if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
     else if (code === ACCESS_DENIED) result.notChecked.push({ view: key, reason: 'access_denied', error })
     // UNKNOWN_TABLE, UNKNOWN_DATABASE
     else if (pending && !live && (code === 60 || code === 81)) result.notChecked.push({ view: key, reason: 'not_created', error })
-    else if (SERVER_CODES.has(code)) result.notChecked.push({ view: key, reason: 'server_error', error })
+    else if (code === undefined || SERVER_CODES.has(code)) result.notChecked.push({ view: key, reason: 'server_error', error })
     else {
       result.checked++
       result.broken.push({ view: key, error })
@@ -165,7 +152,7 @@ function hasParameters(query: string): boolean {
   return tokens.some((token, i) => token.text === '{' && tokens[i + 2]?.text === ':')
 }
 
-/** The ClickHouse error code, or undefined when the server did not answer. */
+/** The ClickHouse error code, or undefined for another error, such as a lost connection. */
 function serverCode(error: unknown): number | undefined {
   const code = error instanceof Error && 'code' in error ? String(error.code) : ''
   return /^\d+$/.test(code) ? Number(code) : undefined
