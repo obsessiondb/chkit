@@ -45,9 +45,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server, four at a time, and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. `--table` does not limit the views. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
 
-`check` plans each query with `DESCRIBE (SELECT …)` and `EXPLAIN`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar and `IN` subqueries, and `check` stops each one after its first rows. It repeats an attempt without that limit only when the shortened subquery could have caused the error, for at most 60 seconds or the user's own limit. After that, the view is listed as `server_error` with both errors.
-
-For a user who cannot change these settings (`readonly = 1` or a locked setting) or uses the old analyzer, `check` plans the view's stored query with `view(…)`, which never runs scalar subqueries. It then names the view with the error, but not other views that read it, so it misses a break in a view outside your schema. It also misses a view that can't convert a source column's new type, such as `Nullable` through a `JOIN`, or whose join keys no longer have a common type. The old analyzer also misses errors inside `IN` subqueries, a removed enum value and an unsupported `FINAL`.
+`check` plans each query with `DESCRIBE` and `EXPLAIN`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar and `IN` subqueries, and `check` stops each one after its first rows. If that could have caused an error, `check` repeats the query without this limit, for at most 60 seconds or the user's own limit.
 
 For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns: an insert loses the value, and a refresh fails.
 
@@ -56,16 +54,17 @@ Some views are listed as not checked:
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
 | `parameterized` | The view needs parameters | No |
-| `access_denied` | The user may not read the view, its definition or something it reads, or may not call its table function | No |
+| `access_denied` | The user may not read the view, its definition or something it reads | No |
 | `not_created` | The view is missing on the server and migrations are pending | No |
-| `not_confirmed` | The user cannot change settings or uses the old analyzer, and the error may come from a subquery that was not run. Any subquery in the view counts | No |
-| `server_error` | Another error, such as a timeout or memory limit, that doesn't show the view is broken | Yes, as `views_not_checked` |
+| `settings_locked` | The user may not change query settings (`readonly = 1` or a locked setting) or uses the old analyzer, so no view is tried. `readonly = 2` works | No |
+| `server_error` | A timeout, memory limit or similar error, which says nothing about the view | Yes, as `views_not_checked` |
 
 A lost connection fails the command.
 
-Not detected: errors that depend on the rows, such as a view that still converts a column to a number after the column became a `String`, and output types that a target cannot store.
+Known limits:
 
-A working view can be reported as broken when a scalar subquery picks the table that `merge()` reads or an aggregate function by name.
+- Errors that depend on the rows are not detected, such as a view that still converts a column to a number after the column became a `String`. Neither are output types that a target cannot store.
+- A working view can be reported as broken when a scalar subquery picks the table that `merge()` reads or an aggregate function by name.
 
 #### After a deploy
 

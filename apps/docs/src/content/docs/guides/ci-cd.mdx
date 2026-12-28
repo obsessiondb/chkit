@@ -36,7 +36,7 @@ chkit reads ClickHouse connection details from the environment. Set these as CI 
 
 ### Read-only credentials
 
-Use a read-only account (`readonly = 1` or `2` with `SELECT`) for `status`, `check`, `drift`, read queries and `migrate --json` previews. A missing journal counts as no applied migrations. If the journal predates per-operation tracking, run `chkit status` once with `ALTER TABLE ... ADD COLUMN` privileges. For `migrate --apply`, grant the permissions needed for the [journal](/cli/migrate/#journal) and pending SQL.
+Use a read-only account (`readonly = 1` or `2` with `SELECT`) for `status`, `check`, `drift`, read queries and `migrate --json` previews. With `readonly = 1`, `check` can't [try views](/cli/check/#broken-views). A missing journal counts as no applied migrations. If the journal predates per-operation tracking, run `chkit status` once with `ALTER TABLE ... ADD COLUMN` privileges. For `migrate --apply`, grant the permissions needed for the [journal](/cli/migrate/#journal) and pending SQL.
 
 On a target with several replicas, chkit reads the journal from every replica through `clusterAllReplicas`, which needs the `READ ON REMOTE` grant (`GRANT READ ON REMOTE TO ci_reader`). Without it, chkit reads the journal from the replica it is connected to.
 
