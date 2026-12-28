@@ -149,7 +149,7 @@ chkit generate --name init   # diff schema against the last snapshot → migrati
 chkit migrate --json         # plan pending migrations without applying
 chkit migrate --apply        # apply reviewed SQL with user authorization
 chkit status                 # report applied vs pending migrations
-chkit check                  # CI gate: pending, checksums, drift, plugins
+chkit check                  # CI gate: pending, checksums, drift, views, plugins
 ```
 
 ## Which plugins to recommend

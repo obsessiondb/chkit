@@ -45,9 +45,9 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server, four at a time, and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. `--table` does not limit the views. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
 
-`check` plans each query with `DESCRIBE (SELECT …)`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar subqueries, and `check` stops each one after its first rows. It repeats an attempt without that limit only when the shortened subquery could have caused the error.
+`check` plans each query with `DESCRIBE (SELECT …)`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar subqueries, and `check` stops each one after its first rows. It repeats an attempt without that limit only when the shortened subquery could have caused the error, for at most 60 seconds. After that, the view is listed as `server_error` with both errors.
 
-For a user who cannot change these settings (`readonly = 1` or a locked setting) or uses the old analyzer, `check` plans the view's stored query with `view(…)`, which doesn't run scalar subqueries. It then names the view with the error, but not other views that read it. The old analyzer also misses errors inside `IN` subqueries, a removed enum value and an unsupported `FINAL`.
+For a user who cannot change these settings (`readonly = 1` or a locked setting) or uses the old analyzer, `check` plans the view's stored query with `view(…)`, which runs scalar subqueries only to confirm an error, without the 60-second limit. It then names the view with the error, but not other views that read it. The old analyzer also misses errors inside `IN` subqueries, a removed enum value and an unsupported `FINAL`.
 
 For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns: an insert loses the value, and a refresh fails.
 
@@ -64,7 +64,7 @@ A lost connection fails the command.
 
 Not detected: errors that depend on the rows, such as a view that still converts a column to a number after the column became a `String`, and output types that a target cannot store.
 
-A working view can be reported as broken when a scalar subquery picks the table that `merge()` reads.
+A working view can be reported as broken when a scalar subquery picks the table that `merge()` reads or an aggregate function by name.
 
 #### After a deploy
 

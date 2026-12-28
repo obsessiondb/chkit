@@ -18,7 +18,9 @@ export interface ViewCheck {
 const CONCURRENT_VIEWS = 4
 
 // DESCRIBE runs scalar subqueries. These stop each one after its first rows.
+const TIME_LIMIT: ClickHouseSettings = { max_execution_time: 60 }
 const LIMITS: ClickHouseSettings = {
+  ...TIME_LIMIT,
   max_threads: 1,
   max_block_size: '1',
   max_rows_to_read: '1',
@@ -32,10 +34,11 @@ const EMPTY_LIST_OF_COLUMNS_QUERIED = 51
 const UNKNOWN_TABLE = 60
 const UNKNOWN_DATABASE = 81
 /**
- * Not tried again: errors a shortened scalar subquery does not cause, except 47 when it picks the table
- * `merge()` reads, and server limits a second try would only strain.
+ * Not tried again: errors a shortened scalar subquery does not cause, unless it picks the table `merge()`
+ * reads (47) or an aggregate function by name (43), and server limits a second try would only strain.
  */
 const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([
+  43, // ILLEGAL_TYPE_OF_ARGUMENT
   46, // UNKNOWN_FUNCTION
   47, // UNKNOWN_IDENTIFIER
   159, // TIMEOUT_EXCEEDED
@@ -153,7 +156,12 @@ async function checkView(
       // A subquery cut short or not run can fail on its own, so only the full query proves these errors.
       const code = serverCode(failure)
       if (code === undefined || CONCLUSIVE_CODES.has(code)) throw failure
-      return describe(db, `(${query})`)
+      return describe(db, `(${query})`, limited ? TIME_LIMIT : undefined).catch((second: unknown) => {
+        if (failure instanceof Error && second instanceof Error && [159, 202, 241].includes(serverCode(second) ?? 0)) {
+          second.message = `${failure.message.trim()} Not confirmed: ${second.message}`
+        }
+        throw second
+      })
     })
     const error = live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, outputs, live.to) : undefined
     result.checked++

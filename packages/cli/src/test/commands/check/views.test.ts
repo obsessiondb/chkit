@@ -16,7 +16,7 @@ async function check(answer: (sql: string, settings: ClickHouseSettings | undefi
         return [{ analyzer }]
       }
       if (sql.startsWith('DESCRIBE')) {
-        probes.push(`${sql}${settings ? ' limited' : ''}`)
+        probes.push(`${sql}${settings?.max_rows_to_read ? ' limited' : ''}`)
         answer(sql, settings)
         return []
       }
@@ -45,6 +45,11 @@ describe('checkViews', () => {
     })
   }
 
+  test('a confirmation that hits a server limit keeps the first error', async () => {
+    const { result } = await check((_, settings) => { throw serverError(settings?.max_rows_to_read ? '60' : '159') })
+    expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'server said 60 Not confirmed: server said 159' }])
+  })
+
   test('an unknown column is not tried again without the read limits', async () => {
     const { result, probes } = await check(() => { throw serverError('47') })
     expect(result.broken).toEqual([{ view: 'app.v', error: 'server said 47' }])
@@ -59,7 +64,7 @@ describe('checkViews', () => {
   // Each comes from a healthy view when its scalar subquery is cut short.
   for (const code of ['38', '60', '81', '376', '675', '676', '691']) {
     test(`error ${code} counts only when the full query confirms it`, async () => {
-      const healthy = await check((_, settings) => { if (settings) throw serverError(code) })
+      const healthy = await check((_, settings) => { if (settings?.max_rows_to_read) throw serverError(code) })
       expect(healthy.result).toEqual({ checked: 1, broken: [], notChecked: [] })
       expect((await check(() => { throw serverError(code) })).result.broken).toHaveLength(1)
     })
