@@ -169,7 +169,7 @@ chkit check --json
 }
 ```
 
-`views` is present only when the views were tried. `notChecked` entries other than `parameterized` have the ClickHouse `error`.
+`views` is present when the view check runs. Each `notChecked` entry includes `view` and `reason`. It also includes an `error` message unless the reason is `parameterized` or `hidden_secret`.
 
 Possible values for `failedChecks`:
 - `pending_migrations` — pending migrations exist

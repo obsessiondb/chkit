@@ -66,6 +66,10 @@ export default schema(
   materializedView({ database: '${database}', name: 'sample_filter', to: { database: '${database}', name: 'sample_target' }, as: 'WITH [1, 2] AS picked_items SELECT item_id FROM sample_source WHERE item_id IN picked_items' }),
   view({ database: '${database}', name: 'queue', as: ${JSON.stringify(UNION)} }),
   view({ database: '${database}', name: 'ai', as: ${JSON.stringify(ai)} }),
+  table({ database: '${database}', name: 'texts', engine: 'MergeTree()', orderBy: ['item_id'], columns: [{ name: 'item_id', type: 'UInt64' }, { name: 'extra_text', type: 'String' }] }),
+  view({ database: '${database}', name: 'reads_column', as: 'SELECT item_id, extra_text FROM texts' }),
+  // ClickHouse refuses to drop a column of a materialized view's first table, but not of a joined one.
+  materializedView({ database: '${database}', name: 'joins_column', to: { database: '${database}', name: 'sample_target' }, as: "SELECT s.item_id AS item_id FROM sample_source AS s INNER JOIN texts AS t ON s.item_id = t.item_id WHERE t.extra_text != ''" }),
   table({ database: '${database}', name: 'target', engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }] }),
   materializedView({ database: '${database}', name: 'snapshot', to: { database: '${database}', name: 'target' }, refresh: { every: '1 HOUR' }, as: 'SELECT number + sleepEachRow(0.2) AS id FROM numbers(3)' }),
 )
@@ -96,7 +100,7 @@ export default schema(
 	}
 }
 
-test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check', () =>
+test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check, which names the views a dropped column breaks', () =>
 	withStoredQueries(async ({ db, database, chkit }) => {
 		// Keep a real replacement refresh in flight while the catalog is inspected.
 		await db.command(`SYSTEM REFRESH VIEW ${quoteIdent(database)}.snapshot`)
@@ -106,6 +110,8 @@ test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check', () =>
 			expect.any(String),
 			expect.any(String),
 		])
+		// `checked` stays 0 for a user who may not change query settings.
+		expect(JSON.parse(strict.stdout).views).toEqual({ checked: 6, broken: [], notChecked: [] })
 		const drift = JSON.parse(chkit('drift').stdout)
 		expect(drift.objectDrift).toEqual([])
 		expect(chkit('generate', '--dryrun').exitCode).toBe(0)
@@ -115,6 +121,21 @@ test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check', () =>
 				`SELECT name FROM system.tables WHERE database='${database}' AND name='_chkit_drift_syntax'`,
 			),
 		).toEqual([])
+
+		await db.command(`ALTER TABLE ${quoteIdent(database)}.texts DROP COLUMN extra_text`)
+		await waitForDDLPropagation(db, 'alter_table_drop_column', `table:${database}.texts:column:extra_text`)
+		const broken = chkit('check', '--only-views')
+		expect([broken.exitCode, JSON.parse(broken.stdout).views]).toEqual([
+			1,
+			{
+				checked: 6,
+				broken: ['joins_column', 'reads_column'].map((name) => ({
+					view: `${database}.${name}`,
+					error: expect.stringContaining('extra_text'),
+				})),
+				notChecked: [],
+			},
+		])
 	}), 180_000)
 
 test('drift reports every semantic change of a stored query', () =>
