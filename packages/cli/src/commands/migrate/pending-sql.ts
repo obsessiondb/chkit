@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { viewReplacementScope, VIEW_REPLACEMENT_WARNING, extractExecutableStatementsWithComments, isTrivia, splitTopLevelComma, tokenizeSQL, type SQLToken } from '@chkit/core'
 
+import type { UnmanagedClause } from '@chkit/clickhouse'
 import { statementOperation } from '../../runtime/safety-markers.js'
 
 export interface SchemaWarning {
@@ -10,6 +11,8 @@ export interface SchemaWarning {
   statement: number
   operation: string
   message: string
+  /** The live clauses that recreating the object drops. */
+  lostClauses?: UnmanagedClause[]
 }
 
 const MESSAGE =

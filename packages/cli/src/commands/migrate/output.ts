@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { describeUnmanagedClause } from '@chkit/clickhouse'
+
 import type { TableScope } from '../../plugins.js'
 import { emitJson } from '../../runtime/json-output.js'
 import { resolveJournalTableName } from '../../runtime/journal-store.js'
@@ -141,10 +143,11 @@ export async function renderPlanText(input: {
 
 export function renderSchemaWarnings(warnings: SchemaWarning[], log: (line: string) => void): void {
   let previous: string | undefined
-  for (const { migration, statement, operation, message } of warnings) {
+  for (const { migration, statement, operation, message, lostClauses } of warnings) {
     if (previous !== message) log(`⚠ ${message}`)
     previous = message
     log(`  - ${migration}, statement ${statement} (${operation})`)
+    for (const clause of lostClauses ?? []) log(`    ${describeUnmanagedClause(clause)}`)
   }
 }
 

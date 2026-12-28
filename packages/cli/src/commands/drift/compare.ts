@@ -38,6 +38,8 @@ import {
   renderDefault,
   renderDictionarySQL,
   renderKeyClauseColumns,
+  renderRefreshClause,
+  settingValueFingerprint,
   splitTopLevelComma,
   sqlExpressionFingerprint,
   findMatchingParen,
@@ -58,6 +60,7 @@ import {
   renderVectorIndexType,
   replicatedEngineAsShared,
   type MaterializedViewDefinition,
+  type MaterializedViewRefresh,
   type TableConstraintDefinition,
   type TableDefinition,
   vectorIndexGranularity,
@@ -116,6 +119,7 @@ type ObjectDriftReasonCode =
   | 'kind_mismatch'
   | 'query_mismatch'
   | 'target_mismatch'
+  | 'refresh_mismatch'
   | 'sql_security_mismatch'
   | 'definer_mismatch'
   | 'comment_mismatch'
@@ -149,6 +153,7 @@ const HIDDEN_SECRET = "'[HIDDEN]'"
 interface ActualViewShape extends ViewSecurity {
   query: string
   to?: { database: string; name: string }
+  refresh?: MaterializedViewRefresh
 }
 
 interface ActualDictionaryShape {
@@ -919,8 +924,40 @@ export function compareViewShape(
     if (expectedTo !== actualTo) {
       drift.push({ code: 'target_mismatch', object, expected: expectedTo, actual: actualTo })
     }
+    if (refreshFingerprint(expected.refresh) !== refreshFingerprint(actual.refresh)) {
+      drift.push({
+        code: 'refresh_mismatch',
+        object,
+        expected: expected.refresh ? renderRefreshClause(expected.refresh) : '',
+        actual: actual.refresh ? renderRefreshClause(actual.refresh) : '',
+      })
+    }
   }
   return drift
+}
+
+const INTERVAL_SECONDS: Readonly<Record<string, number>> = { SECOND: 1, MINUTE: 60, HOUR: 3600, DAY: 86400, WEEK: 604800 }
+const INTERVAL_MONTHS: Readonly<Record<string, number>> = { MONTH: 1, YEAR: 12 }
+
+/** ClickHouse stores `90 MINUTE` as `1 HOUR 30 MINUTE` and does not store EMPTY. */
+function refreshFingerprint(refresh: MaterializedViewRefresh | undefined): string {
+  if (!refresh) return ''
+  const interval = (value: string | undefined) => {
+    let seconds = 0
+    let months = 0
+    for (const [, count, unit = ''] of (value ?? '').toUpperCase().matchAll(/(\d+)\s+([A-Z]+?)S?\b/g)) {
+      seconds += Number(count) * (INTERVAL_SECONDS[unit] ?? 0)
+      months += Number(count) * (INTERVAL_MONTHS[unit] ?? 0)
+    }
+    return `${months}/${seconds}`
+  }
+  return JSON.stringify([
+    refresh.every === undefined ? 'AFTER' : 'EVERY',
+    ...[refresh.every ?? refresh.after, refresh.offset, refresh.randomize].map(interval),
+    (refresh.dependsOn ?? []).map(({ database, name }) => JSON.stringify([database, name])).sort(compareCodePoints),
+    Object.entries(refresh.settings ?? {}).map(([key, value]) => `${key}=${settingValueFingerprint(value)}`).sort(compareCodePoints),
+    refresh.append === true,
+  ])
 }
 
 /**

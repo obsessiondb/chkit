@@ -30,15 +30,19 @@ Use the `snapshot.json` in `metaDir` and a connection whose [MergeTree index gra
 - **Databases (TypeScript)** — [Declared databases](/schema/dsl-reference/#databases), including empty ones, and any specified engine name. Engine arguments are excluded. For external catalogs, mirrors, overlays and backup mounts, declare an object in the database to include its contents in drift checks.
 - **Objects** — Presence, kind and comment for tables, views, materialized views and dictionaries. [Check policies](/cli/check/#built-in-policies) determine whether extra objects count as drift.
 - **Tables** — Columns by name, engine, keys, partition, TTL, skip indexes, projections, constraints and declared settings. See [Drift reason codes](#drift-reason-codes) for the full list.
-- **Views and materialized views** — [Queries and `TO` targets](#view-and-materialized-view-queries).
+- **Views and materialized views** — [Queries, `TO` targets](#view-and-materialized-view-queries) and, in TypeScript, `REFRESH` schedules.
 - **Dictionaries** — [Structure, source, layout, lifetime and settings](#dictionary-definitions).
+
+### Live clauses without a schema field
+
+In TypeScript, `drift` lists column and projection clauses that the schema cannot declare, such as column `TTL`, `STATISTICS` and `SETTINGS`, usually added with a [manual migration](/cli/generate/#empty-mode). See `unmanagedClauses` in `--json`. They do not count as drift, and `check` only warns about them. [`migrate` warns](/cli/migrate/#clauses-lost-in-a-rebuild) before a migration drops them.
 
 ### What drift does not compare
 
 Check these properties separately with `SHOW CREATE`, even when using `chkit check --strict`.
 
-- Column order and undeclared table settings.
-- View queries that ClickHouse cannot format or that contain redacted secrets, and the `REFRESH` clause of refreshable materialized views.
+- Column order and undeclared table settings. chkit adds new columns at the end, so a live order that differs from the schema is normal.
+- View queries that ClickHouse cannot format or that contain redacted secrets.
 - [Dictionary secrets and skipped clauses](#dictionary-definitions).
 
 ### Engine normalization
@@ -113,6 +117,7 @@ Check the codec arguments in `SHOW CREATE TABLE`. ClickHouse can supply defaults
 | `kind_mismatch` | Object exists but is a different kind (e.g. table vs view) |
 | `query_mismatch` | A view or materialized view query differs from the snapshot |
 | `target_mismatch` | A materialized view writes to a different `TO` table than the snapshot |
+| `refresh_mismatch` | A materialized view's `REFRESH` schedule or its settings differ from the snapshot (TypeScript) |
 | `comment_mismatch` | A table, view, materialized view or dictionary comment differs from the snapshot |
 | `structure_mismatch` | A dictionary's attributes, primary key or `RANGE` differ from the snapshot |
 | `source_mismatch` | A dictionary's `SOURCE` differs from the snapshot |
@@ -210,6 +215,9 @@ Use [`chkit check`](/cli/check/) with `failOnDrift` to enforce drift-free state 
       "projectionDiffs": [],
       "constraintDiffs": []
     }
+  ],
+  "unmanagedClauses": [
+    { "object": "analytics.events", "column": "payload", "clause": "TTL", "sql": "TTL ts + toIntervalDay(7)" }
   ]
 }
 ```

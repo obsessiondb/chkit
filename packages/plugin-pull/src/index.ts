@@ -4,11 +4,14 @@ import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import {
   assertServerIndexGranularity,
+  describeUnmanagedClause,
   listDatabaseEngines,
   listNonTableRows,
   type ClickHouseExecutor,
   createClickHouseExecutor,
   type IntrospectedTable,
+  readViewHeader,
+  type UnmanagedClause,
 } from '@chkit/clickhouse'
 import {
   canonicalizeDefinitions,
@@ -39,7 +42,6 @@ import { renderSchemaFile } from './render-schema.js'
 import {
   mapSystemTableRowToDefinition,
   parseAsClause,
-  parseRefreshClause,
   parseToClause,
   type IntrospectedObject,
   type SystemTableRow,
@@ -432,8 +434,28 @@ async function introspectWithExecutor(
     .filter((definition): definition is Exclude<IntrospectedObject, IntrospectedTable> => definition !== null)
   return {
     objects: [...tables.map((table) => ({ kind: 'table' as const, ...table })), ...nonTableObjects],
-    warnings: nonTableRows.flatMap(innerStorageWarning),
+    warnings: [
+      ...nonTableRows.flatMap(innerStorageWarning),
+      ...nonTableRows.flatMap(viewSecurityWarning),
+      ...[...tables.filter(isPulledObject).flatMap((table) => table.unmanagedClauses ?? []), ...nonTableRows.flatMap(unmanagedViewClauses)].map(
+        (clause) => `The schema has no field for this clause, so pull left it out: ${describeUnmanagedClause(clause)}`
+      ),
+    ],
   }
+}
+
+function unmanagedViewClauses(row: SystemTableRow): UnmanagedClause[] {
+  if (row.engine === 'Dictionary' || innerStorageWarning(row).length > 0) return []
+  const object = `${row.database}.${row.name}`
+  return readViewHeader(row.create_table_query).unmanaged.map((clause) => ({ object, ...clause }))
+}
+
+/** Servers add DEFINER to materialized views themselves, so there it says nothing about intent. */
+function viewSecurityWarning(row: SystemTableRow): string[] {
+  if (row.engine === 'Dictionary') return []
+  const mode = readViewHeader(row.create_table_query).security.sqlSecurity
+  if (mode !== 'NONE' && !(mode === 'DEFINER' && row.engine === 'View')) return []
+  return [`Pull left out SQL SECURITY ${mode} of "${row.database}.${row.name}". Set sqlSecurity and definer in the schema to keep it.`]
 }
 
 function innerStorageWarning(row: SystemTableRow): string[] {
@@ -555,7 +577,7 @@ export const __testUtils = {
   summarizeSkippedObjects,
   parseAsClause,
   parseToClause,
-  parseRefreshClause,
+  parseRefreshClause: (query: string) => readViewHeader(query).refresh ?? null,
   mapSystemTableRowToDefinition,
 }
 

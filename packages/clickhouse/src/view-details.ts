@@ -1,7 +1,9 @@
-import { identifierName, isTrivia, parseMaterializedViewTarget, stringLiteralValue, tokenizeSQL, type ViewSecurity } from '@chkit/core'
+import { type MaterializedViewRefresh, parseMaterializedViewTarget, type ViewSecurity } from '@chkit/core'
 
 import type { ClickHouseExecutor, SystemTableRow } from './index.js'
 import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
+import type { UnmanagedClause } from './unmanaged-clauses.js'
+import { readViewHeader } from './view-header.js'
 
 export { parseMaterializedViewTarget }
 
@@ -13,6 +15,8 @@ export interface IntrospectedView extends ViewSecurity {
   query: string
   /** The `TO` target of a materialized view, when it has one. */
   to?: { database: string; name: string }
+  refresh?: MaterializedViewRefresh
+  unmanagedClauses: UnmanagedClause[]
 }
 
 interface SystemViewRow {
@@ -48,9 +52,10 @@ WHERE is_temporary = 0
     const name = `${row.database}.${row.name}`
     const ddl = decodeSQL(row.ddl, `CREATE VIEW ${name}`)
     const query = decodeSQL(row.query, `query of ${name}`)
-    const security = parseViewSecurity(ddl)
+    const { security, refresh, unmanaged } = readViewHeader(ddl)
+    const unmanagedClauses = unmanaged.map((clause) => ({ object: name, ...clause }))
     if (row.engine === 'View') {
-      return { kind: 'view', database: row.database, name: row.name, query, ...security }
+      return { kind: 'view', database: row.database, name: row.name, query, ...security, unmanagedClauses }
     }
     const to = parseMaterializedViewTarget(ddl, row.database)
     return {
@@ -60,34 +65,10 @@ WHERE is_temporary = 0
       query,
       ...security,
       ...(to ? { to } : {}),
+      ...(refresh ? { refresh } : {}),
+      unmanagedClauses,
     }
   })
-}
-
-function parseViewSecurity(createQuery: string | undefined): ViewSecurity {
-  if (!createQuery) return {}
-  const tokens = tokenizeSQL(createQuery).filter((token) => !isTrivia(token))
-  const security: ViewSecurity = {}
-  const keyword = (index: number): string | undefined => {
-    const token = tokens[index]
-    return token?.kind === 'identifier' ? token.text.toUpperCase() : undefined
-  }
-  let depth = 0
-  for (const [index, token] of tokens.entries()) {
-    if (token.text === '(' || token.text === '[' || token.text === '{') depth++
-    else if (token.text === ')' || token.text === ']' || token.text === '}') depth--
-    if (depth !== 0) continue
-    if (keyword(index) === 'AS' && (keyword(index + 1) === 'SELECT' || keyword(index + 1) === 'WITH')) break
-    if (keyword(index) === 'DEFINER' && tokens[index + 1]?.text === '=') {
-      const user = tokens[index + 2]
-      if (user) security.definer = identifierName(user) ?? stringLiteralValue(user)
-    }
-    if (keyword(index) === 'SQL' && keyword(index + 1) === 'SECURITY') {
-      const mode = keyword(index + 2)
-      if (mode === 'DEFINER' || mode === 'INVOKER' || mode === 'NONE') security.sqlSecurity = mode
-    }
-  }
-  return security
 }
 
 export async function listNonTableRows(
