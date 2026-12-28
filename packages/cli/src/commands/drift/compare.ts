@@ -148,7 +148,7 @@ export interface ObjectDriftDetail {
 }
 
 /** What ClickHouse stores in place of a secret in a view's query or a dictionary's source. */
-const HIDDEN_SECRET = "'[HIDDEN]'"
+export const HIDDEN_SECRET = "'[HIDDEN]'"
 
 interface ActualViewShape extends ViewSecurity {
   query: string

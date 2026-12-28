@@ -2,11 +2,13 @@ import { summarizeDriftReasons } from '../drift/compare.js'
 import type { DriftPayload } from '../drift/payload.js'
 import type { ChxOnCheckResult, TableScope } from '../../plugins.js'
 import { emitJson } from '../../runtime/json-output.js'
+import type { ViewCheck } from './views.js'
 
 export interface CheckPolicy {
   failOnPending: boolean
   failOnChecksumMismatch: boolean
   failOnDrift: boolean
+  failOnBrokenViews: boolean
 }
 
 export interface CheckInputs {
@@ -15,6 +17,7 @@ export interface CheckInputs {
   pending: string[]
   checksumMismatches: { name: string; expected: string; actual: string }[]
   drift: DriftPayload | null
+  views: ViewCheck | null
   pluginResults: ChxOnCheckResult[]
   tableScope: TableScope
   databaseMissing: boolean
@@ -33,6 +36,7 @@ export function evaluateCheck(inputs: CheckInputs): CheckResult {
   if (policy.failOnPending && pending.length > 0) failedChecks.push('pending_migrations')
   if (policy.failOnChecksumMismatch && checksumMismatches.length > 0) failedChecks.push('checksum_mismatch')
   if (policy.failOnDrift && drift?.drifted) failedChecks.push('schema_drift')
+  if (inputs.views) failedChecks.push(...failedViewChecks(inputs.views))
   for (const result of pluginResults) {
     const hasErrorFinding = result.findings.some((finding) => finding.severity === 'error')
     if (result.evaluated && !result.ok && hasErrorFinding) {
@@ -40,6 +44,13 @@ export function evaluateCheck(inputs: CheckInputs): CheckResult {
     }
   }
   return { ok: failedChecks.length === 0, failedChecks }
+}
+
+function failedViewChecks(views: ViewCheck): string[] {
+  return [
+    ...(views.broken.length ? ['broken_views'] : []),
+    ...(views.notChecked.some((view) => view.reason === 'server_error') ? ['views_not_checked'] : []),
+  ]
 }
 
 function buildPayload(inputs: CheckInputs, result: CheckResult) {
@@ -65,6 +76,7 @@ function buildPayload(inputs: CheckInputs, result: CheckResult) {
       object: driftReasonSummary.object,
       table: driftReasonSummary.table,
     },
+    ...(inputs.views ? { views: inputs.views } : {}),
     plugins: Object.fromEntries(
       inputs.pluginResults.map((entry) => [
         entry.plugin,
@@ -88,7 +100,7 @@ export function emitCheckJson(inputs: CheckInputs, result: CheckResult): void {
 }
 
 export function renderCheckText(inputs: CheckInputs, result: CheckResult): void {
-  const { policy, pending, checksumMismatches, drift, pluginResults, tableScope, databaseMissing, database, warnings } = inputs
+  const { policy, pending, checksumMismatches, drift, views, pluginResults, tableScope, databaseMissing, database, warnings } = inputs
 
   if (databaseMissing) {
     console.log(`⚠ Database "${database ?? ''}" does not exist on the target server.`)
@@ -97,7 +109,7 @@ export function renderCheckText(inputs: CheckInputs, result: CheckResult): void 
 
   console.log(`Check status: ${result.ok ? 'ok' : 'failed'}`)
   console.log(
-    `Policy: pending=${policy.failOnPending ? 'on' : 'off'}, checksum=${policy.failOnChecksumMismatch ? 'on' : 'off'}, drift=${policy.failOnDrift ? 'on' : 'off'}`,
+    `Policy: pending=${policy.failOnPending ? 'on' : 'off'}, checksum=${policy.failOnChecksumMismatch ? 'on' : 'off'}, drift=${policy.failOnDrift ? 'on' : 'off'}, views=${policy.failOnBrokenViews ? 'on' : 'off'}`,
   )
   console.log(`Pending migrations: ${pending.length}`)
   console.log(`Checksum mismatches: ${checksumMismatches.length}`)
@@ -115,6 +127,8 @@ export function renderCheckText(inputs: CheckInputs, result: CheckResult): void 
     })
     console.log(`Drift reasons: total=${summary.total}, object=${summary.object}, table=${summary.table}`)
   }
+  if (views) renderViews(views)
+  else if (policy.failOnBrokenViews) console.log('Broken views: not evaluated (missing snapshot or database)')
   if (pluginResults.length > 0) {
     console.log('Plugin checks:')
     for (const entry of pluginResults) {
@@ -131,10 +145,38 @@ export function renderCheckText(inputs: CheckInputs, result: CheckResult): void 
   }
 }
 
-export function resolvePolicy(strict: boolean, configCheck: { failOnPending?: boolean; failOnChecksumMismatch?: boolean; failOnDrift?: boolean } | undefined): CheckPolicy {
+function renderViews({ checked, broken, notChecked }: ViewCheck): void {
+  console.log(`Broken views: ${broken.length} (${checked} checked)`)
+  for (const { view, error } of broken) console.log(`- ${view}: ${error}`)
+  if (notChecked.length === 0) return
+  console.log(`Views not checked: ${notChecked.length}`)
+  // This reason applies to every view.
+  if (notChecked[0]?.reason === 'settings_locked') {
+    console.log(`- settings_locked (${notChecked[0].error})`)
+    return
+  }
+  for (const { view, reason, error } of notChecked) console.log(`- ${view}: ${reason}${error ? ` (${error})` : ''}`)
+}
+
+/** Reports `check --only-views`. */
+export function reportViews(views: ViewCheck, jsonMode: boolean): void {
+  const failedChecks = failedViewChecks(views)
+  const ok = failedChecks.length === 0
+  if (jsonMode) {
+    emitJson('check', { ok, failedChecks, views })
+  } else {
+    console.log(`Check status: ${ok ? 'ok' : 'failed'}`)
+    renderViews(views)
+    if (!ok) console.log(`Failed checks: ${failedChecks.join(', ')}`)
+  }
+  if (!ok) process.exitCode = 1
+}
+
+export function resolvePolicy(strict: boolean, configCheck: { failOnPending?: boolean; failOnChecksumMismatch?: boolean; failOnDrift?: boolean; failOnBrokenViews?: boolean } | undefined): CheckPolicy {
   return {
     failOnPending: strict ? true : configCheck?.failOnPending ?? true,
     failOnChecksumMismatch: strict ? true : configCheck?.failOnChecksumMismatch ?? true,
     failOnDrift: strict ? true : configCheck?.failOnDrift ?? true,
+    failOnBrokenViews: strict ? true : configCheck?.failOnBrokenViews ?? true,
   }
 }

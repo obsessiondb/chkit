@@ -1,0 +1,166 @@
+import { listViewDetails, type ClickHouseExecutor, type ClickHouseSettings, type IntrospectedView } from '@chkit/clickhouse'
+import {
+  compareCodePoints,
+  isTrivia,
+  listWritableColumns,
+  renderQualifiedName,
+  tokenizeSQL,
+  type SchemaDefinition,
+} from '@chkit/core'
+
+import { HIDDEN_SECRET } from '../drift/compare.js'
+
+export interface ViewCheck {
+  /** Views ClickHouse gave a verdict on, the broken ones included. */
+  checked: number
+  broken: { view: string; error: string }[]
+  notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'hidden_secret' | 'not_created' | 'settings_locked' | 'server_error'; error?: string }[]
+}
+
+// DESCRIBE and EXPLAIN run subqueries. These stop each one after its first rows.
+const LIMITS: ClickHouseSettings = {
+  max_threads: 1,
+  max_block_size: '1',
+  max_rows_to_read: '1',
+  read_overflow_mode: 'break',
+  // For a view whose own SETTINGS raise max_rows_to_read.
+  max_bytes_to_read: '1',
+  // The query cache rejects any overflow mode but 'throw'.
+  use_query_cache: 0,
+  describe_include_subcolumns: 0,
+}
+const SETTINGS_LOCKED = 'Trying views needs a user who may change query settings (readonly = 2 is enough, readonly = 1 is not) and has allow_experimental_analyzer = 1.'
+
+const EMPTY_LIST_OF_COLUMNS_QUERIED = 51
+const NO_COMMON_TYPE = 386
+const SETTING_CONSTRAINT_VIOLATION = 452
+const ACCESS_DENIED = 497
+/**
+ * Timeouts, limits, quotas, network, storage and Keeper: these say nothing about the view.
+ * 636 is a table function that cannot read its source.
+ * 373 is a session that a dropped request still locks.
+ */
+const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 373, 394, 396, 499, 636, 999, 1000])
+/**
+ * Errors a shortened subquery does not cause: a wrong argument type, an unknown function or column, FINAL, join keys.
+ * Known exception: a subquery that picks the table `merge()` reads or an aggregate function by name.
+ */
+const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([43, 46, 47, 181, NO_COMMON_TYPE, ACCESS_DENIED])
+
+/**
+ * Tries every view and materialized view in `definitions` on the live server, without writing or refreshing any.
+ * With `pending` migrations, a view the server lacks is not broken: one of them may create it.
+ */
+export async function checkViews(db: ClickHouseExecutor, definitions: readonly SchemaDefinition[], { pending = false } = {}): Promise<ViewCheck> {
+  const views = definitions
+    .flatMap((def) => (def.kind === 'view' || def.kind === 'materialized_view' ? [{ database: def.database, name: def.name, key: `${def.database}.${def.name}` }] : []))
+    .sort((a, b) => compareCodePoints(a.key, b.key))
+  const result: ViewCheck = { checked: 0, broken: [], notChecked: [] }
+  if (views.length === 0) return result
+  if (!(await canLimit(db))) {
+    return { ...result, notChecked: views.map(({ key }) => ({ view: key, reason: 'settings_locked', error: SETTINGS_LOCKED })) }
+  }
+
+  const details = await listViewDetails(db, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
+  const live = new Map(details.map((view) => [`${view.database}.${view.name}`, view]))
+  for (const view of views) await checkView(db, view, live.get(view.key), pending, result)
+  return result
+}
+
+/** Whether this user may set the read limits. The old analyzer's DESCRIBE does not look inside views. */
+async function canLimit(db: ClickHouseExecutor): Promise<boolean> {
+  try {
+    const [row] = await db.query<{ analyzer: boolean | number }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer", LIMITS)
+    return Number(row?.analyzer) === 1
+  } catch (error) {
+    // 164: READONLY
+    if ([164, SETTING_CONSTRAINT_VIOLATION].includes(serverCode(error) ?? 0)) return false
+    throw error
+  }
+}
+
+async function checkView(
+  db: ClickHouseExecutor,
+  { database, name, key }: { database: string; name: string; key: string },
+  live: IntrospectedView | undefined,
+  pending: boolean,
+  result: ViewCheck
+): Promise<void> {
+  const view = renderQualifiedName(database, name)
+  if (live?.kind === 'view' && hasParameters(live.query)) {
+    result.notChecked.push({ view: key, reason: 'parameterized' })
+    return
+  }
+  // Without SHOW COLUMNS on the view, ClickHouse 26.12 lists it with an empty statement.
+  if (live?.kind === 'materialized_view' && !live.query) {
+    result.notChecked.push({ view: key, reason: 'access_denied', error: `This user lacks the grant SHOW COLUMNS ON ${view}.` })
+    return
+  }
+  // The masked query is not the one the view runs.
+  if (live?.kind === 'materialized_view' && live.query.includes(HIDDEN_SECRET)) {
+    result.notChecked.push({ view: key, reason: 'hidden_secret' })
+    return
+  }
+  try {
+    // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
+    const outputs = await planQuery(db, live?.kind === 'materialized_view' ? live.query : `SELECT * FROM ${view}`)
+    const error = live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, outputs, live.to) : undefined
+    result.checked++
+    if (error) result.broken.push({ view: key, error })
+  } catch (failure) {
+    const code = serverCode(failure)
+    const error = failure instanceof Error ? failure.message.trim() : String(failure)
+    // A parameterized view reports this even to a user without grants, who cannot see its query.
+    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
+    else if (code === ACCESS_DENIED) result.notChecked.push({ view: key, reason: 'access_denied', error })
+    // UNKNOWN_TABLE, UNKNOWN_DATABASE
+    else if (pending && !live && (code === 60 || code === 81)) result.notChecked.push({ view: key, reason: 'not_created', error })
+    else if (code === undefined || SERVER_CODES.has(code)) result.notChecked.push({ view: key, reason: 'server_error', error })
+    else {
+      result.checked++
+      result.broken.push({ view: key, error })
+    }
+  }
+}
+
+/** Plans `query` and returns its output names. */
+async function planQuery(db: ClickHouseExecutor, query: string): Promise<string[]> {
+  const describe = (settings?: ClickHouseSettings) => db.query<{ name: string }>(`DESCRIBE (${query})`, settings)
+  const outputs = await describe(LIMITS).catch(async (first: unknown) => {
+    const code = serverCode(first)
+    if (code === undefined || SERVER_CODES.has(code) || CONCLUSIVE_CODES.has(code)) throw first
+    // A shortened subquery can fail on its own, so only the full query proves other errors.
+    return describe({ max_execution_time: 60 }).catch((second: unknown) => {
+      // A user capped below 60 seconds keeps their own limit.
+      if (serverCode(second) === SETTING_CONSTRAINT_VIOLATION) return describe()
+      throw second
+    }).catch((second: unknown) => {
+      if (first instanceof Error && second instanceof Error && SERVER_CODES.has(serverCode(second) ?? 0)) second.message = `${first.message.trim()} Not confirmed: ${second.message}`
+      throw second
+    })
+  })
+  // DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
+  // working view, such as a materialized view on a Kafka table, which a SELECT may not read.
+  await db.query(`EXPLAIN SELECT * FROM (${query})`, LIMITS).catch((error: unknown) => {
+    if ([undefined, NO_COMMON_TYPE].includes(serverCode(error))) throw error
+  })
+  return outputs.map((column) => column.name)
+}
+
+async function missingOutputs(db: ClickHouseExecutor, outputs: string[], to: { database: string; name: string }): Promise<string | undefined> {
+  const target = renderQualifiedName(to.database, to.name)
+  const columns = await listWritableColumns(target, (sql) => db.query(sql))
+  const missing = outputs.filter((output) => !columns.includes(output)).map((output) => JSON.stringify(output))
+  return missing.length ? `Its target ${target} has no column ${missing.join(', ')}: an insert loses the value, a refresh fails.` : undefined
+}
+
+function hasParameters(query: string): boolean {
+  const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
+  return tokens.some((token, i) => token.text === '{' && tokens[i + 2]?.text === ':')
+}
+
+/** The ClickHouse error code, or undefined for another error, such as a lost connection. */
+function serverCode(error: unknown): number | undefined {
+  const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+  return /^\d+$/.test(code) ? Number(code) : undefined
+}

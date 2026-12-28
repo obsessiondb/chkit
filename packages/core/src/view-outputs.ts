@@ -22,19 +22,21 @@ export async function assertViewOutputsInTarget(sql: string, query: <T>(sql: str
   const to = parseMaterializedViewTarget(row.ddl, row.database)
   if (!to) return
 
-  // A view can't write ALIAS and MATERIALIZED columns.
-  const describe = async (source: string) =>
-    (await query<{ name: string; default_type: string }>(`DESCRIBE TABLE ${source}`))
-      .flatMap((column) => /^(ALIAS|MATERIALIZED)$/.test(column.default_type) ? [] : [column.name])
   const target = renderQualifiedName(to.database, to.name)
-  const columns = await describe(target)
+  const columns = await listWritableColumns(target, query)
   const end = tokens.at(-1)?.text === ';' ? tokens.at(-1)?.start : undefined
   // Describing the bare query would run its scalar subqueries, which can scan the whole source.
-  const missing = (await describe(`view(SELECT * FROM (${sql.slice(tokens[modify + 1]?.end, end)}\n))`)).filter((column) => !columns.includes(column))
+  const missing = (await listWritableColumns(`view(SELECT * FROM (${sql.slice(tokens[modify + 1]?.end, end)}\n))`, query)).filter((column) => !columns.includes(column))
   if (missing.length === 0) return
   throw new Error(
     `The new query of ${label} outputs ${missing.map((column) => JSON.stringify(column)).join(', ')}, but its target ${target} has no such column to write to, so ClickHouse would silently drop the values. The view was not changed. Fix the name with AS, remove the output, or add the column to the target first.`
   )
+}
+
+/** The columns of `source` a view can write to: not `ALIAS` or `MATERIALIZED` ones. */
+export async function listWritableColumns(source: string, query: <T>(sql: string) => Promise<T[]>): Promise<string[]> {
+  return (await query<{ name: string; default_type: string }>(`DESCRIBE TABLE ${source}`))
+    .flatMap((column) => /^(ALIAS|MATERIALIZED)$/.test(column.default_type) ? [] : [column.name])
 }
 
 /**

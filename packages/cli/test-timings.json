@@ -7,6 +7,7 @@
     "src/test/table-select.e2e.test.ts": 34434,
     "src/test/sync-partitions-node.e2e.test.ts": 33570,
     "src/test/cutover-nested-backfill.obsessiondb.e2e.test.ts": 32811,
+    "src/test/check-broken-views.e2e.test.ts": 30000,
     "src/test/drift-unmanaged-clauses.e2e.test.ts": 27770,
     "src/test/migrate-interrupt.e2e.test.ts": 27671,
     "src/test/table-select-load.e2e.test.ts": 26357,

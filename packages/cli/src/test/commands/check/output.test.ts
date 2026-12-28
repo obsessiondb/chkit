@@ -4,10 +4,11 @@ import { type CheckInputs, renderCheckText } from '../../../commands/check/outpu
 
 const INPUTS: CheckInputs = {
   strict: false,
-  policy: { failOnPending: true, failOnChecksumMismatch: true, failOnDrift: true },
+  policy: { failOnPending: true, failOnChecksumMismatch: true, failOnDrift: true, failOnBrokenViews: false },
   pending: [],
   checksumMismatches: [],
   drift: null,
+  views: null,
   pluginResults: [],
   tableScope: { enabled: false, matchedTables: [], matchCount: 0 },
   databaseMissing: true,

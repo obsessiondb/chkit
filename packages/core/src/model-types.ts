@@ -461,6 +461,8 @@ export interface ChxCheckConfig {
    * to own the entire database.
    */
   failOnExtraObjects?: boolean
+  /** Try every view and materialized view in the schema against the live server. Defaults to `true`. */
+  failOnBrokenViews?: boolean
 }
 
 export interface ChxSafetyConfig {

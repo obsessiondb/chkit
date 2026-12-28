@@ -19,6 +19,9 @@ const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsession
 
 const CORE_COMMANDS = ['generate', 'migrate', 'status', 'drift', 'check', 'snapshot', 'query', 'plugin']
 
+// Flags chkit-py does not have, left out of the fixture its help is diffed against.
+const TS_ONLY_FLAGS = /^ {2}--only-views .*\n/gm
+
 const CLI_HELP_CASES: string[][] = [
   ['--help'],
   ['init', '--help'],
@@ -52,7 +55,7 @@ export async function renderCliHelp(): Promise<Record<string, string>> {
       if (result.exitCode !== 0 || result.stderr !== '') {
         throw new Error(`chkit ${args.join(' ')} exited ${result.exitCode}: ${result.stderr}`)
       }
-      help[args.join(' ')] = result.stdout.replaceAll(`v${CLI_VERSION}`, 'v{version}')
+      help[args.join(' ')] = result.stdout.replaceAll(`v${CLI_VERSION}`, 'v{version}').replace(TS_ONLY_FLAGS, '')
     }
     return help
   } finally {

@@ -19,7 +19,7 @@ Use the `chkit` CLI to define ClickHouse schemas in TypeScript or Python, genera
 | [`chkit migrate`](/cli/migrate/) | Apply pending migration files to ClickHouse |
 | [`chkit status`](/cli/status/) | Show migration status (total, applied, pending, checksum mismatches) |
 | [`chkit drift`](/cli/drift/) | Compare snapshot against live ClickHouse and report differences |
-| [`chkit check`](/cli/check/) | Run policy checks for CI gates (pending, checksums, drift, plugins) |
+| [`chkit check`](/cli/check/) | Run policy checks for CI gates (pending, checksums, drift, views, plugins) |
 | [`chkit snapshot`](/cli/snapshot/) | Rebuild `snapshot.json` from schema definitions, for example after a merge conflict |
 | [`chkit query`](/cli/query/) | Run an ad-hoc SQL query against the configured target |
 | [`chkit pull`](/cli/pull/) | Introspect live ClickHouse and generate a schema file |
@@ -46,7 +46,7 @@ chkit generate --name init   # produce migration SQL + snapshot
 chkit migrate --json         # inspect the pending plan without applying
 chkit migrate --apply        # apply reviewed migrations to ClickHouse
 chkit status                 # verify migration state
-chkit check                  # CI gate: pending, checksums, drift, plugins
+chkit check                  # CI gate: pending, checksums, drift, views, plugins
 ```
 
 ## Global flags
