@@ -81,7 +81,7 @@ describe('checkViews', () => {
 
   for (const [name, options] of [['readonly = 1', { rejected: '164' }], ['locked settings', { rejected: '452' }], ['the old analyzer', { analyzer: false }]] as const) {
     test(`a user with ${name} sends no settings and runs no scalar subquery`, async () => {
-      expect((await check(() => {}, options)).probes).toEqual(['DESCRIBE TABLE view(SELECT 1)'])
+      expect((await check(() => {}, options)).probes).toEqual(['DESCRIBE TABLE view(SELECT 1)', 'DESCRIBE TABLE app.v'])
     })
   }
 })

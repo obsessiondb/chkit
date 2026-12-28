@@ -170,7 +170,12 @@ async function checkView(
         throw second
       })
     })
-    const error = live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, outputs, live.to) : undefined
+    // view() plans only the query, so it misses a column that a SELECT * view still declares but no longer gets.
+    const declared = live?.kind === 'view' && !limited ? await describe(db, `TABLE ${renderQualifiedName(database, name)}`) : []
+    const lost = declared.filter((column) => !outputs.includes(column)).map((column) => JSON.stringify(column))
+    const error = lost.length
+      ? `Its query no longer returns ${lost.join(', ')}.`
+      : live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, outputs, live.to) : undefined
     result.checked++
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
