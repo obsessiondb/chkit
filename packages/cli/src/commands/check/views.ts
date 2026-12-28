@@ -23,8 +23,12 @@ const LIMITS: ClickHouseSettings = {
   max_block_size: '1',
   max_rows_to_read: '1',
   read_overflow_mode: 'break',
+  // For a view whose own SETTINGS raise max_rows_to_read.
+  max_rows_to_read_leaf: '1',
+  read_overflow_mode_leaf: 'break',
   // The query cache rejects any overflow mode but 'throw'.
   use_query_cache: 0,
+  describe_include_subcolumns: 0,
 }
 const SETTINGS_LOCKED = 'Trying views needs a user who may change query settings (readonly = 2 is enough, readonly = 1 is not) and has allow_experimental_analyzer = 1.'
 
@@ -36,7 +40,7 @@ const ACCESS_DENIED = 497
  * Timeouts, limits, quotas, network, storage and Keeper: these say nothing about the view.
  * 636 is a table function that cannot read its source.
  */
-const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 394, 499, 636, 999, 1000])
+const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 394, 396, 499, 636, 999, 1000])
 /**
  * Errors a shortened subquery does not cause: a wrong argument type, an unknown function or column, FINAL, join keys.
  * Known exception: a subquery that picks the table `merge()` reads or an aggregate function by name.
