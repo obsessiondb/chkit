@@ -4,8 +4,8 @@ import { buildIntrospectedTables, type SystemColumnRow } from './index.js'
 import { readViewHeader } from './view-header.js'
 
 describe('unmanaged clauses', () => {
-  test('reports what is left of each column after its name, type, default, comment and codec', () => {
-    const clauses = tableClauses(
+  test('reports what is left of each column after its name, type, default and the clauses with a field', () => {
+    const { clauses, ttls } = tableClauses(
       '`ttl` DateTime, ' +
         "`plain` Enum8('TTL' = 1) DEFAULT 'TTL' COMMENT 'it\\'s TTL x' CODEC(ZSTD(1)), " +
         '`reads_ttl` DateTime DEFAULT ttl CODEC(Delta(4), LZ4), ' +
@@ -22,23 +22,28 @@ describe('unmanaged clauses', () => {
         'PROJECTION r INDEX (type, ttl) TYPE basic, ' +
         'PROJECTION s INDEX type TYPE basic WITH SETTINGS (index_granularity = 1024)',
       {
+        ttl: '',
         plain: "'TTL'",
         reads_ttl: 'ttl',
         both: 'ttl',
+        grouped: '',
         bare: "defaultValueOfTypeName('UInt8')",
         explicit: "defaultValueOfTypeName('String')",
         unread: 'another',
         every: "'x'",
+        future: '',
       }
     )
+    expect(ttls).toEqual([
+      ['both', 'ttl + toIntervalDay(1)'],
+      ['grouped', '(ttl + 1) + toIntervalDay(1)'],
+      ['bare', 'ttl'],
+      ['every', 'ttl'],
+    ])
     expect(clauses).toEqual([
-      ['both', 'TTL', 'TTL ttl + toIntervalDay(1)'],
-      ['grouped', 'TTL', 'TTL (ttl + 1) + toIntervalDay(1)'],
       ['grouped', 'SETTINGS', 'SETTINGS (min_compress_block_size = 1024)'],
-      ['bare', 'TTL', 'TTL ttl'],
       ['unread', 'STATISTICS', 'STATISTICS(uniq)'],
       ['every', 'STATISTICS', 'STATISTICS(tdigest, uniq)'],
-      ['every', 'TTL', 'TTL ttl'],
       ['every', 'SETTINGS', 'SETTINGS (a = 1, b = 2)'],
       ['future', 'FOO', 'FOO bar(1)'],
       ['q', 'WITH SETTINGS', 'WITH SETTINGS (index_granularity = 1024)'],
@@ -96,5 +101,8 @@ function tableClauses(columnList: string, defaults: Record<string, string>) {
     ([name, default_expression], position): SystemColumnRow => ({ database: 'app', table: 't', name, type: 'String', default_kind: 'DEFAULT', default_expression, position })
   )
   const [table] = buildIntrospectedTables([tableRow(columnList)], columns, [])
-  return table?.unmanagedClauses?.map(({ column, projection, clause, sql }) => [column ?? projection, clause, sql])
+  return {
+    clauses: table?.unmanagedClauses?.map(({ column, projection, clause, sql }) => [column ?? projection, clause, sql]),
+    ttls: table?.columns.flatMap(({ name, ttl }) => (ttl ? [[name, ttl]] : [])),
+  }
 }

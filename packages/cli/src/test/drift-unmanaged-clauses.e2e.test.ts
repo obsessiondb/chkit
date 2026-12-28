@@ -57,7 +57,7 @@ const events = table({
     { name: 'day', type: 'Date', defaultKind: 'MATERIALIZED', default: 'fn:toDate(ts)' },
     { name: 'twice', type: 'UInt64', defaultKind: 'ALIAS', default: 'fn:id*2' },
     { name: 'raw', type: 'UInt8', defaultKind: 'EPHEMERAL' },
-    { name: 'label', type: 'LowCardinality(Nullable(String))', codec: { kind: 'ZSTD', level: 3 }, comment: "it's, a (comment)" },
+    { name: 'label', type: 'LowCardinality(Nullable(String))', codec: { kind: 'ZSTD', level: 3 }, comment: "it's, a (comment)", ttl: 'ts + INTERVAL 7 DAY' },
     { name: 'payload', type: 'String', default: { expression: "if(raw = 1, concat('SETTINGS (a = 1)', toString(id)), 'x')" } },
   ],
   indexes: [{ name: 'i', type: 'minmax', expression: 'ts', granularity: 1 }],
@@ -77,7 +77,6 @@ export default schema(events, recent, ids, mv)`)
     expect(json('check')).toMatchObject({ ok: true, warnings: [] })
     expect(json('pull', ['--dryrun', '--database', database]).warnings).toEqual([])
 
-    await db.command(`ALTER TABLE ${events} MODIFY COLUMN payload String TTL ts + INTERVAL 7 DAY`)
     await db.command(`ALTER TABLE ${events} MODIFY COLUMN payload MODIFY SETTING min_compress_block_size = 1024`)
     await db.command(`ALTER TABLE ${events} ADD STATISTICS id TYPE tdigest SETTINGS allow_experimental_statistics = 1`)
     await db.command(`ALTER TABLE ${database}.recent MODIFY SQL SECURITY NONE`)
@@ -90,7 +89,6 @@ export default schema(events, recent, ids, mv)`)
 
     const eventClauses = [
       { object: events, column: 'id', clause: 'STATISTICS', sql: 'STATISTICS(tdigest)' },
-      { object: events, column: 'payload', clause: 'TTL', sql: 'TTL ts + toIntervalDay(7)' },
       { object: events, column: 'payload', clause: 'SETTINGS', sql: 'SETTINGS (min_compress_block_size = 1024)' },
       { object: events, projection: 'p', clause: 'WITH SETTINGS', sql: 'WITH SETTINGS (index_granularity = 1024)' },
       { object: events, projection: 'pi', clause: 'WITH SETTINGS', sql: 'WITH SETTINGS (index_granularity = 1024)' },
@@ -98,11 +96,11 @@ export default schema(events, recent, ids, mv)`)
     const mvClause = { object: `${database}.mv`, column: 'id', clause: 'COMMENT', sql: "COMMENT 'c'" }
     const unmanagedClauses = [...eventClauses, mvClause]
     expect(json('drift')).toMatchObject({ drifted: false, unmanagedClauses })
-    expect(text('drift')).toContain(`- ${events} column payload: TTL ts + toIntervalDay(7)`)
-    expect(json('check', ['--strict'])).toMatchObject({ ok: true, failedChecks: [], warnings: [expect.stringContaining('6 live clause(s)')] })
+    expect(text('drift')).toContain(`- ${events} column payload: SETTINGS (min_compress_block_size = 1024)`)
+    expect(json('check', ['--strict'])).toMatchObject({ ok: true, failedChecks: [], warnings: [expect.stringContaining('5 live clause(s)')] })
     expect(json('pull', ['--dryrun', '--database', database]).warnings).toEqual(
       expect.arrayContaining([
-        expect.stringContaining(`${events} column payload: TTL ts + toIntervalDay(7)`),
+        expect.stringContaining(`${events} column payload: SETTINGS (min_compress_block_size = 1024)`),
         expect.stringContaining(`SQL SECURITY NONE of "${database}.recent"`),
       ])
     )
@@ -117,7 +115,7 @@ export default schema(events, recent, ids, mv)`)
     expect(remaining).toEqual(keepsComment ? [...eventsRemaining, mvClause] : eventsRemaining)
     expect(inPlace).toHaveLength(keepsComment ? 1 : 2)
     expect(inPlace).toEqual(expect.arrayContaining([
-      expect.objectContaining({ operation: 'DROP PROJECTION', lostClauses: [eventClauses[3]] }),
+      expect.objectContaining({ operation: 'DROP PROJECTION', lostClauses: [eventClauses[2]] }),
       ...(keepsComment ? [] : [expect.objectContaining({ operation: 'MODIFY QUERY', lostClauses: [mvClause] })]),
     ]))
 
@@ -144,11 +142,11 @@ test('migrate warns about clauses lost through formatted ALTERs and a rename acr
 }))`)
     text('generate')
     text('migrate', ['--apply'])
-    await db.command(`ALTER TABLE ${events} MODIFY COLUMN x String TTL ts + INTERVAL 7 DAY`)
+    await db.command(`ALTER TABLE ${events} MODIFY COLUMN x MODIFY SETTING min_compress_block_size = 1024`)
     await db.command(`ALTER TABLE ${events} ADD PROJECTION p (SELECT id ORDER BY ts) WITH SETTINGS (index_granularity = 1024)`)
 
     await db.command(`ALTER TABLE ${events} ADD COLUMN n Nested(a UInt8, b String)`)
-    await db.command(`ALTER TABLE ${events} MODIFY COLUMN n.a Array(UInt8) TTL ts + INTERVAL 1 DAY`)
+    await db.command(`ALTER TABLE ${events} MODIFY COLUMN n.a MODIFY SETTING min_compress_block_size = 1024`)
     await db.command(`CREATE VIEW ${database}.aliased (a, b) AS SELECT id, ts FROM ${events}`)
     const { warnings } = json('pull', ['--dryrun', '--database', database])
     expect(warnings.filter((warning: string) => warning.includes('aliased'))).toEqual([])
@@ -164,8 +162,8 @@ test('migrate warns about clauses lost through formatted ALTERs and a rename acr
     const { schemaWarnings } = json('migrate', ['--apply', '--allow-destructive'])
     expect(schemaWarnings.filter((warning: { lostClauses?: unknown }) => warning.lostClauses)).toMatchObject([
       { migration: '29990101000000_a.sql', statement: 1, operation: 'DROP PROJECTION', lostClauses: [{ projection: 'p', clause: 'WITH SETTINGS' }] },
-      { migration: '29990101000001_b.sql', statement: 1, operation: 'DROP COLUMN', lostClauses: [{ column: 'x', clause: 'TTL' }] },
-      { migration: '29990101000001_b.sql', statement: 3, operation: 'DROP COLUMN', lostClauses: [{ column: 'n.a', clause: 'TTL' }] },
+      { migration: '29990101000001_b.sql', statement: 1, operation: 'DROP COLUMN', lostClauses: [{ column: 'x', clause: 'SETTINGS' }] },
+      { migration: '29990101000001_b.sql', statement: 3, operation: 'DROP COLUMN', lostClauses: [{ column: 'n.a', clause: 'SETTINGS' }] },
     ])
     expect(json('drift').unmanagedClauses).toEqual([])
   } finally {

@@ -35,7 +35,7 @@ Use the `snapshot.json` in `metaDir` and a connection whose [MergeTree index gra
 
 ### Live clauses without a schema field
 
-In TypeScript, `drift` lists column and projection clauses that the schema cannot declare, such as column `TTL`, `STATISTICS` and `SETTINGS`, usually added with a [manual migration](/cli/generate/#empty-mode). See `unmanagedClauses` in `--json`. They do not count as drift, and `check` only warns about them. [`migrate` warns](/cli/migrate/#clauses-lost-in-a-rebuild) before a migration drops them.
+In TypeScript, `drift` lists column and projection clauses that the schema cannot declare, such as column `STATISTICS` and `SETTINGS`, usually added with a [manual migration](/cli/generate/#empty-mode). See `unmanagedClauses` in `--json`. They do not count as drift, and `check` only warns about them. [`migrate` warns](/cli/migrate/#clauses-lost-in-a-rebuild) before a migration drops them.
 
 ### What drift does not compare
 
@@ -217,7 +217,7 @@ Use [`chkit check`](/cli/check/) with `failOnDrift` to enforce drift-free state 
     }
   ],
   "unmanagedClauses": [
-    { "object": "analytics.events", "column": "payload", "clause": "TTL", "sql": "TTL ts + toIntervalDay(7)" }
+    { "object": "analytics.events", "column": "payload", "clause": "SETTINGS", "sql": "SETTINGS (min_compress_block_size = 1024)" }
   ]
 }
 ```
