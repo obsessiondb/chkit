@@ -57,7 +57,7 @@ const events = table({
     { name: 'day', type: 'Date', defaultKind: 'MATERIALIZED', default: 'fn:toDate(ts)' },
     { name: 'twice', type: 'UInt64', defaultKind: 'ALIAS', default: 'fn:id*2' },
     { name: 'raw', type: 'UInt8', defaultKind: 'EPHEMERAL' },
-    { name: 'label', type: 'LowCardinality(Nullable(String))', codec: { kind: 'ZSTD', level: 3 }, comment: "it's, a (comment)" },
+    { name: 'label', type: 'LowCardinality(Nullable(String))', codec: { kind: 'ZSTD', level: 3 }, comment: "it's, a (comment)", ttl: 'ts + INTERVAL 7 DAY' },
     { name: 'payload', type: 'String', default: { expression: "if(raw = 1, concat('SETTINGS (a = 1)', toString(id)), 'x')" } },
   ],
   indexes: [{ name: 'i', type: 'minmax', expression: 'ts', granularity: 1 }],
