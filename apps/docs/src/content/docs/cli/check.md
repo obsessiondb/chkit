@@ -19,6 +19,7 @@ chkit check [flags]
 |------|------|---------|-------------|
 | `--strict` | boolean | `false` | Fail on pending migrations, checksum mismatches and drift regardless of config |
 | `-t`, `--table <selector>` | string | — | [Scope drift and plugin checks](/cli/overview/#table-scope). An empty match skips the check. |
+| `--only-views` | boolean | `false` | [Only try every view](#after-a-deploy), whatever the config. TypeScript only |
 
 Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
@@ -32,12 +33,48 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 | Fail on checksum mismatch | `check.failOnChecksumMismatch` | `true` | Applied migration files have been modified |
 | Fail on drift | `check.failOnDrift` | `true` | Live ClickHouse schema differs from snapshot ([not every property is compared](/cli/drift/#what-drift-does-not-compare)) |
 | Fail on extra objects | `check.failOnExtraObjects` | `false` | Objects exist in ClickHouse that are not in your schema |
+| Fail on broken views | `check.failOnBrokenViews` | `false` | A view or materialized view no longer works ([details](#broken-views)). TypeScript only |
 
-[Drift](/cli/drift/) reports `extra_object` even on shared databases. Set `check.failOnExtraObjects: true` to count unmanaged objects as drift when chkit owns the whole database. `--strict` leaves this option unchanged.
+[Drift](/cli/drift/) reports `extra_object` even on shared databases. Set `check.failOnExtraObjects: true` to count unmanaged objects as drift when chkit owns the whole database. `--strict` leaves this option and `check.failOnBrokenViews` unchanged.
 
 ### Drift evaluation
 
 `check` requires a ClickHouse connection. Without a snapshot, it skips drift even with `--strict`. Check `driftEvaluated` in JSON output. A [MergeTree index granularity](/configuration/overview/#mergetree-index-granularity-clickhouseindexgranularity) mismatch stops the command before policy checks.
+
+### Broken views
+
+A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. With `check.failOnBrokenViews: true`, `check` tries every view and materialized view in the snapshot on the live server, four at a time, and names each broken one with its ClickHouse error. A view missing on the server counts as broken. `--table` does not limit the views.
+
+`check` plans each query with `DESCRIBE (SELECT …)`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar subqueries, and `check` stops each one after its first rows. It repeats a failed attempt without that limit, and always runs without it for a `readonly = 1` user, who cannot change settings.
+
+For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns, because ClickHouse drops those values.
+
+Some views are listed as not checked:
+
+| Reason | Meaning | Fails the check |
+|--------|---------|-----------------|
+| `parameterized` | The view needs parameters | No |
+| `access_denied` | The user may not read the view or something it reads | No |
+| `server_error` | Another error, such as a timeout or memory limit, that doesn't show the view is broken | Yes, as `views_not_checked` |
+
+A lost connection fails the command.
+
+Not detected: errors that depend on the rows, such as a view that still converts a column to a number after the column became a `String`, and output types that a target cannot store.
+
+#### After a deploy
+
+Run `chkit check --only-views` as the last deploy step. It needs only the snapshot and a connection, and skips pending migrations, checksums, drift and plugins, so they cannot decide the result. It works without `check.failOnBrokenViews` and cannot be combined with `--table`.
+
+```
+Check status: failed
+Broken views: 1 (14 checked)
+- analytics.daily_totals: Unknown expression identifier `amount` in scope SELECT sum(amount) AS total FROM analytics.events.
+Views not checked: 1
+- analytics.events_by_id: parameterized
+Failed checks: broken_views
+```
+
+With `--json`, the output has `ok`, `failedChecks` and `views`.
 
 ### Plugin check integration
 
@@ -96,16 +133,24 @@ chkit check --json
   "policy": {
     "failOnPending": true,
     "failOnChecksumMismatch": true,
-    "failOnDrift": true
+    "failOnDrift": true,
+    "failOnBrokenViews": true
   },
   "ok": false,
-  "failedChecks": ["pending_migrations", "plugin:codegen"],
+  "failedChecks": ["pending_migrations", "broken_views", "plugin:codegen"],
   "pendingCount": 2,
   "checksumMismatchCount": 0,
   "drifted": false,
   "driftEvaluated": true,
   "driftReasonCounts": {},
   "driftReasonTotals": { "total": 0, "object": 0, "table": 0 },
+  "views": {
+    "checked": 14,
+    "broken": [
+      { "view": "analytics.daily_totals", "error": "Unknown expression identifier `amount` in scope SELECT sum(amount) AS total FROM analytics.events." }
+    ],
+    "notChecked": [{ "view": "analytics.events_by_id", "reason": "parameterized" }]
+  },
   "plugins": {
     "codegen": {
       "evaluated": true,
@@ -117,10 +162,14 @@ chkit check --json
 }
 ```
 
+`views` is present only when the views were tried. `notChecked` entries other than `parameterized` have the ClickHouse `error`.
+
 Possible values for `failedChecks`:
 - `pending_migrations` — pending migrations exist
 - `checksum_mismatch` — applied migration checksums don't match
 - `schema_drift` — live schema differs from snapshot
+- `broken_views` — a view no longer works
+- `views_not_checked` — a server error left a view without a result
 - `plugin:<name>` — a plugin check reported an error
 
 ## Related commands
