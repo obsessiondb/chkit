@@ -23,13 +23,18 @@ const LIMITS: ClickHouseSettings = {
   max_block_size: '1',
   max_rows_to_read: '1',
   read_overflow_mode: 'break',
+  // The query cache rejects any overflow mode but 'throw'.
+  use_query_cache: 0,
 }
 
 const ACCESS_DENIED = 497
 const EMPTY_LIST_OF_COLUMNS_QUERIED = 51
 const UNKNOWN_TABLE = 60
 const UNKNOWN_DATABASE = 81
-/** Errors the value of a scalar subquery cannot cause, and server limits a second try would only strain. */
+/**
+ * Not tried again: errors a shortened scalar subquery does not cause, except 47 when it picks the table
+ * `merge()` reads, and server limits a second try would only strain.
+ */
 const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([
   46, // UNKNOWN_FUNCTION
   47, // UNKNOWN_IDENTIFIER

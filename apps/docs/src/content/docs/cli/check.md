@@ -64,6 +64,8 @@ A lost connection fails the command.
 
 Not detected: errors that depend on the rows, such as a view that still converts a column to a number after the column became a `String`, and output types that a target cannot store.
 
+A working view can be reported as broken when a scalar subquery picks the table that `merge()` reads.
+
 #### After a deploy
 
 Run `chkit check --only-views` as the last deploy step. It needs only the snapshot and a connection, and skips pending migrations, checksums, drift and plugins, so they cannot decide the result. It ignores `check.failOnBrokenViews`, counts a missing view as broken and cannot be combined with `--table`.

@@ -130,6 +130,7 @@ test('a healthy project passes without a check config for every kind of user', a
   const users = {
     readonly: await createUser('readonly', 'readonly = 1', all),
     locked: await createUser('locked', 'max_threads = 2 CONST', all),
+    query_cache: await createUser('query_cache', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'ignore'", all),
     old_analyzer: await createUser('old_analyzer', 'allow_experimental_analyzer = 0', all),
   }
   const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 11, broken: [], notChecked: [parameterized] } }
