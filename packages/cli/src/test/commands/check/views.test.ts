@@ -27,7 +27,7 @@ async function check(answer: (settings: ClickHouseSettings, sql: string) => void
 const HEALTHY = { checked: 1, broken: [], notChecked: [] }
 
 describe('checkViews', () => {
-  for (const code of ['159', '202', '210', '241']) {
+  for (const code of ['159', '202', '210', '241', '373']) {
     test(`server error ${code} says nothing about the view and is not tried again`, async () => {
       const { result, probes } = await check(() => { throw serverError(code) })
       expect(result).toEqual({ checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'server_error', error: `server said ${code}` }] })

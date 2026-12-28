@@ -36,8 +36,9 @@ const ACCESS_DENIED = 497
 /**
  * Timeouts, limits, quotas, network, storage and Keeper: these say nothing about the view.
  * 636 is a table function that cannot read its source.
+ * 373 is a session that a dropped request still locks.
  */
-const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 394, 396, 499, 636, 999, 1000])
+const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 373, 394, 396, 499, 636, 999, 1000])
 /**
  * Errors a shortened subquery does not cause: a wrong argument type, an unknown function or column, FINAL, join keys.
  * Known exception: a subquery that picks the table `merge()` reads or an aggregate function by name.
