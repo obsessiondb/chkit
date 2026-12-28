@@ -63,7 +63,8 @@ Known limits:
 
 - Errors that depend on the rows are not detected, such as a view that still converts a column to a number after the column became a `String`. Neither are output types that a target cannot store, or a `WITH FILL` or `RANGE` window that does not support a column's new type.
 - `--only-views` does not notice that a table has replaced a view of the same name. Drift does.
-- A view whose own `SETTINGS` raise both `max_rows_to_read` and `max_rows_to_read_leaf` runs its subqueries in full.
+- A view whose own `SETTINGS` raise both `max_rows_to_read` and `max_bytes_to_read` runs its subqueries in full.
+- Before ClickHouse 26.12, a working materialized view whose own `SETTINGS` contain `allow_experimental_analyzer = 0` is reported as broken. Remove that setting from the view, or set `check.failOnBrokenViews` to `false`.
 - A working view can be reported as broken when a scalar subquery picks the table that `merge()` reads or an aggregate function by name.
 
 #### After a deploy

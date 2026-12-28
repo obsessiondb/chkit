@@ -22,8 +22,7 @@ const LIMITS: ClickHouseSettings = {
   max_rows_to_read: '1',
   read_overflow_mode: 'break',
   // For a view whose own SETTINGS raise max_rows_to_read.
-  max_rows_to_read_leaf: '1',
-  read_overflow_mode_leaf: 'break',
+  max_bytes_to_read: '1',
   // The query cache rejects any overflow mode but 'throw'.
   use_query_cache: 0,
   describe_include_subcolumns: 0,
