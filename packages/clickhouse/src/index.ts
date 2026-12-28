@@ -42,6 +42,7 @@ import {
 import {
 	parseConstraintsFromCreateTableQuery,
 	parseProjectionsFromCreateTableQuery,
+	parseColumnTTLs,
 	parseTableClauses,
 } from './create-table-parser.js'
 
@@ -551,6 +552,7 @@ export function buildIntrospectedTables(
 			)
 			const { readKey, ambiguousKeys } = keyReader(columnRows)
 			const clauses = parseTableClauses(row.create_table_query)
+			const columnTTLs = parseColumnTTLs(row.create_table_query, columnRows.length)
 			const indexRows = (indexesByTable.get(key) ?? []).filter(
 				(index) => !isServerGeneratedIndex(index.name, row.create_table_query),
 			)
@@ -564,7 +566,10 @@ export function buildIntrospectedTables(
 				uniqueKey: clauses.uniqueKey,
 				partitionBy: readKey('partitionBy', clauses.partitionBy, row.partition_key),
 				...(ambiguousKeys.length && { ambiguousKeys }),
-				columns: columnRows.map(normalizeColumnFromSystemRow),
+				columns: columnRows.map((column) => {
+					const ttl = columnTTLs.get(column.name)
+					return { ...normalizeColumnFromSystemRow(column), ...(ttl ? { ttl } : {}) }
+				}),
 				settings: clauses.settings,
 				indexes: indexRows.map(normalizeIndexFromSystemRow),
 				projections: parseProjectionsFromCreateTableQuery(

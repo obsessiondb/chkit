@@ -184,6 +184,7 @@ export function table(input: KafkaTableInput | KeylessTableInput | TableInput | 
     columns: declared.map((column) => ({
       ...column,
       type: typeof column.type === 'string' ? column.type : clickhouseType(column.type),
+      ttl: column.ttl === undefined ? undefined : schemaSQL(column.ttl),
     })),
     sampleBy: input.sampleBy === undefined ? undefined : schemaSQL(input.sampleBy),
     primaryKey: input.primaryKey ?? input.orderBy ?? [],

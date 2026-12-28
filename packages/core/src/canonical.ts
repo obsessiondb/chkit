@@ -59,6 +59,7 @@ function canonicalizeColumn(column: ColumnDefinition): ColumnDefinition {
     type: typeof column.type === 'string' ? column.type.trim() : column.type,
     comment: canonicalizeComment(column.comment),
     codec: column.codec ? canonicalizeCodec(column.codec) : undefined,
+    ttl: column.ttl === undefined ? undefined : normalizeStoredSQL(column.ttl),
     // `{ expression }` becomes the legacy `fn:` string, so snapshots, plans,
     // drift and chkit-py share one representation (#234). A column without a
     // default gains no key, and an overwritten key keeps the position the

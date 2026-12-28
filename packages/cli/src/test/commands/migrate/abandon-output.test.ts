@@ -66,10 +66,10 @@ describe('renderAbandonText', () => {
     expect(next).not.toContain('before-retry')
     // ClickHouse rejects a REMOVE once the column has no such expression.
     expect(next).toContain(
-      "A column's MODIFY COLUMN ... REMOVE DEFAULT or REMOVE MATERIALIZED is not safe: it fails once the column has no such expression.",
+      "A column's MODIFY COLUMN ... REMOVE DEFAULT, REMOVE MATERIALIZED or REMOVE TTL is not safe: it fails once the column has no such expression.",
     )
     expect(lines.find((line) => line.startsWith('Or regenerate it:'))).toContain(
-      'The new migration may repeat statements that completed; remove those that cannot run twice, such as a REMOVE DEFAULT or REMOVE MATERIALIZED, before you apply it.',
+      'The new migration may repeat statements that completed; remove those that cannot run twice, such as a REMOVE DEFAULT, REMOVE MATERIALIZED or REMOVE TTL, before you apply it.',
     )
     expect(lines).toContain(
       'A data load adds its rows again unless it has a -- before-retry: line that undoes it. That line runs only for a statement that keeps its position, operation type and key.',

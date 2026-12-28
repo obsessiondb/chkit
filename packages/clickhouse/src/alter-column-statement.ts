@@ -15,6 +15,8 @@ export interface ColumnIntent {
   comment?: string
   /** `REMOVE CODEC`. A codec the statement sets is compared between replicas only. */
   codecRemoved?: boolean
+  /** `REMOVE TTL`. A TTL the statement sets is compared between replicas only. */
+  ttlRemoved?: boolean
 }
 
 const DEFAULT_KINDS = new Set(['DEFAULT', 'MATERIALIZED', 'ALIAS', 'EPHEMERAL'])
@@ -41,6 +43,7 @@ export function parseModifyColumnIntent(statement: string, column: string): Colu
     if (DEFAULT_KINDS.has(removed)) return { defaultKind: '' }
     if (removed === 'CODEC') return { codecRemoved: true }
     if (removed === 'COMMENT') return { comment: '' }
+    if (removed === 'TTL') return { ttlRemoved: true }
     return {}
   }
 
@@ -74,6 +77,22 @@ export function parseModifyColumnIntent(statement: string, column: string): Colu
       return intent
     }
   }
+}
+
+/** The columns an `ALTER TABLE` adds or modifies. */
+export function changedColumnNames(statement: string): Set<string> {
+  const tokens = significantTokens(statement)
+  const names = new Set<string>()
+  let depth = 0
+  for (const [i, token] of tokens.entries()) {
+    depth += nesting(token)
+    if (depth !== 0 || word(token) !== 'COLUMN' || !['ADD', 'MODIFY'].includes(word(tokens[i - 1]))) continue
+    let at = i + 1
+    if (word(tokens[at]) === 'IF') at += word(tokens[at + 1]) === 'NOT' ? 3 : 2
+    const name = tokens[at] && identifierName(tokens[at] as SQLToken)
+    if (name !== undefined) names.add(name)
+  }
+  return names
 }
 
 function parseCommentColumnIntent(tokens: SQLToken[], column: string): ColumnIntent {

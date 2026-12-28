@@ -38,7 +38,7 @@ The public API is typed. Schema objects are frozen Pydantic v2 models that rejec
 
 ## Interoperability with TypeScript chkit
 
-Both CLIs use the same migration journal and camelCase snapshot format. For a shared snapshot, use string database names and omit TypeScript [database declarations](/schema/dsl-reference/#databases), [sampling keys](/schema/dsl-reference/#sampling-in-typescript) and [initial table loads](/schema/dsl-reference/#initial-load-from-a-select). Python cannot load those definitions.
+Both CLIs use the same migration journal and camelCase snapshot format. For a shared snapshot, use string database names and omit TypeScript [database declarations](/schema/dsl-reference/#databases), [sampling keys](/schema/dsl-reference/#sampling-in-typescript), [column TTLs](/schema/dsl-reference/#ttl-string--sqlfragment-optional) and [initial table loads](/schema/dsl-reference/#initial-load-from-a-select). Python cannot load those definitions.
 
 ## Differences from the TypeScript version
 

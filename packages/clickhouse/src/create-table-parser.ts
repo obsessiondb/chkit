@@ -1,5 +1,6 @@
 import {
   findQuoteEnd,
+  identifierName,
   isQuoteChar,
   isTrivia,
   normalizeProjectionIndex,
@@ -18,7 +19,7 @@ type ProjectionDefinitionShape =
 
 const TWO_WORD_CLAUSES: ReadonlySet<string> = new Set(['PRIMARY KEY', 'ORDER BY', 'PARTITION BY', 'UNIQUE KEY', 'SAMPLE BY'])
 const NESTING: Readonly<Record<string, number>> = { '(': 1, '[': 1, ')': -1, ']': -1 }
-const OPERATOR_WORDS: ReadonlySet<string> = new Set(['AND', 'OR', 'LIKE', 'ILIKE', 'FROM'])
+const OPERATOR_WORDS: ReadonlySet<string> = new Set(['AND', 'OR', 'LIKE', 'ILIKE', 'FROM', 'DEFAULT', 'MATERIALIZED', 'ALIAS'])
 
 /**
  * The clause that starts at token `i`, and where its body starts. ClickHouse
@@ -37,16 +38,16 @@ function clauseHeader(tokens: SQLToken[], i: number, current: string, operandDue
   if (pair === 'ENGINE =' && !current) return { clause: word, bodyStart: next.end }
   const starts =
     (word === 'SETTINGS' && next.kind !== 'punctuation' && (after?.text === '=' || after?.text === '.')) ||
+    (word === 'SETTINGS' && next.text === '(' && current === 'TTL' && !operandDue) ||
     (word === 'COMMENT' && next.kind === 'string') ||
     (word === 'TTL' && current !== '' && current !== 'TTL' && !operandDue)
   return starts ? { clause: word, bodyStart: token.end } : undefined
 }
 
-/** The first top-level clause of each kind in the text after the column list. */
-function readTableClauses(options: string): Map<string, string> {
+/** The first top-level clause of each kind in the text after the column list, or in a column after its name (`clause` = 'TYPE'). */
+function readClauses(options: string, clause = ''): Map<string, string> {
   const tokens = tokenizeSQL(options).filter((token) => !isTrivia(token))
   const clauses = new Map<string, string>()
-  let clause = ''
   let bodyStart = 0
   let depth = 0
   let operandDue = false
@@ -86,7 +87,7 @@ export function parseTableClauses(createTableQuery: string | undefined) {
   // the column list. Searching the whole query would match a keyword inside the
   // body — e.g. the `ORDER BY` of a projection's SELECT — and swallow the real
   // clause plus everything up to the next clause (issue #190).
-  const clauses = readTableClauses(createTableQuery ? extractTableOptions(createTableQuery) : '')
+  const clauses = readClauses(createTableQuery ? extractTableOptions(createTableQuery) : '')
   const fragment = (clause: string) =>
     normalizeSQLFragment(clauses.get(clause) ?? '', { escapeQuotedWhitespace: true }) || undefined
   return {
@@ -142,6 +143,19 @@ function extractCreateTableBody(createTableQuery: string | undefined): string | 
   if (!bounds) return undefined
   const body = createTableQuery.slice(bounds.open + 1, bounds.close).trim()
   return body.length > 0 ? body : undefined
+}
+
+/** Column name → its TTL. Columns come first in the list, so later entries (`INDEX i ttl ...`) are not read. */
+export function parseColumnTTLs(createTableQuery: string | undefined, columnCount?: number): Map<string, string> {
+  const ttls = new Map<string, string>()
+  const body = createTableQuery && /\bTTL\b/.test(createTableQuery) ? extractCreateTableBody(createTableQuery) : undefined
+  for (const part of splitTopLevelComma(body ?? '').slice(0, columnCount)) {
+    const [first] = tokenizeSQL(part).filter((token) => !isTrivia(token))
+    const name = first && identifierName(first)
+    const ttl = first && readClauses(part.slice(first.end), 'TYPE').get('TTL')
+    if (name && ttl) ttls.set(name, normalizeSQLFragment(ttl, { escapeQuotedWhitespace: true }))
+  }
+  return ttls
 }
 
 /**

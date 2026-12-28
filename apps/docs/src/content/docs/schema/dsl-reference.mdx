@@ -686,6 +686,42 @@ chkit migrate --apply --setting allow_experimental_codecs=1
 
 On ObsessionDB (ClickHouse 26.8), the other replicas of a table with an `ALP` column do not apply later `ALTER` statements on that table, so `migrate` stops waiting for them. Avoid `ALP` on replicated tables.
 
+### `ttl` (string | SQLFragment, optional)
+
+TypeScript only. Omit it when [sharing snapshots with Python](/python/overview/#interoperability-with-typescript-chkit).
+
+Resets a value to the column default once the expression, a date or time, has passed. The row stays. To delete rows, set `ttl` on the [table](#optional-fields).
+
+```ts
+import { sql, table } from '@chkit/core'
+
+export const sessions = table({
+  database: 'app',
+  name: 'sessions',
+  engine: 'MergeTree',
+  columns: [
+    { name: 'id', type: 'UInt64' },
+    { name: 'ts', type: 'DateTime' },
+    { name: 'ip', type: 'String', ttl: 'ts + INTERVAL 1 DAY' },
+    { name: 'agent', type: 'String', default: 'expired', ttl: sql`ts + toIntervalDay(${30})` },
+  ],
+  orderBy: ['id'],
+})
+```
+
+Adding or changing the TTL of an existing column generates `MODIFY COLUMN` with the full definition. Removing it generates `MODIFY COLUMN ... REMOVE TTL`. All three have risk `caution`. By default, ClickHouse applies an added or changed TTL to existing rows at once, so expired values are lost. To let them expire in later merges instead, apply the migration with [`--setting materialize_ttl_after_modify=0`](/cli/migrate/#query-settings).
+
+On older versions, such as 26.3, ClickHouse does not apply the TTL to existing rows when the same statement changes the column type. Run `ALTER TABLE ... MATERIALIZE TTL` afterwards, or change the type in a separate migration first.
+
+`generate` rejects these with `invalid_column_ttl`:
+
+- An engine other than the MergeTree family or `EmbeddedRocksDB`
+- A MergeTree column that `orderBy` or `partitionBy` reads
+- An `EPHEMERAL` column without a value or comment
+- An empty expression, several expressions or a table TTL action such as `DELETE`, `WHERE` or `TO DISK`
+
+ClickHouse checks the rest, such as the result type. A TTL on other `ALIAS` and `EPHEMERAL` columns has no effect, and newer versions reject it.
+
 ## Skip indexes
 
 Each entry in the `indexes` array is a `SkipIndexDefinition`. The shared base fields are:
@@ -1185,7 +1221,7 @@ For [full-text indexes](#full-text-indexes), use only `--` or non-nested `/* */`
 
 ### Interpolating schema SQL in TypeScript
 
-Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` in `table()` or to `as` in `table()`, `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
+Use `sql` from `@chkit/core` when a schema definition includes values. Pass the fragment directly to `sampleBy` or a [column `ttl`](#ttl-string--sqlfragment-optional) in `table()` or to `as` in `table()`, `view()` or `materializedView()`. These fields also accept plain SQL strings and return strings in the definition.
 
 ```ts
 import { sql, view } from '@chkit/core'
@@ -1409,6 +1445,7 @@ chkit validates schema definitions and throws a `ChxValidationError` if any issu
 - `column_default_looks_like_expression` or `column_expression_requires_fn` — use an [expression default](#default-string--number--boolean--sqlexpression-optional) for SQL
 - `column_default_invalid` — supply a literal or `{ expression: string }`. Omit `fn:` inside expressions, close quotes and comments and follow `#` with a space or `!`
 - **Invalid sampling key** (`invalid_sampling_key`) -- an empty [sampling expression](#sampling-in-typescript), unsupported engine, missing primary key entry, missing column or invalid direct column type (TypeScript)
+- `invalid_column_ttl` — check the [column TTL restrictions](#ttl-string--sqlfragment-optional) (TypeScript)
 - **Key on an engine without sort order** (`engine_unsupported_clause`) -- `partitionBy`, `primaryKey`, or `orderBy` is set on an engine that rejects them, such as `Distributed`, `Memory`, or `Null` (see [Distributed tables](#distributed-tables))
 - `column_kind_not_stored`, `column_ephemeral_in_projection` or `column_kind_codec_unsupported` — check [generated column restrictions](#defaultkind-optional)
 - **Dictionary missing primary key** (`dictionary_missing_primary_key`) -- a dictionary's `primaryKey` is empty

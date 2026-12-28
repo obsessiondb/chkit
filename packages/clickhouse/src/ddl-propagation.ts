@@ -1,6 +1,7 @@
 import { viewReplacementScope, type MigrationOperationType } from '@chkit/core'
 import pRetry from 'p-retry'
-import { parseModifyColumnIntent, parseRenameColumn, type ColumnIntent } from './alter-column-statement.js'
+import { changedColumnNames, parseModifyColumnIntent, parseRenameColumn, type ColumnIntent } from './alter-column-statement.js'
+import { parseColumnTTLs } from './create-table-parser.js'
 import type { ClickHouseExecutor } from './index.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral, type ReplicaFanout } from './replicas.js'
 
@@ -220,6 +221,9 @@ export async function waitForColumnAbsent(
  * `system.columns.default_expression`. Types and codecs the statement sets are
  * only compared between replicas: ClickHouse rewrites them (`Decimal(10,2)`
  * becomes `Decimal(10, 2)`, `ZSTD` becomes `ZSTD(1)`).
+ *
+ * `system.columns` has no TTL, so a statement with one also compares the TTLs
+ * of the columns it changes in each replica's `create_table_query`.
  */
 async function waitForColumnDefinition(
   executor: ClickHouseExecutor,
@@ -235,8 +239,28 @@ async function waitForColumnDefinition(
   const sql = `SELECT hostName() AS replica, ${COLUMN_FIELDS.join(', ')} FROM ${source} WHERE ${columnWhere(database, tableName, columnName)}`
   await waitUntilApplied(executor, `${database}.${tableName}.${columnName} definition`, options, async (reader) => {
     const target = await tableFanout(reader, fanout, database, tableName, options)
-    return columnDefinitionMismatch(await reader.query<ColumnDefinitionRow>(sql), target?.replicas ?? 1, expected)
+    const mismatch = columnDefinitionMismatch(await reader.query<ColumnDefinitionRow>(sql), target?.replicas ?? 1, expected)
+    const statement = options?.statement ?? ''
+    if (mismatch || !/\bTTL\b/i.test(statement)) return mismatch
+    const tables = await reader.query<{ replica: string; query: string }>(
+      `SELECT hostName() AS replica, create_table_query AS query FROM ${fanout ? allReplicas(fanout, 'system.tables') : 'system.tables'} WHERE ${tableWhere(database, tableName)}`,
+    )
+    return columnTTLMismatch(tables, columnName, changedColumnNames(statement), intent)
   })
+}
+
+function columnTTLMismatch(
+  tables: Array<{ replica: string; query: string }>,
+  column: string,
+  changed: ReadonlySet<string>,
+  { ttlRemoved }: ColumnIntent
+): string | undefined {
+  const replicas = tables.map(({ replica, query }) => ({ replica, ttls: new Map([...parseColumnTTLs(query)].filter(([name]) => changed.has(name))) }))
+  const stale = ttlRemoved && replicas.find(({ ttls }) => ttls.has(column))
+  if (stale) return `replica ${stale.replica} still reports a TTL on the column`
+  const [first, ...others] = replicas.map(({ replica, ttls }) => ({ replica, ttls: JSON.stringify([...ttls]) }))
+  const off = others.find(({ ttls }) => ttls !== first?.ttls)
+  return off && `replica ${off.replica} reports column TTLs ${off.ttls}, replica ${first?.replica} reports ${first?.ttls}`
 }
 
 /** Waits until no replica lists the old name and every replica lists the new one. */

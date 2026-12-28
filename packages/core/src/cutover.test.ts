@@ -975,6 +975,15 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
     expect(messages(() => plan({ oldDef: { ...OLD, ttl } }))).toEqual([expect.stringContaining(`TTL ${ttl} deletes rows in the background`)])
   })
 
+  test('a column TTL, which resets values at different times in the old and the new table', () => {
+    const expiring = (def: TableDefinition) => ({
+      ...def, columns: def.columns.map((column) => column.name === 'payload' ? { ...column, ttl: 'toDateTime(id)' } : column),
+    })
+    const refusal = [expect.stringContaining('the TTL of column payload resets values in the background')]
+    expect(messages(() => plan({ newDef: expiring(NEW) }))).toEqual(refusal)
+    expect(messages(() => plan({ oldDef: expiring(OLD) }))).toEqual(refusal)
+  })
+
   test('a rename of the table or of a column, which the copy would not follow', () => {
     expect(messages(() => plan({ newDef: { ...NEW, renamedFrom: { name: 'old_events' } } }))).toEqual([
       expect.stringContaining('the table is also renamed'),

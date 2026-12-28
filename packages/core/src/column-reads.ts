@@ -1,8 +1,8 @@
 import { parseColumnDefault } from './column-default.js'
 import { EXPRESSION_KEYWORDS, LITERAL_WORDS, SPECIAL_ARGUMENT_FUNCTIONS } from './expression-keywords.js'
 import { quoteIdentifier, renderIdentifier } from './identifier.js'
-import type { ColumnRenameSuggestion, SchemaDefinition } from './model.js'
-import type { DependencyGraph } from './object-dependencies.js'
+import type { ColumnDefinition, ColumnRenameSuggestion, SchemaDefinition, TableDefinition } from './model.js'
+import { type DependencyGraph, stronglyConnectedComponents } from './object-dependencies.js'
 import { type SQLToken, identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
 
 /** The columns a RENAME COLUMN operation renames. */
@@ -113,12 +113,18 @@ export function plainFacts(
   return { plain, uncertain }
 }
 
-/** Columns read by defaults, table TTLs and sampling expressions. */
+/** Columns read by defaults, column and table TTLs, and sampling expressions. */
 export function columnStatementReads(definitions: SchemaDefinition[]): DependencyGraph {
   const graph = new Map(columnDefaultReads(definitions, false, columnObjectId))
   for (const def of definitions) {
-    if (def.kind !== 'table' || (def.ttl === undefined && def.sampleBy === undefined)) continue
+    if (def.kind !== 'table') continue
     const names = new Set(def.columns.map((column) => column.name))
+    for (const column of def.columns) {
+      if (column.ttl === undefined) continue
+      const id = columnObjectId(def.database, def.name, column.name)
+      const reads = dottedNames(column.ttl, names).filter((name) => name !== column.name)
+      graph.set(id, new Set([...(graph.get(id) ?? []), ...reads.map((name) => columnObjectId(def.database, def.name, name))]))
+    }
     for (const [kind, expression] of [['ttl', def.ttl], ['sample_by', def.sampleBy]] as const) {
       if (expression === undefined) continue
       const columns = kind === 'sample_by' && names.has(expression) ? [expression] : dottedNames(expression, names)
@@ -127,6 +133,16 @@ export function columnStatementReads(definitions: SchemaDefinition[]): Dependenc
     }
   }
   return graph
+}
+
+/** Those of `columns` whose TTL is on a cycle of reads among them. ClickHouse stores one, but no order adds or drops its columns whole. */
+export function ttlCycleColumns(def: TableDefinition, columns: ColumnDefinition[]): Set<ColumnDefinition> {
+  if (columns.every((column) => column.ttl === undefined)) return new Set()
+  const reads = columnStatementReads([def])
+  const position = new Map(columns.map((column, index) => [columnObjectId(def.database, def.name, column.name), index]))
+  const edges = [...position.keys()].map((id) => [...(reads.get(id) ?? [])].flatMap((read) => position.get(read) ?? []))
+  const cyclic = new Set(stronglyConnectedComponents(edges).filter((members) => members.length > 1).flat())
+  return new Set(columns.filter((column, index) => column.ttl !== undefined && cyclic.has(index)))
 }
 
 /**
@@ -145,7 +161,7 @@ export function columnStatementReads(definitions: SchemaDefinition[]): Dependenc
  * reads a column, and a quoted literal word other than `null` is not plain.
  * `tokens` have no trivia.
  */
-function plainReads(tokens: SQLToken[], columns: ReadonlySet<string>): string[] | undefined {
+export function plainReads(tokens: SQLToken[], columns: ReadonlySet<string>): string[] | undefined {
   const reads: string[] = []
   const frames: Array<'group' | 'call' | 'cast'> = []
   const adjacent = (i: number, text?: string) => {

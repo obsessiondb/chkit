@@ -40,6 +40,7 @@ import {
   renderAlterRemoveCodec,
   renderAlterRemoveColumnComment,
   renderAlterRemoveColumnExpression,
+  renderAlterRemoveColumnTTL,
   renderAlterResetSetting,
   renderDictionarySQL,
   keyFingerprint,
@@ -59,7 +60,7 @@ import { textIndexFingerprint } from './text-index.js'
 import { assertSnapshotSettingKeys, assertValidDefinitions, dictionarySourceIsHidden, validateQuotedWhitespaceChanges } from './validate.js'
 import { quoteIdentifier, renderQualifiedName } from './identifier.js'
 import { ChxValidationError, database } from './model.js'
-import { type ColumnRename, dottedNames } from './column-reads.js'
+import { type ColumnRename, dottedNames, ttlCycleColumns } from './column-reads.js'
 import { keyClauseFingerprint, samePartitionBy, sameStoredSQL, splitTopLevelComma } from './key-clause.js'
 import { findTopLevelSQLPattern, stripAllWrappingParens } from './sql-scan.js'
 import { identifierName, tokenizeSQL } from './sql-lexer.js'
@@ -238,20 +239,6 @@ function recreateDropRisk(oldDef: TableDefinition): RiskLevel {
 interface TableDiffResult {
   operations: MigrationOperation[]
   renameSuggestions: ColumnRenameSuggestion[]
-}
-
-function normalizeColumnWithoutCodec(
-  column: ColumnDefinition
-): Omit<ColumnDefinition, 'name' | 'renamedFrom' | 'nullable' | 'codec'> {
-  const { codec: _codec, ...rest } = normalizeColumn(column)
-  return rest
-}
-
-/** A column without its codec, and without its comment when the plan removes that in its own operation. */
-function columnAfterRemovals(column: ColumnDefinition, removeComment: boolean): Omit<ColumnDefinition, 'name' | 'renamedFrom' | 'nullable' | 'codec'> {
-  const normalized = normalizeColumnWithoutCodec(column)
-  const { comment: _comment, ...rest } = normalized
-  return removeComment ? rest : normalized
 }
 
 function isCommentOnlyChange(oldCol: ColumnDefinition, newCol: ColumnDefinition): boolean {
@@ -531,8 +518,12 @@ function columnChangeOperations(newDef: TableDefinition, { name, oldItem, newIte
   // REMOVE CODEC, its own operation before any other change (#465).
   const codecRemoved = Boolean(oldItem.codec) && !newItem.codec
   if (codecRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveCodec(newDef, name) })
+  // MODIFY COLUMN without a TTL keeps the stored one.
+  const ttlRemoved = oldItem.ttl !== undefined && newItem.ttl === undefined
+  if (ttlRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveColumnTTL(newDef, name) })
   // The removals above already reach the schema when nothing else changed.
-  if (codecRemoved && shapeKey(columnAfterRemovals(oldItem, removeComment)) === shapeKey(columnAfterRemovals(newItem, removeComment))) return ops
+  const removed = { ...(removeComment && { comment: undefined }), ...(codecRemoved && { codec: undefined }), ...(ttlRemoved && { ttl: undefined }) }
+  if ((codecRemoved || ttlRemoved) && shapeKey({ ...normalizeColumn(oldItem), ...removed }) === shapeKey({ ...normalizeColumn(newItem), ...removed })) return ops
   ops.push( {
     type: 'alter_table_modify_column',
     key,
@@ -601,19 +592,25 @@ function diffTables(oldDef: TableDefinition, newDef: TableDefinition): TableDiff
   )
   const droppedColumns = columnDiff.removed
   assertColumnKinds(newDef, columnDiff.changed)
+  const addedCycle = ttlCycleColumns(newDef, columnDiff.added)
   for (const column of columnDiff.added) {
+    const key = `table:${newDef.database}.${newDef.name}:column:${column.name}`
     ops.push( {
       type: 'alter_table_add_column',
-      key: `table:${newDef.database}.${newDef.name}:column:${column.name}`,
+      key,
       risk: column === addition ? 'caution' : 'safe',
-      sql: renderAlterAddColumn(newDef, column, column === addition),
+      sql: renderAlterAddColumn(newDef, addedCycle.has(column) ? { ...column, ttl: undefined } : column, column === addition),
     })
+    if (addedCycle.has(column)) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterModifyColumn(newDef, column) })
   }
   for (const change of columnDiff.changed) ops.push(...columnChangeOperations(newDef, change))
+  const removedCycle = ttlCycleColumns(oldDef, columnDiff.removed)
   for (const column of columnDiff.removed) {
+    const key = `table:${newDef.database}.${newDef.name}:column:${column.name}`
+    if (removedCycle.has(column)) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveColumnTTL(newDef, column.name) })
     ops.push( {
       type: 'alter_table_drop_column',
-      key: `table:${newDef.database}.${newDef.name}:column:${column.name}`,
+      key,
       risk: 'danger',
       sql: renderAlterDropColumn(newDef, column.name),
     })

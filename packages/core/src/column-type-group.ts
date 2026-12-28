@@ -98,7 +98,7 @@ function conflictingRuns(statements: Statement[], { types, columns, oldColumns, 
   const spans = [...removals].map(([id, index]) => ({ first: index, last: sets.get(id) ?? index, conflict: false }))
   for (const [id, index] of new Map([...sets, ...removals])) {
     const [column, old] = [columns.get(id), oldColumns.get(id)]
-    if (!column || !old || normalizeColumn(old).default === normalizeColumn(column).default) continue
+    if (!column || !old || (normalizeColumn(old).default === normalizeColumn(column).default && old.ttl === column.ttl)) continue
     for (const type of types) {
       const change = sets.get(type)
       if (change === undefined) continue

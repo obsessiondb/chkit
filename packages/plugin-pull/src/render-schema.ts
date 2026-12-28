@@ -239,6 +239,7 @@ function renderColumn(column: ColumnDefinition): string {
   if (column.default !== undefined) parts.push(`default: ${renderColumnDefault(column.default)}`)
   if (column.comment) parts.push(`comment: ${renderString(column.comment)}`)
   if (column.codec) parts.push(`codec: ${renderCodecSource(column.codec)}`)
+  if (column.ttl) parts.push(`ttl: ${renderString(column.ttl)}`)
   return `{ ${parts.join(', ')} }`
 }
 

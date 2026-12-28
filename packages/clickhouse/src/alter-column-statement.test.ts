@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { parseModifyColumnIntent, parseRenameColumn } from './alter-column-statement.js'
+import { changedColumnNames, parseModifyColumnIntent, parseRenameColumn } from './alter-column-statement.js'
 
 describe('parseModifyColumnIntent', () => {
   test('reads the default kind and expression up to the comment and codec', () => {
@@ -40,7 +40,13 @@ describe('parseModifyColumnIntent', () => {
     expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `code` UInt64 CODEC(Delta, ZSTD);', 'code')).toEqual({})
   })
 
-  test('reads REMOVE of a default, a codec and a comment', () => {
+  test('lists the columns an ALTER adds or modifies, not those it reads', () => {
+    expect([...changedColumnNames("ALTER TABLE t MODIFY COLUMN `a b` String DEFAULT 'MODIFY COLUMN x' TTL `c`, ADD COLUMN IF NOT EXISTS d UInt8, MODIFY COLUMN IF EXISTS e String;")])
+      .toEqual(['a b', 'd', 'e'])
+  })
+
+  test('reads REMOVE of a default, a codec, a comment and a TTL', () => {
+    expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `day` REMOVE TTL;', 'day')).toEqual({ ttlRemoved: true })
     expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `day` REMOVE MATERIALIZED;', 'day')).toEqual({ defaultKind: '' })
     expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `day` REMOVE CODEC;', 'day')).toEqual({ codecRemoved: true })
     expect(parseModifyColumnIntent('ALTER TABLE t MODIFY COLUMN `day` REMOVE COMMENT;', 'day')).toEqual({ comment: '' })

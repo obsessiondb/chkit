@@ -61,7 +61,7 @@ describe('@chkit/plugin-pull renderSchemaFile', () => {
         columns: [
           { name: 'id', type: 'UInt64', codec: { kind: 'ZSTD', level: 3 } },
           { name: 'received_at', type: 'DateTime64(3)', default: 'fn:now64(3)' },
-          { name: 'source', type: 'String', nullable: true, comment: 'origin' },
+          { name: 'source', type: 'String', nullable: true, comment: 'origin', ttl: 'received_at + toIntervalDay(1)' },
           {
             name: 'payload',
             type: 'String',
@@ -121,7 +121,7 @@ const app_events = table({
   columns: [
     { name: "id", type: "UInt64", codec: { kind: "ZSTD", level: 3 } },
     { name: "received_at", type: "DateTime64(3)", default: { expression: "now64(3)" } },
-    { name: "source", type: "String", nullable: true, comment: "origin" },
+    { name: "source", type: "String", nullable: true, comment: "origin", ttl: "received_at + toIntervalDay(1)" },
     { name: "payload", type: "String", codec: [{ kind: "Delta", size: 4 }, codec.raw("LZ4"), { kind: "ZSTD", level: 1 }] },
   ],
   primaryKey: ["id"],

@@ -95,6 +95,7 @@ export default schema(events)
 
 Required MergeTree fields: `database`, `name`, `columns`, `engine`, `orderBy`.
 Optional: `primaryKey` (defaults to `orderBy`), `sampleBy` (an unsigned primary key expression as a string or `sql` fragment, TypeScript only), `partitionBy`, `uniqueKey`, `ttl`, `settings`, `indexes`, `projections`, `comment`, `renamedFrom`.
+Optional on a column: `ttl` (resets the value to its default and keeps the row; string or `sql` fragment, TypeScript only).
 
 ### Column defaults
 

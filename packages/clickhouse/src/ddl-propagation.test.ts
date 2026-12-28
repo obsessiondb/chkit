@@ -131,6 +131,29 @@ describe('waitForDDLPropagation: MODIFY COLUMN waits for the definition it sets'
     expect(polled('system.columns')).toHaveLength(2)
   })
 
+  test('waits until every replica shows a changed or removed TTL', async () => {
+    const columns = [row('r1'), row('r2')]
+    // `other` has a TTL on one replica only, which no statement here changes.
+    const stored = (replica: string, ttl: string) => ({ replica, query: `CREATE TABLE app.events (\`raw\` String${ttl}, \`other\` String${replica === 'r1' ? ' TTL ts' : ''}) ENGINE = MergeTree ORDER BY tuple()` })
+    const removed = fakeTarget([
+      columns, [stored('r1', ''), stored('r2', ' TTL ts')],
+      columns, [stored('r1', ' TTL ts'), stored('r2', ' TTL ts')],
+      columns, [stored('r1', ''), stored('r2', '')],
+    ])
+    await waitForDDLPropagation(removed.db, 'alter_table_modify_column', KEY, {
+      ...FAST,
+      statement: 'ALTER TABLE app.events MODIFY COLUMN `raw` REMOVE TTL;',
+    })
+    expect(removed.polled('system.tables')).toHaveLength(3)
+
+    const changed = fakeTarget([columns, [stored('r1', ' TTL ts'), stored('r2', '')], columns, [stored('r1', ' TTL ts'), stored('r2', ' TTL ts')]])
+    await waitForDDLPropagation(changed.db, 'alter_table_modify_column', KEY, {
+      ...FAST,
+      statement: 'ALTER TABLE app.events MODIFY COLUMN `raw` String TTL ts;',
+    })
+    expect(changed.polled('system.tables')).toHaveLength(2)
+  })
+
   test('waits for REMOVE of a default, a codec and a comment', async () => {
     const removed = fakeTarget([
       [row('r1'), row('r2', { default_kind: 'DEFAULT', default_expression: "'x'" })],
