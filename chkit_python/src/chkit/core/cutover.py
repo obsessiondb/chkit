@@ -466,6 +466,13 @@ def _build_operations(
                 before_retry=sql.unswapped_guard,
             ),
             _op(
+                "cutover_wait_for_inserts",
+                step_key("swap_barrier"),
+                "safe",
+                sql.insert_barrier,
+                mode="barrier",
+            ),
+            _op(
                 "drop_materialized_view",
                 f"materialized_view:{database}.{names.mirror}",
                 "caution",

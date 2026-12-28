@@ -153,6 +153,7 @@ chkit generate --name events_by_user --cutover analytics.events=id
 - For `Nested` columns, use ClickHouse 25.1+ and flattened storage (`flatten_nested = 1`). Keep the same `Nested` declaration on both sides. Omit explicit `flatten_nested`, defaults and computed expressions for these columns and exclude them from the cutover key. An explicit `flatten_nested` on other tables also requires 25.1+.
 - `cutover_unsupported` — Use `MergeTree` without `clickhouse.cluster`, `ReplicatedMergeTree` with it, or `SharedMergeTree`. Exclude tables with table or column TTLs, nullable keys, Kafka consumers (even indirect), refreshable materialized view writers or `Buffer` writers. Separate table and column renames, type changes, new `CHECK` constraints and recreation of dependent views from the cutover.
 - [Stop asynchronous inserts that do not wait for storage](/cli/migrate/#insert-barriers-modebarrier) before a cutover. A swap can discard buffered rows.
+- On ClickHouse 26.5 to 26.11, and currently on ObsessionDB, an `INSERT` running at the moment of the swap can skip the materialized views that read the table ([fixed in 26.12](https://github.com/ClickHouse/ClickHouse/pull/136288)). The table gets its rows, but the views silently miss them. To avoid this, pause every insert that reaches the table, directly or through another materialized view, during the swap. With `--cutover-copy backfill`, only the last `chkit migrate --apply` needs the pause.
 
 ### When a cutover does not fit
 

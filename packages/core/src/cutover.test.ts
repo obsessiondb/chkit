@@ -152,6 +152,7 @@ describe('planCutover', () => {
       ['cutover_verify', 'table:app.events:cutover:verify', 'caution', 'sync'],
       ['cutover_validate', 'table:app.events:cutover:before_exchange', 'caution', 'sync'],
       ['exchange_tables', 'table:app.events', 'caution', 'sync'],
+      ['cutover_wait_for_inserts', 'table:app.events:cutover:swap_barrier', 'safe', 'barrier'],
       ['drop_materialized_view', 'materialized_view:app.events__cutover_20261024120000_mirror', 'caution', 'sync'],
       ['cutover_validate', 'table:app.events:cutover:after_exchange', 'caution', 'sync'],
       ['cutover_wait_for_inserts', 'table:app.events:cutover:exchange_barrier', 'safe', 'barrier'],
@@ -794,7 +795,7 @@ describe('planCutover', () => {
 
   test('keeps the old table as <table>_previous and records it as retained', () => {
     const cutover = plan()
-    expect(cutover.operations[19]?.sql).toBe(
+    expect(cutover.operations[20]?.sql).toBe(
       'RENAME TABLE IF EXISTS app.events__cutover_20261024120000 TO app.events_previous;'
     )
     expect(cutover.retained).toMatchObject({ name: 'events_previous', orderBy: ['id'], retainedBy: { cutover: 'app.events' } })
