@@ -47,7 +47,7 @@ A migration that removes or retypes a column can break a view that reads it. The
 
 `check` plans each query with `DESCRIBE (SELECT …)`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar subqueries, and `check` stops each one after its first rows. It repeats an attempt without that limit only when the shortened subquery could have caused the error, for at most 60 seconds or the user's own limit. After that, the view is listed as `server_error` with both errors.
 
-For a user who cannot change these settings (`readonly = 1` or a locked setting) or uses the old analyzer, `check` plans the view's stored query with `view(…)`, which runs scalar subqueries only to confirm an error, without the 60-second limit. It then names the view with the error, but not other views that read it, so it misses a break in a view outside your schema. The old analyzer also misses errors inside `IN` subqueries, a removed enum value and an unsupported `FINAL`.
+For a user who cannot change these settings (`readonly = 1` or a locked setting) or uses the old analyzer, `check` plans the view's stored query with `view(…)`, which runs scalar subqueries only to confirm an error or to read a view whose column types changed, without the 60-second limit. It then names the view with the error, but not other views that read it, so it misses a break in a view outside your schema. The old analyzer also misses errors inside `IN` subqueries, a removed enum value, an unsupported `FINAL` and a changed type that the view can't convert.
 
 For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns: an insert loses the value, and a refresh fails.
 

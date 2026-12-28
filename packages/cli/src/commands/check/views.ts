@@ -61,6 +61,7 @@ const BROKEN_CODES: ReadonlySet<number> = new Set([
   44, // ILLEGAL_COLUMN
   46, // UNKNOWN_FUNCTION
   47, // UNKNOWN_IDENTIFIER
+  48, // NOT_IMPLEMENTED
   50, // UNKNOWN_TYPE
   EMPTY_LIST_OF_COLUMNS_QUERIED,
   53, // TYPE_MISMATCH
@@ -69,6 +70,7 @@ const BROKEN_CODES: ReadonlySet<number> = new Set([
   63, // UNKNOWN_AGGREGATE_FUNCTION
   70, // CANNOT_CONVERT_TYPE
   72, // CANNOT_PARSE_NUMBER
+  80, // INCORRECT_QUERY
   UNKNOWN_DATABASE,
   141, // SAMPLING_NOT_SUPPORTED
   179, // MULTIPLE_EXPRESSIONS_FOR_ALIAS
@@ -170,12 +172,15 @@ async function checkView(
         throw second
       })
     })
-    // view() plans only the query, so it misses a column that a SELECT * view still declares but no longer gets.
+    // view() plans only the query, so it misses a column that the view still declares but no longer gets.
     const declared = live?.kind === 'view' && !limited ? await describe(db, `TABLE ${renderQualifiedName(database, name)}`) : []
-    const lost = declared.filter((column) => !outputs.includes(column)).map((column) => JSON.stringify(column))
+    const types = new Map(outputs.map((column) => [column.name, column.type]))
+    const lost = declared.filter((column) => !types.has(column.name)).map((column) => JSON.stringify(column.name))
+    // A view keeps its declared types. Only reading it shows whether a changed one still converts.
+    if (!lost.length && declared.some((column) => types.get(column.name) !== column.type)) await describe(db, `(SELECT * FROM ${renderQualifiedName(database, name)})`)
     const error = lost.length
       ? `Its query no longer returns ${lost.join(', ')}.`
-      : live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, outputs, live.to) : undefined
+      : live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, [...types.keys()], live.to) : undefined
     result.checked++
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
@@ -193,8 +198,8 @@ async function checkView(
   }
 }
 
-async function describe(db: ClickHouseExecutor, source: string, settings?: ClickHouseSettings): Promise<string[]> {
-  return (await db.query<{ name: string }>(`DESCRIBE ${source}`, settings)).map((column) => column.name)
+async function describe(db: ClickHouseExecutor, source: string, settings?: ClickHouseSettings): Promise<{ name: string; type: string }[]> {
+  return db.query(`DESCRIBE ${source}`, settings)
 }
 
 async function missingOutputs(db: ClickHouseExecutor, outputs: string[], to: { database: string; name: string }): Promise<string | undefined> {
