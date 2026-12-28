@@ -176,6 +176,8 @@ test('--only-views passes despite pending migrations and drift, and finds a targ
 
   await db.command(`ALTER TABLE ${database}.target RENAME COLUMN label TO text`)
   const { broken } = (await json(['check', '--only-views'], { exitCode: 1 })).views
-  expect(names(broken)).toEqual(['labels', 'labels_join', 'labels_refresh'])
-  expect(broken[0].error).toBe(`Its target ${database}.target has no column "label", so ClickHouse drops the values.`)
+  expect(broken).toEqual(['labels', 'labels_join', 'labels_refresh'].map((name) => ({
+    view: `${database}.${name}`,
+    error: `Its target ${database}.target has no column "label": an insert loses the value, a refresh fails.`,
+  })))
 }, 180_000)

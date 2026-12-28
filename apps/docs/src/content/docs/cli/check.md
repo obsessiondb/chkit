@@ -49,7 +49,7 @@ A migration that removes or retypes a column can break a view that reads it. The
 
 For a user who cannot change these settings (`readonly = 1` or a locked setting) or uses the old analyzer, `check` plans the view's stored query with `view(…)`, which doesn't run scalar subqueries. It then names the view with the error, but not other views that read it. The old analyzer also misses errors inside `IN` subqueries, a removed enum value and an unsupported `FINAL`.
 
-For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns, because ClickHouse drops those values.
+For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns: an insert loses the value, and a refresh fails.
 
 Some views are listed as not checked:
 

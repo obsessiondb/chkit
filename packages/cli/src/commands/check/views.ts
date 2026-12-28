@@ -176,7 +176,7 @@ async function missingOutputs(db: ClickHouseExecutor, outputs: string[], to: { d
   const target = renderQualifiedName(to.database, to.name)
   const columns = await listWritableColumns(target, (sql) => db.query(sql))
   const missing = outputs.filter((output) => !columns.includes(output)).map((output) => JSON.stringify(output))
-  return missing.length ? `Its target ${target} has no column ${missing.join(', ')}, so ClickHouse drops the values.` : undefined
+  return missing.length ? `Its target ${target} has no column ${missing.join(', ')}: an insert loses the value, a refresh fails.` : undefined
 }
 
 function hasParameters(query: string): boolean {
