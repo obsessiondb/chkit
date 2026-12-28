@@ -66,7 +66,9 @@ export default schema(
   v('from_dictionary', "SELECT dictGet('${database}.labels_dict', 'label', id) AS label FROM ${database}.source"),
   mv('labels', "SELECT id, 'x' AS label FROM ${database}.source"),
   mv('labels_join', 'SELECT s.id AS id, toString(e.day) AS label FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.id'),
-  mv('labels_refresh', "SELECT id, 'x' AS label FROM ${database}.ids", { refresh: { every: '1 YEAR', append: true } }),` : ''}
+  mv('labels_refresh', "SELECT id, 'x' AS label FROM ${database}.ids", { refresh: { every: '1 YEAR', append: true } }),
+  mv('secret_key', "SELECT id, hex(encrypt('aes-256-ecb', toString(id), '01234567890123456789012345678901')) AS label FROM ${database}.source"),
+  mv('secret_remote', "SELECT id, 'x' AS label FROM remote('127.0.0.2:9000', ${database}.source, '${LOCAL_STACK_ENV.clickhouseUser}', '${LOCAL_STACK_ENV.clickhousePassword}')", { refresh: { every: '1 YEAR', append: true } }),` : ''}
   ${extraView}
 )`)
     await run(['generate'])
@@ -80,6 +82,7 @@ export default schema(
   return {
     database, other, dir, run, json, generate,
     parameterized: { view: `${database}.by_id`, reason: 'parameterized' },
+    hidden: ['secret_key', 'secret_remote'].map((name) => ({ view: `${database}.${name}`, reason: 'hidden_secret' })),
     async migrate(events: string) {
       await generate(events)
       await run(['migrate', '--apply', '--allow-destructive'])
@@ -95,7 +98,7 @@ export default schema(
 }
 
 test('without a check config, names exactly the views a migration broke, while drift stays clean', async () => {
-  const { database, run, json, migrate, parameterized } = await createProject()
+  const { database, run, json, migrate, parameterized, hidden } = await createProject()
   await db.command(`INSERT INTO ${database}.events SELECT number, today(), 1, 1 FROM numbers(10)`)
   const rows = () => db.query(`SELECT count() AS n FROM ${database}.target`)
   const before = await rows()
@@ -105,12 +108,12 @@ test('without a check config, names exactly the views a migration broke, while d
     view: `${database}.${name}`,
     error: expect.stringContaining(name === 'totals' ? 'String' : name === 'joined' ? 'Nullable' : name === 'join_key' ? 'common type' : 'day'),
   }))
-  const views = { checked: 14, broken, notChecked: [parameterized] }
+  const views = { checked: 14, broken, notChecked: [parameterized, ...hidden] }
   const failed = { ok: false, failedChecks: ['broken_views'], drifted: false, pendingCount: 0, policy: { failOnBrokenViews: true }, views }
   expect(await json(['check'], { exitCode: 1 })).toMatchObject(failed)
   const text = await run(['check'], { exitCode: 1 })
   expect(text).toContain('Broken views: 8 (14 checked)\n')
-  expect(text).toContain(`Views not checked: 1\n- ${database}.by_id: parameterized\n`)
+  expect(text).toContain(`Views not checked: 3\n- ${database}.by_id: parameterized\n- ${database}.secret_key: hidden_secret\n`)
 
   const off = { failOnBrokenViews: false }
   const payload = await json(['check'], { check: off })
@@ -124,18 +127,18 @@ test('without a check config, names exactly the views a migration broke, while d
 }, 180_000)
 
 test('a healthy project passes without a check config for every kind of user', async () => {
-  const { database, other, run, json, migrate, createUser, parameterized } = await createProject()
+  const { database, other, run, json, migrate, createUser, parameterized, hidden } = await createProject()
   // What check needs without this policy.
   const basic = [`SELECT ON ${database}.*`, `SHOW COLUMNS ON ${other}.*`, 'SELECT ON system.data_skipping_indices', 'SELECT ON system.projections']
   const all = [...basic, `SELECT ON ${other}.*`, `dictGet ON ${database}.*`]
   const capped = await createUser('capped', 'max_execution_time = 30 MAX 30', all)
   const cached = await createUser('cached', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'ignore'", all)
-  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 14, broken: [], notChecked: [parameterized] } }
+  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 14, broken: [], notChecked: [parameterized, ...hidden] } }
   for (const user of [undefined, capped, cached]) expect(await json(['check'], { user })).toMatchObject(healthy)
 
   const readonly = await createUser('readonly', 'readonly = 1', all)
   const { ok, views } = await json(['check'], { user: readonly })
-  expect([ok, views.checked, views.broken, views.notChecked.length]).toEqual([true, 0, [], 15])
+  expect([ok, views.checked, views.broken, views.notChecked.length]).toEqual([true, 0, [], 17])
   expect(views.notChecked[0]).toEqual({ view: `${database}.all_events`, reason: 'settings_locked', error: expect.stringContaining('readonly = 2') })
   expect((await run(['check'], { user: readonly })).match(/settings_locked/g)).toHaveLength(1)
   expect((await json(['check', '--only-views'], { user: readonly, exitCode: 1 })).error.message).toContain('readonly = 2')
@@ -146,6 +149,7 @@ test('a healthy project passes without a check config for every kind of user', a
     parameterized,
     { view: `${database}.from_dictionary`, reason: 'access_denied', error: expect.stringContaining('dictGet') },
     { view: `${database}.other_database`, reason: 'access_denied', error: expect.stringContaining('SELECT') },
+    ...hidden,
   ])
   // SELECT on two tables: 26.12 also hides the query of a materialized view.
   const narrow = await json(['check', '--only-views'], { user: await createUser('narrow', '', [`SHOW TABLES ON ${database}.*`, `SELECT ON ${database}.source`, `SELECT ON ${database}.target`]) })

@@ -8,11 +8,13 @@ import {
   type SchemaDefinition,
 } from '@chkit/core'
 
+import { HIDDEN_SECRET } from '../drift/compare.js'
+
 export interface ViewCheck {
   /** Views ClickHouse gave a verdict on, the broken ones included. */
   checked: number
   broken: { view: string; error: string }[]
-  notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'not_created' | 'settings_locked' | 'server_error'; error?: string }[]
+  notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'hidden_secret' | 'not_created' | 'settings_locked' | 'server_error'; error?: string }[]
 }
 
 // DESCRIBE and EXPLAIN run subqueries. These stop each one after its first rows.
@@ -92,6 +94,11 @@ async function checkView(
   // Without SHOW COLUMNS on the view, ClickHouse 26.12 lists it with an empty statement.
   if (live?.kind === 'materialized_view' && !live.query) {
     result.notChecked.push({ view: key, reason: 'access_denied', error: `This user lacks the grant SHOW COLUMNS ON ${view}.` })
+    return
+  }
+  // The masked query is not the one the view runs.
+  if (live?.kind === 'materialized_view' && live.query.includes(HIDDEN_SECRET)) {
+    result.notChecked.push({ view: key, reason: 'hidden_secret' })
     return
   }
   try {
