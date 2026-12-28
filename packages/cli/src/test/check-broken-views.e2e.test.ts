@@ -63,6 +63,7 @@ export default schema(
   v('totals', 'SELECT sum(amount) AS total FROM ${database}.events'),
   v('by_id', 'SELECT id FROM ${database}.events WHERE id = {id:UInt64}'),
   v('other_database', 'SELECT id FROM ${other}.remote'),
+  v('from_url', "SELECT id FROM url('http://localhost:1/ids.csv', 'CSV', 'id UInt64')"),
   v('from_dictionary', "SELECT dictGet('${database}.labels_dict', 'label', id) AS label FROM ${database}.source"),
   mv('labels', "SELECT id, 'x' AS label FROM ${database}.source"),
   mv('labels_join', 'SELECT s.id AS id, toString(e.day) AS label FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.id'),
@@ -107,11 +108,11 @@ test('without a check config, names exactly the views a migration broke, while d
     view: `${database}.${name}`,
     error: expect.stringContaining(name === 'totals' ? 'String' : name === 'joined' ? 'Nullable' : name === 'join_key' ? 'common type' : 'day'),
   }))
-  const views = { checked: 14, broken, notChecked: [parameterized] }
+  const views = { checked: 15, broken, notChecked: [parameterized] }
   const failed = { ok: false, failedChecks: ['broken_views'], drifted: false, pendingCount: 0, policy: { failOnBrokenViews: true }, views }
   expect(await json(['check'], { exitCode: 1 })).toMatchObject(failed)
   const text = await run(['check'], { exitCode: 1 })
-  expect(text).toContain('Broken views: 8 (14 checked)\n')
+  expect(text).toContain('Broken views: 8 (15 checked)\n')
   expect(text).toContain(`Views not checked: 1\n- ${database}.by_id: parameterized\n`)
 
   const off = { failOnBrokenViews: false }
@@ -129,7 +130,7 @@ test('a healthy project passes without a check config for every kind of user', a
   const { database, other, json, migrate, createUser, parameterized } = await createProject()
   // What check needs without this policy.
   const basic = [`SELECT ON ${database}.*`, `SHOW COLUMNS ON ${other}.*`, 'SELECT ON system.data_skipping_indices', 'SELECT ON system.projections']
-  const all = [...basic, `SELECT ON ${other}.*`, `dictGet ON ${database}.*`]
+  const all = [...basic, `SELECT ON ${other}.*`, `dictGet ON ${database}.*`, 'CREATE TEMPORARY TABLE, URL ON *.*']
   const users = {
     readonly: await createUser('readonly', 'readonly = 1', all),
     locked: await createUser('locked', 'max_threads = 2 CONST', all),
@@ -137,14 +138,19 @@ test('a healthy project passes without a check config for every kind of user', a
     query_cache: await createUser('query_cache', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'ignore'", all),
     old_analyzer: await createUser('old_analyzer', 'allow_experimental_analyzer = 0', all),
   }
-  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 14, broken: [], notChecked: [parameterized] } }
-  for (const user of [undefined, ...Object.values(users)]) expect(await json(['check'], { user })).toMatchObject(healthy)
+  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 15, broken: [], notChecked: [parameterized] } }
+  const { readonly, ...others } = users
+  for (const user of [undefined, ...Object.values(others)]) expect(await json(['check'], { user })).toMatchObject(healthy)
+  // ClickHouse lets a readonly = 1 user read this view, but not call its table function.
+  const fromUrl = { view: `${database}.from_url`, reason: 'access_denied', error: expect.stringContaining('readonly') }
+  expect(await json(['check'], { user: readonly })).toMatchObject({ ...healthy, views: { checked: 14, broken: [], notChecked: [parameterized, fromUrl] } })
 
   const own = await json(['check'], { user: await createUser('basic', '', basic) })
   expect(own).toMatchObject({ ok: true, views: { checked: 12, broken: [] } })
   expect(own.views.notChecked).toMatchObject([
     parameterized,
     { view: `${database}.from_dictionary`, reason: 'access_denied', error: expect.stringContaining('dictGet') },
+    { view: `${database}.from_url`, reason: 'access_denied', error: expect.any(String) },
     { view: `${database}.other_database`, reason: 'access_denied', error: expect.stringContaining('SELECT') },
   ])
   // SELECT on two tables: 26.12 also hides the query of a materialized view.
@@ -177,7 +183,7 @@ test('--only-views passes despite pending migrations and drift, and finds a targ
   const { database, dir, json } = await createProject()
   await writeFile(join(dir, 'chkit/migrations/29990101000000_pending.sql'), 'SELECT 1;\n')
   await db.command(`ALTER TABLE ${database}.source ADD COLUMN extra UInt8`)
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 15, broken: [] } })
   expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['pending_migrations', 'schema_drift'])
 
   await db.command(`ALTER TABLE ${database}.target RENAME COLUMN label TO text`)
