@@ -12,7 +12,7 @@ export interface ViewCheck {
   /** Views ClickHouse gave a verdict on, the broken ones included. */
   checked: number
   broken: { view: string; error: string }[]
-  notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'not_created' | 'server_error'; error?: string }[]
+  notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'not_created' | 'not_confirmed' | 'server_error'; error?: string }[]
 }
 
 const CONCURRENT_VIEWS = 4
@@ -154,18 +154,15 @@ async function checkView(
   try {
     // view() takes the types of scalar subqueries without running them, but trusts the columns stored for a view it reads.
     const outputs = await (limited || !live ? describe(db, `(${query})`, limited ? LIMITS : undefined) : describe(db, `TABLE view(${query})`)).catch((failure: unknown) => {
-      // A subquery cut short or not run can fail on its own, so only the full query proves these errors.
+      // A subquery cut short can fail on its own, so only the full query proves these errors.
       const code = serverCode(failure)
-      if (code === undefined || CONCLUSIVE_CODES.has(code)) throw failure
+      if (!limited || code === undefined || CONCLUSIVE_CODES.has(code)) throw failure
       const full = (settings?: ClickHouseSettings) => describe(db, `(${query})`, settings)
       // A user who may not set 60 seconds, such as one capped at 30, keeps their own time limit.
-      const confirmed = limited
-        ? full({ max_execution_time: 60 }).catch((second: unknown) => {
-            if (serverCode(second) !== SETTING_CONSTRAINT_VIOLATION) throw second
-            return full()
-          })
-        : full()
-      return confirmed.catch((second: unknown) => {
+      return full({ max_execution_time: 60 }).catch((second: unknown) => {
+        if (serverCode(second) !== SETTING_CONSTRAINT_VIOLATION) throw second
+        return full()
+      }).catch((second: unknown) => {
         if (failure instanceof Error && second instanceof Error && [159, 202, 241].includes(serverCode(second) ?? 0)) {
           second.message = `${failure.message.trim()} Not confirmed: ${second.message}`
         }
@@ -174,13 +171,10 @@ async function checkView(
     })
     // view() plans only the query, so it misses a column that the view still declares but no longer gets.
     const declared = live?.kind === 'view' && !limited ? await describe(db, `TABLE ${renderQualifiedName(database, name)}`) : []
-    const types = new Map(outputs.map((column) => [column.name, column.type]))
-    const lost = declared.filter((column) => !types.has(column.name)).map((column) => JSON.stringify(column.name))
-    // A view keeps its declared types. Only reading it shows whether a changed one still converts.
-    if (!lost.length && declared.some((column) => types.get(column.name) !== column.type)) await describe(db, `(SELECT * FROM ${renderQualifiedName(database, name)})`)
+    const lost = declared.filter((column) => !outputs.includes(column)).map((column) => JSON.stringify(column))
     const error = lost.length
       ? `Its query no longer returns ${lost.join(', ')}.`
-      : live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, [...types.keys()], live.to) : undefined
+      : live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, outputs, live.to) : undefined
     result.checked++
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
@@ -191,15 +185,18 @@ async function checkView(
     if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
     else if (code === ACCESS_DENIED) result.notChecked.push({ view: key, reason: 'access_denied', error })
     else if (pending && !live && (code === UNKNOWN_TABLE || code === UNKNOWN_DATABASE)) result.notChecked.push({ view: key, reason: 'not_created', error })
-    else if (BROKEN_CODES.has(code)) {
+    // view() gives a scalar subquery a default value, which can cause the error. Running the subquery has no limit here.
+    else if (!limited && BROKEN_CODES.has(code) && !CONCLUSIVE_CODES.has(code) && code !== UNKNOWN_TABLE && hasSubquery(query)) {
+      result.notChecked.push({ view: key, reason: 'not_confirmed', error })
+    } else if (BROKEN_CODES.has(code)) {
       result.checked++
       result.broken.push({ view: key, error })
     } else result.notChecked.push({ view: key, reason: 'server_error', error })
   }
 }
 
-async function describe(db: ClickHouseExecutor, source: string, settings?: ClickHouseSettings): Promise<{ name: string; type: string }[]> {
-  return db.query(`DESCRIBE ${source}`, settings)
+async function describe(db: ClickHouseExecutor, source: string, settings?: ClickHouseSettings): Promise<string[]> {
+  return (await db.query<{ name: string }>(`DESCRIBE ${source}`, settings)).map((column) => column.name)
 }
 
 async function missingOutputs(db: ClickHouseExecutor, outputs: string[], to: { database: string; name: string }): Promise<string | undefined> {
@@ -207,6 +204,10 @@ async function missingOutputs(db: ClickHouseExecutor, outputs: string[], to: { d
   const columns = await listWritableColumns(target, (sql) => db.query(sql))
   const missing = outputs.filter((output) => !columns.includes(output)).map((output) => JSON.stringify(output))
   return missing.length ? `Its target ${target} has no column ${missing.join(', ')}: an insert loses the value, a refresh fails.` : undefined
+}
+
+function hasSubquery(query: string): boolean {
+  return tokenizeSQL(query).filter((token) => token.kind === 'identifier' && token.text.toUpperCase() === 'SELECT').length > 1
 }
 
 function hasParameters(query: string): boolean {

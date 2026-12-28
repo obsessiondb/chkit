@@ -155,7 +155,7 @@ test('a healthy project passes without a check config for every kind of user', a
   await migrate(DAY_REMOVED)
   expect(names((await json(['check'], { user: users.time_capped, exitCode: 1 })).views.broken)).toEqual(['all_events', 'days', 'days_chain', 'days_in', 'joined', 'labels_join', 'totals'])
   for (const user of [users.readonly, users.locked]) {
-    expect(names((await json(['check'], { user, exitCode: 1 })).views.broken)).toEqual(['all_events', 'days', 'days_in', 'joined', 'labels_join', 'totals'])
+    expect(names((await json(['check'], { user, exitCode: 1 })).views.broken)).toEqual(['all_events', 'days', 'days_in', 'labels_join', 'totals'])
   }
 }, 180_000)
 

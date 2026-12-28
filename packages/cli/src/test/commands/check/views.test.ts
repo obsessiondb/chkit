@@ -7,7 +7,7 @@ import { checkViews } from '../../../commands/check/views.js'
 const serverError = (code: string) => Object.assign(new Error(`server said ${code}`), { code })
 
 /** `answer` fails or answers each DESCRIBE of view app.v. */
-async function check(answer: (sql: string, settings: ClickHouseSettings | undefined) => void, { analyzer = true, rejected = '' } = {}) {
+async function check(answer: (sql: string, settings: ClickHouseSettings | undefined) => void, { analyzer = true, rejected = '', query = 'SELECT 1' } = {}) {
   const probes: string[] = []
   const db = {
     async query(sql: string, settings?: ClickHouseSettings) {
@@ -20,7 +20,7 @@ async function check(answer: (sql: string, settings: ClickHouseSettings | undefi
         answer(sql, settings)
         return []
       }
-      return [{ database: 'app', name: 'v', engine: 'View', query: [1, 'SELECT 1'], ddl: [1, 'CREATE VIEW app.v AS SELECT 1'] }]
+      return [{ database: 'app', name: 'v', engine: 'View', query: [1, query], ddl: [1, `CREATE VIEW app.v AS ${query}`] }]
     },
   } as unknown as ClickHouseExecutor
   return { result: await checkViews(db, [view({ database: 'app', name: 'v', as: 'SELECT 1' })]), probes }
@@ -78,6 +78,19 @@ describe('checkViews', () => {
       expect((await check(() => { throw serverError(code) })).result.broken).toHaveLength(1)
     })
   }
+
+  test('a readonly = 1 user never runs a scalar subquery to confirm an error', async () => {
+    const fail = (code: string, query: string) => check(() => { throw serverError(code) }, { rejected: '164', query })
+    const scalar = 'SELECT toUUID((SELECT max(id) FROM app.t))'
+    const unsure = await fail('376', scalar)
+    expect(unsure.result).toEqual({ checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'not_confirmed', error: 'server said 376' }] })
+    expect(unsure.probes).toEqual([`DESCRIBE TABLE view(${scalar})`])
+    for (const [code, query] of [['376', 'SELECT 1'], ['47', scalar], ['60', scalar]] as const) {
+      const { result, probes } = await fail(code, query)
+      expect(result.broken).toHaveLength(1)
+      expect(probes).toHaveLength(1)
+    }
+  })
 
   for (const [name, options] of [['readonly = 1', { rejected: '164' }], ['locked settings', { rejected: '452' }], ['the old analyzer', { analyzer: false }]] as const) {
     test(`a user with ${name} sends no settings and runs no scalar subquery`, async () => {
