@@ -79,6 +79,11 @@ describe('checkViews', () => {
     })
   }
 
+  test('a table function that a readonly = 1 user may not call is not a failure', async () => {
+    const { result } = await check(() => { throw serverError('164') }, { rejected: '164' })
+    expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'access_denied', error: 'server said 164' }])
+  })
+
   test('a readonly = 1 user never runs a scalar subquery to confirm an error', async () => {
     const fail = (code: string, query: string) => check(() => { throw serverError(code) }, { rejected: '164', query })
     const scalar = 'SELECT toUUID((SELECT max(id) FROM app.t))'

@@ -56,6 +56,7 @@ export default schema(
   v('huge_scalar', 'SELECT id, (SELECT max(number) FROM numbers(1000000000000)) AS n FROM ${database}.events'),
   v('all_events', 'SELECT * FROM ${database}.events'),
   v('joined', 'SELECT s.id AS id, e.price AS price FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.id'),
+  v('join_key', 'SELECT s.id AS id FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.amount'),
   v('days', 'SELECT id, day FROM ${database}.events'),
   v('days_chain', 'SELECT id FROM ${database}.days'),
   v('days_in', "SELECT id FROM ${database}.source WHERE id IN (SELECT id FROM ${database}.events WHERE day > '2020-01-01')"),
@@ -102,15 +103,15 @@ test('without a check config, names exactly the views a migration broke, while d
   const before = await rows()
   await migrate(DAY_REMOVED)
 
-  const broken = ['all_events', 'days', 'days_chain', 'days_in', 'joined', 'labels_join', 'totals'].map((name) => ({
+  const broken = ['all_events', 'days', 'days_chain', 'days_in', 'join_key', 'joined', 'labels_join', 'totals'].map((name) => ({
     view: `${database}.${name}`,
-    error: expect.stringContaining(name === 'totals' ? 'String' : name === 'joined' ? 'Nullable' : 'day'),
+    error: expect.stringContaining(name === 'totals' ? 'String' : name === 'joined' ? 'Nullable' : name === 'join_key' ? 'common type' : 'day'),
   }))
-  const views = { checked: 13, broken, notChecked: [parameterized] }
+  const views = { checked: 14, broken, notChecked: [parameterized] }
   const failed = { ok: false, failedChecks: ['broken_views'], drifted: false, pendingCount: 0, policy: { failOnBrokenViews: true }, views }
   expect(await json(['check'], { exitCode: 1 })).toMatchObject(failed)
   const text = await run(['check'], { exitCode: 1 })
-  expect(text).toContain('Broken views: 7 (13 checked)\n')
+  expect(text).toContain('Broken views: 8 (14 checked)\n')
   expect(text).toContain(`Views not checked: 1\n- ${database}.by_id: parameterized\n`)
 
   const off = { failOnBrokenViews: false }
@@ -136,11 +137,11 @@ test('a healthy project passes without a check config for every kind of user', a
     query_cache: await createUser('query_cache', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'ignore'", all),
     old_analyzer: await createUser('old_analyzer', 'allow_experimental_analyzer = 0', all),
   }
-  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 13, broken: [], notChecked: [parameterized] } }
+  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 14, broken: [], notChecked: [parameterized] } }
   for (const user of [undefined, ...Object.values(users)]) expect(await json(['check'], { user })).toMatchObject(healthy)
 
   const own = await json(['check'], { user: await createUser('basic', '', basic) })
-  expect(own).toMatchObject({ ok: true, views: { checked: 11, broken: [] } })
+  expect(own).toMatchObject({ ok: true, views: { checked: 12, broken: [] } })
   expect(own.views.notChecked).toMatchObject([
     parameterized,
     { view: `${database}.from_dictionary`, reason: 'access_denied', error: expect.stringContaining('dictGet') },
@@ -153,7 +154,7 @@ test('a healthy project passes without a check config for every kind of user', a
 
   // A user without the read limits gets every view with an error of its own, not the one that only reads a broken view.
   await migrate(DAY_REMOVED)
-  expect(names((await json(['check'], { user: users.time_capped, exitCode: 1 })).views.broken)).toEqual(['all_events', 'days', 'days_chain', 'days_in', 'joined', 'labels_join', 'totals'])
+  expect(names((await json(['check'], { user: users.time_capped, exitCode: 1 })).views.broken)).toEqual(['all_events', 'days', 'days_chain', 'days_in', 'join_key', 'joined', 'labels_join', 'totals'])
   for (const user of [users.readonly, users.locked]) {
     expect(names((await json(['check'], { user, exitCode: 1 })).views.broken)).toEqual(['all_events', 'days', 'days_in', 'labels_join', 'totals'])
   }
@@ -176,7 +177,7 @@ test('--only-views passes despite pending migrations and drift, and finds a targ
   const { database, dir, json } = await createProject()
   await writeFile(join(dir, 'chkit/migrations/29990101000000_pending.sql'), 'SELECT 1;\n')
   await db.command(`ALTER TABLE ${database}.source ADD COLUMN extra UInt8`)
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 13, broken: [] } })
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
   expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['pending_migrations', 'schema_drift'])
 
   await db.command(`ALTER TABLE ${database}.target RENAME COLUMN label TO text`)

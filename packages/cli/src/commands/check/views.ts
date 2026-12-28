@@ -31,6 +31,8 @@ const ACCESS_DENIED = 497
 const EMPTY_LIST_OF_COLUMNS_QUERIED = 51
 const UNKNOWN_TABLE = 60
 const UNKNOWN_DATABASE = 81
+const READONLY = 164
+const NO_COMMON_TYPE = 386
 const SETTING_CONSTRAINT_VIOLATION = 452
 /**
  * Not tried again: errors a shortened scalar subquery does not cause, unless it picks the table `merge()`
@@ -44,6 +46,7 @@ const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([
   181, // ILLEGAL_FINAL
   202, // TOO_MANY_SIMULTANEOUS_QUERIES
   241, // MEMORY_LIMIT_EXCEEDED
+  NO_COMMON_TYPE,
   ACCESS_DENIED,
 ])
 /** Errors about the query itself. Any other, such as a timeout, says nothing about the view. */
@@ -82,7 +85,7 @@ const BROKEN_CODES: ReadonlySet<number> = new Set([
   258, // UNION_ALL_RESULT_STRUCTURES_MISMATCH
   352, // AMBIGUOUS_COLUMN_NAME
   376, // CANNOT_PARSE_UUID
-  386, // NO_COMMON_TYPE
+  NO_COMMON_TYPE,
   403, // INVALID_JOIN_ON_EXPRESSION
   467, // CANNOT_PARSE_BOOL
   675, // CANNOT_PARSE_IPV4
@@ -127,8 +130,7 @@ async function canLimit(db: ClickHouseExecutor): Promise<boolean> {
     const [row] = await db.query<{ analyzer: boolean | number }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer", LIMITS)
     return Number(row?.analyzer) === 1
   } catch (error) {
-    // READONLY
-    if ([164, SETTING_CONSTRAINT_VIOLATION].includes(serverCode(error) ?? 0)) return false
+    if ([READONLY, SETTING_CONSTRAINT_VIOLATION].includes(serverCode(error) ?? 0)) return false
     throw error
   }
 }
@@ -169,6 +171,7 @@ async function checkView(
         throw second
       })
     })
+    if (limited) await checkJoinKeys(db, query)
     // view() plans only the query, so it misses a column that the view still declares but no longer gets.
     const declared = live?.kind === 'view' && !limited ? await describe(db, `TABLE ${renderQualifiedName(database, name)}`) : []
     const lost = declared.filter((column) => !outputs.includes(column)).map((column) => JSON.stringify(column))
@@ -183,7 +186,8 @@ async function checkView(
     const error = failure instanceof Error ? failure.message.trim() : String(failure)
     // A parameterized view reports this even to a user without grants, who cannot see its query.
     if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
-    else if (code === ACCESS_DENIED) result.notChecked.push({ view: key, reason: 'access_denied', error })
+    // A `readonly = 1` user may not call table functions such as remote(), url() or s3().
+    else if (code === ACCESS_DENIED || code === READONLY) result.notChecked.push({ view: key, reason: 'access_denied', error })
     else if (pending && !live && (code === UNKNOWN_TABLE || code === UNKNOWN_DATABASE)) result.notChecked.push({ view: key, reason: 'not_created', error })
     // view() gives a scalar subquery a default value, which can cause the error. Running the subquery has no limit here.
     else if (!limited && BROKEN_CODES.has(code) && !CONCLUSIVE_CODES.has(code) && code !== UNKNOWN_TABLE && hasSubquery(query)) {
@@ -193,6 +197,17 @@ async function checkView(
       result.broken.push({ view: key, error })
     } else result.notChecked.push({ view: key, reason: 'server_error', error })
   }
+}
+
+/**
+ * DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
+ * working view, such as a materialized view on a Kafka table, which a SELECT may not read.
+ */
+async function checkJoinKeys(db: ClickHouseExecutor, query: string): Promise<void> {
+  await db.query(`EXPLAIN SELECT * FROM (${query})`, LIMITS).catch((error: unknown) => {
+    const code = serverCode(error)
+    if (code === undefined || CONCLUSIVE_CODES.has(code)) throw error
+  })
 }
 
 async function describe(db: ClickHouseExecutor, source: string, settings?: ClickHouseSettings): Promise<string[]> {
