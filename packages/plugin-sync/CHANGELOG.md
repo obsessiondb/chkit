@@ -1,5 +1,11 @@
 # @chkit/plugin-sync
 
+## 0.2.0-beta.28
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.28`, `@chkit/clickhouse@0.2.0-beta.28`
+
 ## 0.2.0-beta.27
 
 ### Patch Changes

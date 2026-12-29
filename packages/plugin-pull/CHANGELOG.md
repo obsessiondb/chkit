@@ -1,5 +1,16 @@
 # @chkit/plugin-pull
 
+## 0.2.0-beta.28
+
+### Patch Changes
+
+- 98c62bd: `drift` and `check` report a materialized view whose live `REFRESH` schedule differs from the declared one (`refresh_mismatch`). `pull` no longer copies the `SETTINGS` of a refreshable view's query into its `refresh.settings`.
+
+  - Breaking: By default, `chkit check` now fails on these differences. If you pulled a refreshable view with an earlier version, its query's settings may be in `refresh.settings`. Remove them there, keep them in the query, then generate and apply the migration.
+
+- 98c62bd: `drift`, `check` and `pull` report live clauses that the schema has no field for, such as column `STATISTICS` and `SETTINGS`, and `migrate` warns before a migration drops them. These warnings never fail `check`.
+- Updated dependencies: `@chkit/core@0.2.0-beta.28`, `@chkit/clickhouse@0.2.0-beta.28`
+
 ## 0.2.0-beta.27
 
 ### Patch Changes

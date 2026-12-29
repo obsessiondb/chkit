@@ -1,5 +1,28 @@
 # chkit
 
+## 0.2.0-beta.28
+
+### Patch Changes
+
+- 852b221: `chkit check` now tests the views and materialized views in the snapshot against the live server and fails if one is broken, for example after a migration removes a column it reads. Run `chkit check --only-views` after a deploy to perform just this check.
+
+  - Breaking: By default, `chkit check` now fails on views that were already broken, and on materialized views that output a column their target lacks, such as a `SELECT *` whose source gained a column, even though inserts still work. In your schema, fix the query (name the columns instead of `*`), add the column to the target or remove the view, then generate and apply the migration. To skip this check, set `check.failOnBrokenViews: false` and run without `--strict`.
+
+- b78e2d3: Declare a column TTL with `ttl` in TypeScript to reset single values and keep the row, and change or remove it in place. Pull preserves it and drift reports missing, changed or undeclared column TTLs.
+
+  - Breaking: By default, `chkit check` now fails on undeclared live column TTLs. Add `ttl` to those columns, then generate and apply the migration. Projects sharing snapshots with chkit-py must keep column `ttl` out of the shared snapshot.
+
+- 98c62bd: `drift` and `check` report a materialized view whose live `REFRESH` schedule differs from the declared one (`refresh_mismatch`). `pull` no longer copies the `SETTINGS` of a refreshable view's query into its `refresh.settings`.
+
+  - Breaking: By default, `chkit check` now fails on these differences. If you pulled a refreshable view with an earlier version, its query's settings may be in `refresh.settings`. Remove them there, keep them in the query, then generate and apply the migration.
+
+- 8f8b65f: `generate` now plans every other change to a renamed column, such as its type, default, codec or comment, instead of only the rename.
+
+  - Breaking: If `drift` reports `changed_column` for a column you renamed with an earlier version, add the missing `MODIFY COLUMN` yourself in a `chkit generate --empty` migration. If the change removed something, use `MODIFY COLUMN ... REMOVE DEFAULT`, `REMOVE MATERIALIZED`, `REMOVE CODEC` or `REMOVE COMMENT`.
+
+- 98c62bd: `drift`, `check` and `pull` report live clauses that the schema has no field for, such as column `STATISTICS` and `SETTINGS`, and `migrate` warns before a migration drops them. These warnings never fail `check`.
+- Updated dependencies: `@chkit/core@0.2.0-beta.28`, `@chkit/clickhouse@0.2.0-beta.28`, `@chkit/codegen@0.2.0-beta.28`
+
 ## 0.2.0-beta.27
 
 ### Patch Changes
