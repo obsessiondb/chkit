@@ -41,11 +41,10 @@ const ACCESS_DENIED = 497
  * 373 is a session that a dropped request still locks.
  */
 const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 373, 394, 396, 499, 636, 999, 1000])
-/**
- * Errors a shortened subquery does not cause: a wrong argument type, an unknown function or column, FINAL, join keys.
- * Known exception: a subquery that picks the table `merge()` reads or an aggregate function by name.
- */
+/** Errors a shortened subquery does not cause, unless it picks a name: a wrong argument type, an unknown function or column, FINAL, join keys. */
 const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([43, 46, 47, 181, NO_COMMON_TYPE, ACCESS_DENIED])
+/** A call in an error message whose table or aggregate function is not a literal, so a shortened subquery may have picked the wrong one. */
+const PICKED_NAME = /\bmerge\((?!'[^']*'(?:, '[^']*')?\))|\b(?:arrayReduce\w*|initializeAggregation)\((?!')/
 
 /**
  * Tries every view and materialized view in `definitions` on the live server, without writing or refreshing any.
@@ -128,7 +127,7 @@ async function planQuery(db: ClickHouseExecutor, query: string): Promise<string[
   const describe = (settings?: ClickHouseSettings) => db.query<{ name: string }>(`DESCRIBE (${query})`, settings)
   const outputs = await describe(LIMITS).catch(async (first: unknown) => {
     const code = serverCode(first)
-    if (code === undefined || SERVER_CODES.has(code) || CONCLUSIVE_CODES.has(code)) throw first
+    if (code === undefined || SERVER_CODES.has(code) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME.test(String(first)))) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
     return describe({ max_execution_time: 60 }).catch((second: unknown) => {
       // A user capped below 60 seconds keeps their own limit.

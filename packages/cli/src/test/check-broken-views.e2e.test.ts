@@ -187,3 +187,25 @@ test('--only-views passes despite pending migrations and drift, and finds a targ
     error: `Its target ${database}.target has no column "label": an insert loses the value, a refresh fails.`,
   })))
 }, 180_000)
+
+test('a view whose subquery picks the table or the aggregate function passes until a column it reads is dropped', async () => {
+  const { database, run, json, generate } = await createProject(false)
+  // Only the last row has names that work, and a shortened subquery does not reach it.
+  await db.command(`CREATE TABLE ${database}.names (n UInt64, tables String, fn String) ENGINE = MergeTree ORDER BY n`)
+  await db.command(`INSERT INTO ${database}.names SELECT number, if(number = 49999, '^events$', '^source$'), if(number = 49999, 'max', 'sum') FROM numbers(50000)`)
+  const views = `
+  v('fixed_table', "SELECT day, (SELECT max(number) FROM numbers(1000000000000)) AS n FROM merge('${database}', '^events$')"),
+  v('picked_function', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT arrayReduce(if(fn = '', 'max', fn), [toString(day)]) AS x FROM ${database}.events"),
+  v('picked_table', "SELECT day FROM merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names))"),
+  v('picked_table_chain', 'SELECT day FROM ${database}.picked_table'),`
+  await generate(EVENTS, views)
+  await run(['migrate', '--apply'])
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 4, broken: [], notChecked: [] } })
+
+  await generate(DAY_REMOVED, views)
+  await run(['migrate', '--apply', '--allow-destructive'])
+  expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual({
+    checked: 4, notChecked: [],
+    broken: ['fixed_table', 'picked_function', 'picked_table', 'picked_table_chain'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
+  })
+}, 180_000)
