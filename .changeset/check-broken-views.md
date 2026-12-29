@@ -2,6 +2,6 @@
 "chkit": patch
 ---
 
-`chkit check` now tries every view and materialized view on the server and fails when one no longer works, for example after a migration removed a column it reads. `chkit check --only-views` runs only this check after a deploy.
+`chkit check` now tests the views and materialized views in the snapshot against the live server and fails if one is broken, for example after a migration removes a column it reads. Run `chkit check --only-views` after a deploy to perform just this check.
 
 - Breaking: By default, `chkit check` now fails on views that were already broken. Fix or drop them, or set `check.failOnBrokenViews: false` and run without `--strict`.
