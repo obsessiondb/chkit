@@ -45,7 +45,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. `--table` does not limit the views. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
 
-`check` plans each query with `DESCRIBE` and `EXPLAIN`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar and `IN` subqueries, and `check` stops each one after its first rows. If that could have caused an error, `check` repeats the query without this limit, for at most 60 seconds or the user's own limit.
+`check` plans each query with `DESCRIBE` and `EXPLAIN`. It never writes to, refreshes or reads the rows of a view. Both do run a view's scalar and `EXISTS` subqueries, including an `IN` subquery inside one. `check` stops each after its first block, for a MergeTree table typically one granule (8,192 rows) per data part. A slow or paid function called there runs for all these rows. A view's own `SETTINGS` can raise that amount or make a plain `IN` subquery run too. If stopping early could have caused an error, `check` repeats the query without this limit, so its subqueries run in full, for at most 60 seconds or the user's own limit.
 
 For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns: an insert loses the value, and a refresh fails. This includes a `SELECT *` view whose source gained a column: inserts still work, but current ClickHouse versions refuse to create the view again, for example in a new database.
 
@@ -54,7 +54,7 @@ Some views are listed as not checked:
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
 | `parameterized` | The view needs parameters | No |
-| `access_denied` | The user may not read the view, its definition or something it reads | No |
+| `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets | No |
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
 | `not_created` | The view is missing on the server and migrations are pending | No |
 | `settings_locked` | The user may not change query settings (`readonly = 1` or a locked setting) or uses the old analyzer, so no view is tried. `readonly = 2` works | Only with `--only-views` |
@@ -65,7 +65,6 @@ Known limits:
 - Errors that depend on the rows are not detected, such as a view that still converts a column to a number after the column became a `String`. Neither are output types that a target cannot store, or a `WITH FILL` or `RANGE` window that does not support a column's new type.
 - `--only-views` does not notice that a table has replaced a view of the same name. Drift does.
 - A view whose own `SETTINGS` raise both `max_rows_to_read` and `max_bytes_to_read` runs its subqueries in full.
-- Before ClickHouse 26.12, a working materialized view whose own `SETTINGS` contain `allow_experimental_analyzer = 0` is reported as broken. Remove that setting from the view, or set `check.failOnBrokenViews` to `false`.
 - A working view can be reported as broken when a scalar subquery picks a type by name, picks the database of `merge()` through a `WITH` alias, or picks the table that `merge()` reads and another matching table has a different type for the same column.
 
 #### After a deploy

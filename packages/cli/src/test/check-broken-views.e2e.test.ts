@@ -160,9 +160,55 @@ test('a healthy project passes without a check config for every kind of user', a
   expect((await json(['check'], { user: capped, exitCode: 1 })).views.broken).toHaveLength(8)
 }, 180_000)
 
+test('a materialized view that turns the old analyzer on for itself passes until a column it reads is dropped', async () => {
+  const { database, other, run, json, generate, createUser } = await createProject(false)
+  const old = 'SETTINGS allow_experimental_analyzer = 0'
+  const views = `
+  v('days', 'SELECT id, day FROM ${database}.events'),
+  mv('old_huge', "SELECT id, toString((SELECT max(number) FROM numbers(1000000000000))) AS label FROM ${other}.remote ${old}"),
+  mv('old_in', "SELECT id, 'old' AS label FROM ${database}.source WHERE id IN (SELECT id FROM ${database}.events WHERE day > '2020-01-01') ${old}"),
+  mv('old_join', 'SELECT s.id AS id, toString(e.day) AS label FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.id SETTINGS enable_analyzer = 0'),
+  mv('old_view', 'SELECT s.id AS id, toString(d.day) AS label FROM ${database}.source AS s INNER JOIN ${database}.days AS d ON s.id = d.id ${old}'),`
+  await generate(EVENTS, views)
+  await run(['migrate', '--apply'])
+  await db.command(`INSERT INTO ${database}.events VALUES (1, today(), 1, 1)`)
+  await db.command(`INSERT INTO ${database}.source VALUES (1)`)
+  expect(await db.query(`SELECT count() AS n FROM ${database}.target`)).toEqual([{ n: 3 }])
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 5, broken: [], notChecked: [] } })
+  const locked = await createUser('locked', 'allow_experimental_analyzer = 1 READONLY', [`SELECT ON ${database}.*`, `SELECT ON ${other}.*`])
+  expect(await json(['check', '--only-views'], { user: locked })).toMatchObject({ ok: true, views: { broken: [] } })
+
+  await generate(DAY_REMOVED, views)
+  await run(['migrate', '--apply', '--allow-destructive'])
+  const broken = (error: string) => ({
+    checked: 5, notChecked: [],
+    broken: ['days', 'old_in', 'old_join', 'old_view'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
+  })
+  expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual(broken('day'))
+  await db.command(`DROP TABLE ${database}.events`)
+  expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual(broken('events'))
+}, 180_000)
+
 test('a project without views passes', async () => {
   const { json } = await createProject(false)
   expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 0, broken: [], notChecked: [] } })
+}, 180_000)
+
+test('an IN subquery is not run, and a break inside it is found', async () => {
+  const { database, run, json, generate } = await createProject(false)
+  const views = `
+  v('in_function', 'SELECT id FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
+  v('in_join', 'SELECT id FROM ${database}.source WHERE id IN (SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.amount)'),`
+  await generate(EVENTS, views)
+  await run(['migrate', '--apply'])
+  await db.command(`INSERT INTO ${database}.source VALUES (1)`)
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 2, broken: [] } })
+  await db.command('SYSTEM FLUSH LOGS')
+  expect(await db.query(`SELECT countIf(query LIKE 'EXPLAIN%') > 0 AS explained, sum(ProfileEvents['SleepFunctionCalls']) AS calls FROM system.query_log WHERE type = 'QueryFinish' AND query LIKE '%${database}.in_function%'`)).toEqual([{ explained: 1, calls: 0 }])
+
+  await generate(DAY_REMOVED, views)
+  await run(['migrate', '--apply', '--allow-destructive'])
+  expect((await json(['check', '--only-views'], { exitCode: 1 })).views.broken).toEqual([{ view: `${database}.in_join`, error: expect.stringContaining('supertype') }])
 }, 180_000)
 
 test('a view that a pending migration creates is not broken', async () => {
@@ -199,15 +245,21 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   v('fixed_table_unquoted', "SELECT (SELECT max(number) FROM numbers(1000000000000)) AS n, day FROM merge(${database}, '^events$')"),
   v('picked_function', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT arrayReduce(if(fn = '', 'max', fn), [toString(day)]) AS x FROM ${database}.events"),
   v('picked_table', "SELECT day FROM merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names))"),
-  v('picked_table_chain', 'SELECT day FROM ${database}.picked_table'),`
+  v('picked_table_chain', 'SELECT day FROM ${database}.picked_table'),
+  mv('picked_table_old', "SELECT s.id AS id, toString(m.day) AS label FROM ${database}.source AS s INNER JOIN merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names)) AS m ON s.id = m.id SETTINGS allow_experimental_analyzer = 0", { refresh: { every: '1 YEAR', append: true } }),`
   await generate(EVENTS, views)
   await run(['migrate', '--apply'])
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 6, broken: [], notChecked: [] } })
+  await db.command(`INSERT INTO ${database}.events VALUES (1, today(), 1, 1)`)
+  await db.command(`INSERT INTO ${database}.source VALUES (1)`)
+  await db.command(`SYSTEM REFRESH VIEW ${database}.picked_table_old`)
+  await db.command(`SYSTEM WAIT VIEW ${database}.picked_table_old`)
+  expect(await db.query(`SELECT count() > 0 AS filled FROM ${database}.target`)).toEqual([{ filled: 1 }])
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 7, broken: [], notChecked: [] } })
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual({
-    checked: 6, notChecked: [],
-    broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
+    checked: 7, notChecked: [],
+    broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain', 'picked_table_old'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
   })
 }, 180_000)
