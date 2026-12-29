@@ -125,8 +125,14 @@ async function checkView(
 
 /** Plans `query` and returns its output names. */
 async function planQuery(db: ClickHouseExecutor, query: string): Promise<string[]> {
-  const describe = (settings?: ClickHouseSettings) => db.query<{ name: string }>(`DESCRIBE (${query})`, settings)
-  const outputs = await describe(LIMITS).catch(async (first: unknown) => {
+  let own: ClickHouseSettings | undefined
+  const describe = (settings?: ClickHouseSettings) => db.query<{ name: string }>(`DESCRIBE (${query})`, { ...settings, ...own })
+  const outputs = await describe(LIMITS).catch((error: unknown) => {
+    // Before 26.12, a query that turns the old analyzer on for itself needs it on for the whole statement.
+    if (!(error instanceof Error && error.message.includes("_analyzer' is changed in the subquery"))) throw error
+    own = { allow_experimental_analyzer: 0 }
+    return describe(LIMITS)
+  }).catch(async (first: unknown) => {
     const code = serverCode(first)
     if (code === undefined || SERVER_CODES.has(code) || CONCLUSIVE_CODES.has(code)) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
@@ -141,8 +147,10 @@ async function planQuery(db: ClickHouseExecutor, query: string): Promise<string[
   })
   // DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
   // working view, such as a materialized view on a Kafka table, which a SELECT may not read.
-  await db.query(`EXPLAIN SELECT * FROM (${query})`, LIMITS).catch((error: unknown) => {
-    if ([undefined, NO_COMMON_TYPE].includes(serverCode(error))) throw error
+  // The old analyzer's DESCRIBE does not look inside views and IN subqueries, its EXPLAIN does.
+  await db.query(`EXPLAIN SELECT * FROM (${query})`, { ...LIMITS, ...own }).catch((error: unknown) => {
+    const code = serverCode(error)
+    if (code === undefined || code === NO_COMMON_TYPE || (own && CONCLUSIVE_CODES.has(code))) throw error
   })
   return outputs.map((column) => column.name)
 }

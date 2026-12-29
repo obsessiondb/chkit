@@ -160,6 +160,30 @@ test('a healthy project passes without a check config for every kind of user', a
   expect((await json(['check'], { user: capped, exitCode: 1 })).views.broken).toHaveLength(8)
 }, 180_000)
 
+test('a materialized view that turns the old analyzer on for itself passes until a column it reads is dropped', async () => {
+  const { database, other, run, json, generate } = await createProject(false)
+  const old = 'SETTINGS allow_experimental_analyzer = 0'
+  const views = `
+  v('days', 'SELECT id, day FROM ${database}.events'),
+  mv('old_huge', "SELECT id, toString((SELECT max(number) FROM numbers(1000000000000))) AS label FROM ${other}.remote ${old}"),
+  mv('old_in', "SELECT id, 'old' AS label FROM ${database}.source WHERE id IN (SELECT id FROM ${database}.events WHERE day > '2020-01-01') ${old}"),
+  mv('old_join', 'SELECT s.id AS id, toString(e.day) AS label FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.id SETTINGS enable_analyzer = 0'),
+  mv('old_view', 'SELECT s.id AS id, toString(d.day) AS label FROM ${database}.source AS s INNER JOIN ${database}.days AS d ON s.id = d.id ${old}'),`
+  await generate(EVENTS, views)
+  await run(['migrate', '--apply'])
+  await db.command(`INSERT INTO ${database}.events VALUES (1, today(), 1, 1)`)
+  await db.command(`INSERT INTO ${database}.source VALUES (1)`)
+  expect(await db.query(`SELECT count() AS n FROM ${database}.target`)).toEqual([{ n: 3 }])
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 5, broken: [], notChecked: [] } })
+
+  await generate(DAY_REMOVED, views)
+  await run(['migrate', '--apply', '--allow-destructive'])
+  expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual({
+    checked: 5, notChecked: [],
+    broken: ['days', 'old_in', 'old_join', 'old_view'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
+  })
+}, 180_000)
+
 test('a project without views passes', async () => {
   const { json } = await createProject(false)
   expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 0, broken: [], notChecked: [] } })
