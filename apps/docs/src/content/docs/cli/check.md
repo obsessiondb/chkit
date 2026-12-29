@@ -47,7 +47,7 @@ A migration that removes or retypes a column can break a view that reads it. The
 
 `check` plans each query with `DESCRIBE` and `EXPLAIN`. It never writes to, refreshes or reads the rows of a view. ClickHouse does run a view's scalar and `IN` subqueries, and `check` stops each one after its first rows. If that could have caused an error, `check` repeats the query without this limit, for at most 60 seconds or the user's own limit.
 
-For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns: an insert loses the value, and a refresh fails.
+For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns: an insert loses the value, and a refresh fails. This includes a `SELECT *` view whose source gained a column: inserts still work, but current ClickHouse versions refuse to create the view again, for example in a new database.
 
 Some views are listed as not checked:
 
