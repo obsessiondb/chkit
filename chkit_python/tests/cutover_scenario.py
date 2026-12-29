@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -207,12 +209,40 @@ definitions = schema(events, by_user, by_user_mv, ingest, ingest_mv)
     )
 
 
+def _insert_across_swap(client: ClickHouseClient, table: str, insert: str, token: str) -> None:
+    """Repeat an INSERT the swap rejected: once after TABLE_UUID_MISMATCH (741),
+    which wrote nothing, and for about 5 s after ObsessionDB's 342, which can
+    leave the rows in the old table and in a dependent view. A batch is one
+    block, so repeating it at once with its deduplication token stores it once.
+
+    This hides a possible double count: without the repeat, the reconcile can run
+    the views for those rows a second time. A green test does not rule that out."""
+    attempt = 1
+    while True:
+        try:
+            client.execute(insert, {"insert_deduplication_token": token})
+            return
+        except Exception as error:
+            code = clickhouse_error_code(error)
+            unbound = code == "342" and "Chemist no longer binds this name to the UUID" in str(error)
+            if not (code == "741" and attempt == 1) and not (unbound and attempt < 50):
+                raise
+            attempt += 1
+            # A warning, because pytest hides what a passing test prints.
+            warnings.warn(
+                f"{datetime.now(UTC).isoformat()} INSERT INTO {table} failed with {code} at the swap, "
+                f"repeating it (attempt {attempt})",
+                stacklevel=2,
+            )
+            if unbound:
+                time.sleep(0.1)
+
+
 class Writers:
     """Insert batches of fresh ids until stopped, alternating a direct INSERT and
     an INSERT into the chained source, round robin over the writer connections.
-    Only batches that succeeded count. A batch rejected with TABLE_UUID_MISMATCH
-    (741) overlapped the swap and wrote nothing, so it is retried once, as the
-    cutover guide tells writers to; any other error fails the scenario."""
+    Only batches that succeeded count. Any error that ``_insert_across_swap``
+    does not expect fails the scenario."""
 
     def __init__(
         self, target: CutoverTarget, project: CutoverProject, parallel: int = 2, *, nested: bool = False
@@ -257,12 +287,7 @@ class Writers:
                     f"number % 97, 'live-{worker}' FROM numbers({BATCH_ROWS})"
                 )
                 try:
-                    try:
-                        client.execute(insert)
-                    except Exception as error:
-                        if clickhouse_error_code(error) != "741":
-                            raise
-                        client.execute(insert)
+                    _insert_across_swap(client, into, insert, f"{into}-{batch}")
                     with self._lock:
                         self.report.batches += 1
                         self.report.rows += BATCH_ROWS

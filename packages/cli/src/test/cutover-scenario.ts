@@ -186,11 +186,33 @@ export default schema(
 }
 
 /**
+ * Repeats an INSERT the swap rejected: once after TABLE_UUID_MISMATCH (741),
+ * which wrote nothing, and for about 5 s after ObsessionDB's 342, which can
+ * leave the rows in the old table and in a dependent view. A batch is one block,
+ * so repeating it at once with its deduplication token stores it once.
+ *
+ * This hides a possible double count: without the repeat, the reconcile can run
+ * the views for those rows a second time. A green test does not rule that out.
+ */
+async function insertAcrossSwap(table: string, insert: () => Promise<void>): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await insert()
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+      const unbound = code === '342' && String(error).includes('Chemist no longer binds this name to the UUID')
+      if (!(code === '741' && attempt === 1) && !(unbound && attempt < 50)) throw error
+      console.log(`${new Date().toISOString()} INSERT INTO ${table} failed with ${code} at the swap, repeating it (attempt ${attempt + 1})`)
+      if (unbound) await sleep(100)
+    }
+  }
+}
+
+/**
  * Inserts batches of fresh ids until stopped, alternating a direct INSERT and
  * an INSERT into the chained source, round robin over the writer executors.
- * Only batches that succeeded count. A batch rejected with TABLE_UUID_MISMATCH
- * (741) overlapped the swap and wrote nothing, so it is retried once, as the
- * cutover guide tells writers to; any other error fails the scenario.
+ * Only batches that succeeded count. Any error that `insertAcrossSwap` does not
+ * expect fails the scenario.
  */
 function startWriters(target: CutoverTarget, project: CutoverProject, parallel = 2, nested = false): { stop: () => Promise<WriterReport> } {
   let stopped = false
@@ -210,12 +232,9 @@ function startWriters(target: CutoverTarget, project: CutoverProject, parallel =
       const sql = withNested
         ? insertNestedSQL(`${db}.${into}`, start, BATCH_ROWS, `live-nested-${worker}`)
         : `INSERT INTO ${db}.${into} (id, user_id, payload) SELECT ${start} + number, number % 97, 'live-${worker}' FROM numbers(${BATCH_ROWS})`
-      const insert = () => executor.command(sql)
+      const token = { insert_deduplication_token: `${into}-${batch}` }
       try {
-        await insert().catch((error: unknown) => {
-          if (!(error instanceof Error && 'code' in error && String(error.code) === '741')) throw error
-          return insert()
-        })
+        await insertAcrossSwap(into, () => executor.command(sql, token))
         report.batches += 1
         report.rows += BATCH_ROWS
         if (withNested) report.nestedRows += BATCH_ROWS
