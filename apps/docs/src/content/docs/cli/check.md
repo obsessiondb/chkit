@@ -54,7 +54,7 @@ Some views are listed as not checked:
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
 | `parameterized` | The view needs parameters | No |
-| `access_denied` | The user may not read the view, its definition or something it reads | No |
+| `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets | No |
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
 | `not_created` | The view is missing on the server and migrations are pending | No |
 | `settings_locked` | The user may not change query settings (`readonly = 1` or a locked setting) or uses the old analyzer, so no view is tried. `readonly = 2` works | Only with `--only-views` |
@@ -65,7 +65,6 @@ Known limits:
 - Errors that depend on the rows are not detected, such as a view that still converts a column to a number after the column became a `String`. Neither are output types that a target cannot store, or a `WITH FILL` or `RANGE` window that does not support a column's new type.
 - `--only-views` does not notice that a table has replaced a view of the same name. Drift does.
 - A view whose own `SETTINGS` raise both `max_rows_to_read` and `max_bytes_to_read` runs its subqueries in full.
-- Before ClickHouse 26.12, a working materialized view whose own `SETTINGS` contain `allow_experimental_analyzer = 0` is reported as broken. Remove that setting from the view, or set `check.failOnBrokenViews` to `false`.
 - A working view can be reported as broken when a scalar subquery picks the table that `merge()` reads or an aggregate function by name.
 
 #### After a deploy
