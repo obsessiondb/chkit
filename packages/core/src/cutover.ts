@@ -39,7 +39,10 @@ import {
  *    inserted before the mirror are copied, mirrored rows are skipped, and a
  *    retried copy skips what an earlier attempt wrote.
  * 5. Verify per key that the shadow holds exactly the snapshot's rows.
- * 6. `EXCHANGE TABLES` the table and the shadow, then drop the mirror.
+ * 6. `EXCHANGE TABLES` the table and the shadow. Drop the mirror only once
+ *    every INSERT that was running at the swap has finished: one that still
+ *    writes to the old table would run the views but find no mirror, so its
+ *    rows would look like those of an INSERT that ran no view (step 7).
  * 7. Reconcile: an INSERT builds its pipeline a few names at a time, so one
  *    that starts at the instant of the swap can resolve the table before it
  *    and the rest after it. It then writes its rows only to the old table:
@@ -350,6 +353,13 @@ function buildOperations(input: {
       risk: 'caution',
       sql: `EXCHANGE TABLES ${renderQualifiedName(database, request.table)} AND ${renderQualifiedName(database, names.shadow)};`,
       beforeRetry: sql.unswappedGuard,
+    },
+    {
+      type: 'cutover_wait_for_inserts',
+      key: stepKey('swap_barrier'),
+      risk: 'safe',
+      sql: sql.insertBarrier,
+      mode: 'barrier',
     },
     {
       type: 'drop_materialized_view',

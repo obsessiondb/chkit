@@ -252,6 +252,7 @@ def test_mirrors_snapshots_copies_verifies_and_swaps_in_order() -> None:
         ("cutover_verify", "table:app.events:cutover:verify", "caution", "sync"),
         ("cutover_validate", "table:app.events:cutover:before_exchange", "caution", "sync"),
         ("exchange_tables", "table:app.events", "caution", "sync"),
+        ("cutover_wait_for_inserts", "table:app.events:cutover:swap_barrier", "safe", "barrier"),
         (
             "drop_materialized_view",
             "materialized_view:app.events__cutover_20261024120000_mirror",
@@ -429,7 +430,7 @@ def test_reconciles_rows_the_swap_left_in_the_old_table() -> None:
 
 def test_keep_mode_renames_the_old_table_and_retains_it() -> None:
     cutover = plan()
-    assert cutover.operations[19].sql == (
+    assert cutover.operations[20].sql == (
         "RENAME TABLE IF EXISTS app.events__cutover_20261024120000 TO app.events_previous;"
     )
     assert cutover.retained is not None
@@ -2122,7 +2123,7 @@ def test_apply_cutovers_replaces_the_recreate() -> None:
     )
     assert not any(op.type == "drop_table" and op.key == "table:app.events" for op in result.operations)
     assert len([op for op in result.operations if op.type == "exchange_tables"]) == 1
-    assert result.risk_summary.model_dump() == {"safe": 6, "caution": 15, "danger": 0}
+    assert result.risk_summary.model_dump() == {"safe": 7, "caution": 15, "danger": 0}
     summary = summarize_cutover(cutovers[0])
     assert summary["table"] == "app.events"
     assert summary["retainedAs"] == "app.events_previous"

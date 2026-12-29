@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 
+import { waitForInsertBarrier } from '@chkit/clickhouse'
 import { planCutover, table, toCreateSQL, type TableDefinition } from '@chkit/core'
 
 import startCases from '../../../../test/fixtures/cutover-start.json'
@@ -9,7 +10,7 @@ import {
   liveCutoverTarget,
   runRefusedAtStartScenario,
 } from './cutover-scenario.js'
-import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForColumn, waitForTable } from './e2e-testkit.js'
+import { createLiveExecutor, createPrefix, createStatelessLiveExecutor, getLiveEnv, pollUntil, quoteIdent, waitForColumn, waitForTable } from './e2e-testkit.js'
 
 const MISTYPED = 'stores a column with another type than the schema declares'
 const BASE = [
@@ -118,6 +119,64 @@ describe('generate --cutover e2e (#202)', () => {
       `CREATE TABLE ${quoteIdent(database)}.${quoteIdent(name)} (id UInt64, user_id UInt64, payload String) ENGINE = MergeTree ORDER BY id`)
     expect(created?.sorting_key).toBe('user_id, id')
   })
+
+  // The INSERT resolves the old table, then waits for a lock on the target of `gate_mv` while the
+  // tables are swapped. If the mirror is gone when it goes on, it writes its rows only to the old
+  // table but still runs the views, and the reconcile step runs them again. ClickHouse visits the
+  // newest view first, so `gate_mv` is created after the mirror.
+  test('an INSERT that straddles the swap reaches a dependent view once', async () => {
+    const env = getLiveEnv()
+    const database = env.clickhouseDatabase
+    const name = createPrefix('cutover_straddle')
+    const at = (suffix = '') => `${quoteIdent(database)}.${quoteIdent(`${name}${suffix}`)}`
+    const oldDef = table({ database, name, engine: 'MergeTree', orderBy: ['id'], columns: BASE })
+    const newDef = { ...oldDef, ...NEW_KEY }
+    const { operations } = planCutover({
+      oldDef, newDef, definitions: [newDef], request: { database, table: name, key: ['id'] },
+      options: { copy: 'migration', oldTable: 'keep', stamp: '20261024120000' },
+    })
+    const db = createStatelessLiveExecutor(env)
+    const held: Array<Promise<unknown>> = []
+    const start = async (queryId: string, sql: string) => {
+      held.push(db.submit(sql, queryId).catch((error: unknown) => error))
+      const found = await pollUntil(() => db.query(`SELECT 1 FROM system.processes WHERE query_id = '${queryId}'`), (rows) => rows.length > 0, { intervalMs: 20 })
+      expect(found).toHaveLength(1)
+    }
+    const holdInsert = async () => {
+      await start(`${name}read`, `SELECT sleepEachRow(1) FROM ${at('_gate')} SETTINGS function_sleep_max_microseconds_per_block = 20000000`)
+      await start(`${name}truncate`, `TRUNCATE TABLE ${at('_gate')}`)
+      await start(`${name}insert`, `INSERT INTO ${at()} SELECT 1000 + number, 1, 'live' FROM numbers(200)`)
+    }
+    // ClickHouse 26.12 fails when the query has already ended.
+    const releaseInsert = () => db.command(`KILL QUERY WHERE query_id = '${name}read'`).catch(() => {})
+    try {
+      await db.command(toCreateSQL(oldDef))
+      await db.command(`CREATE TABLE ${at('_by_user')} (user_id UInt64, id UInt64) ENGINE = MergeTree ORDER BY id`)
+      await db.command(`CREATE MATERIALIZED VIEW ${at('_by_user_mv')} TO ${at('_by_user')} AS SELECT user_id, id FROM ${at()}`)
+      await db.command(`CREATE TABLE ${at('_gate')} (id UInt64) ENGINE = Memory`)
+      await db.command(`INSERT INTO ${at('_gate')} SELECT number FROM numbers(20)`)
+      await db.command(`INSERT INTO ${at()} SELECT number, 1, 'historic' FROM numbers(1000)`)
+      for (const { type, sql, mode } of operations) {
+        if (type === 'exchange_tables') await holdInsert()
+        // Waits for this INSERT only, not for those of tests that run beside this one.
+        if (mode === 'barrier') await waitForInsertBarrier(db, sql.replace(';', ` AND query_id = '${name}insert'`), { pollIntervalMs: 50, log: () => void releaseInsert() })
+        else await db.command(sql)
+        if (type === 'create_materialized_view') await db.command(`CREATE MATERIALIZED VIEW ${at('_gate_mv')} TO ${at('_gate')} AS SELECT id FROM ${at()}`)
+      }
+      expect(await Promise.all(held)).toEqual([expect.any(Error), `${name}truncate`, `${name}insert`])
+      const counts = await db.query(
+        `SELECT (SELECT count() FROM ${at()}) AS rows, (SELECT count() FROM ${at('_by_user')}) AS view_rows, (SELECT uniqExact(id) FROM ${at('_by_user')}) AS view_ids`,
+      )
+      expect(counts).toEqual([{ rows: 1200, view_rows: 1200, view_ids: 1200 }])
+    } finally {
+      await releaseInsert()
+      await Promise.all(held)
+      for (const left of await db.query<{ name: string }>(
+        `SELECT name FROM system.tables WHERE database = '${database}' AND startsWith(name, '${name}') ORDER BY engine = 'MaterializedView' DESC`,
+      )) await db.command(`DROP TABLE IF EXISTS ${quoteIdent(database)}.${quoteIdent(left.name)} SYNC`)
+      await db.close()
+    }
+  }, 60_000)
 
   // One table with every type whose stored form or copy differs from what the schema declares.
   test('cuts over a table with types stored in another spelling, curly-quoted Nested fields (#872) and AggregateFunction columns', async () => {
