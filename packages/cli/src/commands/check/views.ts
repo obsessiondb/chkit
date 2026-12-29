@@ -17,7 +17,7 @@ export interface ViewCheck {
   notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'hidden_secret' | 'not_created' | 'settings_locked' | 'server_error'; error?: string }[]
 }
 
-// DESCRIBE and EXPLAIN run subqueries. These stop each one after its first rows.
+// DESCRIBE and EXPLAIN run subqueries. These stop each one after its first block, for MergeTree a granule per part.
 const LIMITS: ClickHouseSettings = {
   max_threads: 1,
   max_block_size: '1',
@@ -25,6 +25,8 @@ const LIMITS: ClickHouseSettings = {
   read_overflow_mode: 'break',
   // For a view whose own SETTINGS raise max_rows_to_read.
   max_bytes_to_read: '1',
+  // EXPLAIN runs an IN subquery only to look up its values in the primary key.
+  use_index_for_in_with_subqueries: 0,
   // The query cache rejects any overflow mode but 'throw'.
   use_query_cache: 0,
   describe_include_subcolumns: 0,
