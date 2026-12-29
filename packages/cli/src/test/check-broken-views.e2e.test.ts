@@ -194,6 +194,7 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   await db.command(`CREATE TABLE ${database}.names (n UInt64, tables String, fn String) ENGINE = MergeTree ORDER BY n`)
   await db.command(`INSERT INTO ${database}.names SELECT number, if(number = 49999, '^events$', '^source$'), if(number = 49999, 'max', 'sum') FROM numbers(50000)`)
   const views = `
+  v('fixed_function', "WITH 'max' AS fn SELECT (SELECT max(number) FROM numbers(1000000000000)) AS n, arrayReduce(fn, [id]) AS x, day FROM ${database}.events"),
   v('fixed_table', "SELECT (SELECT max(number) FROM numbers(1000000000000)) AS n, day FROM merge('${database}', '^events$')"),
   v('fixed_table_unquoted', "SELECT (SELECT max(number) FROM numbers(1000000000000)) AS n, day FROM merge(${database}, '^events$')"),
   v('picked_function', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT arrayReduce(if(fn = '', 'max', fn), [toString(day)]) AS x FROM ${database}.events"),
@@ -201,12 +202,12 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   v('picked_table_chain', 'SELECT day FROM ${database}.picked_table'),`
   await generate(EVENTS, views)
   await run(['migrate', '--apply'])
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 5, broken: [], notChecked: [] } })
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 6, broken: [], notChecked: [] } })
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual({
-    checked: 5, notChecked: [],
-    broken: ['fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
+    checked: 6, notChecked: [],
+    broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
   })
 }, 180_000)
