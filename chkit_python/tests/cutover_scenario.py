@@ -214,6 +214,8 @@ def _insert_across_swap(client: ClickHouseClient, table: str, insert: str, token
     which wrote nothing, and for about 5 s after ObsessionDB's 342, which can
     leave the rows in the old table and in a dependent view. A batch is one
     block, so repeating it at once with its deduplication token stores it once.
+    The reconcile starts later: ``migrate`` first waits until every replica has
+    applied the swap, and then for running inserts, twice.
 
     This hides a possible double count: without the repeat, the reconcile can run
     the views for those rows a second time. A green test does not rule that out."""
