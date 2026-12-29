@@ -35,6 +35,7 @@ const EMPTY_LIST_OF_COLUMNS_QUERIED = 51
 const NO_COMMON_TYPE = 386
 const SETTING_CONSTRAINT_VIOLATION = 452
 const ACCESS_DENIED = 497
+const QUERY_NOT_ALLOWED = 620
 /**
  * Timeouts, limits, quotas, network, storage and Keeper: these say nothing about the view.
  * 636 is a table function that cannot read its source.
@@ -112,7 +113,8 @@ async function checkView(
     const error = failure instanceof Error ? failure.message.trim() : String(failure)
     // A parameterized view reports this even to a user without grants, who cannot see its query.
     if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
-    else if (code === ACCESS_DENIED) result.notChecked.push({ view: key, reason: 'access_denied', error })
+    // The view's query sets something this user may not change.
+    else if (code === ACCESS_DENIED || code === SETTING_CONSTRAINT_VIOLATION) result.notChecked.push({ view: key, reason: 'access_denied', error })
     // UNKNOWN_TABLE, UNKNOWN_DATABASE
     else if (pending && !live && (code === 60 || code === 81)) result.notChecked.push({ view: key, reason: 'not_created', error })
     else if (code === undefined || SERVER_CODES.has(code)) result.notChecked.push({ view: key, reason: 'server_error', error })
@@ -125,34 +127,45 @@ async function checkView(
 
 /** Plans `query` and returns its output names. */
 async function planQuery(db: ClickHouseExecutor, query: string): Promise<string[]> {
-  let own: ClickHouseSettings | undefined
-  const describe = (settings?: ClickHouseSettings) => db.query<{ name: string }>(`DESCRIBE (${query})`, { ...settings, ...own })
-  const outputs = await describe(LIMITS).catch((error: unknown) => {
-    // Before 26.12, a query that turns the old analyzer on for itself needs it on for the whole statement.
+  const describe = `DESCRIBE (${query})`
+  const explain = `EXPLAIN SELECT * FROM (${query})`
+  let outputs: { name: string }[]
+  try {
+    outputs = await confirmed(db, describe)
+    // DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
+    // working view, such as a materialized view on a Kafka table, which a SELECT may not read.
+    await db.query(explain, LIMITS).catch((error: unknown) => {
+      if ([undefined, NO_COMMON_TYPE].includes(serverCode(error))) throw error
+    })
+  } catch (error) {
     if (!(error instanceof Error && error.message.includes("_analyzer' is changed in the subquery"))) throw error
-    own = { allow_experimental_analyzer: 0 }
-    return describe(LIMITS)
-  }).catch(async (first: unknown) => {
+    // Before 26.12, a query that turns the old analyzer on for itself needs it on for the whole statement.
+    // That analyzer's DESCRIBE does not look inside views and IN subqueries, its EXPLAIN does.
+    const old = { allow_experimental_analyzer: 0 } as const
+    outputs = await confirmed(db, describe, old)
+    await confirmed(db, explain, old).catch((failure: unknown) => {
+      if (serverCode(failure) !== QUERY_NOT_ALLOWED) throw failure
+    })
+  }
+  return outputs.map((column) => column.name)
+}
+
+/** Runs `sql` with the read limits, and without them if they could have caused its error. */
+async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSettings): Promise<{ name: string }[]> {
+  const run = (settings?: ClickHouseSettings) => db.query<{ name: string }>(sql, { ...settings, ...own })
+  return run(LIMITS).catch(async (first: unknown) => {
     const code = serverCode(first)
     if (code === undefined || SERVER_CODES.has(code) || CONCLUSIVE_CODES.has(code)) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
-    return describe({ max_execution_time: 60 }).catch((second: unknown) => {
+    return run({ max_execution_time: 60 }).catch((second: unknown) => {
       // A user capped below 60 seconds keeps their own limit.
-      if (serverCode(second) === SETTING_CONSTRAINT_VIOLATION) return describe()
+      if (serverCode(second) === SETTING_CONSTRAINT_VIOLATION) return run()
       throw second
     }).catch((second: unknown) => {
       if (first instanceof Error && second instanceof Error && SERVER_CODES.has(serverCode(second) ?? 0)) second.message = `${first.message.trim()} Not confirmed: ${second.message}`
       throw second
     })
   })
-  // DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
-  // working view, such as a materialized view on a Kafka table, which a SELECT may not read.
-  // The old analyzer's DESCRIBE does not look inside views and IN subqueries, its EXPLAIN does.
-  await db.query(`EXPLAIN SELECT * FROM (${query})`, { ...LIMITS, ...own }).catch((error: unknown) => {
-    const code = serverCode(error)
-    if (code === undefined || code === NO_COMMON_TYPE || (own && CONCLUSIVE_CODES.has(code))) throw error
-  })
-  return outputs.map((column) => column.name)
 }
 
 async function missingOutputs(db: ClickHouseExecutor, outputs: string[], to: { database: string; name: string }): Promise<string | undefined> {

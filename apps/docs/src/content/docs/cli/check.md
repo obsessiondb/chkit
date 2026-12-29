@@ -54,7 +54,7 @@ Some views are listed as not checked:
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
 | `parameterized` | The view needs parameters | No |
-| `access_denied` | The user may not read the view, its definition or something it reads | No |
+| `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets | No |
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
 | `not_created` | The view is missing on the server and migrations are pending | No |
 | `settings_locked` | The user may not change query settings (`readonly = 1` or a locked setting) or uses the old analyzer, so no view is tried. `readonly = 2` works | Only with `--only-views` |

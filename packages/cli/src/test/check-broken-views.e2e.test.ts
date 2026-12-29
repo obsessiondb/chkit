@@ -161,7 +161,7 @@ test('a healthy project passes without a check config for every kind of user', a
 }, 180_000)
 
 test('a materialized view that turns the old analyzer on for itself passes until a column it reads is dropped', async () => {
-  const { database, other, run, json, generate } = await createProject(false)
+  const { database, other, run, json, generate, createUser } = await createProject(false)
   const old = 'SETTINGS allow_experimental_analyzer = 0'
   const views = `
   v('days', 'SELECT id, day FROM ${database}.events'),
@@ -175,13 +175,18 @@ test('a materialized view that turns the old analyzer on for itself passes until
   await db.command(`INSERT INTO ${database}.source VALUES (1)`)
   expect(await db.query(`SELECT count() AS n FROM ${database}.target`)).toEqual([{ n: 3 }])
   expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 5, broken: [], notChecked: [] } })
+  const locked = await createUser('locked', 'allow_experimental_analyzer = 1 READONLY', [`SELECT ON ${database}.*`, `SELECT ON ${other}.*`])
+  expect(await json(['check', '--only-views'], { user: locked })).toMatchObject({ ok: true, views: { broken: [] } })
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
-  expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual({
+  const broken = (error: string) => ({
     checked: 5, notChecked: [],
-    broken: ['days', 'old_in', 'old_join', 'old_view'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
+    broken: ['days', 'old_in', 'old_join', 'old_view'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
   })
+  expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual(broken('day'))
+  await db.command(`DROP TABLE ${database}.events`)
+  expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual(broken('events'))
 }, 180_000)
 
 test('a project without views passes', async () => {
