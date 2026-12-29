@@ -66,7 +66,7 @@ Known limits:
 - `--only-views` does not notice that a table has replaced a view of the same name. Drift does.
 - A view whose own `SETTINGS` raise both `max_rows_to_read` and `max_bytes_to_read` runs its subqueries in full.
 - Before ClickHouse 26.12, a working materialized view whose own `SETTINGS` contain `allow_experimental_analyzer = 0` is reported as broken. Remove that setting from the view, or set `check.failOnBrokenViews` to `false`.
-- A working view can be reported as broken when a scalar subquery picks a type by name, or picks the table that `merge()` reads and another matching table has a different type for the same column.
+- A working view can be reported as broken when a scalar subquery picks a type by name, picks the database of `merge()` through a `WITH` alias, or picks the table that `merge()` reads and another matching table has a different type for the same column.
 
 #### After a deploy
 

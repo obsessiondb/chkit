@@ -43,8 +43,8 @@ const ACCESS_DENIED = 497
 const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 373, 394, 396, 499, 636, 999, 1000])
 /** Errors a shortened subquery does not cause, unless it picks a name: a wrong argument type, an unknown function or column, FINAL, join keys. */
 const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([43, 46, 47, 181, NO_COMMON_TYPE, ACCESS_DENIED])
-/** A call in an error message whose table or aggregate function is not a literal, so a shortened subquery may have picked the wrong one. */
-const PICKED_NAME = /\bmerge\((?!'[^']*'(?:, '[^']*')?\))|\b(?:arrayReduce\w*|initializeAggregation)\((?!')/
+/** A call in an error message whose table or aggregate function is not a fixed name, so a shortened subquery may have picked the wrong one. */
+const PICKED_NAME = /\bmerge\((?!(?:(?:REGEXP\('[^']*'\)|[^(),]+), )?'[^']*'\))|\b(?:arrayReduce\w*|initializeAggregation)\((?!')/
 
 /**
  * Tries every view and materialized view in `definitions` on the live server, without writing or refreshing any.
