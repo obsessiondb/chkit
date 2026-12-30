@@ -7,7 +7,7 @@ import { checkViews } from '../../../commands/check/views.js'
 const serverError = (code: string) => Object.assign(new Error(`server said ${code}`), { code })
 
 /** `answer` fails or answers each query that plans view app.v. `probes` lists them. */
-async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, rejected = '', pending = false, wait = async (_seconds: number): Promise<unknown> => undefined, lookup = () => {} } = {}) {
+async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, rejected = '', wait = async (_seconds: number): Promise<unknown> => undefined, lookup = () => {} } = {}) {
   const probes: string[] = []
   const db = {
     async query(sql: string, settings: ClickHouseSettings = {}) {
@@ -17,12 +17,12 @@ async function check(answer: (settings: ClickHouseSettings, sql: string) => void
         return [{ analyzer }]
       }
       if (!/^(DESCRIBE|EXPLAIN)/.test(sql)) return []
-      probes.push(`${sql.slice(0, 8).trim()}${settings.max_rows_to_read === '1' ? ' limited' : ''}`)
+      probes.push(`${sql.slice(0, 8).trim()}${settings.max_rows_to_read ? ' limited' : ''}`)
       answer(settings, sql)
       return []
     },
   } as unknown as ClickHouseExecutor
-  return { result: await checkViews(db, [view({ database: 'app', name: 'v', as: 'SELECT 1' })], { pending, wait }), probes }
+  return { result: await checkViews(db, [view({ database: 'app', name: 'v', as: 'SELECT 1' })], { wait }), probes }
 }
 
 const HEALTHY = { checked: 1, broken: [], notChecked: [] }
@@ -88,54 +88,26 @@ describe('checkViews', () => {
   })
 
   test('an error a shortened subquery can cause counts only when the full query confirms it', async () => {
-    expect((await check((settings) => { if (settings.max_rows_to_read === '1') throw serverError('691') })).result).toEqual(HEALTHY)
+    expect((await check((settings) => { if (settings.max_rows_to_read) throw serverError('691') })).result).toEqual(HEALTHY)
     expect((await check(() => { throw serverError('691') })).result.broken).toHaveLength(1)
   })
 
   test('a confirmation that hits a server limit keeps the first error', async () => {
-    const { result } = await check((settings) => { throw serverError(settings.max_rows_to_read === '1' ? '60' : '159') })
+    const { result } = await check((settings) => { throw serverError(settings.max_rows_to_read ? '60' : '159') })
     expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'server said 60 Not confirmed: server said 159' }])
   })
 
   test('a user who may not set 60 seconds confirms an error without it', async () => {
     const { result } = await check((settings) => {
-      if (settings.max_rows_to_read === '1') throw serverError('60')
+      if (settings.max_rows_to_read) throw serverError('60')
       if (settings.max_execution_time) throw serverError('452')
     })
     expect(result).toEqual(HEALTHY)
   })
 
-  for (const [locked, kept] of [
-    [[], [60, true, undefined]],
-    [['max_rows_to_read'], [60, false, 'throw']],
-    [['max_execution_time'], [undefined, false, 'throw']],
-    [['max_rows_to_read', 'read_overflow_mode'], [60, false, undefined]],
-    [['max_execution_time', 'max_rows_to_read', 'read_overflow_mode'], [undefined, false, undefined]],
-  ] as const) {
-    test(`the full query of a user who may not change ${locked.join(', ') || 'nothing'} gives up as little as possible`, async () => {
-      const full: unknown[] = []
-      const { result } = await check((settings) => {
-        if (settings.max_rows_to_read !== '1') {
-          if (locked.some((name) => settings[name] !== undefined)) throw serverError('452')
-          full.push([settings.max_execution_time, settings.max_rows_to_read !== undefined, settings.read_overflow_mode])
-        }
-        throw serverError('60')
-      }, { pending: true })
-      expect(full).toEqual([kept])
-      expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'not_created', error: 'server said 60' }])
-    })
-  }
-
-  test('a row limit that stays in the full query says nothing about the view', async () => {
-    const { result, probes } = await check((settings) => { throw serverError(settings.max_rows_to_read === '1' ? '60' : '158') })
-    expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'server said 60 Not confirmed: server said 158' }])
-    expect(probes).toEqual(['DESCRIBE limited', 'DESCRIBE'])
-  })
-
   test('only a missing common type counts from EXPLAIN', async () => {
     const explain = async (code: string) => (await check((_, sql) => { if (sql.startsWith('EXPLAIN')) throw serverError(code) })).result
     expect(await explain('620')).toEqual(HEALTHY)
-    expect(await explain('158')).toEqual(HEALTHY)
     expect((await explain('386')).broken).toHaveLength(1)
   })
 

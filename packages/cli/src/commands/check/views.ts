@@ -47,10 +47,8 @@ const QUERY_NOT_ALLOWED = 620
  * threads, overload, a shutdown, network, storage and Keeper. 373 is a session that a dropped request still locks.
  */
 const TEMPORARY_CODES = [86, 159, 160, 173, 202, 209, 210, 236, 241, 279, 373, 394, 439, 499, 745, 999, 1000]
-/** These say nothing about the view. Not temporary: a result limit, a used up quota, a table function that cannot read its source. */
+/** These say nothing about the view. Not temporary: a used up quota, a result limit, a table function that cannot read its source. */
 const SERVER_CODES: ReadonlySet<number> = new Set([...TEMPORARY_CODES, 201, 396, 636])
-/** A row or byte limit. With the read limits it can be ours, so only a full query makes it a server error. */
-const ROW_LIMIT_CODES = [158, 307]
 /** Seconds to wait before each new attempt, and how long after the first pass one may still start. */
 const RETRY_WAITS = [10, 30]
 const RETRY_LIMIT = 120
@@ -158,7 +156,7 @@ async function checkView(
     else if (code === ACCESS_DENIED || code === SETTING_CONSTRAINT_VIOLATION) result.notChecked.push({ view: key, reason: 'access_denied', error })
     // UNKNOWN_TABLE, UNKNOWN_DATABASE
     else if (pending && !live && (code === 60 || code === 81)) result.notChecked.push({ view: key, reason: 'not_created', error })
-    else if (isServerError(failure, true)) {
+    else if (isServerError(failure)) {
       result.notChecked.push({ view: key, reason: 'server_error', error })
       if (isTemporary(failure)) retry.push({ database, name, key })
     } else {
@@ -203,7 +201,7 @@ async function planQuery(db: ClickHouseExecutor, query: string, to?: { database:
   const failure = (sql: string[], settings?: ClickHouseSettings, limited = true) => {
     const run = (limits?: ClickHouseSettings) => db.query(`DESCRIBE (SELECT ${['*', ...sql].join(', ')} FROM (${query}))`, { ...limits, ...settings })
     return (limited ? run(LIMITS) : unlimited(run)).then(() => 0, (error: unknown) => {
-      if (isServerError(error, !limited)) throw error
+      if (isServerError(error)) throw error
       return serverCode(error) ?? 0
     })
   }
@@ -245,28 +243,19 @@ async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSe
     if (code === undefined || SERVER_CODES.has(code) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
     return unlimited(run).catch((second: unknown) => {
-      if (first instanceof Error && second instanceof Error && isServerError(second, true)) second.message = `${first.message.trim()} Not confirmed: ${second.message}`
+      if (first instanceof Error && second instanceof Error && SERVER_CODES.has(serverCode(second) ?? 0)) second.message = `${first.message.trim()} Not confirmed: ${second.message}`
       throw second
     })
   })
 }
 
-/** Runs a query without the read limits and this user's own ones, for at most 60 seconds. What an admin has capped stays. */
-async function unlimited<T>(run: (settings?: ClickHouseSettings) => Promise<T>): Promise<T> {
-  const time: ClickHouseSettings = { max_execution_time: 60 }
-  // 0 would also lift a limit that an admin has capped.
-  const rows: ClickHouseSettings = { max_rows_to_read: '18446744073709551615', max_bytes_to_read: '18446744073709551615' }
-  // A partial read proves nothing.
-  const whole: ClickHouseSettings = { read_overflow_mode: 'throw' }
-  // The row limits go only with the 60 seconds: without both, a query could run for hours.
-  for (const settings of [{ ...time, ...rows }, { ...time, ...whole }, time, whole]) {
-    try {
-      return await run({ ...SKIP_IN, ...settings })
-    } catch (error) {
-      if (serverCode(error) !== SETTING_CONSTRAINT_VIOLATION) throw error
-    }
-  }
-  return run(SKIP_IN)
+/** Runs a query without the read limits, for at most 60 seconds. */
+function unlimited<T>(run: (settings?: ClickHouseSettings) => Promise<T>): Promise<T> {
+  return run({ ...SKIP_IN, max_execution_time: 60 }).catch((error: unknown) => {
+    // A user capped below 60 seconds keeps their own limit.
+    if (serverCode(error) === SETTING_CONSTRAINT_VIOLATION) return run(SKIP_IN)
+    throw error
+  })
 }
 
 function hasParameters(query: string): boolean {
@@ -274,9 +263,9 @@ function hasParameters(query: string): boolean {
   return tokens.some((token, i) => token.text === '{' && tokens[i + 2]?.text === ':')
 }
 
-function isServerError(error: unknown, full = false): boolean {
+function isServerError(error: unknown): boolean {
   const code = serverCode(error)
-  return code === undefined || SERVER_CODES.has(code) || (full && ROW_LIMIT_CODES.includes(code))
+  return code === undefined || SERVER_CODES.has(code)
 }
 
 function isTemporary(error: unknown): boolean {

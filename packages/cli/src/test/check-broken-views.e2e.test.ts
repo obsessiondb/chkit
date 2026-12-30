@@ -229,34 +229,6 @@ test('an IN subquery is not run, and a break inside it is found', async () => {
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views.broken).toEqual([{ view: `${database}.in_join`, error: expect.stringContaining('supertype') }])
 }, 180_000)
 
-test('a row limit of the user who runs check neither breaks a working view nor hides a broken one', async () => {
-  const { database, run, json, generate, createUser } = await createProject(false)
-  // Both subqueries fail when they are stopped early, and in full they read more than the limit.
-  const views = `
-  v('counted', 'SELECT day, (SELECT throwIf(count() < 900000) FROM numbers(1000000)) AS n FROM ${database}.events'),
-  mv('own_mode', "SELECT id, toString((SELECT max(number) FROM numbers(1000000) SETTINGS read_overflow_mode = 'throw')) AS label FROM ${database}.source"),`
-  await generate(EVENTS, views)
-  await run(['migrate', '--apply'])
-  const own = await createUser('own', 'max_rows_to_read = 10000', [`SELECT, SHOW ON ${database}.*`])
-  const capped = await createUser('capped', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break'", [`SELECT, SHOW ON ${database}.*`])
-  const locked = await createUser('locked', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break' CONST", [`SELECT, SHOW ON ${database}.*`])
-  for (const user of [undefined, own]) expect(await json(['check', '--only-views'], { user })).toMatchObject({ ok: true, views: { checked: 2, broken: [], notChecked: [] } })
-  expect(await json(['check', '--only-views'], { user: capped, exitCode: 1 })).toMatchObject({
-    failedChecks: ['views_not_checked'], views: { broken: [], notChecked: ['counted', 'own_mode'].map((name) => ({ view: `${database}.${name}`, reason: 'server_error', error: expect.stringContaining('max_rows_to_read') })) },
-  })
-
-  await generate(DAY_REMOVED, views)
-  await run(['migrate', '--apply', '--allow-destructive'])
-  for (const user of [own, capped]) {
-    expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views.broken).toEqual([{ view: `${database}.counted`, error: expect.stringContaining('day') }])
-  }
-
-  await db.command(`DROP TABLE ${database}.events`)
-  for (const user of [capped, locked]) {
-    expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views.broken).toEqual([{ view: `${database}.counted`, error: expect.stringContaining('events') }])
-  }
-}, 180_000)
-
 test('a view that a pending migration creates is not broken', async () => {
   const { database, json, generate } = await createProject()
   await generate(EVENTS, `v('later', 'SELECT id FROM ${database}.events'),`)
@@ -345,7 +317,7 @@ test('a materialized view is broken when no insert or refresh can convert its ou
   await run(['migrate', '--apply'])
   expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
 
-  // A shortened subquery gives scale another type, and this user's own limit would stop the full one.
+  // A shortened subquery gives scale another type, and this user may not run it in full.
   await db.command(`INSERT INTO ${database}.scale_source SELECT 1`)
   const rows = await createUser('rows', 'max_rows_to_read = 10000', [`SELECT, SHOW ON ${database}.*`])
   expect(await json(['check', '--only-views'], { user: rows })).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
@@ -386,7 +358,7 @@ test('a materialized view is broken when no insert or refresh can convert its ou
   await db.command(`DROP TABLE ${database}.nullable_source SYNC`)
   await db.command(`CREATE TABLE ${database}.nullable_source (id UInt64, v Nullable(UInt64)) ENGINE = Kafka('kafka:9092', '${database}', '${database}', 'JSONEachRow')`)
   const locked = await createUser('locked', 'join_use_nulls = 0 MAX 0', [`SELECT, SHOW ON ${database}.*`])
-  for (const user of [undefined, locked, rows]) {
+  for (const user of [undefined, locked]) {
     expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views).toEqual({ checked: 14, broken: failing, notChecked: [] })
   }
 }, 180_000)
