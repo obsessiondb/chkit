@@ -212,18 +212,41 @@ test('an IN subquery is not run, and a break inside it is found', async () => {
   const { database, run, json, generate } = await createProject(false)
   const views = `
   v('in_function', 'SELECT id FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
+  mv('in_full', "SELECT id, toString((SELECT throwIf(count() < 10) FROM numbers(100))) AS label FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0) SETTINGS allow_experimental_analyzer = 0"),
   mv('in_label', 'SELECT id, toString(id) AS label FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
+  v('in_function_columns', 'SELECT id, price FROM ${database}.events WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
   v('in_join', 'SELECT id FROM ${database}.source WHERE id IN (SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.amount)'),`
   await generate(EVENTS, views)
   await run(['migrate', '--apply'])
   await db.command(`INSERT INTO ${database}.source VALUES (1)`)
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 3, broken: [] } })
+  await db.command(`INSERT INTO ${database}.events VALUES (1, today(), 1, 1)`)
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 5, broken: [] } })
   await db.command('SYSTEM FLUSH LOGS')
-  expect(await db.query(`SELECT countIf(query LIKE 'EXPLAIN%') AS explained, sum(ProfileEvents['SleepFunctionCalls']) AS calls FROM system.query_log WHERE type = 'QueryFinish' AND query LIKE '%${database}%' AND match(query, 'in_function|sleepEachRow')`)).toEqual([{ explained: 2, calls: 0 }])
+  expect(await db.query(`SELECT countIf(query LIKE 'EXPLAIN%') > 2 AS explained, sum(ProfileEvents['SleepFunctionCalls']) AS calls FROM system.query_log WHERE type = 'QueryFinish' AND query LIKE '%${database}%' AND match(query, 'in_function|sleepEachRow')`)).toEqual([{ explained: 1, calls: 0 }])
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views.broken).toEqual([{ view: `${database}.in_join`, error: expect.stringContaining('supertype') }])
+}, 180_000)
+
+test('a row limit of the user who runs check neither breaks a working view nor hides a broken one', async () => {
+  const { database, run, json, generate, createUser } = await createProject(false)
+  // This subquery fails when it is stopped early, and in full it reads more than the limit.
+  const views = `v('counted', 'SELECT day, (SELECT throwIf(count() < 10) FROM numbers(1000000)) AS n FROM ${database}.events'),`
+  await generate(EVENTS, views)
+  await run(['migrate', '--apply'])
+  const own = await createUser('own', 'max_rows_to_read = 10000', [`SELECT, SHOW ON ${database}.*`])
+  const capped = await createUser('capped', 'max_rows_to_read = 10000 MAX 10000', [`SELECT, SHOW ON ${database}.*`])
+  expect(await json(['check', '--only-views'], { user: own })).toMatchObject({ ok: true, views: { checked: 1, broken: [], notChecked: [] } })
+  expect(await json(['check', '--only-views'], { user: capped, exitCode: 1 })).toMatchObject({
+    failedChecks: ['views_not_checked'], views: { broken: [], notChecked: [{ reason: 'server_error', error: expect.stringContaining('max_rows_to_read') }] },
+  })
+
+  await generate(DAY_REMOVED, views)
+  await run(['migrate', '--apply', '--allow-destructive'])
+  for (const user of [own, capped]) {
+    expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views.broken).toEqual([{ view: `${database}.counted`, error: expect.stringContaining('day') }])
+  }
 }, 180_000)
 
 test('a view that a pending migration creates is not broken', async () => {
@@ -314,7 +337,7 @@ test('a materialized view is broken when no insert or refresh can convert its ou
   await run(['migrate', '--apply'])
   expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
 
-  // A shortened subquery gives scale another type, and this user may not run it in full.
+  // A shortened subquery gives scale another type, and this user's own limit would stop the full one.
   await db.command(`INSERT INTO ${database}.scale_source SELECT 1`)
   const rows = await createUser('rows', 'max_rows_to_read = 10000', [`SELECT, SHOW ON ${database}.*`])
   expect(await json(['check', '--only-views'], { user: rows })).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
@@ -355,7 +378,7 @@ test('a materialized view is broken when no insert or refresh can convert its ou
   await db.command(`DROP TABLE ${database}.nullable_source SYNC`)
   await db.command(`CREATE TABLE ${database}.nullable_source (id UInt64, v Nullable(UInt64)) ENGINE = Kafka('kafka:9092', '${database}', '${database}', 'JSONEachRow')`)
   const locked = await createUser('locked', 'join_use_nulls = 0 MAX 0', [`SELECT, SHOW ON ${database}.*`])
-  for (const user of [undefined, locked]) {
+  for (const user of [undefined, locked, rows]) {
     expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views).toEqual({ checked: 14, broken: failing, notChecked: [] })
   }
 }, 180_000)

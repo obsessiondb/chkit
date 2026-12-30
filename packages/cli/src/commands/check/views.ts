@@ -19,16 +19,17 @@ export interface ViewCheck {
   notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'hidden_secret' | 'not_created' | 'settings_locked' | 'server_error'; error?: string }[]
 }
 
+// EXPLAIN runs an IN subquery to look up its values in the primary key, or to filter by it before it reads other columns.
+const SKIP_IN: ClickHouseSettings = { use_index_for_in_with_subqueries: 0, optimize_move_to_prewhere: 0 }
 // DESCRIBE and EXPLAIN run subqueries. These stop each one after its first block, for MergeTree a granule per part.
 const LIMITS: ClickHouseSettings = {
+  ...SKIP_IN,
   max_threads: 1,
   max_block_size: '1',
   max_rows_to_read: '1',
   read_overflow_mode: 'break',
   // For a view whose own SETTINGS raise max_rows_to_read.
   max_bytes_to_read: '1',
-  // EXPLAIN runs an IN subquery only to look up its values in the primary key.
-  use_index_for_in_with_subqueries: 0,
   // The query cache rejects any overflow mode but 'throw'.
   use_query_cache: 0,
   describe_include_subcolumns: 0,
@@ -46,8 +47,9 @@ const QUERY_NOT_ALLOWED = 620
  * threads, overload, a shutdown, network, storage and Keeper. 373 is a session that a dropped request still locks.
  */
 const TEMPORARY_CODES = [86, 159, 160, 173, 202, 209, 210, 236, 241, 279, 373, 394, 439, 499, 745, 999, 1000]
-/** These say nothing about the view. Not temporary: a used up quota, a result limit, a table function that cannot read its source. */
-const SERVER_CODES: ReadonlySet<number> = new Set([...TEMPORARY_CODES, 201, 396, 636])
+const ROW_LIMIT_CODES = [158, 307]
+/** These say nothing about the view. Not temporary: a row, byte or result limit, a used up quota, a table function that cannot read its source. */
+const SERVER_CODES: ReadonlySet<number> = new Set([...TEMPORARY_CODES, ...ROW_LIMIT_CODES, 201, 396, 636])
 /** Seconds to wait before each new attempt, and how long after the first pass one may still start. */
 const RETRY_WAITS = [10, 30]
 const RETRY_LIMIT = 120
@@ -181,7 +183,8 @@ async function planQuery(db: ClickHouseExecutor, query: string, to?: { database:
   // The old analyzer's DESCRIBE does not look inside views and IN subqueries, its EXPLAIN does.
   const plan = () => (old ? confirmed(db, explain(), old) : db.query(explain(), LIMITS)).catch((error: unknown) => {
     const code = serverCode(error)
-    if (old ? code !== QUERY_NOT_ALLOWED : code === NO_COMMON_TYPE || isServerError(error)) throw error
+    // EXPLAIN holds a row limit in the view's own SETTINGS against an estimate of the whole table. An insert reads less.
+    if (old ? code !== QUERY_NOT_ALLOWED : code === NO_COMMON_TYPE || (isServerError(error) && !ROW_LIMIT_CODES.includes(code ?? 0))) throw error
   })
   const target = to && renderQualifiedName(to.database, to.name)
   const columns = target ? (await db.query<{ name: string; type: string; default_type: string }>(`DESCRIBE TABLE ${target}`, LIMITS).catch(async (error: unknown) => {
@@ -248,11 +251,13 @@ async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSe
   })
 }
 
-/** Runs a query without the read limits, for at most 60 seconds. */
+/** Runs a query without the read limits and this user's own ones, for at most 60 seconds. */
 function unlimited<T>(run: (settings?: ClickHouseSettings) => Promise<T>): Promise<T> {
-  return run({ max_execution_time: 60 }).catch((error: unknown) => {
-    // A user capped below 60 seconds keeps their own limit.
-    if (serverCode(error) === SETTING_CONSTRAINT_VIOLATION) return run()
+  // 0 would also lift a limit that an admin has capped.
+  const most = '18446744073709551615'
+  return run({ ...SKIP_IN, max_execution_time: 60, max_rows_to_read: most, max_bytes_to_read: most }).catch((error: unknown) => {
+    // A user with a capped limit keeps all of their own.
+    if (serverCode(error) === SETTING_CONSTRAINT_VIOLATION) return run(SKIP_IN)
     throw error
   })
 }

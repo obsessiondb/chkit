@@ -17,7 +17,7 @@ async function check(answer: (settings: ClickHouseSettings, sql: string) => void
         return [{ analyzer }]
       }
       if (!/^(DESCRIBE|EXPLAIN)/.test(sql)) return []
-      probes.push(`${sql.slice(0, 8).trim()}${settings.max_rows_to_read ? ' limited' : ''}`)
+      probes.push(`${sql.slice(0, 8).trim()}${settings.max_rows_to_read === '1' ? ' limited' : ''}`)
       answer(settings, sql)
       return []
     },
@@ -88,18 +88,18 @@ describe('checkViews', () => {
   })
 
   test('an error a shortened subquery can cause counts only when the full query confirms it', async () => {
-    expect((await check((settings) => { if (settings.max_rows_to_read) throw serverError('691') })).result).toEqual(HEALTHY)
+    expect((await check((settings) => { if (settings.max_rows_to_read === '1') throw serverError('691') })).result).toEqual(HEALTHY)
     expect((await check(() => { throw serverError('691') })).result.broken).toHaveLength(1)
   })
 
   test('a confirmation that hits a server limit keeps the first error', async () => {
-    const { result } = await check((settings) => { throw serverError(settings.max_rows_to_read ? '60' : '159') })
+    const { result } = await check((settings) => { throw serverError(settings.max_rows_to_read === '1' ? '60' : '159') })
     expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'server said 60 Not confirmed: server said 159' }])
   })
 
   test('a user who may not set 60 seconds confirms an error without it', async () => {
     const { result } = await check((settings) => {
-      if (settings.max_rows_to_read) throw serverError('60')
+      if (settings.max_rows_to_read === '1') throw serverError('60')
       if (settings.max_execution_time) throw serverError('452')
     })
     expect(result).toEqual(HEALTHY)
@@ -108,6 +108,7 @@ describe('checkViews', () => {
   test('only a missing common type counts from EXPLAIN', async () => {
     const explain = async (code: string) => (await check((_, sql) => { if (sql.startsWith('EXPLAIN')) throw serverError(code) })).result
     expect(await explain('620')).toEqual(HEALTHY)
+    expect(await explain('158')).toEqual(HEALTHY)
     expect((await explain('386')).broken).toHaveLength(1)
   })
 
