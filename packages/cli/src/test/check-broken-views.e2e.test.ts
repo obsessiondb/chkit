@@ -239,6 +239,7 @@ test('a row limit of the user who runs check neither breaks a working view nor h
   await run(['migrate', '--apply'])
   const own = await createUser('own', 'max_rows_to_read = 10000', [`SELECT, SHOW ON ${database}.*`])
   const capped = await createUser('capped', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break'", [`SELECT, SHOW ON ${database}.*`])
+  const locked = await createUser('locked', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break' CONST", [`SELECT, SHOW ON ${database}.*`])
   for (const user of [undefined, own]) expect(await json(['check', '--only-views'], { user })).toMatchObject({ ok: true, views: { checked: 2, broken: [], notChecked: [] } })
   expect(await json(['check', '--only-views'], { user: capped, exitCode: 1 })).toMatchObject({
     failedChecks: ['views_not_checked'], views: { broken: [], notChecked: ['counted', 'own_mode'].map((name) => ({ view: `${database}.${name}`, reason: 'server_error', error: expect.stringContaining('max_rows_to_read') })) },
@@ -249,6 +250,13 @@ test('a row limit of the user who runs check neither breaks a working view nor h
   for (const user of [own, capped]) {
     expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views.broken).toEqual([{ view: `${database}.counted`, error: expect.stringContaining('day') }])
   }
+
+  await db.command(`DROP TABLE ${database}.events`)
+  expect((await json(['check', '--only-views'], { user: capped, exitCode: 1 })).views.broken).toEqual([{ view: `${database}.counted`, error: expect.stringContaining('events') }])
+  // This user may not turn partial reads off, so the full query is refused.
+  expect(await json(['check', '--only-views'], { user: locked, exitCode: 1 })).toMatchObject({
+    failedChecks: ['views_not_checked'], views: { broken: [], notChecked: [{ view: `${database}.counted`, reason: 'server_error', error: expect.stringContaining('events') }] },
+  })
 }, 180_000)
 
 test('a view that a pending migration creates is not broken', async () => {
