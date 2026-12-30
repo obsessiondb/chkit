@@ -1,8 +1,8 @@
-import { listViewDetails, type ClickHouseExecutor, type ClickHouseSettings, type IntrospectedView } from '@chkit/clickhouse'
+import { listViewDetails, stringLiteral, type ClickHouseExecutor, type ClickHouseSettings, type IntrospectedView } from '@chkit/clickhouse'
 import {
   compareCodePoints,
   isTrivia,
-  listWritableColumns,
+  quoteIdentifier,
   renderQualifiedName,
   tokenizeSQL,
   type SchemaDefinition,
@@ -30,6 +30,7 @@ const LIMITS: ClickHouseSettings = {
   // The query cache rejects any overflow mode but 'throw'.
   use_query_cache: 0,
   describe_include_subcolumns: 0,
+  print_pretty_type_names: 0,
 }
 const SETTINGS_LOCKED = 'Trying views needs a user who may change query settings (readonly = 2 is enough, readonly = 1 is not) and has allow_experimental_analyzer = 1.'
 
@@ -51,6 +52,8 @@ const PICKED_NAME: Readonly<Record<number, RegExp>> = {
   43: /\b(?:arrayReduce\w*|initializeAggregation)\((?!')/,
   47: /\bmerge\((?!(?:(?:REGEXP\('[^']*'\)|[^(),]+), )?'[^']*'\))/,
 }
+/** How ClickHouse refuses a cast between two types whatever the value. */
+const NO_CAST_CODES: ReadonlySet<number> = new Set([43, 44, 48, 53, 70])
 
 /**
  * Tries every view and materialized view in `definitions` on the live server, without writing or refreshing any.
@@ -108,8 +111,7 @@ async function checkView(
   }
   try {
     // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
-    const outputs = await planQuery(db, live?.kind === 'materialized_view' ? live.query : `SELECT * FROM ${view}`)
-    const error = live?.kind === 'materialized_view' && live.to ? await missingOutputs(db, outputs, live.to) : undefined
+    const error = live?.kind === 'materialized_view' ? await planQuery(db, live.query, live.to) : await planQuery(db, `SELECT * FROM ${view}`)
     result.checked++
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
@@ -129,56 +131,91 @@ async function checkView(
   }
 }
 
-/** Plans `query` and returns its output names. */
-async function planQuery(db: ClickHouseExecutor, query: string): Promise<string[]> {
-  const describe = `DESCRIBE (${query})`
-  const explain = `EXPLAIN SELECT * FROM (${query})`
-  let outputs: { name: string }[]
+/** Plans `query` and returns why its output does not fit into the target `to`, if so. `old` turns the old analyzer on. */
+async function planQuery(db: ClickHouseExecutor, query: string, to?: { database: string; name: string }, old?: ClickHouseSettings): Promise<string | undefined> {
+  let outputs: { name: string; type: string }[]
   try {
-    outputs = await confirmed(db, describe)
-    // DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
-    // working view, such as a materialized view on a Kafka table, which a SELECT may not read.
-    await db.query(explain, LIMITS).catch((error: unknown) => {
-      if ([undefined, NO_COMMON_TYPE].includes(serverCode(error))) throw error
-    })
+    outputs = await confirmed(db, `DESCRIBE (${query})`, old)
   } catch (error) {
-    if (!(error instanceof Error && error.message.includes("_analyzer' is changed in the subquery"))) throw error
+    if (old || !(error instanceof Error && error.message.includes("_analyzer' is changed in the subquery"))) throw error
     // Before 26.12, a query that turns the old analyzer on for itself needs it on for the whole statement.
-    // That analyzer's DESCRIBE does not look inside views and IN subqueries, its EXPLAIN does.
-    const old = { allow_experimental_analyzer: 0 } as const
-    outputs = await confirmed(db, describe, old)
-    await confirmed(db, explain, old).catch((failure: unknown) => {
-      if (serverCode(failure) !== QUERY_NOT_ALLOWED) throw failure
+    return planQuery(db, query, to, { allow_experimental_analyzer: 0 })
+  }
+  const explain = (sql: string[] = []) => `EXPLAIN SELECT ${['*', ...sql].join(', ')} FROM (${query})`
+  // DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
+  // working view, such as a materialized view on a Kafka table, which a SELECT may not read.
+  // The old analyzer's DESCRIBE does not look inside views and IN subqueries, its EXPLAIN does.
+  const plan = () => (old ? confirmed(db, explain(), old) : db.query(explain(), LIMITS)).catch((error: unknown) => {
+    const code = serverCode(error)
+    if (old ? code !== QUERY_NOT_ALLOWED : code === undefined || code === NO_COMMON_TYPE) throw error
+  })
+  const target = to && renderQualifiedName(to.database, to.name)
+  const columns = target ? (await db.query<{ name: string; type: string; default_type: string }>(`DESCRIBE TABLE ${target}`, LIMITS).catch(async (error: unknown) => {
+    // An error of the query counts without access to the target too.
+    await plan()
+    throw error
+  })).filter((column) => !/^(ALIAS|MATERIALIZED)$/.test(column.default_type)) : []
+  const casts = outputs.flatMap(({ name, type }) => {
+    const column = columns.find((candidate) => candidate.name === name)
+    // An insert does not convert an EPHEMERAL column, and a refresh turns a bare NULL into the default.
+    // The old analyzer plans a scalar subquery with a dummy value, so an insert can have other output types.
+    if (old || !column || column.default_type === 'EPHEMERAL' || type === 'Nullable(Nothing)') return []
+    // The cast an insert runs. materialize() hides a constant's value, so only the types count.
+    return [{ name, to: column.type, sql: `_CAST(materialize(${quoteIdentifier(name)}), ${stringLiteral(column.type)})` }]
+  })
+  const failure = (sql: string[], settings?: ClickHouseSettings, limited = true) => {
+    const run = (limits?: ClickHouseSettings) => db.query(`DESCRIBE (SELECT ${['*', ...sql].join(', ')} FROM (${query}))`, { ...limits, ...settings })
+    return (limited ? run(LIMITS) : unlimited(run)).then(() => 0, (error: unknown) => {
+      const code = serverCode(error)
+      if (code !== undefined && !SERVER_CODES.has(code)) return code
+      // A view that the full query cannot confirm as broken is not reported.
+      if (!limited) return 0
+      throw error
     })
   }
-  return outputs.map((column) => column.name)
+  const all = casts.map((cast) => cast.sql)
+  // join_use_nulls changes the type of an aggregate state, and the user who inserts can have the other value.
+  const fails = async (limited: boolean) => await failure(all, { join_use_nulls: 0 }, limited) && await failure(all, { join_use_nulls: 1 }, limited)
+  const rejected: typeof casts = []
+  if (!all.length || !(await db.query(explain(all), LIMITS).then(() => true, () => false))) {
+    // A shortened subquery can fail on its own, or return a value that changes an output's type.
+    if (all.length && await fails(true) && !(await failure([])) && await fails(false)) {
+      for (const cast of casts) if (NO_CAST_CODES.has(await failure([cast.sql])) && NO_CAST_CODES.has(await failure([cast.sql], undefined, false))) rejected.push(cast)
+    }
+    if (!rejected.length) await plan()
+  }
+  const full = rejected.length ? await unlimited((limits) => db.query<{ name: string; type: string }>(`DESCRIBE (${query})`, { ...limits, print_pretty_type_names: 0 })) : []
+  const refused = rejected.map(({ name, to: type }) => `${JSON.stringify(name)} (${full.find((output) => output.name === name)?.type} does not convert to ${type})`)
+  const missing = target ? outputs.filter(({ name }) => !columns.some((column) => column.name === name)).map(({ name }) => JSON.stringify(name)) : []
+  return [
+    missing.length ? `Its target ${target} has no column ${missing.join(', ')}: an insert loses the value, a refresh fails.` : '',
+    refused.length ? `Its target ${target} cannot store column ${refused.join(', ')}: every insert or refresh fails.` : '',
+  ].filter(Boolean).join(' ') || undefined
 }
 
 /** Runs `sql` with the read limits, and without them if they could have caused its error. */
-async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSettings): Promise<{ name: string }[]> {
-  const run = (settings?: ClickHouseSettings) => db.query<{ name: string }>(sql, { ...settings, ...own })
+async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSettings): Promise<{ name: string; type: string }[]> {
+  const run = (settings?: ClickHouseSettings) => db.query<{ name: string; type: string }>(sql, { ...settings, ...own })
   return run(LIMITS).catch(async (first: unknown) => {
     const code = serverCode(first)
     // The old analyzer does not always quote the query in its error.
     const context = own ? `${first} ${sql}` : String(first)
     if (code === undefined || SERVER_CODES.has(code) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
-    return run({ max_execution_time: 60 }).catch((second: unknown) => {
-      // A user capped below 60 seconds keeps their own limit.
-      if (serverCode(second) === SETTING_CONSTRAINT_VIOLATION) return run()
-      throw second
-    }).catch((second: unknown) => {
+    return unlimited(run).catch((second: unknown) => {
       if (first instanceof Error && second instanceof Error && SERVER_CODES.has(serverCode(second) ?? 0)) second.message = `${first.message.trim()} Not confirmed: ${second.message}`
       throw second
     })
   })
 }
 
-async function missingOutputs(db: ClickHouseExecutor, outputs: string[], to: { database: string; name: string }): Promise<string | undefined> {
-  const target = renderQualifiedName(to.database, to.name)
-  const columns = await listWritableColumns(target, (sql) => db.query(sql))
-  const missing = outputs.filter((output) => !columns.includes(output)).map((output) => JSON.stringify(output))
-  return missing.length ? `Its target ${target} has no column ${missing.join(', ')}: an insert loses the value, a refresh fails.` : undefined
+/** Runs a query without the read limits, for at most 60 seconds. */
+function unlimited<T>(run: (settings?: ClickHouseSettings) => Promise<T>): Promise<T> {
+  return run({ max_execution_time: 60 }).catch((error: unknown) => {
+    // A user capped below 60 seconds keeps their own limit.
+    if (serverCode(error) === SETTING_CONSTRAINT_VIOLATION) return run()
+    throw error
+  })
 }
 
 function hasParameters(query: string): boolean {
