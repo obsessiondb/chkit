@@ -19,16 +19,17 @@ export interface ViewCheck {
   notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'hidden_secret' | 'not_created' | 'settings_locked' | 'server_error'; error?: string }[]
 }
 
+// EXPLAIN runs an IN subquery to look up its values in the primary key, or to filter by it before it reads other columns.
+const SKIP_IN: ClickHouseSettings = { use_index_for_in_with_subqueries: 0, optimize_move_to_prewhere: 0 }
 // DESCRIBE and EXPLAIN run subqueries. These stop each one after its first block, for MergeTree a granule per part.
 const LIMITS: ClickHouseSettings = {
+  ...SKIP_IN,
   max_threads: 1,
   max_block_size: '1',
   max_rows_to_read: '1',
   read_overflow_mode: 'break',
   // For a view whose own SETTINGS raise max_rows_to_read.
   max_bytes_to_read: '1',
-  // EXPLAIN runs an IN subquery only to look up its values in the primary key.
-  use_index_for_in_with_subqueries: 0,
   // The query cache rejects any overflow mode but 'throw'.
   use_query_cache: 0,
   describe_include_subcolumns: 0,
@@ -250,9 +251,9 @@ async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSe
 
 /** Runs a query without the read limits, for at most 60 seconds. */
 function unlimited<T>(run: (settings?: ClickHouseSettings) => Promise<T>): Promise<T> {
-  return run({ max_execution_time: 60 }).catch((error: unknown) => {
+  return run({ ...SKIP_IN, max_execution_time: 60 }).catch((error: unknown) => {
     // A user capped below 60 seconds keeps their own limit.
-    if (serverCode(error) === SETTING_CONSTRAINT_VIOLATION) return run()
+    if (serverCode(error) === SETTING_CONSTRAINT_VIOLATION) return run(SKIP_IN)
     throw error
   })
 }

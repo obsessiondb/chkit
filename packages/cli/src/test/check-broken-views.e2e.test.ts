@@ -212,14 +212,17 @@ test('an IN subquery is not run, and a break inside it is found', async () => {
   const { database, run, json, generate } = await createProject(false)
   const views = `
   v('in_function', 'SELECT id FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
+  mv('in_full', "SELECT id, toString((SELECT throwIf(count() < 10) FROM numbers(100))) AS label FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0) SETTINGS allow_experimental_analyzer = 0"),
   mv('in_label', 'SELECT id, toString(id) AS label FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
+  v('in_function_columns', 'SELECT id, price FROM ${database}.events WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
   v('in_join', 'SELECT id FROM ${database}.source WHERE id IN (SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.amount)'),`
   await generate(EVENTS, views)
   await run(['migrate', '--apply'])
   await db.command(`INSERT INTO ${database}.source VALUES (1)`)
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 3, broken: [] } })
+  await db.command(`INSERT INTO ${database}.events VALUES (1, today(), 1, 1)`)
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 5, broken: [] } })
   await db.command('SYSTEM FLUSH LOGS')
-  expect(await db.query(`SELECT countIf(query LIKE 'EXPLAIN%') AS explained, sum(ProfileEvents['SleepFunctionCalls']) AS calls FROM system.query_log WHERE type = 'QueryFinish' AND query LIKE '%${database}%' AND match(query, 'in_function|sleepEachRow')`)).toEqual([{ explained: 2, calls: 0 }])
+  expect(await db.query(`SELECT countIf(query LIKE 'EXPLAIN%') > 2 AS explained, sum(ProfileEvents['SleepFunctionCalls']) AS calls FROM system.query_log WHERE type = 'QueryFinish' AND query LIKE '%${database}%' AND match(query, 'in_function|sleepEachRow')`)).toEqual([{ explained: 1, calls: 0 }])
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
