@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+
 import { listViewDetails, type ClickHouseExecutor, type ClickHouseSettings, type IntrospectedView } from '@chkit/clickhouse'
 import {
   compareCodePoints,
@@ -39,11 +41,15 @@ const SETTING_CONSTRAINT_VIOLATION = 452
 const ACCESS_DENIED = 497
 const QUERY_NOT_ALLOWED = 620
 /**
- * Timeouts, limits, quotas, network, storage and Keeper: these say nothing about the view.
- * 636 is a table function that cannot read its source.
- * 373 is a session that a dropped request still locks.
+ * Server conditions that can pass within seconds, so the view is tried again: timeouts, too many queries, memory,
+ * threads, overload, a shutdown, network, storage and Keeper. 373 is a session that a dropped request still locks.
  */
-const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 373, 394, 396, 499, 636, 999, 1000])
+const TEMPORARY_CODES = [86, 159, 160, 173, 202, 209, 210, 236, 241, 279, 373, 394, 439, 499, 745, 999, 1000]
+/** These say nothing about the view. Not temporary: a used up quota, a result limit, a table function that cannot read its source. */
+const SERVER_CODES: ReadonlySet<number> = new Set([...TEMPORARY_CODES, 201, 396, 636])
+/** Seconds to wait before each new attempt, and how long after the first pass one may still start. */
+const RETRY_WAITS = [10, 30]
+const RETRY_LIMIT = 120
 /** Errors a shortened subquery does not cause, unless it picks a name: a wrong argument type, an unknown function or column, FINAL, join keys. */
 const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([43, 46, 47, 181, NO_COMMON_TYPE, ACCESS_DENIED])
 /** Per code, a call in the error message whose aggregate function or table is not a fixed name: a shortened subquery may have picked the wrong one. */
@@ -55,20 +61,44 @@ const PICKED_NAME: Readonly<Record<number, RegExp>> = {
 /**
  * Tries every view and materialized view in `definitions` on the live server, without writing or refreshing any.
  * With `pending` migrations, a view the server lacks is not broken: one of them may create it.
+ * Views that a temporary server condition stopped are tried again once all others are done.
  */
-export async function checkViews(db: ClickHouseExecutor, definitions: readonly SchemaDefinition[], { pending = false } = {}): Promise<ViewCheck> {
+export async function checkViews(db: ClickHouseExecutor, definitions: readonly SchemaDefinition[], { pending = false, wait = (seconds: number): Promise<unknown> => sleep(seconds * 1000) } = {}): Promise<ViewCheck> {
   const views = definitions
     .flatMap((def) => (def.kind === 'view' || def.kind === 'materialized_view' ? [{ database: def.database, name: def.name, key: `${def.database}.${def.name}` }] : []))
     .sort((a, b) => compareCodePoints(a.key, b.key))
   const result: ViewCheck = { checked: 0, broken: [], notChecked: [] }
   if (views.length === 0) return result
-  if (!(await canLimit(db))) {
-    return { ...result, notChecked: views.map(({ key }) => ({ view: key, reason: 'settings_locked', error: SETTINGS_LOCKED })) }
+  let live: Map<string, IntrospectedView> | undefined
+  let left = views
+  let deadline = Number.POSITIVE_INFINITY
+  for (const seconds of [0, ...RETRY_WAITS]) {
+    if (left.length === 0 || Date.now() + seconds * 1000 > deadline) break
+    if (seconds) {
+      deadline = Math.min(deadline, Date.now() + RETRY_LIMIT * 1000)
+      await wait(seconds)
+    }
+    const batch = left
+    left = []
+    try {
+      if (!live) {
+        if (!(await canLimit(db))) return { ...result, notChecked: views.map(({ key }) => ({ view: key, reason: 'settings_locked', error: SETTINGS_LOCKED })) }
+        const details = await listViewDetails(db, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
+        live = new Map(details.map((view) => [`${view.database}.${view.name}`, view]))
+      }
+    } catch (failure) {
+      if (!isServerError(failure)) throw failure
+      result.notChecked = views.map(({ key }) => ({ view: key, reason: 'server_error', error: errorText(failure) }))
+      if (isTemporary(failure)) left = batch
+      continue
+    }
+    for (const view of batch) {
+      if (Date.now() > deadline) break
+      result.notChecked = result.notChecked.filter((entry) => entry.view !== view.key)
+      await checkView(db, view, live.get(view.key), pending, result, left)
+    }
   }
-
-  const details = await listViewDetails(db, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
-  const live = new Map(details.map((view) => [`${view.database}.${view.name}`, view]))
-  for (const view of views) await checkView(db, view, live.get(view.key), pending, result)
+  for (const list of [result.broken, result.notChecked]) list.sort((a, b) => compareCodePoints(a.view, b.view))
   return result
 }
 
@@ -84,12 +114,14 @@ async function canLimit(db: ClickHouseExecutor): Promise<boolean> {
   }
 }
 
+/** Adds the view's verdict to `result`, and the view to `retry` if a temporary server condition stopped it. */
 async function checkView(
   db: ClickHouseExecutor,
   { database, name, key }: { database: string; name: string; key: string },
   live: IntrospectedView | undefined,
   pending: boolean,
-  result: ViewCheck
+  result: ViewCheck,
+  retry: { database: string; name: string; key: string }[]
 ): Promise<void> {
   const view = renderQualifiedName(database, name)
   if (live?.kind === 'view' && hasParameters(live.query)) {
@@ -114,15 +146,17 @@ async function checkView(
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
     const code = serverCode(failure)
-    const error = failure instanceof Error ? failure.message.trim() : String(failure)
+    const error = errorText(failure)
     // A parameterized view reports this even to a user without grants, who cannot see its query.
     if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
     // The view's query sets something this user may not change.
     else if (code === ACCESS_DENIED || code === SETTING_CONSTRAINT_VIOLATION) result.notChecked.push({ view: key, reason: 'access_denied', error })
     // UNKNOWN_TABLE, UNKNOWN_DATABASE
     else if (pending && !live && (code === 60 || code === 81)) result.notChecked.push({ view: key, reason: 'not_created', error })
-    else if (code === undefined || SERVER_CODES.has(code)) result.notChecked.push({ view: key, reason: 'server_error', error })
-    else {
+    else if (isServerError(failure)) {
+      result.notChecked.push({ view: key, reason: 'server_error', error })
+      if (isTemporary(failure)) retry.push({ database, name, key })
+    } else {
       result.checked++
       result.broken.push({ view: key, error })
     }
@@ -139,7 +173,7 @@ async function planQuery(db: ClickHouseExecutor, query: string): Promise<string[
     // DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
     // working view, such as a materialized view on a Kafka table, which a SELECT may not read.
     await db.query(explain, LIMITS).catch((error: unknown) => {
-      if ([undefined, NO_COMMON_TYPE].includes(serverCode(error))) throw error
+      if (serverCode(error) === NO_COMMON_TYPE || isTemporary(error)) throw error
     })
   } catch (error) {
     if (!(error instanceof Error && error.message.includes("_analyzer' is changed in the subquery"))) throw error
@@ -184,6 +218,20 @@ async function missingOutputs(db: ClickHouseExecutor, outputs: string[], to: { d
 function hasParameters(query: string): boolean {
   const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
   return tokens.some((token, i) => token.text === '{' && tokens[i + 2]?.text === ':')
+}
+
+function isServerError(error: unknown): boolean {
+  const code = serverCode(error)
+  return code === undefined || SERVER_CODES.has(code)
+}
+
+function isTemporary(error: unknown): boolean {
+  const code = serverCode(error)
+  return code === undefined || TEMPORARY_CODES.includes(code)
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message.trim() : String(error)
 }
 
 /** The ClickHouse error code, or undefined for another error, such as a lost connection. */

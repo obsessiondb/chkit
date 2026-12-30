@@ -7,11 +7,12 @@ import { checkViews } from '../../../commands/check/views.js'
 const serverError = (code: string) => Object.assign(new Error(`server said ${code}`), { code })
 
 /** `answer` fails or answers each query that plans view app.v. `probes` lists them. */
-async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, rejected = '' } = {}) {
+async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, rejected = '', wait = async (_seconds: number): Promise<unknown> => undefined, lookup = () => {} } = {}) {
   const probes: string[] = []
   const db = {
     async query(sql: string, settings: ClickHouseSettings = {}) {
       if (sql.includes('getSetting')) {
+        lookup()
         if (rejected) throw serverError(rejected)
         return [{ analyzer }]
       }
@@ -21,19 +22,52 @@ async function check(answer: (settings: ClickHouseSettings, sql: string) => void
       return []
     },
   } as unknown as ClickHouseExecutor
-  return { result: await checkViews(db, [view({ database: 'app', name: 'v', as: 'SELECT 1' })]), probes }
+  return { result: await checkViews(db, [view({ database: 'app', name: 'v', as: 'SELECT 1' })], { wait }), probes }
 }
 
 const HEALTHY = { checked: 1, broken: [], notChecked: [] }
 
 describe('checkViews', () => {
   for (const code of ['159', '202', '210', '241', '373']) {
-    test(`server error ${code} says nothing about the view and is not tried again`, async () => {
+    test(`server error ${code} says nothing about the view, which is tried again twice`, async () => {
       const { result, probes } = await check(() => { throw serverError(code) })
       expect(result).toEqual({ checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'server_error', error: `server said ${code}` }] })
+      expect(probes).toEqual(['DESCRIBE limited', 'DESCRIBE limited', 'DESCRIBE limited'])
+    })
+  }
+
+  for (const code of ['201', '396', '636']) {
+    test(`server error ${code} is not temporary, so the view is not tried again`, async () => {
+      const { result, probes } = await check(() => { throw serverError(code) })
+      expect(result.notChecked).toMatchObject([{ reason: 'server_error' }])
       expect(probes).toEqual(['DESCRIBE limited'])
     })
   }
+
+  for (const step of ['DESCRIBE', 'EXPLAIN']) {
+    test(`a limit that stops ${step} counts only until the view passes or is broken`, async () => {
+      const verdictAfter = async (attempts: number, code?: string) => {
+        const waits: number[] = []
+        const { result } = await check((_, sql) => {
+          if (!sql.startsWith(step)) return
+          if (waits.length < attempts) throw serverError('241')
+          if (code) throw serverError(code)
+        }, { wait: async (seconds) => waits.push(seconds) })
+        return { result, waits }
+      }
+      expect(await verdictAfter(1)).toEqual({ result: HEALTHY, waits: [10] })
+      expect((await verdictAfter(2, '386')).result.broken).toEqual([{ view: 'app.v', error: 'server said 386' }])
+      expect(await verdictAfter(3)).toEqual({ result: { checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'server_error', error: 'server said 241' }] }, waits: [10, 30] })
+    })
+  }
+
+  test('a limit that stops the lookup of the views is tried again, then reported for every view', async () => {
+    let failures = 2
+    const lookup = () => { if (failures-- > 0) throw serverError('202') }
+    expect((await check(() => {}, { lookup })).result).toEqual(HEALTHY)
+    failures = 3
+    expect((await check(() => {}, { lookup })).result).toEqual({ checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'server_error', error: 'server said 202' }] })
+  })
 
   test('an unknown column is not tried again', async () => {
     const { result, probes } = await check(() => { throw serverError('47') })

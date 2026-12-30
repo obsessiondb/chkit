@@ -49,6 +49,8 @@ A migration that removes or retypes a column can break a view that reads it. The
 
 For a materialized view, `check` plans the live query, not the snapshot's, and also fails when the `TO` target lacks one of its output columns: an insert loses the value, and a refresh fails. This includes a `SELECT *` view whose source gained a column: inserts still work, but current ClickHouse versions refuse to create the view again, for example in a new database.
 
+When a temporary server condition stops a view, such as a memory limit, a timeout, too many queries or a lost connection, `check` tries it again once all other views are done: after 10 seconds, then after 30 more. No new attempt starts more than two minutes after the first pass.
+
 Some views are listed as not checked:
 
 | Reason | Meaning | Fails the check |
@@ -58,7 +60,7 @@ Some views are listed as not checked:
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
 | `not_created` | The view is missing on the server and migrations are pending | No |
 | `settings_locked` | The user may not change query settings (`readonly = 1` or a locked setting) or uses the old analyzer, so no view is tried. `readonly = 2` works | Only with `--only-views` |
-| `server_error` | A timeout, memory limit, lost connection or similar error, which says nothing about the view | Yes, as `views_not_checked` |
+| `server_error` | A timeout, memory limit, lost connection or similar error, which says nothing about the view, also after the new attempts | Yes, as `views_not_checked` |
 
 Known limits:
 

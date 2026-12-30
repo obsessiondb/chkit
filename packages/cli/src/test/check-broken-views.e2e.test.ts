@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { LOCAL_STACK_ENV } from '@chkit/clickhouse/e2e-testkit'
+import { view } from '@chkit/core'
 
+import { checkViews } from '../commands/check/views.js'
 import { CORE_ENTRY, createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, runCli } from './e2e-testkit.js'
 
 const db = createLiveExecutor(LOCAL_STACK_ENV)
@@ -263,3 +265,22 @@ test('a view whose subquery picks the table or the aggregate function passes unt
     broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain', 'picked_table_old'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
   })
 }, 180_000)
+
+test('a view stopped by a memory limit is tried again: a working one passes, a broken one is still found', async () => {
+  const { database } = await createProject(false)
+  // Planning these needs more than 50 MB for the constant array.
+  const views = Object.entries({ works: 'id', broken: 'day' }).map(([name, column]) =>
+    view({ database, name, as: `SELECT length(range(20000000)) AS n, ${column} FROM ${database}.events` }))
+  for (const { name, as } of views) await db.command(`CREATE VIEW ${database}.${name} AS ${as}`)
+  await db.command(`ALTER TABLE ${database}.events DROP COLUMN day`)
+  let limit = 50_000_000
+  const limited: typeof db = { ...db, query: (sql, settings) => db.query(sql, { ...settings, max_memory_usage: limit }) }
+
+  const outOfMemory = (name: string) => ({ view: `${database}.${name}`, reason: 'server_error', error: expect.stringContaining('emory limit') })
+  expect(await checkViews(limited, views, { wait: async () => {} })).toEqual({ checked: 0, broken: [], notChecked: [outOfMemory('broken'), outOfMemory('works')] })
+
+  const lift = async () => { limit = 0 }
+  expect(await checkViews(limited, views, { wait: lift })).toEqual({
+    checked: 2, broken: [{ view: `${database}.broken`, error: expect.stringContaining('day') }], notChecked: [],
+  })
+})
