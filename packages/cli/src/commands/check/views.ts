@@ -44,11 +44,13 @@ const QUERY_NOT_ALLOWED = 620
  * 373 is a session that a dropped request still locks.
  */
 const SERVER_CODES: ReadonlySet<number> = new Set([86, 159, 160, 201, 202, 209, 210, 236, 241, 279, 373, 394, 396, 499, 636, 999, 1000])
-/**
- * Errors a shortened subquery does not cause: a wrong argument type, an unknown function or column, FINAL, join keys.
- * Known exception: a subquery that picks the table `merge()` reads or an aggregate function by name.
- */
+/** Errors a shortened subquery does not cause, unless it picks a name: a wrong argument type, an unknown function or column, FINAL, join keys. */
 const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([43, 46, 47, 181, NO_COMMON_TYPE, ACCESS_DENIED])
+/** Per code, a call in the error message whose aggregate function or table is not a fixed name: a shortened subquery may have picked the wrong one. */
+const PICKED_NAME: Readonly<Record<number, RegExp>> = {
+  43: /\b(?:arrayReduce\w*|initializeAggregation)\((?!')/,
+  47: /\bmerge\((?!(?:(?:REGEXP\('[^']*'\)|[^(),]+), )?'[^']*'\))/,
+}
 
 /**
  * Tries every view and materialized view in `definitions` on the live server, without writing or refreshing any.
@@ -157,7 +159,9 @@ async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSe
   const run = (settings?: ClickHouseSettings) => db.query<{ name: string }>(sql, { ...settings, ...own })
   return run(LIMITS).catch(async (first: unknown) => {
     const code = serverCode(first)
-    if (code === undefined || SERVER_CODES.has(code) || CONCLUSIVE_CODES.has(code)) throw first
+    // The old analyzer does not always quote the query in its error.
+    const context = own ? `${first} ${sql}` : String(first)
+    if (code === undefined || SERVER_CODES.has(code) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
     return run({ max_execution_time: 60 }).catch((second: unknown) => {
       // A user capped below 60 seconds keeps their own limit.
