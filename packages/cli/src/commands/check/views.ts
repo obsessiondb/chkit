@@ -161,7 +161,7 @@ async function planQuery(db: ClickHouseExecutor, query: string, to?: { database:
     // The old analyzer plans a scalar subquery with a dummy value, so an insert can have other output types.
     if (old || !column || column.default_type === 'EPHEMERAL' || type === 'Nullable(Nothing)') return []
     // The cast an insert runs. materialize() hides a constant's value, so only the types count.
-    return [{ name, to: column.type, sql: `_CAST(materialize(${quoteIdentifier(name)}), ${stringLiteral(column.type)})` }]
+    return [{ name, from: type, to: column.type, sql: `_CAST(materialize(${quoteIdentifier(name)}), ${stringLiteral(column.type)})` }]
   })
   const failure = (sql: string[], settings?: ClickHouseSettings, limited = true) => {
     const run = (limits?: ClickHouseSettings) => db.query(`DESCRIBE (SELECT ${['*', ...sql].join(', ')} FROM (${query}))`, { ...limits, ...settings })
@@ -175,21 +175,29 @@ async function planQuery(db: ClickHouseExecutor, query: string, to?: { database:
   }
   const all = casts.map((cast) => cast.sql)
   // join_use_nulls changes the type of an aggregate state, and the user who inserts can have the other value.
-  const fails = async (limited: boolean) => await failure(all, { join_use_nulls: 0 }, limited) && await failure(all, { join_use_nulls: 1 }, limited)
-  const rejected: typeof casts = []
+  const fails = async (limited: boolean) => {
+    const first = await failure(all, { join_use_nulls: 0 }, limited)
+    const second = first && await failure(all, { join_use_nulls: 1 }, limited)
+    return second !== 0 && (NO_CAST_CODES.has(first) || NO_CAST_CODES.has(second))
+  }
+  const rejected: string[] = []
   if (!all.length || !(await db.query(explain(all), LIMITS).then(() => true, () => false))) {
     // A shortened subquery can fail on its own, or return a value that changes an output's type.
     if (all.length && await fails(true) && !(await failure([])) && await fails(false)) {
-      for (const cast of casts) if (NO_CAST_CODES.has(await failure([cast.sql])) && NO_CAST_CODES.has(await failure([cast.sql], undefined, false))) rejected.push(cast)
+      const full = await unlimited((limits) => db.query<{ name: string; type: string }>(`DESCRIBE (${query})`, { ...limits, print_pretty_type_names: 0 }))
+      for (const { name, from, to: type, sql } of casts) {
+        const actual = full.find((output) => output.name === name)?.type ?? from
+        // Casting a default value of the actual type spares another full query.
+        const cast = actual === from ? sql : `_CAST(materialize(defaultValueOfTypeName(${stringLiteral(actual)})), ${stringLiteral(type)})`
+        if (NO_CAST_CODES.has(await failure([cast]))) rejected.push(`${JSON.stringify(name)} (${actual} does not convert to ${type})`)
+      }
     }
     if (!rejected.length) await plan()
   }
-  const full = rejected.length ? await unlimited((limits) => db.query<{ name: string; type: string }>(`DESCRIBE (${query})`, { ...limits, print_pretty_type_names: 0 })) : []
-  const refused = rejected.map(({ name, to: type }) => `${JSON.stringify(name)} (${full.find((output) => output.name === name)?.type} does not convert to ${type})`)
   const missing = target ? outputs.filter(({ name }) => !columns.some((column) => column.name === name)).map(({ name }) => JSON.stringify(name)) : []
   return [
     missing.length ? `Its target ${target} has no column ${missing.join(', ')}: an insert loses the value, a refresh fails.` : '',
-    refused.length ? `Its target ${target} cannot store column ${refused.join(', ')}: every insert or refresh fails.` : '',
+    rejected.length ? `Its target ${target} cannot store column ${rejected.join(', ')}: every insert or refresh fails.` : '',
   ].filter(Boolean).join(' ') || undefined
 }
 
