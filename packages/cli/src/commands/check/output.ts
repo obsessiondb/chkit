@@ -150,9 +150,14 @@ function renderViews({ checked, broken, notChecked }: ViewCheck): void {
   for (const { view, error } of broken) console.log(`- ${view}: ${error}`)
   if (notChecked.length === 0) return
   console.log(`Views not checked: ${notChecked.length}`)
-  // This reason applies to every view.
-  if (notChecked[0]?.reason === 'settings_locked') {
-    console.log(`- settings_locked (${notChecked[0].error})`)
+  const [first] = notChecked
+  // These two can apply to every view.
+  if (first?.reason === 'settings_locked') {
+    console.log(`- settings_locked (${first.error})`)
+    return
+  }
+  if (first?.reason === 'server_error' && checked === 0 && notChecked.length > 1 && notChecked.every(({ error }) => error === first.error)) {
+    console.log(`- every view: server_error (${first.error})`)
     return
   }
   for (const { view, reason, error } of notChecked) console.log(`- ${view}: ${reason}${error ? ` (${error})` : ''}`)

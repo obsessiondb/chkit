@@ -48,6 +48,8 @@ import {
 } from './create-table-parser.js'
 import { unmanagedElementClauses, type UnmanagedClause } from './unmanaged-clauses.js'
 
+export { SQLDecodingError } from './sql-transport.js'
+
 const pkg = createRequire(import.meta.url)('../package.json') as {
 	version: string
 }

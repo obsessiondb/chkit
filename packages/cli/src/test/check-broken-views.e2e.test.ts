@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { LOCAL_STACK_ENV } from '@chkit/clickhouse/e2e-testkit'
+import { materializedView, view } from '@chkit/core'
 
+import { checkViews } from '../commands/check/views.js'
 import { CORE_ENTRY, createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, runCli } from './e2e-testkit.js'
 
 const db = createLiveExecutor(LOCAL_STACK_ENV)
@@ -357,3 +359,61 @@ test('a materialized view is broken when no insert or refresh can convert its ou
     expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views).toEqual({ checked: 14, broken: failing, notChecked: [] })
   }
 }, 180_000)
+
+test('a view stopped by a memory limit is tried again: a working one passes, a broken one is still found', async () => {
+  const { database } = await createProject(false)
+  // Planning these needs more than 50 MB for the constant array.
+  const views = Object.entries({ works: 'id', broken: 'day' }).map(([name, column]) =>
+    view({ database, name, as: `SELECT length(range(20000000)) AS n, ${column} FROM ${database}.events` }))
+  for (const { name, as } of views) await db.command(`CREATE VIEW ${database}.${name} AS ${as}`)
+  await db.command(`ALTER TABLE ${database}.events DROP COLUMN day`)
+  let limit = 50_000_000
+  const limited: typeof db = { ...db, query: (sql, settings) => db.query(sql, { ...settings, max_memory_usage: limit }) }
+
+  const outOfMemory = (name: string) => ({ view: `${database}.${name}`, reason: 'server_error', error: expect.stringContaining('emory limit') })
+  expect(await checkViews(limited, views, { wait: async () => {} })).toEqual({ checked: 0, broken: [], notChecked: [outOfMemory('broken'), outOfMemory('works')] })
+
+  const lift = async () => { limit = 0 }
+  expect(await checkViews(limited, views, { wait: lift })).toEqual({
+    checked: 2, broken: [{ view: `${database}.broken`, error: expect.stringContaining('day') }], notChecked: [],
+  })
+})
+
+test('a memory limit at any query of a target check leads to a new attempt, never to a wrong verdict', async () => {
+  const { database } = await createProject(false)
+  // A shortened subquery gives v another type, so only the full query decides.
+  const as = `SELECT id, sumState(toDecimal64(id, if((SELECT max(number) FROM numbers(1, 1000000)) = 1, 0, 2))) AS v FROM ${database}.source GROUP BY id`
+  const target = (name: string, scale: number) => db.command(`CREATE TABLE ${database}.${name}_target (id UInt64, v AggregateFunction(sum, Decimal(18, ${scale}))) ENGINE = MergeTree ORDER BY id`)
+  for (const name of ['works', 'broken']) {
+    await target(name, 2)
+    await db.command(`CREATE MATERIALIZED VIEW ${database}.${name} TO ${database}.${name}_target AS ${as}`)
+  }
+  await db.command(`DROP TABLE ${database}.broken_target SYNC`)
+  await target('broken', 3)
+
+  for (const name of ['works', 'broken']) {
+    const verdict = {
+      checked: 1, notChecked: [],
+      broken: name === 'works' ? [] : [{ view: `${database}.broken`, error: expect.stringContaining('cannot store column "v"') }],
+    }
+    /** Checks the view while the queries that `stopped` selects by their position run out of memory. */
+    const check = async (stopped: (position: number) => boolean) => {
+      let queries = 0
+      const limited: typeof db = {
+        ...db,
+        query: (sql, settings) => stopped(++queries) ? db.query('SELECT length(range(20000000))', { max_memory_usage: 1_000_000 }) : db.query(sql, settings),
+      }
+      const result = await checkViews(limited, [materializedView({ database, name, to: { database, name: `${name}_target` }, as })], { wait: async () => {} })
+      return { result, queries }
+    }
+    const { result, queries } = await check(() => false)
+    expect(result).toEqual(verdict)
+    expect(queries).toBeGreaterThan(8)
+    for (let stop = 1; stop <= queries; stop++) {
+      expect((await check((position) => position === stop)).result, `query ${stop} stopped once`).toEqual(verdict)
+      expect((await check((position) => position >= stop)).result, `stopped from query ${stop} on`).toEqual({
+        checked: 0, broken: [], notChecked: [{ view: `${database}.${name}`, reason: 'server_error', error: expect.stringContaining('emory limit') }],
+      })
+    }
+  }
+}, 60_000)
