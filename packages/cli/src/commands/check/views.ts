@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { listViewDetails, type ClickHouseExecutor, type ClickHouseSettings, type IntrospectedView } from '@chkit/clickhouse'
+import { listViewDetails, SQLDecodingError, type ClickHouseExecutor, type ClickHouseSettings, type IntrospectedView } from '@chkit/clickhouse'
 import {
   compareCodePoints,
   isTrivia,
@@ -87,7 +87,7 @@ export async function checkViews(db: ClickHouseExecutor, definitions: readonly S
         live = new Map(details.map((view) => [`${view.database}.${view.name}`, view]))
       }
     } catch (failure) {
-      if (!isServerError(failure)) throw failure
+      if (failure instanceof SQLDecodingError || !isServerError(failure)) throw failure
       result.notChecked = views.map(({ key }) => ({ view: key, reason: 'server_error', error: errorText(failure) }))
       if (isTemporary(failure)) left = batch
       continue
@@ -173,7 +173,7 @@ async function planQuery(db: ClickHouseExecutor, query: string): Promise<string[
     // DESCRIBE accepts join keys without a common type, EXPLAIN does not. Its other errors can come from a
     // working view, such as a materialized view on a Kafka table, which a SELECT may not read.
     await db.query(explain, LIMITS).catch((error: unknown) => {
-      if (serverCode(error) === NO_COMMON_TYPE || isTemporary(error)) throw error
+      if (serverCode(error) === NO_COMMON_TYPE || isServerError(error)) throw error
     })
   } catch (error) {
     if (!(error instanceof Error && error.message.includes("_analyzer' is changed in the subquery"))) throw error

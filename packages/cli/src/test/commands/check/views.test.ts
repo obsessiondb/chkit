@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import type { ClickHouseExecutor, ClickHouseSettings } from '@chkit/clickhouse'
+import { SQLDecodingError, type ClickHouseExecutor, type ClickHouseSettings } from '@chkit/clickhouse'
 import { view } from '@chkit/core'
 
 import { checkViews } from '../../../commands/check/views.js'
@@ -67,6 +67,18 @@ describe('checkViews', () => {
     expect((await check(() => {}, { lookup })).result).toEqual(HEALTHY)
     failures = 3
     expect((await check(() => {}, { lookup })).result).toEqual({ checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'server_error', error: 'server said 202' }] })
+  })
+
+  test('an unreadable view definition is not a server limit: the lookup fails at once', async () => {
+    const lookup = () => { throw new SQLDecodingError('invalid UTF-8') }
+    const wait = () => { throw new Error('waited') }
+    await expect(check(() => {}, { lookup, wait })).rejects.toThrow('invalid UTF-8')
+  })
+
+  test('a used up quota after a memory limit does not pass a view whose joins were not checked', async () => {
+    let code = '241'
+    const { result } = await check((_, sql) => { if (sql.startsWith('EXPLAIN')) throw serverError(code) }, { wait: async () => { code = '201' } })
+    expect(result).toEqual({ checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'server_error', error: 'server said 201' }] })
   })
 
   test('an unknown column is not tried again', async () => {
