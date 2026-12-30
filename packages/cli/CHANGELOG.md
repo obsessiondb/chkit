@@ -1,5 +1,20 @@
 # chkit
 
+## 0.2.0-beta.29
+
+### Patch Changes
+
+- 35653d9: `chkit check` no longer runs a view's `IN` subqueries, and so no slow or paid function in them, with a few exceptions listed in the `check` docs.
+- 90df356: `chkit check` no longer reports a working materialized view as broken when its query sets `allow_experimental_analyzer = 0` on ClickHouse before 26.12.
+- ab175b4: `chkit check` no longer reports a working view as broken when a subquery picks the table that `merge()` reads or an aggregate function by name.
+- 3b06ec0: `chkit check` tries a view again, for about two minutes at most, when a temporary server condition such as a memory limit stopped it, and no longer passes a view whose join could not be checked for that reason.
+- 32fe8fe: `chkit check` now also fails when the target of a materialized view cannot store the type of an output column, for example after a source column became an `Array` while the target column is still a `UInt64`.
+
+  - Breaking: `chkit check` can now fail on a materialized view whose inserts or refreshes were already failing. In your schema, change the target column's type or convert the output in the view's query, then generate and apply the migration. To skip this check, set `check.failOnBrokenViews: false` and run without `--strict`.
+
+- fe5e4d5: A cutover no longer makes a materialized view count an `INSERT` twice that was running when the tables were swapped. A cutover you generated earlier but have not started lacks the fix: if it is your latest migration, delete its file, restore `chkit/meta/snapshot.json` from git to its state before it, and run `generate` again.
+- Updated dependencies: `@chkit/clickhouse@0.2.0-beta.29`, `@chkit/core@0.2.0-beta.29`, `@chkit/codegen@0.2.0-beta.29`
+
 ## 0.2.0-beta.28
 
 ### Patch Changes

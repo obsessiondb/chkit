@@ -1,5 +1,11 @@
 # @chkit/plugin-tinybird
 
+## 0.2.0-beta.29
+
+### Patch Changes
+
+- Updated dependencies: `@chkit/clickhouse@0.2.0-beta.29`, `@chkit/plugin-pull@0.2.0-beta.29`, `@chkit/core@0.2.0-beta.29`
+
 ## 0.2.0-beta.28
 
 ### Patch Changes
