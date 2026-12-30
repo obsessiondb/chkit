@@ -105,6 +105,18 @@ describe('checkViews', () => {
     expect(result).toEqual(HEALTHY)
   })
 
+  test('a user whose row limit is capped keeps the 60 seconds, and a partial read confirms nothing', async () => {
+    const confirmations: unknown[] = []
+    const { result } = await check((settings) => {
+      if (settings.max_rows_to_read === '1') throw serverError('60')
+      if (settings.max_rows_to_read) throw serverError('452')
+      confirmations.push([settings.max_execution_time, settings.read_overflow_mode])
+      throw serverError('158')
+    })
+    expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'server said 60 Not confirmed: server said 158' }])
+    expect(confirmations).toEqual([[60, 'throw']])
+  })
+
   test('only a missing common type counts from EXPLAIN', async () => {
     const explain = async (code: string) => (await check((_, sql) => { if (sql.startsWith('EXPLAIN')) throw serverError(code) })).result
     expect(await explain('620')).toEqual(HEALTHY)
