@@ -54,8 +54,8 @@ const ROW_LIMIT_CODES = [158, 307]
 /** Seconds to wait before each new attempt, and how long after the first pass one may still start. */
 const RETRY_WAITS = [10, 30]
 const RETRY_LIMIT = 120
-/** Errors a shortened subquery does not cause, unless it picks a name: a wrong argument type, an unknown function or column, FINAL, join keys, a setting this user may not change. */
-const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([43, 46, 47, 181, NO_COMMON_TYPE, SETTING_CONSTRAINT_VIOLATION, ACCESS_DENIED])
+/** Errors a shortened subquery does not cause, unless it picks a name: a wrong argument type, an unknown function or column, FINAL, join keys. */
+const CONCLUSIVE_CODES: ReadonlySet<number> = new Set([43, 46, 47, 181, NO_COMMON_TYPE, ACCESS_DENIED])
 /** Per code, a call in the error message whose aggregate function or table is not a fixed name: a shortened subquery may have picked the wrong one. */
 const PICKED_NAME: Readonly<Record<number, RegExp>> = {
   43: /\b(?:arrayReduce\w*|initializeAggregation)\((?!')/,
@@ -258,18 +258,15 @@ async function unlimited<T>(run: (settings?: ClickHouseSettings) => Promise<T>):
   const rows: ClickHouseSettings = { max_rows_to_read: '18446744073709551615', max_bytes_to_read: '18446744073709551615' }
   // A partial read proves nothing.
   const whole: ClickHouseSettings = { read_overflow_mode: 'throw' }
-  for (const settings of [{ ...time, ...rows }, { ...time, ...whole }, rows]) {
+  // The row limits go only with the 60 seconds: without both, a query could run for hours.
+  for (const settings of [{ ...time, ...rows }, { ...time, ...whole }, time, whole]) {
     try {
       return await run({ ...SKIP_IN, ...settings })
     } catch (error) {
       if (serverCode(error) !== SETTING_CONSTRAINT_VIOLATION) throw error
     }
   }
-  return run({ ...SKIP_IN, ...whole }).catch((error: unknown) => {
-    // This user must accept partial reads, so the row limit stays in the way of a full query.
-    if (serverCode(error) === SETTING_CONSTRAINT_VIOLATION && errorText(error).includes('read_overflow_mode')) throw Object.assign(new Error(errorText(error)), { code: ROW_LIMIT_CODES[0] })
-    throw error
-  })
+  return run(SKIP_IN)
 }
 
 function hasParameters(query: string): boolean {

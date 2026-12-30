@@ -252,11 +252,9 @@ test('a row limit of the user who runs check neither breaks a working view nor h
   }
 
   await db.command(`DROP TABLE ${database}.events`)
-  expect((await json(['check', '--only-views'], { user: capped, exitCode: 1 })).views.broken).toEqual([{ view: `${database}.counted`, error: expect.stringContaining('events') }])
-  // This user may not turn partial reads off, so the full query is refused.
-  expect(await json(['check', '--only-views'], { user: locked, exitCode: 1 })).toMatchObject({
-    failedChecks: ['views_not_checked'], views: { broken: [], notChecked: [{ view: `${database}.counted`, reason: 'server_error', error: expect.stringContaining('events') }] },
-  })
+  for (const user of [capped, locked]) {
+    expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views.broken).toEqual([{ view: `${database}.counted`, error: expect.stringContaining('events') }])
+  }
 }, 180_000)
 
 test('a view that a pending migration creates is not broken', async () => {
