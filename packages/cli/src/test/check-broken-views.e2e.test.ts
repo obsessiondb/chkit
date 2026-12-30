@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { LOCAL_STACK_ENV } from '@chkit/clickhouse/e2e-testkit'
-import { view } from '@chkit/core'
+import { materializedView, view } from '@chkit/core'
 
 import { checkViews } from '../commands/check/views.js'
 import { CORE_ENTRY, createLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, runCli } from './e2e-testkit.js'
@@ -53,6 +53,7 @@ export default schema(
   t('events', [${events}]),
   t('source', []),
   t('target', [{ name: 'label', type: 'String' }]),
+  t('states', [{ name: 'price', type: 'AggregateFunction(sum, UInt64)' }]),
   t('remote', [], '${other}'),
   ${views ? `v('ids', 'SELECT id FROM ${database}.events'),
   v('huge_scalar', 'SELECT id, (SELECT max(number) FROM numbers(1000000000000)) AS n FROM ${database}.events'),
@@ -68,6 +69,7 @@ export default schema(
   v('from_dictionary', "SELECT dictGet('${database}.labels_dict', 'label', id) AS label FROM ${database}.source"),
   mv('labels', "SELECT id, 'x' AS label FROM ${database}.source"),
   mv('labels_join', 'SELECT s.id AS id, toString(e.day) AS label FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.id'),
+  mv('price_state', 'SELECT s.id AS id, sumState(e.price) AS price FROM ${database}.source AS s LEFT JOIN ${database}.events AS e ON s.id = e.id GROUP BY id', { to: { database, name: 'states' } }),
   mv('labels_refresh', "SELECT id, 'x' AS label FROM ${database}.ids", { refresh: { every: '1 YEAR', append: true } }),
   mv('secret_key', "SELECT id, hex(encrypt('aes-256-ecb', toString(id), '01234567890123456789012345678901')) AS label FROM ${database}.source"),
   mv('secret_remote', "SELECT id, 'x' AS label FROM remote('127.0.0.2:9000', ${database}.source, '${LOCAL_STACK_ENV.clickhouseUser}', '${LOCAL_STACK_ENV.clickhousePassword}')", { refresh: { every: '1 YEAR', append: true } }),` : ''}
@@ -106,15 +108,15 @@ test('without a check config, names exactly the views a migration broke, while d
   const before = await rows()
   await migrate(DAY_REMOVED)
 
-  const broken = ['all_events', 'days', 'days_chain', 'days_in', 'join_key', 'joined', 'labels_join', 'totals'].map((name) => ({
+  const broken = ['all_events', 'days', 'days_chain', 'days_in', 'join_key', 'joined', 'labels_join', 'price_state', 'totals'].map((name) => ({
     view: `${database}.${name}`,
-    error: expect.stringContaining(name === 'totals' ? 'String' : name === 'joined' ? 'Nullable' : name === 'join_key' ? 'common type' : 'day'),
+    error: expect.stringContaining(name === 'totals' ? 'String' : ['joined', 'price_state'].includes(name) ? 'Nullable' : name === 'join_key' ? 'common type' : 'day'),
   }))
-  const views = { checked: 14, broken, notChecked: [parameterized, ...hidden] }
+  const views = { checked: 15, broken, notChecked: [parameterized, ...hidden] }
   const failed = { ok: false, failedChecks: ['broken_views'], drifted: false, pendingCount: 0, policy: { failOnBrokenViews: true }, views }
   expect(await json(['check'], { exitCode: 1 })).toMatchObject(failed)
   const text = await run(['check'], { exitCode: 1 })
-  expect(text).toContain('Broken views: 8 (14 checked)\n')
+  expect(text).toContain('Broken views: 9 (15 checked)\n')
   expect(text).toContain(`Views not checked: 3\n- ${database}.by_id: parameterized\n- ${database}.secret_key: hidden_secret\n`)
 
   const off = { failOnBrokenViews: false }
@@ -135,18 +137,19 @@ test('a healthy project passes without a check config for every kind of user', a
   const all = [...basic, `SELECT ON ${other}.*`, `dictGet ON ${database}.*`]
   const capped = await createUser('capped', 'max_execution_time = 30 MAX 30', all)
   const cached = await createUser('cached', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'ignore'", all)
-  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 14, broken: [], notChecked: [parameterized, ...hidden] } }
-  for (const user of [undefined, capped, cached]) expect(await json(['check'], { user })).toMatchObject(healthy)
+  const nulls = await createUser('nulls', 'join_use_nulls = 1', all)
+  const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 15, broken: [], notChecked: [parameterized, ...hidden] } }
+  for (const user of [undefined, capped, cached, nulls]) expect(await json(['check'], { user })).toMatchObject(healthy)
 
   const readonly = await createUser('readonly', 'readonly = 1', all)
   const { ok, views } = await json(['check'], { user: readonly })
-  expect([ok, views.checked, views.broken, views.notChecked.length]).toEqual([true, 0, [], 17])
+  expect([ok, views.checked, views.broken, views.notChecked.length]).toEqual([true, 0, [], 18])
   expect(views.notChecked[0]).toEqual({ view: `${database}.all_events`, reason: 'settings_locked', error: expect.stringContaining('readonly = 2') })
   expect((await run(['check'], { user: readonly })).match(/settings_locked/g)).toHaveLength(1)
   expect((await json(['check', '--only-views'], { user: readonly, exitCode: 1 })).error.message).toContain('readonly = 2')
 
   const own = await json(['check'], { user: await createUser('basic', '', basic) })
-  expect(own).toMatchObject({ ok: true, views: { checked: 12, broken: [] } })
+  expect(own).toMatchObject({ ok: true, views: { checked: 13, broken: [] } })
   expect(own.views.notChecked).toMatchObject([
     parameterized,
     { view: `${database}.from_dictionary`, reason: 'access_denied', error: expect.stringContaining('dictGet') },
@@ -159,7 +162,16 @@ test('a healthy project passes without a check config for every kind of user', a
   expect(narrow.views.notChecked).toContainEqual({ view: `${database}.days`, reason: 'access_denied', error: expect.any(String) })
 
   await migrate(DAY_REMOVED)
-  expect((await json(['check'], { user: capped, exitCode: 1 })).views.broken).toHaveLength(8)
+  expect((await json(['check'], { user: capped, exitCode: 1 })).views.broken).toHaveLength(9)
+
+  // With join_use_nulls = 1 the cast of price_state fails first and hides the join key error.
+  await db.command(`DROP TABLE ${database}.events SYNC`)
+  await db.command(`CREATE TABLE ${database}.events (id String, amount String, price UInt64) ENGINE = MergeTree ORDER BY id`)
+  const noTarget = await createUser('no_target', '', [`SHOW TABLES ON ${database}.*`, ...['source', 'events', 'price_state'].map((name) => `SELECT, SHOW COLUMNS ON ${database}.${name}`)])
+  for (const user of [nulls, noTarget]) {
+    expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views.broken)
+      .toContainEqual({ view: `${database}.price_state`, error: expect.stringContaining('common type') })
+  }
 }, 180_000)
 
 test('a materialized view that turns the old analyzer on for itself passes until a column it reads is dropped', async () => {
@@ -200,13 +212,14 @@ test('an IN subquery is not run, and a break inside it is found', async () => {
   const { database, run, json, generate } = await createProject(false)
   const views = `
   v('in_function', 'SELECT id FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
+  mv('in_label', 'SELECT id, toString(id) AS label FROM ${database}.source WHERE id IN (SELECT number FROM numbers(10) WHERE sleepEachRow(0.001) = 0)'),
   v('in_join', 'SELECT id FROM ${database}.source WHERE id IN (SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.amount)'),`
   await generate(EVENTS, views)
   await run(['migrate', '--apply'])
   await db.command(`INSERT INTO ${database}.source VALUES (1)`)
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 2, broken: [] } })
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 3, broken: [] } })
   await db.command('SYSTEM FLUSH LOGS')
-  expect(await db.query(`SELECT countIf(query LIKE 'EXPLAIN%') > 0 AS explained, sum(ProfileEvents['SleepFunctionCalls']) AS calls FROM system.query_log WHERE type = 'QueryFinish' AND query LIKE '%${database}.in_function%'`)).toEqual([{ explained: 1, calls: 0 }])
+  expect(await db.query(`SELECT countIf(query LIKE 'EXPLAIN%') AS explained, sum(ProfileEvents['SleepFunctionCalls']) AS calls FROM system.query_log WHERE type = 'QueryFinish' AND query LIKE '%${database}%' AND match(query, 'in_function|sleepEachRow')`)).toEqual([{ explained: 2, calls: 0 }])
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
@@ -225,7 +238,7 @@ test('--only-views passes despite pending migrations and drift, and finds a targ
   const { database, dir, json } = await createProject()
   await writeFile(join(dir, 'chkit/migrations/29990101000000_pending.sql'), 'SELECT 1;\n')
   await db.command(`ALTER TABLE ${database}.source ADD COLUMN extra UInt8`)
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 15, broken: [] } })
   expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['pending_migrations', 'schema_drift'])
 
   await db.command(`ALTER TABLE ${database}.target RENAME COLUMN label TO text`)
@@ -248,6 +261,7 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   v('picked_function', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT arrayReduce(if(fn = '', 'max', fn), [toString(day)]) AS x FROM ${database}.events"),
   v('picked_table', "SELECT day FROM merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names))"),
   v('picked_table_chain', 'SELECT day FROM ${database}.picked_table'),
+  mv('picked_state', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT id, arrayReduce(if(fn = 'sum', 'maxState', 'sumState'), [id]) AS price FROM ${database}.source", { to: { database, name: 'states' } }),
   mv('picked_table_old', "SELECT s.id AS id, toString(m.day) AS label FROM ${database}.source AS s INNER JOIN merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names)) AS m ON s.id = m.id SETTINGS allow_experimental_analyzer = 0", { refresh: { every: '1 YEAR', append: true } }),`
   await generate(EVENTS, views)
   await run(['migrate', '--apply'])
@@ -256,14 +270,94 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   await db.command(`SYSTEM REFRESH VIEW ${database}.picked_table_old`)
   await db.command(`SYSTEM WAIT VIEW ${database}.picked_table_old`)
   expect(await db.query(`SELECT count() > 0 AS filled FROM ${database}.target`)).toEqual([{ filled: 1 }])
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 7, broken: [], notChecked: [] } })
+  expect(await db.query(`SELECT toUInt32(sumMerge(price)) AS price FROM ${database}.states`)).toEqual([{ price: 1 }])
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 8, broken: [], notChecked: [] } })
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual({
-    checked: 7, notChecked: [],
+    checked: 8, notChecked: [],
     broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain', 'picked_table_old'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
   })
+}, 180_000)
+
+test('a materialized view is broken when no insert or refresh can convert its output to the target type', async () => {
+  const { database, run, json, generate, createUser } = await createProject(false)
+  const refresh = { every: '1 YEAR', append: true }
+  // The column's type in source and target, the source's new type, a value of it, and the refresh.
+  const cases: Record<string, [string, string, string, object?]> = {
+    array: ['UInt64', 'Array(UInt64)', '[1]'],
+    enum_moved: ["Enum8('a' = 1, 'b' = 2)", "Enum8('b' = 1, 'a' = 2)", "'a'"],
+    enum_more: ["Enum8('a' = 1)", "Enum8('a' = 1, 'b' = 2)", "'a'"],
+    low_cardinality: ['String', 'LowCardinality(Nullable(String))', "'a'"],
+    map: ['Map(String, UInt8)', 'String', "'{}'"],
+    nullable: ['UInt64', 'Nullable(UInt64)', '1'],
+    refresh_array: ['UInt64', 'Array(UInt64)', '[1]', refresh],
+    refresh_nullable: ['UInt64', 'Nullable(UInt64)', 'NULL', refresh],
+    state: ['AggregateFunction(sum, UInt64)', 'AggregateFunction(sum, UInt32)', 'arrayReduce(\'sumState\', [1::UInt32])'],
+    text: ['UInt64', 'String', "'1'"],
+    tuple: ['Tuple(UInt8, String)', 'Tuple(UInt8)', 'tuple(1)'],
+  }
+  await generate(EVENTS, Object.entries(cases).map(([name, [type, , , schedule]]) => `
+  t('${name}_source', [{ name: 'v', type: ${JSON.stringify(type)} }]),
+  t('${name}_target', [{ name: 'v', type: ${JSON.stringify(type)} }]),
+  mv('${name}', 'SELECT id, v FROM ${database}.${name}_source', { to: { database, name: '${name}_target' }, refresh: ${JSON.stringify(schedule)} }),`).join('') + `
+  t('pair', [{ name: 'a', type: 'UInt64' }, { name: 'b', type: 'UInt64', nullable: true }]),
+  t('pair_target', [{ name: 'a', type: 'AggregateFunction(sum, UInt64)' }, { name: 'b', type: 'AggregateFunction(sum, Nullable(UInt64))' }]),
+  t('keyed', [{ name: 'v', type: 'UInt64' }]),
+  t('keyed_target', [{ name: 'v', type: 'UInt64' }, { name: 'm', type: 'Map(UInt64, UInt8)' }]),
+  t('scale_source', []),
+  t('scale_target', [{ name: 'v', type: 'AggregateFunction(sum, Decimal(18, 2))' }]),
+  mv('scale', 'SELECT id, sumState(toDecimal64(id, if((SELECT max(number) FROM numbers(1, 1000000)) = 1, 0, 2))) AS v FROM ${database}.scale_source GROUP BY id', { to: { database, name: 'scale_target' } }),
+  mv('two_errors', 'SELECT s.id AS id, s.v AS v, map(p.a, 1) AS m FROM ${database}.keyed AS s LEFT JOIN ${database}.pair AS p ON s.id = p.id', { to: { database, name: 'keyed_target' } }),
+  mv('two_states', 'SELECT s.id AS id, sumState(p.a) AS a, sumState(p.b) AS b FROM ${database}.source AS s LEFT JOIN ${database}.pair AS p ON s.id = p.id GROUP BY id', { to: { database, name: 'pair_target' } }),`)
+  await run(['migrate', '--apply'])
+  expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
+
+  // A shortened subquery gives scale another type, and this user may not run it in full.
+  await db.command(`INSERT INTO ${database}.scale_source SELECT 1`)
+  const rows = await createUser('rows', 'max_rows_to_read = 10000', [`SELECT, SHOW ON ${database}.*`])
+  expect(await json(['check', '--only-views'], { user: rows })).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
+  await db.command(`DROP TABLE ${database}.scale_target SYNC`)
+  await db.command(`CREATE TABLE ${database}.scale_target (id UInt64, v AggregateFunction(sum, Decimal(18, 3))) ENGINE = MergeTree ORDER BY id`)
+  await expect(db.command(`INSERT INTO ${database}.scale_source SELECT 1`)).rejects.toThrow('Decimal(18, 2)')
+
+  const failing: { view: string; error: string }[] = []
+  for (const [name, [type, changed, value, schedule]] of Object.entries(cases)) {
+    const source = `${database}.${name}_source`
+    await db.command(`DROP TABLE ${source} SYNC`)
+    await db.command(`CREATE TABLE ${source} (id UInt64, v ${changed}) ENGINE = MergeTree ORDER BY id`)
+    const write = db.command(`INSERT INTO ${source} SELECT 1, ${value}`)
+      .then(() => schedule && db.command(`SYSTEM REFRESH VIEW ${database}.${name}`))
+      .then(() => schedule && db.command(`SYSTEM WAIT VIEW ${database}.${name}`))
+    if (await write.then(() => false, () => true)) {
+      failing.push({ view: `${database}.${name}`, error: `Its target ${database}.${name}_target cannot store column "v" (${changed} does not convert to ${type}): every insert or refresh fails.` })
+    }
+  }
+  expect(failing.map(({ view }) => view.split('.')[1])).toEqual(['array', 'enum_moved', 'map', 'refresh_array', 'state', 'tuple'])
+
+  // Each value of join_use_nulls fails in its own way: two_states on b, then on a, and two_errors on v, then on a Nullable map key.
+  for (const [name, columns] of [['pair', 'a UInt64, b UInt64'], ['keyed', 'v Array(UInt64)']]) {
+    await db.command(`DROP TABLE ${database}.${name} SYNC`)
+    await db.command(`CREATE TABLE ${database}.${name} (id UInt64, ${columns}) ENGINE = MergeTree ORDER BY id`)
+  }
+  for (const join_use_nulls of [0, 1] as const) {
+    for (const insert of ['source SELECT 1', 'keyed SELECT 1, [1]']) await expect(db.command(`INSERT INTO ${database}.${insert}`, { join_use_nulls })).rejects.toThrow()
+  }
+  failing.push(
+    { view: `${database}.scale`, error: `Its target ${database}.scale_target cannot store column "v" (AggregateFunction(sum, Decimal(18, 2)) does not convert to AggregateFunction(sum, Decimal(18, 3))): every insert or refresh fails.` },
+    { view: `${database}.two_errors`, error: `Its target ${database}.keyed_target cannot store column "v" (Array(UInt64) does not convert to UInt64): every insert or refresh fails.` },
+    { view: `${database}.two_states`, error: `Its target ${database}.pair_target cannot store column "b" (AggregateFunction(sum, UInt64) does not convert to AggregateFunction(sum, Nullable(UInt64))): every insert or refresh fails.` },
+  )
+  failing.sort((a, b) => (a.view < b.view ? -1 : 1))
+
+  // A SELECT may not read a Kafka table, so EXPLAIN fails on this working view.
+  await db.command(`DROP TABLE ${database}.nullable_source SYNC`)
+  await db.command(`CREATE TABLE ${database}.nullable_source (id UInt64, v Nullable(UInt64)) ENGINE = Kafka('kafka:9092', '${database}', '${database}', 'JSONEachRow')`)
+  const locked = await createUser('locked', 'join_use_nulls = 0 MAX 0', [`SELECT, SHOW ON ${database}.*`])
+  for (const user of [undefined, locked]) {
+    expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views).toEqual({ checked: 14, broken: failing, notChecked: [] })
+  }
 }, 180_000)
 
 test('a view stopped by a memory limit is tried again: a working one passes, a broken one is still found', async () => {
@@ -284,3 +378,42 @@ test('a view stopped by a memory limit is tried again: a working one passes, a b
     checked: 2, broken: [{ view: `${database}.broken`, error: expect.stringContaining('day') }], notChecked: [],
   })
 })
+
+test('a memory limit at any query of a target check leads to a new attempt, never to a wrong verdict', async () => {
+  const { database } = await createProject(false)
+  // A shortened subquery gives v another type, so only the full query decides.
+  const as = `SELECT id, sumState(toDecimal64(id, if((SELECT max(number) FROM numbers(1, 1000000)) = 1, 0, 2))) AS v FROM ${database}.source GROUP BY id`
+  const target = (name: string, scale: number) => db.command(`CREATE TABLE ${database}.${name}_target (id UInt64, v AggregateFunction(sum, Decimal(18, ${scale}))) ENGINE = MergeTree ORDER BY id`)
+  for (const name of ['works', 'broken']) {
+    await target(name, 2)
+    await db.command(`CREATE MATERIALIZED VIEW ${database}.${name} TO ${database}.${name}_target AS ${as}`)
+  }
+  await db.command(`DROP TABLE ${database}.broken_target SYNC`)
+  await target('broken', 3)
+
+  for (const name of ['works', 'broken']) {
+    const verdict = {
+      checked: 1, notChecked: [],
+      broken: name === 'works' ? [] : [{ view: `${database}.broken`, error: expect.stringContaining('cannot store column "v"') }],
+    }
+    /** Checks the view while the queries that `stopped` selects by their position run out of memory. */
+    const check = async (stopped: (position: number) => boolean) => {
+      let queries = 0
+      const limited: typeof db = {
+        ...db,
+        query: (sql, settings) => stopped(++queries) ? db.query('SELECT length(range(20000000))', { max_memory_usage: 1_000_000 }) : db.query(sql, settings),
+      }
+      const result = await checkViews(limited, [materializedView({ database, name, to: { database, name: `${name}_target` }, as })], { wait: async () => {} })
+      return { result, queries }
+    }
+    const { result, queries } = await check(() => false)
+    expect(result).toEqual(verdict)
+    expect(queries).toBeGreaterThan(8)
+    for (let stop = 1; stop <= queries; stop++) {
+      expect((await check((position) => position === stop)).result, `query ${stop} stopped once`).toEqual(verdict)
+      expect((await check((position) => position >= stop)).result, `stopped from query ${stop} on`).toEqual({
+        checked: 0, broken: [], notChecked: [{ view: `${database}.${name}`, reason: 'server_error', error: expect.stringContaining('emory limit') }],
+      })
+    }
+  }
+}, 60_000)
