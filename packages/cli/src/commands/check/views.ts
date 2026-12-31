@@ -87,9 +87,9 @@ export async function checkViews(db: ClickHouseExecutor, definitions: readonly S
     try {
       if (!live) {
         if (!(await canLimit(db))) return { ...result, notChecked: views.map(({ key }) => ({ view: key, reason: 'settings_locked', error: SETTINGS_LOCKED })) }
-        // A cached lookup can miss a new view or still list a replaced one.
-        const uncached: Pick<ClickHouseExecutor, 'query'> = { query: (sql) => db.query(sql, { use_query_cache: 0 }) }
-        const details = await listViewDetails(uncached, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
+        // The user's own query cache or limit can hide a view here.
+        const complete: Pick<ClickHouseExecutor, 'query'> = { query: (sql) => db.query(sql, { use_query_cache: 0, limit: '0' }) }
+        const details = await listViewDetails(complete, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
         live = new Map(details.map((view) => [`${view.database}.${view.name}`, view]))
       }
     } catch (failure) {
@@ -163,8 +163,10 @@ async function checkView(
   } catch (failure) {
     const code = serverCode(failure)
     const error = errorText(failure)
+    // A table whose columns `*` leaves out, such as MATERIALIZED ones.
+    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live) addReplaced()
     // A parameterized view reports this even to a user without grants, who cannot see its query.
-    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
+    else if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
     // The view's query sets something this user may not change.
     else if (code === ACCESS_DENIED || code === SETTING_CONSTRAINT_VIOLATION) result.notChecked.push({ view: key, reason: 'access_denied', error })
     // UNKNOWN_TABLE, UNKNOWN_DATABASE
