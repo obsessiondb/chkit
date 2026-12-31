@@ -7,17 +7,19 @@ import { checkViews } from '../../../commands/check/views.js'
 const serverError = (code: string) => Object.assign(new Error(`server said ${code}`), { code })
 
 /** `answer` fails or answers each query that plans view app.v. `probes` lists them. */
-async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, rejected = '', wait = async (_seconds: number): Promise<unknown> => undefined, lookup = () => {} } = {}) {
+async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, seconds = 0, rejected = '', refused = (_settings: ClickHouseSettings): boolean => false, wait = async (_seconds: number): Promise<unknown> => undefined, lookup = () => {} } = {}) {
   const probes: string[] = []
   const db = {
     async query(sql: string, settings: ClickHouseSettings = {}) {
       if (sql.includes('getSetting')) {
         lookup()
         if (rejected) throw serverError(rejected)
-        return [{ analyzer }]
+        return [{ analyzer, seconds }]
       }
+      if (settings.max_execution_time && refused(settings)) throw serverError('452')
       if (!/^(DESCRIBE|EXPLAIN)/.test(sql)) return []
-      probes.push(`${sql.slice(0, 8).trim()}${settings.max_rows_to_read ? ' limited' : ''}`)
+      probes.push(`${sql.slice(0, 8).trim()}${settings.max_rows_to_read === '1' ? ' limited' : ''}`)
+      expect(settings.max_execution_time).toBeGreaterThan(0)
       answer(settings, sql)
       return []
     },
@@ -88,21 +90,60 @@ describe('checkViews', () => {
   })
 
   test('an error a shortened subquery can cause counts only when the full query confirms it', async () => {
-    expect((await check((settings) => { if (settings.max_rows_to_read) throw serverError('691') })).result).toEqual(HEALTHY)
+    expect((await check((settings) => { if (settings.max_rows_to_read === '1') throw serverError('691') })).result).toEqual(HEALTHY)
     expect((await check(() => { throw serverError('691') })).result.broken).toHaveLength(1)
   })
 
   test('a confirmation that hits a server limit keeps the first error', async () => {
-    const { result } = await check((settings) => { throw serverError(settings.max_rows_to_read ? '60' : '159') })
+    const { result } = await check((settings) => { throw serverError(settings.max_rows_to_read === '1' ? '60' : '159') })
     expect(result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'server said 60 Not confirmed: server said 159' }])
   })
 
-  test('a user who may not set 60 seconds confirms an error without it', async () => {
-    const { result } = await check((settings) => {
-      if (settings.max_rows_to_read) throw serverError('60')
-      if (settings.max_execution_time) throw serverError('452')
+  describe('the full query has a time limit and reads everything or fails', () => {
+    const CAPPED = (settings: ClickHouseSettings) => String(settings.max_rows_to_read ?? '').length > 5
+    const cases: [name: string, seconds: number, refused: (settings: ClickHouseSettings) => boolean, full: ClickHouseSettings | undefined][] = [
+      ['no limits', 0, () => false, { max_execution_time: 60, max_rows_to_read: '18446744073709551615' }],
+      ['a shorter run time', 30, (s) => Number(s.max_execution_time) > 30, { max_execution_time: 30, max_rows_to_read: '18446744073709551615' }],
+      ['a longer run time', 300, () => false, { max_execution_time: 60, max_rows_to_read: '18446744073709551615' }],
+      ['a locked longer run time', 300, (s) => s.max_execution_time !== 300, { max_execution_time: 300, max_rows_to_read: '18446744073709551615' }],
+      ['capped reads', 0, CAPPED, { max_execution_time: 60, read_overflow_mode: 'throw' }],
+      ['no limit as locked run time', 0, (s) => Boolean(s.max_execution_time), undefined],
+      ['capped reads that end early', 0, (s) => CAPPED(s) || s.read_overflow_mode === 'throw', undefined],
+    ]
+    for (const [name, seconds, refused, full] of cases) {
+      test(name, async () => {
+        const seen: ClickHouseSettings[] = []
+        const { result } = await check((settings) => {
+          if (settings.max_rows_to_read === '1') throw serverError('60')
+          seen.push(settings)
+        }, { seconds, refused })
+        if (full) {
+          expect(result).toEqual(HEALTHY)
+          expect(seen).toMatchObject([full, full])
+        } else expect(result).toMatchObject({ checked: 0, broken: [], notChecked: [{ reason: 'settings_locked' }] })
+      })
+    }
+  })
+
+  for (const code of ['158', '191', '307']) {
+    test(`row limit ${code} of the user stops a full query: the view is not checked`, async () => {
+      const { result } = await check((settings) => { throw serverError(settings.max_rows_to_read === '1' ? '60' : code) })
+      expect(result).toEqual({ checked: 0, broken: [], notChecked: [{ view: 'app.v', reason: 'server_error', error: `server said 60 Not confirmed: server said ${code}` }] })
     })
-    expect(result).toEqual(HEALTHY)
+  }
+
+  test('a view whose shortened subquery fails gets a full EXPLAIN, so its join keys count', async () => {
+    const { result, probes } = await check((settings, sql) => {
+      if (settings.max_rows_to_read === '1') throw serverError('36')
+      if (sql.startsWith('EXPLAIN')) throw serverError('386')
+    })
+    expect(result.broken).toEqual([{ view: 'app.v', error: 'server said 386' }])
+    expect(probes).toEqual(['DESCRIBE limited', 'DESCRIBE', 'EXPLAIN'])
+  })
+
+  test('with the old analyzer, any EXPLAIN error counts', async () => {
+    const { result } = await check((_, sql) => { if (sql.startsWith('EXPLAIN')) throw serverError('47') }, { analyzer: false })
+    expect(result.broken).toHaveLength(1)
   })
 
   test('only a missing common type counts from EXPLAIN', async () => {
@@ -116,7 +157,7 @@ describe('checkViews', () => {
     expect((await check(() => { throw lost })).result.notChecked).toEqual([{ view: 'app.v', reason: 'server_error', error: 'socket hang up' }])
   })
 
-  for (const [name, options] of [['readonly = 1', { rejected: '164' }], ['locked settings', { rejected: '452' }], ['the old analyzer', { analyzer: false }]] as const) {
+  for (const [name, options] of [['readonly = 1', { rejected: '164' }], ['locked settings', { rejected: '452' }]] as const) {
     test(`tries no view as a user with ${name}`, async () => {
       const { result, probes } = await check(() => {}, options)
       expect(result.notChecked).toMatchObject([{ view: 'app.v', reason: 'settings_locked' }])
