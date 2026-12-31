@@ -214,17 +214,19 @@ test('a table that has replaced a view is found, unless the user may not read it
   const only = (names: string[], options: object) => json(['check', '--only-views'], { exitCode: 1, ...options })
     .then(({ views }) => names.map((name) => [...views.broken, ...views.notChecked].find(({ view }) => view === `${database}.${name}`)))
   const error = (kind: string) => `The server has another object, such as a table, instead of this ${kind}.`
-  for (const [name, kind] of [['ids', 'VIEW'], ['labels', 'VIEW'], ['days', 'VIEW']]) await db.command(`DROP ${kind} ${database}.${name} SYNC`)
+  for (const [name, kind] of [['ids', 'VIEW'], ['labels', 'VIEW'], ['days', 'VIEW'], ['labels_join', 'VIEW']]) await db.command(`DROP ${kind} ${database}.${name} SYNC`)
   await db.command(`CREATE TABLE ${database}.ids (id UInt64) ENGINE = MergeTree ORDER BY id`)
   await db.command(`CREATE TABLE ${database}.labels (id UInt64, label String) ENGINE = MergeTree ORDER BY id`)
   await db.command(`CREATE MATERIALIZED VIEW ${database}.days TO ${other}.remote AS SELECT id FROM ${database}.source`)
+  await db.command(`CREATE VIEW ${database}.labels_join AS SELECT {id:UInt64} AS id`)
 
   const replaced = [
     { view: `${database}.ids`, error: error('view') },
     { view: `${database}.labels`, error: error('materialized view') },
     { view: `${database}.days`, error: error('view') },
+    { view: `${database}.labels_join`, error: error('materialized view') },
   ]
-  expect(await only(['ids', 'labels', 'days'], {})).toEqual(replaced)
+  expect(await only(['ids', 'labels', 'days', 'labels_join'], {})).toEqual(replaced)
   expect(await only(['ids', 'labels'], { user })).toMatchObject([{ reason: 'access_denied' }, { reason: 'access_denied' }])
   expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['schema_drift', 'broken_views'])
 }, 180_000)

@@ -215,11 +215,14 @@ export function relatedDefinitions(definitions: SchemaDefinition[], tables: read
 
 function readsUnknownObject(sql: string, known: ReadonlySet<string>): boolean {
   const tokens = significantTokens(sql)
-  // A table alias (`e.id`) also stands somewhere without a dot after it.
-  const isAlias = (name: string) => tokens.some((token, i) => identifierName(token) === name && tokens[i + 1]?.text !== '.')
+  const tableAt: number[] = []
+  sqlReferences(sql, '', undefined, tableAt)
+  const isUnknown = (ref: ObjectReference | undefined) => ref !== undefined && !known.has(`${ref.database}.${ref.name}`)
   return hasUnqualifiedReference(sql) ||
-    tokens.some((_, i) => opensTables(tokens, i) && identifier(tokens[i + 1]) !== '' && tokens[i + 2]?.text === '(') ||
-    sqlReferences(sql, '').some(({ database, name }) => !known.has(`${database}.${name}`) && !isAlias(database))
+    // A table function, or a table outside the schema.
+    tableAt.some((i) => (identifier(tokens[i]) !== '' && tokens[i + 1]?.text === '(') || isUnknown(qualifiedReference(tokens, i))) ||
+    tokens.some((token, i) => OBJECT_NAME_FUNCTION.test(identifier(token)) && tokens[i + 1]?.text === '(' &&
+      isUnknown(objectNameArgument(tokens, i, '') ?? qualifiedReference(tokens, i + 2)))
 }
 
 function definitionReferences(def: SchemaDefinition, sources?: LoadSources): ObjectReference[] {
@@ -348,9 +351,9 @@ function dictionarySourceReferences(def: DictionaryDefinition, sources?: LoadSou
  * Objects a SQL query or expression reads: qualified `db.name` pairs anywhere,
  * the name argument of dictGet-family/joinGet/dictionary(), and unqualified
  * FROM/JOIN targets, resolved against `ownDatabase` unless a CTE in scope has
- * that name.
+ * that name. `tableAt` receives the index of each token where a table can be named.
  */
-function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources): ObjectReference[] {
+function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources, tableAt?: number[]): ObjectReference[] {
   const tokens = significantTokens(sql)
   const level = (query: boolean): QueryScope => ({ query, cteNames: new Set(), literalAliases: new Set(), withList: 'none' })
   const root = level(true)
@@ -380,7 +383,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
         ...level(query || tableList), declaresOnClose, commaAdds: tableList ? 'table' : undefined,
         position: /^position$/i.test(identifier(tokens[i - 1])),
       })
-      const first = tableList ? unqualifiedTableTarget(tokens, i, ownDatabase, scopes) : undefined
+      const first = tableList ? unqualifiedTableTarget(tokens, i, ownDatabase, scopes, tableAt) : undefined
       if (first) references.push(first)
       continue
     }
@@ -398,7 +401,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
     const found = [
       qualifiedReference(tokens, i),
       objectNameArgument(tokens, i, ownDatabase),
-      unqualifiedTableTarget(tokens, i, ownDatabase, scopes),
+      unqualifiedTableTarget(tokens, i, ownDatabase, scopes, tableAt),
     ]
     for (const reference of found) {
       if (reference) references.push(reference)
@@ -596,7 +599,8 @@ function unqualifiedTableTarget(
   tokens: SQLToken[],
   i: number,
   ownDatabase: string,
-  scopes: QueryScope[]
+  scopes: QueryScope[],
+  tableAt?: number[]
 ): ObjectReference | undefined {
   const scope = scopes.at(-1)
   const keyword = word(tokens, i)
@@ -618,6 +622,7 @@ function unqualifiedTableTarget(
   const listed = scope?.commaAdds === 'table' && (comma || keyword === '(')
   if (!membership && !joined && !listed) return undefined
   const index = membership ? membershipTarget(tokens, i) : i + 1
+  tableAt?.push(index)
   const next = tokens[index]
   const target = next ? identifierName(next) : undefined
   const after = word(tokens, index + 1)

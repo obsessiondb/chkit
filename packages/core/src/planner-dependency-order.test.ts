@@ -2556,6 +2556,7 @@ describe('relatedDefinitions', () => {
   test('a view that clearly reads other tables does not', () => {
     expect(related('SELECT id FROM app.other')).toBe(false)
     expect(related('SELECT o.id, other.id FROM app.other AS o JOIN app.other ON o.id = other.id')).toBe(false)
+    expect(related('SELECT payload.user.id AS id, n.key FROM app.other GROUP BY payload.user.id, n.key')).toBe(false)
     expect(related('WITH c AS (SELECT id FROM app.other) SELECT c.id FROM c')).toBe(false)
     expect(related('SELECT id FROM app.w', [appView('w', 'SELECT id FROM app.other')])).toBe(false)
   })
@@ -2564,6 +2565,10 @@ describe('relatedDefinitions', () => {
     const over = (engine: string) => [table({ database: 'app', name: 't', columns: [{ name: 'id', type: 'UInt64' }], engine, primaryKey: ['id'], orderBy: ['id'] })]
     expect(related('SELECT id FROM chosen')).toBe(true)
     expect(related('SELECT id FROM app.not_in_schema')).toBe(true)
+    expect(related('SELECT id AS external FROM external.events')).toBe(true)
+    expect(related('SELECT o.id AS external FROM app.other AS o, external.events AS e')).toBe(true)
+    expect(related("SELECT dictGet('external.d', 'name', id) AS n FROM app.other")).toBe(true)
+    expect(related("SELECT o.id FROM app.other AS o, mergeTreeIndex('app', 'chosen') AS i")).toBe(true)
     expect(related("SELECT id FROM merge('app', '^cho')")).toBe(true)
     expect(related("SELECT * FROM mergeTreeIndex('app', 'chosen')")).toBe(true)
     expect(related('SELECT id FROM app.w', [appView('w', "SELECT id FROM merge('app', '^cho')")])).toBe(true)

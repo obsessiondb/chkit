@@ -131,6 +131,12 @@ async function checkView(
 ): Promise<void> {
   const { kind, database, name, key } = expected
   const view = renderQualifiedName(database, name)
+  const addReplaced = () => {
+    const error = `The server has another object, such as a table, instead of this ${kind.replace('_', ' ')}.`
+    if (pending) result.notChecked.push({ view: key, reason: 'not_created', error })
+    else result.broken.push({ view: key, error })
+  }
+  if (live && live.kind !== kind) return addReplaced()
   if (live?.kind === 'view' && hasParameters(live.query)) {
     result.notChecked.push({ view: key, reason: 'parameterized' })
     return
@@ -149,12 +155,7 @@ async function checkView(
     // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
     const error = live?.kind === 'materialized_view' ? await planQuery(db, live.query, live.to) : await planQuery(db, `SELECT * FROM ${view}`)
     // Whoever may read an object also sees it in the lookup, so this one is not the view.
-    if (live?.kind !== kind) {
-      const replaced = `The server has another object, such as a table, instead of this ${kind.replace('_', ' ')}.`
-      if (pending) result.notChecked.push({ view: key, reason: 'not_created', error: replaced })
-      else result.broken.push({ view: key, error: replaced })
-      return
-    }
+    if (!live) return addReplaced()
     result.checked++
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
