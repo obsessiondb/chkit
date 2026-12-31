@@ -44,11 +44,16 @@ const ACCESS_DENIED = 497
 const QUERY_NOT_ALLOWED = 620
 /**
  * Server conditions that can pass within seconds, so the view is tried again: timeouts, too many queries, memory,
- * threads, overload, a shutdown, network, storage and Keeper. 373 is a session that a dropped request still locks.
+ * threads, overload, a shutdown, network, storage, Keeper, a PostgreSQL source. 373 is a session that a dropped request still locks.
  */
-const TEMPORARY_CODES = [86, 159, 160, 173, 202, 209, 210, 236, 241, 279, 373, 394, 439, 499, 745, 999, 1000]
-/** These say nothing about the view. Not temporary: a used up quota, a result limit, a table function that cannot read its source. */
-const SERVER_CODES: ReadonlySet<number> = new Set([...TEMPORARY_CODES, 201, 396, 636])
+const TEMPORARY_CODES = [86, 159, 160, 173, 198, 202, 209, 210, 236, 241, 279, 373, 394, 439, 499, 614, 745, 999, 1000]
+/** These say nothing about the view. Not temporary: a used up quota, a result limit, a table function that cannot read its source, a rejected login. */
+const SERVER_CODES: ReadonlySet<number> = new Set([...TEMPORARY_CODES, 194, 201, 293, 396, 516, 636])
+/** Per code that a missing source table has too, the message of a MongoDB dictionary or a remote server that is down. */
+const SOURCE_DOWN: Readonly<Record<number, RegExp>> = {
+  156: /mongocxx::.*(?:No suitable servers found|Authentication failed)/,
+  519: /^(?!.*There is no table)/s,
+}
 /** Seconds to wait before each new attempt, and how long after the first pass one may still start. */
 const RETRY_WAITS = [10, 30]
 const RETRY_LIMIT = 120
@@ -149,7 +154,9 @@ async function checkView(
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
     const code = serverCode(failure)
-    const error = errorText(failure)
+    // chkit is signed in by now, so a rejected login is the source's.
+    const text = errorText(serverAnswer(failure))
+    const error = serverAnswer(failure) !== failure && isServerError(failure) ? `A source of this view rejects the login: ${text.split('\n')[0]}` : text
     // A parameterized view reports this even to a user without grants, who cannot see its query.
     if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
     // The view's query sets something this user may not change.
@@ -240,7 +247,7 @@ async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSe
     const code = serverCode(first)
     // The old analyzer does not always quote the query in its error.
     const context = own ? `${first} ${sql}` : String(first)
-    if (code === undefined || SERVER_CODES.has(code) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
+    if (code === undefined || isServerError(first) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
     return unlimited(run).catch((second: unknown) => {
       if (first instanceof Error && second instanceof Error && SERVER_CODES.has(serverCode(second) ?? 0)) second.message = `${first.message.trim()} Not confirmed: ${second.message}`
@@ -264,21 +271,26 @@ function hasParameters(query: string): boolean {
 }
 
 function isServerError(error: unknown): boolean {
-  const code = serverCode(error)
-  return code === undefined || SERVER_CODES.has(code)
+  return isTemporary(error) || SERVER_CODES.has(serverCode(error) ?? 0)
 }
 
 function isTemporary(error: unknown): boolean {
   const code = serverCode(error)
-  return code === undefined || TEMPORARY_CODES.includes(code)
+  return code === undefined || TEMPORARY_CODES.includes(code) || Boolean(SOURCE_DOWN[code]?.test(errorText(serverAnswer(error))))
 }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message.trim() : String(error)
 }
 
+/** What ClickHouse answered, where chkit's client reports a rejected login in its own words. */
+function serverAnswer(error: unknown): unknown {
+  return error instanceof Error && error.cause ? error.cause : error
+}
+
 /** The ClickHouse error code, or undefined for another error, such as a lost connection. */
 function serverCode(error: unknown): number | undefined {
-  const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+  const answer = serverAnswer(error)
+  const code = answer instanceof Error && 'code' in answer ? String(answer.code) : ''
   return /^\d+$/.test(code) ? Number(code) : undefined
 }

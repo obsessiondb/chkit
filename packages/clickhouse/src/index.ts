@@ -712,7 +712,8 @@ function urlUsername(url: string): string {
 
 export function wrapConnectionError(error: unknown, url: string, username?: string): never {
 	const message = formatConnectionError(error, url, username)
-	if (message !== undefined) throw new Error(message)
+	// The login can also be one that ClickHouse uses for a dictionary's source, which only the cause tells.
+	if (message !== undefined) throw new Error(message, error instanceof Error && isAuthError(error) ? { cause: error } : undefined)
 	throw error
 }
 
