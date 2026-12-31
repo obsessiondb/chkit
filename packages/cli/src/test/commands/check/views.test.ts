@@ -150,6 +150,13 @@ describe('checkViews', () => {
     })
   }
 
+  test('only a full query turns a partial result into an error, so a limit cannot hide a missing common type', async () => {
+    const { result } = await check((settings, sql) => {
+      if (sql.startsWith('EXPLAIN')) throw serverError(settings.read_overflow_mode_leaf === 'throw' ? '158' : '386')
+    })
+    expect(result.broken).toEqual([{ view: 'app.v', error: 'server said 386' }])
+  })
+
   test('with the old analyzer, any EXPLAIN error counts', async () => {
     const { result } = await check((_, sql) => { if (sql.startsWith('EXPLAIN')) throw serverError('47') }, { analyzer: false })
     expect(result.broken).toHaveLength(1)

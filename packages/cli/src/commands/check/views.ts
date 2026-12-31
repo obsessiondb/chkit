@@ -27,16 +27,9 @@ const EVERY_QUERY: ClickHouseSettings = {
   use_query_cache: 0,
   describe_include_subcolumns: 0,
   print_pretty_type_names: 0,
-  // With 'break', a query that reaches a limit returns a partial result. Each run sets read_overflow_mode itself.
+  // With 'break', a query that reaches a limit returns a partial result.
   timeout_overflow_mode: 'throw',
   timeout_overflow_mode_leaf: 'throw',
-  read_overflow_mode_leaf: 'throw',
-  group_by_overflow_mode: 'throw',
-  sort_overflow_mode: 'throw',
-  set_overflow_mode: 'throw',
-  join_overflow_mode: 'throw',
-  distinct_overflow_mode: 'throw',
-  transfer_overflow_mode: 'throw',
   result_overflow_mode: 'throw',
   // These make EXPLAIN refuse a query that would be slow, before it gets to the join keys.
   force_primary_key: 0,
@@ -54,6 +47,17 @@ const SHORT: ClickHouseSettings = {
   read_overflow_mode: 'break',
   // For a view whose own SETTINGS raise max_rows_to_read.
   max_bytes_to_read: '1',
+}
+/** Not for a shortened query, whose subqueries are partial anyway: an error would hide what else is wrong. */
+const FULL: ClickHouseSettings = {
+  ...EVERY_QUERY,
+  read_overflow_mode_leaf: 'throw',
+  group_by_overflow_mode: 'throw',
+  sort_overflow_mode: 'throw',
+  set_overflow_mode: 'throw',
+  join_overflow_mode: 'throw',
+  distinct_overflow_mode: 'throw',
+  transfer_overflow_mode: 'throw',
 }
 /** A full run reads everything or fails. The second one is for a user whose read limits are capped. 0 would lift that cap. */
 const WHOLE_READS: ClickHouseSettings[] = [
@@ -161,7 +165,7 @@ async function findLimits(db: ClickHouseExecutor): Promise<Limits | undefined> {
   // A locked value may have no min or max, so it is the second attempt.
   for (const max_execution_time of new Set([Math.max(min || 0, Math.min(own, max || MAX_SECONDS, MAX_SECONDS)), own])) {
     for (const reads of WHOLE_READS) {
-      const full = { ...EVERY_QUERY, ...reads, max_execution_time }
+      const full = { ...FULL, ...reads, max_execution_time }
       if (await db.query('SELECT 1', full).catch(locked)) return { short: { ...SHORT, max_execution_time }, full, old: Number(rows[0]?.analyzer) !== 1 }
     }
   }

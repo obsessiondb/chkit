@@ -71,6 +71,7 @@ Known limits:
 - On ClickHouse 26.3 and 26.8, `check` accepts a materialized view that turns the old analyzer on in its own `SETTINGS`, reads `merge()` and is not refreshable, although every insert fails.
 - A working materialized view can be reported as broken when the user who inserts, or the view's definer, has a setting that changes the type of an output and the user who runs `check` does not. `check` accounts for `join_use_nulls`, unless its user may not change that setting.
 - `--only-views` does not notice that a table has replaced a view of the same name. Drift does.
+- Settings in the profile of the user who runs `check` that make queries fail on purpose, such as `max_rows_to_read_leaf`, can change the result. Use a user without them.
 - A view whose own `SETTINGS` raise both `max_rows_to_read` and `max_bytes_to_read` runs its subqueries in full.
 - A working view can be reported as broken when a scalar subquery picks a type by name, picks an aggregate function whose result type then conflicts with another expression, picks the database of `merge()` through a `WITH` alias, or picks the table that `merge()` reads and another matching table has a different type for the same column.
 
