@@ -217,10 +217,10 @@ function readsUnknownObject(sql: string, known: ReadonlySet<string>): boolean {
   const tokens = significantTokens(sql)
   const tableAt: number[] = []
   sqlReferences(sql, '', undefined, tableAt)
-  const isUnknown = (ref: ObjectReference | undefined) => ref !== undefined && !known.has(`${ref.database}.${ref.name}`)
+  const isUnknown = (ref: ObjectReference | undefined) => !ref || !known.has(`${ref.database}.${ref.name}`)
   return hasUnqualifiedReference(sql) ||
     // A table function, or a table outside the schema.
-    tableAt.some((i) => (identifier(tokens[i]) !== '' && tokens[i + 1]?.text === '(') || isUnknown(qualifiedReference(tokens, i))) ||
+    tableAt.some((i) => tokens[i + 1]?.text === '(' || (tokens[i + 1]?.text === '.' && isUnknown(qualifiedReference(tokens, i)))) ||
     tokens.some((token, i) => OBJECT_NAME_FUNCTION.test(identifier(token)) && tokens[i + 1]?.text === '(' &&
       isUnknown(objectNameArgument(tokens, i, '') ?? qualifiedReference(tokens, i + 2)))
 }
@@ -622,10 +622,11 @@ function unqualifiedTableTarget(
   const listed = scope?.commaAdds === 'table' && (comma || keyword === '(')
   if (!membership && !joined && !listed) return undefined
   const index = membership ? membershipTarget(tokens, i) : i + 1
-  tableAt?.push(index)
   const next = tokens[index]
   const target = next ? identifierName(next) : undefined
   const after = word(tokens, index + 1)
+  // IN takes no table function.
+  if (target !== undefined && !(membership && after === '(')) tableAt?.push(index)
   // In `(from JOIN (a …))` the table is `from`: there is no function `join(…)`.
   if (target === undefined || after === '.' || (after === '(' && word(tokens, index) !== 'join')) return undefined
   // A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
