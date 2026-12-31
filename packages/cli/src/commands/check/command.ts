@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 
 import { assertServerIndexGranularity } from '@chkit/clickhouse'
-import { collectDefinitionWarnings, configuredIndexGranularity } from '@chkit/core'
+import { collectDefinitionWarnings, configuredIndexGranularity, relatedDefinitions } from '@chkit/core'
 
 import { typedFlags, type ChxPluginCommand } from '../../plugins.js'
 import { resolveDirs } from '../../runtime/config.js'
@@ -92,7 +92,7 @@ export const checkCommand: ChxPluginCommand = {
 
     const drift = snapshot ? await buildDriftPayload(config, metaDir, snapshot, tableScope, db) : null
     const policy = resolvePolicy(strict, config.check)
-    const views = policy.failOnBrokenViews && snapshot && !databaseMissing ? await checkViews(db, snapshot.definitions, { pending: pending.length > 0 }) : null
+    const views = policy.failOnBrokenViews && snapshot && !databaseMissing ? await checkViews(db, tableScope.enabled ? relatedDefinitions(snapshot.definitions, tableScope.matchedTables) : snapshot.definitions, { pending: pending.length > 0 }) : null
 
     await pluginRuntime.runOnConfigLoaded({
       command: 'check',

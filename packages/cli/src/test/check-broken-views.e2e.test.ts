@@ -148,7 +148,7 @@ test('a healthy project passes without a check config for every kind of user', a
   expect((await run(['check'], { user: readonly })).match(/settings_locked/g)).toHaveLength(1)
   expect((await json(['check', '--only-views'], { user: readonly, exitCode: 1 })).error.message).toContain('readonly = 2')
 
-  const own = await json(['check'], { user: await createUser('basic', '', basic) })
+  const own = await json(['check', '--strict'], { user: await createUser('basic', '', basic) })
   expect(own).toMatchObject({ ok: true, views: { checked: 13, broken: [] } })
   expect(own.views.notChecked).toMatchObject([
     parameterized,
@@ -157,9 +157,14 @@ test('a healthy project passes without a check config for every kind of user', a
     ...hidden,
   ])
   // SELECT on two tables: 26.12 also hides the query of a materialized view.
-  const narrow = await json(['check', '--only-views'], { user: await createUser('narrow', '', [`SHOW TABLES ON ${database}.*`, `SELECT ON ${database}.source`, `SELECT ON ${database}.target`]) })
-  expect(narrow).toMatchObject({ ok: true, views: { broken: [] } })
+  const narrowUser = await createUser('narrow', '', [`SHOW TABLES ON ${database}.*`, `SELECT ON ${database}.source`, `SELECT ON ${database}.target`])
+  const narrow = await json(['check', '--only-views'], { user: narrowUser, exitCode: 1 })
+  expect(narrow).toMatchObject({ ok: false, failedChecks: ['views_not_checked'], views: { broken: [] } })
   expect(narrow.views.notChecked).toContainEqual({ view: `${database}.days`, reason: 'access_denied', error: expect.any(String) })
+
+  const text = await run(['check', '--only-views'], { user: narrowUser, exitCode: 1 })
+  expect(text).toMatch(/\.days: access_denied \(.*grant SELECT/)
+  expect(text).toContain('--only-views fails on access_denied')
 
   await migrate(DAY_REMOVED)
   expect((await json(['check'], { user: capped, exitCode: 1 })).views.broken).toHaveLength(9)
@@ -189,8 +194,8 @@ test('a materialized view that turns the old analyzer on for itself passes until
   await db.command(`INSERT INTO ${database}.source VALUES (1)`)
   expect(await db.query(`SELECT count() AS n FROM ${database}.target`)).toEqual([{ n: 3 }])
   expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 5, broken: [], notChecked: [] } })
-  const locked = await createUser('locked', 'allow_experimental_analyzer = 1 READONLY', [`SELECT ON ${database}.*`, `SELECT ON ${other}.*`])
-  expect(await json(['check', '--only-views'], { user: locked })).toMatchObject({ ok: true, views: { broken: [] } })
+  const locked = await createUser('locked', 'allow_experimental_analyzer = 1 READONLY', [`SELECT ON ${database}.*`, `SELECT ON ${other}.*`, 'SELECT ON system.data_skipping_indices', 'SELECT ON system.projections'])
+  expect(await json(['check'], { user: locked, check: { failOnDrift: false } })).toMatchObject({ ok: true, views: { broken: [] } })
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
@@ -201,6 +206,38 @@ test('a materialized view that turns the old analyzer on for itself passes until
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual(broken('day'))
   await db.command(`DROP TABLE ${database}.events`)
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual(broken('events'))
+}, 180_000)
+
+test('a table that has replaced a view is found, unless the user may not read it', async () => {
+  const { database, other, json, createUser } = await createProject()
+  const user = await createUser('one_table', '', [`SELECT ON ${database}.source`])
+  const only = (names: string[], options: object) => json(['check', '--only-views'], { exitCode: 1, ...options })
+    .then(({ views }) => names.map((name) => [...views.broken, ...views.notChecked].find(({ view }) => view === `${database}.${name}`)))
+  const error = (kind: string) => `The server has another object, such as a table, instead of this ${kind}.`
+  for (const [name, kind] of [['ids', 'VIEW'], ['labels', 'VIEW'], ['days', 'VIEW']]) await db.command(`DROP ${kind} ${database}.${name} SYNC`)
+  await db.command(`CREATE TABLE ${database}.ids (id UInt64) ENGINE = MergeTree ORDER BY id`)
+  await db.command(`CREATE TABLE ${database}.labels (id UInt64, label String) ENGINE = MergeTree ORDER BY id`)
+  await db.command(`CREATE MATERIALIZED VIEW ${database}.days TO ${other}.remote AS SELECT id FROM ${database}.source`)
+
+  const replaced = [
+    { view: `${database}.ids`, error: error('view') },
+    { view: `${database}.labels`, error: error('materialized view') },
+    { view: `${database}.days`, error: error('view') },
+  ]
+  expect(await only(['ids', 'labels', 'days'], {})).toEqual(replaced)
+  expect(await only(['ids', 'labels'], { user })).toMatchObject([{ reason: 'access_denied' }, { reason: 'access_denied' }])
+  expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['schema_drift', 'broken_views'])
+}, 180_000)
+
+test('--table tries only the views that read or write the chosen tables', async () => {
+  const { database, json, migrate } = await createProject()
+  await migrate(DAY_REMOVED)
+  // other_database, and two whose sources the schema does not show: from_dictionary and huge_scalar, which reads numbers().
+  expect(await json(['check', '--table', 'remote'])).toMatchObject({ ok: true, views: { checked: 3, broken: [] } })
+  const { views } = await json(['check', '--table', 'events'], { exitCode: 1 })
+  expect(views.broken).toHaveLength(9)
+  expect(views.broken.map(({ view }: { view: string }) => view)).toContain(`${database}.days_chain`)
+  expect((await json(['check', '--table', 'target'], { exitCode: 1 })).views.broken).toMatchObject([{ view: `${database}.labels_join` }])
 }, 180_000)
 
 test('a project without views passes', async () => {

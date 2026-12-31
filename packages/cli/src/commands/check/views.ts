@@ -13,7 +13,7 @@ import {
 import { HIDDEN_SECRET } from '../drift/compare.js'
 
 export interface ViewCheck {
-  /** Views ClickHouse gave a verdict on, the broken ones included. */
+  /** Views ClickHouse gave a verdict on, the broken ones included, except those another object has replaced. */
   checked: number
   broken: { view: string; error: string }[]
   notChecked: { view: string; reason: 'parameterized' | 'access_denied' | 'hidden_secret' | 'not_created' | 'settings_locked' | 'server_error'; error?: string }[]
@@ -69,7 +69,7 @@ const NO_CAST_CODES: ReadonlySet<number> = new Set([43, 44, 48, 53, 70])
  */
 export async function checkViews(db: ClickHouseExecutor, definitions: readonly SchemaDefinition[], { pending = false, wait = (seconds: number): Promise<unknown> => sleep(seconds * 1000) } = {}): Promise<ViewCheck> {
   const views = definitions
-    .flatMap((def) => (def.kind === 'view' || def.kind === 'materialized_view' ? [{ database: def.database, name: def.name, key: `${def.database}.${def.name}` }] : []))
+    .flatMap((def) => (def.kind === 'view' || def.kind === 'materialized_view' ? [{ kind: def.kind, database: def.database, name: def.name, key: `${def.database}.${def.name}` }] : []))
     .sort((a, b) => compareCodePoints(a.key, b.key))
   const result: ViewCheck = { checked: 0, broken: [], notChecked: [] }
   if (views.length === 0) return result
@@ -118,15 +118,18 @@ async function canLimit(db: ClickHouseExecutor): Promise<boolean> {
   }
 }
 
+type ExpectedView = Pick<IntrospectedView, 'kind' | 'database' | 'name'> & { key: string }
+
 /** Adds the view's verdict to `result`, and the view to `retry` if a temporary server condition stopped it. */
 async function checkView(
   db: ClickHouseExecutor,
-  { database, name, key }: { database: string; name: string; key: string },
+  expected: ExpectedView,
   live: IntrospectedView | undefined,
   pending: boolean,
   result: ViewCheck,
-  retry: { database: string; name: string; key: string }[]
+  retry: ExpectedView[]
 ): Promise<void> {
+  const { kind, database, name, key } = expected
   const view = renderQualifiedName(database, name)
   if (live?.kind === 'view' && hasParameters(live.query)) {
     result.notChecked.push({ view: key, reason: 'parameterized' })
@@ -145,6 +148,13 @@ async function checkView(
   try {
     // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
     const error = live?.kind === 'materialized_view' ? await planQuery(db, live.query, live.to) : await planQuery(db, `SELECT * FROM ${view}`)
+    // Whoever may read an object also sees it in the lookup, so this one is not the view.
+    if (live?.kind !== kind) {
+      const replaced = `The server has another object, such as a table, instead of this ${kind.replace('_', ' ')}.`
+      if (pending) result.notChecked.push({ view: key, reason: 'not_created', error: replaced })
+      else result.broken.push({ view: key, error: replaced })
+      return
+    }
     result.checked++
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
@@ -158,7 +168,7 @@ async function checkView(
     else if (pending && !live && (code === 60 || code === 81)) result.notChecked.push({ view: key, reason: 'not_created', error })
     else if (isServerError(failure)) {
       result.notChecked.push({ view: key, reason: 'server_error', error })
-      if (isTemporary(failure)) retry.push({ database, name, key })
+      if (isTemporary(failure)) retry.push(expected)
     } else {
       result.checked++
       result.broken.push({ view: key, error })

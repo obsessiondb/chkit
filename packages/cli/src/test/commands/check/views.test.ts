@@ -16,7 +16,7 @@ async function check(answer: (settings: ClickHouseSettings, sql: string) => void
         if (rejected) throw serverError(rejected)
         return [{ analyzer }]
       }
-      if (!/^(DESCRIBE|EXPLAIN)/.test(sql)) return []
+      if (sql.includes('system.tables')) return [{ database: 'app', name: 'v', engine: 'View', query: [1, 'SELECT 1'], ddl: [1, 'CREATE VIEW app.v AS SELECT 1'] }]
       probes.push(`${sql.slice(0, 8).trim()}${settings.max_rows_to_read ? ' limited' : ''}`)
       answer(settings, sql)
       return []

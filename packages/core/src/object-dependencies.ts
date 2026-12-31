@@ -197,6 +197,31 @@ export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
   return inverted
 }
 
+/**
+ * `tables` (`database.name`), the definitions that read or write one of them, directly or through
+ * others, and every view whose SQL leaves open what it reads.
+ */
+export function relatedDefinitions(definitions: SchemaDefinition[], tables: readonly string[]): SchemaDefinition[] {
+  const known = new Set(definitions.flatMap((def) => (def.kind === 'database' ? [] : [`${def.database}.${def.name}`])))
+  const related = new Set(definitions.filter((def) =>
+    def.kind === 'table' ? tables.includes(`${def.database}.${def.name}`) || isIndirectLoadEngine(def.engine) || engineName(def.engine) === 'Alias'
+      : (def.kind === 'view' || def.kind === 'materialized_view') && readsUnknownObject(def.as, known)
+  ).map(definitionKey))
+  const readers = invertDependencyGraph(buildDependencyGraph(definitions))
+  // The loop also visits the keys it adds.
+  for (const key of related) for (const reader of readers.get(key) ?? []) related.add(reader)
+  return definitions.filter((def) => related.has(definitionKey(def)))
+}
+
+function readsUnknownObject(sql: string, known: ReadonlySet<string>): boolean {
+  const tokens = significantTokens(sql)
+  // A table alias (`e.id`) also stands somewhere without a dot after it.
+  const isAlias = (name: string) => tokens.some((token, i) => identifierName(token) === name && tokens[i + 1]?.text !== '.')
+  return hasUnqualifiedReference(sql) ||
+    tokens.some((_, i) => opensTables(tokens, i) && identifier(tokens[i + 1]) !== '' && tokens[i + 2]?.text === '(') ||
+    sqlReferences(sql, '').some(({ database, name }) => !known.has(`${database}.${name}`) && !isAlias(database))
+}
+
 function definitionReferences(def: SchemaDefinition, sources?: LoadSources): ObjectReference[] {
   if (def.kind === 'database') return []
   if (def.kind === 'view') return selectReferences(def.as, def.database, sources)

@@ -18,7 +18,7 @@ chkit check [flags]
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--strict` | boolean | `false` | Fail on pending migrations, checksum mismatches, drift and broken views regardless of config |
-| `-t`, `--table <selector>` | string | — | [Scope drift and plugin checks](/cli/overview/#table-scope). An empty match skips the check. |
+| `-t`, `--table <selector>` | string | — | [Scope drift, view and plugin checks](/cli/overview/#table-scope). An empty match skips the check. |
 | `--only-views` | boolean | `false` | [Only try every view](#after-a-deploy), whatever the config. TypeScript only |
 
 Global flags documented on [CLI Overview](/cli/overview/#global-flags).
@@ -43,7 +43,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### Broken views
 
-A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. `--table` does not limit the views. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
+A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
 
 `check` plans each query with `DESCRIBE` and `EXPLAIN`. It never writes to, refreshes or reads the rows of a view. Both do run a view's scalar and `EXISTS` subqueries, including an `IN` subquery inside one. Other `IN` subqueries do not run, with a few exceptions: in an explicit `PREWHERE`, in a condition on a virtual column such as `_part` or on a `system` table, and as `GLOBAL IN` on a distributed table. `check` stops each after its first block, for a MergeTree table typically one granule (8,192 rows) per data part. A slow or paid function called there runs for all these rows. A view's own `SETTINGS` can raise that amount or make every `IN` subquery run. If stopping early could have caused an error, `check` repeats the query without this limit, so these subqueries run in full, for at most 60 seconds or the user's own limit.
 
@@ -53,14 +53,18 @@ It also fails when ClickHouse cannot convert an output column to the target's ty
 
 When a temporary server condition stops a view, such as a memory limit, a timeout, too many queries or a lost connection, `check` tries it again once all other views are done: after 10 seconds, then after 30 more. No new attempt starts more than two minutes after the first pass.
 
+With `--table`, `check` tries only the views that read or write a chosen table, also through other views. When the schema does not show what a view reads, `check` tries it too: one that names a table without its database or outside the schema, or uses a table function or a `Distributed`, `Merge`, `Buffer` or `Alias` table.
+
+A view that another object has replaced, such as a table of the same name, is broken. If migrations are pending, it is listed as `not_created` instead.
+
 Some views are listed as not checked:
 
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
 | `parameterized` | The view needs parameters | No |
-| `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets | No |
+| `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets. The error names the missing grant or the setting | Only with `--only-views` |
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
-| `not_created` | The view is missing on the server and migrations are pending | No |
+| `not_created` | The view is missing on the server, or another object has its name, and migrations are pending | No |
 | `settings_locked` | The user may not change query settings (`readonly = 1` or a locked setting) or uses the old analyzer, so no view is tried. `readonly = 2` works | Only with `--only-views` |
 | `server_error` | A timeout, memory limit, lost connection or similar error, which says nothing about the view, also after the new attempts | Yes, as `views_not_checked` |
 
@@ -70,7 +74,6 @@ Known limits:
 - Some outputs that a target cannot store are not detected: one for an `EPHEMERAL` column, a bare `NULL`, a `Nullable(String)` that a refresh writes into an `Array`, one that fits with only one value of `join_use_nulls` while the insert or refresh uses the other, and any output of a view with a subquery that fails, or changes the output's type, when it is stopped early. Before ClickHouse 26.12, neither is any output of a view whose own `SETTINGS` turn the old analyzer on.
 - On ClickHouse 26.3 and 26.8, `check` accepts a materialized view that turns the old analyzer on in its own `SETTINGS`, reads `merge()` and is not refreshable, although every insert fails.
 - A working materialized view can be reported as broken when the user who inserts, or the view's definer, has a setting that changes the type of an output and the user who runs `check` does not. `check` accounts for `join_use_nulls`, unless its user may not change that setting.
-- `--only-views` does not notice that a table has replaced a view of the same name. Drift does.
 - If the user who runs `check` has a row or byte limit such as `max_rows_to_read`, a working view with a subquery that reads more can be reported as broken, and an output of it that the target cannot store can be missed.
 - A view whose own `SETTINGS` raise both `max_rows_to_read` and `max_bytes_to_read` runs its subqueries in full.
 - A working view can be reported as broken when a scalar subquery picks a type by name, picks an aggregate function whose result type then conflicts with another expression, picks the database of `merge()` through a `WITH` alias, or picks the table that `merge()` reads and another matching table has a different type for the same column.
@@ -78,6 +81,8 @@ Known limits:
 #### After a deploy
 
 Run `chkit check --only-views` as the last deploy step. It needs only the snapshot and a connection, and skips pending migrations, checksums, drift and plugins, so they cannot decide the result. It ignores `check.failOnBrokenViews`, counts a missing view as broken and cannot be combined with `--table`.
+
+It also fails when the user may not read a view (`access_denied`), because that view was not tried. Give the user the grant, or the right to change the setting, that the error names. In general, the user needs `SELECT` on each view and on what it reads, `SHOW COLUMNS` on each materialized view and its target, and `dictGet` on the dictionaries. Views that need parameters do not fail it.
 
 ```
 Check status: failed
@@ -183,7 +188,7 @@ Possible values for `failedChecks`:
 - `checksum_mismatch` — applied migration checksums don't match
 - `schema_drift` — live schema differs from snapshot
 - `broken_views` — a view no longer works
-- `views_not_checked` — a server error left a view without a result
+- `views_not_checked` — a server error, or with `--only-views` a missing access right, left a view without a result
 - `plugin:<name>` — a plugin check reported an error
 
 ## Related commands
