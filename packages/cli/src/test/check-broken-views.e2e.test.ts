@@ -264,6 +264,7 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   v('picked_function', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT arrayReduce(if(fn = '', 'max', fn), [toString(day)]) AS x FROM ${database}.events"),
   v('picked_table', "SELECT day FROM merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names))"),
   v('picked_table_chain', 'SELECT day FROM ${database}.picked_table'),
+  v('picked_table_filter', 'SELECT day FROM ${database}.picked_table WHERE day > {day:Date}'),
   mv('picked_state', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT id, arrayReduce(if(fn = 'sum', 'maxState', 'sumState'), [id]) AS price FROM ${database}.source", { to: { database, name: 'states' } }),
   mv('picked_table_old', "SELECT s.id AS id, toString(m.day) AS label FROM ${database}.source AS s INNER JOIN merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names)) AS m ON s.id = m.id SETTINGS allow_experimental_analyzer = 0", { refresh: { every: '1 YEAR', append: true } }),`
   await generate(EVENTS, views)
@@ -274,13 +275,13 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   await db.command(`SYSTEM WAIT VIEW ${database}.picked_table_old`)
   expect(await db.query(`SELECT count() > 0 AS filled FROM ${database}.target`)).toEqual([{ filled: 1 }])
   expect(await db.query(`SELECT toUInt32(sumMerge(price)) AS price FROM ${database}.states`)).toEqual([{ price: 1 }])
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 8, broken: [], notChecked: [] } })
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 9, broken: [], notChecked: [] } })
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual({
-    checked: 8, notChecked: [],
-    broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain', 'picked_table_old'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
+    checked: 9, notChecked: [],
+    broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain', 'picked_table_filter', 'picked_table_old'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
   })
 }, 180_000)
 
@@ -376,9 +377,10 @@ test('a view with parameters is broken only by an error that no value of them av
   // Each works with one value and fails with the default, or its source could.
   const decided: Record<string, [string, string]> = {
     alias: [`SELECT sum(tupleElement(('a', 2), 1 + second)) AS total ${events} WHERE (({n:UInt8} = 1) AS second) OR id = 0`, 'n = 1'],
-    branch: [`SELECT if({flag:UInt8} = 1, id, gone) AS id ${events}`, 'flag = 1'],
+    // Its name is also a keyword, and chain_picks calls it without its database.
+    offset: [`SELECT if({flag:UInt8} = 1, id, gone) AS id ${events}`, 'flag = 1'],
     chain: [`SELECT id FROM ${database}.array(ids = {ids:Array(UInt64)})`, 'ids = [1]'],
-    chain_picks: [`SELECT id FROM ${database}.branch(flag = {flag:UInt8})`, 'flag = 1'],
+    chain_picks: [`SELECT id FROM offset(flag = {flag:UInt8})`, 'flag = 1'],
     column: [`SELECT {name:Identifier} ${events}`, "name = 'id'"],
     merge: [`SELECT day FROM merge('${database}', {tables:String})`, "tables = '^events$'"],
     text: [`SELECT id ${events} WHERE day = {day:String}`, "day = '2026-01-01'"],
@@ -387,15 +389,17 @@ test('a view with parameters is broken only by an error that no value of them av
   }
   await db.command(`CREATE TABLE ${database}.gone (id UInt64) ENGINE = MergeTree ORDER BY id`)
   const queries = { ...compared, ...Object.fromEntries(Object.entries(decided).map(([name, [as]]) => [name, as])) }
-  for (const [name, as] of Object.entries(queries)) await db.command(`CREATE VIEW ${database}.${name} AS ${as}`)
-  for (const [name, [, value]] of Object.entries(decided)) await db.query(`SELECT * FROM ${database}.${name}(${value})`)
+  const inside = createLiveExecutor({ ...LOCAL_STACK_ENV, clickhouseDatabase: database })
+  cleanups.push(() => inside.close())
+  for (const [name, as] of Object.entries(queries)) await inside.command(`CREATE VIEW ${database}.${name} AS ${as}`)
+  for (const [name, [, value]] of Object.entries(decided)) await inside.query(`SELECT * FROM ${database}.${name}(${value})`)
   const views = Object.entries(queries).map(([name, as]) => view({ database, name, as }))
-  const notChecked = Object.keys(decided).map((name) => ({ view: `${database}.${name}`, reason: 'parameterized' }))
-  expect(await checkViews(db, views)).toEqual({ checked: 5, broken: [], notChecked })
+  const notChecked = Object.keys(decided).sort().map((name) => ({ view: `${database}.${name}`, reason: 'parameterized' }))
+  expect(await checkViews(inside, views)).toEqual({ checked: 5, broken: [], notChecked })
 
   await db.command(`DROP TABLE ${database}.gone`)
   await db.command(`ALTER TABLE ${database}.events DROP COLUMN day, MODIFY COLUMN amount String`)
-  expect(await checkViews(db, views)).toEqual({
+  expect(await checkViews(inside, views)).toEqual({
     checked: 6, notChecked: notChecked.filter((entry) => entry.view !== `${database}.text`),
     broken: Object.entries({ array: 'day', branch_apart: 'day', page: 'day', table: 'gone', text: 'day', types: 'String' }).map(([name, error]) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
   })

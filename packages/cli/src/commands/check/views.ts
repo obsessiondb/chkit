@@ -8,7 +8,6 @@ import {
   renderQualifiedName,
   tokenizeSQL,
   type SchemaDefinition,
-  type SQLToken,
 } from '@chkit/core'
 
 import { HIDDEN_SECRET } from '../drift/compare.js'
@@ -153,7 +152,13 @@ async function checkView(
   try {
     // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
     let error: string | undefined
-    if (sample) for (const statement of ['DESCRIBE', 'EXPLAIN']) await db.query(`${statement} (SELECT * FROM ${sample})`, LIMITS)
+    if (sample) for (const statement of ['DESCRIBE', 'EXPLAIN']) {
+      const sql = `${statement} (SELECT * FROM ${sample})`
+      await db.query(sql, LIMITS).catch((failure: unknown) => {
+        if (!anyValueCauses(failure)) throw failure
+        return confirmed(db, sql)
+      })
+    }
     else error = live?.kind === 'materialized_view' ? await planQuery(db, live.query, live.to) : await planQuery(db, `SELECT * FROM ${view}`)
     result.checked++
     if (error) result.broken.push({ view: key, error })
@@ -170,8 +175,7 @@ async function checkView(
     else if (isServerError(failure)) {
       result.notChecked.push({ view: key, reason: 'server_error', error })
       if (isTemporary(failure)) retry.push({ database, name, key })
-    } else if (sample && !CONCLUSIVE_CODES.has(code ?? 0) && code !== 60 && code !== 81) {
-      // The sample value can cause any other error.
+    } else if (sample && !anyValueCauses(failure)) {
       result.notChecked.push({ view: key, reason: 'parameterized' })
     } else {
       result.checked++
@@ -280,9 +284,15 @@ function hasParameters(query: string): boolean {
 /** A call of the parameterized `view` with default values, or undefined if a value could decide which names or types it uses. */
 function sampleCall(view: string, query: string): string | undefined {
   // ClickHouse 26.12 hides the arguments for another parameterized view.
-  if (query.includes(HIDDEN_SECRET) || Object.values(PICKED_NAME).some((picked) => picked.test(query))) return undefined
+  if (query.includes(HIDDEN_SECRET)) return undefined
   const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
-  const word = (token?: SQLToken) => (token?.kind === 'identifier' ? token.text.toUpperCase() : '')
+  const words: string[] = []
+  for (const { kind, text } of tokens) {
+    const word = kind === 'identifier' ? text.toUpperCase() : ''
+    // A view or column can have such a name too. A clause follows the end of an expression.
+    const named = FILTERS.includes(word) && (/^[^\w'"`)\]}]/.test(tokens[words.length - 1]?.text ?? '') || [...NO_CALL, 'AS', 'DISTINCT'].includes(words.at(-1) ?? ''))
+    words.push(named ? '' : word)
+  }
   const values = new Map<string, string>()
   // The clause at each open parenthesis, or CALL in the arguments of a function.
   const clauses = ['FROM']
@@ -295,13 +305,20 @@ function sampleCall(view: string, query: string): string | undefined {
       values.set(name.text, `${quoteIdentifier(name.text)} = defaultValueOfTypeName(${stringLiteral(query.slice(type.start, tokens[i]?.start))})`)
     } else if (token?.text === '(' || token?.text === '[') {
       const before = tokens[i - 1]
-      const call = token.text === '[' || before?.kind === 'quoted_identifier' || (before?.kind === 'identifier' && !NO_CALL.includes(word(before)))
+      const call = token.text === '[' || before?.kind === 'quoted_identifier' || (before?.kind === 'identifier' && !NO_CALL.includes(words[i - 1] ?? ''))
       clauses.push(call ? 'CALL' : clause)
     } else if (token?.text === ')' || token?.text === ']') clauses.pop()
-    else if (word(token) === 'AS' && FILTERS.includes(clause)) return undefined
-    else if (CLAUSES.includes(word(token)) && clause !== 'CALL') clauses[clauses.length - 1] = word(token)
+    else if (words[i] === 'AS' && FILTERS.includes(clause)) return undefined
+    else if (CLAUSES.includes(words[i] ?? '') && clause !== 'CALL') clauses[clauses.length - 1] = words[i] ?? ''
   }
   return `${view}(${[...values.values()].join(', ')})`
+}
+
+/** Whether the error is about a name or a type, which the value of a parameter that only filters or limits rows cannot cause. */
+function anyValueCauses(error: unknown): boolean {
+  const code = serverCode(error) ?? 0
+  // UNKNOWN_TABLE, UNKNOWN_DATABASE
+  return CONCLUSIVE_CODES.has(code) || code === 60 || code === 81
 }
 
 function isServerError(error: unknown): boolean {
