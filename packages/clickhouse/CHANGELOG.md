@@ -1,5 +1,12 @@
 # @chkit/clickhouse
 
+## 0.2.0-beta.29
+
+### Patch Changes
+
+- 3b06ec0: `chkit check` tries a view again, for about two minutes at most, when a temporary server condition such as a memory limit stopped it, and no longer passes a view whose join could not be checked for that reason.
+- Updated dependencies: `@chkit/core@0.2.0-beta.29`
+
 ## 0.2.0-beta.28
 
 ### Patch Changes

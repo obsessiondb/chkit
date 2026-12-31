@@ -1,5 +1,7 @@
 # create-chkit
 
+## 0.2.0-beta.29
+
 ## 0.2.0-beta.28
 
 ## 0.2.0-beta.27
