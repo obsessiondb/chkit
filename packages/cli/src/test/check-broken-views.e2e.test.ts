@@ -242,6 +242,13 @@ test('the query cache and the limit of a user do not hide that a view was create
   await db.command(`DROP VIEW ${database}.days_in SYNC`)
   await db.command(`CREATE TABLE ${database}.days_in (input String EPHEMERAL, id UInt64 MATERIALIZED length(input)) ENGINE = MergeTree ORDER BY id`)
   expect(await broken(1)).toMatchObject([{ view: `${database}.days_in`, error: expect.stringContaining('another object') }])
+
+  const all = [`SELECT ON ${database}.*`, `SELECT ON ${other}.*`, 'SELECT ON system.data_skipping_indices', 'SELECT ON system.projections']
+  const partial = await createUser('partial', "max_result_rows = 1, result_overflow_mode = 'break', max_block_size = 1", all)
+  expect(await json(['check', '--only-views'], { user: partial, exitCode: 1 })).toMatchObject({ failedChecks: ['views_not_checked'], views: { broken: [] } })
+  const locked = await createUser('locked', 'limit = 1 READONLY', all)
+  const { ok, views } = await json(['check'], { user: locked, check: { failOnDrift: false } })
+  expect([ok, views.checked, views.notChecked[0].reason]).toEqual([true, 0, 'settings_locked'])
 }, 180_000)
 
 test('a project without views passes', async () => {

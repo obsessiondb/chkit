@@ -21,17 +21,19 @@ export interface ViewCheck {
 
 // EXPLAIN runs an IN subquery to look up its values in the primary key, or to filter by it before it reads other columns.
 const SKIP_IN: ClickHouseSettings = { use_index_for_in_with_subqueries: 0, optimize_move_to_prewhere: 0 }
+// With a query cache, a default LIMIT or a capped result of their own, a user can get an outdated or partial answer.
+// The query cache also rejects the overflow mode in LIMITS.
+const COMPLETE: ClickHouseSettings = { use_query_cache: 0, limit: '0', result_overflow_mode: 'throw' }
 // DESCRIBE and EXPLAIN run subqueries. These stop each one after its first block, for MergeTree a granule per part.
 const LIMITS: ClickHouseSettings = {
   ...SKIP_IN,
+  ...COMPLETE,
   max_threads: 1,
   max_block_size: '1',
   max_rows_to_read: '1',
   read_overflow_mode: 'break',
   // For a view whose own SETTINGS raise max_rows_to_read.
   max_bytes_to_read: '1',
-  // The query cache rejects any overflow mode but 'throw'.
-  use_query_cache: 0,
   describe_include_subcolumns: 0,
   print_pretty_type_names: 0,
 }
@@ -87,9 +89,7 @@ export async function checkViews(db: ClickHouseExecutor, definitions: readonly S
     try {
       if (!live) {
         if (!(await canLimit(db))) return { ...result, notChecked: views.map(({ key }) => ({ view: key, reason: 'settings_locked', error: SETTINGS_LOCKED })) }
-        // The user's own query cache or limit can hide a view here.
-        const complete: Pick<ClickHouseExecutor, 'query'> = { query: (sql) => db.query(sql, { use_query_cache: 0, limit: '0' }) }
-        const details = await listViewDetails(complete, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
+        const details = await listViewDetails({ query: (sql) => db.query(sql, COMPLETE) }, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
         live = new Map(details.map((view) => [`${view.database}.${view.name}`, view]))
       }
     } catch (failure) {
