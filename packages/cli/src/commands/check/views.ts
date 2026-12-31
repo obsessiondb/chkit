@@ -59,7 +59,12 @@ const PICKED_NAME: Readonly<Record<number, RegExp>> = {
   43: /\b(?:arrayReduce\w*|initializeAggregation)\((?!')/,
   47: /\bmerge\((?!(?:(?:REGEXP\('[^']*'\)|[^(),]+), )?'[^']*'\))/,
 }
-/** Clauses that only drop rows: a value in them decides no name and no type, unless a function or an alias passes it on. */
+/**
+ * UNKNOWN_FUNCTION, UNKNOWN_IDENTIFIER, UNKNOWN_TABLE, UNKNOWN_DATABASE: no parameter value avoids them in a sampled view.
+ * One can avoid a type error: ClickHouse drops the rest of `1 OR …` without looking at its types.
+ */
+const NAME_CODES: ReadonlySet<number> = new Set([46, 47, 60, 81])
+/** Clauses that only drop rows: a value in them decides no name, unless a function or an alias passes it on. */
 const FILTERS = ['WHERE', 'PREWHERE', 'HAVING', 'QUALIFY', 'ON', 'LIMIT', 'OFFSET']
 const CLAUSES = [...FILTERS, 'SELECT', 'WITH', 'FROM', 'JOIN', 'USING', 'GROUP', 'ORDER', 'BY', 'WINDOW', 'SETTINGS', 'UNION', 'INTERSECT', 'EXCEPT']
 /** Words before a parenthesis that is not a function's. `has` returns a UInt8 for any value. */
@@ -152,13 +157,7 @@ async function checkView(
   try {
     // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
     let error: string | undefined
-    if (sample) for (const statement of ['DESCRIBE', 'EXPLAIN']) {
-      const sql = `${statement} (SELECT * FROM ${sample})`
-      await db.query(sql, LIMITS).catch((failure: unknown) => {
-        if (!anyValueCauses(failure)) throw failure
-        return confirmed(db, sql)
-      })
-    }
+    if (sample) await confirmed(db, `DESCRIBE (SELECT * FROM ${sample})`, undefined, NAME_CODES)
     else error = live?.kind === 'materialized_view' ? await planQuery(db, live.query, live.to) : await planQuery(db, `SELECT * FROM ${view}`)
     result.checked++
     if (error) result.broken.push({ view: key, error })
@@ -175,7 +174,7 @@ async function checkView(
     else if (isServerError(failure)) {
       result.notChecked.push({ view: key, reason: 'server_error', error })
       if (isTemporary(failure)) retry.push({ database, name, key })
-    } else if (sample && !anyValueCauses(failure)) {
+    } else if (sample && !NAME_CODES.has(code ?? 0)) {
       result.notChecked.push({ view: key, reason: 'parameterized' })
     } else {
       result.checked++
@@ -251,14 +250,14 @@ async function planQuery(db: ClickHouseExecutor, query: string, to?: { database:
   ].filter(Boolean).join(' ') || undefined
 }
 
-/** Runs `sql` with the read limits, and without them if they could have caused its error. */
-async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSettings): Promise<{ name: string; type: string }[]> {
+/** Runs `sql` with the read limits, and without them if they could have caused its error and it has one of `codes`, any by default. */
+async function confirmed(db: ClickHouseExecutor, sql: string, own?: ClickHouseSettings, codes?: ReadonlySet<number>): Promise<{ name: string; type: string }[]> {
   const run = (settings?: ClickHouseSettings) => db.query<{ name: string; type: string }>(sql, { ...settings, ...own })
   return run(LIMITS).catch(async (first: unknown) => {
     const code = serverCode(first)
     // The old analyzer does not always quote the query in its error.
     const context = own ? `${first} ${sql}` : String(first)
-    if (code === undefined || SERVER_CODES.has(code) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
+    if (code === undefined || SERVER_CODES.has(code) || codes?.has(code) === false || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
     return unlimited(run).catch((second: unknown) => {
       if (first instanceof Error && second instanceof Error && SERVER_CODES.has(serverCode(second) ?? 0)) second.message = `${first.message.trim()} Not confirmed: ${second.message}`
@@ -281,7 +280,7 @@ function hasParameters(query: string): boolean {
   return tokens.some((token, i) => token.text === '{' && tokens[i + 2]?.text === ':')
 }
 
-/** A call of the parameterized `view` with default values, or undefined if a value could decide which names or types it uses. */
+/** A call of the parameterized `view` with default values, or undefined if a value could decide which names it uses. */
 function sampleCall(view: string, query: string): string | undefined {
   // ClickHouse 26.12 hides the arguments for another parameterized view.
   if (query.includes(HIDDEN_SECRET)) return undefined
@@ -312,13 +311,6 @@ function sampleCall(view: string, query: string): string | undefined {
     else if (CLAUSES.includes(words[i] ?? '') && clause !== 'CALL') clauses[clauses.length - 1] = words[i] ?? ''
   }
   return `${view}(${[...values.values()].join(', ')})`
-}
-
-/** Whether the error is about a name or a type, which the value of a parameter that only filters or limits rows cannot cause. */
-function anyValueCauses(error: unknown): boolean {
-  const code = serverCode(error) ?? 0
-  // UNKNOWN_TABLE, UNKNOWN_DATABASE
-  return CONCLUSIVE_CODES.has(code) || code === 60 || code === 81
 }
 
 function isServerError(error: unknown): boolean {

@@ -51,7 +51,7 @@ For a materialized view, `check` plans the live query, not the snapshot's, and a
 
 It also fails when ClickHouse cannot convert an output column to the target's type, whatever the value: an `Array` into a `UInt64`, or a `sumState` of a `UInt32` into an `AggregateFunction(sum, UInt64)`. Then every insert or refresh fails.
 
-A view with parameters is planned with the default value of each parameter's type, such as `0` or an empty string. It counts as broken only for an error that no value avoids, such as a missing column or table or a wrong type. This works when the parameters only filter or limit the rows: they are used in `WHERE`, `HAVING`, `ON`, `LIMIT` or `OFFSET`, outside of any function but `has`.
+A view with parameters is planned with the default value of each parameter's type, such as `0` or an empty string. It counts as broken only when a column, table, database or function it uses is missing, which no value avoids. A type that no longer fits is not reported. This works when the parameters only filter or limit the rows: they are used in `WHERE`, `HAVING`, `ON`, `LIMIT` or `OFFSET`, outside of any function but `has`.
 
 When a temporary server condition stops a view, such as a memory limit, a timeout, too many queries or a lost connection, `check` tries it again once all other views are done: after 10 seconds, then after 30 more. No new attempt starts more than two minutes after the first pass.
 

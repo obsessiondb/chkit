@@ -382,6 +382,7 @@ test('a view with parameters is broken only by an error that no value of them av
     chain: [`SELECT id FROM ${database}.array(ids = {ids:Array(UInt64)})`, 'ids = [1]'],
     chain_picks: [`SELECT id FROM offset(flag = {flag:UInt8})`, 'flag = 1'],
     column: [`SELECT {name:Identifier} ${events}`, "name = 'id'"],
+    fold: [`SELECT id ${events} WHERE {every:UInt8} OR id = toString(id)`, 'every = 1'],
     merge: [`SELECT day FROM merge('${database}', {tables:String})`, "tables = '^events$'"],
     text: [`SELECT id ${events} WHERE day = {day:String}`, "day = '2026-01-01'"],
     tuple: [`SELECT sum(tupleElement(('a', 2), 1 + ({n:UInt8} = 1))) AS total`, 'n = 1'],
@@ -400,8 +401,8 @@ test('a view with parameters is broken only by an error that no value of them av
   await db.command(`DROP TABLE ${database}.gone`)
   await db.command(`ALTER TABLE ${database}.events DROP COLUMN day, MODIFY COLUMN amount String`)
   expect(await checkViews(inside, views)).toEqual({
-    checked: 6, notChecked: notChecked.filter((entry) => entry.view !== `${database}.text`),
-    broken: Object.entries({ array: 'day', branch_apart: 'day', page: 'day', table: 'gone', text: 'day', types: 'String' }).map(([name, error]) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
+    checked: 5, notChecked: [...notChecked.filter((entry) => entry.view !== `${database}.text`), { view: `${database}.types`, reason: 'parameterized' }],
+    broken: Object.entries({ array: 'day', branch_apart: 'day', page: 'day', table: 'gone', text: 'day' }).map(([name, error]) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
   })
 }, 60_000)
 
