@@ -8,6 +8,7 @@ import {
   renderQualifiedName,
   tokenizeSQL,
   type SchemaDefinition,
+  type SQLToken,
 } from '@chkit/core'
 
 import { HIDDEN_SECRET } from '../drift/compare.js'
@@ -59,10 +60,11 @@ const PICKED_NAME: Readonly<Record<number, RegExp>> = {
   43: /\b(?:arrayReduce\w*|initializeAggregation)\((?!')/,
   47: /\bmerge\((?!(?:(?:REGEXP\('[^']*'\)|[^(),]+), )?'[^']*'\))/,
 }
-/** Where a parameter only is compared, or limits the rows. Elsewhere its value could pick a type, a function or a table. */
-const COMPARED = / (?:LIMIT|OFFSET)(?: \S+ ,)? \{\}| (?:(?<!- )[<>=]|I?LIKE|IN|has)(?: \()? \{\}| \{\} (?=[<>=!]|I?LIKE |IN )/gi
-/** An `if` ignores an error in the branch it does not take. A call of `database.name` is another parameterized view. */
-const VALUE_DECIDES = / (?:multi)?if \(| (?:\. (?:\w+|`[^`]*`)|`[^`]*\.[^`]*`) \(/i
+/** Clauses that only drop rows: a value in them decides no name and no type, unless a function or an alias passes it on. */
+const FILTERS = ['WHERE', 'PREWHERE', 'HAVING', 'QUALIFY', 'ON', 'LIMIT', 'OFFSET']
+const CLAUSES = [...FILTERS, 'SELECT', 'WITH', 'FROM', 'JOIN', 'USING', 'GROUP', 'ORDER', 'BY', 'WINDOW', 'SETTINGS', 'UNION', 'INTERSECT', 'EXCEPT']
+/** Words before a parenthesis that is not a function's. `has` returns a UInt8 for any value. */
+const NO_CALL = [...CLAUSES, 'AND', 'OR', 'NOT', 'IN', 'LIKE', 'ILIKE', 'HAS']
 /** How ClickHouse refuses a cast between two types whatever the value. */
 const NO_CAST_CODES: ReadonlySet<number> = new Set([43, 44, 48, 53, 70])
 
@@ -275,22 +277,31 @@ function hasParameters(query: string): boolean {
   return tokens.some((token, i) => token.text === '{' && tokens[i + 2]?.text === ':')
 }
 
-/** The parameterized `view` with default values, or undefined if another value could avoid an error about a missing name or a type. */
+/** A call of the parameterized `view` with default values, or undefined if a value could decide which names or types it uses. */
 function sampleCall(view: string, query: string): string | undefined {
+  // ClickHouse 26.12 hides the arguments for another parameterized view.
+  if (query.includes(HIDDEN_SECRET) || Object.values(PICKED_NAME).some((picked) => picked.test(query))) return undefined
   const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
+  const word = (token?: SQLToken) => (token?.kind === 'identifier' ? token.text.toUpperCase() : '')
   const values = new Map<string, string>()
-  let shape = ''
+  // The clause at each open parenthesis, or CALL in the arguments of a function.
+  const clauses = ['FROM']
   for (let i = 0; i < tokens.length; i++) {
+    const clause = clauses.at(-1) ?? ''
     const [token, name, colon, type] = tokens.slice(i, i + 4)
     if (token?.text === '{' && name && colon?.text === ':' && type) {
+      if (!FILTERS.includes(clause) || !clauses.every((outer) => [...FILTERS, 'FROM', 'JOIN'].includes(outer)) || type.text === 'Identifier') return undefined
       while (tokens[i] && tokens[i]?.text !== '}') i++
-      values.set(name.text, query.slice(type.start, tokens[i]?.start))
-      shape += ' {}'
-    } else shape += ` ${token?.kind === 'string' ? "''" : token?.text}`
+      values.set(name.text, `${quoteIdentifier(name.text)} = defaultValueOfTypeName(${stringLiteral(query.slice(type.start, tokens[i]?.start))})`)
+    } else if (token?.text === '(' || token?.text === '[') {
+      const before = tokens[i - 1]
+      const call = token.text === '[' || before?.kind === 'quoted_identifier' || (before?.kind === 'identifier' && !NO_CALL.includes(word(before)))
+      clauses.push(call ? 'CALL' : clause)
+    } else if (token?.text === ')' || token?.text === ']') clauses.pop()
+    else if (word(token) === 'AS' && FILTERS.includes(clause)) return undefined
+    else if (CLAUSES.includes(word(token)) && clause !== 'CALL') clauses[clauses.length - 1] = word(token)
   }
-  const decides = VALUE_DECIDES.test(shape) || shape.replace(COMPARED, '').includes('{}') || Object.values(PICKED_NAME).some((picked) => picked.test(query))
-  if (decides || [...values.values()].includes('Identifier')) return undefined
-  return `${view}(${[...values].map(([name, type]) => `${quoteIdentifier(name)} = defaultValueOfTypeName(${stringLiteral(type)})`).join(', ')})`
+  return `${view}(${[...values.values()].join(', ')})`
 }
 
 function isServerError(error: unknown): boolean {

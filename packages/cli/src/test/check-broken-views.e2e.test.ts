@@ -368,17 +368,21 @@ test('a view with parameters is broken only by an error that no value of them av
   const events = `FROM ${database}.events`
   const compared: Record<string, string> = {
     array: `SELECT id, day ${events} WHERE id IN {ids:Array(UInt64)} OR has({ids:Array(UInt64)}, id)`,
+    branch_apart: `SELECT if(id = 1, id, amount) AS value, day ${events} WHERE id = {id:UInt64}`,
     page: `SELECT id, day ${events} WHERE id BETWEEN {low:UInt64} AND {high:UInt64} ORDER BY id LIMIT {n:UInt64} OFFSET {skip:UInt64}`,
     table: `SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.gone AS g ON s.id = g.id WHERE s.id = {id:UInt64}`,
-    types: `SELECT id, sum(amount) AS total ${events} WHERE day > {day:Date} AND toString(id) != {name:Enum8('}' = 1)} AND toDecimal64(id, 2) < {price:Decimal(18, 2)} AND (id, 1) != {pair:Tuple(UInt64, UInt8)} AND id != {maybe:Nullable(UInt64)} GROUP BY id`,
+    types: `SELECT id, sum(amount) AS total ${events} WHERE id IN (SELECT id ${events} WHERE id > {least:UInt64}) AND day > {day:Date} AND toString(id) != {name:Enum8('}' = 1)} AND toDecimal64(id, 2) < {price:Decimal(18, 2)} AND (id, 1) != {pair:Tuple(UInt64, UInt8)} AND id != {maybe:Nullable(UInt64)} GROUP BY id`,
   }
   // Each works with one value and fails with the default, or its source could.
   const decided: Record<string, [string, string]> = {
+    alias: [`SELECT sum(tupleElement(('a', 2), 1 + second)) AS total ${events} WHERE (({n:UInt8} = 1) AS second) OR id = 0`, 'n = 1'],
     branch: [`SELECT if({flag:UInt8} = 1, id, gone) AS id ${events}`, 'flag = 1'],
     chain: [`SELECT id FROM ${database}.array(ids = {ids:Array(UInt64)})`, 'ids = [1]'],
+    chain_picks: [`SELECT id FROM ${database}.branch(flag = {flag:UInt8})`, 'flag = 1'],
     column: [`SELECT {name:Identifier} ${events}`, "name = 'id'"],
     merge: [`SELECT day FROM merge('${database}', {tables:String})`, "tables = '^events$'"],
     text: [`SELECT id ${events} WHERE day = {day:String}`, "day = '2026-01-01'"],
+    tuple: [`SELECT sum(tupleElement(('a', 2), 1 + ({n:UInt8} = 1))) AS total`, 'n = 1'],
     type: [`SELECT JSONExtract('{}', {type:String}) AS v, v.a AS a`, "type = 'Tuple(a UInt8)'"],
   }
   await db.command(`CREATE TABLE ${database}.gone (id UInt64) ENGINE = MergeTree ORDER BY id`)
@@ -387,13 +391,13 @@ test('a view with parameters is broken only by an error that no value of them av
   for (const [name, [, value]] of Object.entries(decided)) await db.query(`SELECT * FROM ${database}.${name}(${value})`)
   const views = Object.entries(queries).map(([name, as]) => view({ database, name, as }))
   const notChecked = Object.keys(decided).map((name) => ({ view: `${database}.${name}`, reason: 'parameterized' }))
-  expect(await checkViews(db, views)).toEqual({ checked: 4, broken: [], notChecked })
+  expect(await checkViews(db, views)).toEqual({ checked: 5, broken: [], notChecked })
 
   await db.command(`DROP TABLE ${database}.gone`)
   await db.command(`ALTER TABLE ${database}.events DROP COLUMN day, MODIFY COLUMN amount String`)
   expect(await checkViews(db, views)).toEqual({
-    checked: 5, notChecked: notChecked.filter((entry) => entry.view !== `${database}.text`),
-    broken: Object.entries({ array: 'day', page: 'day', table: 'gone', text: 'day', types: 'String' }).map(([name, error]) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
+    checked: 6, notChecked: notChecked.filter((entry) => entry.view !== `${database}.text`),
+    broken: Object.entries({ array: 'day', branch_apart: 'day', page: 'day', table: 'gone', text: 'day', types: 'String' }).map(([name, error]) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
   })
 }, 60_000)
 

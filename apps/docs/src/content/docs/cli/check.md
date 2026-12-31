@@ -51,7 +51,7 @@ For a materialized view, `check` plans the live query, not the snapshot's, and a
 
 It also fails when ClickHouse cannot convert an output column to the target's type, whatever the value: an `Array` into a `UInt64`, or a `sumState` of a `UInt32` into an `AggregateFunction(sum, UInt64)`. Then every insert or refresh fails.
 
-A view with parameters is planned with the default value of each parameter's type, such as `0` or an empty string. It counts as broken only for an error that no value avoids, such as a missing column or table or a wrong type. This works when each parameter is only compared (`=`, `<`, `IN`, `LIKE`, `has`) or used in `LIMIT` and `OFFSET`, so its value cannot decide which columns, tables or types the view uses.
+A view with parameters is planned with the default value of each parameter's type, such as `0` or an empty string. It counts as broken only for an error that no value avoids, such as a missing column or table or a wrong type. This works when the parameters only filter or limit the rows: they are used in `WHERE`, `HAVING`, `ON`, `LIMIT` or `OFFSET`, outside of any function but `has`.
 
 When a temporary server condition stops a view, such as a memory limit, a timeout, too many queries or a lost connection, `check` tries it again once all other views are done: after 10 seconds, then after 30 more. No new attempt starts more than two minutes after the first pass.
 
@@ -59,7 +59,7 @@ Some views are listed as not checked:
 
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
-| `parameterized` | The view needs parameters and is not planned: one is used in another way, such as in a function, in a table function or as an `Identifier`, the query contains `if` or `CASE`, or it reads another view with parameters. Also when the default value caused the error, or the user may not see the query | No |
+| `parameterized` | The view needs parameters and uses one in another way: in the `SELECT` list, a `WITH` query, a function, a table function or another view with parameters, or as an `Identifier`. Also when the default value caused an error, or the user may not see the query | No |
 | `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets | No |
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
 | `not_created` | The view is missing on the server and migrations are pending | No |
