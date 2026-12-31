@@ -433,6 +433,7 @@ test('a view whose external source is down or rejects the login is not checked, 
   const sources: Record<string, string> = {
     engine: `${database}.postgres_table`,
     login: await dictionary('login', clickhouse('source', 'wrong')),
+    login_http: await dictionary('login_http', `HTTP(URL '${LOCAL_STACK_ENV.clickhouseUrl}/?user=${LOCAL_STACK_ENV.clickhouseUser}&password=wrong&query=SELECT+1' FORMAT 'TSV')`),
     mongo: await dictionary('mongo', `MONGODB(${down} COLLECTION 't')`),
     mysql: "mysql('127.0.0.1:1', 'd', 't', 'u', 'p')",
     no_table: await dictionary('no_table', clickhouse('gone', LOCAL_STACK_ENV.clickhousePassword)),
@@ -447,8 +448,15 @@ test('a view whose external source is down or rejects the login is not checked, 
 
   const { checked, broken, notChecked } = await checkViews(db, views, { wait: async () => {} })
   expect({ checked, broken }).toEqual({ checked: 2, broken: [{ view: `${database}.no_table`, error: expect.stringContaining('gone') }] })
-  expect(notChecked).toEqual(['login', 'mongo', 'mysql', 'postgres', 'postgres_dict', 'postgres_host', 'remote'].map((name) => ({
+  expect(notChecked).toEqual(['login', 'login_http', 'mongo', 'mysql', 'postgres', 'postgres_dict', 'postgres_host', 'remote'].map((name) => ({
     view: `${database}.${name}`, reason: 'server_error',
-    error: name === 'login' ? expect.stringMatching(/^A source of this view rejects the login: [^\n]*Authentication failed[^\n]*$/) : expect.any(String),
+    error: name.startsWith('login') ? expect.stringMatching(/^A source of this view rejects the login: [^\n]*Authentication failed[^\n]*$/) : expect.any(String),
   })))
+
+  // Only a source that is down is tried again.
+  const waits: string[] = []
+  for (const name of ['login', 'login_http', 'remote']) {
+    await checkViews(db, views.filter((definition) => definition.name === name), { wait: async () => waits.push(name) })
+  }
+  expect(waits).toEqual(['remote', 'remote'])
 }, 60_000)

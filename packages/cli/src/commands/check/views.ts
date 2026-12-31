@@ -271,12 +271,14 @@ function hasParameters(query: string): boolean {
 }
 
 function isServerError(error: unknown): boolean {
-  return isTemporary(error) || SERVER_CODES.has(serverCode(error) ?? 0)
+  const code = serverCode(error)
+  return code === undefined || SERVER_CODES.has(code) || Boolean(SOURCE_DOWN[code]?.test(errorText(serverAnswer(error))))
 }
 
 function isTemporary(error: unknown): boolean {
-  const code = serverCode(error)
-  return code === undefined || TEMPORARY_CODES.includes(code) || Boolean(SOURCE_DOWN[code]?.test(errorText(serverAnswer(error))))
+  const code = serverCode(error) ?? 0
+  const rejectedLogin = serverAnswer(error) !== error
+  return !rejectedLogin && isServerError(error) && (TEMPORARY_CODES.includes(code) || !SERVER_CODES.has(code))
 }
 
 function errorText(error: unknown): string {
