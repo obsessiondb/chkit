@@ -64,7 +64,7 @@ export default schema(
   v('days_chain', 'SELECT id FROM ${database}.days'),
   v('days_in', "SELECT id FROM ${database}.source WHERE id IN (SELECT id FROM ${database}.events WHERE day > '2020-01-01')"),
   v('totals', 'SELECT sum(amount) AS total FROM ${database}.events'),
-  v('by_id', 'SELECT id FROM ${database}.events WHERE id = {id:UInt64}'),
+  v('by_column', 'SELECT {column:Identifier} FROM ${database}.events'),
   v('other_database', 'SELECT id FROM ${other}.remote'),
   v('from_dictionary', "SELECT dictGet('${database}.labels_dict', 'label', id) AS label FROM ${database}.source"),
   mv('labels', "SELECT id, 'x' AS label FROM ${database}.source"),
@@ -85,7 +85,7 @@ export default schema(
 
   return {
     database, other, dir, run, json, generate,
-    parameterized: { view: `${database}.by_id`, reason: 'parameterized' },
+    parameterized: { view: `${database}.by_column`, reason: 'parameterized' },
     hidden: ['secret_key', 'secret_remote'].map((name) => ({ view: `${database}.${name}`, reason: 'hidden_secret' })),
     async migrate(events: string) {
       await generate(events)
@@ -117,7 +117,7 @@ test('without a check config, names exactly the views a migration broke, while d
   expect(await json(['check'], { exitCode: 1 })).toMatchObject(failed)
   const text = await run(['check'], { exitCode: 1 })
   expect(text).toContain('Broken views: 9 (15 checked)\n')
-  expect(text).toContain(`Views not checked: 3\n- ${database}.by_id: parameterized\n- ${database}.secret_key: hidden_secret\n`)
+  expect(text).toContain(`Views not checked: 3\n- ${database}.by_column: parameterized\n- ${database}.secret_key: hidden_secret\n`)
 
   const off = { failOnBrokenViews: false }
   const payload = await json(['check'], { check: off })
@@ -362,6 +362,40 @@ test('a materialized view is broken when no insert or refresh can convert its ou
     expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views).toEqual({ checked: 14, broken: failing, notChecked: [] })
   }
 }, 180_000)
+
+test('a view with parameters is broken only by an error that no value of them avoids', async () => {
+  const { database } = await createProject(false)
+  const events = `FROM ${database}.events`
+  const compared: Record<string, string> = {
+    array: `SELECT id, day ${events} WHERE id IN {ids:Array(UInt64)} OR has({ids:Array(UInt64)}, id)`,
+    page: `SELECT id, day ${events} WHERE id BETWEEN {low:UInt64} AND {high:UInt64} ORDER BY id LIMIT {n:UInt64} OFFSET {skip:UInt64}`,
+    table: `SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.gone AS g ON s.id = g.id WHERE s.id = {id:UInt64}`,
+    types: `SELECT id, sum(amount) AS total ${events} WHERE day > {day:Date} AND toString(id) != {name:Enum8('}' = 1)} AND toDecimal64(id, 2) < {price:Decimal(18, 2)} AND (id, 1) != {pair:Tuple(UInt64, UInt8)} AND id != {maybe:Nullable(UInt64)} GROUP BY id`,
+  }
+  // Each works with one value and fails with the default, or its source could.
+  const decided: Record<string, [string, string]> = {
+    branch: [`SELECT if({flag:UInt8} = 1, id, gone) AS id ${events}`, 'flag = 1'],
+    chain: [`SELECT id FROM ${database}.array(ids = {ids:Array(UInt64)})`, 'ids = [1]'],
+    column: [`SELECT {name:Identifier} ${events}`, "name = 'id'"],
+    merge: [`SELECT day FROM merge('${database}', {tables:String})`, "tables = '^events$'"],
+    text: [`SELECT id ${events} WHERE day = {day:String}`, "day = '2026-01-01'"],
+    type: [`SELECT JSONExtract('{}', {type:String}) AS v, v.a AS a`, "type = 'Tuple(a UInt8)'"],
+  }
+  await db.command(`CREATE TABLE ${database}.gone (id UInt64) ENGINE = MergeTree ORDER BY id`)
+  const queries = { ...compared, ...Object.fromEntries(Object.entries(decided).map(([name, [as]]) => [name, as])) }
+  for (const [name, as] of Object.entries(queries)) await db.command(`CREATE VIEW ${database}.${name} AS ${as}`)
+  for (const [name, [, value]] of Object.entries(decided)) await db.query(`SELECT * FROM ${database}.${name}(${value})`)
+  const views = Object.entries(queries).map(([name, as]) => view({ database, name, as }))
+  const notChecked = Object.keys(decided).map((name) => ({ view: `${database}.${name}`, reason: 'parameterized' }))
+  expect(await checkViews(db, views)).toEqual({ checked: 4, broken: [], notChecked })
+
+  await db.command(`DROP TABLE ${database}.gone`)
+  await db.command(`ALTER TABLE ${database}.events DROP COLUMN day, MODIFY COLUMN amount String`)
+  expect(await checkViews(db, views)).toEqual({
+    checked: 5, notChecked: notChecked.filter((entry) => entry.view !== `${database}.text`),
+    broken: Object.entries({ array: 'day', page: 'day', table: 'gone', text: 'day', types: 'String' }).map(([name, error]) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
+  })
+}, 60_000)
 
 test('a view stopped by a memory limit is tried again: a working one passes, a broken one is still found', async () => {
   const { database } = await createProject(false)

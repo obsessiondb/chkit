@@ -59,6 +59,10 @@ const PICKED_NAME: Readonly<Record<number, RegExp>> = {
   43: /\b(?:arrayReduce\w*|initializeAggregation)\((?!')/,
   47: /\bmerge\((?!(?:(?:REGEXP\('[^']*'\)|[^(),]+), )?'[^']*'\))/,
 }
+/** Where a parameter only is compared, or limits the rows. Elsewhere its value could pick a type, a function or a table. */
+const COMPARED = / (?:LIMIT|OFFSET)(?: \S+ ,)? \{\}| (?:(?<!- )[<>=]|I?LIKE|IN|has)(?: \()? \{\}| \{\} (?=[<>=!]|I?LIKE |IN )/gi
+/** An `if` ignores an error in the branch it does not take. A call of `database.name` is another parameterized view. */
+const VALUE_DECIDES = / (?:multi)?if \(| (?:\. (?:\w+|`[^`]*`)|`[^`]*\.[^`]*`) \(/i
 /** How ClickHouse refuses a cast between two types whatever the value. */
 const NO_CAST_CODES: ReadonlySet<number> = new Set([43, 44, 48, 53, 70])
 
@@ -128,7 +132,9 @@ async function checkView(
   retry: { database: string; name: string; key: string }[]
 ): Promise<void> {
   const view = renderQualifiedName(database, name)
-  if (live?.kind === 'view' && hasParameters(live.query)) {
+  const parameterized = live?.kind === 'view' && hasParameters(live.query)
+  const sample = parameterized && sampleCall(view, live.query)
+  if (parameterized && !sample) {
     result.notChecked.push({ view: key, reason: 'parameterized' })
     return
   }
@@ -144,14 +150,17 @@ async function checkView(
   }
   try {
     // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
-    const error = live?.kind === 'materialized_view' ? await planQuery(db, live.query, live.to) : await planQuery(db, `SELECT * FROM ${view}`)
+    let error: string | undefined
+    if (sample) for (const statement of ['DESCRIBE', 'EXPLAIN']) await db.query(`${statement} (SELECT * FROM ${sample})`, LIMITS)
+    else error = live?.kind === 'materialized_view' ? await planQuery(db, live.query, live.to) : await planQuery(db, `SELECT * FROM ${view}`)
     result.checked++
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
     const code = serverCode(failure)
     const error = errorText(failure)
     // A parameterized view reports this even to a user without grants, who cannot see its query.
-    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
+    // ClickHouse 26.12 hides the parameters that a view passes on to another one.
+    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && (!live?.query || live.query.includes(HIDDEN_SECRET))) result.notChecked.push({ view: key, reason: 'parameterized' })
     // The view's query sets something this user may not change.
     else if (code === ACCESS_DENIED || code === SETTING_CONSTRAINT_VIOLATION) result.notChecked.push({ view: key, reason: 'access_denied', error })
     // UNKNOWN_TABLE, UNKNOWN_DATABASE
@@ -159,6 +168,9 @@ async function checkView(
     else if (isServerError(failure)) {
       result.notChecked.push({ view: key, reason: 'server_error', error })
       if (isTemporary(failure)) retry.push({ database, name, key })
+    } else if (sample && !CONCLUSIVE_CODES.has(code ?? 0) && code !== 60 && code !== 81) {
+      // The sample value can cause any other error.
+      result.notChecked.push({ view: key, reason: 'parameterized' })
     } else {
       result.checked++
       result.broken.push({ view: key, error })
@@ -261,6 +273,24 @@ function unlimited<T>(run: (settings?: ClickHouseSettings) => Promise<T>): Promi
 function hasParameters(query: string): boolean {
   const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
   return tokens.some((token, i) => token.text === '{' && tokens[i + 2]?.text === ':')
+}
+
+/** The parameterized `view` with default values, or undefined if another value could avoid an error about a missing name or a type. */
+function sampleCall(view: string, query: string): string | undefined {
+  const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
+  const values = new Map<string, string>()
+  let shape = ''
+  for (let i = 0; i < tokens.length; i++) {
+    const [token, name, colon, type] = tokens.slice(i, i + 4)
+    if (token?.text === '{' && name && colon?.text === ':' && type) {
+      while (tokens[i] && tokens[i]?.text !== '}') i++
+      values.set(name.text, query.slice(type.start, tokens[i]?.start))
+      shape += ' {}'
+    } else shape += ` ${token?.kind === 'string' ? "''" : token?.text}`
+  }
+  const decides = VALUE_DECIDES.test(shape) || shape.replace(COMPARED, '').includes('{}') || Object.values(PICKED_NAME).some((picked) => picked.test(query))
+  if (decides || [...values.values()].includes('Identifier')) return undefined
+  return `${view}(${[...values].map(([name, type]) => `${quoteIdentifier(name)} = defaultValueOfTypeName(${stringLiteral(type)})`).join(', ')})`
 }
 
 function isServerError(error: unknown): boolean {
