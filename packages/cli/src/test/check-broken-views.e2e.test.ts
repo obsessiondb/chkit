@@ -231,17 +231,6 @@ test('a table that has replaced a view is found, unless the user may not read it
   expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['schema_drift', 'broken_views'])
 }, 180_000)
 
-test('--table tries only the views that read or write the chosen tables', async () => {
-  const { database, json, migrate } = await createProject()
-  await migrate(DAY_REMOVED)
-  // other_database, and two whose sources the schema does not show: from_dictionary and huge_scalar, which reads numbers().
-  expect(await json(['check', '--table', 'remote'])).toMatchObject({ ok: true, views: { checked: 3, broken: [] } })
-  const { views } = await json(['check', '--table', 'events'], { exitCode: 1 })
-  expect(views.broken).toHaveLength(9)
-  expect(views.broken.map(({ view }: { view: string }) => view)).toContain(`${database}.days_chain`)
-  expect((await json(['check', '--table', 'target'], { exitCode: 1 })).views.broken).toMatchObject([{ view: `${database}.labels_join` }])
-}, 180_000)
-
 test('a project without views passes', async () => {
   const { json } = await createProject(false)
   expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 0, broken: [], notChecked: [] } })

@@ -72,7 +72,7 @@ Use `-t events`, `-t=events` or `-tevents`. Do not bundle short flags. Use `=` f
 Use `-t` or `--table` with an exact name (`app.events`), a trailing wildcard (`'app.events_*'`) or an unqualified name across databases (`events`).
 
 - `generate`, `migrate`, and `drift` use it to narrow the schema/migration operations they plan or evaluate.
-- For `check`, a matching selector scopes drift, [view](/cli/check/#broken-views) and plugin checks only. Pending migrations and checksums still cover all tables. **An unmatched selector skips every check** and exits 0 with a warning.
+- For `check`, a matching selector scopes drift and plugin checks only. Pending migrations and checksums still cover all tables. **An unmatched selector skips every check** and exits 0 with a warning.
 - `snapshot rebuild` rejects it: a rebuild always rewrites the whole snapshot.
 
 Other commands reject `--table` unless a plugin explicitly declares the flag.

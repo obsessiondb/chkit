@@ -38,7 +38,6 @@ export {
   settingValueFingerprint,
   withDefaultIndexGranularity,
 } from './table-settings.js'
-export { relatedDefinitions } from './object-dependencies.js'
 export { createSnapshot } from './snapshot.js'
 export {
   TEXT_INDEX_GRANULARITY,

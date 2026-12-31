@@ -18,7 +18,7 @@ chkit check [flags]
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--strict` | boolean | `false` | Fail on pending migrations, checksum mismatches, drift and broken views regardless of config |
-| `-t`, `--table <selector>` | string | — | [Scope drift, view and plugin checks](/cli/overview/#table-scope). An empty match skips the check. |
+| `-t`, `--table <selector>` | string | — | [Scope drift and plugin checks](/cli/overview/#table-scope). An empty match skips the check. |
 | `--only-views` | boolean | `false` | [Only try every view](#after-a-deploy), whatever the config. TypeScript only |
 
 Global flags documented on [CLI Overview](/cli/overview/#global-flags).
@@ -43,7 +43,7 @@ Global flags documented on [CLI Overview](/cli/overview/#global-flags).
 
 ### Broken views
 
-A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
+A migration that removes or retypes a column can break a view that reads it. The view's own definition is unchanged, so drift stays clean. `check` tries every view and materialized view in the snapshot on the live server and names each broken one with its ClickHouse error. A view missing on the server counts as broken, unless migrations are pending. `--table` does not limit the views. To switch this check off, set `check.failOnBrokenViews: false` and run `check` without `--strict`.
 
 `check` plans each query with `DESCRIBE` and `EXPLAIN`. It never writes to, refreshes or reads the rows of a view. Both do run a view's scalar and `EXISTS` subqueries, including an `IN` subquery inside one. Other `IN` subqueries do not run, with a few exceptions: in an explicit `PREWHERE`, in a condition on a virtual column such as `_part` or on a `system` table, and as `GLOBAL IN` on a distributed table. `check` stops each after its first block, for a MergeTree table typically one granule (8,192 rows) per data part. A slow or paid function called there runs for all these rows. A view's own `SETTINGS` can raise that amount or make every `IN` subquery run. If stopping early could have caused an error, `check` repeats the query without this limit, so these subqueries run in full, for at most 60 seconds or the user's own limit.
 
@@ -52,8 +52,6 @@ For a materialized view, `check` plans the live query, not the snapshot's, and a
 It also fails when ClickHouse cannot convert an output column to the target's type, whatever the value: an `Array` into a `UInt64`, or a `sumState` of a `UInt32` into an `AggregateFunction(sum, UInt64)`. Then every insert or refresh fails.
 
 When a temporary server condition stops a view, such as a memory limit, a timeout, too many queries or a lost connection, `check` tries it again once all other views are done: after 10 seconds, then after 30 more. No new attempt starts more than two minutes after the first pass.
-
-With `--table`, `check` tries only the views that read or write a chosen table, also through other views. When the schema does not show what a view reads, `check` tries it too: one that names a table without its database or outside the schema, or uses a table function or a `Distributed`, `Merge`, `Buffer` or `Alias` table.
 
 A view that another object has replaced, such as a table of the same name, is broken. If migrations are pending, it is listed as `not_created` instead.
 

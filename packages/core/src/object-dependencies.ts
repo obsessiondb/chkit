@@ -197,34 +197,6 @@ export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
   return inverted
 }
 
-/**
- * `tables` (`database.name`), the definitions that read or write one of them, directly or through
- * others, and every view whose SQL leaves open what it reads.
- */
-export function relatedDefinitions(definitions: SchemaDefinition[], tables: readonly string[]): SchemaDefinition[] {
-  const known = new Set(definitions.flatMap((def) => (def.kind === 'database' ? [] : [`${def.database}.${def.name}`])))
-  const related = new Set(definitions.filter((def) =>
-    def.kind === 'table' ? tables.includes(`${def.database}.${def.name}`) || isIndirectLoadEngine(def.engine) || engineName(def.engine) === 'Alias'
-      : (def.kind === 'view' || def.kind === 'materialized_view') && readsUnknownObject(def.as, known)
-  ).map(definitionKey))
-  const readers = invertDependencyGraph(buildDependencyGraph(definitions))
-  // The loop also visits the keys it adds.
-  for (const key of related) for (const reader of readers.get(key) ?? []) related.add(reader)
-  return definitions.filter((def) => related.has(definitionKey(def)))
-}
-
-function readsUnknownObject(sql: string, known: ReadonlySet<string>): boolean {
-  const tokens = significantTokens(sql)
-  const tableAt: number[] = []
-  sqlReferences(sql, '', undefined, tableAt)
-  const isUnknown = (ref: ObjectReference | undefined) => !ref || !known.has(`${ref.database}.${ref.name}`)
-  return hasUnqualifiedReference(sql) ||
-    // A table function, or a table outside the schema.
-    tableAt.some((i) => tokens[i + 1]?.text === '(' || (tokens[i + 1]?.text === '.' && isUnknown(qualifiedReference(tokens, i)))) ||
-    tokens.some((token, i) => OBJECT_NAME_FUNCTION.test(identifier(token)) && tokens[i + 1]?.text === '(' &&
-      isUnknown(objectNameArgument(tokens, i, '') ?? qualifiedReference(tokens, i + 2)))
-}
-
 function definitionReferences(def: SchemaDefinition, sources?: LoadSources): ObjectReference[] {
   if (def.kind === 'database') return []
   if (def.kind === 'view') return selectReferences(def.as, def.database, sources)
@@ -351,9 +323,9 @@ function dictionarySourceReferences(def: DictionaryDefinition, sources?: LoadSou
  * Objects a SQL query or expression reads: qualified `db.name` pairs anywhere,
  * the name argument of dictGet-family/joinGet/dictionary(), and unqualified
  * FROM/JOIN targets, resolved against `ownDatabase` unless a CTE in scope has
- * that name. `tableAt` receives the index of each token where a table can be named.
+ * that name.
  */
-function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources, tableAt?: number[]): ObjectReference[] {
+function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources): ObjectReference[] {
   const tokens = significantTokens(sql)
   const level = (query: boolean): QueryScope => ({ query, cteNames: new Set(), literalAliases: new Set(), withList: 'none' })
   const root = level(true)
@@ -383,7 +355,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources, 
         ...level(query || tableList), declaresOnClose, commaAdds: tableList ? 'table' : undefined,
         position: /^position$/i.test(identifier(tokens[i - 1])),
       })
-      const first = tableList ? unqualifiedTableTarget(tokens, i, ownDatabase, scopes, tableAt) : undefined
+      const first = tableList ? unqualifiedTableTarget(tokens, i, ownDatabase, scopes) : undefined
       if (first) references.push(first)
       continue
     }
@@ -401,7 +373,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources, 
     const found = [
       qualifiedReference(tokens, i),
       objectNameArgument(tokens, i, ownDatabase),
-      unqualifiedTableTarget(tokens, i, ownDatabase, scopes, tableAt),
+      unqualifiedTableTarget(tokens, i, ownDatabase, scopes),
     ]
     for (const reference of found) {
       if (reference) references.push(reference)
@@ -599,8 +571,7 @@ function unqualifiedTableTarget(
   tokens: SQLToken[],
   i: number,
   ownDatabase: string,
-  scopes: QueryScope[],
-  tableAt?: number[]
+  scopes: QueryScope[]
 ): ObjectReference | undefined {
   const scope = scopes.at(-1)
   const keyword = word(tokens, i)
@@ -625,8 +596,6 @@ function unqualifiedTableTarget(
   const next = tokens[index]
   const target = next ? identifierName(next) : undefined
   const after = word(tokens, index + 1)
-  // IN takes no table function.
-  if (target !== undefined && !(membership && after === '(')) tableAt?.push(index)
   // In `(from JOIN (a …))` the table is `from`: there is no function `join(…)`.
   if (target === undefined || after === '.' || (after === '(' && word(tokens, index) !== 'join')) return undefined
   // A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.

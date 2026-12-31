@@ -11,7 +11,7 @@ import {
 } from './index'
 import type { ColumnDefinition, SchemaDefinition } from './index'
 import type { MigrationOperation } from './index'
-import { buildDependencyGraph, orderByDependencies, relatedDefinitions } from './object-dependencies.js'
+import { buildDependencyGraph, orderByDependencies } from './object-dependencies.js'
 import { cycleRepairWork } from './column-cycle-repair.js'
 import { orderColumnStatements } from './column-order.js'
 import { columnDefaultReads, columnRenameKey } from './column-reads.js'
@@ -2537,50 +2537,5 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(cycleRepairWork.units).toBe(units)
     expect(sql[0]).toStartWith(`ALTER TABLE app.t MODIFY COLUMN \`${first}\` `)
     expect(new Bun.CryptoHasher('sha256').update(sql.join('\n')).digest('hex')).toBe(digest)
-  })
-})
-
-describe('relatedDefinitions', () => {
-  const related = (as: string, extra: SchemaDefinition[] = []) => {
-    const definitions = canonicalizeDefinitions([appTable('chosen'), appTable('other'), ...extra, appView('v', as)])
-    return relatedDefinitions(definitions, ['app.chosen']).some((def) => def.kind !== 'database' && def.name === 'v')
-  }
-
-  test('a view that reads the table counts, also through a view, a dictionary or a subquery', () => {
-    expect(related('SELECT id FROM app.chosen')).toBe(true)
-    expect(related('SELECT o.id FROM app.other AS o WHERE o.id IN (SELECT id FROM app.chosen)')).toBe(true)
-    expect(related('SELECT id FROM app.w', [appView('w', 'SELECT id FROM app.chosen')])).toBe(true)
-    expect(related("SELECT dictGet('app.d', 'name', id) AS n FROM app.other", [appDictionary('d', "CLICKHOUSE(TABLE 'chosen' DB 'app')")])).toBe(true)
-  })
-
-  test('a view that clearly reads other tables does not', () => {
-    expect(related('SELECT id FROM app.other')).toBe(false)
-    expect(related('SELECT o.id, other.id FROM app.other AS o JOIN app.other ON o.id = other.id')).toBe(false)
-    expect(related('SELECT payload.user.id AS id, n.key FROM app.other GROUP BY payload.user.id, n.key')).toBe(false)
-    expect(related('SELECT id FROM app.other WHERE id IN (toUInt64(1), toUInt64(2))')).toBe(false)
-    expect(related("SELECT dictGet('app.d', 'name', id) AS n FROM app.other", [appDictionary('d', "CLICKHOUSE(TABLE 'other' DB 'app')")])).toBe(false)
-    expect(related('WITH c AS (SELECT id FROM app.other) SELECT c.id FROM c')).toBe(false)
-    expect(related('SELECT id FROM app.w', [appView('w', 'SELECT id FROM app.other')])).toBe(false)
-  })
-
-  test('a view whose SQL leaves open what it reads counts', () => {
-    const over = (engine: string) => [table({ database: 'app', name: 't', columns: [{ name: 'id', type: 'UInt64' }], engine, primaryKey: ['id'], orderBy: ['id'] })]
-    expect(related('SELECT id FROM chosen')).toBe(true)
-    expect(related('SELECT id FROM app.not_in_schema')).toBe(true)
-    expect(related('SELECT id AS external FROM external.events')).toBe(true)
-    expect(related('SELECT o.id AS external FROM app.other AS o, external.events AS e')).toBe(true)
-    for (const name of ["'external.d'", "concat('app.', 'd')", "('app.d')"]) expect(related(`SELECT dictGet(${name}, 'name', id) AS n FROM app.other`)).toBe(true)
-    expect(related('SELECT id FROM app.other WHERE id IN (external.ids)')).toBe(true)
-    expect(related("SELECT o.id FROM app.other AS o, mergeTreeIndex('app', 'chosen') AS i")).toBe(true)
-    expect(related("SELECT id FROM merge('app', '^cho')")).toBe(true)
-    expect(related("SELECT * FROM mergeTreeIndex('app', 'chosen')")).toBe(true)
-    expect(related('SELECT id FROM app.w', [appView('w', "SELECT id FROM merge('app', '^cho')")])).toBe(true)
-    for (const engine of ["Distributed('c', 'app', 'chosen')", "Merge('app', '^cho')", "Alias('app', 'chosen')"]) expect(related('SELECT id FROM app.t', over(engine))).toBe(true)
-  })
-
-  test('a materialized view that writes the table counts', () => {
-    const mv = (to: string) => materializedView({ database: 'app', name: 'mv', to: { database: 'app', name: to }, as: 'SELECT id FROM app.other' })
-    const names = (to: string) => relatedDefinitions(canonicalizeDefinitions([appTable('chosen'), appTable('other'), mv(to)]), ['app.chosen']).length
-    expect([names('chosen'), names('other')]).toEqual([2, 1])
   })
 })
