@@ -370,7 +370,7 @@ test('a view with parameters is broken only by an error that no value of them av
   const compared: Record<string, string> = {
     array: `SELECT id, day ${events} WHERE id IN {ids:Array(UInt64)}`,
     branch_apart: `SELECT if(id = 1, id, amount) AS value, day ${events} WHERE id = {id:UInt64}`,
-    page: `SELECT id, day ${events} WHERE id BETWEEN {low:UInt64} AND {high:UInt64} ORDER BY id LIMIT {n:UInt64} OFFSET {skip:UInt64}`,
+    page: `SELECT id, day ${events} WHERE id BETWEEN {low:UInt64} AND {high:UInt64} ORDER BY id LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
     table: `SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.gone AS g ON s.id = g.id WHERE s.id = {id:UInt64}`,
     types: `SELECT id, sum(amount) AS total ${events} WHERE id IN (SELECT id ${events} WHERE id > {least:UInt64}) AND day > {day:Date} AND toString(id) != {name:Enum8('}' = 1)} AND toDecimal64(id, 2) < {price:Decimal(18, 2)} AND (id, 1) != {pair:Tuple(UInt64, UInt8)} AND id != {maybe:Nullable(UInt64)} GROUP BY id`,
   }

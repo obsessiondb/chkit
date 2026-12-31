@@ -70,7 +70,7 @@ const CLAUSES = [...FILTERS, 'SELECT', 'WITH', 'FROM', 'JOIN', 'USING', 'GROUP',
 /** Words before a parenthesis that is not a function's. */
 const NO_CALL = [...CLAUSES, 'AND', 'OR', 'NOT', 'IN', 'LIKE', 'ILIKE']
 /** A view or column named like a filter clause: a clause only follows the end of an expression. */
-const NAMED_FILTER = new RegExp(`(?:[^\\s\\w'"\`)\\]}]|\\b(?:${[...NO_CALL, 'AS', 'DISTINCT'].join('|')}))\\s*\\b(?:${FILTERS.join('|')})\\b`, 'i')
+const NAMED_FILTER = new RegExp(`(?:[^\\s\\w'"\`)\\]{}]|\\b(?:${[...NO_CALL, 'AS', 'DISTINCT'].join('|')}))\\s*\\b(?:${FILTERS.join('|')})\\b`, 'i')
 /** How ClickHouse refuses a cast between two types whatever the value. */
 const NO_CAST_CODES: ReadonlySet<number> = new Set([43, 44, 48, 53, 70])
 
