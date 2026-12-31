@@ -231,6 +231,19 @@ test('a table that has replaced a view is found, unless the user may not read it
   expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['schema_drift', 'broken_views'])
 }, 180_000)
 
+test('the query cache does not hide that a view was created or replaced', async () => {
+  const { database, other, json, createUser } = await createProject()
+  const user = await createUser('cached', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'save'", [`SELECT ON ${database}.*`, `SELECT ON ${other}.*`, `dictGet ON ${database}.*`])
+  const broken = async (exitCode: number) => (await json(['check', '--only-views'], { user, exitCode })).views.broken
+  await db.command(`DROP VIEW ${database}.days_in SYNC`)
+  expect(await broken(1)).toMatchObject([{ view: `${database}.days_in`, error: expect.stringContaining('days_in') }])
+  await db.command(`CREATE VIEW ${database}.days_in AS SELECT id FROM ${database}.source`)
+  expect(await broken(0)).toEqual([])
+  await db.command(`DROP VIEW ${database}.days_in SYNC`)
+  await db.command(`CREATE TABLE ${database}.days_in (id UInt64) ENGINE = MergeTree ORDER BY id`)
+  expect(await broken(1)).toMatchObject([{ view: `${database}.days_in`, error: expect.stringContaining('another object') }])
+}, 180_000)
+
 test('a project without views passes', async () => {
   const { json } = await createProject(false)
   expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 0, broken: [], notChecked: [] } })

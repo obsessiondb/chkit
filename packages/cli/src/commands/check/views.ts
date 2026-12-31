@@ -87,7 +87,9 @@ export async function checkViews(db: ClickHouseExecutor, definitions: readonly S
     try {
       if (!live) {
         if (!(await canLimit(db))) return { ...result, notChecked: views.map(({ key }) => ({ view: key, reason: 'settings_locked', error: SETTINGS_LOCKED })) }
-        const details = await listViewDetails(db, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
+        // A cached lookup can miss a new view or still list a replaced one.
+        const uncached: Pick<ClickHouseExecutor, 'query'> = { query: (sql) => db.query(sql, { use_query_cache: 0 }) }
+        const details = await listViewDetails(uncached, [...new Set(views.map((view) => view.database))], new Set(views.map((view) => view.key)))
         live = new Map(details.map((view) => [`${view.database}.${view.name}`, view]))
       }
     } catch (failure) {

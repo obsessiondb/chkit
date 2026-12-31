@@ -80,7 +80,7 @@ Known limits:
 
 Run `chkit check --only-views` as the last deploy step. It needs only the snapshot and a connection, and skips pending migrations, checksums, drift and plugins, so they cannot decide the result. It ignores `check.failOnBrokenViews`, counts a missing view as broken and cannot be combined with `--table`.
 
-It also fails when the user may not read a view (`access_denied`), because that view was not tried. Give the user the grant, or the right to change the setting, that the error names. In general, the user needs `SELECT` on each view and on what it reads, `SHOW COLUMNS` on each materialized view and its target, and `dictGet` on the dictionaries. Views that need parameters do not fail it.
+It also fails when the user may not read a view (`access_denied`), because that view was not tried. Give the user the grant, or the right to change the setting, that the error names. In general, the user needs `SELECT` on each view and on what it reads, `SHOW COLUMNS` on each materialized view and its target, and `dictGet` on the dictionaries. Views listed as `parameterized` do not fail it, but if the user cannot see the definition, such a view can be listed as `access_denied`.
 
 ```
 Check status: failed
