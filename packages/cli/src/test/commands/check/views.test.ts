@@ -7,14 +7,14 @@ import { checkViews } from '../../../commands/check/views.js'
 const serverError = (code: string) => Object.assign(new Error(`server said ${code}`), { code })
 
 /** `answer` fails or answers each query that plans view app.v. `probes` lists them. */
-async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, seconds = 0, rejected = '', refused = (_settings: ClickHouseSettings): boolean => false, wait = async (_seconds: number): Promise<unknown> => undefined, lookup = () => {} } = {}) {
+async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, seconds = 0, cap = null as string | null, rejected = '', refused = (_settings: ClickHouseSettings): boolean => false, wait = async (_seconds: number): Promise<unknown> => undefined, lookup = () => {} } = {}) {
   const probes: string[] = []
   const db = {
     async query(sql: string, settings: ClickHouseSettings = {}) {
       if (sql.includes('getSetting')) {
         lookup()
         if (rejected) throw serverError(rejected)
-        return [{ analyzer, seconds }]
+        return [{ analyzer, seconds, cap }]
       }
       if (settings.max_execution_time && refused(settings)) throw serverError('452')
       if (!/^(DESCRIBE|EXPLAIN)/.test(sql)) return []
@@ -139,6 +139,13 @@ describe('checkViews', () => {
     })
     expect(result.broken).toEqual([{ view: 'app.v', error: 'server said 386' }])
     expect(probes).toEqual(['DESCRIBE limited', 'DESCRIBE', 'EXPLAIN'])
+  })
+
+  test('a run time capped at 30 seconds and not set is 30 seconds', async () => {
+    const seen: unknown[] = []
+    const refused = (settings: ClickHouseSettings) => Number(settings.max_execution_time) > 30
+    expect((await check((settings) => { seen.push(settings.max_execution_time) }, { cap: '30', refused })).result).toEqual(HEALTHY)
+    expect(seen).toEqual([30, 30])
   })
 
   test('with the old analyzer, any EXPLAIN error counts', async () => {

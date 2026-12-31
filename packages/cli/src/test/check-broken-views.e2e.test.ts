@@ -236,10 +236,10 @@ test('an IN subquery is not run, and a break inside it is found', async () => {
 
 test("the checking user's own settings and limits never lead to a wrong verdict", async () => {
   const { database, json, generate, run, createUser } = await createProject(false)
-  // Both subqueries fail when they are shortened. The second one reads more rows than the capped users may.
+  // The subqueries fail when they are shortened. The first one reads and groups more rows than the capped users may.
   const zone = "(SELECT if(max(number) > 10, 'UTC', 'x') FROM numbers(1000))"
   const views = `
-  v('counted', 'SELECT id, (SELECT throwIf(max(number) < 900000) FROM numbers(1000000)) AS n FROM ${database}.source'),
+  v('counted', 'SELECT id, (SELECT throwIf(count() < 900000) FROM (SELECT number FROM numbers(1000000) GROUP BY number)) AS n FROM ${database}.source'),
   v('zone_join', "SELECT s.id AS id, toDateTime(s.id, ${zone}) AS time FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.amount"),
   mv('zone_label', "SELECT id, 'x' AS label FROM ${database}.source WHERE toDateTime(id, ${zone}) > 0"),`
   await generate(EVENTS, views)
@@ -248,8 +248,9 @@ test("the checking user's own settings and limits never lead to a wrong verdict"
   const free = [
     undefined, await user('subcolumns', 'describe_include_subcolumns = 1'), await user('key', 'force_primary_key = 1'),
     await user('rows', "max_rows_to_read = 10000, read_overflow_mode = 'break'"), await user('bytes', 'max_bytes_to_read = 10000'),
+    await user('time_cap', 'max_execution_time MAX 30'),
   ]
-  const capped = [await user('capped', 'max_rows_to_read = 10000 MAX 10000'), await user('capped_break', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break'")]
+  const capped = [await user('capped', 'max_rows_to_read = 10000 MAX 10000'), await user('capped_break', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break'"), await user('groups', "max_rows_to_group_by = 10000, group_by_overflow_mode = 'break'")]
   const locked = [await user('endless', 'max_execution_time = 0 CONST'), await user('partial', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break' CONST")]
   const notConfirmed = { view: `${database}.counted`, reason: 'server_error', error: expect.stringMatching(/Not confirmed: .*rows/) }
   for (const user of free) expect(await json(['check', '--only-views'], { user })).toMatchObject({ ok: true, views: { checked: 3, broken: [], notChecked: [] } })

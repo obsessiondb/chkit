@@ -27,8 +27,17 @@ const EVERY_QUERY: ClickHouseSettings = {
   use_query_cache: 0,
   describe_include_subcolumns: 0,
   print_pretty_type_names: 0,
-  // With 'break', a query that runs out of time returns a partial result.
+  // With 'break', a query that reaches a limit returns a partial result. Each run sets read_overflow_mode itself.
   timeout_overflow_mode: 'throw',
+  timeout_overflow_mode_leaf: 'throw',
+  read_overflow_mode_leaf: 'throw',
+  group_by_overflow_mode: 'throw',
+  sort_overflow_mode: 'throw',
+  set_overflow_mode: 'throw',
+  join_overflow_mode: 'throw',
+  distinct_overflow_mode: 'throw',
+  transfer_overflow_mode: 'throw',
+  result_overflow_mode: 'throw',
   // EXPLAIN stops at a table without a condition on its key before it gets to the join keys.
   force_primary_key: 0,
 }
@@ -140,9 +149,10 @@ async function findLimits(db: ClickHouseExecutor): Promise<Limits | undefined> {
     if (![164, SETTING_CONSTRAINT_VIOLATION].includes(serverCode(error) ?? 0)) throw error
     return undefined
   }
-  const rows = await db.query<{ analyzer: boolean | number; seconds: number }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer, getSetting('max_execution_time') AS seconds", SHORT).catch(locked)
+  const rows = await db.query<{ analyzer: boolean | number; seconds: number; cap: string | null }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer, getSetting('max_execution_time') AS seconds, (SELECT max FROM system.settings WHERE name = 'max_execution_time') AS cap", SHORT).catch(locked)
   if (!rows) return undefined
-  const own = Number(rows[0]?.seconds) || MAX_SECONDS
+  // A cap does not limit a user whose own value is 0.
+  const own = Number(rows[0]?.seconds) || Number(rows[0]?.cap) || MAX_SECONDS
   for (const max_execution_time of new Set([Math.min(own, MAX_SECONDS), own])) {
     for (const reads of WHOLE_READS) {
       const full = { ...EVERY_QUERY, ...reads, max_execution_time }
