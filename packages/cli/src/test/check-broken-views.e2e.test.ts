@@ -246,12 +246,12 @@ test("the checking user's own settings and limits never lead to a wrong verdict"
   await run(['migrate', '--apply'])
   const user = (name: string, settings: string) => createUser(name, settings, [`SELECT, SHOW ON ${database}.*`])
   const free = [
-    undefined, await user('subcolumns', 'describe_include_subcolumns = 1'), await user('key', 'force_primary_key = 1'),
+    undefined, await user('subcolumns', 'describe_include_subcolumns = 1'), await user('force', "force_primary_key = 1, force_index_by_date = 1, force_optimize_projection = 1, force_optimize_projection_name = 'p', force_optimize_skip_unused_shards = 1"),
     await user('rows', "max_rows_to_read = 10000, read_overflow_mode = 'break'"), await user('bytes', 'max_bytes_to_read = 10000'),
-    await user('time_cap', 'max_execution_time MAX 30'),
+    await user('time_cap', 'max_execution_time MAX 30'), await user('time_min', 'max_execution_time MIN 90'),
   ]
   const capped = [await user('capped', 'max_rows_to_read = 10000 MAX 10000'), await user('capped_break', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break'"), await user('groups', "max_rows_to_group_by = 10000, group_by_overflow_mode = 'break'")]
-  const locked = [await user('endless', 'max_execution_time = 0 CONST'), await user('partial', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break' CONST")]
+  const locked = [await user('index', "force_data_skipping_indices = 'idx'"), await user('endless', 'max_execution_time = 0 CONST'), await user('partial', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break' CONST")]
   const notConfirmed = { view: `${database}.counted`, reason: 'server_error', error: expect.stringMatching(/Not confirmed: .*rows/) }
   for (const user of free) expect(await json(['check', '--only-views'], { user })).toMatchObject({ ok: true, views: { checked: 3, broken: [], notChecked: [] } })
   for (const user of capped) {

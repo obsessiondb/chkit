@@ -38,8 +38,12 @@ const EVERY_QUERY: ClickHouseSettings = {
   distinct_overflow_mode: 'throw',
   transfer_overflow_mode: 'throw',
   result_overflow_mode: 'throw',
-  // EXPLAIN stops at a table without a condition on its key before it gets to the join keys.
+  // These make EXPLAIN refuse a query that would be slow, before it gets to the join keys.
   force_primary_key: 0,
+  force_index_by_date: 0,
+  force_optimize_projection: 0,
+  force_optimize_projection_name: '',
+  force_optimize_skip_unused_shards: '0',
 }
 // DESCRIBE and EXPLAIN run subqueries. These stop each one after its first block, for MergeTree a granule per part.
 const SHORT: ClickHouseSettings = {
@@ -57,7 +61,7 @@ const WHOLE_READS: ClickHouseSettings[] = [
   { read_overflow_mode: 'throw' },
 ]
 const MAX_SECONDS = 60
-const SETTINGS_LOCKED = 'Trying views needs a user who may change query settings (readonly = 2 is enough, readonly = 1 is not). A locked setting such as max_threads, or max_execution_time locked at 0, prevents it.'
+const SETTINGS_LOCKED = 'Trying views needs a user who may change query settings (readonly = 2 is enough, readonly = 1 is not). A locked setting such as max_threads, max_execution_time locked at 0, or force_data_skipping_indices prevents it.'
 
 /** The settings for this user's queries, each with a time limit. */
 interface Limits {
@@ -149,11 +153,13 @@ async function findLimits(db: ClickHouseExecutor): Promise<Limits | undefined> {
     if (![164, SETTING_CONSTRAINT_VIOLATION].includes(serverCode(error) ?? 0)) throw error
     return undefined
   }
-  const rows = await db.query<{ analyzer: boolean | number; seconds: number; cap: string | null }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer, getSetting('max_execution_time') AS seconds, (SELECT max FROM system.settings WHERE name = 'max_execution_time') AS cap", SHORT).catch(locked)
-  if (!rows) return undefined
-  // A cap does not limit a user whose own value is 0.
-  const own = Number(rows[0]?.seconds) || Number(rows[0]?.cap) || MAX_SECONDS
-  for (const max_execution_time of new Set([Math.min(own, MAX_SECONDS), own])) {
+  const rows = await db.query<{ analyzer: boolean | number; forced: string; value: string; min: string | null; max: string | null }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer, getSetting('force_data_skipping_indices') AS forced, value, min, max FROM system.settings WHERE name = 'max_execution_time'", SHORT).catch(locked)
+  // Like the other force settings, it can hide a broken join, but ClickHouse does not accept an empty value for it.
+  if (!rows || rows[0]?.forced) return undefined
+  const [value, min, max] = [rows[0]?.value, rows[0]?.min, rows[0]?.max].map(Number)
+  const own = value || MAX_SECONDS
+  // A locked value may have no min or max, so it is the second attempt.
+  for (const max_execution_time of new Set([Math.max(min || 0, Math.min(own, max || MAX_SECONDS, MAX_SECONDS)), own])) {
     for (const reads of WHOLE_READS) {
       const full = { ...EVERY_QUERY, ...reads, max_execution_time }
       if (await db.query('SELECT 1', full).catch(locked)) return { short: { ...SHORT, max_execution_time }, full, old: Number(rows[0]?.analyzer) !== 1 }
