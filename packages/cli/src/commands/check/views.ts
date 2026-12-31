@@ -65,10 +65,12 @@ const PICKED_NAME: Readonly<Record<number, RegExp>> = {
  */
 const NAME_CODES: ReadonlySet<number> = new Set([46, 47, 60, 81])
 /** Clauses that only drop rows: a value in them decides no name, unless a function or an alias passes it on. */
-const FILTERS = ['WHERE', 'PREWHERE', 'HAVING', 'QUALIFY', 'ON', 'LIMIT', 'OFFSET']
+const FILTERS = ['WHERE', 'PREWHERE', 'HAVING', 'QUALIFY', 'LIMIT', 'OFFSET']
 const CLAUSES = [...FILTERS, 'SELECT', 'WITH', 'FROM', 'JOIN', 'USING', 'GROUP', 'ORDER', 'BY', 'WINDOW', 'SETTINGS', 'UNION', 'INTERSECT', 'EXCEPT']
-/** Words before a parenthesis that is not a function's. `has` returns a UInt8 for any value. */
-const NO_CALL = [...CLAUSES, 'AND', 'OR', 'NOT', 'IN', 'LIKE', 'ILIKE', 'HAS']
+/** Words before a parenthesis that is not a function's. */
+const NO_CALL = [...CLAUSES, 'AND', 'OR', 'NOT', 'IN', 'LIKE', 'ILIKE']
+/** A view or column named like a filter clause: a clause only follows the end of an expression. */
+const NAMED_FILTER = new RegExp(`(?:[^\\s\\w'"\`)\\]}]|\\b(?:${[...NO_CALL, 'AS', 'DISTINCT'].join('|')}))\\s*\\b(?:${FILTERS.join('|')})\\b`, 'i')
 /** How ClickHouse refuses a cast between two types whatever the value. */
 const NO_CAST_CODES: ReadonlySet<number> = new Set([43, 44, 48, 53, 70])
 
@@ -283,15 +285,9 @@ function hasParameters(query: string): boolean {
 /** A call of the parameterized `view` with default values, or undefined if a value could decide which names it uses. */
 function sampleCall(view: string, query: string): string | undefined {
   // ClickHouse 26.12 hides the arguments for another parameterized view.
-  if (query.includes(HIDDEN_SECRET)) return undefined
+  if (query.includes(HIDDEN_SECRET) || NAMED_FILTER.test(query)) return undefined
   const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
-  const words: string[] = []
-  for (const { kind, text } of tokens) {
-    const word = kind === 'identifier' ? text.toUpperCase() : ''
-    // A view or column can have such a name too. A clause follows the end of an expression.
-    const named = FILTERS.includes(word) && (/^[^\w'"`)\]}]/.test(tokens[words.length - 1]?.text ?? '') || [...NO_CALL, 'AS', 'DISTINCT'].includes(words.at(-1) ?? ''))
-    words.push(named ? '' : word)
-  }
+  const words = tokens.map(({ kind, text }) => (kind === 'identifier' ? text.toUpperCase() : ''))
   const values = new Map<string, string>()
   // The clause at each open parenthesis, or CALL in the arguments of a function.
   const clauses = ['FROM']

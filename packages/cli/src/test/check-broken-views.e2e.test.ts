@@ -368,7 +368,7 @@ test('a view with parameters is broken only by an error that no value of them av
   const { database } = await createProject(false)
   const events = `FROM ${database}.events`
   const compared: Record<string, string> = {
-    array: `SELECT id, day ${events} WHERE id IN {ids:Array(UInt64)} OR has({ids:Array(UInt64)}, id)`,
+    array: `SELECT id, day ${events} WHERE id IN {ids:Array(UInt64)}`,
     branch_apart: `SELECT if(id = 1, id, amount) AS value, day ${events} WHERE id = {id:UInt64}`,
     page: `SELECT id, day ${events} WHERE id BETWEEN {low:UInt64} AND {high:UInt64} ORDER BY id LIMIT {n:UInt64} OFFSET {skip:UInt64}`,
     table: `SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.gone AS g ON s.id = g.id WHERE s.id = {id:UInt64}`,
@@ -383,6 +383,7 @@ test('a view with parameters is broken only by an error that no value of them av
     chain_picks: [`SELECT id FROM offset(flag = {flag:UInt8})`, 'flag = 1'],
     column: [`SELECT {name:Identifier} ${events}`, "name = 'id'"],
     fold: [`SELECT id ${events} WHERE {every:UInt8} OR id = toString(id)`, 'every = 1'],
+    join: [`SELECT s.id AS id FROM ${database}.source AS s INNER JOIN ${database}.source AS t ON s.id = t.id AND t.id = {id:UInt64}`, 'id = 1'],
     merge: [`SELECT day FROM merge('${database}', {tables:String})`, "tables = '^events$'"],
     text: [`SELECT id ${events} WHERE day = {day:String}`, "day = '2026-01-01'"],
     tuple: [`SELECT sum(tupleElement(('a', 2), 1 + ({n:UInt8} = 1))) AS total`, 'n = 1'],
