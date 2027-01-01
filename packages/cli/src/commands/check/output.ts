@@ -46,10 +46,10 @@ export function evaluateCheck(inputs: CheckInputs): CheckResult {
   return { ok: failedChecks.length === 0, failedChecks }
 }
 
-function failedViewChecks(views: ViewCheck): string[] {
+function failedViewChecks(views: ViewCheck, failing: ViewCheck['notChecked'][number]['reason'][] = ['server_error']): string[] {
   return [
     ...(views.broken.length ? ['broken_views'] : []),
-    ...(views.notChecked.some((view) => view.reason === 'server_error') ? ['views_not_checked'] : []),
+    ...(views.notChecked.some((view) => failing.includes(view.reason)) ? ['views_not_checked'] : []),
   ]
 }
 
@@ -165,13 +165,16 @@ function renderViews({ checked, broken, notChecked }: ViewCheck): void {
 
 /** Reports `check --only-views`. */
 export function reportViews(views: ViewCheck, jsonMode: boolean): void {
-  const failedChecks = failedViewChecks(views)
+  const failedChecks = failedViewChecks(views, ['server_error', 'access_denied'])
   const ok = failedChecks.length === 0
   if (jsonMode) {
     emitJson('check', { ok, failedChecks, views })
   } else {
     console.log(`Check status: ${ok ? 'ok' : 'failed'}`)
     renderViews(views)
+    if (views.notChecked.some((view) => view.reason === 'access_denied')) {
+      console.log('--only-views fails on access_denied, because those views were not tried. Give this user the grant, or the right to change the setting, that each error names.')
+    }
     if (!ok) console.log(`Failed checks: ${failedChecks.join(', ')}`)
   }
   if (!ok) process.exitCode = 1

@@ -17,6 +17,10 @@ async function check(answer: (settings: ClickHouseSettings, sql: string) => void
         return [{ analyzer, forced, value: String(seconds), min, max }]
       }
       if (settings.max_execution_time && refused(settings)) throw serverError('452')
+      if (sql.includes('system.tables')) {
+        expect(settings).toMatchObject({ use_query_cache: 0, limit: '0', timeout_overflow_mode: 'throw', result_overflow_mode: 'throw', read_overflow_mode_leaf: 'throw' })
+        return [{ database: 'app', name: 'v', engine: 'View', query: [1, 'SELECT 1'], ddl: [1, 'CREATE VIEW app.v AS SELECT 1'] }]
+      }
       if (!/^(DESCRIBE|EXPLAIN)/.test(sql)) return []
       probes.push(`${sql.slice(0, 8).trim()}${settings.max_rows_to_read === '1' ? ' limited' : ''}`)
       expect(settings.max_execution_time).toBeGreaterThan(0)

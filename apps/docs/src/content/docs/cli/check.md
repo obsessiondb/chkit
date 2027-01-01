@@ -53,14 +53,16 @@ It also fails when ClickHouse cannot convert an output column to the target's ty
 
 When a temporary server condition stops a view, such as a memory limit, a timeout, too many queries or a lost connection, `check` tries it again once all other views are done: after 10 seconds, then after 30 more. No new attempt starts more than two minutes after the first pass.
 
+A view that another object has replaced, such as a table of the same name, is broken. If migrations are pending, it is listed as `not_created` instead.
+
 Some views are listed as not checked:
 
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
 | `parameterized` | The view needs parameters | No |
-| `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets | No |
+| `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets. The error names the missing grant or the setting | Only with `--only-views` |
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
-| `not_created` | The view is missing on the server and migrations are pending | No |
+| `not_created` | The view is missing on the server, or another object has its name, and migrations are pending | No |
 | `settings_locked` | The user may not change query settings (`readonly = 1`, a locked setting such as `max_threads`, or `max_execution_time` locked at 0) or has `force_data_skipping_indices` set, so no view is tried. `readonly = 2` works | Only with `--only-views` |
 | `server_error` | A timeout, memory limit, lost connection, a row limit of the user that `check` may not lift, an external source that is down or rejects its login, or a similar error, which says nothing about the view, also after the new attempts | Yes, as `views_not_checked` |
 
@@ -70,7 +72,6 @@ Known limits:
 - Some outputs that a target cannot store are not detected: one for an `EPHEMERAL` column, a bare `NULL`, a `Nullable(String)` that a refresh writes into an `Array`, one that fits with only one value of `join_use_nulls` while the insert or refresh uses the other, and any output of a view with a subquery that fails, or changes the output's type, when it is stopped early. Before ClickHouse 26.12, neither is any output of a view that uses the old analyzer, through its own `SETTINGS` or the user's.
 - On ClickHouse 26.3 and 26.8, `check` accepts a materialized view that turns the old analyzer on in its own `SETTINGS`, reads `merge()` and is not refreshable, although every insert fails.
 - A working materialized view can be reported as broken when the user who inserts, or the view's definer, has a setting that changes the type of an output and the user who runs `check` does not. `check` accounts for `join_use_nulls`, unless its user may not change that setting.
-- `--only-views` does not notice that a table has replaced a view of the same name. Drift does.
 - Settings in the profile of the user who runs `check` that make queries fail on purpose, such as `max_rows_to_read_leaf`, can change the result. Use a user without them.
 - A view whose own `SETTINGS` raise both `max_rows_to_read` and `max_bytes_to_read` runs its subqueries in full.
 - A working view can be reported as broken when a scalar subquery picks a type by name, picks an aggregate function whose result type then conflicts with another expression, picks the database of `merge()` through a `WITH` alias, or picks the table that `merge()` reads and another matching table has a different type for the same column.
@@ -78,6 +79,8 @@ Known limits:
 #### After a deploy
 
 Run `chkit check --only-views` as the last deploy step. It needs only the snapshot and a connection, and skips pending migrations, checksums, drift and plugins, so they cannot decide the result. It ignores `check.failOnBrokenViews`, counts a missing view as broken and cannot be combined with `--table`.
+
+It also fails when the user may not read a view (`access_denied`), because that view was not tried. Give the user the grant, or the right to change the setting, that the error names. In general, the user needs `SELECT` on each view and on what it reads, `SHOW COLUMNS` on each materialized view and its target, and `dictGet` on the dictionaries. Views listed as `parameterized` do not fail it, but if the user cannot see the definition, such a view can be listed as `access_denied`.
 
 ```
 Check status: failed
@@ -183,7 +186,7 @@ Possible values for `failedChecks`:
 - `checksum_mismatch` — applied migration checksums don't match
 - `schema_drift` — live schema differs from snapshot
 - `broken_views` — a view no longer works
-- `views_not_checked` — a server error left a view without a result
+- `views_not_checked` — a server error, or with `--only-views` a missing access right, left a view without a result
 - `plugin:<name>` — a plugin check reported an error
 
 ## Related commands
