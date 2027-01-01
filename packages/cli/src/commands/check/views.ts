@@ -108,6 +108,12 @@ const PICKED_NAME: Readonly<Record<number, RegExp>> = {
   43: /\b(?:arrayReduce\w*|initializeAggregation)\((?!')/,
   47: /\bmerge\((?!(?:(?:REGEXP\('[^']*'\)|[^(),]+), )?'[^']*'\))/,
 }
+/** Unlike these, a type error can depend on a parameter's value: ClickHouse skips the rest of `1 OR …`. */
+const UNKNOWN_NAME_CODES: ReadonlySet<number> = new Set([46, 47, 60, 81])
+const ROW_FILTERS = ['WHERE', 'PREWHERE', 'HAVING', 'QUALIFY', 'LIMIT', 'OFFSET']
+const CLAUSES = [...ROW_FILTERS, 'SELECT', 'WITH', 'FROM', 'JOIN', 'ON', 'USING', 'GROUP', 'ORDER', 'BY', 'WINDOW', 'SETTINGS', 'UNION', 'INTERSECT', 'EXCEPT']
+const NOT_FUNCTIONS = [...CLAUSES, 'AND', 'OR', 'NOT', 'IN', 'LIKE', 'ILIKE']
+const ROW_FILTER_AS_NAME = new RegExp(`(?:[^\\s\\w'"\`)\\]{}]|\\b(?:${[...NOT_FUNCTIONS, 'AS', 'DISTINCT'].join('|')}))\\s*\\b(?:${ROW_FILTERS.join('|')})\\b`, 'i')
 /** How ClickHouse refuses a cast between two types whatever the value. */
 const NO_CAST_CODES: ReadonlySet<number> = new Set([43, 44, 48, 53, 70])
 
@@ -204,7 +210,9 @@ async function checkView(
     }
   }
   if (live && live.kind !== kind) return addReplaced()
-  if (live?.kind === 'view' && hasParameters(live.query)) {
+  const parameterized = live?.kind === 'view' && hasParameters(live.query)
+  const sample = parameterized && !limits.old && callWithDefaults(view, live.query)
+  if (parameterized && !sample) {
     result.notChecked.push({ view: key, reason: 'parameterized' })
     return
   }
@@ -220,7 +228,9 @@ async function checkView(
   }
   try {
     // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
-    const error = live?.kind === 'materialized_view' ? await planQuery(db, limits, live.query, live.to) : await planQuery(db, limits, `SELECT ${live ? '*' : '1'} FROM ${view}`)
+    let error: string | undefined
+    if (sample) await confirmed(db, `DESCRIBE (SELECT * FROM ${sample})`, limits, UNKNOWN_NAME_CODES)
+    else error = live?.kind === 'materialized_view' ? await planQuery(db, limits, live.query, live.to) : await planQuery(db, limits, `SELECT ${live ? '*' : '1'} FROM ${view}`)
     // ClickHouse lists every object that a user may read.
     if (!live) return addReplaced()
     result.checked++
@@ -230,7 +240,7 @@ async function checkView(
     const text = errorText(unwrapRejectedLogin(failure))
     const error = isRejectedLogin(failure) && isServerError(failure) ? `A source of this view rejects the login: ${text.split('\n')[0]}` : text
     // A parameterized view reports this even to a user without grants, who cannot see its query.
-    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
+    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && (!live?.query || mayHideParameters(live.query))) result.notChecked.push({ view: key, reason: 'parameterized' })
     // The view's query sets something this user may not change.
     else if (code === ACCESS_DENIED || code === SETTING_CONSTRAINT_VIOLATION) result.notChecked.push({ view: key, reason: 'access_denied', error })
     // UNKNOWN_TABLE, UNKNOWN_DATABASE
@@ -238,6 +248,8 @@ async function checkView(
     else if (isServerError(failure, true)) {
       result.notChecked.push({ view: key, reason: 'server_error', error })
       if (isTemporary(failure)) retry.push(expected)
+    } else if (sample && !UNKNOWN_NAME_CODES.has(code ?? 0)) {
+      result.notChecked.push({ view: key, reason: 'parameterized' })
     } else {
       result.checked++
       result.broken.push({ view: key, error })
@@ -316,13 +328,14 @@ async function planQuery(db: ClickHouseExecutor, limits: Limits, query: string, 
 }
 
 /** Runs `sql` with the short limits, and in full if they could have caused its error. */
-async function confirmed(db: ClickHouseExecutor, sql: string, { short, full, old }: Limits): Promise<{ rows: { name: string; type: string }[]; full: boolean }> {
+async function confirmed(db: ClickHouseExecutor, sql: string, { short, full, old }: Limits, worthConfirming?: ReadonlySet<number>): Promise<{ rows: { name: string; type: string }[]; full: boolean }> {
   const run = async (settings: ClickHouseSettings) => ({ rows: await db.query<{ name: string; type: string }>(sql, settings), full: settings === full })
   return run(short).catch(async (first: unknown) => {
     const code = serverCode(first)
     // The old analyzer does not always quote the query in its error.
     const context = old ? `${first} ${sql}` : String(first)
     if (short === full || code === undefined || isServerError(first) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
+    if (worthConfirming && !worthConfirming.has(code) && !USER_LIMIT_CODES.has(code)) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
     return run(full).catch((second: unknown) => {
       const answer = unwrapRejectedLogin(second)
@@ -338,6 +351,36 @@ async function confirmed(db: ClickHouseExecutor, sql: string, { short, full, old
 function hasParameters(query: string): boolean {
   const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
   return tokens.some((token, i) => token.text === '{' && tokens[i + 2]?.text === ':')
+}
+
+/** ClickHouse 26.12 hides the arguments of a parameterized view that the query reads. */
+function mayHideParameters(query: string): boolean {
+  return query.includes(HIDDEN_SECRET)
+}
+
+function callWithDefaults(view: string, query: string): string | undefined {
+  if (mayHideParameters(query) || ROW_FILTER_AS_NAME.test(query)) return undefined
+  const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
+  const words = tokens.map(({ kind, text }) => (kind === 'identifier' ? text.toUpperCase() : ''))
+  const values = new Map<string, string>()
+  const enclosing = ['FROM']
+  for (let i = 0; i < tokens.length; i++) {
+    const clause = enclosing.at(-1) ?? ''
+    const [token, name, colon, type] = tokens.slice(i, i + 4)
+    if (token?.text === '{' && name && colon?.text === ':' && type) {
+      const onlyFiltersRows = ROW_FILTERS.includes(clause) && enclosing.every((outer) => [...ROW_FILTERS, 'FROM', 'JOIN'].includes(outer))
+      if (!onlyFiltersRows || type.text === 'Identifier') return undefined
+      while (tokens[i] && tokens[i]?.text !== '}') i++
+      values.set(name.text, `${quoteIdentifier(name.text)} = defaultValueOfTypeName(${stringLiteral(query.slice(type.start, tokens[i]?.start))})`)
+    } else if (token?.text === '(' || token?.text === '[') {
+      const before = tokens[i - 1]
+      const isArgument = token.text === '[' || before?.kind === 'quoted_identifier' || (before?.kind === 'identifier' && !NOT_FUNCTIONS.includes(words[i - 1] ?? ''))
+      enclosing.push(isArgument ? 'FUNCTION' : clause)
+    } else if (token?.text === ')' || token?.text === ']') enclosing.pop()
+    else if (words[i] === 'AS' && ROW_FILTERS.includes(clause)) return undefined
+    else if (CLAUSES.includes(words[i] ?? '') && clause !== 'FUNCTION') enclosing[enclosing.length - 1] = words[i] ?? ''
+  }
+  return `${view}(${[...values.values()].join(', ')})`
 }
 
 /** `full`: a shortened query can exceed a limit that the full one does not, so only a full run's row limits count. */

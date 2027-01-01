@@ -51,6 +51,8 @@ For a materialized view, `check` plans the live query, not the snapshot's, and a
 
 It also fails when ClickHouse cannot convert an output column to the target's type, whatever the value: an `Array` into a `UInt64`, or a `sumState` of a `UInt32` into an `AggregateFunction(sum, UInt64)`. Then every insert or refresh fails.
 
+A view with parameters is planned with the default value of each parameter's type, such as `0` or an empty string. It counts as broken only when a column, table, database or function it uses is missing, which no value avoids. A type that no longer fits is not reported. This works when the parameters only filter or limit the rows: they are used in `WHERE`, `HAVING`, `LIMIT` or `OFFSET`, outside of any function.
+
 When a temporary server condition stops a view, such as a memory limit, a timeout, too many queries or a lost connection, `check` tries it again once all other views are done: after 10 seconds, then after 30 more. No new attempt starts more than two minutes after the first pass.
 
 A view that another object has replaced, such as a table of the same name, is broken. If migrations are pending, it is listed as `not_created` instead.
@@ -59,7 +61,7 @@ Some views are listed as not checked:
 
 | Reason | Meaning | Fails the check |
 |--------|---------|-----------------|
-| `parameterized` | The view needs parameters | No |
+| `parameterized` | The view needs parameters and uses one in another way: in the `SELECT` list, a join condition, a `WITH` query, a function, a table function or another view with parameters, or as an `Identifier`. Also when the default value caused an error, or the user's profile turns the old analyzer on | No |
 | `access_denied` | The user may not read the view, its definition or something it reads, or may not change a setting that its query sets. The error names the missing grant or the setting | Only with `--only-views` |
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
 | `not_created` | The view is missing on the server, or another object has its name, and migrations are pending | No |
@@ -80,14 +82,14 @@ Known limits:
 
 Run `chkit check --only-views` as the last deploy step. It needs only the snapshot and a connection, and skips pending migrations, checksums, drift and plugins, so they cannot decide the result. It ignores `check.failOnBrokenViews`, counts a missing view as broken and cannot be combined with `--table`.
 
-It also fails when the user may not read a view (`access_denied`), because that view was not tried. Give the user the grant, or the right to change the setting, that the error names. In general, the user needs `SELECT` on each view and on what it reads, `SHOW COLUMNS` on each materialized view and its target, and `dictGet` on the dictionaries. Views listed as `parameterized` do not fail it, but if the user cannot see the definition, such a view can be listed as `access_denied`.
+It also fails when the user may not read a view (`access_denied`), because that view was not tried. Give the user the grant, or the right to change the setting, that the error names. In general, the user needs `SELECT` on each view and on what it reads, `SHOW COLUMNS` on each materialized view and its target, and `dictGet` on the dictionaries. Views listed as `parameterized` do not fail it, but a view with parameters that the user may not read can be listed as `access_denied`, which does.
 
 ```
 Check status: failed
 Broken views: 1 (14 checked)
 - analytics.daily_totals: Unknown expression identifier `amount` in scope SELECT sum(amount) AS total FROM analytics.events.
 Views not checked: 1
-- analytics.events_by_id: parameterized
+- analytics.events_by_column: parameterized
 Failed checks: broken_views
 ```
 
@@ -166,7 +168,7 @@ chkit check --json
     "broken": [
       { "view": "analytics.daily_totals", "error": "Unknown expression identifier `amount` in scope SELECT sum(amount) AS total FROM analytics.events." }
     ],
-    "notChecked": [{ "view": "analytics.events_by_id", "reason": "parameterized" }]
+    "notChecked": [{ "view": "analytics.events_by_column", "reason": "parameterized" }]
   },
   "plugins": {
     "codegen": {

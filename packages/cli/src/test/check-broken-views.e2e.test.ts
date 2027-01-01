@@ -64,7 +64,7 @@ export default schema(
   v('days_chain', 'SELECT id FROM ${database}.days'),
   v('days_in', "SELECT id FROM ${database}.source WHERE id IN (SELECT id FROM ${database}.events WHERE day > '2020-01-01')"),
   v('totals', 'SELECT sum(amount) AS total FROM ${database}.events'),
-  v('by_id', 'SELECT id FROM ${database}.events WHERE id = {id:UInt64}'),
+  v('by_column', 'SELECT {column:Identifier} FROM ${database}.events'),
   v('other_database', 'SELECT id FROM ${other}.remote'),
   v('from_dictionary', "SELECT dictGet('${database}.labels_dict', 'label', id) AS label FROM ${database}.source"),
   mv('labels', "SELECT id, 'x' AS label FROM ${database}.source"),
@@ -85,7 +85,7 @@ export default schema(
 
   return {
     database, other, dir, run, json, generate,
-    parameterized: { view: `${database}.by_id`, reason: 'parameterized' },
+    parameterized: { view: `${database}.by_column`, reason: 'parameterized' },
     hidden: ['secret_key', 'secret_remote'].map((name) => ({ view: `${database}.${name}`, reason: 'hidden_secret' })),
     async migrate(events: string) {
       await generate(events)
@@ -117,7 +117,7 @@ test('without a check config, names exactly the views a migration broke, while d
   expect(await json(['check'], { exitCode: 1 })).toMatchObject(failed)
   const text = await run(['check'], { exitCode: 1 })
   expect(text).toContain('Broken views: 9 (15 checked)\n')
-  expect(text).toContain(`Views not checked: 3\n- ${database}.by_id: parameterized\n- ${database}.secret_key: hidden_secret\n`)
+  expect(text).toContain(`Views not checked: 3\n- ${database}.by_column: parameterized\n- ${database}.secret_key: hidden_secret\n`)
 
   const off = { failOnBrokenViews: false }
   const payload = await json(['check'], { check: off })
@@ -234,7 +234,7 @@ test('a table that has replaced a view is found, unless the user may not read it
   expect(await only(['ids', 'labels', 'days', 'labels_join'], {})).toEqual(replaced)
   expect(await only(['ids', 'labels'], { user })).toMatchObject([{ reason: 'access_denied' }, { reason: 'access_denied' }])
   const old = await createUser('old', 'allow_experimental_analyzer = 0', [`SHOW DATABASES ON ${database}.*`])
-  expect(await only(['by_id'], { user: old })).toMatchObject([{ reason: 'access_denied' }])
+  expect(await only(['by_column'], { user: old })).toMatchObject([{ reason: 'access_denied' }])
   expect(await json(['check'], { exitCode: 1 })).toMatchObject({ failedChecks: ['schema_drift', 'broken_views'], views: { checked: 15 } })
 }, 180_000)
 
@@ -352,6 +352,7 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   v('picked_function', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT arrayReduce(if(fn = '', 'max', fn), [toString(day)]) AS x FROM ${database}.events"),
   v('picked_table', "SELECT day FROM merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names))"),
   v('picked_table_chain', 'SELECT day FROM ${database}.picked_table'),
+  v('picked_table_filter', 'SELECT day FROM ${database}.picked_table WHERE day > {day:Date}'),
   mv('picked_state', "WITH assumeNotNull((SELECT argMax(fn, n) FROM ${database}.names)) AS fn SELECT id, arrayReduce(if(fn = 'sum', 'maxState', 'sumState'), [id]) AS price FROM ${database}.source", { to: { database, name: 'states' } }),
   mv('picked_table_old', "SELECT s.id AS id, toString(m.day) AS label FROM ${database}.source AS s INNER JOIN merge('${database}', (SELECT argMax(tables, n) FROM ${database}.names)) AS m ON s.id = m.id SETTINGS allow_experimental_analyzer = 0", { refresh: { every: '1 YEAR', append: true } }),`
   await generate(EVENTS, views)
@@ -362,13 +363,13 @@ test('a view whose subquery picks the table or the aggregate function passes unt
   await db.command(`SYSTEM WAIT VIEW ${database}.picked_table_old`)
   expect(await db.query(`SELECT count() > 0 AS filled FROM ${database}.target`)).toEqual([{ filled: 1 }])
   expect(await db.query(`SELECT toUInt32(sumMerge(price)) AS price FROM ${database}.states`)).toEqual([{ price: 1 }])
-  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 8, broken: [], notChecked: [] } })
+  expect(await json(['check', '--only-views'])).toMatchObject({ ok: true, views: { checked: 9, broken: [], notChecked: [] } })
 
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views).toEqual({
-    checked: 8, notChecked: [],
-    broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain', 'picked_table_old'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
+    checked: 9, notChecked: [],
+    broken: ['fixed_function', 'fixed_table', 'fixed_table_unquoted', 'picked_function', 'picked_table', 'picked_table_chain', 'picked_table_filter', 'picked_table_old'].map((name) => ({ view: `${database}.${name}`, error: expect.stringContaining('day') })),
   })
 }, 180_000)
 
@@ -450,6 +451,59 @@ test('a materialized view is broken when no insert or refresh can convert its ou
     expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views).toEqual({ checked: 14, broken: failing, notChecked: [] })
   }
 }, 180_000)
+
+test('a view with parameters is broken only by an error that no value of them avoids', async () => {
+  const { database, createUser } = await createProject(false)
+  const events = `FROM ${database}.events`
+  const valuesOnlyFilter: Record<string, string> = {
+    array: `SELECT id, day ${events} WHERE id IN {ids:Array(UInt64)}`,
+    branch_apart: `SELECT if(id = 1, id, amount) AS value, day ${events} WHERE id = {id:UInt64}`,
+    page: `SELECT id, day ${events} WHERE id BETWEEN {low:UInt64} AND {high:UInt64} ORDER BY id LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+    table: `SELECT s.id FROM ${database}.source AS s INNER JOIN ${database}.gone AS g ON s.id = g.id WHERE s.id = {id:UInt64}`,
+    types: `SELECT id, sum(amount) AS total ${events} WHERE id IN (SELECT id ${events} WHERE id > {least:UInt64}) AND day > {day:Date} AND toString(id) != {name:Enum8('}' = 1)} AND toDecimal64(id, 2) < {price:Decimal(18, 2)} AND (id, 1) != {pair:Tuple(UInt64, UInt8)} AND id != {maybe:Nullable(UInt64)} GROUP BY id`,
+  }
+  const valueCanDecide: Record<string, [string, string]> = {
+    alias: [`SELECT sum(tupleElement(('a', 2), 1 + second)) AS total ${events} WHERE (({n:UInt8} = 1) AS second) OR id = 0`, 'n = 1'],
+    // Its name is also a keyword, and chain_picks calls it without its database.
+    offset: [`SELECT if({flag:UInt8} = 1, id, gone) AS id ${events}`, 'flag = 1'],
+    chain: [`SELECT id FROM ${database}.array(ids = {ids:Array(UInt64)})`, 'ids = [1]'],
+    chain_picks: [`SELECT id FROM offset(flag = {flag:UInt8})`, 'flag = 1'],
+    column: [`SELECT {name:Identifier} ${events}`, "name = 'id'"],
+    fold: [`SELECT id ${events} WHERE {every:UInt8} OR id = toString(id)`, 'every = 1'],
+    join: [`SELECT s.id AS id FROM ${database}.source AS s INNER JOIN ${database}.source AS t ON s.id = t.id AND t.id = {id:UInt64}`, 'id = 1'],
+    merge: [`SELECT day FROM merge('${database}', {tables:String})`, "tables = '^events$'"],
+    text: [`SELECT id ${events} WHERE day = {day:String}`, "day = '2026-01-01'"],
+    tuple: [`SELECT sum(tupleElement(('a', 2), 1 + ({n:UInt8} = 1))) AS total`, 'n = 1'],
+    type: [`SELECT JSONExtract('{}', {type:String}) AS v, v.a AS a`, "type = 'Tuple(a UInt8)'"],
+  }
+  await db.command(`CREATE TABLE ${database}.gone (id UInt64) ENGINE = MergeTree ORDER BY id`)
+  const queries = { ...valuesOnlyFilter, ...Object.fromEntries(Object.entries(valueCanDecide).map(([name, [as]]) => [name, as])) }
+  const inside = createLiveExecutor({ ...LOCAL_STACK_ENV, clickhouseDatabase: database })
+  cleanups.push(() => inside.close())
+  for (const [name, as] of Object.entries(queries)) await inside.command(`CREATE VIEW ${database}.${name} AS ${as}`)
+  for (const [name, [, value]] of Object.entries(valueCanDecide)) await inside.query(`SELECT * FROM ${database}.${name}(${value})`)
+  const views = Object.entries(queries).map(([name, as]) => view({ database, name, as }))
+  const notChecked = Object.keys(valueCanDecide).sort().map((name) => ({ view: `${database}.${name}`, reason: 'parameterized' }))
+  expect(await checkViews(inside, views)).toEqual({ checked: 5, broken: [], notChecked })
+
+  await db.command(`DROP TABLE ${database}.gone`)
+  await db.command(`ALTER TABLE ${database}.events DROP COLUMN day, MODIFY COLUMN amount String`)
+  expect(await checkViews(inside, views)).toEqual({
+    checked: 5, notChecked: [...notChecked.filter((entry) => entry.view !== `${database}.text`), { view: `${database}.types`, reason: 'parameterized' }],
+    broken: Object.entries({ array: 'day', branch_apart: 'day', page: 'day', table: 'gone', text: 'day' }).map(([name, error]) => ({ view: `${database}.${name}`, error: expect.stringContaining(error) })),
+  })
+
+  const verdictOfPage = async (name: string, settings: string, grants: string[]) => {
+    const { username, password } = await createUser(name, settings, grants)
+    const executor = createLiveExecutor({ ...LOCAL_STACK_ENV, clickhouseUser: username, clickhousePassword: password })
+    return checkViews(executor, views.filter((definition) => definition.name === 'page')).finally(() => executor.close())
+  }
+  expect((await verdictOfPage('may_not_read', '', [`SHOW TABLES ON ${database}.*`])).notChecked).toMatchObject([{ reason: 'access_denied' }])
+  const old = await verdictOfPage('old', 'allow_experimental_analyzer = 0', [`SELECT, SHOW ON ${database}.*`])
+  const [effective] = await db.query<{ analyzer: boolean }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer SETTINGS allow_experimental_analyzer = 0")
+  if (effective?.analyzer) expect(old).toMatchObject({ broken: [{ error: expect.stringContaining('day') }], notChecked: [] })
+  else expect(old).toMatchObject({ checked: 0, broken: [], notChecked: [{ reason: 'parameterized' }] })
+}, 60_000)
 
 test('a view stopped by a memory limit is tried again: a working one passes, a broken one is still found', async () => {
   const { database } = await createProject(false)
