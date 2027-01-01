@@ -491,12 +491,12 @@ test('a view whose external source is down or rejects the login is not checked, 
     error: name.startsWith('login') ? expect.stringMatching(/^A source of this view rejects the login: [^\n]*Authentication failed[^\n]*$/) : expect.any(String),
   })))
 
-  const reachedByFullRun = views.map(({ name, as }) => view({ database, name: `full_run_${name}`, as: `SELECT (SELECT throwIf(count() < 100) FROM numbers(100)) AS id UNION ALL ${as}` }))
+  const reachedByFullRun = views.map(({ name, as }) => view({ database, name: `full_run_${name}`, as: `SELECT (SELECT throwIf(count() < 100, 'too\\nfew') FROM numbers(100)) AS id UNION ALL ${as}` }))
   for (const { name, as } of reachedByFullRun) await db.command(`CREATE VIEW ${database}.${name} (id UInt64) AS ${as}`)
   const full = await checkViews(db, reachedByFullRun, { wait: async () => {} })
   expect({ checked: full.checked, broken: full.broken }).toEqual({ checked: 2, broken: [{ view: `${database}.full_run_no_table`, error: expect.stringContaining('gone') }] })
   expect(full.notChecked).toEqual(notChecked.map((entry) => ({
-    view: entry.view.replace('.', '.full_run_'), reason: 'server_error', error: expect.stringContaining('Not confirmed: '),
+    view: entry.view.replace('.', '.full_run_'), reason: 'server_error', error: expect.stringMatching(entry.view.includes('.login') ? /Not confirmed: .*Authentication failed/ : /Not confirmed: /),
   })))
 
   const retried: string[] = []

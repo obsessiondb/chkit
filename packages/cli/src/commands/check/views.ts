@@ -309,7 +309,10 @@ async function confirmed(db: ClickHouseExecutor, sql: string, { short, full, old
     // A shortened subquery can fail on its own, so only the full query proves other errors.
     return run(full).catch((second: unknown) => {
       const answer = unwrapRejectedLogin(second)
-      if (first instanceof Error && answer instanceof Error && serverCode(second) !== undefined && isServerError(second, true)) answer.message = `${first.message.trim()} Not confirmed: ${answer.message}`
+      if (first instanceof Error && answer instanceof Error && serverCode(second) !== undefined && isServerError(second, true)) {
+        const shortError = first.message.trim()
+        answer.message = `${isRejectedLogin(second) ? shortError.split('\n')[0] : shortError} Not confirmed: ${answer.message}`
+      }
       throw second
     })
   })
