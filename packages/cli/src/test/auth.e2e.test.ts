@@ -28,8 +28,7 @@ describe('@chkit/cli auth error e2e', () => {
     )
 
     try {
-      // HOME/XDG override isolates the run from any stored ObsessionDB profile,
-      // so the vanilla executor path (and wrapConnectionError) is exercised.
+      // Isolates the run from any stored ObsessionDB profile, so the vanilla executor path is exercised.
       const result = runCli(dir, ['status', '--config', configPath, '--json'], {
         HOME: dir,
         XDG_CONFIG_HOME: dir,
@@ -38,7 +37,6 @@ describe('@chkit/cli auth error e2e', () => {
       const combined = `${result.stdout}\n${result.stderr}`
       expect(combined).toContain(`Authentication failed for user "${clickhouseUser}"`)
       expect(combined).toContain('Check CLICKHOUSE_USER / CLICKHOUSE_PASSWORD')
-      // The leaked server remediation blurb must be gone.
       expect(combined).not.toContain('clickhouse.cloud')
       expect(combined).not.toContain('/etc/clickhouse-server')
     } finally {

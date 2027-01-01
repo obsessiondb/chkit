@@ -74,7 +74,6 @@ describe('@chkit/cli query arguments (#584)', () => {
 				expect(JSON.parse(result.stdout).data).toEqual([{ n: -1 }])
 			}
 
-			// After `--`, `-1` is SQL: ClickHouse rejects it, not the flag parser.
 			const terminated = runCli(dir, ['query', '--', '-1'], env)
 			expect(terminated.exitCode).toBe(1)
 			expect(terminated.stderr.toLowerCase()).toContain('syntax error')

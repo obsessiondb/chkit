@@ -6,7 +6,7 @@ export interface SkillHintState {
   lastDismissed?: string
 }
 
-export const HINT_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000 // 30 days
+export const HINT_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000
 
 function stateDir(): string {
   return join(homedir(), '.chkit')

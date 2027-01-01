@@ -33,12 +33,7 @@ export interface LoadedPlugin {
   options: Record<string, unknown>
   rawOptions: Record<string, unknown>
   plugin: ChxPlugin
-  /**
-   * True for built-in plugins (e.g. `core`) loaded by the CLI itself rather
-   * than from the user's config. Their hook/command errors are surfaced raw,
-   * without the `Plugin "<name>" failed in ...` wrapper that only makes sense
-   * for third-party plugins the user explicitly registered.
-   */
+  /** Built into the CLI: its errors surface raw, without the `Plugin "<name>" failed in ...` wrapper. */
   internal?: boolean
 }
 
@@ -109,7 +104,7 @@ export interface PluginRuntime {
 
 export interface PluginContext {
   executor: ClickHouseExecutor
-  /** True when an executor was provided (either from config or a plugin). False when using the null executor. */
+  /** False when `executor` is the null executor. */
   hasExecutor: boolean
   /** The async insert settings migrate took out of clickhouse.url, when its executor uses that URL. */
   urlInsertSettings?: ClickHouseSettings
@@ -251,11 +246,7 @@ export interface ChxPluginCommand<TOptions = Record<string, unknown>> {
   flags?: readonly FlagDef[]
   optionsSchema?: SafeParseable<TOptions>
   flagMapping?: FlagMapping
-  /**
-   * `false` when the command takes no positional arguments: the CLI then
-   * rejects any, before or after `--`, as it does for its own commands, and
-   * the command does not run (#659). Unset, the command gets them in `args`.
-   */
+  /** `false` rejects positional arguments before the command runs; unset, the command gets them in `args`. */
   takesArgs?: boolean
   run: (
     context: ChxPluginCommandContext<TOptions>,
@@ -275,13 +266,7 @@ export interface ChxPluginHooks {
   onSchemaLoaded?: (
     context: ChxOnSchemaLoadedContext
   ) => SchemaDefinition[] | undefined | Promise<SchemaDefinition[] | undefined>
-  /**
-   * Runs in `generate` on the previous snapshot's definitions before they are
-   * compared with the schema. A plugin that rewrites the schema in
-   * `onSchemaLoaded` applies the same rewrite here, so a snapshot written
-   * before the rewrite existed does not plan a change. Must not log or throw
-   * for definitions the schema no longer has.
-   */
+  /** Must apply the same rewrite as `onSchemaLoaded`, or an older snapshot plans a change. Must not log or throw for definitions the schema no longer has. */
   onSnapshotLoaded?: (
     context: ChxOnSchemaLoadedContext
   ) => SchemaDefinition[] | undefined | Promise<SchemaDefinition[] | undefined>

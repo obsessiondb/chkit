@@ -12,11 +12,7 @@ import {
   type CutoverTarget,
 } from '../src/test/cutover-scenario.js'
 
-// Zero-downtime cutover (#202) on test/cluster/2shard (2 shards x 2 replicas,
-// ClickHouse 25.3) in cluster mode: DDL runs ON CLUSTER, the copy runs on
-// every shard, and writers insert into both shards during the cutover.
-// Outside src/, excluded from default CI. Run via `bun run test:cluster:2shard`
-// after `bun run cluster:2shard:up`. Hard-fails (never skips) if unreachable.
+// Opt-in, outside default CI: `bun run cluster:2shard:up`, then `bun run test:cluster:2shard`.
 const NODES = (
   process.env.CHKIT_CLUSTER_2S_NODES ??
   'http://localhost:8133,http://localhost:8134,http://localhost:8135,http://localhost:8136'
@@ -75,7 +71,6 @@ describe('generate --cutover on a 2-shard cluster (#202)', () => {
     }, 300_000)
   }
 
-  // {uuid} in the sorting key is not the replication path.
   test('stops before it creates anything when {uuid} is only in the sorting key of the table', async () => {
     await runRefusedAtStartScenario(
       clusterTarget(),

@@ -21,7 +21,6 @@ import {
 const UNION =
 	'WITH task_capture AS (SELECT number AS id FROM numbers(3)) SELECT id FROM task_capture WHERE id IN (SELECT number FROM numbers(2)) UNION ALL SELECT id FROM task_capture'
 
-/** Migrates a project with scalar WITH, UNION CTE and SQL UDF views, and hands it to `run`. */
 async function withStoredQueries(
 	run: (project: {
 		db: ReturnType<typeof createLiveExecutor>
@@ -140,7 +139,7 @@ test('fresh scalar WITH, UNION CTE and SQL UDF views pass strict check, which na
 
 test('drift reports every semantic change of a stored query', () =>
 	withStoredQueries(async ({ db, database, ai, chkit }) => {
-		// ObsessionDB has applied CREATE OR REPLACE VIEW on one server only (#394).
+		// ObsessionDB has applied CREATE OR REPLACE VIEW on one server only.
 		const replaceView = async (name: string, query: string) => {
 			const view = `${quoteIdent(database)}.${name}`
 			const key = `view:${database}.${name}`
@@ -177,7 +176,6 @@ test('drift reports every semantic change of a stored query', () =>
 			expectQueryMismatch('queue')
 		}
 
-		// Recreated unchanged, neither view drifts: the mismatches above come from the queries.
 		await replaceView('queue', UNION)
 		await replaceView('ai', ai)
 		expect(JSON.parse(chkit('drift').stdout).objectDrift).toEqual([])

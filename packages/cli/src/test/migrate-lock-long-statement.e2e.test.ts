@@ -8,16 +8,10 @@ import { MigrateError } from '../commands/migrate/errors.js'
 import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
 import { LOCAL, quiet } from './migrate-lock-fixture.js'
 
-// #874: the run's statements go through a session client, which takes one
-// query at a time, while its heartbeats renew the claim on a session-less
-// client of their own (openConcurrent, as migrate does). Heartbeats on the
-// main client would wait for the statement or be refused, and the lock would
-// lapse during it.
+// A session client takes one query at a time, so heartbeats on it would wait for the statement and the lock would lapse.
 
 const TIMEOUT_MS = 180_000
-// About 9 s at 0.25 s per row. The first renewal is sent within validMs of the claim
-// and holds for validMs from its send, so a run still holding after 2 * validMs renewed
-// at least twice.
+// About 9 s at 0.25 s per row: a run still holding after 2 * validMs renewed at least twice.
 const ROWS = 36
 
 test('heartbeats keep the migrate lock held through a long statement on the main client', async () => {

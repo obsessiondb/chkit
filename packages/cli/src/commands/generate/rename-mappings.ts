@@ -193,7 +193,6 @@ export function resolveActiveRenames(
   for (const mapping of mappings) {
     if (!findObject(previous, mapping.oldDatabase, mapping.oldName, kind)) continue
     if (!findObject(next, mapping.newDatabase, mapping.newName, kind)) continue
-    // Only a hint already recorded on the destination can outlive a completed rename.
     const prior = findObject(previous, mapping.newDatabase, mapping.newName, kind)
     const hint = prior?.kind === kind ? prior.renamedFrom : undefined
     if (mapping.source === 'schema' && hint?.name === mapping.oldName &&

@@ -14,16 +14,8 @@ import {
 } from './e2e-testkit.js'
 import { BACKFILL_PLUGIN_ENTRY, CORE_ENTRY, createFixture, runCli } from './testkit.test'
 
-// chkit#243: backfill chunks run `INSERT INTO t SELECT * FROM t`. A user
-// profile with asterisk_include_materialized_columns / asterisk_include_alias_columns
-// enabled adds MATERIALIZED and ALIAS columns to `*`, but not to the INSERT's
-// implicit column list. Without pinning those settings in the chunk query,
-// copy mode fails with NUMBER_OF_COLUMNS_DOESNT_MATCH, and an mv_replay of a
-// `SELECT *` view whose target has one more column silently shifts values.
-//
-// The profile is simulated with @clickhouse/client URL parameters, which every
-// chkit client (including the fire-and-forget chunk submitter) sends with each
-// request: the same layer a server-side settings profile sets.
+// These settings add MATERIALIZED and ALIAS columns to `*`, but not to an INSERT's implicit column list.
+// @clickhouse/client sends URL parameters with every request, as a server-side settings profile would.
 const PROFILE_PARAMS = {
   ch_asterisk_include_materialized_columns: '1',
   ch_asterisk_include_alias_columns: '1',
@@ -81,10 +73,6 @@ describe('backfill under a profile that widens SELECT *', () => {
   }, 120_000)
 })
 
-// chkit#291: an mv_replay of a `SELECT *` view writes each target column by
-// name, as ClickHouse does when the view inserts into its TO table, whatever
-// the target's column order or extra DEFAULT/MATERIALIZED/ALIAS columns. The
-// source has a MATERIALIZED column the widened profile would add to `*`.
 describe('mv_replay of a SELECT * view under a profile that widens SELECT *', () => {
   test('fills an extra DEFAULT column of a target outside the schema', async () => {
     const rows = await runMvReplay({
@@ -164,11 +152,6 @@ interface MvReplayFixture {
   target: string
 }
 
-/**
- * Plan and run an mv_replay backfill of a `SELECT *` view from the shared
- * source shape into a target with `targetColumns`, and return the target's
- * rows as strings.
- */
 async function runMvReplay(input: {
   label: string
   targetColumns: string
@@ -198,12 +181,7 @@ function planMvReplay(fixture: Awaited<ReturnType<typeof createFixture>>, target
   return planned.planId
 }
 
-/**
- * Create the source (with a MATERIALIZED column the profile adds to `*`) and
- * the target, insert one source row, and declare the `SELECT *` view (and
- * optionally the target) in the schema. The view itself is never created: the
- * replay reads its query from the schema.
- */
+/** The view is never created: the replay reads its query from the schema. */
 async function withMvReplayFixture<T>(
   input: { label: string; targetColumns: string; declareTarget?: string },
   body: (context: MvReplayFixture) => Promise<T>,
@@ -255,11 +233,6 @@ export default schema(${declaredTarget}materializedView({
   }
 }
 
-/**
- * Create a two-partition table, plan and run a copy backfill of it through the
- * CLI under the widened-asterisk profile, and return what `SELECT *` exposes
- * under that profile plus each distinct row with its number of copies.
- */
 async function runCopyBackfill(input: {
   label: string
   columns: string

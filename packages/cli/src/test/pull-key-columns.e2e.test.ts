@@ -6,9 +6,7 @@ import { createFixture } from './drift-fixture.js'
 import { createStatelessLiveExecutor, createPrefix, dropDatabase, formatTestDiagnostic, waitForTable } from './e2e-testkit.js'
 import { spawnWithTimeout } from './spawn-cli.js'
 
-// Always on the local stack: once the stored key loses the quotes around `true`,
-// an ObsessionDB server that restarts can neither load nor drop the table, and
-// every read of system.tables on it fails.
+// Always on the local stack: once the stored key loses the quotes around `true`, a restarted ObsessionDB server can neither load nor drop the table, and every read of system.tables on it fails.
 test('pull --force preserves the existing file when ClickHouse loses key quotes', async () => {
   const database = createPrefix('key_pull')
   const db = createStatelessLiveExecutor(LOCAL_STACK_ENV)

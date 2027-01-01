@@ -66,7 +66,7 @@ describe('@chkit/cli generate dependency order (#231)', () => {
     }
   }, 60_000)
 
-  // ClickHouse reads `z\x5fbase` as z_base and keeps the backslash of `z\q` (#639).
+  // ClickHouse reads `z\x5fbase` as z_base and keeps the backslash of `z\q`.
   test('creates a view after the view it reads through an escaped quoted name', async () => {
     const fixture = await createFixture(
       `import { schema, table, view } from '${CORE_ENTRY}'\n\n` +

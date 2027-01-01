@@ -665,8 +665,6 @@ interface SnapshotFile {
   definitions: Array<{ columns: Array<{ name: string; default?: unknown }> }>
 }
 
-// Each case shells out to the CLI; give it room when the package script runs
-// every test in this file concurrently.
 describe('@chkit/cli generate expression defaults (#234)', () => {
   test('rejects a function call written as a plain string default and writes nothing', async () => {
     const fixture = await createFixture(renderDefaultSchema("'now64(3)'"))
@@ -724,7 +722,6 @@ describe('@chkit/cli generate expression defaults (#234)', () => {
   }, 60_000)
 
   test('plans the chkit init example schema with an expression default', async () => {
-    // The fn: spelling renders the same SQL; the tutorial shows { expression }.
     expect(INIT_SCHEMA_TEMPLATE).toContain("default: { expression: 'now64(3)' }")
     const fixture = await createFixture(INIT_SCHEMA_TEMPLATE.replace("'@chkit/core'", JSON.stringify(CORE_ENTRY)))
     try {

@@ -2,8 +2,6 @@ import { describe, test } from 'bun:test'
 
 import { migrateColumnChange } from './migrate-column-change.js'
 
-// Names in an expression that are not columns of the table (a function, a
-// lambda parameter, a keyword) must not change the order of the column statements.
 describe('@chkit/cli migrate orders the column statements of a table around names that are not columns (#768, #799, #805)', () => {
   test('a function call named like a new column does not hold back the rename it reads', async () => {
     await migrateColumnChange({
@@ -17,9 +15,6 @@ describe('@chkit/cli migrate orders the column statements of a table around name
     })
   }, 120_000)
 
-  // Reading the lambda parameter `c` as the new column `c` ran MODIFY `a`
-  // last, so MODIFY `b` DEFAULT a met the old `a DEFAULT b`: Cyclic alias
-  // detected in column DEFAULT expressions (#768).
   test('a lambda parameter named like a new column does not hold back the MODIFY that declares it (#768)', async () => {
     await migrateColumnChange({
       label: 'lambdaparam',
@@ -32,9 +27,7 @@ describe('@chkit/cli migrate orders the column statements of a table around name
     })
   }, 120_000)
 
-  // ALTER's check for cyclic defaults counts a lambda parameter named like a
-  // column as a read of it, so MODIFY `a` first met the other side of the
-  // cycle: Cyclic alias detected in column DEFAULT expressions (#799).
+  // ALTER's check for cyclic defaults counts a lambda parameter named like a column as a read of it.
   test('an old lambda parameter named like a column holds back the MODIFY that reads it back (#799)', async () => {
     await migrateColumnChange({
       label: 'lambdaold',
@@ -57,9 +50,6 @@ describe('@chkit/cli migrate orders the column statements of a table around name
     })
   }, 120_000)
 
-  // Reading the CASE's `end` as the column `end` made the two DROPs a cycle,
-  // so `a` was dropped first: Cannot drop column `a`, because column `end`
-  // depends on it (#805).
   test('a CASE keyword named like a column does not hold back the DROP of the column it names', async () => {
     await migrateColumnChange({
       label: 'casekeyword',

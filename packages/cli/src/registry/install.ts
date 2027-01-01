@@ -48,7 +48,6 @@ export async function planInstallation(input: {
   const lockText = await readOptional(lockPath)
   const lock = lockText === undefined ? { formatVersion: 1 as const, items: {} } : lockSchema.parse(JSON.parse(lockText))
   const previous = lock.items[input.item.name]
-  // Opting in later adds tests; a plain retry preserves the installed selection.
   const withTests = input.withTests === true || previous?.withTests === true
   const artifactHash = hashContent(JSON.stringify(input.item))
   if (previous && (previous.version !== meta.version || previous.artifactHash !== artifactHash || previous.root !== root || previous.origin !== input.origin)) {

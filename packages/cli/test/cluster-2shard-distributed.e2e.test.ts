@@ -15,14 +15,7 @@ import {
   waitForTable,
 } from '../src/test/e2e-testkit.js'
 
-// Distributed over ReplicatedMergeTree on test/cluster/2shard (2 shards x 2
-// replicas, #279): chkit creates the local table and the Distributed table ON
-// CLUSTER, rows inserted through the Distributed table spread over both shards,
-// and adding a column to both tables leaves drift clean from either shard.
-//
-// Outside src/, excluded from default CI. Run after `bun run cluster:2shard:up`:
-//   bun test packages/cli/test/cluster-2shard-distributed.e2e.test.ts
-// Hard-fails (never skips) if unreachable.
+// Opt-in, outside default CI: `bun run cluster:2shard:up`, then `bun run test:cluster:2shard`.
 const NODES = (
   process.env.CHKIT_CLUSTER_2S_NODES ??
   'http://localhost:8133,http://localhost:8134,http://localhost:8135,http://localhost:8136'
@@ -32,13 +25,10 @@ const USER = process.env.CLICKHOUSE_USER ?? 'default'
 const PASSWORD = process.env.CLICKHOUSE_PASSWORD ?? 'clusterpass'
 const DATABASE = process.env.CLICKHOUSE_DB ?? 'default'
 const ROWS = 100
-// Explicit replication arguments: a bare `ReplicatedMergeTree` reads back with
-// the server's default path, and ClickHouse unfolds {database}/{table} macros,
-// so either would show as an engine mismatch in drift.
+// Explicit arguments: a bare `ReplicatedMergeTree` reads back with the server's default path, and ClickHouse unfolds {database}/{table} macros, so either would show as drift.
 const localEngine = (local: string) =>
   `ReplicatedMergeTree('/clickhouse/tables/{shard}/${DATABASE}/${local}', '{replica}')`
 
-// NODES[0] is a shard-1 node (primary endpoint); NODES[2] is a shard-2 node.
 const SHARD1_ENDPOINT = NODES[0] as string
 const SHARD2_ENDPOINT = NODES[2] as string
 
@@ -106,7 +96,6 @@ describe('chkit cluster mode (ON CLUSTER) — Distributed over ReplicatedMergeTr
       )) ?? 0
 
     try {
-      // 1. Both tables are created on every node of both shards.
       await writeFile(schemaPath, schemaFor(local, distributed, ''), 'utf8')
       migrate('init')
       for (const node of executors) {
@@ -114,8 +103,6 @@ describe('chkit cluster mode (ON CLUSTER) — Distributed over ReplicatedMergeTr
         await waitForTable(node, DATABASE, distributed)
       }
 
-      // 2. Rows inserted through the Distributed table land on both shards and
-      // read back whole through the Distributed table from either shard.
       await shard1.command(
         `INSERT INTO ${DATABASE}.${distributed} SETTINGS distributed_foreground_insert = 1 SELECT number + 1 FROM numbers(${ROWS})`,
       )
@@ -128,7 +115,6 @@ describe('chkit cluster mode (ON CLUSTER) — Distributed over ReplicatedMergeTr
       expect(onShard1 + onShard2).toBe(ROWS)
       expectNoDrift(configS1)
 
-      // 3. Adding a column to both tables applies one ALTER per table ON CLUSTER.
       await writeFile(schemaPath, schemaFor(local, distributed, ", { name: 'country', type: 'String' }"), 'utf8')
       migrate('add_country')
       for (const node of executors) {

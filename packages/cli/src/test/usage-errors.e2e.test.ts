@@ -40,8 +40,6 @@ describe('@chkit/cli usage-error --json envelopes (#4)', () => {
     try {
       const result = runCli(['definitely-not-a-command', '--config', fixture.configPath, '--json'])
       expect(result.exitCode).toBe(1)
-      // A clean parse proves stdout holds ONLY the envelope — no help dump that
-      // would break a `jq` consumer.
       const envelope = JSON.parse(result.stdout) as Envelope
       expect(envelope.ok).toBe(false)
       expect(envelope.command).toBe('definitely-not-a-command')
@@ -58,7 +56,6 @@ describe('@chkit/cli usage-error --json envelopes (#4)', () => {
       const result = runCli(['definitely-not-a-command', '--config', fixture.configPath])
       expect(result.exitCode).toBe(1)
       expect(result.stderr).toContain('Unknown command')
-      // Non-JSON keeps the helpful global help on stdout.
       expect(result.stdout.length).toBeGreaterThan(0)
     } finally {
       await rm(fixture.dir, { recursive: true, force: true })
@@ -130,7 +127,7 @@ describe('@chkit/cli usage-error --json envelopes (#4)', () => {
       expect(apply.stdout).toBe('')
       expect(apply.stderr.trim()).toBe('Unknown flag: -T')
 
-      // A bundle is not split: `-tc` would read as `--table c`, `-jt` is unknown.
+      // A bundle is not split: `-tc` would read as `--table c`.
       const bundle = runCli(['status', '--config', fixture.configPath, '-jt', 'users'])
       expect([bundle.exitCode, bundle.stderr.trim()]).toEqual([1, 'Unknown flag: -jt'])
 

@@ -24,21 +24,11 @@ import {
 import { expectInOrder } from './migrate-column-change.js'
 
 /**
- * Objects whose names sort against their dependencies (#231), so the old
- * kind-then-name order fails at the steps ClickHouse validates:
- * - a_top → b_mid → c_base → events: stacked views. b_mid reads c_base
- *   unqualified; ClickHouse resolves that against the session database, which
- *   is the database these objects live in. Key order fails at b_mid → c_base.
- *   b_mid's digit-led name sorts it before a_top, so a_top → b_mid stays
- *   ordered only if the lexer reads `1…b_mid` as a name.
- * - a_mv_reader → m_mv (TO counts): a view reading a materialized view.
- * - a_named → d and a_events → d: a view calling dictGet, and a column
- *   DEFAULT dictGet, on a dictionary created in the same migration; d reads
- *   src through a CLICKHOUSE(TABLE … DB …) source.
- * - a_named_ident → d: dictGet naming the dictionary by a bare identifier,
- *   which ClickHouse resolves against the session database.
- * Creating the view and the table does not load the dictionary, so the test
- * needs no connection details for its source.
+ * Names sort against their dependencies, so kind-then-name order fails at the steps ClickHouse validates:
+ * - a_top → b_mid → c_base → events: stacked views. b_mid's digit-led name sorts it before a_top, and it reads c_base unqualified, which ClickHouse resolves against the session database.
+ * - a_mv_reader → m_mv: a view reading a materialized view.
+ * - a_named, a_events, a_named_ident → d: dictGet in a view, in a column DEFAULT and by a bare identifier.
+ * Creating these does not load the dictionary, so its source needs no connection details.
  */
 function renderSchema(input: {
   database: string
@@ -71,8 +61,7 @@ function renderSchema(input: {
   )
 }
 
-// b_mid's name starts with a digit (`1chkit_e2e_…`). ClickHouse reads that as
-// a name, and a_top must still be created after it.
+// ClickHouse reads a name that starts with a digit (`1chkit_e2e_…`) as a name.
 function objectName(prefix: string, name: string): string {
   return name === 'b_mid' ? `1${prefix}${name}` : `${prefix}${name}`
 }
@@ -93,8 +82,6 @@ describe('@chkit/cli migrate dependency order e2e (#231)', () => {
       const migrationsDir = join(dir, 'chkit/migrations')
       const n = (name: string) => objectName(p, name)
       const object = (name: string) => `${quoteIdent(db)}.${quoteIdent(n(name))}`
-      // Generated DDL backtick-quotes names that are not plain identifiers,
-      // such as the digit-led b_mid.
       const rendered = (name: string) => renderQualifiedName(db, n(name))
       const createView = (name: string) => `CREATE VIEW IF NOT EXISTS ${rendered(name)} AS`
       const createDictionary = `CREATE DICTIONARY IF NOT EXISTS ${rendered('d')}\n`
@@ -117,7 +104,6 @@ describe('@chkit/cli migrate dependency order e2e (#231)', () => {
           'utf8'
         )
 
-        // 1. Initial create: every object lands after the objects it reads.
         await writeFile(
           schemaPath,
           renderSchema({ database: db, prefix: p, baseFilter: 'id > 0', midFilter: 'id > 0', withDictionary: true }),
@@ -155,12 +141,7 @@ describe('@chkit/cli migrate dependency order e2e (#231)', () => {
         const readMvKinds = () => countRows(`SELECT count() AS n FROM ${object('a_mv_reader')}`)
         expect(await pollUntil(readMvKinds, (count) => count === 2)).toBe(2)
 
-        // 2. Change the base view and the view that reads it, and remove the
-        // dictionary with everything around it. ClickHouse refuses to drop a
-        // dictionary while a column default calls it, and a table while a
-        // dictionary sources from it; the base view must exist again before
-        // its reader is recreated. (View drops are never blocked, so their
-        // relative order is not asserted.)
+        // ClickHouse refuses to drop a dictionary while a column default calls it, and a table while a dictionary sources from it. View drops are never blocked, so their order is not asserted.
         await writeFile(
           schemaPath,
           renderSchema({ database: db, prefix: p, baseFilter: "kind != 'skip'", midFilter: 'id > 1', withDictionary: false }),
@@ -213,8 +194,7 @@ describe('@chkit/cli migrate dependency order e2e (#231)', () => {
     240_000
   )
 
-  // `Total` sorts before `price` by code point, but its DEFAULT reads `price`
-  // (#681). ClickHouse rejects the ADD COLUMN of `Total` while `price` is missing.
+  // `Total` sorts before `price` by code point, but ClickHouse rejects its ADD COLUMN while `price` is missing.
   test('adds a column before the ADD COLUMN whose DEFAULT reads it', async () => {
     const liveEnv = getLiveEnv()
     const executor = createLiveExecutor(liveEnv)
@@ -288,10 +268,7 @@ describe('@chkit/cli migrate dependency order e2e (#231)', () => {
     }
   }, 120_000)
 
-  // `a` sorts before `n.x`, and its DEFAULT reads `n.x` without backquotes
-  // (#748). ClickHouse rejects the ADD COLUMN of `a` while `n.x` is missing.
-  // Then `k.b` sorts before `z`, whose `t.1.k.b` is a path into the tuple `t`,
-  // not a read of `k.b`; ClickHouse rejects `k.b DEFAULT z + 1` before `z`.
+  // `a` sorts before `n.x`, but its DEFAULT reads it. Then `k.b` sorts before `z`, whose `t.1.k.b` is a path into the tuple `t`, not a read of `k.b`.
   test('adds a dotted column before the ADD COLUMN whose DEFAULT reads it unquoted', async () => {
     const liveEnv = getLiveEnv()
     const executor = createLiveExecutor(liveEnv)
@@ -382,9 +359,7 @@ describe('@chkit/cli migrate dependency order e2e (#231)', () => {
     }
   }, 120_000)
 
-  // The column DROP INDEX sorts after the DROP COLUMN by key (`column` <
-  // `index`); the planner runs it first, and a rename in the same plan must
-  // keep that (#747). ClickHouse rejects dropping `x` while `idx_x` reads it.
+  // DROP INDEX sorts after DROP COLUMN by key, but ClickHouse rejects dropping `x` while `idx_x` reads it.
   test('drops a skip index before the column it reads when a column rename is applied', async () => {
     const liveEnv = getLiveEnv()
     const executor = createLiveExecutor(liveEnv)

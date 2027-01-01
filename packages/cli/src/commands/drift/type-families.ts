@@ -13,7 +13,6 @@ interface TypeFamily {
 
 export async function loadTypeResolver(db: ClickHouseExecutor, tables: Pick<IntrospectedTable, 'columns'>[]) {
   // Older servers reject the entire query if it mentions groupConcatState.
-  // Only stored, parameterized groupConcat states can need this probe.
   const probeGroupConcat = tables.some(({ columns }) => columns.some(({ type }) => {
     if (!type.includes('AggregateFunction')) return false
     return tokenizeSQL(type).some(({ text, end }) =>

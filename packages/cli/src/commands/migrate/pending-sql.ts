@@ -11,19 +11,18 @@ export interface SchemaWarning {
   statement: number
   operation: string
   message: string
-  /** The live clauses that recreating the object drops. */
   lostClauses?: UnmanagedClause[]
 }
 
 const MESSAGE =
   'Manual SQL may cause schema drift. Check that the schema definitions and snapshot reflect the intended change.'
 
-// Only return recognized keywords. Even a short SQL preview may contain credentials.
+// Only return recognized keywords: even a short SQL preview may contain credentials.
 const DDL = /^(?:(?:CREATE(?: OR REPLACE)?|REPLACE|DROP|RENAME) (?:TABLE|(?:MATERIALIZED )?VIEW|DICTIONARY|INDEX)|(?:DROP|RENAME) DATABASE|EXCHANGE (?:TABLES|DICTIONARIES))(?= |$)/
 const ALTER = /^ALTER TABLE (?:IF EXISTS )?\S+(?: \. \S+)? (?:ON CLUSTER \S+ )?/
 const ACTION = /^(?:(?:ADD|DROP) (?:COLUMN|INDEX|PROJECTION|CONSTRAINT)|MODIFY (?:COLUMN|SETTING|ORDER BY|QUERY|COMMENT|REFRESH|SQL SECURITY|DEFINER)|(?:ALTER|RENAME|COMMENT) COLUMN|(?:MODIFY|REMOVE) (?:TTL|SAMPLE BY)|RESET SETTING)(?= |$)/
 
-/** Inspect the files before plugins run. A plugin can remove all statements on purpose. */
+/** Before plugins run: a plugin can remove all statements on purpose. */
 export async function inspectPendingSql(migrationsDir: string, pending: readonly string[]) {
   const checks = await Promise.all(
     pending.map(async (migration) => {

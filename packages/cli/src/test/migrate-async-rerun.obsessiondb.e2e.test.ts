@@ -23,10 +23,6 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// #672: a run can leave an async step started although its load finished on
-// the server. A re-run reads the attempt's outcome from system.query_log
-// instead of submitting the load again.
-
 const TIMEOUT_MS = 180_000
 const ROWS = 16
 
@@ -52,7 +48,6 @@ describe('async migrate re-run of a started step (#672)', () => {
       )
       killed.kill()
       expect((await killed.result).exitCode).not.toBe(0)
-      // The load goes on without the run and ends; query_log has its QueryFinish.
       const finished = await pollUntil(
         () => fixture.executor.queryStatus(queryId, { everyReplica: true }),
         (found) => found.status === 'finished',
@@ -61,7 +56,7 @@ describe('async migrate re-run of a started step (#672)', () => {
       expect(finished.status).toBe('finished')
       expect(await journalStatuses(fixture)).toBe('started')
 
-      // The killed run still holds the migrate lock (#716).
+      // The killed run still holds the migrate lock.
       const claim = await heldLockClaim(fixture.executor, fixture.database, fixture.journalTable)
       const rerun = await migrate(fixture, ['--break-lock', claim]).result
       expect(rerun.exitCode, formatTestDiagnostic('re-run', rerun)).toBe(0)
@@ -74,9 +69,7 @@ describe('async migrate re-run of a started step (#672)', () => {
     }
   }, TIMEOUT_MS)
 
-  // #701: query_log is flushed on a timer (7.5 s by default), so right after
-  // the load ends it is neither running nor in query_log. The re-run checks
-  // again while query_log is flushed instead of loading the rows again.
+  // query_log is flushed on a timer (7.5 s by default), so right after the load ends it is neither running nor logged.
   test('a re-run right after the load its killed run left ended waits for its query_log entry', async () => {
     const fixture = await createFixture('rerun_flush')
     try {
@@ -89,7 +82,6 @@ describe('async migrate re-run of a started step (#672)', () => {
       )
       killed.kill()
       expect((await killed.result).exitCode).not.toBe(0)
-      // The load ends; re-run as soon as no replica runs it.
       await pollUntil(
         () => fixture.executor.queryStatus(queryId, { everyReplica: true, runningOnly: true }),
         (found) => found.status !== 'running',
@@ -117,8 +109,7 @@ async function createFixture(label: string): Promise<Fixture> {
   await mkdir(migrationsDir, { recursive: true })
   const database = `${prefix}db`
   const migration = `20990101000000_${prefix}load.sql`
-  // About 4 s at 0.25 s per row. No before-retry SQL, so a resubmission
-  // would load the rows a second time.
+  // About 4 s at 0.25 s per row. No before-retry SQL, so a resubmission would load the rows a second time.
   await writeFile(
     join(migrationsDir, migration),
     [

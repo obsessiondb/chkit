@@ -84,12 +84,10 @@ describe('skill-hint plugin', () => {
       now: () => now,
     })
 
-    // First run — user is prompted and declines
     const plugin1 = createSkillHintPlugin(makeDeps())
     await plugin1.hooks?.onInit?.(initCtx())
     expect(promptCount).toBe(1)
 
-    // Second run — state was stored, should not prompt
     const plugin2 = createSkillHintPlugin(makeDeps())
     await plugin2.hooks?.onInit?.(initCtx())
     expect(promptCount).toBe(1)

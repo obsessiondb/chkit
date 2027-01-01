@@ -5,9 +5,7 @@ import { createClickHouseExecutor } from '@chkit/clickhouse'
 import { createJournalStore, type MigrationRowState } from '../runtime/journal-store.js'
 import { createPrefix, getLiveEnv, quoteIdent } from './e2e-testkit.js'
 
-// #672: a user profile can set date_time_output_format, which changes how a
-// DateTime64 is rendered in a result and inside toJSONString. The journal reads
-// its times the same way under every format.
+// A user profile can set date_time_output_format, which changes how a DateTime64 is rendered, also inside toJSONString.
 
 const TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/
 
@@ -33,7 +31,6 @@ describe('journal reads under date_time_output_format (#672)', () => {
     try {
       await admin.command(`CREATE DATABASE ${quoteIdent(database)}`)
       const [probe] = await db.query<{ t: string }>("SELECT toDateTime64('2026-05-26 10:00:00.123', 3, 'UTC') AS t")
-      // The setting reaches the server: without the fix the journal reads this form.
       expect(probe?.t).toBe('1779789600.123')
 
       const store = createJournalStore(db)

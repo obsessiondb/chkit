@@ -17,13 +17,6 @@ export interface LoadSchemaDefinitionsWithHooksInput {
   pinned?: SchemaDefinition[]
 }
 
-/**
- * Load schema definitions the way `chkit generate` does: the `onConfigLoaded`
- * hooks, the schema files, then the `onSchemaLoaded` hooks (which may rewrite
- * definitions, e.g. the ObsessionDB plugin strips storage_policy for a
- * non-ObsessionDB target). `chkit snapshot rebuild` uses the same pipeline so
- * it writes exactly the snapshot `generate` would.
- */
 export async function loadSchemaDefinitionsWithHooks(
   input: LoadSchemaDefinitionsWithHooksInput,
   deps: { pluginRuntime: PluginRuntime; pluginContext: PluginContext },
@@ -46,11 +39,10 @@ export async function loadSchemaDefinitionsWithHooks(
     if (!scope.enabled || def.kind !== 'table' || !def.inferredColumns || def.columns.length > 0
       || scope.matchedTables.includes(`${def.database}.${def.name}`)) return [def]
     const previous = input.pinned?.find((entry) => entry.kind === 'table' && entry.database === def.database && entry.name === def.name)
-    // Keep the pre-hook definition. Only borrow the raw columns for a query edited outside this scope.
     if (previous?.kind !== 'table') return []
     const raw = previous.inferredColumns
     if (!raw) {
-      // A previously explicit table has only post-hook columns. Keep it out of the hooks.
+      // These columns already went through the hooks, which must not run on them again.
       retained.push(structuredClone(previous))
       return []
     }

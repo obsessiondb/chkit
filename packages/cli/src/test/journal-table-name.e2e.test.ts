@@ -49,7 +49,7 @@ describe('@chkit/cli migrate journal-table message e2e (#38)', () => {
         'utf8',
       )
 
-      // Non-JSON apply so the human "recorded in ClickHouse <table>" line prints.
+      // The "recorded in ClickHouse <table>" line prints only without --json.
       const result = runCli(dir, ['migrate', '--config', configPath, '--execute'], {
         CHKIT_JOURNAL_TABLE: journalTable,
         CI: '1',
@@ -57,7 +57,6 @@ describe('@chkit/cli migrate journal-table message e2e (#38)', () => {
 
       expect(result.exitCode).toBe(0)
       expect(result.stdout).toContain(`recorded in ClickHouse ${journalTable} table`)
-      // The default name must NOT be printed when an override is in effect.
       expect(result.stdout).not.toContain('_chkit_migrations table')
     } finally {
       await executor

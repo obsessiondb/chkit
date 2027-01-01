@@ -20,9 +20,7 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// `seen_at` and `day` are not the last column: rendered with its comment, the
-// `--` would swallow the comma before the next column and the CREATE would fail.
-// `day` is a MATERIALIZED column (#216) written in the same { expression } form.
+// `seen_at` and `day` must not be last: rendered with its comment, the `--` would swallow the comma before the next column.
 const CREATE_COLUMNS = [
   "{ name: 'id', type: 'UInt64' }",
   `{ name: 'updated_at', type: "DateTime64(3, 'UTC')", default: { expression: 'now64(3)' } }`,
@@ -31,9 +29,7 @@ const CREATE_COLUMNS = [
   "{ name: 'status', type: 'String', default: 'new' }",
 ]
 
-// Adds three expression columns, one with a trailing comment that would
-// swallow its statement's `;` and one ALIAS, and switches updated_at and day to
-// the legacy fn: spelling, which must plan nothing.
+// updated_at and day switch to the legacy fn: spelling, which must plan nothing.
 const ALTER_COLUMNS = [
   "{ name: 'id', type: 'UInt64' }",
   `{ name: 'updated_at', type: "DateTime64(3, 'UTC')", default: 'fn:now64(3)' }`,
@@ -117,7 +113,6 @@ describe('@chkit/cli expression column defaults e2e (#234)', () => {
           'utf8'
         )
 
-        // 1. CREATE TABLE renders each expression as SQL, without its comment.
         await writeFile(schemaPath, renderSchema(database, tableName, CREATE_COLUMNS), 'utf8')
         const created = JSON.parse(generate(['--name', 'expr_default']).stdout) as { migrationFile: string | null }
         expect(created.migrationFile).toBeTruthy()
@@ -140,7 +135,6 @@ describe('@chkit/cli expression column defaults e2e (#234)', () => {
           { name: 'updated_at', default_kind: 'DEFAULT', default_expression: 'now64(3)' },
         ])
 
-        // 2. ClickHouse evaluates the expressions: not the epoch, not NULL.
         await executor.command(`INSERT INTO ${object} (id) VALUES (1)`)
         const [inserted] = await waitForRows<{ status: string; seen_set: string; updated_recent: string; day_matches: string }>(
           executor,
@@ -150,10 +144,8 @@ describe('@chkit/cli expression column defaults e2e (#234)', () => {
         )
         expect(inserted).toEqual({ status: 'new', seen_set: '1', updated_recent: '1', day_matches: '1' })
 
-        // 3. The snapshot holds fn: strings; the live table matches them.
         expectNoDrift()
 
-        // 4. ADD COLUMN with expression defaults; the spelling switch plans nothing.
         await writeFile(schemaPath, renderSchema(database, tableName, ALTER_COLUMNS), 'utf8')
         const planned = JSON.parse(generate(['--dryrun']).stdout) as { operations: Array<{ type: string; key: string }> }
         expect(planned.operations.map((operation) => [operation.type, operation.key])).toEqual([
@@ -196,7 +188,6 @@ describe('@chkit/cli expression column defaults e2e (#234)', () => {
           { id: '2', added_n: '1', added_recent: '1', label: 'id-2' },
         ])
 
-        // 5. Still no drift, and the snapshot round-trips with nothing to plan.
         expectNoDrift()
         const replanned = JSON.parse(generate(['--dryrun']).stdout) as { operations: unknown[] }
         expect(replanned.operations).toEqual([])

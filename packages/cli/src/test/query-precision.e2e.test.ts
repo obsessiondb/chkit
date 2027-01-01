@@ -47,8 +47,7 @@ async function writeConfig(dir: string): Promise<string> {
   return configPath
 }
 
-// ClickHouse writes these as bare JSON numbers, and JSON.parse rounds them to
-// a double (#381).
+// ClickHouse writes these as bare JSON numbers, and JSON.parse rounds them to a double.
 describe('@chkit/cli query precision e2e', () => {
   test('--json prints 64-bit and wider integers and Decimals as exact strings', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'chkit-query-precision-'))
@@ -60,7 +59,6 @@ describe('@chkit/cli query precision e2e', () => {
       })
       expect(result.exitCode, formatTestDiagnostic('query --json failed', result)).toBe(0)
       const payload = JSON.parse(result.stdout) as { data: Array<Record<string, unknown>> }
-      // Narrower integers stay JSON numbers.
       expect(payload.data).toEqual([{ ...EXACT, u32: 7 }])
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -98,7 +96,6 @@ describe('@chkit/cli query precision e2e', () => {
       })
       expect(result.exitCode, formatTestDiagnostic('query failed', result)).toBe(0)
       const [, , values] = result.stdout.split('\n')
-      // Every digit, without quotes; an array prints as compact JSON, as in --json.
       expect(values?.split('│').map((cell) => cell.trim())).toEqual([
         ...Object.values(EXACT).map((value) => (typeof value === 'string' ? value : JSON.stringify(value))),
         '7',

@@ -102,8 +102,6 @@ describe('@chkit/cli sync migration resume e2e (#6)', () => {
       await waitForRows<{ n: number }>(executor, `SELECT count() AS n FROM ${object} FINAL WHERE format_version < 3`,
         (rows) => Number(rows[0]?.n) === 0, 'backfill-guard: upgraded data visible')
 
-      // ADD COLUMN has already completed. Native journal resume must skip it,
-      // execute the guard again, and continue to DROP without a phantom-table wait.
       const resumed = migrate()
       expect(resumed.exitCode, formatTestDiagnostic('backfill guard resumes migration', resumed)).toBe(0)
       const completedJournal = await waitForRows<GuardJournalRow>(executor, journalQuery,
@@ -171,7 +169,6 @@ describe('@chkit/cli sync migration resume e2e (#6)', () => {
       )
       await waitForTable(executor, database, tableA)
 
-      // Statement 1 succeeds (ADD COLUMN); statement 2 fails until table B exists.
       await writeFile(
         join(migrationsDir, migrationName),
         `ALTER TABLE ${database}.${tableA} ADD COLUMN newcol UInt64;\n` +
@@ -182,18 +179,15 @@ describe('@chkit/cli sync migration resume e2e (#6)', () => {
       const cliEnv = { CHKIT_JOURNAL_TABLE: journalTable, CI: '1' }
       const migrate = () => runCli(dir, ['migrate', '--config', configPath, '--execute', '--json'], cliEnv)
 
-      // Run 1: stmt1 applies, stmt2 fails (table B missing).
       const run1 = migrate()
       expect(run1.exitCode).not.toBe(0)
       await waitForColumn(executor, database, tableA, 'newcol')
 
-      // Run 2: same file, cause still present. Must fail on stmt2 again — NOT on
-      // "column already exists", which would mean statement 1 was replayed.
+      // "column already exists" here would mean statement 1 was replayed.
       const run2 = migrate()
       expect(run2.exitCode).not.toBe(0)
       expect(`${run2.stdout}\n${run2.stderr}`.toLowerCase()).not.toContain('already exists')
 
-      // Resolve the transient cause, then resume.
       await executor.command(
         `CREATE TABLE ${quoteIdent(database)}.${quoteIdent(tableB)} (v UInt64) ENGINE = MergeTree ORDER BY v`,
       )
@@ -202,8 +196,7 @@ describe('@chkit/cli sync migration resume e2e (#6)', () => {
       const run3 = migrate()
       expect(run3.exitCode).toBe(0)
 
-      // The journal write races propagation on managed ClickHouse, so poll
-      // (FINAL read) until the completed row is visible rather than asserting once.
+      // The journal write races propagation on managed ClickHouse, so poll.
       const completed = await waitForRows<{ n: number }>(
         executor,
         `SELECT count() AS n FROM ${quoteIdent(database)}.${quoteIdent(journalTable)} FINAL ` +

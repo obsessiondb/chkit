@@ -3,8 +3,7 @@ import { rm, writeFile } from 'node:fs/promises'
 
 import { CORE_ENTRY, createFixture, renderUsersSchema, runCli } from './testkit.test'
 
-// These scenarios shell out several times. Keep them serial even when the
-// package test script runs with --concurrent.
+// These scenarios shell out several times, so keep them serial under --concurrent.
 const test = bunTest.serial
 
 describe('@chkit/cli migration scenario flows', () => {
@@ -111,8 +110,6 @@ describe('@chkit/cli migration scenario flows', () => {
       const renameColumn = payload.operations.find((op) => op.type === 'alter_table_rename_column')
       expect(renameTable).toBeTruthy()
       expect(renameColumn).toBeTruthy()
-      // Renames are idempotent (IF EXISTS) so a replay after a partial failure
-      // is a safe no-op rather than an "unknown identifier" brick.
       expect(renameTable?.sql).toContain('RENAME TABLE IF EXISTS')
       expect(renameColumn?.sql).toContain('RENAME COLUMN IF EXISTS')
       expect(payload.renameSuggestions.some((s) => s.from === 'source' && s.to === 'event_source')).toBe(true)

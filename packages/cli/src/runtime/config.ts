@@ -35,10 +35,6 @@ interface RawConfig {
   path: string
 }
 
-/**
- * No config to load: no file at the `--config` path, or no project config and
- * no user profile. So no plugin is configured either (#687).
- */
 export class ConfigNotFoundError extends Error {
   constructor(message: string) {
     super(message)
@@ -134,12 +130,7 @@ export function parseMissingModule(message: string): string | undefined {
   return match?.[1]
 }
 
-/**
- * Transpile/build failures (e.g. a syntax error in clickhouse.config.ts) throw
- * an AggregateError whose top-level message is only a summary like
- * "2 errors building config.ts"; the actual diagnostics live in `.errors`.
- * Surface them so the user can see what to fix (#21).
- */
+/** A failed config build throws an AggregateError whose message is only a summary; the diagnostics are in `.errors`. */
 export function collectAggregateErrorMessages(error: unknown): string[] {
   if (!error || typeof error !== 'object') return []
   const sub = (error as { errors?: unknown }).errors

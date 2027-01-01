@@ -60,8 +60,7 @@ function splitQueryArgs(
 	const byName = new Map<string, FlagDef>()
 	for (const def of flagDefs) byName.set(def.name, def)
 
-	// Split at the first `--` before scanning, so a value flag never takes it
-	// as its value and nothing after it is read as a flag (#614).
+	// Before scanning, so a value flag never takes `--` as its value.
 	const { flagArgs: tokens, rest } = splitAtEndOfFlags(expandShortFlags(argv, flagDefs))
 	const flagArgs: string[] = []
 	const positionals: string[] = []
@@ -73,7 +72,6 @@ function splitQueryArgs(
 		const name = eqIdx === -1 ? token : token.slice(0, eqIdx)
 		const def = byName.get(name)
 		if (!def) {
-			// An unknown `-x` or `--bogus` goes to parseFlags, which rejects it (#584).
 			if (looksLikeFlag(token)) flagArgs.push(token)
 			else positionals.push(token)
 			continue
@@ -92,18 +90,12 @@ function splitQueryArgs(
 	return { flagArgs, positionals: [...positionals, ...rest] }
 }
 
-/**
- * Splits a command's arguments at the first `--`. A flag never takes
- * `--` as its value, so that one ends the flags: every token after it is a
- * positional as is, even when it starts with `-` (#568, #614).
- */
 function splitAtEndOfFlags(argv: string[]): { flagArgs: string[]; rest: string[] } {
 	const end = argv.indexOf('--')
 	if (end === -1) return { flagArgs: argv, rest: [] }
 	return { flagArgs: argv.slice(0, end), rest: argv.slice(end + 1) }
 }
 
-/** A stray argument given to a command that takes none, in click's words as chkit-py reports it (#612). */
 export class UnexpectedArgumentsError extends Error {
 	constructor(args: readonly string[]) {
 		super(`Got unexpected extra argument(s) (${args.join(' ')})`)
@@ -111,10 +103,6 @@ export class UnexpectedArgumentsError extends Error {
 	}
 }
 
-/**
- * Parses a plugin command's arguments: its flags go to `flags`, the rest to
- * `positionals`, the `args` the command gets (#568). Throws on a flag error.
- */
 export function parsePluginCommandArgs(
 	argv: string[],
 	flagDefs: readonly FlagDef[],
@@ -126,12 +114,7 @@ export function parsePluginCommandArgs(
 	}
 }
 
-/**
- * A query argument that starts with `-` is a flag unless it holds a line
- * break, or whitespace before any `=`: SQL that starts with a line comment,
- * such as `-- note\nSELECT 1` or `--tag=x\nSELECT 1`, stays SQL. A lone `-`
- * is SQL too.
- */
+/** SQL can start with a line comment (`-- note\nSELECT 1`): a line break, or whitespace before any `=`, makes the token SQL. */
 function looksLikeFlag(token: string): boolean {
 	if (!token.startsWith('-') || token === '-') return false
 	if (/[\r\n]/.test(token)) return false
@@ -140,11 +123,6 @@ function looksLikeFlag(token: string): boolean {
 	return !/\s/.test(name)
 }
 
-/**
- * Parses a command's arguments. `--` ends the flags of every command: what
- * follows it is a positional (#568, #614). A command that does not take
- * arguments rejects those with click's message, as chkit-py does.
- */
 export function parseCommandArgs(
 	commandName: string,
 	argv: string[],
@@ -163,8 +141,6 @@ export function parseCommandArgs(
 	if (!flags) return null
 	const positionals = [...extractPositionals(flagArgs, flagDefs), ...rest]
 	if (rejectPositionals && positionals.length > 0) {
-		// Reported after any flag error, as click does in chkit-py (#612). JSON
-		// mode comes only from the flags: a --json after `--` is an argument (#614).
 		reportCommandUsageError(
 			commandName,
 			new UnexpectedArgumentsError(positionals).message,
@@ -175,29 +151,17 @@ export function parseCommandArgs(
 	return { flags, positionals }
 }
 
-/** The core commands that read positionals: the SQL, the snapshot subcommand, the forwarded plugin command. */
 const CORE_COMMANDS_WITH_POSITIONALS = new Set(['query', 'snapshot', 'plugin'])
 
-/**
- * Every other core command takes none, so a stray argument, before or after
- * `--`, is a usage error instead of being ignored (#612, #614). A plugin
- * command gets them in `args`, unless it sets `takesArgs: false` (#659).
- */
 function commandArgsOptions(commandName: string, resolved: RegisteredCommand) {
 	const isCore = resolved.pluginName === undefined || resolved.pluginName === 'core'
 	return { rejectPositionals: isCore && !CORE_COMMANDS_WITH_POSITIONALS.has(commandName) }
 }
 
-/** Reports a stray argument as parseCommandArgs does for a core command. */
 export function reportStrayArgs(commandName: string, args: string[], jsonMode: boolean): void {
 	reportCommandUsageError(commandName, new UnexpectedArgumentsError(args).message, jsonMode)
 }
 
-/**
- * Reports the arguments of a plugin command that takes none (`takesArgs:
- * false`) as a core command's, before the command runs (#659). Returns
- * whether it did.
- */
 function reportsStrayPluginArgs(
 	commandName: string,
 	resolved: RegisteredCommand,
@@ -212,10 +176,6 @@ function reportsStrayPluginArgs(
 	return true
 }
 
-/**
- * Parses the onInit flags with the flag set that the command later gets,
- * so onInit and getContext see the same flags. Returns null after a flag error.
- */
 export function parseInitFlags(input: {
 	argv: string[]
 	commandName: string
@@ -247,10 +207,6 @@ export function parseInitFlags(input: {
 	return parsed.flags
 }
 
-/**
- * Lists the flags that `chkit plugin <plugin> <command>` parses for the target
- * command: its own flags and the flags that plugins extend onto the plugin.
- */
 export function forwardedCommandFlags(
 	plugins: PluginRuntime['plugins'],
 	pluginName: string,
@@ -275,12 +231,7 @@ export function findForwardedPlugin(plugins: PluginRuntime['plugins'], name: str
 	return byName(name) ?? (name === 'sync' ? byName('ingest') : undefined)
 }
 
-/**
- * Splits `chkit plugin` arguments into the plugin name, the command name and
- * the command's arguments. A `--` before the names ends the flags but the
- * names still come first, as click reads them in chkit-py:
- * `chkit plugin -- p c x` runs `p c` with `-- x` (#568).
- */
+/** `chkit plugin -- p c x` runs `p c` with `-- x`, as click reads it in chkit-py. */
 export function routeForwardedArgs(rest: string[]): {
 	pluginName: string | undefined
 	commandName: string | undefined
@@ -310,15 +261,12 @@ function parseForwardedInitFlags(
 	const defs = forwardedCommandFlags(plugins, plugin.manifest.name, command)
 	try {
 		const parsed = parsePluginCommandArgs(commandArgs, defs)
-		// As in `cmdPlugin`, a command that takes no arguments rejects them (#659).
 		if (command.takesArgs === false && parsed.positionals.length > 0) {
 			reportStrayArgs('plugin', parsed.positionals, flags['--json'] === true)
 			return null
 		}
 		return { ...flags, ...parsed.flags }
 	} catch (error) {
-		// Report a flag error before any hook runs, as `chkit <plugin> <command>`
-		// does, in the format the plugin command uses for it.
 		if (
 			error instanceof UnknownFlagError ||
 			error instanceof MissingFlagValueError
@@ -335,7 +283,6 @@ function parseForwardedInitFlags(
 	}
 }
 
-/** The plugin that `chkit plugin <name> ...` names, as `cmdPlugin` reads it. */
 export function forwardedPluginName(argsAfterCommand: string[]): string | undefined {
 	return routeForwardedArgs(forwarderFlags(argsAfterCommand).rest).pluginName
 }
@@ -358,8 +305,6 @@ function matchSubcommand(
 	| { ok: true; name: string | undefined }
 	| { ok: false; token: string | undefined } {
 	if (!resolved.subcommands) return { ok: true, name: undefined }
-	// A subcommand may declare --table, so its value is never the subcommand name;
-	// the subcommand's own flag parsing then accepts or rejects it (#565).
 	const commandToken = extractPositionals(argsAfterCommand, [...globalFlags, TABLE_FLAG, ...resolved.flags])[0]
 	const matchedSub = resolved.subcommands.find((s) => s.name === commandToken)
 	if (matchedSub) return { ok: true, name: matchedSub.name }
@@ -369,9 +314,6 @@ function matchSubcommand(
 	return { ok: false, token: commandToken }
 }
 
-// `--table` is not global: it stays in the rest, for the target command to accept or
-// reject (#565). One given before the plugin and command names moves behind them, so
-// it is never read as either.
 function stripGlobalFlags(argv: string[]): {
 	jsonMode: boolean
 	rest: string[]
@@ -382,7 +324,6 @@ function stripGlobalFlags(argv: string[]): {
 
 	for (let i = 0; i < argv.length; i++) {
 		const token = argv[i] as string
-		// After --, a global flag is a positional of the plugin command (#568).
 		if (token === '--') {
 			rest.push(...argv.slice(i))
 			break
@@ -401,8 +342,6 @@ function stripGlobalFlags(argv: string[]): {
 		const tableToken = expandShortFlags([token], [TABLE_FLAG])[0] as string
 		if (rest.length < 2 && (tableToken === '--table' || tableToken.startsWith('--table='))) {
 			leadingTable.push(tableToken)
-			// Without a value (as parseFlags reads it), the target reports the missing
-			// value and the next flag, such as --json, still counts.
 			const value = argv[i + 1]
 			if (tableToken === '--table' && value !== undefined && !value.startsWith('--')) {
 				leadingTable.push(value)
@@ -449,9 +388,7 @@ async function resolvePluginTableScope(input: {
 	schemaGlobs: string | string[]
 	tableSelector: string | undefined
 }) {
-	// Without --table the scope is unfiltered whatever the schema holds. Skip the
-	// import: a load error swallowed here would hide the command's own, and Bun
-	// never settles a second import() of a file that failed to parse.
+	// Skip the import: a load error swallowed here would hide the command's own, and Bun never settles a second import() of a file that failed to parse.
 	if (!input.tableSelector) return resolveTableScope(undefined, [])
 	try {
 		const definitions = await loadSchemaDefinitions(input.schemaGlobs)
@@ -464,12 +401,6 @@ async function resolvePluginTableScope(input: {
 	}
 }
 
-/**
- * `chkit <plugin> <command> x` gives the command the args that
- * `chkit plugin <plugin> <command> x` gives it: the positionals after its
- * name (#624). The name is the first positional when the user typed it; the
- * only subcommand of a plugin also runs without it, and then nothing is dropped.
- */
 function withoutSubcommandName(
 	positionals: string[],
 	subcommandName: string | undefined,
@@ -488,7 +419,6 @@ export async function runResolvedCommand(input: {
 	config: Parameters<PluginRuntime['runOnConfigLoaded']>[0]['config']
 	configPath: string
 	pluginRuntime: PluginRuntime
-	/** Called with the unmatched subcommand token, or `undefined` when none was given. */
 	onAmbiguousPluginSubcommand?: (token: string | undefined) => void
 }): Promise<void> {
 	debug('dispatch', `routing to plugin command "${input.commandName}"`)
@@ -510,8 +440,6 @@ export async function runResolvedCommand(input: {
 	let positionals: string[] = []
 
 	if (isPluginCommandForwarder) {
-		// The plugin command forwards unparsed args to a target plugin command,
-		// so we only strip known global flags and pass the rest through.
 		const forwarded = forwarderFlags(argsAfterCommand)
 		flags = forwarded.flags
 		positionals = forwarded.rest
@@ -536,7 +464,6 @@ export async function runResolvedCommand(input: {
 
 	const gf = typedFlags(flags, [...GLOBAL_FLAGS, TABLE_FLAG] as const)
 	const jsonMode = gf['--json'] === true
-	// Set only when the command declares --table (#565).
 	const tableScope = await resolvePluginTableScope({
 		schemaGlobs: input.config.schema,
 		tableSelector: gf['--table'],

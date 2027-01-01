@@ -16,8 +16,7 @@ import {
   runCli,
 } from './e2e-testkit.js'
 
-// chkit-py runs the same migration in tests/test_migrate_statements_e2e.py and
-// must hand onBeforeApply the same statements (#486).
+// chkit-py runs the same migration in tests/test_migrate_statements_e2e.py.
 describe('@chkit/cli migrate statements e2e (#486)', () => {
   test('onBeforeApply gets the statements of the shared fixture, and they keep their meaning', async () => {
     const liveEnv = getLiveEnv()
@@ -76,7 +75,6 @@ describe('@chkit/cli migrate statements e2e (#486)', () => {
         fixture.migration.statements.map(render),
       )
 
-      // The strings, the heredoc and the quoted name reached ClickHouse whole.
       const target = `${quoteIdent(database)}.${quoteIdent(table)}`
       await executor.command(`INSERT INTO ${target} (id) VALUES (1)`)
       const rows = await pollUntil(

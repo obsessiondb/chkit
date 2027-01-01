@@ -18,14 +18,7 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-/**
- * Sources the dictionary from ClickHouse's own HTTP interface (SOURCE(HTTP(...)))
- * pointed back at the seed table, rather than a native-protocol CLICKHOUSE()
- * source or a filesystem FILE() source — both require connection details
- * (native TCP port, server-local file paths) this suite cannot assume for a
- * managed target like ObsessionDB. HTTP only needs the same URL/credentials
- * `getLiveEnv()` already validated.
- */
+/** The source is ClickHouse's own HTTP interface: CLICKHOUSE() and FILE() need a native port or server paths, which a managed target may not offer. */
 function renderSchema(input: {
   database: string
   tableName: string
@@ -36,8 +29,7 @@ function renderSchema(input: {
   lifetime: string
 }): string {
   const query = `SELECT id, name FROM ${input.database}.${input.tableName} FORMAT JSONEachRow`
-  // Each load is a fresh HTTP request that any replica may serve; sequential
-  // consistency makes that replica catch up with the seed INSERT before reading.
+  // Any replica may serve a load; sequential consistency makes it catch up with the seed INSERT first.
   const sourceUrl = `${input.clickhouseUrl}/?query=${encodeURIComponent(query)}&select_sequential_consistency=1&user=${encodeURIComponent(input.clickhouseUser)}&password=${encodeURIComponent(input.clickhousePassword)}`
 
   return (
@@ -131,7 +123,6 @@ describe('@chkit/cli migrate dictionary e2e', () => {
           'utf8'
         )
 
-        // 1. generate + migrate creates the source table and the dictionary.
         const genInit = runCli(
           dir,
           ['generate', '--config', configPath, '--name', 'init', '--migration-id', '20990101000000', '--json'],
@@ -154,8 +145,7 @@ describe('@chkit/cli migrate dictionary e2e', () => {
           `INSERT INTO ${quoteIdent(database)}.${quoteIdent(tableName)} (id, name) VALUES (1, 'Alice')`
         )
 
-        // The dictionary may already have loaded the still-empty source and
-        // cached that for its whole lifetime, so reload before every read.
+        // The dictionary may have cached the still-empty source for its whole lifetime, so reload before every read.
         const reloadAndLookup = async () => {
           await executor.command(`SYSTEM RELOAD DICTIONARY ${quoteIdent(database)}.${quoteIdent(dictName)}`)
           const rows = await executor.query<{ name: string }>(
@@ -165,8 +155,6 @@ describe('@chkit/cli migrate dictionary e2e', () => {
         }
         expect(await pollUntil(reloadAndLookup, (name) => name === 'Alice')).toBe('Alice')
 
-        // 2. a structural change (lifetime) regenerates as a single CREATE OR
-        // REPLACE DICTIONARY; the dictionary keeps serving correct data after.
         await writeFile(schemaPath, renderSchema({ ...schemaInput, lifetime: '600' }), 'utf8')
         const genReplace = runCli(
           dir,
@@ -189,8 +177,6 @@ describe('@chkit/cli migrate dictionary e2e', () => {
         await waitForDictionary(executor, database, dictName)
         expect(await pollUntil(reloadAndLookup, (name) => name === 'Alice')).toBe('Alice')
 
-        // 3. drift is clean immediately after apply, and reports the dictionary
-        // missing once it is hand-dropped out from under chkit.
         const driftClean = runCli(dir, ['drift', '--config', configPath, '--json'], cliEnv)
         expect(driftClean.exitCode).toBe(0)
         const driftCleanPayload = JSON.parse(driftClean.stdout) as { drifted: boolean }
@@ -211,19 +197,12 @@ describe('@chkit/cli migrate dictionary e2e', () => {
           )
         ).toBe(true)
 
-        // Restore the dictionary directly (out-of-band, like the hand-DROP
-        // above) so the drop-blocking assertion below observes a real
-        // `drop_dictionary` op rather than a no-op create. `chkit migrate`
-        // can't do this restore itself: the schema file hasn't changed since
-        // the last generate, so there's no new pending migration to apply —
-        // the journal already recorded the dictionary as created.
+        // `chkit migrate` can't restore it: the journal already recorded it as created, so nothing is pending.
         const createDictionaryStatement = replaceSql.match(/CREATE OR REPLACE DICTIONARY[\s\S]*?;/)?.[0]
         expect(createDictionaryStatement).toBeTruthy()
         await executor.command(createDictionaryStatement as string)
         await waitForDictionary(executor, database, dictName)
 
-        // 4. removing the dictionary from schema plans a DROP DICTIONARY,
-        // blocked without --allow-destructive.
         await writeFile(schemaPath, renderTableOnlySchema(database, tableName), 'utf8')
         const genDrop = runCli(
           dir,
@@ -242,7 +221,6 @@ describe('@chkit/cli migrate dictionary e2e', () => {
           dropPayload.destructiveOperations.some((op) => op.warningCode === 'drop_dictionary_dependency_break')
         ).toBe(true)
 
-        // Blocked, not applied — the dictionary must still exist.
         await waitForDictionary(executor, database, dictName)
       } finally {
         await rm(dir, { recursive: true, force: true })

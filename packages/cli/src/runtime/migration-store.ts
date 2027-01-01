@@ -26,11 +26,7 @@ interface ChecksumMismatch {
   actual: string
 }
 
-/**
- * `options.indexGranularity` is `clickhouse.indexGranularity`: a snapshot an
- * older chkit wrote has no index_granularity for a MergeTree table that does
- * not declare it, and gets the server default.
- */
+/** `options.indexGranularity` fills in MergeTree tables that a snapshot from an older chkit left without one. */
 export async function readSnapshot(metaDir: string, options: CanonicalizeOptions = {}): Promise<Snapshot | null> {
   const file = join(metaDir, 'snapshot.json')
   if (!existsSync(file)) return null
@@ -48,7 +44,6 @@ function describeUnreadableSnapshot(file: string, reason: SnapshotUnreadableReas
     )
   }
   const detail = reason === 'empty' ? ' (the file is empty)' : ''
-  // During a merge or rebase the committed version is only one side of the conflict.
   return (
     `Invalid snapshot JSON at ${file}${detail}. ` +
     'Outside a merge or rebase, restore the committed version from git. ' +

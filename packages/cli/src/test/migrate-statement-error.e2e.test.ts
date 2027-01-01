@@ -44,7 +44,6 @@ describe('@chkit/cli migrate statement-error context e2e (#10)', () => {
         'utf8',
       )
 
-      // Statement 1 succeeds; statement 2 references an invalid type → CH rejects it.
       await writeFile(
         join(migrationsDir, migrationName),
         `CREATE TABLE IF NOT EXISTS ${database}.${table} (id UInt64) ENGINE = MergeTree ORDER BY id;\n` +
@@ -59,11 +58,8 @@ describe('@chkit/cli migrate statement-error context e2e (#10)', () => {
 
       expect(result.exitCode).not.toBe(0)
       const combined = `${result.stdout}\n${result.stderr}`
-      // Names the file and the failed statement position...
       expect(combined).toContain(`Migration ${migrationName} failed at statement 2 of 2`)
-      // ...shows a preview of the offending SQL...
       expect(combined).toContain('ADD COLUMN bad NotARealType123')
-      // ...and still carries the underlying ClickHouse message.
       expect(combined).toContain('NotARealType123')
     } finally {
       await executor

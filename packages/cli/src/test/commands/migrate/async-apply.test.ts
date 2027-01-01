@@ -23,31 +23,24 @@ type CommandCall = { sql: string; settings?: ClickHouseSettings }
 
 interface FakeExecutor {
   db: ClickHouseExecutor
-  /** A sleep that advances the fake's server clock, as time does the real one's. */
   sleep: (ms: number) => Promise<void>
   statusCalls: StatusCall[]
   submitCalls: SubmitCall[]
   commandCalls: CommandCall[]
-  /** Server-time reads, status checks and submissions, in call order. */
   events: string[]
 }
 
-// The server clock differs from the client clock (FIXED_NOW) on purpose: the
-// query_log bound must come from the server.
+// Differs from the client clock (FIXED_NOW) on purpose: the query_log bound must come from the server.
 const SERVER_NOW_MS = 1_700_000_100_000
 const SERVER_DATABASE = 'analytics'
-// How long the attempt an attach finds has been running.
 const RUNNING_ELAPSED_MS = 30_000
-// Every attempt's id is its own (#701, #767): its polls count every query_log
-// entry from an hour before SERVER_NOW_MS, a bound that only lets query_log prune.
+// An hour before SERVER_NOW_MS.
 const RETRY_BOUND = '2023-11-14T21:15:00.000Z'
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function createFakeExecutor(
-  // An Error is thrown by the queryStatus call it answers.
   statuses: Array<QueryStatus | Error>,
   // deferSubmit settles the submit only after the polls of a no-sleep test ran.
-  // clock: the server clock, which a test can advance; SERVER_NOW_MS by default.
   options: { failSubmit?: () => Error; deferSubmit?: boolean; clock?: { ms: number } } = {},
 ): FakeExecutor {
   const statusCalls: StatusCall[] = []
@@ -84,8 +77,7 @@ function createFakeExecutor(
         throw new Error('queryStatus called more times than fake has answers for')
       }
       if (next instanceof Error) throw next
-      // A read of system.processes alone, as the server answers it, never
-      // finds a query that ended.
+      // A read of system.processes alone never finds a query that ended.
       if (opts?.runningOnly && next.status !== 'running') return { status: 'unknown' }
       return next
     },
@@ -101,10 +93,7 @@ interface FakeStore {
   writes: MigrationRowState[]
 }
 
-// fingerprints: false is a journal without the operation_fingerprints
-// column, which stores no fence (#767).
-// everyCopy: false is a journal read that cannot cover every copy of the
-// journal (#767).
+// fingerprints: false is a journal without the operation_fingerprints column. everyCopy: false is a read that cannot cover every copy.
 function createFakeJournalStore(initial: MigrationRowState | null = null, options: { fingerprints?: boolean; everyCopy?: boolean } = {}): FakeStore {
   let current: MigrationRowState | null = initial
   const writes: MigrationRowState[] = []
@@ -126,11 +115,9 @@ function createFakeJournalStore(initial: MigrationRowState | null = null, option
     },
     async writeMigrationState(state) {
       writes.push(state)
-      // As the journal returns it; BASE_INPUT records no fingerprint.
       current = { ...state, operations: state.operations.map((op) => (op.fingerprint === undefined ? op : operationAsStored(op, fingerprints))) }
     },
     async appendEntry() {
-      // not used in these tests
     },
   }
   return { store, writes }
@@ -152,7 +139,7 @@ const BASE_INPUT = {
   beforeRetry: null,
 } as const
 
-// The id an earlier release gave a statement's first attempt on SERVER_DATABASE.
+// The id an earlier release gave a statement's first attempt.
 const QUERY_ID = makeDeterministicQueryId(
   SERVER_DATABASE,
   '_chkit_migrations',
@@ -160,8 +147,6 @@ const QUERY_ID = makeDeterministicQueryId(
   BASE_INPUT.statementIndex,
 )
 
-// The id an attempt submitted under: a random one, never the statement's
-// earlier first id (#701, #767).
 function submittedQueryId(submitCalls: Array<{ queryId?: string }>): string {
   const id = submitCalls[0]?.queryId ?? ''
   expect(id).toMatch(UUID_SHAPE)
@@ -189,7 +174,6 @@ describe('applyAsyncStatement', () => {
     const others = [
       makeDeterministicQueryId('staging', '_chkit_migrations', '20260526_load.sql', 1),
       makeDeterministicQueryId('staging', '_chkit_migrations', '20260526_other.sql', 0),
-      // #463: another database, or another project's journal in the same database.
       makeDeterministicQueryId('prod', '_chkit_migrations', '20260526_load.sql', 0),
       makeDeterministicQueryId('staging', '_chkit_migrations_b', '20260526_load.sql', 0),
     ]
@@ -200,7 +184,7 @@ describe('applyAsyncStatement', () => {
   // chkit-py's test_migrate_async_apply.py runs the same cases.
   test('polls early in the first interval, without a log line, and then once per interval', async () => {
     const { db } = createFakeExecutor([
-      { status: 'unknown' }, // initial in-flight check
+      { status: 'unknown' },
       { status: 'unknown' },
       { status: 'running', writtenRows: 0 },
       { status: 'running', writtenRows: 1 },
@@ -220,7 +204,7 @@ describe('applyAsyncStatement', () => {
 
   test('a failed poll ends the early checks without a log line', async () => {
     const { db } = createFakeExecutor([
-      { status: 'unknown' }, // initial in-flight check
+      { status: 'unknown' },
       new Error('HTTP 524: gateway timeout'),
       new Error('HTTP 524: gateway timeout'),
       { status: 'finished', writtenRows: 4, durationMs: 11_000 },
@@ -247,7 +231,7 @@ describe('applyAsyncStatement', () => {
 
   test('first attempt: writes started, submits, polls to completion', async () => {
     const { db, statusCalls, submitCalls, commandCalls, events } = createFakeExecutor([
-      { status: 'unknown' }, // initial in-flight check
+      { status: 'unknown' },
       { status: 'running', writtenRows: 50_000 },
       { status: 'finished', writtenRows: 100_000, durationMs: 8000 },
     ])
@@ -265,21 +249,17 @@ describe('applyAsyncStatement', () => {
 
     expect(result.kind).toBe('completed')
     expect(submitCalls).toHaveLength(1)
-    // A first attempt gets a random id of its own too (#767).
     const queryId = submittedQueryId(submitCalls)
-    expect(commandCalls).toEqual([]) // no before-retry on first attempt
+    expect(commandCalls).toEqual([])
     expect(statusCalls).toHaveLength(3)
-    // The in-flight check looks for a running query under the id an earlier
-    // release would have used; the polls read the attempt's own id.
+    // The in-flight check uses the id an earlier release would have used; the polls read the attempt's own.
     expect(statusCalls).toMatchObject([
       { queryId: QUERY_ID, afterTime: undefined },
       { queryId, afterTime: RETRY_BOUND },
       { queryId, afterTime: RETRY_BOUND },
     ])
     expect(events).toEqual([SERVER_TIME_QUERY, 'status', 'submit', 'status', 'status'])
-    // Three writes: prepared, started + completed. Both started records name
-    // the id and are fenced before the submit; the completed one is not
-    // (#767). The submit follows the move to "may have been sent".
+    // Prepared, started and completed. Both started records are fenced before the submit.
     expect(writes).toHaveLength(3)
     expect(writes[0]?.operations[0]).toMatchObject({ status: 'started', queryId, lastError: PREPARED_RECORD_MARKER, attemptFenced: true })
     expect(writes[1]?.operations[0]).toMatchObject({ status: 'started', queryId, lastError: ATTEMPT_RECORD_MARKER, attemptFenced: true })
@@ -351,18 +331,13 @@ describe('applyAsyncStatement', () => {
 
     expect(result.kind).toBe('skipped')
     expect(submitCalls).toEqual([])
-    expect(statusCalls).toEqual([]) // didn't even consult system.processes
+    expect(statusCalls).toEqual([])
     expect(commandCalls).toEqual([])
-    expect(writes).toEqual([]) // nothing changed
+    expect(writes).toEqual([])
     expect(lines.some((line) => line.includes('already completed'))).toBe(true)
   })
 
-  // #767: only a fenced record's id names the running attempt alone. Any
-  // other id an earlier release may have reused, so polls could take an
-  // earlier attempt's QueryFinish for this one's outcome. The run stops
-  // instead of attaching, and writes nothing.
-  // #463: an older chkit derived the id from the migration alone; a
-  // statement it journaled is still checked under that id.
+  // An earlier release may have reused an unfenced id, so polls could take an earlier attempt's QueryFinish for this one's outcome.
   const LEGACY_ID = 'f2d1c4e0-1111-2222-3333-444455556666'
   const NOT_RECORDED = 'but its query id was not recorded by this chkit release for that attempt alone, so chkit cannot tell its outcome from system.query_log once it ends'
   const RECORDED_FAILED = 'but the journal records that attempt as failed, so chkit does not attach to it, and the next chkit migrate --apply runs the statement again (after its before-retry SQL, when it has one)'
@@ -408,7 +383,7 @@ describe('applyAsyncStatement', () => {
   test('retry: prior failed op + query no longer running → run before-retry, then resubmit', async () => {
     const queryId = QUERY_ID
     const { db, sleep, statusCalls, submitCalls, commandCalls, events } = createFakeExecutor([
-      { status: 'unknown' }, // initial check: not running on server anymore
+      { status: 'unknown' },
       { status: 'running', writtenRows: 25_000 },
       { status: 'finished', writtenRows: 100_000, durationMs: 3000 },
     ])
@@ -422,7 +397,6 @@ describe('applyAsyncStatement', () => {
         startedAt: '2026-05-26 10:00:00.000',
         finishedAt: '2026-05-26 10:05:00.000',
         lastError: 'Memory limit exceeded',
-        // A failure the server recorded for the id (#767).
         attemptFenced: true,
       }),
     )
@@ -442,8 +416,6 @@ describe('applyAsyncStatement', () => {
     expect(commandCalls).toEqual([
       { sql: 'TRUNCATE TABLE t SETTINGS max_table_size_to_drop = 0' },
     ])
-    // The check reads the recorded attempt's id; the retry submits and polls
-    // under an id of its own, so every query_log entry of it counts (#701).
     expect(statusCalls[0]?.queryId).toBe(queryId)
     expect(submitCalls).toHaveLength(1)
     const retryId = submittedQueryId(submitCalls)
@@ -452,14 +424,11 @@ describe('applyAsyncStatement', () => {
       { queryId: retryId, afterTime: RETRY_BOUND },
       { queryId: retryId, afterTime: RETRY_BOUND },
     ])
-    // The retry submits right after the check, without waiting on the server clock.
     expect(events).toEqual([SERVER_TIME_QUERY, 'status', 'submit', 'status', 'status'])
-    // #246: the check that decides on the retry reads every replica; a poll
-    // skips a replica it cannot reach.
+    // The check that decides on the retry reads every replica; a poll skips one it cannot reach.
     expect(statusCalls.map((call) => call.everyReplica)).toEqual([true, undefined, undefined])
     expect(lines.some((line) => line.includes('running before-retry SQL'))).toBe(true)
     expect(lines.some((line) => line.includes('Memory limit exceeded'))).toBe(true)
-    // prepared, started (overwrite prior failed) + completed
     expect(writes).toHaveLength(3)
     expect(writes[1]?.operations[0]).toMatchObject({
       status: 'started',
@@ -486,7 +455,6 @@ describe('applyAsyncStatement', () => {
         startedAt: '2026-05-26 10:00:00.000',
         finishedAt: '2026-05-26 10:05:00.000',
         lastError: 'boom',
-        // A failure the server recorded for the id (#767).
         attemptFenced: true,
       }),
     )
@@ -523,7 +491,6 @@ describe('applyAsyncStatement', () => {
         startedAt: '2026-05-26 10:00:00.000',
         finishedAt: '2026-05-26 10:05:00.000',
         lastError: 'NETWORK_ERROR',
-        // A failure the server recorded for the id (#767).
         attemptFenced: true,
       }),
     )
@@ -538,12 +505,11 @@ describe('applyAsyncStatement', () => {
       now: FIXED_NOW,
     })
 
-    expect(commandCalls).toEqual([]) // no before-retry SQL → no command
+    expect(commandCalls).toEqual([])
     expect(submitCalls).toHaveLength(1)
   })
 
-  // #246: the attempt may still run on a replica the check could not read.
-  // Running before-retry SQL (a TRUNCATE) or resubmitting then would race it.
+  // The attempt may still run on the unread replica, and a TRUNCATE or a resubmit would race it.
   for (const prior of ['started', 'failed'] as const) {
     test(`an in-flight check that cannot read every replica neither compensates nor resubmits (prior op: ${prior})`, async () => {
       const queryId = QUERY_ID
@@ -575,8 +541,6 @@ describe('applyAsyncStatement', () => {
       await expect(run).rejects.toThrow(
         /could not check whether a previous attempt is still running \(ALL_CONNECTION_TRIES_FAILED: clickhouse-1\)\. Nothing was resubmitted and no before-retry SQL ran/,
       )
-      // A started record an older chkit wrote, with before-retry SQL, is
-      // checked in system.processes only (#672).
       expect(statusCalls).toEqual([{ queryId, afterTime: undefined, everyReplica: true, runningOnly: true }])
       expect(commandCalls).toEqual([])
       expect(submitCalls).toEqual([])
@@ -585,10 +549,7 @@ describe('applyAsyncStatement', () => {
     })
   }
 
-  // #767 (round 3): a statement that fails while it runs can leave some of
-  // its writes applied, so the failure is recorded without the fence and the
-  // run stops with async_outcome_unknown: no re-run compensates or runs it
-  // again before the operator reconciles and abandons.
+  // A statement that fails while it runs can leave some of its writes applied.
   test('polling-failure: a query that fails while it runs keeps its fenced record and stops the run', async () => {
     const { db } = createFakeExecutor([
       { status: 'unknown' },
@@ -611,14 +572,11 @@ describe('applyAsyncStatement', () => {
       message: expect.stringContaining('failed while it ran: NETWORK_ERROR: broken pipe. A statement that fails while it runs can leave some of its writes applied'),
     })
 
-    // #767 (round 4): nothing is written, so the fenced started record keeps
-    // the attempt's identity.
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started'])
     expect(await store.readStoredOperation(BASE_INPUT.migrationName, 0)).toMatchObject({ lastError: ATTEMPT_RECORD_MARKER, attemptFenced: true })
   })
 
-  // The server logs a statement it rejects before it starts as
-  // ExceptionBeforeStart under the attempt's id: its recorded failure (#767).
+  // The server logs a statement it rejects before it starts as ExceptionBeforeStart under the attempt's id.
   test('a statement the server rejects before it starts is recorded failed from query_log (SQL parse failure case)', async () => {
     const { db } = createFakeExecutor(
       [{ status: 'unknown' }, { status: 'unknown' }, { status: 'failed', error: 'Syntax error: failed at position 1', beforeStart: true }],
@@ -630,8 +588,6 @@ describe('applyAsyncStatement', () => {
     await expect(
       applyAsyncStatement({
         ...BASE_INPUT,
-        // An INSERT the server cannot parse: an INSERT applies nothing
-        // before its pipeline starts (#767).
         sql: 'INSERT INTO t SELECT FROM',
         db,
         journalStore: store,
@@ -643,20 +599,14 @@ describe('applyAsyncStatement', () => {
     const queryId = writes[0]?.operations[0]?.queryId ?? ''
     expect(queryId).toMatch(UUID_SHAPE)
 
-    // The server recorded the failure, so the attempt is recorded failed
-    // (#233): an edited file can then run again without --retry.
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started', 'failed'])
     expect(writes[2]?.operations[0]).toMatchObject({ lastError: 'Syntax error: failed at position 1', attemptFenced: true })
-    // The submit error is the command's error; no progress line repeats it (#561).
     expect(lines).toEqual([
       `  load_table_data: submitting async (query_id=${queryId})`,
       '  load_table_data: status unknown — still polling (elapsed 0s)',
     ])
   })
 
-  // When polling gives up, the submit error is the only trace of e.g. a rejected
-  // statement, so the error names it (#561).
-  // A deferred submit is still pending when the budget runs out.
   for (const [submitFails, deferSubmit] of [
     [true, false],
     [true, true],
@@ -665,15 +615,13 @@ describe('applyAsyncStatement', () => {
     test(`polling that exhausts its budget names the submit error (submit fails: ${submitFails}, deferred: ${deferSubmit})`, async () => {
       const { db, submitCalls } = createFakeExecutor(
         [
-          { status: 'unknown' }, // initial in-flight check
+          { status: 'unknown' },
           ...Array.from({ length: 21 }, () => new Error('HTTP 502: bad gateway')),
         ],
         submitFails ? { failSubmit: () => new Error('Authentication failed'), deferSubmit } : {},
       )
       const { store, writes } = createFakeJournalStore(null)
 
-      // A deferred submit has not settled when the run stops, and the run
-      // does not wait for it (#767, round 4).
       const submitTail = submitFails && !deferSubmit ? ', and the submit request failed (Authentication failed)' : ''
       const error = await applyAsyncStatement({
         ...BASE_INPUT,
@@ -690,18 +638,14 @@ describe('applyAsyncStatement', () => {
       expect((error as Error).message).toContain(
         `(statement 1 of m.sql, query_id ${submittedQueryId(submitCalls)}): the journal records an attempt of it and no replica runs it, but chkit cannot tell whether it finished: polling failed 21× in a row (HTTP 502: bad gateway)${submitTail}. Nothing was submitted`,
       )
-      // The outcome is unknown, so the attempt stays started for a re-run to re-attach.
       expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started'])
     })
   }
 
-  // A gateway can fail the submit request (e.g. HTTP 524) while the query keeps
-  // running on the server. The poller decides the outcome, and the progress
-  // lines are the poller's only (#561).
   test('a submit that fails while the query runs completes with the poller lines only', async () => {
     const { db, submitCalls } = createFakeExecutor(
       [
-        { status: 'unknown' }, // initial in-flight check
+        { status: 'unknown' },
         { status: 'running', writtenRows: 9, writtenBytes: 72 },
         { status: 'finished', writtenRows: 16, writtenBytes: 128, durationMs: 8000 },
       ],
@@ -729,13 +673,11 @@ describe('applyAsyncStatement', () => {
     ])
   })
 
-  // After the 524, the query can end between two polls. A poll then finds it
-  // neither running nor yet in query_log (flushed on a timer). The server ran
-  // the query, so the submit error does not mean it failed (#657).
+  // query_log is flushed on a timer, so a poll can find the ended query neither running nor logged.
   test('a submit that fails after a poll found the query running waits for query_log', async () => {
     const { db, submitCalls } = createFakeExecutor(
       [
-        { status: 'unknown' }, // initial in-flight check
+        { status: 'unknown' },
         { status: 'running', writtenRows: 9, writtenBytes: 72 },
         { status: 'unknown' },
         { status: 'finished', writtenRows: 16, writtenBytes: 128, durationMs: 8000 },
@@ -764,19 +706,15 @@ describe('applyAsyncStatement', () => {
     ])
   })
 
-  // #767 (round 2): a lost submit response is no evidence of failure. The
-  // poller keeps the fenced started record, reads every replica once more
-  // through a query_log flush, then stops with async_outcome_unknown.
   for (const [label, failSubmit] of [
     ['a submit that fails after a poll found the query running', () => new Error('error code: 524')],
-    // #800: only the executor's proof counts, never an error's text.
     ['a submit whose error only names a refused connection', () => new Error('Could not connect to ClickHouse at http://127.0.0.1:1 (connection refused)')],
     ['an acknowledged submit', undefined],
   ] as const) {
     test(`${label} stops with async_outcome_unknown after the unknown-poll budget`, async () => {
       const { db, statusCalls, submitCalls, commandCalls } = createFakeExecutor(
         [
-          { status: 'unknown' }, // initial in-flight check
+          { status: 'unknown' },
           { status: 'running', writtenRows: 9, writtenBytes: 72 },
           ...Array.from({ length: 21 }, () => ({ status: 'unknown' as const })),
           // The final check of every replica, then 5 rechecks while query_log is flushed.
@@ -803,14 +741,10 @@ describe('applyAsyncStatement', () => {
       expect(submitCalls).toHaveLength(1)
       expect(statusCalls.slice(-6).every((call) => call.everyReplica === true && call.queryId === submitCalls[0]?.queryId)).toBe(true)
       expect(commandCalls).toEqual([])
-      // The outcome is unknown, so the attempt stays started, fenced.
       expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started'])
     })
   }
 
-  // #800: a submit the executor proved was never sent (a refused connect, a
-  // failed host lookup) ran nothing. The run puts the attempt back to
-  // prepared and stops before its first poll, instead of polling ~2 min.
   test('a submit that never reached the server goes back to prepared and stops at once', async () => {
     const notSent = new SubmitNotSentError('Could not connect to ClickHouse at http://127.0.0.1:1 (connection refused)')
     const { db, statusCalls, submitCalls, commandCalls } = createFakeExecutor([{ status: 'unknown' }], { failSubmit: () => notSent })
@@ -823,15 +757,12 @@ describe('applyAsyncStatement', () => {
       cause: notSent,
     })
     expect(submitCalls).toHaveLength(1)
-    // The in-flight check before the submit, and no poll.
     expect(statusCalls).toHaveLength(1)
     expect(commandCalls).toEqual([])
     expect(writes.map((state) => state.operations[0]?.lastError)).toEqual([PREPARED_RECORD_MARKER, ATTEMPT_RECORD_MARKER, PREPARED_RECORD_MARKER])
     expect(writes[2]?.operations[0]?.queryId).toBe(submittedQueryId(submitCalls))
   })
 
-  // #800: a poll that found the query proves it was sent, whatever the
-  // submit's error claims: the run keeps the started record.
   test('a not-sent submit error after a poll found the query running keeps the started record', async () => {
     const fake = createFakeExecutor([
       { status: 'unknown' },
@@ -858,7 +789,6 @@ describe('applyAsyncStatement', () => {
     expect(writes.map((state) => state.operations[0]?.lastError)).toEqual([PREPARED_RECORD_MARKER, ATTEMPT_RECORD_MARKER])
   })
 
-  // #800: the final check of every replica that finds the query counts too.
   test('a not-sent submit error after the final check found the query running keeps the started record', async () => {
     const fake = createFakeExecutor([
       { status: 'unknown' },
@@ -886,9 +816,6 @@ describe('applyAsyncStatement', () => {
     expect(writes.map((state) => state.operations[0]?.lastError)).toEqual([PREPARED_RECORD_MARKER, ATTEMPT_RECORD_MARKER, ''])
   })
 
-  // #767 (round 3): a submit request that never settles (a proxy holding the
-  // socket open) does not keep the run, and its migrate lock, waiting after
-  // the final check: the run aborts the request and stops.
   test('a submit that never settles is aborted, and the run stops with async_outcome_unknown', async () => {
     const fake = createFakeExecutor([
       { status: 'unknown' },
@@ -913,9 +840,6 @@ describe('applyAsyncStatement', () => {
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started'])
   })
 
-  // #767 (round 4): every other budget exit stops the same way, without
-  // waiting for a submit that never settles: 21 failed polls, and a final
-  // check of every replica that fails.
   for (const [label, statuses, calls] of [
     [
       'polling failed 21× in a row (HTTP 502: bad gateway)',
@@ -953,8 +877,6 @@ describe('applyAsyncStatement', () => {
     })
   }
 
-  // #767 (round 5): a statement that fails while it runs stops the run at
-  // once too, without waiting for a submit a proxy holds open.
   test('a failure while it runs aborts a submit that never settles and stops with async_outcome_unknown', async () => {
     const fake = createFakeExecutor([
       { status: 'unknown' },
@@ -977,8 +899,6 @@ describe('applyAsyncStatement', () => {
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started'])
   })
 
-  // #767 (round 6): a settled outcome is journaled, then the run ends without
-  // waiting for a submit a proxy holds open.
   for (const [label, status] of [
     ['QueryFinish', { status: 'finished' as const, writtenRows: 1, durationMs: 10 }],
     ['ExceptionBeforeStart', { status: 'failed' as const, error: 'Code: 60. UNKNOWN_TABLE', beforeStart: true }],
@@ -1003,8 +923,6 @@ describe('applyAsyncStatement', () => {
     })
   }
 
-  // #767 (round 7): a terminal journal write that is rejected detaches the
-  // submit too, and the run stops with the journal's error.
   for (const [label, status] of [
     ['QueryFinish', { status: 'finished' as const, writtenRows: 1, durationMs: 10 }],
     ['ExceptionBeforeStart', { status: 'failed' as const, error: 'Code: 60. UNKNOWN_TABLE', beforeStart: true }],
@@ -1033,9 +951,7 @@ describe('applyAsyncStatement', () => {
     })
   }
 
-  // #767 (Opus review): during polling too, an ExceptionBeforeStart of a
-  // statement other than a SELECT or an INSERT is no proof that it applied
-  // nothing: the fenced started record stays, and the run stops.
+  // An ExceptionBeforeStart of a statement other than a SELECT or an INSERT is no proof that it applied nothing.
   test('an ALTER rejected before it started while polling keeps its fenced record and stops', async () => {
     const fake = createFakeExecutor([
       { status: 'unknown' },
@@ -1050,9 +966,6 @@ describe('applyAsyncStatement', () => {
     expect(fake.commandCalls).toEqual([])
   })
 
-  // #767 (Opus review): a failure after the attempt was journaled as one
-  // that may have been sent, but before its submit, puts the record back to
-  // prepared, so the next run resolves it without an abandon.
   test('a failed query tracking write before the submit puts the attempt back to prepared', async () => {
     const fake = createFakeExecutor([{ status: 'unknown' }])
     const { store, writes } = createFakeJournalStore(null)
@@ -1069,8 +982,6 @@ describe('applyAsyncStatement', () => {
     expect(writes.map((state) => state.operations[0]?.lastError)).toEqual([PREPARED_RECORD_MARKER, ATTEMPT_RECORD_MARKER, PREPARED_RECORD_MARKER])
   })
 
-  // #767 (Opus re-review): when the record cannot go back to prepared, the
-  // error says the next run needs an abandon.
   test('a revert to prepared that fails names the abandon', async () => {
     const fake = createFakeExecutor([{ status: 'unknown' }])
     const { store, writes } = createFakeJournalStore(null)
@@ -1093,8 +1004,6 @@ describe('applyAsyncStatement', () => {
     expect(fake.submitCalls).toEqual([])
   })
 
-  // #767 (round 3): only unknown polls in a row count; a failed poll request
-  // starts the count again.
   test('a failed poll request resets the unknown-poll count', async () => {
     const fake = createFakeExecutor([
       { status: 'unknown' },
@@ -1111,9 +1020,6 @@ describe('applyAsyncStatement', () => {
     expect(fake.statusCalls.every((call) => call.everyReplica !== true || call === fake.statusCalls[0])).toBe(true)
   })
 
-  // #767 (round 3): a run that holds no migrate lock (the target database did
-  // not exist when it started) never submits an async statement: two such
-  // runs could both submit it under ids of their own.
   test('a run without the migrate lock stops before an async statement with async_needs_lock', async () => {
     const fake = createFakeExecutor([{ status: 'unknown' }])
     const { store, writes } = createFakeJournalStore(null)
@@ -1125,8 +1031,6 @@ describe('applyAsyncStatement', () => {
     expect(writes).toEqual([])
   })
 
-  // #810: a run with CHKIT_MIGRATE_LOCK=off holds no lock either, so it stops
-  // the same way unless CHKIT_MIGRATE_ASYNC_WITHOUT_LOCK accepts the risk.
   describe('with CHKIT_MIGRATE_LOCK=off', () => {
     const saved = { lock: process.env.CHKIT_MIGRATE_LOCK, accept: process.env.CHKIT_MIGRATE_ASYNC_WITHOUT_LOCK }
     const restore = (name: string, value: string | undefined) => {
@@ -1164,8 +1068,6 @@ describe('applyAsyncStatement', () => {
     })
   })
 
-  // #767 (round 2): an attached attempt that disappears from system.processes
-  // without a query_log entry stops the run too, instead of polling forever.
   test('an attach that polls unknown past the budget stops with async_outcome_unknown', async () => {
     const ownId = '0b7f9a52-3c1d-4e8f-9a6b-2d4c8e1f7a30'
     const { db, submitCalls } = createFakeExecutor([
@@ -1187,15 +1089,11 @@ describe('applyAsyncStatement', () => {
     expect(writes).toEqual([])
   })
 
-  // query_log still holds an earlier attempt's QueryFinish under the id an
-  // earlier release gave a statement's first attempt, also after `migrate
-  // --abandon` (#233). A submission that then fails before it starts (no
-  // query_log row) must not inherit it: its id is its own (#767).
+  // query_log still holds an earlier attempt's QueryFinish under the id an earlier release gave a first attempt, also after `migrate --abandon`.
   for (const prior of ['none', 'abandoned'] as const) {
     test(`a new submission ignores query_log entries of an earlier attempt (prior op: ${prior})`, async () => {
       const queryId = QUERY_ID
-      // The earlier attempt started one 5 s poll interval before this
-      // submission: the youngest it can be once a previous run polled it to its end.
+      // One 5 s poll interval earlier: the youngest it can be once a previous run polled it to its end.
       const staleQueryStartSec = Math.floor((SERVER_NOW_MS - 5_000) / 1000)
       const statusCalls: StatusCall[] = []
       const clock = { ms: SERVER_NOW_MS }
@@ -1206,10 +1104,9 @@ describe('applyAsyncStatement', () => {
         async submit() {
           throw new Error("Unknown table expression identifier 'default.src_typo'")
         },
-        // Like system.query_log: query_start_time >= parseDateTimeBestEffort(afterTime), in whole seconds.
+        // system.query_log compares query_start_time in whole seconds.
         async queryStatus(id: string, opts?: { afterTime?: string }): Promise<QueryStatus> {
           statusCalls.push({ queryId: id, afterTime: opts?.afterTime })
-          // The rejected submission's ExceptionBeforeStart (#767).
           if (id !== queryId) return opts?.runningOnly ? { status: 'unknown' } : { status: 'failed', error: "Unknown table expression identifier 'default.src_typo'", beforeStart: true }
           const afterSec = opts?.afterTime === undefined ? 0 : Math.floor(Date.parse(opts.afterTime) / 1000)
           return staleQueryStartSec >= afterSec
@@ -1246,12 +1143,10 @@ describe('applyAsyncStatement', () => {
         }),
       ).rejects.toThrow(/src_typo/)
 
-      // Every attempt polls an id of its own (#701, #767).
       const poll = { queryId: statusCalls[1]?.queryId ?? '', afterTime: RETRY_BOUND }
       expect(poll.queryId).toMatch(UUID_SHAPE)
       expect(poll.queryId).not.toBe(queryId)
       expect(statusCalls.slice(1).every((call) => call.queryId === poll.queryId && call.afterTime === poll.afterTime)).toBe(true)
-      // Recorded as a failed attempt, never as completed.
       expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started', 'failed'])
     })
   }
@@ -1272,7 +1167,6 @@ describe('applyAsyncStatement', () => {
         startedAt: '2026-05-26 10:00:00.000',
         finishedAt: '2026-05-26 10:05:00.000',
         lastError: 'Memory limit exceeded',
-        // A failure the server recorded for the id (#767).
         attemptFenced: true,
       }),
     )
@@ -1289,18 +1183,14 @@ describe('applyAsyncStatement', () => {
     })
 
     expect(result.kind).toBe('completed')
-    // The failed attempt is still compensated before the edited statement runs.
     expect(commandCalls).toEqual([{ sql: 'TRUNCATE TABLE t' }])
     expect(submitCalls).toHaveLength(1)
     expect(writes.map((state) => state.checksum)).toEqual(['changed-checksum', 'changed-checksum', 'changed-checksum'])
   })
 })
 
-// #556: chkit-py prints the same lines for the same statuses
-// (test_migrate_async_apply.py has this table). toFixed rounds the double's
-// exact value and takes the larger candidate on a tie; Math.round takes the
-// one closer to +∞. Exact ties: 1.25, 1.125, 2.5, 0.5. Just below a decimal
-// tie in binary: 1.15, 1.005, 2.675. Just above: 1.35.
+// chkit-py has the same table (test_migrate_async_apply.py). toFixed takes the larger candidate on a tie, Math.round the one closer to +∞.
+// Exact ties: 1.25, 1.125, 2.5, 0.5. Just below a tie in binary: 1.15, 1.005, 2.675. Just above: 1.35.
 const ROUNDING_CASES: Array<{
   rows: number
   bytes: number
@@ -1320,8 +1210,7 @@ const ROUNDING_CASES: Array<{
   { rows: 1_125_000, bytes: 1_079_194_419, durationMs: 5500, progress: '1.13M rows (1.01 GiB)', finished: '1.13M rows (1.01 GiB) in 6s' },
   { rows: 2_675_000, bytes: 1_207_959_552, durationMs: 6500, progress: '2.67M rows (1.13 GiB)', finished: '2.67M rows (1.13 GiB) in 7s' },
   { rows: 1, bytes: 1, durationMs: 1_000_000_500, progress: '1 rows (1 B)', finished: '1 rows (1 B) in 1000001s' },
-  // UInt64 max: query_status reads it as the nearest double, and String()
-  // prints the rounded seconds in shortest form.
+  // UInt64 max: query_status reads it as the nearest double.
   {
     rows: Number('18446744073709551615'),
     bytes: Number('18446744073709551615'),
@@ -1368,7 +1257,6 @@ describe('applyAsyncStatement progress rounding', () => {
   )
 })
 
-// The journal records which SQL each attempt ran (#599).
 describe('applyAsyncStatement with recorded fingerprints', () => {
   const abandonedRunning = (fingerprint: string): MigrationRowState =>
     freshStateWith({
@@ -1425,12 +1313,7 @@ describe('applyAsyncStatement with recorded fingerprints', () => {
   })
 })
 
-// #672: a run can leave a step started after its load finished on the server:
-// the poll budget ran out after a failed submit, or the run was killed before
-// it journaled the outcome. A re-run reads that attempt's outcome before it
-// compensates and resubmits, when the record is fenced (#767).
 describe('applyAsyncStatement re-run of a started step', () => {
-  // The random id this release recorded for an attempt before its submit.
   const OWN_ID = '0b7f9a52-3c1d-4e8f-9a6b-2d4c8e1f7a30'
   const startedRecord = (overrides: Partial<OperationState> = {}): MigrationRowState =>
     freshStateWith({
@@ -1447,7 +1330,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
       ...overrides,
     })
 
-  // A server clock that the run's sleeps advance, as the real one does.
   function clockedExecutor(statuses: Array<QueryStatus | Error>, options: { failSubmit?: () => Error } = {}) {
     const clock = { ms: SERVER_NOW_MS }
     const sleeps: number[] = []
@@ -1469,8 +1351,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
   const iso = (ms: number) => new Date(ms).toISOString().replace('Z', '')
   // The record's start minus the hour that only lets query_log prune.
   const RECORD_BOUND = '2026-05-26T09:00:00.000Z'
-  // A started attempt without a query_log entry: the check, then 5 rechecks
-  // while query_log is flushed (#701).
+  // The check, then 5 rechecks while query_log is flushed.
   const NO_ENTRY_CHECKS = Array.from({ length: 6 }, () => ({ status: 'unknown' as const }))
   const killedBeforeSubmit = (db: ClickHouseExecutor) =>
     ({
@@ -1492,8 +1373,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
 
   test('a re-run after the poll budget ran out finds the finished attempt and neither compensates nor resubmits', async () => {
     const { store, writes } = createFakeJournalStore(null)
-    // Run 1: the submit fails with a gateway timeout, a poll sees the load
-    // running, then query_log has no outcome for 21 polls.
     const first = createFakeExecutor(
       [
         { status: 'unknown' },
@@ -1507,10 +1386,8 @@ describe('applyAsyncStatement re-run of a started step', () => {
     ).rejects.toMatchObject({ code: 'async_outcome_unknown' })
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started'])
     const queryId = submittedQueryId(first.submitCalls)
-    // The attempt's start is recorded on the server clock, fenced, under the submitted id.
     expect(writes[1]?.operations[0]).toMatchObject({ queryId, startedAt: iso(SERVER_NOW_MS), lastError: ATTEMPT_RECORD_MARKER, attemptFenced: true })
 
-    // Run 2: the load is no longer running and query_log has its QueryFinish.
     const second = createFakeExecutor([{ status: 'finished', writtenRows: 16, writtenBytes: 128, durationMs: 8000 }])
     const lines: string[] = []
     const result = await applyAsyncStatement({
@@ -1524,7 +1401,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(result.kind).toBe('completed')
     expect(second.commandCalls).toEqual([])
     expect(second.submitCalls).toEqual([])
-    // One read of every replica, of the recorded id only.
     expect(second.statusCalls).toEqual([{ queryId, afterTime: RETRY_BOUND, everyReplica: true }])
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started', 'completed'])
     expect(writes[2]?.operations[0]).toMatchObject({
@@ -1567,9 +1443,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes[0]?.operations[0]).toMatchObject({ lastError: 'Code: 60. DB::Exception: Unknown table\nstack', attemptFenced: true })
   })
 
-  // #767 (Opus review): an ExceptionBeforeStart shows nothing ran only for
-  // a SELECT or an INSERT. A killed ALTER ... UPDATE logs one while its
-  // mutation still completes, so its re-run stops instead of compensating.
+  // A killed ALTER ... UPDATE logs an ExceptionBeforeStart while its mutation still completes.
   test('a started ALTER the server rejected before it started stops the re-run with async_outcome_unknown', async () => {
     const fake = clockedExecutor([
       { status: 'failed', error: 'Code: 394. DB::Exception: Query was cancelled', beforeStart: true },
@@ -1584,8 +1458,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes).toEqual([])
   })
 
-  // #767 (round 3): a failure while it ran (ExceptionWhileProcessing) can
-  // leave rows applied, so it stops the re-run like a missing outcome.
+  // An ExceptionWhileProcessing can leave rows applied.
   test('a started attempt that failed while it ran stops with async_outcome_unknown', async () => {
     const fake = clockedExecutor([{ status: 'failed', error: 'Code: 241. DB::Exception: Memory limit exceeded' }])
     const { store, writes } = createFakeJournalStore(startedRecord())
@@ -1598,10 +1471,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes).toEqual([])
   })
 
-  // #767 (Codex review of #770, 770b): an attempt with no evidence may have
-  // finished (query logging off, a late flush) or never been submitted. Its
-  // record stays as it is, and nothing is compensated or submitted, with or
-  // without before-retry SQL.
   for (const beforeRetry of ['TRUNCATE TABLE t', null]) {
     test(`a fenced started attempt without a query_log entry stops with async_outcome_unknown (before-retry: ${beforeRetry ?? 'none'})`, async () => {
       const fake = clockedExecutor(NO_ENTRY_CHECKS)
@@ -1610,7 +1479,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
       const run = applyAsyncStatement({ ...input, beforeRetry, db: fake.db, journalStore: store, sleep: fake.sleep })
 
       await expect(run).rejects.toMatchObject({ code: 'async_outcome_unknown', message: outcomeUnknown(OWN_ID, NO_ENTRY_REASON) })
-      // Checked once, then 5 times 2 s apart while query_log is flushed (#701).
       expect(fake.statusCalls).toEqual(
         Array.from({ length: 6 }, () => ({ queryId: OWN_ID, afterTime: RECORD_BOUND, everyReplica: true })),
       )
@@ -1621,8 +1489,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     })
   }
 
-  // The stop leaves a way out: abandon, then apply, which compensates and
-  // submits once.
   test('after async_outcome_unknown, an abandon lets the next apply compensate and submit once', async () => {
     const { store } = createFakeJournalStore(startedRecord())
     await expect(
@@ -1641,13 +1507,10 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(next.submitCalls).toHaveLength(1)
   })
 
-  // The attempt's QueryFinish can reach query_log only after the check (it is
-  // flushed on a timer). A run that stops after the compensation, before it
-  // journals the new attempt, must leave a record whose QueryFinish a re-run
-  // does not take for the outcome: the rows it loaded were truncated.
+  // The attempt's QueryFinish can reach query_log after the check, and a re-run must not take it for the outcome: the rows it loaded were truncated.
   test('a re-run after a compensation that stopped the run compensates and resubmits again', async () => {
     const { store, writes } = createFakeJournalStore(startedRecord())
-    // Run 1: the attempt failed; the TRUNCATE ran, but its response was lost.
+    // The TRUNCATE ran, but its response was lost.
     const first = clockedExecutor([{ status: 'failed', error: 'boom', beforeStart: true }])
     const lostResponse = {
       ...first.db,
@@ -1660,8 +1523,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
     ).rejects.toThrow('socket hang up')
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['failed'])
 
-    // Run 2: query_log would now answer for the id, but a failed record is
-    // checked in system.processes only.
+    // query_log would now answer for the id, but a failed record is checked in system.processes only.
     const second = clockedExecutor([
       { status: 'finished', writtenRows: 16, durationMs: 8000 },
       { status: 'finished', writtenRows: 16, durationMs: 8000 },
@@ -1673,10 +1535,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(second.submitCalls).toHaveLength(1)
   })
 
-  // #701, #767: every attempt submits under an id of its own, so a re-run
-  // never takes an earlier attempt's QueryFinish for a later attempt's
-  // outcome. A run killed between its journal write and its submit leaves
-  // an attempt without evidence, which stops the re-run.
   test("a re-run never takes an earlier attempt's QueryFinish for an attempt killed before its submit", async () => {
     const { store, writes } = createFakeJournalStore(null)
     const first = clockedExecutor([{ status: 'unknown' }])
@@ -1688,8 +1546,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(recordedId).toMatch(UUID_SHAPE)
     expect(recordedId).not.toBe(QUERY_ID)
 
-    // query_log holds an earlier attempt's QueryFinish under the statement's
-    // earlier first id, and nothing of the recorded id.
+    // query_log holds an earlier attempt's QueryFinish under the statement's earlier first id, and nothing of the recorded id.
     const rerun = clockedExecutor(NO_ENTRY_CHECKS)
     const answers = rerun.db.queryStatus.bind(rerun.db)
     const db = {
@@ -1709,19 +1566,13 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes).toHaveLength(2)
   })
 
-  // Codex review of #701: two runs that read the same failed record. Run A
-  // retries and records its attempt completed; run B, delayed after its
-  // check, compensates (deleting A's rows), journals its own attempt and
-  // stops before its submit. A re-run must not take A's QueryFinish for B's
-  // attempt: each run's retry has an id no other run submits.
+  // Run B, delayed after its check, deletes the rows of run A's finished retry and stops before its own submit.
   test("a re-run never takes a concurrent run's finished retry for its own compensated attempt", async () => {
     const failed = startedRecord({ status: 'failed', finishedAt: '2026-05-26 10:05:00.000', lastError: 'boom' })
-    // Run A.
     const runA = clockedExecutor([{ status: 'unknown' }, { status: 'finished', writtenRows: 16, durationMs: 8000 }])
     const journalA = createFakeJournalStore(failed)
     await applyAsyncStatement({ ...input, db: runA.db, journalStore: journalA.store, sleep: runA.sleep })
     const runAQueryId = submittedQueryId(runA.submitCalls)
-    // Run B read the same failed record.
     const runB = clockedExecutor([{ status: 'unknown' }])
     const journalB = createFakeJournalStore(failed)
     await expect(
@@ -1732,7 +1583,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(runBRecord?.status).toBe('started')
     expect(runBRecord?.queryId).not.toBe(runAQueryId)
 
-    // The re-run: query_log has run A's QueryFinish only.
+    // query_log has run A's QueryFinish only.
     const rerun = clockedExecutor(NO_ENTRY_CHECKS)
     const answers = rerun.db.queryStatus.bind(rerun.db)
     const db = {
@@ -1750,13 +1601,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(rerun.submitCalls).toEqual([])
   })
 
-  // #767: a started record without the fence names an id that earlier
-  // attempts may share (a first attempt's deterministic id, or an id an older
-  // release reused for every attempt), or one an older release may have
-  // compensated without recording it (a #701 retry id, then a TRUNCATE by a
-  // release that did not know the marker). Its QueryFinish is never taken for
-  // the outcome, and before-retry SQL cannot tell whether the rows landed
-  // either, so the run stops before it writes or runs anything.
+  // An unfenced record names an id that earlier attempts may share, or one an older release may have compensated, so its QueryFinish proves nothing.
   const legacyRecords: Array<[string, MigrationRowState, { fingerprints?: boolean }]> = [
     ['a record without a marker (before #672)', startedRecord({ queryId: QUERY_ID, lastError: '', fingerprint: '', attemptFenced: undefined }), {}],
     ['a #672 record', startedRecord({ queryId: QUERY_ID, lastError: 'submitted; a retry reads its outcome from system.query_log', attemptFenced: undefined }), {}],
@@ -1786,10 +1631,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     }
   }
 
-  // #767 (round 2): a failed record that no server failure or abandon
-  // recorded (a #721-era "no outcome" retry record, or a lost submit response
-  // an earlier release journaled failed) may have finished. It is checked in
-  // system.processes only and stops the run before anything is written or run.
   for (const lastError of ['no longer running and no outcome in system.query_log; retried', 'error code: 524']) {
     test(`an unverified failed record (${lastError}) stops with async_outcome_unknown`, async () => {
       const fake = clockedExecutor([{ status: 'finished', writtenRows: 16, durationMs: 8000 }])
@@ -1805,14 +1646,11 @@ describe('applyAsyncStatement re-run of a started step', () => {
     })
   }
 
-  // #767 (round 2, all three reviews): the submit's response is lost after
-  // the INSERT committed, and the first polls run before query_log has its
-  // QueryFinish. The attempt is never journaled failed, so nothing is
-  // compensated or submitted again: the polls find the QueryFinish.
+  // The INSERT committed, and the first polls run before query_log has its QueryFinish.
   test('a lost submit response is no failure: the polls find the committed attempt', async () => {
     const fake = clockedExecutor(
       [
-        { status: 'unknown' }, // in-flight check before the submit
+        { status: 'unknown' },
         { status: 'unknown' },
         { status: 'unknown' },
         { status: 'finished', writtenRows: 16, durationMs: 8000 },
@@ -1829,9 +1667,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started', 'completed'])
   })
 
-  // #767 (round 2): only a fenced record stops an earlier release from
-  // resuming it, so a journal that cannot store the fence (no
-  // operation_fingerprints column, ALTER denied) gets no submit.
   test('an attempt the journal stores without its fence is not submitted', async () => {
     const fake = clockedExecutor([{ status: 'unknown' }])
     const { store } = createFakeJournalStore(null, { fingerprints: false })
@@ -1845,8 +1680,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(fake.submitCalls).toEqual([])
   })
 
-  // #767 (round 3): a read-back that lags keeps the attempt prepared, never
-  // sent, so the next run runs it again without an abandon.
   test('an attempt whose read-back lags stays prepared, and the next run submits it once', async () => {
     const first = clockedExecutor([{ status: 'unknown' }])
     const { store, writes } = createFakeJournalStore(null)
@@ -1864,17 +1697,12 @@ describe('applyAsyncStatement re-run of a started step', () => {
     const result = await applyAsyncStatement({ ...input, db: second.db, journalStore: store, sleep: second.sleep })
 
     expect(result.kind).toBe('completed')
-    // The prepared id is looked up on every replica first: nothing of it.
     expect(second.statusCalls.slice(0, 6).every((call) => call.queryId === preparedId && call.everyReplica === true)).toBe(true)
     expect(second.submitCalls).toHaveLength(1)
     expect(second.submitCalls[0]?.queryId).not.toBe(preparedId)
-    // #767 (round 4): an attempt that was never sent wrote nothing, so its
-    // re-run runs no before-retry SQL.
     expect(second.commandCalls).toEqual([])
   })
 
-  // #800: a submit that never reached the server leaves the attempt prepared,
-  // so the next run submits it once, without an abandon or its before-retry SQL.
   test('a submit that never reached the server is submitted again by the next run', async () => {
     const first = clockedExecutor([{ status: 'unknown' }], {
       failSubmit: () => new SubmitNotSentError('Could not connect to ClickHouse at http://chkit.invalid:8123 (host not found)'),
@@ -1895,9 +1723,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(second.commandCalls).toEqual([])
   })
 
-  // #767 (round 4): a prepared record is read from one replica. Only a read
-  // that covers every copy of the journal rules out a newer record of the
-  // attempt (one that was sent); without it the run stops and keeps the row.
   const preparedRecord = () => startedRecord({ lastError: PREPARED_RECORD_MARKER })
   const STALE_PREPARED_REASON =
     'the journal records it as prepared, not sent, but chkit cannot read every copy of the journal to rule out a newer record of it (one that may have been sent)'
@@ -1928,7 +1753,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes).toEqual([])
   })
 
-  // A read that fails goes through the remaining reads (#767, round 3).
   test('a read-back that fails is tried again', async () => {
     const fake = clockedExecutor([{ status: 'unknown' }, { status: 'finished', writtenRows: 1, durationMs: 10 }])
     const { store } = createFakeJournalStore(null)
@@ -1948,8 +1772,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(fake.submitCalls).toHaveLength(1)
   })
 
-  // When the move to "may have been sent" does not read back, the attempt
-  // goes back to prepared before the run stops: it was never sent.
   test('an attempt whose second read-back fails goes back to prepared and is not submitted', async () => {
     const fake = clockedExecutor([{ status: 'unknown' }])
     const { store, writes } = createFakeJournalStore(null)
@@ -1966,7 +1788,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes.map((state) => state.operations[0]?.lastError)).toEqual([PREPARED_RECORD_MARKER, ATTEMPT_RECORD_MARKER, PREPARED_RECORD_MARKER])
   })
 
-  // The process's own last write is not the server's record (#767, round 2).
+  // The process's own last write is not the server's record.
   test('an attempt only this process remembers writing is not submitted', async () => {
     const fake = clockedExecutor([{ status: 'unknown' }])
     const { store } = createFakeJournalStore(null)
@@ -1976,12 +1798,9 @@ describe('applyAsyncStatement re-run of a started step', () => {
       applyAsyncStatement({ ...input, db: fake.db, journalStore: store, sleep: fake.sleep }),
     ).rejects.toThrow(/the journal did not return the attempt's record, so it was not submitted/)
     expect(fake.submitCalls).toEqual([])
-    // Read back 5 times, a second apart.
     expect(fake.sleeps).toEqual([1_000, 1_000, 1_000, 1_000])
   })
 
-  // A fenced attempt that a recheck finds running (its submit reached the
-  // server late) is attached to, not resubmitted.
   test('a started attempt that a recheck finds running is attached to', async () => {
     const fake = clockedExecutor([
       { status: 'unknown' },
@@ -1997,9 +1816,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(fake.submitCalls).toEqual([])
   })
 
-  // Only a started attempt of this statement's SQL can have finished unseen:
-  // a failed one has its outcome, a sync record never ran under this id, and
-  // an attempt of other SQL that finished did not run this statement.
+  // A failed attempt has its outcome, a sync record never ran under this id, and an attempt of other SQL did not run this statement.
   const notRead: Array<[string, MigrationRowState]> = [
     ['a failed attempt', startedRecord({ status: 'failed', finishedAt: '2026-05-26 10:05:00.000', lastError: 'boom' })],
     ['a started record without a query id', startedRecord({ queryId: '' })],
@@ -2019,9 +1836,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     })
   }
 
-  // #767 (770b): an attach writes nothing before the outcome, so a run killed
-  // while it polls leaves the fenced record as it was, and a re-run reads the
-  // same id with the same bound.
   test('an attach leaves the fenced record as it is, and a re-run after a killed attach records its QueryFinish', async () => {
     const { store, writes } = createFakeJournalStore(startedRecord())
     const first = createFakeExecutor([
@@ -2061,7 +1875,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     await expect(run).rejects.toThrow(
       /the ClickHouse user cannot read system\.query_log, which tells whether the previous attempt finished \(Code: 497\..*\)\. Nothing was resubmitted and no before-retry SQL ran\. Grant SELECT ON system\.query_log to the user; until then a re-run of `chkit migrate --apply` stops here too\./,
     )
-    // The attempt's outcome stays unknown (#782).
     await expect(run).rejects.toMatchObject({ code: 'async_outcome_unknown' })
     expect(submitCalls).toEqual([])
     expect(commandCalls).toEqual([])
@@ -2082,8 +1895,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     })
   }
 
-  // #701: query_log is flushed on a timer (7.5 s by default), so a re-run right
-  // after the attempt ended can find it neither running nor in query_log.
   test('a re-run before query_log has the finished attempt waits for it instead of resubmitting', async () => {
     const { store, writes } = createFakeJournalStore(null)
     const first = createFakeExecutor([
@@ -2095,7 +1906,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
       applyAsyncStatement({ ...input, db: first.db, journalStore: store, sleep: NO_SLEEP }),
     ).rejects.toThrow(/polling failed 21×/)
 
-    // Run 2: the load ended; its QueryFinish reaches query_log on the third check.
     const second = clockedExecutor([
       { status: 'unknown' },
       { status: 'unknown' },
@@ -2109,13 +1919,11 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes.map((state) => state.operations[0]?.status)).toEqual(['started', 'started', 'completed'])
   })
 
-  // #701: a retried attempt that ran on a replica whose clock is 3 s behind
-  // the one that gave its recorded start.
+  // The replica that ran it is 3 s behind the one that gave its recorded start.
   test('a re-run finds the QueryFinish of a retried attempt that ran on a replica 3 s behind', async () => {
     const { store, writes } = createFakeJournalStore(
       startedRecord({ status: 'failed', finishedAt: '2026-05-26 10:05:00.000', lastError: 'boom' }),
     )
-    // Run 1 retries and stops while it polls.
     const first = clockedExecutor([
       { status: 'unknown' },
       ...Array.from({ length: 21 }, () => new Error('HTTP 502: bad gateway')),
@@ -2128,7 +1936,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     const retriedQueryId = retried?.queryId ?? ''
     const entryStartMs = Date.parse(`${retried?.startedAt}Z`) - 3_000
 
-    // Run 2: query_log has the attempt's QueryFinish, stamped 3 s behind.
     const submitCalls: string[] = []
     const clock = { ms: SERVER_NOW_MS + 60_000 }
     const db = {
@@ -2164,10 +1971,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(writes.at(-1)?.operations[0]).toMatchObject({ status: 'completed', queryId: retriedQueryId })
   })
 
-  // #767 (Codex review of #770, 770d): an earlier attempt finished under the
-  // statement's deterministic first id, and the journal writes before this
-  // submission were slow. The submission is rejected; its polls read its
-  // own id only, so the earlier QueryFinish is never taken for its outcome.
   test("a first attempt's polls ignore an earlier attempt of the deterministic id however long the journal writes take", async () => {
     const clock = { ms: SERVER_NOW_MS }
     const polled: string[] = []
@@ -2178,7 +1981,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
       async queryStatus(id: string, opts?: QueryStatusOptions): Promise<QueryStatus> {
         if (opts?.runningOnly) return { status: 'unknown' }
         polled.push(id)
-        // The rejected submission's ExceptionBeforeStart under its own id.
         return id === QUERY_ID ? { status: 'finished', writtenRows: 2, durationMs: 10 } : { status: 'failed', error: 'Code: 60. UNKNOWN_TABLE', beforeStart: true }
       },
       async command() {},
@@ -2187,7 +1989,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
       },
     } as unknown as ClickHouseExecutor
     const { store, writes } = createFakeJournalStore(null)
-    // Each journal write and read takes 6 s.
     const write = store.writeMigrationState.bind(store)
     store.writeMigrationState = async (state) => {
       clock.ms += 6_000
@@ -2207,8 +2008,6 @@ describe('applyAsyncStatement re-run of a started step', () => {
     expect(polled).not.toContain(QUERY_ID)
   })
 
-  // The random id is known only to the journal, so it is never submitted
-  // when the journal does not return the started record (#767).
   test('an attempt the journal does not return after its started write is not submitted', async () => {
     const fake = createFakeExecutor([{ status: 'unknown' }])
     const { store } = createFakeJournalStore(null)
@@ -2221,11 +2020,7 @@ describe('applyAsyncStatement re-run of a started step', () => {
   })
 })
 
-// #767 (round 7): through the real journal store, a fan-out that answers one
-// server twice, or that a server added since cannot answer, never lets a
-// prepared attempt run again: the run stops with nothing submitted. Nor
-// does one server answering for a journal that is not replicated, without a
-// declared cluster (#802): behind a load balancer it may not be the only one.
+// Behind a load balancer, one server answering for a non-replicated journal may not be the only one.
 describe('applyAsyncStatement recovery through the journal store', () => {
   const UUID_A = '2dea4dea-c7d6-439c-b8ef-5eaa1d275f14'
   const operations = JSON.stringify([{ operation_index: 0, operation_key: BASE_INPUT.operationKey, operation_type: BASE_INPUT.operationType, query_id: 'prepared-id', status: 'started', started_at: '2026-05-26 10:00:00.000', finished_at: null, last_error: PREPARED_RECORD_MARKER }])

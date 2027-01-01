@@ -2,10 +2,7 @@ import { describe, test } from 'bun:test'
 
 import { migrateColumnChange } from './migrate-column-change.js'
 
-// Each change below fails on ClickHouse 26.3 in the order of the #759 plan:
-// `Cyclic alias detected` when a MODIFY reads back a column whose old DEFAULT
-// still reads it, `Missing columns` when a DROP COLUMN runs while the table
-// TTL still reads the column.
+// ClickHouse 26.3 rejects a MODIFY that reads back a column whose old DEFAULT still reads it (`Cyclic alias detected`), and a DROP COLUMN while the table TTL reads the column (`Missing columns`).
 describe('@chkit/cli migrate orders MODIFY read releases and table TTL changes (#769)', () => {
   test('a MODIFY COLUMN that reads a column back runs after that column stops reading it', async () => {
     await migrateColumnChange({

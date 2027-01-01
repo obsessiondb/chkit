@@ -1,4 +1,4 @@
-/** Stable `--json` error codes of migrate failures; `bin/chkit.ts` copies them into the error envelope. */
+/** Stable `--json` error codes. */
 export type MigrateErrorCode =
   | 'invalid_usage'
   | 'migration_not_found'
@@ -19,7 +19,6 @@ export type MigrateErrorCode =
   | 'async_needs_lock'
   | 'insert_settings_fixed'
 
-/** A migrate failure with a stable code for `--json` consumers. */
 export class MigrateError extends Error {
   readonly code: MigrateErrorCode
 
@@ -33,11 +32,6 @@ export class MigrateError extends Error {
 export const EMPTY_MIGRATIONS_SUMMARY =
   'Pending migrations contain no executable statements. Add SQL statements to each file or delete it.'
 
-/**
- * An in-progress migration whose file changed after some of its statements
- * completed or started. Without --retry, chkit cannot tell whether the
- * statements that ran still match the file.
- */
 export function inProgressChecksumMismatchError(input: {
   migration: string
   journalChecksum: string
@@ -55,17 +49,10 @@ export function inProgressChecksumMismatchError(input: {
   )
 }
 
-/**
- * An in-progress migration that another chkit release recorded, whose
- * statements completed or started where the split before #562 and this split
- * differ. Resuming by position could skip a statement that never ran or run
- * one again.
- */
 export function statementSplitChangedError(input: {
   migration: string
-  /** 1-based statement numbers. */
   statements: readonly number[]
-  /** The release that recorded the state; empty when it did not record one. */
+  /** Empty when the state does not record one. */
   recordedBy: string
   cliVersion: string
 }): MigrateError {
@@ -82,17 +69,10 @@ export function statementSplitChangedError(input: {
   )
 }
 
-/**
- * An in-progress migration whose file is unchanged, but whose statements as
- * this run gets them differ from those the journal recorded as completed or
- * running (#599): the release that recorded the state split the file
- * differently, or a plugin's onBeforeApply now returns other statements.
- */
 export function recordedStatementsChangedError(input: {
   migration: string
-  /** 1-based statement numbers. */
   statements: readonly number[]
-  /** The release that recorded the state; empty when it did not record one. */
+  /** Empty when the state does not record one. */
   recordedBy: string
   cliVersion: string
 }): MigrateError {
@@ -109,23 +89,14 @@ export function recordedStatementsChangedError(input: {
   )
 }
 
-/** A pending migration's statement marked `mode=barrier` that is not a SELECT. */
 export interface PendingNonSelectBarrier {
   migration: string
-  /** 1-based position among the migration's executable statements. */
   statement: number
   total: number
-  /** The `-- operation:` marker text after the prefix. */
   operation: string
-  /** One-line, length-capped preview of the statement. */
   preview: string
 }
 
-/**
- * Refusal of pending migrations that mark a statement other than a SELECT
- * `mode=barrier` (#634): the barrier read would run it, maybe more than once,
- * and nothing would wait for its change to reach every replica.
- */
 export function nonSelectBarrierError(barriers: readonly PendingNonSelectBarrier[]): MigrateError {
   const lines = barriers.map(
     (barrier) =>
@@ -141,7 +112,6 @@ export function nonSelectBarrierError(barriers: readonly PendingNonSelectBarrier
   )
 }
 
-/** Text-mode refusal of pending files without executable statements. */
 export function emptyMigrationsError(files: readonly string[]): Error {
   return new Error(
     'Cannot apply: these pending migrations contain no executable statements (only comments or whitespace):\n' +
@@ -151,10 +121,6 @@ export function emptyMigrationsError(files: readonly string[]): Error {
   )
 }
 
-/**
- * The journal changed between the plan this run showed and the moment it
- * took the migrate lock, in a way the plan does not cover (#716).
- */
 export function journalChangedError(detail: string): MigrateError {
   return new MigrateError(
     'journal_changed',

@@ -67,7 +67,6 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
       await writeFile(defaultConfig, renderConfig(dir, env, database, ''), 'utf8')
       await writeFile(strictConfig, renderConfig(dir, env, database, ' failOnExtraObjects: true '), 'utf8')
 
-      // Create the managed table via chkit, then an UNMANAGED table directly.
       expect(runCli(dir, ['generate', '--config', defaultConfig, '--json'], cliEnv).exitCode).toBe(0)
       const migrated = await runCliWithRetry(dir, ['migrate', '--config', defaultConfig, '--execute', '--json'], {
         extraEnv: cliEnv,
@@ -80,7 +79,6 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
       )
       await waitForTable(executor, database, unmanaged)
 
-      // Default: the unmanaged table is reported as extra_object but does NOT drift.
       const drift = runCli(dir, ['drift', '--config', defaultConfig, '--json'], cliEnv)
       expect(drift.exitCode).toBe(0)
       const driftPayload = JSON.parse(drift.stdout) as {
@@ -94,14 +92,12 @@ describe('@chkit/cli drift extra-objects e2e (#5)', () => {
         driftPayload.objectDrift.some((d) => d.code === 'extra_object' && d.object === `table:${database}.${unmanaged}`),
       ).toBe(true)
 
-      // check passes (the CI gate is not broken by unmanaged tables).
       const check = runCli(dir, ['check', '--config', defaultConfig, '--json'], cliEnv)
       expect(check.exitCode).toBe(0)
       const checkPayload = JSON.parse(check.stdout) as { ok: boolean; failedChecks: string[] }
       expect(checkPayload.ok).toBe(true)
       expect(checkPayload.failedChecks).not.toContain('schema_drift')
 
-      // Opt-in: failOnExtraObjects makes the same state drift.
       const strictDrift = runCli(dir, ['drift', '--config', strictConfig, '--json'], cliEnv)
       const strictPayload = JSON.parse(strictDrift.stdout) as { drifted: boolean }
       expect(strictPayload.drifted).toBe(true)

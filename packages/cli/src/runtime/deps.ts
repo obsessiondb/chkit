@@ -5,26 +5,13 @@ import { createRequire } from 'node:module'
 import { basename, resolve } from 'node:path'
 import process from 'node:process'
 
-/**
- * `chkit init` scaffolds a `clickhouse.config.ts` that imports `@chkit/core`, but the docs `init`
- * flow assumes the user already ran `bun add -d chkit`. In a brand-new empty directory nothing is installed, so the
- * scaffold looks complete but the first `generate` dead-ends on unresolved imports. This module
- * detects that case and installs the packages so the project is runnable.
- */
-
 export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun'
 
-// Installed explicitly (not relying on chkit's optionalDependency hoisting) so the config's direct
-// imports resolve even under strict/non-hoisting layouts (pnpm, npm with nested node_modules).
+// Both are explicit, so the config's imports resolve under non-hoisting layouts such as pnpm.
 const PROJECT_PACKAGES: ReadonlyArray<string> = ['chkit', '@chkit/core']
 
 const SUPPORTED: ReadonlyArray<PackageManager> = ['npm', 'pnpm', 'yarn', 'bun']
 
-/**
- * Whether `@chkit/core` resolves from the *project* directory. Resolving against `cwd` (not the
- * CLI's own location) is the point: it tells us if the user's project can load its scaffolded
- * config, regardless of where the running `chkit` binary lives.
- */
 export function projectHasCoreDependency(cwd: string): boolean {
   try {
     const require = createRequire(resolve(cwd, 'noop.js'))
@@ -35,14 +22,12 @@ export function projectHasCoreDependency(cwd: string): boolean {
   }
 }
 
-/** Detect the package manager from `npm_config_user_agent`; default to bun (this repo is bun-first). */
 export function detectPackageManager(env: NodeJS.ProcessEnv = process.env): PackageManager {
   const userAgent = env.npm_config_user_agent
   const name = userAgent?.split(' ')[0]?.split('/')[0]
   return name && isSupported(name) ? name : 'bun'
 }
 
-/** Build the dev-dependency install command for a package manager. */
 export function installCommand(pm: PackageManager): { cmd: string; args: string[] } {
   const packages = [...PROJECT_PACKAGES]
   switch (pm) {
@@ -57,11 +42,6 @@ export function installCommand(pm: PackageManager): { cmd: string; args: string[
   }
 }
 
-/**
- * Make the project runnable by installing chkit + its plugins when they're missing.
- * Returns true if an install was run, false if deps were already present or the install failed
- * (a failed install never throws — init keeps going and prints the manual command instead).
- */
 export async function ensureProjectDependencies(
   cwd: string,
   print: (msg: string) => void,
@@ -82,7 +62,6 @@ export async function ensureProjectDependencies(
   }
 }
 
-/** Write a minimal `package.json` if the project has none, so the package manager has a manifest. */
 async function ensurePackageJson(cwd: string): Promise<void> {
   const pkgPath = resolve(cwd, 'package.json')
   if (existsSync(pkgPath)) return

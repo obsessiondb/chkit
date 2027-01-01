@@ -268,7 +268,6 @@ describe('resolveContext', () => {
 
     expect(ctx.executor).toBe(second)
     expect(ctx.hasExecutor).toBe(true)
-    // A plugin's executor does not use clickhouse.url, so migrate ignores its settings (#879).
     expect(ctx.urlInsertSettings).toBeUndefined()
     expect(events).toEqual(['getContext:first', 'getContext:second', 'close:first'])
   })

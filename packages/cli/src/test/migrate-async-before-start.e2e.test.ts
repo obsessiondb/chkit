@@ -19,11 +19,7 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// #767 (Opus review): ExceptionBeforeStart shows nothing ran only for a
-// SELECT or an INSERT. A killed ALTER ... UPDATE with mutations_sync logs it
-// while its mutation still completes, and a mutation that fails on one
-// partition logs it after it changed the others. Neither may be compensated
-// and run again: the run, and the next one, stop with async_outcome_unknown.
+// A killed ALTER ... UPDATE with mutations_sync logs ExceptionBeforeStart while its mutation still completes, and one that fails on a partition logs it after it changed the others.
 
 const TIMEOUT_MS = 180_000
 
@@ -70,7 +66,6 @@ describe('async ALTER rejected before it started (#767)', () => {
         expect(again.exitCode, formatTestDiagnostic('re-run', again)).toBe(1)
         expect(JSON.parse(again.stdout).error.code).toBe('async_outcome_unknown')
         expect(completed).toEqual([100, 101, 102, 103, 104])
-        // Never applied twice.
         expect(await values(fixture)).toEqual([100, 101, 102, 103, 104])
         expect(await fixture.executor.query(`SELECT 1 FROM ${db}.t WHERE v >= 200`)).toEqual([])
       } finally {
@@ -91,8 +86,6 @@ describe('async ALTER rejected before it started (#767)', () => {
         const again = await migrate(fixture).result
         expect(again.exitCode, formatTestDiagnostic('re-run', again)).toBe(1)
         expect(JSON.parse(again.stdout).error.code).toBe('async_outcome_unknown')
-        // The partitions the mutation changed before it failed are never
-        // changed again.
         const after = await values(fixture)
         expect(after.filter((v) => v >= 200)).toEqual([])
       } finally {

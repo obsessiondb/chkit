@@ -18,15 +18,9 @@ import {
 } from './e2e-testkit.js'
 
 const PULL_PLUGIN_ENTRY = resolve(import.meta.dir, '../../../plugin-pull/src/index.ts')
-// ObsessionDB writes storage_policy = 's3' into every Shared table; its plugin
-// gives the schema and the snapshot the same value. On other targets it does nothing here.
+// ObsessionDB writes storage_policy = 's3' into every Shared table; its plugin gives the schema and the snapshot the same value.
 const OBSESSIONDB_PLUGIN_ENTRY = resolve(import.meta.dir, '../../../plugin-obsessiondb/src/index.ts')
 
-// On a database chkit migrated, pull then generate plans nothing and drift is
-// clean (#466): the journal table is not pulled, literal defaults read back as
-// expressions, every stored setting is pulled (index_granularity, floats in the
-// form ClickHouse stores), hidden minmax indexes are left out, column types and
-// LIFETIME compare in the form ClickHouse stores them.
 test('pull then generate plans nothing on a database chkit migrated', async () => {
   const env = getLiveEnv()
   const executor = createLiveExecutor(env)
@@ -163,13 +157,11 @@ export default schema(
     const drift = runCli(dir, ['drift', '--config', configPath, '--json'], cliEnv)
     expect(drift.exitCode, formatTestDiagnostic('drift', drift)).toBe(0)
     expect(JSON.parse(drift.stdout)).toMatchObject({ drifted: false, tableDrift: [] })
-    // Pull writes the form stock ClickHouse stores, on either server (#512).
+    // Pull writes the form stock ClickHouse stores, on either server.
     expect(pulledContent).toContain('expression: "s"')
     expect(pulledContent).toContain('expression: "lower(s)"')
     expect(pulledContent).toContain('expression: "(a + b) * c"')
 
-    // The pulled key names the column `a, b`; as columns a and b it is another
-    // key, which generate plans and drift reports (#558).
     expect(pulledContent).toContain('orderBy: ["id", "`a, b`", "`a b`", "cityHash64(a, b)"]')
     await writeFile(schemaPath, pulledContent.replace("'@chkit/core'", JSON.stringify(CORE_ENTRY)).replaceAll('"`a, b`"', '"a", "b"'), 'utf8')
     const rekeyed = runCli(dir, ['generate', '--config', configPath, '--dryrun', '--json'], cliEnv)
@@ -178,7 +170,6 @@ export default schema(
       expect.objectContaining({ type: 'drop_table', key: `table:${database}.keyed` }),
       expect.objectContaining({ type: 'create_table', key: `table:${database}.keyed` }),
     ])
-    // Drift compares the snapshot, which generate writes, with the live table.
     const regenerated = runCli(dir, ['generate', '--config', configPath, '--name', 'rekey', '--json'], cliEnv)
     expect(regenerated.exitCode, formatTestDiagnostic('generate rekey', regenerated)).toBe(0)
     const rekeyedDrift = runCli(dir, ['drift', '--config', configPath, '--json'], cliEnv)
@@ -194,10 +185,7 @@ export default schema(
   }
 }, 240_000)
 
-// Names that need escapes in SQL: a table, its columns and key, a view and a
-// materialized view (whose TO target pull reads from the stored query), and a
-// dictionary whose source names the table. The views and the source spell the
-// names as ClickHouse stores them (#639).
+// The views and the source spell the names as ClickHouse stores them.
 test('pull then generate plans nothing for objects whose names need escapes', async () => {
   const env = getLiveEnv()
   const executor = createLiveExecutor(env)

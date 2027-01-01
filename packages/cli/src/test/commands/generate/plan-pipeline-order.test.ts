@@ -21,8 +21,6 @@ function op(type: MigrationOperation['type'], key: string): MigrationOperation {
   return { type, key, risk: 'safe', sql: `-- ${type} ${key}` }
 }
 
-// What planDiff emits for a plan with dependencies: drops dependents-first and
-// creates dependencies-first (neither in key order); alters in key order.
 const PLAN: MigrationPlan = {
   operations: [
     op('drop_view', 'view:app.z_top'),
@@ -127,9 +125,7 @@ describe('plan-pipeline keeps the planner order of drops and creates (#231)', ()
     ])
   })
 
-  // planDiff removes a column's expression in its own operation, with the
-  // MODIFY COLUMN's key, and it must still run first once a rename merges the
-  // alters: ClickHouse would cast the retained 'abc' to Int64 and fail.
+  // With the MODIFY first, ClickHouse would cast the retained 'abc' to Int64 and fail.
   test('column rename keeps a REMOVE DEFAULT right before its MODIFY COLUMN', () => {
     const t = (columns: ColumnDefinition[]) =>
       table({
@@ -186,8 +182,7 @@ describe('plan-pipeline keeps the planner order of drops and creates (#231)', ()
     ])
   })
 
-  // ClickHouse rejects a DROP COLUMN while a skip index, constraint or
-  // projection still reads the column; planDiff drops those first (#747).
+  // ClickHouse rejects a DROP COLUMN while a skip index, constraint or projection still reads the column.
   test('column rename keeps index, constraint and projection drops before the DROP COLUMN they read', () => {
     const previous = [
       table({
@@ -291,8 +286,6 @@ describe('plan-pipeline orders column statements with the column renames (#746, 
     ])
   })
 
-  // Reordering only the ADDs and the RENAME left the MODIFY of `d` in its
-  // slot, before the ADD of `c` it reads.
   test('keeps a MODIFY COLUMN after the ADD COLUMN it reads when a rename moves', () => {
     expect(
       renamed(
@@ -335,8 +328,6 @@ describe('plan-pipeline orders column statements with the column renames (#746, 
     ])
   })
 
-  // A function call named like the new column used to read it, which made a
-  // cycle that kept the ADD before the RENAME it reads.
   test('a function call named like a column does not hold back the rename', () => {
     expect(
       renamed(
@@ -444,8 +435,7 @@ describe('plan-pipeline keeps a table TTL change between the columns it reads an
   })
 })
 
-// ClickHouse rewrites every expression that reads a renamed column to its new
-// name, so a column rename keeps the column on the cycle repair's graph (#827).
+// ClickHouse rewrites every expression that reads a renamed column to its new name.
 describe('plan-pipeline runs a cycle breaker first in tables with a column rename (#775, #827)', () => {
   const t = (name: string, columns: ColumnDefinition[]) =>
     table({
@@ -511,8 +501,7 @@ describe('plan-pipeline runs a cycle breaker first in tables with a column renam
     ])
   })
 
-  // ClickHouse 26.3 rewrites a read of a column renamed to `true` as the
-  // literal and one renamed to `not` as the operator, so those keep the order.
+  // ClickHouse 26.3 rewrites a read of a column renamed to `true` as the literal and one renamed to `not` as the operator.
   for (const to of ['TRUE', 'Not']) {
     test(`with a rename to ${to}, the table keeps the sorted order`, () => {
       expect(renamed([t('t', [u('a'), u('b', 'x'), u('x', 'a')])], [t('t', [u('a', 'b'), u('b', 'id'), u(to, 'a')])], 'x', to)).toEqual([

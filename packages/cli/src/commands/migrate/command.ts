@@ -125,12 +125,10 @@ export const migrateCommand: ChxPluginCommand = {
 
 type JournalStore = ReturnType<typeof createJournalStore>
 
-/** Shared state resolved once by prepareMigration and threaded through the phases. */
 interface MigrateContext {
   jsonMode: boolean
   executeRequested: boolean
   allowDestructive: boolean
-  /** Effective settings sent with every migration statement. */
   settings: ClickHouseSettings | undefined
   mode: MigrateMode
   migrationsDir: string
@@ -148,50 +146,39 @@ interface MigrateContext {
   retryTarget: string | undefined
   abandonTarget: string | undefined
   markTarget: MarkTarget | undefined
-  /** Runs `fn` holding the migrate lock (#716). */
   withLock: WithLock
   queryTracker: () => QueryTracker | undefined
-  /** Whether this run applies without the migrate lock because the target database did not exist (#767). */
+  /** The target database did not exist, so this run applies without the migrate lock. */
   locklessBootstrap: () => boolean
   completeRecovery?: () => Promise<void>
   /** Aborted by a first Ctrl-C while `withLock` runs: no new statement starts. */
   signal: AbortSignal
-  /** --cancel-lock-queries was passed. */
   cancelQueries: boolean
-  /** Fails while a stopped run's recovery is unfinished; read-only, no lock. */
+  /** Read-only, no lock. */
   assertRecoveryClear: () => Promise<void>
 }
 
-/**
- * `selectedFiles` are the migrations this run applies; `abandon` names the
- * migration --abandon resets, which also releases it from unfinished recovery.
- */
 type WithLock = <T>(fn: () => Promise<T>, options?: WithLockOptions) => Promise<T>
 interface WithLockOptions { selectedFiles?: readonly string[]; abandon?: string }
 
 interface ScopeResolution {
-  /** --table matched no table, so no migration is selected. */
   noScopeMatch: boolean
   pending: string[]
   undeterminedScope: string[]
 }
 
-/** What this run would apply, resolved before any gate. */
 interface PendingPlan extends ScopeResolution {
   schemaWarnings: SchemaWarning[] | undefined
   emptyMigrations: string[]
   retry: RetryResolution | undefined
 }
 
-/** The parts of the migrate context that --abandon reads. */
 type AbandonContext = Pick<
   MigrateContext,
   'jsonMode' | 'executeRequested' | 'journalStore' | 'tableScope' | 'appliedNames' | 'files' | 'metaDir'
 > & { withLock?: WithLock }
 
-/** How --abandon asks before it changes the journal without --apply. */
 interface AbandonPrompt {
-  /** Whether someone can answer a prompt: a TTY outside CI. */
   isInteractive: () => boolean
   confirm: (migration: string) => Promise<boolean>
 }
@@ -205,8 +192,7 @@ async function cmdMigrate(runCtx: ChxPluginCommandContext): Promise<undefined | 
   const ctx = await prepareMigration(runCtx)
   if (ctx.abandonTarget !== undefined) return runAbandon(ctx, ctx.abandonTarget)
   if (ctx.markTarget !== undefined) return runMarkOutcome(ctx, ctx.markTarget)
-  // A migration generated for another index_granularity default would create
-  // tables unlike the ones chkit planned for (#466).
+  // Another index_granularity default would create tables unlike the ones chkit planned for.
   await assertServerIndexGranularity(ctx.db, configuredIndexGranularity(ctx.config))
 
   const checksumExit = await runChecksumGate(ctx)
@@ -237,7 +223,6 @@ async function cmdMigrate(runCtx: ChxPluginCommandContext): Promise<undefined | 
   return applyPending(ctx, plan)
 }
 
-/** Parse flags, resolve deps, run onConfigLoaded, and load the pending set. */
 async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<MigrateContext> {
   const { flags, config, configPath, pluginRuntime, pluginContext } = runCtx
   const f = typedFlags(flags, [...GLOBAL_FLAGS, ...MIGRATE_FLAGS] as const)
@@ -266,8 +251,7 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
   if (!pluginContext.hasExecutor) {
     throw new Error('clickhouse config is required for migrate (journal is stored in ClickHouse)')
   }
-  // Every request of the run, journal writes included, first checks that
-  // the run still holds the migrate lock, once it took it (#716).
+  // Once the lock is taken, every request, journal writes included, first checks that the run still holds it.
   let heldLock: MigrateLock | undefined
   let queryTracker: QueryTracker | undefined
   let locklessBootstrap = false
@@ -284,7 +268,7 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
   const journalStore = createJournalStore(db, config.clickhouse?.cluster, initialIdentity && recoveryCluster
     ? { cluster: recoveryCluster, replicas: initialIdentity.serverUUIDs.length } : undefined)
   const breakLock = f['--break-lock']
-  // Progress lines go to stderr in --json mode, so stdout stays one JSON document.
+  // stdout stays one JSON document.
   const log = jsonMode ? (line: string) => console.error(line) : (line: string) => console.log(line)
   // With query tracking off, ordinary runs skip the recovery barrier entirely.
   const checkRecoveryClear = async (target: LockTarget | null, allowedClaim?: string, identity?: QueryIdentity) => {
@@ -296,7 +280,7 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
     return await withInterrupt(interrupt, lock, () => withLockHeld(fn, options, lock))
   }
   const withLockHeld = async <T>(fn: () => Promise<T>, { selectedFiles = [], abandon }: WithLockOptions, interruptLock: InterruptLock): Promise<T> => {
-    // Every run that writes passes here first, interactive or not (#790).
+    // Every run that writes passes here first, interactive or not.
     await assertInsertSettingsChangeable(rawDb, flagSettings, urlSettings)
     if (migrateLockDisabled()) {
       console.error('⚠ CHKIT_MIGRATE_LOCK is off: this run takes no migrate lock, so a concurrent migrate can apply the same statements.')
@@ -373,8 +357,7 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
         if (abandon !== undefined && !queryTrackingDisabled()) await abandonRecovery(rawDb, target, abandon, lock)
         return result
       } catch (error) {
-        // A step that retries or wraps the guard's error (a poll loop, a
-        // statement error) reports the lost lock, with its code (#716).
+        // A step that retries or wraps the guard's error must still report the lost lock, with its code.
         lock.assertHeld()
         throw error
       } finally {
@@ -388,8 +371,7 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
       await heartbeatDb?.close()
     }
   }
-  // --abandon and --mark-(not-)applied only change the journal and reject
-  // --table, so they do not read snapshot.json: a conflicted snapshot cannot block them.
+  // These only change the journal, so a conflicted snapshot must not block them.
   const snapshot = abandonTarget === undefined && markTarget === undefined
     ? await readSnapshot(metaDir, { indexGranularity: configuredIndexGranularity(config) })
     : null
@@ -412,7 +394,7 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
       `--retry: no migration file named ${retryTarget} in ${migrationsDir}. To reset the journal state of a migration whose file was deleted, use chkit migrate --abandon ${retryTarget}.`,
     )
   }
-  // Reading the journal can upgrade its schema, a write (#790).
+  // Reading the journal can upgrade its schema, which is a write.
   if (executeRequested) await assertInsertSettingsChangeable(rawDb, flagSettings, urlSettings)
   const journal = await journalStore.readJournal()
   const appliedNames = new Set(journal.applied.map((entry) => entry.name))
@@ -450,12 +432,6 @@ async function prepareMigration(runCtx: ChxPluginCommandContext): Promise<Migrat
   }
 }
 
-/**
- * --abandon <migration>: reset the journal state of a failed migration so the
- * next apply runs it from statement 1. Without --apply it only previews, like
- * the rest of migrate, or asks first in an interactive terminal. Runs before
- * every other gate and applies nothing.
- */
 export async function runAbandon(
   ctx: AbandonContext,
   migration: string,
@@ -497,10 +473,7 @@ export async function runAbandon(
   return 0
 }
 
-/**
- * Resets the state the user saw, holding the migrate lock, so --abandon
- * never rewrites a migration that a running apply is recording (#716).
- */
+/** Under the lock, so --abandon never rewrites a migration that a running apply is recording. */
 async function abandonUnderLock(ctx: AbandonContext, migration: string, state: MigrationRowState): Promise<void> {
   const { journalStore, appliedNames } = ctx
   const withLock = ctx.withLock ?? ((fn) => fn())
@@ -513,13 +486,6 @@ async function abandonUnderLock(ctx: AbandonContext, migration: string, state: M
   }, { abandon: migration })
 }
 
-/**
- * --mark-applied / --mark-not-applied <migration>: record the operator's
- * outcome for the one statement that stopped with async_outcome_unknown, so
- * the next apply continues from it without running the statements the journal
- * records as completed again. Refuses while that attempt runs on any replica.
- * Without --apply it only previews. Runs before every other gate and applies nothing.
- */
 async function runMarkOutcome(
   ctx: Pick<MigrateContext, 'jsonMode' | 'executeRequested' | 'journalStore' | 'tableScope' | 'appliedNames' | 'db' | 'withLock' | 'files' | 'migrationsDir'>,
   target: MarkTarget,
@@ -545,7 +511,6 @@ async function runMarkOutcome(
   return 0
 }
 
-/** Gate 1: block when applied migrations no longer match their recorded checksum. */
 async function runChecksumGate(ctx: MigrateContext): Promise<number | undefined> {
   const { migrationsDir, journal, jsonMode, mode, tableScope } = ctx
   const checksumMismatches = await findChecksumMismatches(migrationsDir, journal)
@@ -561,11 +526,7 @@ async function runChecksumGate(ctx: MigrateContext): Promise<number | undefined>
   )
 }
 
-/**
- * Filter the pending set by table scope, find the files without statements,
- * and resolve --retry, before any gate runs. --retry is resolved even when
- * nothing is pending, so every run reports what it did.
- */
+/** --retry is resolved even when nothing is pending, so every run reports what it did. */
 async function resolvePendingPlan(ctx: MigrateContext): Promise<PendingPlan> {
   const { migrationsDir, retryTarget, journalStore, appliedNames, pluginRuntime } = ctx
   const scope = await resolvePendingScope(ctx)
@@ -589,7 +550,6 @@ async function resolvePendingPlan(ctx: MigrateContext): Promise<PendingPlan> {
   return { ...scope, emptyMigrations, schemaWarnings: schemaWarnings.length ? schemaWarnings : undefined, retry }
 }
 
-/** Resolve the table scope and filter the pending set by it. */
 async function resolvePendingScope(ctx: MigrateContext): Promise<ScopeResolution> {
   const { tableScope, migrationsDir, pendingAll } = ctx
   if (!tableScope.enabled) return { noScopeMatch: false, pending: pendingAll, undeterminedScope: [] }
@@ -598,7 +558,6 @@ async function resolvePendingScope(ctx: MigrateContext): Promise<ScopeResolution
   return { noScopeMatch: false, pending: scoped.inScope, undeterminedScope: scoped.undetermined }
 }
 
-/** Nothing to apply: say why, with what --retry did. */
 export async function renderNothingPending(ctx: Pick<MigrateContext, 'jsonMode' | 'mode' | 'tableScope' | 'completeRecovery'>, plan: Pick<PendingPlan, 'noScopeMatch' | 'retry'>): Promise<number> {
   await ctx.completeRecovery?.()
   const { jsonMode, mode, tableScope } = ctx
@@ -608,7 +567,6 @@ export async function renderNothingPending(ctx: Pick<MigrateContext, 'jsonMode' 
   return 0
 }
 
-/** Render the pending plan (JSON early-return in plan mode, text otherwise). */
 async function renderPlan(ctx: MigrateContext, plan: PendingPlan): Promise<number | undefined> {
   const { jsonMode, executeRequested, mode, tableScope, migrationsDir } = ctx
 
@@ -627,7 +585,6 @@ async function renderPlan(ctx: MigrateContext, plan: PendingPlan): Promise<numbe
   return undefined
 }
 
-/** Gate: refuse to apply pending files without executable statements; a plan-only run just warns. */
 function runEmptyMigrationGate(ctx: MigrateContext, { emptyMigrations, schemaWarnings }: PendingPlan): number | undefined {
   const { executeRequested, jsonMode, mode, tableScope } = ctx
   if (emptyMigrations.length === 0) return undefined
@@ -641,11 +598,6 @@ function runEmptyMigrationGate(ctx: MigrateContext, { emptyMigrations, schemaWar
   throw emptyMigrationsError(emptyMigrations)
 }
 
-/**
- * Gate: refuse to apply when a pending file marks a statement other than a
- * SELECT `mode=barrier` (#634), before any migration runs; a plan-only run
- * does not check.
- */
 async function runBarrierGate(ctx: MigrateContext, pending: string[]): Promise<void> {
   const { executeRequested, jsonMode, migrationsDir } = ctx
   const applyPossible = executeRequested || (!jsonMode && !isBackgroundOrCI())
@@ -654,7 +606,6 @@ async function runBarrierGate(ctx: MigrateContext, pending: string[]): Promise<v
   if (barriers.length > 0) throw nonSelectBarrierError(barriers)
 }
 
-/** Gate 2: in plan mode, stop unless the user confirms an interactive apply. */
 async function runConfirmGate(ctx: MigrateContext): Promise<number | undefined> {
   const { executeRequested, jsonMode } = ctx
   if (executeRequested) return undefined
@@ -672,7 +623,6 @@ async function runConfirmGate(ctx: MigrateContext): Promise<number | undefined> 
   return undefined
 }
 
-/** Gate 3: block destructive migrations unless allowed, confirmed, or forced. */
 async function runDestructiveGate(ctx: MigrateContext, { pending, schemaWarnings }: PendingPlan): Promise<number | undefined> {
   const { migrationsDir, allowDestructive, config, jsonMode, tableScope } = ctx
   const destructive = await scanDestructive(migrationsDir, pending)
@@ -707,20 +657,11 @@ async function runDestructiveGate(ctx: MigrateContext, { pending, schemaWarnings
   return undefined
 }
 
-/**
- * Apply each pending migration holding the migrate lock (#716), journal it,
- * and emit the final summary.
- */
 async function applyPending(ctx: MigrateContext, plan: PendingPlan): Promise<number> {
   return await ctx.withLock(async () => await applyPlan(ctx, await replanUnderLock(ctx, plan)), { selectedFiles: plan.pending })
 }
 
-/**
- * The plan again, from the journal as it is now that this run holds the
- * lock: a run that held it meanwhile may have applied some of the pending
- * migrations, which this run then skips. Anything the plan the user saw does
- * not cover stops the run.
- */
+/** A run that held the lock meanwhile may have applied some pending migrations, so plan again. Anything the user's plan does not cover stops the run. */
 async function replanUnderLock(ctx: MigrateContext, plan: PendingPlan): Promise<PendingPlan> {
   const journal = await ctx.journalStore.readJournal()
   const appliedNames = new Set(journal.applied.map((entry) => entry.name))
@@ -751,7 +692,7 @@ async function replanUnderLock(ctx: MigrateContext, plan: PendingPlan): Promise<
 async function applyPlan(ctx: MigrateContext, plan: PendingPlan): Promise<number> {
   const { jsonMode, migrationsDir, db, journalStore, pluginRuntime, config, tableScope, flags, settings } = ctx
   const { pending, undeterminedScope, retry, schemaWarnings } = plan
-  // Progress lines go to stderr in --json mode, so stdout stays one JSON document.
+  // stdout stays one JSON document.
   const log = jsonMode ? (line: string) => console.error(line) : (line: string) => console.log(line)
 
   const appliedNow: MigrationJournalEntry[] = []

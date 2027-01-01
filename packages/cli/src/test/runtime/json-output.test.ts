@@ -31,10 +31,7 @@ describe('buildJsonErrorEnvelope', () => {
 })
 
 describe('hasEmittedJson (no-double-emit guard)', () => {
-  // The top-level catch only emits an error envelope when `!hasEmittedJson()`.
-  // So once a command has written its own JSON payload, the flag must be set —
-  // otherwise a command that emits JSON and then throws would print two JSON
-  // objects to stdout, breaking the consumer.
+  // The top-level catch emits an error envelope only when `!hasEmittedJson()`; a second JSON object would break the consumer.
   test('a successful JSON emit marks output as emitted', () => {
     const write = spyOn(process.stdout, 'write').mockImplementation(() => true)
     try {

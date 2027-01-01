@@ -25,13 +25,8 @@ export interface RecoveryObligation { migration: string; statementIndex: number;
 type StatementRef = Pick<RecoveryObligation, 'migration' | 'statementIndex' | 'forwardFingerprint'>
 export interface RecoveryContext { protocol: 1; claim: string; identity: QueryIdentity; parents: string[]; obligations: RecoveryObligation[] }
 interface RecoveryRecord { context: RecoveryContext; checksum: string; completed: boolean }
-/** How recorded target UUIDs map to live tables, through durable replace markers only. */
 interface Resolution { replaced: Map<string, string> }
-/**
- * `obligations` are the statements the stopped run recorded: only they hold
- * the recovery barrier. `extra` are the other selected statements, checked as
- * supported before takeover, which this run may also send.
- */
+/** Only `obligations`, the statements the stopped run recorded, hold the recovery barrier. `extra` are other statements this run may send. */
 export interface CancellationPlan { claim: string; holder: string; identity: QueryIdentity; resumePending: boolean; targets: QueryTarget[]; sources: QueryTarget[]; parents: string[]; obligations: RecoveryObligation[]; extra: RecoveryObligation[]; inherited: boolean }
 
 /** Explicit recovery must make every decision from fresh, complete reads. */
@@ -52,14 +47,14 @@ export function freshRecoveryExecutor(db: ClickHouseExecutor): ClickHouseExecuto
   })
 }
 
-/** Missing/denied discovery never supplies a single-server fallback. */
+/** Missing or denied discovery never falls back to a single server. */
 export async function resolveQueryIdentity(db: ClickHouseExecutor, configuredCluster?: string): Promise<QueryIdentity> {
   const cluster = configuredCluster ?? db.queryControlCluster
   if (!cluster) throw cancellationError('Cancellation requires a declared ClickHouse cluster (clickhouse.cluster).')
   return (await topology(control(db), cluster)).identity
 }
 
-/** Preflight is read-only and validates every retained intent before takeover. */
+/** Read-only, and validates every retained intent before takeover. */
 export async function prepareCancellation(db: ClickHouseExecutor, target: LockTarget, identity: QueryIdentity, requestedClaim: string): Promise<CancellationPlan> {
   const claim = requestedClaim.replace(new RegExp(`^${LOCK_ROW_PREFIX}`), '')
   if (!UUID.test(claim)) throw cancellationError('Cancellation requires an exact recorded claim UUID.')
@@ -88,11 +83,7 @@ export async function prepareCancellation(db: ClickHouseExecutor, target: LockTa
   return { claim, holder: predecessor.holder, identity, targets: obligations.map((item) => item.target), sources: obligations.flatMap((item) => item.source ? [item.source] : []), parents: inherited?.context.parents ?? [], obligations, extra: [], inherited: inherited !== undefined, resumePending: inherited !== undefined || markers.some((row) => row.name.endsWith('/pending')) }
 }
 
-/**
- * Attest the complete selected recovery plan before any claim is broken or
- * query killed. Statements the stopped run never recorded must be supported,
- * but do not become obligations.
- */
+/** Must run before any claim is broken or query killed. */
 export async function expandRecoveryPlan(db: ClickHouseExecutor, target: LockTarget, plan: CancellationPlan, contexts: readonly QueryContext[]): Promise<CancellationPlan> {
   const conn = control(db)
   const additions: RecoveryObligation[] = []
@@ -115,7 +106,7 @@ export async function expandRecoveryPlan(db: ClickHouseExecutor, target: LockTar
   return { ...plan, extra, targets: all.map((item) => item.target), sources: all.flatMap((item) => item.source ? [item.source] : []) }
 }
 
-/** Called under the new reservation before reclaiming a crashed successor. */
+/** Call under the new reservation, before reclaiming a crashed successor. */
 export async function assertCancellationUnfinished(db: ClickHouseExecutor, target: LockTarget, plan: CancellationPlan, reservations: readonly { claim: string; holder: string }[] = []): Promise<void> {
   const conn = control(db)
   const history = await recoveryHistory(conn, target, plan.identity)
@@ -132,16 +123,12 @@ export async function assertCancellationUnfinished(db: ClickHouseExecutor, targe
   }
 }
 
-/** This stable marker is acknowledged while the replacement reservation exists. */
+/** Must be acknowledged while the replacement reservation exists. */
 export async function markCancellationPending(db: ClickHouseExecutor, target: LockTarget, plan: CancellationPlan): Promise<void> {
   await writeMarker(db, target, plan, 'pending')
 }
 
-/**
- * All later owners, including no-pending runs, must honor interrupted
- * cancellation. Ordinary runs (no `identity`) read the journal as its store
- * does, so they need no grant beyond the journal's.
- */
+/** Every later run must honor an interrupted cancellation. Without `identity` it needs no grant beyond the journal's. */
 export async function assertCancellationClear(db: ClickHouseExecutor, target: LockTarget, allowedClaim?: string, identity?: QueryIdentity): Promise<void> {
   const conn = identity ? control(db) : journalReads(db)
   const coverage = identity
@@ -174,17 +161,12 @@ export async function assertCancellationClear(db: ClickHouseExecutor, target: Lo
   }
 }
 
-/**
- * No compensation or replacement statement may run until this returns. The
- * KILL only frees the server: the replace of each target is what keeps a
- * stopped statement from storing rows (#732).
- */
+/** No compensation or replacement statement may run until this returns. The KILL only frees the server: replacing each target is what keeps a stopped statement from storing rows. */
 export async function cancelPredecessor(db: ClickHouseExecutor, target: LockTarget, plan: CancellationPlan, lock: MigrateLock): Promise<RecoveryContext> {
   const conn = control(db, lock)
   const { identity, claim } = plan
   await assertIdentityTopology(conn, identity)
-  // A fresh read closes the validation-to-reservation interval. Validate the
-  // entire set before the first KILL, so unsupported work is never guessed at.
+  // A fresh read closes the validation-to-reservation interval. Validate the entire set before the first KILL.
   const history = await recoveryHistory(conn, target, identity)
   assertNoSuccessor(history, claim)
   if (plan.inherited && !history.get(claim)) throw cancellationError('The inherited recovery context disappeared.')
@@ -204,8 +186,7 @@ export async function cancelPredecessor(db: ClickHouseExecutor, target: LockTarg
       }
     }
     await killRecordedQueries(conn, identity, ids)
-    // A stopped run's own replace still running could land after the reload
-    // and empty it: wait until none of its recorded statements runs anywhere.
+    // A stopped run's own replace still running could land after the reload and empty it.
     const settled = control(db, lock)
     await waitForQueriesGone(settled, identity, ids)
     // One of them may have been a replace that landed while we waited.
@@ -215,8 +196,7 @@ export async function cancelPredecessor(db: ClickHouseExecutor, target: LockTarg
   const activeClaim = lock.claimId
   if (!activeClaim || !UUID.test(activeClaim)) throw cancellationError('The replacement lock has no valid claim identity.')
   const context: RecoveryContext = { protocol: 1, claim: activeClaim, identity, parents: [...new Set([claim, ...plan.parents])].sort(), obligations }
-  // This barrier is durable BEFORE old completion and BEFORE even the first
-  // replacement intent/user send.
+  // Must be durable before the old cancellation completes and before the first replacement statement is sent.
   await writeRecoveryMarker(conn, target, context, 'required')
   for (const ancestor of context.parents) {
     const cancellationRows = await variants(conn, source(target, identity), `name = ${sqlString(`${CANCELLATION_PREFIX}${ancestor}/pending`)}`)
@@ -228,7 +208,7 @@ export async function cancelPredecessor(db: ClickHouseExecutor, target: LockTarg
   return context
 }
 
-/** Only durable complete journal coverage can release the last recovery barrier. */
+/** Only durable, complete journal coverage can release the last recovery barrier. */
 export async function finishRecovery(db: ClickHouseExecutor, target: LockTarget, context: RecoveryContext, lock: MigrateLock): Promise<void> {
   const conn = control(db, lock)
   await assertIdentityTopology(conn, context.identity)
@@ -241,13 +221,7 @@ export async function finishRecovery(db: ClickHouseExecutor, target: LockTarget,
   await writeRecoveryMarker(conn, target, context, 'completed')
 }
 
-/**
- * `--abandon <migration> --apply`: releases that migration from every
- * unfinished recovery and stopped-run cancellation that holds it, so a
- * statement that keeps failing cannot block migrate for good. A recovery or
- * cancellation left with nothing else to finish completes. Runs holding the
- * migrate lock; the next apply reruns the migration with its before-retry.
- */
+/** Must run holding the migrate lock. A recovery or cancellation left with nothing else to finish completes. */
 export async function abandonRecovery(db: ClickHouseExecutor, target: LockTarget, migration: string, lock?: MigrateLock): Promise<void> {
   const reads = journalReads(db)
   const history = await recoveryHistory(reads, target)
@@ -256,8 +230,7 @@ export async function abandonRecovery(db: ClickHouseExecutor, target: LockTarget
     const { claim, identity } = record.context
     const conn = control(db, lock)
     const from = source(target, identity)
-    // The recovering run's own recorded statements (an extra migration it
-    // sent) hold the barrier as much as the inherited ones.
+    // The recovering run's own recorded statements hold the barrier as much as the inherited ones.
     const own = await recordedStatements(conn, from, claim)
     const held = [...record.context.obligations, ...own.statements]
     if (!held.some((item) => item.migration === migration)) continue
@@ -268,8 +241,7 @@ export async function abandonRecovery(db: ClickHouseExecutor, target: LockTarget
     if (remaining.length > 0) await assertJournalCoverage(conn, target, identity, remaining).catch(() => { throw cancellationError(`Released ${migration} from the recovery of claim ${claim}; it still holds other migrations. Apply or abandon them too.`) })
     await writeRecoveryMarker(conn, target, record.context, 'completed')
   }
-  // A takeover that stopped before its recovery record: only the stopped
-  // run's recorded statements hold it.
+  // A takeover that stopped before its recovery record: only the stopped run's recorded statements hold it.
   const rows = await variants(reads, source(target), `startsWith(name, ${sqlString(CANCELLATION_PREFIX)})`)
   const names = new Set(rows.map((row) => row.name))
   for (const row of rows) {
@@ -282,8 +254,7 @@ export async function abandonRecovery(db: ClickHouseExecutor, target: LockTarget
     const recorded = await recordedStatements(conn, from, claim)
     const migrations = new Set(recorded.statements.map((item) => item.migration))
     if (!migrations.has(migration)) continue
-    // The takeover may have stopped while waiting for these: a replace of the
-    // stopped run still running could land after a later reload.
+    // A replace of the stopped run still running could land after a later reload.
     await drainClaim(db, identity, recorded.ids, lock)
     await writeAbandon(conn, target, from, claim, migration)
     const abandoned = await readAbandoned(conn, from, claim)
@@ -292,7 +263,6 @@ export async function abandonRecovery(db: ClickHouseExecutor, target: LockTarget
   }
 }
 
-/** A claim's recorded query ids and statements, read without validating their live tables. */
 async function recordedStatements(conn: Control, from: string, claim: string): Promise<{ ids: string[]; statements: Array<StatementRef> }> {
   const prefix = `${QUERY_INTENT_PREFIX}${claim}/`
   const rows = await variants(conn, from, `startsWith(name, ${sqlString(prefix)})`)
@@ -309,7 +279,6 @@ async function recordedStatements(conn: Control, from: string, claim: string): P
   return { ids, statements }
 }
 
-/** Before --abandon releases a barrier: KILL the claim's recorded queries and prove none still runs anywhere. */
 async function drainClaim(db: ClickHouseExecutor, identity: QueryIdentity, ids: string[], lock?: MigrateLock): Promise<void> {
   if (ids.length === 0) return
   const conn = control(db, lock)
@@ -327,7 +296,6 @@ async function writeAbandon(conn: Control, target: LockTarget, from: string, cla
   if (rows.length !== 1 || rows[0]?.checksum !== checksum) throw cancellationError('The abandon record did not read back; the recovery barrier remains.')
 }
 
-/** Migrations --abandon released from `claim`. */
 async function readAbandoned(conn: Control, from: string, claim: string): Promise<Set<string>> {
   const prefix = `${ABANDON_PREFIX}${claim}/`
   const rows = await variants(conn, from, `startsWith(name, ${sqlString(prefix)})`)
@@ -353,10 +321,7 @@ async function assertJournalCoverage(conn: Control, target: LockTarget, identity
   }
 }
 
-/**
- * After the replace of `table`: wait until every replica serves the new, empty
- * table, then durably record its new UUID before any reload (#732).
- */
+/** Record the new UUID before any reload, and only once every replica serves the new, empty table. */
 export async function settleCompensation(db: ClickHouseExecutor, target: LockTarget, plan: CancellationPlan, table: QueryTarget, lock: MigrateLock): Promise<QueryTarget> {
   const conn = control(db, lock)
   await assertIdentityTopology(conn, plan.identity)
@@ -395,7 +360,6 @@ async function readResolution(conn: Control, target: LockTarget, identity: Query
   return resolution
 }
 
-/** The UUID a recorded one resolves to through durable replace markers. */
 function resolveUUID(resolution: Resolution, uuid: string): string {
   const seen = new Set<string>()
   let current = uuid
@@ -407,11 +371,7 @@ function resolveUUID(resolution: Resolution, uuid: string): string {
   return current
 }
 
-/**
- * Polls every replica until none of `ids` (or a child of one) runs; refuses when the deadline passes.
- * Each poll must answer from exactly the recorded servers: a cluster that shrank mid-wait would
- * otherwise hide a replica still running a recorded statement.
- */
+/** Each poll must answer from exactly the recorded servers: a cluster that shrank mid-wait could hide a replica still running a statement. */
 async function waitForQueriesGone(conn: Control, identity: QueryIdentity, ids: string[]): Promise<void> {
   for (;;) {
     const rows = await conn.query<{ server_uuid: string; principal: string; n: string | number }>(`SELECT server_uuid, principal, n FROM clusterAllReplicas(${sqlString(requireCluster(identity))}, view(SELECT toString(serverUUID()) AS server_uuid, currentUser() AS principal, count() AS n FROM system.processes WHERE ${processPredicate(identity, ids)})) SETTINGS skip_unavailable_shards = 0`)
@@ -426,7 +386,7 @@ async function waitForQueriesGone(conn: Control, identity: QueryIdentity, ids: s
   }
 }
 
-/** Local KILLs, one per declared member, so a round-robin endpoint reaches each. Best effort. */
+/** KILL is local, so send one per declared member for a round-robin endpoint to reach each. Best effort. */
 async function killRecordedQueries(conn: Control, identity: QueryIdentity, ids: string[]): Promise<void> {
   for (let attempt = 0; attempt < identity.serverUUIDs.length; attempt++) {
     try {
@@ -438,7 +398,6 @@ async function killRecordedQueries(conn: Control, identity: QueryIdentity, ids: 
   }
 }
 
-/** The replace needs CREATE TABLE and DROP TABLE on each target, granted directly or through enabled roles. */
 async function assertReplaceGrants(conn: Control, obligations: readonly RecoveryObligation[]): Promise<void> {
   const rows = await conn.query<{ access_type: string; database: string | null; table: string | null; is_partial_revoke: unknown }>(
     "SELECT access_type, ifNull(database, '') AS database, ifNull(table, '') AS table, is_partial_revoke FROM system.grants WHERE (user_name = currentUser() OR role_name IN (SELECT role_name FROM system.enabled_roles)) AND access_type IN ('ALL', 'CREATE', 'CREATE TABLE', 'DROP', 'DROP TABLE') AND column IS NULL",
@@ -471,11 +430,7 @@ function control(db: ClickHouseExecutor, lock?: MigrateLock): Control {
   return { remaining, async query<T>(sql: string, options?: QueryControlOptions) { const rows = await query<T>(sql, remaining(), options); remaining(); return rows } }
 }
 
-/**
- * Reads the journal with the journal store's permissions (no replica-wide
- * control read), but fresh and complete: a cached or truncated history could
- * hide an unfinished recovery.
- */
+/** A cached or truncated history could hide an unfinished recovery. */
 function journalReads(db: ClickHouseExecutor): Control {
   const control = db.queryControl?.bind(db)
   return {
@@ -506,11 +461,7 @@ async function assertIdentityTopology(conn: Control, identity: QueryIdentity): P
   return current
 }
 
-/**
- * The claim's recorded intents, with live tables validated. Migrations
- * --abandon released from the claim are left out before validation: their
- * tables may legitimately have changed.
- */
+/** Abandoned migrations are left out before validation: their tables may legitimately have changed. */
 async function validateIntents(conn: Control, target: LockTarget, identity: QueryIdentity, claim: string, allowEmpty: boolean, resolution: Resolution): Promise<QueryIntent[]> {
   const prefix = `${QUERY_INTENT_PREFIX}${claim}/`
   const rows = await variants(conn, source(target, identity), `startsWith(name, ${sqlString(prefix)})`)
@@ -547,7 +498,6 @@ function sameMembers(rows: readonly { server_uuid: string }[], identity: QueryId
   return JSON.stringify(rows.map((row) => row.server_uuid).sort()) === JSON.stringify([...identity.serverUUIDs].sort())
 }
 
-/** The live table a recorded one stands for now, refusing any change recovery did not make. */
 async function validateTable(conn: Control, identity: QueryIdentity, value: unknown, sourceTable: boolean, resolution: Resolution): Promise<QueryTarget> {
   if (!isObject(value) || typeof value.database !== 'string' || typeof value.name !== 'string' || !value.database || !value.name) throw cancellationError('A query intent has no valid SQL table.')
   if (typeof value.uuid !== 'string' || !UUID.test(value.uuid) || value.uuid === '00000000-0000-0000-0000-000000000000' || typeof value.engine !== 'string') throw cancellationError('A table source or target has no recorded storage identity.')
@@ -557,8 +507,7 @@ async function validateTable(conn: Control, identity: QueryIdentity, value: unkn
   if (!sourceTable && metadata.some((row) => !['Atomic', 'Shared'].includes(row.database_engine))) throw cancellationError('Recovery replaces its targets, which needs an Atomic or Shared database.')
   const expected = sourceTable ? value.uuid : resolveUUID(resolution, value.uuid)
   if (!sameMembers(metadata, identity) || metadata.some((row) => row.principal !== identity.principal || row.engine !== value.engine)) throw cancellationError('A recorded source or target identity changed; replacement work is blocked.')
-  // A replace whose record is missing (a crash right after it) and a table
-  // recreated by someone else look the same: never guess which one it is.
+  // A replace whose record is missing (a crash right after it) and a table recreated by someone else look the same: never guess.
   if (metadata.some((row) => row.uuid !== expected)) throw cancellationError(`${value.database}.${value.name} no longer has the UUID recovery recorded: it was recreated, or replaced without its record. Recovery cannot tell which; check its data, then release its migration with --abandon <migration> --apply.`)
   return { database: value.database, name: value.name, uuid: expected, engine: value.engine }
 }
@@ -630,7 +579,6 @@ function assertIntentsCovered(intents: QueryIntent[], obligations: RecoveryOblig
   for (const intent of intents) if (!obligations.some((item) => JSON.stringify(item) === JSON.stringify(obligationsFromIntents([intent])[0]))) throw cancellationError('A successor admitted work outside its inherited recovery context.')
 }
 
-/** Each obligation with its tables resolved to the live ones. */
 async function validateObligations(conn: Control, identity: QueryIdentity, obligations: RecoveryObligation[], journal: LockTarget, resolution: Resolution): Promise<RecoveryObligation[]> {
   if (obligations.length === 0) throw cancellationError('Recovery has no complete forward obligations.')
   const validated: RecoveryObligation[] = []

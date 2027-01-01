@@ -9,8 +9,7 @@ import {
 
 const EMPTY_RISK = { safe: 0, caution: 0, danger: 0 }
 
-// Renames are made idempotent (IF EXISTS) so that, after a partial migration
-// failure, a replay is a safe no-op instead of an "unknown identifier" brick.
+// IF EXISTS makes a replay after a partial migration failure a safe no-op.
 describe('rename SQL idempotency', () => {
   test('explicit table rename emits RENAME TABLE IF EXISTS', () => {
     const plan: MigrationPlan = { operations: [], riskSummary: EMPTY_RISK, renameSuggestions: [] }

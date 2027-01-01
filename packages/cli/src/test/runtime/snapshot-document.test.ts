@@ -47,7 +47,6 @@ function snapshotText(definitions: SchemaDefinition[], generatedAt = GENERATED_A
   return serializeSnapshot(snapshot)
 }
 
-/** Wrap the `generatedAt` line in git conflict markers, as two branches that each ran `generate` produce. */
 function conflictOnGeneratedAt(text: string, markers: { open: string; close: string; separator: string }): string {
   return text
     .split('\n')

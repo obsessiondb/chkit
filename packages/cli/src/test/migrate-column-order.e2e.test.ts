@@ -2,9 +2,6 @@ import { describe, test } from 'bun:test'
 
 import { migrateColumnChange } from './migrate-column-change.js'
 
-// Each change below fails on ClickHouse in the order of an earlier plan: a
-// statement reads a column that does not exist yet, or a DROP COLUMN runs
-// while another column still reads it.
 describe('@chkit/cli migrate orders the column statements of a table (#745, #746, #758)', () => {
   test('a MODIFY COLUMN runs after the ADD COLUMN its new DEFAULT reads (#745)', async () => {
     await migrateColumnChange({
@@ -38,8 +35,6 @@ describe('@chkit/cli migrate orders the column statements of a table (#745, #746
     })
   }, 120_000)
 
-  // Passes on main too; it fails when the DROP keeps its slot while the
-  // MODIFY of `b` moves behind the ADD of `z`.
   test('a DROP COLUMN runs after the MODIFY of the column whose old DEFAULT reads it', async () => {
     await migrateColumnChange({
       label: 'dropaftermod',
@@ -61,8 +56,6 @@ describe('@chkit/cli migrate orders the column statements of a table (#745, #746
     })
   }, 120_000)
 
-  // Passes on main too; it fails when the ADD and the RENAME move while the
-  // MODIFY of `d` keeps its slot before the ADD of `c`.
   test('a MODIFY COLUMN stays after the ADD COLUMN it reads when a rename runs too', async () => {
     await migrateColumnChange({
       label: 'modaddrename',
@@ -76,9 +69,7 @@ describe('@chkit/cli migrate orders the column statements of a table (#745, #746
   }, 120_000)
 })
 
-// Each change below fails on ClickHouse 26.3 in key order with code 43:
-// ClickHouse checks every expression of the table against a column's new
-// type, and a new expression against its current type.
+// ClickHouse 26.3 checks every expression of the table against a column's new type, and a new expression against its current type.
 describe('@chkit/cli migrate orders a column type change against the expressions that read it (#814)', () => {
   test('a type change runs after the MODIFY whose new DEFAULT stops reading the column', async () => {
     await migrateColumnChange({

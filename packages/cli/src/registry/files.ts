@@ -1,7 +1,7 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 
-/** Reject symlinks even within the project: installation should never write through one. */
+/** Rejects symlinks even within the project: installation should never write through one. */
 export async function assertProjectPath(root: string, path: string): Promise<void> {
   const absoluteRoot = resolve(root)
   const absolutePath = resolve(path)

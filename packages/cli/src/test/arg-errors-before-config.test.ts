@@ -9,7 +9,6 @@ import { CLI_ENTRY, createFixture, WORKSPACE_ROOT } from './testkit.test.js'
 
 const entry = join(WORKSPACE_ROOT, 'packages/cli/src/bin/chkit.ts')
 
-/** A directory with no project config and an empty user config dir, unless `profile` gives one. */
 async function createEmptyDir({ profile }: { profile?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-arg-errors-'))
   if (profile !== undefined) {
@@ -40,13 +39,11 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
         [['migrate', 'prod', '--apply'], 'Got unexpected extra argument(s) (prod)'],
         [['drift', 'foo'], 'Got unexpected extra argument(s) (foo)'],
         [['check', '-t'], 'Missing value for --table'],
-        // The ObsessionDB flags count, as chkit-py always has them.
         [['status', '--no-shared-engines', 'foo'], 'Got unexpected extra argument(s) (foo)'],
         [['status', '--force-shared-engines', '--bogus'], 'Unknown flag: --bogus'],
         [['status', '--service', 'prod'], 'Unknown flag: --service'],
         [['generate', '--no-shared-engines', '--name'], 'Missing value for --name'],
         [['check', '--no-shared-engines', '-t'], 'Missing value for --table'],
-        // `pull` is a built-in command in chkit-py.
         [['pull', 'foo'], 'Got unexpected extra argument(s) (foo)'],
         [['pull', '--bogus'], 'Unknown flag: --bogus'],
         [['pull', '-o'], 'Missing value for --out-file'],
@@ -70,7 +67,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
       }
 
       for (const [args, usage] of [
-        // Guard, unchanged by #687: --help already printed the help without a config.
         [['status', 'foo', '--help'], 'chkit status [options]'],
         [['status', '--help-plugins', 'foo'], 'chkit status [options]'],
         [['pull', '--help'], 'chkit pull <command> [options]'],
@@ -81,7 +77,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
         expect([args, help.exitCode, help.stderr]).toEqual([args, 0, ''])
         expect(help.stdout).toContain(usage)
       }
-      // As in chkit-py, --help-plugins lists the ObsessionDB flags.
       const pluginHelp = run(['status', '--help-plugins']).stdout
       expect(pluginHelp).toContain('--force-shared-engines')
       expect(pluginHelp).not.toContain('--service')
@@ -109,7 +104,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
         expect([args, json.exitCode, json.stderr.trim()]).toEqual([args, 1, message])
         expect(JSON.parse(json.stdout)).toEqual({ command: 'query', schemaVersion: 1, ok: false, error: { code: 'error', message } })
       }
-      // Guard, unchanged by #687: snapshot rebuild checks its own arguments once the config is loaded, as in chkit-py.
       const rebuild = run(['snapshot', 'rebuild', 'foo'])
       expect([rebuild.exitCode, rebuild.stderr]).toEqual([1, expect.stringContaining('Config not found at ')])
     } finally {
@@ -141,8 +135,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
   test('a plugin command that chkit-py has no top-level command for is unknown', async () => {
     const { dir, run } = await createEmptyDir()
     try {
-      // chkit-py runs these plugins only through `chkit plugin <name>`, and
-      // the ObsessionDB plugin has no commands.
       for (const command of ['ingest', 'backfill', 'tinybird', 'obsessiondb']) {
         const result = run([command, '--json'])
         expect([command, result.exitCode, result.stderr.trim()]).toEqual([command, 1, `Unknown command: ${command}`])
@@ -169,7 +161,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
       ] as const) {
         expect([args, ...usageResult(run(args))]).toEqual([args, 1, '', message])
       }
-      // Guard, unchanged by #687: without an argument error, the project config is still required.
       const status = run(['status'])
       expect([status.exitCode, status.stderr]).toEqual([1, expect.stringContaining('Command "status" requires a project config')])
     } finally {
@@ -196,8 +187,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
           expect(help.stdout).toContain(usage)
         }
       }
-      // A user profile that lists no plugins prints the help with the ObsessionDB
-      // flags, as in chkit-py and as in an empty directory.
       const shared = ['--force-shared-engines', '--no-shared-engines']
       for (const [command, sections, flags] of [
         ['status', 1, shared],
@@ -221,7 +210,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
           expect([args, help.stdout]).toEqual([args, empty.run(args).stdout])
         }
       }
-      // The ObsessionDB flags count as valid there too, as in chkit-py.
       for (const [args, message] of [
         [['status', '--force-shared-engines', 'foo'], 'Got unexpected extra argument(s) (foo)'],
         [['status', '--service', 'prod'], 'Unknown flag: --service'],
@@ -229,7 +217,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
       ] as const) {
         expect([args, ...usageResult(profile.run(args))]).toEqual([args, 1, '', message])
       }
-      // Guard: codegen checks its arguments once the config is loaded, as in chkit-py.
       for (const args of [['codegen'], ['codegen', 'foo'], ['codegen', '--bogus'], ['codegen', '--bogus', '--json']]) {
         const result = empty.run(args)
         expect([args, result.exitCode, result.stderr]).toEqual([args, 1, expect.stringContaining('Config not found at ')])
@@ -249,13 +236,9 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
     }
   }, 60_000)
 
-  // Guards: this behavior is the same before and after #687 and must not change.
   test('guard: plugin commands, plugin flags and a broken or plugin-extended project config are unchanged', async () => {
     const empty = await createEmptyDir()
     try {
-      // The config names the plugins. Outside a project, a plugin command and
-      // a valid ObsessionDB flag report the missing config, as in chkit-py.
-      // Valid `pull` flags need the config too.
       for (const args of [
         ['pull', '--dryrun'],
         ['codegen', '--bogus'],
@@ -270,8 +253,6 @@ describe('argument errors come before a missing config, as in chkit-py (#687)', 
       await rm(empty.dir, { recursive: true, force: true })
     }
 
-    // With a project config, the arguments are checked once its plugins are
-    // loaded, so a config that fails to load reports its own error first.
     const broken = await createFixture()
     try {
       await writeFile(broken.configPath, `throw new Error('CONFIG FAILED'); export default {}`)

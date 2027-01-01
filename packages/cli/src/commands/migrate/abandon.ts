@@ -7,17 +7,11 @@ import type {
 import { isoWithoutZone } from './async-apply.js'
 import { MigrateError } from './errors.js'
 
-/** What --abandon reports, before and after it resets the journal state. */
 export interface AbandonReport {
   migration: string
-  /** Checksum recorded for the failed attempt. */
   checksum: string
-  /** Statements that completed, including those an earlier --abandon marked failed. */
+  /** Includes statements an earlier --abandon marked failed. */
   completedStatements: number
-  /**
-   * The recorded per-statement progress, sorted by statement index, without
-   * the statement fingerprints, which only resume checks read.
-   */
   operations: ReportedOperation[]
 }
 
@@ -25,10 +19,6 @@ export type ReportedOperation = Omit<OperationState, 'fingerprint' | 'attemptFen
 
 const OPERATION_STATUSES: readonly OperationStatus[] = ['completed', 'failed', 'started']
 
-/**
- * Read the in-progress state --abandon <migration> resets (or --mark-applied
- * and --mark-not-applied, named by `action`); throws when there is none.
- */
 export async function readAbandonableState(
   input: { migration: string; appliedNames: ReadonlySet<string> },
   deps: { journalStore: JournalStore },
@@ -48,13 +38,8 @@ export async function readAbandonableState(
 }
 
 /**
- * Supersede an in-progress state with a version in which every recorded
- * statement failed. The next apply runs the file from statement 1: every
- * statement runs its `-- before-retry:` SQL first, sync statements run again,
- * and async statements keep their query ids, so they take the retry path
- * (compensation, then a resubmit).
- * Like every journal write this is an INSERT of a newer row version, so it
- * needs no DELETE privilege and leaves no mutation behind.
+ * Async statements keep their query ids, so the next apply takes the retry path (before-retry SQL, then a resubmit).
+ * An INSERT of a newer row version needs no DELETE privilege and leaves no mutation behind.
  */
 export async function abandonMigrationState(
   state: MigrationRowState,
@@ -76,17 +61,12 @@ export function abandonReport(state: MigrationRowState): AbandonReport {
   }
 }
 
-/**
- * The status a statement had before --abandon marked it failed, or its
- * recorded status when no abandon touched it. A statement that completed
- * before an abandon stays applied in ClickHouse.
- */
+/** A statement that completed before an abandon stays applied in ClickHouse. */
 export function statusBeforeAbandon(op: ReportedOperation): OperationStatus {
   return abandonedFrom(op) ?? op.status
 }
 
-// A statement an earlier --abandon already marked failed keeps that record,
-// so abandoning again does not lose which statements had completed.
+// Abandoning again must not lose which statements had completed.
 function abandonedState(state: MigrationRowState, now: string): MigrationRowState {
   return {
     ...state,
@@ -105,7 +85,6 @@ function abandonedState(state: MigrationRowState, now: string): MigrationRowStat
   }
 }
 
-/** The status before an earlier --abandon, or undefined when no abandon marked this statement. */
 function abandonedFrom(op: ReportedOperation): OperationStatus | undefined {
   if (op.status !== 'failed') return undefined
   return OPERATION_STATUSES.find((status) => op.lastError === abandonedError(status))

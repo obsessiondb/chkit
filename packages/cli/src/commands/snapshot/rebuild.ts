@@ -41,11 +41,6 @@ export interface SnapshotRebuildDeps {
   pluginContext: PluginContext
 }
 
-/**
- * Rewrite snapshot.json from the schema definitions. Definitions are loaded,
- * passed through the plugin hooks, validated and written exactly as
- * `chkit generate` does; no migration is planned or written.
- */
 export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: SnapshotRebuildDeps): Promise<number> {
   const { metaDir } = resolveDirs(deps.config)
   const snapshotFile = join(metaDir, 'snapshot.json')
@@ -63,18 +58,13 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
     },
     { pluginRuntime: deps.pluginRuntime, pluginContext: deps.pluginContext },
   )
-  // A hook that edits definitions in place (instead of returning them) leaves
-  // them non-canonical. The snapshot always stores canonical definitions, so
-  // canonicalize once and validate, compare, count and write that same list.
-  // A table that a keep-mode cutover retained is declared in the snapshot only,
-  // so the rebuild keeps it, as `generate` does.
+  // A hook may edit definitions in place and leave them non-canonical. Tables a cutover retained exist only in the snapshot.
   const definitions = carryRetainedDefinitions({
     previousDefinitions,
     definitions: canonicalizeDefinitions(loaded, { indexGranularity }),
     dropRetained: [],
   })
 
-  // Same validation and error contract as `chkit generate` (planDiff validates the new definitions).
   const issues = [...validateDefinitions(definitions), ...validateQuotedWhitespaceChanges(previousDefinitions, definitions)]
   if (issues.length > 0) {
     if (input.jsonMode) {
@@ -90,7 +80,6 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
   const upToDate =
     previous.status === 'parsed' &&
     previous.added.length + previous.removed.length + previous.changed.length === 0
-  // An unchanged snapshot is left alone, so a rebuild never churns `generatedAt`.
   const written = !input.dryrun && !upToDate
   if (written) await writeSnapshot({ metaDir, definitions, indexGranularity })
 
@@ -108,7 +97,6 @@ export async function runSnapshotRebuild(input: SnapshotRebuildInput, deps: Snap
   return 0
 }
 
-/** The definitions of the current snapshot, or none when it is missing or unreadable. */
 async function readRetainedSource(metaDir: string, indexGranularity: number): Promise<SchemaDefinition[]> {
   try {
     return (await readSnapshot(metaDir, { indexGranularity }))?.definitions ?? []
@@ -129,8 +117,6 @@ async function describePreviousSnapshot(
   try {
     parsed = parseSnapshotDocument(raw, { indexGranularity })
   } catch {
-    // Valid JSON whose entries cannot be read as chkit definitions. The rebuild
-    // replaces it anyway; it just cannot be compared.
     return { status: 'unreadable', reason: 'invalid_shape' }
   }
 

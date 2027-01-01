@@ -31,11 +31,6 @@ import {
   writeMigration,
 } from './migrate-recovery-project.js'
 
-// Live coverage for recovering a migration that failed part-way (#233):
-// --retry with an edited file, a resume across releases, and the refusal of
-// pending files without executable statements. --abandon is in
-// migrate-recovery-abandon.e2e.test.ts.
-
 describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
   test('--retry resumes an edited migration; a retry that fails again resumes without --retry', async () => {
     const project = await createProject('retry')
@@ -81,17 +76,14 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
         unmarkedCompletedStatements: 0,
         positionOnlyCompletedStatements: 0,
       })
-      // The preview wrote nothing.
       await waitForJournal(project, M, (row) => row.checksum === checksumSQL(v1) && row.completed === 0)
-      // A --table selector that matches nothing still reports what --retry did.
       const noMatch = parseJson<{ pending: string[]; warning: string; retry: unknown }>(
         migrate(project, ['--json', '--retry', M, '--table', `${db}.nomatch`]),
       )
       expect(noMatch).toMatchObject({ pending: [], warning: `No tables matched selector "${db}.nomatch".` })
       expect(noMatch.retry).toEqual({ action: 'none', migration: M, reason: 'not_in_scope' })
 
-      // Statement 2 still fails (table c is missing), but statement 1 was skipped:
-      // replaying it would fail on the existing column instead.
+      // Statement 2 still fails (table c is missing). Replaying statement 1 would fail on the existing column instead.
       const retryRun = migrate(project, ['--execute', '--json', '--retry', `chkit/migrations/${M}`])
       expect(retryRun.exitCode).toBe(1)
       expect(errorOf(retryRun).message).toContain(`Migration ${M} failed at statement 2 of 3`)
@@ -109,7 +101,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
         (row) => row.completed === 1 && row.checksum === checksumSQL(v2) && row.statuses === 'completed,completed,completed',
       )
 
-      // The same --retry command in an environment where nothing is pending.
       const done = parseJson<{ mode: string; pending: string[]; applied: unknown[]; retry: unknown }>(
         migrate(project, ['--execute', '--json', '--retry', M]),
       )
@@ -124,8 +115,7 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
     }
   }, TIMEOUT_MS)
 
-  // Releases before #562 cut at the `;` inside the `//` comment: for them this
-  // file was [CREATE a, ALTER a ADD x, CREATE b]; ClickHouse reads [CREATE a, CREATE b].
+  // Older releases cut at the `;` inside the `//` comment: for them this file was [CREATE a, ALTER a ADD x, CREATE b]; ClickHouse reads [CREATE a, CREATE b].
   test('refuses to resume a partial run that another release split differently, until --abandon (#562)', async () => {
     const project = await createProject('split')
     const { database: db, prefix, executor } = project
@@ -146,13 +136,11 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       expect(errorOf(run1).message).toContain(`Migration ${M} failed at statement 2 of 2`)
       await waitForJournal(project, M, (row) => row.statuses === 'completed,failed')
 
-      // A state this release recorded resumes: statement 1 is skipped.
       const run2 = migrate(project, ['--execute', '--json'])
       expect(run2.exitCode).toBe(1)
       expect(errorOf(run2).message).toContain(`Migration ${M} failed at statement 2 of 2`)
 
-      // An older release's state with nothing completed resumes. The run writes
-      // the state as this release, so after another failure it resumes again.
+      // The run writes the state as this release, so after another failure it resumes again.
       await recordOldReleaseState(project, M, ['failed'])
       await waitForJournal(project, M, (row) => row.statuses === 'failed')
       const run3 = migrate(project, ['--execute', '--json'])
@@ -161,8 +149,7 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       const run4 = migrate(project, ['--execute', '--json'])
       expect(errorOf(run4).message).toContain(`Migration ${M} failed at statement 2 of 2`)
 
-      // The state an older release would have left: it ran the CREATE and the
-      // commented-out ALTER, then CREATE b failed.
+      // It ran the CREATE and the commented-out ALTER, then CREATE b failed.
       await recordOldReleaseState(project, M, ['completed', 'completed', 'failed'])
       await waitForJournal(project, M, (row) => row.statuses === 'completed,completed,failed')
       const refused = migrate(project, ['--execute', '--json'])
@@ -177,8 +164,7 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
 
       parseJson(migrate(project, ['--abandon', M, '--apply', '--json']))
       await executor.command(`DROP TABLE ${quoteIdent(db)}.${quoteIdent(b)}`)
-      // The next request may land on a replica that has not dropped b yet,
-      // where the rerun's CREATE TABLE b would fail.
+      // The next request may land on a replica that has not dropped b yet.
       await waitForTableAbsent(executor, db, b)
       const rerun = migrate(project, ['--execute', '--json'])
       expect(rerun.exitCode, formatTestDiagnostic('apply after abandon', rerun)).toBe(0)
@@ -205,8 +191,7 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       expect(errorOf(run1).message).toContain(`Migration ${M} failed at statement 3 of 4`)
       await waitForFingerprints(project, M, (row) => row.statuses === 'completed,completed,failed' && row.fingerprints === 3)
 
-      // The completed statement 2 was removed and statement 3 fixed: by
-      // position, the fixed statement would be skipped as completed.
+      // The completed statement 2 was removed and statement 3 fixed: by position, the fixed statement would be skipped.
       await writeMigration(project, M, [create(a), create(c), create(d)].join('\n'))
       const refused = migrate(project, ['--execute', '--json', '--retry', M])
       expect(refused.exitCode).toBe(1)
@@ -216,7 +201,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       )
       await waitForJournal(project, M, (row) => row.checksum === checksumSQL(v1) && row.completed === 0)
 
-      // Comments and whitespace changed, and the failed statement was fixed.
       // Statements 1 and 2 are not idempotent: running them again would fail.
       const v3 = [
         '-- the first table',
@@ -254,7 +238,7 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       `CREATE TABLE ${db}.${table} (id UInt64) ENGINE = MergeTree ORDER BY ${order};`
 
     try {
-      // The journal as releases before #599 create it.
+      // The journal as older releases create it.
       await executor.command(
         `CREATE TABLE ${quoteIdent(db)}.${quoteIdent(project.journalTable)} (name String, applied_at DateTime64(3, 'UTC'), checksum String, chkit_version String, migration_completed Bool DEFAULT true, operations ${OLD_OPERATIONS_TYPE} DEFAULT []) ENGINE = ReplacingMergeTree(applied_at) ORDER BY (name) SETTINGS index_granularity = 1`,
       )
@@ -266,7 +250,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       await waitForColumn(executor, db, project.journalTable, 'operation_fingerprints')
       await waitForFingerprints(project, M, (row) => row.statuses === 'completed,completed,failed' && row.fingerprints === 3)
 
-      // An older release writes the row without the column: no fingerprints.
       await recordOldReleaseState(project, M, ['completed', 'completed', 'failed'])
       await waitForFingerprints(project, M, (row) => row.statuses === 'completed,completed,failed' && row.fingerprints === 0)
 
@@ -311,7 +294,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       const plan = parseJson<{ pending: string[]; emptyMigrations: string[] }>(migrate(project, ['--json']))
       expect(plan.pending).toEqual([real, stub, note])
       expect(plan.emptyMigrations).toEqual([stub, note])
-      // An empty file has nothing to resume, so --retry has no effect on it.
       const emptyRetry = parseJson<{ retry?: unknown; emptyMigrations: string[] }>(
         migrate(project, ['--json', '--retry', stub]),
       )
@@ -329,18 +311,15 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       expect(blockedText.stderr).toContain('contain no executable statements')
       expect(blockedText.stderr).toContain(stub)
 
-      // Nothing ran and nothing was journaled.
       const tables = await executor.query<{ n: string }>(
         `SELECT toString(count()) AS n FROM system.tables WHERE database = '${db}' AND name = '${t}'`,
       )
       expect(Number(tables[0]?.n)).toBe(0)
-      // A read does not create the journal (#402), so there is none yet.
       const journal = await executor.query<{ n: string }>(
         `SELECT toString(count()) AS n FROM system.tables WHERE database = '${db}' AND name = '${project.journalTable}'`,
       )
       expect(Number(journal[0]?.n)).toBe(0)
 
-      // Fill in the stub, drop the note: both remaining files apply.
       await appendFile(join(project.migrationsDir, stub), `INSERT INTO ${db}.${t} VALUES (1);\n`, 'utf8')
       await rm(join(project.migrationsDir, note))
       const applied = migrate(project, ['--execute', '--json'])

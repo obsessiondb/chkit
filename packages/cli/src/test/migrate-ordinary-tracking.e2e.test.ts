@@ -20,10 +20,6 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// #733 review: query tracking must not change what an ordinary migrate needs
-// or does. A user without the REMOTE grant applies as before (A), and a
-// migrate with nothing pending exits without taking the lock (E).
-
 const TIMEOUT_MS = 180_000
 const CLUSTER = 'cluster'
 const PASSWORD = 'Restricted-e2e-Pw-733'
@@ -72,7 +68,6 @@ describe('ordinary migrate with query tracking (#733)', () => {
 
       const noop = await migrate(fixture, empty, env.clickhouseUser, env.clickhousePassword).result
       expect(noop.exitCode, formatTestDiagnostic('no-op beside a held lock', noop)).toBe(0)
-      // It wrote no claim of its own: the running load still holds the only one.
       expect(await heldLockClaim(fixture.executor, fixture.database, fixture.journalTable)).toBe(claim)
 
       const held = await holder.result
@@ -100,9 +95,7 @@ async function createFixture(label: string): Promise<Fixture> {
   const { executor } = fixture
   await executor.command(`CREATE DATABASE ${quoteIdent(fixture.database)}`)
   await executor.command(`CREATE TABLE ${table(fixture, 'events')} (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1`)
-  // A cluster journal is created ON CLUSTER with a replicated engine. The
-  // test creates it first, as a plain table, so it does not depend on ON
-  // CLUSTER DDL.
+  // Created first, as a plain table: chkit would create a cluster journal ON CLUSTER with a replicated engine.
   await executor.command(
     `CREATE TABLE ${table(fixture, fixture.journalTable)} (name String, applied_at DateTime64(3, 'UTC'), checksum String, ` +
       "chkit_version String, migration_completed Bool DEFAULT true, operations Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status LowCardinality(String), started_at DateTime64(3, 'UTC'), finished_at Nullable(DateTime64(3, 'UTC')), last_error String)) DEFAULT [], " +
@@ -123,7 +116,6 @@ async function dropFixture(fixture: Fixture): Promise<void> {
   await rm(fixture.root, { recursive: true, force: true })
 }
 
-/** A project directory with one migration per statement, against the fixture database. */
 async function writeProject(fixture: Fixture, name: string, statements: string[]): Promise<{ dir: string; config: string }> {
   const env = getLiveEnv()
   const dir = join(fixture.root, name)

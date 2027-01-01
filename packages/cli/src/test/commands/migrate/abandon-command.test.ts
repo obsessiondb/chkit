@@ -6,12 +6,8 @@ import { runAbandon } from '../../../commands/migrate/command.js'
 import type { JournalStore, MigrationRowState, OperationState } from '../../../runtime/journal-store.js'
 import { resolveTableScope } from '../../../runtime/table-scope.js'
 
-// These tests spy on the global console.log across an await. Keep them serial
-// even when the package test script runs with --concurrent.
+// These tests spy on the global console.log across an await, so they must stay serial under --concurrent.
 const test = bunTest.serial
-
-// --abandon without --apply changes the journal only after an interactive
-// confirmation, like a plain migrate.
 
 function op(index: number, status: OperationState['status']): OperationState {
   return {

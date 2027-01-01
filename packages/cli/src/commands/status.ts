@@ -27,10 +27,7 @@ export const statusCommand: ChxPluginCommand = {
     const files = await listMigrations(migrationsDir)
     const journal = await journalStore.readJournal()
     const appliedNames = new Set(journal.applied.map((entry) => entry.name))
-    // Scope "Applied" to migrations that exist in this project's migrations dir
-    // (#31). The journal table can be shared across tenants/services on
-    // ObsessionDB, so journal.applied.length counts other projects' rows too and
-    // can exceed this project's total. The intersection is always <= total.
+    // Projects can share a journal table, so count only this project's migrations.
     const applied = files.filter((f) => appliedNames.has(f))
     const pending = files.filter((f) => !appliedNames.has(f))
     const checksumMismatches = await findChecksumMismatches(migrationsDir, journal)

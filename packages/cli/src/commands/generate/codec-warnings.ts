@@ -1,9 +1,7 @@
 import type { MigrationPlan } from '@chkit/core'
 
-// `CODEC(...)` holding ALP, through one level of nested arguments (`Delta(8)`).
 const ALP_CODEC_RE = /\bCODEC\((?:[^()]|\([^()]*\))*\bALP\b/
 
-/** ClickHouse rejects the experimental ALP codec unless `allow_experimental_codecs` is set (#465). */
 export function detectExperimentalCodecWarnings(plan: MigrationPlan): string[] {
   return plan.operations
     .filter((op) => ALP_CODEC_RE.test(op.sql))

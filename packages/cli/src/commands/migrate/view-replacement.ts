@@ -4,8 +4,7 @@ import { assertViewReplacementSafe } from '@chkit/core'
 import type { JournalStore, OperationState } from '../../runtime/journal-store.js'
 import { asCleanup } from './interrupt.js'
 
-// Only the final metadata check can prove this refusal preceded submission.
-// An identical error from the command itself must keep its recovery record.
+// Only the final metadata check proves the refusal came before submission. The same error from the command itself must keep its recovery record.
 export class UnsentViewReplacement extends Error {}
 
 export async function checkViewBeforeSend(db: ClickHouseExecutor, sql: string, manual = false): Promise<void> {
@@ -27,8 +26,7 @@ export async function clearRefusedAttempt(
     await asCleanup(async () => {
       const state = await store.readMigrationState(migration)
       const current = state?.operations.find((op) => op.operationIndex === attempt.operationIndex)
-      // Async attempts have their own query ID. Sync attempts carry a unique
-      // marker instead, since a nonempty query ID means async on resume.
+      // A nonempty query ID means async on resume, so a sync attempt carries a unique marker instead.
       if (
         !state || state.migrationCompleted || state.checksum !== checksum ||
         current?.status !== 'started' || current.queryId !== attempt.queryId ||

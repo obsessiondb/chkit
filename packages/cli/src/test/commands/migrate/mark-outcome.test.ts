@@ -7,9 +7,6 @@ import { markStoppedStatement, readStoppedStatement } from '../../../commands/mi
 import type { JournalStore, MigrationRowState, OperationState } from '../../../runtime/journal-store.js'
 import { CLI_VERSION } from '../../../runtime/version.js'
 
-// --mark-applied / --mark-not-applied act only on a statement whose outcome
-// chkit cannot tell itself, and never while its attempt runs (#824).
-
 const INSERT = 'INSERT INTO events SELECT number FROM numbers(8)'
 const ALTER = 'ALTER TABLE events UPDATE x = 1 WHERE 1'
 

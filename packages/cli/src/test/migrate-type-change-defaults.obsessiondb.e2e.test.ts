@@ -7,12 +7,7 @@ import { columnOf, otherReaders, typeChanges } from '../../../../test/fixtures/t
 import { createLiveExecutor, createPrefix, getLiveEnv, pollUntil, quoteIdent } from './e2e-testkit.js'
 import { migrateColumnChange } from './migrate-column-change.js'
 
-/**
- * Applies the plan to a table with a row, each statement twice unless it is a
- * REMOVE. After each, it writes a row that sets only the first column and
- * reads every column. Returns the distinct rows, or with a `view` what that
- * materialized view of the table wrote.
- */
+/** Applies each statement twice unless it is a REMOVE, and after each writes a row and reads every column. Returns the distinct rows, or with a `view` what that materialized view wrote. */
 async function migrateWhileWriting(
   { before, after, value = "'42'" }: Pick<(typeof typeChanges)[number], 'before' | 'after' | 'value'>,
   { table: extra = {}, view }: Omit<(typeof otherReaders)[number], 'label'> = {}
@@ -66,8 +61,7 @@ async function migrateWhileWriting(
   }
 }
 
-// ClickHouse rejects a type change while an expression needs the old type, and
-// an expression that needs a type the column doesn't have yet, with code 43.
+// ClickHouse rejects a type change while an expression needs the old type, and an expression that needs a type the column doesn't have yet.
 describe('@chkit/cli migrate changes a column type together with the DEFAULTs that read it (#927)', () => {
   test.concurrent.each(typeChanges.filter(({ rows }) => rows !== undefined))('$label: every statement repeats, and every write and read works', async (change) => {
     expect(await migrateWhileWriting(change)).toEqual(change.rows ?? [])

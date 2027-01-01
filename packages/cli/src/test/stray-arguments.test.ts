@@ -6,7 +6,6 @@ import { describe, expect, test } from 'bun:test'
 
 import { CLI_ENTRY, createFixture, runCli } from './testkit.test'
 
-/** A fixture whose plugin reports every onInit, so a test can tell whether a hook ran. */
 async function createProbeFixture() {
   const fixture = await createFixture()
   const probePath = join(fixture.dir, 'probe-plugin.ts')
@@ -51,7 +50,6 @@ describe('stray arguments (#612)', () => {
       expect(existsSync(fixture.migrationsDir)).toBe(false)
       expect(existsSync(fixture.metaDir)).toBe(false)
 
-      // Under --json the usage envelope goes to stdout, as for an unknown flag.
       const json = fixture.run(['status', 'foo', 'bar', '--json'])
       expect([json.exitCode, json.stderr.trim()]).toEqual([1, 'Got unexpected extra argument(s) (foo bar)'])
       expect(JSON.parse(json.stdout)).toEqual({
@@ -61,7 +59,6 @@ describe('stray arguments (#612)', () => {
         error: { code: 'usage', message: 'Got unexpected extra argument(s) (foo bar)' },
       })
 
-      // A flag error comes first, as click reports it first in chkit-py.
       const flagError = fixture.run(['migrate', 'foo', '--bogus'])
       expect([flagError.exitCode, flagError.stderr.trim()]).toEqual([1, 'Unknown flag: --bogus'])
     } finally {
@@ -84,7 +81,6 @@ describe('stray arguments (#612)', () => {
       const query = fixture.run(['query', 'SELECT 1', 'extra'])
       expect([query.exitCode, query.stderr]).toEqual([1, expect.stringContaining('query accepts a single SQL string.')])
 
-      // Both plugin routes pass the args after the command name (#624).
       for (const [args, printed] of [
         [['plugin', 'probe', 'echo', 'a', 'b'], 'a,b'],
         [['probe', 'echo', 'a', 'b'], 'a,b'],

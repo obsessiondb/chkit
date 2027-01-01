@@ -6,8 +6,7 @@ import { join } from 'node:path'
 import { runCli as runCliInDir } from './e2e-testkit.js'
 import { CLI_ENTRY, CODEGEN_PLUGIN_ENTRY, CORE_ENTRY, createFixture, runCli, sortedKeys } from './testkit.test'
 
-// These tests shell out to the CLI several times. Keep them serial even when the
-// package test script runs with --concurrent.
+// These tests shell out several times, so keep them serial under --concurrent.
 const test = bunTest.serial
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>
@@ -109,18 +108,15 @@ function schemaSource(declarations: string[], exported: string[]): string {
 
 const INITIAL_SCHEMA = schemaSource([USERS, EVENTS], ['users', 'events'])
 const EDITED_SCHEMA = schemaSource([USERS_WITH_CREATED_AT, USERS_VIEW], ['users', 'usersView'])
-/** INITIAL_SCHEMA as an unresolved merge leaves it: the users table in conflict markers. */
 const CONFLICTED_SCHEMA = schemaSource(
   [`<<<<<<< HEAD\n${USERS}\n=======\n${USERS_WITH_CREATED_AT}\n>>>>>>> feature`, EVENTS],
   ['users', 'events'],
 )
 
-/** Run chkit against the fixture, isolated from any profile config on the machine. */
 function chkit(fixture: Fixture, args: string[]) {
   return runCli([...args, '--config', fixture.configPath], { XDG_CONFIG_HOME: join(fixture.dir, 'xdg') })
 }
 
-/** A fixture whose config uses project-relative paths, like a real `clickhouse.config.ts`. */
 async function createProjectFixture(schema: string): Promise<Fixture> {
   const fixture = await createFixture(schema)
   await writeFile(
@@ -131,7 +127,6 @@ async function createProjectFixture(schema: string): Promise<Fixture> {
   return fixture
 }
 
-/** Run chkit from the project directory, like a user would, so printed paths are relative. */
 function chkitInProject(fixture: Fixture, args: string[]) {
   return runCliInDir(fixture.dir, [...args, '--config', fixture.configPath], {
     XDG_CONFIG_HOME: join(fixture.dir, 'xdg'),
@@ -146,7 +141,6 @@ function withoutGeneratedAt(text: string): string {
   return text.replace(/"generatedAt": "[^"]*"/, '"generatedAt": "<generatedAt>"')
 }
 
-/** Wrap the `generatedAt` line in git conflict markers, as a merge of two branches that each ran `generate` does. */
 function conflictOnGeneratedAt(text: string): string {
   return text
     .split('\n')
@@ -183,7 +177,6 @@ describe('@chkit/cli snapshot rebuild', () => {
     try {
       expect(chkit(fixture, ['generate', '--name', 'init', '--json']).exitCode).toBe(0)
       const generated = await readFile(snapshotPath(fixture), 'utf8')
-      // The fixture exercises column kinds and the canonical `fn:` form of expression defaults.
       expect(generated).toContain('"defaultKind": "MATERIALIZED"')
       expect(generated).toContain('"default": "fn:now64(3)"')
       await rm(snapshotPath(fixture))
@@ -248,7 +241,6 @@ describe('@chkit/cli snapshot rebuild', () => {
       })
       expect(payload.written).toBe(true)
       expect(payload.definitionCount).toBe(2)
-      // By construction: the rebuilt snapshot already holds the edited definitions.
       expect(operationCount(fixture)).toBe(0)
     } finally {
       await rm(fixture.dir, { recursive: true, force: true })
@@ -447,9 +439,7 @@ describe('@chkit/cli snapshot rebuild', () => {
         'utf8',
       )
 
-      // --table (which only a command that declares it takes, here through the probe)
-      // imports the schema from the working directory, then codegen imports it from the
-      // config's directory, which the --config path spells through the link.
+      // --table imports the schema from the working directory, then codegen imports it from the config's directory, through the link.
       const result = runCliInDir(fixture.dir, ['codegen', '--table', 'app.users', '--config', join(link, 'clickhouse.config.ts')], {
         XDG_CONFIG_HOME: join(fixture.dir, 'xdg'),
       })
@@ -610,7 +600,6 @@ export default (env: { command?: string }) => {
       const result = chkit(fixture, ['snapshot', 'rebuild', '--json'])
 
       expect(result.exitCode).toBe(0)
-      // Without the hook (or without canonicalizing its in-place edits) both entries would read as changed.
       const payload = parseRebuild(result.stdout)
       expect(payload.previous).toEqual({ status: 'parsed', added: [], removed: [], changed: [] })
       expect(payload.written).toBe(false)

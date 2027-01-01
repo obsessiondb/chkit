@@ -129,9 +129,7 @@ export default schema(table({
       }
       expectNoDrift()
 
-      // One out-of-band ALTER at a time, each on every replica before the next:
-      // on ObsessionDB an ALTER on a replica that has not applied the previous
-      // one writes back its stale schema and loses that change (#709).
+      // On ObsessionDB an ALTER on a replica that has not applied the previous one writes back its stale schema and loses that change.
       const modifyColumn = async (column: string, change: string) => {
         const statement = `ALTER TABLE ${object} MODIFY COLUMN ${column} ${change}`
         await executor.command(statement)

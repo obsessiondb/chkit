@@ -5,10 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnWithTimeout } from './spawn-cli.js'
 import { WORKSPACE_ROOT, createFixture } from './testkit.test'
 
-// Bun runs the sources; Node runs the published entry, which `test` builds
-// first (packages/cli/turbo.json). Both print `console.debug` and
-// `console.info` to stdout, so a logtape console sink must not use them.
-// The chkit-py twin is chkit_python/tests/test_debug_logs_stderr.py.
+// Node runs the published entry, which `test` builds first (packages/cli/turbo.json).
 const ENTRIES = [
   { runtime: 'bun', cmd: ['bun', './packages/cli/src/bin/chkit.ts'] },
   { runtime: 'node', cmd: ['node', './packages/cli/dist/bin/chkit.js'] },
@@ -16,8 +13,7 @@ const ENTRIES = [
 
 const LOGGING_PATH = fileURLToPath(new URL('../runtime/logging.ts', import.meta.url))
 
-// A record whose value throws while it is formatted makes the sink throw;
-// logtape then reports that on its meta logger, skipping the failed sink.
+// A record whose value throws while it is formatted makes the sink throw.
 const SINK_FAILURE_SCRIPT = `
 import { getLogger } from '@logtape/logtape'
 import { configureCliLogging } from ${JSON.stringify(LOGGING_PATH)}

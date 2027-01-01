@@ -5,12 +5,7 @@ const INSERT_SETTING_URL_KEYS = new Map([
   ['clickhouse_setting_wait_for_async_insert', 'wait_for_async_insert'],
 ])
 
-/**
- * Takes the two insert settings migrate accepts out of clickhouse.url (#879).
- * Left in the URL, @clickhouse/client would send them before a statement's
- * `profile` setting, which could then change them. The last assignment of a
- * setting wins, under either prefix, as with repeated `--setting` flags.
- */
+/** Left in the URL, @clickhouse/client would send them before a statement's `profile` setting, which could then change them. */
 export function splitInsertSettings(url: string): { url: string; settings?: Record<string, string> } {
   if (!URL.canParse(url)) return { url }
   const parsed = new URL(url)

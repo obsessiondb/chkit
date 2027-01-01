@@ -6,7 +6,6 @@ export interface RegisteredCommand {
   flags: readonly FlagDef[]
   pluginFlags: Array<{ pluginName: string; flags: readonly FlagDef[] }>
   pluginName?: string
-  /** `false` for a plugin command that takes no positional arguments (#659). */
   takesArgs?: boolean
   subcommands?: RegisteredCommand[]
 }
@@ -60,7 +59,6 @@ export function createCommandRegistry(input: {
       pluginName,
       takesArgs: cmd.takesArgs,
     }))
-    // Keep the manifest namespace for runtime dispatch and existing hooks.
     const name = pluginName === 'ingest' && !hasSync ? 'sync' : pluginName
     const registered: RegisteredCommand = {
       name,

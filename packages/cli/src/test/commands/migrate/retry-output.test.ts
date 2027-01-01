@@ -13,8 +13,7 @@ import {
 import type { RetryNoop, RetryResolution, RetryResume } from '../../../commands/migrate/retry.js'
 import { resolveTableScope } from '../../../runtime/table-scope.js'
 
-// These tests spy on the global console.log across an await. Keep them serial
-// even when the package test script runs with --concurrent.
+// These tests spy on the global console.log across an await, so they must stay serial under --concurrent.
 const test = bunTest.serial
 
 const RESUME: RetryResume = {
@@ -105,8 +104,6 @@ describe('renderPlanText with --retry', () => {
   })
 })
 
-// With nothing to apply, the run still says what --retry did, so the same
-// command can run against every environment.
 describe('--retry when nothing is pending', () => {
   test('the no-pending payload and text carry the --retry resolution', () => {
     const json = captureLines(() =>
@@ -156,8 +153,6 @@ describe('--retry when nothing is pending', () => {
   })
 })
 
-// Text goes through console.log; JSON goes through process.stdout.write as one
-// newline-terminated chunk.
 function captureLines(run: () => void): string[] {
   const lines: string[] = []
   const log = spyOn(console, 'log').mockImplementation((line) => {
