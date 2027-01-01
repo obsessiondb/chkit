@@ -1,5 +1,3 @@
-"""Kafka DSL, SQL, parser, pull and migration-safety parity with TypeScript."""
-
 from dataclasses import replace
 
 import pytest

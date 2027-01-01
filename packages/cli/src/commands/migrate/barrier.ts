@@ -5,11 +5,7 @@ import { extractExecutableStatements, extractStatementOperations } from '../../r
 import { nonSelectBarriers } from './apply.js'
 import type { PendingNonSelectBarrier } from './errors.js'
 
-/**
- * The statements of pending migration files marked `mode=barrier` that are
- * not a SELECT (#634). Measured on the file, like the empty-migration check;
- * apply checks the statements again after the plugins.
- */
+/** apply checks the statements again after the plugins. */
 export async function findPendingNonSelectBarriers(
   migrationsDir: string,
   pending: readonly string[],

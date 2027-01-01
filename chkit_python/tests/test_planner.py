@@ -1,5 +1,3 @@
-"""Planner / diff tests."""
-
 from __future__ import annotations
 
 from chkit.core.canonical import canonicalize_definitions
@@ -63,8 +61,6 @@ def test_initial_create_emits_create_database_and_create_table() -> None:
 
 
 def test_per_table_plugins_field_is_accepted_and_ignored_by_diff() -> None:
-    """TS `TablePlugins` parity: metadata only, never drives a diff."""
-
     def build(plugins: dict[str, object] | None) -> object:
         return table(
             database="app",

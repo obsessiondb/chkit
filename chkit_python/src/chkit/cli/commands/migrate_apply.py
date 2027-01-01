@@ -1,14 +1,3 @@
-"""Apply one migration with per-statement journaling and resume.
-
-Port of ``packages/cli/src/commands/migrate/apply.ts``.
-
-If a prior run left per-statement journal state for the migration,
-statements already marked completed are skipped instead of replayed, so a
-partial failure no longer bricks the migration on re-run with "column
-already exists". Resuming across a file edit is gated by ``--retry`` unless
-no statement is recorded as completed or started (#233).
-"""
-
 from __future__ import annotations
 
 import re
@@ -92,12 +81,7 @@ from chkit.plugins import ChxOnAfterApplyContext, ChxOnBeforeApplyContext
 
 _CUTOVER_START_KEY = re.compile(r"^table:([^.]+)\.(.+):cutover:start$")
 
-# ``last_error`` of a completed sync statement whose DDL propagation wait has
-# not passed yet (#513, TS ``PROPAGATION_WAIT_PENDING``). A statement is
-# recorded completed before its wait, so a re-run never replays it; while this
-# marker is set, a re-run waits for it again before it runs the next statement.
-# A write after the wait passes clears it. --abandon replaces it, and --retry
-# keeps it with the record.
+# Stored in the journal and matched by re-runs, so the text must not change.
 PROPAGATION_WAIT_PENDING = "executed; waiting for the change to reach every replica"
 
 
@@ -110,23 +94,16 @@ class ApplyMigrationInput:
     table_scope: TableScope
     migrations_dir: Path
     file: str
-    # Set when --retry verified an edit of this in-progress migration before the run.
     retry: RetryResume | None
-    # Progress lines; the command sends them to stderr in --json mode.
     log: Callable[[str], None]
-    # --setting values, sent with every statement of the migration (sync,
-    # async, barrier, before-retry).
     settings: dict[str, str] | None = None
-    # The command's parsed flags, keyed as in TS, for the apply hooks.
     flags: dict[str, Any] = field(default_factory=dict)
     query_tracker: QueryTracker | None = None
-    # Set when the run holds no migrate lock because the target database did
-    # not exist (#767).
     lockless_bootstrap: bool = False
 
 
 class StatementError(RuntimeError):
-    """A statement-execution failure with the file, position and SQL preview."""
+    pass
 
 
 def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # noqa: PLR0912, PLR0915
@@ -134,7 +111,6 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
     journal_store = input_.journal_store
     sql = (input_.migrations_dir / file).read_text(encoding="utf-8")
     parsed_statements = extract_executable_statements(sql)
-    # The marker of each statement, by position (#831).
     operation_summaries = extract_statement_operations(sql)
 
     statements = list(
@@ -150,21 +126,17 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
             )
         )
     )
-    # migrate refused a file's non-SELECT barrier before the run; a plugin may
-    # have rewritten the statements since (#634).
+    # A plugin may have rewritten the statements since migrate checked them.
     barriers = non_select_barriers(file, statements, operation_summaries)
     if barriers:
         raise non_select_barrier_error(barriers)
 
     migration_checksum = checksum_sql(sql)
-    # What the journal records for each statement run, and checks against (#599).
     fingerprints = [statement_fingerprint(statement) for statement in statements]
     sql_by_fingerprint = dict(zip(fingerprints, statements, strict=True))
 
     initial_state = journal_store.read_migration_state(file)
-    # Releases before #562 did not know `//` and `#` comments, so the statement
-    # positions they recorded do not hold where their split and this one
-    # differ. A state this release recorded is split as now.
+    # Older releases split `//` and `#` comments differently, so their positions may not hold.
     if (
         initial_state is not None
         and not initial_state.migration_completed
@@ -183,12 +155,7 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                 recorded_by=initial_state.chkit_version,
                 cli_version=__version__,
             )
-    # A statement a plugin's onBeforeApply dropped is never visited below, so
-    # its recorded async attempt is read, against the identity it was recorded
-    # with, before anything runs and before the recorded statements are
-    # checked: one still running or without an outcome stops the run with the
-    # journal as it was, instead of the migration being recorded as applied,
-    # or the record being refused unread (#767).
+    # A statement a plugin dropped is not visited below, but its attempt may still be running.
     if (
         initial_state is not None
         and not initial_state.migration_completed
@@ -207,10 +174,7 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                 sql_by_fingerprint=sql_by_fingerprint,
                 log=input_.log,
             )
-    # The file is unchanged, so the statements this run gets should be those
-    # the journal recorded. They are not when the split or a plugin's
-    # on_before_apply changed since: then positions do not hold (#599). An
-    # edited file is checked by --retry below.
+    # Positions do not hold when the split or a plugin's on_before_apply changed since.
     if (
         initial_state is not None
         and not initial_state.migration_completed
@@ -224,8 +188,6 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                 recorded_by=initial_state.chkit_version,
                 cli_version=__version__,
             )
-    # The outcomes the edit's check read for the attempts it keeps, so the
-    # sync path does not look them up, through the query_log rechecks, again.
     edit_resolved: dict[int, KnownOutcome] = {}
     if (
         initial_state is not None
@@ -246,9 +208,7 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
             log=input_.log,
         )
 
-    # An async attempt is submitted only once the journal stored its fence
-    # (#767), so a journal that cannot store one stops the migration before any
-    # of its statements runs: nothing needs reconciling.
+    # Fail before any statement runs: no async attempt may be submitted without a fence.
     if any(
         operation is not None and operation.mode == "async" for operation in operation_summaries
     ) and not journal_store.stores_attempt_fences():
@@ -282,14 +242,11 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                 wrapped = statement_error(
                     file=file, index=index, total=total, statement=statement, error=error
                 )
-                # A stop of an async statement keeps its code for --json (#767).
                 if isinstance(error, MigrateError) and error.code in _ASYNC_STOP_CODES:
                     raise MigrateError(error.code, str(wrapped)) from error
                 raise wrapped from error
-            # Async ops are DML (loads, backfills) — no DDL propagation to wait on.
             continue
-        # Sync DDL path with per-statement journaling + resume. Re-read state
-        # each iteration so async ops written above (or in a prior run) are kept.
+        # Re-read each iteration so async ops written above are kept.
         state_before = journal_store.read_migration_state(file)
         cluster = input_.config.clickhouse.cluster if input_.config.clickhouse else None
         identity = statement_identity(operation_summaries, index)
@@ -303,8 +260,6 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                 cli_version=__version__,
             )
             if _propagation_wait_pending(state_before, index):
-                # The run that completed it stopped before its propagation
-                # wait passed (#513): wait again before the next statement runs.
                 _complete_propagation(
                     input_,
                     fallback_state=state_before,
@@ -337,14 +292,13 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
             )
             if resolved == "completed":
                 continue
-        # An async attempt that was never sent ran nothing: no before-retry SQL.
+        # An attempt that was never sent ran nothing: no before-retry SQL.
         if (
             prior_attempt is not None
             and operation is not None
             and operation.before_retry
             and resolved != "unsent"
         ):
-            # A first Ctrl-C lets compensation under way finish (#816).
             with deferred_interrupt():
                 try:
                     _run_before_retry(
@@ -392,7 +346,6 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                 iso_without_zone(datetime.now(tz=UTC)),
             )
         )
-        # A first Ctrl-C lets the statement finish and records its outcome (#816).
         with deferred_interrupt():
             try:
                 if operation is not None and operation.mode == "barrier":
@@ -432,11 +385,7 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                 raise statement_error(
                     file=file, index=index, total=total, statement=statement, error=error
                 ) from error
-            # Mark completed as soon as the statement has executed — BEFORE waiting
-            # for DDL propagation, so a propagation timeout never makes a re-run
-            # replay this statement into an "already exists" error. Until its wait
-            # passes, the record carries PROPAGATION_WAIT_PENDING, so a re-run
-            # waits for it again before the next statement (#513).
+            # Before the propagation wait: a timeout must not make a re-run replay the statement.
             waits = _has_propagation_wait(operation)
             with as_cleanup():
                 state_after = journal_store.read_migration_state(file) or base_state
@@ -465,8 +414,7 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
                 cluster=cluster,
             )
 
-    # TS ``toISOString().replace('Z', '')``: a `Z` suffix only parses with
-    # date_time_input_format=best_effort, which is not the server default.
+    # A `Z` suffix only parses with date_time_input_format=best_effort, not the default.
     entry = MigrationJournalEntry(
         name=file,
         applied_at=iso_without_zone(datetime.now(tz=UTC)),
@@ -488,7 +436,6 @@ def apply_migration(input_: ApplyMigrationInput) -> MigrationJournalEntry:  # no
 
 
 def preview_statement(sql: str, max_length: int = 120) -> str:
-    """One-line, length-capped preview of a SQL statement for error messages."""
     one_line = js_trim(JS_WHITESPACE_RUN.sub(" ", sql))
     return f"{one_line[:max_length]}…" if len(one_line) > max_length else one_line
 
@@ -498,7 +445,6 @@ def non_select_barriers(
     statements: Sequence[str],
     operations: Sequence[MigrationOperationSummary | None],
 ) -> list[PendingNonSelectBarrier]:
-    """A migration's statements marked ``mode=barrier`` that are not a SELECT (#634)."""
     return [
         PendingNonSelectBarrier(
             migration=migration,
@@ -514,7 +460,6 @@ def non_select_barriers(
 def statement_error(
     *, file: str, index: int, total: int, statement: str, error: BaseException
 ) -> StatementError:
-    """Wrap a statement failure with the file, position and a SQL preview."""
     return StatementError(
         f"Migration {file} failed at statement {index + 1} of {total}:\n"
         f"  {preview_statement(statement)}\n"
@@ -523,8 +468,6 @@ def statement_error(
 
 
 def _propagation_wait_pending(state: MigrationRowState, index: int) -> bool:
-    """Whether completed statement ``index`` carries PROPAGATION_WAIT_PENDING
-    (TS ``propagationWaitPending``)."""
     return any(
         op.operation_index == index
         and op.status == "completed"
@@ -534,8 +477,6 @@ def _propagation_wait_pending(state: MigrationRowState, index: int) -> bool:
 
 
 def _has_propagation_wait(operation: MigrationOperationSummary | None) -> bool:
-    """A barrier changes no object, so it has no wait: migrate refuses a
-    barrier statement that is not a SELECT before anything runs (#634)."""
     return operation is not None and operation.mode != "barrier"
 
 
@@ -550,9 +491,6 @@ def _complete_propagation(
     statement: str,
     cluster: str | None,
 ) -> None:
-    """Wait until a sync statement's DDL reaches every replica, then clear its
-    pending marker (TS ``completePropagation``). A resumed run calls it with
-    the same inputs as the first."""
     _wait_for_propagation(input_.client, operation, statement, cluster, input_.log)
     state = input_.journal_store.read_migration_state(input_.file) or fallback_state
     input_.journal_store.write_migration_state(
@@ -571,18 +509,12 @@ def _wait_for_propagation(
     cluster: str | None,
     log: Callable[[str], None],
 ) -> None:
-    """Wait until a sync statement's DDL reaches every replica. A wait that
-    times out stops the migration, as in TS."""
     if operation is None or operation.mode == "barrier":
         return
     if operation.type == "exchange_tables":
-        # A swap that has not reached every replica stops the migration (as
-        # in TS): the cutover steps after it would read a replica that
-        # still has the old names.
+        # Later cutover steps would read a replica that still has the old names.
         wait_for_exchange(client, statement, cluster=cluster)
     else:
-        # Poll system.tables / system.columns until the DDL is visible.
-        # Critical for Replicated / ObsessionDB Shared engines.
         wait_for_ddl_propagation(
             client,
             operation.type,
@@ -596,10 +528,7 @@ def _wait_for_propagation(
 def _swapped_tables(
     operation_type: str, operation_key: str, statement: str
 ) -> list[tuple[str, str]] | None:
-    """The tables a statement is about to swap, whose fire-and-forget async
-    inserts would be dropped: both tables of an EXCHANGE TABLES, and the table
-    of a cutover at its first step, so that the cutover stops before its copy
-    (TS ``swappedTables``)."""
+    # A swap drops a table's pending fire-and-forget async inserts.
     if operation_type == "exchange_tables":
         tables = parse_exchange_tables(statement)
         return list(tables) if tables is not None else None
@@ -624,13 +553,7 @@ def _run_before_retry(
     query_tracker: QueryTracker | None = None,
     query_context: QueryContext | None = None,
 ) -> None:
-    """Run a statement's ``-- before-retry:`` SQL before chkit attempts it again
-    after an earlier attempt failed or was interrupted (TS ``runBeforeRetry``).
-
-    Before an EXCHANGE TABLES the replicas first have to agree on both tables:
-    a swap that ran but whose acknowledgement was lost may not have reached the
-    replica the guard reads yet, and exchanging again would swap the tables back.
-    """
+    # A swap whose acknowledgement was lost may have run; exchanging again swaps back.
     if operation_type == "exchange_tables":
         wait_for_exchange(client, statement, cluster=cluster)
     attempt = "failed" if status == "failed" else "was interrupted"
@@ -653,22 +576,14 @@ def _accept_edited_migration(
     journal_store: JournalStore,
     log: Callable[[str], None],
 ) -> dict[int, KnownOutcome]:
-    """Resume an in-progress migration whose file changed, or refuse.
-
-    It resumes when this run's --retry verified the edit, or when no
-    statement is recorded as completed or started (the first statement
-    failed, or --abandon marked every statement failed): the file then runs
-    again from statement 1. The state is re-keyed to the new checksum before
-    anything runs, so a later failure resumes without --retry.
-    """
+    # Re-keyed before anything runs, so a later failure resumes without --retry.
     retry_verified = (
         retry is not None
         and retry.previous_checksum == state.checksum
         and retry.checksum == checksum
     )
     if retry_verified:
-        # --retry checked the file's statements; apply indexes the statements
-        # the plugins returned, so check those too.
+        # --retry checked the file's statements; plugins may have changed them.
         check = verify_retry_edit(state.operations, identities)
         if isinstance(check, RetryEditMismatch):
             raise retry_mismatch_error(file, check)
@@ -713,16 +628,7 @@ def _assert_recorded_attempts_resolved(
     sql_by_fingerprint: dict[str, str],
     log: Callable[[str], None],
 ) -> dict[int, KnownOutcome]:
-    """Resolve every recorded async attempt before an edit is accepted (#767).
-
-    The ones the re-key would drop are included, each read against the
-    identity it was recorded with. An attempt still running, one whose
-    outcome is unknown, and one that finished but whose record the edit drops
-    (its statement would run again) stop the run here, with the journal as it
-    was and nothing run. A dropped record is otherwise the only trace of an
-    attempt under a random id (#701). Returns the outcomes of the records the
-    edit keeps, by statement index.
-    """
+    # A dropped record is the only trace of an attempt under a random id: resolve it first.
     resolved: dict[int, KnownOutcome] = {}
     for op in state.operations:
         if op.status == "completed" or op.query_id == "":
@@ -733,7 +639,6 @@ def _assert_recorded_attempts_resolved(
             migration_name=file,
             op=op,
             fingerprint=op.fingerprint,
-            # The record's own SQL, when it is one of the statements this run has.
             sql=sql_by_fingerprint.get(op.fingerprint) if op.fingerprint else None,
             query_id=op.query_id,
             operation_type=op.operation_type,
@@ -790,21 +695,7 @@ def _resolve_async_attempt_before_sync(
     log: Callable[[str], None],
     known: KnownOutcome | None = None,
 ) -> str:
-    """Resolve a recorded async attempt before a sync or barrier run of its statement.
-
-    A mode-only edit with --retry resolves the attempt as an async re-run
-    does (#767): a QueryFinish records the statement completed, a server
-    failure is journaled failed before any before-retry SQL runs, and an
-    attempt that may have finished stops the run before anything is written
-    or run. A running attempt keeps its record: its query id is the only way
-    to find it later.
-
-    ``known`` is the outcome the edit's check read for this attempt (#767).
-    Only an outcome query_log settled for this very record, and the SQL the
-    statement still has, stands for a new lookup: an unsent, failed or
-    finished attempt stays so under the lock. An attempt that ended without
-    one is checked in system.processes again right before the statement runs.
-    """
+    # A running attempt keeps its record: its query id is the only way to find it later.
     if op.status == "completed" or op.query_id == "":
         return "run"
     recorded = reusable_outcome(known, op, fingerprint) or resolve_recorded_attempt(

@@ -2,8 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { RegistryCatalog } from '../../../../packages/cli/src/registry/model';
 
-// Build/dev scripts run from apps/docs and generate this catalog before Astro starts.
-// Read it as build-time data so source analysis does not require generated files.
 const registry: RegistryCatalog = JSON.parse(readFileSync(resolve('public/r/registry.json'), 'utf8'));
 
 export type RegistryReferenceSection = 'overview' | 'authentication' | 'scopes' | 'resources' | 'views' | 'sync' | 'changelog';
@@ -12,8 +10,6 @@ export function registryStrategyLabel(strategy: 'full' | 'timestamp' | 'cursor')
 	return { full: 'Full scans', timestamp: 'Timestamp windows', cursor: 'Cursor checkpoints' }[strategy];
 }
 
-// The build validates and aggregates provider-local manifests before Astro loads this catalog.
-// HTML, raw Markdown, and structured data share the resulting metadata without CLI runtime dependencies.
 export const registryApps = registry.items.map((item) => ({
 	name: item.name,
 	title: item.title,

@@ -1,12 +1,3 @@
-"""End-to-end: ``chkit generate`` stamps ``ON CLUSTER`` when configured.
-
-Complements ``tests/test_on_cluster.py`` — those unit-test the injector; this
-runs the actual CLI against a config with ``clickhouse.cluster`` set and
-asserts every DDL line in the emitted migration carries the clause. Mirrors
-the behavioral contract of the TS cluster e2e (which needs a live 2-node
-cluster and is deferred; see DRIFT.md).
-"""
-
 from __future__ import annotations
 
 import json
@@ -126,9 +117,6 @@ def test_generate_omits_on_cluster_when_cluster_not_configured(
 def test_generate_writes_migration_file_with_on_cluster_stamped(
     runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Not --dryrun this time: write the actual migration file to disk and
-    # assert the baked SQL carries ON CLUSTER. This is the shape ``migrate``
-    # will re-read and execute verbatim — no re-injection needed there.
     monkeypatch.chdir(tmp_path)
     _write_project(tmp_path, CONFIG_WITH_CLUSTER)
 
@@ -142,10 +130,8 @@ def test_generate_writes_migration_file_with_on_cluster_stamped(
     files = sorted(migrations_dir.glob("*.sql"))
     assert files, "expected a migration file to be written"
     body = files[0].read_text(encoding="utf-8")
-    # The CREATE DATABASE (if emitted) and CREATE TABLE must carry the clause.
     assert "ON CLUSTER 'prod'" in body, body
     if "CREATE TABLE" in body:
-        # Sanity: at least the CREATE TABLE line has the clause.
         assert "CREATE TABLE" in body
         create_line = next(
             line for line in body.splitlines() if line.startswith("CREATE TABLE")

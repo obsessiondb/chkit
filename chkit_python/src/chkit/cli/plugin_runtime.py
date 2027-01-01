@@ -1,27 +1,3 @@
-"""Plugin runtime: load, dispatch, and run hooks across registered plugins.
-
-Pragmatic Python port of ``packages/cli/src/runtime/plugin-runtime/``.
-
-The runtime is constructed once per CLI invocation from
-``config.plugins``. It:
-
-- Validates every plugin (manifest shape, CLI version compatibility).
-- Exposes ``run_on_*`` methods for each of the 10 lifecycle hooks.
-- Threads transformations (definitions, plan, statements) through the
-  full plugin chain, in registration order.
-- Provides ``run_plugin_command(plugin, command, ctx)`` for
-  ``chkit plugin <name> <command>`` dispatch.
-
-Differences from TS that aren't bugs (documented in DRIFT.md):
-
-- Hooks are synchronous (plugins running async work wrap themselves in
-  ``asyncio.run``).
-- ``getContext`` hook is a callable on the plugin; we don't define a
-  separate "context provider" abstraction.
-- Validation of plugin ``options`` uses Pydantic if the plugin author
-  provides a model, otherwise the raw dict passes through.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -56,12 +32,10 @@ from chkit.plugins import (
 
 
 class PluginValidationError(RuntimeError):
-    """Raised when a plugin's manifest is malformed or CLI-incompatible."""
+    pass
 
 
 class PluginExecutionError(RuntimeError):
-    """Wraps an exception raised by a third-party plugin hook / command."""
-
     def __init__(self, plugin_name: str, stage: str, cause: BaseException) -> None:
         super().__init__(f'Plugin "{plugin_name}" failed in {stage}: {cause}')
         self.plugin_name = plugin_name
@@ -70,7 +44,6 @@ class PluginExecutionError(RuntimeError):
 
 
 def _get_hook(plugin: ChxPlugin, name: str) -> Any | None:
-    """Return ``plugin.hooks.<name>`` if defined, else None."""
     hooks = plugin.hooks
     if hooks is None:
         return None
@@ -85,9 +58,6 @@ def _validate_plugin(loaded: LoadedPlugin) -> None:
     if not plugin.manifest.name:
         msg = "Plugin manifest is missing a `name`."
         raise PluginValidationError(msg)
-    # api_version is typed as Literal[1]; if a future TS plugin ships a
-    # different version it would fail at construction, so no runtime check
-    # is needed here.
     compat = plugin.manifest.compatibility
     if compat is not None and compat.cli is not None:
         try:
@@ -111,8 +81,6 @@ def _validate_plugin(loaded: LoadedPlugin) -> None:
 
 
 class PluginRuntime:
-    """Holds the loaded plugins and runs hooks / commands across them."""
-
     __slots__ = ("_plugins",)
 
     def __init__(self, plugins: Sequence[LoadedPlugin]) -> None:
@@ -144,8 +112,6 @@ class PluginRuntime:
                     return command, entry
         return None
 
-    # ---------- single-fire lifecycle ----------
-
     def run_on_init(self, context: ChxOnInitContext) -> None:
         for entry in self._plugins:
             hook = _get_hook(entry.plugin, "on_init")
@@ -160,8 +126,6 @@ class PluginRuntime:
                 continue
             self._call_hook(entry, "onComplete", hook, context)
 
-    # ---------- threading hooks ----------
-
     def run_on_config_loaded(self, context: ChxOnConfigLoadedContext) -> None:
         for entry in self._plugins:
             hook = _get_hook(entry.plugin, "on_config_loaded")
@@ -172,7 +136,6 @@ class PluginRuntime:
     def run_on_schema_loaded(
         self, context: ChxOnSchemaLoadedContext
     ) -> Sequence[Any]:
-        """Each plugin sees the definitions threaded by the previous one."""
         definitions = list(context.definitions)
         for entry in self._plugins:
             hook = _get_hook(entry.plugin, "on_schema_loaded")
@@ -196,10 +159,6 @@ class PluginRuntime:
     def run_on_snapshot_loaded(
         self, context: ChxOnSchemaLoadedContext
     ) -> Sequence[Any]:
-        """Runs in ``generate`` on the previous snapshot's definitions (TS
-        ``runOnSnapshotLoaded``, #466). A plugin that rewrites the schema in
-        ``on_schema_loaded`` applies the same rewrite here, so a snapshot written
-        before the rewrite existed does not plan a change."""
         definitions = list(context.definitions)
         for entry in self._plugins:
             hook = _get_hook(entry.plugin, "on_snapshot_loaded")
@@ -237,7 +196,6 @@ class PluginRuntime:
         return plan
 
     def rewrites_statements(self) -> bool:
-        """Whether a plugin has an on_before_apply hook, which may rewrite statements."""
         return any(
             _get_hook(entry.plugin, "on_before_apply") is not None for entry in self._plugins
         )
@@ -309,18 +267,7 @@ class PluginRuntime:
             )
 
     def resolve_context(self, context_input: ChxGetContextInput) -> PluginContext | None:
-        """Mirror of TS ``runtime.resolveContext``: run every plugin's
-        ``get_context`` hook in order. A :class:`PluginContext` with an
-        executor replaces the one before it, which is closed, so the last
-        plugin executor wins. A hook error closes the current plugin executor
-        and raises. Returns None when no plugin provides an executor.
-
-        The caller owns ``context_input.defaults`` and closes it, so this
-        never closes the default executor.
-
-        Used by ``chkit plugin <name> <command>`` and other commands that want
-        plugin-provided executors.
-        """
+        # The caller closes the default executor.
         default_executor = context_input.defaults.executor
         ctx: PluginContext | None = None
         for entry in self._plugins:
@@ -340,18 +287,13 @@ class PluginRuntime:
         return ctx
 
     def dispose_context(self, ctx: PluginContext) -> None:
-        """Mirror of TS ``runtime.disposeContext``: best-effort close on the
-        executor. No-op when there's nothing to close.
-        """
         executor = ctx.executor
         close = getattr(executor, "close", None)
         if callable(close):
-            # Disposal is best-effort; never let a close error break a CLI exit.
             with contextlib.suppress(Exception):
                 close()
 
     def has_on_pull_introspect(self) -> bool:
-        """Whether any plugin defines an ``on_pull_introspect`` hook."""
         return any(
             _get_hook(entry.plugin, "on_pull_introspect") is not None
             for entry in self._plugins
@@ -360,13 +302,6 @@ class PluginRuntime:
     def run_on_pull_introspect(
         self, context: ChxOnPullIntrospectContext
     ) -> list[Any] | None:
-        """Return the first non-None list returned by an ``on_pull_introspect`` hook.
-
-        Mirrors the TS ``PullIntrospector`` registration: when any plugin
-        wants to bypass SQL-based pull, it returns a list of
-        ``SchemaDefinition``. Returning ``None`` defers to the next plugin /
-        the default path.
-        """
         for entry in self._plugins:
             hook = _get_hook(entry.plugin, "on_pull_introspect")
             if hook is None:
@@ -385,7 +320,6 @@ class PluginRuntime:
         context: ChxOnBeforePluginCommandContext,
     ) -> ChxOnBeforePluginCommandResult:
         for entry in self._plugins:
-            # A plugin never intercepts its own commands (TS parity).
             if entry.plugin.manifest.name == plugin_name:
                 continue
             hook = _get_hook(entry.plugin, "on_before_plugin_command")
@@ -397,8 +331,6 @@ class PluginRuntime:
             if isinstance(result, ChxOnBeforePluginCommandHandled):
                 return result
         return ChxOnBeforePluginCommandUnhandled()
-
-    # ---------- command dispatch ----------
 
     def run_plugin_command(
         self,
@@ -412,8 +344,6 @@ class PluginRuntime:
             raise PluginValidationError(msg)
         command, entry = found
 
-        # Mirror TS runPluginCommand: dispatch on_before_plugin_command first; if
-        # any plugin returns Handled, short-circuit with its exit_code.
         before_result = self.run_on_before_plugin_command(
             plugin_name,
             command_name,
@@ -433,8 +363,6 @@ class PluginRuntime:
         if isinstance(before_result, ChxOnBeforePluginCommandHandled):
             return before_result.exit_code
 
-        # As TS runPluginCommand: the get_context hooks run right before the
-        # command, which gets a plugin's executor in place of its default one.
         defaults = context.plugin_context
         plugin_context = self.resolve_context(
             ChxGetContextInput(
@@ -454,17 +382,13 @@ class PluginRuntime:
         except Exception as cause:
             if entry.internal:
                 raise
-            # As TS names the command: `failed in command:<name>: ...`.
             raise PluginExecutionError(
                 plugin_name, f"command:{command_name}", cause
             ) from cause
         finally:
-            # The caller owns the default context; this closes only a plugin's own.
             if plugin_context is not None:
                 self.dispose_context(plugin_context)
         return 0 if result is None else int(result)
-
-    # ---------- helpers ----------
 
     def _call_hook(
         self,
@@ -486,7 +410,6 @@ class PluginRuntime:
 def load_plugin_runtime(
     plugin_entries: Sequence[ChxPlugin],
 ) -> PluginRuntime:
-    """Bootstrap a runtime from a list of plugin objects (deduplicates by name)."""
     loaded = [
         LoadedPlugin(plugin=plugin, options={}, raw_options={})
         for plugin in plugin_entries
@@ -495,12 +418,10 @@ def load_plugin_runtime(
 
 
 def null_plugin_context() -> PluginContext:
-    """Returned when no clickhouse executor is configured."""
     return PluginContext(executor=None, has_executor=False)
 
 
 def make_plugin_context(executor: Any) -> PluginContext:
-    """Wrap a ClickHouseClient (or compatible) into a PluginContext."""
     return PluginContext(executor=executor, has_executor=True)
 
 
@@ -508,7 +429,7 @@ __all__ = [
     "PluginExecutionError",
     "PluginRuntime",
     "PluginValidationError",
-    "asdict",  # re-exported so plugins can serialise their hook context easily
+    "asdict",
     "load_plugin_runtime",
     "make_plugin_context",
     "null_plugin_context",

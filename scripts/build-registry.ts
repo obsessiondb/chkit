@@ -15,8 +15,6 @@ export async function buildOfficialRegistry(input: { registryRoot?: string; outp
   const outputDir = input.outputDir ?? fileURLToPath(new URL('../apps/docs/public/r/', import.meta.url))
   const catalog = await readRegistrySourceCatalog(registryRoot)
 
-  // Historical releases keep pinned URLs alive; a new provider has no history yet.
-  // The builder rejects changes to an already published name/version pair.
   await rm(outputDir, { recursive: true, force: true })
   await mkdir(outputDir, { recursive: true })
   for (const item of catalog.items) {

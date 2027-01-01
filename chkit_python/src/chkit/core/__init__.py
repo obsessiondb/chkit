@@ -1,5 +1,3 @@
-"""Schema DSL, canonicalization, diff engine, planner, validation."""
-
 from chkit.core.canonical import (
     canonicalize_definition,
     canonicalize_definitions,

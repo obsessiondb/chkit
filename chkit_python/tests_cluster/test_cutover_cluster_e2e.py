@@ -1,15 +1,3 @@
-"""Zero-downtime cutover (#202) on the 2-shard x 2-replica cluster.
-
-Port of ``packages/cli/test/cluster-2shard-cutover.e2e.test.ts``: the keep and
-retry scenarios of ``tests/test_cutover_e2e.py`` with ``clickhouse.cluster``
-set, ReplicatedMergeTree tables, and writers inserting into both shards. The
-backfill copy is refused with ``clickhouse.cluster``.
-
-Like the TS cluster suites this lives outside the default test path: run it
-explicitly after ``bun run cluster:2shard:up`` with ``pytest tests_cluster``.
-Hard-fails (never skips) if a node is unreachable.
-"""
-
 from __future__ import annotations
 
 import os
@@ -54,14 +42,13 @@ def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[CutoverT
     try:
         admin = ClickHouseClient.connect(_config(NODES[0]))
         admin.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable cluster
+    except Exception as exc:
         pytest.fail(f"2-shard cluster unreachable at {NODES[0]}: {exc!r}", pytrace=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CI", "1")
     monkeypatch.setenv("CHKIT_JOURNAL_TABLE", "")
 
-    # cluster() reads any replica of a shard, which may not have fetched the
-    # last parts the writers inserted on the other one yet.
+    # cluster() reads any replica of a shard, which may not have fetched the last parts yet.
     def settle(tables: list[str]) -> None:
         for table in tables:
             admin.execute(
@@ -78,7 +65,6 @@ def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[CutoverT
             "cluster": CLUSTER,
         },
         admin=admin,
-        # A shard-1 node and a shard-2 node: writers insert into both shards.
         writer_configs=[_config(NODES[0]), _config(NODES[2])],
         engine=ENGINE,
         rows_of=lambda table: f"cluster('{CLUSTER}', {DATABASE}, {table})",
@@ -100,7 +86,6 @@ def test_keeps_flattened_nested_rows_on_both_shards_while_writers_insert(
     run_keep_scenario(target, "cutover_keep_nested_2s", tmp_path, nested=True)
 
 
-# The TS test allows 30 minutes; the default 600 s is too close (#875).
 @pytest.mark.timeout(1800)
 def test_resumes_after_a_failure_at_every_step_whose_retry_differs_on_both_shards(
     target: CutoverTarget, tmp_path: Path
@@ -108,8 +93,7 @@ def test_resumes_after_a_failure_at_every_step_whose_retry_differs_on_both_shard
     run_retry_scenario(target, "cutover_retry_2s", tmp_path)
 
 
-# The schema says {uuid}, but the snapshot is created AS the table and takes the
-# path the server stores.
+# The snapshot is created AS the table, so it takes the path the server stores.
 @pytest.mark.parametrize(
     ("label", "path"),
     [
@@ -130,7 +114,6 @@ def test_stops_before_it_creates_anything_when_the_stored_path_has_no_uuid(
     )
 
 
-# {uuid} in the sorting key is not the replication path.
 def test_stops_before_it_creates_anything_when_uuid_is_only_in_the_sorting_key(
     target: CutoverTarget, tmp_path: Path
 ) -> None:

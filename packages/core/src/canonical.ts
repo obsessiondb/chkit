@@ -24,11 +24,7 @@ import { canonicalizeVectorIndex } from './vector-index.js'
 import { compareCodePoints } from './order.js'
 
 export interface CanonicalizeOptions {
-  /**
-   * The `index_granularity` a MergeTree table that does not declare it gets:
-   * the server's MergeTree default, `clickhouse.indexGranularity` (8192 when
-   * unset).
-   */
+  /** 8192 when unset. */
   indexGranularity?: number
 }
 
@@ -44,7 +40,6 @@ function sortKind(kind: SchemaDefinition['kind']): number {
   return 3
 }
 
-// An empty comment is no comment: ClickHouse stores both as ''.
 function canonicalizeComment(comment: string | undefined): string | undefined {
   return comment?.trim() || undefined
 }
@@ -60,10 +55,6 @@ function canonicalizeColumn(column: ColumnDefinition): ColumnDefinition {
     comment: canonicalizeComment(column.comment),
     codec: column.codec ? canonicalizeCodec(column.codec) : undefined,
     ttl: column.ttl === undefined ? undefined : normalizeStoredSQL(column.ttl),
-    // `{ expression }` becomes the legacy `fn:` string, so snapshots, plans,
-    // drift and chkit-py share one representation (#234). A column without a
-    // default gains no key, and an overwritten key keeps the position the
-    // spread gave it, so JSON-based column comparisons are unchanged.
     ...(column.default !== undefined ? { default: canonicalizeColumnDefault(column.default) } : {}),
   }
 }
@@ -94,13 +85,11 @@ function canonicalizeTable(def: TableDefinition, options: CanonicalizeOptions): 
     ? sortByName(def.constraints).map(canonicalizeConstraint)
     : undefined
 
-  // An inferred name may itself contain a comma. Split key lists only once the columns are known.
+  // An inferred name may itself contain a comma, so key lists are split only once the columns are known.
   const pending = def.inferredColumns && !def.columns.length
   const columnNames = new Set(def.columns.map((column) => column.name.trim()))
   const orderBy = pending ? def.orderBy : normalizeKeyColumns(def.orderBy, columnNames)
-  // ClickHouse derives the primary key from ORDER BY when PRIMARY KEY is
-  // omitted. Mirror that so a table with `orderBy` but no `primaryKey` is
-  // valid instead of crashing on `undefined.flatMap`.
+  // ClickHouse derives the primary key from ORDER BY when PRIMARY KEY is omitted.
   const primaryKey = pending ? def.primaryKey : normalizeKeyColumns(def.primaryKey, columnNames)
 
   return {

@@ -1,10 +1,3 @@
-"""Drift compares SQL expressions in ClickHouse's canonical form (#195), live.
-
-ClickHouse stores `cityHash64(a,b)` as `cityHash64(a, b)` and
-`INTERVAL 5 YEAR` as `toIntervalYear(5)`; a schema written the other way must
-not report drift once the table exists.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -72,14 +65,14 @@ def test_canonicalize_keeps_a_select_modifier_name_in_the_expression() -> None:
             wrap=True,
         )
 
-    # Read as `SELECT all + id`, the server would take `all` as the modifier.
+    # After SELECT, the server would take an unquoted `all` as the modifier.
     assert expressions["all + id"] == "`all` + id"
     assert expressions["all + id"] == expressions["`all` + id"]
     assert expressions["all + id"] != expressions["id"]
     assert expressions["distinct + id"] == "`distinct` + id"
     assert expressions["cityHash64(a,b)"] == "cityHash64(a, b)"
     assert expressions["ts + INTERVAL 5 YEAR"] == "ts + toIntervalYear(5)"
-    # A TTL element with an action does not parse in parentheses; it formats as before.
+    # A TTL element with an action does not parse in parentheses.
     assert expressions["ts + INTERVAL 1 DAY DELETE"] == "ts + toIntervalDay(1) AS DELETE"
 
 
@@ -120,7 +113,6 @@ def test_expressions_spelled_differently_from_clickhouse_report_no_drift(tmp_pat
             missing, drifted = poll_until(observe, lambda seen: seen == ([], []))
             assert (missing, drifted) == ([], [])
 
-            # Plain string comparison alone still sees the spelling difference.
             actual = poll_until(
                 lambda: next(
                     (t for t in list_table_details(client, [database]) if t.name == name), None
@@ -138,13 +130,9 @@ def test_expressions_spelled_differently_from_clickhouse_report_no_drift(tmp_pat
 
 
 def test_column_expressions_read_clean_as_clickhouse_formats_them(tmp_path: Path) -> None:
-    """A DEFAULT, MATERIALIZED or ALIAS expression is compared in ClickHouse's
-    canonical form (#752), and a changed one still drifts."""
     with _connect() as client:
         database = client.database
         name = create_prefix("drift_col_expr") + "users"
-        # ClickHouse stores these as `(id * 2) + 1`, `ts + toIntervalDay(1)`,
-        # `floor(id)` and `lower(s)`.
         definition = table(
             database=database,
             name=name,
@@ -195,7 +183,6 @@ def test_column_expressions_read_clean_as_clickhouse_formats_them(tmp_path: Path
                     ),
                 )
 
-            # Each read may land on a replica that has not applied the CREATE yet.
             assert poll_until(observe, lambda seen: seen == ([], [])) == ([], [])
 
             client.execute(
@@ -258,8 +245,6 @@ def test_columns_named_from_and_all_read_clean_and_a_changed_default_drifts(
     with _connect() as client:
         database = client.database
         name = create_prefix("drift_kw_names") + "users"
-        # `from` does not format after `SELECT 0,`, and `all` reads as the
-        # modifier right after `SELECT`.
         definition = table(
             database=database,
             name=name,
@@ -293,7 +278,6 @@ def test_columns_named_from_and_all_read_clean_and_a_changed_default_drifts(
                     ),
                 )
 
-            # Each read may land on a replica that has not applied the CREATE yet.
             assert poll_until(observe, lambda seen: seen == ([], [])) == ([], [])
 
             client.execute(f"ALTER TABLE {database}.{name} MODIFY COLUMN score UInt64 DEFAULT id")
@@ -304,13 +288,7 @@ def test_columns_named_from_and_all_read_clean_and_a_changed_default_drifts(
 
 
 def test_view_query_function_case_and_aliases_report_no_drift(tmp_path: Path) -> None:
-    """FLOOR/CEILING in a schema view must not drift against the stored query (#731).
-
-    ClickHouse stores `FLOOR(amount)` as `floor(amount)` and the alias
-    `CEILING(amount)` as `ceil(amount)`, while case-sensitive names such as
-    `toUnixTimestamp` are stored as written. Drift must converge the registered
-    spellings without touching case-sensitive names.
-    """
+    # ClickHouse stores CEILING as its alias target ceil, but toUnixTimestamp as written.
     with _connect() as client:
         database = client.database
         prefix = create_prefix("drift_fn_case")
@@ -356,7 +334,6 @@ def test_view_query_function_case_and_aliases_report_no_drift(tmp_path: Path) ->
                     ],
                 )
 
-            # Each read may land on a replica that has not applied the CREATE yet.
             missing, drifted, view_drift = poll_until(observe, lambda seen: seen == ([], [], []))
             assert (missing, drifted, view_drift) == ([], [], [])
         finally:

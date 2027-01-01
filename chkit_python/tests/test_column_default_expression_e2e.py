@@ -1,9 +1,3 @@
-"""Port of ``packages/cli/src/test/column-default-expression.e2e.test.ts`` (#234).
-
-``SQLExpression`` defaults of every kind migrate as SQL, fill inserted rows,
-add columns, and read as no drift.
-"""
-
 from __future__ import annotations
 
 import json
@@ -24,8 +18,7 @@ from tests.e2e_testkit import (
     resolve_live_env,
 )
 
-# `seen_at` and `day` are not the last column: rendered with its comment, the
-# `--` would swallow the comma before the next column and the CREATE would fail.
+# Not the last column: a rendered `--` comment would swallow the comma after it.
 CREATE_COLUMNS = [
     "{'name': 'id', 'type': 'UInt64'}",
     "{'name': 'updated_at', 'type': \"DateTime64(3, 'UTC')\", "
@@ -37,9 +30,7 @@ CREATE_COLUMNS = [
     "{'name': 'status', 'type': 'String', 'default': 'new'}",
 ]
 
-# Adds three expression columns, one with a trailing comment that would
-# swallow its statement's `;` and one ALIAS, and switches updated_at and day to
-# the legacy fn: spelling, which must plan nothing.
+# A rendered `--` comment would swallow the statement's `;`.
 ALTER_COLUMNS = [
     "{'name': 'id', 'type': 'UInt64'}",
     "{'name': 'updated_at', 'type': \"DateTime64(3, 'UTC')\", 'default': 'fn:now64(3)'}",
@@ -140,7 +131,6 @@ def test_sql_expression_defaults_migrate_fill_rows_add_columns_and_show_no_drift
         )
 
     try:
-        # 1. CREATE TABLE renders each expression as SQL, without its comment.
         schema_path.write_text(_render_schema(database, table_name, CREATE_COLUMNS))
         created = generate(["--name", "expr_default"])
         assert created["migrationFile"]
@@ -162,7 +152,6 @@ def test_sql_expression_defaults_migrate_fill_rows_add_columns_and_show_no_drift
             {"name": "updated_at", "default_kind": "DEFAULT", "default_expression": "now64(3)"},
         ]
 
-        # 2. ClickHouse evaluates the expressions: not the epoch, not NULL.
         client.command(f"INSERT INTO {obj} (id) VALUES (1)")
         [inserted] = _wait_for_rows(
             client,
@@ -173,10 +162,8 @@ def test_sql_expression_defaults_migrate_fill_rows_add_columns_and_show_no_drift
         )
         assert inserted == {"status": "new", "seen_set": "1", "updated_recent": "1", "day_matches": "1"}
 
-        # 3. The snapshot holds fn: strings; the live table matches them.
         expect_no_drift()
 
-        # 4. ADD COLUMN with expression defaults; the spelling switch plans nothing.
         schema_path.write_text(_render_schema(database, table_name, ALTER_COLUMNS))
         planned = generate(["--dryrun"])
         assert [(op["type"], op["key"]) for op in planned["operations"]] == [
@@ -220,7 +207,6 @@ def test_sql_expression_defaults_migrate_fill_rows_add_columns_and_show_no_drift
             {"id": "2", "added_n": "1", "added_recent": "1", "label": "id-2"},
         ]
 
-        # 5. Still no drift, and the snapshot round-trips with nothing to plan.
         expect_no_drift()
         assert generate(["--dryrun"])["operations"] == []
     finally:

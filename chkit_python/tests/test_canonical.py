@@ -1,5 +1,3 @@
-"""Canonicalization tests."""
-
 from __future__ import annotations
 
 from chkit.core.canonical import canonicalize_definitions, definition_key
@@ -27,8 +25,6 @@ def test_canonical_trims_and_sorts() -> None:
     only = canon[0]
     assert only.database == "default"
     assert only.name == "events"
-    # `order_by` is only present on TableDefinition; the dispatch via the
-    # discriminated union upgrades the type after the kind check.
     assert only.kind == "table"
     assert only.order_by == ["ts", "user_id"]
 

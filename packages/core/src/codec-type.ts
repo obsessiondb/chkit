@@ -2,11 +2,7 @@ import { parseEnum } from './type-arguments.js'
 import { splitTopLevelComma } from './key-clause.js'
 import { tokenizeSQL } from './sql-lexer.js'
 
-/**
- * The value types a column codec sees. ClickHouse applies a codec to each data
- * stream of a column: the values inside Nullable, Array and LowCardinality, and
- * each element of a Tuple or Map. Array sizes and null maps are not codec input.
- */
+/** ClickHouse applies a codec to each value stream of a column; array sizes and null maps are not codec input. */
 
 export type CodecTypeFamily =
   | 'int'
@@ -25,17 +21,13 @@ export type CodecTypeFamily =
   | 'nullable'
   | 'dynamic'
 
-/** A value type of a column. `width` is its size in bytes when known. */
+/** `width` is in bytes. */
 export interface CodecValueType {
   type: string
   family: CodecTypeFamily
   width?: number
 }
 
-/**
- * The value types of a column type, or undefined when one of them is a type
- * chkit does not model (Variant, Nested, AggregateFunction, ...).
- */
 export function codecValueTypes(columnType: string): CodecValueType[] | undefined {
   const type = normalizeCodecType(columnType)
   const wrapper = type.match(/^(Nullable|Array|LowCardinality)\s*\(([\s\S]*)\)$/)
@@ -58,7 +50,6 @@ export function codecValueTypes(columnType: string): CodecValueType[] | undefine
   return leaf ? [leaf] : undefined
 }
 
-/** Whether a float is reachable without entering Map or LowCardinality; unknown types stay unknown. */
 export function codecHasReachableFloat(columnType: string): boolean | undefined {
   const type = normalizeCodecType(columnType)
   if (/^(LowCardinality|Map)\s*\(/.test(type)) return false
@@ -79,11 +70,7 @@ export function codecHasReachableFloat(columnType: string): boolean | undefined 
   return leaf ? leaf.family === 'float' || leaf.family === 'bfloat16' : undefined
 }
 
-/**
- * The byte width ClickHouse fills in for a bare `Delta` or `Gorilla`: the width
- * of the column's values, or undefined (the codec stays bare) when they differ,
- * as in `Tuple(UInt8, UInt64)`, or are unknown.
- */
+/** ClickHouse fills this width in for a bare `Delta` or `Gorilla`; when the widths differ, the codec stays bare. */
 export function codecValueWidth(columnType: string): number | undefined {
   const widths = new Set(codecValueTypes(columnType)?.map((value) => value.width))
   if (widths.size !== 1) return undefined
@@ -91,10 +78,7 @@ export function codecValueWidth(columnType: string): number | undefined {
   return width
 }
 
-/**
- * ClickHouse's geo types are aliases it keeps by name in `system.columns`, so a
- * codec on `Point` behaves as on `Tuple(Float64, Float64)`.
- */
+/** ClickHouse keeps these aliases by name in `system.columns`. */
 const GEO_TYPES: Record<string, string> = {
   Point: 'Tuple(Float64, Float64)',
   Ring: 'Array(Point)',
@@ -104,7 +88,6 @@ const GEO_TYPES: Record<string, string> = {
   MultiPolygon: 'Array(Polygon)',
 }
 
-/** A column type without comments, with a geo alias replaced by what it stands for. */
 function normalizeCodecType(columnType: string): string {
   const type = tokenizeSQL(columnType).map((token) =>
     token.kind === 'line_comment' || token.kind === 'block_comment' ? ' ' : token.text
@@ -173,7 +156,6 @@ function decimalWidth(precision: number): number {
   return 32
 }
 
-/** `a UInt8` or `` `a b` UInt8 `` in a named Tuple is the element type `UInt8`. */
 function stripElementName(element: string): string {
   const named = element.trim().match(/^(?:`(?:\\[\s\S]|``|[^`\\])*`|"(?:\\[\s\S]|""|[^"\\])*"|[A-Za-z_][A-Za-z0-9_]*)\s+(\S[\s\S]*)$/)
   return named?.[1] && !named[1].startsWith('(') ? named[1] : element

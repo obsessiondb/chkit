@@ -3,9 +3,9 @@ import type { AttemptOptions, SourceContext } from './types.js'
 
 export interface Page<TItem, TCursor, TMetadata = undefined> {
   items: readonly TItem[]
-  /** Continuation for the next request; `undefined` ends the sequence. */
+  /** `undefined` ends the sequence. */
   next: TCursor | undefined
-  /** Provider metadata passed through unchanged; readers explicitly map it to candidate state. */
+  /** Passed through unchanged. */
   metadata?: TMetadata
 }
 
@@ -17,12 +17,8 @@ export interface PaginateOptions<TItem, TCursor, TMetadata = undefined> {
 }
 
 /**
- * Pull-based pagination over one retryable Promise step per page. Every request
- * runs through the executor attempt capability. A continuation that was already
- * seen (compared by canonical serialization) is rejected, so a cyclic provider
- * cursor cannot loop forever; other non-progress is bounded by execution budgets.
- * Every complete page is yielded, including empty and terminal pages. Metadata
- * does not advance checkpoints unless the reader includes it in SourceChunk.state.
+ * Yields every page, including empty ones, and throws on a repeated cursor.
+ * Metadata does not advance checkpoints unless the reader puts it in `SourceChunk.state`.
  */
 export async function* paginate<TItem, TCursor, TMetadata = undefined>(
   options: PaginateOptions<TItem, TCursor, TMetadata>

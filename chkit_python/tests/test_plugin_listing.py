@@ -1,7 +1,3 @@
-"""`chkit plugin` and `chkit plugin <name>` list plugins with the same text and
-``--json`` output as the TS CLI, byte for byte
-(packages/cli/src/test/plugin-listing.test.ts, #613)."""
-
 from __future__ import annotations
 
 import json

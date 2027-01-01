@@ -1,12 +1,3 @@
-"""End-to-end test for the codegen-after-generate integration.
-
-When the user's ``clickhouse.config.py`` registers ``codegen()`` in its plugin
-list, running ``chkit generate`` should auto-invoke the codegen plugin and
-emit the generated Pydantic models file.
-
-Setting ``runOnGenerate: False`` in the codegen options should opt-out.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,11 +1,3 @@
-"""1:1 port of ``packages/plugin-backfill/src/chunking/smart-chunking.integration.test.ts``.
-
-The fixture "query" emulates the ClickHouse surface the planner probes
-(``system.parts`` / ``system.tables`` / ``system.columns``, ``EXPLAIN
-ESTIMATE``, GROUP BY distributions, min/max, count) over an in-memory row
-set, so the full analyze-and-chunk pipeline runs without a live server.
-"""
-
 from __future__ import annotations
 
 import math
@@ -31,7 +23,6 @@ from chkit_plugin_backfill.time_utils import iso_from_epoch_ms, parse_planner_da
 MIB = 1024**2
 
 RowValue = str | int | float
-# Every FixtureRow carries "_partition_id" + "event_time" plus arbitrary columns.
 FixtureRow = dict[str, RowValue]
 
 _DAY_MS = 86_400_000
@@ -39,7 +30,6 @@ _HOUR_MS = 3_600_000
 
 
 def _iso_at(day: int, hour: int, minute: int = 0) -> str:
-    """TS ``new Date(Date.UTC(2026, 0, day, hour, minute, 0)).toISOString()``."""
     return f"2026-01-{day:02d}T{hour:02d}:{minute:02d}:00.000Z"
 
 

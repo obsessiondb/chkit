@@ -1,13 +1,3 @@
-"""Concurrent migrate runs (#716).
-
-Port of ``packages/cli/src/test/migrate-concurrent.obsessiondb.e2e.test.ts``: two
-``migrate --apply`` runs at once against one target both applied the same
-pending migration. The migrate lock lets one of them apply it.
-
-The runs go at once, so the CLI runs in subprocesses (``python -m
-chkit.cli.main``) instead of ``CliRunner``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -57,7 +47,6 @@ class Fixture:
 
 def _config_source(dir_: Path, database: str) -> str:
     env = resolve_live_env()
-    # The password reaches the CLI through its environment, not the file.
     return f"""
 import os
 
@@ -108,9 +97,7 @@ def _create_fixture(mode: str) -> Fixture:
     database = f"{prefix}db"
     migration = f"20990101000000_{prefix}load.sql"
     (dir_ / "chkit/migrations").mkdir(parents=True)
-    # About 4 s at 0.25 s per row, so both runs read the journal before
-    # either records the migration applied. Random rows, so a replicated
-    # target's insert deduplication cannot hide a second load.
+    # About 4 s, so both runs read the journal first. Random rows escape insert deduplication.
     marker = " mode=async" if mode == "async" else ""
     (dir_ / "chkit/migrations" / migration).write_text(
         f"-- operation: load_table_data key=table:events risk=caution{marker}\n"
@@ -160,7 +147,6 @@ def _start(fixture: Fixture) -> subprocess.Popen[str]:
             "CHKIT_JOURNAL_TABLE": fixture.journal_table,
             "CI": "1",
             "CHKIT_E2E_PASSWORD": resolve_live_env().clickhouse_password,
-            # An empty config home, so a user profile config cannot change the run.
             "XDG_CONFIG_HOME": str(fixture.dir / "xdg"),
         },
         stdout=subprocess.PIPE,
@@ -182,7 +168,6 @@ def _diagnostic(label: str, result: CliResult) -> str:
 
 
 def _error_code(result: CliResult) -> str | None:
-    """The ``--json`` error code of a failed run."""
     payload = json.loads(result.stdout)
     error = payload.get("error")
     return error.get("code") if isinstance(error, dict) else None

@@ -1,12 +1,3 @@
-"""Tests for chkit_plugin_backfill Phase 1.
-
-Covers:
-- Coercion helpers (timestamp / target / byte size / plan id).
-- Option models (defaults match TS, alias parsing).
-- State helpers (paths, fingerprint, environment match, status summary).
-- Plugin command runners (``status``, ``cancel``, and Phase-2 stubs).
-"""
-
 from __future__ import annotations
 
 import json
@@ -69,8 +60,6 @@ from chkit_plugin_backfill.types import (
     BackfillPlanState,
     BackfillRunState,
 )
-
-# ---------- helpers ----------
 
 
 def _cfg(tmp_path: Path) -> ChxResolvedConfig:
@@ -200,9 +189,6 @@ def _make_plan(
     )
 
 
-# ---------- coercion ----------
-
-
 def test_normalize_timestamp_accepts_iso8601() -> None:
     assert _normalize_timestamp("2026-06-25T12:34:56Z", "--from") == "2026-06-25T12:34:56.000Z"
 
@@ -253,7 +239,7 @@ def test_normalize_plan_id_requires_16_hex() -> None:
     with pytest.raises(BackfillConfigError):
         _normalize_plan_id("SHORT")
     with pytest.raises(BackfillConfigError):
-        _normalize_plan_id("0123456789ABCDEF")  # uppercase rejected
+        _normalize_plan_id("0123456789ABCDEF")
 
 
 def test_coerce_positive_int_rejects_zero_and_floats() -> None:
@@ -262,9 +248,6 @@ def test_coerce_positive_int_rejects_zero_and_floats() -> None:
         _coerce_positive_int("0", "--concurrency")
     with pytest.raises(BackfillConfigError):
         _coerce_positive_int("3.5", "--concurrency")
-
-
-# ---------- option models ----------
 
 
 def test_plan_options_defaults_match_ts() -> None:
@@ -286,13 +269,9 @@ def test_run_options_defaults_match_ts() -> None:
 
 
 def test_plugin_config_strips_unknown_keys() -> None:
-    """TS PluginConfigSchema is non-strict zod: unknown keys are stripped."""
     cfg = PluginConfig.model_validate({"bogus": True, "maxParallelChunks": 2})
     assert cfg.max_parallel_chunks == 2
     assert not hasattr(cfg, "bogus")
-
-
-# ---------- state ----------
 
 
 def test_compute_environment_fingerprint_url_origin_only() -> None:
@@ -328,7 +307,6 @@ def test_ensure_environment_match_force_environment_bypasses() -> None:
     bound = plan.model_copy(
         update={"environment": compute_environment_fingerprint({"url": "https://a.com"})}
     )
-    # Should not raise.
     ensure_environment_match(
         plan=bound,
         clickhouse={"url": "https://b.com"},
@@ -392,7 +370,6 @@ def test_read_plan_raises_on_legacy_layout(tmp_path: Path) -> None:
     state_dir = compute_backfill_state_dir(cfg, tmp_path / "x.config.py")
     paths = backfill_paths(state_dir, "0123456789abcdef")
     Path(paths.plan_path).parent.mkdir(parents=True, exist_ok=True)
-    # Missing both `chunkPlan` and `chunk_plan` → legacy layout.
     Path(paths.plan_path).write_text(json.dumps({"planId": "0123456789abcdef"}), encoding="utf-8")
     with pytest.raises(BackfillConfigError):
         read_plan(
@@ -424,9 +401,6 @@ def test_summarize_run_status_counts_done_and_pending(tmp_path: Path) -> None:
 
 
 def test_plan_status_for_returns_run_status_verbatim() -> None:
-    """Aligned with TS ``summarizeRunStatus``: derived status equals persisted
-    ``run.status``; chunk-based ``completed`` derivation is the engine's job.
-    """
     run = BackfillRunState(
         plan_id="x" * 16,
         target="t",
@@ -435,16 +409,11 @@ def test_plan_status_for_returns_run_status_verbatim() -> None:
         updated_at="2026-01-01T00:01:00.000Z",
     )
     counters = {"pending": 0, "submitted": 0, "running": 0, "done": 5, "failed": 0}
-    # Even with all chunks done, the helper now returns the persisted status —
-    # the engine is responsible for flipping run.status to "completed".
     assert plan_status_for(run, total_chunks=5, counters=counters) == "running"
 
 
 def test_read_run_returns_none_when_missing(tmp_path: Path) -> None:
     assert read_run(tmp_path / "missing.json") is None
-
-
-# ---------- plugin factory ----------
 
 
 def test_backfill_plugin_factory_shape() -> None:
@@ -465,8 +434,7 @@ def test_backfill_plugin_factory_shape() -> None:
 def test_plan_turns_parallel_replicas_off_under_the_name_every_version_accepts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # enable_parallel_replicas is only an alias from 24.10 on; older servers reject it
-    # with UNKNOWN_SETTING, so every planning query would fail there.
+    # Servers before 24.10 reject enable_parallel_replicas with UNKNOWN_SETTING.
     sent: list[Any] = []
 
     def fake_build_backfill_plan(**kwargs: Any) -> Any:
@@ -477,7 +445,6 @@ def test_plan_turns_parallel_replicas_off_under_the_name_every_version_accepts(
     monkeypatch.setattr(
         backfill_plugin_module, "build_backfill_plan", fake_build_backfill_plan
     )
-    # The faked planner sends nothing, so no server is needed.
     monkeypatch.setattr(
         ClickHouseClient,
         "connect",
@@ -645,8 +612,6 @@ def test_status_command_requires_plan_id(tmp_path: Path) -> None:
 
 
 def test_status_command_reports_planned_when_no_run(tmp_path: Path) -> None:
-    """Aligned with TS ``getBackfillStatus``: a plan without a run summarizes
-    as ``planned`` with all chunks pending (exit 0), not an error."""
     cfg = _cfg(tmp_path)
     plan = _make_plan()
     paths = backfill_paths(
@@ -791,8 +756,6 @@ def test_doctor_reports_plan_missing_run(tmp_path: Path) -> None:
     assert any("backfill run --plan-id" in r for r in payload["recommendations"])
 
 
-# #765: a resume takes the plan's lock before it reads the checkpoint, so a
-# second resume fails at once instead of submitting chunks the first runs.
 def test_resume_fails_at_once_while_another_run_holds_the_plans_lock(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path).model_copy(
         update={
@@ -811,7 +774,6 @@ def test_resume_fails_at_once_while_another_run_holds_the_plans_lock(tmp_path: P
     )
     write_json(paths.plan_path, plan)
     lock_path = Path(paths.runs_dir) / f"{plan.plan_id}.lock"
-    # The parent of this test process: alive, on this host.
     holder = {
         "pid": os.getppid(),
         "host": socket.gethostname(),
@@ -847,7 +809,6 @@ def test_resume_fails_at_once_while_another_run_holds_the_plans_lock(tmp_path: P
         for m in msgs
     )
 
-    # Cancel takes the same lock, so it never replaces a checkpoint a run writes.
     cancel = next(c for c in plugin.commands if c.name == "cancel")
     cancel_msgs: list[Any] = []
     cancel_code = cancel.run(

@@ -1,15 +1,3 @@
-"""Compare expected (snapshot) vs. actual (introspected) schema shapes.
-
-1:1 port of ``packages/cli/src/commands/drift/compare.ts``.
-
-``compare_schema_objects`` operates on object refs (kind + db + name)
-and produces missing/extra/kind-mismatch buckets.
-
-``compare_table_shape`` produces a ``TableDriftDetail`` with per-aspect
-mismatches (columns, settings, indexes, TTL, engine, keys, partition by,
-projections). Returns ``None`` when shapes are identical.
-"""
-
 from __future__ import annotations
 
 import re
@@ -128,16 +116,6 @@ DriftReasonCode: TypeAlias = ObjectDriftReasonCode | TableDriftReasonCode
 
 
 class SqlCanonicalizer(Protocol):
-    """Canonicalizes SQL fragments to the exact form ClickHouse stores.
-
-    A schema fragment then compares equal to what a live table reports even when
-    the two are spelled differently (``cityHash64(a,b)`` vs ``cityHash64(a, b)``,
-    ``n*2+1`` vs ``(n * 2) + 1``, ``INTERVAL 5 YEAR`` vs ``toIntervalYear(5)``).
-    Only ClickHouse's own formatter can produce this, so it is injected by the
-    drift command; when it is absent (offline, or a fragment ClickHouse couldn't
-    parse) each field falls back to plain string normalization (#195).
-    """
-
     def expression(self, fragment: str) -> str | None: ...
 
     def query(self, fragment: str) -> str | None: ...
@@ -145,8 +123,6 @@ class SqlCanonicalizer(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class MapSqlCanonicalizer:
-    """A canonicalizer backed by pre-formatted fragment maps."""
-
     expressions: dict[str, str]
     queries: dict[str, str]
 
@@ -191,12 +167,11 @@ class ObjectDriftDetail:
     object: str
     expected_kind: SchemaObjectKind | None = None
     actual_kind: SchemaObjectKind | None = None
-    # Any code that compares two values: the schema's value and the live one.
     expected: str | None = None
     actual: str | None = None
 
 
-# What ClickHouse stores in place of a secret in a view's query or a dictionary's source.
+# ClickHouse stores this in place of a secret.
 _HIDDEN_SECRET = "'[HIDDEN]'"
 
 
@@ -243,7 +218,6 @@ def compare_schema_objects(
     expected_objects: list[SchemaObjectShape],
     actual_objects: list[SchemaObjectShape],
 ) -> CompareSchemaObjectsResult:
-    """Set-diff expected vs actual at the (kind, database, name) level."""
     expected_map = {_schema_object_key(item): item.kind for item in expected_objects}
     actual_map = {_schema_object_key(item): item.kind for item in actual_objects}
 
@@ -316,11 +290,6 @@ def compare_object_comments(
     expected_objects: list[SchemaObjectShape],
     actual_objects: list[SchemaObjectShape],
 ) -> list[ObjectDriftDetail]:
-    """Compare the comment of every object that exists on both sides with the same kind.
-
-    Covers tables, views, materialized views and dictionaries. The live comment
-    is ``system.tables.comment``, which ClickHouse has already decoded.
-    """
     actual_comments = {_schema_object_key(item): item.comment for item in actual_objects}
     drift: list[ObjectDriftDetail] = []
     for item in expected_objects:
@@ -346,7 +315,6 @@ def summarize_drift_reasons(
     object_drift: list[ObjectDriftDetail],
     table_drift: list[TableDriftDetail],
 ) -> DriftReasonSummary:
-    """Aggregate per-reason counts across object and table drift."""
     counts: dict[DriftReasonCode, int] = {}
     object_count = 0
     table_count = 0
@@ -381,11 +349,7 @@ def _live_columns(actual: IntrospectedTable) -> list[ColumnDefinition]:
 def _stored_columns(
     expected: list[ColumnDefinition], live: list[ColumnDefinition]
 ) -> list[ColumnDefinition]:
-    """The declared columns as the live table stores them (#867). With
-    flatten_nested = 1 ClickHouse replaces ``n Nested(x T)`` by ``n.x Array(T)``,
-    which keeps the column's comment, codec and default, unless another column
-    already has that name. A Nested column the live table stores whole
-    (flatten_nested = 0), or of which it has no leaf, stays as declared."""
+    # With flatten_nested = 1 ClickHouse stores n Nested(x T) as n.x Array(T).
     live_types = {column.name: column.type for column in live}
     stored = {column.name: column for column in expected}
     for column in expected:
@@ -404,8 +368,7 @@ def _stored_columns(
 
 
 def _column_default_sql(column: ColumnDefinition) -> str | None:
-    # ClickHouse stores a bare EPHEMERAL column as defaultValueOfTypeName('<type>'),
-    # which introspection reads back as no expression; an explicit one matches it.
+    # ClickHouse stores a bare EPHEMERAL column as defaultValueOfTypeName('<type>').
     if column.default is None:
         return None
     rendered = render_default(column.default)
@@ -422,9 +385,7 @@ def _canonicalize_default(rendered: str, canonicalizer: SqlCanonicalizer | None)
 def _normalize_column_shape(
     column: ColumnDefinition, canonicalizer: SqlCanonicalizer | None = None
 ) -> str:
-    # A DEFAULT, MATERIALIZED or ALIAS expression goes through the canonicalizer,
-    # since ClickHouse re-formats it when it stores it (``id*2+1`` comes back as
-    # ``(id * 2) + 1``). A literal compares by its value (#466).
+    # ClickHouse re-formats an expression when it stores it.
     rendered = _column_default_sql(column)
     normalized_default = (
         ""
@@ -435,8 +396,6 @@ def _normalize_column_shape(
         )
     )
 
-    # Introspection unwraps Nullable(T) into type=T plus nullable=True, and
-    # ClickHouse spaces the type its own way (``Decimal(10, 2)``).
     parts = [
         f"type={column_type_fingerprint(column)}",
         f"default={normalized_default}",
@@ -476,14 +435,7 @@ def _render_index_type_fingerprint(index: SkipIndexDefinition) -> str:  # noqa: 
 
 
 def _index_expression_base(index: SkipIndexDefinition) -> str:
-    """The index expression without the parentheses that enclose all of it.
-
-    chkit renders ``INDEX name (expr)``. Stock ClickHouse drops those
-    parentheses, ObsessionDB keeps one pair (#512), and a schema may write more
-    (``((s))``). Every such pair is peeled, reading the SQL with the shared
-    lexer so ``(a) + (b)`` and the parentheses inside a string, quoted name or
-    heredoc (``$$)$$``) stay intact.
-    """
+    # Stock ClickHouse drops the enclosing parentheses; ObsessionDB keeps one pair.
     expression = normalize_sql_fragment(index.expression)
     while True:
         tokens = [token for token in tokenize_sql(expression) if not is_trivia(token)]
@@ -501,14 +453,7 @@ def _index_expression_base(index: SkipIndexDefinition) -> str:
 
 
 def _text_index_expression_base(index: SkipIndexText) -> str:
-    """The text index expression as the canonicalizer looks it up.
-
-    ClickHouse re-formats a text index expression when it stores it, e.g.
-    ``NOT a AND b`` comes back as ``(NOT a) AND b``, so the expression goes
-    through the canonicalizer like any other index expression. It is read with
-    the text index lexer rather than ``normalize_sql_fragment``, which would
-    collapse the spaces inside its string literals.
-    """
+    # normalize_sql_fragment would collapse the spaces inside string literals.
     return canonicalize_text_index(index).expression
 
 
@@ -528,8 +473,6 @@ def _normalize_index_shape(
     return "|".join(
         [
             f"expr={expression}",
-            # A raw type is compared as ClickHouse formats it, so a structured
-            # index on one side and the same type written raw on the other match.
             "type="
             + _canonicalize_expression(_render_index_type_fingerprint(index), canonicalizer),
             f"granularity={index.granularity}",
@@ -540,10 +483,6 @@ def _normalize_index_shape(
 def _normalize_constraint_shape(
     constraint: TableConstraintDefinition, canonicalizer: SqlCanonicalizer | None = None
 ) -> str:
-    # ClickHouse re-formats a constraint expression when it stores it, e.g.
-    # `s IN ('a','b') AND (id+1)*2 > 0` comes back as
-    # `(s IN ('a', 'b')) AND (((id + 1) * 2) > 0)`, so both sides go through the
-    # canonicalizer.
     expression = _canonicalize_expression(
         normalize_sql_fragment(constraint_expression(constraint)), canonicalizer
     )
@@ -567,19 +506,11 @@ def _normalize_projection_shape(
 
 
 _WRAPPED_RE = re.compile(r"^\((.*)\)$")
-# Tokens are joined by single spaces, and only a ``)`` token ends in `` )``.
 _WRAPPED_TOKENS_RE = re.compile(r"\( (.+) \)")
 
 
 def _normalize_clause(value: str | None, canonicalizer: SqlCanonicalizer | None = None) -> str:
-    # Key and partition clauses are compared as SQL: comments are removed while
-    # quoted names still carry their backticks (#232). Then each side is
-    # compared by its tokens, where a name matches however ClickHouse re-quotes
-    # it and keeps its commas and spaces: `a, b` quoted is one column, not `a`
-    # and `b` (#558). One pair of parentheses around the whole clause is
-    # dropped. A canonicalizer sees each element while its names are still
-    # quoted, since unquoted, `user--id` would read as `user` followed by a
-    # comment.
+    # Canonicalized while quoted: unquoted, `user--id` would read as `user` and a comment.
     if not value:
         return ""
     sql = normalize_sql_fragment(value, preserve_quoted=True)
@@ -596,8 +527,6 @@ def _normalize_clause(value: str | None, canonicalizer: SqlCanonicalizer | None 
 
 
 def _clause_elements(sql: str) -> list[str]:
-    """The elements of a key/partition clause, canonicalized one by one so a
-    function expression (``cityHash64(a,b)``) matches ClickHouse's spelling."""
     wrapped = _WRAPPED_RE.match(sql)
     return split_top_level_comma(wrapped.group(1) if wrapped is not None else sql)
 
@@ -605,21 +534,14 @@ def _clause_elements(sql: str) -> list[str]:
 def _table_clauses(
     expected: TableDefinition, actual: IntrospectedTable
 ) -> dict[str, tuple[str | None, str | None]]:
-    """The key/partition clauses compared for a table, schema side vs live side."""
-    # ClickHouse derives PRIMARY KEY from ORDER BY when it is omitted, then
-    # omits it from SHOW CREATE — so a table with only ORDER BY reports no
-    # primary key. Mirror that on both sides (as canonical.py does for the
-    # schema), else every such table drifts forever (#194).
-    # Keys compare as chkit renders them (backticked names), so a comment
-    # marker inside a column name (`user--id`) is not read as a comment (#232).
+    # SHOW CREATE omits a PRIMARY KEY derived from ORDER BY.
     column_names = {column.name for column in expected.columns}
 
     def rendered_keys(columns: list[str] | None) -> str:
         return render_key_clause_columns(columns or [], column_names)
 
     return {
-        # `is not None` (not truthiness) mirrors TS `actual.primaryKey ?? actual.orderBy`:
-        # an empty-string primary key must compare as-is, not fall back.
+        # An empty-string primary key must not fall back.
         "primary_key": (
             rendered_keys(expected.primary_key if expected.primary_key else expected.order_by),
             actual.primary_key if actual.primary_key is not None else actual.order_by,
@@ -630,20 +552,15 @@ def _table_clauses(
     }
 
 
-# Keywords the server rewrites in engine arguments: ``is null`` reads back as
-# ``IS NULL``, ``TRUE`` as ``true``. A bare ``true``, ``false`` or ``null`` is always a literal.
+# The server rewrites these: ``is null`` reads back as ``IS NULL``, ``TRUE`` as ``true``.
 _ENGINE_LITERAL_KEYWORDS = frozenset({"null", "true", "false"})
 _ENGINE_OPERATOR_KEYWORDS = frozenset(
     {"and", "or", "not", "is", "in", "like", "ilike", "distinct", "from", "global"}
 )
-# The operator keywords that can open an expression (``NOT x``, ``count(DISTINCT x)``);
-# the others always follow an operand.
 _ENGINE_PREFIX_KEYWORDS = frozenset({"not", "distinct"})
-# Names the server keeps quoted because they read back as a literal when bare
-# (writeProbablyQuotedStringImpl): ``true`` is a Bool, ```true``` a column.
+# The server keeps these quoted: ``true`` is a Bool, ```true``` a column.
 _ENGINE_LITERAL_NAMES = frozenset({"null", "true", "false", "inf", "infinity", "nan"})
-# Keywords the server quotes as names from some version on: 26.3 writes a
-# ``cube`` column bare, later versions ```cube```.
+# ClickHouse 26.3 writes a ``cube`` column bare, later versions quote it.
 _ENGINE_KEYWORD_NAMES = frozenset(
     {"distinct", "all", "some", "table", "select", "cube", "rollup", "recursive"}
 )
@@ -651,12 +568,7 @@ _BARE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _normalize_engine_for_compare(value: str | None) -> str:
-    """Column names and string literals in engine arguments are case-sensitive,
-    so they keep their case (#673). Function names (``RAND()`` reads back as
-    ``rand()``) and operator keywords do not, and whitespace between tokens is
-    insignificant. An operator keyword where an operand belongs
-    (``if(And > 1, 1, 0)``) can only be a column. A quoted name compares as the
-    server writes it back (#679)."""
+    # Only names and string literals in engine arguments are case-sensitive.
     if not value:
         return ""
     lexed = [
@@ -692,12 +604,7 @@ def _normalize_engine_for_compare(value: str | None) -> str:
 def _unquote_engine_name(
     token: SQLToken, previous: SQLToken | None, following: SQLToken | None
 ) -> SQLToken:
-    """The server writes a quoted name bare when the quotes are not needed:
-    ``Ver`` for ```Ver``` or ``"Ver"``, and ``Null`` for an engine or function
-    name, which the server itself writes as ```Null```. A name that needs its
-    quotes keeps them, in backticks, so different names never compare equal. An
-    unquoted name stays a quoted identifier, so it keeps its case even where a
-    keyword could be."""
+    # The server writes a quoted name bare when it needs no quotes.
     name = identifier_name(token) if token.kind == "quoted_identifier" else None
     if name is None:
         return token
@@ -733,8 +640,7 @@ def _is_value_token(token: SQLToken) -> bool:
 
 
 def _engines_match(expected: str | None, actual: str | None) -> bool:
-    """ObsessionDB and ClickHouse Cloud store a ``Replicated*MergeTree`` table as
-    ``Shared*MergeTree``, without the Keeper path and replica name (#669)."""
+    # ObsessionDB and ClickHouse Cloud store ``Replicated*MergeTree`` as ``Shared*MergeTree``.
     if _normalize_engine_for_compare(expected) == _normalize_engine_for_compare(actual):
         return True
     if not expected or not actual or not js_trim(actual).startswith("Shared"):
@@ -748,14 +654,7 @@ def _engines_match(expected: str | None, actual: str | None) -> bool:
 def collect_table_sql_fragments(
     expected: TableDefinition, actual: IntrospectedTable
 ) -> TableSqlFragments:
-    """Every SQL fragment ``compare_table_shape`` will look up in a canonicalizer.
-
-    Collected at the exact granularity it looks them up (whole expressions for
-    column defaults and index/ttl, per-element for key/partition clauses, whole
-    query for SELECT projections). The drift command collects these across all
-    compared tables, formats them in one round-trip, and hands back a map-backed
-    canonicalizer.
-    """
+    # Must collect the fragments exactly as compare_table_shape looks them up.
     expressions = [
         js_trim(sql)
         for sql in (
@@ -804,10 +703,6 @@ def compare_table_shape(  # noqa: PLR0912, PLR0915
     canonicalizer: SqlCanonicalizer | None = None,
     index_granularity: int = DEFAULT_INDEX_GRANULARITY,
 ) -> TableDriftDetail | None:
-    """Compare every shape-bearing field on the table. Returns None if identical.
-
-    ``index_granularity`` is ``clickhouse.indexGranularity``, for a live table
-    that does not show index_granularity."""
     column_diff = diff_by_name(
         _stored_columns(expected.columns, actual.columns),
         _live_columns(actual),
@@ -945,7 +840,6 @@ def compare_table_shape(  # noqa: PLR0912, PLR0915
 def collect_view_sql_queries(
     expected: ViewDefinition | MaterializedViewDefinition, actual: IntrospectedView
 ) -> list[str]:
-    """The view and materialized view queries ``compare_view_shape`` will look up."""
     # Formatting the schema's query would log its secret in ``system.query_log``.
     if _HIDDEN_SECRET in actual.query:
         return []
@@ -961,15 +855,7 @@ def compare_view_shape(
     current_database: str,
     canonicalizer: SqlCanonicalizer | None = None,
 ) -> list[ObjectDriftDetail]:
-    """Compare a view query with the live one, and a materialized view's ``TO`` target.
-
-    ClickHouse stores the query reformatted, so the queries are compared only
-    as its formatter renders them: when either side can't be formatted, the
-    query is not compared, rather than reporting drift on a query that may be
-    the same. Nor is a query in which ClickHouse replaced a secret (a table
-    function's password) with ``'[HIDDEN]'``: it never matches the schema, and
-    the schema's side would print the secret.
-    """
+    # With a hidden secret the query never matches, and drift would print the schema's secret.
     obj = f"{expected.database}.{expected.name}"
     drift: list[ObjectDriftDetail] = []
     mode, definer = effective_view_security(expected)
@@ -1004,7 +890,6 @@ def compare_view_shape(
                 )
     if isinstance(expected, MaterializedViewDefinition):
         expected_to = f"{expected.to.database}.{expected.to.name}"
-        # A live materialized view with an inner table has no ``TO``.
         actual_to = "" if actual.to is None else f"{actual.to[0]}.{actual.to[1]}"
         if expected_to != actual_to:
             drift.append(
@@ -1016,14 +901,7 @@ def compare_view_shape(
 
 
 def _strip_database_qualifier(sql: str, database: str) -> str:
-    """Remove ``<database>.`` in front of names.
-
-    ClickHouse qualifies every table name in a view's query with the database
-    the view was created from, so a schema's ``FROM events`` is stored as
-    ``FROM analytics.events``, and the dictionary name in
-    ``dictGet('users', …)`` as ``'analytics.users'``. Both sides drop that
-    qualifier, which names the same object as no qualifier.
-    """
+    # ClickHouse qualifies every table name, and dictGet's dictionary, with the database.
     tokens = tokenize_sql(sql)
     qualified_literal = f"'{database}."
     out: list[str] = []
@@ -1056,9 +934,7 @@ def _strip_database_qualifier(sql: str, database: str) -> str:
     return "".join(out)
 
 
-# Source keys whose whole value is a secret: the keys ClickHouse hides, and the
-# keys newer ClickHouse versions hide but 26.3 stores in clear. Drift hides them
-# on both sides, so ``expected`` never shows one.
+# Newer ClickHouse hides more of these than 26.3; drift hides all of them on both sides.
 _SECRET_SOURCE_KEYS = frozenset(
     {
         "PASSWORD",
@@ -1077,15 +953,11 @@ _SECRET_SOURCE_KEYS = frozenset(
     }
 )
 
-# The user info of a URL. ClickHouse 26.3 hides only the password of a MongoDB
-# ``URI`` and stores an HTTP ``URL`` in clear; drift hides the user info of every
-# URL on both sides.
+# ClickHouse 26.3 stores the user info of an HTTP ``URL`` in clear; drift must hide it.
 _URL_USERINFO = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#]+@")
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
-# Query parameters whose value is a secret, as ClickHouse after 26.3 hides them
-# in a URL: the name, percent-decoded and in lower case, contains one of these
-# words, or is ``sig``. ClickHouse 26.3 stores them in clear.
+# Newer ClickHouse hides these parameter values in a URL; 26.3 stores them in clear.
 _SECRET_PARAMETER_WORDS = (
     "secret",
     "password",
@@ -1100,7 +972,6 @@ _HEX_PAIR = re.compile(r"[0-9a-fA-F]{2}")
 # ClickHouse drops the backslash before a control character (code 0-31).
 _LAST_CONTROL_CHAR = 31
 
-# The C escapes ClickHouse reads in a quoted string, by the letter after the backslash.
 _QUOTED_STRING_ESCAPES = {
     "a": "\x07",
     "b": "\b",
@@ -1113,8 +984,6 @@ _QUOTED_STRING_ESCAPES = {
     "0": "\0",
 }
 
-# The characters ClickHouse escapes when it writes a quoted string, and the
-# letter it writes after the backslash.
 _QUOTED_STRING_LETTERS = {
     "\b": "b",
     "\f": "f",
@@ -1129,11 +998,6 @@ _QUOTED_STRING_LETTERS = {
 
 @dataclass(frozen=True, slots=True)
 class DictionarySqlQueries:
-    """The two statements ``compare_dictionary_shape`` formats, and the live SOURCE it compares.
-
-    Both statements have ``SOURCE(NULL())`` and no comment.
-    """
-
     expected: str
     actual: str
     actual_source: str
@@ -1141,8 +1005,6 @@ class DictionarySqlQueries:
 
 @dataclass(frozen=True, slots=True)
 class _SourcePair:
-    """A ``SOURCE`` key and its value: a literal, or a group of pairs in parentheses."""
-
     key: str
     value: str | list[_SourcePair]
 
@@ -1150,12 +1012,7 @@ class _SourcePair:
 def collect_dictionary_sql_queries(
     expected: DictionaryDefinition, actual: IntrospectedDictionary
 ) -> DictionarySqlQueries | None:
-    """The statements ``compare_dictionary_shape`` formats.
-
-    None when the live statement has no single top-level ``SOURCE`` or can't be
-    read whole. Then nothing of it reaches the formatter, which logs its input
-    in ``system.query_log``, and the dictionary is not compared.
-    """
+    # The formatter logs its input in system.query_log, so no secret may reach it.
     actual_source = parse_source_from_create_dictionary_query(actual.create_query)
     actual_query = replace_source_in_create_dictionary_query(actual.create_query, "NULL()")
     if actual_source is None or actual_query is None:
@@ -1173,25 +1030,6 @@ def compare_dictionary_shape(
     queries: DictionarySqlQueries | None,
     canonicalizer: SqlCanonicalizer | None = None,
 ) -> list[ObjectDriftDetail]:
-    """Compare a dictionary with the live one, clause by clause.
-
-    ``queries`` is what ``collect_dictionary_sql_queries`` returned for the pair.
-
-    The attributes, primary key and ``RANGE`` (together the structure),
-    ``LAYOUT``, ``LIFETIME`` and ``SETTINGS`` are compared as ClickHouse's
-    formatter renders them, as view queries are: when either statement can't be
-    formatted, they are not compared. Both statements reach the formatter with
-    ``SOURCE(NULL())``, because the formatter shows secrets and logs its input
-    in ``system.query_log``.
-
-    ``SOURCE`` is compared locally, with its keys in any order. Both sides are
-    rendered as ClickHouse stores a source, with secret values replaced by
-    ``[HIDDEN]``, so ``expected`` never shows a schema secret and a change to a
-    secret alone is not drift. ``SOURCE`` is not compared when ClickHouse hid a
-    value that drift does not hide, or when a value is a function call, which
-    ClickHouse stores evaluated. When the live ``SOURCE`` can't be parsed, the
-    dictionary is not compared.
-    """
     obj = f"{expected.database}.{expected.name}"
     if queries is None:
         debug("drift", f"{obj}: live SOURCE not parsed, dictionary not compared")
@@ -1240,7 +1078,7 @@ def _dictionary_structure(query: str) -> str:
 
 
 def _dictionary_settings(query: str) -> str:
-    """Sorted by name: the snapshot sorts dictionary settings, ClickHouse keeps them as written."""
+    # The snapshot sorts dictionary settings; ClickHouse keeps them as written.
     settings = parse_dictionary_settings_from_create_dictionary_query(query) or {}
     return ", ".join(
         f"{key} = {string_literal(value) if isinstance(value, str) else js_number_to_string(value)}"
@@ -1248,7 +1086,6 @@ def _dictionary_settings(query: str) -> str:
     )
 
 
-# The clauses ``compare_dictionary_shape`` reads from both formatted statements, by drift code.
 _DICTIONARY_CLAUSES: tuple[tuple[ObjectDriftReasonCode, Callable[[str], str]], ...] = (
     ("structure_mismatch", _dictionary_structure),
     ("layout_mismatch", lambda query: parse_layout_from_create_dictionary_query(query) or ""),
@@ -1258,14 +1095,7 @@ _DICTIONARY_CLAUSES: tuple[tuple[ObjectDriftReasonCode, Callable[[str], str]], .
 
 
 def _normalize_dictionary_source(source: str) -> tuple[str, str] | None:
-    """A dictionary ``SOURCE`` body as ClickHouse stores it, and the same sorted.
-
-    The first string has the keys and the source name in upper case, strings
-    quoted with backslashes, and secret values replaced by ``[HIDDEN]``. The
-    second has the pairs of each group in sorted order, for comparing:
-    ClickHouse keeps the order as written. None when the source is not a list
-    of ``KEY value`` pairs, or a value is a function call.
-    """
+    # ClickHouse upper-cases the keys and keeps their order as written.
     tokens = [token for token in tokenize_sql(source) if not is_trivia(token)]
     parsed = _parse_source_pairs(source, tokens, 0)
     if parsed is None or parsed[1] != len(tokens):
@@ -1279,7 +1109,6 @@ def _normalize_dictionary_source(source: str) -> tuple[str, str] | None:
 def _parse_source_pairs(
     source: str, tokens: list[SQLToken], start: int
 ) -> tuple[list[_SourcePair], int] | None:
-    """The pairs from ``tokens[start]`` up to the ``)`` that closes their group, or the end."""
     pairs: list[_SourcePair] = []
     i = start
     while i < len(tokens) and tokens[i].text != ")":
@@ -1302,14 +1131,14 @@ def _parse_source_pairs(
                 pairs.append(_SourcePair(key, group[0]))
             i = close + 1
             continue
-        # A signed number, such as ``PRIORITY -1``, stored without the space.
+        # ClickHouse stores a signed number without the space.
         signed = (
             value_token.text in ("-", "+")
             and i + 2 < len(tokens)
             and tokens[i + 2].kind == "number"
         )
         value_end = i + 2 if signed else i + 1
-        # A function call, such as ``DB currentDatabase()``: ClickHouse stores its result.
+        # ClickHouse stores the result of a function call, such as ``DB currentDatabase()``.
         if value_end + 1 < len(tokens) and tokens[value_end + 1].text == "(":
             return None
         if signed:
@@ -1322,7 +1151,6 @@ def _parse_source_pairs(
 
 
 def _render_source_pairs(pairs: list[_SourcePair], *, sorted_: bool, nested: bool = False) -> str:
-    """``NAME(`` for the source name, ``KEY (`` for a nested group, as ClickHouse prints them."""
     rendered = [
         f"{pair.key} {pair.value}"
         if isinstance(pair.value, str)
@@ -1345,12 +1173,7 @@ def _source_value_text(token: SQLToken) -> str:
 
 
 def _read_quoted_string(text: str) -> str:
-    """The value of a ``'...'`` literal, decoded as ClickHouse reads it.
-
-    ``\\n``, ``\\t`` and the other C escapes, ``\\xHH``, and a doubled quote are
-    decoded. A backslash before a character that needs no escape stays, so
-    ``'a\\%'`` is ``a\\%``.
-    """
+    # A backslash before a character that needs no escape stays.
     body = text[1:-1]
     out: list[str] = []
     i = 0
@@ -1377,7 +1200,6 @@ def _read_quoted_string(text: str) -> str:
 
 
 def _write_quoted_string(value: str) -> str:
-    """A ``'...'`` literal as ClickHouse writes it."""
     escaped = "".join(
         f"\\{_QUOTED_STRING_LETTERS[char]}" if char in _QUOTED_STRING_LETTERS else char
         for char in value
@@ -1386,7 +1208,7 @@ def _write_quoted_string(value: str) -> str:
 
 
 def _without_comment(query: str) -> str:
-    """The statement without its trailing ``COMMENT '...'``: its text could look like a clause."""
+    # The comment's text could look like a clause.
     tokens = [token for token in tokenize_sql(query) if not is_trivia(token)]
     keyword, comment = [None, None, *tokens][-2:]
     if (
@@ -1401,7 +1223,6 @@ def _without_comment(query: str) -> str:
 
 
 def _mask_url_credentials(value: str) -> str:
-    """A URL with its user info and its secret query parameter values replaced by ``[HIDDEN]``."""
     if _URL_SCHEME.match(value) is None:
         return value
     url = _URL_USERINFO.sub(r"\1[HIDDEN]@", value)

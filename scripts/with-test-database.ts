@@ -1,14 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Runs a test command in a database of its own on the target of getLiveEnv,
- * then drops everything the run created: that database, and each database and
- * SQL function whose name starts with a prefix this run's createPrefix or
- * create_prefix handed out. It is the parent of the test process, so it also
- * cleans up after a test that timed out or a worker that died, whose own
- * teardown never ran.
- *
- *   bun --conditions=source scripts/with-test-database.ts '<shell command>'
- */
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,7 +18,7 @@ import {
 	stringLiteral,
 } from '../packages/clickhouse/src/replicas.ts'
 
-/** What createPrefix and create_prefix return: label, time in ms, and a random number (TypeScript) or 8 hex digits (Python). */
+/** Label, time in ms, and a random number (TypeScript) or 8 hex digits (Python). */
 const GENERATED_PREFIX = /^chkit_e2e_\w+_\d{13}_(\d{1,5}|[0-9a-f]{8})_$/
 
 const command = process.argv[2]
@@ -46,8 +36,7 @@ const database = `${runPrefix}db`
 
 let child: Bun.Subprocess | undefined
 let exitCode = 1
-// The command and all it starts are one process group, so none of it outlives
-// the command and creates more. A cancelled run stops it, then cleans up.
+// Kill the whole process group, so nothing the command started creates more objects.
 const stopTests = () => {
 	try {
 		if (child) process.kill(-child.pid, 'SIGKILL')
@@ -88,11 +77,7 @@ try {
 }
 process.exit(exitCode)
 
-/**
- * Drops until no server lists anything: one may still finish a CREATE of a
- * stopped test, apply a DROP late or refuse a request. Returns what failed
- * last when that takes more than a minute.
- */
+/** Repeats because a server may still finish a stopped test's CREATE, or apply a DROP late. */
 async function dropEverything(prefixes: string[]): Promise<string[]> {
 	const created = `arrayExists(prefix -> startsWith(name, prefix), [${prefixes.map(stringLiteral).join(', ')}])`
 	const deadline = Date.now() + 60_000

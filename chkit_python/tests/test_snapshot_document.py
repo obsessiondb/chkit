@@ -1,6 +1,3 @@
-"""Port of ``packages/cli/src/test/runtime/snapshot-document.test.ts`` plus the
-``serializeSnapshot`` / ``writeSnapshot`` cases from ``packages/codegen/src/index.test.ts``."""
-
 from __future__ import annotations
 
 import json
@@ -69,7 +66,6 @@ def _snapshot_text(definitions: list[SchemaDefinition]) -> str:
 
 
 def _conflict_on_generated_at(text: str, *, open_: str, separator: str, close: str) -> str:
-    """Wrap the ``generatedAt`` line in conflict markers, as two branches that each ran generate do."""
     lines: list[str] = []
     for line in text.split("\n"):
         if '"generatedAt"' in line:
@@ -89,9 +85,6 @@ def _expect_parsed(raw: str) -> Snapshot:
 
 def _unreadable(reason: str) -> UnreadableSnapshotDocument:
     return UnreadableSnapshotDocument(reason=reason)  # type: ignore[arg-type]
-
-
-# ---------- parse_snapshot_document ----------
 
 
 def test_reads_a_snapshot_written_by_generate_and_returns_canonical_definitions() -> None:
@@ -207,9 +200,6 @@ def test_never_reads_marker_like_text_inside_a_valid_snapshot_as_a_conflict() ->
 def test_raises_for_json_that_is_not_a_chkit_snapshot() -> None:
     with pytest.raises(ValueError, match="definitions"):
         parse_snapshot_document('{"definitions":{}}')
-
-
-# ---------- diff_snapshot_definitions ----------
 
 
 def test_reports_no_differences_for_identical_definitions() -> None:
@@ -336,9 +326,6 @@ def test_finds_no_differences_after_a_round_trip_through_the_written_file() -> N
     ) == SnapshotDiff()
 
 
-# ---------- serialize_snapshot / write_snapshot ----------
-
-
 def test_serialize_snapshot_renders_two_space_json_with_a_trailing_newline() -> None:
     snapshot = _snapshot([USERS])
     payload = snapshot.model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -355,9 +342,6 @@ def test_write_snapshot_creates_meta_dir_and_writes_canonical_definitions(tmp_pa
     assert path == meta_dir / "snapshot.json"
     assert [d.kind for d in snapshot.definitions] == ["table", "view"]
     assert path.read_text(encoding="utf-8") == serialize_snapshot(snapshot)
-
-
-# ---------- read_snapshot ----------
 
 
 def _write_raw(tmp_path: Path, raw: str) -> Path:

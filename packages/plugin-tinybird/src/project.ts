@@ -4,24 +4,17 @@ import { join, relative, resolve, sep } from 'node:path'
 
 import { type Datafile, type DatafileNode, parseDatafile } from './datafile.js'
 
-/** What a pipe is, from the `TYPE` of its typed node (Tinybird allows one). */
 export type PipeType = 'materialized' | 'copy' | 'endpoint' | 'sink' | 'default' | 'other'
 
 export interface TinybirdProject {
-  /** Absolute path of the folder the datafiles were read from. */
   dir: string
   datasources: Datafile[]
   pipes: Array<{ file: Datafile; type: PipeType; output: DatafileNode | undefined }>
-  /** Files found but not translated (connections, includes), relative to `dir`. */
   otherFiles: string[]
-  /** Datafiles Tinybird does not build as part of this workspace, with the reason. */
   ignoredFiles: Array<{ path: string; reason: string }>
 }
 
-/**
- * The scan depth of `tb build`: the Forward CLI's `--max-depth` defaults to 3,
- * so `<folder>/*.ext` to `<folder>/*\/*\/*.ext` (`Project.get_files`).
- */
+/** As the Forward CLI's `--max-depth`. */
 export const DEFAULT_MAX_DEPTH = 3
 const PIPE_TYPES: Record<string, PipeType> = {
   materialized: 'materialized',
@@ -31,15 +24,7 @@ const PIPE_TYPES: Record<string, PipeType> = {
   default: 'default',
 }
 
-/**
- * Reads the datafiles `tb build --max-depth <maxDepth>` reads
- * (`Project.get_project_files`). Every other datafile in the folder is listed
- * in `ignoredFiles` with the reason, never dropped silently: files deeper
- * than `maxDepth`, files under a top-level entry whose name starts with
- * `vendor` (Tinybird excludes by the substring `<folder>/vendor`; vendored
- * datasources belong to other workspaces), and hidden files and folders,
- * which Python's glob does not match. Only `.git` is not walked.
- */
+/** Tinybird excludes by the substring `<folder>/vendor`, and Python's glob does not match hidden files and folders. */
 export async function readProject(projectDir: string, options: { maxDepth?: number } = {}): Promise<TinybirdProject> {
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   if (!Number.isInteger(maxDepth) || maxDepth < 1) throw new Error(`maxDepth must be a positive integer, got ${maxDepth}`)
@@ -60,7 +45,7 @@ export async function readProject(projectDir: string, options: { maxDepth?: numb
   for (const path of paths) {
     const relativePath = relative(dir, path)
     const segments = relativePath.split(sep)
-    // Connection and include files are listed first: INCLUDE reads its file by path, whatever its depth.
+    // INCLUDE reads its file by path, whatever its depth.
     if (!path.endsWith('.datasource') && !path.endsWith('.pipe')) {
       otherFiles.push(relativePath)
       continue
@@ -96,7 +81,6 @@ export async function readProject(projectDir: string, options: { maxDepth?: numb
   return { dir, datasources, pipes, otherFiles, ignoredFiles }
 }
 
-/** `tinybird.config.json` may point the datafiles to a subfolder. */
 async function configuredFolder(base: string): Promise<string> {
   const config = await readFile(join(base, 'tinybird.config.json'), 'utf8').catch(() => undefined)
   if (!config) return '.'
@@ -107,19 +91,14 @@ async function configuredFolder(base: string): Promise<string> {
 
 interface Walk {
   files: string[]
-  /** Folders the walk could not list (EACCES, EPERM). */
   unreadable: string[]
-  /** Real paths of the folders walked, so a symlink loop is walked once. */
+  /** Real paths, so a symlink loop is walked once. */
   visited: Set<string>
 }
 
 const DATAFILE = /\.(datasource|pipe|connection|incl)$/
 
-/**
- * Every datafile under `dir`, following symlinks to folders as Python's glob
- * does. A folder that cannot be listed is recorded, not fatal: Tinybird's glob
- * skips it too. Only `.git` is not walked.
- */
+/** Follows symlinks to folders and skips unreadable ones, as Python's glob does. */
 async function walk(dir: string, into: Walk): Promise<void> {
   const real = await realpath(dir).catch(() => dir)
   if (into.visited.has(real)) return

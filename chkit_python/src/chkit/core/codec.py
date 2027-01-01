@@ -1,5 +1,3 @@
-"""Codec spec — parse/render/canonicalize ClickHouse column codecs."""
-
 from __future__ import annotations
 
 import re
@@ -26,7 +24,6 @@ from chkit.core.model import (
 from chkit.core.sql_lexer import is_js_space, js_regex, js_trim
 
 CodecSpecInput: TypeAlias = ColumnCodec | Mapping[str, Any] | Sequence[ColumnCodec | Mapping[str, Any]]
-"""Loose input accepted by public entry points: dicts or models, single or list."""
 
 _GENERAL_KINDS: Final[frozenset[str]] = frozenset(
     {"NONE", "LZ4", "LZ4HC", "ZSTD", "Default"}
@@ -50,12 +47,9 @@ _CODEC_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "ALP": (),
     "raw": ("expression",),
 }
-"""The fields each codec kind takes, in the order they are reported."""
 
 _CODEC_KINDS: Final[tuple[str, ...]] = tuple(_CODEC_FIELDS)
-"""The codec kinds, as listed in validation messages."""
 
-# chkit-py's models also take the snake_case spelling of these fields.
 _FIELD_ALIASES: Final[dict[str, str]] = {"float_size": "floatSize", "window_log": "windowLog"}
 
 
@@ -106,7 +100,6 @@ def _render_step(step: ColumnCodec) -> str:
             return f"ZSTD({1 if step.level is None else step.level}, {step.window_log})"
         return f"ZSTD({step.level})" if step.level is not None else "ZSTD"
     if isinstance(step, _CodecDeltaLike):
-        # Delta/Gorilla without a size use the column's value width.
         if step.size is None:
             return kind
         return f"{kind}({step.size})"
@@ -211,7 +204,6 @@ def _parse_atom(raw: str) -> ColumnCodec | None:
 
 
 def _strip_whitespace_outside_quotes(text: str) -> str:
-    """Remove whitespace except inside quoted strings: ``T64('b it')`` is not ``T64('bit')``."""
     out: list[str] = []
     quoted = False
     for ch in text:
@@ -224,11 +216,7 @@ def _strip_whitespace_outside_quotes(text: str) -> str:
 
 
 def parse_codec(raw: str | None) -> list[ColumnCodec] | None:
-    """Parse a ClickHouse codec expression (e.g. `CODEC(Delta(4), ZSTD(1))`).
-
-    Unknown atoms fall back to a single `raw` codec, mirroring the TS
-    implementation so unfamiliar chains still round-trip.
-    """
+    """Atoms that chkit does not know become ``raw`` codecs."""
     if raw is None:
         return None
     trimmed = js_trim(raw)
@@ -251,17 +239,11 @@ def parse_codec(raw: str | None) -> list[ColumnCodec] | None:
 
 
 class RawCodecAtom(NamedTuple):
-    """One atom of a raw codec: the typed codec it parses as, or None."""
-
     codec: ColumnCodec | None
     text: str
 
 
 def parse_raw_codec_atoms(expression: str) -> list[RawCodecAtom]:
-    """Split a raw codec expression into its atoms (``Delta, Default`` is two).
-
-    Each atom's text has no whitespace outside quotes.
-    """
     texts = [_strip_whitespace_outside_quotes(atom) for atom in split_top_level_comma(expression)]
     return [RawCodecAtom(_parse_atom(text), text) for text in texts if text]
 
@@ -280,31 +262,13 @@ def _canonicalize_step(step: ColumnCodec) -> ColumnCodec:
 
 
 def canonicalize_codec(spec: CodecSpecInput) -> list[ColumnCodec]:
-    """Normalize spec to array form with ClickHouse's default levels filled in.
-
-    A ``Delta``/``Gorilla`` without a size stays bare: its width depends on
-    the column type. Does not reorder chain steps.
-    """
+    """Fill in ClickHouse's default levels; a bare ``Delta`` or ``Gorilla`` stays bare."""
     return [_canonicalize_step(s) for s in _to_list(spec)]
 
 
 def codec_fingerprint(spec: CodecSpecInput | None, column_type: str | None = None) -> str:
-    """The codec in the form `system.columns.compression_codec` reports it (#383).
-
-    A schema codec and the live one compare equal however either is spelled;
-    the planner and drift compare codecs this way; pull preserves representable
-    arguments (#465). ClickHouse
-    stores a bare `ZSTD` as `ZSTD(1)` and a bare `LZ4HC` as `LZ4HC(0)`, which
-    like any level below 1 means the default 9. It fills in the column's value
-    width for a bare `Delta` or `Gorilla` (`Delta(8)` on UInt64, still bare on a
-    mixed-width Tuple). A bare Delta, Gorilla or DoubleDelta on mixed widths,
-    or T64 on different leaf type IDs (Bool uses UInt8), makes storage verbatim.
-    Such chains retain FPC's float size and DoubleDelta's size; otherwise those
-    sizes are dropped. It keeps no `T64('byte')` mode.
-    Atoms of a raw codec that parse get the same
-    treatment; the others compare without whitespace. No codec is the empty
-    string.
-    """
+    # Matches system.columns.compression_codec. ClickHouse fills in the width of a bare Delta or
+    # Gorilla, except on mixed widths, where it stores the whole chain as written.
     if spec is None:
         return ""
     width = None if column_type is None else codec_value_width(column_type)
@@ -318,8 +282,6 @@ def codec_fingerprint(spec: CodecSpecInput | None, column_type: str | None = Non
         )
     ]
     values = None if column_type is None else codec_value_types(column_type)
-    # Delta/Gorilla/DoubleDelta depend on the leaf width. T64 also depends
-    # on its type ID (UInt32 and Int32 produce different codec descriptions).
     mixed_widths = (
         values is not None
         and all(value.width is not None for value in values)
@@ -372,29 +334,16 @@ def _step_fingerprint(step: ColumnCodec, width: int | None, verbatim: bool) -> s
 def codecs_equal(
     a: CodecSpecInput | None, b: CodecSpecInput | None, column_type: str | None = None
 ) -> bool:
-    """Whether two codecs are stored the same way.
-
-    Pass the column type so a bare ``Delta`` or ``Gorilla`` equals the width
-    ClickHouse fills in.
-    """
+    """Pass the column type to compare a bare ``Delta`` or ``Gorilla`` by its filled-in width."""
     return codec_fingerprint(a, column_type) == codec_fingerprint(b, column_type)
 
 
 class CodecAtomProblem(NamedTuple):
-    """What is wrong with one codec atom of a schema, before chain and type rules."""
-
     code: Literal["codec_unknown", "codec_parameter_invalid"]
     message: str
-    """Completes ``Table db.t column "c" ``."""
 
 
 def codec_atom_problem(step: object) -> CodecAtomProblem | None:
-    """Check the shape of one codec atom as a schema wrote it.
-
-    A known kind, only that kind's fields, and parameters ClickHouse accepts:
-    the checks and messages of chkit (TS), also for the atoms chkit-py's models
-    reject (#465).
-    """
     data = _atom_data(step)
     kind = data.get("kind") if isinstance(data, dict) else None
     if not isinstance(data, dict) or not isinstance(kind, str):
@@ -417,7 +366,6 @@ def codec_atom_problem(step: object) -> CodecAtomProblem | None:
     if problem is not None:
         return CodecAtomProblem("codec_parameter_invalid", f"codec {kind} {problem}")
     if isinstance(step, InvalidColumnCodec):
-        # A value chkit accepts but chkit-py's models do not (e.g. a float level).
         return CodecAtomProblem("codec_parameter_invalid", f"codec {kind} is invalid")
     return None
 
@@ -480,12 +428,11 @@ def _codec_parameter_problem(kind: str, data: dict[str, Any]) -> str | None:
 
 
 def _int32(value: int) -> int:
-    """ClickHouse reads compression levels as signed 32-bit integers."""
+    # ClickHouse reads compression levels as signed 32-bit integers.
     return (value + 2**31) % 2**32 - 2**31
 
 
 def _is_int(value: object) -> bool:
-    # chkit-py's models take ints only, never bools or floats.
     return isinstance(value, int) and not isinstance(value, bool)
 
 

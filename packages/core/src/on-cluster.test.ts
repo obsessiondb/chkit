@@ -112,9 +112,6 @@ describe('applyOnClusterToPlan', () => {
     ])
   })
 
-  // These statement shapes are not emitted by chkit yet; the anchors exist as a
-  // forward-compatible safety net so injection already works if a future command
-  // starts producing them. Placements confirmed against the ClickHouse reference.
   test('injects into speculative after-name anchors', () => {
     const plan = planOf([
       op('create_table', 'CREATE DICTIONARY IF NOT EXISTS db.d (id UInt64) PRIMARY KEY id SOURCE(NULL());'),

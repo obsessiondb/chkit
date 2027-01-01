@@ -12,48 +12,19 @@ import { MigrateError } from './errors.js'
 import type { QueryIdentity } from './query-intents.js'
 
 /**
- * The migrate lock (#716): one `migrate --apply` (or `--abandon --apply`) at
- * a time per journal. ClickHouse has no row locks, so each run writes a claim
- * row of its own into the journal and reads every claim back:
- *
- * - A claim is a journal row named `LOCK_ROW_PREFIX<uuid>`, with
- *   `migration_completed = false`, so every release reads past it as it reads
- *   past an in-progress migration. Its `applied_at` is its version: the server
- *   time of the claim, and of each heartbeat after it, but always above the
- *   version the holder last read back, so it grows whatever the replicas'
- *   clocks. A released claim gets `RELEASED_AT`, which wins over every
- *   heartbeat in `ReplacingMergeTree(applied_at)` and in the argMax read.
- * - A run holds the lock when, after its claim is acknowledged, it reads no
- *   other claim that is not released. Of two runs that claim at once, at
- *   least one reads the other's acknowledged claim, so at most one proceeds;
- *   both may back off, release their claim and try again.
- * - The read must see every acknowledged claim: on several replicas it reads
- *   every replica (`clusterAllReplicas`, failing when one does not answer),
- *   where the replica that took an INSERT has it once acknowledged; on one, it
- *   reads with `select_sequential_consistency`, after quorum inserts. A run
- *   that cannot read its own claim back stops, rather than take a lock it
- *   cannot check.
- * - The holder renews its claim every `heartbeatMs`, numbering each write in
- *   the holder JSON. A renewal counts from the heartbeat's send time once its
- *   row reads back as the claim's newest, within `validMs` of the previous
- *   renewal; a heartbeat that does not read back stops the run, since it may
- *   still reach the server later. Every request of the run
- *   first checks that the last counted renewal was sent less than `validMs`
- *   ago, and that the claim was not released by --break-lock.
- * - A claim whose last heartbeat the server dates more than `leaseMs` back
- *   may belong to a run that stopped. Server clocks of different replicas can
- *   disagree, so another run takes it for stopped only after it read the
- *   same version for `validMs + OBSERVE_MARGIN_MS` by its own clock: by then
- *   that run counts no renewal and makes no request. It then releases it.
+ * One applying run at a time per journal. ClickHouse has no row locks, so each run writes a claim row into the journal and reads every claim back:
+ * - A claim row has `migration_completed = false`, so every release reads past it. Its version (`applied_at`) always grows, whatever the replicas' clocks; `RELEASED_AT` wins over every heartbeat.
+ * - A run holds the lock when, after its claim is acknowledged, it reads no other unreleased claim. Of two runs at once, at most one proceeds; both may back off.
+ * - The read must see every acknowledged claim: every replica via `clusterAllReplicas`, or `select_sequential_consistency` after quorum inserts.
+ * - A renewal counts from the heartbeat's send time, and every request first checks that the last one is less than `validMs` old.
+ * - Server clocks can disagree, so a claim past `leaseMs` is released only after its version stayed the same for `validMs + observeMarginMs` by this run's own clock: by then its run makes no request.
  */
 
 export const LOCK_ROW_PREFIX = '__chkit_migrate_lock__/'
-/** The version of a released claim: newer than any heartbeat. */
+/** Newer than any heartbeat. */
 const RELEASED_AT = '2299-12-31 23:59:59.000'
 const RELEASED_FROM = "toDateTime64('2299-01-01 00:00:00', 3, 'UTC')"
-/** How long release() waits for a heartbeat in flight. */
 const RELEASE_WAIT_MS = 5_000
-/** Reads of a heartbeat's row, and the wait between two. */
 const READ_ATTEMPTS = 3
 const READ_RETRY_MS = 1_000
 
@@ -70,20 +41,18 @@ export const LOCK_TIMINGS = {
 
 export type LockTimings = typeof LOCK_TIMINGS
 
-/** Where the claims go: the journal, named in its database. */
 export interface LockTarget {
   database: string
   journalTable: string
   fanout: ReplicaFanout | undefined
 }
 
-/** Who holds a claim, stored as JSON in the claim row's `checksum`. */
 interface LockHolder {
   host: string
   pid: number
   chkitVersion: string
   startedAt: string
-  /** Which write of the holder the row is: 0 for the claim, then one per heartbeat. */
+  /** 0 for the claim, then one per heartbeat. */
   beat: number
   queries?: QueryIdentity
   recoveryOf?: string
@@ -92,22 +61,17 @@ interface LockHolder {
 interface LockClaim {
   name: string
   holder: LockHolder | null
-  /** The holder JSON as stored, for a claim chkit cannot parse. */
   rawHolder: string
   released: boolean
-  /** The claim's newest `applied_at`, as `YYYY-MM-DD hh:mm:ss.sss`. */
   version: string
-  /** Milliseconds since the last heartbeat, by the server's clocks. */
+  /** By the server's clocks. */
   ageMs: number
 }
 
 export interface MigrateLock {
-  /** Owning claim, available for durable query associations. */
   readonly claimId?: string
-  /** Throws when the lock may no longer be held. */
   assertHeld(): void
   release(): Promise<void>
-  /** Set when release() could not write the release. */
   readonly releaseFailed?: boolean
 }
 
@@ -128,13 +92,11 @@ const DEFAULT_DEPS: Omit<LockDeps, 'log'> = {
   timings: LOCK_TIMINGS,
 }
 
-/** Whether CHKIT_MIGRATE_LOCK turns the lock off. */
 export function migrateLockDisabled(): boolean {
   const value = process.env.CHKIT_MIGRATE_LOCK?.trim().toLowerCase()
   return value === 'off' || value === '0' || value === 'false'
 }
 
-/** Whether CHKIT_MIGRATE_ASYNC_WITHOUT_LOCK lets a run with the lock off submit async statements (#810). */
 export function asyncWithoutLockAccepted(): boolean {
   const value = process.env.CHKIT_MIGRATE_ASYNC_WITHOUT_LOCK?.trim().toLowerCase()
   return value === '1' || value === 'true' || value === 'on'
@@ -148,10 +110,7 @@ function quoteName(value: string): string {
   return `\`${value.replace(/\\/g, '\\\\').replace(/`/g, '\\`')}\``
 }
 
-/**
- * A claim row. `released` writes the release version; otherwise the version
- * is the server time, and above `after` (the version last read back) when set.
- */
+/** `after` is the version last read back: the new one must be above it, whatever the server clock says. */
 export function claimInsertSql(
   target: LockTarget,
   name: string,
@@ -170,17 +129,12 @@ export function claimInsertSql(
   )
 }
 
-/**
- * Every claim not released, plus `own` whatever its state: the newest row per
- * claim, and of rows with one version the one of the latest heartbeat, so
- * every read of the same rows picks the same one.
- */
+/** Ties on one version go to the latest heartbeat, so every read of the same rows picks the same one. */
 export function claimsSelectSql(target: LockTarget, own: string): string {
   const source = target.fanout
     ? `clusterAllReplicas('${escapeSqlString(target.fanout.cluster)}', '${escapeSqlString(target.database)}', '${target.journalTable}')`
     : `${quoteName(target.database)}.${target.journalTable}`
-  // A read that misses a replica could miss the claim on it, so a fanned-out
-  // read fails instead of skipping an unavailable replica.
+  // Skipping an unavailable replica could miss the claim on it.
   const settings = target.fanout ? ' SETTINGS skip_unavailable_shards = 0' : ''
   return (
     `SELECT name, latest.2 AS holder, latest.1 >= ${RELEASED_FROM} AS released, toString(latest.1) AS version, ` +
@@ -191,12 +145,7 @@ export function claimsSelectSql(target: LockTarget, own: string): string {
   )
 }
 
-/**
- * Settings of a claim write. On one replica the read cannot fan out, so a
- * claim is acknowledged once a majority of replicas has it, which a read
- * with select_sequential_consistency then sees (ReplicatedMergeTree). Plain
- * MergeTree ignores both.
- */
+/** On one replica the read cannot fan out: a quorum insert is what a read with select_sequential_consistency then sees. Plain MergeTree ignores both. */
 function writeSettings(target: LockTarget): ClickHouseSettings | undefined {
   return target.fanout ? undefined : { insert_quorum: 'auto', insert_quorum_parallel: 0 }
 }
@@ -250,7 +199,6 @@ async function writeClaim(
   await db.command(claimInsertSql(target, name, holderJson, version), writeSettings(target))
 }
 
-/** The id `--break-lock` takes: the claim name without its prefix. */
 function claimId(claim: LockClaim): string {
   return claim.name.slice(LOCK_ROW_PREFIX.length)
 }
@@ -302,10 +250,6 @@ function unverifiableError(target: LockTarget): MigrateError {
   )
 }
 
-/**
- * --break-lock <claim>: releases that claim, which the user checked belongs
- * to a run that is no longer running. Any other claim still holds the lock.
- */
 async function breakClaim(db: ClickHouseExecutor, target: LockTarget, id: string, deps: LockDeps): Promise<void> {
   const claim = (await readClaims(db, target, '')).find(
     (item) => !item.released && (claimId(item) === id || item.name === id),
@@ -318,13 +262,7 @@ async function breakClaim(db: ClickHouseExecutor, target: LockTarget, id: string
   deps.log(`Broke the migrate lock of ${describeHolder(claim)}.`)
 }
 
-/**
- * Claims whose last heartbeat the server dates past the lease: reads them
- * again after `validMs + observeMarginMs` and releases each whose version did
- * not change. A run with such a claim counts no renewal any more, so it
- * makes no request. Returns the claims whose version changed: their run is
- * alive, with a server clock behind.
- */
+/** The version must not change for `validMs + observeMarginMs`; if it does, that run is alive with a server clock behind. */
 async function releaseStoppedClaims(
   db: ClickHouseExecutor,
   target: LockTarget,
@@ -356,17 +294,11 @@ export async function acquireMigrateLock(
   db: ClickHouseExecutor,
   target: LockTarget,
   options: {
-    /** The claim id --break-lock names. */
     breakLock?: string
     log: (line: string) => void
-    /**
-     * Renews the claim while the run's own requests are in flight: an
-     * executor with an HTTP session takes one query at a time. Defaults to `db`.
-     */
+    /** An executor with an HTTP session takes one query at a time, so the heartbeat needs its own. Defaults to `db`. */
     heartbeatDb?: ClickHouseExecutor
-    /** Advertises durable per-physical-attempt query associations. */
     queryTracking?: QueryIdentity
-    /** Validated predecessor snapshot for cancellation's reservation-before-release handoff. */
     takeover?: { claim: string; holder: string; beforeRelease?: () => Promise<void>; resumePending?: (reservations: readonly { claim: string; holder: string }[]) => Promise<void> }
   },
   overrides: Partial<Omit<LockDeps, 'log'>> = {},
@@ -399,21 +331,18 @@ export async function acquireMigrateLock(
         throw new MigrateError('migrate_cancellation_failed', 'The predecessor claim changed or disappeared before takeover; no query was canceled.')
       }
       if (others.length > 0) {
-        // Only an unresolved durable barrier proves these later cooperating
-        // reservations could not have admitted migration work of their own.
+        // Only an unresolved durable barrier proves these later reservations could not have admitted migration work of their own.
         if (!options.takeover.resumePending) throw lockedError(target, others, timings)
         await options.takeover.resumePending(others.map((claim) => ({ claim: claim.name.slice(LOCK_ROW_PREFIX.length), holder: claim.rawHolder })))
         const live = others.filter((claim) => claim.ageMs < timings.leaseMs)
         if (live.length > 0) throw lockedError(target, live, timings)
         const alive = await releaseStoppedClaims(db, target, others, deps)
         if (alive.length > 0) throw lockedError(target, alive, timings)
-        // The observation outlasts this reservation's validity. Start a new
-        // reservation instead of releasing the predecessor under an old one.
+        // The observation outlasts this reservation's validity, so start a new one instead of releasing the predecessor under it.
         await writeClaim(db, target, name, holderJson, { released: true })
         return await acquireMigrateLock(db, target, options, overrides)
       }
-      // The acknowledged reservation blocks a third cooperating run throughout
-      // the handoff. Only now may the named predecessor be released.
+      // The acknowledged reservation blocks a third run during the handoff. Only now may the predecessor be released.
       await options.takeover.beforeRelease?.()
       if (deps.now() - sentAt > timings.validMs) throw unverifiableError(target)
       if (!predecessor.released) await writeClaim(db, target, predecessorName, predecessor.rawHolder, { released: true })
@@ -488,7 +417,6 @@ function startHolding(
     return `no heartbeat was acknowledged for ${seconds(at - confirmedAt)}s`
   }
 
-  /** The claim as read back, retrying a failed read a few times. */
   async function readOwn(): Promise<LockClaim | undefined> {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -500,14 +428,7 @@ function startHolding(
     }
   }
 
-  // Each heartbeat must read back as the claim's newest row before the next
-  // one is sent, so the heartbeats' versions grow one after the other, and a
-  // merge, which keeps the newest version, keeps the newest heartbeat. A
-  // heartbeat whose row does not read back may still reach the server later,
-  // with a version a later heartbeat could tie: the run stops instead. A
-  // renewal counts from the heartbeat's send time, when it was acknowledged
-  // within the validity of the previous one. Another run that reads the same
-  // row for longer than validMs knows this run counts no renewal.
+  // Each heartbeat must read back before the next is sent. One that does not may still reach the server later and tie with a newer version, so the run stops.
   async function heartbeat(): Promise<void> {
     const sentAt = deps.now()
     if (lapsed(sentAt)) {
@@ -574,8 +495,7 @@ function startHolding(
     async release() {
       stopped = true
       if (timer) clearTimeout(timer)
-      // A heartbeat still in flight would race the release write. A hung one
-      // is left behind: the release then goes first, and still wins.
+      // A heartbeat still in flight would race the release write. A hung one is left behind: the release still wins.
       await Promise.race([inFlight.catch(() => undefined), sleep(RELEASE_WAIT_MS, undefined, { ref: false })])
       try {
         await writeClaim(db, target, claim.name, holderJson(beat), { released: true })
@@ -591,7 +511,6 @@ function startHolding(
   }
 }
 
-/** Calls `check` before every request of `db` but `close`. */
 export function guardExecutor(db: ClickHouseExecutor, check: () => void): ClickHouseExecutor {
   return new Proxy(db, {
     get(target, property, receiver) {

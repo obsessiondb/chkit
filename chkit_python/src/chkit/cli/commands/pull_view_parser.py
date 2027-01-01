@@ -1,13 +1,3 @@
-"""Parse VIEW / MATERIALIZED VIEW DDL clauses from `system.tables` rows.
-
-1:1 port of ``packages/plugin-pull/src/view-parser.ts``.
-
-Used by ``chkit pull`` to reconstruct view + MV definitions from their
-``create_table_query`` strings. Strips ``DEFINER`` / ``SQL SECURITY``
-clauses that managed environments (ObsessionDB) auto-inject before
-parsing — these are orthogonal to user-authored schema.
-"""
-
 from __future__ import annotations
 
 import re
@@ -105,11 +95,6 @@ def _normalize_interval(value: str) -> str:
 
 
 def parse_as_clause(query: str | None) -> str | None:
-    """Return the query after the first top-level ``AS``, or None.
-
-    The statement is read with the SQL lexer, so an ``AS`` inside a string
-    literal (a ``COMMENT``) or a column list is skipped.
-    """
     if not query:
         return None
     depth = 0
@@ -128,18 +113,11 @@ def parse_as_clause(query: str | None) -> str | None:
 
 
 def parse_to_clause(query: str | None, fallback_database: str) -> ToClauseShape | None:
-    """The ``TO [db.]name`` target of a materialized view; None for one with an inner table."""
     target = parse_materialized_view_target(query, fallback_database)
     return None if target is None else ToClauseShape(database=target[0], name=target[1])
 
 
 def _parse_depends_on(query: str) -> list[DependsOnEntry]:
-    """The ``DEPENDS ON [db.]name, ...`` list.
-
-    Read with the SQL lexer so a quoted name is unescaped and the commas, dots
-    and keywords inside it stay part of the name. Only the part before the
-    first top-level ``AS`` is searched.
-    """
     tokens = [token for token in tokenize_sql(query) if not is_trivia(token)]
 
     def is_word(i: int, word: str) -> bool:
@@ -211,7 +189,6 @@ def _parse_refresh_settings(segment: str) -> dict[str, str | int | float]:
 
 
 def parse_refresh_clause(query: str | None) -> MaterializedViewRefreshShape | None:
-    """Parse the REFRESH block of a CREATE MATERIALIZED VIEW (or return None)."""
     if not query:
         return None
     cleaned = _strip_definer_clauses(query)

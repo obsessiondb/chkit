@@ -1,13 +1,3 @@
-"""``codegen()`` plugin factory + plugin runtime wiring.
-
-Mirrors ``packages/plugin-codegen/src/plugin.ts``:
-
-- ``codegen({...})`` returns a ``ChxPlugin`` with one command (``codegen``)
-  and an ``on_check`` hook.
-- The command supports ``--check`` (compare-only) and write mode.
-- File writes are atomic (write-to-temp + rename).
-"""
-
 from __future__ import annotations
 
 import os
@@ -80,7 +70,6 @@ def _evaluate_artifact(artifact: _CheckArtifact) -> ChxCheckFinding | None:
 
 
 def _options_from_context(raw: dict[str, Any]) -> Any:
-    """Promote a raw options-dict (camel- or snake-case) into ``CodegenOptions``."""
     return normalize_codegen_options(raw)
 
 
@@ -92,12 +81,7 @@ def _resolve_out_path(config_path: str, out_file: str) -> Path:
 def _merge_plugin_options(
     plugin_options: PluginConfig, ctx_options: dict[str, Any]
 ) -> Any:
-    """Layer command-context options over the factory-captured plugin options.
-
-    The plugin runtime today doesn't thread factory-supplied options through
-    ``ctx.options``, so we read them off the hook closure and let any ctx
-    overrides (typically empty for the generate-integration case) win.
-    """
+    # The plugin runtime does not pass the factory options through ctx.options.
     base = plugin_options.model_dump(exclude_none=True, by_alias=False)
     base.update(ctx_options or {})
     return normalize_codegen_options(base)
@@ -164,8 +148,6 @@ def _run_codegen(ctx: ChxPluginCommandContext) -> int:
 
 @dataclass
 class _CodegenHooks:
-    """Hook object: ``on_check`` runs the same comparison the CLI ``--check`` does."""
-
     options: PluginConfig
 
     def on_check(self, ctx: ChxOnCheckContext) -> ChxOnCheckResult | None:
@@ -209,7 +191,6 @@ class _CodegenHooks:
 def create_codegen_plugin(
     options: PluginConfig | dict[str, Any] | None = None,
 ) -> ChxPlugin:
-    """Build a ``ChxPlugin`` for the codegen plugin."""
     if isinstance(options, dict):
         plugin_options = PluginConfig.model_validate(options)
     elif options is None:
@@ -236,7 +217,6 @@ def create_codegen_plugin(
 def codegen(
     options: PluginConfig | dict[str, Any] | None = None,
 ) -> ChxPlugin:
-    """User-facing factory matching the TS ``codegen()`` registration helper."""
     return create_codegen_plugin(options)
 
 

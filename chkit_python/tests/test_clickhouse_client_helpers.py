@@ -1,11 +1,3 @@
-"""Tests for the small connection/error helpers on ``chkit.clickhouse``.
-
-These don't need a live ClickHouse — they exercise the pure utility surface
-(``insert`` row-shape coercion, ``is_unknown_database_error``,
-``clickhouse_error_message``, ``format_connection_error`` auth-vs-network
-branching, ``wrap_connection_error``).
-"""
-
 from __future__ import annotations
 
 import socket
@@ -70,9 +62,6 @@ def _stub_client() -> tuple[ClickHouseClient, MagicMock]:
     return ClickHouseClient(fake, cfg), fake
 
 
-# ---------- insert ----------
-
-
 def test_insert_with_list_of_dicts_infers_columns() -> None:
     client, fake = _stub_client()
     client.insert("events", [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}])
@@ -110,9 +99,6 @@ def test_insert_passes_database_kwarg() -> None:
     assert kwargs["database"] == "analytics"
 
 
-# ---------- is_unknown_database_error ----------
-
-
 def test_is_unknown_database_error_matches_code_81() -> None:
     err = RuntimeError(
         "Code: 81. DB::Exception: Database `foo` doesn't exist. (UNKNOWN_DATABASE)"
@@ -127,9 +113,6 @@ def test_is_unknown_database_error_matches_name_only() -> None:
 
 def test_is_unknown_database_error_rejects_unrelated() -> None:
     assert is_unknown_database_error(RuntimeError("Code: 42. Anything else.")) is False
-
-
-# ---------- execute ----------
 
 
 def test_execute_retries_unknown_database_without_the_database() -> None:
@@ -148,11 +131,6 @@ def test_execute_retries_unknown_database_without_the_database() -> None:
 
 
 def test_execute_sends_no_asynchronous_insert_as_ts_does() -> None:
-    """A write is stored when it returns, as TS sends with every command
-    (#767, #790). A caller's setting still wins. A user that cannot change a
-    setting it already has at chkit's value gets the server's own error, and
-    one fixed at another value is refused before anything is sent, as the
-    server refuses TS's write."""
     client, fake = _stub_client()
     fake.server_settings = {
         "async_insert": SimpleNamespace(readonly=False, value="1"),
@@ -183,7 +161,6 @@ def test_execute_sends_no_asynchronous_insert_as_ts_does() -> None:
             client.execute("INSERT INTO t VALUES (3)")
     assert fake.command.call_count == 3
 
-    # A readonly = 1 user cannot write at all: the server says so.
     fake.server_settings = {
         "readonly": SimpleNamespace(readonly=True, value="1"),
         "async_insert": SimpleNamespace(readonly=True, value="1"),
@@ -193,10 +170,6 @@ def test_execute_sends_no_asynchronous_insert_as_ts_does() -> None:
 
 
 def test_durable_insert_settings_are_defaults_sent_after_the_callers_others() -> None:
-    """#790: a caller's value of either setting is sent as written, and both go
-    after the caller's other settings, since the server applies a request's
-    settings in order and a settings profile would otherwise change them. One
-    the user cannot change is checked in plain form, as TS's server does."""
     client, fake = _stub_client()
     fake.server_settings = {
         "async_insert": SimpleNamespace(readonly=False, value="0"),
@@ -227,8 +200,6 @@ def test_durable_insert_settings_are_defaults_sent_after_the_callers_others() ->
 
 
 def test_every_driver_accepts_a_settings_profile(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#790: clickhouse-connect refuses a setting system.settings does not
-    list, and ``profile`` is none; TS sends it, and the server applies it."""
     monkeypatch.setattr(clickhouse_connect, "get_client", lambda **_kwargs: MagicMock(
         valid_transport_settings={"database", "query_id"}
     ))
@@ -243,8 +214,6 @@ def test_every_driver_accepts_a_settings_profile(monkeypatch: pytest.MonkeyPatch
 
 
 def test_tracked_execute_applies_the_same_durable_settings_check_as_execute() -> None:
-    """#790: a setting fixed at chkit's value is left out, one fixed at another
-    value is refused before an id is recorded or anything is sent."""
     client, fake = _stub_client()
     recorded: list[str] = []
 
@@ -273,8 +242,6 @@ def test_tracked_execute_applies_the_same_durable_settings_check_as_execute() ->
 def test_submit_reads_the_durable_settings_of_the_driver_it_sends_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#790: submit sends through a driver of its own, whose settings snapshot
-    may differ from the main driver's; it is the sender's that decides."""
     durable = {
         "async_insert": SimpleNamespace(readonly=False, value="0"),
         "wait_for_async_insert": SimpleNamespace(readonly=True, value="1"),
@@ -399,19 +366,13 @@ def test_tracked_execute_blocks_the_pinned_drivers_remote_close_retry() -> None:
     assert pool.request.call_args.kwargs["retries"] is False
 
 
-# #765: a backfill chunk resent under its attempt id after a connection reset
-
 def _write_body(body: object) -> None:
-    """Read the body as urllib3 does once the headers are written."""
     if body is not None and not isinstance(body, (bytes, str)):
         for _chunk in body:  # type: ignore[attr-defined]
             pass
 
 class _FakePoolManager:
-    """A urllib3 PoolManager stand-in: ``request`` enters ``urlopen``, as the
-    real one does; ``urlopen`` records each request, optionally failing or
-    pausing first."""
-
+    # ``request`` enters ``urlopen``, as the real PoolManager does.
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
         self.urlopened: list[str] = []
@@ -454,8 +415,6 @@ def _send_once_client(
     return client, driver
 
 
-# #765: a backfill chunk resent under its attempt id after a connection reset
-# could run twice before any read sees either run.
 def test_submit_once_blocks_the_pinned_drivers_remote_close_retry() -> None:
     error = ProtocolError("remote closed")
     error.__context__ = ConnectionResetError("reset")
@@ -468,8 +427,6 @@ def test_submit_once_blocks_the_pinned_drivers_remote_close_retry() -> None:
     assert len(pool.urlopened) == 1
 
 
-# #790: submit_once sends the durable insert settings submit sends, and
-# refuses before the send when one is fixed at another value.
 def test_submit_once_sends_the_durable_insert_settings() -> None:
     client, driver = _send_once_client(_FakePoolManager(), hook=False)
     driver.server_settings = {
@@ -490,8 +447,6 @@ def test_submit_once_sends_the_durable_insert_settings() -> None:
     assert driver.command.call_count == 1
 
 
-# #765 round 3: a backfill that stopped asks again at the transport, after
-# any lazy connection setup, so no request starts once it returned.
 def test_submit_once_sends_nothing_when_the_send_admission_refuses() -> None:
     pool = _FakePoolManager()
     client, driver = _send_once_client(pool)
@@ -525,8 +480,6 @@ class _Counting:
         self.handed_off_count += 1
 
 
-# #765 round 5: the hook answers for the request that enters it only. Two
-# workers, and an unrelated request, share one pool here (the worst case).
 def test_a_send_hands_off_only_when_its_own_request_enters_the_transport() -> None:
     pool = _FakePoolManager()
     pool.gates["http://ch/a"] = threading.Event()
@@ -546,7 +499,6 @@ def test_a_send_hands_off_only_when_its_own_request_enters_the_transport() -> No
     worker_a = threading.Thread(target=send, args=(client_a, a, "a"))
     worker_a.start()
     time.sleep(0.05)
-    # A waits before urlopen. B's INSERT and an unrelated request enter it.
     send(client_b, b, "b")
     pool.request("GET", "http://ch/unrelated")
     assert (a.handed_off_count, b.handed_off_count) == (0, 1)
@@ -557,7 +509,6 @@ def test_a_send_hands_off_only_when_its_own_request_enters_the_transport() -> No
     assert pool.urlopened == ["http://ch/b", "http://ch/unrelated", "http://ch/a"]
 
 
-# connection settings (TLS included) as the client's other drivers.
 def test_submit_once_opens_its_driver_with_the_clients_tls_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -644,15 +595,10 @@ def test_control_request_does_not_start_after_expiry() -> None:
     request.assert_not_called()
 
 
-# ---------- submit ----------
-
-
 def test_submit_runs_on_its_own_driver_without_a_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The submit request holds the session it is sent in until the query ends,
-    so polling on the main driver's session would be locked out (TS sends it
-    through a session-less client)."""
+    # A request holds its session until the query ends, which would lock out the polling.
     drivers: list[tuple[MagicMock, dict[str, object]]] = []
 
     def fake_get_client(**kwargs: object) -> MagicMock:
@@ -699,9 +645,7 @@ def test_submit_runs_on_its_own_driver_without_a_session(
 @pytest.mark.parametrize(
     ("driver_interval", "expected_interval"),
     [
-        # The driver derives 120 s from its 300 s read timeout; TS sends 30 s.
         ("120000", "30000"),
-        # A user who cannot change settings gets no interval, as in TS.
         (None, None),
     ],
 )
@@ -710,9 +654,6 @@ def test_every_driver_waits_without_a_timeout_as_ts(
     driver_interval: str | None,
     expected_interval: str | None,
 ) -> None:
-    """TS's client has ``request_timeout: 0``: no connect or read timeout. The
-    session driver and the submit driver match it, with TS's 30 s progress
-    headers."""
     drivers: list[tuple[MagicMock, dict[str, object]]] = []
 
     def fake_get_client(**kwargs: object) -> MagicMock:
@@ -741,8 +682,6 @@ def test_every_driver_waits_without_a_timeout_as_ts(
         assert driver._progress_interval == expected_interval
     session, submit = drivers[0][0], drivers[1][0]
     assert (session.timeout.connect_timeout, session.timeout.read_timeout) == (None, None)
-    # The submit driver bounds connecting, so a run that gives up on a submit
-    # can tell a late send is excluded (#767); its response is not timed out.
     assert (submit.timeout.connect_timeout, submit.timeout.read_timeout) == (
         SUBMIT_CONNECT_TIMEOUT_SECONDS, None
     )
@@ -752,8 +691,6 @@ def test_every_driver_waits_without_a_timeout_as_ts(
 def test_submit_driver_still_opening_at_close_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An interrupted async migrate closes the client while its submit thread
-    may still open the submit driver: that driver is closed, never used."""
     opening = threading.Event()
     release = threading.Event()
     drivers: list[MagicMock] = []
@@ -790,8 +727,7 @@ def test_submit_driver_still_opening_at_close_sends_nothing(
     assert opening.wait(timeout=5)
     closer = threading.Thread(target=client.close)
     closer.start()
-    # close() returns without waiting for the driver to open: it has no
-    # connect timeout, so the wait could be unbounded (#661).
+    # Opening has no connect timeout, so waiting for it in close() could be unbounded.
     closer.join(timeout=2)
     assert not closer.is_alive()
     assert drivers[0].close.called
@@ -805,9 +741,6 @@ def test_submit_driver_still_opening_at_close_sends_nothing(
     assert [str(error) for error in errors] == ["ClickHouse client is closed."]
 
 
-# ---------- clickhouse_error_message ----------
-
-# clickhouse-connect's text for a server error (chkit query "SELECT throwIf(1, 'boom')").
 THROW_IF_ERROR = (
     "Received ClickHouse exception, code: 395, server response: Code: 395. "
     "DB::Exception: boom: while executing 'FUNCTION throwIf(1_UInt8 :: 1, 'boom'_String :: 2) "
@@ -817,8 +750,6 @@ THROW_IF_ERROR = (
 
 
 def test_clickhouse_error_message_is_the_server_message_as_in_ts() -> None:
-    # What TS prints for the same query: the message of @clickhouse/client's
-    # parseError, up to the (TYPE) marker.
     assert clickhouse_error_message(DatabaseError(THROW_IF_ERROR)) == (
         "boom: while executing 'FUNCTION throwIf(1_UInt8 :: 1, 'boom'_String :: 2) "
         "-> throwIf(1_UInt8, 'boom'_String) UInt8 : 3'. "
@@ -840,9 +771,6 @@ def test_clickhouse_error_message_keeps_other_errors() -> None:
     assert clickhouse_error_message(DatabaseError("Connection refused")) == "Connection refused"
 
 
-# ---------- format_connection_error ----------
-
-# clickhouse-connect's text for a wrong password (abridged server blurb).
 WRONG_PASSWORD_ERROR = (
     "Received ClickHouse exception, code: 194, server response: Code: 194. "
     "DB::Exception: default: Authentication failed: password is incorrect, or there is "
@@ -934,7 +862,6 @@ def test_format_connection_error_leaves_out_credentials_in_the_url() -> None:
 
 
 def test_format_connection_error_names_the_user_set_in_the_url() -> None:
-    # The URL's user is the one the client signs in as, as in TS.
     msg = format_connection_error(
         DatabaseError(WRONG_PASSWORD_ERROR), "http://al%40ice:SeCrEtPw@localhost:8199", "default"
     )
@@ -946,9 +873,6 @@ def test_format_connection_error_names_the_user_set_in_the_url() -> None:
 
 def test_format_connection_error_ignores_other_errors() -> None:
     assert format_connection_error(DatabaseError(THROW_IF_ERROR), "http://localhost:8123") is None
-
-
-# ---------- wrap_connection_error ----------
 
 
 def test_wrap_connection_error_raises_a_typed_exception() -> None:
@@ -974,8 +898,6 @@ def test_native_control_accepts_zero_exception_header(
     assert client.query_control("SELECT 0 AS n", 1000).rows == [{"n": 0}]
 
 
-# #765 round 6: submit_once's private pools never stay in clickhouse-connect's
-# process-wide registry: not after close, a failed open, or a lost race.
 def test_submit_once_pools_leave_the_driver_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     before = len(httputil.all_managers)
     calls = {"n": 0}
@@ -1001,8 +923,6 @@ def test_submit_once_pools_leave_the_driver_registry(monkeypatch: pytest.MonkeyP
     assert len(httputil.all_managers) == before
 
 
-# #765 round 6: submit_once routes as the driver routes its other requests:
-# an HTTPS URL falls back to HTTP_PROXY, and NO_PROXY exempts the host.
 @pytest.mark.parametrize(
     ("env", "url"),
     [
@@ -1022,8 +942,7 @@ def test_submit_once_routes_through_the_same_proxy_as_the_driver(
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    # The driver picks its pool before its connect-time queries, which stop
-    # here, carrying the half-built driver out.
+    # The driver picks its pool before its connect-time queries, which stop here.
     class Built(Exception):  # noqa: N818 — a carrier, not an error
         def __init__(self, driver: Any) -> None:
             super().__init__()
@@ -1052,12 +971,9 @@ def test_submit_once_routes_through_the_same_proxy_as_the_driver(
         _dispose_pool(own)
 
 
-# #765 round 7: the driver's connection-expiry check can register the private
-# pool again after close() dropped it; the call that ends last drops it again.
 def test_a_submit_in_flight_across_close_leaves_the_pool_out_of_the_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The request fails once it is sent (a reset): the error path counts too.
     error = ProtocolError("remote closed")
     error.__context__ = ConnectionResetError("reset")
     pool = _FakePoolManager(error)
@@ -1080,7 +996,7 @@ def test_a_submit_in_flight_across_close_leaves_the_pool_out_of_the_registry(
     def paused_expiry(manager: object) -> None:
         in_expiry.set()
         resume.wait(5)
-        real_expiry(manager)  # registers the (expired) pool again
+        real_expiry(manager)
 
     monkeypatch.setattr(httpclient, "check_conn_expiration", paused_expiry)
     try:
@@ -1100,10 +1016,6 @@ def test_a_submit_in_flight_across_close_leaves_the_pool_out_of_the_registry(
     assert pool not in httputil.all_managers
 
 
-# #765 whole-branch review and Opus critic item 3: the handoff comes only once
-# the whole request (request line, headers and body) is on the socket, as TS
-# reports it on the request's finish, through the real urllib3 pool and
-# connection against a local socket.
 def test_the_handoff_follows_the_written_body(monkeypatch: pytest.MonkeyPatch) -> None:
     events: list[str] = []
     real_endheaders = HTTPConnection.endheaders
@@ -1159,7 +1071,6 @@ def test_the_handoff_follows_the_written_body(monkeypatch: pytest.MonkeyPatch) -
 
     assert response.status == 200
     assert events == ["admitted", "headers written", "body written", "handed off"]
-    # Sent with its length, not chunked: some proxies reject chunked POSTs.
     head = received[0].split(b"\r\n\r\n", 1)[0].lower()
     assert b"content-length: 8" in head
     assert b"transfer-encoding" not in head
@@ -1178,7 +1089,6 @@ class _Admitting:
 
 
 def _silent_listener() -> tuple[socket.socket, list[bytes]]:
-    """Accepts one TCP connection and never answers: no TLS ServerHello."""
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
@@ -1203,9 +1113,6 @@ def _silent_listener() -> tuple[socket.socket, list[bytes]]:
     return listener, received
 
 
-# Opus critic, item 1: over HTTPS, the send's connections connect (TCP and
-# TLS) under the connect timeout, so a TLS handshake that never completes
-# ends at it, and nothing of the request is written.
 def test_an_https_send_whose_handshake_never_completes_ends_at_the_connect_timeout() -> None:
     listener, received = _silent_listener()
     port = listener.getsockname()[1]
@@ -1231,7 +1138,6 @@ def test_an_https_send_whose_handshake_never_completes_ends_at_the_connect_timeo
     assert elapsed < 3
     assert "timed out" in str(raised.value).lower()
     assert admission.handed_off_count == 0
-    # The HTTPS pool and connection are the send's own.
     assert pool.pool_classes_by_scheme["https"] is _SendHTTPSConnectionPool
     deadline = time.monotonic() + 5
     while not received and time.monotonic() < deadline:
@@ -1242,8 +1148,6 @@ def test_an_https_send_whose_handshake_never_completes_ends_at_the_connect_timeo
     assert b"SELECT 1" not in received[0]
 
 
-# Opus critic, item 1: once abandoned, a send writes nothing, even when its
-# connection completes afterwards.
 def test_an_abandoned_send_writes_nothing_after_it_connects() -> None:
     listener, received = _silent_listener()
     port = listener.getsockname()[1]
@@ -1268,8 +1172,6 @@ def test_an_abandoned_send_writes_nothing_after_it_connects() -> None:
     assert admission.handed_off_count == 0
 
 
-# Opus re-review, item 3: a stalled name lookup ends at the connect timeout
-# too, as TS's timer covers its lookup.
 def test_a_send_whose_name_lookup_stalls_ends_at_the_connect_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -99,7 +99,6 @@ test.serial('modular provider artifacts install runnable readers, discoverable s
       path: `src/providers/${item.name}`, withTests: true, noInstall: true, packageManager: 'bun' })
     await applyInstallation(plan)
   }
-  // Exercise Attio's opt-in list streams during discovery.
   const attioConfig = join(project, 'src/providers/attio/config.ts')
   const defaults = await readFile(attioConfig, 'utf8')
   await writeFile(attioConfig, defaults.replace('lists: [],', "lists: ['sales'],"))

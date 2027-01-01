@@ -1,27 +1,3 @@
-"""Live ClickHouse introspection helpers.
-
-1:1 port of the introspection surface from
-``packages/clickhouse/src/index.ts`` (lines 100-320 + the
-``listSchemaObjects`` / ``listTableDetails`` SQL helpers).
-
-These primitives are the foundation for ``chkit drift`` (snapshot vs.
-live DB) and ``chkit pull`` (live DB → schema files):
-
-- ``infer_schema_kind_from_engine`` — engine name → ``table`` /
-  ``view`` / ``materialized_view`` / None.
-- ``normalize_column_from_system_row`` — ``system.columns`` row →
-  ``ColumnDefinition`` (handles ``Nullable``, codecs, defaults, comments).
-- ``normalize_index_from_system_row`` — ``system.data_skipping_indices``
-  row → ``SkipIndexDefinition`` (minmax, set, bloom_filter, tokenbf_v1,
-  ngrambf_v1, text, vector_similarity; anything else stays a raw index).
-- ``build_introspected_tables`` — joins the three system rows into one
-  ``IntrospectedTable`` per (database, name). Sorts deterministically.
-- ``list_schema_objects`` / ``list_table_details`` — issue the SQL
-  queries against a ``ClickHouseClient`` and decode the rows.
-- ``list_view_details`` — the stored query (and ``TO`` target) of each view
-  and materialized view (``packages/clickhouse/src/view-details.ts``).
-"""
-
 from __future__ import annotations
 
 import re
@@ -90,7 +66,6 @@ class SchemaObjectRef:
     kind: SchemaObjectKind
     database: str
     name: str
-    # ``system.tables.comment``, as ClickHouse decoded it; ``''`` when there is none.
     comment: str = ""
 
 
@@ -149,9 +124,7 @@ class IntrospectedView:
     kind: Literal["view", "materialized_view"]
     database: str
     name: str
-    # The SELECT as ClickHouse stores it (``system.tables.as_select``).
     query: str
-    # The ``TO`` target of a materialized view, when it has one.
     to: tuple[str, str] | None = None
     sql_security: ViewSqlSecurity | None = None
     definer: str | None = None
@@ -161,8 +134,6 @@ class IntrospectedView:
 class IntrospectedDictionary:
     database: str
     name: str
-    # The ``CREATE DICTIONARY`` statement as ClickHouse stores it, with secrets
-    # shown as ``[HIDDEN]``.
     create_query: str
 
 
@@ -183,7 +154,6 @@ def infer_schema_kind_from_engine(engine: str) -> SchemaObjectKind | None:
 
 
 def normalize_column_from_system_row(row: SystemColumnRow) -> ColumnDefinition:
-    """Decode one ``system.columns`` row into a ``ColumnDefinition``."""
     nullable_match = _NULLABLE_RE.match(row.type)
     inner = nullable_match.group(1) if nullable_match is not None else None
     type_ = inner if inner else row.type
@@ -194,11 +164,9 @@ def normalize_column_from_system_row(row: SystemColumnRow) -> ColumnDefinition:
     if kind and kind not in {"DEFAULT", "MATERIALIZED", "ALIAS", "EPHEMERAL"}:
         raise ValueError(f"Unsupported column default kind: {kind}")
     if row.default_expression and kind:
-        # Preserve whitespace inside SQL string literals when pulling expressions.
         default_value = js_trim(row.default_expression)
 
-    # ClickHouse synthesizes defaultValueOfTypeName('<type as written>') for a
-    # bare EPHEMERAL column, keeping alias spellings such as BIGINT or TEXT.
+    # ClickHouse stores this default for a bare EPHEMERAL column, with the type as written.
     if (
         kind == "EPHEMERAL"
         and default_value is not None
@@ -223,7 +191,6 @@ _NUMBER_ARG_RE = re.compile(r"^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$", re.IGNORECASE)
 
 
 def _numeric_args(args: str | None) -> list[float] | None:
-    """Every argument as a number, or None when any is not a plain number."""
     if args is None:
         return None
     parts = [js_trim(part) for part in args.split(",")]
@@ -233,12 +200,7 @@ def _numeric_args(args: str | None) -> list[float] | None:
 
 
 def _is_server_generated_index(name: str, create_table_query: str | None) -> bool:
-    """The ``add_minmax_index_for_*`` settings make ClickHouse create hidden
-    ``auto_minmax_index_<column>`` skip indexes. They show in
-    system.data_skipping_indices but not in the table's CREATE, and recreating
-    the table with them fails (reserved name), so pull and drift leave them out
-    (#466). A user index of that name, allowed while those settings are off,
-    appears in the CREATE and is kept."""
+    # ClickHouse creates these hidden indexes itself and rejects a CREATE that names them.
     if not name.startswith(AUTO_MINMAX_INDEX_PREFIX):
         return False
     pattern = js_regex(rf"\bINDEX\s+`?{re.escape(name)}`?\s")
@@ -248,16 +210,8 @@ def _is_server_generated_index(name: str, create_table_query: str | None) -> boo
 def normalize_index_from_system_row(  # noqa: PLR0911, PLR0912
     row: SystemSkippingIndexRow,
 ) -> SkipIndexDefinition:
-    """Decode one ``system.data_skipping_indices`` row into a SkipIndexDefinition.
-
-    ``row.type`` is ``type_full``. A type chkit has no structured form for, or
-    arguments that do not fit one (``set`` without a row limit, an unknown text
-    parameter, a newer vector similarity option), becomes ``SkipIndexRaw``
-    carrying ``type_full`` verbatim, so pull and drift never rewrite an index
-    into a different one (TS parity).
-    """
-    # ObsessionDB keeps the parentheses chkit renders around the expression
-    # (``(s)``), stock ClickHouse stores ``s``; read back the stock form (#512).
+    # Unknown types and arguments stay raw, so pull and drift never rewrite an index.
+    # ObsessionDB keeps the parentheses around the expression; stock ClickHouse drops them.
     base_payload: dict[str, Any] = {
         "name": row.name,
         "expression": strip_wrapping_parens(normalize_sql_fragment(row.expr)),
@@ -334,11 +288,6 @@ def build_introspected_tables(
     columns: list[SystemColumnRow],
     indexes: list[SystemSkippingIndexRow],
 ) -> list[IntrospectedTable]:
-    """Join table/column/index rows into ``IntrospectedTable`` objects.
-
-    Skips entries that aren't tables (views / MVs / dictionaries).
-    Output is sorted by (database, name) for determinism.
-    """
     table_rows = [
         t for t in tables if infer_schema_kind_from_engine(t.engine) == "table"
     ]
@@ -398,9 +347,6 @@ def build_introspected_tables(
     return sorted(out, key=lambda x: (x.database, x.name))
 
 
-# ---------- SQL helpers ----------
-
-
 def _quote_str_list(items: list[str]) -> str:
     return ", ".join("'" + item.replace("'", "''") + "'" for item in items)
 
@@ -421,7 +367,6 @@ WHERE is_temporary = 0
 
 
 def list_schema_objects(client: Any) -> list[SchemaObjectRef]:
-    """Enumerate non-system tables/views/MVs. Excludes ``_chkit_*`` rows."""
     result = client.query(_LIST_SCHEMA_OBJECTS_SQL)
     out: list[SchemaObjectRef] = []
     for raw in result.rows:
@@ -440,7 +385,6 @@ def list_schema_objects(client: Any) -> list[SchemaObjectRef]:
 
 
 def list_table_details(client: Any, databases: list[str]) -> list[IntrospectedTable]:
-    """Fetch full table shape for every table in the given databases."""
     if not databases:
         return []
     quoted = _quote_str_list(databases)
@@ -552,12 +496,6 @@ def _parse_view_security(create_query: str) -> tuple[ViewSqlSecurity | None, str
 
 
 def list_view_details(client: Any, databases: list[str]) -> list[IntrospectedView]:
-    """The views and materialized views in ``databases``, with their stored query.
-
-    ClickHouse qualifies unqualified table names in that query with the
-    database the view was created from, so ``FROM events`` comes back as
-    ``FROM analytics.events``.
-    """
     if not databases:
         return []
     rows = client.query(
@@ -594,12 +532,7 @@ def list_view_details(client: Any, databases: list[str]) -> list[IntrospectedVie
 
 
 def list_dictionary_details(client: Any, databases: list[str]) -> list[IntrospectedDictionary]:
-    """The dictionaries in ``databases``, with the statement ClickHouse stores for each.
-
-    Read from ``system.tables``, not ``system.dictionaries``: the latter shows
-    an empty source and layout until the dictionary first loads. A table with
-    ``ENGINE = Dictionary(...)`` has the same engine name and is left out.
-    """
+    # system.dictionaries shows an empty source and layout until the dictionary first loads.
     if not databases:
         return []
     rows = client.query(
@@ -624,11 +557,6 @@ _MV_NAME_END = 4
 def parse_materialized_view_target(
     create_query: str | None, fallback_database: str
 ) -> tuple[str, str] | None:
-    """The ``TO [db.]name`` of a ``CREATE MATERIALIZED VIEW`` statement.
-
-    The first top-level ``TO`` after the view name and before ``AS``. A
-    materialized view with an inner table has none.
-    """
     if not create_query:
         return None
     tokens = [t for t in tokenize_sql(create_query) if not is_trivia(t)]
@@ -636,7 +564,6 @@ def parse_materialized_view_target(
     def name_at(i: int) -> str | None:
         return identifier_name(tokens[i]) if i < len(tokens) else None
 
-    # Skip ``CREATE MATERIALIZED VIEW <db>.<name>``.
     qualified = len(tokens) > _MV_NAME_END and tokens[_MV_NAME_END].text == "."
     i = _MV_NAME_END + 2 if qualified else _MV_NAME_END
     depth = 0
@@ -648,7 +575,7 @@ def parse_materialized_view_target(
             depth -= 1
         if depth == 0 and token.kind == "identifier":
             keyword = token.text.upper()
-            # A materialized view with an inner table has an engine and no ``TO``.
+            # A materialized view with an inner table has an engine and no TO.
             if keyword in ("AS", "ENGINE"):
                 return None
             if keyword == "TO":

@@ -1,13 +1,10 @@
-"""Port of the TS ``create-table-columns.test.ts``."""
-
 from __future__ import annotations
 
 import pytest
 
 from chkit.cli.create_table_columns import create_table_element_names
 
-# Renderings of the same journal under show_create_query_identifier_quoting_style
-# and _rule, as ClickHouse 26.8 prints them in system.tables.create_table_query.
+# As ClickHouse 26.8 prints one journal under each show_create_query_identifier_quoting_* value.
 BACKTICKS = (
     "CREATE TABLE db._chkit_migrations (`name` String, `operations` "
     "Array(Tuple(operation_index Int32, last_error String)) DEFAULT [], "

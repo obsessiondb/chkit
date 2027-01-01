@@ -7,7 +7,7 @@ export async function listDatabaseEngines(
 ): Promise<Map<string, string>> {
   if (!names.length) return new Map()
   const rows = await db.query<{ name: string; engine: string }>(
-    // HDFS reports S3 in engine. Keep the full engine expression on the server.
+    // ClickHouse reports an HDFS database with engine S3.
     `SELECT name, if(engine = 'S3' AND startsWith(engine_full, 'HDFS('), 'HDFS', engine) AS engine
      FROM system.databases WHERE name IN (${names.map(stringLiteral).join(', ')})`
   )

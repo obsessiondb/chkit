@@ -71,7 +71,6 @@ export function diffSettings(
       if (hadValue) changes.push({ kind: 'reset', key })
       continue
     }
-    // `index_granularity: 4096` and the "4096" pull reads back are the same, and so are 2.0 and 2.
     if (!hadValue || settingValueFingerprint(oldSettings[key] ?? '') !== settingValueFingerprint(nextValue)) {
       changes.push({ kind: 'modify', key, value: nextValue })
     }

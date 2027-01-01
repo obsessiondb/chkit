@@ -2,16 +2,8 @@ import { describe, expect, test } from 'bun:test'
 
 import { materializedView, planDiff } from './index'
 
-/**
- * #41: create operations within the same kind were tie-broken purely by name.
- * A refreshable materialized view declared `DEPENDS ON other_mv` must be
- * created after its dependency, so ordering by name alone can place a dependent
- * view before the view it depends on and fail.
- */
 describe('planDiff materialized-view creation order (#41)', () => {
   test('a DEPENDS ON target is created before the view that depends on it, even when names sort the other way', () => {
-    // `aaa_dependent` sorts before `zzz_base`, but it DEPENDS ON `zzz_base`,
-    // so a name-only order would create it first and fail.
     const base = materializedView({
       database: 'default',
       name: 'zzz_base',

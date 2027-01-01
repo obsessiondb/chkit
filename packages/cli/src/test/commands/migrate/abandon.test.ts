@@ -136,7 +136,6 @@ describe('abandonMigrationState', () => {
       op(0, 'failed', { lastError: 'abandoned via chkit migrate --abandon (was completed)' }),
       op(1, 'failed', { lastError: 'abandoned via chkit migrate --abandon (was started)', queryId: 'q-1' }),
     ]
-    // Statement 3 completed and statement 4 failed in a run after that abandon.
     const state = inProgress([...earlier, op(2, 'completed'), op(3, 'failed')])
     const { store, writes } = fakeStore(state)
 

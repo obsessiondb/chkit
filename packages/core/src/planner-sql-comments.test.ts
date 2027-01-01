@@ -8,7 +8,6 @@ import { planDiff } from './planner.js'
 import { extractExecutableStatements } from './sql-splitter.js'
 import { validateDefinitions, validateQuotedWhitespaceChanges } from './validate.js'
 
-// The view SQL from issue #232: a `--` comment with an apostrophe between CTEs.
 const ISSUE_AS = [
   'WITH people_by_email AS (SELECT person_id, company_id, arrayJoin(emails) AS email FROM brain.person_identity),',
   "-- The attendee's company: through their person record, else through the email domain.",
@@ -34,8 +33,6 @@ const events = (overrides: Partial<TableDefinition> = {}) =>
   })
 const appView = (name: string, as: string) => view({ database: 'app', name, as })
 
-// The canonical text chkit versions before #232 stored: whitespace collapsed,
-// comments kept.
 const legacyNormalize = (sql: string) => sql.replace(/\s+/g, ' ').trim()
 
 describe('stored SQL literal whitespace', () => {
@@ -466,8 +463,6 @@ describe('planDiff with SQL comments in fragments (#232)', () => {
   })
 })
 
-// planDiff canonicalizes the old definitions with the current normalizer, as
-// readSnapshot does with a stored snapshot.json.
 describe('planDiff against a snapshot written before #232', () => {
   test('a view cut short by a mid-query -- comment is recreated in full', () => {
     const source = 'SELECT a\n-- note\nFROM app.t'
@@ -504,9 +499,6 @@ describe('planDiff against a snapshot written before #232', () => {
   })
 })
 
-// #237's stored-column checks read projections, partitionBy and skip index
-// expressions without their comments, as canonicalization stores them, and
-// still unquote the column names that remain.
 describe('column kind checks with SQL comments in fragments (#232)', () => {
   const withEphemeral = (overrides: Partial<TableDefinition>) =>
     events({
@@ -517,8 +509,6 @@ describe('column kind checks with SQL comments in fragments (#232)', () => {
       ],
       ...overrides,
     })
-  // toCreateSQL validates the definition as written; planDiff, generate and
-  // snapshot rebuild validate its canonical form. Both must agree.
   const codes = (def: TableDefinition): string[] => {
     const raw = validateDefinitions([def]).map((issue) => issue.code)
     expect(validateDefinitions(canonicalizeDefinitions([def])).map((issue) => issue.code)).toEqual(raw)
@@ -555,7 +545,6 @@ describe('column kind checks with SQL comments in fragments (#232)', () => {
   })
 })
 
-// The migration file body codegen writes, without its header.
 function renderMigrationBody(plan: MigrationPlan): string {
   return plan.operations
     .map((op) => `-- operation: ${op.type} key=${op.key} risk=${op.risk}\n${op.sql}`)

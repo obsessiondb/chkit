@@ -1,8 +1,4 @@
-#: The SETTINGS of a read that proves what ran (#765): no replica left out,
-#: and the strict control settings, so an inherited cache or overflow mode
-#: (``read_overflow_mode = 'break'``) never returns a partial result as a
-#: whole one. A user who may not change them gets an error: the read fails
-#: closed. Keep in sync with TS ``STRICT_READ_SETTINGS`` in packages/core/src/read-settings.ts.
+# A proof read must fail rather than skip a replica or return a cached or partial result.
 STRICT_READ_SETTINGS = ", ".join(
     (
         "skip_unavailable_shards = 0",

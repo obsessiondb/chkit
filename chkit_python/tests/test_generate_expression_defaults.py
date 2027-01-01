@@ -1,5 +1,3 @@
-"""Port of the #234 cases in ``packages/cli/src/test/generate.e2e.test.ts``."""
-
 from __future__ import annotations
 
 import json
@@ -46,7 +44,6 @@ def test_rejects_a_function_call_written_as_a_plain_string_default_and_writes_no
     assert [issue["code"] for issue in payload["issues"]] == ["column_default_looks_like_expression"]
     message = payload["issues"][0]["message"]
     assert 'Use default: { expression: "now64(3)" } to render DEFAULT now64(3).' in message
-    # Keeping the quoted text is only for a type chkit misjudged: ClickHouse rejects it here.
     assert (
         "If chkit misjudged the type and the column should store this text, use "
         "default: { expression: \"'now64(3)'\" }." in message
@@ -81,7 +78,6 @@ def test_switching_a_default_between_sql_expression_and_fn_generates_nothing(
     assert second.exit_code == 0, second.output
     payload = json.loads(second.stdout)
     assert payload["operationCount"] == 0
-    # A no-op plan writes no migration file: `migrationFile: null`, like TS.
     assert "migrationFile" in payload
     assert payload["migrationFile"] is None
     assert json.loads(snapshot_path.read_text())["definitions"] == before["definitions"]

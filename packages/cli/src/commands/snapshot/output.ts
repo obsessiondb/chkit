@@ -3,7 +3,6 @@ import process from 'node:process'
 
 import { emitJson } from '../../runtime/json-output.js'
 
-/** What `snapshot rebuild` found in the existing snapshot.json before rewriting it. */
 export type PreviousSnapshotReport =
   | { status: 'missing' }
   | { status: 'parsed'; added: string[]; removed: string[]; changed: string[] }
@@ -53,8 +52,6 @@ function formatSnapshotRebuildText(payload: SnapshotRebuildPayload): string[] {
   }
 
   if (previous.status === 'conflicted') {
-    // Only one of MERGE_HEAD and REBASE_HEAD exists at a time, so each gets its
-    // own line. The labels are shell comments: a line still runs when pasted.
     lines.push(
       '',
       payload.mode === 'plan'
@@ -68,9 +65,7 @@ function formatSnapshotRebuildText(payload: SnapshotRebuildPayload): string[] {
   }
 
   if (previous.status === 'unreadable') {
-    // `git checkout -- <path>` restores from the index, which still holds a
-    // staged damaged file and refuses an unmerged one. HEAD is the committed
-    // version, but during a merge or rebase it is only one side of the conflict.
+    // `git checkout -- <path>` would restore from the index, which may hold the damaged file. During a merge, HEAD is only one side.
     lines.push(
       '',
       'If no merge or rebase is in progress and the damaged file is committed, its committed version',
@@ -102,7 +97,6 @@ function formatPreviousSummary(previous: PreviousSnapshotReport): string {
   return `${UNREADABLE_LABELS[previous.reason]} (not compared)`
 }
 
-/** The snapshot path for a copy-pasteable command: relative when it is inside cwd, quoted when needed. */
 function formatShellPath(file: string): string {
   const fromCwd = relative(process.cwd(), file)
   const path = fromCwd && !fromCwd.startsWith('..') && !isAbsolute(fromCwd) ? fromCwd : file

@@ -1,8 +1,3 @@
-"""Function expressions in primaryKey/orderBy — port of TS 5a8d805 (#178).
-
-Direct ports of the #176/#178 tests in ``packages/core/src/index.test.ts``.
-"""
-
 from __future__ import annotations
 
 from chkit.core.key_clause import normalize_key_columns
@@ -132,7 +127,4 @@ def test_allows_function_expressions_in_primary_key_and_order_by() -> None:
 
 
 def test_key_entries_trim_javascript_whitespace_like_ts() -> None:
-    # TS ``normalizeKeyColumns`` trims with String.prototype.trim(), which strips
-    # U+FEFF but not U+001C or U+0085 (#523); identifier-quoting.test.ts asserts
-    # the same.
     assert normalize_key_columns(["﻿id\x1c", " \x85ts﻿ "]) == ["id\x1c", "\x85ts"]

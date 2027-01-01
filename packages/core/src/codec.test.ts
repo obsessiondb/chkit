@@ -214,8 +214,6 @@ describe('codecsEqual', () => {
 })
 
 describe('codecFingerprint', () => {
-  // Each schema codec beside the compression_codec ClickHouse 26.3 and
-  // ObsessionDB 26.8 store for the CREATE TABLE chkit renders from it (#383).
   const stored: Array<[ColumnCodecSpec, string]> = [
     [{ kind: 'NONE' }, 'CODEC(NONE)'],
     [{ kind: 'LZ4' }, 'CODEC(LZ4)'],
@@ -329,7 +327,6 @@ describe('codec forms ClickHouse stores (#465)', () => {
     for (const [type, spec, stored] of widths) {
       expect(codecFingerprint(spec, type)).toBe(codecFingerprint(parseCodec(stored), type))
     }
-    // An explicit size is compared as written: no equivalence with the bare form.
     expect(codecsEqual({ kind: 'Delta', size: 1 }, { kind: 'Delta' }, 'UInt64')).toBe(false)
     expect(codecsEqual({ kind: 'Delta', size: 8 }, { kind: 'Delta' }, 'UInt64')).toBe(true)
   })
@@ -346,13 +343,11 @@ describe('codec forms ClickHouse stores (#465)', () => {
       ['String', codec.raw('ZSTD'), { kind: 'ZSTD', level: 1 }],
       ['String', codec.raw('ZSTD, AES_128_GCM_SIV'), codec.raw('ZSTD(1), AES_128_GCM_SIV')],
       ['UInt64', { kind: 'T64', mode: 'byte' }, { kind: 'T64' }],
-      // Integer literals ClickHouse reads: hex, binary, underscores.
       ['String', codec.raw('ZSTD(0x1)'), { kind: 'ZSTD', level: 1 }],
       ['String', codec.raw('ZSTD(1_0)'), { kind: 'ZSTD', level: 10 }],
       ['String', codec.raw('ZSTD(3, 0x18)'), { kind: 'ZSTD', level: 3, windowLog: 24 }],
       ['String', codec.raw('LZ4HC(0b1_0)'), { kind: 'LZ4HC', level: 2 }],
       ['UInt64', codec.raw("T64( 'bit' )"), { kind: 'T64', mode: 'bit' }],
-      // ClickHouse keeps the low 32 bits of an LZ4HC level (observed on 26.3).
       ['String', { kind: 'LZ4HC', level: 4294967297 }, parseCodec('CODEC(LZ4HC(1))') ?? []],
       ['String', codec.raw('LZ4HC(2147483648)'), parseCodec('CODEC(LZ4HC(18446744071562067968))') ?? []],
     ]
@@ -373,7 +368,6 @@ describe('codec forms ClickHouse stores (#465)', () => {
   })
 })
 
-// Schema and compression_codec pairs observed on ClickHouse 26.3.
 const MATRIX_STORED: Array<[string, ColumnCodecSpec, string]> = [
   ["SimpleAggregateFunction(sum, UInt64)", [{"kind": "Delta"}, {"kind": "LZ4"}], "CODEC(Delta(8), LZ4)"],
   ["SimpleAggregateFunction(max, DateTime)", [{"kind": "Delta"}, {"kind": "LZ4"}], "CODEC(Delta(4), LZ4)"],
@@ -458,7 +452,6 @@ describe('server matrix stored forms (#465)', () => {
   })
 })
 
-// Parser coverage beyond the server matrix; these are not server verdicts.
 describe('Enum value parsing parity', () => {
   const cases: Array<[string, string]> = [
     ["Enum('can\\'t' = 1000, 'b' = 1)", 'Delta(2),LZ4'],
@@ -477,7 +470,6 @@ describe('Enum value parsing parity', () => {
   }
 })
 
-// STORED rows from both additional ClickHouse 26.3 server matrices.
 const TYPE_MATRIX_STORED: Array<[string, string, string, string]> = [
   ["Tuple(LowCardinality(UInt64), Float64)", "Gorilla", "Tuple(LowCardinality(UInt64), Float64)", "CODEC(Gorilla(8))"],
   ["Tuple(LowCardinality(Float64), Float64)", "FPC", "Tuple(LowCardinality(Float64), Float64)", "CODEC(FPC(12))"],
@@ -526,7 +518,6 @@ for (const [type, expression, storedType, storedCodec] of TYPE_MATRIX_STORED) {
   })
 }
 
-// Parser parity includes JS whitespace that Python's built-in \s treats differently.
 const JS_TYPE_WHITESPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
 for (const space of JS_TYPE_WHITESPACE) {
   test(`type parser recognizes JS whitespace U+${space.codePointAt(0)?.toString(16)}`, () => {

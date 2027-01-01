@@ -16,16 +16,7 @@ import {
 import { identifierName, isTrivia, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 import { stringLiteral } from './sql-literal.js'
 
-/**
- * Merges the statements from a column's type change to a changed expression
- * that reads it into one ALTER, where no order of the two may work (#927): the
- * old expression may reject the new type, and the new expression the old type.
- * The statements already ran one after the other, so a merge skips states of
- * the table and, but for a DROP or an ADD that has to go first, adds none.
- *
- * The other statements stay after it, for their risk and propagation wait.
- * They set the exact expressions, and each can run again if it could before.
- */
+/** No order of separate statements may work: the old expression may reject the new type, and the new expression the old type. */
 export function groupTypeChanges(operations: MigrationOperation[], definitions: ColumnStatementDefinitions): MigrationOperation[] {
   const previous = new Map(definitions.previous.flatMap((def) => (def.kind === 'table' ? [[renderQualifiedName(def.database, def.name), def]] : [])))
   const tables = definitions.next.flatMap((def): TypeChangeTable[] => {
@@ -44,7 +35,6 @@ export function groupTypeChanges(operations: MigrationOperation[], definitions: 
   const result = [...operations]
   for (const table of tables) {
     const alter = `ALTER TABLE ${renderQualifiedName(table.def.database, table.def.name)} `
-    // The old definition has the new name of a column whose rename runs first (`renameChangedColumns`).
     const renamed = [...table.oldColumns.values()].map(({ name }) => ` TO ${quoteIdentifier(name)};`)
     if (operations.some((op) => op.type === 'alter_table_rename_column' && op.sql.startsWith(alter) && !renamed.some((to) => op.sql.endsWith(to)))) continue
     const statements = operations.map((op, index) => tableStatement(op, ids[index] ?? '', table))
@@ -57,7 +47,6 @@ export function groupTypeChanges(operations: MigrationOperation[], definitions: 
 
 interface TypeChangeTable {
   def: TableDefinition
-  /** The columns whose type changes. */
   types: string[]
   columns: ReadonlyMap<string, ColumnDefinition>
   oldColumns: ReadonlyMap<string, ColumnDefinition>
@@ -68,7 +57,6 @@ interface TypeChangeTable {
 interface Statement {
   op: MigrationOperation
   id: string
-  /** `set` is a MODIFY of the whole definition, `remove` takes the expression away before it, and `clause` removes its codec or changes its comment. */
   kind: 'add' | 'drop' | 'set' | 'remove' | 'clause' | 'other'
 }
 
@@ -90,11 +78,9 @@ function tableStatement(op: MigrationOperation, id: string, { def, columns, oldC
   return { op, id, kind: kind() }
 }
 
-/** The runs of statements in which an old or a new expression may meet a type it doesn't take. */
 function conflictingRuns(statements: Statement[], { types, columns, oldColumns, reads, oldReads }: TypeChangeTable): Array<[first: number, last: number]> {
   const sets = new Map(statements.flatMap(({ id, kind }, index) => (kind === 'set' ? [[id, index]] : [])))
   const removals = new Map(statements.flatMap(({ id, kind }, index) => (kind === 'remove' ? [[id, index]] : [])))
-  // A removed expression stays with its column's type change.
   const spans = [...removals].map(([id, index]) => ({ first: index, last: sets.get(id) ?? index, conflict: false }))
   for (const [id, index] of new Map([...sets, ...removals])) {
     const [column, old] = [columns.get(id), oldColumns.get(id)]
@@ -119,14 +105,12 @@ function conflictingRuns(statements: Statement[], { types, columns, oldColumns, 
   return runs.flatMap(({ first, last, conflict }) => (conflict ? [[first, last]] : []))
 }
 
-/** The statements with the run's changes in one ALTER, or unchanged when they can't be. */
 function mergeStatements(run: Statement[], table: TypeChangeTable, alter: string): MigrationOperation[] {
   const { def, types, columns, oldColumns, reads, oldReads } = table
   const unchanged = run.map(({ op }) => op)
   const removed = new Set(run.flatMap(({ id, kind }) => (kind === 'remove' ? [id] : [])))
-  // ClickHouse checks a reader against the old type of a column without an expression, and
-  // 26.8 to 26.10 of any column. It also puts a constant expression into the reader, where
-  // its value can fail.
+  // ClickHouse checks a reader against the old type of a column without an expression, and 26.8 to 26.10 of any column.
+  // It also puts a constant expression into the reader, where its value can fail.
   const casts = new Set(run.flatMap(({ id, kind }) => {
     const column = columns.get(id)
     if (!column) return []
@@ -134,7 +118,6 @@ function mergeStatements(run: Statement[], table: TypeChangeTable, alter: string
     if (reads.get(id)?.size || removed.has(id)) return []
     return kind === 'add' || (kind === 'set' && (column.default !== undefined || column.defaultKind === 'EPHEMERAL')) ? [column] : []
   }))
-  // An ADD that no merged expression reads can stay where it is.
   const needed = new Set<string>()
   for (const { id, kind } of [...run].reverse()) {
     if (kind !== 'add' || needed.has(id)) for (const other of reads.get(id) ?? []) needed.add(other)
@@ -202,7 +185,7 @@ function mergeStatements(run: Statement[], table: TypeChangeTable, alter: string
   }
   const [carried] = carrier === undefined ? [] : rest.splice(carrier, 1)
   if (!carried) {
-    // Every statement needs a cast. An ADD that reads nothing can run first, and its readers then need none.
+    // An ADD that reads nothing can run first, and its readers then need no cast.
     const adds = run.filter(({ id, kind }) => kind === 'add' && !reads.get(id)?.size)
     if (adds.length === 0 || run.some(({ kind }) => kind === 'drop')) return unchanged
     const others = mergeStatements(run.filter((statement) => !adds.includes(statement)), table, alter)
@@ -216,11 +199,7 @@ const STRING_TYPE = /^(LowCardinality\()?(Nullable\()?String\b/
 const MAP_TYPE = /^(SimpleAggregateFunction\(\w+, *)?Map\(/
 const NUMBER_OR_TIME_TYPE = /^(LowCardinality\()?(Nullable\()?(Bool|U?Int(8|16|32|64)|Float\d+|Date(32|Time|Time64)?|Decimal)\b/
 
-/**
- * ClickHouse can change a column it doesn't store to a type the old one can't
- * be cast to. Every type has a cast to a scalar, a string to all but a Map,
- * and a number or a time to DateTime64 and Decimal.
- */
+/** ClickHouse can change a column it doesn't store to a type the old one can't be cast to. */
 function mayRefuseCast(old: ColumnDefinition | undefined, column: ColumnDefinition): boolean {
   if (!old || ![old, column].some(({ defaultKind }) => defaultKind === 'ALIAS' || defaultKind === 'EPHEMERAL')) return false
   const [from, to] = [renderColumnType(old), renderColumnType(column)]
@@ -235,17 +214,15 @@ function losesNull(old: ColumnDefinition | undefined, column: ColumnDefinition |
   return old !== undefined && column !== undefined && nullable(old) && !nullable(column)
 }
 
-/** The types whose parts getSubcolumn() reads as `a.b` does. */
 const SUBCOLUMN_TYPE = /^(Array|Dynamic|JSON|Map|Nested|Nullable|Tuple|Variant)\b/
 
-/** Undefined for a type without a default value in some releases. */
+/** Some releases have no default value for these types. */
 function withImplicitDefault(column: ColumnDefinition): ColumnDefinition | undefined {
   const type = renderColumnType(column)
   if (/^Nested\b|\bAggregateFunction\b/.test(type)) return undefined
   return { ...column, default: { expression: `materialize(defaultValueOfTypeName(${stringLiteral(type)}))` } }
 }
 
-/** Whether the name at `start` to `end` can only be a column, so a cast can take its place. */
 function isColumnRead(tokens: SQLToken[], start: number, end: number, columns: ReadonlyMap<string, unknown>): boolean {
   const [caller, before, token, after] = [tokens[start - 2]?.text ?? '', tokens[start - 1], tokens[start], tokens[end + 1]]
   const keyword = (other: SQLToken | undefined) => other?.kind === 'identifier' && EXPRESSION_KEYWORDS.has(other.text.toLowerCase())
@@ -255,12 +232,7 @@ function isColumnRead(tokens: SQLToken[], start: number, end: number, columns: R
   return keyword(before) && !columns.has(before.text)
 }
 
-/**
- * Casts the reads of changed columns to their new types and keeps the rest of
- * the expression. Undefined when a name may be an alias, a keyword or a unit
- * instead, or for a part of a column that is more than names and then indexes,
- * such as the `a.b[]`, `a.b.:UInt64` and `a.^b` of a JSON column.
- */
+/** Undefined when a name may be an alias, a keyword or a unit instead of a column. */
 function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: ReadonlySet<ColumnDefinition>): ColumnDefinition | undefined {
   const expression = column.default === undefined ? '' : renderDefault(column.default)
   const columns = new Map(read.map((other) => [other.name, other]))
@@ -278,7 +250,6 @@ function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: Re
     const named = columns.get(name ?? '')
     if (named && casts.has(named) && !skipped.has(i) && tokens[i - 1]?.text.toUpperCase() === 'AS') return undefined
     if (tokens[i - 1]?.text === '.') {
-      // A part of another expression, as in `f(x).a`, or of what an index gives.
       if (token.kind === 'number') path = []
       if (path.length === 0) continue
       path.push(name ?? '')
@@ -287,7 +258,7 @@ function withCasts(column: ColumnDefinition, read: ColumnDefinition[], casts: Re
     if (path.length === 0 || skipped.has(start) || skipped.has(i) || (tokens[i + 1]?.text === '.' && !isIndex(i + 1)) || (path.length === 1 && tokens[i + 1]?.text === '(')) continue
     const other = columns.get(longestColumnPrefix(path, columns) ?? '')
     if (!other && path.length > 1) return undefined
-    // A bare `true` is the literal, whatever the columns.
+    // A bare `true` is the literal, even when a column has that name.
     if (!other || !casts.has(other) || (token.kind === 'identifier' && path.length === 1 && LITERAL_WORDS.has(token.text.toLowerCase()))) continue
     const subcolumn = path.join('.').slice(other.name.length + 1)
     // The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.

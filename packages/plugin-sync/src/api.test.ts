@@ -132,7 +132,6 @@ describe('exported pipeline discovery', () => {
     const activeCheck = await plugin.hooks.onCheck({ config: resolveConfig({ entry: active }) })
     expect(activeCheck.findings).toEqual([])
 
-    // A selected host service is insufficient: its insert API may discard JSON/settings.
     for (const command of plugin.commands.filter((command) => command.name !== 'list')) {
       const output: unknown[] = []
       const code = await command.run({

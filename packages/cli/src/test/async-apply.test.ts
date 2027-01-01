@@ -5,7 +5,6 @@ import type { ClickHouseExecutor, QueryStatus } from '@chkit/clickhouse'
 import { applyAsyncStatement } from '../commands/migrate/async-apply'
 import type { JournalStore, MigrationRowState } from '../runtime/journal-store'
 
-/** Minimal in-memory journal store: applyAsyncStatement only reads/writes migration state. */
 function makeJournalStore(): JournalStore {
   let state: MigrationRowState | null = null
   return {
@@ -24,12 +23,10 @@ function makeJournalStore(): JournalStore {
   } as unknown as JournalStore
 }
 
-/** A db whose queryStatus follows a scripted sequence; `throw524` simulates a gateway timeout. */
 function makeDb(sequence: Array<QueryStatus | 'throw524'>): ClickHouseExecutor {
   let i = 0
   return {
     async query() {
-      // Server clock reads, before the in-flight check and before each submission.
       return [{ now_ms: 0, database: 'default' }]
     },
     async submit() {
@@ -61,7 +58,7 @@ const base = {
 describe('applyAsyncStatement — transient poll errors', () => {
   test('tolerates a burst of 524s during polling, then completes', async () => {
     const db = makeDb([
-      { status: 'unknown' }, // in-flight check before submit
+      { status: 'unknown' },
       'throw524',
       'throw524',
       'throw524',
@@ -74,7 +71,7 @@ describe('applyAsyncStatement — transient poll errors', () => {
   })
 
   test('gives up after the budget with async_outcome_unknown, not a silent abort', async () => {
-    const db = makeDb([{ status: 'unknown' }, 'throw524']) // unknown once, then 524 forever
+    const db = makeDb([{ status: 'unknown' }, 'throw524'])
 
     await expect(
       applyAsyncStatement({ ...base, db, journalStore: makeJournalStore() }),
@@ -87,7 +84,6 @@ describe('applyAsyncStatement — transient poll errors', () => {
     await expect(
       applyAsyncStatement({ ...base, db, journalStore: makeJournalStore() }),
     ).rejects.toMatchObject({
-      // The attempt's id is random (#767).
       message: expect.stringMatching(
         /^Async migration step load_table_data \(statement 2 of 20260101_load, query_id [0-9a-f-]{36}\): the journal records an attempt of it and no replica runs it, but chkit cannot tell whether it finished: polling failed 21× in a row \(ClickHouse request failed: error code: 524\)\. Nothing was submitted/,
       ),

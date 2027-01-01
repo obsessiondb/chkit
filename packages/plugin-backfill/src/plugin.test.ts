@@ -41,8 +41,7 @@ describe('@chkit/plugin-backfill plugin surface', () => {
   })
 
   test('plan turns parallel replicas off under the setting name every ClickHouse version accepts', async () => {
-    // enable_parallel_replicas is only an alias from 24.10 on; older servers reject it
-    // with UNKNOWN_SETTING, so every planning query would fail there.
+    // enable_parallel_replicas is an alias from 24.10 on; older servers reject it with UNKNOWN_SETTING.
     const sent: unknown[] = []
     spyOn(planner, 'buildBackfillPlan').mockImplementation(async (input) => {
       sent.push(input.querySettings)

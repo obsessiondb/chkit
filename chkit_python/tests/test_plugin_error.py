@@ -1,5 +1,3 @@
-"""Tests for `chkit.core.plugin_error.wrap_plugin_run`."""
-
 from __future__ import annotations
 
 from typing import Any

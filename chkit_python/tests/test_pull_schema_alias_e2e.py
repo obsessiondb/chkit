@@ -1,12 +1,3 @@
-"""``chkit pull schema`` is ``chkit pull`` (#771).
-
-In TS, ``pull`` is a plugin whose one command is ``schema``: ``chkit pull``
-runs it, and so do ``chkit pull schema`` and ``chkit plugin pull schema``.
-chkit-py's ``pull`` is a built-in command that takes a leading ``schema`` the
-same way: only the first argument, and only when it is ``schema``. Any other
-argument is the usual stray-argument error.
-"""
-
 from __future__ import annotations
 
 import json
@@ -39,8 +30,6 @@ def empty_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _write_project(root: Path, *, plugins: str = "") -> Path:
-    """A project with the local test target; ``plugins`` is the config's
-    ``plugins`` list, after an import of ``obsessiondb``."""
     env = resolve_live_env()
     clickhouse = json.dumps(
         {
@@ -138,7 +127,6 @@ def test_any_other_argument_is_a_stray_argument_in_a_project(
 
 
 def test_pull_schema_in_a_project_is_pull(project: Path) -> None:
-    # A database that does not exist: pull reads an empty schema.
     args = ["--database", f"{create_prefix('pull_alias_py')}db", "--dryrun"]
     for extra in [[], ["--json"]]:
         pull = _run("pull", *args, *extra)
@@ -160,14 +148,11 @@ def test_pull_schema_writes_the_file_as_pull_does(project: Path) -> None:
     assert result.exit_code == 0, format_test_diagnostic("chkit pull schema", result)
     assert json.loads(result.stdout)["outFile"] == str(project.resolve() / "pulled.py")
     assert (project / "pulled.py").is_file()
-    # `schema` is the value of -o here, not the command name.
     named = _run("pull", *args, "-o", "schema", "--json")
     assert named.exit_code == 0, format_test_diagnostic("chkit pull -o schema", named)
     assert (project / "schema").is_file()
 
 
-# As TS runs the installed pull plugin when the config does not register one
-# (#771), with or without other plugins.
 @pytest.mark.parametrize("plugins", ["", "obsessiondb()"])
 def test_plugin_pull_is_the_pull_plugin_in_a_project(empty_dir: Path, plugins: str) -> None:
     project = _write_project(empty_dir, plugins=plugins)
@@ -211,7 +196,6 @@ def test_plugin_pull_is_the_pull_plugin_in_a_project(empty_dir: Path, plugins: s
 
 
 def test_database_values_split_on_commas_in_both_routes(project: Path) -> None:
-    # As TS parses a string[] flag: split on commas, trimmed, also repeated.
     prefix = create_prefix("pull_alias_py")
     names = [f"{prefix}a", f"{prefix}b", f"{prefix}c"]
     args = ["-d", f"{names[0]}, {names[1]}", "--database", names[2], "--dryrun", "--json"]
@@ -225,8 +209,6 @@ def test_database_values_split_on_commas_in_both_routes(project: Path) -> None:
 def test_pull_closes_each_client_once(
     project: Path, monkeypatch: pytest.MonkeyPatch, route: list[str]
 ) -> None:
-    # `chkit plugin` opens a client and closes it; pull closes only the
-    # clients it opens itself (#771).
     closes: dict[int, int] = {}
     close = ClickHouseClient.close
 
@@ -242,7 +224,6 @@ def test_pull_closes_each_client_once(
     assert set(closes.values()) == {1}, closes
 
     closes.clear()
-    # The file exists now: pull fails after reading the server.
     failed = _run(*route, *args, "--json")
     assert failed.exit_code == 2, format_test_diagnostic("chkit pull", failed)
     assert json.loads(failed.stdout)["ok"] is False

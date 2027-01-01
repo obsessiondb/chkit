@@ -1,10 +1,3 @@
-"""End-to-end CLI tests for the `--table` flag on generate / check / drift / migrate.
-
-The migrate variant exercises only the planning path (no real ClickHouse
-needed) because the prompt + apply path requires a journal store. The
-other commands run fully against the local snapshot/schema.
-"""
-
 from __future__ import annotations
 
 import json
@@ -93,27 +86,20 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-# ---------- chkit generate --table ----------
-
-
 def test_generate_table_scope_filters_to_one_table(
     runner: CliRunner, project: Path
 ) -> None:
-    # Initial generate creates both tables.
     result = runner.invoke(app, ["generate", "--name", "init"])
     assert result.exit_code == 0, result.output
 
-    # Change events table; users unchanged.
     (project / "schema_v1.py").write_text(
         SCHEMA_TWO_TABLES_EVENTS_CHANGED, encoding="utf-8"
     )
 
-    # Without --table, both changes are planned (well, only events here).
     result = runner.invoke(app, ["generate", "--dryrun", "--json"])
     payload = json.loads(result.output)
     assert payload["operationCount"] > 0
 
-    # With --table users (which has no changes), no operations are planned.
     result = runner.invoke(app, ["generate", "--dryrun", "--json", "--table", "users"])
     payload = json.loads(result.output)
     assert payload["operationCount"] == 0
@@ -145,7 +131,6 @@ def test_generate_table_scope_prefix_match(
         app, ["generate", "--dryrun", "--json", "--table", "event*"]
     )
     payload = json.loads(result.output)
-    # events should match; user changes (none) don't appear.
     assert payload["operationCount"] >= 1
 
 
@@ -196,7 +181,6 @@ probe = ChxPlugin(manifest=ChxPluginManifest(name="probe", api_version=1), hooks
 def test_generate_table_scope_reaches_plugin_hooks_as_in_ts(
     runner: CliRunner, project: Path
 ) -> None:
-    """Hooks get the resolved scope, and on_plan_created the unfiltered plan (#457)."""
     runner.invoke(app, ["generate", "--name", "init"])
     log_path = project / "hooks.log"
     config_path = project / "clickhouse.config.py"
@@ -214,8 +198,6 @@ def test_generate_table_scope_reaches_plugin_hooks_as_in_ts(
     result = runner.invoke(app, ["generate", "--dryrun", "--json", "--table", "users"])
 
     assert result.exit_code == 0, result.output
-    # The scope filter runs after the hook, so the operation it adds for
-    # events (outside --table users) is dropped too.
     assert json.loads(result.output)["operationCount"] == 0
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert entries == [
@@ -230,14 +212,9 @@ def test_generate_table_scope_reaches_plugin_hooks_as_in_ts(
     ]
 
 
-# ---------- chkit drift --table ----------
-
-
 def test_drift_table_scope_filters(runner: CliRunner, project: Path) -> None:
-    """drift compares the snapshot with the live server, scoped to the selector."""
     runner.invoke(app, ["generate", "--name", "init"])
 
-    # Nothing is migrated: the scoped table is missing on the server.
     result = runner.invoke(app, ["drift", "--json", "--table", "users"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
@@ -245,7 +222,6 @@ def test_drift_table_scope_filters(runner: CliRunner, project: Path) -> None:
     assert payload["missing"] == ["table:default.users"]
     assert payload["scope"]["matchedTables"] == ["default.users"]
 
-    # A selector that matches no snapshot table is a no-op, as in TS.
     result = runner.invoke(app, ["drift", "--json", "--table", "nonexistent"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
@@ -253,16 +229,11 @@ def test_drift_table_scope_filters(runner: CliRunner, project: Path) -> None:
     assert payload["warning"] == 'No tables matched selector "nonexistent".'
 
 
-# ---------- chkit check --table ----------
-
-
 def test_check_table_scope_filters_drift(
     runner: CliRunner, project: Path
 ) -> None:
-    """check compares against the live ClickHouse by default, as in TS (#405)."""
     runner.invoke(app, ["generate", "--name", "init"])
 
-    # The migration is not applied: the scoped table is missing on the server.
     result = runner.invoke(app, ["check", "--json", "--table", "users"])
     assert result.exit_code == 1, result.output
     payload = json.loads(result.output)

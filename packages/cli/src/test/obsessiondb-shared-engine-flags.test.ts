@@ -5,8 +5,7 @@ import { join } from 'node:path'
 
 import { CORE_ENTRY, WORKSPACE_ROOT, runCli } from './testkit.test'
 
-// These tests shell out to the CLI several times. Keep them serial even when the
-// package test script runs with --concurrent.
+// These tests shell out several times, so keep them serial under --concurrent.
 const test = bunTest.serial
 
 const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsessiondb/src/index.ts')
@@ -14,17 +13,7 @@ const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsession
 const LOCAL_URL = 'http://localhost:8123'
 const OBSESSIONDB_URL = 'https://flags-test.obsessiondb.com:8443'
 
-/**
- * `--force-shared-engines` / `--no-shared-engines` override the obsessiondb
- * plugin's host auto-detection. The plugin used to read the parsed flags without
- * their `--` prefix, so both overrides were silently ignored. Runs the real CLI
- * with `generate` and `snapshot rebuild` (neither connects to ClickHouse) and an
- * empty XDG_CONFIG_HOME so no local ObsessionDB login leaks into the run.
- *
- * The flags only decide whether storage_policy is stripped: core writes the
- * standard engine name for every target, so the `SharedMergeTree` fixture table
- * is created as `MergeTree()` whatever the URL or flag.
- */
+/** The flags only decide whether storage_policy is stripped: core writes the standard engine name for every target. */
 describe('obsessiondb Shared-engine override flags', () => {
   test('auto-detection strips storage_policy for regular ClickHouse', async () => {
     const createTable = await planCreateTable(LOCAL_URL, [])
@@ -53,14 +42,11 @@ describe('obsessiondb Shared-engine override flags', () => {
   })
 
   test('a later generate without the override plans nothing for storage_policy', async () => {
-    // The plugin applies the same decision to the previous snapshot as to the
-    // schema, so dropping the flag no longer plans a RESET the server rejects (#466).
     const operations = await planNextGenerateWithoutFlags(LOCAL_URL, ['--force-shared-engines'])
     expect(operations).toEqual([])
   })
 
   test("an ObsessionDB host gives a table without storage_policy the 's3' every Shared table has", async () => {
-    // Pull reads it back, so the schema, snapshot and CREATE carry it too (#466).
     const createTable = await planCreateTable(OBSESSIONDB_URL, [], null)
     expect(createTable).toContain("SETTINGS index_granularity = 8192, storage_policy = 's3';")
   })
@@ -81,9 +67,6 @@ describe('obsessiondb Shared-engine override flags', () => {
   })
 
   test('snapshot rebuild accepts the overrides and matches what generate would write', async () => {
-    // `snapshot rebuild` runs the same onSchemaLoaded rewrite as `generate`, so
-    // without the flag a regular-ClickHouse target drops storage_policy, and with
-    // --force-shared-engines the rebuilt snapshot keeps it.
     expect(await rebuildSnapshotSettings(LOCAL_URL, [])).toEqual({ index_granularity: 8192 })
     expect(await rebuildSnapshotSettings(LOCAL_URL, ['--force-shared-engines'])).toEqual({
       index_granularity: 8192,

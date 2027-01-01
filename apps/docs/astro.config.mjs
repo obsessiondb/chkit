@@ -10,11 +10,8 @@ import { DOCS_PRODUCTS } from './src/data/docs-products';
 const isDev = process.argv.includes('dev');
 const enableAgentation = isDev || process.env.PUBLIC_AGENTATION_ENABLED === 'true';
 
-// https://astro.build/config
 export default defineConfig({
-	// Canonical site URL — required for the @astrojs/sitemap integration,
-	// canonical links, and the blog's RSS feed (starlight-blog only emits
-	// /blog/rss.xml when `site` is set).
+	// starlight-blog only emits /blog/rss.xml when `site` is set.
 	site: 'https://chkit.obsessiondb.com',
 	redirects: {
 		'/ingestion': '/sync/',
@@ -30,9 +27,6 @@ export default defineConfig({
 			description: 'Manage ClickHouse schemas in code, review migration SQL, and detect drift with chkit.',
 			routeMiddleware: './src/route-data.ts',
 			customCss: ['./src/styles/custom.css'],
-			// Blog lives at /blog. `navigation: 'none'` so the plugin doesn't
-			// override SiteTitle/ThemeSelect (we already override both) — we add
-			// our own "Blog" header link instead.
 			plugins: [
 				starlightBlog({
 					title: 'Blog',

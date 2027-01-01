@@ -1,16 +1,3 @@
-"""1:1 port of ``packages/plugin-backfill/src/async-backfill.e2e.test.ts``.
-
-Live execute-loop coverage: drives ``execute_backfill`` against a real
-cluster — submitting the chunk INSERT...SELECTs, polling ``system.processes``
-/ ``system.query_log`` to completion, and verifying the data lands. Covers
-the full run plus the resume and replay-failed paths, which are otherwise
-only exercised against a mock executor.
-
-Requires a reachable ClickHouse (defaults to the local test stack on
-``CHKIT_TEST_PORT``, default 8123; see ``tests/e2e_testkit.py``). Hard-fails
-when the server is unreachable — never skips.
-"""
-
 from __future__ import annotations
 
 import time
@@ -55,11 +42,10 @@ def _clickhouse_config(env: LiveEnv) -> ChxResolvedClickHouseConfig:
 def _connect_or_fail(
     config: ChxResolvedClickHouseConfig, env: LiveEnv
 ) -> ClickHouseClient:
-    """Hard-fail (never skip) when ClickHouse is unreachable."""
     try:
         client = ClickHouseClient.connect(config)
         client.query("SELECT 1")
-    except Exception as exc:  # connection failure must fail loudly, never skip
+    except Exception as exc:
         pytest.fail(
             f"Failed to connect to ClickHouse at {env.clickhouse_url} "
             f"(user={env.clickhouse_user}, database={env.clickhouse_database}). "
@@ -73,7 +59,6 @@ def _connect_or_fail(
 def _wait_for_table(
     ddl: ClickHouseClient, database: str, table: str, timeout_s: float = 30.0
 ) -> None:
-    """State-based poll for eventually-consistent DDL (TS ``waitForTable``)."""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         rows = ddl.query(
@@ -137,10 +122,8 @@ def _sql_for_chunk(ctx: _ExecContext, chunk_id: str) -> str:
 def exec_ctx() -> Iterator[_ExecContext]:
     env = resolve_live_env()
     config = _clickhouse_config(env)
-    # DDL / inserts / counts go through the session-bound client (sequential).
     ddl = _connect_or_fail(config, env)
-    # The execute loop submits + polls in parallel; per-thread connections avoid
-    # session-locking errors under concurrency.
+    # Per-thread connections avoid session-locking errors under concurrency.
     run_executor = _ThreadLocalExecutor(config)
 
     db = env.clickhouse_database
@@ -157,8 +140,8 @@ def exec_ctx() -> Iterator[_ExecContext]:
     rows = [{"id": i, "bucket": i % 4, "payload": "x" * 256} for i in range(SOURCE_ROWS)]
     ddl.insert(source_fqn, rows)
 
-    # A fresh insert can precede its system.parts metadata on ObsessionDB.
-    # A zero byte count would request one-byte chunks and millions of row probes.
+    # On ObsessionDB an insert can precede its system.parts metadata; zero bytes would plan
+    # one-byte chunks.
     def source_bytes() -> int:
         count = _count_rows(ddl, source_fqn)
         metrics = ddl.query(
@@ -243,8 +226,6 @@ def test_resume_skips_already_completed_chunks_without_re_inserting_them(
 ) -> None:
     exec_ctx.ddl.execute(f"TRUNCATE TABLE {exec_ctx.target_fqn}")
 
-    # Simulate a prior run that finished exactly the first chunk: insert its
-    # rows out-of-band and mark it done in the resume checkpoint.
     assert len(exec_ctx.plan.chunks) > 0, "plan produced no chunks"
     first_chunk_id = exec_ctx.plan.chunks[0].id
     exec_ctx.ddl.execute(_sql_for_chunk(exec_ctx, first_chunk_id))
@@ -262,14 +243,12 @@ def test_resume_skips_already_completed_chunks_without_re_inserting_them(
         concurrency=3,
         poll_interval_ms=250,
         resume_from=resume_from,
-        # Progress this release saved: a chunk it does not list never ran.
         checkpoint_version=CHECKPOINT_VERSION,
     )
 
     assert result.failed == 0
     assert result.completed == len(exec_ctx.plan.chunks)
-    # Re-running the first chunk would push the target above the source count;
-    # an exact match proves it was skipped, not duplicated.
+    # Re-running the first chunk would push the target above the source count.
     assert _count_rows(exec_ctx.ddl, exec_ctx.target_fqn) == SOURCE_ROWS
 
 
@@ -278,7 +257,6 @@ def test_replay_failed_re_runs_a_failed_chunk_and_restores_the_full_row_count(
 ) -> None:
     exec_ctx.ddl.execute(f"TRUNCATE TABLE {exec_ctx.target_fqn}")
 
-    # Simulate a prior run where every chunk except the first one succeeded.
     chunk_ids = [chunk.id for chunk in exec_ctx.plan.chunks]
     assert len(chunk_ids) > 0, "plan produced no chunks"
     failed_id = chunk_ids[0]
@@ -314,8 +292,6 @@ def test_replay_failed_re_runs_a_failed_chunk_and_restores_the_full_row_count(
             accept_unknown=accept_unknown,
         )
 
-    # #765: the checkpoint says failed, but the server has no row of the
-    # chunk, so nothing proves it did not write its rows: no replay.
     with pytest.raises(RuntimeError) as raised:
         replay(accept_unknown=False)
     assert (
@@ -332,9 +308,6 @@ def test_replay_failed_re_runs_a_failed_chunk_and_restores_the_full_row_count(
     assert _count_rows(exec_ctx.ddl, exec_ctx.target_fqn) == SOURCE_ROWS
 
 
-# #765: a replay started right after the failure used to reuse the failed
-# attempt's query id, so polling read that attempt's ExceptionWhileProcessing
-# row in the query_log flush gap and marked the finished replay failed.
 def test_a_replay_started_right_after_a_chunk_failed_ends_done(
     exec_ctx: _ExecContext,
 ) -> None:
@@ -349,11 +322,7 @@ def test_a_replay_started_right_after_a_chunk_failed_ends_done(
 
     plan_id = f"{exec_ctx.plan.plan_id}-quick-replay"
     first_id = f"backfill-{plan_id}-{failed_id}"
-    # The first attempt fails while it runs, which query_log records as
-    # ExceptionWhileProcessing, the row a KILL QUERY also leaves. The submit
-    # fails with it (or with the reset of the started response), so the run
-    # stops before it records the chunk, like the run in #765.
-    # Its id is saved before the send, sent once.
+    # Fails while it runs, which query_log records like a KILL QUERY.
     first_run: list[BackfillProgress] = []
     with pytest.raises(Exception):  # noqa: B017, PT011
         execute_backfill(
@@ -373,7 +342,7 @@ def test_a_replay_started_right_after_a_chunk_failed_ends_done(
     )
     assert logged.status == "failed"
 
-    # Replay at once: the failure is seconds old.
+    # Replay at once, inside the query_log flush gap.
     assert first_run[-1][failed_id] == BackfillChunkState(
         status="pending", query_id=first_id, single_send=True
     )
@@ -398,9 +367,6 @@ def test_a_replay_started_right_after_a_chunk_failed_ends_done(
     assert _count_rows(exec_ctx.ddl, exec_ctx.target_fqn) == SOURCE_ROWS
 
 
-# #765: a run that dies while a replay's INSERT runs leaves the chunk pending
-# under the replay's id. A resume right after the INSERT committed must find
-# its outcome, not run the chunk a second time.
 def test_a_resume_right_after_a_replay_committed_records_it_done(
     exec_ctx: _ExecContext,
 ) -> None:
@@ -453,9 +419,7 @@ def test_a_resume_right_after_a_replay_committed_records_it_done(
     assert _count_rows(exec_ctx.ddl, exec_ctx.target_fqn) == SOURCE_ROWS
 
 
-# #765: a recorded attempt that left no row in query_log (log_queries = 0
-# here; a slow or disabled log does the same) may have written its rows. The
-# resume stops; accept_unknown replays it under a new id.
+# log_queries = 0 stands for any lost query_log row.
 def test_a_resume_stops_on_a_recorded_attempt_query_log_has_no_row_of(
     exec_ctx: _ExecContext,
 ) -> None:
@@ -494,7 +458,6 @@ def test_a_resume_stops_on_a_recorded_attempt_query_log_has_no_row_of(
             chunk_ids=chunk_ids,
             build_query=lambda chunk_id: _sql_for_chunk(exec_ctx, chunk_id),
             poll_interval_ms=100,
-            # No outcome will ever appear, so there is nothing to wait for between the reads.
             outcome_recheck_interval_ms=50,
             accept_unknown=accept_unknown,
             resume_from={
@@ -525,8 +488,6 @@ def test_a_resume_stops_on_a_recorded_attempt_query_log_has_no_row_of(
     assert _count_rows(exec_ctx.ddl, exec_ctx.target_fqn) == SOURCE_ROWS
 
 
-# #765 round 2: a chunk that fails after a block committed leaves those rows in
-# the target; --replay-failed must not write them again.
 def test_a_chunk_that_failed_after_writing_rows_is_not_replayed_by_replay_failed(
     exec_ctx: _ExecContext,
 ) -> None:

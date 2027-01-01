@@ -91,9 +91,7 @@ export default schema(orders, byDay('${byDay}'), byDay('${byDayAlt}'), statuses,
       const cleanCheck = runCli(fixture.dir, ['check', '--strict', '--config', fixture.configPath, '--json'], cliEnv)
       expect(cleanCheck.exitCode).toBe(0)
 
-      // DROP + CREATE rather than CREATE OR REPLACE, which ObsessionDB does not
-      // apply on every replica. Each CREATE waits for its DROP on every replica,
-      // or it can land on one that still lists the view (#712).
+      // ObsessionDB does not apply CREATE OR REPLACE on every replica, and a CREATE can land on one that still lists the dropped view.
       await executor.command(`DROP VIEW ${q(report)} SYNC`)
       await waitForDDLPropagation(executor, 'drop_view', `view:${database}.${report}`)
       await executor.command(`CREATE VIEW ${q(report)} AS SELECT day, sum(amount) AS revenue FROM ${q(orders)} WHERE status != 'Refunded' GROUP BY day`)
@@ -152,10 +150,7 @@ export default schema(orders, byDay('${byDay}'), byDay('${byDayAlt}'), statuses,
     const q = (name: string) => `${quoteIdent(database)}.${quoteIdent(name)}`
 
     try {
-      // ClickHouse stores FLOOR as floor and the alias CEILING as ceil, while
-      // case-sensitive names such as toUnixTimestamp are stored as written.
-      // Drift must converge the registered spellings without lowercasing
-      // case-sensitive or unknown names.
+      // ClickHouse stores FLOOR as floor and CEILING as ceil, but case-sensitive names such as toUnixTimestamp as written.
       await writeFile(fixture.schemaPath, `import { schema, table, view } from '${CORE_ENTRY}'
 const orders = table({
   database: '${database}', name: '${orders}', engine: 'MergeTree()', orderBy: ['id'],

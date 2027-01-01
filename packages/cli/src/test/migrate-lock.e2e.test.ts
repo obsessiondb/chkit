@@ -6,10 +6,6 @@ import { acquireMigrateLock, claimsSelectSql, LOCK_ROW_PREFIX } from '../command
 import type { MigrateError } from '../commands/migrate/errors.js'
 import { LOCAL, quiet, TIMEOUT_MS, tryAcquire, withTarget } from './migrate-lock-fixture.js'
 
-// #716: the migrate lock against a live server, with a short lease. A lock held
-// through its renewals, its refusal of another run and its release are in
-// migrate-lock-long-statement.e2e.test.ts.
-
 describe('migrate lock on a live server (#716)', () => {
   test('the claim of a run that stopped without releasing it expires after the lease', async () => {
     await withTarget('lock_expiry', async (db, target, other) => {
@@ -29,8 +25,6 @@ describe('migrate lock on a live server (#716)', () => {
       }
       expect(String((await readCrashed())?.released)).toMatch(/^(false|0)$/)
 
-      // The takeover first watches the stale claim for validMs + observeMarginMs,
-      // then releases it: record the waits and log lines in their order.
       const events: string[] = []
       const started = performance.now()
       const next = await acquireMigrateLock(db, target, { log: (line) => events.push(line) }, {
@@ -38,7 +32,6 @@ describe('migrate lock on a live server (#716)', () => {
         sleep: async (ms) => {
           events.push(`sleep ${ms}`)
           await Bun.sleep(ms)
-          // Still not released when the wait ends.
           events.push(`released after sleep: ${String((await readCrashed())?.released)}`)
         },
       })

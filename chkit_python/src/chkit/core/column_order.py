@@ -1,5 +1,3 @@
-"""Order the column statements of a plan by the columns their expressions read."""
-
 from __future__ import annotations
 
 import json
@@ -26,8 +24,7 @@ from chkit.core.model import (
 from chkit.core.object_dependencies import order_by_dependencies
 from chkit.core.sql import column_type_fingerprint
 
-# The table TTL statement (MODIFY or REMOVE TTL) sorts with the column
-# statements: it reads columns that are added and dropped (#769).
+# A table TTL reads columns too, so it is ordered with them.
 _COLUMN_STATEMENTS = frozenset(
     {
         "alter_table_add_column",
@@ -50,36 +47,11 @@ def order_column_statements(
     next_: Sequence[SchemaDefinition],
     renames: Sequence[ColumnRenameSuggestion],
 ) -> list[MigrationOperation]:
-    """Order the column and TTL statements of every table in one sort (TS orderColumnStatements).
-
-    The statements are ADD, MODIFY, DROP and RENAME COLUMN and the table TTL
-    statement, from their key order (#681, #745, #746, #758, #769, #775):
-
-    - an ADD or MODIFY whose new DEFAULT, MATERIALIZED or ALIAS expression, or
-      a table TTL that reads column X runs after the ADD of X or the RENAME to X;
-    - a DROP of X runs after the MODIFY or DROP of every column whose old
-      expression reads X, and after the TTL change when the old TTL reads X,
-      since ClickHouse refuses to drop a column something still reads. A
-      RENAME away from X needs no such wait: ClickHouse rewrites the
-      expressions and the TTL that read X to the new name;
-    - a MODIFY whose new expression would close a cycle with an old
-      expression runs after the MODIFY that removes that old read
-      (``_cycle_releases``);
-    - a MODIFY that changes the type of X runs after the statements that stop
-      reading X, and before those that start reading it (``_add_type_change_order``, #814);
-    - when the order still closes a cycle in a table whose reads are certain
-      (``_repaired_order``), the first breaker in key order runs before the
-      MODIFY that closes it (``_break_closed_cycles``, #775);
-    - statements of the same column keep their order.
-
-    Members of a cycle keep their key order. The statements fill the positions
-    the column statements had, so every other operation keeps its place, and
-    a table's statements never move past another table's (they share no
-    edge). ``renames`` names the columns of each RENAME COLUMN in ``operations``.
-    """
+    # ClickHouse refuses to drop a column that something still reads. A RENAME COLUMN needs no such
+    # wait: it rewrites the expressions and the TTL.
     reads = _column_default_reads(next_, column_key_of=_column_object_id)
     old_reads = _column_default_reads(previous, column_key_of=_column_object_id)
-    # ALTER's check for cyclic defaults also reads lambda parameters (#799).
+    # ClickHouse's ALTER check for cyclic defaults also reads lambda parameters.
     cycle_reads = _column_default_reads(next_, lambdas=True, column_key_of=_column_object_id)
     old_cycle_reads = _column_default_reads(previous, lambdas=True, column_key_of=_column_object_id)
     ttl_reads = _table_ttl_reads(next_)
@@ -90,7 +62,6 @@ def order_column_statements(
     }
     statements = sorted((op for op in operations if is_column_statement(op)), key=lambda op: op.key)
     ids = _statement_object_ids(statements, previous, next_, renames)
-    # The statements of one object (``ids``) are next to each other in key order.
     last_of: dict[str, int] = {}
     previous_of: list[int | None] = []
     for index, id_ in enumerate(ids):
@@ -135,7 +106,6 @@ def order_column_statements(
         if op.type == "alter_table_drop_column":
             for other in releasers.get(id_, []):
                 found[other] = None
-        # A column's last statement is the MODIFY COLUMN that sets its new expression.
         if op.type == "alter_table_modify_column" and last_of[id_] == index:
             for column in releases.get(id_, []):
                 for other in modifies.get(column, []):
@@ -176,14 +146,6 @@ def _statement_object_ids(
     next_: Sequence[SchemaDefinition],
     renames: Sequence[ColumnRenameSuggestion],
 ) -> list[str]:
-    """The id of the object each column statement changes (#801).
-
-    A key that names one object of the definitions or ``renames`` is that
-    object's. A key that names several (keys of two tables can be the same)
-    is the one whose table the statement's SQL alters, and for a RENAME
-    COLUMN whose SQL it is. A statement that is still not one object's keeps
-    its key as its id, so it reads and provides nothing.
-    """
     candidates: dict[str, dict[str, Callable[[str], bool]]] = {}
 
     def add(kind: str, key: str, id_: str, matches: Callable[[str], bool]) -> None:
@@ -254,37 +216,10 @@ def _add_type_change_order(
     graphs: tuple[_Reads, _Reads, _Reads, _Reads],
     cycle_graphs: tuple[_Reads, _Reads],
 ) -> None:
-    """Add the prerequisites that order the MODIFY changing the type of a column X
-    against the statements whose expressions read X (#814, TS ``addTypeChangeOrder``).
-
-    ClickHouse checks every expression of the table against the new type, and a
-    new expression against the current one (code 43): ``MODIFY COLUMN a UInt64``
-    fails while ``b DEFAULT length(a)`` stands, and ``b DEFAULT a + 1`` fails
-    while ``a`` is still a String. So the MODIFY of X runs after the ADD, MODIFY
-    or DROP of every column, and the TTL change, whose old expression reads X and
-    whose new one doesn't, and before every statement whose new expression reads
-    X and whose old one doesn't. They can't tell which types an expression
-    accepts, so the rest keeps the order of the sort without them (``base``): a
-    statement whose old and new expressions both read X keeps its side of the
-    MODIFY of X (no order helps when both need their own type of X), and the type
-    changes keep their order among themselves (a third expression can read two of
-    them). A prerequisite that would close a cycle is left out, and those the base
-    order satisfies go in first, so a conflict keeps that order. None are added
-    when the base order already satisfies them all, when their order moves a
-    statement past an operation of ``operations`` that is not a column statement,
-    changes the order of the ADD and DROP COLUMNs among themselves or of the type
-    changes, or when an ADD or MODIFY COLUMN is not one
-    column's (``ids``, #801), or when a table has a RENAME COLUMN in
-    ``renames``. Statements, reads and type changes are matched by object id,
-    so two tables whose operation keys are the same keep their own. The cycle repair
-    (``_repaired_order``) runs after this, and its breaker edges come on top of
-    these prerequisites, so they hold in its order too. A table where a
-    temporary cycle closes in the order with them (``_cycle_closing_tables``) keeps
-    none of them.
-    """
+    # ClickHouse checks every expression against a new column type, and a new expression against the
+    # current type, so MODIFY COLUMN a UInt64 fails while b DEFAULT length(a) stands.
     reads, old_reads, ttl_reads, old_ttl_reads = graphs
     changes: dict[str, int] = {}
-    # The type changes of each table, in key order.
     tables: list[list[int]] = []
     for columns in _type_changed_columns(previous, next_, renames):
         tables.append([])
@@ -294,7 +229,6 @@ def _add_type_change_order(
                 tables[-1].append(changes[id_])
     if not changes or _has_unresolved_column_statement(statements, ids, previous, next_):
         return
-    # [statement, prerequisite] pairs, and [statement, MODIFY] pairs that read X before and after.
     edges: list[tuple[int, int]] = []
     kept: list[tuple[int, int]] = []
     for index, op in enumerate(statements):
@@ -328,30 +262,25 @@ def _add_type_change_order(
     if all(satisfied(edge) for edge in edges):
         return
     lengths = [len(before) for before in prerequisites]
-    # The base order satisfies these, so they close no cycle. Sorted, like the
-    # edges below, so the hash seed doesn't change the prerequisite lists.
+    # Sorted so the hash seed does not change the order.
     for one, other in sorted(kept):
         first, second = (one, other) if position[one] < position[other] else (other, one)
         if first != second:
             prerequisites[second].append(first)
 
     _add_acyclic(prerequisites, sorted(edges, key=lambda edge: (not satisfied(edge), edge)), base)
-    # Last, each table's type changes keep their base order where the edges allow.
     chains: list[tuple[int, int]] = []
     for table in tables:
         changed = sorted(table, key=lambda index: position[index])
         chains.extend(zip(changed[1:], changed, strict=False))
     _add_acyclic(prerequisites, chains, sort_all())
     order = sort_all()
-    # ALTER's check for cyclic defaults also reads lambda parameters (#799).
+    # ClickHouse's ALTER check for cyclic defaults also reads lambda parameters.
     cycling = _cycle_closing_tables(order, statements, ids, cycle_graphs)
     if cycling:
         _revert_cycling_tables(prerequisites, lengths, ids, cycling)
         order = sort_all()
-    # An ADD COLUMN appends the column, a DROP can remove the column an ADD
-    # replaces (the last physical one, or ``k.x`` before ``k``), and a third
-    # expression can read two changed columns: so the ADDs and DROPs, and the
-    # type changes, keep their order.
+    # An ADD COLUMN appends, and dropping `k` also drops `k.x`, so ADDs and DROPs keep their order.
     types = set(changes.values())
     add_or_drop = ("alter_table_add_column", "alter_table_drop_column")
 
@@ -367,12 +296,6 @@ def _add_type_change_order(
 def _add_acyclic(
     prerequisites: list[list[int]], edges: Sequence[tuple[int, int]], order: Sequence[int]
 ) -> None:
-    """Add each ``(statement, prerequisite)`` edge that closes no cycle (TS ``add``).
-
-    An edge whose prerequisite comes first in ``order``, a topological order of
-    the prerequisites so far, needs no search and keeps that order valid. A sort
-    with a cycle is no such order.
-    """
     at = {index: at for at, index in enumerate(order)}
     topological = all(
         at[other] < at[index] for index, before in enumerate(prerequisites) for other in before
@@ -404,8 +327,6 @@ def _add_acyclic(
 def _moves_past_other_operations(
     order: Sequence[int], position: dict[int, int], operations: Sequence[MigrationOperation]
 ) -> bool:
-    """Whether ``order`` puts a statement in another run of column statement slots of
-    ``operations`` than ``position`` does, past an operation that is not one."""
     runs: list[int] = []
     run = 0
     previous_is_column = False
@@ -421,13 +342,7 @@ def _moves_past_other_operations(
 def _revert_cycling_tables(
     prerequisites: list[list[int]], lengths: Sequence[int], ids: Sequence[str], cycling: set[str]
 ) -> None:
-    """Drop the added prerequisites of the ``cycling`` tables (#878, TS ``revertCyclingTables``).
-
-    None joins two tables, so the others keep their order. But when the statements
-    of two tables interleave (table ``t:column:m`` sorts between the columns of
-    ``t``), the cycle repair of one can move the other's past another operation:
-    then all are dropped.
-    """
+    # The cycle repair of one table can move another's statements when their keys interleave.
     tables = [_object_table(id_) for id_ in ids]
     blocks = sum(index == 0 or table != tables[index - 1] for index, table in enumerate(tables))
     interleaved = blocks > len(set(tables))
@@ -442,12 +357,6 @@ def _has_unresolved_column_statement(
     previous: Sequence[SchemaDefinition],
     next_: Sequence[SchemaDefinition],
 ) -> bool:
-    """Whether an ADD or MODIFY COLUMN has no column's id (TS ``hasUnresolvedColumnStatement``).
-
-    ``_statement_object_ids`` left its key (#801): its new expression would not be
-    replayed in ``_cycle_closing_tables``, which then could see fewer reads than
-    ClickHouse.
-    """
     columns = {
         _column_object_id(definition.database, definition.name, column.name)
         for definition in [*previous, *next_]
@@ -466,14 +375,7 @@ def _cycle_closing_tables(
     ids: Sequence[str],
     graphs: tuple[dict[str, set[str]], dict[str, set[str]]],
 ) -> set[str]:
-    """Tables where running the column statements in ``order`` gives a column an expression
-    that reads itself through the others at that point (TS ``cycleClosingTables``).
-
-    ClickHouse rejects that (``Cyclic alias detected``). The replay starts from the
-    old expressions, takes a column's new expression at its last statement and
-    drops a column at its DROP. A REMOVE before the last statement is not
-    replayed, so this sees more reads than ClickHouse, never fewer.
-    """
+    # May see more reads than ClickHouse, which rejects a cyclic alias, but never fewer.
     cycling: set[str] = set()
     reads, old_reads = graphs
     current: dict[str, set[str]] = dict(old_reads)
@@ -485,7 +387,6 @@ def _cycle_closing_tables(
             current.pop(id_, None)
         if op.type not in ("alter_table_add_column", "alter_table_modify_column"):
             continue
-        # An object's new expression is set at its last statement.
         if last[id_] != index:
             continue
         current[id_] = reads.get(id_, set())
@@ -511,7 +412,6 @@ def _type_changed_columns(
     next_: Sequence[SchemaDefinition],
     renames: Sequence[ColumnRenameSuggestion],
 ) -> list[list[str]]:
-    """Ids of the columns whose type changes, per table with no rename in ``renames``."""
     renamed = {(rename.database, rename.table) for rename in renames}
     old_tables = {(d.database, d.name): d for d in previous if isinstance(d, TableDefinition)}
     changed: list[list[str]] = []

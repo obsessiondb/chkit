@@ -6,8 +6,7 @@ import { join } from 'node:path'
 import { type CliResult, runCli } from './e2e-testkit.js'
 import { CORE_ENTRY } from './testkit.test'
 
-// These tests shell out to the CLI several times. Keep them serial even when the
-// package test script runs with --concurrent.
+// These tests shell out several times, so keep them serial under --concurrent.
 const test = bunTest.serial
 
 interface SnapshotFile {
@@ -20,14 +19,11 @@ interface GitProject {
   snapshotPath: string
   git: (args: string[]) => CliResult
   gitOk: (args: string[]) => string
-  /** Run one printed command line through `sh`, as pasting it into a terminal does. */
   paste: (line: string) => CliResult
-  /** Run chkit from the repo directory, like a user would, so printed paths are relative. */
   chkit: (args: string[]) => CliResult
   generate: (name: string, migrationId: string) => void
 }
 
-/** The review commands a conflicted rebuild prints: HEAD, then one line for a merge and one for a rebase. */
 const REVIEW_COMMANDS = [
   'git diff HEAD -- chkit/meta/snapshot.json',
   'git diff MERGE_HEAD -- chkit/meta/snapshot.json    # during a merge',
@@ -50,7 +46,6 @@ describe('@chkit/cli snapshot rebuild on a real git conflict', () => {
     try {
       await commitParallelBranches(project)
 
-      // A merges first; B rebases onto it.
       project.gitOk(['checkout', '-q', 'main'])
       project.gitOk(['merge', '-q', '--ff-only', 'branch-a'])
       project.gitOk(['checkout', '-q', 'branch-b'])
@@ -113,7 +108,6 @@ describe('@chkit/cli snapshot rebuild on a real git conflict', () => {
     try {
       await commitParallelBranches(project)
 
-      // A merges first; B is merged into main afterwards.
       project.gitOk(['checkout', '-q', 'main'])
       project.gitOk(['merge', '-q', '--ff-only', 'branch-a'])
       const merge = project.git(['merge', '--no-edit', 'branch-b'])
@@ -128,10 +122,8 @@ describe('@chkit/cli snapshot rebuild on a real git conflict', () => {
       expect(commands).toEqual(REVIEW_COMMANDS)
       const againstHead = project.paste(commands[0] ?? '')
       const againstMergeHead = project.paste(commandFor(commands, '# during a merge'))
-      // HEAD (main, with A) lacks B's objects.
       expect(againstHead.exitCode).toBe(0)
       expect(changedLines(againstHead.stdout, '+')).toContain('"name": "users"')
-      // MERGE_HEAD (B) still has the view SQL from before A changed it.
       expect(againstMergeHead.exitCode, againstMergeHead.stderr).toBe(0)
       expect(changedLines(againstMergeHead.stdout, '-')).toContain('"as": "SELECT id FROM app.events"')
       expect(changedLines(againstMergeHead.stdout, '+')).toContain('"as": "SELECT id, source FROM app.events"')
@@ -174,8 +166,7 @@ async function createGitProject(): Promise<GitProject> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'chkit-snapshot-git-')))
   const repo = join(root, 'repo')
   const configPath = join(repo, 'clickhouse.config.ts')
-  // Built from scratch: no user/system git config and no inherited GIT_DIR,
-  // GIT_WORK_TREE or GIT_INDEX_FILE (e.g. when the suite runs from a git hook).
+  // Built from scratch: no user git config, and no inherited GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE (e.g. from a git hook).
   const gitEnv: Record<string, string> = {
     PATH: process.env.PATH ?? '',
     HOME: root,
@@ -229,7 +220,6 @@ async function createGitProject(): Promise<GitProject> {
   }
 }
 
-/** main: a table and a view over it. branch-a changes the view and adds one; branch-b adds a table and a view. */
 async function commitParallelBranches(project: GitProject): Promise<void> {
   const { repo, gitOk, generate } = project
   await writeFile(join(repo, 'src/base.ts'), baseSchema('SELECT id FROM app.events'), 'utf8')
@@ -243,7 +233,6 @@ async function commitParallelBranches(project: GitProject): Promise<void> {
   gitOk(['add', '-A'])
   gitOk(['commit', '-q', '-m', 'A: change view'])
 
-  // Branch B starts from main and adds its objects in a separate schema file.
   gitOk(['checkout', '-q', 'main'])
   gitOk(['checkout', '-q', '-b', 'branch-b'])
   await writeFile(join(repo, 'src/b.ts'), BRANCH_B_SCHEMA, 'utf8')
@@ -263,7 +252,6 @@ export default schema(events, eventsView${extraView ? ', extra' : ''})
 `
 }
 
-/** The indented `git ...` lines of chkit's text output, as a user would copy them. */
 function printedGitCommands(stdout: string): string[] {
   return stdout
     .split('\n')
@@ -271,14 +259,12 @@ function printedGitCommands(stdout: string): string[] {
     .map((line) => line.trim())
 }
 
-/** The printed command labelled for the git operation in progress, e.g. `# during a rebase`. */
 function commandFor(commands: string[], label: string): string {
   const line = commands.find((command) => command.endsWith(label))
   expect(line).toBeDefined()
   return line ?? ''
 }
 
-/** The added (`+`) or removed (`-`) lines of a unified diff, without the marker, indentation and trailing comma. */
 function changedLines(diff: string | undefined, marker: '+' | '-'): string[] {
   return (diff ?? '')
     .split('\n')

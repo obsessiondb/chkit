@@ -1,5 +1,3 @@
-"""Statement fingerprints. Port of ``packages/core/src/sql-fingerprint.ts``."""
-
 from __future__ import annotations
 
 import hashlib
@@ -9,18 +7,8 @@ from chkit.core.sql_lexer import SQLToken, is_trivia, tokenize_sql
 
 
 def statement_fingerprint(statement: str) -> str:
-    """The SQL of a statement, comments and whitespace aside.
-
-    What ClickHouse parses is the same for two statements with the same
-    fingerprint. Any other change (a name, a literal, a keyword's case, a
-    token added or removed) changes it. Trailing ``;`` do not count. The
-    inline data of an ``INSERT … FORMAT <name>`` statement is not SQL:
-    everything after the format name counts byte for byte.
-
-    The journal records it per statement, so a resumed or retried migration
-    can tell that a statement it skips as completed is the one that ran
-    (#599). The ``v1:`` prefix names this encoding; TS computes the same value.
-    """
+    # Migration journals store this value and chkit (TS) computes the same one, so a changed
+    # encoding needs a new prefix.
     tokens = [token for token in tokenize_sql(statement) if not is_trivia(token)]
     data_start = _inline_data_start(tokens)
     sql = [
@@ -30,8 +18,7 @@ def statement_fingerprint(statement: str) -> str:
         while sql and sql[-1] == ";":
             sql.pop()
     digest = hashlib.sha256()
-    # Each token is length-prefixed, so token boundaries are part of the hash;
-    # the inline data starts with ``#``, which no length prefix does.
+    # Length prefixes make token boundaries part of the hash.
     for text in sql:
         encoded = text.encode("utf-8")
         digest.update(f"{len(encoded)}:".encode())
@@ -47,14 +34,7 @@ _ROWS_START = frozenset({"SELECT", "WITH", "VALUES"})
 
 
 def _inline_data_start(tokens: Sequence[SQLToken]) -> int | None:
-    """Where the inline data of ``INSERT … FORMAT <name>`` starts.
-
-    Right after the format name. The clause is a ``FORMAT`` outside
-    parentheses, followed by a name, that is neither the table name nor after
-    the ``SELECT``, ``WITH`` or ``VALUES`` that starts the rows another way.
-    None for any other statement. A misreading only makes the fingerprint
-    stricter.
-    """
+    # Inline data is not SQL, so it counts byte for byte.
     if not tokens or tokens[0].text.upper() != "INSERT":
         return None
     depth = 0
@@ -69,7 +49,6 @@ def _inline_data_start(tokens: Sequence[SQLToken]) -> int | None:
         if word in _ROWS_START:
             return None
         previous = tokens[index - 1].text.upper() if index > 0 else None
-        # ``TABLE`` is the keyword only right after ``INTO``; elsewhere it is a name (``db.table``).
         is_table_name = previous == "INTO" or (
             previous == "TABLE" and tokens[index - 2].text.upper() == "INTO"
         )

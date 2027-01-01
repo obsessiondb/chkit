@@ -1,5 +1,3 @@
-"""Equal-width range splitting — port of ``strategies/equal-width-split.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.partition_slices import build_slice_from_rows

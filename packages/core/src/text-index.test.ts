@@ -105,13 +105,11 @@ describe('text indexes', () => {
     )
   })
 
-  // Operator keywords keep their space before `(`; function calls stay tight (#586).
   test.each(formats.map(({ sql, expected }) => [sql, expected]))('formats %s as %s', (sql, expected) => {
     expect(normalizeTextIndexSQL(sql)).toBe(expected)
   })
 
   test('indexes written before the keyword spacing fix plan no migration', () => {
-    // Snapshots and pulled files from before #586 hold `OR(` and `NOT(`.
     const before = index({
       expression: "if((s = '(') OR(t = ')'), s, t)",
       preprocessor: "if(NOT(body = ''), lower(body), body)",
@@ -128,7 +126,6 @@ describe('text indexes', () => {
   })
 
   test('indexes written before the subscript spacing fix plan no migration', () => {
-    // Snapshots and pulled files from before #645 hold `lower(s) [1]`.
     const before = index({ expression: "splitByChar(',', lower(body)) [1]", preprocessor: "m ['k']" })
     const after = index({ expression: "splitByChar(',', lower(body))[1]", preprocessor: "m['k']" })
     expect(toCreateSQL(docs(after))).toContain(
@@ -210,7 +207,6 @@ test('text index SQL generation and planning work without the Node Buffer global
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Buffer')
   try {
     Reflect.deleteProperty(globalThis, 'Buffer')
-    // Include both ordinary and escaped Unicode, as well as equivalent byte escapes.
     const original = docs(index({ tokenizer: "splitByString(['é', '😀', '\\é', '\\😀'])" }))
     const equivalent = docs(
       index({

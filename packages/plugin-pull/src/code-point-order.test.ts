@@ -4,9 +4,7 @@ import type { ClickHouseExecutor, IntrospectedTable } from '@chkit/clickhouse'
 
 import { createPullPlugin, PullSchema } from './index.js'
 
-// #703: pull sorted database names and settings with a bare sort(), which
-// compares UTF-16 units and puts U+1F600 (a surrogate pair) before U+FF5E.
-// chkit-py sorts by code point, which puts U+FF5E first.
+// A bare sort() compares UTF-16 units and puts U+1F600 (a surrogate pair) before U+FF5E.
 const EMOJI = '\u{1F600}'
 const FULLWIDTH_TILDE = '～'
 

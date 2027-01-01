@@ -1,5 +1,3 @@
-"""Fault injection for durable cancellation and refusal before replacement work."""
-
 from __future__ import annotations
 
 import json
@@ -88,7 +86,6 @@ class ControlFixture:
         self.kills = 0
         self.servers: list[str] | None = identity.server_uuids if len(identity.server_uuids) > 1 else None
         self.fingerprint = statement_fingerprint("INSERT INTO app.events SELECT 1")
-        # Polls of system.processes that still find a recorded statement; `late_uuid` lands once it ends.
         self.running_polls = 0
         self.late_uuid = ""
         self.processes_unreadable = False
@@ -102,12 +99,10 @@ class ControlFixture:
             raise RuntimeError("lost ownership")
 
     def query(self, sql: str, settings: dict[str, Any] | None = None) -> QueryResult:
-        """Ordinary journal reads: the same fixture, without the control deadline."""
         del settings
         return self.query_control(sql, 0)
 
     def query_control(self, sql: str, timeout_ms: float, **_options: Any) -> QueryResult:  # noqa: PLR0911, PLR0912, PLR0915
-        """Dispatch the scripted SQL protocol, including forced failure branches."""
         self.calls.append((sql, timeout_ms))
         if self.unreadable:
             raise RuntimeError("replica unreadable")
@@ -187,7 +182,6 @@ class ControlFixture:
         if sql.startswith("SELECT server_uuid, principal, n") and "system.processes" in sql:
             if self.processes_unreadable:
                 return self._rows([])
-            # Servers the cluster no longer lists answer nothing, whatever they still run.
             answering = [server for server in self.identity.server_uuids if server not in self.dropped_servers]
             running = "0"
             if self.running_polls > 0:
@@ -235,8 +229,6 @@ def test_pending_barrier_blocks_later_owners_until_terminal_completion() -> None
     mark_cancellation_pending(fixture, TARGET, plan)
     with pytest.raises(MigrateError, match="unfinished"):
         assert_cancellation_clear(fixture, TARGET)
-    # An ordinary run reads the journal as its store does: no clusterAllReplicas,
-    # so it needs no REMOTE grant (#733 review A).
     assert "clusterAllReplicas" not in fixture.calls[-1][0]
     assert_cancellation_clear(fixture, TARGET, CLAIM)
     recovery = cancel_predecessor(fixture, TARGET, plan, fixture)
@@ -410,7 +402,6 @@ def test_full_selected_plan_attests_both_targets_and_refuses_unsupported_tail_be
         QueryContext("load.sql", 1, "INSERT INTO app.metrics SELECT 2", "CREATE OR REPLACE TABLE app.metrics AS app.metrics"),
     ]
     full = expand_recovery_plan(fixture, TARGET, initial, contexts)
-    # Only the recorded statement holds the barrier; the other is checked and may run (#733 review B).
     assert full.obligations == initial.obligations
     assert [item.target.name for item in full.extra] == ["metrics"]
     assert [target.name for target in full.targets] == ["events", "metrics"]
@@ -436,7 +427,6 @@ def test_settle_waits_for_every_replica_then_records_the_new_uuid() -> None:
     replaced = settle_compensation(fixture, TARGET, plan, plan.targets[0], fixture)
     assert (replaced.uuid, replaced.engine) == (REPLACED, "SharedMergeTree")
     assert json.loads(fixture.markers[f"{REPLACE_PREFIX}{QUERY_ID}"])["uuid"] == REPLACED
-    # Later reads resolve the recorded UUID through the marker.
     assert prepare_cancellation(fixture, TARGET, identity, CLAIM).targets[0].uuid == REPLACED
 
 
@@ -451,14 +441,11 @@ def test_settle_refuses_a_replaced_table_with_new_dependencies() -> None:
 
 
 def test_never_adopts_a_table_whose_uuid_recovery_did_not_record() -> None:
-    """#733 review C."""
-    # A replace the stopped run recorded but left without its marker.
     fixture = ControlFixture()
     fixture.compensated = True
     fixture.target_uuid = REPLACED
     with pytest.raises(MigrateError, match="--abandon"):
         prepare_cancellation(fixture, TARGET, IDENTITY, CLAIM)
-    # A recorded replace A→B, then the table recreated as C: refuse, never B→C.
     other = ControlFixture()
     plan = prepare_cancellation(other, TARGET, IDENTITY, CLAIM)
     other.target_uuid = REPLACED
@@ -473,7 +460,6 @@ def test_never_adopts_a_table_whose_uuid_recovery_did_not_record() -> None:
 
 
 def test_waits_for_stopped_statements_then_refuses_a_replace_that_landed() -> None:
-    """#733 review D."""
     fixture = ControlFixture()
     plan = prepare_cancellation(fixture, TARGET, IDENTITY, CLAIM)
     mark_cancellation_pending(fixture, TARGET, plan)
@@ -486,14 +472,12 @@ def test_waits_for_stopped_statements_then_refuses_a_replace_that_landed() -> No
 
 
 def test_a_replica_the_cluster_stops_listing_never_counts_as_drained() -> None:
-    """#733 final review: a poll must answer from every recorded replica."""
     other = "00000000-0000-4000-8000-000000000004"
     identity = replace(IDENTITY, server_uuids=[SERVER, other])
     fixture = ControlFixture(identity)
     fixture.engine = fixture.recorded_engine = "SharedMergeTree"
     plan = prepare_cancellation(fixture, TARGET, identity, CLAIM)
     mark_cancellation_pending(fixture, TARGET, plan)
-    # Topology still lists both servers; the processes poll no longer reaches `other`.
     fixture.dropped_servers = [other]
     with pytest.raises(MigrateError, match="every recorded replica"):
         cancel_predecessor(fixture, TARGET, plan, fixture)
@@ -505,7 +489,6 @@ def test_a_replica_the_cluster_stops_listing_never_counts_as_drained() -> None:
 
 
 def test_completion_rechecks_the_replaced_target_after_the_reload() -> None:
-    """#733 review D: a late replace after the reload blocks completion."""
     fixture = ControlFixture()
     plan = prepare_cancellation(fixture, TARGET, IDENTITY, CLAIM)
     mark_cancellation_pending(fixture, TARGET, plan)
@@ -564,7 +547,6 @@ def test_journal_is_never_an_eligible_recovery_data_table(sql: str) -> None:
 
 
 def test_abandon_releases_a_recovery_a_failing_statement_holds() -> None:
-    """#733 review B: a statement that keeps failing no longer blocks migrate for good."""
     fixture = ControlFixture()
     plan = prepare_cancellation(fixture, TARGET, IDENTITY, CLAIM)
     mark_cancellation_pending(fixture, TARGET, plan)
@@ -593,7 +575,6 @@ def test_abandon_releases_a_takeover_that_stopped_before_its_recovery_record() -
 
 
 def test_abandon_waits_for_stopped_statements_and_keeps_the_barrier_when_unsure() -> None:
-    """#733 re-review 1: --abandon drains the claim's queries before releasing anything."""
     fixture = ControlFixture()
     plan = prepare_cancellation(fixture, TARGET, IDENTITY, CLAIM)
     mark_cancellation_pending(fixture, TARGET, plan)
@@ -618,7 +599,6 @@ def test_abandon_waits_for_stopped_statements_and_keeps_the_barrier_when_unsure(
 
 
 def test_abandon_releases_a_migration_the_recovering_run_added_itself() -> None:
-    """#733 re-review 3: the recovery's own extra migration can be abandoned; resume skips it."""
     fixture = ControlFixture()
     plan = prepare_cancellation(fixture, TARGET, IDENTITY, CLAIM)
     mark_cancellation_pending(fixture, TARGET, plan)
@@ -630,7 +610,6 @@ def test_abandon_releases_a_migration_the_recovering_run_added_itself() -> None:
         "fingerprint": forward, "forwardFingerprint": forward,
         "target": {"database": "app", "name": "metrics", "uuid": SOURCE, "engine": "MergeTree"},
     }]
-    # b.sql's table was recreated after it failed, so its recorded UUID no longer matches.
     fixture.source_uuid = "00000000-0000-4000-8000-000000000011"
     with pytest.raises(MigrateError, match="no longer has the UUID"):
         prepare_cancellation(fixture, TARGET, IDENTITY, SUCCESSOR)
@@ -647,7 +626,6 @@ def test_abandon_releases_a_migration_the_recovering_run_added_itself() -> None:
 
 
 def test_ordinary_barrier_reads_never_trust_a_cached_history() -> None:
-    """#733 re-review 2: ordinary barrier reads are fresh and complete."""
     fixture = ControlFixture()
     plan = prepare_cancellation(fixture, TARGET, IDENTITY, CLAIM)
     mark_cancellation_pending(fixture, TARGET, plan)
@@ -655,7 +633,7 @@ def test_ordinary_barrier_reads_never_trust_a_cached_history() -> None:
     class Cached(ControlFixture):
         def query(self, sql: str, settings: dict[str, Any] | None = None) -> QueryResult:
             del sql, settings
-            return self._rows([])  # a profile-level query cache's old, empty history
+            return self._rows([])
 
     cached = Cached()
     cached.markers = fixture.markers

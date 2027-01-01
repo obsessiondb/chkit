@@ -24,9 +24,6 @@ function row(replica: string, fields: Partial<ColumnRow> = {}): ColumnRow {
   return { replica, ...BASE, ...fields }
 }
 
-// The fakes freeze the monotonic clock the waits time their deadline on and
-// let each check take 500 ms, the default poll interval, so a wait gives up
-// after 60 checks, 30 s (#719).
 const CHECK_MS = 500
 let now = 0
 let clock: Mock<() => number> | undefined
@@ -46,11 +43,6 @@ afterEach(() => {
   setSystemTime()
 })
 
-/**
- * A target with `replicas` replicas behind one endpoint. Each poll of a system
- * table answers with the next entry of `polls` (the last one repeats) and
- * takes 500 ms; `formatQuerySingleLine` answers from `formatted`, or echoes its input.
- */
 function fakeTarget(polls: object[][], options: { replicas?: number; formatted?: Record<string, string>; engines?: object[] } = {}) {
   const queries: string[] = []
   let poll = 0
@@ -133,7 +125,6 @@ describe('waitForDDLPropagation: MODIFY COLUMN waits for the definition it sets'
 
   test('waits until every replica shows a changed or removed TTL', async () => {
     const columns = [row('r1'), row('r2')]
-    // `other` has a TTL on one replica only, which no statement here changes.
     const stored = (replica: string, ttl: string) => ({ replica, query: `CREATE TABLE app.events (\`raw\` String${ttl}, \`other\` String${replica === 'r1' ? ' TTL ts' : ''}) ENGINE = MergeTree ORDER BY tuple()` })
     const removed = fakeTarget([
       columns, [stored('r1', ''), stored('r2', ' TTL ts')],
@@ -310,7 +301,6 @@ describe('waitForDDLPropagation: deadline', () => {
   })
 
   test('a check cut off by the deadline leaves the session free for the next request', async () => {
-    // A session runs one query at a time: a poll that never returns holds it.
     const hang = () => new Promise<never>(() => {})
     let held = false
     let closed = 0
@@ -339,10 +329,8 @@ describe('waitForDDLPropagation: deadline', () => {
   })
 })
 
-// chkit-py's tests/test_ddl_propagation.py pins the same budget (#578, #719).
 describe('waitForDDLPropagation: catalog waits poll for 30 s', () => {
   const never = (rows: object[]) => Array.from({ length: 100 }, () => rows)
-  // Listed for the first `checks` checks, then not (or the other way round).
   const after = (checks: number, before: object[], then: object[]) => [...Array.from({ length: checks }, () => before), then]
 
   test('a table that never appears is checked 60 times, 30 s, and fails as before', async () => {
@@ -384,8 +372,7 @@ describe('waitForDDLPropagation: catalog waits poll for 30 s', () => {
     expect(polled('system.tables')).toHaveLength(60)
   })
 
-  // p-retry gives up at once on a TypeError that is not a fetch network
-  // failure; chkit-py's _poll does the same for TypeError and AttributeError (#627).
+  // p-retry gives up at once on a TypeError that is not a fetch network failure.
   function failingTarget(error: () => Error) {
     let checks = 0
     freezeClock()

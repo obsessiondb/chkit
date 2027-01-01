@@ -1,12 +1,3 @@
-"""Round-2 audit fixes — see DRIFT.md > "Round-2 audit fixes" section.
-
-Covers:
-- #R1 canonical.py primary_key fallback to order_by when empty
-- #R2 canonical.py depends_on serialization uses camelCase alias
-- #R4 ddl_propagation new wait predicates + dispatcher routes
-- #R5 validate.py codec + MV refresh issue codes (the 11 untested ones)
-"""
-
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -30,18 +21,8 @@ from chkit.core.validate import validate_definitions
 
 pytestmark = pytest.mark.usefixtures("single_replica")
 
-# ---------- #R1: canonical primary_key fallback ----------
-
 
 def test_R1_primary_key_falls_back_to_order_by_when_empty() -> None:
-    """TS canonical.ts has ``primaryKey: pk.length > 0 ? pk : orderBy``.
-
-    Without this, a snapshot written by TS (where omitted PK == order_by)
-    fails to match a Python snapshot for the same table.
-    """
-    # Construct a table with primary_key matching order_by (the model
-    # currently requires both), then forge an "empty PK" via post-init
-    # mutation through model_copy.
     t = table(
         database="d",
         name="t",
@@ -52,7 +33,6 @@ def test_R1_primary_key_falls_back_to_order_by_when_empty() -> None:
     )
     forged = t.model_copy(update={"primary_key": []})
     canonical = canonicalize_definition(forged)
-    # The canonical form should backfill primary_key from order_by.
     assert canonical.primary_key == ["id", "ts"]  # type: ignore[union-attr]
 
 
@@ -69,13 +49,7 @@ def test_R1_primary_key_preserved_when_not_empty() -> None:
     assert canonical.primary_key == ["id"]  # type: ignore[union-attr]
 
 
-# ---------- #R2: depends_on serializes with camelCase + by_alias ----------
-
-
 def test_R2_materialized_view_depends_on_serializes_camelcase() -> None:
-    """The canonical refresh should serialize ``depends_on`` as ``dependsOn``
-    so a snapshot written by Python is readable by a TS toolchain.
-    """
     refresh = MaterializedViewRefresh(
         every="1 HOUR",
         depends_on=[TableRef(database="d", name="upstream")],
@@ -88,21 +62,16 @@ def test_R2_materialized_view_depends_on_serializes_camelcase() -> None:
         refresh=refresh,
     )
     canonical = canonicalize_definition(mv)
-    # JSON-serialize with by_alias to verify the public snapshot shape.
     payload = canonical.model_dump(by_alias=True, exclude_none=True)
     assert "refresh" in payload
     refresh_payload = payload["refresh"]
     assert isinstance(refresh_payload, dict)
     assert "dependsOn" in refresh_payload
     assert refresh_payload["dependsOn"] == [{"database": "d", "name": "upstream"}]
-    assert "depends_on" not in refresh_payload  # no snake_case leak
-
-
-# ---------- #R4: ddl_propagation new predicates ----------
+    assert "depends_on" not in refresh_payload
 
 
 def _stub_client(rows_by_call: list[list[dict[str, object]]]) -> MagicMock:
-    """Mock client.query() returning the next batch of rows on each call."""
     fake = MagicMock()
     fake.query.side_effect = [
         MagicMock(rows=batch) for batch in rows_by_call
@@ -125,10 +94,8 @@ def test_R4_parse_operation_key_recognizes_index_and_projection() -> None:
 
 
 def test_R4_dispatcher_routes_drop_column_to_column_absent_predicate() -> None:
-    client = _stub_client([[]])  # column absent
-    # Mimic a drop_column operation key.
+    client = _stub_client([[]])
     wait_for_ddl_propagation(client, "alter_table_drop_column", "table:d.t:column:c")
-    # The dispatcher should have queried system.columns for the absent column.
     sql_arg = client.query.call_args.args[0]
     assert "system.columns" in sql_arg
     assert "name = 'c'" in sql_arg
@@ -146,9 +113,6 @@ def test_R4_dispatcher_routes_drop_projection_to_projection_absent_predicate() -
     wait_for_ddl_propagation(client, "alter_table_drop_projection", "table:d.t:projection:p1")
     sql_arg = client.query.call_args.args[0]
     assert "system.projections" in sql_arg
-
-
-# ---------- #R5: validate.py codec + MV refresh issue codes ----------
 
 
 def test_R5_validation_emits_order_by_missing_column() -> None:
@@ -206,15 +170,7 @@ def test_R5_validation_emits_refresh_depends_on_requires_every() -> None:
     assert any(i.code == "refresh_depends_on_requires_every" for i in issues)
 
 
-# ---------- #R6: snapshot cross-port round-trip ----------
-
-
 def test_R6_snapshot_definitions_round_trip_via_canonicalize() -> None:
-    """A canonicalized definition, when serialized by_alias + reloaded,
-    matches the original canonical form. This is the in-Python proxy for
-    cross-port round-trip stability — the same serializer/deserializer is
-    used by TS via Pydantic-equivalent JSON.
-    """
     t = table(
         database="d",
         name="t",

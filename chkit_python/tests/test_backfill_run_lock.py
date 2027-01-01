@@ -1,5 +1,3 @@
-"""Port of ``packages/plugin-backfill/src/run-lock.test.ts`` (#765)."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,7 @@ from chkit_plugin_backfill.state import sync_directory
 SRC = Path(__file__).resolve().parents[1] / "src"
 
 PLAN_ID = "0123456789abcdef"
-# The lock the TS port writes and reads too: same path, same format.
+# The TS CLI reads and writes the same lock file.
 FIXTURE = Path(__file__).resolve().parents[2] / "test" / "fixtures" / "backfill-run-lock.json"
 
 
@@ -36,7 +34,6 @@ def _runs_dir(tmp_path: Path) -> Path:
 
 
 def _dead_pid() -> int:
-    """A pid on this host that no process has: one of a child that has exited."""
     child = subprocess.run(
         [sys.executable, "-c", "import os; print(os.getpid())"],
         capture_output=True,
@@ -85,7 +82,6 @@ def test_writes_the_lock_as_one_json_line_beside_the_run_checkpoint(tmp_path: Pa
     assert lock_path == runs_dir / f"{PLAN_ID}.lock"
     assert text.endswith("}\n")
     assert len(text.split("\n")) == 2
-    # Compact, as JSON.stringify writes it.
     assert ": " not in text
     assert ", " not in text
     record = json.loads(text)
@@ -117,11 +113,6 @@ def test_refuses_a_lock_it_cannot_read(tmp_path: Path) -> None:
     assert str(raised.value) == _busy(lock_path, "its lock file cannot be read")
 
 
-# Round 2: the schedule that let two contenders hold the lock. B and A both
-# see a dead holder's lock; under the old takeover A removed it and took the
-# lock, B moved A's lock aside, and C took the empty path. Without takeover, a
-# lock is only ever removed by its holder or by the operator, so no schedule
-# gives it to two contenders.
 def test_never_takes_over_a_lock_even_of_a_dead_process(tmp_path: Path) -> None:
     lock_path = run_lock_path(_runs_dir(tmp_path), PLAN_ID)
     stale = {
@@ -139,7 +130,7 @@ def test_never_takes_over_a_lock_even_of_a_dead_process(tmp_path: Path) -> None:
         assert str(raised.value) == _busy(lock_path, stale_by)
     assert json.loads(lock_path.read_text(encoding="utf-8")) == stale
 
-    lock_path.unlink()  # the operator, once the holder is confirmed dead
+    lock_path.unlink()
     a = acquire_run_lock(lock_path, PLAN_ID)
     held = json.loads(lock_path.read_text(encoding="utf-8"))
     for _contender in ("B", "C"):
@@ -208,9 +199,6 @@ else:
 
 
 def _lingering_body(lock_path: Path, log: Path, checkpoint_after: float = 0.3) -> str:
-    # The body stands in for a run: once stopped, it writes its last
-    # checkpoint checkpoint_after seconds later, recording whether it still
-    # holds the lock.
     return f"""
 import os, sys, time
 from chkit_plugin_backfill.run_lock import with_run_lock
@@ -245,8 +233,6 @@ def test_with_run_lock_releases_after_the_body_and_exits_130(tmp_path: Path) -> 
     ) in stderr
 
 
-# Opus critic, item 1: a second signal does not wait for the body, and leaves
-# the lock in place, saying so.
 def test_a_second_sigint_exits_at_once_and_leaves_the_lock_in_place(tmp_path: Path) -> None:
     lock_path = run_lock_path(_runs_dir(tmp_path), PLAN_ID)
     log = tmp_path / "writes.log"
@@ -255,7 +241,7 @@ def test_a_second_sigint_exits_at_once_and_leaves_the_lock_in_place(tmp_path: Pa
     assert child.stdout.readline().strip() == "ready"
 
     child.send_signal(signal.SIGINT)
-    # Two signals that arrive before the first is handled count as one (#903).
+    # Two signals that arrive before the first is handled count as one.
     _wait_for(child, "stopping")
     child.send_signal(signal.SIGINT)
     _stdout, stderr = child.communicate(timeout=30)
@@ -283,7 +269,6 @@ def test_a_body_that_says_a_request_may_still_be_sent_keeps_the_lock(tmp_path: P
     assert lock_path.exists()
 
 
-# Round 3 item 5: runs/ made by another process that never synced its parent.
 def test_syncs_the_state_directory_and_its_parent_even_when_runs_already_exists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -304,7 +289,6 @@ def test_syncs_the_state_directory_and_its_parent_even_when_runs_already_exists(
     assert runs_dir.stat().st_ino in synced
 
 
-# Round 3 item 6: the lock is owned from the link on.
 def test_a_failure_after_the_lock_is_linked_removes_it_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -314,7 +298,6 @@ def test_a_failure_after_the_lock_is_linked_removes_it_and_says_so(
 
     def failing_sync(directory: Path) -> None:
         calls.append(directory)
-        # The first sync of runs/ after the link fails; the removal's succeeds.
         if directory == runs_dir and lock_path.exists() and calls.count(runs_dir) == 1:
             msg = "EIO: i/o error, fsync"
             raise OSError(msg)
@@ -337,8 +320,7 @@ def _wait_for(child: subprocess.Popen[str], line: str) -> None:
     assert child.stdout.readline().strip() == line
 
 
-# Round 3 item 4: SIGINT while the main thread waits between reconcile reads.
-# A handler that set a threading.Event could deadlock inside that wait.
+# A handler that sets a threading.Event could deadlock inside that wait.
 def test_sigint_while_a_resume_waits_between_reads_releases_the_lock_and_exits_130(
     tmp_path: Path,
 ) -> None:
@@ -387,7 +369,6 @@ with_run_lock({str(lock_path)!r}, {PLAN_ID!r}, lambda stop: execute_backfill(
     assert f"Backfill plan {PLAN_ID}: interrupted (SIGINT). No new chunk was submitted, and the lock is released" in stderr
 
 
-# Round 3 item 9: SIGTERM while a resume's read hangs.
 def test_sigterm_during_a_hung_resume_read_releases_the_lock_and_exits_143(tmp_path: Path) -> None:
     lock_path = run_lock_path(_runs_dir(tmp_path), PLAN_ID)
     script = f"""
@@ -422,7 +403,6 @@ with_run_lock({str(lock_path)!r}, {PLAN_ID!r}, lambda stop: execute_backfill(
     assert f"Backfill plan {PLAN_ID}: interrupted (SIGTERM). No new chunk was submitted, and the lock is released" in stderr
 
 
-# Round 3 item 7: cancel uses the signal-aware wrapper, with its own message.
 def test_a_cancel_interrupted_under_the_lock_releases_it_with_its_own_message(tmp_path: Path) -> None:
     lock_path = run_lock_path(_runs_dir(tmp_path), PLAN_ID)
     script = f"""
@@ -447,7 +427,6 @@ def test_a_second_sigint_during_a_cancel_leaves_the_lock_with_the_cancel_message
     tmp_path: Path,
 ) -> None:
     lock_path = run_lock_path(_runs_dir(tmp_path), PLAN_ID)
-    # The cancel's body keeps going after the first SIGINT.
     script = f"""
 import time
 from chkit_plugin_backfill.run_lock import with_run_lock
@@ -462,7 +441,6 @@ with_run_lock({str(lock_path)!r}, {PLAN_ID!r}, body, command="cancel")
     _wait_for(child, "ready")
 
     child.send_signal(signal.SIGINT)
-    # Two signals that arrive before the first is handled count as one (#903).
     _wait_for(child, "stopping")
     child.send_signal(signal.SIGINT)
     _stdout, stderr = child.communicate(timeout=20)
@@ -477,8 +455,6 @@ with_run_lock({str(lock_path)!r}, {PLAN_ID!r}, body, command="cancel")
 
 
 
-# #765 whole-branch review: a second SIGINT on the way to the forced exit is
-# caught too; it never raises KeyboardInterrupt into a wait for an INSERT.
 def test_a_second_sigint_during_the_forced_exit_changes_nothing(tmp_path: Path) -> None:
     lock_path = run_lock_path(_runs_dir(tmp_path), PLAN_ID)
     script = f"""

@@ -1,10 +1,3 @@
-"""``clickhouse.url`` sets the protocol and default port, like the TS client (#298).
-
-``@clickhouse/client`` takes the protocol from the URL and, without a port,
-dials the scheme's default (443 for https, 80 for http). ``secure`` can only
-confirm the scheme; a contradicting value is a config error in both ports.
-"""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -50,9 +43,6 @@ def _connect_kwargs(
     return captured
 
 
-# ---------- resolve_config ----------
-
-
 def test_https_url_without_secure_resolves_secure() -> None:
     assert _resolve("https://host").secure is True
 
@@ -84,9 +74,6 @@ def test_secure_false_with_https_url_is_rejected() -> None:
         _resolve("https://host", secure=False)
 
 
-# ---------- ClickHouseClient.connect ----------
-
-
 def test_https_url_without_port_connects_securely_on_443(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -113,7 +100,7 @@ def test_explicit_port_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_database_is_set_after_connecting(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The connect-time probes must not carry a database that may not exist yet (#351).
+    # The connect-time probes must not carry a database that may not exist yet.
     created: list[SimpleNamespace] = []
     kwargs = _connect_kwargs("http://host", monkeypatch, created)
     assert "database" not in kwargs
@@ -129,7 +116,6 @@ def test_url_without_http_scheme_is_rejected() -> None:
 
 
 def test_credentials_in_the_url_take_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
-    # As @clickhouse/client: each one the URL sets wins, percent-decoded.
     both = _connect_kwargs("http://al%40ice:SeC%40rEtPw@host", monkeypatch)
     assert (both["username"], both["password"]) == ("al@ice", "SeC@rEtPw")
 

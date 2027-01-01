@@ -172,9 +172,7 @@ export default schema(events, eventCounts, eventCountsMv)
     'refreshable materialized view lifecycle: create → modify schedule → recreate → remove',
     async () => {
       const executor = createLiveExecutor(liveEnv)
-      // Metadata polling below intentionally queries SHOW CREATE and system.tables
-      // in parallel; use a stateless executor so those reads do not share one
-      // ClickHouse HTTP session.
+      // Metadata polling runs queries in parallel, which cannot share one ClickHouse HTTP session.
       const metadataExecutor = createStatelessLiveExecutor(liveEnv)
       const database = liveEnv.clickhouseDatabase
       const journalTable = createJournalTableName('rmv')
@@ -262,9 +260,7 @@ export default schema(target, rmv)
         }
       }
 
-      // Both SHOW CREATE and system.tables.create_table_query can be stale on Cloud
-      // after MODIFY REFRESH / DROP+CREATE. Combine them and poll up to timeoutMs for
-      // the expected substring to appear in either.
+      // Both SHOW CREATE and create_table_query can be stale on Cloud for tens of seconds after DDL, so accept either.
       const waitForRmvContent = async (
         expected: string,
         timeoutMs = 60_000
@@ -280,10 +276,7 @@ export default schema(target, rmv)
         return { found: false, lastCombined }
       }
 
-      // An RMV is considered "gone" when its create_table_query is absent or empty AND
-      // SHOW CREATE errors. system.tables row count alone is unreliable on Cloud —
-      // zombie rows with empty create_table_query can linger for a minute during
-      // SharedMergeTree replica convergence.
+      // On Cloud, rows with an empty create_table_query can linger in system.tables for a minute after a DROP.
       const queryGone = async (): Promise<boolean> => {
         const live = await queryCreate()
         if (live && live.trim().length > 0) return false
@@ -293,7 +286,6 @@ export default schema(target, rmv)
       }
 
       try {
-        // -------- Step 1: create target table + refreshable MV --------
         const gen1 = runCli(dir, ['generate', '--config', configPath, '--json'], cliEnv)
         if (gen1.exitCode !== 0) {
           throw new Error(formatTestDiagnostic('generate step 1 failed', gen1))
@@ -335,16 +327,13 @@ export default schema(target, rmv)
         expect(createSqlAfterStep1).toContain('REFRESH EVERY 1 HOUR')
         expect(createSqlAfterStep1).toContain('APPEND')
 
-        // Refresh row exists in system.view_refreshes
         const refreshRows = await executor.query<{ c: string }>(
           `SELECT count() AS c FROM system.view_refreshes WHERE database = '${database}' AND view = '${rmvName}'`
         )
         expect((refreshRows[0]?.c ?? '0') !== '0').toBe(true)
 
-        // -------- Step 2: schedule-only change → MODIFY REFRESH (preserves APPEND) --------
         await writeSchema({ includeRmv: true, every: '30 MINUTE' })
 
-        // Dryrun first to assert the plan is exactly one MODIFY REFRESH op (Rules 1 & 2).
         const plan2 = runCli(dir, ['generate', '--config', configPath, '--dryrun', '--json'], cliEnv)
         if (plan2.exitCode !== 0) {
           throw new Error(formatTestDiagnostic('generate --dryrun step 2 failed', plan2))
@@ -355,7 +344,7 @@ export default schema(target, rmv)
         }
         expect(plan2Payload.operationCount).toBe(1)
         expect(plan2Payload.operations[0]?.type).toBe('alter_materialized_view_modify_refresh')
-        // Rule 2: APPEND must be re-included in MODIFY REFRESH for an APPEND MV.
+        // APPEND must be re-included in MODIFY REFRESH for an APPEND MV.
         expect(plan2Payload.operations[0]?.sql).toContain('MODIFY REFRESH EVERY 30 MINUTE')
         expect(plan2Payload.operations[0]?.sql).toContain('APPEND')
 
@@ -378,8 +367,6 @@ export default schema(target, rmv)
           throw new Error(formatTestDiagnostic('migrate step 2 failed', exec2))
         }
 
-        // SHOW CREATE and create_table_query can each be stale on Cloud for tens of
-        // seconds after MODIFY REFRESH; poll both until one reflects the new schedule.
         const scheduleCheck = await waitForRmvContent('30 MINUTE')
         if (!scheduleCheck.found) {
           throw new Error(
@@ -388,7 +375,6 @@ export default schema(target, rmv)
         }
         expect(scheduleCheck.lastCombined).toContain('APPEND')
 
-        // -------- Step 3: query change → drop + recreate --------
         await writeSchema({
           includeRmv: true,
           every: '30 MINUTE',
@@ -423,8 +409,6 @@ export default schema(target, rmv)
         }
 
         await waitForView(executor, database, rmvName)
-        // After drop+recreate, poll both metadata sources for the new query — Cloud
-        // caches may take tens of seconds to reflect the new CREATE across replicas.
         const recreateCheck = await waitForRmvContent('count() * 2')
         if (!recreateCheck.found) {
           throw new Error(
@@ -434,7 +418,6 @@ export default schema(target, rmv)
         expect(recreateCheck.lastCombined).toContain('REFRESH EVERY 30 MINUTE')
         expect(recreateCheck.lastCombined).toContain('APPEND')
 
-        // -------- Step 4: remove RMV from schema → drop --------
         await writeSchema({ includeRmv: false })
         const plan4 = runCli(dir, ['generate', '--config', configPath, '--dryrun', '--json'], cliEnv)
         if (plan4.exitCode !== 0) {
@@ -468,9 +451,7 @@ export default schema(target, rmv)
           throw new Error(formatTestDiagnostic('migrate step 4 failed', exec4))
         }
 
-        // Poll until both SHOW CREATE and system.tables.create_table_query confirm the
-        // RMV DDL is gone. Cloud DDL is eventually consistent; SharedMergeTree replicas
-        // can take 30s+ to converge after a DROP.
+        // SharedMergeTree replicas can take 30s+ to converge after a DROP.
         let gone = false
         for (let attempt = 0; attempt < 120; attempt += 1) {
           if (await queryGone()) {
@@ -503,10 +484,7 @@ export default schema(target, rmv)
     240_000
   )
 
-  // This test ends with an unscoped `check`, which evaluates drift across the
-  // whole target database. Run it against a throwaway database that holds only
-  // this test's objects so unrelated tables from concurrent/previous e2e runs
-  // in the shared CI database are not (correctly) reported as drift.
+  // The final unscoped `check` covers the whole database, so it needs one without other tests' objects.
   test(
     'runs non-danger additive migrate path and ends with successful check',
     async () => {
@@ -518,8 +496,7 @@ export default schema(target, rmv)
       const usersTable = `${prefix}users`
       const usersView = `${prefix}users_view`
 
-      // The CLI connects with this database as its default, so it must exist
-      // before any command runs.
+      // The CLI connects with this database as its default, so it must exist before any command runs.
       await createDatabase(executor, database)
 
       const fixture = await createFixture({
@@ -545,7 +522,6 @@ export default schema(target, rmv)
           throw new Error(formatTestDiagnostic('first migrate --execute failed', firstExecute))
         }
 
-        // Wait for table to be visible before proceeding (managed ClickHouse DDL is eventually consistent)
         await waitForTable(executor, database, usersTable)
 
         await writeFile(
@@ -577,7 +553,6 @@ export default schema(target, rmv)
           throw new Error(formatTestDiagnostic('second migrate --execute failed', secondExecute))
         }
 
-        // Wait for view to be visible before check
         await waitForView(executor, database, usersView)
 
         const check = await runCliWithRetry(
@@ -618,7 +593,6 @@ export default schema(target, rmv)
         expect(statusPayload.pending).toBe(0)
       } finally {
         await rm(fixture.dir, { recursive: true, force: true })
-        // Dropping the throwaway database removes the table, view, and journal in one step.
         await dropDatabase(executor, database)
         await executor.close()
       }

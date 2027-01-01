@@ -1,22 +1,12 @@
-"""Binary-string boundary math over JS ``latin1`` semantics.
-
-1:1 port of ``chunking/utils/binary-string.ts``. JS ``Buffer.from(s, 'latin1')``
-takes each UTF-16 code unit masked with ``& 0xFF`` — replicated here by
-encoding to UTF-16-LE and keeping every low byte, so astral characters
-(surrogate pairs in JS) also round-trip identically. ``buffer.toString('latin1')``
-maps bytes to U+0000..U+00FF, which is exactly ``bytes.decode('latin-1')``.
-"""
-
 from __future__ import annotations
 
 
 def latin1_bytes(value: str) -> bytes:
-    """Replicate JS ``Buffer.from(value, 'latin1')``."""
+    # Keeps the low byte of each UTF-16 code unit, like JS latin1; plans are shared with TS.
     return value.encode("utf-16-le", "surrogatepass")[::2]
 
 
 def latin1_str(data: bytes) -> str:
-    """Replicate JS ``buffer.toString('latin1')``."""
     return data.decode("latin-1")
 
 
@@ -74,10 +64,7 @@ def big_int_to_str(value: int, length: int, min_length: int = 0) -> str:
         buffer[index] = remaining & 0xFF
         remaining >>= 8
 
-    # Strip trailing null bytes so boundaries match real string values
-    # in ClickHouse comparisons (where "abc" < "abc\0"), but preserve
-    # at least min_length bytes to avoid losing meaningful trailing nulls
-    # (e.g. from build_observed_string_upper_bound which appends "\0").
+    # ClickHouse sorts "abc" before "abc\0"; bytes within min_length are meaningful.
     end = length
     while end > min_length and buffer[end - 1] == 0:
         end -= 1

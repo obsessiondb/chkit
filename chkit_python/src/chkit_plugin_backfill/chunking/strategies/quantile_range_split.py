@@ -1,10 +1,3 @@
-"""Quantile-aligned range splitting — port of ``strategies/quantile-range-split.ts``.
-
-The TS module runs its row estimates through ``pMap`` with a concurrency cap;
-``pMap`` preserves input order, so the sequential Python loop produces the
-identical result list (performance-only divergence, recorded in DRIFT.md).
-"""
-
 from __future__ import annotations
 
 import math
@@ -158,7 +151,7 @@ def build_evenly_spaced_boundaries(
         )
         for index in range(sub_count + 1)
     ]
-    # Use original values at endpoints to avoid round-trip length changes
+    # The round trip can change the length of the endpoints.
     boundaries[0] = range_from
     boundaries[-1] = range_to
     return boundaries

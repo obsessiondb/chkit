@@ -1,13 +1,3 @@
-"""migrate --cancel-lock-queries (#732).
-
-Port of ``packages/cli/src/test/migrate-cancel-lock-queries.obsessiondb.e2e.test.ts``: a
-run killed while its INSERT still loads on the server. The next run with
---cancel-lock-queries replaces the target (new UUID, empty) before it reloads,
-so the stopped INSERT cannot add rows to the reloaded table.
-
-The first run is killed, so the CLI runs in subprocesses.
-"""
-
 from __future__ import annotations
 
 import os
@@ -38,7 +28,6 @@ from tests.e2e_testkit import (
 
 _ROWS = 32
 _CLI_TIMEOUT_SECONDS = 150.0
-# The declared cluster: the local stack's one-node `cluster`, or ObsessionDB's `default`.
 _CLUSTER = "default" if os.environ.get("CHKIT_E2E_TARGET") == "obsessiondb" else "cluster"
 
 
@@ -60,7 +49,6 @@ class Fixture:
 
 def _config_source(dir_: Path, database: str) -> str:
     env = resolve_live_env()
-    # The password reaches the CLI through its environment, not the file.
     return f"""
 import os
 
@@ -95,7 +83,7 @@ def make_fixture() -> Iterator[Fixture]:
     database = f"{prefix}db"
     migration = f"20990101000000_{prefix}load.sql"
     (dir_ / "chkit/migrations").mkdir(parents=True)
-    # About 8 s at 0.25 s per row, one row per block and part.
+    # About 8 s, with one block and one part per row.
     (dir_ / "chkit/migrations" / migration).write_text(
         "-- operation: sql_statement key=statement:0 risk=safe\n"
         "-- before-retry: CREATE OR REPLACE TABLE events AS events\n"
@@ -128,9 +116,7 @@ def make_fixture() -> Iterator[Fixture]:
             "SETTINGS index_granularity = 1"
         )
         client.execute(f"CREATE TABLE {db}.events (id UInt64) ENGINE = MergeTree ORDER BY id")
-        # A cluster journal is created ON CLUSTER with a replicated engine. The
-        # test creates it first, as a plain table, so it does not depend on ON
-        # CLUSTER DDL and runs the same on the local stack and on ObsessionDB.
+        # Created up front as a plain table, so the test does not depend on ON CLUSTER DDL.
         client.execute(
             f"CREATE TABLE {db}.{quote_ident(fixture.journal_table)} (name String, "
             "applied_at DateTime64(3, 'UTC'), checksum String, chkit_version String, "
@@ -165,7 +151,6 @@ def _start(fixture: Fixture, extra_args: tuple[str, ...] = ()) -> subprocess.Pop
             "CHKIT_JOURNAL_TABLE": fixture.journal_table,
             "CI": "1",
             "CHKIT_E2E_PASSWORD": resolve_live_env().clickhouse_password,
-            # An empty config home, so a user profile config cannot change the run.
             "XDG_CONFIG_HOME": str(fixture.dir / "xdg"),
         },
         stdout=subprocess.PIPE,
@@ -228,12 +213,11 @@ def test_recovery_replaces_the_target_of_a_killed_run_then_reloads_it_exactly_on
 
     assert _target_uuid(fixture) != before
     assert _count(fixture) == _ROWS
-    # The killed INSERT, if it still runs, writes to the replaced table only.
+    # Time for the killed INSERT, if it still runs, to write more rows.
     time.sleep(5)
     assert _count(fixture) == _ROWS
     assert _statuses(fixture) == "completed"
 
-    # The barrier is released: an ordinary run has nothing left to do.
     rerun = _wait(_start(fixture))
     assert rerun.exit_code == 0, _diagnostic("re-run", rerun)
     assert _count(fixture) == _ROWS

@@ -24,9 +24,9 @@ export class PublicationError extends Error {
 
 export interface EffectReadContext<TRow extends Row, TSelection = undefined, TState = undefined>
   extends Omit<ReadContext<TSelection, TState>, 'attempt' | 'fetch'> {
-  /** Submit rows to normal batching, optionally with a checkpoint candidate and stable interval id. */
+  /** `state` is a checkpoint candidate; `id` must be stable across replays. */
   emit(rows: readonly TRow[], options?: { state?: TState; id?: string }): Effect.Effect<void, PublicationError>
-  /** Flush preceding rows and await confirmed publication and checkpoint append. */
+  /** Flushes preceding rows and waits until they and the checkpoint are durable. */
   checkpoint(state: TState): Effect.Effect<void, PublicationError>
 }
 
@@ -35,14 +35,14 @@ type Commit<A extends Row, S> = (rows: readonly A[], options: { id: string; stat
 export interface EffectPartitionReadContext<A extends Row, Q, S, K extends string>
   extends Omit<EffectReadContext<A, Q, S>, 'emit' | 'checkpoint'> {
   partitionKey: K
-  /** Await one write and journal acknowledgement without changing state. Use a stable interval id or replay identical rows. */
+  /** Waits for the write without changing state. Use a stable `id`, or replay identical rows. */
   emit<Options extends { id: string }>(
     rows: readonly A[],
     options?: Options & Record<Exclude<keyof Options, 'id'>, never>,
   ): Effect.Effect<void, PublicationError>
-  /** Journal the new cursor immediately after the preceding writes, even with no rows. */
+  /** Journals the new cursor right after the preceding writes, even with no rows. */
   checkpoint(state: Exclude<S, undefined>): Effect.Effect<void, PublicationError>
-  /** Publish one source interval and wait for its receipt and durable checkpoint acknowledgement. */
+  /** Publishes one source interval and waits for its durable checkpoint. */
   commit: Commit<A, S>
 }
 
@@ -173,7 +173,7 @@ export function effectReader<A extends Row, S, Q, E, R>(
             if (Cause.hasInterrupts(cause)) throw new Error('The native Sync reader was interrupted.')
             throw Context.getOrUndefined(Cause.annotations(cause), requestDiagnostic) ?? readerFailure(Cause.squash(cause)) ?? new Error('The native Sync reader failed without an error.')
           }
-          // A caught publication failure cannot turn into a successful selection or strategy completion.
+          // The reader may have caught a publication failure; it must not count as completion.
           assertPublishable()
           const error = await shutdown()
           if (error) throw error
@@ -203,8 +203,7 @@ async function closeAfterUnwind(
   finished: Promise<Exit.Exit<unknown, unknown>>,
   onLateFailure: (error: Error) => void,
 ): Promise<Error | undefined> {
-  // Leave the ordered cleanup running after the grace so a body that finally
-  // unwinds still releases its scope, with its resources open until then.
+  // A body that unwinds after the grace still needs its resources, so the scope closes only then.
   const closing = finished
     .then((exit) => Effect.runPromiseExit(Scope.close(scope, exit)))
     .then((result) => {

@@ -1,5 +1,3 @@
-"""Codegen plugin options (Pydantic-validated) + CLI flag definitions."""
-
 from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias
@@ -11,10 +9,6 @@ from chkit_plugin_codegen.errors import CodegenConfigError
 TableNameStyle: TypeAlias = Literal["pascal", "camel", "raw"]
 BigIntMode: TypeAlias = Literal["str", "int"]
 
-# TS uses ``'string' | 'bigint'``; Python uses ``'str' | 'int'`` (Python's int
-# is unbounded so it's a strict superset of TS bigint — no precision loss).
-# Accept the TS spellings for cross-language config portability and normalize
-# to the Python form.
 _BIGINT_TS_ALIASES: dict[str, BigIntMode] = {
     "string": "str",
     "bigint": "int",
@@ -22,8 +16,6 @@ _BIGINT_TS_ALIASES: dict[str, BigIntMode] = {
 
 
 class CodegenOptions(BaseModel):
-    """Fully-resolved options used by the generator (all defaults filled in)."""
-
     out_file: str = Field(default="./src/generated/chkit_models.py", alias="outFile")
     table_name_style: TableNameStyle = Field(default="pascal", alias="tableNameStyle")
     bigint_mode: BigIntMode = Field(default="int", alias="bigintMode")
@@ -48,8 +40,6 @@ class CodegenOptions(BaseModel):
 
 
 class PluginConfig(BaseModel):
-    """User-supplied options to ``codegen({...})``. All fields are optional."""
-
     out_file: str | None = Field(default=None, alias="outFile")
     table_name_style: TableNameStyle | None = Field(default=None, alias="tableNameStyle")
     bigint_mode: BigIntMode | None = Field(default=None, alias="bigintMode")
@@ -76,7 +66,6 @@ class PluginConfig(BaseModel):
 def normalize_codegen_options(
     options: PluginConfig | CodegenOptions | dict[str, Any] | None,
 ) -> CodegenOptions:
-    """Fill in defaults for any missing fields and return a fully-resolved ``CodegenOptions``."""
     if options is None:
         return CodegenOptions()
     if isinstance(options, CodegenOptions):
@@ -96,8 +85,6 @@ def normalize_codegen_options(
         raise CodegenConfigError(str(error)) from error
 
 
-# CLI flag definitions — mirror the TS ``defineFlags`` shape, just as dicts so
-# the existing plugin runtime can introspect them.
 CODEGEN_FLAGS: list[dict[str, Any]] = [
     {
         "name": "--check",
@@ -129,8 +116,6 @@ CODEGEN_FLAGS: list[dict[str, Any]] = [
     },
 ]
 
-# Flag → CodegenOptions field mapping (used by the runtime when promoting flags
-# into the ``options`` dict).
 CODEGEN_FLAG_MAP: dict[str, dict[str, str]] = {
     "--out-file": {"key": "out_file"},
     "--bigint-mode": {"key": "bigint_mode"},

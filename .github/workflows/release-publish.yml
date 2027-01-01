@@ -1,26 +1,6 @@
 name: "Release: publish"
 
-# Publishes a release once its PR (from "Release: prepare") is merged. Runs on
-# every push to main; the `detect` job lets only release commits through. To
-# retry a failed release, re-run its run: every step skips what is already done.
-# A manual dispatch publishes whatever version main is at, skipping the
-# release-commit check.
-#
-# Authenticates to npm via OIDC Trusted Publishing; no npm token is stored
-# anywhere. Because `bun publish` does not support OIDC, the publish runs
-# through the real `npm` CLI. Beta releases also move the `latest` dist-tag onto
-# the new beta, which `npm dist-tag add` authorizes via OIDC too (npm >= 11.21.0).
-#
-# Runs on a GitHub-hosted runner: npm Trusted Publishing does not support
-# self-hosted runners, which is what Blacksmith runners register as. The quality
-# gates run `bun run verify`, which starts the local test stack (test/infra) as
-# in ci.yml's verify job. Stable releases also require the ObsessionDB suite.
-#
-# Prerequisites (configured once, out of band):
-#   - npm Trusted Publisher on each published package -> GitHub Actions,
-#     obsessiondb/chkit, workflow release-publish.yml, environment release,
-#     with "Allow npm dist-tag" enabled (off by default).
-#   - GitHub environment `release`, deployment branches limited to main.
+# The npm Trusted Publisher of every package names this file and the environment `release`.
 
 on:
   push:
@@ -89,12 +69,10 @@ jobs:
         with:
           node-version: "22.14.0" # >= 22.14.0 required for OIDC publishing
           registry-url: "https://registry.npmjs.org"
-          # Intentionally NO token env here: a registry auth token in the
-          # ambient env would take precedence over the OIDC handshake.
+          # No token env: a registry auth token would take precedence over the OIDC handshake.
 
       - name: Upgrade npm to an OIDC-capable version
-        # >= 11.21.0 for OIDC on `npm dist-tag` (publish needs >= 11.5.1).
-        # npm 12 needs Node >= 22.22.2, so stay on 11 with Node 22.14.0.
+        # `npm dist-tag` needs >= 11.21.0 for OIDC; npm 12 needs a newer Node.
         run: npm install -g npm@^11.21.0
 
       - name: Setup Bun + install dependencies

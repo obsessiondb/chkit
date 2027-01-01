@@ -1,5 +1,3 @@
-"""Put a type change and the expressions that read it into one ALTER (TS column-type-group)."""
-
 from __future__ import annotations
 
 import re
@@ -59,7 +57,6 @@ _UNIT_PREFIX = re.compile(r"([0-9]+|end)\Z", re.IGNORECASE)
 @dataclass(frozen=True, slots=True)
 class _TypeChangeTable:
     definition: TableDefinition
-    # The columns whose type changes.
     types: list[str]
     columns: Mapping[str, ColumnDefinition]
     old_columns: Mapping[str, ColumnDefinition]
@@ -71,8 +68,6 @@ class _TypeChangeTable:
 class _Statement:
     op: MigrationOperation
     id: str
-    # ``set`` is a MODIFY of the whole definition, ``remove`` takes the expression
-    # away before it, and ``clause`` removes its codec or changes its comment.
     kind: Literal["add", "drop", "set", "remove", "clause", "other"]
 
 
@@ -89,17 +84,8 @@ def group_type_changes(
     previous: Sequence[SchemaDefinition],
     next_: Sequence[SchemaDefinition],
 ) -> list[MigrationOperation]:
-    """Merge the statements from a column's type change to a changed expression
-    that reads it into one ALTER, where no order of the two may work (#927).
-
-    The old expression may reject the new type, and the new expression the old
-    type. The statements already ran one after the other, so a merge skips
-    states of the table and, but for a DROP or an ADD that has to go first,
-    adds none.
-
-    The other statements stay after it, for their risk and propagation wait.
-    They set the exact expressions, and each can run again if it could before.
-    """
+    # ClickHouse may reject the old expression with the new type and the new one with the old
+    # type, so no order of two separate ALTERs works.
     result = list(operations)
     old_tables = {
         (definition.database, definition.name): definition
@@ -161,7 +147,6 @@ def _table_statement(op: MigrationOperation, id_: str, table: _TypeChangeTable) 
     elif column is None:
         pass
     elif op.type == "alter_table_add_column":
-        # Not the ADD that also extends the sorting key.
         if op.sql == render_alter_add_column(table.definition, column):
             kind = "add"
     elif op.type == "alter_table_modify_column":
@@ -173,11 +158,8 @@ def _table_statement(op: MigrationOperation, id_: str, table: _TypeChangeTable) 
 
 
 def _conflicting_runs(statements: Sequence[_Statement], table: _TypeChangeTable) -> list[_Run]:
-    """The runs of statements in which an old or a new expression may meet a type
-    it doesn't take."""
     sets = {item.id: index for index, item in enumerate(statements) if item.kind == "set"}
     removals = {item.id: index for index, item in enumerate(statements) if item.kind == "remove"}
-    # A removed expression stays with its column's type change.
     spans = [_Run(index, sets.get(id_, index)) for id_, index in removals.items()]
     for id_, index in {**sets, **removals}.items():
         column, old = table.columns.get(id_), table.old_columns.get(id_)
@@ -206,13 +188,11 @@ def _conflicting_runs(statements: Sequence[_Statement], table: _TypeChangeTable)
 def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
     run: Sequence[_Statement], table: _TypeChangeTable, alter: str
 ) -> list[MigrationOperation]:
-    """The statements with the run's changes in one ALTER, or unchanged when they can't be."""
     definition, reads, old_reads = table.definition, table.reads, table.old_reads
     unchanged = [item.op for item in run]
     removed = {item.id for item in run if item.kind == "remove"}
-    # ClickHouse checks a reader against the old type of a column without an expression,
-    # and 26.8 to 26.10 of any column. It also puts a constant expression into the reader,
-    # where its value can fail.
+    # ClickHouse checks a reader against the old type of a column without an expression, and
+    # 26.8 to 26.10 of any column.
     casts = {
         item.id
         for item in run
@@ -232,7 +212,6 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
             )
         )
     }
-    # An ADD that no merged expression reads can stay where it is.
     needed: set[str] = set()
     for item in reversed(run):
         if item.kind != "add" or item.id in needed:
@@ -288,8 +267,7 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
                     return unchanged
                 cast = with_casts
             if item.kind == "add":
-                # ClickHouse converts a NULL to the default, which can't read a column
-                # that the same ALTER adds.
+                # A NULL becomes the default, which can't read a column that the same ALTER adds.
                 if any(
                     id_ in reads.get(other.id, ())
                     and _loses_null(table.old_columns.get(other.id), table.columns.get(other.id))
@@ -323,8 +301,6 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
         rest.append(op)
         merged.append(id_)
     if carrier is None:
-        # Every statement needs a cast. An ADD that reads nothing can run first, and its
-        # readers then need none.
         adds = [item for item in run if item.kind == "add" and not reads.get(item.id)]
         if not adds or any(item.kind == "drop" for item in run):
             return unchanged
@@ -338,11 +314,6 @@ def _merge_statements(  # noqa: PLR0911, PLR0912, PLR0915
 
 
 def _may_refuse_cast(old: ColumnDefinition | None, column: ColumnDefinition) -> bool:
-    """ClickHouse can change a column it doesn't store to a type the old one can't be cast to.
-
-    Every type has a cast to a scalar, a string to all but a Map, and a number or a time
-    to DateTime64 and Decimal.
-    """
     if old is None or column_type_fingerprint(old) == column_type_fingerprint(column):
         return False
     if not any(other.default_kind in ("ALIAS", "EPHEMERAL") for other in (old, column)):
@@ -365,7 +336,7 @@ def _loses_null(old: ColumnDefinition | None, column: ColumnDefinition | None) -
 
 
 def _with_implicit_default(column: ColumnDefinition) -> ColumnDefinition | None:
-    """None for a type without a default value in some releases."""
+    # Some ClickHouse releases have no default value for these types.
     type_ = render_column_type(column)
     if _NO_DEFAULT_VALUE.search(type_):
         return None
@@ -378,7 +349,6 @@ def _is_keyword(token: SQLToken) -> bool:
 
 
 def _is_column_read(tokens: Sequence[SQLToken], start: int, end: int, names: set[str]) -> bool:
-    """Whether the name can only be a column, so a cast can take its place."""
     if _is_keyword(tokens[start]) or (end + 1 < len(tokens) and tokens[end + 1].kind == "string"):
         return False
     if start == 0:
@@ -393,15 +363,11 @@ def _is_column_read(tokens: Sequence[SQLToken], start: int, end: int, names: set
 
 
 def _is_index(tokens: Sequence[SQLToken], i: int) -> bool:
-    """Whether an index such as `.1` is at ``i``.
-
-    It stays after the cast: a named tuple has no subcolumn `1`.
-    """
+    # A named tuple has no subcolumn `1`, so the index stays after the cast.
     return i + 1 < len(tokens) and tokens[i].text == "." and tokens[i + 1].kind == "number"
 
 
 def _ends_after_indexes(tokens: Sequence[SQLToken], i: int) -> bool:
-    """Whether no further name and no `[]` follows the indexes at ``i``."""
     while _is_index(tokens, i):
         i += 2
     rest = [token.text for token in tokens[i : i + 2]]
@@ -414,12 +380,6 @@ def _with_casts(  # noqa: PLR0912
     columns: Mapping[str, ColumnDefinition],
     casts: set[str],
 ) -> ColumnDefinition | None:
-    """Cast the reads of changed columns to their new types and keep the rest of the expression.
-
-    None when a name may be an alias, a keyword or a unit instead, or for a part of a
-    column that is more than names and then indexes, such as the `a.b[]`, `a.b.:UInt64`
-    and `a.^b` of a JSON column.
-    """
     expression = "" if column.default is None else render_default(column.default)
     names = {columns[id_].name for id_ in read}
     types = {columns[id_].name: render_column_type(columns[id_]) for id_ in read if id_ in casts}
@@ -436,7 +396,6 @@ def _with_casts(  # noqa: PLR0912
         if name in types and i not in skipped and before.upper() == "AS":
             return None
         if before == ".":
-            # A part of another expression, as in `f(x).a`, or of what an index gives.
             if token.kind == "number":
                 path = []
             if not path:
@@ -452,12 +411,11 @@ def _with_casts(  # noqa: PLR0912
         prefix = _longest_column_prefix(path, names)
         if prefix is None and len(path) > 1:
             return None
-        # A bare `true` is the literal, whatever the columns.
+        # ClickHouse reads a bare `true` as the literal, whatever the columns.
         literal = token.kind == "identifier" and token.text.lower() in _LITERAL_WORDS
         if prefix not in types or (literal and len(path) == 1):
             continue
         subcolumn = ".".join(path)[len(prefix) + 1 :]
-        # The unit in `INTERVAL 1 hour` or `INTERVAL CASE … END hour`.
         if not subcolumn and start > 0 and _UNIT_PREFIX.match(tokens[start - 1].text):
             continue
         part = subcolumn != "" or _is_index(tokens, i + 1)

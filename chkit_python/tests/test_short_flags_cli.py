@@ -1,6 +1,3 @@
-"""Short flags read as in the TS CLI (#491): ``-t=x`` is ``--table x``, a bundle
-such as ``-fd`` is an unknown option, ``-h`` is help and ``-v`` the version."""
-
 from __future__ import annotations
 
 import json
@@ -81,9 +78,7 @@ def test_a_forwarder_reads_only_its_own_options_and_passes_the_rest_on(
         codegen_shortcut, "dispatch_plugin_command", lambda **kw: calls.append(kw)
     )
     for args, tokens, config in (
-        # A plugin value that starts with -h is not the help option.
         (["--out-file", "-hmodels.py", "--json"], ["--out-file", "-hmodels.py"], None),
-        # A bundle reaches the plugin, which rejects it as TS does, not click's help.
         (["-xh"], ["-xh"], None),
         (["--check", "-c=cfg.py", "--", "-c", "x"], ["--check", "--", "-c", "x"], "cfg.py"),
         (["-ccfg.py", "--check"], ["--check"], "cfg.py"),
@@ -106,7 +101,6 @@ def test_a_forwarder_option_without_its_value_is_a_usage_error() -> None:
         for option in ("--config", "-c"):
             args = [*command, "--out-file", "-hmodels.py", option]
             result = CliRunner().invoke(app, args)
-            # A usage error (#563), not the help that a forwarded -h would print.
             assert (result.exit_code, result.stdout, result.stderr) == (
                 1,
                 "",
@@ -126,8 +120,6 @@ def test_a_forwarder_option_without_its_value_is_a_usage_error() -> None:
 def test_a_forwarder_config_never_takes_a_double_dash_token_as_its_value(
     command: list[str], tail: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """As TS ``extractConfigPath``: ``--config --help`` lacks its value, so a
-    later ``--config`` cannot let the plugin command run (#619)."""
     calls: list[dict[str, object]] = []
     for module in (codegen_shortcut, plugin_command):
         monkeypatch.setattr(
@@ -155,10 +147,6 @@ def test_a_forwarder_config_never_takes_a_double_dash_token_as_its_value(
 def test_a_plugin_config_next_to_help_shows_the_help_and_runs_nothing(
     command: list[str], tail: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``plugin`` is a built-in command in TS, which shows its help before
-    reading --config (#621): a valueless ``--config`` next to -h / --help shows
-    the help, and the help flag is never the config path, so a later
-    ``--config`` cannot let the plugin command run (#619)."""
     calls: list[dict[str, object]] = []
     for module in (codegen_shortcut, plugin_command):
         monkeypatch.setattr(
@@ -182,8 +170,6 @@ def test_a_plugin_config_next_to_help_shows_the_help_and_runs_nothing(
 def test_a_shortcut_reads_a_valueless_config_before_the_help(
     tail: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The shortcut is a plugin command in TS, which reads --config before
-    its help, unlike ``plugin``'s (#619)."""
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(
         codegen_shortcut, "dispatch_plugin_command", lambda **kwargs: calls.append(kwargs)
@@ -208,7 +194,6 @@ def test_h_is_help_and_v_is_the_version() -> None:
 
 
 def test_the_last_config_flag_picks_the_config(project: Path) -> None:
-    """The last of several ``--config`` / ``-c`` wins in every form, as in TS (#574)."""
     other = project / "other"
     other.mkdir()
     (other / "clickhouse.config.py").write_text(

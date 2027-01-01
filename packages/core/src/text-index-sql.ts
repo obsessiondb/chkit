@@ -2,8 +2,6 @@ import { LITERAL_WORDS } from './expression-keywords.js'
 import { type SQLToken, stringLiteralValue, UNICODE_CLOSING_QUOTE, WHITESPACE } from './sql-lexer.js'
 import { UNPAIRED_SURROGATE } from './sql-literal.js'
 
-// A small lexer for text-index SQL fragments, not a SQL grammar. Keep literals
-// opaque to whitespace/parenthesis handling and canonicalize their byte escapes.
 const ESCAPES: Record<string, number> = {
   '0': 0,
   a: 7,
@@ -17,9 +15,7 @@ const ESCAPES: Record<string, number> = {
 }
 const UTF8 = new TextEncoder()
 
-// Literal names and ambiguous keywords must remain identifiers when compared.
-// Match ClickHouse's writeProbablyQuotedStringImpl (src/IO/WriteHelpers.cpp),
-// including NULL, which its isValidIdentifier helper excludes separately.
+// Mirrors ClickHouse's writeProbablyQuotedStringImpl (src/IO/WriteHelpers.cpp).
 export const QUOTED_IDENTIFIERS: ReadonlySet<string> = new Set([
   ...LITERAL_WORDS,
   'distinct',
@@ -40,7 +36,6 @@ export function supportsQuotedBytes(token: SQLToken): boolean {
   return /^[‘“$]/.test(token.text) || SUPPORTED_LITERAL_BODY.test(token.text.slice(1, -1))
 }
 
-/** Compare a complete SQL string by bytes only for verified escape spellings. */
 export function sqlStringLiteralFingerprint(token: SQLToken): string | undefined {
   if (token.kind !== 'string' || !supportsQuotedBytes(token)) return undefined
   if (!token.text.startsWith("'")) {
@@ -50,14 +45,12 @@ export function sqlStringLiteralFingerprint(token: SQLToken): string | undefined
   return stringLiteral(token.text.slice(1, -1))
 }
 
-/** A string literal's body as the canonical literal of the bytes ClickHouse reads from it. */
 export function stringLiteral(body: string): string {
   const bytes = stringLiteralBytes(body)
   if (!bytes) throw new Error('Invalid hexadecimal SQL escape')
   return literalFromBytes(bytes)
 }
 
-/** Bytes of a single-quoted literal body, or undefined for a malformed hex escape. */
 export function stringLiteralBytes(body: string): number[] | undefined {
   const bytes: number[] = []
   for (let i = 0; i < body.length; ) {
@@ -184,8 +177,7 @@ export function textSQLTokens(sql: string): string[] {
   return tokens
 }
 
-// Keywords that are operators after an operand (`a OR (b)`) but function names
-// in operand position (`or(a, b)`), and keywords that are never function names.
+// Operators after an operand (`a OR (b)`), but function names in operand position (`or(a, b)`).
 const BINARY_KEYWORDS = new Set(['and', 'or', 'in', 'is', 'like', 'ilike', 'between', 'div', 'mod', 'regexp'])
 const PREFIX_KEYWORDS = new Set(['not', 'case', 'when', 'then', 'else'])
 
@@ -201,7 +193,6 @@ function endsOperand(token: string | undefined): boolean {
   )
 }
 
-/** Whether `(` at tokens[i] calls the word before it rather than following a keyword. */
 function isCall(tokens: string[], i: number): boolean {
   const word = tokens[i - 1] ?? ''
   if (!/^[\p{L}_][\p{L}\p{N}_]*$/u.test(word)) return false
@@ -219,8 +210,7 @@ export function formatTextSQL(tokens: string[]): string {
       [')', ']', '}', ',', '.'].includes(token) ||
       ['(', '[', '{', '.'].includes(previous ?? '') ||
       (token === '(' && isCall(tokens, i)) ||
-      // `[` after an operand subscripts it, as ClickHouse writes `lower(s)[1]`;
-      // after an operator or keyword it opens an array: `x IN [1]`, `NOT [1]`.
+      // ClickHouse writes a subscript tight (`lower(s)[1]`) and an array with a space (`x IN [1]`, `NOT [1]`).
       (token === '[' && endsOperand(previous) && previous?.toLowerCase() !== 'not')
     sql += (tight ? '' : ' ') + token
   }
@@ -247,13 +237,11 @@ export function textExpressionFingerprint(sql: string): string {
   return formatTextSQL(tokens)
 }
 
-// Compare redundant identifier quotes without removing them from generated SQL.
 export function textSQLFingerprint(sql: string): string {
   return JSON.stringify(
     textSQLTokens(sql).map((token) => {
       const identifier = token.match(/^([`"])([A-Za-z_][A-Za-z0-9_]*)\1$/)?.[2]
       if (identifier === undefined) return token
-      // Backticks and double quotes name the same identifier; preserve its case.
       return QUOTED_IDENTIFIERS.has(identifier.toLowerCase()) ? `\`${identifier}\`` : identifier
     }),
   )

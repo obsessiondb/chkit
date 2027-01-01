@@ -9,8 +9,6 @@ import type { AddressInfo } from 'node:net'
 import { createStatelessClickHouseExecutor, isSendNotAdmitted, type ClickHouseExecutor } from './index.js'
 import { acquireSendSlot, createAdmissionAgent, createSendQueue, urlConnectionOptions } from './send-admission.js'
 
-// A stand-in for ClickHouse's HTTP interface that records each request's
-// query_id and answers it, after `answerAfterMs`, as a finished command.
 let server: http.Server
 const received: string[] = []
 const bytesFor = new Map<string, number>()
@@ -47,7 +45,6 @@ function executor(target = url): ClickHouseExecutor {
   return createStatelessClickHouseExecutor({ url: target, username: 'default', password: '', database: 'default' })
 }
 
-/** A loopback port nothing listens on. */
 async function closedPort(): Promise<number> {
   const probe = net.createServer()
   await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
@@ -79,7 +76,6 @@ describe('submit with an admission (#765)', () => {
   })
 
   // The driver yields (sleep(0)) between submit() and the request's creation.
-  // A stop that lands in that gap must still keep the request from starting.
   test('asks the admission when the driver creates the request, after it yields', async () => {
     const db = executor()
     let stopped = false
@@ -103,8 +99,6 @@ describe('submit with an admission (#765)', () => {
   })
 })
 
-// The admission agent replaces the one @clickhouse/client builds, so it reads
-// clickhouse.url's connection options with the driver's rules.
 describe('urlConnectionOptions', () => {
   test('keeps the driver defaults: keep-alive on, 10 connections', () => {
     expect(urlConnectionOptions('http://localhost:8123')).toEqual({ keepAlive: true, maxOpenConnections: 10 })
@@ -127,8 +121,6 @@ describe('urlConnectionOptions', () => {
   })
 })
 
-// Round 5: the refusal is the submit's own record, so a socket error the
-// driver sees for the destroyed request cannot hide it.
 describe('a refused submit stays refused', () => {
   test('against an endpoint that refuses connections (a cold socket)', async () => {
     const db = executor(`http://127.0.0.1:${await closedPort()}`)
@@ -164,7 +156,6 @@ describe('a refused submit stays refused', () => {
     await db.close()
   })
 
-  // The same checks under Node, which the published CLI runs on.
   test('under Node: a cold refusal stays refused, and the URL options read the same', async () => {
     const dist = new URL('../dist/index.js', import.meta.url).pathname
     const agentModule = new URL('../dist/send-admission.js', import.meta.url).pathname
@@ -184,8 +175,6 @@ describe('a refused submit stays refused', () => {
   })
 })
 
-// Round 6: submits wait for a connection slot in chkit's queue, never in the
-// agent's, so a stop refuses a waiting submit before it reaches the agent.
 describe('createSendQueue', () => {
   test('refuses a waiting submit when its signal aborts, and never hands it a slot', async () => {
     const queue = createSendQueue(1)
@@ -198,7 +187,6 @@ describe('createSendQueue', () => {
     first()
 
     expect(isSendNotAdmitted(outcome)).toBe(true)
-    // The slot freed by the first goes to the next waiter, not the refused one.
     const next = await queue.acquire()
     next()
   })
@@ -211,9 +199,6 @@ describe('createSendQueue', () => {
   })
 })
 
-// Round 7: the queue grants a slot and drops its abort listener a turn before
-// the waiting submit resumes. A stop in that turn still refuses the submit,
-// before the driver, and the slot goes back.
 describe('acquireSendSlot at the grant-versus-abort boundary', () => {
   test('under Bun: a stop between the grant and the resumption refuses and frees the slot', async () => {
     const queue = createSendQueue(1)
@@ -252,7 +237,6 @@ describe('acquireSendSlot at the grant-versus-abort boundary', () => {
     const db = executor()
     const stop = new AbortController()
 
-    // An SDK admission that always admits: the aborted signal still wins.
     const sending = db.submit('INSERT INTO t SELECT 1', 'aborted-at-creation-1', undefined, { admission: { admit: () => true, signal: stop.signal } })
     stop.abort()
     const error = await sending.catch((e: unknown) => e)
@@ -264,8 +248,6 @@ describe('acquireSendSlot at the grant-versus-abort boundary', () => {
   })
 })
 
-// Round 8: the caller's admit may itself stop the run, and a stop can land in
-// the turn between the slot grant and the driver call.
 describe('a stop at the last moment before the request', () => {
   test('an admit that aborts its own signal and returns true sends nothing', async () => {
     const db = executor()
@@ -292,8 +274,7 @@ describe('a stop at the last moment before the request', () => {
     const command = spyOn(commandProto, 'command')
     answerAfterMs = 100
     const first = db.submit('INSERT INTO t SELECT 1', 'slot-holder-1', undefined, { admission: { admit: () => true } })
-    // A signal that reads as aborted from its third read on: the queue's own
-    // check, the check after the grant, then the check before the driver.
+    // Aborted from the third read on: after the queue's check and the one after the grant, before the driver call.
     let reads = 0
     const signal = {
       get aborted() {
@@ -319,8 +300,6 @@ describe('a stop at the last moment before the request', () => {
   })
 })
 
-// Whole-branch review: the admission is bound to its own request, and the
-// handoff waits until the request's bytes are on its socket.
 describe('admission per request and the written handoff', () => {
   test('a second submit of a query id in flight on the executor is rejected', async () => {
     const db = executor()

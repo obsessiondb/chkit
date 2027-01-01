@@ -1,11 +1,3 @@
-"""A new project whose ``clickhouse.database`` does not exist yet (#351).
-
-``status``, ``check`` and ``migrate`` report the missing database instead of
-failing at connect time, and ``migrate --apply`` runs the migration's
-``CREATE DATABASE``, then creates the table and journals the migration in the
-new database.
-"""
-
 from __future__ import annotations
 
 import json
@@ -46,7 +38,6 @@ def live() -> Iterator[ClickHouseClient]:
 
 
 def _append_async_load(migration: Path, database: str) -> None:
-    """#767: an async load in a run that takes no migrate lock."""
     with migration.open("a", encoding="utf-8") as handle:
         handle.write(
             f"\n-- operation: load_table_data key=table:{database}.events risk=safe "
@@ -56,7 +47,6 @@ def _append_async_load(migration: Path, database: str) -> None:
 
 
 def _assert_async_load_journaled(live: ClickHouseClient, database: str, journal_table: str) -> None:
-    """The async load completed under a random id of its own (#767)."""
     load = live.query(
         "SELECT op.query_id AS query_id, op.status AS status FROM "
         f"{quote_ident(database)}.{quote_ident(journal_table)} FINAL "
@@ -132,19 +122,14 @@ def test_migrate_apply_creates_a_missing_database(  # noqa: PLR0915
         assert check["database"] == database
         check_text = chkit("check")
         assert f'Database "{database}" does not exist' in check_text.stdout
-        # As in TS, check reads the live server: every snapshot object is missing.
         assert check["failedChecks"] == ["pending_migrations", "schema_drift"]
 
         plan = chkit_json("migrate")
         assert plan["pending"] == [migration.name]
 
-        # #767: the run holds no migrate lock, so it stops before the async
-        # load; the statements before it are recorded. The database exists
-        # now: the next run takes the lock and submits the load.
         assert chkit_json("migrate", "--apply", exit_code=1)["error"]["code"] == (
             "async_needs_lock"
         )
-        # #810: with the lock turned off the run holds none either.
         monkeypatch.setenv("CHKIT_MIGRATE_LOCK", "off")
         assert chkit_json("migrate", "--apply", exit_code=1)["error"]["code"] == (
             "async_needs_lock"
@@ -154,7 +139,6 @@ def test_migrate_apply_creates_a_missing_database(  # noqa: PLR0915
         assert [entry["name"] for entry in applied["applied"]] == [migration.name]
 
         wait_for_table_on_every_replica(live, database, "events")
-        # The locked run also wrote its migrate lock claim to the journal (#716).
         journal = live.query(
             "SELECT name, migration_completed FROM "
             f"{quote_ident(database)}.{quote_ident(journal_table)} FINAL "
@@ -164,8 +148,7 @@ def test_migrate_apply_creates_a_missing_database(  # noqa: PLR0915
             (migration.name, True)
         ]
         _assert_async_load_journaled(live, database, journal_table)
-        # A statement that fails on the missing database is retried without
-        # it, in the server's default database: no journal may land there (#493).
+        # A statement that fails on the missing database runs again in the server's default one.
         stray = live.query(
             "SELECT count() AS tables FROM system.tables "
             f"WHERE database = 'default' AND name = '{journal_table}'"

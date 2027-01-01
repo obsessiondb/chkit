@@ -179,7 +179,6 @@ describe('column expressions', () => {
 			expect(validateDefinitions(canonicalizeDefinitions([plain]))).toEqual([issue])
 			expect(() => toCreateSQL(plain)).toThrow(ChxValidationError)
 			expect(() => planDiff([], [plain])).toThrow(ChxValidationError)
-			// The suggested expression renders without its comments.
 			expect(
 				messages(definition({ defaultKind, default: 'toDate(ts) -- the day' })),
 			).toEqual([
@@ -188,8 +187,6 @@ describe('column expressions', () => {
 			expect(messages(definition({ defaultKind, default: ' ' }))).toEqual([
 				`Table default.events column "day" is ${defaultKind} with plain string default " ", which renders as the quoted literal ' ' instead of SQL. Use default: { expression: "<sql>" } for a SQL expression, or default: { expression: "' '" } for a constant string.`,
 			])
-			// No suggestion that validation rejects in turn: a leftover fn: prefix
-			// (the space hides it from the legacy spelling), a stray #, an open string.
 			expect(messages(definition({ defaultKind, default: ' fn:toDate(ts)' }))).toEqual([
 				`Table default.events column "day" is ${defaultKind} with plain string default " fn:toDate(ts)", which renders as the quoted literal ' fn:toDate(ts)' instead of SQL. Use default: { expression: "<sql>" } for a SQL expression, or default: { expression: "' fn:toDate(ts)'" } for a constant string.`,
 			])
@@ -198,8 +195,6 @@ describe('column expressions', () => {
 				expect(message).toContain('Use default: { expression: "<sql>" } for a SQL expression, or')
 				expect(message).not.toContain('\n')
 			}
-			// Raw definitions (toCreateSQL) keep { expression }; canonical ones
-			// (planDiff, snapshot rebuild) hold it as the fn: string.
 			for (const value of [
 				"fn:'text'",
 				{ expression: 'toDate(ts)' },
@@ -247,7 +242,6 @@ describe('column expressions', () => {
 			{ partitionBy: 'toYYYYMM(day)' },
 			{ engine: "ReplicatedMergeTree('/t/day', 'day')" },
 			{ ttl: 'day + INTERVAL 1 DAY' },
-			// Distributed takes no keys; its arguments name a cluster, not columns.
 			{ engine: 'Distributed(day, default, source, rand())', primaryKey: [], orderBy: [] },
 		]) {
 			expect(messages(kinded('ALIAS', overrides))).toEqual([])
@@ -303,7 +297,6 @@ describe('column expressions', () => {
 		] as const) {
 			expect(messages(definition({ ...column, codec }))).toEqual([])
 		}
-		// An expression of only comments renders empty, which is its own mistake.
 		expect(
 			validateDefinitions([
 				definition({ defaultKind: 'EPHEMERAL', default: { expression: '-- todo' }, codec }),

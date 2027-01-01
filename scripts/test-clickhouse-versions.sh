@@ -1,8 +1,4 @@
 #!/bin/sh
-# Runs the tests whose result depends on the server on the ClickHouse versions
-# that pull requests do not test: the previous LTS and the newest stable release,
-# or on the versions given as arguments.
-# Each version gets its own stack, 10000 above the port of the default one.
 set -eu
 cd "$(dirname "$0")/.."
 export CHKIT_TEST_PORT=$((${CHKIT_TEST_PORT:-8123} + 10000))

@@ -1,5 +1,3 @@
-"""Identifier quoting in rendered SQL (TS ``identifier-quoting.test.ts``)."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -243,7 +241,6 @@ def test_on_cluster_lands_after_quoted_object_references() -> None:
     ]
 
 
-# TS ``identifier-quoting.test.ts`` "key clauses keep declared column names whole" (#523).
 def _comma_column_table() -> TableDefinition:
     return _events_table(
         columns=[{"name": "id", "type": "UInt64"}, {"name": "e,f)", "type": "UInt8"}],

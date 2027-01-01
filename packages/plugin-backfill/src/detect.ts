@@ -22,12 +22,7 @@ function isDateTimeType(type: string): boolean {
   return false
 }
 
-/**
- * Return every materialized view whose `to` target is `database.table`.
- * ClickHouse allows several MVs to feed the same destination table, so an
- * mv_replay backfill must replay all of them — returning only the first would
- * silently drop the rest.
- */
+/** Several views can feed one table, and a replay must run all of them. */
 export function findMvsForTarget(
   definitions: SchemaDefinition[],
   database: string,
@@ -42,17 +37,8 @@ export function findMvsForTarget(
 }
 
 /**
- * Resolve the single source table an mv_replay backfill should size its chunks
- * against — the table the materialized views read `FROM`. The injected chunk
- * conditions (`_partition_id`, sort-key ranges) run against that source, so the
- * chunk planner must introspect it rather than the target, which is
- * legitimately empty while a fresh aggregate is being bootstrapped.
- *
- * An unqualified `FROM` table defaults to the view's own database, matching
- * ClickHouse name resolution. Returns `undefined` when a source can't be
- * resolved to a single shared table — either a `FROM` we can't parse, or MVs
- * fanning in from different sources (which one chunk plan can't drive) — so the
- * caller falls back to introspecting the target, preserving multi-source replay.
+ * Chunks are sized on the source: the target is empty while a new aggregate is bootstrapped.
+ * `undefined` when the views do not share one source.
  */
 export function resolveMvReplaySource(
   mvs: MaterializedViewDefinition[]

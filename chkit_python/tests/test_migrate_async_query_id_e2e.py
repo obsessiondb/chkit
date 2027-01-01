@@ -1,14 +1,3 @@
-"""Async migrate statements across databases (#463).
-
-Port of ``packages/cli/src/test/migrate-async-query-id.e2e.test.ts``: one
-migrations folder applied to two databases on one server. Each run's async
-load must run its own query: a run never attaches to, or takes the result of,
-the other database's query of the same statement.
-
-The runs overlap, so the CLI runs in subprocesses (``python -m
-chkit.cli.main``) instead of ``CliRunner``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,9 +26,7 @@ from tests.e2e_testkit import (
 )
 
 _ROWS = 24
-# About 6 s at 0.25 s per row, so the other run starts, and a re-run takes the
-# migrate lock, while it still runs.
-# It fails on row _FAIL_AT in a database whose fail_marker has a row.
+# About 6 s, so the other run starts, and a re-run takes the lock, while it still runs.
 _FAIL_AT = 16
 _CLI_TIMEOUT_SECONDS = 120.0
 _POLL_TIMEOUT_SECONDS = 90.0
@@ -65,7 +52,6 @@ class Fixture:
 
 def _config_source(dir_: Path, database: str) -> str:
     env = resolve_live_env()
-    # The password reaches the CLI through its environment, not the file.
     return f"""
 import os
 
@@ -94,7 +80,6 @@ def make_fixture() -> Iterator[Fixture]:
     prefix = create_prefix("py_qid")
     dir_ = Path(tempfile.mkdtemp(prefix="chkit-py-qid-e2e-"))
     databases: dict[Target, str] = {"staging": f"{prefix}staging", "prod": f"{prefix}prod"}
-    # One file name for both databases, unique to this run.
     migration = f"20990101000000_{prefix}load.sql"
     (dir_ / "chkit/migrations").mkdir(parents=True)
     (dir_ / "chkit/migrations" / migration).write_text(
@@ -164,7 +149,6 @@ def _start(
             "CHKIT_JOURNAL_TABLE": fixture.journal_table,
             "CI": "1",
             "CHKIT_E2E_PASSWORD": resolve_live_env().clickhouse_password,
-            # An empty config home, so a user profile config cannot change the run.
             "XDG_CONFIG_HOME": str(fixture.dir / "xdg"),
         },
         stdout=subprocess.PIPE,
@@ -213,7 +197,6 @@ def _wait_for_statuses(fixture: Fixture, target: Target, statuses: str) -> str:
 
 
 def _wait_for_running_load(fixture: Fixture, target: Target) -> None:
-    # The journal says 'started' just before the load is submitted.
     query_id = _wait_for_statuses(fixture, target, "started")
     status = poll_until(
         lambda: fixture.client.query_status(query_id, every_replica=True),
@@ -249,16 +232,12 @@ def test_a_run_never_takes_the_other_databases_failure_and_the_failed_run_retrie
     assert _count_events(fixture, "prod") == _ROWS
     assert failed.exit_code == 1, _diagnostic("staging", failed)
     assert "failure in this database" in failed.stdout
-    # It failed while it ran, so some of its rows may have landed (#767): the
-    # run stops until the operator reconciles and abandons.
     assert json.loads(failed.stdout)["error"]["code"] == "async_outcome_unknown"
-    # Nothing is written, so the fenced started record keeps the attempt.
     _wait_for_statuses(fixture, "staging", "started")
     again = _migrate(fixture, "staging")
     assert again.exit_code == 1, _diagnostic("staging re-run", again)
     assert json.loads(again.stdout)["error"]["code"] == "async_outcome_unknown"
 
-    # After the abandon, the retry runs the before-retry SQL and loads once.
     fixture.client.execute(f"TRUNCATE TABLE {staging_db}.fail_marker")
     abandoned = _migrate(fixture, "staging", ("--abandon", fixture.migration))
     assert abandoned.exit_code == 0, _diagnostic("staging abandon", abandoned)
@@ -277,7 +256,6 @@ def test_a_rerun_attaches_to_the_load_its_killed_run_left_running(
     killed.kill()
     assert _wait(killed).exit_code != 0
 
-    # The killed run still holds the migrate lock (#716).
     claim = held_lock_claim(
         fixture.client, fixture.databases["staging"], fixture.journal_table
     )

@@ -6,12 +6,8 @@ type ModuleImporter = (id: string) => Promise<ModuleNamespace>
 
 let cachedNodeImporter: ModuleImporter | null = null
 
-// Bun never settles a second import() of a file that failed to parse, even after
-// the file is fixed, and a second import() of a module whose evaluation threw
-// resolves to the half-evaluated module. Each failure is kept and thrown again,
-// so importing the same file twice in one process fails the same way. Bun knows
-// a module by its real path, so the import and the kept failure use it too: a
-// path through a symlink (such as /tmp on macOS) is the same file.
+// Bun never settles a second import() of a file that failed to parse, and resolves one whose evaluation threw to the half-evaluated module, so failures are kept and thrown again.
+// Bun knows a module by its real path, so the kept failure uses it too.
 const failedBunImports = new Map<string, unknown>()
 
 function isBun(): boolean {
@@ -26,14 +22,7 @@ async function getNodeImporter(): Promise<ModuleImporter> {
   return cachedNodeImporter
 }
 
-/**
- * Import a user config or schema module by absolute path.
- *
- * Bun transpiles TypeScript natively, so it uses a plain dynamic import. Under
- * Node, `.ts` files are loaded through jiti so they work without a separate
- * build step — matching the documented "Node.js 20+" support. Plain `.js`/`.mjs`
- * modules load the same way under either runtime.
- */
+/** Bun imports TypeScript natively; plain Node cannot, so `.ts` files go through jiti there. */
 export async function importModuleFile(absolutePath: string): Promise<ModuleNamespace> {
   if (isBun()) return importWithBun(absolutePath)
   const nodeImport = await getNodeImporter()

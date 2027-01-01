@@ -26,15 +26,8 @@ import {
 } from '../src/test/consecutive-alters-scenario.js'
 import { BACKFILL_PLUGIN_ENTRY } from '../src/test/testkit.test'
 
-// MULTI-SHARD cluster-mode e2e against test/cluster/2shard (2 shards x 2 replicas,
-// replicas named per-shard so the journal's replica id must be unique cluster-wide).
-//
-// This is the topology that exposes a no-`{shard}` journal path: with bare
-// `{replica}` the journal CREATE collides (REPLICA_ALREADY_EXISTS) on the second
-// shard; chkit uses `{shard}_{replica}` so one consistent journal spans all shards.
-//
-// Outside src/, excluded from default CI. Run via `bun run test:cluster:2shard`
-// after `bun run cluster:2shard:up`. Hard-fails (never skips) if unreachable.
+// Opt-in, outside default CI: `bun run cluster:2shard:up`, then `bun run test:cluster:2shard`.
+// Replicas are named per shard, so the journal's replica id must be unique cluster-wide.
 const NODES = (
   process.env.CHKIT_CLUSTER_2S_NODES ??
   'http://localhost:8133,http://localhost:8134,http://localhost:8135,http://localhost:8136'
@@ -44,8 +37,7 @@ const USER = process.env.CLICKHOUSE_USER ?? 'default'
 const PASSWORD = process.env.CLICKHOUSE_PASSWORD ?? 'clusterpass'
 const DATABASE = process.env.CLICKHOUSE_DB ?? 'default'
 
-// NODES[0] is a shard-1 node (primary endpoint); NODES[1] is the other shard-1
-// replica; NODES[2] is a shard-2 node.
+// NODES[0] and NODES[1] are the shard-1 replicas; NODES[2] is a shard-2 node.
 const SHARD1_ENDPOINT = NODES[0] as string
 const SHARD1_OTHER_REPLICA = NODES[1] as string
 const SHARD2_ENDPOINT = NODES[2] as string
@@ -88,8 +80,7 @@ describe('chkit cluster mode (ON CLUSTER) — multi-shard journal', () => {
     const migrate = runCli(dir, ['migrate', '--config', configS1, '--execute', '--json'], cliEnv)
     expect(migrate.exitCode, formatTestDiagnostic('migrate', migrate)).toBe(0)
 
-    // The journal (replicated) and the table must exist on EVERY node across BOTH
-    // shards — with bare `{replica}` the journal would be missing on shard-1 nodes.
+    // With a bare `{replica}` as its replica name the journal would be missing on shard-1 nodes.
     const executors = NODES.map(executorFor)
     for (const node of executors) {
       await waitForTable(node, DATABASE, journalTable)
@@ -100,8 +91,6 @@ describe('chkit cluster mode (ON CLUSTER) — multi-shard journal', () => {
       expect(rows[0]?.engine).toBe('ReplicatedReplacingMergeTree')
     }
 
-    // Cross-shard: chkit run against a shard-2 endpoint sees the journal written
-    // through the shard-1 endpoint — nothing pending.
     const planOnShard2 = runCli(dir, ['migrate', '--config', configS2, '--json'], cliEnv)
     expect(planOnShard2.exitCode, formatTestDiagnostic('plan on shard2', planOnShard2)).toBe(0)
     expect((JSON.parse(planOnShard2.stdout) as { pending: string[] }).pending).toEqual([])
@@ -138,9 +127,7 @@ describe('chkit cluster mode (ON CLUSTER) — multi-shard journal', () => {
     await executor.close()
   }, 120_000)
 
-  // #278 on ClickHouse 25.3: the vector index takes no dimensions argument and is
-  // still experimental, so the connection enables it through a URL setting (the
-  // documented opt-in); chkit itself sets no experimental setting.
+  // On ClickHouse 25.3 the vector index takes no dimensions argument and is experimental, so the connection enables it through a URL setting.
   test('vector index and constraints migrate ON CLUSTER and read back on every node', async () => {
     const table = `${createPrefix('twoshard_vec')}vectors`
     const journalTable = createJournalTableName('twoshard_vec')
@@ -186,7 +173,6 @@ describe('chkit cluster mode (ON CLUSTER) — multi-shard journal', () => {
       const drift = run('drift shard2', ['drift', '--table', `${DATABASE}.${table}`, '--config', configS2, '--json'])
       expect(drift.drifted, JSON.stringify(drift.tableDrift)).toBe(false)
 
-      // Change the index tuning and the CHECK, drop the ASSUME.
       await writeSchema(
         "{ name: 'e', expression: 'embedding', type: 'vector_similarity', method: 'hnsw', distanceFunction: 'cosineDistance', quantization: 'f32', hnswMaxConnectionsPerLayer: 16, hnswCandidateListSizeForConstruction: 64 }",
         "{ name: 'allowed', check: \"s IN ('a','b','c')\" }",
@@ -208,7 +194,6 @@ describe('chkit cluster mode (ON CLUSTER) — multi-shard journal', () => {
       }
       const driftAfter = run('drift shard2 after change', ['drift', '--table', `${DATABASE}.${table}`, '--config', configS2, '--json'])
       expect(driftAfter.drifted, JSON.stringify(driftAfter.tableDrift)).toBe(false)
-      // The CHECK is enforced on a shard-2 replica.
       await expect(
         (executors[3] as ReturnType<typeof executorFor>).command(
           `INSERT INTO ${DATABASE}.${table} VALUES (1, 'z', [0.1, 0.2])`,
@@ -247,8 +232,7 @@ describe('chkit cluster mode (ON CLUSTER) — backfill copy under a widened-aste
         (1, '2026-01-01 12:00:00', 'x', 'custom', 'bx'),
         (2, '2026-01-02 12:00:00', 'y', 'dflt', 'by')`)
 
-      // The profile is simulated with @clickhouse/client URL parameters, which
-      // every chkit client sends with each request.
+      // @clickhouse/client sends URL parameters with every request, as a server-side settings profile would.
       const profiledUrl = `${SHARD1_ENDPOINT}/?ch_asterisk_include_materialized_columns=1&ch_asterisk_include_alias_columns=1`
       await writeFile(schemaPath, `import { schema } from '${CORE_ENTRY}'\n\nexport default schema()\n`, 'utf8')
       await writeFile(pluginPath, `import { createBackfillPlugin } from '${BACKFILL_PLUGIN_ENTRY}'\n\nexport const plugin = createBackfillPlugin()\n`, 'utf8')
@@ -295,8 +279,6 @@ describe('chkit cluster mode (ON CLUSTER) — backfill mv_replay of a SELECT * v
       await shard1.command(`CREATE TABLE ${source} ON CLUSTER '${CLUSTER}' (
         id UInt64, event_time DateTime, a String, m String MATERIALIZED concat(a, '_m'), b String
       ) ENGINE = ReplicatedMergeTree PARTITION BY toYYYYMMDD(event_time) ORDER BY (event_time, id)`)
-      // Reordered, one DEFAULT column computed from a replayed value, and
-      // MATERIALIZED/ALIAS columns the replay must leave to the target.
       await shard1.command(`CREATE TABLE ${target} ON CLUSTER '${CLUSTER}' (
         b String, x String DEFAULT concat(a, '_xd'), a String, event_time DateTime, id UInt64,
         tm String MATERIALIZED concat(a, '_tm'), tal String ALIAS concat(b, '_al')
@@ -344,9 +326,7 @@ export default schema(materializedView({
   }, 120_000)
 })
 
-// #246: an async statement runs on the node that received it. A re-run whose
-// requests reach another node must still see the attempt and attach to it,
-// instead of running the statement's before-retry SQL and resubmitting.
+// An async statement runs on the node that received it.
 describe('chkit cluster mode (ON CLUSTER) — async statement on another node', () => {
   test('a re-run through another replica attaches to the running attempt', async () => {
     const tableName = `${createPrefix('twoshard_async')}dst`
@@ -354,7 +334,6 @@ describe('chkit cluster mode (ON CLUSTER) — async statement on another node', 
     const migrationName = `20990101000000_${tableName}.sql`
     const queryId = crypto.randomUUID()
     const submitter = executorFor(SHARD1_ENDPOINT)
-    // The other replica of shard 1, configured like the run that re-applies.
     const otherReplica = createClickHouseExecutor({
       url: SHARD1_OTHER_REPLICA,
       username: USER,
@@ -368,7 +347,7 @@ describe('chkit cluster mode (ON CLUSTER) — async statement on another node', 
       )
       for (const node of NODES.map(executorFor)) await waitForTable(node, DATABASE, tableName)
 
-      // The attempt a run that lost its connection left behind: about 6 s.
+      // About 6 s.
       const attempt = submitter.submit(
         `INSERT INTO ${table} SELECT number + sleepEachRow(0.3) FROM numbers(20) SETTINGS max_block_size = 1`,
         queryId,
@@ -378,7 +357,6 @@ describe('chkit cluster mode (ON CLUSTER) — async statement on another node', 
         (rows) => rows[0]?.n === '1',
         { intervalMs: 100 },
       )
-      // The other replica's own system.processes does not show the attempt.
       const [local] = await otherReplica.query<{ n: string }>(
         `SELECT toString(count()) AS n FROM system.processes WHERE query_id = '${queryId}'`,
       )
@@ -431,9 +409,7 @@ describe('chkit cluster mode (ON CLUSTER) — async statement on another node', 
   }, 90_000)
 })
 
-// #289: a backfill chunk runs on the node that received it. A resume whose
-// requests reach another node must see the chunk running and poll it, instead
-// of submitting it again.
+// A backfill chunk runs on the node that received it.
 describe('chkit cluster mode (ON CLUSTER) — backfill chunk on another node', () => {
   test('a resume through another replica reports the running chunk and does not resubmit it', async () => {
     const planId = createPrefix('twoshard_bf').slice(0, -1)
@@ -442,7 +418,6 @@ describe('chkit cluster mode (ON CLUSTER) — backfill chunk on another node', (
     // About 6 s.
     const chunkSql = 'SELECT sleepEachRow(0.3) FROM numbers(20) SETTINGS max_block_size = 1'
     const submitter = executorFor(SHARD1_ENDPOINT)
-    // The other replica of shard 1, configured like the run that resumes.
     const otherReplica = createClickHouseExecutor({
       url: SHARD1_OTHER_REPLICA,
       username: USER,
@@ -457,7 +432,6 @@ describe('chkit cluster mode (ON CLUSTER) — backfill chunk on another node', (
         (rows) => rows[0]?.n === '1',
         { intervalMs: 100 },
       )
-      // The other replica's own system.processes does not show the chunk.
       const [local] = await otherReplica.query<{ n: string }>(
         `SELECT toString(count()) AS n FROM system.processes WHERE query_id = '${queryId}'`,
       )
@@ -482,7 +456,6 @@ describe('chkit cluster mode (ON CLUSTER) — backfill chunk on another node', (
         chunks: [{ id: chunkId }],
         buildQuery: () => chunkSql,
         pollIntervalMs: 250,
-        // A run that stopped between submitting the chunk and recording it.
         resumeFrom: { [chunkId]: { status: 'pending' } },
         onProgress: (progress) => {
           const state = progress[chunkId]
@@ -528,7 +501,6 @@ function createMemoryJournal(initial: MigrationRowState | null) {
   return { store, statuses: () => writes.map((write) => write.operations[0]?.status) }
 }
 
-// What a run that lost its connection while the statement ran leaves behind.
 function startedState(migrationName: string, queryId: string, operationKey: string): MigrationRowState {
   return {
     name: migrationName,
@@ -545,8 +517,7 @@ function startedState(migrationName: string, queryId: string, operationKey: stri
         status: 'started',
         startedAt: '2026-10-02 00:00:00.000',
         finishedAt: null,
-        // A record this release wrote before the submit: fenced, under an id of
-        // its own (#767). A record of an earlier release would stop the run.
+        // A record of an earlier release, without the fence, would stop the run.
         lastError: ATTEMPT_RECORD_MARKER,
         fingerprint: '',
         attemptFenced: true,

@@ -1,9 +1,3 @@
-"""Rounding that TS does with ``Math.round`` / ``toFixed`` rounds a .5 tie up.
-
-Python's ``round()`` and ``f"{x:.1f}"`` round a tie to even, so without
-``chkit.core.jsnum`` the two CLIs print different numbers for the same input.
-"""
-
 from __future__ import annotations
 
 import math
@@ -19,7 +13,6 @@ from chkit_plugin_backfill.logging_utils import format_bytes
 @pytest.mark.parametrize(
     ("elapsed", "expected"),
     [
-        # system.processes.elapsed (seconds) -> ms, as TS Math.round(Number(e) * 1000)
         ("0.0005", 1),
         ("0.0025", 3),
         ("1.0125", 1013),
@@ -42,7 +35,6 @@ def test_elapsed_ms_keeps_none_for_unparseable_values() -> None:
 @pytest.mark.parametrize(
     ("bytes_", "expected"),
     [
-        # TS (bytes / unit).toFixed(1): 1.25 -> "1.3", where f"{1.25:.1f}" is "1.2"
         (1280, "1.3 KiB"),
         (1024 * 2.25, "2.3 KiB"),
         (1024**2 * 1.25, "1.3 MiB"),
@@ -57,7 +49,6 @@ def test_format_bytes_rounds_ties_up_like_js_to_fixed(bytes_: float, expected: s
 
 
 def test_planner_timing_rounds_ties_up_like_js(monkeypatch: pytest.MonkeyPatch) -> None:
-    # TS logs Math.round(performance.now() - startedAt) ms.
     monkeypatch.setattr("chkit_plugin_backfill.chunking.planner.time.monotonic", lambda: 0.0025)
     assert planner._ms_since(0.0) == 3
     monkeypatch.setattr("chkit_plugin_backfill.chunking.planner.time.monotonic", lambda: 0.0005)
@@ -67,7 +58,6 @@ def test_planner_timing_rounds_ties_up_like_js(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        # Expected values are what Node prints for Math.round of the same double.
         (2.5, 3),
         (-2.5, -2),
         (-1.5, -1),
@@ -116,7 +106,6 @@ def test_elapsed_ms_rounds_negative_ties_toward_positive_infinity() -> None:
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        # Expected values are what Node prints for toFixed with one digit.
         (1e21, "1e+21"),
         (-1e21, "-1e+21"),
         (math.inf, "Infinity"),
@@ -134,7 +123,6 @@ def test_js_to_fixed_matches_node_outside_the_plain_range(value: float, expected
 
 
 def test_format_bytes_prints_huge_sizes_like_js() -> None:
-    # Node: formatBytes from packages/plugin-backfill/src/logging.ts
     assert format_bytes(1e100) == "9.094947017729283e+87 TiB"
     assert format_bytes(math.inf) == "Infinity TiB"
     assert format_bytes(1024**4 * 1e21) == "1e+21 TiB"

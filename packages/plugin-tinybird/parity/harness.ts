@@ -1,14 +1,7 @@
 /**
- * Live parity harness (opt-in, never in CI): builds a Tinybird project on
- * Tinybird Local, imports it with the plugin, applies the schema with the
- * chkit CLI to a scratch database in the same ClickHouse, and compares every
- * object with what Tinybird created.
- *
- *   bun run --cwd packages/plugin-tinybird parity -- --project <dir> [--report-dir <dir>]
- *     [--no-build] [--keep] [--max-depth 3] [--port 18123] [--tb <Tinybird Forward CLI, default $TB_BIN or tb>] [--record <oracle.json>]
- *
- * Requires Docker with the `tinybird-local` container and a built chkit CLI
- * (`bun run build`). Nothing here talks to Tinybird Cloud.
+ * Requires Docker with the `tinybird-local` container and a built chkit CLI. Nothing here talks to Tinybird Cloud.
+ * bun run --cwd packages/plugin-tinybird parity -- --project <dir> [--report-dir <dir>] [--no-build] [--keep]
+ *   [--max-depth 3] [--port 18123] [--tb <Tinybird Forward CLI, default $TB_BIN or tb>] [--record <oracle.json>]
  */
 import { existsSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
@@ -64,7 +57,6 @@ async function main(): Promise<void> {
 
   const proxy = await startProxy(target, Number(values.port))
   const workDir = join(REPO, '.tmp/tinybird-parity', runId)
-  // Runs once, from the signal handler or from finally, whichever comes first.
   let cleaning: Promise<void> | undefined
   const cleanup = () => {
     cleaning ??= cleanupOnce()
@@ -78,15 +70,12 @@ async function main(): Promise<void> {
       await rm(workDir, { recursive: true, force: true })
     }
   }
-  // An interrupted run cleans up as well: the proxy container and the scratch database.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => void cleanup().finally(() => process.exit(130)))
   }
   try {
-    // The scratch database is chkit's connection database too, so its migration journal goes with it.
     await localCommand(target, `CREATE DATABASE \`${database}\``)
     await applyWithChkit({ workDir, schemaSource: imported.schemaSource, url: proxy.url, database })
-    // Endpoint params go through the generated queries' own validation, as a caller's would.
     const queries = imported.queriesSource ? await loadGeneratedQueries(imported.queriesSource, workDir) : {}
     const chkit = await readChkitSide(target, database, imported.endpoints, queries)
     const entries = await compareParity(oracle, chkit, imported.report, { formatQuery: (sql) => formatQuery(target, sql) })

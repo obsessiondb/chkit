@@ -2,8 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import { createTableElementNames } from '../../runtime/create-table-columns.js'
 
-// Renderings of the same journal under show_create_query_identifier_quoting_style
-// and _rule, as ClickHouse 26.8 prints them in system.tables.create_table_query.
+// As ClickHouse 26.8 prints the same journal under show_create_query_identifier_quoting_style and _rule.
 const BACKTICKS =
   "CREATE TABLE db._chkit_migrations (`name` String, `operations` Array(Tuple(operation_index Int32, last_error String)) DEFAULT [], `operation_fingerprints` Array(String) DEFAULT [] COMMENT 'x', `a b` UInt8) ENGINE = SharedMergeTree ORDER BY name SETTINGS index_granularity = 1"
 const DOUBLE_QUOTES =

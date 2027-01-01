@@ -1,11 +1,3 @@
-"""1:1 port of ``packages/plugin-backfill/src/chunking/sql.test.ts``.
-
-Covers the shared SQL scanner primitives (``find_top_level_keywords``,
-``split_top_level``), materialized-view query rewriting
-(``rewrite_select_columns``, ``extract_source_table_ref``) and sort-key
-filter injection (``inject_sort_key_filter``).
-"""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.sql import (
@@ -18,8 +10,6 @@ from chkit_plugin_backfill.chunking.sql import (
     split_top_level,
 )
 from chkit_plugin_backfill.chunking.types import Chunk, TableProfile
-
-# ── find_top_level_keywords ──────────────────────────────────────────────────
 
 
 def test_finds_keywords_at_the_top_level_in_ascending_position_order() -> None:
@@ -42,7 +32,6 @@ def test_ignores_keywords_inside_single_quoted_string_literals() -> None:
 
 
 def test_treats_a_backslash_escaped_quote_as_still_inside_the_string() -> None:
-    # The escaped quote does not close the literal, so the WHERE inside it is skipped.
     hits = find_top_level_keywords("SELECT 'a\\' WHERE b' AS c FROM t", ["WHERE", "FROM"])
     assert [hit[0] for hit in hits] == ["FROM"]
 
@@ -61,9 +50,6 @@ def test_matches_multi_word_keywords_like_group_by() -> None:
     hits = find_top_level_keywords("SELECT * FROM t GROUP BY g", ["GROUP BY"])
     assert len(hits) == 1
     assert hits[0][0] == "GROUP BY"
-
-
-# ── split_top_level ──────────────────────────────────────────────────────────
 
 
 def test_splits_on_top_level_delimiters() -> None:
@@ -91,9 +77,6 @@ def test_keeps_a_backslash_escaped_quote_inside_the_literal() -> None:
 
 def test_returns_the_whole_string_when_no_delimiter_is_present() -> None:
     assert split_top_level("a b c", ",") == ["a b c"]
-
-
-# ── rewrite_select_columns ───────────────────────────────────────────────────
 
 
 def test_reorders_projection_items_to_match_target_column_order() -> None:
@@ -153,9 +136,6 @@ def test_preserves_a_leading_distinct() -> None:
     assert "SELECT DISTINCT b AS y, a AS x" in rewritten
 
 
-# ── extract_source_table_ref ─────────────────────────────────────────────────
-
-
 def test_extracts_a_qualified_database_table() -> None:
     assert extract_source_table_ref("SELECT * FROM solana.raw_token_transfers") == {
         "database": "solana",
@@ -210,9 +190,6 @@ def test_returns_none_when_there_is_no_from() -> None:
     assert extract_source_table_ref("SELECT 1") is None
 
 
-# ── inject_sort_key_filter ───────────────────────────────────────────────────
-
-
 def test_adds_a_where_clause_when_none_exists() -> None:
     sql = inject_sort_key_filter("SELECT * FROM t", "ts", "numeric", "1", "5")
     assert "WHERE ts >= '1'" in sql
@@ -241,11 +218,8 @@ def test_ignores_a_trailing_clause_keyword_that_lives_inside_a_string_literal() 
     )
     assert "label = 'GROUP BY hack'" in sql
     assert "AND ts >= '1'" in sql
-    # No fresh WHERE was inserted; the existing one was extended.
     assert sql.count("WHERE") == 1
 
-
-# ── build_chunk_execution_sql mv_replay column list ──────────────────────────
 
 _REPLAY_CHUNK = Chunk.model_validate(
     {
@@ -305,12 +279,7 @@ def test_keeps_the_view_query_unwrapped_for_a_plan_without_a_column_list() -> No
     assert "INSERT INTO db.t\nSELECT * FROM db.a\nWHERE" in sql
 
 
-# ── build_where_clause_from_chunk numeric bounds ─────────────────────────────
-
-
 def test_renders_numeric_bounds_as_constants_of_the_sort_key_type() -> None:
-    # chkit#826: a bare '3' equal to the partition id made ClickHouse derive a
-    # string comparison on _partition_id and match no row.
     chunk = Chunk.model_validate(
         {
             "id": "c1",

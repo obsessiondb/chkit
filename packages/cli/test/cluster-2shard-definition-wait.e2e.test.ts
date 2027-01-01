@@ -4,15 +4,8 @@ import { waitForColumn, waitForDDLPropagation } from '@chkit/clickhouse'
 
 import { createLiveExecutor, createPrefix, waitForTable } from '../src/test/e2e-testkit.js'
 
-// A replica that has not applied a MODIFY COLUMN yet still lists the column
-// (#290). This stops one replica's replication queue so it keeps the old
-// definition, then checks that the migrate wait holds until that replica
-// catches up, where the column-presence wait did not.
-//
-// The ALTERs run on one replica of each shard without ON CLUSTER: an ON CLUSTER
-// ALTER would hold the cluster's DDL queue until the stopped replica applies it.
-// Outside src/, excluded from default CI. Run via `bun run test:cluster:2shard`
-// after `bun run cluster:2shard:up`. Hard-fails (never skips) if unreachable.
+// Opt-in, outside default CI: `bun run cluster:2shard:up`, then `bun run test:cluster:2shard`.
+// The ALTERs run without ON CLUSTER, which would hold the cluster's DDL queue until the stopped replica applies them.
 const NODES = (
   process.env.CHKIT_CLUSTER_2S_NODES ??
   'http://localhost:8133,http://localhost:8134,http://localhost:8135,http://localhost:8136'
@@ -51,8 +44,7 @@ describe('chkit cluster mode — column definition wait', () => {
       await shard1.command(statement)
       await shard2.command(statement)
 
-      // The gap: the column is listed on every replica, so a presence wait
-      // passes while the lagging replica still has the old default.
+      // A presence wait passes while the lagging replica still has the old default.
       await waitForColumn(shard1, DATABASE, table, 's', { cluster: CLUSTER })
       expect(await defaultOn(lagging)).toBe("'old'")
 

@@ -2,21 +2,15 @@ import { z } from 'zod'
 
 import { type ColumnOnly, clickhouseType, columnOnlyType, t } from './clickhouse-type.js'
 
-/**
- * Type-only brand that carries a param's name. Zod methods return `this`, so
- * it survives `.min()` and `.refine()`, and wrappers like `.optional()` keep
- * it on their inner schema.
- */
+/** Type-only. Zod methods return `this`, so the name survives `.min()` and `.refine()`. */
 export interface NamedParam<N extends string = string> {
   readonly '~param': N
 }
 
-/** What `p` requires of a column-only type, which it never has. */
 interface NotAParam {
   readonly '~error': 'Tuple, Nested, Variant, Dynamic and AggregateFunction are column-only types'
 }
 
-/** Rejects a schema that is, or holds, a column-only type. */
 type ParamSchema<S> = IsColumnOnly<S> extends true ? NotAParam : unknown
 
 type IsColumnOnly<S> = S extends ColumnOnly
@@ -29,10 +23,7 @@ type IsColumnOnly<S> = S extends ColumnOnly
         ? IsColumnOnly<I>
         : false
 
-/**
- * Names a query param: `p('city', t.string())`, `p('city', events.column('city'))`
- * or any Zod schema. Shorthands name the common `t` types: `p.string('city')`.
- */
+/** Names a query param: `p('city', t.string())`, or `p.string('city')` for the common types. */
 export const p = Object.assign(namedParam, {
   string: shorthand(t.string),
   bool: shorthand(t.bool),
@@ -53,7 +44,6 @@ export const p = Object.assign(namedParam, {
   identifier: shorthand(() => z.string().meta({ clickhouse: 'Identifier' })),
 })
 
-/** The ClickHouse type of a param; throws for a type ClickHouse can't take as one. */
 export function paramType(schema: z.core.$ZodType): string {
   const type = clickhouseType(schema)
   const columnOnly = columnOnlyType(type)
@@ -61,7 +51,6 @@ export function paramType(schema: z.core.$ZodType): string {
   return type
 }
 
-/** The name `p` gave a schema, or the schema it wraps. */
 export function paramName(schema: z.core.$ZodType): string | undefined {
   const own = z.globalRegistry.get(schema)?.param
   if (typeof own === 'string') return own
@@ -69,7 +58,6 @@ export function paramName(schema: z.core.$ZodType): string | undefined {
   return inner && paramName(inner)
 }
 
-/** The param's default as JSON, so two parts can compare their defaults. */
 export function paramDefault(schema: z.core.$ZodType): string | undefined {
   const def = (schema as z.core.$ZodTypes)._zod.def
   if (def.type === 'default' || def.type === 'prefault') {

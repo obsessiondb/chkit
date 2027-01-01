@@ -343,7 +343,6 @@ describe('generateEmptyMigration', () => {
       expect(migrationFile).toContain('-- generated-at: 2026-01-02T03:04:05.678Z')
       expect(migrationFile).toContain('-- operation-count: 0')
       expect(migrationFile).toContain('-- Empty migration scaffold. Write your SQL statements below.')
-      // The stub must never write a snapshot — that is the whole point of --empty.
       await expect(readFile(join(workdir, 'meta', 'snapshot.json'), 'utf8')).rejects.toThrow()
     } finally {
       await rm(workdir, { recursive: true, force: true })

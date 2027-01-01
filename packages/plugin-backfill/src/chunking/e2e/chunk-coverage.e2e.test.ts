@@ -15,13 +15,6 @@ import { generateChunkPlan } from '../planner.js'
 import { buildWhereClauseFromChunk } from '../sql.js'
 import type { ChunkPlan } from '../types.js'
 
-// Coverage invariant (chkit#826): every source row matches exactly one chunk,
-// read through the SQL the run executes. A numeric bound rendered as a string
-// literal equal to the partition id ('3' in `_partition_id = '3' AND id >= '3'`)
-// made ClickHouse's analyzer derive a string comparison on `_partition_id`, so
-// the planner dropped ranges it counted as empty and the run copied 0 rows for
-// chunks it kept.
-
 interface Layout {
   name: string
   columns: string
@@ -83,8 +76,7 @@ const tables: string[] = []
 beforeAll(() => {
   const env = getLiveEnv()
   executor = createLiveExecutor(env)
-  // The planner and the per-chunk counts run parallel queries, which need a
-  // sessionless client.
+  // The planner sends parallel queries, which a session-bound executor rejects.
   plannerExecutor = createStatelessLiveExecutor(env)
   db = env.clickhouseDatabase
 })
@@ -129,7 +121,6 @@ describe('e2e: chunk plans cover every source row exactly once (chkit#826)', () 
       expect(plan.chunks.length).toBeGreaterThan(1)
 
       const predicates = plan.chunks.map((chunk) => buildWhereClauseFromChunk(chunk, plan.table))
-      // Each chunk counted through its own WHERE, as the run's INSERT ... SELECT reads it.
       const perChunk = await pMap(
         predicates,
         (where) => countRows(`SELECT count() AS cnt FROM ${db}.${table} WHERE ${where}`),

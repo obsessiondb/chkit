@@ -12,15 +12,10 @@ import { callValues, type GeneratedQuery, loadGeneratedQueries, renderEndpoints 
 import recorded from '../test/fixtures/synthetic.oracle.json'
 import { importTinybirdProject, type TinybirdImport } from './index.js'
 
-// The oracle (DDL, copy schedules, resolved SELECTs and endpoint renders) was
-// recorded from Tinybird Local with `bun run parity -- --project
-// test/fixtures/synthetic --record test/fixtures/synthetic.oracle.json`.
-// Tinybird runs on plain ClickHouse, so this always targets the local test
-// stack, also when the rest of the suite targets ObsessionDB (whose Shared
-// engines are not what Tinybird creates), as plugin-sync's staged-loader
-// E2Es do.
+// Recorded with `bun run parity -- --project test/fixtures/synthetic --record test/fixtures/synthetic.oracle.json`.
+// Always the local stack: Tinybird runs on plain ClickHouse, not on ObsessionDB's Shared engines.
 const FIXTURE = join(import.meta.dir, '../test/fixtures/synthetic')
-// The generated queries import '@chkit/core', which does not resolve from a temp dir.
+// '@chkit/core' does not resolve from a temp dir.
 const CORE_ENTRY = join(import.meta.dir, '../../core/src/index.ts')
 const oracle = recorded as OracleSnapshot
 const executor = createStatelessLiveExecutor(LOCAL_STACK_ENV)
@@ -43,14 +38,12 @@ describe('@chkit/plugin-tinybird fixture parity (test stack)', () => {
   test('the imported schema creates the objects Tinybird created, and its queries run', async () => {
     const imported = await importTinybirdProject({ projectDir: FIXTURE, database })
     await executor.command(`CREATE DATABASE ${quoteIdent(database)}`)
-    // Tables before views; refreshable views after the tables they read.
     const ordered = [...imported.definitions].sort((a, b) => Number(a.kind !== 'table') - Number(b.kind !== 'table'))
     for (const definition of ordered) {
       await executor.command(toCreateSQL(definition))
       await waitForTable(executor, database, definition.name)
     }
 
-    // The generated module compiles; endpoint params go through each query's own validation, as a caller's do.
     const dir = await mkdtemp(join(tmpdir(), 'chkit-tinybird-queries-'))
     dirs.push(dir)
     const generated = await loadGeneratedQueries(imported.queriesSource ?? '', dir, CORE_ENTRY)
@@ -79,7 +72,6 @@ describe('@chkit/plugin-tinybird fixture parity (test stack)', () => {
       ...Array(5).fill('materialized'),
     ])
 
-    // Every query runs on ClickHouse with each param set, omitted params taking the generated defaults.
     const queries = generated as unknown as Record<string, (params: Record<string, unknown>, options: { client: QueryClient }) => Promise<unknown[]>>
     expect(imported.endpoints.map((endpoint) => endpoint.exportName).sort()).toEqual(['events_by_type', 'flagged_users', 'kafka_by_key', 'static_counts', 'user_overlap'])
     for (const endpoint of imported.endpoints) {

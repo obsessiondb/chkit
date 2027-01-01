@@ -1,11 +1,3 @@
-"""Key parts that collide once joined (#558).
-
-Ports of ``packages/core/src/key-clause-fingerprint.test.ts`` and the #558
-block of ``packages/cli/src/test/drift.test.ts``. A key over columns ``a`` and
-``b`` is not a key over one column named ``a, b``, although the old comparison
-joined the parts with commas and dropped every backtick and space.
-"""
-
 from __future__ import annotations
 
 from chkit.cli.commands.drift_compare import TableDriftReasonCode, compare_table_shape
@@ -41,7 +33,6 @@ def _plan_types(old: list[str], new: list[str]) -> list[str]:
 
 
 def _live(key: str) -> IntrospectedTable:
-    # What system.tables reports; primary_key is the sorting key here.
     return IntrospectedTable(
         database="app",
         name="events",
@@ -58,9 +49,6 @@ def _live(key: str) -> IntrospectedTable:
 def _drift_codes(order_by: list[str], key: str) -> list[TableDriftReasonCode] | None:
     detail = compare_table_shape(_events(order_by, []), _live(key))
     return None if detail is None else detail.reason_codes
-
-
-# --- fingerprint ---------------------------------------------------------
 
 
 def test_a_quoted_name_keeps_its_commas_and_spaces() -> None:
@@ -95,8 +83,7 @@ def test_escaped_quotes_and_backslashes_in_a_name_stay_unambiguous() -> None:
 
 
 def test_a_quoted_name_decodes_its_escapes_as_clickhouse_does() -> None:
-    # ClickHouse reads `a\x41` as aA and `a\nb` with a newline, but keeps the
-    # backslash of an unknown escape: `a\q` names the column a\q, not aq.
+    # ClickHouse reads `a\x41` as aA, but keeps the backslash of an unknown escape such as `a\q`.
     assert key_clause_fingerprint("`a\\x41`") == key_clause_fingerprint("aA")
     assert key_clause_fingerprint("`a\\nb`") == key_clause_fingerprint("`a\nb`")
     assert key_clause_fingerprint("`a\\q`") == key_clause_fingerprint("`a\\\\q`")
@@ -119,7 +106,6 @@ def test_null_after_a_dot_is_a_name_the_null_map_of_a_nullable_column() -> None:
 
 
 def test_fingerprint_matches_the_ts_port() -> None:
-    # packages/core/src/key-clause-fingerprint.test.ts expects these exact strings.
     assert (
         key_clause_fingerprint('`id`, `a, b`, `x\\`y`, "q\\\\z", toStartOfHour( ts ) -- c')
         == "`'id' , `'a, b' , `'x`y' , `'q\\\\z' , `'toStartOfHour' ( `'ts' )"
@@ -128,9 +114,6 @@ def test_fingerprint_matches_the_ts_port() -> None:
         key_clause_fingerprint("if(NULL, `a\\x41`, '\\x41'), `\\xC3\\xA9`, `a\\xZZ`")
         == "`'if' ( NULL , `'aA' , '\\x41' ) , `'\\xc3\\xa9' , `a\\xZZ`"
     )
-
-
-# --- planner -------------------------------------------------------------
 
 
 def test_separate_columns_and_one_column_named_a_comma_b_recreate_the_table() -> None:
@@ -143,7 +126,6 @@ def test_a_column_named_a_space_b_and_a_column_named_ab_recreate_the_table() -> 
 
 
 def test_reordered_keys_that_read_the_same_once_joined_recreate_the_table() -> None:
-    # Joined, both sorting keys used to read `id,a,b,a,b`.
     plan = plan_diff(
         [_events(["id", "a", "b", "a, b"], ["id", "a", "b"])],
         [_events(["id", "a, b", "a", "b"], ["id", "a, b"])],
@@ -190,7 +172,7 @@ def test_a_name_with_or_without_escapes_compares_as_the_column_clickhouse_reads(
 
 
 def test_a_column_named_true_compares_equal_however_it_is_quoted() -> None:
-    # ClickHouse writes it bare: sorting_key for ORDER BY (`id`, `true`) is `id, true`.
+    # ClickHouse reports ORDER BY (`id`, `true`) as `id, true`.
     def with_true(order_by: list[str]) -> TableDefinition:
         return table(
             database="app",
@@ -214,16 +196,12 @@ def test_a_qualified_null_spelled_bare_or_quoted_plans_nothing() -> None:
 
 
 def test_the_key_clickhouse_reports_split_as_pull_splits_it_plans_nothing() -> None:
-    # system.tables.sorting_key for ORDER BY (`id`, `a, b`, `a b`, cityHash64(a,b)).
     pulled = split_top_level_comma("id, `a, b`, `a b`, cityHash64(a, b)")
     assert pulled == ["id", "`a, b`", "`a b`", "cityHash64(a, b)"]
     schema = ["id", "a, b", "a b", "cityHash64(a,b)"]
     assert _plan_types(schema, pulled) == []
     assert _plan_types(pulled, schema) == []
     assert _plan_types(pulled, ["id", "a", "b", "a b", "cityHash64(a,b)"]) == _RECREATE
-
-
-# --- drift ---------------------------------------------------------------
 
 
 def test_drift_columns_a_b_against_one_column_named_a_comma_b() -> None:
@@ -258,7 +236,6 @@ def test_drift_a_column_named_null_against_the_null_literal() -> None:
         "order_by_mismatch",
     ]
     assert _drift_codes(["id", "if(`true` = 1, id, 0)"], "id, if(true = 1, id, 0)") is None
-    # A null after a dot is the null map of a Nullable column, which ClickHouse quotes.
     assert _drift_codes(["id", "if(a.null, 0, 1)"], "id, if(a.`null`, 0, 1)") is None
 
 

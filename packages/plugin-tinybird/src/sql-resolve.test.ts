@@ -121,7 +121,6 @@ describe('resolveNode', () => {
     expect(inline('SELECT ((SELECT max(id) FROM a) - 1) AS m, extract(DAY FROM ts) FROM events')).toBe(
       `SELECT ((SELECT max(id) FROM ${a}) - 1) AS m, extract(DAY FROM ts) FROM analytics.events AS events`
     )
-    // `FROM` in substring/extract/trim arguments is scalar, even after a leading subquery.
     expect(inline('SELECT substring((SELECT 1) FROM a FOR 1) FROM (SELECT 1 AS a)')).toBe('SELECT substring((SELECT 1) FROM a FOR 1) FROM (SELECT 1 AS a)')
     expect(inline('SELECT `TRIM`(BOTH (SELECT 1) FROM a) FROM (SELECT 1 AS a)')).toBe('SELECT `TRIM`(BOTH (SELECT 1) FROM a) FROM (SELECT 1 AS a)')
   })

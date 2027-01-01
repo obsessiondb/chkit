@@ -8,7 +8,6 @@ export function renderHeader(toolVersion: string): string[] {
   return lines
 }
 
-/** Preserve existing names for ordinary tables; special columns need an insert shape. */
 export function insertTypeName(table: TableDefinition, rowType: string): string {
   return table.columns.some((column) => column.defaultKind && column.defaultKind !== 'DEFAULT')
     ? `${rowType}Insert`

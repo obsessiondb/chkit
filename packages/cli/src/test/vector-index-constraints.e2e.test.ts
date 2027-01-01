@@ -19,9 +19,7 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// #278: vector_similarity skip indexes and table constraints, declared in the
-// DSL, migrated, read back by drift and pull, changed, and dropped together
-// with the column they read. Needs ClickHouse 25.8+ (vector search GA).
+// Needs ClickHouse 25.8+ (vector search GA).
 const env = getLiveEnv()
 
 interface DriftPayload {
@@ -103,7 +101,6 @@ test('vector indexes and constraints: generate, migrate, drift, pull, change, dr
       `export default ${JSON.stringify({ schema: schemaPath, outDir: join(dir, 'chkit'), migrationsDir: join(dir, 'chkit/migrations'), metaDir: join(dir, 'chkit/meta'), clickhouse: { url: env.clickhouseUrl, username: env.clickhouseUser, password: env.clickhousePassword, database: env.clickhouseDatabase } })}`
     )
 
-    // 1. Create: drift reads the table back clean, the CHECK is enforced.
     await writeSchema(definition)
     command(['generate', '--name', 'init'])
     await migrate()
@@ -113,7 +110,6 @@ test('vector indexes and constraints: generate, migrate, drift, pull, change, dr
     await expect(insert("(2, 'a', [0.1, 0.2])")).rejects.toThrow(/dimension/)
     await expect(insert("(3, 'c', [0.1, 0.2, 0.3, 0.4])")).rejects.toThrow(/allowed/)
 
-    // 2. Pull: the live table renders back to the same definition.
     const actual = await pollUntil(
       async () => (await executor.listTableDetails([definition.database])).find((item) => item.name === name),
       (item) => (item?.constraints?.length ?? 0) === 3
@@ -134,16 +130,12 @@ test('vector indexes and constraints: generate, migrate, drift, pull, change, dr
       type: 'vector_similarity', method: 'hnsw', distanceFunction: 'cosineDistance', dimensions: 4, granularity: 100_000_000,
     }))
     expect(pulled.indexes).toContainEqual(expect.objectContaining({ type: 'raw', rawType: 'sparse_grams(3, 20, 256, 2, 0)' }))
-    // ClickHouse re-spells expressions, so the pulled strings differ from the
-    // schema as written; drift formats both sides through ClickHouse.
+    // ClickHouse re-spells expressions, so the pulled strings differ from the schema as written.
     await writeSchema(pulled)
     expect((await driftUntil((payload) => !payload.drifted)).drifted).toBe(false)
     await writeSchema(definition)
 
-    // 3. Out-of-band changes are drift, in both directions. One ALTER at a
-    // time, each on every replica before the next: on ObsessionDB an ALTER on
-    // a replica that has not applied the previous one writes back its stale
-    // schema and loses that change (#709).
+    // One ALTER at a time, each on every replica before the next: on ObsessionDB an ALTER on a replica that has not applied the previous one loses that change.
     const alter = async (operationType: string, member: string, change: string) => {
       const statement = `ALTER TABLE ${fullName} ${change}`
       await executor.command(statement)
@@ -167,8 +159,6 @@ test('vector indexes and constraints: generate, migrate, drift, pull, change, dr
     )
     await driftUntil((payload) => !payload.drifted)
 
-    // 4. Change: a new distance function and tuning, a changed CHECK, a dropped
-    // ASSUME and a new one. The changed ones are dropped and re-added.
     const changed = vectors(name, {
       indexes: [
         {
@@ -205,8 +195,7 @@ test('vector indexes and constraints: generate, migrate, drift, pull, change, dr
     expect((await driftUntil((payload) => !payload.drifted)).drifted).toBe(false)
     await insert("(4, 'c', [0.1, 0.2, 0.3, 0.4])")
 
-    // 5. Drop the column with the index and constraint that read it: their drops
-    // run first, or ClickHouse rejects the DROP COLUMN.
+    // Their drops must run first, or ClickHouse rejects the DROP COLUMN.
     const dropped = vectors(name, {
       columns: [{ name: 'id', type: 'UInt64' }, { name: 's', type: 'String' }],
       indexes: [],

@@ -102,8 +102,7 @@ describe('generateMigrationArtifacts', () => {
     await withTempDir(async (dir) => {
       const migrationsDir = join(dir, 'migrations')
       await mkdir(migrationsDir)
-      // A bare sort() compares UTF-16 units and puts U+1F600 (a surrogate
-      // pair) before U+FF5E; listMigrations and chkit-py put U+FF5E first.
+      // A bare sort() compares UTF-16 units and puts U+1F600 (a surrogate pair) before U+FF5E.
       await writeFile(join(migrationsDir, '20260325_a\u{1F600}.sql'), 'ALTER TABLE app.t ADD COLUMN x UInt8;', 'utf8')
       await writeFile(join(migrationsDir, '20260325_a\uFF5E.sql'), 'CREATE TABLE app.t (id UInt64) ENGINE = MergeTree() ORDER BY id;', 'utf8')
 
@@ -142,10 +141,8 @@ describe('generateMigrationArtifacts', () => {
       const result = await generateMigrationArtifacts({ migrationsDir })
 
       expect(result.migrationCount).toBe(1)
-      // Backticks should be escaped in the template literal
       expect(result.content).toContain('\\`id\\`')
       expect(result.content).toContain('\\`name\\`')
-      // Should not contain unescaped backticks in the SQL content
       expect(result.content).not.toContain('(`id`')
     })
   })
@@ -218,7 +215,6 @@ describe('generateMigrationArtifacts', () => {
 
       const result = await generateMigrationArtifacts({ migrationsDir })
 
-      // ${not_a_var} should be escaped so it's not treated as template interpolation
       // biome-ignore lint/suspicious/noTemplateCurlyInString: intentional literal ${} check
       expect(result.content).toContain('\\${not_a_var}')
     })

@@ -1,18 +1,3 @@
-"""chkit_plugin_backfill — local backfill orchestration for chkit-py.
-
-Full Python port of ``packages/plugin-backfill``:
-
-- ``backfill()`` plugin factory with all six commands (plan / run / resume /
-  status / cancel / doctor) and the ``on_check`` hook.
-- ``chunking/`` — the chunk-plan engine (partition introspection, smart
-  size-aware splitting strategies, boundary codec, execution SQL builder).
-- ``async_backfill.py`` — bounded-concurrency submit + poll execution
-  loop with checkpoint persistence and server-side reconciliation.
-- ``planner.py`` / ``detect.py`` — ``build_backfill_plan`` orchestration
-  and table-vs-mv_replay strategy detection.
-- ``state.py`` / ``types.py`` — plan/run state files and models.
-"""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.errors import BackfillConfigError

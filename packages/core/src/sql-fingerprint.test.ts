@@ -3,8 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import fixture from '../../../test/fixtures/statement-fingerprint.json'
 import { statementFingerprint } from './sql-fingerprint.js'
 
-// test/fixtures/statement-fingerprint.json is shared with chkit-py
-// (tests/test_sql_fingerprint.py): both ports must give the same values.
+// test/fixtures/statement-fingerprint.json is shared with chkit-py (tests/test_sql_fingerprint.py).
 describe('statementFingerprint', () => {
   for (const item of fixture.cases) {
     test(`fixture value: ${item.name}`, () => {

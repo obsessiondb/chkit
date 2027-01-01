@@ -2,18 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { isTrivia, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 
-/**
- * The SQL of a statement, comments and whitespace aside: what ClickHouse
- * parses is the same for two statements with the same fingerprint. Any other
- * change (a name, a literal, a keyword's case, a token added or removed)
- * changes it. Trailing `;` do not count. The inline data of an
- * `INSERT … FORMAT <name>` statement is not SQL: everything after the format
- * name counts byte for byte.
- *
- * The journal records it per statement, so a resumed or retried migration can
- * tell that a statement it skips as completed is the one that ran (#599). The
- * `v1:` prefix names this encoding; chkit-py computes the same value.
- */
+/** Recorded in the journal per statement and computed the same by chkit-py; the `v1:` prefix names this encoding. */
 export function statementFingerprint(statement: string): string {
   const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
   const dataStart = inlineDataStart(tokens)
@@ -24,8 +13,7 @@ export function statementFingerprint(statement: string): string {
     while (sql.at(-1) === ';') sql.pop()
   }
   const hash = createHash('sha256')
-  // Each token is length-prefixed, so token boundaries are part of the hash; the
-  // inline data starts with `#`, which no length prefix does.
+  // Each token is length-prefixed, so token boundaries are part of the hash; inline data starts with `#`, which no length prefix does.
   for (const text of sql) hash.update(`${Buffer.byteLength(text, 'utf8')}:${text}`, 'utf8')
   if (dataStart !== undefined) {
     const data = statement.slice(dataStart)
@@ -34,13 +22,7 @@ export function statementFingerprint(statement: string): string {
   return `v1:${hash.digest('hex')}`
 }
 
-/**
- * Where the inline data of `INSERT … FORMAT <name>` starts: right after the
- * format name. The clause is a `FORMAT` outside parentheses, followed by a
- * name, that is neither the table name nor after the `SELECT`, `WITH` or
- * `VALUES` that starts the rows another way. Undefined for any other
- * statement. A misreading only makes the fingerprint stricter.
- */
+/** Everything after the format name is inline data, not SQL. A misreading only makes the fingerprint stricter. */
 function inlineDataStart(tokens: readonly SQLToken[]): number | undefined {
   if (tokens[0]?.text.toUpperCase() !== 'INSERT') return undefined
   let depth = 0

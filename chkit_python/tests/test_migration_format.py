@@ -1,9 +1,3 @@
-"""Tests for the migration SQL artifact format.
-
-1:1 parity targets with the TypeScript ``buildMigrationContent`` /
-``generateArtifacts`` helpers in ``packages/codegen/src/index.ts``.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path

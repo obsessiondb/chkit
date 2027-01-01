@@ -27,8 +27,7 @@ import { TEXT_INDEX_GRANULARITY, renderTextIndexType } from './text-index.js'
 import { assertValidDefinitions } from './validate.js'
 import { renderVectorIndexType, vectorIndexGranularity } from './vector-index.js'
 
-// The migration splitter understands straight quotes. A semicolon or -- inside
-// a ClickHouse Unicode quote must reach it as part of a single token.
+// The migration splitter only understands straight quotes: it would split at a semicolon or -- inside a Unicode quote.
 export function withPlainQuotes(sql: string): string {
   if (!/[‘“]/.test(sql)) return sql
   let out = ''
@@ -48,11 +47,7 @@ export function withPlainQuotes(sql: string): string {
   return out
 }
 
-/**
- * A comment as a ClickHouse string literal. ClickHouse reads backslash escapes
- * in string literals, so a backslash is doubled as well as a quote; the server
- * then stores exactly the schema's text.
- */
+/** ClickHouse reads backslash escapes in string literals, so a backslash is doubled as well as a quote. */
 function commentLiteral(comment: string): string {
   return `'${comment.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`
 }
@@ -72,17 +67,11 @@ export function renderColumnType(column: Pick<ColumnDefinition, 'type' | 'nullab
   return column.nullable ? nullableColumnType(type) : type
 }
 
-/** A column codec compared using its rendered type, including Nullable. */
 export function columnCodecFingerprint(column: Pick<ColumnDefinition, 'type' | 'nullable' | 'codec'>): string {
   return codecFingerprint(column.codec, renderColumnType(column))
 }
 
-/**
- * A column type in comparison form: its tokens, so `Decimal(10,2)` equals the
- * `Decimal(10, 2)` ClickHouse stores, while text inside quotes (an Enum label,
- * a time zone) is compared as written. Only for comparing: chkit renders and
- * stores the type as declared.
- */
+/** For comparison only: ClickHouse stores `Decimal(10,2)` as `Decimal(10, 2)`. */
 export function columnTypeFingerprint(column: Pick<ColumnDefinition, 'type' | 'nullable'>): string {
   return sqlExpressionFingerprint(renderColumnType(column))
 }
@@ -93,22 +82,12 @@ export function renderKeyClauseColumns(
 ): string {
   return normalizeKeyColumns(columns, columnNames)
     .map((column) =>
-      // Quote a token when it names a declared column (including names that
-      // need quoting like `user-id`) or is a bare identifier. Only true
-      // expressions (e.g. `toStartOfHour(ts)`) are emitted verbatim.
       columnNames.has(column) || isPlainColumnReference(column) ? quoteIdentifier(column) : column
     )
     .join(', ')
 }
 
-/**
- * A key (`orderBy`, `primaryKey`, `uniqueKey`) in comparison form: its tokens
- * as chkit renders them, so whitespace, identifier quoting and how the parts
- * are split across entries (`['cityHash64(a', 'b)']`) carry no meaning (#176,
- * #178), while a declared column named `a, b` stays one name rather than
- * reading as columns `a` and `b` (#558). The planner and the cutover compare
- * keys through it, so they agree on whether a key changed.
- */
+/** The planner and the cutover both compare keys through this, so they agree on whether a key changed. */
 export function keyFingerprint(def: TableDefinition, keys: string[] | undefined, mode: 'stored' | 'planned' = 'planned'): string {
   const columnNames = new Set(def.columns.map((column) => column.name))
   return storedKeyFingerprint(renderKeyClauseColumns(keys ?? [], columnNames), mode)
@@ -154,8 +133,7 @@ const LOAD_KEY_CLAUSE = /^(order|group|limit)$/
 const LOAD_SET_OPERATOR = /^(union|except|intersect)$/
 const LOAD_BRANCH_START = /^(all|distinct|select|with|from)$/
 
-// At an operand position * is a wildcard and a binary operator word can
-// be a column name. After a value both need another operand.
+// At an operand position `*` is a wildcard and a binary operator word can be a column name.
 function endsLoadExpression(token: SQLToken, word: string, previous: string, afterValue: boolean, aliasList: string): boolean {
   if (token.kind === 'punctuation') return word === ')' || word === ']' || (word === '*' && !afterValue)
   if (token.kind !== 'identifier') return true
@@ -166,14 +144,14 @@ function endsLoadExpression(token: SQLToken, word: string, previous: string, aft
   }
   if (word === 'qualify') return aliasList === 'from' || aliasList === 'select'
   if (LOAD_CLAUSE.test(word) || word === 'as' || word === 'else') return false
-  // Operator words can alias a table source. In a projection they take an operand.
+  // Operator words can alias a table source; in a projection they take an operand.
   if (aliasList === 'from') return true
   if (aliasList === 'from-first') return word !== 'select'
   if (/^(select|by|when|then)$/.test(word)) return aliasList === 'select'
   return !LOAD_OPERATOR.test(word)
 }
 
-// Insert settings must be on the outer SELECT. Leave nested queries alone.
+// Insert settings must be on the outer SELECT.
 function splitLoadSettings(sql: string): [string, string] {
   // Represent nested expressions by their closing delimiter.
   const tokens: SQLToken[] = []
@@ -247,8 +225,7 @@ function splitLoadSettings(sql: string): [string, string] {
       name = tokens[j]
     }
     if (!name || !identifierName(name)) continue
-    // SELECT permits a trailing comma before FROM settings [alias].
-    // In a key list the same comma introduces a column named from.
+    // SELECT permits a trailing comma before FROM settings; in a key list the same comma introduces a column named from.
     if (clause !== 'by' && previous === 'from' && tokens[i - 2]?.text === ',' && j + 1 === tokens.length) continue
     if (j + 1 === tokens.length || tokens[j + 1]?.text === '=') start = token.start
   }
@@ -272,10 +249,7 @@ function renderTableSQL(def: TableDefinition): string {
 
   const columnNames = new Set(def.columns.map((column) => column.name))
   const clauses: string[] = []
-  // Only engines that support sort order take key clauses; ClickHouse rejects
-  // them on Distributed, Memory, Null, Kafka and the like. MergeTree always
-  // gets PRIMARY KEY/ORDER BY (an empty key is `()`), other engines only the
-  // keys they set.
+  // ClickHouse rejects key clauses on engines without sort order. MergeTree always gets them (an empty key is `()`).
   if (supportsSortOrder(def.engine)) {
     const mergeTree = isMergeTreeEngine(def.engine)
     if (def.partitionBy) clauses.push(`PARTITION BY ${withPlainQuotes(def.partitionBy)}`)
@@ -300,8 +274,7 @@ function renderTableSQL(def: TableDefinition): string {
   }
   if (def.comment) clauses.push(`COMMENT ${commentLiteral(def.comment)}`)
   if (def.as) {
-    // The sources may have changed since DESCRIBE. Bind by name and
-    // check types before ClickHouse converts values to the target columns.
+    // The sources may have changed since DESCRIBE: bind by name and check types before ClickHouse converts the values.
     let select = def.as
     if (def.inferredColumns) {
       const [query, settings] = splitLoadSettings(def.as)
@@ -317,8 +290,7 @@ function renderTableSQL(def: TableDefinition): string {
   return `${createVerb(def, 'TABLE')} ${renderQualifiedName(def.database, def.name)}\n(\n  ${body}\n) ENGINE = ${def.engine}\n${clauses.join('\n')};`
 }
 
-// Before `AS`, where ClickHouse itself stores it: after the query, the parser
-// would read `COMMENT` as an alias of a trailing `FROM <table>`.
+// Before `AS`: after the query, ClickHouse would read `COMMENT` as an alias of a trailing `FROM <table>`.
 function renderViewComment(comment: string | undefined): string {
   return comment ? ` COMMENT ${commentLiteral(comment)}` : ''
 }
@@ -344,12 +316,7 @@ function renderDependsOn(dependsOn: Array<{ database: string; name: string }>): 
   return dependsOn.map((dep) => renderQualifiedName(dep.database, dep.name)).join(', ')
 }
 
-/**
- * Renders the REFRESH clause block for a refreshable materialized view.
- * Grammar order: REFRESH EVERY|AFTER <interval> [OFFSET <interval>] [RANDOMIZE FOR <interval>]
- *                [DEPENDS ON <list>] [SETTINGS <kv>] [APPEND]
- * Note: EMPTY belongs after TO in CREATE, so it's NOT included here.
- */
+/** In the order of ClickHouse's grammar. EMPTY is not included: in CREATE it belongs after TO. */
 export function renderRefreshClause(refresh: MaterializedViewRefresh): string {
   const parts: string[] = []
   if (refresh.every) parts.push(`REFRESH EVERY ${refresh.every}`)
@@ -374,11 +341,7 @@ function renderMaterializedViewSQL(def: MaterializedViewDefinition): string {
   return `${header}${refreshBlock}${toClause}${emptyClause}${renderViewSecurity(def)}${renderViewComment(def.comment)} AS\n${withPlainQuotes(def.as)};`
 }
 
-/**
- * Renders ALTER TABLE ... MODIFY REFRESH for a refresh-only change.
- * Per live validation: APPEND must be re-included if present, because ClickHouse
- * treats omitting APPEND as "remove APPEND" and rejects.
- */
+/** ClickHouse treats an omitted APPEND as "remove APPEND" and rejects it. */
 export function renderAlterModifyRefresh(def: MaterializedViewDefinition): string {
   if (!def.refresh) {
     throw new Error(
@@ -388,7 +351,6 @@ export function renderAlterModifyRefresh(def: MaterializedViewDefinition): strin
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY ${renderRefreshClause(def.refresh)};`
 }
 
-/** Renders ALTER TABLE ... MODIFY QUERY, which replaces a materialized view's query in place. */
 export function renderAlterModifyQuery(def: MaterializedViewDefinition): string {
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY QUERY\n${withPlainQuotes(def.as)};`
 }
@@ -460,29 +422,20 @@ export function renderAlterModifyColumn(def: TableDefinition, column: ColumnDefi
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY COLUMN ${renderColumn(column)};`
 }
 
-/** Sets a column comment without restating the column's type. */
 export function renderAlterCommentColumn(def: TableDefinition, column: ColumnDefinition): string {
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} COMMENT COLUMN ${quoteIdentifier(column.name)} ${commentLiteral(column.comment ?? '')};`
 }
 
-/** MODIFY COLUMN without COMMENT keeps the old comment, so removing it needs its own statement. */
 export function renderAlterRemoveColumnComment(def: TableDefinition, columnName: string): string {
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY COLUMN ${quoteIdentifier(columnName)} REMOVE COMMENT;`
 }
 
-/**
- * Sets the comment of a table, view, materialized view or dictionary in place
- * (`''` removes it), so a comment change never recreates the object.
- */
+/** `''` removes the comment. */
 export function renderAlterModifyComment(def: Exclude<SchemaDefinition, { kind: 'database' }>): string {
   return `ALTER TABLE ${renderQualifiedName(def.database, def.name)} MODIFY COMMENT ${commentLiteral(def.comment ?? '')};`
 }
 
-/**
- * MODIFY COLUMN without an expression keeps the old one, so dropping it needs an
- * explicit REMOVE. It must run before the MODIFY: in one statement ClickHouse
- * casts the retained default to the new type first, so `'abc'` -> UInt64 fails.
- */
+/** Must run before the MODIFY: in one statement ClickHouse casts the retained default to the new type first, so `'abc'` -> UInt64 fails. */
 export function renderAlterRemoveColumnExpression(
   def: TableDefinition,
   column: ColumnDefinition,

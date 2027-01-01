@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - main
-  # Release preparation dispatches verify directly on each bot-created head.
   workflow_dispatch:
   schedule:
     - cron: "0 3 * * *"
@@ -43,9 +42,6 @@ jobs:
         with:
           sarif_file: fallow-results.sarif
 
-      # Same command as locally: Turbo runs typecheck, lint, test and build,
-      # restoring unchanged tasks from the remote cache. A test task that runs
-      # starts the test stack (test/infra) first.
       - name: Verify
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
@@ -67,8 +63,7 @@ jobs:
   deploy:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: verify
-    # Production and PR previews both deploy once verify passes. The
-    # obsessiondb job reports on the managed target and gates nothing.
+    # obsessiondb only reports; it must not gate a deploy.
     if: >-
       !cancelled() && needs.verify.result == 'success' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||

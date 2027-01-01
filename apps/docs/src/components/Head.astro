@@ -5,15 +5,7 @@ import Default from '@astrojs/starlight/components/Head.astro';
 import { registryApps } from '../data/registry';
 import { getDocsSearchScope } from '../data/docs-search';
 
-// Advertise the raw-Markdown version of this page so agents and crawlers can
-// discover it from the HTML. The raw-markdown integration writes one .md per
-// source doc under src/content/docs, and the middleware resolves "<path>.md"
-// by URL pathname — so the href is derived from the pathname.
-//
-// Only emit a page-specific alternate when the source doc actually exists.
-// Generated routes carry a synthesized filePath that points at a missing
-// source (e.g. the starlight-blog index claims src/content/docs/blog.md), and
-// the homepage has no per-page .md — both fall back to the llms.txt index.
+// Generated routes name a source file that does not exist (e.g. src/content/docs/blog.md).
 const { entry } = Astro.locals.starlightRoute;
 const searchScope = getDocsSearchScope(Astro.locals.starlightRoute.id);
 const slug = Astro.url.pathname.replace(/\/$/, '').replace(/^\//, '');

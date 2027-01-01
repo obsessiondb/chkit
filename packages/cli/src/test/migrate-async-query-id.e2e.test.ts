@@ -21,10 +21,6 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// #463: one migrations folder applied to two databases on one server. Each
-// run's async load must run its own query: a run never attaches to, or takes
-// the result of, the other database's query of the same statement.
-
 const TIMEOUT_MS = 240_000
 const ROWS = 24
 // About 6 s at 0.25 s per row, so the other run starts, and a re-run takes the migrate lock, while it still runs.
@@ -58,16 +54,13 @@ describe('async migrate statements across databases (#463)', () => {
       expect(await countEvents(fixture, 'prod')).toBe(ROWS)
       expect(failed.exitCode, formatTestDiagnostic('staging', failed)).toBe(1)
       expect(failed.stdout).toContain('failure in this database')
-      // It failed while it ran, so some of its rows may have landed (#767):
-      // the run stops until the operator reconciles and abandons.
+      // It failed while it ran, so some of its rows may have landed.
       expect(JSON.parse(failed.stdout).error).toMatchObject({ code: 'async_outcome_unknown' })
-      // Nothing is written, so the fenced started record keeps the attempt.
       await waitForStatuses(fixture, 'staging', 'started')
       const again = await migrate(fixture, 'staging').result
       expect(again.exitCode, formatTestDiagnostic('staging re-run', again)).toBe(1)
       expect(JSON.parse(again.stdout).error).toMatchObject({ code: 'async_outcome_unknown' })
 
-      // After the abandon, the retry runs the before-retry SQL and loads once.
       await executor.command(`TRUNCATE TABLE ${quoteIdent(databases.staging)}.fail_marker`)
       const abandoned = await migrate(fixture, 'staging', ['--abandon', fixture.migration]).result
       expect(abandoned.exitCode, formatTestDiagnostic('staging abandon', abandoned)).toBe(0)
@@ -88,7 +81,7 @@ describe('async migrate statements across databases (#463)', () => {
       killed.kill()
       expect((await killed.result).exitCode).not.toBe(0)
 
-      // The killed run still holds the migrate lock (#716).
+      // The killed run still holds the migrate lock.
       const claim = await heldLockClaim(fixture.executor, fixture.databases.staging, fixture.journalTable)
       const resumed = await migrate(fixture, 'staging', ['--break-lock', claim]).result
       expect(resumed.exitCode, formatTestDiagnostic('staging re-run', resumed)).toBe(0)
@@ -108,7 +101,6 @@ async function createFixture(label: string): Promise<Fixture> {
   const migrationsDir = join(dir, 'chkit/migrations')
   await mkdir(migrationsDir, { recursive: true })
   const databases = { staging: `${prefix}staging`, prod: `${prefix}prod` }
-  // One file name for both databases, unique to this run.
   const migration = `20990101000000_${prefix}load.sql`
   await writeFile(
     join(migrationsDir, migration),

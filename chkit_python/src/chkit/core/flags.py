@@ -1,10 +1,3 @@
-"""CLI flag parser — mirrors the TypeScript `flags.ts` shape.
-
-This module exists for parity with the TS codebase. The Python CLI itself
-uses Typer; this parser is independent and intended for ports/embeddings that
-want chkit's exact flag semantics.
-"""
-
 from __future__ import annotations
 
 from typing import Final, Literal, TypeAlias, TypedDict
@@ -18,13 +11,7 @@ ParsedFlags: TypeAlias = dict[str, ParsedFlagValue]
 
 
 class FlagDef(TypedDict, total=False):
-    """Definition of a single CLI flag.
-
-    `name` is the long form including ``--`` prefix. `type` is one of the
-    three supported types. `negation` only applies to boolean flags and adds
-    a ``--no-<name>`` alias that sets the value to ``False``. `short` is an
-    optional short form such as ``-t``, parsed as the long flag (#491).
-    """
+    """``name`` includes the ``--``; ``negation`` adds ``--no-<name>`` to a boolean flag."""
 
     name: str
     type: FlagType
@@ -50,7 +37,6 @@ class MissingFlagValueError(Exception):
 
 
 def define_flags(defs: list[FlagDef]) -> list[FlagDef]:
-    """Identity helper to anchor a flag list at the call site (parity helper)."""
     return defs
 
 
@@ -65,14 +51,6 @@ def _add_array_value(flags: ParsedFlags, key: str, raw: str) -> None:
 
 
 def expand_short_flags(argv: list[str], flag_defs: list[FlagDef]) -> list[str]:
-    """Rewrite the short flags declared in ``flag_defs`` to their long form.
-
-    ``-t x``, ``-t=x`` and ``-tx`` read as ``--table x`` / ``--table=x``. A
-    flag's value is copied as is, even when it looks like a short flag
-    (``--name -t``), the same tokens ``parse_flags`` takes as a value. Unknown
-    short tokens, bundles such as ``-fy``, positionals and everything after
-    ``--`` are left untouched.
-    """
     by_name = {entry["name"]: entry for entry in flag_defs}
     by_short = {entry["short"]: entry for entry in flag_defs if entry.get("short")}
 
@@ -101,34 +79,19 @@ def expand_short_flags(argv: list[str], flag_defs: list[FlagDef]) -> list[str]:
 def _expand_short_token(
     token: str, by_short: dict[str, FlagDef]
 ) -> tuple[FlagDef, str] | None:
-    """Expand one ``-x``, ``-x=value`` or ``-xvalue`` token; ``None`` when it
-    is not a declared short flag."""
     definition = by_short.get(token[:2])
     if definition is None:
         return None
     rest = token[2:]
-    # `-f=1` becomes `--force=1`, which parse_flags rejects like the long form.
     if not rest or rest.startswith("="):
         return definition, f"{definition['name']}{rest}"
-    # Only a value flag takes an attached value: `-fy` is not a bundle and stays unknown.
     if definition["type"] == "boolean":
         return None
     return definition, f"{definition['name']}={rest}"
 
 
 def parse_flags(argv: list[str], flag_defs: list[FlagDef]) -> ParsedFlags:
-    """Parse ``argv`` against ``flag_defs``.
-
-    - Positional tokens (not starting with ``-``, or a bare ``-``) are ignored.
-    - Declared short flags are expanded first (``expand_short_flags``); any
-      other short token (``-x``) raises ``UnknownFlagError`` instead of being
-      skipped, which would silently drop it (#491).
-    - ``--flag value`` and ``--flag=value`` are both accepted for string and
-      ``string[]`` flags.
-    - Boolean flags reject the equals form (``--json=true`` raises).
-    - Negation flags emit ``--no-<name>`` aliases.
-    - ``string[]`` values are split on commas and accumulated across repeats.
-    """
+    """Positional tokens are ignored; ``string[]`` values split on commas and accumulate."""
     lookup: dict[str, FlagDef] = {}
     negation_map: dict[str, str] = {}
 
@@ -151,7 +114,7 @@ def parse_flags(argv: list[str], flag_defs: list[FlagDef]) -> ParsedFlags:
         eq_idx = token.find("=")
         name = token if eq_idx == -1 else token[:eq_idx]
         inline_value: str | None = None if eq_idx == -1 else token[eq_idx + 1 :]
-        # An undeclared short flag: skipping `-t` would run unscoped (#491).
+        # Skipping an unknown short flag such as `-t` would run on every table.
         if not token.startswith("--"):
             raise UnknownFlagError(name)
 

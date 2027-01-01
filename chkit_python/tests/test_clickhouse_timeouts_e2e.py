@@ -1,11 +1,3 @@
-"""chkit-py waits for a ClickHouse request as long as TS does (#661).
-
-TS's ``@chkit/clickhouse`` client has no request timeout and asks for a
-progress header every 30 s, so a long query stays alive through a proxy with an
-idle timeout. clickhouse-connect would cut a silent response after its read
-timeout (300 s by default) and ask for progress headers every 120 s.
-"""
-
 from __future__ import annotations
 
 import uuid
@@ -36,8 +28,6 @@ def _config() -> ChxResolvedClickHouseConfig:
 
 @pytest.fixture
 def short_default_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[ClickHouseClient]:
-    """A client whose driver defaults to a 2 s read timeout, standing in for
-    clickhouse-connect's 300 s default."""
     open_driver = clickhouse_connect.get_client
 
     def get_client(**kwargs: Any) -> Any:
@@ -64,7 +54,6 @@ def test_a_statement_outlasts_the_drivers_read_timeout(
 def test_a_submitted_statement_outlasts_the_drivers_read_timeout(
     short_default_client: ClickHouseClient,
 ) -> None:
-    # submit sends through its own session-less driver (#603).
     query_id = str(uuid.uuid4())
     assert short_default_client.submit("SELECT sleep(3) FORMAT Null", query_id) == query_id
 

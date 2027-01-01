@@ -1,10 +1,3 @@
-"""``--json`` error envelopes carry the raised error's stable ``code`` (#312).
-
-Like ``toJsonError`` in the TS CLI, any error with a string ``code``
-attribute (``MigrateError``, ...) reports that code;
-every other error reports ``"error"``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -43,8 +36,6 @@ def test_json_error_code_falls_back_to_error() -> None:
 
 
 def test_json_error_code_reports_the_clickhouse_exception_code() -> None:
-    # clickhouse-connect's message for an HTTP error carrying the
-    # X-ClickHouse-Exception-Code header (TS reports ClickHouseError.code).
     error = DatabaseError(
         "Received ClickHouse exception, code: 60, server response: Code: 60. "
         "DB::Exception: Unknown table expression identifier 'nope'. (UNKNOWN_TABLE) "
@@ -55,7 +46,6 @@ def test_json_error_code_reports_the_clickhouse_exception_code() -> None:
 
 
 def test_json_error_code_keeps_error_for_authentication_failures() -> None:
-    # TS rethrows an authentication failure as a plain error without a code.
     error = DatabaseError(
         "Received ClickHouse exception, code: 194, server response: Code: 194. "
         "DB::Exception: default: Authentication failed (REQUIRED_PASSWORD)"

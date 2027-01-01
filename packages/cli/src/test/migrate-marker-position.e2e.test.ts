@@ -15,9 +15,6 @@ import {
   waitForRows,
 } from './e2e-testkit.js'
 
-// #831: a marker belongs to the statement after it. An unmarked statement
-// before an async load runs as itself, and the load runs async.
-
 const TIMEOUT_MS = 120_000
 
 describe('migrate pairs each -- operation: marker with the statement after it (#831)', () => {
@@ -70,7 +67,6 @@ describe('migrate pairs each -- operation: marker with the statement after it (#
         { index: 0, type: 'sql_statement', key: 'statement:0', status: 'completed' },
         { index: 1, type: 'load_table_data', key: 'table:events', status: 'completed' },
       ])
-      // Only the load ran async, under a query id of its own.
       expect(operations[0]?.queryId).toBe('')
       expect(operations[1]?.queryId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/)
       const [rows] = await executor.query<{ n: string }>(`SELECT toString(count()) AS n FROM ${quoteIdent(database)}.events`)

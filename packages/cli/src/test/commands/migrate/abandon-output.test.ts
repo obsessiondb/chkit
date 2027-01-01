@@ -48,7 +48,6 @@ describe('renderAbandonText', () => {
     )
     expect(lines).toContain('1 completed statement(s) remain applied in ClickHouse:')
     expect(lines).toContain('  1. alter_table_add_column table:analytics.events')
-    // Only the first line of the ClickHouse error.
     expect(lines).toContain("Statement 2 failed: Code: 60. Unknown table 'analytics.steps'")
     expect(lines).toContain('Statement 3 was interrupted (query_id q-2).')
     expect(lines.some((line) => line.includes("KILL QUERY WHERE query_id = 'q-2'"))).toBe(true)

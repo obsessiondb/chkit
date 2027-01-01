@@ -6,11 +6,7 @@ export const GLOBAL_FLAGS = defineFlags([
   { name: '--json', type: 'boolean', description: 'Emit machine-readable JSON output' },
 ] as const)
 
-/**
- * Only the commands that `--table` scopes declare it (generate, migrate, check,
- * drift), so every other command rejects it as an unknown flag instead of
- * ignoring the scope (#565).
- */
+/** Not a global flag: a command that ignores the scope must reject it. */
 export const TABLE_FLAG = {
   name: '--table',
   short: '-t',

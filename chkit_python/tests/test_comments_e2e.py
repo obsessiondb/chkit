@@ -1,8 +1,3 @@
-"""Object and column comments, end to end (#464).
-
-Port of ``packages/cli/src/test/comments.e2e.test.ts``: the same cases, through the CLI.
-"""
-
 from __future__ import annotations
 
 import json
@@ -140,7 +135,7 @@ def _table(
     comment: str | None = None,
     columns: list[dict[str, str]] | None = None,
 ) -> str:
-    # index_granularity is spelled out because pull writes the server default (#466).
+    # index_granularity is spelled out because pull writes the server default.
     spec = {
         "database": database,
         "name": name,
@@ -159,7 +154,6 @@ def _live_comments(ch_client: Any, sql: str) -> dict[str, str]:
 
 
 def _without_unrelated_ops(operations: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Pull copies the settings the server adds (#466); they are not about comments.
     return [
         op
         for op in operations
@@ -194,14 +188,12 @@ def test_column_comments(project: _Project, ch_client: Any) -> None:
         )
         assert live == expected
 
-    # CREATE stores every comment exactly, and drift is clean right after.
     created: list[str | None] = [None, *EDGE_COMMENTS]
     write_columns(created)
     project.migrate("init")
     expect_column_comments(created)
     project.assert_no_drift()
 
-    # Add (id), change (c0) and remove (c1) a comment: COMMENT COLUMN and REMOVE COMMENT only.
     changed: list[str | None] = ["added", "changed", None, *EDGE_COMMENTS[2:]]
     write_columns(changed)
     assert project.plan_sql() == [
@@ -213,11 +205,9 @@ def test_column_comments(project: _Project, ch_client: Any) -> None:
     expect_column_comments(changed)
     project.assert_no_drift()
 
-    # '' and no comment are the same.
     write_columns(["added", "changed", "", *EDGE_COMMENTS[2:]])
     assert project.plan_sql() == []
 
-    # pull writes each comment exactly, and generating from the pulled schema plans nothing.
     content, _ = project.pull()
     for comment in changed:
         if comment is not None:
@@ -225,7 +215,6 @@ def test_column_comments(project: _Project, ch_client: Any) -> None:
     (project.root / "schema.py").write_text(content, encoding="utf-8")
     assert _without_unrelated_ops(project.plan()) == []
 
-    # A comment changed on the server is reported by drift.
     write_columns(changed)
     ch_client._client.command(
         f"ALTER TABLE {quote_ident(database)}.events COMMENT COLUMN c2 'server'"
@@ -236,7 +225,7 @@ def test_column_comments(project: _Project, ch_client: Any) -> None:
     ] == [(f"{database}.events", ["c2"], ["changed_column"])]
 
 
-# Local only: ObsessionDB applies MODIFY COMMENT on one replica only, a server bug.
+# Local only: ObsessionDB applies MODIFY COMMENT on one replica only.
 def test_object_comments(project: _Project, ch_client: Any) -> None:
     database = project.database
 
@@ -297,13 +286,11 @@ def test_object_comments(project: _Project, ch_client: Any) -> None:
     def rotated(i: int) -> str:
         return EDGE_COMMENTS[(i + 1) % EDGE_COUNT]
 
-    # CREATE stores every comment exactly, and drift is clean right after.
     project.write_schema(objects(created))
     project.migrate("init")
     expect_object_comments(created)
     project.assert_no_drift()
 
-    # Add (src) and change (every other object) a comment: MODIFY COMMENT only, no recreate.
     project.write_schema(objects(rotated, "added"))
     change_ops = project.plan()
     assert [op["type"] for op in change_ops] == ["alter_table_modify_comment"] * (
@@ -316,8 +303,6 @@ def test_object_comments(project: _Project, ch_client: Any) -> None:
     expect_object_comments(rotated, "added")
     project.assert_no_drift()
 
-    # pull writes each comment exactly, keeps `as` when the comment holds AS,
-    # and generating from the pulled schema plans nothing.
     content, _ = project.pull()
     for comment in EDGE_COMMENTS:
         assert f"comment={json.dumps(comment, ensure_ascii=False)}" in content
@@ -328,7 +313,6 @@ def test_object_comments(project: _Project, ch_client: Any) -> None:
     (project.root / "schema.py").write_text(content, encoding="utf-8")
     assert _without_unrelated_ops(project.plan()) == []
 
-    # A comment changed on the server is reported by drift, with both values.
     project.write_schema(objects(rotated, "added"))
     for name in ("t0", "v0", "mv0", "d0"):
         ch_client._client.command(
@@ -345,7 +329,6 @@ def test_object_comments(project: _Project, ch_client: Any) -> None:
         for name in ("d0", "mv0", "t0", "v0")
     ]
 
-    # Remove every comment: MODIFY COMMENT '' only; the server comments are empty.
     project.write_schema(objects(lambda _i: None))
     remove_ops = project.plan()
     assert [op["type"] for op in remove_ops] == ["alter_table_modify_comment"] * (
@@ -356,7 +339,6 @@ def test_object_comments(project: _Project, ch_client: Any) -> None:
     expect_object_comments(lambda _i: None)
     project.assert_no_drift()
 
-    # '' and no comment are the same.
     project.write_schema(objects(lambda _i: "", ""))
     assert project.plan_sql() == []
 
@@ -372,8 +354,7 @@ def test_pull_skips_an_inner_storage_view(project: _Project, ch_client: Any) -> 
         database=env.clickhouse_database,
         secure=env.clickhouse_url.startswith("https:"),
     )
-    # Each request can land on another replica: wait for every CREATE on all of
-    # them before the next statement needs it (#712).
+    # Each request can land on another replica, so wait for every CREATE on all of them.
     client.command(f"CREATE DATABASE IF NOT EXISTS {quote_ident(database)}")
     run_once_visible(
         lambda: client.command(

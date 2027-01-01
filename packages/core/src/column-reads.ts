@@ -5,49 +5,31 @@ import type { ColumnDefinition, ColumnRenameSuggestion, SchemaDefinition, TableD
 import { type DependencyGraph, stronglyConnectedComponents } from './object-dependencies.js'
 import { type SQLToken, identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
 
-/** The columns a RENAME COLUMN operation renames. */
 export type ColumnRename = Pick<ColumnRenameSuggestion, 'database' | 'table' | 'from' | 'to'>
 
 const BINARY_OPERATORS: ReadonlySet<string> = new Set(['+', '-', '*', '/', '%', '=', '<', '>'])
 const PAIRED_OPERATORS: ReadonlySet<string> = new Set(['<=', '>=', '!=', '<>', '==', '||'])
-// Bare words that are not function names even before `(`.
 const NOT_FUNCTIONS: ReadonlySet<string> = new Set(['exists', 'lambda', 'select', 'with'])
-// Keywords that are also ordinary functions when called: their special
-// forms (`substring(s FROM 1)`, `trim(BOTH ...)`) put keywords inside, which
-// are not plain anyway.
 const KEYWORD_FUNCTIONS: ReadonlySet<string> = new Set([
   'array', 'ilike', 'like', 'mod', 'not', 'position', 'range', 'replace', 'substring', 'trim',
 ])
-// Deeper types than this are not parsed: the expression is not plain.
 const TYPE_DEPTH = 32
-// Keywords that follow an operand (`x IS NULL`, `CASE x WHEN 1 THEN 2 END`,
-// `substring(s FROM 1 FOR 2)`, `x AS y`). ClickHouse reads a column of that
-// name where an operand is expected (`end + 1`, `THEN end`, `x AND end`).
+// ClickHouse reads a column of that name where an operand is expected (`end + 1`, `THEN end`, `x AND end`).
 const INFIX_KEYWORDS: ReadonlySet<string> = new Set([
   'and', 'as', 'between', 'div', 'else', 'end', 'for', 'from', 'ilike', 'in', 'is', 'like', 'mod', 'or', 'then',
   'when',
 ])
-// Words that can take an operand after them (`INTERVAL end DAY`, `DISTINCT x`,
-// `DELETE WHERE end`). A column of that name, read where an operand belongs,
-// may be that keyword, so the word after it keeps its read.
+// A column of that name may be the keyword instead, so the word after it keeps its read.
 const PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
   'all', 'any', 'array', 'asc', 'ascending', 'both', 'by', 'case', 'cast', 'columns', 'date', 'delete', 'desc',
   'descending', 'disk', 'distinct', 'escape', 'except', 'exists', 'extract', 'global', 'group', 'interval', 'lambda',
   'leading', 'not', 'over', 'partition', 'position', 'recompress', 'regexp', 'select', 'set', 'substring',
   'timestamp', 'to', 'trailing', 'trim', 'volume', 'where', 'with',
 ])
-// The units of `extract(unit FROM …)`.
 const EXTRACT_UNITS: ReadonlySet<string> = new Set([
   'nanosecond', 'microsecond', 'millisecond', 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year',
 ])
 
-/**
- * Column operation key → keys of the other columns of the same table that the
- * column's default expression names, or the same with the keys `columnKeyOf`
- * gives. A name followed by `(` is a function call, not a column, and neither
- * are the names `notColumnNames` finds. With `lambdas`, the lambdas' own
- * names read columns as well (`lambdaReads`).
- */
 export function columnDefaultReads(
   definitions: SchemaDefinition[],
   lambdas = false,
@@ -74,11 +56,6 @@ export function columnDefaultReads(
   return graph
 }
 
-/**
- * For the `tables`: `tableId` → `columnId` → the `columnId`s its expression
- * reads (`plainReads`), and the tables with an expression that is not plain.
- * Only the `tables` are tokenized, and no tokens are kept.
- */
 export function plainFacts(
   definitions: SchemaDefinition[],
   tables: ReadonlySet<string>
@@ -113,7 +90,6 @@ export function plainFacts(
   return { plain, uncertain }
 }
 
-/** Columns read by defaults, column and table TTLs, and sampling expressions. */
 export function columnStatementReads(definitions: SchemaDefinition[]): DependencyGraph {
   const graph = new Map(columnDefaultReads(definitions, false, columnObjectId))
   for (const def of definitions) {
@@ -135,7 +111,7 @@ export function columnStatementReads(definitions: SchemaDefinition[]): Dependenc
   return graph
 }
 
-/** Those of `columns` whose TTL is on a cycle of reads among them. ClickHouse stores one, but no order adds or drops its columns whole. */
+/** ClickHouse stores a cycle of TTL reads, but no order adds or drops its columns whole. */
 export function ttlCycleColumns(def: TableDefinition, columns: ColumnDefinition[]): Set<ColumnDefinition> {
   if (columns.every((column) => column.ttl === undefined)) return new Set()
   const reads = columnStatementReads([def])
@@ -145,22 +121,7 @@ export function ttlCycleColumns(def: TableDefinition, columns: ColumnDefinition[
   return new Set(columns.filter((column, index) => column.ttl !== undefined && cyclic.has(index)))
 }
 
-/**
- * The columns an expression reads when its reads are certain (#775), or
- * undefined when they may not be. It must be built only from `columns`,
- * function calls (a bare name followed by `(`, other than
- * `SPECIAL_ARGUMENT_FUNCTIONS`), number and string literals
- * (with `x'…'` and `b'…'`, and the bare words NULL, TRUE, FALSE, inf, nan and
- * infinity, which never read a column), unary `-`, `+` and NOT, binary
- * operators (AND and OR as well, unless a column has that name),
- * parentheses, commas between call arguments, and the casts `CAST(x AS T)`
- * and `x::T` with a type `parseType` accepts. Anything else, such as another
- * keyword or name, two operands in a row (`date '2024-01-01'`,
- * `INTERVAL 1 day`, `x alias`), `.`, brackets, a lambda, a subquery or any
- * other AS, is not, and its table keeps its sorted order. A quoted name only
- * reads a column, and a quoted literal word other than `null` is not plain.
- * `tokens` have no trivia.
- */
+/** Undefined when the reads are not certain: accept only forms that cannot read anything else. */
 export function plainReads(tokens: SQLToken[], columns: ReadonlySet<string>): string[] | undefined {
   const reads: string[] = []
   const frames: Array<'group' | 'call' | 'cast'> = []
@@ -194,11 +155,7 @@ export function plainReads(tokens: SQLToken[], columns: ReadonlySet<string>): st
       } else if (token.kind === 'identifier' || token.kind === 'quoted_identifier') {
         const name = identifierName(token)
         if (name === undefined || !columns.has(name)) return undefined
-        // A quoted `true`, `false`, `inf`, `nan` or `infinity` reads its column
-        // when ClickHouse creates the table or computes the default, but ALTER's
-        // cycle check reads it as a literal. ClickHouse stores a quoted `not`
-        // followed by an operand as NOT, so its check sees no read either. Only
-        // `null` reads its column in both.
+        // ALTER's cycle check reads a quoted `true`, `false`, `inf`, `nan` or `infinity` as a literal and a quoted `not` as NOT, where CREATE reads the column.
         const lower = name.toLowerCase()
         if (lower === 'not' || (lower !== 'null' && LITERAL_WORDS.has(lower))) return undefined
         reads.push(name)
@@ -234,13 +191,6 @@ export function plainReads(tokens: SQLToken[], columns: ReadonlySet<string>): st
   return !operand && frames.length === 0 ? reads : undefined
 }
 
-/**
- * The index after the type that starts at `at`, or -1: a bare name, with
- * arguments in parentheses that are types, numbers (`-` allowed), strings,
- * `'name' = number` (Enum) or an element name, bare or quoted, and its type
- * (`Tuple(a UInt64)`, `` Tuple(`a-b` UInt64) ``). Types nested deeper than
- * `TYPE_DEPTH` are not parsed.
- */
 function parseType(tokens: SQLToken[], at: number, depth = 0): number {
   if (depth > TYPE_DEPTH || tokens[at]?.kind !== 'identifier') return -1
   if (tokens[at + 1]?.text !== '(') return at + 1
@@ -272,18 +222,7 @@ function parseType(tokens: SQLToken[], at: number, depth = 0): number {
   }
 }
 
-/**
- * The column names that `sql` reads, from runs of bare or quoted names joined
- * by dots (`n.x`, `` `n`.`x` ``, comments around the dot). Like ClickHouse, a
- * run reads its longest leading part that is a column: `n.x` reads the column
- * `n.x` when there is one, and otherwise `n` (a subcolumn of `n`). A run whose
- * leading parts are no column is read without them, so `t.col` and
- * `db.t.col` read `col` (#748). A tuple element by position ends the run:
- * `t.1.a` reads `t`. A run followed by `(` is a function call, not a column,
- * and a run that starts on a name `notColumnNames` skips reads nothing, so
- * `a -> a.x` reads no `a.x` (#768). Nor does a keyword `keywordNames` finds
- * (#805).
- */
+/** Like ClickHouse, a run of dotted names reads its longest leading part that is a column: `n.x`, else `n`. */
 export function dottedNames(sql: string, columns: ReadonlySet<string>): string[] {
   return namesRead(
     tokenizeSQL(sql).filter((token) => !isTrivia(token)),
@@ -291,7 +230,7 @@ export function dottedNames(sql: string, columns: ReadonlySet<string>): string[]
   )
 }
 
-/** `sql` with its reads of the renamed columns under their new names. `onPart` gets each one it reads only a part of, as in `a.keys`. */
+/** `onPart` gets each column that is read only in part, as in `a.keys`. */
 export function renameReads(
   sql: string,
   columns: ReadonlySet<string>,
@@ -312,7 +251,6 @@ export function renameReads(
   return result + sql.slice(copied)
 }
 
-/** `dottedNames` over the `tokens` of an expression, without trivia. `onRead` gets the first and last token of each. */
 function namesRead(
   tokens: SQLToken[],
   columns: ReadonlySet<string>,
@@ -325,8 +263,7 @@ function namesRead(
   while (i < tokens.length) {
     const first = i
     const run: string[] = []
-    // A tuple element by position (`t.1`) and the parts after it are one path
-    // into the run before it, so `t.1.a.b` reads only `t`.
+    // `t.1.a.b` reads only `t`.
     let element = false
     for (let name = identifierName(tokens[i]!); name !== undefined; ) {
       if (!element) run.push(name)
@@ -343,7 +280,6 @@ function namesRead(
       const name = longestColumnPrefix(run.slice(start), columns)
       if (name === undefined) continue
       found.push(name)
-      // The dots between the parts are tokens too.
       let end = start + 1
       while (run.slice(start, end).join('.') !== name) end += 1
       onRead?.(name, first + 2 * start, first + 2 * (end - 1))
@@ -361,14 +297,6 @@ export function longestColumnPrefix(parts: string[], columns: Pick<ReadonlySet<s
   return undefined
 }
 
-/**
- * Indices of the `tokens` (trivia removed) that name no column (#768): a lambda
- * parameter (`x -> x`, `(x, y) -> x + y`) where its lambda declares and uses it,
- * with the `.name` parts after a use (`a -> a.x`), and the type of `CAST(x AS T)`
- * and `x::T`, with its arguments (`Array(Tuple(a UInt64))`). A lambda body runs
- * to the first `,` or unmatched closing bracket at its own depth, so a name
- * after the lambda still reads a column.
- */
 export function notColumnNames(tokens: SQLToken[]): Set<number> {
   const skipped = new Set<number>()
   const isPair = (i: number, first: string, second: string) => {
@@ -418,11 +346,6 @@ export function notColumnNames(tokens: SQLToken[]): Set<number> {
   return skipped
 }
 
-/**
- * The parameters of the lambda whose `->` starts at `arrow`: the name before
- * it, or the names of a `(a, b)` list before it, with the index of the first
- * token that declares them. Any other shape declares nothing.
- */
 function lambdaParameters(tokens: SQLToken[], arrow: number): { names: Set<string>; from: number } | undefined {
   const before = tokens[arrow - 1]
   if (before === undefined) return undefined
@@ -441,13 +364,7 @@ function lambdaParameters(tokens: SQLToken[], arrow: number): { names: Set<strin
   return undefined
 }
 
-/**
- * The columns the lambdas in `sql` name where `dottedNames` skips them (#768).
- * ClickHouse's ALTER check for cyclic defaults (code 174) reads a lambda's
- * parameters as columns, even one its body never uses, and a use with `.name`
- * parts as the longest leading part that is a column: `w -> w.a` reads the
- * column `w.a` or `w`, never `a` (#799).
- */
+/** ALTER's check for cyclic defaults (code 174) reads a lambda's parameters as columns, even one its body never uses. */
 function lambdaReads(sql: string, columns: ReadonlySet<string>): string[] {
   const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
   const found: string[] = []
@@ -475,7 +392,6 @@ function lambdaReads(sql: string, columns: ReadonlySet<string>): string[] {
   return found
 }
 
-/** Index of the first `,` or unmatched closing bracket at the depth of `from`, or the end. */
 function groupEnd(tokens: SQLToken[], from: number): number {
   let depth = 0
   for (let j = from; j < tokens.length; j += 1) {
@@ -489,7 +405,6 @@ function groupEnd(tokens: SQLToken[], from: number): number {
   return tokens.length
 }
 
-/** Index of the `)` that closes the `(` at `open`, or the end. */
 function closingParen(tokens: SQLToken[], open: number): number {
   let depth = 0
   for (let j = open; j < tokens.length; j += 1) {
@@ -503,19 +418,7 @@ function closingParen(tokens: SQLToken[], open: number): number {
   return tokens.length
 }
 
-/**
- * Indices of the single bare names in `tokens` (trivia removed) that are
- * keywords, not reads of a column with that name (#805): the words in
- * `LITERAL_WORDS` and NOT, except before a single `=`; CASE when no column
- * has that name, with a WHEN right after it; a word in `INFIX_KEYWORDS`
- * right after a complete operand; and the name after such an AS
- * (`toUInt64(x AS c)`), which ClickHouse does not read as the column. A
- * complete operand ends on a number, a string, a closing bracket, a literal
- * word, END, the unit of `extract(unit FROM …)`, or a column read where an
- * operand was expected that is not named like a word in `PREFIX_KEYWORDS`.
- * After any other name the next word keeps its read: when the position is
- * unclear, the read stays.
- */
+/** When the position of a word is unclear, its read stays. */
 function keywordNames(tokens: SQLToken[], columns: ReadonlySet<string>, skipped: ReadonlySet<number>): Set<number> {
   const keywords = new Set<number>()
   const bare = (i: number) => (tokens[i]?.kind === 'identifier' ? tokens[i]!.text.toLowerCase() : undefined)
@@ -530,24 +433,16 @@ function keywordNames(tokens: SQLToken[], columns: ReadonlySet<string>, skipped:
       if (token.text === ')' || token.text === ']' || token.text === '}') state = 'ended'
       else if (token.text !== '.') state = 'operand'
     } else if (name === undefined) state = 'unknown'
-    // A lambda parameter or a cast type: the reads around it keep main's rules.
     else if (skipped.has(i)) state = 'unknown'
-    // A function call: the `(` after it expects an operand.
     else if (tokens[i + 1]?.text === '(') continue
-    // A part of a dotted name, which may or may not be a complete operand.
     else if (tokens[i - 1]?.text === '.' || tokens[i + 1]?.text === '.') state = 'unknown'
     // A word before a single `=` may be the column a TTL's `SET col = …` assigns.
     else if (word !== undefined && LITERAL_WORDS.has(word) && !assigned(i)) {
       keywords.add(i)
       state = 'ended'
     } else if (word === 'not' && !assigned(i)) {
-      // NOT keeps the state: unary NOT expects an operand, as before it, and
-      // after an operand it starts `NOT IN`, `NOT LIKE` or `NOT BETWEEN`.
       keywords.add(i)
     } else if (word === 'case' && !columns.has(token.text)) {
-      // Without a column of that name, `case` is the keyword or an alias the
-      // expression defines (`s AS case`), and a WHEN right after it is the
-      // keyword or an alias too. Which one it is stays unknown.
       keywords.add(i)
       if (bare(i + 1) === 'when') {
         i += 1
@@ -575,9 +470,7 @@ export function columnKey(table: { database: string; table: string }, column: st
   return `table:${table.database}.${table.table}:column:${column}`
 }
 
-// Ids of the objects the column statements change. Unlike operation keys,
-// two objects never share one: table `t:column:x` and column `x:column:a` of
-// `t` give the same key (#801).
+// Operation keys can collide: table `t:column:x` and column `x:column:a` of `t` give the same key.
 export function columnObjectId(database: string, table: string, column: string): string {
   return JSON.stringify(['column', database, table, column])
 }
@@ -590,18 +483,15 @@ export function renameObjectId(rename: ColumnRename): string {
   return JSON.stringify(['rename', rename.database, rename.table, rename.from, rename.to])
 }
 
-/** The table of an object id, so two ids of one table give the same value. */
 export function objectTable(id: string): string {
   const [, ...rest]: string[] = JSON.parse(id)
   return JSON.stringify(rest.slice(0, 2))
 }
 
-/** The identity of a table: its database and name, which a column key does not carry unambiguously. */
 export function tableId(database: string, table: string): string {
   return `${database}\u0000${table}`
 }
 
-/** Key of the RENAME COLUMN operation of `rename`. */
 export function columnRenameKey(rename: ColumnRename): string {
   return `table:${rename.database}.${rename.table}:column_rename:${rename.from}:${rename.to}`
 }

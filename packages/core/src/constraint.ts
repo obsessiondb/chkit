@@ -4,7 +4,6 @@ import { normalizeStoredSQL } from './sql-normalizer.js'
 
 export type ConstraintKind = 'CHECK' | 'ASSUME'
 
-/** `CONSTRAINT name CHECK expr` / `CONSTRAINT name ASSUME expr`. */
 export function renderConstraint(constraint: TableConstraintDefinition): string {
   return `CONSTRAINT ${quoteIdentifier(constraint.name)} ${constraintKind(constraint)} ${constraintExpression(constraint)}`
 }
@@ -24,7 +23,6 @@ export function canonicalizeConstraint(constraint: TableConstraintDefinition): T
     : { name: constraint.name, assume: expression }
 }
 
-/** Why a constraint cannot be rendered, or undefined when it is valid. */
 export function constraintProblem(constraint: TableConstraintDefinition): string | undefined {
   const check = typeof constraint.check === 'string' ? constraint.check : undefined
   const assume = typeof constraint.assume === 'string' ? constraint.assume : undefined

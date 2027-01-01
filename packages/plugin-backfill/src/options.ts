@@ -5,8 +5,6 @@ import { BackfillConfigError } from './errors.js'
 
 const GiB = 1024 ** 3
 
-// ───── Coercion helpers ─────
-
 function normalizeTimestamp(raw: string, flagName: string): string {
   const value = raw.trim()
   if (value.length === 0) {
@@ -70,10 +68,7 @@ function normalizePlanId(raw: string): string {
   return value
 }
 
-// ───── Plugin config schema (what backfill({...}) accepts) ─────
-
-// Extra ClickHouse settings for every chunk INSERT (e.g. max_insert_threads).
-// Plugin-level only, as in chkit-py: no command takes them.
+// Extra ClickHouse settings for every chunk INSERT, e.g. max_insert_threads.
 const InsertSettingsSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
 
 export const PluginConfigSchema = z.object({
@@ -96,12 +91,6 @@ export const PluginConfigSchema = z.object({
 
 export type PluginConfig = z.input<typeof PluginConfigSchema>
 
-/**
- * The plugin-level `insertSettings`, from the backfill plugin's options
- * schema applied to its factory and registration options. An invalid option
- * stops the command instead of being dropped, as chkit-py's backfill({...})
- * refuses it.
- */
 export function insertSettingsFromOptions(
   result:
     | { success: true; data: unknown }
@@ -117,10 +106,8 @@ export function insertSettingsFromOptions(
   return InsertSettingsSchema.optional().parse('insertSettings' in data ? data.insertSettings : undefined)
 }
 
-// ───── Per-command schemas ─────
-
 export const PlanSchema = z.object({
-  // Empty when --cutover names the table: the plan then targets the cutover's shadow table.
+  // Empty when --cutover names the table.
   target: z.string().default(''),
   cutover: z.string().optional(),
   from: z.string().optional(),
@@ -167,8 +154,6 @@ export const CheckSchema = z.object({
   failCheckOnRequiredPendingBackfill: z.boolean().default(true),
 })
 
-// ───── CLI flag definitions ─────
-
 export const LOCAL_FLAG_DEPRECATION =
   'Deprecated: backfills always run locally, so --local does nothing. The next release removes it.'
 
@@ -205,8 +190,6 @@ export const PLAN_ID_FLAGS = defineFlags([
   { name: '--plan-id', type: 'string', description: 'Plan ID', placeholder: '<id>' },
   LOCAL_FLAG,
 ] as const)
-
-// ───── Flag mappings ─────
 
 export const PLAN_FLAG_MAP: FlagMapping = {
   '--target': { key: 'target', coerce: normalizeTarget },

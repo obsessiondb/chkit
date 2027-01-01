@@ -11,7 +11,7 @@ import {
 
 describe('rename mappings', () => {
   test('trim JavaScript whitespace', () => {
-    // chkit-py's test_name_trim.py asserts the same (#580).
+    // chkit-py's test_name_trim.py asserts the same.
     expect(parseRenameTableMappings(['﻿db.old\x85 = db﻿.﻿new'])).toEqual([
       { oldDatabase: 'db', oldName: 'old\x85', newDatabase: 'db', newName: 'new', source: 'cli' },
     ])

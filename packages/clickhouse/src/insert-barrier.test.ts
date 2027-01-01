@@ -4,7 +4,6 @@ import { parseExchangeTables, waitForExchange } from './ddl-propagation.js'
 import type { ClickHouseExecutor, ClickHouseSettings } from './index.js'
 import { waitForInsertBarrier } from './insert-barrier.js'
 
-// `polls` lists the query ids system.processes returns on each successive read.
 function processesExecutor(
   polls: string[][],
   replicas = 1,

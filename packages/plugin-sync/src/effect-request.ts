@@ -115,7 +115,7 @@ export function requestEffect<A, E, R>(
           resume(Effect.die(failure))
         }
       })
-      // Queue cancellation rejects immediately. Keep reader resources alive until the attempt unwinds.
+      // Keeps reader resources alive until the attempt unwinds.
       return Effect.promise(async () => { await active })
     })
   })

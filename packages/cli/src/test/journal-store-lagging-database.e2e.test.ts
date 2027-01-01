@@ -12,18 +12,10 @@ import {
   waitForRows,
 } from './e2e-testkit.js'
 
-// The executor retries a statement that fails with UNKNOWN_DATABASE without
-// the database, so that is where a misplaced journal would land (#493).
+// The executor retries UNKNOWN_DATABASE without the database, so a misplaced journal would land here.
 const SERVER_DEFAULT_DATABASE = 'default'
 
-/**
- * The target as a multi-replica server looks right after CREATE DATABASE:
- * the replica that answers the reads already has the database (and no
- * journal), while the replica the journal CREATE reaches does not yet. Here
- * the database does not exist on the server at first, so the real CREATE
- * fails with UNKNOWN_DATABASE and goes through the executor's retry without
- * the database; only then does the database "propagate".
- */
+/** Simulates a replica that has not applied CREATE DATABASE: the database does not exist until the real journal CREATE has failed with UNKNOWN_DATABASE and been retried without it. */
 function laggingReplicaExecutor(
   target: ClickHouseExecutor,
   database: string,
@@ -120,8 +112,7 @@ describe('journal store while CREATE DATABASE is still reaching replicas', () =>
       process.env.CHKIT_JOURNAL_TABLE = journalTable
       const connection = { url: liveEnv.clickhouseUrl, username: liveEnv.clickhouseUser, password: liveEnv.clickhousePassword }
       const target = createClickHouseExecutor({ ...connection, database })
-      // A replica that has not applied CREATE DATABASE yet: its requests fail
-      // with UNKNOWN_DATABASE, and the executor retries them without it.
+      // Its requests fail with UNKNOWN_DATABASE, and the executor retries them without the database.
       const lagging = createClickHouseExecutor({ ...connection, database: `${database}_lagging` })
       const journal = `${quoteIdent(database)}.${quoteIdent(journalTable)}`
       const strayJournal = `${quoteIdent(SERVER_DEFAULT_DATABASE)}.${quoteIdent(journalTable)}`
@@ -137,7 +128,6 @@ describe('journal store while CREATE DATABASE is still reaching replicas', () =>
       try {
         await admin.command(`CREATE DATABASE ${quoteIdent(database)}`)
         await createJournalStore(target).writeMigrationState({ ...state, name: 'first.sql' })
-        // A compatible journal in default, as another project or #493 left one.
         await admin.command(`CREATE TABLE ${strayJournal} AS ${journal}`)
 
         const db: ClickHouseExecutor = {

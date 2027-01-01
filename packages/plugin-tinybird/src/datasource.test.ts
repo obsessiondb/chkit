@@ -176,7 +176,7 @@ describe('translateDatasource', () => {
   })
 
   describe('Kafka datasources', () => {
-    // Column sets observed on Tinybird Local (parity/ and the fixture oracle).
+    // Column sets observed on Tinybird Local.
     const META = [
       { name: '__value', type: 'String' },
       { name: '__topic', type: 'LowCardinality(String)' },

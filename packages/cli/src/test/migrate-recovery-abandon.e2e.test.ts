@@ -26,9 +26,6 @@ import {
   writeMigration,
 } from './migrate-recovery-project.js'
 
-// Live coverage for --abandon of a migration that failed part-way (#233):
-// the preview and the reset, without the migration file, and of an async load.
-
 describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
   test('--abandon previews, then resets the state so the edited file runs again from statement 1', async () => {
     const project = await createProject('abandon')
@@ -88,8 +85,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
         (row) => row.checksum === checksumSQL(v1) && row.completed === 0 && row.statuses === 'failed,failed',
       )
 
-      // Abandoning again keeps the record that statement 1 completed: its
-      // ALTER stays applied in ClickHouse.
       const wasCompleted = 'abandoned via chkit migrate --abandon (was completed)'
       const again = parseJson<AbandonPayload>(migrate(project, ['--abandon', M, '--apply', '--json']))
       expect(again.abandon.completedStatements).toBe(1)
@@ -98,8 +93,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       expect(kept.abandon.completedStatements).toBe(1)
       expect(kept.abandon.operations[0]?.lastError).toBe(wasCompleted)
 
-      // Nothing is recorded as completed any more, so the edited file runs
-      // again from statement 1 without --retry.
       const rerun = migrate(project, ['--execute', '--json'])
       expect(rerun.exitCode, formatTestDiagnostic('apply after abandon', rerun)).toBe(0)
       expect(rerun.stderr).toContain(
@@ -148,7 +141,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       )
       await rm(join(project.migrationsDir, M))
 
-      // A plain migrate cannot read the conflicted snapshot.
       const blocked = migrate(project, ['--json'])
       expect(blocked.exitCode).toBe(1)
       expect(errorOf(blocked).message).toContain('contains unresolved merge conflict markers')
@@ -170,17 +162,12 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
     }
   }, TIMEOUT_MS)
 
-  // The async query id depends only on (migration, statement index), so the
-  // first run's QueryFinish is still in system.query_log after --abandon. An
-  // edited load that fails before it starts must not inherit that success.
-  // The abandoned load keeps its query id, so its -- before-retry: line runs
-  // before every later attempt and the load never adds its rows twice.
+  // The first run's QueryFinish is still in system.query_log after --abandon, and the edited load must not inherit it.
   test('an abandoned async load whose edited statement fails before it starts is not journaled as completed', async () => {
     const project = await createProject('abandon_async')
     const { database: db, prefix, executor } = project
     const [src, dst, v] = [`${prefix}src`, `${prefix}dst`, `${prefix}v`]
-    // The query id is global on the server: a per-run file name keeps
-    // concurrent runs of this test from sharing it.
+    // The query id is global on the server: a per-run file name keeps concurrent runs from sharing it.
     const M = `20990101000000_${prefix}load.sql`
     const dstRows = (expected: number, label: string) =>
       waitForRows<{ n: string }>(
@@ -208,7 +195,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       await writeMigration(project, M, migration(src, `${prefix}missing`))
       const run1 = migrate(project, ['--execute', '--json'])
       expect(run1.exitCode).toBe(1)
-      // Async progress goes to stderr, so stdout holds only the JSON envelope.
       expect(errorOf(run1).message).toContain(`Migration ${M} failed at statement 2 of 2`)
       expect(run1.stderr).toContain('load_table_data: finished')
       await waitForJournal(project, M, (row) => row.statuses === 'completed,failed')
@@ -224,8 +210,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       expect(errorOf(run2).message).toContain(`Migration ${M} failed at statement 1 of 2`)
       expect(errorOf(run2).message).toContain(`${src}_typo`)
       await waitForJournal(project, M, (row) => row.completed === 0 && row.statuses === 'failed,failed')
-      // The abandoned load took the retry path: its -- before-retry: line
-      // emptied the table before the edited load failed.
       expect(run2.stderr).toContain('load_table_data: running before-retry SQL')
       await dstRows(0, 'abandon-async: before-retry emptied the table')
       const views = await executor.query<{ n: string }>(
@@ -233,7 +217,6 @@ describe('@chkit/cli migrate failed-migration recovery e2e (#233)', () => {
       )
       expect(Number(views[0]?.n)).toBe(0)
 
-      // Nothing completed, so the fixed file runs again without --retry.
       await writeMigration(project, M, migration(src, src))
       const run3 = migrate(project, ['--execute', '--json'])
       expect(run3.exitCode, formatTestDiagnostic('fixed load', run3)).toBe(0)

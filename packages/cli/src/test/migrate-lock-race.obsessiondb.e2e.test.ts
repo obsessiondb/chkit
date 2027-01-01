@@ -7,8 +7,7 @@ import type { MigrateLock } from '../commands/migrate/lock.js'
 import { createLiveExecutor, getLiveEnv } from './e2e-testkit.js'
 import { TIMEOUT_MS, tryAcquire, withTarget } from './migrate-lock-fixture.js'
 
-// #716: on ObsessionDB the claims land on whichever server takes each request,
-// so this checks that every acknowledged claim is read back from both.
+// On ObsessionDB the claims land on whichever server takes each request.
 describe('migrate lock on a live server (#716)', () => {
   test('of runs that claim at once, at most one takes the lock', async () => {
     await withTarget('lock_race', async (_db, target) => {

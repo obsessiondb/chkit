@@ -70,16 +70,10 @@ describe('createJournalStore', () => {
   })
 
   test('readMigrationState parses named-tuple operations returned as objects (JSONEachRow shape)', async () => {
-    // Regression: ClickHouse's JSONEachRow format returns named Tuple columns
-    // as objects keyed by tuple field names, NOT positional arrays. An earlier
-    // implementation read by index (`tuple[0]`) and silently produced
-    // `operationIndex: NaN`, which made retry detection fail and corrupted
-    // subsequent writes. Make sure named-tuple object-shape is parsed by name.
+    // JSONEachRow returns named Tuple columns as objects keyed by field name, not positional arrays.
     const { db } = createScriptedExecutor(
       new Map<string | RegExp, unknown[]>([
-        // ensureTable probe: pretend the table exists with operations column already.
         [/SELECT name, migration_completed, operations FROM .* LIMIT 0/, []],
-        // The actual SELECT for readMigrationState — return JSONEachRow shape:
         [
           /FROM .* FINAL WHERE name = /,
           [
@@ -193,7 +187,7 @@ describe('createJournalStore', () => {
               checksum: 'cafebabe',
               chkit_version: '0.0.9',
               migration_completed: true,
-              // operations field omitted on purpose — legacy journal row.
+              // A legacy journal row has no operations field.
             },
           ],
         ],
@@ -252,8 +246,6 @@ describe('createJournalStore', () => {
 
     const insert = commandCalls.find((sql) => sql.startsWith('INSERT INTO'))
     expect(insert).toBeDefined()
-    // Operations encoded as a positional tuple-array literal, with NULL for
-    // finished_at when the op is still in flight.
     expect(insert).toMatch(
       /\[\(0,'table:default\.hits','load_table_data','17977426-2184-de85-8142-3b6b04a1fded','started','2026-05-26 12:00:00\.000',NULL,''\)\]/,
     )
@@ -280,8 +272,7 @@ describe('createJournalStore', () => {
   })
 
   test('retries a journal CREATE that reached a replica without the database yet (#493)', async () => {
-    // The probe found the database; the first CREATE reached a replica that
-    // has not applied CREATE DATABASE yet.
+    // The first CREATE reached a replica that has not applied CREATE DATABASE yet.
     const commandCalls: string[] = []
     let createAttempts = 0
     const db = {
@@ -370,10 +361,7 @@ describe('createJournalStore', () => {
   })
 
   describe('read-your-writes on a lagging replica', () => {
-    // On a replicated service each request can land on a different replica, so
-    // the read after a write may return the previous row version. Every apply
-    // step is a read-modify-write: a stale read would mark the migration
-    // completed while a statement still reads "started".
+    // Each request can land on a different replica, so the read after a write may return the previous row version.
     function staleRow(appliedAt: string) {
       return {
         name: 'm.sql',
@@ -445,9 +433,7 @@ describe('createJournalStore', () => {
       expect(state?.operations.map((op) => op.status)).toEqual(['started'])
     })
 
-    // #672: ReplacingMergeTree keeps the newest applied_at, so a write stamped
-    // by a clock that stalls, steps back or runs behind the writer of the row
-    // it read must still carry a newer version.
+    // ReplacingMergeTree keeps the newest applied_at.
     test('each write carries a newer version than the last write, also on a stalled clock', async () => {
       const { db, commandCalls } = createScriptedExecutor(
         new Map<string | RegExp, unknown[]>([
@@ -488,9 +474,7 @@ describe('createJournalStore', () => {
       expect(await store.readMigrationState('m.sql')).toEqual(written)
     })
 
-    // migrate resumes a state without checking its split only when this
-    // release wrote it last (#562), so every write records this release, read
-    // back from the server or from the last write.
+    // migrate resumes a state without checking its split only when this release wrote it last.
     test('records this release on every write', async () => {
       const { db, commandCalls } = createScriptedExecutor(
         new Map<string | RegExp, unknown[]>([
@@ -535,7 +519,6 @@ describe('createJournalStore', () => {
           [/SELECT engine FROM system.tables/, [{ engine: 'ReplicatedReplacingMergeTree' }]],
         ]),
       )
-      // How many replicas list the journal table on each successive poll.
       const scripted = db.query.bind(db)
       db.query = async <T>(sql: string): Promise<T[]> => {
         if (sql.includes('system.tables') && sql.includes('AS replicas')) {
@@ -543,7 +526,6 @@ describe('createJournalStore', () => {
           journalPolls += 1
           return [{ replicas: seen }] as T[]
         }
-        // Every replica has the fingerprint column.
         if (sql.includes('system.columns') && sql.includes('AS replicas')) return [{ replicas }] as T[]
         return scripted<T>(sql)
       }
@@ -613,8 +595,6 @@ describe('createJournalStore', () => {
     })
   })
 
-  // A read-only user (readonly = 1 or 2, SELECT only) runs status, check and
-  // migrate (plan): reads must not create or alter the journal (#402).
   describe('reads never write the journal (#402)', () => {
     function clickHouseError(code: string, type: string): Error {
       return Object.assign(new Error(`${type} error`), { code, type })
@@ -707,8 +687,7 @@ describe('createJournalStore', () => {
     })
   })
 
-  // Fingerprints live in a column of their own, which older releases never
-  // name: their writes leave it [] (#599).
+  // Older releases never name the fingerprints column: their writes leave it [].
   describe('statement fingerprints (#599)', () => {
     const FINGERPRINT_PROBE = /^SELECT operation_fingerprints FROM _chkit_migrations LIMIT 0$/
 
@@ -734,7 +713,6 @@ describe('createJournalStore', () => {
           const error = input.queryError?.(sql)
           if (error) throw error
           if (!sql.includes("WHERE name = 'm.sql'")) return []
-          // A read that does not select the column does not get it.
           const rows = (input.rows ?? []) as Array<Record<string, unknown>>
           return (sql.includes('operation_fingerprints')
             ? rows
@@ -813,15 +791,13 @@ describe('createJournalStore', () => {
       await store.writeMigrationState(state(['v1:a', "v1:'b"]))
 
       const insert = commands.find((sql) => sql.startsWith('INSERT INTO'))
-      // Never an asynchronous insert, on any transport (#767).
+      // Never an asynchronous insert, on any transport.
       expect(insert).toContain('migration_completed, operations, operation_fingerprints) SETTINGS async_insert = 0 VALUES')
       expect(insert).toEndWith(", ['v1:a','v1:\\'b'])")
       expect(commands.some((sql) => sql.startsWith('ALTER TABLE'))).toBe(false)
     })
 
-    // #767: a fenced started record stores its fingerprint with a prefix, so
-    // releases from #599 on stop at it. Only the write that sets the fence
-    // stores it; any other write of the record stores it as it was read.
+    // The prefix makes older releases stop at a fenced started record.
     describe('attempt fence (#767)', () => {
       const started = (overrides: Partial<OperationState> = {}): MigrationRowState => ({
         ...state(['v1:a']),
@@ -839,8 +815,7 @@ describe('createJournalStore', () => {
         expect(read?.operations[0]).toMatchObject({ fingerprint: 'v1:a', attemptFenced: true })
       })
 
-      // 770b, 770c, 770d: a rewrite of a record read without the fence (a
-      // --retry re-key, an abandon) never adds it, whatever its lastError says.
+      // A rewrite of a record read without the fence never adds it, whatever its lastError says.
       test('a started record with the marker but without the fence is stored without it', async () => {
         const { store, commands } = storeWith({})
 
@@ -849,8 +824,6 @@ describe('createJournalStore', () => {
         expect(insertOf(commands)).toEndWith(", ['v1:a'])")
       })
 
-      // A failed record keeps the fence (the server recorded its failure); a
-      // completed one never has it, so every release skips it as before.
       for (const [status, stored] of [['completed', 'v1:a'], ['failed', 'fenced-attempt;v1:a']] as const) {
         test(`a ${status} copy of a fenced record is stored as ${stored}`, async () => {
           const { store, commands } = storeWith({})
@@ -869,8 +842,6 @@ describe('createJournalStore', () => {
         expect(read?.operations[0]?.attemptFenced).toBeUndefined()
       })
 
-      // #767 (round 2): an async submit requires the server's record, not
-      // this process's last write.
       test('readStoredOperation returns the server row only, never the last write', async () => {
         const { store } = storeWith({})
 
@@ -945,7 +916,6 @@ describe('createJournalStore', () => {
       const inserts = commands.filter((sql) => sql.startsWith('INSERT INTO'))
       expect(inserts).toHaveLength(2)
       expect(inserts.every((sql) => !sql.includes('operation_fingerprints'))).toBe(true)
-      // The ALTER is tried once per run.
       expect(commands.filter((sql) => sql.startsWith('ALTER TABLE'))).toHaveLength(1)
     })
 
@@ -989,8 +959,6 @@ describe('createJournalStore', () => {
       })
     })
 
-    // Fingerprints that were recorded are never read as missing (#599): only a
-    // server that says the column is missing switches to the old format.
     test('a probe that fails for another reason stops the read', async () => {
       const { store } = storeWith({
         rows: [row([tuple(0)], ['v1:a'])],
@@ -1063,8 +1031,6 @@ describe('createJournalStore', () => {
         expect(read).not.toContain('operation_fingerprints')
       })
 
-      // A user without SHOW COLUMNS on system.columns (#402) reads the column
-      // from each replica's CREATE statement in system.tables.
       describe('for a user that cannot read system.columns', () => {
         const TABLES_PROBE = /^SELECT hostName\(\) AS replica, create_table_query FROM clusterAllReplicas\('default', system\.tables\)/
         const definition = (fingerprints: boolean) =>
@@ -1214,9 +1180,7 @@ describe('createJournalStore', () => {
     })
   })
 
-  // A journal INSERT or ALTER that reaches a replica without the database is
-  // retried by the executor without it, so it must name the database and run
-  // only once every replica has the journal (#700).
+  // A write that reaches a replica without the database is retried without it, so it must name the database itself.
   describe('journal writes on a multi-replica target (#700)', () => {
     function clickHouseError(code: string, message: string): Error {
       return Object.assign(new Error(message), { code })
@@ -1224,11 +1188,7 @@ describe('createJournalStore', () => {
 
     const UNKNOWN_DATABASE = () => clickHouseError('81', 'Database app does not exist. (UNKNOWN_DATABASE)')
 
-    /**
-     * A target whose replica probe answers `probe` in turn (an Error throws,
-     * a number is the replica count, the last one repeats). `legacy` makes it
-     * a journal an older release created, without the per-operation columns.
-     */
+    /** `probe` answers in turn: an Error throws, a number is the replica count, the last one repeats. `legacy` is a journal without the per-operation columns. */
     function target(options: { probe: Array<Error | number>; legacy?: boolean }) {
       const calls: string[] = []
       let probes = 0
@@ -1321,9 +1281,6 @@ describe('createJournalStore', () => {
   })
 })
 
-// #767 (round 5): a read of a replicated journal counts as a read of every
-// copy only when every member of the table's replica set answered it, by the
-// replica name the set records; the newest version across them is the record.
 describe('everyCopyRead', () => {
   const row = (replica: string, appliedAt: string, members = ['r1', 'r2']): CopyRow => ({
     replica,
@@ -1367,15 +1324,11 @@ describe('everyCopyRead', () => {
   })
 })
 
-// #767 (round 6): the topology of an every-copy read is read fresh, in the
-// same query, and only positive evidence of a single server counts a journal
-// that is not replicated as one copy.
 describe('readOperationOnEveryCopy topology', () => {
   const UUID_A = '2dea4dea-c7d6-439c-b8ef-5eaa1d275f14'
   const UUID_B = '6f1c2a9e-0b7d-4f3e-9a51-3c8d2e7b4a10'
   const prepared = JSON.stringify([{ operation_index: 0, operation_key: 'k', operation_type: 'load_table_data', query_id: 'qid', status: 'started', started_at: '2026-11-18 10:00:00.000', finished_at: null, last_error: 'prepared under its own query id; not submitted yet' }])
   const copy = (replica: string) => ({ replica, members: JSON.stringify([replica]), present: '1', applied_at: '2026-11-18 10:00:00.000', operations: prepared, operation_fingerprints: '[]' })
-  // A journal that is not replicated is read as one copy only on a declared cluster (#802).
   function storeAnswering(engine: string, everyCopy: () => unknown[], { cluster }: { cluster?: string } = { cluster: engine.startsWith('Replicated') ? undefined : 'c' }) {
     const reads: Array<{ sql: string; settings: unknown }> = []
     const db = {
@@ -1398,13 +1351,10 @@ describe('readOperationOnEveryCopy topology', () => {
     const read = await store.readOperationOnEveryCopy('m.sql', 0)
     expect(read).toMatchObject({ covered: true, op: { queryId: 'qid', status: 'started', lastError: 'prepared under its own query id; not submitted yet' } })
     expect(reads[0]?.sql).toContain("clusterAllReplicas('c', view(SELECT toString(serverUUID())")
-    // An unavailable server fails the read; no limit cuts the reply short.
     expect(reads[0]?.settings).toMatchObject({ skip_unavailable_shards: 0, result_overflow_mode: 'throw', read_overflow_mode: 'throw' })
   })
 
-  // #802: behind a load balancer over independent servers, each lists only
-  // itself in its own clusters, so the one that answers proves nothing about
-  // the copies on the others.
+  // Behind a load balancer over independent servers, each lists only itself, so one answer proves nothing about the other copies.
   test('a journal that is not replicated, without a declared cluster: not covered, and nothing is read', async () => {
     const { store, reads } = storeAnswering('ReplacingMergeTree', () => [copy(UUID_A)], {})
     expect(await store.readOperationOnEveryCopy('m.sql', 0)).toEqual({ covered: false })

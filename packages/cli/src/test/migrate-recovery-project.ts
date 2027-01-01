@@ -98,8 +98,7 @@ export function migrate(project: Project, args: string[]): CliResult {
   return runCli(project.dir, ['migrate', '--config', project.configPath, ...args], project.cliEnv)
 }
 
-// Statement 1 is not idempotent, so a replay fails with "already exists";
-// statement 2 fails until `viewSource` exists.
+// Statement 1 is not idempotent, so a replay fails with "already exists"; statement 2 fails until `viewSource` exists.
 export function threeStatementMigration(input: { db: string; a: string; v: string; viewSource: string; b: string }): string {
   const { db, a, v, viewSource, b } = input
   return [
@@ -126,8 +125,7 @@ export async function createTable(executor: ClickHouseExecutor, database: string
   await waitForTable(executor, database, table)
 }
 
-// The journal is a ReplacingMergeTree read with FINAL; poll until the newest
-// version is visible (writes race propagation on managed ClickHouse).
+// Writes race propagation on managed ClickHouse, so poll until the newest version is visible.
 export async function waitForJournal(
   project: Project,
   migration: string,
@@ -150,8 +148,6 @@ export async function waitForJournal(
   return toJournalRow(row ?? { checksum: '', completed: '0', statuses: '' })
 }
 
-// Writes the next version of a migration's row as a release that records
-// `0.0.1-old` would, with unmarked statements of the given statuses.
 export async function recordOldReleaseState(project: Project, migration: string, statuses: string[]): Promise<void> {
   const journal = `${quoteIdent(project.database)}.${quoteIdent(project.journalTable)}`
   const operations = statuses
@@ -167,7 +163,6 @@ export async function recordOldReleaseState(project: Project, migration: string,
   )
 }
 
-// The journal row with how many of its operations carry a fingerprint (#599).
 export async function waitForFingerprints(
   project: Project,
   migration: string,

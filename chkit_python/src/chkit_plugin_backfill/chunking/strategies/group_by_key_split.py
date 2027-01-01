@@ -1,5 +1,3 @@
-"""Full GROUP BY key splitting — port of ``strategies/group-by-key-split.ts``."""
-
 from __future__ import annotations
 
 import functools
@@ -62,7 +60,6 @@ def split_slice_with_group_by_key(
     if buckets is None or len(buckets) == 0:
         return None
 
-    # Sort by value for range-ordered slice construction
     def by_value(a: StringKeyBucket, b: StringKeyBucket) -> int:
         return compare_binary_strings(a.value, b.value)
 
@@ -88,13 +85,10 @@ def _build_key_slices(  # noqa: PLR0917 — TS signature parity
         key_from = bucket.value
         key_to = f"{bucket.value}\0"
 
-        # Gap slice before this key (non-hot residual between keys): it has
-        # zero rows in our full distribution, so we skip it (all rows are
-        # accounted for by the key buckets).
+        # Gaps between keys hold no rows, because the key buckets cover the full distribution.
         _gap_from = max_binary_string(cursor, range_from)
         _gap_to = min_binary_string(key_from, range_to)
 
-        # Exact key slice
         slice_from = max_binary_string(key_from, range_from)
         slice_to = min_binary_string(key_to, range_to)
         if compare_binary_strings(slice_from, slice_to) < 0:

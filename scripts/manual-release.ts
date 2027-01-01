@@ -1,44 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Release script. A release takes two steps, so the version always reaches git
- * before npm and any failure can simply be re-run:
- *
- *   prepare  Versions every package from the unreleased changesets and opens a
- *            `release/v<version>` PR against main. Merging that PR is the
- *            release decision. Re-running it refreshes the PR.
- *   publish  Publishes the version on main to npm, then tags it and creates the
- *            GitHub release. Idempotent: packages already on npm are skipped,
- *            so a failed run is re-run as-is.
- *   detect   CI only: decides whether the pushed commit is a release commit
- *            and writes `release` and `version` to $GITHUB_OUTPUT.
- *
- * Usage:
- *   bun run ./scripts/manual-release.ts prepare [--stable | --auto]
- *   bun run ./scripts/manual-release.ts publish [--dry-run] [--ci]
- *   bun run ./scripts/manual-release.ts detect
- *
- * prepare cuts the next beta by default. --stable graduates the beta line to a
- * GA release (e.g. 0.1.0-beta.N becomes 0.1.0): it exits changesets pre mode,
- * so the accumulated changesets collapse into one non-prerelease bump computed
- * from the pre-entry baseline. Outside pre mode, --stable cuts a regular stable
- * release from the unreleased changesets.
- *
- * publish derives the channel from the version: a prerelease publishes under
- * `beta` and moves `latest` onto it (the docs use unqualified installs); a
- * stable version publishes straight to `latest`. It refuses a commit that still
- * has unreleased changesets — main moved after prepare — because those changes
- * would ship without a changelog entry.
- *
- * --ci (implied by CI=true) runs publish non-interactively in GitHub Actions:
- *   - npm authenticates via OIDC Trusted Publishing: no OTP and no `npm whoami`
- *     precheck (there is no logged-in user under OIDC).
- *   - The beta `latest` sync (`npm dist-tag add`) authenticates via OIDC as
- *     well. That needs npm >= 11.21.0 and "Allow npm dist-tag" on each
- *     package's trusted publisher.
- *
- * publish --dry-run rehearses everything up to `npm publish --dry-run` without
- * publishing, moving dist-tags or creating the GitHub release.
- */
 import { spawnSync } from 'node:child_process'
 import {
 	appendFileSync,
@@ -95,7 +55,6 @@ const PRE_FILE = resolve(CHANGESET_DIR, 'pre.json')
 const BETA_TAG = 'beta'
 const DOCUMENTED_INSTALL_TAG = 'latest'
 const RELEASE_BRANCH_PREFIX = 'release/v'
-// Changelog headings in the order release notes list them.
 const CHANGE_HEADINGS = ['Major Changes', 'Minor Changes', 'Patch Changes']
 // GitHub rejects PR bodies over 65,536 characters.
 const MAX_PR_NOTES_LENGTH = 60_000
@@ -118,19 +77,13 @@ export async function main(): Promise<void> {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// prepare
-// ---------------------------------------------------------------------------
-
 function prepareRelease({ stable, auto }: PrepareArgs): void {
-	// 1. Prerequisites: cut the release branch from exactly what is on GitHub.
 	ensureTools(['bun', 'git', 'gh', 'changeset'])
 	ensureOnMainBranch()
 	ensureCleanWorkingTree()
 	const baseSha = gitHead()
 	if (!mainIsCurrent(baseSha, auto)) return
 
-	// A push to main refreshes the beta PR each time, too often for this run.
 	if (stable) runCommand('bun', ['run', 'test:clickhouse-versions'])
 
 	const openPrs = listReleasePullRequests()
@@ -146,9 +99,6 @@ function prepareRelease({ stable, auto }: PrepareArgs): void {
 		return
 	}
 
-	// 2. Prerelease mode: enter beta (default) or exit to graduate to GA. A
-	// stable release from pre mode may have nothing new to add: it graduates
-	// what the beta line already shipped.
 	const graduating = stable && getPreState() !== null
 	if (stable) {
 		exitPrereleaseModeForStable()
@@ -156,7 +106,6 @@ function prepareRelease({ stable, auto }: PrepareArgs): void {
 		ensureBetaPrereleaseMode()
 	}
 
-	// 3. Version
 	const unreleased = listUnreleasedChangesets()
 	if (unreleased.length === 0 && !graduating) {
 		fail('Nothing to release: no unreleased changesets in .changeset/.')
@@ -166,16 +115,9 @@ function prepareRelease({ stable, auto }: PrepareArgs): void {
 	logLine(`Versioning ${unreleased.length} unreleased changeset(s)...`)
 	runCommand('bun', ['run', 'version-packages'])
 
-	// `changeset version` rewrites package.json versions but never touches the
-	// lockfile. examples/* pin sibling chkit packages to exact published betas,
-	// so once the workspace version moves past that pin bun can no longer dedupe
-	// them onto the local copies and must record fresh registry resolutions.
-	// Regenerate the lockfile here so the release commit carries them; otherwise
-	// CI's `bun install --frozen-lockfile` rejects the stale lockfile on main.
+	// `changeset version` leaves the lockfile stale, and CI's `bun install --frozen-lockfile` would then reject it.
 	runCommand('bun', ['install', '--lockfile-only'])
 
-	// Safety net: never cut a stable release that still carries a `-beta.N`
-	// suffix (the pre-mode exit did not take effect).
 	const version = readReleaseVersion()
 	if (stable && isPrerelease(version)) {
 		fail(
@@ -272,10 +214,6 @@ function listReleasePullRequests(): ReleasePr[] {
 		.filter((pr) => pr.headRefName.startsWith(RELEASE_BRANCH_PREFIX))
 }
 
-/**
- * Opens the release PR, or refreshes it when prepare re-runs for the same
- * version, and closes release PRs for other versions so only one can merge.
- */
 function upsertReleasePullRequest({
 	branch,
 	version,
@@ -360,15 +298,10 @@ function renderReleasePrBody(version: string, baseSha: string): string {
 	].join('\n')
 }
 
-// ---------------------------------------------------------------------------
-// publish
-// ---------------------------------------------------------------------------
-
 async function publishRelease({ dryRun, ci }: PublishArgs): Promise<void> {
-	// 1. Prerequisites
 	ensureTools(['bun', 'git', 'npm', 'gh'])
 	ensureOnMainBranch()
-	// `npm whoami` has no logged-in user under OIDC, and a dry run needs no auth.
+	// `npm whoami` has no logged-in user under OIDC.
 	if (!ci && !dryRun) {
 		ensureNpmAuth()
 	}
@@ -383,11 +316,9 @@ async function publishRelease({ dryRun, ci }: PublishArgs): Promise<void> {
 	)
 
 	if (unpublished.length > 0) {
-		// 2. Refuse a release commit whose changes the changelog would miss.
 		assertNoUnreleasedChangesets(version)
 		assertNoMajorChangesets()
 
-		// 3. Quality gates (typecheck, lint, test, build) and release guards.
 		runQualityGates()
 		runReleaseGuards()
 	} else {
@@ -396,7 +327,6 @@ async function publishRelease({ dryRun, ci }: PublishArgs): Promise<void> {
 		)
 	}
 
-	// 4. Publish. CI authenticates via OIDC (no OTP); a human supplies one.
 	const otp = ci || dryRun ? undefined : await promptForOtp()
 	const released = publishWorkspacePackages({
 		packages,
@@ -407,13 +337,10 @@ async function publishRelease({ dryRun, ci }: PublishArgs): Promise<void> {
 		otp,
 	})
 
-	// Stable releases publish straight to `latest`. Beta releases move it so the
-	// documented unqualified installs resolve the freshest build.
 	if (!stable) {
 		syncDocumentedInstallDistTags(released, { dryRun, otp })
 	}
 
-	// 5. Tag + GitHub release
 	createGithubRelease(version, { stable, dryRun })
 
 	logLine(
@@ -428,7 +355,6 @@ type PublishOptions = {
 	version: string
 	stable: boolean
 	ci: boolean
-	/** Run `npm publish --dry-run` and skip the dist-tag sync. */
 	dryRun: boolean
 	otp?: string
 }
@@ -455,8 +381,7 @@ function publishWorkspacePackages({
 			continue
 		}
 
-		// `npm publish` copies `workspace:*` into the tarball verbatim, so resolve
-		// every internal dependency to its current version first.
+		// `npm publish` copies `workspace:*` into the tarball verbatim.
 		const originalContent = readFileSync(pkgJsonPath, 'utf8')
 		const resolved = resolveWorkspaceDeps(pkg, workspaceVersions)
 		if (resolved) {
@@ -465,15 +390,10 @@ function publishWorkspacePackages({
 
 		try {
 			logLine(`Publishing ${pkg.name}@${version} (tag: ${publishTag})...`)
-			// `npm publish` (not `bun publish`): CI authenticates via OIDC Trusted
-			// Publishing, which bun publish does not support. A local human run
-			// authenticates via `npm login` + an OTP.
+			// Not `bun publish`: it does not support OIDC Trusted Publishing.
 			const publishArgs = ['publish', '--tag', publishTag, '--access', 'public']
 			if (ci) {
-				// Emit provenance from the OIDC identity. Trusted publishing is
-				// meant to do this automatically, but the flag makes it explicit
-				// (and non-silent if the provenance context is ever missing).
-				// Requires the `id-token: write` CI context; it would fail locally.
+				// Needs the `id-token: write` permission, so it fails outside CI.
 				publishArgs.push('--provenance')
 			}
 			if (otp) {
@@ -485,7 +405,6 @@ function publishWorkspacePackages({
 			runCommand('npm', publishArgs, { cwd: dir })
 			published++
 		} finally {
-			// Restore original package.json with workspace:* references
 			if (resolved) {
 				writeFileSync(pkgJsonPath, originalContent)
 			}
@@ -498,15 +417,7 @@ function publishWorkspacePackages({
 	return released
 }
 
-/**
- * The packages are still in beta, but the public docs use unqualified installs
- * like `bunx chkit` and `bun add chkit @chkit/core`. Keep npm's `latest` tag
- * aligned with the beta release so those commands do not resolve stale builds.
- *
- * In CI `npm dist-tag add` authenticates via OIDC, like `npm publish`. A
- * package whose trusted publisher lacks "Allow npm dist-tag" fails here, after
- * publishing; enable it and re-run (already-set tags are skipped).
- */
+/** A package whose trusted publisher lacks "Allow npm dist-tag" fails here, after publishing; enable it and re-run. */
 function syncDocumentedInstallDistTags(
 	packages: ReleasedPackage[],
 	{ dryRun, otp }: { dryRun: boolean; otp?: string },
@@ -535,11 +446,6 @@ function syncDocumentedInstallDistTags(
 	}
 }
 
-/**
- * Creates the `v<version>` tag and GitHub release on the current commit, with
- * notes built from the changelogs. Skipped when the release already exists, so
- * a re-run only fills in what a failed run left out.
- */
 function createGithubRelease(
 	version: string,
 	{ stable, dryRun }: { stable: boolean; dryRun: boolean },
@@ -589,16 +495,6 @@ function githubReleaseExists(tag: string): boolean {
 	)
 }
 
-// ---------------------------------------------------------------------------
-// detect
-// ---------------------------------------------------------------------------
-
-/**
- * Runs on every push to main. A push is a release when its commit is a merged
- * release PR (`release: v<version>` squash/rebase subject, or the merge commit
- * of a `release/v<version>` branch) and that release is not finished yet. A
- * manual dispatch skips the commit check and releases whatever main is at.
- */
 function detectRelease(): void {
 	let claimed: string | null = null
 	if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') {
@@ -650,15 +546,7 @@ function parseReleaseSubject(subject: string): string | null {
 	return null
 }
 
-// ---------------------------------------------------------------------------
-// Changesets
-// ---------------------------------------------------------------------------
-
-/**
- * Changesets not yet part of a release. In pre mode `changeset version` keeps
- * consumed .md files on disk and records them in pre.json; outside pre mode it
- * deletes them, so every remaining file is unreleased.
- */
+/** In pre mode `changeset version` keeps consumed files on disk and records them in pre.json. */
 function listUnreleasedChangesets(): string[] {
 	const preState = getPreState()
 	const consumed = new Set(
@@ -669,11 +557,7 @@ function listUnreleasedChangesets(): string[] {
 		.filter((name) => !consumed.has(name))
 }
 
-/**
- * A release commit with unreleased changesets means main moved after prepare:
- * their changes would ship in this version without a changelog entry (and,
- * for a `minor` changeset, under too small a bump).
- */
+/** Main moved after prepare: these changes would ship without a changelog entry. */
 function assertNoUnreleasedChangesets(version: string): void {
 	const unreleased = listUnreleasedChangesets()
 	if (unreleased.length === 0) return
@@ -692,7 +576,6 @@ function assertNoMajorChangesets(): void {
 		const markdown = readFileSync(join(CHANGESET_DIR, file), 'utf8')
 		for (const line of extractFrontMatter(markdown).split('\n')) {
 			const entry = parseReleaseEntry(line)
-			// Beta phase: allow feature minors alongside patches; still refuse majors.
 			if (entry?.bumpType === 'major') {
 				majors.push(`${file}: ${entry.packageName} -> major`)
 			}
@@ -733,10 +616,6 @@ function parseReleaseEntry(
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Prerelease mode
-// ---------------------------------------------------------------------------
-
 function ensureBetaPrereleaseMode(): void {
 	const preState = getPreState()
 
@@ -759,14 +638,6 @@ function ensureBetaPrereleaseMode(): void {
 	}
 }
 
-/**
- * Graduates the current beta line to a GA release by leaving changesets pre
- * mode. `changeset pre exit` flips pre.json to `mode: "exit"`; the subsequent
- * `changeset version` then collapses every accumulated changeset into a single
- * non-prerelease bump computed from the pre-entry baseline (e.g. the
- * 0.1.0-beta.N line becomes 0.1.0) and removes pre.json and the consumed
- * changeset files. Outside pre mode there is nothing to exit.
- */
 function exitPrereleaseModeForStable(): void {
 	const preState = getPreState()
 
@@ -798,14 +669,6 @@ function getPreState(): PreState | null {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Versions and release notes
-// ---------------------------------------------------------------------------
-
-/**
- * Every publishable package shares one version (they are a changesets "fixed"
- * group), which is the release version.
- */
 function readReleaseVersion(): string {
 	const versions = new Set(
 		readWorkspacePackages()
@@ -834,13 +697,7 @@ function isVersionPublished(name: string, version: string): boolean {
 	return result.status === 0 && result.stdout.trim() === version
 }
 
-/**
- * Release notes for `version`, built from every publishable package's
- * CHANGELOG. A changeset that touches several packages appears verbatim in each
- * of their changelogs, so identical entries are merged and list the packages
- * they apply to. (Not by commit hash: changesets added in one commit share it.)
- * "Updated dependencies" bookkeeping is dropped.
- */
+/** Changesets added in one commit share its hash, so entries are merged by text, not by hash. */
 function buildReleaseNotes(version: string): string {
 	const entries = new Map<string, ChangelogEntry>()
 
@@ -887,7 +744,6 @@ function buildReleaseNotes(version: string): string {
 		.trimEnd()
 }
 
-/** Top-level bullets under `## <version>` in a changesets CHANGELOG. */
 function parseChangelogSection(
 	changelog: string,
 	version: string,
@@ -929,10 +785,6 @@ function parseChangelogSection(
 	return entries
 }
 
-// ---------------------------------------------------------------------------
-// Preconditions and gates
-// ---------------------------------------------------------------------------
-
 function parseArgs(argv: string[]): ReleaseArgs {
 	const [command, ...flags] = argv
 	const unknown = (allowed: string[]) =>
@@ -952,8 +804,6 @@ function parseArgs(argv: string[]): ReleaseArgs {
 			const extra = unknown(['--dry-run', '--ci'])
 			if (extra.length > 0)
 				fail(`Unknown argument(s) for publish: ${extra.join(' ')}`)
-			// CI runners set CI=true; treat that as the non-interactive OIDC path
-			// even if the flag was omitted.
 			return {
 				command,
 				dryRun: flags.includes('--dry-run'),
@@ -1024,32 +874,17 @@ function gitHead(): string {
 
 function runQualityGates(): void {
 	logLine('Running quality gates (typecheck, lint, test, build)...')
-	// `verify` starts the local test stack itself, as in ci.yml's verify job.
 	runCommand('bun', ['run', 'verify'])
 }
 
-/**
- * Release guards that fail the publish before any package leaves the machine
- * if an internal dependency would ship stale:
- *   - check:workspace-deps validates the SOURCE (no exact pins on siblings)
- *   - check:packed-deps validates the OUTPUT (packed tarballs resolve every
- *     internal dependency to its current workspace version)
- * Runs after the build so the tarballs reflect freshly built artifacts.
- */
 function runReleaseGuards(): void {
 	logLine(
 		'Running release guards (lockfile + internal workspace deps + packed tarballs)...',
 	)
-	// Fail here if the committed lockfile does not satisfy the bumped versions —
-	// the same check CI runs on main.
 	runCommand('bun', ['install', '--frozen-lockfile'])
 	runCommand('bun', ['run', 'check:workspace-deps'])
 	runCommand('bun', ['run', 'check:packed-deps'])
 }
-
-// ---------------------------------------------------------------------------
-// Utilities
-// ---------------------------------------------------------------------------
 
 async function promptForOtp(): Promise<string> {
 	const rl = createInterface({ input: stdin, output: stdout })
@@ -1065,7 +900,6 @@ async function promptForOtp(): Promise<string> {
 	}
 }
 
-/** Writes step outputs in GitHub Actions; a no-op elsewhere. */
 function writeGithubOutput(values: Record<string, string>): void {
 	const outputFile = process.env.GITHUB_OUTPUT
 	if (!outputFile) return
@@ -1129,11 +963,7 @@ function logLine(message: string): void {
 	appendLog(`${message}\n`)
 }
 
-/**
- * Writes all of `text` to `fd` before returning, so `fail()` cannot exit with
- * output still buffered. Bun makes stdout and stderr non-blocking, so a pipe
- * takes only what fits and `writeSync` returns a partial count or EAGAIN.
- */
+/** Bun makes stdout and stderr non-blocking: `writeSync` to a pipe can write only part or throw EAGAIN. */
 function writeAll(fd: number, text: string): void {
 	const bytes = Buffer.from(text)
 	let offset = 0

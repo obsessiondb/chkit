@@ -7,25 +7,21 @@ import { quoteIdentifier } from '@chkit/core'
 import { BATCH_ID_COLUMN, INGESTED_AT_COLUMN, RUN_ID_COLUMN, toJsonRows } from './destination.js'
 import type { LoaderFactory, Row, SinkReceipt } from './types.js'
 
-/**
- * - Explicit SQL access for stagedLoader; the ordinary destination stays insert-only.
- * - Honor supplied settings and return complete results; synchronous submit must await
- *   the final response (`wait_end_of_query=1`, `send_progress_in_http_headers=0`).
- */
+/** `submit` must await the final response (`wait_end_of_query=1`, `send_progress_in_http_headers=0`). */
 export type StagedLoaderExecutor = Pick<ClickHouseExecutor, 'command' | 'query' | 'insert' | 'submit'>
 
 export interface StagedLoaderOptions {
-  /** - Shared stateless executor pinned to one server, never a load balancer. */
+  /** Shared stateless executor pinned to one server, never a load balancer. */
   executor: StagedLoaderExecutor
-  /** - Explicit immutable-observation identity, e.g. ['account_id', 'id', 'version']. */
+  /** Identity of an immutable observation, e.g. ['account_id', 'id', 'version']. */
   keys: readonly string[]
-  /** - First/last whole row in batch order wins; existing destination keys always win. */
+  /** Which row of a batch wins for one key; rows already in the destination always win. */
   winner: 'first' | 'last'
-  /** - Accept the single-process/shared-executor publication contract below. */
+  /** Accepts that all writers share this process and executor. */
   concurrency: 'single-process'
-  /** - Positive integer; default 50,000. Sizes scratch INSERTs, not logical batches. */
+  /** Rows per scratch INSERT. Defaults to 50,000. */
   maxRowsPerInsert?: number
-  /** - Per-attempt reconciliation wait, not SQL timeout; default 30,000 ms, max 2,147,483,647. */
+  /** Wait per attempt, not an SQL timeout. Defaults to 30,000 ms, max 2,147,483,647. */
   reconciliationTimeoutMs?: number
 }
 
@@ -62,24 +58,11 @@ const STRICT_RESULTS = {
 } satisfies ClickHouseSettings
 
 /**
- * - Opt-in insert-if-absent for immutable observations across overlaps/replays,
- *   independent of native token retention. Prefer simpleLoader for cheap appends.
- * - Explicit non-null scalar keys use stored ClickHouse equality. Include a version/hash
- *   to retain changes; entity keys discard updates. Not an upsert or deletion reconciler.
- * - First/last selects one whole row per key within the ordered batch; keep replay order
- *   stable. Existing keys always win; existing duplicates are not repaired.
- * - Only plain MergeTree/Atomic on one pinned server. All writers must share the executor,
- *   identity policy and staged gate in one package/process; no external writes/schema changes.
- *   No Shared, replicated, Distributed or replacing engines; no cross-process uniqueness.
- * - Receipts follow publication, never staging. Unknown publication retains scratch and
- *   fences later publication until terminal query-log evidence; cancellation cannot undo writes.
- *   Before restart, quiesce old publishers and wait for/terminate their server queries.
- * - Costs: per-batch DDL, scratch storage/writes, sorting, possible full destination-key scans.
- *   Full scratch schema resolves DEFAULT dependencies at staging; generated columns and
- *   ingestion time recompute at publication. Materialized work/storage can occur twice.
- * - Partial failures replay missing keys, not a transaction or downstream-view repair.
- *   Cleanup failures throw; remove crash orphans only after writer quiescence.
- * - Setup, default timing and recovery: https://chkit.obsessiondb.com/api-sync/loading/
+ * Inserts immutable observations only if their key is absent; an entity key without a version discards updates.
+ * Only plain MergeTree in an Atomic database on one pinned server. All writers must share the process, the executor,
+ * the key policy and one installed copy of this package.
+ * Before a restart, stop old publishers and wait for their server queries: cancellation cannot undo writes.
+ * Setup and recovery: https://chkit.obsessiondb.com/api-sync/loading/
  */
 export function stagedLoader(options: StagedLoaderOptions): LoaderFactory {
   const { executor, winner } = options
@@ -131,7 +114,7 @@ export function stagedLoader(options: StagedLoaderOptions): LoaderFactory {
         const schema = await describeDestination(executor, ctx.table.database, ctx.table.name, keys)
         columns = schema.filter((column) => column.name !== INGESTED_AT_COLUMN && (!column.default_type || column.default_type === 'DEFAULT'))
         ctx.signal.throwIfAborted()
-        // DEFAULT dependencies need the full schema; generated columns/time stay out of publication.
+        // DEFAULT dependencies need the full schema.
         const definitions = schema.map((column) => `${quoteIdentifier(column.name)} ${column.type}${column.default_type ? ` ${column.default_type} ${column.default_expression}` : ''}`)
         // A lost CREATE ACK leaves an orphan, not ownership of a later attempt's scratch.
         await executor.command(`CREATE TABLE ${staging} UUID ${literal(scratch.uuid)} (${definitions.join(', ')}, ${quoteIdentifier(ORDINAL)} UInt64) ENGINE = MergeTree ORDER BY tuple()`)
@@ -168,7 +151,6 @@ export function stagedLoader(options: StagedLoaderOptions): LoaderFactory {
           }
           const projected = columns.map((column) => quoteIdentifier(column.name)).join(', ')
           const identity = keys.map(quoteIdentifier).join(', ')
-          // Ordinals select whole-row winners; candidate keys bound join memory, not scan work.
           const sql = `INSERT INTO ${destination} (${projected})`
             + ` SELECT ${columns.map((column) => `s.${quoteIdentifier(column.name)}`).join(', ')}`
             + ` FROM (SELECT ${projected} FROM ${staging} ORDER BY ${quoteIdentifier(ORDINAL)} ${winner === 'first' ? 'ASC' : 'DESC'} LIMIT 1 BY ${identity}) AS s`
@@ -177,7 +159,7 @@ export function stagedLoader(options: StagedLoaderOptions): LoaderFactory {
           const queryId = `chkit-stage-${randomUUID()}`
           gate.pending = { queryId, scratch }
           try {
-            // Replayed anti-joins can change contents: use a fresh query id and no native dedup.
+            // A replayed anti-join can change contents: use a fresh query id and no native dedup.
             await executor.submit(sql, queryId, {
               ...STRICT_RESULTS,
               wait_end_of_query: 1, send_progress_in_http_headers: 0, async_insert: 0, insert_deduplicate: 0,
@@ -254,7 +236,7 @@ async function reconcile(executor: StagedLoaderExecutor, gate: PublicationGate, 
       const timer = new AbortController()
       let events: { type: string }[]
       try {
-        // A status-read timeout leaves the fence intact; it does not stop server SQL.
+        // A status-read timeout does not stop server SQL, so the fence stays.
         events = await Promise.race([
           executor.query<{ type: string }>(`SELECT type FROM system.query_log WHERE query_id = ${literal(pending.queryId)} AND user = currentUser() AND is_initial_query = 1 AND type IN ('QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart') LIMIT 1`, STRICT_RESULTS),
           sleep(Math.max(1, deadline - Date.now()), undefined, { signal: AbortSignal.any([signal, timer.signal]) }).then(() => { throw new Error('terminal observation timed out') }),
@@ -275,7 +257,7 @@ async function reconcile(executor: StagedLoaderExecutor, gate: PublicationGate, 
     throw new Error(`stagedLoader could not reconcile publication ${pending.queryId}; do not start another publisher until terminal evidence is available. Scratch: ${qualified(pending.scratch.database, pending.scratch.name)}`, { cause })
   }
   if (terminal) {
-    // Cleanup failure must not misreport terminal publication as unknown or still fenced.
+    // A cleanup failure must not report a finished publication as unknown or still fenced.
     await dropOwnedScratch(executor, pending.scratch)
     return terminal
   }

@@ -1,5 +1,3 @@
-"""Table constraints (CHECK / ASSUME), in parity with TS ``constraint.ts``."""
-
 from __future__ import annotations
 
 from typing import Literal
@@ -12,7 +10,6 @@ ConstraintKind = Literal["CHECK", "ASSUME"]
 
 
 def render_constraint(constraint: TableConstraintDefinition) -> str:
-    """``CONSTRAINT `name` CHECK expr`` / ``CONSTRAINT `name` ASSUME expr``."""
     kind = constraint_kind(constraint)
     name = quote_identifier(constraint.name)
     return f"CONSTRAINT {name} {kind} {constraint_expression(constraint)}"
@@ -36,7 +33,6 @@ def canonicalize_constraint(constraint: TableConstraintDefinition) -> TableConst
 
 
 def constraint_problem(constraint: TableConstraintDefinition) -> str | None:
-    """Why the constraint cannot be rendered, or None when it is valid."""
     if constraint.check is not None and constraint.assume is not None:
         return 'sets both "check" and "assume"; use one'
     expression = constraint.check if constraint.check is not None else constraint.assume

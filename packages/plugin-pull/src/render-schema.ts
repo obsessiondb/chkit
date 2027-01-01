@@ -23,9 +23,8 @@ import {
 } from '@chkit/core'
 
 export interface RenderSchemaOptions {
-  /** `database.name` of the tables ObsessionDB stores as `Shared*`. */
   sharedTables?: ReadonlySet<string>
-  /** Comment lines written under the import, without the `// ` prefix. Defaults to pull's own header. */
+  /** Comment lines without the `// ` prefix. Defaults to pull's own header. */
   header?: readonly string[]
 }
 
@@ -34,7 +33,6 @@ const PULL_HEADER = ['Pulled from live ClickHouse metadata via chkit plugin pull
 const READONLY_SETTING_COMMENT = 'read-only: a change recreates the table (DROP + CREATE, or --cutover)'
 const OBSESSIONDB_STORAGE_POLICY_COMMENT = 'set by ObsessionDB on every Shared table; it cannot change'
 
-/** Why a pulled setting cannot be altered in place, written next to it (#466). */
 function tableSettingComment(key: string, shared: boolean): string | undefined {
   if (READONLY_MERGE_TREE_SETTINGS.includes(key)) return READONLY_SETTING_COMMENT
   if (key === 'storage_policy' && shared) return OBSESSIONDB_STORAGE_POLICY_COMMENT
@@ -47,7 +45,7 @@ export function renderSchemaFile(definitions: SchemaDefinition[], options: Rende
   const lines: string[] = [
     renderImportStatement(canonical),
     '',
-    // Every line terminator JavaScript knows starts a new comment line, so header text can never become code.
+    // Split on every JavaScript line terminator, so header text can never become code.
     ...(options.header ?? PULL_HEADER).flatMap((line) => line.split(/\r\n|[\r\n\u2028\u2029]/)).map((line) => (line ? `// ${line}` : '//')),
     '',
   ]
@@ -110,7 +108,6 @@ function renderTableDefinition(definition: TableDefinition, variableName: string
     lines.push(`    ${renderColumn(column)},`)
   }
   lines.push('  ],')
-  // Distributed, Memory, Kafka and other engines without sort order take no keys.
   if (supportsSortOrder(definition.engine)) {
     lines.push(`  primaryKey: ${renderStringArray(definition.primaryKey)},`)
     lines.push(`  orderBy: ${renderStringArray(definition.orderBy)},`)
@@ -243,7 +240,6 @@ function renderColumn(column: ColumnDefinition): string {
   return `{ ${parts.join(', ')} }`
 }
 
-/** Expression defaults (canonical `fn:` strings) are written in the documented `{ expression }` form. */
 function renderColumnDefault(value: ColumnDefaultValue): string {
   const parsed = parseColumnDefault(value)
   if (parsed.kind === 'expression') return `{ expression: ${renderString(parsed.sql)} }`

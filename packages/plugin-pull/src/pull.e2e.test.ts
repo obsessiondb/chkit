@@ -15,14 +15,8 @@ import {
 
 import { createPullPlugin } from './index.js'
 
-// A pulled schema imports from the '@chkit/core' package specifier, which does
-// not resolve from a temp dir. Point it at the workspace source instead so the
-// generated file can be imported back and rendered.
+// '@chkit/core' does not resolve from a temp dir.
 const CORE_ENTRY = join(import.meta.dir, '../../core/src/index.ts')
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function createResolvedConfig(clickhouse: NonNullable<ResolvedChxConfig['clickhouse']>): ResolvedChxConfig {
   return {
@@ -46,7 +40,6 @@ function createResolvedConfig(clickhouse: NonNullable<ResolvedChxConfig['clickho
 const runTag = process.env.GITHUB_RUN_ID?.trim() || `${Date.now()}_${Math.floor(Math.random() * 100000)}`
 const targetDatabase = `chkit_e2e_pull_${runTag}`
 const noiseDatabase = `chkit_e2e_pull_noise_${runTag}`
-// Kept out of targetDatabase so the object-count assertions above stay stable.
 const projectionDatabase = `chkit_e2e_pull_proj_${runTag}`
 
 describe('@chkit/plugin-pull live env e2e', () => {
@@ -66,11 +59,8 @@ describe('@chkit/plugin-pull live env e2e', () => {
     await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(projectionDatabase)}`)
   }, 60_000)
 
-  // Try every drop, then fail the run if any failed: a swallowed failure
-  // leaked these databases on the shared ObsessionDB service (#651).
-  // The executor holds one session, which runs one query at a time, so the
-  // drops go in sequence. SYNC waits for each drop to finish, which can take
-  // longer than Bun's default 5 s hook budget; past it Bun abandons the hook.
+  // In sequence: the executor's session runs one query at a time.
+  // SYNC can take longer than Bun's default 5 s hook budget.
   afterAll(async () => {
     const failures: unknown[] = []
     for (const database of [targetDatabase, noiseDatabase, projectionDatabase]) {
@@ -86,10 +76,6 @@ describe('@chkit/plugin-pull live env e2e', () => {
     expect(() => getLiveEnv()).not.toThrow()
   })
 
-  // Regression for #183: an index-only projection used to be dropped on pull,
-  // so recreating from the pulled schema silently lost it. Recreating the table
-  // from the pulled definition must reproduce the projection byte-for-byte,
-  // which is also what makes drift read clean.
   test(
     'round-trips an index-only projection from live table through pull and back',
     async () => {
@@ -135,8 +121,6 @@ describe('@chkit/plugin-pull live env e2e', () => {
         )
         expect(pulledSchema).toContain('{ name: "agg_by_sender", query:')
 
-        // Load the pulled schema back and recreate the table from it — the
-        // generate + migrate half of the round trip.
         const modulePath = join(dir, 'importable.ts')
         await writeFile(
           modulePath,
@@ -157,11 +141,7 @@ describe('@chkit/plugin-pull live env e2e', () => {
         await executor.command(createSQL)
         await waitForTable(executor, projectionDatabase, recreatedTable)
 
-        // The recreated table must be indistinguishable from the source as far
-        // as projections go — that equality is exactly what drift compares.
-        // Compare keyed by name, not by position: a pulled schema is
-        // canonicalized into name order, while the live source keeps creation
-        // order, and drift keys by name too.
+        // By name: a pulled schema is in name order, the live source in creation order.
         const details = await executor.listTableDetails([projectionDatabase])
         const projectionsOf = (tableName: string) =>
           [...(details.find((entry) => entry.name === tableName)?.projections ?? [])].sort(
@@ -210,7 +190,6 @@ describe('@chkit/plugin-pull live env e2e', () => {
           `CREATE TABLE ${quoteIdent(targetDatabase)}.${quoteIdent(eventsTable)} (id UInt64, source String, received_at DateTime64(3) DEFAULT now64(3), ts DateTime CODEC(Delta, ZSTD)) ENGINE = MergeTree() PARTITION BY toYYYYMM(received_at) PRIMARY KEY (id) ORDER BY (id) SAMPLE BY id SETTINGS index_granularity = 8192`
         )
 
-        // Wait for table to be visible before creating dependent objects
         await waitForTable(executor, targetDatabase, eventsTable)
 
         await executor.command(
@@ -223,14 +202,12 @@ describe('@chkit/plugin-pull live env e2e', () => {
           `CREATE TABLE ${quoteIdent(targetDatabase)}.${quoteIdent(eventsRollupTable)} (id UInt64, c UInt64) ENGINE = MergeTree() ORDER BY (id)`
         )
 
-        // Wait for rollup table before creating MV that depends on it
         await waitForTable(executor, targetDatabase, eventsRollupTable)
 
         await executor.command(
           `CREATE MATERIALIZED VIEW ${quoteIdent(targetDatabase)}.${quoteIdent(eventsMaterializedView)} TO ${quoteIdent(targetDatabase)}.${quoteIdent(eventsRollupTable)} AS SELECT id, count() AS c FROM ${quoteIdent(targetDatabase)}.${quoteIdent(eventsTable)} GROUP BY id`
         )
-        // Refreshable MV — must use APPEND on replicated (SharedMergeTree) targets,
-        // per the ObsessionDB constraint verified on customer-benchmark.
+        // Shared tables accept a refreshable view only with APPEND.
         await executor.command(
           `CREATE MATERIALIZED VIEW ${quoteIdent(targetDatabase)}.${quoteIdent(eventsRefreshableView)} REFRESH EVERY 1 HOUR APPEND TO ${quoteIdent(targetDatabase)}.${quoteIdent(eventsRollupTable)} AS SELECT id, count() AS c FROM ${quoteIdent(targetDatabase)}.${quoteIdent(eventsTable)} GROUP BY id`
         )
@@ -284,7 +261,6 @@ describe('@chkit/plugin-pull live env e2e', () => {
         expect(pulledSchema).toContain(`name: "${eventsView}"`)
         expect(pulledSchema).toContain(`name: "${eventsMaterializedView}"`)
         expect(pulledSchema).toContain('materializedView({')
-        // Refreshable MV — assert the refresh block was parsed and rendered
         expect(pulledSchema).toContain(`name: "${eventsRefreshableView}"`)
         expect(pulledSchema).toContain('refresh: {')
         expect(pulledSchema).toContain('every: "1 HOUR",')
@@ -293,12 +269,9 @@ describe('@chkit/plugin-pull live env e2e', () => {
         expect(pulledSchema).not.toContain('SQL SECURITY')
         expect(pulledSchema).not.toContain(noiseDatabase)
 
-        // Codec column — assert structured codec is emitted and round-trips
         expect(pulledSchema).toContain('codec: [{ kind: "Delta"')
         expect(pulledSchema).toContain('{ kind: "ZSTD"')
 
-        // #234: the pulled { expression } defaults load back as the canonical
-        // fn: strings earlier pulls produced, and render as SQL.
         const modulePath = join(dir, 'importable.ts')
         await writeFile(modulePath, pulledSchema.replace("'@chkit/core'", JSON.stringify(CORE_ENTRY)), 'utf8')
         const pulledDefinitions = collectDefinitionsFromModule(await import(modulePath))

@@ -28,10 +28,7 @@ interface DriftPayload {
 describe('@chkit/cli drift Nested e2e', () => {
   const liveEnv = getLiveEnv()
 
-  // #867: ClickHouse stores `n Nested(x T)` as `n.x Array(T)` with the default
-  // flatten_nested = 1, and whole with flatten_nested = 0. The setting is not
-  // kept with the table, so the whole one is created out of band and declared
-  // without it; the migration's CREATE TABLE IF NOT EXISTS leaves it as it is.
+  // flatten_nested is not kept with the table, so the unflattened one is created out of band; the migration's CREATE TABLE IF NOT EXISTS leaves it as it is.
   test('a Nested column compares as its flattened leaves, or whole when stored unflattened (#867)', async () => {
     const executor = createLiveExecutor(liveEnv)
     const database = liveEnv.clickhouseDatabase
@@ -86,18 +83,15 @@ export default schema(
       expect(clean.exitCode).toBe(0)
       expect(JSON.parse(clean.stdout)).toMatchObject({ ok: true, drifted: false, failedChecks: [] })
 
-      // One out-of-band ALTER at a time, each on every replica before the next (#709).
+      // One ALTER at a time, each on every replica before the next, or ObsessionDB loses changes.
       const alter = async (statement: string, kind: string, target: string) => {
         await executor.command(statement)
         await waitForDDLPropagation(executor, kind, target, { statement })
       }
-      // A leaf changed, one dropped and one added beside the declared ones, and
-      // the whole Nested column changed.
       await alter(`ALTER TABLE ${flatObject} MODIFY COLUMN \`n.x\` Array(UInt64)`, 'alter_table_modify_column', `table:${database}.${flat}:column:n.x`)
       await alter(`ALTER TABLE ${flatObject} DROP COLUMN \`n.y\``, 'alter_table_drop_column', `table:${database}.${flat}:column:n.y`)
       await alter(`ALTER TABLE ${flatObject} ADD COLUMN \`n.w\` Array(String)`, 'alter_table_add_column', `table:${database}.${flat}:column:n.w`)
-      // ObsessionDB splits the whole column into its leaves on this ALTER (#930),
-      // so there the table stays as declared and must not drift.
+      // ObsessionDB splits the whole column into its leaves on this ALTER.
       if (!onObsessionDB) {
         await alter(`ALTER TABLE ${wholeObject} MODIFY COLUMN n Nested(x UInt64, y String)`, 'alter_table_modify_column', `table:${database}.${whole}:column:n`)
       }

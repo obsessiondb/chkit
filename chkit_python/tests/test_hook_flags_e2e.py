@@ -1,10 +1,3 @@
-"""Each command hands every plugin hook it runs the parsed flags, as in TS (#456, #488).
-
-The TS CLI passes each hook the flags its parser saw, keyed by long name: a
-boolean flag as ``True``, a string flag as its value, a repeatable flag as a
-list. A probe plugin records each hook call and the flags it got.
-"""
-
 from __future__ import annotations
 
 import json
@@ -109,7 +102,6 @@ def _write_project(root: Path, clickhouse: dict[str, Any], plugin: str = "probe"
 
 
 def _recorded(root: Path) -> dict[str, Any]:
-    """Map each hook to the flags it got, in call order. Fail when a hook ran twice."""
     calls: list[list[Any]] = json.loads((root / "flags.json").read_text(encoding="utf-8"))
     hooks = [hook for hook, _ in calls]
     assert len(hooks) == len(set(hooks)), hooks
@@ -198,15 +190,12 @@ def test_pull_hands_its_hooks_the_parsed_flags(project: Path) -> None:
         "on_config_loaded": expected,
         "on_pull_introspect": expected,
     }
-    # As in TS, where the dispatcher runs on_config_loaded before get_context.
     assert list(_recorded(project)) == [
         "on_init", "on_config_loaded", "get_context", "on_pull_introspect",
     ]
     assert (project / "out.py").exists()
 
 
-# TS runs pull as a plugin command. Its dispatcher (command-dispatch.ts) reports
-# an on_config_loaded error with this message and exits 2.
 BOOM_MESSAGE = 'Plugin "boom" failed in onConfigLoaded: boom in on_config_loaded'
 
 
@@ -258,7 +247,7 @@ def test_snapshot_rebuild_hands_every_hook_the_parsed_flags(project: Path) -> No
 
 def test_pull_writes_the_default_out_file_and_needs_force_to_overwrite(project: Path) -> None:
     default_out = project / "src" / "db" / "schema" / "pulled.py"
-    # -d app: without --database, pull lists the server's databases first (#698).
+    # Without --database, pull lists the server's databases first.
     assert CliRunner().invoke(app, ["pull", "-d", "app"]).exit_code == 0
     assert default_out.exists()
     assert _recorded(project)["on_pull_introspect"] == {"--database": ["app"]}
@@ -347,7 +336,7 @@ def test_migrate_hands_every_hook_the_parsed_flags(
         (
             ["check", "--strict", "--json"],
             {"--strict": True, "--json": True},
-            1,  # The migration that generate wrote is pending.
+            1,
         ),
         (
             ["drift", "--json", "--table", "events"],
@@ -384,7 +373,6 @@ def test_status_check_drift_and_query_hand_their_hooks_the_parsed_flags(  # noqa
             "database": live.database,
         },
     )
-    # drift needs a snapshot; generate writes one.
     assert CliRunner().invoke(app, ["generate", "-n", "init"]).exit_code == 0
     (tmp_path / "flags.json").unlink()
 

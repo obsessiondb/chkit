@@ -1,9 +1,4 @@
-/**
- * The help the TS CLI prints, which `test/fixtures/cli-help.json` records for
- * chkit-py: `chkit_python/tests/test_cli_help_parity.py` diffs the Python
- * help against it (#619). `cli-help-fixture.test.ts` keeps the fixture
- * current; `bun run scripts/update-cli-help-fixture.ts` rewrites it.
- */
+/** `chkit_python/tests/test_cli_help_parity.py` diffs chkit-py's help against the fixture this renders. */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +14,7 @@ const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsession
 
 const CORE_COMMANDS = ['generate', 'migrate', 'status', 'drift', 'check', 'snapshot', 'query', 'plugin']
 
-// Flags chkit-py does not have, left out of the fixture its help is diffed against.
+// Flags chkit-py does not have.
 const TS_ONLY_FLAGS = /^ {2}--only-views .*\n/gm
 
 const CLI_HELP_CASES: string[][] = [
@@ -32,7 +27,6 @@ const CLI_HELP_CASES: string[][] = [
   ['pull', 'schema', '--help'],
 ]
 
-// The plugins chkit-py also has (pull is a built-in command there).
 const CONFIG = `import { codegen } from ${JSON.stringify(CODEGEN_PLUGIN_ENTRY)}
 import { obsessiondb } from ${JSON.stringify(OBSESSIONDB_PLUGIN_ENTRY)}
 import { pull } from ${JSON.stringify(PULL_PLUGIN_ENTRY)}
@@ -40,7 +34,6 @@ import { pull } from ${JSON.stringify(PULL_PLUGIN_ENTRY)}
 export default { schema: [], plugins: [codegen(), pull(), obsessiondb()] }
 `
 
-/** Every case's stdout, keyed by its arguments, with the version as `{version}`. */
 export async function renderCliHelp(): Promise<Record<string, string>> {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-cli-help-'))
   try {
@@ -49,7 +42,6 @@ export async function renderCliHelp(): Promise<Record<string, string>> {
     for (const args of CLI_HELP_CASES) {
       const result = spawnWithTimeout(['bun', ENTRY, ...args], {
         cwd: dir,
-        // No user profile or debug output reaches the help.
         env: { HOME: dir, XDG_CONFIG_HOME: dir, CHKIT_DEBUG: undefined },
       })
       if (result.exitCode !== 0 || result.stderr !== '') {

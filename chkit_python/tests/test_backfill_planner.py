@@ -1,9 +1,3 @@
-"""Tests for ``chkit_plugin_backfill.planner`` orchestration.
-
-1:1 port of ``packages/plugin-backfill/src/planner.test.ts`` (the top-level
-``buildBackfillPlan`` suite, not ``chunking/planner``).
-"""
-
 from __future__ import annotations
 
 import json
@@ -39,11 +33,8 @@ from chkit_plugin_backfill.state import (
     read_plan,
 )
 
-# ---------- helpers ----------
-
 
 def _resolve_config(meta_dir: str = "./chkit/meta") -> ChxResolvedConfig:
-    """Mirror of TS ``resolveConfig({schema: './schema.ts', metaDir: './chkit/meta'})``."""
     return ChxResolvedConfig(
         schema_=["./schema.py"],
         out_dir="./chkit/out",
@@ -120,11 +111,6 @@ def _create_source_scoped_mock_query(
     sorting_key: str = "id",
     column_rows: list[dict[str, str]] | None = None,
 ) -> PlannerQuery:
-    """A mock that only knows about ``source_table``: every introspection query
-    scoped to any other table (e.g. the empty aggregate target) returns no
-    rows. This lets a test assert that mv_replay planning introspects the MV
-    *source* and not the target.
-    """
     resolved_partitions = (
         partitions
         if partitions is not None
@@ -191,9 +177,6 @@ events_mv = materialized_view(
     as_="SELECT id, count() AS count FROM app.raw_events GROUP BY id",
 )
 """
-
-
-# ---------- tests ----------
 
 
 def test_each_plan_gets_a_unique_random_id_and_canonical_chunk_plan(
@@ -377,7 +360,6 @@ events_mv = materialized_view(
     assert "GROUP BY event_time" in sql
     assert "SETTINGS distributed_foreground_insert=1, materialized_views_ignore_errors=0, async_insert=0" in sql
     assert "FROM app.events_agg" not in sql
-    # Single MV: no UNION ALL, output identical to prior behavior.
     assert "UNION ALL" not in sql
 
 
@@ -450,7 +432,6 @@ api_mv = materialized_view(
         idempotency_token=generate_idempotency_token(output.plan.plan_id, chunk.id),
     )
 
-    # Both source tables are replayed, joined by a single UNION ALL, under one INSERT.
     assert sql.count("INSERT INTO app.events_agg") == 1
     assert "FROM app.web_events" in sql
     assert "FROM app.api_events" in sql
@@ -519,9 +500,6 @@ def test_mv_replay_chunks_the_mv_source_even_when_the_target_aggregate_is_empty(
     config = _resolve_config()
     opts = PlanOptions.model_validate({"target": "app.events_agg"})
 
-    # The target (events_agg) is empty; only the MV source (raw_events) has
-    # partitions. Before the fix this threw "No partitions found for
-    # app.events_agg" because planning introspected the target.
     output = build_backfill_plan(
         opts=opts,
         config_path=config_path,
@@ -530,7 +508,6 @@ def test_mv_replay_chunks_the_mv_source_even_when_the_target_aggregate_is_empty(
     )
 
     assert output.plan.execution.mode == "mv_replay"
-    # Chunk plan is sourced from the MV's FROM table, not the target.
     assert output.plan.chunk_plan.table.database == "app"
     assert output.plan.chunk_plan.table.table == "raw_events"
     assert len(output.plan.chunk_plan.chunks) > 0
@@ -549,7 +526,6 @@ def test_mv_replay_chunks_the_mv_source_even_when_the_target_aggregate_is_empty(
 
     assert "INSERT INTO app.events_agg" in sql
     assert "FROM app.raw_events" in sql
-    # Chunk conditions reference the source's real partition, not the target.
     assert "_partition_id = '202606'" in sql
 
 
@@ -563,8 +539,6 @@ def test_mv_replay_still_fails_fast_when_the_mv_source_itself_is_empty(
     config = _resolve_config()
     opts = PlanOptions.model_validate({"target": "app.events_agg"})
 
-    # No partitions for the source either — the empty-check must still guard,
-    # now pointed at the source rather than the target.
     with pytest.raises(
         BackfillConfigError, match=re.escape("No partitions found for app.raw_events")
     ):
@@ -610,7 +584,6 @@ def test_rejects_persisted_legacy_plans_with_an_actionable_error(
 def test_copy_mode_plans_a_target_whose_ephemeral_inputs_only_feed_default_columns(
     tmp_path: Path,
 ) -> None:
-    # No MV feeds the target, so the schema's EPHEMERAL input does not block copy mode.
     (tmp_path / "schema.py").write_text(
         """
 from chkit import table
@@ -660,8 +633,6 @@ def test_a_listed_target_without_readable_columns_cannot_be_verified() -> None:
     with pytest.raises(BackfillConfigError, match="Cannot verify live target column kinds"):
         assert_backfill_target_safe(database="app", table="events", mode="copy", query=query)
 
-
-# ---------- mv_replay column list (chkit#291) ----------
 
 VIEW_ONLY_SCHEMA = """
 from chkit import materialized_view
@@ -721,7 +692,6 @@ def test_a_target_outside_the_schema_gets_the_view_outputs_it_can_take_in_target
 
     assert output.plan.execution.mode == "mv_replay"
     assert output.plan.execution.target_columns == ["b", "a", "id"]
-    # `*` is described under the same pins the chunk INSERT carries.
     assert next(call for call in calls if call[0].startswith("DESCRIBE")) == (
         "DESCRIBE TABLE (\nSELECT * FROM app.events\n) SETTINGS "
         "asterisk_include_materialized_columns=0, asterisk_include_alias_columns=0",
@@ -812,8 +782,6 @@ def test_run_refuses_a_plan_whose_columns_the_target_no_longer_takes() -> None:
     )
 
 
-# Opus critic, parallel_distributed_insert_select: a failure of an INSERT into
-# a Distributed table is never proven, nor one whose target engine is unknown.
 _SHARDS = (
     "whose shards can write the rows of an INSERT SELECT without system.query_log "
     "counting them in its written_rows"
@@ -853,8 +821,6 @@ def test_a_target_whose_engine_cannot_be_read_cannot_either(
     )
 
 
-# Opus delta review: a server that refuses the INSERT's pinned settings
-# (readonly = 1, a settings constraint) fails the run before it submits.
 _PINNED_SQL = (
     "distributed_foreground_insert=1, materialized_views_ignore_errors=0, "
     "async_insert=0, asterisk_include_materialized_columns=0, asterisk_include_alias_columns=0, "

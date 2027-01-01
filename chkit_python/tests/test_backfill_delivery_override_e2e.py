@@ -1,21 +1,4 @@
-"""Port of ``packages/cli/src/test/backfill-delivery-override.e2e.test.ts`` (#821).
-
-``distributed_foreground_insert = 1`` is a default, not a pin a user cannot
-change. A user who sets ``distributed_foreground_insert = 0`` in
-``backfill({"insertSettings": ...})`` gets it in the chunk INSERT: the chunk
-is done while its rows still sit in the distribution queue, and the run
-prints one warning naming what is off.
-
-The backfill is an mv_replay into a Distributed table over the local stack's
-one-node ``cluster`` (test/infra/clickhouse.xml), planned and run through the
-CLI. That cluster writes its local shard in place, so the user's
-insertSettings also set ``prefer_localhost_replica = 0``, and delivery is
-stopped: rows that go through the queue stay in it.
-
-Requires a reachable ClickHouse (see ``tests/e2e_testkit.py``). Hard-fails when
-the server is unreachable; never skips.
-"""
-
+# With prefer_localhost_replica = 0 and delivery stopped, queued rows stay in the queue.
 from __future__ import annotations
 
 import json
@@ -80,7 +63,7 @@ def test_distributed_foreground_insert_0_from_insert_settings_leaves_a_done_chun
     try:
         db = ClickHouseClient.connect(config)
         db.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable server
+    except Exception as exc:
         pytest.fail(f"ClickHouse unreachable at {env.clickhouse_url}: {exc!r}", pytrace=False)
 
     database = env.clickhouse_database
@@ -110,7 +93,6 @@ def test_distributed_foreground_insert_0_from_insert_settings_leaves_a_done_chun
             == SOURCE_ROWS
         )
 
-        # The view is never created: the replay reads its query from the schema.
         (tmp_path / "schema.py").write_text(
             f"""
 from chkit import materialized_view, schema

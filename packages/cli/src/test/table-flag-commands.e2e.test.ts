@@ -9,14 +9,13 @@ import { CLI_ENTRY as CLI_SOURCE_ENTRY, CODEGEN_PLUGIN_ENTRY, createFixture, PUL
 const CLI_ENTRY = join(WORKSPACE_ROOT, 'packages/cli/dist/bin/chkit.js')
 
 function runCli(args: string[], fixtureDir?: string) {
-  // An empty XDG_CONFIG_HOME keeps a developer's ObsessionDB login out of the run.
+  // Keeps a developer's ObsessionDB login out of the run.
   const env = fixtureDir ? { XDG_CONFIG_HOME: join(fixtureDir, 'xdg') } : undefined
   return spawnWithTimeout(['bun', CLI_ENTRY, ...args], { cwd: WORKSPACE_ROOT, env })
 }
 
 async function createPluginFixture(): Promise<{ dir: string; configPath: string }> {
   const fixture = await createFixture(renderScopedSchema())
-  // A stub introspector: the commands must fail on the flag before reaching it.
   await writeFile(
     fixture.configPath,
     `import { codegen } from ${JSON.stringify(CODEGEN_PLUGIN_ENTRY)}
@@ -38,7 +37,6 @@ export default {
 
 async function createArchiveFixture(): Promise<{ dir: string; configPath: string }> {
   const fixture = await createFixture(renderScopedSchema())
-  // backup declares --table, so it gets the scope; restore does not, so it rejects it.
   const pluginPath = join(fixture.dir, 'archive-plugin.ts')
   await writeFile(
     pluginPath,
@@ -94,7 +92,6 @@ describe('@chkit/cli --table only where it scopes the command (#565)', () => {
       expect(await Bun.file(join(fixture.dir, 'gen/types.ts')).exists()).toBe(false)
       expect(await Bun.file(join(fixture.dir, 'pulled.ts')).exists()).toBe(false)
 
-      // A leading --table moves behind the command and is rejected there too.
       const leading = runCli(['--table', 'app.users', 'status', '--config', fixture.configPath], fixture.dir)
       expect([leading.exitCode, leading.stderr.trim()]).toEqual([1, 'Unknown flag: --table'])
 
@@ -127,11 +124,9 @@ describe('@chkit/cli --table only where it scopes the command (#565)', () => {
         expect([args, result.exitCode, result.stdout.trim(), result.stderr]).toEqual([args, 0, 'backup app.users app.users', ''])
       }
 
-      // A selector that names another subcommand is still the selector.
       const named = runCli(['archive', '--table', 'restore', 'backup', ...config], fixture.dir)
       expect([named.exitCode, named.stdout.trim()]).toEqual([0, 'backup restore'])
 
-      // A leading --table without a value does not take the next flag as its value.
       const missing = runCli(['plugin', '--table', '--json', 'archive', 'backup', ...config], fixture.dir)
       expect(missing.exitCode).toBe(1)
       expect(JSON.parse(missing.stdout)).toMatchObject({ ok: false, error: 'Missing value for --table' })
@@ -183,7 +178,6 @@ describe('@chkit/cli --table only where it scopes the command (#565)', () => {
   test('query does not read --table as a flag', async () => {
     const fixture = await createPluginFixture()
     try {
-      // query rejects an unknown flag instead of reading it as SQL (#584).
       const result = runCli(['query', '--config', fixture.configPath, '--table', 'app.users', 'SELECT 1'], fixture.dir)
       expect([result.exitCode, result.stderr.trim()]).toEqual([1, 'Unknown flag: --table'])
     } finally {

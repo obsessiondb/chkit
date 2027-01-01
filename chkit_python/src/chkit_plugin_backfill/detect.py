@@ -1,10 +1,3 @@
-"""Backfill strategy detection (table vs mv_replay) + time-column candidates.
-
-Port of ``packages/plugin-backfill/src/detect.ts``, including upstream
-``f85f568`` (chunks sized from the MV *source* table so empty targets
-bootstrap) and ``3f9a246`` (replay **every** MV feeding the target).
-"""
-
 from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -49,11 +42,7 @@ def find_mvs_for_target(
     database: str,
     table: str,
 ) -> list[MaterializedViewDefinition]:
-    """Return every materialized view whose ``to`` target is
-    ``database.table``. ClickHouse allows several MVs to feed the same
-    destination table, so an mv_replay backfill must replay all of them —
-    returning only the first would silently drop the rest.
-    """
+    # Several views can feed one table; replaying only one would silently drop rows.
     return [
         definition
         for definition in definitions
@@ -66,20 +55,7 @@ def find_mvs_for_target(
 def resolve_mv_replay_source(
     mvs: list[MaterializedViewDefinition],
 ) -> dict[str, str] | None:
-    """Resolve the single source table an mv_replay backfill should size its
-    chunks against — the table the materialized views read ``FROM``. The
-    injected chunk conditions (``_partition_id``, sort-key ranges) run against
-    that source, so the chunk planner must introspect it rather than the
-    target, which is legitimately empty while a fresh aggregate is being
-    bootstrapped.
-
-    An unqualified ``FROM`` table defaults to the view's own database, matching
-    ClickHouse name resolution. Returns ``None`` when a source can't be
-    resolved to a single shared table — either a ``FROM`` we can't parse, or
-    MVs fanning in from different sources (which one chunk plan can't drive) —
-    so the caller falls back to introspecting the target, preserving
-    multi-source replay.
-    """
+    # Chunks are sized on the source, because the target can still be empty.
     sources: dict[str, dict[str, str]] = {}
 
     for mv in mvs:

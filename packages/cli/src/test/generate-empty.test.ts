@@ -38,8 +38,7 @@ describe('@chkit/cli generate --empty', () => {
       expect(migration).toContain('-- Empty migration scaffold. Write your SQL statements below.')
       expect(migration).not.toContain('CREATE TABLE')
 
-      // Empty mode must never write a snapshot — otherwise it would silently
-      // absorb pending schema drift.
+      // A snapshot here would silently absorb pending schema drift.
       expect(await exists(join(fixture.metaDir, 'snapshot.json'))).toBe(false)
     } finally {
       await rm(fixture.dir, { recursive: true, force: true })

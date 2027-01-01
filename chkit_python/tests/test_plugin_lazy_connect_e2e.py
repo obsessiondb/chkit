@@ -1,13 +1,3 @@
-"""``chkit plugin <name> <command>`` connects to the ``clickhouse`` block only
-when the command sends SQL through its default executor, as in TS, where
-``createClickHouseExecutor`` opens no connection until the first query.
-
-A command that a plugin's ``get_context`` gives its own executor, or one that
-sends no SQL, never connects to the ``clickhouse`` block, so an unreachable or
-slow server there does not hold it up. A local listener counts the
-connections made to the configured URL.
-"""
-
 from __future__ import annotations
 
 import json
@@ -84,8 +74,6 @@ config = define_config({{
 
 
 class _Listener:
-    """Accepts connections and closes them unanswered, counting each one."""
-
     def __init__(self) -> None:
         self._socket = socket.socket()
         self._socket.bind(("127.0.0.1", 0))
@@ -120,7 +108,7 @@ def _project(
 ) -> Path:
     monkeypatch.chdir(root)
     monkeypatch.syspath_prepend(str(root))
-    # Its own module name: other tests import other probe modules.
+    # Needs a unique module name: other tests import other probe modules.
     (root / "lazy_connect_probe.py").write_text(PROBE_PLUGIN, encoding="utf-8")
     (root / "schema.py").write_text(
         "from chkit import schema\n\ndefinitions = schema()\n", encoding="utf-8"
@@ -152,7 +140,6 @@ def test_plugin_command_without_default_sql_never_connects(
     result = CliRunner().invoke(app, args)
 
     assert result.exit_code == 0, result.output
-    # `own` gets the plugin's executor; `nosql` still has the default one.
     assert _ran(root) == ("_OwnExecutor" if args[-1] == "own" else True)
     assert listener.connections == 0
 
@@ -189,7 +176,6 @@ class _FakeClient:
 
 @pytest.fixture
 def connects(monkeypatch: pytest.MonkeyPatch) -> list[_FakeClient]:
-    """Each client the default executor opens, in place of a real connection."""
     opened: list[_FakeClient] = []
 
     def connect(cls: object, config: object) -> _FakeClient:

@@ -1,18 +1,3 @@
-"""Backfill resume against the 2-shard x 2-replica cluster (#289).
-
-Port of the backfill case in ``packages/cli/test/cluster-2shard.e2e.test.ts``.
-A chunk query runs on the node that received it; a resume whose requests reach
-another node must see the chunk running and poll it, instead of submitting it
-again.
-
-Opt-in like the TS cluster tests (outside ``testpaths``). Start the cluster
-with ``bun run cluster:2shard:up``, then run::
-
-    .venv/bin/python -m pytest tests_cluster
-
-Hard-fails (never skips) when the cluster is unreachable.
-"""
-
 from __future__ import annotations
 
 import os
@@ -34,14 +19,11 @@ _CLUSTER = os.environ.get("CHKIT_CLUSTER_2S", "test_cluster_2s")
 _USER = os.environ.get("CLICKHOUSE_USER", "default")
 _PASSWORD = os.environ.get("CLICKHOUSE_PASSWORD", "clusterpass")
 _DATABASE = os.environ.get("CLICKHOUSE_DB", "default")
-# About 6 s.
 _CHUNK_SQL = "SELECT sleepEachRow(0.3) FROM numbers(20) SETTINGS max_block_size = 1"
 
 
 def test_resume_through_another_replica_reports_running_chunk() -> None:
-    # _NODES[0] and _NODES[1] are the two replicas of shard 1.
     submitter = _connect(_NODES[0], cluster=None)
-    # The other replica of shard 1, configured like the run that resumes.
     other_replica = _connect(_NODES[1], cluster=_CLUSTER)
     plan_id = f"py_twoshard_bf_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     chunk_id = "c0"
@@ -57,7 +39,6 @@ def test_resume_through_another_replica_reports_running_chunk() -> None:
         worker.start()
         processes_sql = f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'"
         _poll_until(lambda: _count(submitter, processes_sql) == 1)
-        # The other replica's own system.processes does not show the chunk.
         assert _count(other_replica, processes_sql) == 0
 
         recording = _RecordingExecutor(other_replica)
@@ -76,7 +57,6 @@ def test_resume_through_another_replica_reports_running_chunk() -> None:
             build_query=lambda _chunk_id: _CHUNK_SQL,
             concurrency=1,
             poll_interval_ms=250,
-            # A run that stopped between submitting the chunk and recording it.
             resume_from={chunk_id: BackfillChunkState(status="pending")},
             on_progress=on_progress,
         )
@@ -92,8 +72,6 @@ def test_resume_through_another_replica_reports_running_chunk() -> None:
 
 
 class _RecordingExecutor:
-    """Delegates to a native client and records submissions."""
-
     def __init__(self, inner: ClickHouseClient) -> None:
         self._inner = inner
         self.submitted: list[str] = []

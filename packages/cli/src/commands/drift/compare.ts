@@ -71,15 +71,7 @@ import {
 import { debug } from '../../runtime/debug.js'
 import { diffByName, diffNamedShapeMaps, diffSettings } from './diff.js'
 
-/**
- * Canonicalizes SQL fragments to the exact form ClickHouse stores, so a schema
- * fragment compares equal to what a live table reports even when the two are
- * spelled differently (`cityHash64(a,b)` vs `cityHash64(a, b)`, `n*2+1` vs
- * `(n * 2) + 1`, `INTERVAL 5 YEAR` vs `toIntervalYear(5)`). Only ClickHouse's own
- * formatter can produce this, so it is injected by the drift command; when it is
- * absent (offline, or a fragment ClickHouse couldn't parse) each field falls
- * back to plain string normalization (#195).
- */
+/** Returns a fragment as ClickHouse's own formatter stores it, or null when it cannot be parsed; fields then fall back to string normalization. */
 export interface SqlCanonicalizer {
   expression(fragment: string): string | null
   query(fragment: string): string | null
@@ -89,8 +81,7 @@ function canonicalizeExpression(base: string, canonicalizer?: SqlCanonicalizer):
   return canonicalizer?.expression(base) ?? base
 }
 
-// Use the same spelling for collection and lookup as the DDL. ClickHouse 24.3
-// cannot format the curly quotes retained in the snapshot.
+// ClickHouse 24.3 cannot format the curly quotes retained in the snapshot.
 function normalizeStoredSQL(sql: string, options?: { escapeQuotedWhitespace: true }): string {
   const rendered = withPlainQuotes(sql)
   return options ? coreNormalizeStoredSQL(rendered, options) : coreNormalizeStoredSQL(rendered)
@@ -142,12 +133,10 @@ export interface ObjectDriftDetail {
   object: string
   expectedKind?: SchemaObjectShape['kind']
   actualKind?: SchemaObjectShape['kind']
-  /** Any code that compares two values: the schema's value and the live one. */
   expected?: string
   actual?: string
 }
 
-/** What ClickHouse stores in place of a secret in a view's query or a dictionary's source. */
 export const HIDDEN_SECRET = "'[HIDDEN]'"
 
 interface ActualViewShape extends ViewSecurity {
@@ -157,7 +146,6 @@ interface ActualViewShape extends ViewSecurity {
 }
 
 interface ActualDictionaryShape {
-  /** The `CREATE DICTIONARY` statement as ClickHouse stores it. */
   createQuery: string
 }
 
@@ -278,11 +266,7 @@ export function compareSchemaObjects(
   }
 }
 
-/**
- * Compares the comment of every table, view, materialized view and dictionary
- * that exists on both sides with the same kind. The live comment is
- * `system.tables.comment`, which ClickHouse has already decoded.
- */
+/** `system.tables.comment` is already decoded. */
 export function compareObjectComments(
   expectedObjects: SchemaObjectShape[],
   actualObjects: SchemaObjectShape[]
@@ -343,13 +327,7 @@ function liveColumns(actual: ActualTableShape): ColumnDefinition[] {
   }))
 }
 
-/**
- * The declared columns as the live table stores them (#867). With
- * flatten_nested = 1 ClickHouse replaces `n Nested(x T)` by `n.x Array(T)`,
- * which keeps the column's comment, codec and default, unless another column
- * already has that name. A Nested column the live table stores whole
- * (flatten_nested = 0), or of which it has no leaf, stays as declared.
- */
+/** With flatten_nested = 1 ClickHouse replaces `n Nested(x T)` by `n.x Array(T)`, keeping comment, codec and default, unless another column already has that name. */
 function storedColumns(expected: ColumnDefinition[], live: ColumnDefinition[]): ColumnDefinition[] {
   const liveTypes = new Map(live.map((column) => [column.name, column.type]))
   const stored = new Map(expected.map((column) => [column.name, column]))
@@ -364,8 +342,7 @@ function storedColumns(expected: ColumnDefinition[], live: ColumnDefinition[]): 
   return [...stored.values()]
 }
 
-// ClickHouse stores a bare EPHEMERAL column as defaultValueOfTypeName('<type>'),
-// which introspection reads back as no expression; an explicit one matches it.
+// ClickHouse stores a bare EPHEMERAL column as defaultValueOfTypeName('<type>'), which introspection reads back as no expression.
 function columnDefaultSql(column: ColumnDefinition): string | undefined {
   const rendered = column.default === undefined ? undefined : renderDefault(column.default)
   if (rendered === undefined) return undefined
@@ -373,9 +350,7 @@ function columnDefaultSql(column: ColumnDefinition): string | undefined {
   return rendered
 }
 
-// A DEFAULT, MATERIALIZED or ALIAS expression goes through the canonicalizer,
-// since ClickHouse re-formats it when it stores it (`id*2+1` comes back as
-// `(id * 2) + 1`). A literal compares by its value (#466).
+// ClickHouse re-formats a default expression when it stores it (`id*2+1` becomes `(id * 2) + 1`).
 function normalizeColumnShape(column: ColumnDefinition, canonicalizer?: SqlCanonicalizer): string {
   const rendered = columnDefaultSql(column)
   const normalizedDefault =
@@ -384,8 +359,7 @@ function normalizeColumnShape(column: ColumnDefinition, canonicalizer?: SqlCanon
       : (literalDefaultFingerprint(rendered) ??
         sqlExpressionFingerprint(canonicalizer?.expression(rendered.trim()) ?? rendered))
   const parts = [
-    // Introspection unwraps Nullable(T) into type=T plus nullable=true, and
-    // ClickHouse spaces the type its own way (`Decimal(10, 2)`).
+    // Introspection unwraps Nullable(T), and ClickHouse spaces types its own way (`Decimal(10, 2)`).
     `type=${columnTypeFingerprint(column)}`,
     `default=${normalizedDefault}`,
     `defaultKind=${column.defaultKind ?? 'DEFAULT'}`,
@@ -418,11 +392,7 @@ function renderIndexTypeFingerprint(index: SkipIndexDefinition): string {
   }
 }
 
-// chkit renders `INDEX name (expr)`. Stock ClickHouse drops the parentheses
-// that enclose the whole expression, ObsessionDB keeps one pair (#512), and a
-// schema may write more (`((s))`). Peel every such pair, reading the SQL with
-// the shared lexer so `(a) + (b)` and the parentheses inside a string, quoted
-// name or heredoc (`$$)$$`) stay intact.
+// Stock ClickHouse drops the parentheses that enclose the whole index expression, ObsessionDB keeps one pair.
 function indexExpressionBase(index: SkipIndexDefinition): string {
   let expression = normalizeStoredSQL(index.expression)
   for (;;) {
@@ -441,11 +411,7 @@ function indexExpressionBase(index: SkipIndexDefinition): string {
   }
 }
 
-// ClickHouse re-formats a text index expression when it stores it, e.g.
-// `NOT a AND b` comes back as `(NOT a) AND b`, so the expression goes through
-// the canonicalizer like any other index expression. It is read with the text
-// index lexer rather than normalizeSQLFragment, which would collapse the spaces
-// inside its string literals.
+// normalizeSQLFragment would collapse the spaces inside string literals, so read it with the text index lexer.
 function textIndexExpressionBase(index: TextSkipIndex): string {
   return canonicalizeTextIndex(index).expression
 }
@@ -457,17 +423,12 @@ function normalizeIndexShape(index: SkipIndexDefinition, canonicalizer?: SqlCano
   }
   return [
     `expr=${canonicalizeExpression(indexExpressionBase(index), canonicalizer)}`,
-    // A raw type is compared as ClickHouse formats it, so a structured index on
-    // one side and the same type written raw on the other compare equal.
     `type=${canonicalizeExpression(renderIndexTypeFingerprint(index), canonicalizer)}`,
     `granularity=${index.type === 'vector_similarity' ? vectorIndexGranularity(index) : index.granularity}`,
   ].join('|')
 }
 
-// ClickHouse re-formats a constraint expression when it stores it, e.g.
-// `s IN ('a','b') AND (id+1)*2 > 0` comes back as
-// `(s IN ('a', 'b')) AND (((id + 1) * 2) > 0)`, so both sides go through the
-// canonicalizer.
+// ClickHouse re-formats a constraint expression when it stores it.
 function normalizeConstraintShape(constraint: TableConstraintDefinition, canonicalizer?: SqlCanonicalizer): string {
   const expression = canonicalizeExpression(normalizeStoredSQL(constraintExpression(constraint)), canonicalizer)
   return `${constraintKind(constraint)} ${expression}`
@@ -488,14 +449,7 @@ function normalizeProjectionShape(
   return `query=${canonicalizer?.query(base) ?? base}`
 }
 
-// Key and partition clauses are compared as SQL: the schema's keys as chkit
-// renders them, the live clauses as ClickHouse reports them. Comments are
-// removed while quoted names still carry their backticks. Then each side is
-// compared by its tokens, where a name matches however ClickHouse re-quotes it
-// and keeps its commas and spaces: `` `a, b` `` is one column, not `a` and `b`
-// (#558). One pair of parentheses around the whole clause is dropped. A
-// canonicalizer sees each element while its names are still quoted, since
-// unquoted, `user--id` would read as `user` followed by a comment.
+// Comments must go while quoted names still carry their backticks: unquoted, `user--id` reads as a comment. Comparing by tokens keeps `` `a, b` `` one column.
 function normalizeClause(
   sql: string,
   canonicalizer?: SqlCanonicalizer,
@@ -508,7 +462,6 @@ function normalizeClause(
         .join(', ')
     : sql
   const tokens = fingerprint(canonical)
-  // Tokens are joined by single spaces, and only a `)` token ends in ` )`.
   return tokens.match(/^\( (.+) \)$/)?.[1] ?? tokens
 }
 
@@ -518,15 +471,12 @@ function keyFingerprint(sql: string): string {
   return keyClauseFingerprint(sql)
 }
 
-/** The elements of a key/partition clause, canonicalized one by one so a
- *  function expression (`cityHash64(a,b)`) matches ClickHouse's spelling. */
 function clauseElements(sql: string): string[] {
   const wrapped = sql.match(/^\((.*)\)$/)
   return splitTopLevelComma(wrapped?.[1] ?? sql)
 }
 
-// Give quoted literal names a distinct spelling before formatting. ClickHouse
-// can drop their quotes and duplicate an operand when expanding BETWEEN.
+// Give quoted literal names a distinct spelling before formatting: ClickHouse can drop their quotes and duplicate an operand when expanding BETWEEN.
 function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
   const clauses = rawTableClauses(expected, actual)
   for (const key of ['primaryKey', 'orderBy', 'sampleBy', 'partitionBy'] as const) {
@@ -554,14 +504,8 @@ function tableClauses(expected: TableDefinition, actual: ActualTableShape) {
   return clauses
 }
 
-/** The key/partition clauses compared for a table, schema side vs live side. */
 function rawTableClauses(expected: TableDefinition, actual: ActualTableShape) {
-  // ClickHouse derives PRIMARY KEY from ORDER BY when it is omitted, then omits
-  // it from SHOW CREATE — so a table with only ORDER BY reports no primary key.
-  // Mirror that on both sides (as canonical.ts does for the schema), else every
-  // such table drifts forever (#194).
-  // Render expected keys as chkit emits them so declared column names (which may
-  // contain commas or backticks) are compared as single identifiers.
+  // ClickHouse omits a PRIMARY KEY derived from ORDER BY in SHOW CREATE, so mirror that on both sides or every such table drifts.
   const columnNames = new Set(expected.columns.map((column) => column.name))
   const key = (value = '') => hasShorthandCast(value) ? value : normalizeStoredSQL(value, { escapeQuotedWhitespace: true })
   const pair = (left?: string, right?: string): [string, string] => [key(left), key(right)]
@@ -580,28 +524,17 @@ function rawTableClauses(expected: TableDefinition, actual: ActualTableShape) {
   } satisfies Record<string, [string, string]>
 }
 
-// Keywords the server rewrites in engine arguments: `is null` reads back as
-// `IS NULL`, `TRUE` as `true`. A bare `true`, `false` or `null` is always a literal.
+// Keywords the server rewrites in engine arguments: `is null` reads back as `IS NULL`, `TRUE` as `true`.
 const ENGINE_LITERAL_KEYWORDS = new Set(['null', 'true', 'false'])
 const ENGINE_OPERATOR_KEYWORDS = new Set(['and', 'or', 'not', 'is', 'in', 'like', 'ilike', 'distinct', 'from', 'global'])
-// The operator keywords that can open an expression (`NOT x`, `count(DISTINCT x)`);
-// the others always follow an operand.
 const ENGINE_PREFIX_KEYWORDS = new Set(['not', 'distinct'])
-// Names the server keeps quoted because they read back as a literal when bare
-// (writeProbablyQuotedStringImpl): `true` is a Bool, `` `true` `` a column.
+// Names the server keeps quoted because they read back as a literal when bare (writeProbablyQuotedStringImpl).
 const ENGINE_LITERAL_NAMES = new Set(['null', 'true', 'false', 'inf', 'infinity', 'nan'])
-// Keywords the server quotes as names from some version on: 26.3 writes a
-// `cube` column bare, later versions `` `cube` ``.
+// 26.3 writes a `cube` column bare, later versions `` `cube` ``.
 const ENGINE_KEYWORD_NAMES = new Set(['distinct', 'all', 'some', 'table', 'select', 'cube', 'rollup', 'recursive'])
 const BARE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-/**
- * Column names and string literals in engine arguments are case-sensitive, so
- * they keep their case (#673). Function names (`RAND()` reads back as `rand()`)
- * and operator keywords do not, and whitespace between tokens is insignificant.
- * An operator keyword where an operand belongs (`if(And > 1, 1, 0)`) can only be
- * a column. A quoted name compares as the server writes it back (#679).
- */
+/** Column names and string literals in engine arguments are case-sensitive; function names and operator keywords are not. */
 function normalizeEngine(value: string | undefined): string {
   if (!value) return ''
   const tokens = tokenizeSQL(coreNormalizeEngine(normalizeSQLFragment(value)))
@@ -619,13 +552,7 @@ function normalizeEngine(value: string | undefined): string {
     .join(' ')
 }
 
-/**
- * The server writes a quoted name bare when the quotes are not needed: `Ver`
- * for `` `Ver` `` or `"Ver"`, and `Null` for an engine or function name, which
- * the server itself writes as `` `Null` ``. A name that needs its quotes keeps
- * them, in backticks, so different names never compare equal. An unquoted name
- * stays a quoted identifier, so it keeps its case even where a keyword could be.
- */
+/** The server writes a quoted name bare when it needs no quotes, and `Null` for an engine or function name as `` `Null` ``. */
 function unquoteEngineName(token: SQLToken, previous: SQLToken | undefined, next: SQLToken | undefined): SQLToken {
   const name = token.kind === 'quoted_identifier' ? identifierName(token) : undefined
   if (name === undefined || !BARE_NAME.test(name)) {
@@ -655,10 +582,7 @@ function isValueToken(token: SQLToken): boolean {
   return ['identifier', 'quoted_identifier', 'number', 'string'].includes(token.kind)
 }
 
-/**
- * ObsessionDB and ClickHouse Cloud store a `Replicated*MergeTree` table as
- * `Shared*MergeTree`, without the Keeper path and replica name (#669).
- */
+/** ObsessionDB and ClickHouse Cloud store `Replicated*MergeTree` as `Shared*MergeTree`, without the Keeper path and replica name. */
 function enginesMatch(expected: string | undefined, actual: string | undefined): boolean {
   if (normalizeEngine(expected) === normalizeEngine(actual)) return true
   if (!expected || !actual || !actual.trim().startsWith('Shared')) return false
@@ -666,9 +590,7 @@ function enginesMatch(expected: string | undefined, actual: string | undefined):
   return shared !== undefined && normalizeEngine(shared) === normalizeEngine(actual)
 }
 
-// Only the server knows whether a comma separates TTL rules, GROUP BY keys or
-// SET assignments. Format the whole clause as a statement, including a single
-// expiry, so binary string literals take the same path as stored queries.
+// Only the server knows whether a comma separates TTL rules, GROUP BY keys or SET assignments, so format the whole clause as a statement.
 function ttlQuery(ttl: string): string {
   return `ALTER TABLE t MODIFY TTL ${normalizeStoredSQL(ttl)}`
 }
@@ -704,13 +626,7 @@ function ttlMatches(expected: string | undefined, actual: string | undefined, ca
   return ttlFallback(expected) === ttlFallback(actual)
 }
 
-/**
- * Every SQL fragment `compareTableShape` will look up in a `SqlCanonicalizer`,
- * at the exact granularity it looks them up (whole expressions for column
- * defaults and indexes, per-element for key/partition clauses, whole query
- * for SELECT projections and TTLs). The drift command batches them across
- * tables and hands back a map-backed canonicalizer.
- */
+/** Must collect every fragment at the exact granularity `compareTableShape` looks it up. */
 export function collectTableSqlFragments(
   expected: TableDefinition,
   actual: ActualTableShape
@@ -749,7 +665,6 @@ export function compareTableShape(
   expected: TableDefinition,
   actual: ActualTableShape,
   canonicalizer?: SqlCanonicalizer,
-  /** `clickhouse.indexGranularity`, for a live table that does not show index_granularity. */
   indexGranularity: number = DEFAULT_INDEX_GRANULARITY,
   resolveType?: (type: string) => string
 ): TableDriftDetail | null {
@@ -862,27 +777,17 @@ export function compareTableShape(
   }
 }
 
-/** The view and materialized view queries `compareViewShape` will look up. */
 export function collectViewSqlQueries(
   expected: ViewDefinition | MaterializedViewDefinition,
   actual: ActualViewShape
 ): [] | [string, string] {
   // Formatting the schema's query would log its secret in `system.query_log`.
   if (actual.query.includes(HIDDEN_SECRET)) return []
-  // ClickHouse expands escapes such as \x20. Collapsing the stored query's
-  // whitespace would change the literal before the formatter compares it.
+  // ClickHouse expands escapes such as \x20, so collapsing the stored query's whitespace would change the literal.
   return [normalizeStoredSQL(expected.as), actual.query.trim()]
 }
 
-/**
- * Compares a view or materialized view query with the live one, and a
- * materialized view's `TO` target. ClickHouse stores the query reformatted, so
- * the queries are compared only as its formatter renders them: when either side
- * can't be formatted, the query is not compared, rather than reporting drift
- * on a query that may be the same. Nor is a query in which ClickHouse replaced
- * a secret (a table function's password) with `'[HIDDEN]'`: it never matches
- * the schema, and the schema's side would print the secret.
- */
+/** A query that either side cannot format, or in which ClickHouse hid a secret, is not compared: it would report false drift or print the secret. */
 export function compareViewShape(
   expected: ViewDefinition | MaterializedViewDefinition,
   actual: ActualViewShape,
@@ -897,8 +802,7 @@ export function compareViewShape(
     if (security.sqlSecurity !== actual.sqlSecurity) {
       drift.push({ code: 'sql_security_mismatch', object, expected: security.sqlSecurity, actual: actual.sqlSecurity ?? '' })
     }
-    // ClickHouse stores a concrete username for CURRENT_USER. Drift may run as
-    // a different login than the migration that created the view.
+    // ClickHouse stores a concrete username for CURRENT_USER, and drift may run as another login than the migration.
     const definerMatches = security.definer === 'CURRENT_USER'
       ? actual.definer !== undefined
       : security.definer === actual.definer
@@ -960,13 +864,7 @@ function refreshFingerprint(refresh: MaterializedViewRefresh | undefined): strin
   ])
 }
 
-/**
- * Removes `<database>.` in front of names. ClickHouse qualifies every table
- * name in a view's query with the database the view was created from, so a
- * schema's `FROM events` is stored as `FROM analytics.events`, and the
- * dictionary name in `dictGet('users', …)` as `'analytics.users'`. Both sides
- * drop that qualifier, which names the same object as no qualifier.
- */
+/** ClickHouse qualifies names in a stored view query with the database the view was created from, also inside `dictGet('users', …)`. */
 function stripDatabaseQualifier(sql: string, database: string): string {
   const tokens = tokenizeSQL(sql)
   const qualifiedLiteral = `'${database}.`
@@ -1001,7 +899,6 @@ function stripDatabaseQualifier(sql: string, database: string): string {
   return out
 }
 
-/** The clauses `compareDictionaryShape` reads from both formatted statements, by drift code. */
 const DICTIONARY_CLAUSES: ReadonlyArray<[ObjectDriftReasonCode, (query: string) => string]> = [
   ['structure_mismatch', dictionaryStructure],
   ['layout_mismatch', (query) => parseLayoutFromCreateDictionaryQuery(query) ?? ''],
@@ -1009,11 +906,7 @@ const DICTIONARY_CLAUSES: ReadonlyArray<[ObjectDriftReasonCode, (query: string) 
   ['dictionary_setting_mismatch', dictionarySettings],
 ]
 
-/**
- * Source keys whose whole value is a secret: the keys ClickHouse hides, and the
- * keys newer ClickHouse versions hide but 26.3 stores in clear. Drift hides
- * them on both sides, so `expected` never shows one.
- */
+/** Includes keys that newer ClickHouse versions hide but 26.3 stores in clear. */
 const SECRET_SOURCE_KEYS = new Set([
   'PASSWORD',
   'HEADERS',
@@ -1030,22 +923,13 @@ const SECRET_SOURCE_KEYS = new Set([
   'SSLKEY_PEM',
 ])
 
-/**
- * The user info of a URL. ClickHouse 26.3 hides only the password of a MongoDB
- * `URI` and stores an HTTP `URL` in clear; drift hides the user info of every
- * URL on both sides.
- */
+/** ClickHouse 26.3 hides only the password of a MongoDB `URI` and stores an HTTP `URL` in clear. */
 const URL_USERINFO = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#]+@/
 const URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//
 
-/**
- * Query parameters whose value is a secret, as ClickHouse after 26.3 hides
- * them in a URL: the name, percent-decoded and in lower case, contains one of
- * these words, or is `sig`. ClickHouse 26.3 stores them in clear.
- */
+/** ClickHouse after 26.3 hides query parameters whose lower-case name contains one of these words; 26.3 stores them in clear. */
 const SECRET_PARAMETER_WORDS = ['secret', 'password', 'passwd', 'token', 'credential', 'signature', 'key']
 
-/** The characters ClickHouse escapes when it writes a quoted string, and the letter it writes after the backslash. */
 const QUOTED_STRING_LETTERS: Record<string, string> = {
   '\b': 'b',
   '\f': 'f',
@@ -1057,27 +941,18 @@ const QUOTED_STRING_LETTERS: Record<string, string> = {
   "'": "'",
 }
 
-/** The two statements `compareDictionaryShape` formats, and the live `SOURCE` body it compares. */
 export interface DictionarySqlQueries {
-  /** The schema's statement, with `SOURCE(NULL())` and no comment. */
   expected: string
-  /** The live statement, with `SOURCE(NULL())` and no comment. */
   actual: string
   actualSource: string
 }
 
-/** A `SOURCE` key and its value: a literal, or a group of pairs in parentheses. */
 interface SourcePair {
   key: string
   value: string | SourcePair[]
 }
 
-/**
- * The dictionary statements `compareDictionaryShape` formats, or undefined when
- * the live statement has no single top-level `SOURCE` or can't be read whole.
- * Then nothing of it reaches the formatter, which logs its input in
- * `system.query_log`, and the dictionary is not compared.
- */
+/** Undefined when the live statement can't be read whole: the formatter logs its input, secrets included, in `system.query_log`. */
 export function collectDictionarySqlQueries(
   expected: DictionaryDefinition,
   actual: ActualDictionaryShape
@@ -1094,22 +969,8 @@ export function collectDictionarySqlQueries(
 }
 
 /**
- * Compares a dictionary with the live one, clause by clause. `queries` is what
- * `collectDictionarySqlQueries` returned for the pair.
- *
- * The attributes, primary key and `RANGE` (together the structure), `LAYOUT`,
- * `LIFETIME` and `SETTINGS` are compared as ClickHouse's formatter renders
- * them, as view queries are: when either statement can't be formatted, they
- * are not compared. Both statements reach the formatter with `SOURCE(NULL())`,
- * because the formatter shows secrets and logs its input in `system.query_log`.
- *
- * `SOURCE` is compared locally, with its keys in any order. Both sides are
- * rendered as ClickHouse stores a source, with secret values replaced by
- * `[HIDDEN]`, so `expected` never shows a schema secret and a change to a
- * secret alone is not drift. `SOURCE` is not compared when ClickHouse hid a
- * value that drift does not hide, or when a value is a function call, which
- * ClickHouse stores evaluated. When the live `SOURCE` can't be parsed, the
- * dictionary is not compared.
+ * The statements reach the formatter with `SOURCE(NULL())`, because it shows secrets and logs its input in `system.query_log`.
+ * `SOURCE` is compared locally with secrets hidden, so a changed secret alone is not drift. It is not compared when ClickHouse hid a value that drift does not hide, or stores a function call evaluated.
  */
 export function compareDictionaryShape(
   expected: DictionaryDefinition,
@@ -1154,7 +1015,7 @@ function dictionaryStructure(query: string): string {
   return `(${attributes}) PRIMARY KEY ${primaryKey}${range ? ` RANGE(MIN ${range.min} MAX ${range.max})` : ''}`
 }
 
-/** Sorted by name: the snapshot sorts dictionary settings, ClickHouse keeps them as written. */
+/** The snapshot sorts dictionary settings, ClickHouse keeps them as written. */
 function dictionarySettings(query: string): string {
   const settings = parseDictionarySettingsFromCreateDictionaryQuery(query) ?? {}
   return Object.keys(settings)
@@ -1166,14 +1027,7 @@ function dictionarySettings(query: string): string {
     .join(', ')
 }
 
-/**
- * A dictionary `SOURCE` body as ClickHouse stores it (`text`): keys and the
- * source name in upper case, strings quoted with backslashes, and secret values
- * replaced by `[HIDDEN]`. `sorted` is the same with the pairs of each group in
- * sorted order, for comparing: ClickHouse keeps the order as written.
- * Undefined when the source is not a list of `KEY value` pairs, or a value is a
- * function call.
- */
+/** Undefined when the source is not a list of `KEY value` pairs, or a value is a function call. */
 function normalizeDictionarySource(source: string): { text: string; sorted: string } | undefined {
   const tokens = tokenizeSQL(source).filter((token) => !isTrivia(token))
   const parsed = parseSourcePairs(source, tokens, 0)
@@ -1181,7 +1035,6 @@ function normalizeDictionarySource(source: string): { text: string; sorted: stri
   return { text: renderSourcePairs(parsed.pairs, false), sorted: renderSourcePairs(parsed.pairs, true) }
 }
 
-/** The pairs from `tokens[start]` up to the `)` that closes their group, or the end. */
 function parseSourcePairs(
   source: string,
   tokens: SQLToken[],
@@ -1208,10 +1061,9 @@ function parseSourcePairs(
       i = close + 1
       continue
     }
-    // A signed number, such as `PRIORITY -1`, stored without the space.
     const signed = (valueToken.text === '-' || valueToken.text === '+') && tokens[i + 2]?.kind === 'number'
     const valueEnd = signed ? i + 2 : i + 1
-    // A function call, such as `DB currentDatabase()`: ClickHouse stores its result.
+    // ClickHouse stores a function call's result, such as for `DB currentDatabase()`.
     if (tokens[valueEnd + 1]?.text === '(') return undefined
     const value = signed ? `${valueToken.text === '-' ? '-' : ''}${tokens[i + 2]?.text ?? ''}` : sourceValueText(valueToken)
     pairs.push({ key, value: SECRET_SOURCE_KEYS.has(key) ? HIDDEN_SECRET : value })
@@ -1220,7 +1072,6 @@ function parseSourcePairs(
   return { pairs, end: i }
 }
 
-/** `NAME(` for the source name, `KEY (` for a nested group, as ClickHouse prints them. */
 function renderSourcePairs(pairs: SourcePair[], sorted: boolean, nested = false): string {
   const rendered = pairs.map(({ key, value }) =>
     typeof value === 'string'
@@ -1239,20 +1090,17 @@ function sourceValueText(token: SQLToken): string {
     const value = stringLiteralValue(token)
     return value === undefined ? token.text : writeQuotedString(maskUrlCredentials(value))
   }
-  // Redact before escaping. Latin-1 maps every byte to one character and
-  // preserves ASCII URL delimiters even for invalid UTF-8.
+  // Redact before escaping. Latin-1 maps every byte to one character and keeps ASCII URL delimiters even for invalid UTF-8.
   const masked = maskUrlCredentials(Buffer.from(bytes).toString('latin1'))
   const buffer = Buffer.from(masked, 'latin1')
   if (isUtf8(buffer)) return writeQuotedString(buffer.toString())
   return writeQuotedString(masked).replace(/[\x80-\xff]/g, (byte) => `\\x${byte.charCodeAt(0).toString(16).toUpperCase()}`)
 }
 
-/** A `'...'` literal as ClickHouse writes it. */
 function writeQuotedString(value: string): string {
   return `'${value.replace(/[\b\f\n\r\t\0\\']/g, (char) => `\\${QUOTED_STRING_LETTERS[char] ?? char}`)}'`
 }
 
-/** A URL with its user info and its secret query parameter values replaced by `[HIDDEN]`. */
 function maskUrlCredentials(value: string): string {
   if (!URL_SCHEME.test(value)) return value
   const url = value.replace(URL_USERINFO, '$1[HIDDEN]@')
@@ -1277,7 +1125,7 @@ function isSecretParameterName(rawName: string): boolean {
   return name === 'sig' || SECRET_PARAMETER_WORDS.some((word) => name.includes(word))
 }
 
-/** The statement without its trailing `COMMENT '...'`: its text could look like a clause to the parsers. */
+/** A comment's text could look like a clause to the parsers. */
 function withoutComment(query: string): string {
   const tokens = tokenizeSQL(query).filter((token) => !isTrivia(token))
   const keyword = tokens.at(-2)

@@ -7,7 +7,6 @@ import { type ResolveScope, resolveNode, SqlResolveError, TEMPLATED_NODE } from 
 
 export interface PipeScope extends Omit<ResolveScope, 'nodes'> {}
 
-/** A resolved copy pipe that does not translate keeps its SQL, so it can be run by hand. */
 export interface CopyFallback {
   target: string
   mode: 'append' | 'replace'
@@ -18,7 +17,6 @@ const TEMPLATE = /\{\{|\{%|\{#/
 export const TIMEZONE_NOTE =
   'ClickHouse aligns REFRESH to the server timezone; Tinybird ran this schedule in Etc/UTC'
 
-/** A materialized pipe → `materializedView({ to, as })` named after the pipe. */
 export function translateMaterialized(
   file: Datafile,
   output: DatafileNode | undefined,
@@ -41,7 +39,6 @@ export function translateMaterialized(
   }
 }
 
-/** A copy pipe → refreshable `materializedView` that runs the copy node on the copy schedule. */
 export function translateCopy(
   file: Datafile,
   output: DatafileNode | undefined,
@@ -77,11 +74,6 @@ export function translateCopy(
   }
 }
 
-/**
- * A node's SQL when its template renders to itself: no template marker, or a
- * `%` marker line with no `{{ }}`, `{% %}` or `{# #}` after it. Undefined
- * when the SQL depends on template expressions.
- */
 export function staticSql(sql: string | undefined): string | undefined {
   const text = sql ?? ''
   const body = text.startsWith('%') ? text.slice(1).replace(/^[ \t]*\r?\n/, '') : text
@@ -93,7 +85,7 @@ function resolveOutput(file: Datafile, output: DatafileNode, scope: PipeScope, t
     return { ok: false, reasons: [`its target datasource ${target} does not translate (${scope.untranslatableDatasources.get(target)})`] }
   }
   if (!scope.datasources.has(target)) return { ok: false, reasons: [`its target datasource ${target} is not in the project`] }
-  // Only the nodes the output reads matter; Tinybird builds a pipe with an unread templated node.
+  // Tinybird builds a pipe with an unread templated node.
   const nodes = new Map(file.nodes.map((node) => [node.name, staticSql(node.sql) ?? TEMPLATED_NODE]))
   try {
     const resolved = resolveNode(output.name, { ...scope, nodes })

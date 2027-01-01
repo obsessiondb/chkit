@@ -63,10 +63,9 @@ async function waitForParts(
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
     try {
-      // Sync replica state for the target table first, then check system.parts
       await db.query(`SELECT 1 FROM ${database}.${table} LIMIT 1 SETTINGS select_sequential_consistency = 1`)
     } catch {
-      // Table may not be visible yet on managed ClickHouse (DDL propagation)
+      // Table may not be visible yet on managed ClickHouse (DDL propagation).
       await new Promise((r) => setTimeout(r, 500))
       continue
     }
@@ -158,7 +157,6 @@ describe('plugin runtime', () => {
         `import { plugin } from '${pluginPath}'\n\nexport default {\n  schema: '${fixture.schemaPath}',\n  outDir: '${join(fixture.dir, 'chkit')}',\n  migrationsDir: '${fixture.migrationsDir}',\n  metaDir: '${fixture.metaDir}',\n  plugins: [{ plugin }],\n}\n`,
         'utf8'
       )
-      // The global flags go first: after --, they would be positionals.
       const run = ([command = '', ...rest]: string[]) => {
         const result = runCli([command, '--config', fixture.configPath, '--json', ...rest])
         expect(result.stderr).toBe('')
@@ -171,22 +169,18 @@ describe('plugin runtime', () => {
         name: 'ada',
         loud: true,
       })
-      // After --, every token is a positional, global flags included.
       expect(run(['plugin', 'echoer', 'echo', 'alpha', '--loud', '--', '--name', 'x', '-z', '--json', '--'])).toEqual({
         args: ['alpha', '--name', 'x', '-z', '--json', '--'],
         name: null,
         loud: true,
       })
-      // After --, help and the JSON flag are arguments too.
       expect(run(['plugin', 'echoer', 'echo', '--', '--help', '-h', '--help-plugins']).args).toEqual([
         '--help',
         '-h',
         '--help-plugins',
       ])
-      // A -- before the names ends the flags; the names still come first.
       expect(run(['plugin', '--', 'echoer', 'echo', '--loud']).args).toEqual(['--loud'])
       expect(run(['plugin', 'echoer', '--', 'echo', '-z']).args).toEqual(['-z'])
-      // The shortcut gives the command the same args as `chkit plugin`, without its name (#624).
       expect(run(['echoer', 'echo', 'alpha', '--name', 'ada', '--', '--loud', '-z'])).toEqual({
         args: ['alpha', '--loud', '-z'],
         name: 'ada',
@@ -195,12 +189,10 @@ describe('plugin runtime', () => {
       expect(run(['echoer', '--', 'echo', 'echo', '-z']).args).toEqual(['echo', '-z'])
       expect(run(['echoer', 'echo']).args).toEqual([])
 
-      // A flag value is never the --.
       const missing = runCli(['plugin', '--config', fixture.configPath, 'echoer', 'echo', '--name', '--', 'beta'])
       expect(missing.exitCode).toBe(1)
       expect(missing.stderr.trim()).toBe('Missing value for --name')
 
-      // A command without flags still rejects an unknown flag before --.
       const unknown = runCli(['plugin', '--config', fixture.configPath, 'echoer', 'other', '-z', '--', 'x'])
       expect(unknown.exitCode).toBe(1)
       expect(unknown.stderr.trim()).toBe('Unknown flag: -z')
@@ -683,9 +675,7 @@ describe('plugin runtime', () => {
     }
   }, 120_000)
 
-  // #765 round 4: chunk workers poll at once; through a session-bound
-  // executor their reads were refused (SESSION_IS_LOCKED) until the poll
-  // error budget ran out.
+  // Chunk workers poll at once, which a session-bound executor refuses (SESSION_IS_LOCKED).
   test('chkit plugin backfill run completes chunks polled at once', async () => {
     const chEnv = getClickHouseEnv()
     const chConfig = clickhouseConfigBlock(chEnv)
@@ -896,8 +886,7 @@ describe('plugin runtime', () => {
         expect(planned.exitCode).toBe(0)
         const planPayload = JSON.parse(planned.stdout) as { planId: string }
 
-        // #765: a resume takes the plan's lock before it reads the checkpoint;
-        // this test process, alive on this host, holds it.
+        // This test process, alive on this host, holds the plan's lock.
         const runsDir = join(fixture.metaDir, 'backfill', 'runs')
         const lockPath = join(runsDir, `${planPayload.planId}.lock`)
         await mkdir(runsDir, { recursive: true })
@@ -916,7 +905,6 @@ describe('plugin runtime', () => {
         expect(lockedResume.stdout).toContain(
           `Backfill plan ${planPayload.planId} is locked by another run, resume or cancel (pid ${process.pid} on ${hostname()}, since 2026-11-18T10:00:00.000Z).`,
         )
-        // Cancel takes the same lock, so it never replaces a checkpoint a run writes.
         const lockedCancel = runCli(['plugin', 'backfill', 'cancel', '--plan-id', planPayload.planId, '--config', fixture.configPath, '--json'])
         expect(lockedCancel.exitCode).toBe(2)
         expect(lockedCancel.stdout).toContain(`Backfill plan ${planPayload.planId} is locked by another run, resume or cancel`)
@@ -996,7 +984,6 @@ describe('plugin runtime', () => {
           '--json',
         ])
 
-        // Doctor on completed run should report no issues
         const doctorOk = runCli([
           'plugin',
           'backfill',
@@ -1009,7 +996,6 @@ describe('plugin runtime', () => {
         ])
         expect(doctorOk.exitCode).toBe(0)
 
-        // Cancel on completed run should fail
         const cancelCompleted = runCli([
           'plugin',
           'backfill',
@@ -1023,11 +1009,9 @@ describe('plugin runtime', () => {
         expect(cancelCompleted.exitCode).toBe(2)
         expect(cancelCompleted.stdout).toContain('already completed')
 
-        // Insert data for the second plan's time range
         await db.command(`INSERT INTO ${chEnv.database}.${tableName} VALUES (4, '2026-01-05 12:00:00'), (5, '2026-01-06 12:00:00')`)
         await waitForParts(db, chEnv.database, tableName, 4)
 
-        // Plan a second backfill that we won't run — doctor should flag it
         const planned2 = runCli([
           'plugin',
           'backfill',

@@ -1,11 +1,3 @@
-"""Port of ``packages/clickhouse/src/ddl-definition-wait.obsessiondb.e2e.test.ts`` (#290).
-
-``migrate`` waits after each statement until every replica shows what the
-statement set. These run the planner's statements against the live target, so a
-column definition ClickHouse formats differently from how chkit wrote it would
-time out here.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -26,7 +18,6 @@ from tests.e2e_testkit import create_prefix, quote_ident, resolve_live_env
 
 @pytest.fixture
 def live() -> Iterator[ClickHouseClient]:
-    """chkit's client, which ``migrate`` passes to the waits."""
     env = resolve_live_env()
     config = ChxResolvedClickHouseConfig(
         url=env.clickhouse_url,
@@ -149,10 +140,7 @@ def test_a_definition_the_server_does_not_show_fails_the_wait_naming_the_field(
             f"CREATE TABLE {qualified} (id UInt32, s String DEFAULT 'old') ENGINE = MergeTree ORDER BY id"
         )
         wait_for_ddl_propagation(live, "create_table", f"table:{db}.{name}")
-        # The statement never runs, as if the server accepted it without
-        # applying it. A wait that only checks the column is listed would pass.
-        # With a poll interval as long as the deadline, the wait ends after one
-        # check, which may take until the deadline to answer.
+        # A poll interval as long as the deadline ends the wait after one check.
         monkeypatch.setattr(ddl_propagation, "RETRY_DELAY_SECONDS", ddl_propagation.DEFINITION_WAIT_DEADLINE_SECONDS)
         with pytest.raises(
             RuntimeError, match="reports default_expression \"'old'\", the statement sets \"'new'\""
@@ -167,8 +155,7 @@ def test_a_definition_the_server_does_not_show_fails_the_wait_naming_the_field(
         live.execute(f"DROP TABLE IF EXISTS {qualified} SYNC")
 
 
-# Local only: ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without
-# changing the default (https://github.com/obsessiondb/chkit/issues/285).
+# Local only: ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without changing it.
 def test_an_ephemeral_default_change_passes_the_wait_once_every_replica_stores_it(
     live: ClickHouseClient,
 ) -> None:
@@ -201,7 +188,6 @@ def test_an_ephemeral_default_change_passes_the_wait_once_every_replica_stores_i
 
 
 def _every_replica(live: ClickHouseClient, fields: str, where: str) -> list[list[dict[str, Any]]]:
-    """``fields`` of the rows matching ``where``, one sorted list per replica."""
     fanout = resolve_replica_fanout(live)
     source = all_replicas(fanout, "system.columns") if fanout else "system.columns"
     first = fields.split(",", maxsplit=1)[0]

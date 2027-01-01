@@ -33,17 +33,7 @@ interface ObjectNames {
 const ISSUE_NOTE = "The attendee's company: through their person record, else through the email domain."
 const MARKER = 'keep -- this # and // literal'
 
-/**
- * Every comment form ClickHouse knows, in the places #232 broke: the issue's
- * `--` comment with an apostrophe between CTEs, `#`, `//` (with an apostrophe
- * too), a nested block comment, and a trailing comment that used to swallow
- * the statement's `;`; a commented TTL and partition; a commented materialized
- * view; a block comment in an expression default, which drift must ignore.
- * The trailing-comment view (a_…) is followed by another view (b_…), and
- * the commented table (person_identity) by the views, so a swallowed `;` merges
- * two statements. The visits table names its key columns with comment markers
- * (`user--id`, `# visits`, `a//b`), which drift must read as names.
- */
+/** The trailing-comment view (a_…) is followed by another view, and the commented table by the views, so a swallowed `;` merges two statements. */
 function renderSchema(n: ObjectNames, note: string): string {
   const meetingSql = [
     `WITH people_by_email AS (SELECT person_id, company_id, arrayJoin(emails) AS email FROM ${n.database}.${n.people}),`,
@@ -122,8 +112,6 @@ describe('@chkit/cli SQL comments in schema fragments e2e (#232)', () => {
         )
         await writeFile(schemaPath, renderSchema(names, ISSUE_NOTE), 'utf8')
 
-        // 1. Every operation stays its own statement, and no comment text
-        //    reaches the migration; the literal that looks like comments does.
         const generated = runCli(
           dir,
           ['generate', '--config', configPath, '--name', 'sql_comments', '--migration-id', '20990101000000', '--json'],
@@ -150,7 +138,6 @@ describe('@chkit/cli SQL comments in schema fragments e2e (#232)', () => {
         expect(commentTexts.filter((text) => sql.includes(text))).toEqual([])
         expect(sql).toContain(`'${MARKER}'`)
 
-        // 2. ClickHouse accepts every statement.
         const migrated = await runCliWithRetry(dir, ['migrate', '--config', configPath, '--execute', '--json'], {
           extraEnv: cliEnv,
         })
@@ -162,7 +149,6 @@ describe('@chkit/cli SQL comments in schema fragments e2e (#232)', () => {
         await waitForView(executor, database, names.followUpView)
         await waitForView(executor, database, names.countsMv)
 
-        // 3. The view holds the whole query, not the text before a comment.
         const [stored] = await waitForRows<{ as_select: string }>(
           executor,
           `SELECT as_select FROM system.tables WHERE database = '${database}' AND name = '${names.meetingView}'`,
@@ -171,7 +157,6 @@ describe('@chkit/cli SQL comments in schema fragments e2e (#232)', () => {
         expect(stored?.as_select).toContain('meeting_company')
         expect(stored?.as_select).toContain(`'${MARKER}'`)
 
-        // 4. The view and the materialized view return the full query's rows.
         await executor.command(
           `INSERT INTO ${object(names.people)} (person_id, company_id, emails) VALUES (1, 10, ['a@x.io', 'b@x.io']), (2, 20, ['c@y.io'])`
         )
@@ -195,9 +180,7 @@ describe('@chkit/cli SQL comments in schema fragments e2e (#232)', () => {
           { company_id: '20', n: '1' },
         ])
 
-        // 5. ClickHouse stores no comments; the commented TTL, partition and
-        //    expression default still compare clean, and so do the backticked
-        //    keys ClickHouse reports for the visits table.
+        // ClickHouse stores no comments, and reports the visits table's keys backticked.
         const drift = runCli(
           dir,
           ['drift', '--config', configPath, '--table', `${database}.${prefix}*`, '--json'],
@@ -208,7 +191,6 @@ describe('@chkit/cli SQL comments in schema fragments e2e (#232)', () => {
         expect(driftPayload.tableDrift).toEqual([])
         expect(driftPayload.drifted).toBe(false)
 
-        // 6. The snapshot round-trips, and editing a comment is not a change.
         const plannedOperations = () => {
           const planned = runCli(dir, ['generate', '--config', configPath, '--dryrun', '--json'], cliEnv)
           if (planned.exitCode !== 0) throw new Error(formatTestDiagnostic('generate --dryrun failed', planned))

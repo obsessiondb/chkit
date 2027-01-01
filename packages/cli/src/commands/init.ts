@@ -7,11 +7,9 @@ import { parseCommandArgs, UnexpectedArgumentsError } from '../runtime/command-d
 import { DEFAULT_CONFIG_FILE, writeIfMissing } from '../runtime/config.js'
 import { ensureProjectDependencies } from '../runtime/deps.js'
 
-/** The example schema `init` writes to src/db/schema/example.ts. */
 export const INIT_SCHEMA_TEMPLATE = `import { schema, table } from '@chkit/core'\n\n// Offline generation still needs the real schema namespace.\nconst database = process.env.CLICKHOUSE_DB\nif (!database?.trim()) {\n  throw new Error('Set CLICKHOUSE_DB to the intended database before generating migrations.')\n}\n\nconst events = table({\n  database,\n  name: 'events',\n  engine: 'MergeTree',\n  columns: [\n    { name: 'id', type: 'UInt64' },\n    { name: 'source', type: 'String' },\n    { name: 'ingested_at', type: 'DateTime64(3)', default: { expression: 'now64(3)' } },\n  ],\n  primaryKey: ['id'],\n  orderBy: ['id'],\n  partitionBy: 'toYYYYMM(ingested_at)',\n})\n\nexport default schema(events)\n`
 
 export async function cmdInit(argv: string[] = []): Promise<void> {
-  // Only before `--`: what follows it is an argument, which init rejects (#614).
   const end = argv.indexOf('--')
   const beforeEnd = end === -1 ? argv : argv.slice(0, end)
   if (beforeEnd.includes('--help') || beforeEnd.includes('-h')) {
@@ -39,8 +37,6 @@ Create a TypeScript config and example schema; install project dependencies.
   if (wroteConfig) console.log(`Created ${relative(cwd, configPath)}`)
   if (wroteSchema) console.log(`Created ${relative(cwd, schemaPath)}`)
 
-  // Install chkit when the project has none, so the scaffolded config resolves its imports
-  // and a follow-up `generate` doesn't dead-end.
   await ensureProjectDependencies(cwd, (msg) => console.log(msg))
 
   if (wroteConfig || wroteSchema) {
@@ -60,10 +56,6 @@ const INIT_FLAGS = defineFlags([
   { name: '--yes', short: '-y', type: 'boolean', description: 'No effect: init never prompts' },
 ] as const)
 
-/**
- * Returns false after reporting a usage error, as other commands do (#491): an unknown flag or a
- * missing value, then a stray argument, in chkit-py's order and words (#569).
- */
 function parseInitArgs(argv: string[]): boolean {
   const parsed = parseCommandArgs('init', argv, INIT_FLAGS)
   if (!parsed) return false

@@ -1,9 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readViewHeader } from '@chkit/clickhouse'
 
-// TS trims with String.prototype.trim and matches with JS \s, which skip
-// \x1c-\x1f and \x85 (NEL) but take \ufeff (BOM). chkit-py's
-// test_js_whitespace.py asserts the same (#637).
+// JS trim and \s skip \x1c-\x1f and \x85 (NEL) but take \ufeff (BOM).
 const BOM = '\ufeff'
 const NEL = '\x85'
 const FS = '\x1c'

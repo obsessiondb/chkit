@@ -11,7 +11,7 @@ import { createFixture, WORKSPACE_ROOT } from './testkit.test'
 const CLI_ENTRY = join(WORKSPACE_ROOT, 'packages/cli/dist/bin/chkit.js')
 
 function runCli(args: string[], cwd = WORKSPACE_ROOT) {
-  // No ObsessionDB login from this machine's profile, which would add its own output.
+  // Keeps this machine's ObsessionDB login, which would add its own output, out of the run.
   const home = join(tmpdir(), 'chkit-end-of-flags-home')
   return spawnWithTimeout(['bun', CLI_ENTRY, ...args], { cwd, env: { HOME: home, XDG_CONFIG_HOME: home } })
 }
@@ -48,7 +48,6 @@ describe('@chkit/cli -- ends a core command\'s flags (#614)', () => {
     try {
       const c = ['--config', fixture.configPath]
       for (const [args, rest] of [
-        // After --, --help and --json are arguments: no help, no JSON mode.
         [['generate', ...c, '--dryrun', '--', '--help'], '--help'],
         [['generate', ...c, '--dryrun', '--', '-h'], '-h'],
         [['generate', ...c, '--dryrun', '--', '--json'], '--json'],
@@ -58,7 +57,6 @@ describe('@chkit/cli -- ends a core command\'s flags (#614)', () => {
         [['migrate', ...c, '--', 'x'], 'x'],
         [['drift', ...c, '--', 'x'], 'x'],
         [['check', ...c, '--', '-z'], '-z'],
-        // Stray arguments before and after -- are reported together (#612).
         [['status', ...c, 'foo', '--', 'bar'], 'foo bar'],
         [['migrate', ...c, 'prod', '--', '--apply'], 'prod --apply'],
       ] as const) {
@@ -74,7 +72,6 @@ describe('@chkit/cli -- ends a core command\'s flags (#614)', () => {
     const fixture = await createFixture()
     try {
       const c = ['--config', fixture.configPath]
-      // A --json before -- sets JSON mode for them; one after it is one of them.
       const both = runCli(['status', ...c, 'foo', '--json', '--', 'bar'])
       expect([both.exitCode, both.stderr.trim(), JSON.parse(both.stdout)]).toEqual([
         1,
@@ -82,7 +79,6 @@ describe('@chkit/cli -- ends a core command\'s flags (#614)', () => {
         { command: 'status', schemaVersion: 1, ok: false, error: { code: 'usage', message: extraArgs('foo bar') } },
       ])
 
-      // A flag never takes -- as its value, and a flag error before -- comes first.
       const missing = runCli(['generate', ...c, '--name', '--', '--dryrun'])
       expect([missing.exitCode, missing.stderr.trim()]).toEqual([1, 'Missing value for --name'])
       const unknown = runCli(['status', ...c, '--bogus', '--', 'x'])
@@ -144,7 +140,6 @@ describe('@chkit/cli -- ends a core command\'s flags (#614)', () => {
         [['init', '-y', '--', 'foo'], 'foo'],
         [['init', '--', '--yes'], '--yes'],
         [['init', '-y', '--', '--bogus', 'x'], '--bogus x'],
-        // Help counts only before `--`, as in chkit-py.
         [['init', '--', '--help'], '--help'],
         [['init', '--', '-h'], '-h'],
       ] as const) {

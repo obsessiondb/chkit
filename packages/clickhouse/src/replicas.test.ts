@@ -6,8 +6,6 @@ import { probeReplicaAccess, resolveReplicaFanout, resolveReplicaFanoutOrThrow }
 
 const FAST = { pollIntervalMs: 1 }
 
-// A target with two replicas behind one endpoint (#265): `visible` lists how
-// many replicas report the object on each successive poll.
 function twoReplicaExecutor(visible: number[]): { db: ClickHouseExecutor; queries: string[] } {
   const queries: string[] = []
   let poll = 0
@@ -80,12 +78,9 @@ describe('probeReplicaAccess (#765)', () => {
     expect(await probeReplicaAccess(failingExecutor(denied))).toEqual({ kind: 'partial', reason: `the user may not read every replica (${denied.message})` })
     expect(await probeReplicaAccess(failingExecutor(missing))).toEqual({ kind: 'partial', reason: 'the cluster default does not exist, so not every replica can be read' })
     expect(await probeReplicaAccess(empty)).toEqual({ kind: 'partial', reason: 'the replica probe of cluster default returned no replica count' })
-    // The lenient and strict fan-out helpers keep their single-replica fallback.
     expect(await resolveReplicaFanoutOrThrow(failingExecutor(denied))).toBeUndefined()
   })
 
-  // Two replicas, one unavailable: a probe that skipped it would count one
-  // host and pass for a single-node target.
   test('rejects when a replica does not answer, instead of counting the ones that do', async () => {
     const db = {
       async query<T>(sql: string): Promise<T[]> {
@@ -127,9 +122,7 @@ describe('waitForDDLPropagation across replicas', () => {
   ])('waits for uuid agreement on every replica after replacement (%s)', async (type, key, engine, statement) => {
     const queries: string[] = []
     let poll = 0
-    // A replace leaves the row in place. ClickHouse redacts the SOURCE
-    // password, so both replicas can already show the same create_table_query
-    // while one still has the previous uuid. The loader table is not consulted.
+    // ClickHouse redacts the SOURCE password, so both replicas can show the same create_table_query before the replace is applied.
     const visible = [
       { replicas: 2, agreed: 0 },
       { replicas: 2, agreed: 1 },

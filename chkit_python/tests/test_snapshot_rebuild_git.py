@@ -1,11 +1,3 @@
-"""Port of ``packages/cli/src/test/snapshot-rebuild-git.test.ts``.
-
-``chkit snapshot rebuild`` on real git conflicts in a temporary repository: the
-printed review commands run as pasted (through ``sh``) during a rebase and
-during a merge, and the restore command brings back a committed snapshot over a
-staged damaged one. Needs ``git`` on PATH; fails (never skips) without it.
-"""
-
 from __future__ import annotations
 
 import json
@@ -70,7 +62,6 @@ class GitProject:
         return result.stdout
 
     def paste(self, line: str) -> Proc:
-        """Run one printed command line through ``sh``, as pasting it into a terminal does."""
         return self.run(["sh", "-c", line])
 
     def chkit(self, args: list[str]) -> Result:
@@ -85,7 +76,7 @@ class GitProject:
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitProject:
     git_path = shutil.which("git")
     assert git_path, "git is required on PATH"
-    # Resolved, so the repo path matches the cwd the CLI sees (macOS tmp is a symlink).
+    # The CLI sees the resolved path, and the macOS temp directory is behind a symlink.
     root = Path(os.path.realpath(tmp_path))
     repo = root / "repo"
     (repo / "src").mkdir(parents=True)
@@ -97,8 +88,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitProject:
         f'"migrationsDir": "{repo}/chkit/migrations", "metaDir": "{repo}/chkit/meta"}})\n',
         encoding="utf-8",
     )
-    # Built from scratch: no user/system git config and no inherited GIT_DIR,
-    # GIT_WORK_TREE or GIT_INDEX_FILE (e.g. when the suite runs from a git hook).
+    # No user git config and no inherited GIT_DIR or GIT_INDEX_FILE (set when run from a git hook).
     git_env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(root),
@@ -118,7 +108,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitProject:
         )
         return Proc(completed.returncode, completed.stdout, completed.stderr)
 
-    # Run chkit from the repo directory, like a user would, so printed paths are relative.
     monkeypatch.chdir(repo)
     created = GitProject(root=root, repo=repo, config_path=config_path, run=run)
     created.git_ok(["init", "-q", "-b", "main"])
@@ -130,7 +119,6 @@ def test_rebuilds_the_snapshot_a_rebase_left_conflicted_and_keeps_both_branches(
 ) -> None:
     _commit_parallel_branches(project)
 
-    # A merges first; B rebases onto it.
     project.git_ok(["checkout", "-q", "main"])
     project.git_ok(["merge", "-q", "--ff-only", "branch-a"])
     project.git_ok(["checkout", "-q", "branch-b"])
@@ -139,7 +127,6 @@ def test_rebuilds_the_snapshot_a_rebase_left_conflicted_and_keeps_both_branches(
     assert rebase.exit_code != 0
     assert "UU chkit/meta/snapshot.json" in project.git_ok(["status", "--porcelain"])
     assert "<<<<<<<" in project.snapshot_path.read_text(encoding="utf-8")
-    # Neither side is complete: A's version lacks B's objects, B's has the old view SQL.
     ours = json.loads(project.git_ok(["show", ":2:chkit/meta/snapshot.json"]))
     theirs = json.loads(project.git_ok(["show", ":3:chkit/meta/snapshot.json"]))
     assert "table:app.users" not in _keys_of(ours)
@@ -157,7 +144,7 @@ def test_rebuilds_the_snapshot_a_rebase_left_conflicted_and_keeps_both_branches(
     assert "Rebuilt snapshot: " in rebuild.stdout
     commands = _printed_git_commands(rebuild.stdout)
     assert commands == REVIEW_COMMANDS
-    # During a rebase, HEAD is main (with A) and REBASE_HEAD is B's commit being replayed.
+    # During a rebase, HEAD is main and REBASE_HEAD is the commit being replayed.
     against_head = project.paste(commands[0])
     against_rebase_head = project.paste(_command_for(commands, "# during a rebase"))
     assert against_head.exit_code == 0
@@ -189,7 +176,6 @@ def test_rebuilds_the_snapshot_a_rebase_left_conflicted_and_keeps_both_branches(
 def test_prints_review_commands_that_run_as_pasted_during_a_merge(project: GitProject) -> None:
     _commit_parallel_branches(project)
 
-    # A merges first; B is merged into main afterwards.
     project.git_ok(["checkout", "-q", "main"])
     project.git_ok(["merge", "-q", "--ff-only", "branch-a"])
     merge = project.git(["merge", "--no-edit", "branch-b"])
@@ -204,10 +190,8 @@ def test_prints_review_commands_that_run_as_pasted_during_a_merge(project: GitPr
     assert commands == REVIEW_COMMANDS
     against_head = project.paste(commands[0])
     against_merge_head = project.paste(_command_for(commands, "# during a merge"))
-    # HEAD (main, with A) lacks B's objects.
     assert against_head.exit_code == 0
     assert '"name": "users"' in _changed_lines(against_head.stdout, "+")
-    # MERGE_HEAD (B) still has the view SQL from before A changed it.
     assert against_merge_head.exit_code == 0, against_merge_head.stderr
     assert '"as": "SELECT id FROM app.events"' in _changed_lines(against_merge_head.stdout, "-")
     assert '"as": "SELECT id, source FROM app.events"' in _changed_lines(
@@ -233,7 +217,6 @@ def test_prints_a_restore_command_that_brings_back_the_committed_snapshot(
     assert rebuild.exit_code == 0, rebuild.output
     commands = _printed_git_commands(rebuild.stdout)
     assert commands == ["git checkout HEAD -- chkit/meta/snapshot.json"]
-    # `git checkout -- <path>` would restore the staged damaged file from the index.
     restore = project.paste(commands[0])
     assert restore.exit_code == 0, restore.stderr
     assert project.snapshot_path.read_text(encoding="utf-8") == committed
@@ -241,8 +224,6 @@ def test_prints_a_restore_command_that_brings_back_the_committed_snapshot(
 
 
 def _commit_parallel_branches(project: GitProject) -> None:
-    """main: a table and a view over it. branch-a changes the view and adds one;
-    branch-b adds a table and a view."""
     src = project.repo / "src"
     (src / "base.py").write_text(_base_schema("SELECT id FROM app.events"), encoding="utf-8")
     project.generate("base", "20260101000000")
@@ -257,7 +238,6 @@ def _commit_parallel_branches(project: GitProject) -> None:
     project.git_ok(["add", "-A"])
     project.git_ok(["commit", "-q", "-m", "A: change view"])
 
-    # Branch B starts from main and adds its objects in a separate schema file.
     project.git_ok(["checkout", "-q", "main"])
     project.git_ok(["checkout", "-q", "-b", "branch-b"])
     (src / "b.py").write_text(BRANCH_B_SCHEMA, encoding="utf-8")
@@ -283,7 +263,6 @@ definitions = schema({exported})
 
 
 def _printed_git_commands(stdout: str) -> list[str]:
-    """The indented ``git ...`` lines of chkit's text output, as a user would copy them."""
     return [line.strip() for line in stdout.split("\n") if line.startswith("  git ")]
 
 
@@ -294,7 +273,6 @@ def _command_for(commands: list[str], label: str) -> str:
 
 
 def _changed_lines(diff: str, marker: str) -> list[str]:
-    """Added (+) or removed (-) lines of a unified diff, without marker, indentation and trailing comma."""
     return [
         line[1:].strip().removesuffix(",")
         for line in diff.split("\n")

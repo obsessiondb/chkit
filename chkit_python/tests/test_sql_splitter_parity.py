@@ -1,10 +1,3 @@
-"""The splitter returns the same statements as TS (#486).
-
-``test/fixtures/sql-splitter.json`` is shared with
-``packages/core/src/sql-splitter.test.ts``: both ports must split each input
-into the same statements, ``--`` comments stripped and the ``;`` kept.
-"""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +46,6 @@ def test_operation_markers_are_still_read_from_the_file() -> None:
 )
 def test_shared_cases(sql: str, statements: list[str]) -> None:
     assert extract_executable_statements(sql) == statements
-    # The markers of each statement are read with the same split (#831).
     assert [s.sql for s in extract_executable_statements_with_comments(sql)] == statements
 
 
@@ -83,8 +75,6 @@ def test_statements_with_comments_group_the_comment_lines_before_each_statement(
     ]
 
 
-# The split before #562, which resume compares against: ``legacyStatements``
-# where it differs from ``statements``.
 @pytest.mark.parametrize(
     ("sql", "statements"),
     [

@@ -1,8 +1,3 @@
-"""A failing command under ``--json`` leaves stdout a JSON error envelope (#329).
-
-Mirrors the TS CLI's top-level catch in ``packages/cli/src/bin/chkit.ts``.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -88,7 +83,6 @@ def test_failing_command_prints_the_envelope(
 def test_failing_command_without_json_prints_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Like the TS CLI (#437): the message, not a traceback.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(status, "load_config", _raise_connection_refused)
 
@@ -111,7 +105,6 @@ def test_failing_command_logs_the_traceback_under_chkit_debug(tmp_path: Path) ->
         check=False,
     )
 
-    # An empty config home, so a user profile config cannot change the output.
     env = {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
     quiet = run(env={**env, "CHKIT_DEBUG": ""})
     debug = run(env={**env, "CHKIT_DEBUG": "1"})
@@ -234,7 +227,6 @@ def test_drift_payload_is_wrapped_and_marks_json_emitted(
     assert CliRunner().invoke(app, ["generate"]).exit_code == 0
     _reset_for_testing()
 
-    # A selector matching no snapshot table returns before reading the server.
     result = CliRunner().invoke(app, ["drift", "--json", "--table", "missing"])
 
     assert result.exit_code == 0

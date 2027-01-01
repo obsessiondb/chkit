@@ -3,9 +3,7 @@ import { expect, test } from 'bun:test'
 import fixture from '../../../test/fixtures/quoted-escapes.json'
 import { createLiveExecutor, getLiveEnv } from './e2e-testkit.js'
 
-// The server reads every name and string in test/fixtures/quoted-escapes.json
-// as the fixture says, so the lexer tests that share it (both ports) hold
-// against ClickHouse itself (#639).
+// Checks the fixture the lexer tests of both ports share against ClickHouse itself.
 test('ClickHouse reads the escapes in quoted names and strings as the shared fixture says', async () => {
   const executor = createLiveExecutor(getLiveEnv())
   const read: Array<{ sql: string; value: string | undefined }> = []

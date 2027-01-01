@@ -29,8 +29,7 @@ function extractFrontmatter(content: string): { title: string; description: stri
 	return { title, description };
 }
 
-// Strip extension and collapse "index" / "<dir>/index" into the directory slug.
-// Windows `relative()` emits backslashes — normalize so slugs are URL-shaped.
+// Windows `relative()` emits backslashes.
 function toSlug(rel: string): string {
 	return rel
 		.replaceAll('\\', '/')
@@ -51,9 +50,6 @@ function collectMarkdownFiles(srcDir: string, destDir: string): DocEntry[] {
 				const slug = toSlug(relative(srcDir, fullPath));
 				const { title, description } = extractFrontmatter(source);
 
-				// Emit every page as raw Markdown at a clean, slug-based path
-				// (e.g. ai-agents.md, cli/migrate.md). The homepage (empty slug)
-				// is a marketing page, not useful as Markdown — skip it.
 				if (slug !== '') {
 					const dest = join(destDir, `${slug}.md`);
 					mkdirSync(dirname(dest), { recursive: true });
@@ -69,7 +65,6 @@ function collectMarkdownFiles(srcDir: string, destDir: string): DocEntry[] {
 	return entries;
 }
 
-// Keep component examples in code fences intact while expanding rendered references.
 function expandRegistryReferences(source: string): string {
 	return source.split(/(^```[^\n]*\n[\s\S]*?^```[ \t]*(?:\n|$))/gm)
 		.map((part, index) => index % 2 === 1 ? part : part
@@ -79,7 +74,6 @@ function expandRegistryReferences(source: string): string {
 		.join('');
 }
 
-// Sort root pages first, then alphabetically by slug.
 function sortEntries(entries: DocEntry[]): DocEntry[] {
 	return [...entries].sort((a, b) => {
 		const aDepth = a.slug === '' ? -1 : a.slug.split('/').length;
@@ -89,13 +83,10 @@ function sortEntries(entries: DocEntry[]): DocEntry[] {
 	});
 }
 
-// Link to the raw Markdown URL of each page (.md), so an agent reading the
-// index can fetch each page's Markdown directly without HTML conversion.
 function mdUrl(slug: string): string {
 	return slug === '' ? `${BASE_URL}/` : `${BASE_URL}/${slug}.md`;
 }
 
-// Full sitemap served at /_raw/index.md (and /index.md via routing).
 function generateIndex(entries: DocEntry[]): string {
 	const lines = ['# chkit Documentation', '', SITE_TAGLINE, ''];
 	for (const section of groupEntries(entries)) {
@@ -109,8 +100,7 @@ function generateIndex(entries: DocEntry[]): string {
 	return lines.join('\n');
 }
 
-// llms.txt — the agent entry point. https://llmstxt.org/ format: H1, a
-// blockquote summary, then product sections linking to their Markdown.
+// Format: https://llmstxt.org/
 function generateLlmsTxt(entries: DocEntry[]): string {
 	const lines = [
 		'# chkit',

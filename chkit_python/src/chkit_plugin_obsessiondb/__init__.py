@@ -1,11 +1,3 @@
-"""chkit_plugin_obsessiondb — ObsessionDB integration for chkit-py.
-
-``obsessiondb()`` is the plugin factory you put in your config's
-``plugins`` list. It adds an ``on_schema_loaded`` hook that rewrites
-``Shared*`` engines to standard equivalents when targeting a
-non-ObsessionDB host, and strips cloud-only settings.
-"""
-
 from __future__ import annotations
 
 from chkit import __version__

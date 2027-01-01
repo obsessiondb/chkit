@@ -1,5 +1,3 @@
-"""Destructive gate messages match the TS CLI line for line (#889)."""
-
 from __future__ import annotations
 
 from pathlib import Path

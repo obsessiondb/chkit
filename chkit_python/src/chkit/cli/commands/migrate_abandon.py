@@ -1,8 +1,3 @@
-"""``migrate --abandon <migration>``: reset a failed migration's journal state.
-
-1:1 port of ``packages/cli/src/commands/migrate/abandon.ts``.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
@@ -19,20 +14,15 @@ _OPERATION_STATUSES: tuple[OperationStatus, ...] = ("completed", "failed", "star
 
 
 class AbandonReport(BaseModel):
-    """What --abandon reports, before and after it resets the journal state."""
-
     model_config = ConfigDict(frozen=True)
 
     migration: str
-    # Checksum recorded for the failed attempt.
     checksum: str
-    # Statements that completed, including those an earlier --abandon marked failed.
+    # Includes those an earlier --abandon marked failed.
     completed_statements: int = Field(..., serialization_alias="completedStatements")
-    # The recorded per-statement progress, sorted by statement index.
     operations: list[OperationState]
 
     def to_payload(self) -> dict[str, Any]:
-        """The ``abandon`` object of the ``--json`` payload (camelCase keys)."""
         return self.model_dump(by_alias=True)
 
 
@@ -49,10 +39,6 @@ def read_abandonable_state(
     journal_store: JournalStateStore,
     action: str = "abandon",
 ) -> MigrationRowState:
-    """Read the in-progress state --abandon resets; raises when there is none.
-
-    Or --mark-applied and --mark-not-applied, named by ``action``.
-    """
     if migration in applied_names:
         raise _already_applied_error(migration, action)
     state = journal_store.read_migration_state(migration)
@@ -70,15 +56,6 @@ def abandon_migration_state(
     journal_store: JournalStateStore,
     now: Callable[[], datetime] | None = None,
 ) -> None:
-    """Supersede an in-progress state with one where every statement failed.
-
-    The next apply runs the file from statement 1: every statement runs its
-    ``-- before-retry:`` SQL first, sync statements run again, and async
-    statements keep their query ids, so they take the retry path
-    (compensation, then a resubmit). Like every
-    journal write this is an INSERT of a newer row version, so it needs no
-    DELETE privilege and leaves no mutation behind.
-    """
     timestamp = iso_without_zone((now or (lambda: datetime.now(tz=UTC)))())
     journal_store.write_migration_state(_abandoned_state(state, timestamp))
 
@@ -96,18 +73,13 @@ def abandon_report(state: MigrationRowState) -> AbandonReport:
 
 
 def status_before_abandon(op: OperationState) -> OperationStatus:
-    """The status a statement had before --abandon marked it failed.
-
-    Or its recorded status when no abandon touched it. A statement that
-    completed before an abandon stays applied in ClickHouse.
-    """
+    # A statement that completed before an abandon stays applied in ClickHouse.
     previous = _abandoned_from(op)
     return previous if previous is not None else op.status
 
 
 def _abandoned_state(state: MigrationRowState, now: str) -> MigrationRowState:
-    # A statement an earlier --abandon already marked failed keeps that
-    # record, so abandoning again does not lose which statements completed.
+    # Abandoning again must not lose which statements completed.
     operations = [
         op
         if _abandoned_from(op) is not None
@@ -126,7 +98,6 @@ def _abandoned_state(state: MigrationRowState, now: str) -> MigrationRowState:
 
 
 def _abandoned_from(op: OperationState) -> OperationStatus | None:
-    """The status before an earlier --abandon, or None when none marked it."""
     if op.status != "failed":
         return None
     return next(

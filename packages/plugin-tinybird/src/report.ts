@@ -1,8 +1,7 @@
-/** The outcome of translating one Tinybird object. */
-/** `warnings`: what the user must act on although the object translated (e.g. ingestion to set up). */
+/** `warnings`: what the user must act on although the object translated. */
 export type Translation<T> = { ok: true; value: T; notes: string[]; warnings?: string[] } | { ok: false; reasons: string[] }
 
-/** `pipe`: a pipe whose kind is unknown because it INCLUDEs datafile text the importer does not evaluate. */
+/** `pipe`: its kind is unknown because it INCLUDEs text the importer does not evaluate. */
 export type ObjectKind = 'datasource' | 'materialized' | 'copy' | 'endpoint' | 'pipe'
 
 export type ImportEntry =
@@ -11,7 +10,6 @@ export type ImportEntry =
       name: string
       file: string
       status: 'translated'
-      /** The chkit object it became. */
       chkit: { kind: 'table' | 'materialized_view' | 'query'; database?: string; name: string }
       notes: string[]
       warnings?: string[]
@@ -43,12 +41,6 @@ export function countEntries(report: ImportReport): ImportCounts {
   return counts
 }
 
-/**
- * What was not translated, and what translated with something to set up: one
- * line per object, then each reason on its own indented line, wrapped. Used for
- * the schema file header (as `//` comments) and the command's text output. The
- * JSON report keeps every reason as it is.
- */
 export function untranslatableSummary(report: ImportReport): string[] {
   const untranslatable = report.entries.flatMap((entry) => (entry.status === 'untranslatable' ? [entryLines(entry.kind, entry.name, entry.reasons)] : []))
   const warned = report.entries.flatMap((entry) =>
@@ -67,10 +59,6 @@ function entryLines(kind: string, name: string, reasons: readonly string[]): str
   return [`  ${kind} ${oneLine(name)}:`, ...summarizeReasons(reasons).flatMap((reason) => wrap(oneLine(reason), '    - ', '      '))]
 }
 
-/**
- * Identical reasons once; the control-flow statements of one node as one
- * reason that lists every statement, in order.
- */
 export function summarizeReasons(reasons: readonly string[]): string[] {
   const out: string[] = []
   const statements = new Map<string, string[]>()
@@ -98,7 +86,6 @@ export function summarizeReasons(reasons: readonly string[]): string[] {
   })
 }
 
-/** Words to lines of at most WIDTH characters; a longer word gets a line of its own. */
 function wrap(text: string, first: string, rest: string): string[] {
   const lines: string[] = []
   let line = first
@@ -115,7 +102,7 @@ function wrap(text: string, first: string, rest: string): string[] {
   return lines
 }
 
-/** Datafile text quoted in a reason may span lines; a comment line must not. */
+/** Datafile text in a reason may span lines; a comment line must not. */
 export function oneLine(text: string): string {
   return text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ')
 }

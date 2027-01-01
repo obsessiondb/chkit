@@ -19,10 +19,7 @@ import {
   waitForView,
 } from './e2e-testkit.js'
 
-/**
- * #464: object and column comments, end to end. chkit-py's
- * tests/test_comments_e2e.py runs the same cases.
- */
+/** chkit-py's tests/test_comments_e2e.py runs the same cases. */
 
 const WORKSPACE_ROOT = resolve(import.meta.dir, '../../../..')
 const PULL_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-pull/src/index.ts')
@@ -71,14 +68,12 @@ describe('comments e2e (#464)', () => {
         expect(await pollUntil(liveComments, (live) => Bun.deepEquals(live, expected))).toEqual(expected)
       }
       try {
-        // CREATE stores every comment exactly, and drift is clean right after.
         const created = [undefined, ...EDGE_COMMENTS]
         await writeColumns(created)
         await generateAndMigrate(fixture, 'init')
         await expectColumnComments(created)
         expectNoDrift(fixture)
 
-        // Add (id), change (c0) and remove (c1) a comment: COMMENT COLUMN and REMOVE COMMENT only.
         const changed = ['added', 'changed', undefined, ...EDGE_COMMENTS.slice(2)]
         await writeColumns(changed)
         expect(planSql(fixture)).toEqual([
@@ -90,11 +85,9 @@ describe('comments e2e (#464)', () => {
         await expectColumnComments(changed)
         expectNoDrift(fixture)
 
-        // '' and no comment are the same.
         await writeColumns(['added', 'changed', '', ...EDGE_COMMENTS.slice(2)])
         expect(planSql(fixture)).toEqual([])
 
-        // pull writes each comment exactly, and generating from the pulled schema plans nothing.
         const pulled = await pullSchema(fixture)
         for (const comment of changed) {
           if (comment !== undefined) expect(pulled.content).toContain(`comment: ${JSON.stringify(comment)}`)
@@ -102,7 +95,6 @@ describe('comments e2e (#464)', () => {
         await writeFile(fixture.schemaPath, pulled.content.replace("'@chkit/core'", JSON.stringify(CORE_ENTRY)), 'utf8')
         expect(withoutUnrelatedOps(planOperations(fixture))).toEqual([])
 
-        // A comment changed on the server is reported by drift.
         await writeColumns(changed)
         await executor.command(`ALTER TABLE ${quoteIdent(database)}.events COMMENT COLUMN c2 'server'`)
         const drift = await pollUntil(
@@ -154,13 +146,11 @@ describe('comments e2e (#464)', () => {
       const created = (i: number) => EDGE_COMMENTS[i]
       const rotated = (i: number) => EDGE_COMMENTS[(i + 1) % EDGE_COUNT]
       try {
-        // CREATE stores every comment exactly, and drift is clean right after.
         await writeSchema(fixture, objects(created))
         await generateAndMigrate(fixture, 'init')
         await expectObjectComments(created)
         expectNoDrift(fixture)
 
-        // Add (src) and change (every other object) a comment: MODIFY COMMENT only, no recreate.
         await writeSchema(fixture, objects(rotated, 'added'))
         const changeOps = planOperations(fixture)
         expect(changeOps.map((op) => op.type)).toEqual(Array(4 * EDGE_COUNT + 1).fill('alter_table_modify_comment'))
@@ -170,15 +160,12 @@ describe('comments e2e (#464)', () => {
         await expectObjectComments(rotated, 'added')
         expectNoDrift(fixture)
 
-        // pull writes each comment exactly, keeps `as` when the comment holds AS,
-        // and generating from the pulled schema plans nothing.
         const pulled = await pullSchema(fixture)
         for (const comment of EDGE_COMMENTS) expect(pulled.content).toContain(`comment: ${JSON.stringify(comment)}`)
         expect(pulled.content).toContain(`name: "v4",\n  as: ${JSON.stringify(`SELECT id FROM ${database}.src`)},\n  comment: "x AS y",`)
         await writeFile(fixture.schemaPath, pulled.content.replace("'@chkit/core'", JSON.stringify(CORE_ENTRY)), 'utf8')
         expect(withoutUnrelatedOps(planOperations(fixture))).toEqual([])
 
-        // A comment changed on the server is reported by drift, with both values.
         await writeSchema(fixture, objects(rotated, 'added'))
         for (const name of ['t0', 'v0', 'mv0', 'd0']) {
           await executor.command(`ALTER TABLE ${quoteIdent(database)}.${name} MODIFY COMMENT 'server'`)
@@ -196,7 +183,6 @@ describe('comments e2e (#464)', () => {
           }))
         )
 
-        // Remove every comment: MODIFY COMMENT '' only; the server comments are empty.
         await writeSchema(fixture, objects(() => undefined))
         const removeOps = planOperations(fixture)
         expect(removeOps.map((op) => op.type)).toEqual(Array(4 * EDGE_COUNT + 1).fill('alter_table_modify_comment'))
@@ -205,7 +191,6 @@ describe('comments e2e (#464)', () => {
         await expectObjectComments(() => undefined)
         expectNoDrift(fixture)
 
-        // '' and no comment are the same.
         await writeSchema(fixture, objects(() => '', ''))
         expect(planSql(fixture)).toEqual([])
       } finally {
@@ -222,8 +207,7 @@ describe('comments e2e (#464)', () => {
       const executor = createLiveExecutor(env)
       const { database } = fixture
       try {
-        // Each request can land on another replica: wait for every CREATE on
-        // all of them before the next statement needs it (#712).
+        // Each request can land on another replica: wait for every CREATE on all of them before the next statement needs it.
         await executor.command(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(database)}`)
         await runOnceVisible(() =>
           executor.command(`CREATE TABLE ${quoteIdent(database)}.src (id UInt64) ENGINE = MergeTree ORDER BY id`)
@@ -252,7 +236,7 @@ function withComment(comment: string | undefined): { comment?: string } {
   return comment === undefined ? {} : { comment }
 }
 
-// index_granularity is spelled out because pull writes the server default (#466).
+// index_granularity is spelled out because pull writes the server default.
 function tableInput(
   database: string,
   name: string,
@@ -336,7 +320,7 @@ function planSql(fixture: Fixture): string[] {
   return planOperations(fixture).map((op) => op.sql)
 }
 
-// Pull copies the settings the server adds (#466); they are not about comments.
+// Pull copies the settings the server adds.
 function withoutUnrelatedOps(operations: Operation[]): Operation[] {
   return operations.filter((op) => !['alter_table_modify_setting', 'alter_table_reset_setting'].includes(op.type))
 }

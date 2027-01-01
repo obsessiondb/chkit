@@ -1,11 +1,3 @@
-"""Backfill logging helpers.
-
-Port of ``packages/plugin-backfill/src/logging.ts``. TS uses ``@logtape/logtape``
-with category arrays; Python uses stdlib :mod:`logging` with dotted logger
-names under ``chkit.backfill`` (the CLI's logging setup configures the
-``chkit`` root). The SQL summarisation helpers are 1:1.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -42,7 +34,6 @@ def format_bytes(bytes_: float) -> str:
 
 
 def _format_byte_count(bytes_: float) -> str:
-    """TS interpolates the raw number — render integral floats without `.0`."""
     if bytes_ == int(bytes_):
         return str(int(bytes_))
     return str(bytes_)

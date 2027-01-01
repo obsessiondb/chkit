@@ -97,13 +97,10 @@ describe('text index live round trips', () => {
         expect(planDiff([definition], [pulled]).operations).toEqual([])
         await executor.command(toCreateSQL({ ...pulled, name: cloneName }))
         await waitForTable(executor, definition.database, cloneName)
-        // Insert the rows directly rather than INSERT ... SELECT from the
-        // original: on a multi-replica service the copy can run on a replica
-        // that hasn't seen the original's rows yet and copy nothing.
+        // Not INSERT ... SELECT: the copy can run on a replica that hasn't seen the original's rows yet.
         const cloneFullName = `${definition.database}.${cloneName}`
         await executor.command(`INSERT INTO ${cloneFullName} VALUES ${ROWS}`)
-        // Read both tables in one query so both come from the same replica, and
-        // re-read until that replica sees every row of both.
+        // One query, so both tables are read on the same replica.
         const search = (target: string) =>
           `(SELECT groupArray(id) FROM (SELECT id FROM ${target} WHERE hasAllTokens(${index.expression}, ['alpha']) ORDER BY id))`
         const observed = await pollUntil(
@@ -113,9 +110,7 @@ describe('text index live round trips', () => {
                 `SELECT [(SELECT count() FROM ${fullName}), (SELECT count() FROM ${cloneFullName})] AS counts, ${search(fullName)} AS original, ${search(cloneFullName)} AS clone`,
               )
             )[0],
-          // The text index can trail the rows it covers on a fresh replica, so
-          // also wait for the clone's results to match; on timeout the last
-          // observation is returned and a real mismatch fails below.
+          // The text index can trail the rows it covers on a fresh replica.
           (row) =>
             (row?.counts.every((count) => Number(count) === ROW_COUNT) ?? false) &&
             JSON.stringify(row?.clone) === JSON.stringify(row?.original),
@@ -259,7 +254,6 @@ test('quoted literal names remain distinct from constants in ClickHouse and plan
         textIndexFingerprint({ ...index, expression: unquoted }),
       )
     }
-    // One request instead of a sequential round trip per name.
     const rows = await executor.query<{
       name: string
       quoted_value: string
@@ -334,8 +328,7 @@ test('quoted NULL column round-trips and changing it to a literal migrates the i
   }
 }, 60000)
 
-// ClickHouse stores a text index expression the way its formatter prints it:
-// `NOT a AND b` comes back as `(NOT a) AND b`, BETWEEN as two comparisons.
+// ClickHouse stores a text index expression as its formatter prints it: BETWEEN as two comparisons, for example.
 const expressionColumns = [
   { name: 'id', type: 'UInt64' },
   { name: 's', type: 'String' },
@@ -401,8 +394,7 @@ test('generate, migrate, and drift read clean when ClickHouse re-parenthesizes t
   const expressions = [
     ...new Set(expressionPairs.filter(({ equal }) => equal).map(({ schema }) => schema)),
   ]
-  // One table holds them all. ClickHouse allows one text index per expression
-  // and several spellings in the fixture parse the same, so each is suffixed.
+  // ClickHouse allows one text index per expression, and several spellings in the fixture parse the same, so each is suffixed.
   const definition = table({
     database: env.clickhouseDatabase,
     name,

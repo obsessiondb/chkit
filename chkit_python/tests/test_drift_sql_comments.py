@@ -1,6 +1,3 @@
-"""Drift comparer tests from TS ``drift.test.ts`` for #232 (SQL comments) and #234
-(``SQLExpression`` defaults)."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -49,9 +46,6 @@ def compare(expected: TableDefinition, actual: IntrospectedTable) -> TableDriftD
     return compare_table_shape(expected, actual)
 
 
-# ---------- #232 ----------
-
-
 def test_literal_defaults_with_comment_markers_are_not_drift() -> None:
     expected = expected_table("notes", [
         {"name": "id", "type": "UInt64"},
@@ -97,8 +91,6 @@ def test_ignores_comments_in_defaults_ttl_partition_index_and_projection_sql() -
 
 @pytest.mark.parametrize("column", ["user--id", "# visits", "a//b"])
 def test_compares_key_column_with_comment_marker_as_a_name(column: str) -> None:
-    # chkit backticks key columns in the DDL, so `--`, `#` or `//` in a key
-    # column's name is part of the name. ClickHouse reports the key backticked.
     expected = expected_table("visits", [{"name": column, "type": "UInt64"}], unique_key=[column])
     assert compare(expected, live(
         [{"name": column, "type": "UInt64"}], order_by=f"`{column}`", unique_key=f"`{column}`"
@@ -135,12 +127,7 @@ def test_compares_parenthesized_partition_past_quoted_name_holding_dashes() -> N
     assert detail.reason_codes == ["partition_by_mismatch"]
 
 
-# ---------- #234 ----------
-
-
 def test_compares_sql_expression_and_fn_defaults_with_introspected_expression() -> None:
-    # Snapshot columns hold the fn: string; a raw SQLExpression must compare
-    # the same way.
     expected = expected_table("events", [
         {"name": "id", "type": "UInt64"},
         {"name": "updated_at", "type": "DateTime64(3)", "default": {"expression": "now64(3)"}},
@@ -197,7 +184,6 @@ def test_compares_expression_defaults_token_by_token_with_stored_formatting() ->
         {"name": "later", "type": "DateTime", "default": "now() + toIntervalDay(1)"},
         {"name": "day", "type": "Date", "default_kind": "MATERIALIZED", "default": "toDate(upper_now)"},
     ]))
-    # Whitespace and line breaks match; ClickHouse's canonical spellings do not.
     assert detail is not None
     assert detail.changed_columns == ["id_text", "later", "upper_now"]
 

@@ -8,9 +8,8 @@ const DEFAULT_POLL_INTERVAL_MS = 1_000
 const PROGRESS_EVERY_MS = 30_000
 
 export interface InsertBarrierOptions {
-  /** `clickhouse.cluster`; without it the `default` cluster is probed (ObsessionDB). */
+  /** Without it the `default` cluster is probed (ObsessionDB). */
   cluster?: string
-  /** Settings sent with each read of `sql` (`migrate --setting`). */
   settings?: ClickHouseSettings
   timeoutMs?: number
   pollIntervalMs?: number
@@ -20,20 +19,8 @@ export interface InsertBarrierOptions {
 }
 
 /**
- * Runs `sql` (a SELECT over `system.processes` that returns a `query_id`
- * column) on every replica once, then again until none of the query ids it
- * returned the first time is still listed.
- *
- * An INSERT builds its pipeline, including the materialized views it feeds,
- * when it starts. After a mirror view is created, the INSERTs that were
- * already running do not write to it. Every one of them is listed in
- * `system.processes` until it ends, so once the ids listed after the view
- * existed on every replica are gone, every INSERT without the mirror has
- * committed. No clock is involved: the first read only has to happen after
- * the view exists, which is why a resumed run can simply read again.
- *
- * On a target with several replicas `system.processes` is read through
- * `clusterAllReplicas`, because an INSERT runs on the replica that received it.
+ * An INSERT picks the materialized views it feeds when it starts, so one already running misses a view created after that.
+ * Read only after the view exists on every replica: once the ids listed then are gone, no INSERT without the view is left.
  */
 export async function waitForInsertBarrier(
   executor: ClickHouseExecutor,

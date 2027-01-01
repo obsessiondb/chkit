@@ -1,5 +1,3 @@
-"""Port of ``packages/core/src/planner-sql-comments.test.ts`` (#232)."""
-
 from __future__ import annotations
 
 import re
@@ -23,7 +21,6 @@ from chkit.core.planner import plan_diff
 from chkit.core.sql_splitter import extract_executable_statements
 from chkit.core.validate import validate_definitions
 
-# The view SQL from issue #232: a `--` comment with an apostrophe between CTEs.
 ISSUE_AS = "\n".join([
     "WITH people_by_email AS (SELECT person_id, company_id, arrayJoin(emails) AS email "
     "FROM brain.person_identity),",
@@ -58,12 +55,10 @@ def app_view(name: str, as_: str) -> ViewDefinition:
 
 
 def legacy_normalize(sql: str) -> str:
-    """The canonical text chkit stored before #232: whitespace collapsed, comments kept."""
     return re.sub(r"\s+", " ", sql).strip()
 
 
 def render_migration_body(plan: MigrationPlan) -> str:
-    """The migration file body codegen writes, without its header."""
     return "\n\n".join(
         f"-- operation: {op.type} key={op.key} risk={op.risk}\n{op.sql}" for op in plan.operations
     )
@@ -75,9 +70,6 @@ def sql_of(plan: MigrationPlan, type_: str) -> str | None:
 
 def operation_types(plan: MigrationPlan) -> list[str]:
     return [op.type for op in plan.operations]
-
-
-# ---------- plan_diff with SQL comments in fragments ----------
 
 
 def test_issue_repro_view_renders_as_one_complete_statement() -> None:
@@ -306,11 +298,6 @@ def test_editing_only_a_comment_plans_nothing() -> None:
     ).operations == []
 
 
-# ---------- plan_diff against a snapshot written before #232 ----------
-# plan_diff canonicalizes the old definitions with the current normalizer, as
-# reading a stored snapshot.json does.
-
-
 def test_view_cut_short_by_mid_query_dash_comment_is_recreated_in_full() -> None:
     source = "SELECT a\n-- note\nFROM app.t"
     plan = plan_diff([app_view("v", legacy_normalize(source))], [app_view("v", source)])
@@ -347,11 +334,6 @@ def test_trailing_partition_by_comment_does_not_recreate_the_table() -> None:
     ).operations == []
 
 
-# ---------- column kind checks with SQL comments in fragments ----------
-# #237's stored-column checks read projections, partition_by and skip index
-# expressions without their comments, as canonicalization stores them.
-
-
 def with_ephemeral(**overrides: Any) -> TableDefinition:
     return events(
         columns=[
@@ -364,8 +346,6 @@ def with_ephemeral(**overrides: Any) -> TableDefinition:
 
 
 def codes(definition: TableDefinition) -> list[ValidationIssueCode]:
-    # to_create_sql validates the definition as written; plan_diff, generate
-    # and snapshot rebuild validate its canonical form. Both must agree.
     raw = [issue.code for issue in validate_definitions([definition])]
     canonical = [issue.code for issue in validate_definitions(canonicalize_definitions([definition]))]
     assert canonical == raw

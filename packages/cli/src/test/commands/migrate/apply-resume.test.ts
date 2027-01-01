@@ -173,7 +173,6 @@ describe('applyMigration sync resume (#6)', () => {
       file: 'm.sql',
     }
 
-    // Run 1: both statements attempted; statement b fails.
     await expect(applyMigration(args)).rejects.toThrow('boom: statement b failed')
     expect(commandCalls).toEqual([
       'ALTER TABLE t ADD COLUMN a UInt64;',
@@ -184,7 +183,6 @@ describe('applyMigration sync resume (#6)', () => {
     expect(after1?.operations.find((o) => o.operationIndex === 1)?.status).toBe('failed')
     expect(appended).toHaveLength(0)
 
-    // Run 2: statement b now succeeds. Statement a must NOT be replayed.
     failSecondStatement = false
     commandCalls.length = 0
     await applyMigration(args)
@@ -194,9 +192,6 @@ describe('applyMigration sync resume (#6)', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  // A statement is marked completed BEFORE the DDL-propagation wait, so a
-  // propagation timeout can't cause the (already-executed) statement to be
-  // replayed into an "already exists" error on re-run.
   test('marks a sync statement completed before waiting for DDL propagation', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'chkit-apply-order-'))
     writeFileSync(
@@ -211,10 +206,9 @@ describe('applyMigration sync resume (#6)', () => {
         events.push('command')
       },
       async query(sql: string) {
-        // The replica probe (#265): answer as a single-replica server.
+        // The replica probe: answer as a single-replica server.
         if (sql.includes('system.one')) return []
-        // Used by waitForDDLPropagation → waitForTable; a non-empty row means
-        // the table is already visible, so the wait returns immediately.
+        // A non-empty row means the table is already visible, so waitForTable returns immediately.
         events.push('propagation-query')
         return [{ x: 1 }]
       },
@@ -248,7 +242,7 @@ describe('applyMigration sync resume (#6)', () => {
     })
     rmSync(dir, { recursive: true, force: true })
 
-    // The second write clears the pending-wait marker once the wait passed (#513).
+    // The second write clears the pending-wait marker.
     expect(events).toEqual(['command', 'completed-write', 'propagation-query', 'completed-write'])
     expect(current?.operations[0]?.lastError).toBe('')
   })
@@ -259,9 +253,7 @@ describe('applyMigration resume after a propagation wait timeout (#513)', () => 
   const INSERT = 'INSERT INTO default.t VALUES (1);'
   const SQL = `-- operation: create_table key=table:default.t risk=safe\n${CREATE}\n${INSERT}\n`
 
-  // The monotonic clock the waits time their deadline on is frozen and each
-  // check takes 10 s, so a wait gives up after 3 checks of its 30 s instead of
-  // 30 s of real time (#719).
+  // The waits' monotonic clock is frozen and each check takes 10 s, so a wait gives up after 3 checks instead of 30 s of real time.
   let now = 0
   let clock: Mock<() => number> | undefined
   beforeEach(() => {
@@ -272,8 +264,7 @@ describe('applyMigration resume after a propagation wait timeout (#513)', () => 
     clock?.mockRestore()
   })
 
-  // A single-replica target on which default.t is listed in system.tables
-  // only while `visible` is set.
+  // A single-replica target on which default.t is listed only while `visible` is set.
   function propagationDb(events: string[], visible: { value: boolean }) {
     return {
       async command(sql: string) {
@@ -335,8 +326,6 @@ describe('applyMigration resume after a propagation wait timeout (#513)', () => 
     expect(appended).toMatchObject([{ name: 'm.sql', checksum: checksumSQL(SQL) }])
   }, 30_000)
 
-  // --abandon keeps every record as failed, so the next run restarts at
-  // statement 1 with the abandoned record of statement 2 still in the state.
   test('waits again after a restart from --abandon, although a later statement is recorded', async () => {
     const dir = writeMigration(SQL)
     const events: string[] = []
@@ -404,10 +393,7 @@ describe('applyMigration resume after a propagation wait timeout (#513)', () => 
     expect(appended).toEqual([])
   }, 60_000)
 
-  // A completed statement whose wait passed is not waited for again, even
-  // when no later statement is recorded (--retry drops the record of an
-  // edited statement). Here a DROP that ran before its acknowledgement was
-  // lost removed what the CREATE's wait looks for: that wait could never pass.
+  // A DROP that ran before its acknowledgement was lost removed what the CREATE's wait looks for, so that wait could never pass.
   test('does not wait again for a completed statement whose wait passed', async () => {
     const sql =
       `-- operation: create_table key=table:default.t risk=safe\n${CREATE}\n` +
@@ -457,8 +443,7 @@ describe('applyMigration backfill assertions (#274)', () => {
       },
       async query(statement: string) {
         queries.push(statement)
-        // The column has disappeared after DROP. Other rows would falsely
-        // satisfy the old wait for the nonexistent knowledge:backfill table.
+        // Other rows would falsely satisfy the wait for the nonexistent knowledge:backfill table.
         return statement.includes('system.columns') || statement.includes('system.one') ? [] : [{ x: 1 }]
       },
     } as unknown as ClickHouseExecutor
@@ -665,8 +650,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(appended[0]?.checksum).toBe(checksumSQL(EDITED_SQL))
   })
 
-  // --abandon marks completed statements failed; they ran, but the journal no
-  // longer records them as completed, so the edited file starts over.
   test('runs an abandoned, edited file from statement 1, including the statement that had completed', async () => {
     const dir = writeMigration(EDITED_SQL)
     const { db, commandCalls } = recordingDb()
@@ -701,9 +684,7 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(appended[0]?.checksum).toBe(checksumSQL(EDITED_SQL))
   })
 
-  // #701: an async retry runs under a random query id, so a record the edit
-  // drops is the only trace of an attempt that may still run (a submit that
-  // failed while the server ran it). The edit stops while it runs.
+  // An async retry runs under a random query id, so a record the edit drops is the only trace of an attempt that may still run.
   for (const running of [true, false]) {
     test(`an edit that drops the record of an async attempt ${running ? 'stops while it still runs' : 'runs once it stopped'}`, async () => {
       const dir = writeMigration(EDITED_SQL)
@@ -719,7 +700,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
       const { store, writes } = createFakeStore(
         inProgressState('old', [
           operation(0, 'failed'),
-          // A rejection the server recorded for the id (#767).
           { ...operation(1, 'failed', { type: 'load_table_data', key: 'table:t' }), queryId: 'retry-query-id', attemptFenced: true },
         ]),
       )
@@ -763,13 +743,11 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
           ...operation(0, prior === 'failed' || prior === 'stopped' || prior === 'unverified' || prior === 'unreadable' ? 'failed' : 'started', { type: 'load_table_data', key: 'table:db.a' }),
           queryId: 'random-retry-query-id',
           fingerprint: statementFingerprint(sql),
-          // A failure the server recorded for the id (#767); 'unverified' is
-          // a failed record without one, as an earlier release wrote.
+          // 'unverified' is a failed record without a server failure, as an earlier release wrote.
           ...(prior === 'unverified' ? {} : { attemptFenced: true }),
         }])
         const { store, writes, appended, state } = createFakeStore(recorded)
-        // A crash immediately after an ID-clearing write must remain unreachable
-        // while the original attempt runs, so the next run can still find it.
+        // Stop right after an ID-clearing write while the original attempt runs: that write must never happen.
         const writeState = store.writeMigrationState.bind(store)
         store.writeMigrationState = async (next) => {
           await writeState(next)
@@ -798,7 +776,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
             expect(commandCalls).toEqual(mode === 'sync' ? ['TRUNCATE TABLE db.a', sql] : ['TRUNCATE TABLE db.a'])
             expect(state()?.migrationCompleted).toBe(true)
           } else if (prior === 'unverified') {
-            // #767 (round 2): it may have finished, so nothing is written or run.
             await expect(run).rejects.toMatchObject({ code: 'async_outcome_unknown' })
             expect(commandCalls).toEqual([])
             expect(writes).toEqual([])
@@ -810,9 +787,7 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
             expect(state()?.operations[0]?.queryId).toBe('random-retry-query-id')
             expect(writes.every((write) => write.operations[0]?.queryId === 'random-retry-query-id')).toBe(true)
           }
-          // A fenced started attempt is also read from query_log (#767). An
-          // attempt that ended is read before the re-key and again before the
-          // statement runs.
+          // An attempt that ended is read before the re-key and again before the statement runs.
           const check =
             prior === 'started' || prior === 'no-before-retry'
               ? { queryId: 'random-retry-query-id', everyReplica: true, afterTime: '2026-09-28T23:11:10.000Z', includeBeforeStart: true }
@@ -825,11 +800,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     }
   }
 
-  // #767 (Codex review of #770, rounds 1 and 2): a mode-only async to sync
-  // edit with --retry resolves the recorded async attempt before the sync path
-  // runs anything: a QueryFinish records the statement completed, a server
-  // failure is journaled failed before the before-retry SQL, and no evidence
-  // stops the run with nothing written or run.
   function modeOnlyEdit(status: 'finished' | 'failed' | 'unknown', lastError: string = ATTEMPT_RECORD_MARKER) {
     const sql = 'INSERT INTO db.a SELECT 1;'
     const original = `-- operation: load_table_data key=table:db.a risk=safe mode=async\n-- before-retry: TRUNCATE TABLE db.a\n${sql}\n`
@@ -895,22 +865,16 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(fake.writes).toEqual([])
   }, 20_000)
 
-  // #767 (round 4): a prepared attempt with nothing of its id on the server
-  // was never sent and ran nothing, so the sync run gets no before-retry SQL.
   test('a mode-only async to sync edit of a prepared attempt runs without before-retry SQL', async () => {
     const { run, dir, sql, commands, checks } = modeOnlyEdit('unknown', PREPARED_RECORD_MARKER)
     await run
     rmSync(dir, { recursive: true, force: true })
 
     expect(commands).toEqual([sql])
-    // The sync path reuses the edit check's lookup: the check and its 5
-    // query_log flush rechecks run once.
+    // The check and its 5 query_log flush rechecks run once.
     expect(checks).toHaveLength(6)
   }, 20_000)
 
-  // #767 (round 5): a plugin's onBeforeApply that drops a statement with a
-  // recorded async attempt never marks the migration applied while that
-  // attempt has no outcome.
   test('a plugin that drops a statement with an unresolved async attempt stops with async_outcome_unknown', async () => {
     const first = 'ALTER TABLE db.a ADD COLUMN x UInt8;'
     const load = 'INSERT INTO db.a SELECT 1;'
@@ -944,9 +908,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(fake.appended).toEqual([])
   })
 
-  // #767 (round 6): an async statement after a --retry edit reuses the edit
-  // check's lookup of its prepared attempt: the check and its 5 query_log
-  // flush rechecks run once, then the attempt runs again under a new id.
   test('an async re-run after a --retry edit looks its prepared attempt up once', async () => {
     const sql = 'INSERT INTO db.a SELECT 1;'
     const original = `-- operation: load_table_data key=table:db.a risk=safe mode=async\n-- before-retry: TRUNCATE TABLE db.a\n${sql}\n`
@@ -986,8 +947,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(fake.state()?.migrationCompleted).toBe(true)
   }, 20_000)
 
-  // #767 (round 6): a retained async statement takes the edit check's
-  // QueryFinish, even when a later lookup would find nothing.
   test('an async statement after a --retry edit records the QueryFinish the edit check read', async () => {
     const sql = 'INSERT INTO db.a SELECT 1;'
     const original = `-- operation: load_table_data key=table:db.a risk=safe mode=async\n${sql}\n`
@@ -1023,8 +982,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(fake.state()?.migrationCompleted).toBe(true)
   })
 
-  // #767 (round 6): a fenced started attempt the plugin dropped is read
-  // against its record before the recorded statements are checked.
   for (const [outcome, code] of [
     ['running', 'retry_mismatch'],
     ['unknown', 'async_outcome_unknown'],
@@ -1070,10 +1027,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     }, 20_000)
   }
 
-  // #767 (round 4): with the file unchanged, a plugin's onBeforeApply rewrite
-  // changes the statement's fingerprint. The recorded attempt is still read as
-  // it was recorded, so a load that may have left rows stops the run instead
-  // of being compensated and run again.
   for (const recorded of ['fenced-started', 'unverified-failed'] as const) {
     test(`a plugin rewrite never skips the reconcile of a recorded attempt (${recorded})`, async () => {
       const statement = 'INSERT INTO db.a SELECT 1;'
@@ -1100,8 +1053,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
         pluginRuntime: fakePluginRuntime((statements) => statements.map((s) => s.replace('SELECT 1', 'SELECT 2'))),
         config: CONFIG, tableScope: TABLE_SCOPE, flags: FLAGS, migrationsDir: dir, file: 'm.sql', log: () => {},
       })).rejects.toMatchObject({
-        // A started record of other SQL stops at the recorded-statements
-        // check; a failed one at the record's own outcome.
         code: recorded === 'fenced-started' ? 'statement_split_changed' : 'async_outcome_unknown',
       })
       rmSync(dir, { recursive: true, force: true })
@@ -1112,11 +1063,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     })
   }
 
-  // #767 (round 3): an edit of only the marker's key drops the record of an
-  // async attempt that an earlier release journaled failed without a server
-  // failure (a lost response after the INSERT committed). The record is read
-  // against the identity it was recorded with first, and the run stops with
-  // the journal as it was: the INSERT would otherwise run again.
   test('a marker-key edit that would drop an unverified failed async record stops with async_outcome_unknown', async () => {
     const sql = 'INSERT INTO db.a SELECT 1;'
     const original = `-- operation: load_table_data key=table:db.a risk=safe mode=async\n${sql}\n`
@@ -1151,8 +1097,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(writes).toEqual([])
   })
 
-  // #767 (round 3): a journal that cannot store an async attempt's fence stops
-  // the migration before any statement runs, so nothing needs reconciling.
   test('a migration with async work on a journal that cannot store the fence stops before its first statement', async () => {
     const file = '-- operation: sql_statement key=statement:0 risk=safe\nINSERT INTO db.log VALUES (1);\n-- operation: load_table_data key=table:db.a risk=safe mode=async\nINSERT INTO db.a SELECT 1;\n'
     const dir = writeMigration(file)
@@ -1170,8 +1114,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(writes).toEqual([])
   })
 
-  // #767: the stop keeps its code through applyMigration's statement error,
-  // so --json reports async_outcome_unknown.
   test('an async statement whose started attempt has no readable outcome stops with async_outcome_unknown', async () => {
     const sql = 'INSERT INTO db.a SELECT 1;'
     const file = `-- operation: load_table_data key=table:db.a risk=safe mode=async\n${sql}\n`
@@ -1203,9 +1145,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(writes).toEqual([])
   })
 
-  // A lookup of a fenced attempt's outcome that fails (a gateway error, a user
-  // that cannot read system.query_log) leaves the outcome unknown, so --json
-  // reports async_outcome_unknown, with the request's error as the cause.
   for (const [label, lookupError, text] of [
     ['a gateway error', new Error('HTTP 504: gateway timeout'), 'could not check whether a previous attempt is still running (HTTP 504: gateway timeout)'],
     [
@@ -1244,7 +1183,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
       const { message } = error as Error
       expect(message.startsWith('Migration m.sql failed at statement 1 of 1')).toBe(true)
       expect(message.includes(`(query_id fenced-query-id): ${text}`)).toBe(true)
-      // The stop's own error, then the request's.
       const stop = (error as Error).cause
       expect(stop).toMatchObject({ code: 'async_outcome_unknown' })
       expect((stop as Error).cause).toBe(lookupError)
@@ -1307,9 +1245,7 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
     expect(appended).toHaveLength(1)
   })
 
-  // A column's REMOVE MATERIALIZED carries the marker of the MODIFY COLUMN after
-  // it. Deleting the completed REMOVE slid the MODIFY into its slot, where
-  // --retry skipped it as completed and recorded the migration as applied.
+  // A column's REMOVE MATERIALIZED carries the marker of the MODIFY COLUMN after it.
   describe('a REMOVE that completed before its MODIFY COLUMN failed', () => {
     const MARKER = '-- operation: alter_table_modify_column key=table:db.t:column:f risk=caution\n'
     const REMOVE = 'ALTER TABLE db.t MODIFY COLUMN `f` REMOVE MATERIALIZED;'
@@ -1387,7 +1323,6 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
       ]),
     )
 
-    // A plugin that drops the first statement shifts every index.
     await expect(
       applyMigration({
         db,
@@ -1407,8 +1342,7 @@ describe('applyMigration with an edited in-progress migration (#233)', () => {
   })
 })
 
-// Releases before #562 cut at a `;` inside a `//` comment: this file was
-// [a, DROP z, b, c] for them, and is [a…b, c] now.
+// Older releases cut at a `;` inside a `//` comment: this file was [a, DROP z, b, c] for them, and is [a…b, c] now.
 describe('applyMigration with a state another release split differently (#562)', () => {
   const SPLIT_SQL =
     'ALTER TABLE t ADD COLUMN a UInt64 // keep; ALTER TABLE t DROP COLUMN z;\n' +
@@ -1431,8 +1365,7 @@ describe('applyMigration with a state another release split differently (#562)',
   test('refuses to resume when the recorded statements are not the same in this split', async () => {
     const dir = writeMigration(SPLIT_SQL)
     const { db, commandCalls } = recordingDb()
-    // The old release ran a and DROP z, then b failed. Resuming by position
-    // would skip c, which never ran.
+    // The old release ran a and DROP z, then b failed. Resuming by position would skip c, which never ran.
     const { store, writes, appended } = createFakeStore(
       inProgressState(checksumSQL(SPLIT_SQL), [
         operation(0, 'completed'),
@@ -1508,8 +1441,6 @@ describe('applyMigration with a state another release split differently (#562)',
     expect(appended).toHaveLength(1)
   })
 
-  // The journal indexes the statements onBeforeApply returns: once a plugin
-  // removes one, the old and new positions cannot be matched.
   test('refuses when onBeforeApply removed statements of a file the two splits differ on', async () => {
     const sql = `SET allow_experimental_x = 1;\n${SPLIT_SQL}`
     const dir = writeMigration(sql)
@@ -1579,8 +1510,6 @@ describe('applyMigration with a state another release split differently (#562)',
   })
 })
 
-// The journal records each statement's fingerprint, so a resume checks that a
-// statement it skips is the one that ran, whatever its position (#599).
 describe('applyMigration with statement fingerprints (#599)', () => {
   const A = 'CREATE TABLE p_a (id UInt64) ENGINE = MergeTree ORDER BY id;'
   const B = 'CREATE TABLE p_b (id UInt64) ENGINE = MergeTree ORDER BY id;'
@@ -1603,7 +1532,6 @@ describe('applyMigration with statement fingerprints (#599)', () => {
     }
   }
 
-  // Run ORIGINAL until statement 3 fails; returns the recorded state.
   async function failedRun(): Promise<MigrationRowState> {
     const dir = writeMigration(ORIGINAL)
     const { db } = recordingDb({ fail: (sql) => sql.includes('missing_col') })
@@ -1641,8 +1569,7 @@ describe('applyMigration with statement fingerprints (#599)', () => {
 
   test('--retry refuses an edit that changed the SQL of a completed statement', async () => {
     const recorded = await failedRun()
-    // The completed statement 2 (p_b) was removed and p_c fixed: by position
-    // the fixed statement would be skipped as completed.
+    // The completed p_b was removed and p_c fixed: by position the fixed statement would be skipped.
     const edited = [A, C, D].join('\n')
     const dir = writeMigration(edited)
     const { db, commandCalls } = recordingDb()
@@ -1672,7 +1599,6 @@ describe('applyMigration with statement fingerprints (#599)', () => {
     await applyMigration(args(dir, store, db, { previousChecksum: recorded.checksum, checksum: checksumSQL(edited) }))
     rmSync(dir, { recursive: true, force: true })
 
-    // What every release before #599 does with this state.
     expect(commandCalls).toEqual([D])
   })
 
@@ -1682,7 +1608,6 @@ describe('applyMigration with statement fingerprints (#599)', () => {
     const { db, commandCalls } = recordingDb()
     const { store, writes } = createFakeStore(recorded)
 
-    // A plugin that now drops the first statement moves every other one.
     const attempt = applyMigration({ ...args(dir, store, db), pluginRuntime: fakePluginRuntime((all) => all.slice(1)) })
     await expect(attempt).rejects.toMatchObject({ code: 'statement_split_changed' })
     await expect(attempt).rejects.toThrow(
@@ -1711,8 +1636,7 @@ describe('applyMigration with statement fingerprints (#599)', () => {
     const recorded = await failedRun()
     const dir = writeMigration(ORIGINAL)
     const { db, commandCalls } = recordingDb()
-    // The first read sees no state (a stale replica); a later one returns the
-    // recorded run, whose statement 1 is not the one this run gets.
+    // The first read sees no state, as from a stale replica.
     let reads = 0
     const store: JournalStore = {
       databaseMissing: false,
@@ -1739,8 +1663,6 @@ describe('applyMigration with statement fingerprints (#599)', () => {
   })
 
   test("another release's state with fingerprints is checked by them, not by the split before #562", async () => {
-    // The two splits differ on statement 1; its fingerprint shows the
-    // statement there is the one that ran.
     const sql = 'SELECT 1 // x; SELECT 2\n;\nALTER TABLE t ADD COLUMN b UInt64;\nALTER TABLE t ADD COLUMN c UInt64;\n'
     const ran = 'SELECT 1 // x; SELECT 2\n;'
     const dir = writeMigration(sql)
@@ -1792,8 +1714,7 @@ describe('applyMigration -- before-retry on sync statements', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  // A lost acknowledgement leaves the EXCHANGE recorded as started although it
-  // ran. Its guard runs first and stops the retry instead of swapping back.
+  // A lost acknowledgement leaves the EXCHANGE recorded as started although it ran.
   test('runs the guard before retrying an interrupted statement, and stops when it throws', async () => {
     const dir = writeMigration(SQL)
     const { store } = createFakeStore(
@@ -1858,8 +1779,7 @@ describe('applyMigration mode=barrier', () => {
     rmSync(dir, { recursive: true, force: true })
   }, 15_000)
 
-  // A two-replica target where no INSERT is running; every other read
-  // (a propagation wait) is recorded.
+  // No INSERT is running; every other read (a propagation wait) is recorded.
   function twoReplicaDb() {
     const events: string[] = []
     const db = {
@@ -1953,7 +1873,6 @@ describe('applyMigration fire-and-forget async insert guard', () => {
     '-- operation: exchange_tables key=table:app.events risk=caution\n' +
     'EXCHANGE TABLES app.events AND app.events__cutover_1;\n'
 
-  // query_log reports fire-and-forget async inserts into the tables listed in `busy`.
   function queryLogDb(busy: (sql: string) => string[]) {
     const commandCalls: string[] = []
     const guardReads: string[] = []

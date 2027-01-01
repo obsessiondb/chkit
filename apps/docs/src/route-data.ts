@@ -15,7 +15,6 @@ export const onRequest = defineRouteMiddleware(async (context, next) => {
 	route.sidebar = group.entries;
 	const previousSiteTitle = route.siteTitle;
 	route.siteTitle = `chkit ${DOCS_PRODUCTS[product].label}`;
-	// Head metadata is prepared before route middleware runs.
 	route.head = route.head.map((item) => {
 		if (item.tag === 'title' && item.content?.endsWith(previousSiteTitle)) {
 			return { ...item, content: item.content.slice(0, -previousSiteTitle.length) + route.siteTitle };
@@ -26,7 +25,6 @@ export const onRequest = defineRouteMiddleware(async (context, next) => {
 		return item;
 	});
 	// Starlight calculates pagination before this middleware selects the menu.
-	// Keep the last/first page of each product from leading into the other one.
 	for (const direction of ['prev', 'next'] as const) {
 		const link = route.pagination[direction];
 		if (link && getDocsProduct(link.href) !== product) {

@@ -1,5 +1,3 @@
-"""Identifier helpers, ported from ``packages/core/src/identifier.ts``."""
-
 from __future__ import annotations
 
 import re
@@ -8,27 +6,16 @@ from chkit.core.key_clause import is_plain_column_reference
 from chkit.core.sql_lexer import unescape_quoted
 from chkit.core.sql_scan import find_quote_end
 
-# ASCII control characters (incl. NUL). ClickHouse cannot round-trip them in a
-# name reliably, and they are never intentional in a schema object name.
+# ClickHouse cannot round-trip these in a name reliably.
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def quote_identifier(name: str) -> str:
-    """Wrap a name in backticks, escaping backslashes and backticks.
-
-    The name can never terminate the quoted identifier early. Matches
-    ClickHouse's own formatting of quoted identifiers.
-    """
     escaped = name.replace("\\", "\\\\").replace("`", "\\`")
     return f"`{escaped}`"
 
 
 def render_identifier(name: str) -> str:
-    """Render a database or object name.
-
-    Plain identifiers stay bare so generated SQL is unchanged for existing
-    schemas; anything else is quoted and escaped.
-    """
     return name if is_plain_column_reference(name) else quote_identifier(name)
 
 
@@ -37,7 +24,6 @@ def render_qualified_name(database: str, name: str) -> str:
 
 
 def describe_invalid_identifier(name: str) -> str | None:
-    """Return why a name cannot be used as a ClickHouse identifier, if it can't."""
     if len(name) == 0:
         return "is empty"
     if _CONTROL_CHARACTER.search(name):
@@ -46,10 +32,6 @@ def describe_invalid_identifier(name: str) -> str | None:
 
 
 def unquote_identifiers(sql: str) -> str:
-    """Replace every backtick-quoted identifier with its raw, unescaped name.
-
-    String literals are left untouched.
-    """
     out: list[str] = []
     i = 0
     while i < len(sql):

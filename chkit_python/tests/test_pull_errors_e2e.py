@@ -1,7 +1,3 @@
-"""pull reports its errors as the TS pull plugin does (#487): on stdout, as
-``Pull schema failed: <message>`` or the ``{ok, command, error}`` envelope,
-with exit 2 for a config error and 1 for any other error."""
-
 from __future__ import annotations
 
 import json
@@ -47,7 +43,6 @@ def test_pull_reports_an_existing_out_file_as_ts_does(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     _write_config(tmp_path, resolve_live_env().clickhouse_database)
-    # A database that does not exist: pull writes an empty schema.
     args = ["--database", f"{create_prefix('pull_err_py')}db", "--out-file", "pulled.py"]
     message = (
         f"Output file already exists at {tmp_path.resolve() / 'pulled.py'}. "
@@ -79,7 +74,6 @@ def test_pull_reports_a_clickhouse_error_as_ts_does(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     database = f"{create_prefix('pull_err_py')}missing"
     _write_config(tmp_path, database)
-    # ClickHouse's own message, which can add a hint after the first sentence.
     message = f"Database {database} does not exist."
 
     text = _pull("--dryrun")

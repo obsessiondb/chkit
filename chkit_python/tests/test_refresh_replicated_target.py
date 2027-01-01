@@ -1,6 +1,3 @@
-"""A refreshable view without APPEND on a Replicated target warns, as in TS
-(``packages/cli/src/test/refresh-replicated-target.test.ts``)."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +18,6 @@ rollup_mv = materialized_view(database="app", name="daily_mv",
 definitions = schema(rollup, rollup_mv)
 """
 
-# The hook makes the target engine Replicated, with non-canonical padding.
 PLUGIN = """from chkit.plugins import ChxPlugin, ChxPluginManifest
 
 

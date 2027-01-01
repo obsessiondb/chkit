@@ -39,7 +39,6 @@ import {
   type TableDriftDetail,
 } from './compare.js'
 
-// A batch formats each distinct fragment once, even when several objects share it.
 type FragmentOwners = Map<string, string[]>
 
 function addFragments(batch: FragmentOwners, object: string, fragments: string[]) {
@@ -51,13 +50,7 @@ function addFragments(batch: FragmentOwners, object: string, fragments: string[]
   }
 }
 
-/**
- * Build a canonicalizer for every SQL fragment across the compared tables,
- * views and dictionaries, one batched ClickHouse query per kind. Returns
- * undefined when there is nothing to canonicalize or ClickHouse can't format
- * (old server, offline) — the comparer then falls back to plain string
- * normalization.
- */
+/** Undefined when there is nothing to canonicalize or ClickHouse can't format (old server, offline). */
 async function buildSqlCanonicalizer(
   db: ClickHouseExecutor,
   expressions: FragmentOwners,
@@ -74,8 +67,7 @@ async function buildSqlCanonicalizer(
     const format = createSqlFormatter(db, (error) => {
       debug('drift', `function registry unavailable, keeping function names as written: ${String(error)}`)
     })
-    // One after the other: the CLI's executor is bound to one HTTP session, and
-    // ClickHouse rejects a second query while the session is busy.
+    // One after the other: the executor is bound to one HTTP session, and ClickHouse rejects a second query while it is busy.
     const expressionMap = await format([...expressions.keys()], { wrap: true, onInvalidSQL: onInvalidSQL(expressions) })
     const queryMap = await format([...queries.keys()], { wrap: false, storedQueryPairs, onInvalidSQL: onInvalidSQL(queries) })
     return {
@@ -106,13 +98,7 @@ export interface DriftPayload {
   unmanagedClauses: UnmanagedClause[]
 }
 
-/**
- * Decide whether a schema has drifted. Objects that exist in ClickHouse but are
- * not in the schema (`extra_object` → `extraCount`) are NOT drift by default:
- * on a shared database every unmanaged table would otherwise break the CI gate.
- * Opt in with `check.failOnExtraObjects` to treat them as drift (e.g. when chkit
- * owns the whole database).
- */
+/** Extra objects are not drift by default: on a shared database every unmanaged table would fail the CI gate. */
 export function computeDrifted(input: {
   missingCount: number
   kindMismatchCount: number

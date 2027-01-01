@@ -1,20 +1,3 @@
-"""Uniform error handling for plugin command implementations.
-
-A plugin command's `run` implementation may raise a config error
-(missing required option, invalid value) or a runtime error. The CLI
-needs to distinguish them:
-
-- exit 0 (or None / int returned by the handler) on success
-- exit 1 on generic failure
-- exit 2 on config error (specifically `isinstance(err, config_error_class)`)
-
-Output formatting also varies: in `--json` mode we wrap the message in a
-machine-readable envelope; otherwise we print a human-readable line.
-
-This helper centralises that policy so every plugin command behaves
-identically. Mirrors `wrapPluginRun` from `@chkit/core/plugin-error.ts`.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable

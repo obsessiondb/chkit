@@ -20,7 +20,6 @@ interface User {
 
 const configured: User = { name: env.clickhouseUser, password: env.clickhousePassword }
 
-// status only reads the journal, so any user that can SELECT it can run it (#414).
 describe('ingest status as a read-only user (#414)', () => {
   for (const readonly of [undefined, 1, 2] as const) {
     const label = readonly === undefined ? 'the configured user' : `a readonly = ${readonly} user`
@@ -118,8 +117,6 @@ async function tableExists(admin: ClickHouseExecutor, name: string): Promise<boo
   return rows.length > 0
 }
 
-// The kinds of the queries `user` sent since `since` that name the journal,
-// read on every replica once status's journal read is logged.
 async function loggedStatusQueries(admin: ClickHouseExecutor, user: User, journalTable: string, since: string): Promise<string[]> {
   const fanout = await resolveReplicaFanout(admin)
   const queryLog = fanout ? allReplicas(fanout, 'system.query_log') : 'system.query_log'

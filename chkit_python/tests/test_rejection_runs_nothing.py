@@ -1,6 +1,3 @@
-"""#767 (Opus review): only a SELECT or an INSERT applies nothing before its
-pipeline starts; every other statement, and one that cannot be told, may."""
-
 from __future__ import annotations
 
 import pytest

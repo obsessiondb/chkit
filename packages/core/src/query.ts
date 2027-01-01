@@ -8,7 +8,6 @@ import { type NamedParam, paramDefault, paramName, paramType } from './query-par
 import { isTemplate, templateText } from './sql-template.js'
 import { tokenizeSQL } from './sql-lexer.js'
 
-/** The part of a `@clickhouse/client` client that queries use. */
 export interface QueryClient {
   query(params: {
     query: string
@@ -20,7 +19,6 @@ export interface QueryClient {
   }): Promise<QueryResult>
 }
 
-/** The part of a client's query result that queries read. */
 export interface QueryResult {
   text(): Promise<string>
 }
@@ -43,29 +41,28 @@ export interface QueryCallOptions {
   clickhouse_settings?: Record<string, unknown>
   query_id?: string
   abort_signal?: AbortSignal
-  /** Runs the query on this client instead of the one bound with `createQuery`. */
+  /** Used instead of the client bound with `createQuery`. */
   client?: QueryClient
   /** Overrides `logComment` from `createQuery` for this call. */
   logComment?: boolean
 }
 
-/** A query definition. Interpolate it into another query to use it as a subquery. */
+/** Interpolate it into another query to use it as a subquery. */
 export interface QueryDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
   readonly name: string | undefined
   readonly version: number
-  /** The SQL sent to ClickHouse, with each param as a `{name:Type}` placeholder. */
+  /** Each param is a `{name:Type}` placeholder. */
   readonly sql: string
-  /** A `z.object` of every param, including those of composed queries. */
+  /** Includes the params of composed queries. */
   readonly params: z.ZodObject<S>
 }
 
-/** A query you call with its params; it validates them through `params` and returns the rows. */
 export interface Query<S extends z.ZodRawShape = z.ZodRawShape, Row = Record<string, unknown>, Raw = QueryResult>
   extends QueryDefinition<S> {
   (...args: QueryArgs<S>): Promise<Row[]>
   /** Types the rows as `R` without parsing them. */
   returns<R>(): Query<S, R, Raw>
-  /** Runs the query like a call, but returns the client's result unparsed, e.g. to `stream()` a bulk read. */
+  /** Returns the client's result unparsed, e.g. to `stream()` a bulk read. */
   raw<C extends QueryClient>(
     params: QueryArgs<S>[0],
     options: QueryCallOptions & { client: C },
@@ -73,13 +70,11 @@ export interface Query<S extends z.ZodRawShape = z.ZodRawShape, Row = Record<str
   raw(...args: QueryArgs<S>): Promise<Raw>
 }
 
-/** A chkit table, view, materialized view or dictionary. */
 export type QueryObjectRef = Pick<
   TableDefinition | ViewDefinition | MaterializedViewDefinition | DictionaryDefinition,
   'kind' | 'database' | 'name'
 >
 
-/** What a query template accepts: named params, queries and chkit objects. */
 export type QueryInterpolation = NamedSchema | QueryDefinition | QueryObjectRef
 
 type QueryTemplate<Row, Raw> = <const V extends readonly QueryInterpolation[]>(
@@ -87,7 +82,7 @@ type QueryTemplate<Row, Raw> = <const V extends readonly QueryInterpolation[]>(
   ...values: V
 ) => Query<ParamsShape<V>, Row, Raw>
 
-/** `Raw` is what `.raw()` returns without a `client` option: the bound client's own query result. */
+/** `Raw` is what `.raw()` returns without a `client` option. */
 export interface QueryTag<Raw = QueryResult> extends QueryTemplate<Record<string, unknown>, Raw> {
   <R extends z.ZodType | undefined = undefined>(options: QueryOptions<R>): QueryTemplate<RowOf<R>, Raw>
 }
@@ -137,11 +132,7 @@ const READONLY_LOG_COMMENT = /Cannot modify 'log_comment' setting in readonly mo
 const OBJECT_KINDS = new Set<unknown>(['table', 'view', 'materialized_view', 'dictionary'])
 const paramSpecs = new WeakMap<object, ReadonlyMap<string, ParamSpec>>()
 
-/**
- * Binds queries to a client: `createQuery(client)`, or a function returning
- * one, sync or async, which runs on the first call and is cached. A function
- * that throws runs again on the next call.
- */
+/** A `source` function runs on the first call and is cached; one that throws runs again on the next call. */
 export function createQuery<C extends QueryClient>(
   source: C | (() => C | Promise<C>),
   options: CreateQueryOptions = {},
@@ -157,12 +148,7 @@ export function createQuery<C extends QueryClient>(
   return queryTag({ resolveClient, logComment: options.logComment ?? true }) as QueryTag<ClientResult<C>>
 }
 
-/**
- * Defines a query from a tagged template, with options first when needed:
- * query({ name: 'top_cities' })`SELECT ...`. Params are named with `p`;
- * interpolated queries become subqueries and their params merge by name.
- * Queries from this unbound `query` run with `{ client }` in their call options.
- */
+/** Not bound to a client: pass `{ client }` in the call options, or use `createQuery`. */
 export const query = queryTag(undefined)
 
 function queryTag(binding: Binding | undefined): QueryTag {
@@ -274,13 +260,8 @@ function defineQuery(
 }
 
 /**
- * Formats a param value for its ClickHouse type, because ClickHouse rejects a
- * trailing `Z` in a DateTime64 param and a fractional epoch in a DateTime one,
- * and @clickhouse/client's own Date formatting fails inside arrays and maps.
- * Dates and ISO strings become epoch seconds; an ISO string keeps all its
- * fraction digits, but a DateTime64 less than a second before the epoch throws,
- * because ClickHouse drops its sign. Array elements and Map values follow their
- * own type, and numeric Map keys stay unquoted. JSON values are sent as JSON text.
+ * ClickHouse rejects a trailing `Z` in a DateTime64 param and a fractional epoch in a DateTime one, and @clickhouse/client's own Date formatting fails inside arrays and maps.
+ * A DateTime64 less than a second before the epoch throws, because ClickHouse drops its sign.
  */
 function serializeParam(value: unknown, type: string): unknown {
   const wrapped =
@@ -308,10 +289,7 @@ function serializeParam(value: unknown, type: string): unknown {
   return `${units < 0n ? '-' : ''}${digits.slice(0, -scale)}.${digits.slice(-scale)}`
 }
 
-/**
- * A Decimal Map key as a number, which @clickhouse/client sends unquoted, as
- * long as the number keeps every digit; a quoted key fails to parse.
- */
+/** @clickhouse/client sends only number keys unquoted, and ClickHouse fails to parse a quoted one. */
 function decimalKey(text: string): number {
   const value = Number(text)
   const plain = (digits: string) =>
@@ -320,7 +298,6 @@ function decimalKey(text: string): number {
   return value
 }
 
-/** Whole epoch seconds and the fraction digits of a Date or an ISO datetime string. */
 function epochParts(value: unknown): { seconds: number; fraction: string } | undefined {
   if (value instanceof Date) {
     const ms = value.getTime()

@@ -1,5 +1,3 @@
-"""SQL rendering tests."""
-
 from __future__ import annotations
 
 from chkit.core.canonical import canonicalize_definitions
@@ -31,7 +29,6 @@ def test_render_table_minimal() -> None:
 
 
 def test_table_without_primary_key_inherits_order_by() -> None:
-    # TS model.ts: an omitted primaryKey defaults to orderBy (#271, #453).
     snake = table(
         database="app",
         name="events",

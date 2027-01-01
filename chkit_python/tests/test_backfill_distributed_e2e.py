@@ -1,20 +1,4 @@
-"""1:1 port of ``packages/plugin-backfill/src/async-backfill-distributed.e2e.test.ts``.
-
-#821: a chunk is done only once its rows are written, also downstream.
-
-A chunk INSERT into a Distributed table used to return once its rows were
-queued on the initiator for background delivery (distributed_foreground_insert
-= 0 by default), so the chunk was checkpointed done before any row reached a
-shard. The local stack's one-node ``cluster`` (test/infra/clickhouse.xml)
-writes its local shard in place, so the chunk runs with
-prefer_localhost_replica = 0, as a profile could set it, and delivery is
-stopped: rows that go through the queue stay in it.
-
-A profile with materialized_views_ignore_errors = 1 let a chunk end done
-although a materialized view on its target failed to write its rows (to a
-shard it could not reach, once delivery is in the foreground).
-"""
-
+# With prefer_localhost_replica = 0 and delivery stopped, queued rows stay in the queue.
 from __future__ import annotations
 
 import re
@@ -119,8 +103,7 @@ def ctx() -> Iterator[_Ctx]:
     ddl.execute(f"CREATE TABLE {context.fqn('source')} (id UInt64) ENGINE = MergeTree ORDER BY id")
     ddl.execute(f"INSERT INTO {context.fqn('source')} SELECT number FROM numbers({SOURCE_ROWS})")
     ddl.execute(f"CREATE TABLE {context.fqn('local')} (id UInt64) ENGINE = MergeTree ORDER BY id")
-    # A chunk that lands on a replica which cannot see the source yet copies
-    # nothing and still ends done: every one of a few stateless reads sees it.
+    # A chunk on a replica that cannot see the source yet copies nothing and still ends done.
     wait_for_table_on_every_replica(ddl, context.database, context.prefix + "local")
     seen = [0]
 
@@ -130,7 +113,7 @@ def ctx() -> Iterator[_Ctx]:
         try:
             reader = ClickHouseClient.connect(config)
             full = context.count_rows(reader, "source") == SOURCE_ROWS
-        except Exception:  # no connection, or a replica that does not list the table yet
+        except Exception:
             full = False
         finally:
             if reader is not None:
@@ -207,15 +190,14 @@ def test_a_chunk_whose_materialized_view_fails_to_write_is_not_done(ctx: _Ctx) -
         state = progress.get(CHUNK.id)
         statuses.append(state.status if state is not None else None)
 
-    # The INSERT's error can come back as its send's response, which stops the
-    # run, or later through system.query_log, which records it failed.
+    # The INSERT's error can come back with its send or later through system.query_log.
     try:
         result = ctx.run_chunk(
             executor, "mv_target", f"{ctx.prefix}mv_plan", on_progress=on_progress
         )
         state = result.progress[CHUNK.id]
         outcome = f"run ended, chunk {state.status}: {state.error or ''}"
-    except Exception as error:  # the run stopping is one of the two outcomes asserted
+    except Exception as error:
         outcome = f"run stopped: {error}"
     finally:
         if executor is not ctx.run_executor:

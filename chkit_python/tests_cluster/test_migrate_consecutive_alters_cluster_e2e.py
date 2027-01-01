@@ -1,15 +1,3 @@
-"""Port of the #240 case in ``packages/cli/test/cluster-2shard.e2e.test.ts``.
-
-The consecutive dependent ALTERs of ``tests/test_migrate_consecutive_alters_e2e.py``
-on a ReplicatedMergeTree table, every statement ``ON CLUSTER`` the 2-shard x
-2-replica cluster (``test/cluster/2shard``), applied by chkit-py migrate with
-``clickhouse.cluster`` set. Every node of both shards must end on the final schema.
-
-Like the TS cluster suites this lives outside the default test path: run it
-explicitly after ``bun run cluster:2shard:up`` with ``pytest tests_cluster``.
-Hard-fails (never skips) if a node is unreachable.
-"""
-
 from __future__ import annotations
 
 import json
@@ -93,6 +81,6 @@ def _connect_or_fail(url: str) -> Any:
             database=DATABASE,
         )
         client.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable node
+    except Exception as exc:
         pytest.fail(f"Cluster node unreachable at {url}: {exc!r}", pytrace=False)
     return client

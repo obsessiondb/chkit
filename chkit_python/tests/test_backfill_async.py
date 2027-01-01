@@ -1,13 +1,3 @@
-"""Tests for the async backfill execution loop.
-
-1:1 port of ``packages/plugin-backfill/src/async-backfill.test.ts``.
-
-Covers ``execute_backfill`` (completion, failures, concurrency ordering,
-progress callbacks, intermediate metrics, resume, poll-error handling,
-replay of failed chunks, unknown outcomes) and ``sync_progress``
-(server-side reconciliation via ``system.processes`` / ``system.query_log``).
-"""
-
 from __future__ import annotations
 
 import json
@@ -65,12 +55,7 @@ def _ids_in(statement: str) -> list[str] | None:
 
 
 class MockExecutor:
-    """A scripted server: each query id walks through its list of statuses. A
-    ``running`` status is in system.processes, and a read of it there moves the
-    id to its next status; a ``finished`` or ``failed`` one is a
-    QueryFinish or ExceptionWhileProcessing row in system.query_log. A key
-    ending in ``-*`` scripts every id with that prefix (a replay's random id)."""
-
+    # A read of a ``running`` id moves it to its next status. A ``-*`` key scripts a prefix.
     def __init__(self, statuses: dict[str, list[QueryStatus]] | None = None) -> None:
         self._statuses = statuses if statuses is not None else {}
         self._cursors: dict[str, int] = {}
@@ -94,8 +79,6 @@ class MockExecutor:
     transport_admission = True
 
     def submit_once(self, statement: str, query_id: str) -> str:
-        """Sends once, asking the admission as the request enters the
-        transport, as ``ClickHouseClient.submit_once`` does."""
         admission = SEND_ADMISSION.get()
         if admission is not None:
             if not admission.admit():
@@ -105,15 +88,11 @@ class MockExecutor:
         return self.submit(statement, query_id)
 
     def query(self, statement: str) -> _Result:
-        # Rows in a result, as the client returns them (the replica probe
-        # reads ``.rows``).
         return _Result(self._rows(statement))
 
     def _rows(self, statement: str) -> list[dict[str, object]]:
-        # A replay reads the server time for its query_log bound.
         if "now64" in statement:
             return [{"now_ms": str(int(time.time() * 1000))}]
-        # One replica, which answers the strict probe.
         if "system.one" in statement:
             return [{"replicas": 1}]
         ids = _ids_in(statement)
@@ -160,8 +139,6 @@ def _scripted_log_row(query_id: str, status: QueryStatus) -> dict[str, object]:
 
 
 class SubmitRecordingExecutor(MockExecutor):
-    """Records the order of submitted query IDs (thread-safe)."""
-
     def __init__(self, statuses: dict[str, list[QueryStatus]]) -> None:
         super().__init__(statuses)
         self.submit_order: list[str] = []
@@ -318,21 +295,16 @@ def test_reports_intermediate_metrics_while_running() -> None:
         on_progress=lambda p: progress_snapshots.append(dict(p)),
     )
 
-    # Should have at least 3 progress calls: submitted, running (with metrics), done
     assert len(progress_snapshots) >= 3
 
-    # Find the running snapshots with metrics
-    # Each process snapshot is saved before query_log is read, so a poll can
-    # save twice: the process rows, then the poll's outcome.
+    # A poll can save twice: the process rows, then the poll's outcome.
     running_snapshots = [p for p in progress_snapshots if p["c1"].status == "running"]
     first = next(p for p in running_snapshots if p["c1"].read_rows == 100)
     assert first["c1"].elapsed_ms == 1000
     later = next(p for p in running_snapshots if p["c1"].read_rows == 500)
     assert later["c1"].elapsed_ms == 3000
-    # Written rows never go down: the scripted log already shows the finish.
     assert (later["c1"].written_rows or 0) >= 50
 
-    # Final snapshot should be done
     last_snapshot = progress_snapshots[-1]
     assert last_snapshot["c1"].status == "done"
     assert last_snapshot["c1"].written_rows == 200
@@ -418,8 +390,6 @@ def _unknown_error(query_id: str, reason: str) -> str:
     )
 
 
-# #765: losing contact is no evidence that the chunk failed, and a failed
-# chunk is what --replay-failed runs again. No chunk starts after it.
 def test_a_polling_outage_stops_the_run_after_the_chunk_in_flight() -> None:
     class AlwaysErrorExecutor(SubmitRecordingExecutor):
         def _rows(self, statement: str) -> list[dict[str, object]]:
@@ -501,8 +471,6 @@ def test_a_first_attempt_records_its_query_id_before_its_submit() -> None:
 
     class CheckingExecutor(MockExecutor):
         def submit(self, statement: str, query_id: str | None = None) -> str:
-            # A run that stops while the INSERT runs must not leave a chunk
-            # that looks never submitted: a resume would submit it again.
             assert saved[-1]["c1"] == BackfillChunkState(
                 status="pending", query_id=f"backfill-{PLAN_ID}-c1", single_send=True
             )
@@ -555,13 +523,10 @@ def test_sync_discovers_submitted_but_untracked_queries_from_server() -> None:
 
     synced = sync_progress(ServerStateExecutor(), PLAN_ID, SYNC_CHUNK_IDS, progress)
 
-    # c1 was found completed in query_log
     assert synced["c1"].status == "done"
     assert synced["c1"].written_rows == 500
-    # c2 was found running in system.processes
     assert synced["c2"].status == "running"
     assert synced["c2"].query_id == f"backfill-{PLAN_ID}-c2"
-    # c3 had no server state — stays pending
     assert synced["c3"].status == "pending"
 
 
@@ -605,21 +570,15 @@ def test_sync_leaves_a_failure_it_reads_once_unsettled() -> None:
         ),
     }
 
-    # One read never proves a failure: a replica that flushes late could still
-    # show a row that turns it unknown. execute_backfill reads it again.
+    # One read never proves a failure: a replica that flushes late could still show another row.
     synced = sync_progress(FailedServerStateExecutor(), PLAN_ID, ["c1"], progress)
     assert synced["c1"] == progress["c1"]
 
 
-# #289: a chunk query runs on the replica that received it. Resume submits
-# every chunk ``sync_progress`` does not find, so it reads each replica.
+# A chunk query is visible only on the replica that received it.
 
 
 class ReplicatedServerExecutor(SubmitRecordingExecutor):
-    """A multi-replica server: the replica probe of ``cluster`` finds ``replicas``.
-    ``running`` is in system.processes for the first ``running_reads`` reads;
-    then ``finished`` is a QueryFinish row of each of them."""
-
     def __init__(
         self,
         *,
@@ -686,7 +645,6 @@ def test_sync_reads_every_replica_without_clickhouse_cluster() -> None:
     processes, query_log = executor.status_reads()
     assert "FROM clusterAllReplicas('default', system.processes)" in processes
     assert "FROM clusterAllReplicas('default', system.query_log)" in query_log
-    # A replica that cannot be read fails the read instead of being skipped.
     assert "SETTINGS skip_unavailable_shards = 0" in processes
     assert "SETTINGS skip_unavailable_shards = 0" in query_log
 
@@ -707,7 +665,6 @@ def test_sync_fails_instead_of_reporting_a_chunk_not_running() -> None:
 
 def test_resume_reads_configured_cluster_and_attaches_to_running_chunk() -> None:
     query_id = f"backfill-{PLAN_ID}-c1"
-    # Running at the resume's read, finished by the first poll.
     executor = ReplicatedServerExecutor(
         cluster="analytics",
         replicas=4,
@@ -723,7 +680,6 @@ def test_resume_reads_configured_cluster_and_attaches_to_running_chunk() -> None
         chunk_ids=["c1"],
         build_query=lambda _chunk_id: "SELECT 1",
         poll_interval_ms=10,
-        # A run that crashed between submit and its state write.
         resume_from={"c1": BackfillChunkState(status="pending")},
     )
 
@@ -753,17 +709,7 @@ def test_resume_submits_nothing_when_a_replica_cannot_be_read() -> None:
     assert executor.submit_order == []
 
 
-# A ClickHouse stand-in with the timing that matters for a replay (#765). An
-# attempt the run submits is in system.processes for ``running_reads`` reads of
-# system.processes, then logged once ``unflushed_log_reads`` more query_log
-# reads have passed: the flush gap. An attempt that ended before the run
-# starts is logged after ``hidden_log_reads`` query_log reads (infinity:
-# never, as with log_queries = 0 or a log that has not flushed). Earlier
-# attempts' rows stay visible throughout. The time probe answers
-# ``clock_offset_ms`` from the client's clock; the replica that runs a
-# submitted attempt stamps it ``submit_clock_offset_ms`` from it. A query_log
-# read pruned by event_date hides the rows of attempts that started before
-# that day.
+# Models the query_log flush gap; ``hidden_log_reads`` infinity stands for log_queries = 0.
 DAY_MS = 24 * 60 * 60_000
 _PRUNING = re.compile(r"event_date >= toDate32\(parseDateTimeBestEffort\('([^']*)'\)\) - 1")
 
@@ -771,7 +717,7 @@ _PRUNING = re.compile(r"event_date >= toDate32\(parseDateTimeBestEffort\('([^']*
 @dataclass
 class _SimAttempt:
     query_id: str
-    outcome: str  # finished | failed | partial (failed after writing rows) | started
+    outcome: str
     start_ms: float | None = None
     running_reads: int = 0
     status_reads: int = 0
@@ -824,7 +770,6 @@ class SimulatedServer(MockExecutor):
         submitted = query_id if query_id is not None else str(uuid.uuid4())
         with self._lock:
             self.submits.append(submitted)
-            # The attempt's id is durable before its submit.
             saved = self.persisted[-1].get("c1") if self.persisted else None
             if saved is None or saved.status != "pending" or saved.query_id != submitted:
                 msg = f"submitted {submitted} before the checkpoint recorded it ({saved})"
@@ -890,7 +835,6 @@ class SimulatedServer(MockExecutor):
 
 
 def _pruned_before(statement: str) -> float | None:
-    """``event_date >= toDate32(after) - 1``, as a time in ms."""
     after = _PRUNING.search(statement)
     if after is None:
         return None
@@ -933,8 +877,7 @@ NEVER = float("inf")
 
 
 def _killed_first() -> _SimAttempt:
-    # The killed first attempt, seconds before the replay: its failure is newer
-    # than the 60 s window older releases subtracted from the replay's start.
+    # Newer than the 60 s window older releases subtracted from the replay's start.
     return _SimAttempt(
         query_id=FIRST_ID, outcome="failed", start_ms=time.time() * 1000 - 5_000
     )
@@ -1003,7 +946,6 @@ def test_replay_started_seconds_after_the_failure_ends_done() -> None:
         replay_failed=True,
     )
 
-    # Releases that reused the first id read its failure while the replay ran.
     assert len(server.submits) == 1
     replay_id = server.submits[0]
     assert replay_id != FIRST_ID
@@ -1014,8 +956,6 @@ def test_replay_started_seconds_after_the_failure_ends_done() -> None:
 
 
 def test_resume_in_the_flush_gap_of_a_committed_replay_records_it_done() -> None:
-    # The run died while the replay's submit waited for the INSERT, which then
-    # committed; its QueryFinish is not in query_log at the first read.
     server = SimulatedServer(
         attempts=[
             _killed_first(),
@@ -1047,8 +987,7 @@ def test_resume_in_the_flush_gap_of_a_failed_replay_records_it_failed() -> None:
     )
 
 
-# Finding 1: query_log can flush after the recheck window, or not at all, so
-# no row is no proof that a recorded attempt never ran.
+# query_log can flush late or never, so no row is no proof that an attempt never ran.
 @pytest.mark.parametrize("recorded_id", [RECORDED_REPLAY_ID, FIRST_ID])
 def test_a_recorded_attempt_with_no_row_stops_the_resume_and_accept_unknown_replays_it(
     recorded_id: str,
@@ -1070,7 +1009,6 @@ def test_a_recorded_attempt_with_no_row_stops_the_resume_and_accept_unknown_repl
             _run_once(server, recorded(), replay_failed=replay_failed)
         assert str(raised.value) == _unknown_error(recorded_id, NO_OUTCOME)
     assert server.submits == []
-    # The last read has no time bound.
     assert "event_date" not in server.log_queries[-1]
 
     accepted = _run_once(server, recorded(), accept_unknown=True)
@@ -1084,8 +1022,7 @@ def test_a_recorded_attempt_with_no_row_stops_the_resume_and_accept_unknown_repl
     )
 
 
-# The submit returns when the INSERT ends, so every poll starts in the
-# query_log flush gap. A short poll interval must not shorten the wait.
+# The submit returns when the INSERT ends, so every poll starts in the query_log flush gap.
 def test_polls_wait_out_a_flush_gap_longer_than_max_poll_errors_polls() -> None:
     server = SimulatedServer(next_outcomes=["finished"], unflushed_log_reads=15)
 
@@ -1179,10 +1116,6 @@ def test_failed_replay_keeps_its_id_and_is_replayed_under_a_third_id() -> None:
     )
 
 
-# Round-2 item 7: whether an attempt is unknown never depends on the flags.
-# --replay-failed replays a proved failure, --accept-unknown an unresolved
-# attempt, such as a failure an older release recorded for a polling outage,
-# which the server never showed.
 @pytest.mark.parametrize(
     ("replay_failed", "accept_unknown", "replayed"),
     [
@@ -1247,15 +1180,12 @@ def test_replay_failed_and_accept_unknown_each_replay_their_own_chunks(
 PARTIAL = "it failed after writing 42 rows, which a replay would write again"
 
 
-# Round-2 item 5: an attempt that failed after writing rows leaves them in the
-# table; a replay writes them again.
 def test_a_failure_after_written_rows_is_unknown_and_only_accept_unknown_replays_it() -> None:
     server = SimulatedServer(
         attempts=[_SimAttempt(query_id=RECORDED_REPLAY_ID, outcome="partial")],
         next_outcomes=["finished"],
     )
 
-    # In flight when the run stopped: this release never records such a failure.
     def recorded() -> BackfillProgress:
         return {
             "c1": BackfillChunkState(
@@ -1286,16 +1216,12 @@ def test_a_run_whose_chunk_fails_after_written_rows_stops_instead_of_recording_i
         _run_once(server, None)
 
     assert str(raised.value) == _unknown_error(FIRST_ID, PARTIAL)
-    # Seen running, then failed: it keeps that state, not failed.
     assert (server.persisted[-1]["c1"].status, server.persisted[-1]["c1"].query_id) == (
         "running",
         FIRST_ID,
     )
 
 
-# Round-2 item 6: an older release saved a chunk's query id only after its
-# submit returned, so a chunk its checkpoint lists as pending, or not at all,
-# may have run.
 @pytest.mark.parametrize("listed", [False, True])
 def test_an_unversioned_checkpoints_pending_or_missing_chunk_with_no_outcome_is_unknown(
     listed: bool,
@@ -1311,7 +1237,6 @@ def test_an_unversioned_checkpoints_pending_or_missing_chunk_with_no_outcome_is_
         _run_once(legacy, resume_from(), checkpoint_version=None)
     assert str(raised.value) == _unknown_error(FIRST_ID, NO_OUTCOME)
     assert legacy.submits == []
-    # Saved in this release's format: recorded as may have run.
     assert legacy.persisted[-1]["c1"] == BackfillChunkState(status="pending", query_id=FIRST_ID)
 
     accepted = _run_once(legacy, resume_from(), accept_unknown=True, checkpoint_version=None)
@@ -1338,8 +1263,7 @@ def test_an_unversioned_checkpoints_chunk_that_committed_is_done_without_a_flag(
     assert (result.progress["c1"].status, result.progress["c1"].query_id) == ("done", FIRST_ID)
 
 
-# Finding 6: the replica that runs the replay can stamp it days before the
-# replica the bound came from. Pruned reads miss it; the last read does not.
+# The replica that runs the replay can stamp it days before the one the bound came from.
 def test_a_replay_stamped_by_a_replica_clock_days_behind_the_time_probe_settles_done() -> None:
     server = SimulatedServer(
         attempts=[_killed_first()],
@@ -1356,7 +1280,6 @@ def test_a_replay_stamped_by_a_replica_clock_days_behind_the_time_probe_settles_
 
     replay_id = server.submits[0]
     assert (result.progress["c1"].status, result.progress["c1"].query_id) == ("done", replay_id)
-    # The bound prunes query_log by event_date: an hour before the server's time.
     submitted_at = result.progress["c1"].submitted_at or ""
     lag = time.time() * 1000 - datetime.fromisoformat(
         submitted_at.replace("Z", "+00:00")
@@ -1387,8 +1310,6 @@ def test_a_resume_after_the_same_skew_settles_a_recorded_replay_done() -> None:
     )
 
 
-# Finding 2: an older release replayed under the chunk's id, so the first
-# attempt's failure is a row of the replay's id too.
 def test_older_release_shared_id_replay_with_only_a_failure_is_unknown_not_failed() -> None:
     submitted_at = _iso_ms_ago(60_000)
     server = SimulatedServer(attempts=[_killed_first()], next_outcomes=["finished"])
@@ -1418,8 +1339,6 @@ def test_older_release_shared_id_replay_with_only_a_failure_is_unknown_not_faile
 
 def test_older_release_shared_id_replay_seen_running_is_not_taken_for_the_failure() -> None:
     submitted_at = _iso_ms_ago(60_000)
-    # Running at the resume's read; its QueryFinish appears a few log reads
-    # after it leaves system.processes, while the first failure is visible.
     server = SimulatedServer(
         attempts=[
             _killed_first(),
@@ -1429,7 +1348,6 @@ def test_older_release_shared_id_replay_seen_running_is_not_taken_for_the_failur
         ]
     )
 
-    # A wide flush window: the QueryFinish shows a few log reads late.
     result = _run_once(
         server,
         {"c1": BackfillChunkState(status="pending", submitted_at=submitted_at)},
@@ -1473,9 +1391,6 @@ def test_older_release_shared_id_replay_that_stops_with_no_finish_ends_the_run_u
 def test_older_release_replay_committed_in_the_flush_gap_is_not_taken_for_the_failure(
     status: str,
 ) -> None:
-    # An older release reset c1 (submitted_at = now - 60 s) and submitted the
-    # replay under the shared id; the run died and this release resumes before
-    # the replay's QueryFinish is in query_log.
     submitted_at = _iso_ms_ago(60_000)
     server = SimulatedServer(
         attempts=[
@@ -1496,8 +1411,7 @@ def test_older_release_replay_committed_in_the_flush_gap_is_not_taken_for_the_fa
 
 
 def test_older_release_replay_that_committed_is_done_when_its_clock_ran_ahead() -> None:
-    # The older release stamped submitted_at from a client clock 3 minutes
-    # ahead, so the replay's QueryFinish started before that bound.
+    # A client clock 3 minutes ahead: the replay started before the recorded bound.
     submitted_at = _iso_ms_ago(-2 * 60_000)
     server = SimulatedServer(
         attempts=[_killed_first(), _SimAttempt(query_id=FIRST_ID, outcome="finished")]
@@ -1546,9 +1460,7 @@ def test_resume_whose_replica_probe_fails_submits_nothing() -> None:
     assert server.submits == []
 
 
-# Finding 4 / round-2 item 4: a user denied clusterAllReplicas reads one
-# replica. A run or a QueryFinish it finds there holds; anything else, a
-# failure row included, may differ on another replica.
+# One replica proves a run or a QueryFinish, but not a failure: another may differ.
 DENIED = "Code: 497. DB::Exception: default: Not enough privileges. (ACCESS_DENIED)"
 DENIED_REASON = (
     f"the user may not read every replica ({DENIED}), and the replica it can read "
@@ -1576,7 +1488,6 @@ def test_resume_whose_replica_probe_is_denied_trusts_only_a_run_or_a_finish() ->
     assert str(raised.value) == _unknown_error(RECORDED_REPLAY_ID, DENIED_REASON)
     assert failed_locally.submits == []
 
-    # A failure this release proved before the denial stays proven.
     proven = SimulatedServer(
         attempts=[_SimAttempt(query_id=RECORDED_REPLAY_ID, outcome="failed")],
         next_outcomes=["finished"],
@@ -1602,8 +1513,6 @@ def test_resume_whose_replica_probe_is_denied_trusts_only_a_run_or_a_finish() ->
     assert found.submits == []
 
 
-# Round-2 item 8: with clickhouse.cluster set and the cluster denied, the
-# reads use the local tables, as TS does.
 def test_a_denied_explicit_cluster_reads_the_local_tables_the_polls_too() -> None:
     class DeniedCluster(SimulatedServer):
         def __init__(self) -> None:
@@ -1653,7 +1562,6 @@ def test_a_denied_explicit_cluster_reads_the_local_tables_the_polls_too() -> Non
         assert re.search(r"FROM system\.(processes|query_log)", sql)
 
 
-# Round-2 item 1: SIGINT and SIGTERM set the run's stop event.
 def test_a_stopped_run_submits_no_new_chunk_and_reports_nothing_after_it_raises() -> None:
     stop = threading.Event()
     release = threading.Event()
@@ -1696,9 +1604,7 @@ def test_a_stopped_run_submits_no_new_chunk_and_reports_nothing_after_it_raises(
     )
 
 
-# Round 3 item 1: before this release a resume could send the chunk's id a
-# second time, so a failure row of an older release's attempt may belong to a
-# send whose QueryFinish is still on its way.
+# Older releases could send an id twice, so a failure row may not be its last send.
 RESENT = (
     "an older release may have sent it more than once under this query id, so the "
     "failure in system.query_log may not be its last send"
@@ -1740,8 +1646,6 @@ def test_an_older_releases_second_send_that_committed_is_done_once_its_finish_sh
     assert (result.progress["c1"].status, result.progress["c1"].query_id) == ("done", FIRST_ID)
 
 
-# Round 3 item 2: two replicas, one unavailable. A probe that skipped it would
-# count one host and read one replica's log as the whole truth.
 def test_a_resume_whose_strict_probe_meets_an_unavailable_replica_submits_nothing() -> None:
     class OneReplicaDown(SimulatedServer):
         def _rows(self, statement: str) -> list[dict[str, object]]:
@@ -1763,14 +1667,11 @@ def test_a_resume_whose_strict_probe_meets_an_unavailable_replica_submits_nothin
     assert server.submits == []
 
 
-# Round 3 item 3: chunk B waits on its pre-send checkpoint while chunk A's
-# outcome turns out unknown. B must not be sent, and keeps its state.
 def test_a_chunk_whose_pre_send_checkpoint_finishes_after_the_dispatch_stopped_is_not_sent() -> None:
     b_writing = threading.Event()
 
     class PartialA(SubmitRecordingExecutor):
         def _rows(self, statement: str) -> list[dict[str, object]]:
-            # A's polls classify A only once B's pre-send write is under way.
             if "system.query_log" in statement:
                 b_writing.wait(5)
             rows = super()._rows(statement)
@@ -1806,7 +1707,6 @@ def test_a_chunk_whose_pre_send_checkpoint_finishes_after_the_dispatch_stopped_i
     assert saved[-1]["c2"] == BackfillChunkState(status="pending")
 
 
-# Round 3 item 3: the interrupt lands while a worker builds its chunk's SQL.
 def test_a_worker_paused_in_build_query_during_an_interrupt_never_sends() -> None:
     stop = threading.Event()
     building = threading.Event()
@@ -1832,15 +1732,12 @@ def test_a_worker_paused_in_build_query_during_an_interrupt_never_sends() -> Non
             poll_interval_ms=1,
             stop=stop,
         )
-    # The worker finishes building only after execute_backfill returned.
     resume_building.set()
     time.sleep(0.2)
 
     assert executor.submit_order == []
 
 
-# Round 3 item 8: a replay gets its id when it is sent, so a proved failure
-# the run never reaches keeps its evidence.
 def test_a_replay_the_run_never_reaches_keeps_its_failed_state_and_query_id() -> None:
     class FailingSubmit(MockExecutor):
         def submit(self, statement: str, query_id: str | None = None) -> str:
@@ -1879,8 +1776,6 @@ def test_a_replay_the_run_never_reaches_keeps_its_failed_state_and_query_id() ->
     assert (saved[-1]["c1"].query_id or "").startswith(f"backfill-{PLAN_ID}-c1-")
 
 
-# Round 3 item 9: a read that hangs before the dispatch does not keep an
-# interrupted resume waiting.
 def test_a_stop_during_a_hung_resume_read_raises_at_once() -> None:
     stop = threading.Event()
 
@@ -1904,9 +1799,7 @@ def test_a_stop_during_a_hung_resume_read_raises_at_once() -> None:
     assert time.monotonic() - started < 5
 
 
-# Round 4 item 3: the checkpoint a rollback to an older release rewrites
-# without a version keeps this release's single_send markers; that release may
-# have resent the ids, so the markers prove nothing (fixture shared with TS).
+# An older release may resend ids but keeps the single_send markers, which then prove nothing.
 ROLLBACK_FIXTURE = (
     Path(__file__).resolve().parents[2] / "test" / "fixtures" / "backfill-rollback-checkpoint.json"
 )
@@ -1956,8 +1849,6 @@ def test_a_rolled_back_checkpoints_single_send_markers_prove_nothing() -> None:
     assert accepted.completed == 2
 
 
-# Round 4 item 2: an executor without a single-attempt send records no
-# single_send, so a failure of its attempt is never proof.
 def test_an_attempt_of_an_executor_that_may_resend_is_never_proved_failed() -> None:
     class Retrying:
         def __init__(self) -> None:
@@ -1988,11 +1879,7 @@ def test_an_attempt_of_an_executor_that_may_resend_is_never_proved_failed() -> N
     assert all(progress["c1"].single_send is None for progress in saved)
 
 
-# Round 4 items 1 and 4, through ClickHouseClient.submit_once and its
-# single-attempt pool: a fake urllib3 pool whose request() enters urlopen().
-
 def _write_body(body: object) -> None:
-    """Read the body as urllib3 does once the headers are written."""
     if body is not None and not isinstance(body, (bytes, str)):
         for _chunk in body:  # type: ignore[attr-defined]
             pass
@@ -2083,7 +1970,6 @@ def test_an_interrupt_waits_for_an_admitted_send_to_reach_the_transport() -> Non
     stop = threading.Event()
 
     def build_query(_chunk_id: str) -> str:
-        # Admitted, then held before urlopen; the interrupt comes meanwhile.
         threading.Timer(0.05, stop.set).start()
         threading.Timer(0.3, gate.set).start()
         return "INSERT INTO t SELECT 1"
@@ -2093,8 +1979,6 @@ def test_an_interrupt_waits_for_an_admitted_send_to_reach_the_transport() -> Non
     waited = time.monotonic() - started
     time.sleep(0.2)
 
-    # The interrupt returned only once the held send reached urlopen, where
-    # the stop refused it: nothing was sent, and the proved failure is back.
     assert waited >= 0.25
     assert pool.entered == []
     assert reports[-1]["c1"].status == "failed"
@@ -2107,7 +1991,6 @@ def test_a_send_refused_after_its_record_saves_the_proved_failure_back_before_th
     stop = threading.Event()
 
     def on_report(progress: BackfillProgress) -> None:
-        # The interrupt lands while the replay's new id is being saved.
         if (progress["c1"].query_id or "").startswith(f"{FIRST_ID}-") and not stop.is_set():
             stop.set()
             time.sleep(0.2)
@@ -2123,8 +2006,6 @@ def test_a_send_refused_after_its_record_saves_the_proved_failure_back_before_th
     assert reports[-1]["c1"].query_id == FIRST_ID
 
 
-# Round 5 item 2: connection setup that stalls happens before the chunk is
-# admitted, so it holds neither the interrupt nor the lock release.
 def test_a_stalled_connection_setup_does_not_hold_the_interrupt() -> None:
     setup = threading.Event()
     stop = threading.Event()
@@ -2156,8 +2037,6 @@ def test_a_stalled_connection_setup_does_not_hold_the_interrupt() -> None:
     assert reports[-1]["c1"] == BackfillChunkState(status="pending")
 
 
-# Round 5 item 4: an executor that cannot refuse a send at its transport
-# could send after the interrupt returned, so an interruptible run refuses it.
 def test_an_interruptible_run_refuses_an_executor_without_submit_once() -> None:
     class SubmitOnly:
         def submit(self, statement: str, query_id: str | None = None) -> str:
@@ -2176,8 +2055,7 @@ def test_an_interruptible_run_refuses_an_executor_without_submit_once() -> None:
         )
 
 
-# Round 5 item 5: a version-2 writer saved each id before its submit, so its
-# pending chunk without one was never sent; only its single_send is dropped.
+# A version-2 writer saved each id before its submit, so a chunk without one was never sent.
 def test_a_version_2_checkpoint_keeps_its_never_sent_chunks_and_drops_single_send() -> None:
     server = SimulatedServer(attempts=[_killed_first()], next_outcomes=["finished", "finished"])
 
@@ -2197,8 +2075,6 @@ def test_a_version_2_checkpoint_keeps_its_never_sent_chunks_and_drops_single_sen
     assert result.progress["c1"].status == "done"
 
 
-# Round 6 item 2: a submit_once of another executor may ignore the run's
-# admission; only the declared capability counts.
 def test_an_interruptible_run_refuses_a_submit_once_without_the_transport_admission_marker() -> None:
     sent: list[str] = []
 
@@ -2223,8 +2099,6 @@ def test_an_interruptible_run_refuses_a_submit_once_without_the_transport_admiss
         )
     assert sent == []
 
-    # Without a stop it still sends through submit_once (a plain submit may
-    # resend), and records no single_send: nothing proves its admission.
     saved: list[BackfillProgress] = []
     with pytest.raises(RuntimeError, match="the outcome of the last attempt is unknown"):
         execute_backfill(
@@ -2243,9 +2117,6 @@ def test_an_interruptible_run_refuses_a_submit_once_without_the_transport_admiss
 
 
 
-# Round 7 item 1: an executor whose submit_once lacks the transport_admission
-# marker still sends through it, not through a submit that resends a reset
-# request. A connection reset counts the transport attempts.
 def test_an_unmarked_submit_once_is_still_preferred_over_a_resending_submit() -> None:
     def reset() -> ProtocolError:
         error = ProtocolError("remote closed")
@@ -2317,14 +2188,12 @@ def test_an_unmarked_submit_once_is_still_preferred_over_a_resending_submit() ->
     assert saved[-1]["c1"].single_send is None
 
 
-# #765 whole-branch review: a stop during the dispatcher's last wait, whose
-# only worker is then refused, must not end the run as if it had run.
 def test_a_stop_during_the_last_wait_raises_instead_of_returning_an_unrun_chunk() -> None:
     stop = threading.Event()
     executor = SubmitRecordingExecutor({})
 
     def build_query(_chunk_id: str) -> str:
-        stop.set()  # the worker is then refused at its admission
+        stop.set()
         return "SELECT 1"
 
     with pytest.raises(RuntimeError, match=rf"Backfill plan {PLAN_ID}: interrupted\."):
@@ -2339,8 +2208,6 @@ def test_a_stop_during_the_last_wait_raises_instead_of_returning_an_unrun_chunk(
     assert executor.submit_order == []
 
 
-# #765 whole-branch review: a failure proves a safe replay only with an
-# explicit zero for its written rows, and none seen written before.
 @pytest.mark.parametrize(
     ("written_rows", "seen", "reason"),
     [
@@ -2376,7 +2243,6 @@ def test_a_failure_without_an_explicit_zero_write_is_unknown(
             plan_id=PLAN_ID,
             chunk_ids=["c1"],
             build_query=lambda _chunk_id: "SELECT 1",
-            # In flight when the run stopped: its failure is proven here or never.
             resume_from={
                 "c1": BackfillChunkState(
                     status="submitted", query_id=FIRST_ID, single_send=True, written_rows=seen
@@ -2391,16 +2257,12 @@ def test_a_failure_without_an_explicit_zero_write_is_unknown(
     assert executor.submit_order == []
 
 
-# Opus critic, item 2: a failure this release proved is not proven again. Its
-# query_log rows may have aged out, or sit on a replica the resume cannot read.
 _PROVEN_FAILURE = BackfillChunkState(
     status="failed", query_id=f"backfill-{PLAN_ID}-c1", error="Code: 241 MEMORY_LIMIT_EXCEEDED"
 )
 
 
 class _FinishesWhatItSends(MockExecutor):
-    """query_log has nothing for c1; every attempt sent finishes."""
-
     def __init__(self) -> None:
         super().__init__({})
         self.submits: list[str] = []
@@ -2464,14 +2326,10 @@ def test_a_failure_an_older_release_recorded_still_needs_proof(replay_failed: bo
     ) in str(raised.value)
 
 
-# Opus critic, item 1: an interrupt never waits without end for a request that
-# was admitted and never started.
 def test_a_send_stuck_before_its_transport_keeps_the_lock() -> None:
     sending = threading.Event()
 
     class Stuck(MockExecutor):
-        # Admitted by the run, then stuck before its request reaches the
-        # transport (nothing there to abandon).
         def submit_once(self, statement: str, query_id: str) -> str:
             sending.set()
             threading.Event().wait(30)
@@ -2512,8 +2370,6 @@ def test_a_send_stuck_before_its_transport_keeps_the_lock() -> None:
     ) in str(error)
 
 
-# Opus critic, parallel_distributed_insert_select: with no failure provable for
-# the target, a zero-row failure is unknown and nothing is replayed.
 def test_a_zero_row_failure_of_a_target_whose_failures_cannot_be_proven_is_unknown() -> None:
     reason = (
         "its target app.events is a Distributed table, whose shards can write the rows of "
@@ -2538,12 +2394,10 @@ def test_a_zero_row_failure_of_a_target_whose_failures_cannot_be_proven_is_unkno
             unprovable_failures=reason,
         )
 
-    # A run that sees the failure stops instead of recording it failed.
     with pytest.raises(RuntimeError) as raised:
         run(None)
     assert f"chunk c1 (query_id backfill-{PLAN_ID}-c1): {reason}." in str(raised.value)
     assert executor.submit_order == [f"backfill-{PLAN_ID}-c1"]
-    # A resume with --replay-failed replays nothing.
     submitted = BackfillChunkState(
         status="submitted", query_id=f"backfill-{PLAN_ID}-c1", single_send=True
     )
@@ -2553,9 +2407,6 @@ def test_a_zero_row_failure_of_a_target_whose_failures_cannot_be_proven_is_unkno
     assert len(executor.submit_order) == 1
 
 
-# Coordinator follow-up: the interrupt never waits without end behind a
-# checkpoint write. A write under way ends within the interrupt's bounded
-# wait, or the lock stays; no write starts after the interrupt returns.
 _HUNG_WRITE = (
     "The checkpoint write under way did not finish in time: it may still complete "
     "while this process runs, so the plan's lock stays in place."
@@ -2574,7 +2425,6 @@ def _interrupt_during_write(write_s: float | None) -> tuple[BaseException, float
         if status != "submitted":
             return
         writing.set()
-        # The write that records the chunk submitted is slow, or hangs.
         if write_s is None:
             threading.Event().wait(30)
         else:
@@ -2625,14 +2475,11 @@ def test_a_slow_checkpoint_write_that_ends_in_time_releases_the_lock() -> None:
     assert isinstance(error, BackfillInterruptedError)
     assert error.keep_lock is False
     assert elapsed >= 0.08
-    # No write starts after the interrupt returned.
     assert len(writes) == written
 
 
-# Opus re-review: with parallel replicas, the initiator's failure row says
-# written_rows = 0 while its secondary queries committed rows, and a replica's
-# query_log can flush them late. Any secondary query seen for an attempt makes
-# its failure unknown, whatever its written rows say.
+# With parallel replicas the initiator logs written_rows = 0 while its secondary queries commit
+# rows, and a replica can flush its query_log late.
 _SECONDARY_OF = f"backfill-{PLAN_ID}-c1"
 _INITIATOR_FAILURE: dict[str, object] = {
     "query_id": _SECONDARY_OF,
@@ -2738,16 +2585,11 @@ def test_a_secondary_query_makes_the_failure_unknown(
 def test_without_a_secondary_query_the_failure_read_after_the_window_is_proof() -> None:
     error, submits = _resume_with_secondaries([])
 
-    # The replay's own reads find nothing, so its outcome is unknown; it was sent once.
     assert len(submits) == 1
     assert submits[0].startswith(f"{_SECONDARY_OF}-")
     assert "secondary" not in str(error)
 
 
-# Codex round 9: what a read saw of an attempt outlives the read. A secondary
-# query seen while the primary still ran, or a written row, keeps its failure
-# unproven after that evidence is gone, also across a restart, and revokes a
-# failure recorded as proven.
 _KEPT_ID = f"backfill-{PLAN_ID}-c1"
 _KEPT_SECONDARY = (
     f"chunk c1 (query_id {_KEPT_ID}): it ran a secondary query on another replica or "
@@ -2783,8 +2625,6 @@ def _kept_running(query_id: str, initial: int, written: str) -> dict[str, object
 
 
 class _Snapshots(SubmitRecordingExecutor):
-    """system.processes and system.query_log as ``snapshot(read)`` gives them."""
-
     def __init__(
         self, snapshot: Callable[[int], tuple[list[dict[str, object]], list[dict[str, object]]]]
     ) -> None:
@@ -2830,8 +2670,6 @@ def _kept_resume(
 
 
 def test_a_secondary_seen_only_while_the_primary_ran_keeps_the_failure_unproven() -> None:
-    # First the primary and a secondary that wrote 50 rows run; then only the
-    # primary's zero-row failure is left.
     executor = _Snapshots(
         lambda read: (
             [_kept_running(_KEPT_ID, 1, "0"), _kept_running("secondary-1", 0, "50")],
@@ -2849,7 +2687,6 @@ def test_a_secondary_seen_only_while_the_primary_ran_keeps_the_failure_unproven(
     assert saved is not None
     assert (saved.query_id, saved.secondary_query_id) == (_KEPT_ID, "secondary-1")
     assert saved.status != "failed"
-    # A new process resumes from that checkpoint: the secondary is gone from every table.
     error, _ = _kept_resume(executor, saved)
     assert _KEPT_SECONDARY in str(error)
     assert executor.submit_order == []
@@ -2906,8 +2743,6 @@ def test_a_proof_whose_logs_only_aged_out_stays_proven() -> None:
     assert "secondary" not in str(error or "")
 
 
-# Codex round 9: the first checkpoint write, before any chunk is sent, gets the
-# same bounded interrupt as the others.
 def _interrupt_first_write(write_s: float | None) -> tuple[BaseException, float, int, list[str]]:
     writes: list[int] = []
     writing = threading.Event()
@@ -2971,9 +2806,6 @@ def test_a_slow_first_write_that_ends_in_time_releases_the_lock() -> None:
     assert (writes, submits) == (1, [])
 
 
-# Codex round 10: written-row evidence only ever grows. A process snapshot with
-# fewer rows, read before query_log in the same poll, cannot lower it, and a
-# resume records what a running process wrote.
 _WROTE_5 = (
     f"chunk c1 (query_id {_KEPT_ID}): it failed after writing 5 rows, which a replay "
     "would write again."
@@ -3019,13 +2851,7 @@ def test_a_resume_records_the_rows_a_running_process_wrote() -> None:
     assert executor.submit_order == []
 
 
-# Codex round 11: every successful observation is merged and saved before the
-# next read or wait, whatever comes next: a log read that fails after
-# system.processes answered, a later read of the resume's sync that fails,
-# and a QueryFinish that reports fewer rows.
 class _Failing(SubmitRecordingExecutor):
-    """``snapshot(read)`` gives (processes, log); an exception there is raised."""
-
     def __init__(self, snapshot: Callable[[int], tuple[object, object]]) -> None:
         super().__init__({})
         self.snapshot = snapshot
@@ -3106,7 +2932,6 @@ def test_the_resume_sync_saves_a_whole_read_before_a_later_read_fails() -> None:
         executor,
         {
             "c1": BackfillChunkState(status="submitted", query_id=_KEPT_ID, single_send=True),
-            # Recorded, and with no outcome yet: the sync reads it again.
             "c2": BackfillChunkState(
                 status="pending", query_id=f"backfill-{PLAN_ID}-c2", single_send=True
             ),
@@ -3134,8 +2959,6 @@ def test_a_query_finish_with_fewer_rows_does_not_lower_the_saved_maximum() -> No
     assert (saved[-1]["c1"].status, saved[-1]["c1"].written_rows) == ("done", 5)
 
 
-# Round 11: a save the resume's sync makes is a checkpoint write like any
-# other: a stop waits for it within its bound, or keeps the lock.
 def test_a_stop_during_a_hung_save_of_the_resume_sync_keeps_the_lock() -> None:
     executor = _Failing(lambda _read: ([_kept_running(_KEPT_ID, 1, "5")], []))
     writing = threading.Event()
@@ -3175,8 +2998,6 @@ def test_a_stop_during_a_hung_save_of_the_resume_sync_keeps_the_lock() -> None:
     assert outcome[0].keep_lock is True
 
 
-# Codex round 12: what system.processes showed is saved before query_log is
-# read, so a stop while that read hangs keeps it.
 def test_a_stop_while_the_query_log_read_hangs_keeps_what_processes_showed() -> None:
     log_read = threading.Event()
 
@@ -3221,8 +3042,6 @@ def test_a_stop_while_the_query_log_read_hangs_keeps_what_processes_showed() -> 
     assert saved[-1]["c1"].written_rows == 5
 
 
-# Codex round 13: a checkpoint save that fails while a poll reads is no read
-# error to retry: it ends the run, as it did before saves moved into the read.
 def test_a_checkpoint_save_that_fails_during_a_poll_ends_the_run() -> None:
     executor = SubmitRecordingExecutor(
         {

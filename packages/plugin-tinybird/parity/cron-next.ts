@@ -1,10 +1,4 @@
-/**
- * The next time a five-field cron fires after `after`, in UTC, by checking
- * every minute. Full cron semantics (lists, ranges, steps, the day-of-month /
- * day-of-week OR rule), written independently of the plugin's cron mapping so
- * the parity checks compare the plugin against something it does not share
- * code with.
- */
+/** Written independently of the plugin's cron mapping, so the parity checks share no code with it. */
 export function nextCronFire(cron: string, after: Date): Date {
   const [minute, hour, dayOfMonth, month, dayOfWeek] = cron.trim().split(/\s+/)
   if (dayOfWeek === undefined) throw new Error(`not a five-field cron: ${cron}`)

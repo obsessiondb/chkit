@@ -10,12 +10,6 @@ import { createLiveExecutor, createPrefix, getLiveEnv, pollUntil } from '@chkit/
 
 import { executeBackfill, type BackfillChunkState } from './async-backfill.js'
 
-// #289: a chunk query runs on the replica that received it. On a multi-replica
-// service (ObsessionDB, without clickhouse.cluster) a resume whose reads land on
-// another replica used to miss the running chunk and submit it again. The test
-// submits until a chunk runs on a replica other than the one the resuming
-// executor reads from; the single-node local stack has only that replica.
-
 // About 10 s, long enough to resume while it runs.
 const CHUNK_SQL = 'SELECT sleepEachRow(0.5) FROM numbers(20) SETTINGS max_block_size = 1'
 const MAX_SUBMITS = 8
@@ -34,8 +28,7 @@ describe('executeBackfill resume on every replica (live)', () => {
       let chunkId: string | undefined
       let runningHost = ''
       for (let index = 0; index < MAX_SUBMITS && !chunkId; index++) {
-        // A new client is a new connection, which the load balancer may send to
-        // any replica.
+        // A new client is a new connection, which the load balancer may send to any replica.
         const submitter = createLiveExecutor(env)
         submitters.push(submitter)
         const candidate = `c${index}`
@@ -71,7 +64,6 @@ describe('executeBackfill resume on every replica (live)', () => {
         chunks: [{ id: resumedChunk }],
         buildQuery: () => CHUNK_SQL,
         pollIntervalMs: 250,
-        // A run that stopped between submitting the chunk and recording it.
         resumeFrom: { [resumedChunk]: { status: 'pending' } },
         onProgress: (progress) => {
           const state = progress[resumedChunk]

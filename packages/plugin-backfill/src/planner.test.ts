@@ -51,12 +51,6 @@ function createMockQuery(opts: {
   }
 }
 
-/**
- * A mock that only knows about `sourceTable`: every introspection query scoped
- * to any other table (e.g. the empty aggregate target) returns no rows. This
- * lets a test assert that mv_replay planning introspects the MV *source* and
- * not the target.
- */
 function createSourceScopedMockQuery(opts: {
   sourceTable: string
   partitions?: Array<{
@@ -319,7 +313,6 @@ export const events_mv = {
       expect(sql).toContain('GROUP BY event_time')
       expect(sql).toContain('SETTINGS distributed_foreground_insert=1, materialized_views_ignore_errors=0, async_insert=0')
       expect(sql).not.toContain('FROM app.events_agg')
-      // Single MV: no UNION ALL, output identical to prior behavior.
       expect(sql).not.toContain('UNION ALL')
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -387,7 +380,6 @@ export const api_mv = {
         })
         : ''
 
-      // Both source tables are replayed, joined by a single UNION ALL, under one INSERT.
       expect(sql.match(/INSERT INTO app\.events_agg/g)).toHaveLength(1)
       expect(sql).toContain('FROM app.web_events')
       expect(sql).toContain('FROM app.api_events')
@@ -460,9 +452,6 @@ export const api_mv = {
       const config = resolveConfig({ schema: './schema.ts', metaDir: './chkit/meta' })
       const opts = PlanSchema.parse({ target: 'app.events_agg' })
 
-      // The target (events_agg) is empty; only the MV source (raw_events) has
-      // partitions. Before the fix this threw "No partitions found for
-      // app.events_agg" because planning introspected the target.
       const output = await buildBackfillPlan({
         opts,
         configPath,
@@ -471,7 +460,6 @@ export const api_mv = {
       })
 
       expect(output.plan.execution.mode).toBe('mv_replay')
-      // Chunk plan is sourced from the MV's FROM table, not the target.
       expect(output.plan.chunkPlan.table.database).toBe('app')
       expect(output.plan.chunkPlan.table.table).toBe('raw_events')
       expect(output.plan.chunkPlan.chunks.length).toBeGreaterThan(0)
@@ -492,7 +480,6 @@ export const api_mv = {
 
       expect(sql).toContain('INSERT INTO app.events_agg')
       expect(sql).toContain('FROM app.raw_events')
-      // Chunk conditions reference the source's real partition, not the target.
       expect(sql).toContain("_partition_id = '202606'")
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -510,8 +497,6 @@ export const api_mv = {
       const config = resolveConfig({ schema: './schema.ts', metaDir: './chkit/meta' })
       const opts = PlanSchema.parse({ target: 'app.events_agg' })
 
-      // No partitions for the source either — the empty-check must still guard,
-      // now pointed at the source rather than the target.
       await expect(
         buildBackfillPlan({
           opts,
@@ -619,7 +604,6 @@ for (const [rows, message] of [
 test('copy mode plans a target whose EPHEMERAL inputs only feed DEFAULT columns', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-backfill-copy-ephemeral-'))
   try {
-    // No MV feeds the target, so the schema's EPHEMERAL input does not block copy mode.
     await writeFile(join(dir, 'schema.ts'), `
       export const events = { kind: 'table', database: 'app', name: 'events', engine: 'MergeTree()',
         primaryKey: ['ts'], orderBy: ['ts'], columns: [
@@ -696,7 +680,6 @@ describe('mv_replay column list', () => {
 
     expect(output.plan.execution.mode).toBe('mv_replay')
     expect(output.plan.execution.targetColumns).toEqual(['b', 'a', 'id'])
-    // `*` is described under the same pins the chunk INSERT carries.
     expect(calls.find((call) => call.sql.startsWith('DESCRIBE'))).toEqual({
       sql: 'DESCRIBE TABLE (\nSELECT * FROM app.events\n) SETTINGS asterisk_include_materialized_columns=0, asterisk_include_alias_columns=0',
       settings: { enable_parallel_replicas: 0 },
@@ -740,8 +723,6 @@ describe('mv_replay column list', () => {
   })
 })
 
-// Opus critic, parallel_distributed_insert_select: a failure of an INSERT into
-// a Distributed table is never proven, nor one whose target engine is unknown.
 describe('unprovableTargetFailures', () => {
   const SHARDS = 'whose shards can write the rows of an INSERT SELECT without system.query_log counting them in its written_rows'
   const engineIs = (rows: Array<{ engine: string }> | Error) => async <T>(sql: string): Promise<T[]> => {
@@ -767,8 +748,6 @@ describe('unprovableTargetFailures', () => {
   }
 })
 
-// Opus delta review: a server that refuses the INSERT's pinned settings
-// (readonly = 1, a settings constraint) fails the run before it submits.
 describe('assertPinnedInsertSettingsAccepted', () => {
   const FIXED = 'async_insert=0, asterisk_include_materialized_columns=0, asterisk_include_alias_columns=0'
   const PROOF = "allow_experimental_parallel_reading_from_replicas=0, parallel_distributed_insert_select=0, log_queries=1, log_queries_min_type='QUERY_START', log_queries_min_query_duration_ms=0, log_queries_probability=1"
@@ -787,8 +766,6 @@ describe('assertPinnedInsertSettingsAccepted', () => {
     )
   })
 
-  // #821: a user whose server forbids a delivery pin overrides it, and the
-  // preflight checks the settings the chunks will run with.
   test('checks the overridden delivery settings', async () => {
     const reads: string[] = []
     await assertPinnedInsertSettingsAccepted({
@@ -800,8 +777,6 @@ describe('assertPinnedInsertSettingsAccepted', () => {
   })
 })
 
-// Codex review r2: the preflight tries every setting the chunks run with in
-// the plan's mode, the user's own first.
 describe('assertPinnedInsertSettingsAccepted for the whole chunk INSERT', () => {
   test('tries the fixed, cutover and user settings too', async () => {
     const reads: string[] = []
@@ -818,8 +793,6 @@ describe('assertPinnedInsertSettingsAccepted for the whole chunk INSERT', () => 
   })
 })
 
-// Codex review r3: a plan whose chunks carry a dedup token preflights one too,
-// in the same place, so a constraint on the token fails before anything runs.
 describe('assertPinnedInsertSettingsAccepted for a token-bearing plan', () => {
   test('carries a placeholder token where the chunks carry theirs', async () => {
     const reads: string[] = []

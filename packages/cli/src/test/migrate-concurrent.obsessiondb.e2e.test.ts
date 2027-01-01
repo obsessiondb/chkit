@@ -21,9 +21,6 @@ import {
   waitForRows,
 } from './e2e-testkit.js'
 
-// #716: two `migrate --apply` runs at once against one target both applied
-// the same pending migration. The migrate lock lets one of them apply it.
-
 const TIMEOUT_MS = 180_000
 const ROWS = 16
 
@@ -62,8 +59,7 @@ async function createFixture(label: string, mode: 'sync' | 'async'): Promise<Fix
   await mkdir(migrationsDir, { recursive: true })
   const database = `${prefix}db`
   const migration = `20990101000000_${prefix}load.sql`
-  // About 4 s at 0.25 s per row, so both runs read the journal before either
-  // records the migration applied.
+  // About 4 s at 0.25 s per row, so both runs read the journal before either records the migration applied.
   await writeFile(
     join(migrationsDir, migration),
     [
@@ -118,7 +114,6 @@ function migrate(fixture: Fixture, extraArgs: string[] = []): { result: Promise<
   })
 }
 
-/** The `--json` error code of a failed run. */
 function lockErrorCode(run: CliResult): string | undefined {
   const payload = JSON.parse(run.stdout) as { error?: { code?: string } }
   return payload.error?.code

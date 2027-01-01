@@ -3,9 +3,6 @@ import { describe, expect, test } from 'bun:test'
 import { createClickHouseExecutor } from './index.js'
 import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable } from './e2e-testkit.js'
 
-// #767: a write is stored when it returns, also for a user whose profile turns
-// on fire-and-forget async inserts. chkit-py sends the same setting
-// (test_clickhouse_write_settings_e2e.py).
 describe('@chkit/clickhouse write settings e2e (#767)', () => {
   test('a command is no asynchronous insert under a fire-and-forget profile', async () => {
     const env = getLiveEnv()
@@ -23,13 +20,10 @@ describe('@chkit/clickhouse write settings e2e (#767)', () => {
       const executor = createClickHouseExecutor({ url: env.clickhouseUrl, username: user, password, database: env.clickhouseDatabase })
       try {
         await executor.command(`INSERT INTO ${table} VALUES (1, '${marker}')`)
-        // Stored when the command returned: a buffered insert would wait out
-        // the profile's 30 s flush timeout.
+        // A buffered insert would wait out the profile's 30 s flush timeout.
         expect(await executor.query<{ n: string }>(`SELECT toString(count()) AS n FROM ${table}`)).toEqual([{ n: '1' }])
-        // The insert API too; chkit-py sends the same (#767, round 4).
         await executor.insert({ table: `${env.clickhouseDatabase}.${prefix}t`, values: [{ id: 2, marker }] })
         expect(await executor.query<{ n: string }>(`SELECT toString(count()) AS n FROM ${table}`)).toEqual([{ n: '2' }])
-        // And submit, which async migrate statements go through (#790).
         await executor.submit(`INSERT INTO ${table} VALUES (3, '${marker}')`)
         expect(await executor.query<{ n: string }>(`SELECT toString(count()) AS n FROM ${table}`)).toEqual([{ n: '3' }])
       } finally {
@@ -42,9 +36,7 @@ describe('@chkit/clickhouse write settings e2e (#767)', () => {
     }
   }, 120_000)
 
-  // #790: a table's own async_insert setting makes an INSERT asynchronous even
-  // with async_insert = 0 in the query; it is stored when it returns only
-  // because it waits for the flush.
+  // A table's own async_insert setting makes an INSERT asynchronous even with async_insert = 0 in the query.
   test('a write into a table that turns on async inserts waits for the flush', async () => {
     const env = getLiveEnv()
     const admin = createLiveExecutor(env)

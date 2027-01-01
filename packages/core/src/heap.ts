@@ -1,4 +1,3 @@
-/** Turns `values` into a binary min-heap in place. */
 export function heapify(values: number[]): void {
   for (let i = (values.length >> 1) - 1; i >= 0; i -= 1) siftDown(values, i)
 }
@@ -14,7 +13,6 @@ export function heapPush(values: number[], value: number): void {
   }
 }
 
-/** The smallest of the heap `values`, removed, or undefined when it is empty. */
 export function heapPop(values: number[]): number | undefined {
   const top = values[0]
   const last = values.pop()

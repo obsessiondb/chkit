@@ -17,8 +17,6 @@ interface LoggedSettings {
   interval: string
 }
 
-// Reads send progress headers, which keep a long read's connection alive, unless
-// the user is readonly = 1 and so cannot change any setting (#412).
 describe('progress headers on reads (#412)', () => {
   test('reads of a user who may change settings send the progress settings', async () => {
     const executor = createLiveExecutor(env)
@@ -29,8 +27,7 @@ describe('progress headers on reads (#412)', () => {
     }
   }, 120_000)
 
-  // With the default 100 ms interval, Node and Bun reject the response with
-  // HPE_HEADER_OVERFLOW once its progress headers pass ~16 KB, after about 10 s.
+  // With the default 100 ms interval, Node and Bun reject the response with HPE_HEADER_OVERFLOW after about 10 s.
   test('a read that reports progress for 15 s completes', async () => {
     const executor = createLiveExecutor(env)
     try {
@@ -60,7 +57,6 @@ describe('progress headers on reads (#412)', () => {
           const reader = createUserExecutor(env, user)
           try {
             expect(await readAndLogSettings(reader, admin)).toEqual(expected)
-            // SELECT alone must suffice to analyze a view, even with invalid UTF-8.
             const query = "SELECT '\\xFF', '\\xFE', '�', '\\\\xFF'"
             expect(await reader.explainSyntax?.(query)).toContain(query)
           } finally {
@@ -85,8 +81,6 @@ function createUserExecutor(liveEnv: LiveEnv, user: { name: string; password: st
   })
 }
 
-// Runs a uniquely tagged read as `reader`, then returns the progress settings
-// system.query_log recorded for it, read by `admin` on every replica.
 async function readAndLogSettings(
   reader: ClickHouseExecutor,
   admin: ClickHouseExecutor,

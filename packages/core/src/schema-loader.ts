@@ -14,21 +14,18 @@ export interface SchemaLoaderOptions extends CanonicalizeOptions {
   /** Read inferred table columns from the last generated snapshot. */
   metaDir?: string
   pinned?: SchemaDefinition[]
-  /** Scoped codegen keeps the last generated columns outside the selection. */
+  /** Tables outside the selection keep their last generated columns. */
   selectedTables?: ReadonlySet<string>
 }
 
-/** Where Bun's parser reports an error (`BuildMessage.position`). */
+/** Bun's `BuildMessage.position`. */
 interface SourcePosition {
   file: string
   line: number
   column: number
 }
 
-/**
- * The `<file>:<line>:<column>` line that jiti, the loader under Node, ends a
- * parse error's message with. The file path can contain spaces.
- */
+/** jiti ends a parse error's message with this line. The path can contain spaces. */
 const MESSAGE_LOCATION_LINE = /^[ \t]*(.+):\d+:\d+[ \t]*$/gm
 
 export async function loadSchemaDefinitions(
@@ -66,7 +63,6 @@ async function readPinnedDefinitions(options: SchemaLoaderOptions): Promise<Sche
   return raw === undefined ? [] : (JSON.parse(raw) as Snapshot).definitions
 }
 
-/** Load configured entry/schema modules so plugins can inspect their exported definitions. */
 export async function loadDefinitionModules(
   schemaGlobs: string | string[],
   options: SchemaLoaderOptions = {}
@@ -86,7 +82,6 @@ export async function loadDefinitionModules(
   return modules
 }
 
-/** Import one schema file. A failure names the file, and points out git conflict markers. */
 async function importSchemaFile(file: string): Promise<Record<string, unknown>> {
   try {
     return await importModuleFile(file)
@@ -112,7 +107,7 @@ async function findConflictedFile(files: string[]): Promise<string | undefined> 
   return undefined
 }
 
-/** The individual errors behind `error`: Bun reports several parse errors as one AggregateError. */
+/** Bun reports several parse errors as one AggregateError. */
 function errorEntries(error: unknown): unknown[] {
   if (isRecord(error) && Array.isArray(error.errors) && error.errors.length > 0) return error.errors
   return [error]
@@ -124,7 +119,6 @@ function describeErrorEntry(entry: unknown): string {
   return position ? `${message} (${position.file}:${position.line}:${position.column})` : message
 }
 
-/** The files an error names as failing: Bun's position, or the location line of jiti's message under Node. */
 function reportedFiles(entry: unknown): string[] {
   const located = [...messageOf(entry).matchAll(MESSAGE_LOCATION_LINE)].flatMap((match) => match[1] ?? [])
   const position = positionOf(entry)

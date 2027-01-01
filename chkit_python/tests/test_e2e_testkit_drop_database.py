@@ -1,16 +1,9 @@
-"""Unit tests for ``drop_database`` in :mod:`tests.e2e_testkit` (#725).
-
-Port of ``packages/clickhouse/src/e2e-testkit-drop-database.test.ts``.
-"""
-
 from __future__ import annotations
 
 import pytest
 
 from tests.e2e_testkit import drop_database
 
-# The error clickhouse-connect raises when a table reached the serving replica
-# while DROP DATABASE ran.
 _DATABASE_NOT_EMPTY = (
     "Received ClickHouse exception, code: 219, server response: Code: 219. "
     "DB::Exception: New table appeared in database being dropped or detached. "

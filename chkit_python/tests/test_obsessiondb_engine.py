@@ -1,5 +1,3 @@
-"""Tests for `chkit_plugin_obsessiondb.engine` (Shared-engine rewrite)."""
-
 from __future__ import annotations
 
 import pytest
@@ -57,9 +55,6 @@ def _t(
     )
 
 
-# ---------- is_obsessiondb_host ----------
-
-
 @pytest.mark.parametrize(
     "url",
     [
@@ -78,16 +73,13 @@ def test_is_obsessiondb_host_true_for_known_domains(url: str) -> None:
     [
         "http://localhost:8123",
         "https://my-clickhouse.example.com",
-        "https://obsessiondb.com.evil.com",  # confusing TLD
+        "https://obsessiondb.com.evil.com",
         "",
         "not-a-url",
     ],
 )
 def test_is_obsessiondb_host_false_for_others(url: str) -> None:
     assert is_obsessiondb_host(url) is False
-
-
-# ---------- strip_shared_prefix ----------
 
 
 def test_strip_shared_prefix_removes_shared() -> None:
@@ -99,9 +91,6 @@ def test_strip_shared_prefix_passes_through_non_shared() -> None:
     assert strip_shared_prefix("MergeTree") == "MergeTree"
     assert strip_shared_prefix("Memory") == "Memory"
     assert strip_shared_prefix("ReplicatedMergeTree") == "ReplicatedMergeTree"
-
-
-# ---------- strip_cloud_settings ----------
 
 
 def test_strip_cloud_settings_drops_storage_policy() -> None:
@@ -127,9 +116,6 @@ def test_strip_cloud_settings_handles_none() -> None:
     out = strip_cloud_settings(None)
     assert out.stripped == []
     assert out.settings is None
-
-
-# ---------- resolve_strip_behavior ----------
 
 
 def test_resolve_strip_behavior_force_shared_keeps_them() -> None:
@@ -160,9 +146,6 @@ def test_resolve_strip_behavior_strips_when_no_clickhouse_block() -> None:
 def test_resolve_strip_behavior_accepts_snake_case_keys() -> None:
     cfg = _resolved(url=None)
     assert resolve_strip_behavior(cfg, {"force_shared_engines": True}) is False
-
-
-# ---------- rewrite_shared_engines ----------
 
 
 def test_rewrite_shared_engines_strips_engine_prefix() -> None:
@@ -201,7 +184,7 @@ def test_rewrite_shared_engines_leaves_non_table_definitions_untouched() -> None
     out = rewrite_shared_engines([v, t])
     assert out.count == 1
     [view_out, table_out] = out.definitions
-    assert view_out is v  # passed through by reference
+    assert view_out is v
     assert table_out.engine == "MergeTree"  # type: ignore[union-attr]
 
 

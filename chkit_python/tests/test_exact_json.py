@@ -1,14 +1,8 @@
-"""``parse_json_result`` keeps the digits ClickHouse sent (#381).
-
-Same body and expectations as the TS ``exact-json.test.ts``.
-"""
-
 from __future__ import annotations
 
 from chkit.clickhouse.client import parse_json_result
 
-# A FORMAT JSON body as ClickHouse 26.3 writes it, with
-# output_format_json_quote_64bit_integers and _decimals at their default 0.
+# As ClickHouse 26.3 writes FORMAT JSON with the output_format_json_quote_* defaults of 0.
 BODY = """{
     "meta": [
         {"name": "u64", "type": "UInt64"},
@@ -49,7 +43,6 @@ def test_keeps_the_digits_of_64_bit_and_wider_integers_and_decimals_as_strings()
         },
         {"u64": "0", "arr": [], "nd": None, "u32": 0, "f": -1e-7, "dt64": "2026-10-31 00:32:27.123"},
     ]
-    # Plain types, not the parser's str subclasses.
     assert type(result["data"][0]["u64"]) is str
     assert type(result["data"][0]["u32"]) is int
     assert type(result["data"][0]["f"]) is float
@@ -96,7 +89,6 @@ def test_reads_an_empty_body_from_a_statement_without_a_result_set_as_no_rows() 
 
 
 def test_json_object_and_dynamic_columns_keep_a_number_unless_a_float_would_change_it() -> None:
-    # #438, same body and expectations as the TS test.
     result = parse_json_result("""{
         "meta": [
             {"name": "j", "type": "JSON"},

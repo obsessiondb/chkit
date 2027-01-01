@@ -1,17 +1,4 @@
-"""Port of the #278 case in ``packages/cli/test/cluster-2shard.e2e.test.ts``.
-
-A vector_similarity index and table constraints on a ReplicatedMergeTree table,
-migrated by chkit-py ``ON CLUSTER`` on the 2-shard x 2-replica cluster
-(``test/cluster/2shard``, ClickHouse 25.3), then changed. On 25.3 the index
-takes no dimensions argument and is still experimental: the connection enables
-``allow_experimental_vector_similarity_index`` (the documented opt-in; chkit
-itself sets no experimental setting). ``clickhouse-connect`` ignores URL
-parameters, so the test patches ``clickhouse_connect.get_client`` the way a
-settings profile would apply it.
-
-Run explicitly after ``bun run cluster:2shard:up`` with ``pytest tests_cluster``.
-Hard-fails (never skips) if a node is unreachable.
-"""
+"""ClickHouse 25.3 takes no dimensions argument and needs the experimental index setting."""
 
 from __future__ import annotations
 
@@ -133,7 +120,6 @@ def test_vector_index_and_constraints_migrate_on_cluster_and_read_back_on_every_
             assert "CONSTRAINT `positive-id` ASSUME id > 0" in query
         drift_clean()
 
-        # Change the index tuning and the CHECK, drop the ASSUME.
         schema_path.write_text(_schema(
             table,
             "{'name': 'e', 'expression': 'embedding', 'type': 'vector_similarity', "
@@ -158,7 +144,6 @@ def test_vector_index_and_constraints_migrate_on_cluster_and_read_back_on_every_
             assert "CONSTRAINT allowed CHECK s IN ('a', 'b', 'c')" in query
             assert "positive-id" not in query
         drift_clean()
-        # The CHECK is enforced on a shard-2 replica.
         with pytest.raises(Exception, match="allowed"):
             nodes[3].execute(f"INSERT INTO {fqn} VALUES (1, 'z', [0.1, 0.2])")
     finally:
@@ -175,7 +160,7 @@ def _connect_or_fail(url: str) -> ClickHouseClient:
     try:
         client = ClickHouseClient.connect(config)
         client.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable node
+    except Exception as exc:
         pytest.fail(f"Cluster node unreachable at {url}: {exc!r}", pytrace=False)
     return client
 

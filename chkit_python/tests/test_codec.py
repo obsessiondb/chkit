@@ -1,5 +1,3 @@
-"""Codec parse/render/canonicalize round-trips."""
-
 from __future__ import annotations
 
 from chkit.core.codec import (

@@ -1,8 +1,3 @@
-"""Migrate failures with stable ``--json`` error codes.
-
-1:1 port of ``packages/cli/src/commands/migrate/errors.ts``.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -37,8 +32,6 @@ EMPTY_MIGRATIONS_SUMMARY = (
 
 
 class MigrateError(Exception):
-    """A migrate failure with a stable ``code`` for ``--json`` consumers."""
-
     def __init__(self, code: MigrateErrorCode, message: str) -> None:
         super().__init__(message)
         self.code: MigrateErrorCode = code
@@ -52,11 +45,6 @@ def in_progress_checksum_mismatch_error(
     file_checksum: str,
     is_async: bool,
 ) -> MigrateError:
-    """An in-progress migration whose file changed after statements ran.
-
-    Without ``--retry``, chkit cannot tell whether the statements that ran
-    still match the file.
-    """
     state_label = (
         "in-progress async journal state" if is_async else "in-progress journal state"
     )
@@ -80,14 +68,6 @@ def statement_split_changed_error(
     recorded_by: str,
     cli_version: str,
 ) -> MigrateError:
-    """An in-progress migration that another chkit release recorded, whose
-    statements completed or started where the split before #562 and this
-    split differ.
-
-    Resuming by position could skip a statement that never ran or run one
-    again. ``statements`` are 1-based; ``recorded_by`` is empty when the state
-    has no release.
-    """
     recorder = "an earlier chkit release" if recorded_by == "" else f"chkit {recorded_by}"
     label = "statement" if len(statements) == 1 else "statements"
     verb = "is" if len(statements) == 1 else "are"
@@ -113,14 +93,6 @@ def recorded_statements_changed_error(
     recorded_by: str,
     cli_version: str,
 ) -> MigrateError:
-    """An in-progress migration whose file is unchanged, but whose statements
-    as this run gets them differ from those the journal recorded as completed
-    or running (#599).
-
-    The release that recorded the state split the file differently, or a
-    plugin's on_before_apply now returns other statements. ``statements`` are
-    1-based; ``recorded_by`` is empty when the state has no release.
-    """
     recorder = "an earlier chkit release" if recorded_by == "" else f"chkit {recorded_by}"
     label = "statement" if len(statements) == 1 else "statements"
     where = "that position" if len(statements) == 1 else "those positions"
@@ -142,22 +114,15 @@ def recorded_statements_changed_error(
 
 @dataclass(frozen=True, slots=True)
 class PendingNonSelectBarrier:
-    """A pending migration's statement marked ``mode=barrier`` that is not a SELECT."""
-
     migration: str
-    # 1-based position among the migration's executable statements.
+    # 1-based.
     statement: int
     total: int
-    # The ``-- operation:`` marker text after the prefix.
     operation: str
-    # One-line, length-capped preview of the statement.
     preview: str
 
 
 def non_select_barrier_error(barriers: Sequence[PendingNonSelectBarrier]) -> MigrateError:
-    """Refusal of pending migrations that mark a statement other than a SELECT
-    ``mode=barrier`` (#634): the barrier read would run it, maybe more than
-    once, and nothing would wait for its change to reach every replica."""
     lines = "\n".join(
         f"  - {barrier.migration}, statement {barrier.statement} of {barrier.total} "
         f"(-- operation: {barrier.operation}):\n"
@@ -177,7 +142,6 @@ def non_select_barrier_error(barriers: Sequence[PendingNonSelectBarrier]) -> Mig
 
 
 def empty_migrations_error(files: Sequence[str]) -> RuntimeError:
-    """Text-mode refusal of pending files without executable statements."""
     listed = "\n".join(f"  - {file}" for file in files)
     return RuntimeError(
         "Cannot apply: these pending migrations contain no executable statements "
@@ -190,8 +154,6 @@ def empty_migrations_error(files: Sequence[str]) -> RuntimeError:
 
 
 def journal_changed_error(detail: str) -> MigrateError:
-    """The journal changed between the plan this run showed and the moment it
-    took the migrate lock, in a way the plan does not cover (#716)."""
     return MigrateError(
         "journal_changed",
         f"Another migrate run changed the journal while this run was planning: {detail}. "

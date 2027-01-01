@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.table_scope`."""
-
 from __future__ import annotations
 
 import pytest
@@ -51,24 +49,18 @@ def _op(
     return MigrationOperation(type=type_, key=key, risk=risk, sql=sql)  # type: ignore[arg-type]
 
 
-# ---------- table_keys_from_definitions ----------
-
-
 def test_keys_from_definitions_sorts_and_dedupes() -> None:
     defs: list[SchemaDefinition] = [
         _basic_table("z", "x"),
         _basic_table("a", "x"),
-        _basic_table("a", "x"),  # duplicate
-        view(database="z", name="v", as_="SELECT 1"),  # not a table
+        _basic_table("a", "x"),
+        view(database="z", name="v", as_="SELECT 1"),
     ]
     assert table_keys_from_definitions(defs) == ["a.x", "z.x"]
 
 
 def test_keys_from_definitions_empty() -> None:
     assert table_keys_from_definitions([]) == []
-
-
-# ---------- parse_table_selector ----------
 
 
 def test_parse_exact() -> None:
@@ -145,9 +137,6 @@ def test_parse_rejects_wildcard_in_database() -> None:
         parse_table_selector("an*.events")
 
 
-# ---------- resolve_table_scope ----------
-
-
 def test_resolve_returns_disabled_for_no_selector() -> None:
     scope = resolve_table_scope(None, ["db.a", "db.b"])
     assert scope == TableScope(enabled=False, matched_tables=(), match_count=0)
@@ -202,20 +191,16 @@ def test_resolve_empty_when_no_match() -> None:
 
 def test_resolve_skips_keys_with_invalid_dot_position() -> None:
     scope = resolve_table_scope("a", ["a", ".a", "db."])
-    # All inputs malformed → no match.
     assert scope.matched_tables == ()
 
 
 def test_resolve_sorts_and_dedupes_input() -> None:
     scope = resolve_table_scope("events_*", [
         "db.events_a",
-        "db.events_a",  # duplicate
+        "db.events_a",
         "db.events_b",
     ])
     assert list(scope.matched_tables) == ["db.events_a", "db.events_b"]
-
-
-# ---------- table_key_from_operation_key / database_key_from_operation_key ----------
 
 
 def test_table_key_extracts_db_dot_table_prefix() -> None:
@@ -236,9 +221,6 @@ def test_database_key_extracts() -> None:
 
 def test_database_key_returns_none_for_non_db_op() -> None:
     assert database_key_from_operation_key("table:db.t") is None
-
-
-# ---------- filter_plan_by_table_scope ----------
 
 
 def test_filter_empty_matched_tables_clears_plan() -> None:
@@ -382,9 +364,6 @@ def test_filter_returns_filter_result_dataclass() -> None:
     assert isinstance(out, TableScopeFilterResult)
 
 
-# ---------- build_scoped_snapshot_definitions ----------
-
-
 def test_build_scoped_returns_previous_when_no_match() -> None:
     previous: list[SchemaDefinition] = [_basic_table("db", "t")]
     out = build_scoped_snapshot_definitions(
@@ -445,7 +424,6 @@ def test_build_scoped_leaves_unselected_tables_from_previous_untouched() -> None
         next_definitions=[updated_t],
         matched_tables={"db.other"},
     )
-    # No "stable" mapping selected → previous_t stays.
     [result] = out
     assert isinstance(result, TableDefinition)
     assert len(result.columns) == 1

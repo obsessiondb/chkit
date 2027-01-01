@@ -39,7 +39,6 @@ export async function splitSliceWithGroupByKey(
 
   if (!buckets || buckets.length === 0) return undefined
 
-  // Sort by value for range-ordered slice construction
   const sorted = [...buckets].sort((a, b) => compareBinaryStrings(a.value, b.value))
 
   return buildKeySlices(partition, slice, dimensionIndex, range.from, range.to, sorted)
@@ -60,15 +59,12 @@ function buildKeySlices(
     const keyFrom = bucket.value
     const keyTo = `${bucket.value}\0`
 
-    // Gap slice before this key (non-hot residual between keys)
     const gapFrom = maxBinaryString(cursor, rangeFrom)
     const gapTo = minBinaryString(keyFrom, rangeTo)
     if (compareBinaryStrings(gapFrom, gapTo) < 0) {
-      // There's a gap — but it has zero rows in our full distribution,
-      // so we skip it (all rows are accounted for by the key buckets)
+      // The key buckets cover every row, so a gap between them is empty.
     }
 
-    // Exact key slice
     const sliceFrom = maxBinaryString(keyFrom, rangeFrom)
     const sliceTo = minBinaryString(keyTo, rangeTo)
     if (compareBinaryStrings(sliceFrom, sliceTo) < 0) {

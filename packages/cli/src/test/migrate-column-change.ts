@@ -17,12 +17,7 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-/**
- * Generates and migrates a change of one table's columns, then checks the
- * migration order and the columns ClickHouse ends with. `before` and `after`
- * are the column entries after `id`, `beforeTtl` and `afterTtl` the table
- * TTL; `rename` is a `from=to` column rename.
- */
+/** `before` and `after` are the column entries after `id`; `rename` is a `from=to` column rename. */
 export async function migrateColumnChange(input: {
   label: string
   before: string

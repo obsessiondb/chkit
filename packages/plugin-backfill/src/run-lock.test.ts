@@ -11,7 +11,7 @@ import { BackfillInterruptedError } from './async-backfill.js'
 import { acquireRunLock, runLockPath, withRunLock } from './run-lock.js'
 
 const PLAN_ID = '0123456789abcdef'
-// The lock chkit-py writes and reads too: same path, same format.
+// chkit-py reads and writes the same lock file.
 const FIXTURE = new URL('../../../test/fixtures/backfill-run-lock.json', import.meta.url)
 const RUN_LOCK_MODULE = new URL('./run-lock.ts', import.meta.url).pathname
 const ASYNC_BACKFILL_MODULE = new URL('./async-backfill.ts', import.meta.url).pathname
@@ -22,7 +22,6 @@ async function tempRunsDir(): Promise<string> {
   return runsDir
 }
 
-/** A pid on this host that no process has: one of a child that has exited. */
 function deadPid(): number {
   const child = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' })
   return Number(child.stdout.trim())
@@ -107,11 +106,7 @@ describe('acquireRunLock (#765)', () => {
     await rm(join(runsDir, '..'), { recursive: true, force: true })
   })
 
-  // Round 2: the schedule that let two contenders hold the lock. B and A both
-  // see a dead holder's lock; under the old takeover A removed it and took the
-  // lock, B moved A's lock aside, and C took the empty path. Without takeover,
-  // a lock is only ever removed by its holder or by the operator, so no
-  // schedule gives it to two contenders.
+  // Removing a dead holder's lock automatically would let two contenders hold it.
   test('never takes over a lock, even of a dead process, so no two contenders hold it', async () => {
     const runsDir = await tempRunsDir()
     const lockPath = runLockPath(runsDir, PLAN_ID)
@@ -119,16 +114,16 @@ describe('acquireRunLock (#765)', () => {
     await writeFile(lockPath, `${JSON.stringify(stale)}\n`, 'utf8')
     const staleBy = `pid ${stale.pid} on ${hostname()}, since ${stale.startedAt}`
 
-    await expect(acquireRunLock(lockPath, PLAN_ID)).rejects.toThrow(busyMessage(lockPath, staleBy)) // B
-    await expect(acquireRunLock(lockPath, PLAN_ID)).rejects.toThrow(busyMessage(lockPath, staleBy)) // A
+    await expect(acquireRunLock(lockPath, PLAN_ID)).rejects.toThrow(busyMessage(lockPath, staleBy))
+    await expect(acquireRunLock(lockPath, PLAN_ID)).rejects.toThrow(busyMessage(lockPath, staleBy))
     expect(JSON.parse(await readFile(lockPath, 'utf8'))).toEqual(stale)
 
-    await rm(lockPath) // the operator, once the holder is confirmed dead
+    await rm(lockPath)
     const a = await acquireRunLock(lockPath, PLAN_ID)
     const aBy = JSON.parse(await readFile(lockPath, 'utf8')) as { startedAt: string }
     const holder = busyMessage(lockPath, `pid ${process.pid} on ${hostname()}, since ${aBy.startedAt}`)
-    await expect(acquireRunLock(lockPath, PLAN_ID)).rejects.toThrow(holder) // B
-    await expect(acquireRunLock(lockPath, PLAN_ID)).rejects.toThrow(holder) // C
+    await expect(acquireRunLock(lockPath, PLAN_ID)).rejects.toThrow(holder)
+    await expect(acquireRunLock(lockPath, PLAN_ID)).rejects.toThrow(holder)
     await a.release()
     const c = await acquireRunLock(lockPath, PLAN_ID)
     await c.release()
@@ -138,8 +133,6 @@ describe('acquireRunLock (#765)', () => {
 })
 
 describe('withRunLock on SIGINT (#765)', () => {
-  // The body stands in for a run: once aborted, it writes its last
-  // checkpoint checkpointAfterMs later, recording whether it still holds the lock.
   function lingeringBody(lockPath: string, log: string, checkpointAfterMs = 300): string {
     return `
       const { appendFileSync, existsSync } = await import('node:fs')
@@ -178,8 +171,6 @@ describe('withRunLock on SIGINT (#765)', () => {
     await rm(join(runsDir, '..'), { recursive: true, force: true })
   }, 30_000)
 
-  // Opus critic, item 1: a second signal does not wait for the body, and
-  // leaves the lock in place, saying so.
   test('a second SIGINT exits at once and leaves the lock in place', async () => {
     const runsDir = await tempRunsDir()
     const lockPath = runLockPath(runsDir, PLAN_ID)
@@ -189,7 +180,7 @@ describe('withRunLock on SIGINT (#765)', () => {
 
     const stopping = printed(run, 'stopping')
     run.child.kill('SIGINT')
-    // Two signals that arrive before the first is handled count as one (#903).
+    // Two signals that arrive before the first is handled count as one.
     await stopping
     run.child.kill('SIGINT')
     const result = await run
@@ -224,7 +215,6 @@ describe('run lock durability and ownership (#765, round 3)', () => {
     return proto
   }
 
-  // runs/ made by another process that never synced its parent.
   test('syncs the state directory and its parent even when runs/ already exists', async () => {
     const runsDir = await tempRunsDir()
     const stateDir = join(runsDir, '..')
@@ -252,7 +242,6 @@ describe('run lock durability and ownership (#765, round 3)', () => {
     let runsSyncs = 0
     const real = proto.sync
     const sync = spyOn(proto, 'sync').mockImplementation(async function (this: { fd: number }) {
-      // The first sync of runs/ after the link fails; the removal's succeeds.
       if (fstatSync(this.fd).ino === runsIno && existsSync(lockPath) && ++runsSyncs === 1) throw new Error('EIO: i/o error, fsync')
       return real.call(this)
     })
@@ -265,7 +254,6 @@ describe('run lock durability and ownership (#765, round 3)', () => {
     await rm(join(runsDir, '..'), { recursive: true, force: true })
   })
 
-  // Round 3 items 7 and 9: SIGTERM while a resume's read hangs, and a cancel.
   test('SIGTERM during a hung resume read releases the lock and exits 143', async () => {
     const runsDir = await tempRunsDir()
     const lockPath = runLockPath(runsDir, PLAN_ID)
@@ -319,7 +307,6 @@ describe('run lock durability and ownership (#765, round 3)', () => {
   test('a second SIGINT during a cancel exits at once and leaves the lock, with the cancel message', async () => {
     const runsDir = await tempRunsDir()
     const lockPath = runLockPath(runsDir, PLAN_ID)
-    // The cancel's body keeps going after the first SIGINT.
     const script = `
       const { withRunLock } = await import(${JSON.stringify(RUN_LOCK_MODULE)})
       await withRunLock(${JSON.stringify(lockPath)}, ${JSON.stringify(PLAN_ID)}, async (signal) => {
@@ -336,7 +323,7 @@ describe('run lock durability and ownership (#765, round 3)', () => {
 
     const stopping = printed(run, 'stopping')
     run.child.kill('SIGINT')
-    // Two signals that arrive before the first is handled count as one (#903).
+    // Two signals that arrive before the first is handled count as one.
     await stopping
     run.child.kill('SIGINT')
     const result = await run
@@ -349,7 +336,6 @@ describe('run lock durability and ownership (#765, round 3)', () => {
   }, 30_000)
 })
 
-// The sources on Bun, and the built packages on Node.
 const runtimes = [
   {
     name: 'Bun',
@@ -363,8 +349,7 @@ const runtimes = [
   },
   {
     name: 'Node',
-    // The node binary itself: a version manager's shim on PATH would take
-    // the signal in its place.
+    // A version manager's shim on PATH would take the signal instead of node.
     command: spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim(),
     args: (code: string) => ['--input-type=module', '-e', code],
     modules: {
@@ -427,16 +412,12 @@ for (const runtime of runtimes) {
   }, 30_000)
 }
 
-// Round 6: at a one-connection cap, with the first INSERT held open, the
-// second waits in chkit's send queue. An interrupt, either while it waits or
-// just as its submit starts, releases the lock without the second INSERT ever
-// being written, on Bun (the sources) and on Node (the built package).
 describe('an interrupt with a held INSERT at a one-connection cap', () => {
   async function heldServer() {
     const received: string[] = []
     const server = http.createServer((req) => {
       received.push(new URL(req.url ?? '/', 'http://localhost').searchParams.get('query_id') ?? '')
-      req.resume() // never answered: the INSERT runs on
+      req.resume()
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     return { received, server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/?max_open_connections=1` }
@@ -492,7 +473,6 @@ describe('an interrupt with a held INSERT at a one-connection cap', () => {
           })
         })
         if (timing === 'while the second waits for its slot') {
-          // The first INSERT holds the only connection.
           while (!received.includes(`backfill-${PLAN_ID}-c1`)) await new Promise((r) => setTimeout(r, 10))
           await new Promise((r) => setTimeout(r, 100))
         }
@@ -513,10 +493,6 @@ describe('an interrupt with a held INSERT at a one-connection cap', () => {
 })
 
 
-// Opus critic, item 1: a load balancer or TLS terminator that accepts the TCP
-// connection and never answers the TLS ClientHello. The interrupt abandons
-// the stalled send after its handoff wait, releases the lock and says the
-// chunk may have run; without an interrupt, the connect timeout fails the run.
 describe('a send whose TLS handshake never completes', () => {
   async function silentServer() {
     const connections: net.Socket[] = []
@@ -577,7 +553,7 @@ describe('a send whose TLS handshake never completes', () => {
       const runsDir = await tempRunsDir()
       const lockPath = runLockPath(runsDir, PLAN_ID)
       const { connections, close, url } = await silentServer()
-      // A connect timeout longer than the test: only the handoff wait ends it.
+      // Longer than the test, so only the handoff wait ends it.
       const run = spawnRun(runtime, script(runtime.modules, lockPath, url, '{ sendConnectTimeoutMs: 600000, handoffTimeoutMs: 500 }'))
       while (connections.length === 0) await new Promise((r) => setTimeout(r, 10))
       const started = Date.now()

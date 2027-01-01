@@ -1,5 +1,3 @@
-"""Tests for `chkit.core.sql_normalizer` (port of ``sql-normalizer.test.ts``, #232/#234)."""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +13,6 @@ from chkit.core.sql_normalizer import (
     strip_sql_comments,
 )
 
-# The view SQL from issue #232: a `--` comment with an apostrophe between CTEs.
 ISSUE_AS = "\n".join([
     "WITH people_by_email AS (SELECT person_id, company_id, arrayJoin(emails) AS email "
     "FROM brain.person_identity),",
@@ -62,7 +59,7 @@ CASES: list[tuple[str, str, str]] = [
      "SELECT $q$it's -- not # a /* comment $q$ AS h , 2 AS y"),
     ("$ inside a name does not open a heredoc", "SELECT 1 AS x$ -- $x\n", "SELECT 1 AS x$"),
     ("CRLF line endings", "SELECT 1 AS x\r\n-- note\r\n, 2 AS y", "SELECT 1 AS x , 2 AS y"),
-    # ClickHouse ends a line comment at \n only.
+    # ClickHouse ends a line comment at a line feed only.
     ("a lone CR does not end a line comment", "SELECT 1 AS x -- note\r, 2 AS y", "SELECT 1 AS x"),
     ("an unterminated block comment is kept for ClickHouse to report",
      "SELECT 1 /* never\n closed", "SELECT 1 /* never closed"),
@@ -72,11 +69,10 @@ CASES: list[tuple[str, str, str]] = [
     ("comment-free text collapses whitespace as before",
      "  SELECT\n\tid,\n  email\nFROM   app.users  ", "SELECT id, email FROM app.users"),
     ("Unicode whitespace collapses as before", "SELECT\u00a01\u2028AS x", "SELECT 1 AS x"),
-    # Kept on purpose: preserving it would change existing snapshots (follow-up).
+    # Kept on purpose: preserving it would change existing snapshots.
     ("whitespace inside a string literal still collapses", "SELECT 'a  b' AS s", "SELECT 'a b' AS s"),
     ("# followed by a letter is not a comment", "SELECT 1 AS x #note", "SELECT 1 AS x #note"),
-    # `#` not followed by a space or `!` is a ClickHouse syntax error. A
-    # collapsed space after it would make it a `# ` comment that hides the rest.
+    # ClickHouse rejects `#` without a space or `!`; adding a space would start a comment.
     ("a bare # on its own line stays a syntax error instead of hiding the next line",
      "SELECT 1 AS x\n#\n, 2 AS y", "SELECT 1 AS x #\n, 2 AS y"),
     ("a bare # before a tab stays a syntax error", "SELECT 1 #\tx", "SELECT 1 #\nx"),
@@ -91,7 +87,6 @@ RANDOM_ATOMS = [
     "'", '"', "`", " ", " ", "\n", "\t", "\r", "\u00a0", "\u2028",
 ]
 
-# Column default expressions (#234): comments go, everything else stays.
 STRIP_CASES: list[tuple[str, str, str]] = [
     ("a trailing -- comment", "now() -- set on insert", "now()"),
     ("a nested block comment", "now() /* a /* nested */ b */ + 1", "now() + 1"),
@@ -105,7 +100,6 @@ STRIP_CASES: list[tuple[str, str, str]] = [
      "multiIf(\n  a = 1, 2, -- one\n  3)", "multiIf(\n  a = 1, 2, 3)"),
     ("tokens around a comment stay apart", "1 -/**/-1", "1 - -1"),
     ("a stray # before a comment keeps its error", "#/* c */x", "#\nx"),
-    # Whatever chkit renders after the expression must not turn the # into a `# ` comment.
     ("a stray # at the end keeps its error", "now() #", "now() #\n"),
     ("a stray # before a final comment keeps its error", "now() #\t-- c", "now() #\n"),
     ("a stray # before trailing Unicode whitespace keeps its error", "now() #\u00a0", "now() #\n"),
@@ -143,8 +137,6 @@ def test_normalize_sql_fragment_never_drops_sql_text_and_leaves_no_comment() -> 
 
 
 def test_normalize_sql_fragment_matches_whitespace_collapse_without_comments() -> None:
-    # The generator, not the code under test, guarantees there is nothing to
-    # strip: comment markers and `#` only ever appear inside literals.
     generated = _comment_free_inputs(5_000, 31)
     assert len(set(generated)) > 4_000
     changed = [
@@ -187,7 +179,6 @@ def test_unlexable_expressions_fall_back_to_normalized_text() -> None:
     assert sql_expression_fingerprint("concat(a;\n  x)") == sql_expression_fingerprint(
         " concat(a; x) "
     )
-    # The fallback drops comments, not only whitespace.
     assert sql_expression_fingerprint("concat(a -- note\n, b") == json.dumps("concat(a , b")
     assert sql_expression_fingerprint("concat(a") != sql_expression_fingerprint("concat(a)")
 
@@ -208,7 +199,6 @@ def test_heredocs_fingerprint_like_the_literal_clickhouse_stores_for_them() -> N
     ]:
         assert sql_expression_fingerprint(heredoc) == sql_expression_fingerprint(stored), heredoc
     assert sql_expression_fingerprint("$$it's$$") != sql_expression_fingerprint("$$its'$$")
-    # A dollar sign inside a word is part of the identifier, not a heredoc.
     assert sql_expression_fingerprint("x$$a$$") == json.dumps(["x$$a$$"])
 
 
@@ -223,7 +213,6 @@ def test_is_synthetic_ephemeral_default_accepts_one_default_value_of_type_name_l
         assert not is_synthetic_ephemeral_default(expression), expression
 
 
-# Seeded so a failure reproduces: mulberry32, as in the TS test.
 def _create_random(seed: int) -> Callable[[], float]:
     state = seed & 0xFFFFFFFF
 
@@ -250,9 +239,7 @@ def _random_inputs(count: int, seed: int) -> list[str]:
 
 
 def _comment_free_inputs(count: int, seed: int) -> list[str]:
-    # SQL with comment markers only inside string literals, quoted identifiers
-    # and heredocs. Whitespace follows every `-` and `/`, so no `--`, `//` or
-    # `/*` forms outside them, and `#` never appears outside them.
+    # Comment markers and `#` must only appear inside literals.
     random = _create_random(seed)
 
     def pick(items: list[str]) -> str:
@@ -269,7 +256,6 @@ def _comment_free_inputs(count: int, seed: int) -> list[str]:
         lambda: pick(["SELECT", "FROM", "a", "b_1", "x$", "1", "2.5", "1e-3", "count", "db.t"]),
         lambda: pick(["(", ")", ",", ".", "+", "*", "=", "<"]),
         lambda: pick(["-", "/"]) + pick([" ", "\n", "\t", "\u00a0"]),
-        # Ends with nothing, a doubled quote, an escaped quote or an escaped backslash.
         lambda: "'" + literal_body() + pick(["", "''", "\\'", "\\\\"]) + "'",
         lambda: f"`{literal_body()}`",
         lambda: f'"{literal_body()}"',
@@ -286,8 +272,6 @@ def _comment_free_inputs(count: int, seed: int) -> list[str]:
 
 
 def _significant_text(sql: str) -> str:
-    # Every token except whitespace and closed comments, with whitespace inside
-    # literals collapsed: what must survive normalization.
     return js_trim("".join(
         JS_WHITESPACE_RUN.sub(" ", token.text)
         for token in tokenize_sql(sql)

@@ -1,5 +1,3 @@
-"""Port of ``packages/cli/src/commands/generate/codec-warnings.test.ts`` (#465)."""
-
 from __future__ import annotations
 
 from chkit.cli.commands.codec_warnings import detect_experimental_codec_warnings

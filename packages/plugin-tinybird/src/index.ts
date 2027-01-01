@@ -25,8 +25,6 @@ import { countEntries, type ImportCounts, type ImportEntry, type ImportReport, u
 export type { ImportCounts, ImportEntry, ImportReport, ObjectKind } from './report.js'
 export type { TranslatedEndpoint } from './endpoints.js'
 
-// ───── Options ─────
-
 export const TinybirdImportSchema = z.object({
   project: z.string().min(1).default('.'),
   database: z.string().min(1).default('default'),
@@ -39,28 +37,26 @@ export const TinybirdImportSchema = z.object({
 type TinybirdImportOptions = z.infer<typeof TinybirdImportSchema>
 
 export interface TinybirdPluginOptions {
-  /** Tinybird project folder (the one with `tinybird.config.json` or the datafiles). */
+  /** The folder with `tinybird.config.json` or the datafiles. */
   project?: string
-  /** ClickHouse database every imported object is created in. */
+  /** Every imported object is created in this database. */
   database?: string
   outFile?: string
-  /** Where translated endpoints are written as typed queries. */
+  /** Translated endpoints are written here as typed queries. */
   queriesOutFile?: string
-  /** Optional JSON report of every object and why it did or did not translate. */
+  /** JSON report of every object and why it did or did not translate. */
   reportFile?: string
   overwrite?: boolean
-  /** Folder levels scanned, as `tb --max-depth` (default 3, as `tb build`). */
+  /** Folder levels scanned, as `tb --max-depth`. Defaults to 3. */
   maxDepth?: number
 }
 
 export interface TinybirdImport {
-  /** Tables, materialized views and refreshable materialized views, canonicalized. */
   definitions: SchemaDefinition[]
   schemaSource: string
   endpoints: TranslatedEndpoint[]
   queriesSource: string | undefined
   report: ImportReport
-  /** Copy pipes whose schedule does not translate, resolved so they can be run by hand. */
   copyFallbacks: Array<CopyFallback & { pipe: string }>
 }
 
@@ -119,8 +115,6 @@ class TinybirdConfigError extends Error {
 }
 
 const runCommand = createPluginRunner<TinybirdPluginCommandContext>({ configErrorClass: TinybirdConfigError })
-
-// ───── Plugin ─────
 
 export function tinybird(options: TinybirdPluginOptions = {}): TinybirdPluginRegistration {
   return { plugin: createTinybirdPlugin(options), name: 'tinybird', enabled: true, options }
@@ -188,7 +182,6 @@ export function createTinybirdPlugin(options: TinybirdPluginOptions = {}): Tinyb
   }
 }
 
-/** Reads a Tinybird project and translates it into chkit definitions, typed queries and a report. */
 export async function importTinybirdProject(input: { projectDir: string; database: string; maxDepth?: number }): Promise<TinybirdImport> {
   const project = await readProject(input.projectDir, { maxDepth: input.maxDepth })
   const { database } = input
@@ -217,7 +210,7 @@ export async function importTinybirdProject(input: { projectDir: string; databas
     }
   }
 
-  // Pipes other pipes may read from: Tinybird inlines default and endpoint pipes, and refuses a materialized one.
+  // Tinybird inlines default and endpoint pipes, and refuses a materialized one.
   const readable = project.pipes.filter(({ type, output }) => output && (type === 'default' || type === 'endpoint'))
   const unreadablePipes = new Map<string, string>()
   for (const { file } of readable) {
@@ -260,7 +253,6 @@ export async function importTinybirdProject(input: { projectDir: string; databas
       if (translated.ok) {
         let exportName = translated.value.exportName
         for (let n = 2; endpoints.some((endpoint) => endpoint.exportName === exportName); n++) exportName = `${translated.value.exportName}_${n}`
-        // The queries file is rendered from exportName, with its param consts named after it.
         translated.value.exportName = exportName
         endpoints.push(translated.value)
         entries.push({ kind: 'endpoint', name: file.name, file: file.path, status: 'translated', chkit: { kind: 'query', name: translated.value.exportName }, notes: translated.notes })
@@ -292,8 +284,6 @@ export async function importTinybirdProject(input: { projectDir: string; databas
     copyFallbacks,
   }
 }
-
-// ───── Helpers ─────
 
 function includeReason(file: { unsupported: Array<{ command: string; line: number }> }): string {
   return `${file.unsupported.map(({ command, line }) => `${command} (line ${line})`).join(', ')} is not evaluated by the importer, so the pipe's nodes are not all known`

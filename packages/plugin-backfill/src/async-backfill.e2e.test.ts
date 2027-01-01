@@ -21,35 +21,17 @@ import {
   type ReplicaVisibility,
 } from './mv-replay-visibility.js'
 
-// ---------------------------------------------------------------------------
-// Live execute-loop coverage.
-//
-// The chunk planner already has live e2e coverage (chunking/e2e). What was
-// missing is a test that actually drives `executeBackfill` against a real
-// cluster: submitting the chunk INSERT…SELECTs, polling system.processes /
-// system.query_log to completion, and verifying the data lands. This file
-// covers the full run plus the resume and replay-failed paths, which were
-// previously only exercised against a mock executor.
-// ---------------------------------------------------------------------------
-
 const SOURCE_ROWS = 2000
 const BUCKETS = 4
-// A finished empty INSERT is still QueryFinish. Reusing the plan id reuses
-// executeBackfill's deterministic query id, so the next poll reads that 0-row
-// log line and never observes the retry. A new plan id is a new query id.
+// A new plan id is a new query id: under the same one, polling would read the finished empty INSERT again.
 const MAX_EMPTY_CHUNK_REPLAYS = 3
 
-// DDL / inserts / counts go through the session-bound executor (sequential).
 let ddl: ClickHouseExecutor
-// The execute loop submits + polls in parallel; a stateless executor avoids
-// ObsessionDB session-locking errors under concurrency (same reason the
-// chunking planner e2e uses a stateless executor).
+// The execute loop sends parallel queries, which a session-bound executor rejects.
 let runExecutor: ClickHouseExecutor
 let plannerQuery: PlannerQuery
 let liveEnv: LiveEnv
 let db: string
-// Plain MergeTree has one copy of the data. Replicated/Shared engines sync
-// each sampled replica before a chunk reads it, when those commands are granted.
 let replicaVisibility: ReplicaVisibility = { kind: 'single-node', samples: 1 }
 let syncReplicaDenied = false
 let sourceTable: string
@@ -71,10 +53,7 @@ function tableDdl(fqn: string): string {
 }
 
 async function countRows(fqn: string): Promise<number> {
-  // Parallel replicas are on by default on ObsessionDB. A follower that has not
-  // attached a partition contributes an empty partial aggregate, so count()
-  // can report one bucket (SOURCE_ROWS / BUCKETS) while the insert session
-  // still sees every source row.
+  // On ObsessionDB a parallel-replicas follower without the partition would make count() too low.
   const [row] = await ddl.query<{ cnt: string }>(
     `SELECT count() AS cnt FROM ${fqn} SETTINGS select_sequential_consistency = 1, enable_parallel_replicas = 0`,
   )
@@ -99,15 +78,8 @@ async function truncateTarget(): Promise<void> {
   expect(remaining).toBe(0)
 }
 
-// Chunk queries are fire-and-forget on a stateless client, so each one can
-// land on a different replica than the session that inserted the source.
-// select_sequential_consistency does not fetch parts that were never quorum
-// commits. A replica that has not attached a partition finishes the INSERT
-// with 0 written rows. Sample a fresh session per active replica, and on
-// replicated/shared engines sync that session's replica before counting.
-// When system.replicas (or SYSTEM SYNC REPLICA) is not granted, this wait
-// only proves one session can see the source. enable_parallel_replicas = 0
-// and the empty-chunk replay below still cover a replica this wait missed.
+// A chunk can land on a replica that has not attached a partition, and finishes there with 0 written rows.
+// select_sequential_consistency does not help: these parts were never quorum commits.
 async function waitUntilSourceVisible(): Promise<void> {
   let readySamples = 0
   const ready = await pollUntil(async () => {
@@ -145,9 +117,7 @@ async function waitUntilSourceVisible(): Promise<void> {
 function sqlForChunk(chunkId: string, planId = plan.planId): string {
   const chunk = plan.chunks.find((candidate) => candidate.id === chunkId)
   if (!chunk) throw new Error(`Chunk ${chunkId} is not part of the plan`)
-  // A stale follower can answer one partition with an empty scan while the
-  // coordinator still reports the INSERT finished. Planning already disables
-  // parallel replicas for the same reason.
+  // A stale follower can answer a partition with an empty scan while the INSERT still reports finished.
   return `${buildChunkExecutionSql({
     planId,
     chunk,
@@ -211,9 +181,7 @@ beforeAll(async () => {
   }))
   await ddl.insert({ table: sourceFqn, values: rows })
 
-  // The insert returning does not mean every replica (or system.parts) can see
-  // all four partitions. Planning off a partial parts list builds a plan that
-  // can only copy one bucket, which is SOURCE_ROWS / BUCKETS.
+  // A plan made from a partial parts list would copy only some of the partitions.
   await waitUntilSourceVisible()
 
   plan = await pollUntil(async () => {
@@ -224,7 +192,6 @@ beforeAll(async () => {
       SETTINGS select_sequential_consistency = 1
     `)
     const uncompressedBytes = Number(bytesRow?.total ?? 0)
-    // Target a few chunks per run so resume/replay operate on more than one chunk.
     const targetChunkBytes = Math.max(1, Math.floor(uncompressedBytes / BUCKETS))
     return analyzeAndChunk({
       database: db,
@@ -294,8 +261,6 @@ describe('e2e: executeBackfill against a live cluster', () => {
     await truncateTarget()
     await waitUntilSourceVisible()
 
-    // Simulate a prior run that finished exactly the first chunk: insert its
-    // rows out-of-band and mark it done in the resume checkpoint.
     const firstChunkId = plan.chunks[0]?.id
     if (!firstChunkId) throw new Error('plan produced no chunks')
     await ddl.command(sqlForChunk(firstChunkId))
@@ -312,15 +277,11 @@ describe('e2e: executeBackfill against a live cluster', () => {
       concurrency: 3,
       pollIntervalMs: 250,
       resumeFrom,
-      // Progress this release saved: a chunk it does not list never ran.
       checkpointVersion: CHECKPOINT_VERSION,
     })
 
     expect(result.failed).toBe(0)
     expect(result.completed).toBe(plan.chunks.length)
-    // Re-running the first chunk would push the target above the source count;
-    // an exact match proves it was skipped, not duplicated. Polling stops at
-    // the first exact read, so a duplicate still fails this assertion.
     const targetRows = await settledTargetRows()
     expect(targetRows).toBe(SOURCE_ROWS)
   }, 240_000)
@@ -329,7 +290,6 @@ describe('e2e: executeBackfill against a live cluster', () => {
     await truncateTarget()
     await waitUntilSourceVisible()
 
-    // Simulate a prior run where every chunk except the first one succeeded.
     const chunkIds = plan.chunks.map((chunk) => chunk.id)
     const failedId = chunkIds[0]
     if (!failedId) throw new Error('plan produced no chunks')
@@ -360,15 +320,12 @@ describe('e2e: executeBackfill against a live cluster', () => {
       buildQuery: ({ id }) => sqlForChunk(id),
       concurrency: 3,
       pollIntervalMs: 250,
-      // No outcome will ever appear, so there is nothing to wait for between the reads.
       outcomeRecheckIntervalMs: 50,
       resumeFrom,
       replayFailed: true,
       acceptUnknown,
     })
 
-    // #765: the checkpoint says failed, but the server has no row of the
-    // chunk, so nothing proves it did not write its rows: no replay.
     await expect(replay(false)).rejects.toThrow(
       `the outcome of the last attempt is unknown for chunk ${failedId} (query_id backfill-${plan.planId}-replay-${failedId}): it is not running on any replica and system.query_log has no outcome for it.`,
     )
@@ -382,9 +339,7 @@ describe('e2e: executeBackfill against a live cluster', () => {
     expect(targetRows).toBe(SOURCE_ROWS)
   }, 240_000)
 
-  // #765: a replay started right after the failure used to reuse the failed
-  // attempt's query id, so polling read that attempt's ExceptionWhileProcessing
-  // row in the query_log flush gap and marked the finished replay failed.
+  // The replay's query id must differ: polling would otherwise read the failed attempt's row.
   test('a replay started right after a chunk failed ends done', async () => {
     await truncateTarget()
     await waitUntilSourceVisible()
@@ -399,11 +354,7 @@ describe('e2e: executeBackfill against a live cluster', () => {
 
     const planId = `${plan.planId}-quick-replay`
     const firstId = `backfill-${planId}-${failedId}`
-    // The first attempt fails while it runs, which query_log records as
-    // ExceptionWhileProcessing, the row a KILL QUERY also leaves. The submit
-    // fails with it (the server resets the started response), so the run
-    // stops before it records the outcome, like the run in #765. Its id is
-    // saved before the send, sent once.
+    // ExceptionWhileProcessing is also the row a KILL QUERY leaves.
     const firstRun: BackfillProgress[] = []
     await expect(
       executeBackfill({
@@ -421,7 +372,6 @@ describe('e2e: executeBackfill against a live cluster', () => {
     )
     expect(logged.status).toBe('failed')
 
-    // Replay at once: the failure is seconds old.
     const resumeFrom: BackfillProgress = {
       ...firstRun.at(-1),
       ...Object.fromEntries(succeededIds.map((id) => [id, { status: 'done' as const }])),
@@ -444,9 +394,6 @@ describe('e2e: executeBackfill against a live cluster', () => {
     expect(await settledTargetRows()).toBe(SOURCE_ROWS)
   }, 240_000)
 
-  // #765: a run that dies while a replay's INSERT runs leaves the chunk
-  // pending under the replay's id. A resume right after the INSERT committed
-  // must find its outcome, not run the chunk a second time.
   test('a resume right after a replay committed records it done without running it again', async () => {
     await truncateTarget()
     await waitUntilSourceVisible()
@@ -487,9 +434,6 @@ describe('e2e: executeBackfill against a live cluster', () => {
     expect(await settledTargetRows()).toBe(SOURCE_ROWS)
   }, 240_000)
 
-  // #765: a recorded attempt that left no row in query_log (log_queries = 0
-  // here; a slow or disabled log does the same) may have written its rows.
-  // The resume stops; --accept-unknown replays it under a new id.
   test('a resume stops on a recorded attempt query_log has no row of, and --accept-unknown replays it', async () => {
     await truncateTarget()
     await waitUntilSourceVisible()
@@ -519,7 +463,6 @@ describe('e2e: executeBackfill against a live cluster', () => {
       chunks: plan.chunks,
       buildQuery: ({ id }) => sqlForChunk(id),
       pollIntervalMs: 100,
-      // No outcome will ever appear, so there is nothing to wait for between the reads.
       outcomeRecheckIntervalMs: 50,
       acceptUnknown,
       resumeFrom: {
@@ -541,8 +484,6 @@ describe('e2e: executeBackfill against a live cluster', () => {
     expect(await settledTargetRows()).toBe(SOURCE_ROWS)
   }, 240_000)
 
-  // #765 round 2: a chunk that fails after a block committed leaves those
-  // rows in the target; --replay-failed must not write them again.
   test('a chunk that failed after writing rows is not replayed by --replay-failed', async () => {
     await truncateTarget()
 

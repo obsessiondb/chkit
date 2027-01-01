@@ -24,7 +24,6 @@ export interface SystemTableRow {
   name: string
   engine: string
   create_table_query?: string
-  /** `system.tables.comment`, as ClickHouse decoded it. */
   comment?: string
 }
 
@@ -109,11 +108,6 @@ export function mapSystemTableRowToDefinition(
   return null
 }
 
-/**
- * The query after the first top-level `AS`. The statement is read with the SQL
- * lexer, so an `AS` inside a string literal (a `COMMENT`) or a column list is
- * skipped.
- */
 export function parseAsClause(query: string | undefined): string | null {
   if (!query) return null
   let depth = 0
@@ -128,7 +122,6 @@ export function parseAsClause(query: string | undefined): string | null {
   return null
 }
 
-/** The `TO [db.]name` target of a materialized view; null for one with an inner table. */
 export function parseToClause(
   query: string | undefined,
   fallbackDatabase: string

@@ -6,8 +6,7 @@ import { join } from 'node:path'
 import { listMigrations } from './migration-store.js'
 
 describe('listMigrations', () => {
-  // #703: a bare sort() compares UTF-16 units and lists U+1F600 (a surrogate
-  // pair) before U+FF5E; chkit-py lists migrations by code point.
+  // A bare sort() compares UTF-16 units and lists U+1F600 (a surrogate pair) before U+FF5E; chkit-py lists by code point.
   test('orders migration files by code point', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'chkit-migration-order-'))
     try {

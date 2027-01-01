@@ -276,9 +276,6 @@ describe('resolveStripBehavior', () => {
 	})
 
 	test('reads the overrides under the keys the CLI flag parser produces', () => {
-		// The CLI parses argv with the flag definitions the plugin registers, so
-		// resolve through that parser rather than hand-written keys: the plugin
-		// once read `flags['force-shared-engines']` and both overrides were ignored.
 		const flagDefs = obsessiondb().plugin.extendCommands[0]?.flags ?? []
 
 		expect(
@@ -330,10 +327,6 @@ describe('obsessiondb plugin', () => {
 	})
 
 	test('describes the override flags by the setting they control and where they apply', () => {
-		// Core canonicalization writes the standard engine name for every target,
-		// so the flags only decide whether storage_policy is stripped, and only
-		// generate and snapshot rebuild run that rewrite. The help once claimed
-		// --force-shared-engines kept Shared engines.
 		const flags = obsessiondb().plugin.extendCommands[0]?.flags ?? []
 
 		expect(flags).toHaveLength(2)
@@ -379,7 +372,6 @@ describe('obsessiondb plugin', () => {
 			flags: parseFlags(['--force-shared-engines'], flagDefs),
 			definitions,
 		})
-		// Kept as written: not a recognized ObsessionDB host, so no storage_policy rules apply.
 		expect(kept).toBeUndefined()
 
 		const stripped = registration.plugin.hooks.onSchemaLoaded({
@@ -407,8 +399,6 @@ describe('obsessiondb plugin', () => {
 		expect((result?.[0] as { engine: string }).engine).toBe('SharedReplacingMergeTree(ts)')
 	})
 
-	// ObsessionDB writes storage_policy = 's3' into every Shared table, so pull
-	// reads it back; on ObsessionDB the schema and the snapshot both carry it (#466).
 	test("an ObsessionDB target gives every MergeTree table storage_policy = 's3', in the schema and the snapshot", () => {
 		const registration = obsessiondb()
 		const definitions: SchemaDefinition[] = [
@@ -427,14 +417,12 @@ describe('obsessiondb plugin', () => {
 		]
 		expect(settingsOf(registration.plugin.hooks.onSchemaLoaded({ config: obsession, flags: {}, definitions }))).toEqual(expected)
 		expect(settingsOf(registration.plugin.hooks.onSnapshotLoaded({ config: obsession, flags: {}, definitions }))).toEqual(expected)
-		// Regular ClickHouse strips every storage_policy, on both sides.
 		const local = makeConfig('http://localhost:8123')
 		expect(settingsOf(registration.plugin.hooks.onSnapshotLoaded({ config: local, flags: {}, definitions }))).toEqual([
 			{ index_granularity: '8192' },
 			undefined,
 			undefined,
 		])
-		// --force-shared-engines on another host may be a self-hosted server with its own policies: kept as is.
 		const forced = { config: local, flags: { '--force-shared-engines': true }, definitions }
 		expect(settingsOf(registration.plugin.hooks.onSnapshotLoaded(forced))).toEqual(settingsOf(definitions))
 	})
@@ -517,9 +505,7 @@ describe('Distributed tables on ObsessionDB (#279)', () => {
 describe('command extensions register against the right command keys', () => {
 	const extensions = obsessiondb().plugin.extendCommands
 	test('every extension targets a top-level command name (no two-word subcommand targets)', () => {
-		// The registry keys plugin extensions by top-level command name
-		// (byName.get(target)); a two-word target like "backfill run" never matches,
-		// so the flag would silently never register and the CLI rejects it as unknown.
+		// The registry matches only the top-level command name; a flag on "backfill run" would never register.
 		const allTargets = extensions.flatMap((e) =>
 			Array.isArray(e.command) ? e.command : [e.command],
 		)

@@ -93,7 +93,6 @@ describe('migration query intents (#732)', () => {
     await tracker.command(context, 'forward', context.forwardSQL, { max_threads: 2 })
     await tracker.command({ ...context, statementIndex: 1 }, 'forward', context.forwardSQL)
     expect(sent).toHaveLength(2)
-    // Ordinary runs send the user's settings unchanged; only recovery adds async_insert=0.
     expect(sentSettings).toEqual([{ max_threads: 2 }, undefined])
     expect(writes.filter((sql) => sql.includes('/untracked'))).toHaveLength(1)
     expect(writes).toHaveLength(2)
@@ -184,7 +183,6 @@ describe('strict explicit recovery tracker', () => {
         async commandTracked(sql: string, check: () => void, before: () => Promise<string>, settings?: Record<string, unknown>) {
           check(); await before(); check()
           const compensation = sql.startsWith('CREATE OR REPLACE')
-          // Recovery reloads synchronously on every transport (#733 review G).
           expect(settings).toEqual({ async_insert: 0 })
           events.push(compensation ? 'compensation' : 'forward')
           if (fault === 'lost after SQL') held = false

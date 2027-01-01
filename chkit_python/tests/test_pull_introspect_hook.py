@@ -1,10 +1,3 @@
-"""Test the ``on_pull_introspect`` plugin hook.
-
-When a plugin returns definitions from ``on_pull_introspect``, the pull
-command should use them and skip the SQL-based path entirely (no
-ClickHouseClient.connect() call).
-"""
-
 from __future__ import annotations
 
 import importlib
@@ -55,7 +48,6 @@ config = define_config(
 
 
 def _install_custom_plugin_module(tmp_path: Path) -> None:
-    """Drop a tiny plugin module on sys.path so the config can import it."""
     plugin_src = '''\
 from chkit import ColumnDefinition, table
 from chkit.plugins import ChxPlugin, ChxPluginManifest
@@ -112,8 +104,6 @@ def test_pull_uses_custom_introspector_and_skips_clickhouse(
         )
 
     assert result.exit_code == 0, result.output
-    # The hook intercepted; with --database given, ClickHouse should never
-    # have been contacted (as in TS).
     mock_connect.assert_not_called()
     assert out_file.exists()
     content = out_file.read_text(encoding="utf-8")
@@ -124,8 +114,6 @@ def test_pull_uses_custom_introspector_and_skips_clickhouse(
 def test_pull_writes_the_configured_index_granularity_for_a_table_without_one(
     runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The custom introspector's table declares no index_granularity: the pulled
-    # file gets clickhouse.indexGranularity, as in TS, not 8192 (#466).
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
     _install_custom_plugin_module(tmp_path)
@@ -152,9 +140,6 @@ def test_pull_writes_the_configured_index_granularity_for_a_table_without_one(
 def test_pull_without_database_lists_the_target_databases_for_the_custom_introspector(
     runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Without --database, pull lists the server's objects first, as TS does:
-    # the hook gets the target databases and the payload reports them and the
-    # objects the hook did not return (#698).
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
     _install_custom_plugin_module(tmp_path)
@@ -195,8 +180,6 @@ def test_pull_without_database_lists_the_target_databases_for_the_custom_introsp
 
 
 def test_pull_runtime_threads_through_when_hook_returns_none() -> None:
-    """If on_pull_introspect returns None, runtime defers to next plugin / default."""
-
     class _NoOpHooks:
         def on_pull_introspect(self, _ctx: Any) -> None:
             return None
@@ -230,8 +213,6 @@ def test_pull_runtime_threads_through_when_hook_returns_none() -> None:
 def test_pull_writes_the_output_path_as_given_without_following_symlinks(
     runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # As TS ``resolve(process.cwd(), outFile)``: the path is made absolute by
-    # text, so a symlink is replaced rather than written through (#702).
     project = tmp_path / "project"
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "real").mkdir(parents=True)
@@ -263,18 +244,14 @@ def test_pull_writes_the_output_path_as_given_without_following_symlinks(
         assert result.exit_code == 0, result.output
         return str(json.loads(result.stdout)["outFile"])
 
-    # A symlinked output file is replaced by the pulled file; its target is untouched.
     assert pull(str(cwd / "link.py")) == str(cwd / "link.py")
     assert not (project / "link.py").is_symlink()
     assert 'name="generated"' in (project / "link.py").read_text(encoding="utf-8")
     assert (elsewhere / "target.py").read_text(encoding="utf-8") == "# target\n"
 
-    # A link to the file a fixed ``<name>.tmp`` would be: the target stays put.
     assert pull(str(cwd / "tmp-named.py")) == str(cwd / "tmp-named.py")
     assert (project / "tmp-named.py.tmp").read_text(encoding="utf-8") == "# kept\n"
 
-    # A dangling symlink is an existing output file: refused without --force,
-    # replaced with it, and nothing is created where it pointed.
     refused = run(str(cwd / "dangling.py"))
     assert refused.exit_code == 2, refused.output
     assert json.loads(refused.stdout) == {
@@ -289,11 +266,9 @@ def test_pull_writes_the_output_path_as_given_without_following_symlinks(
     assert not (project / "dangling.py").is_symlink()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["elsewhere", "project"]
 
-    # A symlinked directory is reported as given and written through by the OS.
     assert pull("linkdir/s.py") == str(cwd / "linkdir" / "s.py")
     assert 'name="generated"' in (elsewhere / "real" / "s.py").read_text(encoding="utf-8")
 
-    # `..` after a symlinked directory is taken by text, not from the link target.
     assert pull("linkdir/../x.py") == str(cwd / "x.py")
     assert 'name="generated"' in (project / "x.py").read_text(encoding="utf-8")
     assert sorted(p.name for p in elsewhere.iterdir()) == ["real", "target.py"]

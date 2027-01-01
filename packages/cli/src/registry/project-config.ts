@@ -32,7 +32,6 @@ interface Edit {
   text: string
 }
 
-/** Plan source edits without importing project code or writing any files. */
 export async function planProjectConfig(input: ProjectConfigInput): Promise<{
   files: PlannedFile[]
   configPath: string

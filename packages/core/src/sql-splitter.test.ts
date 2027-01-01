@@ -100,11 +100,6 @@ describe('extractExecutableStatements', () => {
     ])
   })
 
-  // Contract relied on by migrate/apply.ts: `-- operation:` / `-- chkit-*`
-  // metadata comments are consumed separately (extractStatementOperations reads
-  // them per statement through extractExecutableStatementsWithComments, #831);
-  // the executable stream must contain only real statements, with
-  // string-literal semicolons preserved.
   test('drops migration-metadata comments and returns only executable statements', () => {
     const migration = [
       '-- chkit-migration-format: v1',
@@ -131,8 +126,6 @@ CREATE MATERIALIZED VIEW mv TO stored AS SELECT id FROM q;`
   ])
 })
 
-// ClickHouse rejects a query made only of comments with "Empty query" (#233),
-// so such a piece is never an executable statement.
 describe('extractExecutableStatements with comment-only statements', () => {
   test('splitSqlStatements still returns a comment-only piece', () => {
     expect(splitSqlStatements('/* only a comment */;')).toEqual(['/* only a comment */;'])
@@ -176,7 +169,6 @@ describe('extractExecutableStatements with comment-only statements', () => {
   })
 
   test('keeps text ClickHouse rejects so it reports the error', () => {
-    // `#x` is not a comment (ClickHouse needs `# ` or `#!`).
     expect(extractExecutableStatements('#x;')).toEqual(['#x;'])
     expect(extractExecutableStatements('SELECT 1;\n/* never closed')).toEqual([
       'SELECT 1;',
@@ -221,9 +213,7 @@ describe('extractExecutableStatements with comment-only statements', () => {
   })
 })
 
-// test/fixtures/sql-splitter.json is shared with chkit-py
-// (tests/test_sql_splitter_parity.py): both ports must split each input into
-// the same statements, comments stripped and the `;` kept (#486).
+// test/fixtures/sql-splitter.json is shared with chkit-py (tests/test_sql_splitter_parity.py).
 describe('extractExecutableStatements shared fixture', () => {
   test('splits a migration file with markers, strings, a heredoc and comments', () => {
     const render = (text: string): string =>
@@ -237,7 +227,6 @@ describe('extractExecutableStatements shared fixture', () => {
     test(name, () => {
       expect(extractExecutableStatements(sql)).toEqual(statements)
     })
-    // The markers of each statement are read with the same split (#831).
     test(`${name}: the statements that carry their comments are the same`, () => {
       expect(extractExecutableStatementsWithComments(sql).map((statement) => statement.sql)).toEqual(statements)
     })
@@ -266,8 +255,6 @@ describe('extractExecutableStatementsWithComments (#831)', () => {
   })
 })
 
-// The split before #562, which resume compares against: `legacyStatements`
-// where it differs from `statements`.
 describe('extractLegacyExecutableStatements shared fixture', () => {
   for (const testCase of fixture.cases) {
     const expected = 'legacyStatements' in testCase ? testCase.legacyStatements : testCase.statements

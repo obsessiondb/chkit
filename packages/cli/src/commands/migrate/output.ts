@@ -17,7 +17,6 @@ import type { RetryResolution } from './retry.js'
 
 export type MigrateMode = 'plan' | 'execute'
 
-// A regenerated migration plans the statements that completed again.
 const REPEATED_STATEMENTS_HINT =
   'The new migration may repeat statements that completed; remove those that cannot run twice, such as a REMOVE DEFAULT, REMOVE MATERIALIZED or REMOVE TTL, before you apply it.'
 
@@ -227,12 +226,6 @@ export function emitAbandonJson(input: {
   emitJson('migrate', { mode: input.mode, scope: input.scope, abandon: input.abandon })
 }
 
-/**
- * The --abandon report: what stays applied in ClickHouse, what failed or was
- * interrupted, and how to continue. `performed` is false for the preview. A
- * statement an earlier --abandon marked failed is reported by the status it
- * had before, so a statement that completed still shows as applied.
- */
 export function renderAbandonText(
   report: AbandonReport,
   input: { performed: boolean; fileExists: boolean; snapshotFile: string },
@@ -284,8 +277,7 @@ export function renderAbandonText(
   console.log(
     `Next: edit ${migration} if needed and run chkit migrate --apply. It runs again from statement 1, including the statements that completed, so they must be safe to run twice (for example CREATE ... IF NOT EXISTS), or remove them from the file. A column's MODIFY COLUMN ... REMOVE DEFAULT, REMOVE MATERIALIZED or REMOVE TTL is not safe: it fails once the column has no such expression.`,
   )
-  // chkit runs -- before-retry: only for a record whose operation type and key
-  // still match (rebaseInProgressState).
+  // chkit runs -- before-retry: only for a record whose operation type and key still match (rebaseInProgressState).
   console.log(
     'A data load adds its rows again unless it has a -- before-retry: line that undoes it. That line runs only for a statement that keeps its position, operation type and key.',
   )

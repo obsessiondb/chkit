@@ -14,18 +14,11 @@ import {
   runCli,
 } from './e2e-testkit.js'
 
-/**
- * #31: on a shared ObsessionDB journal the `Applied` count must reflect only
- * the migrations present in THIS project's migrations dir, not every tenant's
- * rows in the shared table. The bug let `Applied` exceed `Total`.
- */
 describe('@chkit/cli status applied scope e2e (#31)', () => {
   test('Applied counts only this project\'s migrations, not foreign rows in a shared journal', async () => {
     const liveEnv = getLiveEnv()
     const executor = createLiveExecutor(liveEnv)
     const database = liveEnv.clickhouseDatabase
-    // One journal table shared by two independent projects — the multi-tenant
-    // scenario that previously inflated the global Applied count.
     const journalTable = createJournalTableName('status_scope')
     const prefix = createPrefix('status_scope')
     const tableA = `${prefix}_a`
@@ -86,13 +79,10 @@ describe('@chkit/cli status applied scope e2e (#31)', () => {
     const dirB = await makeProject('b', tableB)
 
     try {
-      // Two independent projects, distinct migration names, one shared journal.
       applyProject(dirA, 'init_a', '20990101000000')
       applyProject(dirB, 'init_b', '20990101000001')
 
-      // Make the foreign row's visibility deterministic: assert the shared
-      // journal really holds BOTH rows before checking status, so the scoping
-      // (not propagation lag) is what keeps Applied at 1.
+      // Both rows must be visible first, so that scoping, not propagation lag, keeps Applied at 1.
       let total = 0
       for (let attempt = 0; attempt < 20 && total < 2; attempt++) {
         total = await journalCompletedCount()
@@ -106,7 +96,6 @@ describe('@chkit/cli status applied scope e2e (#31)', () => {
       expect(payload.total).toBe(1)
       expect(payload.applied).toBe(1)
       expect(payload.pending).toBe(0)
-      // The invariant the bug violated: Applied never exceeds Total.
       expect(payload.applied).toBeLessThanOrEqual(payload.total)
     } finally {
       await rm(dirA, { recursive: true, force: true })

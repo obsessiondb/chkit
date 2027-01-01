@@ -1,10 +1,3 @@
-"""Chunk-execution SQL builder + shared SQL scanner.
-
-1:1 port of ``chunking/sql.ts`` (post-refactor ``9ad23f9``): the
-quote/paren-skipping scan lives in one primitive (:func:`_scan_sql_tokens`)
-shared by top-level keyword detection and top-level delimiter splitting.
-"""
-
 from __future__ import annotations
 
 import re
@@ -24,10 +17,6 @@ from chkit_plugin_backfill.chunking.types import (
 from chkit_plugin_backfill.chunking.utils.binary_string import latin1_bytes
 from chkit_plugin_backfill.errors import BackfillConfigError
 
-# Top-level clause keywords, in the order they may legally follow a
-# projection. `inject_where_condition` uses this both to detect an existing
-# `WHERE` and to find the first trailing clause a new condition must be
-# inserted before.
 _TRAILING_CLAUSE_KEYWORDS = (
     "WHERE",
     "GROUP BY",
@@ -38,26 +27,20 @@ _TRAILING_CLAUSE_KEYWORDS = (
     "SETTINGS",
 )
 
-# Written first in every chunk INSERT: a synchronous insert, and ``SELECT *``
-# expanded to the insertable columns regardless of the user's profile (see
-# ``_build_settings_clause``). ``insertSettings`` cannot change them.
+# A profile can widen SELECT * with MATERIALIZED and ALIAS columns, which shifts the values.
 _FIXED_INSERT_SETTINGS: dict[str, str] = {
     "async_insert": "0",
     "asterisk_include_materialized_columns": "0",
     "asterisk_include_alias_columns": "0",
 }
 
-# Written by a cutover copy after ``_FIXED_INSERT_SETTINGS`` (see
-# ``_build_cutover_chunk_sql``).
 _CUTOVER_INSERT_SETTINGS: dict[str, str] = {
     "insert_deduplicate": "0",
     "select_sequential_consistency": "1",
 }
 
-# Each chunk's own dedup token, which chkit writes when the plan requires one.
 _TOKEN_SETTING = "insert_deduplication_token"
 
-#: The dedup token a preflight tries in place of a chunk's (TS ``PREFLIGHT_TOKEN``).
 PREFLIGHT_TOKEN = "chkit_preflight"
 
 _JS_WS_CLASS = (
@@ -85,26 +68,8 @@ def _js_trim(value: str) -> str:
     return _js_trim_end(value[start:])
 
 
-# ── Chunk execution SQL ──────────────────────────────────────────────────────
-
-
-#: Settings every chunk INSERT runs with, in its own SETTINGS so they win over
-#: profile defaults (#765, TS ``PINNED_INSERT_SETTINGS``). The INSERT never runs
-#: as secondary queries on other replicas or shards (parallel replicas, a
-#: Distributed INSERT SELECT), whose writes its own written_rows may not count
-#: and whose query_log rows can flush late, and it is always logged, its start
-#: included: a resume proves a failure from that log alone.
-#:
-#: An INSERT into a Distributed table (the target, or a materialized view's)
-#: also returns only once its rows reached the shards (#821): by default it
-#: returns once they are queued on the initiator, and the chunk would be done
-#: before they are delivered. A materialized view's write that fails fails the
-#: INSERT: with materialized_views_ignore_errors = 1 a shard that cannot be
-#: reached would drop the view's rows and the chunk would still be done. These
-#: two are pinned for delivery, not for proof (``DELIVERY_PINS``): writing to a
-#: remote shard runs a secondary query there, so the failure of such a chunk is
-#: never proven, as for any Distributed target (``unprovable_target_failures``).
-#: They are defaults that ``insertSettings`` can override.
+# Secondary queries write rows that written_rows may not count, and a resume relies on it.
+# The last two stop a chunk from being recorded as done before its rows are delivered.
 PINNED_INSERT_SETTINGS: dict[str, str] = {
     "allow_experimental_parallel_reading_from_replicas": "0",
     "parallel_distributed_insert_select": "0",
@@ -120,10 +85,7 @@ PINNED_INSERT_SETTINGS_SQL = ", ".join(
     f"{name}={value}" for name, value in PINNED_INSERT_SETTINGS.items()
 )
 
-#: The pinned settings ``insertSettings`` may override, each with the guarantee
-#: an override turns off (TS ``DELIVERY_PINS``). The others are proof pins:
-#: with another value a failure could not be proven, and a replay could write
-#: a chunk's rows twice.
+# Only these may be overridden; with other pins changed, a replay could write rows twice.
 DELIVERY_PINS: dict[str, str] = {
     "distributed_foreground_insert": (
         "a chunk can be recorded done before its rows reach a Distributed table's shards"
@@ -140,38 +102,30 @@ _PROOF_PINS_SQL = ", ".join(
 )
 
 
-#: Other names of the pinned settings (``system.settings.alias_for``), for a
-#: server that does not list them: ``enable_parallel_replicas`` is an alias of
-#: ``allow_experimental_parallel_reading_from_replicas`` from 24.10 on, and
-#: ``insert_distributed_sync`` one of ``distributed_foreground_insert``.
+# For servers that do not list them in system.settings.alias_for.
 PINNED_SETTING_ALIASES: dict[str, str] = {
     "enable_parallel_replicas": "allow_experimental_parallel_reading_from_replicas",
     "insert_distributed_sync": "distributed_foreground_insert",
 }
 
 
-# A setting name; any other key could smuggle text into the SETTINGS clause.
+# Any other key could smuggle text into the SETTINGS clause.
 _SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _fixed_settings(*, cutover: bool) -> dict[str, str]:
-    """The settings chkit writes itself on a chunk INSERT before the user's,
-    besides the dedup token (``_TOKEN_SETTING``)."""
     return {**_FIXED_INSERT_SETTINGS, **(_CUTOVER_INSERT_SETTINGS if cutover else {})}
 
 
 def _compulsory_name(
     key: str, aliases: Mapping[str, str] | None, *, cutover: bool
 ) -> str | None:
-    """The pinned or fixed setting ``key`` names, itself or through an alias."""
     names = {*PINNED_INSERT_SETTINGS, *_fixed_settings(cutover=cutover), _TOKEN_SETTING}
     name = key if key in names else {**PINNED_SETTING_ALIASES, **(aliases or {})}.get(key)
     return name if name in names else None
 
 
 def compulsory_setting_names() -> list[str]:
-    """Every setting chkit writes on a chunk INSERT in any mode, for reading
-    the server's aliases of them (``read_pinned_setting_aliases``)."""
     return [
         *PINNED_INSERT_SETTINGS,
         *_FIXED_INSERT_SETTINGS,
@@ -186,13 +140,6 @@ def assert_insert_settings_keep_pinned(
     *,
     cutover: bool = False,
 ) -> None:
-    """Refuse ``insertSettings`` that name a setting chkit writes itself, or
-    an alias of one, whatever the value (TS ``assertInsertSettingsKeepPinned``):
-    the proof pins, the fixed settings, a cutover copy's, and the dedup token.
-    chkit's own are written last and would win anyway; naming one is a
-    mistake. Only the delivery pins (``DELIVERY_PINS``) may be set, and each
-    only once, not also through an alias. ``aliases`` adds the server's own
-    (``system.settings.alias_for``) to ``PINNED_SETTING_ALIASES``."""
     invalid = [key for key in insert_settings or {} if not _SETTING_NAME.fullmatch(key)]
     if invalid:
         names = ", ".join(f"'{key}'" for key in invalid)
@@ -237,8 +184,6 @@ def effective_insert_settings(
     insert_settings: Mapping[str, str | int | float | bool] | None,
     aliases: Mapping[str, str] | None = None,
 ) -> dict[str, str | int | float | bool]:
-    """``insert_settings`` with a delivery pin named through an alias under
-    its own name, so it appears once in the INSERT's SETTINGS."""
     effective: dict[str, str | int | float | bool] = {}
     for key, value in (insert_settings or {}).items():
         name = {**PINNED_SETTING_ALIASES, **(aliases or {})}.get(key, key)
@@ -246,7 +191,6 @@ def effective_insert_settings(
     return effective
 
 
-# chkit's default of each delivery pin, as the user may also write it.
 _DELIVERY_DEFAULTS: dict[str, tuple[str, ...]] = {
     "distributed_foreground_insert": ("1", "true"),
     "materialized_views_ignore_errors": ("0", "false"),
@@ -264,11 +208,7 @@ def chunk_insert_settings_sql(
     token: str = "",
     cutover: bool = False,
 ) -> str:
-    """The settings of a chunk INSERT (TS ``chunkInsertSettingsSql``), in one
-    list, each later one winning over the earlier: the user's own settings (a
-    settings profile included), then the delivery pins, the user's value as
-    written or chkit's default, then everything chkit requires, the fixed
-    settings, a cutover's, the dedup token and the proof pins."""
+    # A later setting wins, so chkit's required ones come last.
     assert_insert_settings_keep_pinned(insert_settings, cutover=cutover)
     effective = effective_insert_settings(insert_settings)
     parts = [
@@ -291,8 +231,6 @@ def chunk_insert_settings_sql(
 def delivery_override_warning(
     insert_settings: Mapping[str, str | int | float | bool] | None,
 ) -> str | None:
-    """The one warning line a run prints when ``insert_settings``
-    sets a delivery pin to anything but chkit's default, or None."""
     overridden = [
         f"{name}={_render_insert_setting_value(value)} ({DELIVERY_PINS[name]})"
         for name, value in effective_insert_settings(insert_settings).items()
@@ -339,10 +277,7 @@ def build_chunk_execution_sql(
         )
 
     if mv_replay_queries:
-        # Each MV feeding the target becomes a filtered SELECT; UNION ALL replays
-        # them in one INSERT so a single query_id and dedup token cover the chunk.
-        # With the plan's column list, both sides name the columns and each
-        # view's output is read by name, as ClickHouse does for a view's TO table.
+        # One INSERT, so a single query_id and dedup token cover the chunk.
         columns = (
             ", ".join(_quote_identifier(name) for name in target_columns)
             if target_columns
@@ -383,15 +318,8 @@ def _build_cutover_chunk_sql(
     chunk_conditions: list[str],
     insert_settings: Mapping[str, str | int | float | bool] | None,
 ) -> str:
-    """A cutover chunk copies the snapshot rows of the chunk whose key the
-    shadow table does not hold yet (TS ``buildCutoverChunkSql``).
-
-    Rows the mirror already wrote, and rows an earlier attempt of this chunk
-    wrote, are skipped, so a retry never duplicates rows. The key set is
-    narrowed to the chunk's range when the range is on columns the copy writes
-    unchanged. ``select_sequential_consistency`` makes a SharedMergeTree
-    replica read the parts other replicas committed, including mirrored rows.
-    """
+    # Skips keys the shadow holds, so a retry never duplicates rows; select_sequential_consistency
+    # makes a SharedMergeTree replica see the rows other replicas committed.
     columns = ", ".join(_quote_identifier(name) for name in target_columns)
     key = ", ".join(_quote_identifier(name) for name in cutover_key)
     copied = set(target_columns)
@@ -413,9 +341,6 @@ def _build_cutover_chunk_sql(
         f"SETTINGS {chunk_insert_settings_sql(insert_settings, cutover=True)}",
     ]
     return "\n".join(lines)
-
-
-# ── WHERE-clause builders ────────────────────────────────────────────────────
 
 
 def build_where_clause_from_ranges(
@@ -469,16 +394,7 @@ def build_count_sql(
     return f"SELECT count() AS cnt FROM {database}.{table} WHERE {where_clause}"
 
 
-# ── Materialized-view query rewriting ────────────────────────────────────────
-
-
 def rewrite_select_columns(query: str, target_columns: list[str]) -> str:
-    """Reorder a materialized-view ``SELECT ... FROM ...`` projection to match
-    the target table's column order. Projection items are matched to target
-    columns by their alias (``expr AS alias``); unmatched target columns fall
-    through as bare column references. Returns the query untouched when no
-    top-level ``SELECT``/``FROM`` pair is found (e.g. a non-SELECT statement).
-    """
     trimmed = _js_trim_end(query)
 
     bounds = _find_select_projection_bounds(trimmed)
@@ -501,18 +417,6 @@ def rewrite_select_columns(query: str, target_columns: list[str]) -> str:
 
 
 def extract_source_table_ref(query: str) -> dict[str, str] | None:
-    """Extract the primary source table an mv_replay backfill must chunk
-    against — the table read by the first top-level ``FROM`` in a materialized
-    view's ``SELECT``. Chunk conditions (``_partition_id``, sort-key ranges)
-    are injected into that SELECT and run against this source, so its physical
-    metadata is what sizing must introspect, not the (legitimately empty)
-    target.
-
-    Handles ``db.table``, bare ``table``, and backtick-quoted identifiers,
-    ignoring a trailing alias or clause. Returns ``None`` when the ``FROM``
-    target is a subquery, a table function, or otherwise not a plain table
-    reference — the caller decides how to treat an unresolvable source.
-    """
     from_hit = next(
         (hit for hit in find_top_level_keywords(query, ["FROM"]) if hit[0] == "FROM"),
         None,
@@ -528,11 +432,6 @@ def extract_source_table_ref(query: str) -> dict[str, str] | None:
 
 
 def _read_first_table_token(text: str) -> str | None:
-    """Read the identifier immediately following ``FROM``. Stops at the first
-    whitespace, comma, or closing paren (an alias or trailing clause). Returns
-    ``None`` for a subquery (``FROM (…)``) or table function (``name(…)``),
-    which are not plain table references.
-    """
     index = 0
     while index < len(text) and _is_js_space(text[index]):
         index += 1
@@ -553,7 +452,7 @@ def _read_first_table_token(text: str) -> str | None:
             index += 1
             continue
         if char == "(":
-            return None  # table function, e.g. numbers(10)
+            return None
         if _is_js_space(char) or char in {",", ")"}:
             break
         token += char
@@ -563,7 +462,6 @@ def _read_first_table_token(text: str) -> str | None:
 
 
 def _parse_table_identifier(ref: str) -> dict[str, str] | None:
-    """Split a possibly-qualified, possibly-backticked identifier into db/table."""
     segments: list[str] = []
     current = ""
     in_backtick = False
@@ -584,7 +482,7 @@ def _parse_table_identifier(ref: str) -> dict[str, str] | None:
     if len(segments) == 2:  # noqa: PLR2004 — db.table
         database, table = segments
         return {"database": database, "table": table} if database and table else None
-    return None  # db.schema.table or malformed — unsupported
+    return None
 
 
 def inject_sort_key_filter(
@@ -614,7 +512,6 @@ def inject_sort_key_filter(
 
 
 def _find_select_projection_bounds(sql: str) -> tuple[int, int] | None:
-    """Locate the top-level ``SELECT`` and the first top-level ``FROM`` after it."""
     hits = find_top_level_keywords(sql, ["SELECT", "FROM"])
 
     select_pos = next((hit[1] for hit in hits if hit[0] == "SELECT"), -1)
@@ -630,16 +527,12 @@ def _find_select_projection_bounds(sql: str) -> tuple[int, int] | None:
     return select_pos, from_pos
 
 
-# JS `/^DISTINCT\b\s*/i`: `\b` is an ASCII word boundary and `\s` is the JS
-# whitespace class — Python's `\b`/`\s` differ (Unicode word chars; U+0085 in,
-# U+FEFF out), so both are spelled out explicitly.
 _DISTINCT_RE = re.compile(
     f"^DISTINCT(?![0-9A-Za-z_])[{_JS_WS_CLASS}]*", re.IGNORECASE
 )
 
 
 def _split_projection_prefix(raw_projection: str) -> tuple[str, str]:
-    """Peel a leading ``DISTINCT`` off a projection so it survives the rewrite."""
     distinct_match = _DISTINCT_RE.match(raw_projection)
     if distinct_match is None:
         return "", raw_projection
@@ -649,7 +542,6 @@ def _split_projection_prefix(raw_projection: str) -> tuple[str, str]:
 
 
 def _build_alias_map(items: list[str]) -> dict[str, str]:
-    """Map each aliased projection item (``expr AS alias``) to its full source text."""
     alias_map: dict[str, str] = {}
 
     for item in items:
@@ -663,8 +555,6 @@ def _build_alias_map(items: list[str]) -> dict[str, str]:
 
 
 def _find_column_alias(item: str) -> str | None:
-    """Return the alias of a projection item, i.e. the text after its last
-    top-level ``AS``."""
     hits = find_top_level_keywords(item, ["AS"])
     if not hits:
         return None
@@ -679,11 +569,6 @@ def _inject_partition_filter(query: str, partition_id: str) -> str:
 
 
 def _inject_where_condition(query: str, condition: str) -> str:
-    """Insert ``condition`` into ``query``'s WHERE clause, appending with
-    ``AND`` when a top-level ``WHERE`` already exists and inserting a fresh
-    ``WHERE`` otherwise. The condition is placed before the first trailing
-    clause (GROUP BY, ORDER BY, …) so it always lands inside the WHERE.
-    """
     trimmed = _js_trim_end(query)
     hits = find_top_level_keywords(trimmed, _TRAILING_CLAUSE_KEYWORDS)
 
@@ -705,13 +590,6 @@ def _inject_where_condition(query: str, condition: str) -> str:
     return f"{before}\nWHERE {condition}" + (f"\n{after}" if after else "")
 
 
-# ── SQL string scanner (shared low-level) ────────────────────────────────────
-#
-# `find_top_level_keywords` and `split_top_level` are exported for direct unit
-# testing of the quote/paren-skipping scan they share. They are intentionally
-# NOT re-exported through the package entry point (`sdk.py`) — the package's
-# public API is unchanged.
-
 KeywordHit = tuple[str, int]
 
 
@@ -719,15 +597,6 @@ def _scan_sql_tokens(
     sql: str,
     visit: Callable[[str, int, int], None],
 ) -> None:
-    """Walk ``sql`` character by character, tracking parenthesis depth and
-    skipping single-quoted string literals (with backslash escapes). ``visit``
-    is invoked for every character that lies outside a string literal and is
-    not a parenthesis, receiving the current paren depth.
-
-    This is the one primitive behind every SQL-structure scan in this module:
-    top-level keyword detection and top-level delimiter splitting both build on
-    it so the quote/paren bookkeeping lives in exactly one place.
-    """
     depth = 0
     index = 0
 
@@ -756,11 +625,6 @@ def _scan_sql_tokens(
 def find_top_level_keywords(
     sql: str, keywords: tuple[str, ...] | list[str]
 ) -> list[KeywordHit]:
-    """Find each occurrence of ``keywords`` that starts at the top level (paren
-    depth 0), on a word boundary (preceded by whitespace or start-of-string and
-    followed by whitespace or end-of-string). Matching is case-insensitive;
-    hits are returned in ascending position order.
-    """
     upper = sql.upper()
     hits: list[KeywordHit] = []
 
@@ -787,8 +651,6 @@ def find_top_level_keywords(
 
 
 def _keyword_starts_at(sql: str, upper: str, index: int, keyword: str) -> bool:
-    """Whether ``keyword`` starts at ``index`` on a trailing word boundary
-    (case-insensitive)."""
     if not upper.startswith(keyword, index):
         return False
     after = index + len(keyword)
@@ -796,8 +658,6 @@ def _keyword_starts_at(sql: str, upper: str, index: int, keyword: str) -> bool:
 
 
 def split_top_level(sql: str, delimiter: str) -> list[str]:
-    """Split ``sql`` on every top-level (paren depth 0) occurrence of
-    ``delimiter``."""
     segments: list[str] = []
     state = {"start": 0}
 
@@ -810,9 +670,6 @@ def split_top_level(sql: str, delimiter: str) -> list[str]:
     segments.append(sql[state["start"] :])
 
     return segments
-
-
-# ── Value formatting & condition helpers ─────────────────────────────────────
 
 
 def _quote_identifier(name: str) -> str:
@@ -832,18 +689,12 @@ def _format_bound(value: str, sort_key: SortKey) -> str:
     if sort_key.category == "string":
         return f"unhex('{latin1_bytes(value).hex()}')"
 
-    # A bare string literal is converted to the column type, but the analyzer
-    # also treats it as the same constant as an equal ``_partition_id`` literal:
-    # from ``_partition_id = '3' AND id >= '3' AND id < '133334'`` it derives
-    # ``_partition_id < '133334'``, a string comparison that is false, and the
-    # filter matches nothing (chkit#826). A typed constant keeps the conversion
-    # and never equals the String partition id.
+    # A bare literal equal to the _partition_id makes the analyzer compare the two as strings,
+    # and the filter then matches nothing.
     return f"CAST({_quote_sql_string(value)}, {_quote_sql_string(sort_key.type)})"
 
 
 def _build_range_bound_conditions(range_: ChunkRange, sort_key: SortKey) -> list[str]:
-    """Build the ``>= from`` / ``< to`` conditions for a single range on
-    ``sort_key``."""
     conditions: list[str] = []
 
     if range_.from_ is not None:
@@ -858,21 +709,11 @@ def _build_settings_clause(
     token: str,
     insert_settings: Mapping[str, str | int | float | bool] | None = None,
 ) -> str:
-    # ``INSERT INTO t SELECT *`` fills only ``t``'s insertable columns, so ``*``
-    # must expand to the same set. A profile with ``asterisk_include_*_columns = 1``
-    # adds MATERIALIZED/ALIAS columns to ``*``: copy mode then fails on a
-    # column-count mismatch and an mv_replay ``SELECT *`` can shift values into
-    # the wrong target columns. Query-level SETTINGS override the profile and
-    # cover every ``*`` in the query, including each UNION ALL branch.
-    # Per-chunk insert settings from the plugin config (e.g. max_insert_threads,
-    # min_insert_block_size_rows) follow what chkit writes itself.
     return f"SETTINGS {chunk_insert_settings_sql(insert_settings, token=token)}"
 
 
 def _render_insert_setting_value(value: str | int | float | bool) -> str:
-    """JS template rendering: strings single-quoted (``\\`` escaped as
-    ``\\\\`` and ``'`` as ``\\'``, so a value cannot close its quote), booleans
-    as ``true``/``false``, numbers via ``String(number)``."""
+    # Escaped so a value cannot close its quote.
     if isinstance(value, str):
         escaped = value.replace("\\", "\\\\").replace("'", "\\'")
         return f"'{escaped}'"

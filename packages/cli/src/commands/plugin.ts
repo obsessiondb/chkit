@@ -24,8 +24,6 @@ async function cmdPlugin(ctx: import('../plugins.js').ChxPluginCommandContext): 
   const jsonMode = flags['--json'] === true
 
   const { pluginName, commandName, commandArgs } = routeForwardedArgs(args)
-  // The built-in plugins (core, skill-hint) only carry chkit's own commands
-  // and hooks: `chkit plugin` covers the plugins of the config, as chkit-py.
   const plugins = pluginRuntime.plugins.filter((entry) => !entry.internal)
 
   if (plugins.length === 0) {
@@ -107,8 +105,6 @@ async function cmdPlugin(ctx: import('../plugins.js').ChxPluginCommandContext): 
     return 0
   }
 
-  // Parse plugin-specific flags when the command declares them or another plugin
-  // extends this plugin's namespace (the same flags `chkit <plugin> <command>` accepts).
   const targetCommand = (selectedPlugin.plugin.commands ?? []).find((cmd) => cmd.name === commandName)
   if (!targetCommand) {
     const known = (selectedPlugin.plugin.commands ?? []).map((command) => command.name)
@@ -122,10 +118,6 @@ async function cmdPlugin(ctx: import('../plugins.js').ChxPluginCommandContext): 
   }
   const manifestName = selectedPlugin.plugin.manifest.name
   const commandFlags = forwardedCommandFlags(pluginRuntime.plugins, manifestName, targetCommand)
-  // Parse even when the command declares no flags, so an unknown flag is
-  // rejected as in `chkit <plugin> <command>` instead of reaching the args (#491).
-  // As there, the command gets its flags in `flags` and only the positionals
-  // in `args`, and `--` ends its flags (#568).
   let mergedFlags: ParsedFlags
   let positionals: string[]
   try {
@@ -143,18 +135,14 @@ async function cmdPlugin(ctx: import('../plugins.js').ChxPluginCommandContext): 
     }
     throw error
   }
-  // A command that takes no arguments rejects them as core commands do (#659).
   if (targetCommand.takesArgs === false && positionals.length > 0) {
     reportStrayArgs('plugin', positionals, jsonMode)
     return 1
   }
 
-  // Set only when the target command declares --table (#565).
   const tableSelector = typedFlags(mergedFlags, [TABLE_FLAG] as const)['--table']
   let tableScope: ReturnType<typeof resolveTableScope>
   try {
-    // Without --table the scope is unfiltered, so only a selector needs the schema.
-    // A plugin command that needs it loads it and reports its load errors itself.
     const definitions = tableSelector ? await loadSchemaDefinitions(ctx.config.schema) : []
     tableScope = resolveTableScope(tableSelector, tableKeysFromDefinitions(definitions))
   } catch {

@@ -1,5 +1,3 @@
-"""Slice refinement + partition diagnostics — port of ``strategies/refinement.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.partition_slices import build_slice_estimate

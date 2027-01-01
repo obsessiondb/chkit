@@ -19,8 +19,7 @@ export const queryCommand: ChxPluginCommand = {
 		}
 
 		try {
-			// queryJson keeps every digit of 64-bit and wider integers and
-			// Decimals (#381), so the table reads through it too.
+			// queryJson keeps every digit of 64-bit and wider integers and Decimals.
 			const payload = pluginContext.executor.queryJson
 				? await pluginContext.executor.queryJson(sql)
 				: rowsToJsonResult(await pluginContext.executor.query<Record<string, unknown>>(sql))
@@ -33,7 +32,6 @@ export const queryCommand: ChxPluginCommand = {
 	},
 }
 
-/** Returns the SQL string of `chkit query`, or throws when it is missing or split. */
 export function querySql(args: readonly string[]): string {
 	const sql = args[0]
 	if (!sql || sql.trim().length === 0) {
@@ -52,14 +50,7 @@ export function querySql(args: readonly string[]): string {
 const INJECTED_FORMAT_RE = /\s+FORMAT\s+JSON(?:EachRow)?\b/gi
 const EXPECTED_TOKEN_CAP = 8
 
-/**
- * ClickHouse syntax errors echo back the query — including the `FORMAT JSON`
- * clause chkit injects, which the user never typed — and can append a ~40-item
- * "Expected one of" token dump. Strip the injected FORMAT clause and cap the
- * token list so the message reflects the SQL the user actually wrote. Returns
- * the original error untouched when there is nothing to clean (e.g. connection
- * errors already formatted upstream).
- */
+/** ClickHouse echoes the injected `FORMAT JSON` clause and can append a ~40-item "Expected one of" list. */
 export function cleanQueryError(error: unknown): unknown {
 	if (!(error instanceof Error)) return error
 	const original = error.message

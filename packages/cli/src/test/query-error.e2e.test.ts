@@ -35,11 +35,8 @@ describe('@chkit/cli query error surface e2e', () => {
       })
       expect(result.exitCode).toBe(1)
       const combined = `${result.stdout}\n${result.stderr}`
-      // The underlying ClickHouse syntax error still surfaces...
       expect(combined.toLowerCase()).toContain('syntax error')
-      // ...but core is a built-in plugin, so its command error is not wrapped.
       expect(combined).not.toContain('Plugin "core" failed')
-      // ...and the FORMAT clause chkit injects is stripped (the user never typed it).
       expect(combined).not.toContain('FORMAT JSON')
     } finally {
       await rm(dir, { recursive: true, force: true })

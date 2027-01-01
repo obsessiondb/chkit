@@ -167,7 +167,6 @@ describe('resolveRetry', () => {
     await expect(attempt).rejects.toThrow('chkit migrate --apply --abandon m.sql')
   })
 
-  // The preview used to report the deleted statement's successor as completed.
   test('refuses an edit that left fewer statements with the shared marker of a completed statement', async () => {
     const state = stateWith({
       operations: [
@@ -184,7 +183,6 @@ describe('resolveRetry', () => {
     )
   })
 
-  // The edited file still has `ALTER TABLE db.a ADD COLUMN c1` at statement 1.
   describe('with recorded fingerprints (#599)', () => {
     const completedAs = (sql: string): OperationState => ({
       ...op(0, 'completed', 'alter_table_add_column', 'table:db.a'),
@@ -218,7 +216,6 @@ describe('resolveRetry', () => {
       expect(result).toMatchObject({ action: 'resume', completedStatements: 1 })
     })
 
-    // A journal a no-ALTER run continued: statement 1 has a fingerprint, 2 not.
     test('counts as position-only the unmarked statements without a fingerprint, also when a plugin may rewrite them', async () => {
       const unmarked = ['CREATE TABLE db.a (id UInt64) ENGINE = MergeTree ORDER BY id;', 'CREATE TABLE db.b (id UInt64) ENGINE = MergeTree ORDER BY id;', 'CREATE TABLE db.c (id UInt64) ENGINE = MergeTree ORDER BY id;']
       const state = stateWith({

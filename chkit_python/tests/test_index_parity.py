@@ -1,13 +1,3 @@
-"""1:1 port of ``packages/core/src/index.test.ts``.
-
-Grouped to mirror the original TypeScript ``describe`` blocks:
-
-- @chkit/core smoke
-- @chkit/core planner v1
-- @chkit/core column codec
-- @chkit/core refreshable materialized views
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -32,10 +22,6 @@ from chkit.core.planner import plan_diff
 from chkit.core.snapshot import create_snapshot
 from chkit.core.sql import to_create_sql
 from chkit.core.validate import collect_definition_warnings, validate_definitions
-
-# =========================================================================
-# @chkit/core smoke
-# =========================================================================
 
 
 def test_builds_table_and_view_definitions() -> None:
@@ -132,11 +118,6 @@ def test_canonicalizes_comma_delimited_key_clauses_to_separate_columns() -> None
     assert isinstance(events, TableDefinition)
     assert events.primary_key == ["id", "org_id"]
     assert events.order_by == ["org_id", "created_at", "id"]
-
-
-# =========================================================================
-# @chkit/core planner v1
-# =========================================================================
 
 
 def _simple_table(database: str, name: str) -> TableDefinition:
@@ -764,11 +745,6 @@ def test_creates_tables_before_views_and_materialized_views() -> None:
     ]
 
 
-# =========================================================================
-# @chkit/core column codec
-# =========================================================================
-
-
 def test_codec_renders_CODEC_clause_after_DEFAULT() -> None:
     events = table(
         database="app",
@@ -959,7 +935,6 @@ def test_plan_drop_codec_plus_other_change_emits_remove_codec_then_modify() -> N
             orderBy=["id"],
         )
     ]
-    # #465: MODIFY COLUMN without a codec keeps the stored one.
     plan = plan_diff(old, new)
     assert [(op.type, op.sql) for op in plan.operations] == [
         ("alter_table_modify_column", "ALTER TABLE app.events MODIFY COLUMN `payload` REMOVE CODEC;"),
@@ -1194,7 +1169,6 @@ def test_allows_standalone_preprocessor_that_compresses() -> None:
 
 
 def test_flags_chain_of_only_delta_and_gcd() -> None:
-    # #408: ClickHouse rejects a chain whose steps only transform the data.
     defs = [
         table(
             database="app",
@@ -1251,7 +1225,6 @@ def test_allows_gcd_as_preprocessor_before_general_codec() -> None:
 
 
 def test_allows_t64_alone_and_before_general_codec() -> None:
-    # #434: T64 compresses alone, and ClickHouse also accepts it before a general codec.
     defs = [
         table(
             database="app",
@@ -1336,11 +1309,6 @@ def test_raw_codec_atoms_satisfy_any_chain_position() -> None:
     ]
     issues = validate_definitions(defs)
     assert not any(i.code.startswith("codec_chain_") for i in issues)
-
-
-# =========================================================================
-# @chkit/core refreshable materialized views
-# =========================================================================
 
 
 _BASE_MV: dict[str, Any] = {
@@ -1507,7 +1475,6 @@ def test_MODIFY_REFRESH_ranks_with_other_alters() -> None:
     first_refresh = types.index("alter_materialized_view_modify_refresh")
     assert first_alter >= 0
     assert first_refresh >= 0
-    # No creates after the alters.
     create_indices = [i for i, t in enumerate(types) if t.startswith("create_")]
     if create_indices:
         last_create = max(create_indices)

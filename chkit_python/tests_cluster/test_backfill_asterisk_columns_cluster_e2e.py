@@ -1,16 +1,3 @@
-"""Port of the #243 and #291 cases in ``packages/cli/test/cluster-2shard.e2e.test.ts``.
-
-A copy backfill of a ReplicatedMergeTree table created ``ON CLUSTER`` on the
-2-shard x 2-replica cluster (``test/cluster/2shard``), and an mv_replay of a
-``SELECT *`` view into a reordered target with extra columns, run through
-chkit-py under a profile that widens ``SELECT *`` with MATERIALIZED and ALIAS
-columns.
-
-Like the TS cluster suites this lives outside the default test path: run it
-explicitly after ``bun run cluster:2shard:up`` with
-``pytest tests_cluster``. Hard-fails (never skips) if a node is unreachable.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -39,7 +26,6 @@ CLUSTER = os.environ.get("CHKIT_CLUSTER_2S") or "test_cluster_2s"
 USER = os.environ.get("CLICKHOUSE_USER") or "default"
 PASSWORD = os.environ.get("CLICKHOUSE_PASSWORD") or "clusterpass"
 DATABASE = os.environ.get("CLICKHOUSE_DB") or "default"
-# NODES[0] and NODES[1] are the shard-1 replicas; NODES[2] and NODES[3] shard 2.
 SHARD1_REPLICAS = 2
 
 PROFILE_SETTINGS = {
@@ -84,8 +70,7 @@ EXPECTED_SHARD1_ROWS = [
 def test_copy_backfill_of_replicated_table_under_widened_asterisk_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Node clients are opened before the profile patch, so they read and
-    # write without it.
+    # Opened before get_client is patched, so these clients do not use the profile.
     nodes = [_connect_or_fail(url) for url in NODES]
     shard1 = nodes[0]
     table = f"{create_prefix('twoshard_bf_asterisk')}events"
@@ -107,7 +92,6 @@ def test_copy_backfill_of_replicated_table_under_widened_asterisk_profile(
             "(2, '2026-01-02 12:00:00', 'y', 'dflt', 'by')"
         )
 
-        # Every client the CLI opens from here on carries the profile.
         original_get_client: Callable[..., Any] = clickhouse_connect.get_client
 
         def profiled_get_client(*args: Any, **kwargs: Any) -> Any:
@@ -124,7 +108,6 @@ def test_copy_backfill_of_replicated_table_under_widened_asterisk_profile(
             encoding="utf-8",
         )
 
-        # Guard against a vacuous test: the profile must actually widen `*`.
         with _connect_or_fail(NODES[0]) as profiled:
             star_columns = profiled.query(f"SELECT * FROM {fqn} LIMIT 1").column_names
         assert star_columns == ["id", "event_time", "a", "m", "d", "b", "al"]
@@ -143,7 +126,6 @@ def test_copy_backfill_of_replicated_table_under_widened_asterisk_profile(
         )
         assert ran["status"] == "completed"
 
-        # Both shard-1 replicas hold the doubled rows; shard 2 never had any.
         for index, node in enumerate(nodes):
             expected = EXPECTED_SHARD1_ROWS if index < SHARD1_REPLICAS else []
             rows = _poll_rows(node, fqn, expected)
@@ -157,9 +139,6 @@ def test_copy_backfill_of_replicated_table_under_widened_asterisk_profile(
 def test_mv_replay_of_select_star_view_writes_replicated_target_columns_by_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """chkit#291: the view's output reaches each target column by name, on both
-    shard-1 replicas, whatever the target's column order and extra
-    DEFAULT/MATERIALIZED/ALIAS columns."""
     nodes = [_connect_or_fail(url) for url in NODES]
     shard1 = nodes[0]
     prefix = create_prefix("twoshard_bf_mv")
@@ -173,8 +152,6 @@ def test_mv_replay_of_select_star_view_writes_replicated_target_columns_by_name(
             ") ENGINE = ReplicatedMergeTree "
             "PARTITION BY toYYYYMMDD(event_time) ORDER BY (event_time, id)"
         )
-        # Reordered, one DEFAULT column computed from a replayed value, and
-        # MATERIALIZED/ALIAS columns the replay must leave to the target.
         shard1.execute(
             f"CREATE TABLE {target} ON CLUSTER '{CLUSTER}' ("
             "b String, x String DEFAULT concat(a, '_xd'), a String, event_time DateTime, "
@@ -230,7 +207,6 @@ definitions = schema(
         )
         assert ran["status"] == "completed"
 
-        # Both shard-1 replicas hold the replayed row; shard 2 never had any.
         replayed = [{"id": "1", "a": "x", "b": "bx", "x": "x_xd", "tm": "x_tm", "tal": "bx_al"}]
         for index, node in enumerate(nodes):
             expected = replayed if index < SHARD1_REPLICAS else []
@@ -257,7 +233,7 @@ def _connect_or_fail(url: str) -> ClickHouseClient:
     try:
         client = ClickHouseClient.connect(config)
         client.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable node
+    except Exception as exc:
         pytest.fail(f"Cluster node unreachable at {url}: {exc!r}", pytrace=False)
     return client
 

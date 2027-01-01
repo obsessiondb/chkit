@@ -65,9 +65,7 @@ export async function cancelBackfillRun(input: {
     stateDir: input.stateDir,
   })
   const paths = backfillPaths(stateDir, plan.planId)
-  // Under the plan's lock, so cancel never replaces a checkpoint a running
-  // run or resume is writing, which could drop a replay's query id (#765). A
-  // running run holds the lock: cancel fails, and Ctrl-C stops that run.
+  // Under the lock, so cancel never replaces a checkpoint that a run is writing.
   return withRunLock(runLockPath(paths.runsDir, plan.planId), plan.planId, () => cancelLocked(plan, paths), { command: 'cancel' })
 }
 

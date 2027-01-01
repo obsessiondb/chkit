@@ -1,20 +1,3 @@
-"""Comprehensive SQL-rendering parity tests for ``to_create_sql``.
-
-Ports the cases in TS ``packages/core/src/sql-validation.e2e.test.ts`` —
-which validates each rendered statement against a live ClickHouse via
-``EXPLAIN AST`` — into structural assertions that don't need a live DB.
-
-For each TS test case we:
-- Build the same input definition.
-- Render via Python ``to_create_sql`` / ``render_alter_*``.
-- Assert that the rendered SQL contains the expected clauses (type literal,
-  engine, primary key, etc.) in the right shape.
-
-This is regression-protection (not e2e validation): if the renderer ever
-diverges from the TS golden shape, the test fails before any drift hits a
-real ClickHouse.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -56,7 +39,6 @@ from chkit.core.sql import (
 
 
 def _base_table(**overrides: Any) -> TableDefinition:
-    """Mirror of the TS ``baseTable`` helper from sql-validation.e2e.test.ts."""
     base: dict[str, Any] = {
         "database": "default",
         "name": "test_table",
@@ -67,9 +49,6 @@ def _base_table(**overrides: Any) -> TableDefinition:
     }
     base.update(overrides)
     return table(**base)
-
-
-# ---------- primitive column types ----------
 
 
 @pytest.mark.parametrize(
@@ -108,9 +87,6 @@ def test_primitive_column_type_renders_verbatim(type_text: str) -> None:
     assert f"`value` {type_text}" in sql
 
 
-# ---------- parameterized column types ----------
-
-
 @pytest.mark.parametrize(
     "type_text",
     [
@@ -132,9 +108,6 @@ def test_parameterized_column_type_renders_verbatim(type_text: str) -> None:
     )
     sql = to_create_sql(t)
     assert f"`value` {type_text}" in sql
-
-
-# ---------- complex / nested types ----------
 
 
 @pytest.mark.parametrize(
@@ -163,7 +136,6 @@ def test_complex_column_type_renders_verbatim(type_text: str) -> None:
 
 
 def test_nullable_wraps_base_type_around_user_type() -> None:
-    """``nullable=True`` should wrap the type in ``Nullable(...)``."""
     t = _base_table(
         columns=[
             ColumnDefinition(name="id", type="UInt64"),
@@ -172,12 +144,6 @@ def test_nullable_wraps_base_type_around_user_type() -> None:
     )
     sql = to_create_sql(t)
     assert "`email` Nullable(String)" in sql
-
-
-# ---------- type trimming (#454) ----------
-# Expected values are what TS ``String(type).trim()`` renders. JS trims
-# U+00A0, U+2028, U+3000 and U+FEFF but keeps U+001C-U+001F and U+0085, while
-# Python ``str.strip()`` does the opposite for those characters.
 
 
 def test_create_sql_trims_column_types_as_ts() -> None:
@@ -243,9 +209,6 @@ def test_canonical_column_type_trims_as_ts() -> None:
     assert [c.type for c in canonical.columns] == ["UInt64", "\x1cString\x85"]
 
 
-# ---------- column defaults ----------
-
-
 def test_default_string_literal_is_quoted() -> None:
     t = _base_table(
         columns=[
@@ -280,7 +243,6 @@ def test_default_boolean_lowercase() -> None:
 
 
 def test_default_fn_prefix_stripped() -> None:
-    """``fn:now()`` should emit ``DEFAULT now()`` (no quotes, no fn: prefix)."""
     t = _base_table(
         columns=[
             ColumnDefinition(name="id", type="UInt64"),
@@ -305,12 +267,7 @@ def test_default_fn_nested_call() -> None:
     assert "DEFAULT toDate(now())" in sql
 
 
-# ---------- column codecs ----------
-
-
 def _col(spec: dict[str, Any]) -> ColumnDefinition:
-    """Build a ColumnDefinition from a TS-style dict (so we can use the
-    discriminated-union codec literals without mypy complaining)."""
     return ColumnDefinition.model_validate(spec)
 
 
@@ -395,7 +352,6 @@ def test_codec_with_default_combined() -> None:
     sql = to_create_sql(t)
     assert "DEFAULT now()" in sql
     assert "CODEC(ZSTD(3))" in sql
-    # DEFAULT must come before CODEC.
     assert sql.index("DEFAULT now()") < sql.index("CODEC(ZSTD(3))")
 
 
@@ -418,9 +374,6 @@ def test_codec_on_nullable_column() -> None:
     assert "CODEC(ZSTD(3))" in sql
 
 
-# ---------- column comments + nullable ----------
-
-
 def test_column_with_comment() -> None:
     t = _base_table(
         columns=[
@@ -440,7 +393,6 @@ def test_column_comment_with_escaped_quote() -> None:
         ]
     )
     sql = to_create_sql(t)
-    # Single-quote is doubled (TS + CH convention).
     assert "COMMENT 'User''s full name'" in sql
 
 
@@ -461,9 +413,6 @@ def test_nullable_with_default_and_comment() -> None:
     assert "`nickname` Nullable(String)" in sql
     assert "DEFAULT 'anon'" in sql
     assert "COMMENT 'Display name'" in sql
-
-
-# ---------- engine family ----------
 
 
 @pytest.mark.parametrize(
@@ -501,9 +450,6 @@ def test_engine_family_renders_verbatim(
     assert f"ENGINE = {engine}" in sql
 
 
-# ---------- PARTITION BY ----------
-
-
 @pytest.mark.parametrize(
     "expr",
     [
@@ -531,9 +477,6 @@ def test_partition_by_absent_emits_nothing() -> None:
     assert "PARTITION BY" not in sql
 
 
-# ---------- ORDER BY / PRIMARY KEY ----------
-
-
 def test_multi_column_order_by_and_primary_key() -> None:
     t = _base_table(
         columns=[
@@ -547,9 +490,6 @@ def test_multi_column_order_by_and_primary_key() -> None:
     sql = to_create_sql(t)
     assert "PRIMARY KEY (`tenant_id`, `id`)" in sql
     assert "ORDER BY (`tenant_id`, `id`, `created_at`)" in sql
-
-
-# ---------- TTL ----------
 
 
 def test_ttl_simple() -> None:
@@ -576,9 +516,6 @@ def test_ttl_with_delete_clause() -> None:
     assert "TTL created_at + INTERVAL 90 DAY DELETE" in sql
 
 
-# ---------- SETTINGS ----------
-
-
 def test_settings_numeric() -> None:
     t = _base_table(settings={"index_granularity": 8192})
     sql = to_create_sql(t)
@@ -593,9 +530,6 @@ def test_settings_multiple_preserve_insertion_order() -> None:
     assert (
         "SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0" in sql
     )
-
-
-# ---------- skip indexes ----------
 
 
 def test_index_minmax() -> None:
@@ -747,9 +681,6 @@ def test_index_expression_argument() -> None:
     assert "INDEX `idx_lower` (lower(name)) TYPE bloom_filter GRANULARITY 1" in sql
 
 
-# ---------- projections ----------
-
-
 def test_projection_simple() -> None:
     t = _base_table(
         columns=[
@@ -778,9 +709,6 @@ def test_projection_with_order_by() -> None:
     assert "PROJECTION `proj_ts` (SELECT * ORDER BY created_at)" in sql
 
 
-# ---------- table comment ----------
-
-
 def test_table_comment_renders() -> None:
     t = _base_table(comment="Main events table")
     sql = to_create_sql(t)
@@ -791,9 +719,6 @@ def test_table_comment_escapes_single_quote() -> None:
     t = _base_table(comment="User's activity log")
     sql = to_create_sql(t)
     assert "COMMENT 'User''s activity log'" in sql
-
-
-# ---------- kitchen sink ----------
 
 
 def test_kitchen_sink_table_renders_all_clauses() -> None:
@@ -864,9 +789,6 @@ def test_kitchen_sink_table_renders_all_clauses() -> None:
         assert piece in sql, f"Missing piece in kitchen-sink SQL: {piece}"
 
 
-# ---------- 25-column table ----------
-
-
 def test_many_columns_renders_each_column() -> None:
     columns = [ColumnDefinition(name="id", type="UInt64")]
     for i in range(25):
@@ -878,9 +800,6 @@ def test_many_columns_renders_each_column() -> None:
     for i in range(25):
         expected_type = "String" if i % 2 == 0 else "UInt32"
         assert f"`col_{i}` {expected_type}" in sql
-
-
-# ---------- reserved-word column names ----------
 
 
 @pytest.mark.parametrize(
@@ -916,9 +835,6 @@ def test_deeply_nested_type() -> None:
     assert "`nested` Array(Tuple(String, Array(UInt32)))" in sql
 
 
-# ---------- CREATE VIEW ----------
-
-
 def test_view_simple() -> None:
     v = view(database="default", name="test_view", as_="SELECT 1 AS x")
     sql = to_create_sql(v)
@@ -946,15 +862,11 @@ def test_view_with_empty_comment_renders_no_comment() -> None:
 
 
 def test_view_comment_change_alters_the_view_in_place() -> None:
-    # #464
     plan = plan_diff(
         [view(database="default", name="v", as_="SELECT 1 AS x", comment="old")],
         [view(database="default", name="v", as_="SELECT 1 AS x", comment="new")],
     )
     assert [op.sql for op in plan.operations] == ["ALTER TABLE default.v MODIFY COMMENT 'new';"]
-
-
-# ---------- CREATE MATERIALIZED VIEW ----------
 
 
 def test_materialized_view_to_target() -> None:
@@ -1028,7 +940,6 @@ def test_refreshable_mv_append_offset_randomize_settings() -> None:
         as_="SELECT toDate(created_at) AS day, count() AS c FROM default.events GROUP BY day",
     )
     sql = to_create_sql(mv)
-    # Clause order must match TS: REFRESH EVERY → OFFSET → RANDOMIZE FOR → SETTINGS → APPEND
     assert "REFRESH EVERY 1 DAY" in sql
     assert "OFFSET 2 HOUR" in sql
     assert "RANDOMIZE FOR 5 MINUTE" in sql
@@ -1078,9 +989,6 @@ def test_refreshable_mv_empty_clause() -> None:
     )
     sql = to_create_sql(mv)
     assert " EMPTY AS" in sql
-
-
-# ---------- ALTER MODIFY REFRESH ----------
 
 
 def test_alter_modify_refresh_every() -> None:
@@ -1138,9 +1046,6 @@ def test_alter_modify_refresh_raises_when_refresh_missing() -> None:
         render_alter_modify_refresh(mv)
 
 
-# ---------- ALTER ADD COLUMN ----------
-
-
 @pytest.mark.parametrize(
     ("col", "expected_clause"),
     [
@@ -1178,9 +1083,6 @@ def test_alter_add_column_variants(
     assert f"ALTER TABLE default.test_table ADD COLUMN IF NOT EXISTS {expected_clause}" in sql
 
 
-# ---------- ALTER MODIFY COLUMN ----------
-
-
 def test_alter_modify_column_with_codec() -> None:
     t = _base_table()
     sql = render_alter_modify_column(
@@ -1194,9 +1096,6 @@ def test_alter_modify_column_remove_codec() -> None:
     t = _base_table()
     sql = render_alter_remove_codec(t, "payload")
     assert sql == "ALTER TABLE default.test_table MODIFY COLUMN `payload` REMOVE CODEC;"
-
-
-# ---------- ALTER DROP COLUMN / INDEX / PROJECTION ----------
 
 
 def test_alter_drop_column() -> None:
@@ -1237,9 +1136,6 @@ def test_alter_drop_projection() -> None:
     t = _base_table()
     sql = render_alter_drop_projection(t, "p1")
     assert sql == "ALTER TABLE default.test_table DROP PROJECTION IF EXISTS `p1`;"
-
-
-# ---------- ALTER MODIFY / RESET SETTING + MODIFY TTL ----------
 
 
 def test_alter_modify_setting_renders_value_verbatim() -> None:

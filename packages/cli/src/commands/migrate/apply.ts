@@ -81,13 +81,7 @@ function operationIsCompleted(state: MigrationRowState | null, index: number): b
   )
 }
 
-/**
- * `lastError` of a completed sync statement whose DDL propagation wait has not
- * passed yet (#513). A statement is recorded completed before its wait, so a
- * re-run never replays it; while this marker is set, a re-run waits for it
- * again before it runs the next statement. A write after the wait passes
- * clears it. --abandon replaces it, and --retry keeps it with the record.
- */
+/** `lastError` of a completed sync statement whose propagation wait has not passed: a re-run never replays it, but waits again before the next statement. */
 export const PROPAGATION_WAIT_PENDING = 'executed; waiting for the change to reach every replica'
 
 function propagationWaitPending(state: MigrationRowState, index: number): boolean {
@@ -96,18 +90,11 @@ function propagationWaitPending(state: MigrationRowState, index: number): boolea
   )
 }
 
-/**
- * A barrier changes no object, so it has no wait: migrate refuses a barrier
- * statement that is not a SELECT before anything runs (#634).
- */
+/** A barrier changes no object, so it has no wait. */
 function hasPropagationWait(operation: MigrationOperationSummary | undefined): operation is MigrationOperationSummary {
   return operation !== undefined && operation.mode !== 'barrier'
 }
 
-/**
- * Waits until a sync statement's DDL reaches every replica, then clears its
- * pending marker. A resumed run calls it with the same inputs as the first.
- */
 async function completePropagation(input: {
   db: ClickHouseExecutor
   journalStore: JournalStore
@@ -134,13 +121,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** One-line, length-capped preview of a SQL statement for error messages. */
 export function previewStatement(sql: string, max = 120): string {
   const oneLine = sql.replace(/\s+/g, ' ').trim()
   return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine
 }
 
-/** A migration's statements marked `mode=barrier` that are not a SELECT (#634). */
 export function nonSelectBarriers(
   migration: string,
   statements: readonly string[],
@@ -155,12 +140,6 @@ export function nonSelectBarriers(
   }))
 }
 
-/**
- * Wrap a statement-execution failure with the context a user needs to locate
- * it (#10): the migration file, the failed statement's position, and a SQL
- * preview — on top of the cleaned ClickHouse message. Without this, a rejected
- * migration surfaces only the raw CH exception with no file or statement.
- */
 export function statementError(input: {
   file: string
   index: number
@@ -177,20 +156,13 @@ export function statementError(input: {
   return wrapped
 }
 
-/** What the journal records about a statement besides its progress. */
 interface RecordedIdentity {
   type: string
   key: string
   fingerprint: string
 }
 
-// A sync or barrier run of a statement whose record names an async attempt
-// (a mode-only edit with --retry) resolves that attempt first, as an async
-// re-run does (#767): a QueryFinish records the statement completed, a
-// server failure is journaled failed before any before-retry SQL runs, and
-// an attempt that may have finished stops the run before anything is written
-// or run. A running attempt keeps its record: its query id is the only way to
-// find it later.
+// A statement switched from async to sync or barrier must first resolve its recorded async attempt. A running attempt keeps its record: its query id is the only way to find it later.
 const ASYNC_STOP_CODES: ReadonlySet<string> = new Set(['async_outcome_unknown', 'async_attempt_unfenced', 'async_needs_lock'])
 
 function unfencedJournalError(file: string): MigrateError {
@@ -207,11 +179,9 @@ async function resolveAsyncAttemptBeforeSync(input: {
   state: MigrationRowState
   op: OperationState
   fingerprint: string
-  /** The statement this run runs at that position. */
   sql: string
   operationType: string
   log: (line: string) => void
-  /** The outcome the edit's check read for this attempt, if it did (#767). */
   known?: KnownOutcome
 }): Promise<'completed' | 'run' | 'unsent'> {
   const { op, file, known } = input
@@ -272,16 +242,14 @@ export async function applyMigration(input: {
   flags: ParsedFlags
   migrationsDir: string
   file: string
-  /** --setting values, sent with every statement of the migration (sync, async, barrier, before-retry). */
   settings?: ClickHouseSettings
   queryTracker?: QueryTracker
-  /** Set when the run holds no migrate lock because the target database did not exist (#767). */
+  /** The run holds no migrate lock because the target database did not exist. */
   locklessBootstrap?: boolean
   /** Aborted by Ctrl-C: no statement starts after it. */
   signal?: AbortSignal
-  /** Set when --retry verified an edit of this in-progress migration before the run (#233). */
+  /** Set when --retry verified an edit of this in-progress migration before the run. */
   retry?: { previousChecksum: string; checksum: string }
-  /** Progress lines; the command sends them to stderr in --json mode. */
   log?: (line: string) => void
 }): Promise<MigrationJournalEntry> {
   const { db, journalStore, pluginRuntime, config, tableScope, flags, migrationsDir, file, settings, retry } = input
@@ -290,7 +258,6 @@ export async function applyMigration(input: {
   debug('migrate', `applying ${file}`)
   const sql = await readFile(join(migrationsDir, file), 'utf8')
   const parsedStatements = extractExecutableStatements(sql)
-  // The marker of each statement, by position (#831).
   const operationSummaries = extractStatementOperations(sql)
   debug('migrate', `${file}: ${parsedStatements.length} statements, ${operationSummaries.filter(Boolean).length} operations`)
 
@@ -305,24 +272,16 @@ export async function applyMigration(input: {
     statements: parsedStatements,
   }, input.signal)
 
-  // migrate refused a file's non-SELECT barrier before the run; a plugin may
-  // have rewritten the statements since (#634).
+  // Checked again: a plugin may have rewritten the statements since.
   const barriers = nonSelectBarriers(file, statements, operationSummaries)
   if (barriers.length > 0) throw nonSelectBarrierError(barriers)
 
   const migrationChecksum = checksumSQL(sql)
-  // What the journal records for each statement run, and checks against (#599).
   const fingerprints = statements.map(statementFingerprint)
   const sqlByFingerprint = new Map(statements.map((statement, index) => [fingerprints[index] ?? '', statement]))
 
-  // Resume support (#6): if a prior run left per-statement journal state for
-  // this migration, statements already marked completed are skipped instead of
-  // replayed — so a partial failure no longer bricks the migration on re-run
-  // with "column already exists". Resuming across a file edit needs care (#233).
   const initialState = await journalStore.readMigrationState(file)
-  // Releases before #562 did not know `//` and `#` comments, so the statement
-  // positions they recorded do not hold where their split and this one differ.
-  // A state this release recorded is split as now.
+  // Older releases split files without knowing `//` and `#` comments, so their recorded statement positions may not hold.
   if (
     initialState !== null &&
     !initialState.migrationCompleted &&
@@ -344,12 +303,7 @@ export async function applyMigration(input: {
       })
     }
   }
-  // A statement a plugin's onBeforeApply dropped is never visited below, so
-  // its recorded async attempt is read, against the identity it was recorded
-  // with, before anything runs and before the recorded statements are
-  // checked: one still running or without an outcome stops the run with the
-  // journal as it was, instead of the migration being recorded as applied, or
-  // the record being refused unread (#767).
+  // A statement that onBeforeApply dropped is never visited below. Resolve its recorded async attempt before anything runs, or the migration is recorded as applied while it may still run.
   if (initialState !== null && !initialState.migrationCompleted && initialState.checksum === migrationChecksum) {
     const omitted = initialState.operations.filter((op) => op.operationIndex >= statements.length)
     if (omitted.length > 0) {
@@ -357,10 +311,7 @@ export async function applyMigration(input: {
     }
   }
 
-  // The file is unchanged, so the statements this run gets should be those the
-  // journal recorded. They are not when the split or a plugin's onBeforeApply
-  // changed since: then positions do not hold (#599). An edited file is
-  // checked by --retry below.
+  // The split or a plugin's onBeforeApply may have changed since; then the recorded positions do not hold.
   if (
     initialState !== null &&
     !initialState.migrationCompleted &&
@@ -376,8 +327,7 @@ export async function applyMigration(input: {
       })
     }
   }
-  // The outcomes the edit's check read for the attempts it keeps, so the sync
-  // path does not look them up, through the query_log rechecks, again.
+  // The attempts the edit keeps are already resolved; the sync path must not repeat the query_log rechecks.
   let editResolved = new Map<number, KnownOutcome>()
   if (
     initialState !== null &&
@@ -397,9 +347,7 @@ export async function applyMigration(input: {
     })
   }
 
-  // An async attempt is submitted only once the journal stored its fence
-  // (#767), so a journal that cannot store one stops the migration before any
-  // of its statements runs: nothing needs reconciling.
+  // An async attempt may be submitted only once its fence is stored, so stop before any statement runs.
   if (operationSummaries.some((operation) => operation?.mode === 'async') && !(await journalStore.storesAttemptFences())) {
     throw unfencedJournalError(file)
   }
@@ -431,24 +379,21 @@ export async function applyMigration(input: {
       } catch (error) {
         if (error === input.signal?.reason) throw error
         const wrapped = statementError({ file, index: i, total: statements.length, statement, error })
-        // A stop of an async statement keeps its code for --json (#767).
         if (error instanceof MigrateError && ASYNC_STOP_CODES.has(error.code)) {
           throw new MigrateError(error.code, wrapped.message, { cause: error })
         }
         throw wrapped
       }
-      // Async ops are DML (loads, backfills) — no DDL propagation to wait on.
+      // Async ops are DML (loads, backfills): no DDL propagation to wait on.
       continue
     }
-    // Sync DDL path with per-statement journaling + resume. Re-read state each
-    // iteration so async ops written above (or in a prior run) are preserved.
+    // Re-read each iteration, so progress written by async statements is preserved.
     const stateBefore = await journalStore.readMigrationState(file)
     const identity: RecordedIdentity = { ...statementIdentity(operationSummaries, i), fingerprint: fingerprints[i] ?? '' }
     if (stateBefore !== null && operationIsCompleted(stateBefore, i)) {
       assertCompletedStatement(stateBefore, { migration: file, index: i, fingerprint: identity.fingerprint, cliVersion: CLI_VERSION })
       if (propagationWaitPending(stateBefore, i)) {
-        // The run that completed it stopped before its propagation wait
-        // passed (#513): wait again before the next statement runs.
+        // The run that completed it stopped before its propagation wait passed.
         debug('migrate', `${file}#${i}: already completed in a prior run — waiting for DDL propagation again`)
         await completePropagation({
           db,
@@ -530,7 +475,7 @@ export async function applyMigration(input: {
         if (error.cause === input.signal?.reason && input.signal?.aborted) throw error.cause
         throw statementError({ file, index: i, total: statements.length, statement, error: error.cause })
       }
-      // Cleanup: an interrupted run records the outcome it saw (#816).
+      // As cleanup, so an interrupted run still records the outcome it saw.
       await asCleanup(async () => {
         const stateOnError = (await journalStore.readMigrationState(file)) ?? baseState
         await journalStore.writeMigrationState(
@@ -544,12 +489,7 @@ export async function applyMigration(input: {
       if (error === input.signal?.reason) throw error
       throw statementError({ file, index: i, total: statements.length, statement, error })
     }
-    // Mark completed as soon as the statement has executed — BEFORE waiting for
-    // DDL propagation. The statement already ran, so if the propagation wait
-    // later times out and throws, a re-run must skip this statement rather than
-    // replay it into an "already exists" error (the brick this fix prevents).
-    // Until its wait passes, the record carries PROPAGATION_WAIT_PENDING, so a
-    // re-run waits for it again before the next statement (#513).
+    // Record completed BEFORE waiting for propagation: if the wait times out, a re-run must skip this statement, not replay it.
     const waits = hasPropagationWait(operation)
     const stateAfter = await asCleanup(async () => {
       const state = (await journalStore.readMigrationState(file)) ?? baseState
@@ -600,11 +540,7 @@ export async function applyMigration(input: {
 
 const CUTOVER_START_KEY = /^table:([^.]+)\.(.+):cutover:start$/
 
-/**
- * The tables a statement is about to swap, whose fire-and-forget async inserts
- * would be dropped: both tables of an EXCHANGE TABLES, and the table of a
- * cutover at its first step, so that the cutover stops before its copy.
- */
+/** A swap drops fire-and-forget async inserts still queued for these tables. A cutover stops at its first step, before its copy. */
 function swappedTables(operationType: string, operationKey: string, statement: string): QualifiedTable[] | undefined {
   if (operationType === 'exchange_tables') return parseExchangeTables(statement)
   if (operationType !== 'cutover_validate') return undefined
@@ -613,13 +549,7 @@ function swappedTables(operationType: string, operationKey: string, statement: s
   return [{ database: match[1], name: match[2] }]
 }
 
-/**
- * Runs a statement's `-- before-retry:` SQL before chkit attempts it again
- * after an earlier attempt failed or was interrupted. Before an EXCHANGE
- * TABLES the replicas first have to agree on both tables: a swap that ran but
- * whose acknowledgement was lost may not have reached the replica the guard
- * reads yet, and exchanging again would swap the tables back.
- */
+/** An EXCHANGE whose acknowledgement was lost may not have reached the replica the guard reads, and exchanging again would swap the tables back: the replicas must agree first. */
 async function runBeforeRetry(
   db: ClickHouseExecutor,
   operationType: string,
@@ -643,11 +573,7 @@ async function runBeforeRetry(
   } else await db.command(beforeRetry, options.settings)
 }
 
-// An in-progress migration whose file changed resumes when this run's --retry
-// verified the edit, or when no statement is recorded as completed or started
-// (the first statement failed, or --abandon marked every statement failed):
-// the file then runs again from statement 1. The state is re-keyed to the new
-// checksum before anything runs, so a later failure resumes without --retry.
+// The state is re-keyed to the new checksum before anything runs, so a later failure resumes without --retry.
 async function acceptEditedMigration(input: {
   db: ClickHouseExecutor
   file: string
@@ -663,8 +589,7 @@ async function acceptEditedMigration(input: {
   const retryVerified =
     retry !== undefined && retry.previousChecksum === state.checksum && retry.checksum === checksum
   if (retryVerified) {
-    // --retry checked the file's statements; apply indexes the statements the
-    // plugins returned, so check those too.
+    // --retry checked the file's statements; apply indexes the ones the plugins returned, so check those too.
     const check = verifyRetryEdit(state.operations, identities)
     if (!check.ok) throw retryMismatchError(file, check)
     debug('migrate', `${file}: --retry accepted checksum ${state.checksum} → ${checksum}`)
@@ -687,20 +612,13 @@ async function acceptEditedMigration(input: {
 }
 
 
-// Every async attempt the journal records, the ones the re-key would drop
-// included, must have an outcome the edit can act on before it is accepted,
-// read against the identity it was recorded with (#767). An attempt still
-// running, one whose outcome is unknown, and one that finished but whose
-// record the edit drops (its statement would run again) stop the run here,
-// with the journal as it was and nothing run. A dropped record is otherwise
-// the only trace of an attempt under a random id (#701).
+// Checked before the edit is accepted, for the records the re-key drops too: a dropped record is the only trace of an attempt under a random id, and its statement would run again.
 async function assertRecordedAttemptsResolved(
   db: ClickHouseExecutor,
   journalStore: JournalStore,
   file: string,
   state: MigrationRowState,
   rebased: MigrationRowState,
-  /** The statements this run has, by fingerprint: a record's own SQL, when it is one of them. */
   sqlByFingerprint: ReadonlyMap<string, string>,
   log: (line: string) => void,
 ): Promise<Map<number, KnownOutcome>> {

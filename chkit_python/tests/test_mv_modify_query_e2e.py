@@ -1,8 +1,3 @@
-"""A materialized view's query change, end to end (#760).
-
-Port of ``packages/cli/src/test/mv-modify-query.obsessiondb.e2e.test.ts``: the same cases, through the CLI.
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,8 +43,6 @@ _COUNTS: dict[str, Any] = {
 
 
 class _Project:
-    """A chkit project whose ``events`` table one materialized view reads."""
-
     def __init__(self, root: Path, database: str, client: Any) -> None:
         self.runner = CliRunner()
         self.root = root
@@ -127,8 +120,7 @@ class _Project:
         self.insert([f"(now(), '{kind}')" for kind in kinds])
 
     def insert(self, rows: list[str], using: Any = None) -> None:
-        # Replicated and Shared tables drop an insert whose block repeats an earlier
-        # one (two clicks in the same second), so every insert is counted on its own.
+        # Replicated and Shared tables drop an insert whose block repeats an earlier one.
         (using or self.client).command(
             f"INSERT INTO {quote_ident(self.database)}.events VALUES {', '.join(rows)}",
             settings={"async_insert": 0, "insert_deduplicate": 0},
@@ -201,7 +193,6 @@ def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_
     expected: list[tuple[str, str]] = []
 
     def insert(kind: str, *, reaches: bool = True, using: Any = None) -> None:
-        # One new row and one duplicate pair.
         single, twice = str(uuid.uuid4()), str(uuid.uuid4())
         rows = [single, twice, twice]
         project.insert([f"(now(), '{row}', '{kind}')" for row in rows], using)
@@ -224,7 +215,6 @@ def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_
     insert("click")
     insert("heart  beat")
 
-    # Only the kind with two spaces is filtered out.
     changed = f"{query} WHERE kind != 'heart  beat'"
     project.write_view([_TS, *row_columns], changed, delivered)
     assert [(op["type"], op["sql"]) for op in project.plan()] == [
@@ -261,7 +251,6 @@ def test_query_only_change_delivers_every_row_once_while_migrate_runs_and_after_
     assert_delivered()
     project.assert_no_drift()
 
-    # A retry that no longer knows what ran applies the statement again.
     journal = os.environ["CHKIT_JOURNAL_TABLE"]
     client.command(f"TRUNCATE TABLE {quote_ident(client.database)}.{quote_ident(journal)}")
     project.apply()
@@ -500,7 +489,6 @@ def test_type_change_with_its_default_recreates_the_view_between_the_tables_stat
         client.command(op["sql"].removesuffix(";"))
         wait_for_ddl_propagation(waiter, op["type"], op["key"], statement=op["sql"])
         write(f"after {index}")
-    # The view is missing between its DROP and its CREATE, as in every migration that recreates one.
     project.assert_counts({"before": 2, "after 4": 63})
     totals = {"after 1": 2, "after 2": 42, "after 3": 42, "after 4": 42, "before": 2}
     assert client.query(
@@ -555,7 +543,6 @@ def test_output_its_target_lacks_stops_before_the_view_changes(project: _Project
     project.insert_kinds("click", "heartbeat")
     project.assert_counts({"click": 3, "heartbeat": 2})
 
-    # The view itself does not list a column its target gains, so the check has to read the target.
     wider = {**_COUNTS, "columns": [*_COUNTS["columns"], {"name": "seen", "type": "UInt64"}]}
     project.write_view([_TS, _KIND], query("count() AS events"), wider)
     project.migrate("sync")

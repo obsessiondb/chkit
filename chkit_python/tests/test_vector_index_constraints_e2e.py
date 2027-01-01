@@ -1,9 +1,4 @@
-"""Port of ``packages/cli/src/test/vector-index-constraints.e2e.test.ts`` (#278).
-
-vector_similarity skip indexes, raw indexes and table constraints: declared in
-the DSL, migrated, read back by drift and pull, changed out of band and in the
-schema, and dropped together with the column they read. Needs ClickHouse 25.8+.
-"""
+"""Needs ClickHouse 25.8 or later."""
 
 from __future__ import annotations
 
@@ -38,7 +33,6 @@ VECTOR = (
 RAW = "{'name': 'sg', 'expression': 's', 'type': 'raw', 'rawType': 'sparse_grams(3,20, 256,2,0)', 'granularity': 1}"
 CONSTRAINTS = [
     "{'name': 'dimension', 'check': 'length(embedding) = 4'}",
-    # ClickHouse stores this as `(s IN ('a', 'b')) AND (((id + 1) * 2) > 0)`.
     "{'name': 'allowed', 'check': \"s IN ('a','b') AND (id+1)*2 > 0\"}",
     "{'name': 'positive-id', 'assume': 'id > 0'}",
 ]
@@ -148,7 +142,6 @@ def test_vector_index_and_constraints_round_trip(  # noqa: PLR0915
         client.command(f"INSERT INTO {full_name} (id, s, embedding) VALUES {values}")
 
     try:
-        # 1. Create: drift reads it back clean, the CHECKs are enforced.
         schema_path.write_text(_render_schema(database, name, COLUMNS, [VECTOR, RAW], CONSTRAINTS))
         cli(["generate", "--name", "init"])
         migrate()
@@ -159,7 +152,6 @@ def test_vector_index_and_constraints_round_trip(  # noqa: PLR0915
         with pytest.raises(Exception, match="allowed"):
             insert("(3, 'c', [0.1, 0.2, 0.3, 0.4])")
 
-        # 2. Pull: the live table renders back to a schema with no drift.
         chkit_config = ChxResolvedClickHouseConfig(
             url=env.clickhouse_url,
             username=env.clickhouse_user,
@@ -186,10 +178,7 @@ def test_vector_index_and_constraints_round_trip(  # noqa: PLR0915
         drift_until(lambda p: p["drifted"] is False)
         schema_path.write_text(_render_schema(database, name, COLUMNS, [VECTOR, RAW], CONSTRAINTS))
 
-        # 3. Out-of-band changes are drift, in both directions. One ALTER at a
-        # time, each on every replica before the next: on ObsessionDB an ALTER on
-        # a replica that has not applied the previous one writes back its stale
-        # schema and loses that change (#709).
+        # On ObsessionDB, an ALTER on a replica without the previous ALTER undoes that change.
         def alter(operation_type: str, member: str, change: str) -> None:
             statement = f"ALTER TABLE {full_name} {change}"
             client.command(statement)
@@ -224,7 +213,6 @@ def test_vector_index_and_constraints_round_trip(  # noqa: PLR0915
         )
         drift_until(lambda p: p["drifted"] is False)
 
-        # 4. Change: the changed index and CHECK are dropped and re-added.
         schema_path.write_text(
             _render_schema(database, name, COLUMNS, [CHANGED_VECTOR], CHANGED_CONSTRAINTS)
         )
@@ -243,7 +231,6 @@ def test_vector_index_and_constraints_round_trip(  # noqa: PLR0915
         drift_until(lambda p: p["drifted"] is False)
         insert("(4, 'c', [0.1, 0.2, 0.3, 0.4])")
 
-        # 5. Drop the column with the index and constraint that read it.
         schema_path.write_text(
             _render_schema(
                 database, name, COLUMNS[:2], [], ["{'name': 'allowed', 'check': \"s IN ('a','b','c')\"}"]

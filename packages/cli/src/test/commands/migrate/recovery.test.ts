@@ -201,8 +201,7 @@ describe('verifyRetryEdit', () => {
     })
   })
 
-  // A column's REMOVE DEFAULT or REMOVE MATERIALIZED carries the marker of the
-  // MODIFY COLUMN after it, so the position check alone cannot tell them apart.
+  // A column's generated REMOVE DEFAULT carries the marker of the MODIFY COLUMN after it.
   describe('statements that share a marker', () => {
     const REMOVE_THEN_MODIFY = [op(0, 'completed', MODIFY_F), op(1, 'failed', MODIFY_F)]
     const SHARED = {
@@ -220,7 +219,6 @@ describe('verifyRetryEdit', () => {
         mismatches: [],
         sharedMarkers: [SHARED],
       })
-      // Statements that never ran do not change that.
       expect(verifyRetryEdit(REMOVE_THEN_MODIFY, identities(MODIFY_F, V))).toEqual({
         ok: false,
         mismatches: [],
@@ -270,7 +268,6 @@ describe('verifyRetryEdit', () => {
   })
 })
 
-// A record with a fingerprint is matched by its SQL too (#599).
 describe('verifyRetryEdit with fingerprints', () => {
   const withFingerprint = (record: OperationState, fingerprint: string): OperationState => ({ ...record, fingerprint })
   const current = (marker: { type: string; key: string }, fingerprint: string | undefined): StatementIdentity => ({
@@ -322,7 +319,6 @@ describe('verifyRetryEdit with fingerprints', () => {
       op(1, 'completed', S1),
       withFingerprint(op(2, 'completed', S2), 'v1:c'),
     ]
-    // Every unmarked completed statement still counts in unmarkedCompleted.
     expect(verifyRetryEdit(mixed, [unmarked(S0, 'v1:a'), unmarked(S1, 'v1:b'), unmarked(S2, 'v1:c')])).toEqual({
       ok: true,
       completed: 3,
@@ -330,7 +326,6 @@ describe('verifyRetryEdit with fingerprints', () => {
       positionOnlyCompleted: 1,
       resumeIndex: null,
     })
-    // A check deferred until plugins rewrite the statements still checks the recorded fingerprints.
     expect(verifyRetryEdit(mixed, [unmarked(S0, undefined), unmarked(S1, undefined), unmarked(S2, undefined)])).toEqual({
       ok: true,
       completed: 3,
@@ -442,9 +437,7 @@ describe('rebaseInProgressState', () => {
   })
 })
 
-// Releases before #831 paired the n-th marker with the n-th statement, and the
-// journal names the marker they gave each statement. After an upgrade, a
-// --retry of such an in-progress migration still matches those records.
+// Older releases paired the n-th marker with the n-th statement, and the journal names the marker they gave each.
 describe('records written with the markers paired by order (#831)', () => {
   const file = (failing: string) =>
     [
@@ -460,7 +453,6 @@ describe('records written with the markers paired by order (#831)', () => {
       extractExecutableStatements(sql).map(() => undefined),
       extractMigrationOperationSummaries(sql),
     )
-  // What the earlier release recorded: statement 1 ran as the load, statement 2 unmarked.
   const recorded = [
     op(0, 'completed', LOAD, 'q-0'),
     op(1, 'completed', { type: 'sql_statement', key: 'statement:1' }),
@@ -492,7 +484,6 @@ describe('records written with the markers paired by order (#831)', () => {
 
   test('the old pairing is checked as a whole, so a shared marker keeps its count', () => {
     const shared = '-- operation: alter_table_modify_column key=table:db.t:column:f risk=caution'
-    // The REMOVE DEFAULT that completed was deleted; only the MODIFY after it is left.
     const sql = ['SELECT 0;', shared, 'ALTER TABLE db.t MODIFY COLUMN f UInt64;'].join('\n')
     const result = verifyRetryEdit(
       [op(0, 'completed', MODIFY_F), op(1, 'completed', MODIFY_F), op(2, 'failed', MODIFY_F)],
@@ -546,7 +537,6 @@ describe('records written with the markers paired by order (#831)', () => {
       op(0, 'completed', LOAD),
       failed,
     ])
-    // A record of other SQL is another statement's attempt.
     const other = { ...failed, fingerprint: 'other' }
     expect(rebaseInProgressState({ ...state, operations: [other] }, { checksum: 'new', identities, appliedAt: 'T' }).operations).toEqual([])
   })
@@ -569,9 +559,6 @@ describe('records written with the markers paired by order (#831)', () => {
   })
 })
 
-// #767 (Codex review of #770): a --retry re-key carries each started
-// record's fence as the journal returned it, so it never makes an unfenced
-// record trusted, nor drops the fence of one this release wrote.
 describe('rebaseInProgressState and the attempt fence (#767)', () => {
   for (const fenced of [true, false]) {
     test(`keeps a started async record ${fenced ? 'fenced' : 'unfenced'}`, () => {

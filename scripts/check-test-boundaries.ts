@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** Fails if a package has an ObsessionDB test (AGENTS.md, "Test boundaries") that its scripts do not run on ObsessionDB or on other ClickHouse versions. */
 import { readFileSync } from 'node:fs'
 import { sep } from 'node:path'
 

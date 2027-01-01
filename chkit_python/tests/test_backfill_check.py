@@ -1,5 +1,3 @@
-"""Backfill ``on_check`` tests — port of ``packages/plugin-backfill/src/check.test.ts``."""
-
 from __future__ import annotations
 
 import json

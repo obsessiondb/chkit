@@ -1,7 +1,7 @@
 import type { VectorSimilaritySkipIndex } from './model-types.js'
 import { normalizeStoredSQL } from './sql-normalizer.js'
 
-/** ClickHouse's recommended granularity: one vector index per part. */
+/** One vector index per part, as ClickHouse recommends. */
 export const VECTOR_INDEX_GRANULARITY = 100_000_000
 
 type VectorParams = Omit<VectorSimilaritySkipIndex, 'name' | 'expression' | 'granularity'>
@@ -12,11 +12,7 @@ const DISTANCE_FUNCTIONS = ['L2Distance', 'cosineDistance', 'dotProduct'] as con
 const QUANTIZATIONS = ['f64', 'f32', 'f16', 'bf16', 'i8', 'b1'] as const satisfies readonly NonNullable<VectorParams['quantization']>[]
 const TUNING_FIELDS = ['quantization', 'hnswMaxConnectionsPerLayer', 'hnswCandidateListSizeForConstruction'] as const
 
-/**
- * Renders `vector_similarity(...)`, throwing on arguments ClickHouse rejects.
- * Arguments are positional: dimensions (ClickHouse 25.4+) follows the distance
- * function, and the three tuning arguments are all present or all absent.
- */
+/** Arguments are positional: `dimensions` (ClickHouse 25.4+) follows the distance function, and the three tuning arguments are all present or all absent. */
 export function renderVectorIndexType(index: VectorParams & { granularity?: number }): string {
   assertVectorIndexParams(index)
   const args = [`'${index.method}'`, `'${index.distanceFunction}'`]
@@ -27,11 +23,7 @@ export function renderVectorIndexType(index: VectorParams & { granularity?: numb
   return `vector_similarity(${args.join(', ')})`
 }
 
-/**
- * Parses the argument list of `vector_similarity(...)` as
- * `system.data_skipping_indices.type_full` reports it. Returns undefined for
- * any shape chkit cannot express (so the caller keeps it as a raw index).
- */
+/** Undefined for any shape chkit cannot express, so the caller keeps it as a raw index. */
 export function parseVectorIndexArgs(args: string): VectorParams | undefined {
   const parts = args.split(',').map((part) => part.trim())
   if (![2, 3, 5, 6].includes(parts.length)) return undefined

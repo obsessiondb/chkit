@@ -1,12 +1,3 @@
-"""Global flags before the command read as in the TS CLI (#597).
-
-TS moves the leading ``--json``, ``-c``/``--config``, ``-t``/``--table`` and
-``--help-plugins`` behind the command (``normalizeGlobalArgs`` in
-``packages/cli/src/runtime/argv.ts``), so ``chkit --json status`` is ``chkit
-status --json``. A first token that is not a command, ``-h``/``--help`` or
-``-v``/``-V``/``--version`` is an unknown command (``packages/cli/src/bin/chkit.ts``).
-"""
-
 from __future__ import annotations
 
 import json
@@ -51,7 +42,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_normalize_moves_leading_global_flags_behind_the_command() -> None:
-    # The cases of packages/cli/src/test/runtime/argv.test.ts.
     assert normalize_global_args(
         ["--json", "--config", "custom.ts", "--table=events*", "query", "--", "SELECT 1"]
     ) == ["query", "--json", "--config", "custom.ts", "--table=events*", "--", "SELECT 1"]
@@ -66,7 +56,6 @@ def test_normalize_moves_leading_global_flags_behind_the_command() -> None:
         "--config=custom.ts",
     ]
     assert normalize_global_args(["--config=custom.ts"]) == ["--help", "--config=custom.ts"]
-    # Short forms read as their long form.
     assert normalize_global_args(["-c", "a.py", "-tx", "-t=y", "generate"]) == [
         "generate",
         "--config",
@@ -74,9 +63,7 @@ def test_normalize_moves_leading_global_flags_behind_the_command() -> None:
         "--table=x",
         "--table=y",
     ]
-    # A value that looks like a short flag is still the value.
     assert normalize_global_args(["-c", "-x", "status"]) == ["status", "--config", "-x"]
-    # The first other token is the command, whatever it is.
     assert normalize_global_args(["--json", "--nope", "status"]) == ["--nope", "--json", "status"]
     assert normalize_global_args(["--json", "--", "status"]) == ["--", "--json", "status"]
 
@@ -181,7 +168,6 @@ def test_a_leading_value_flag_without_its_value_fails_as_in_ts(argv: list[str]) 
 def test_the_global_help_with_plugins_reads_the_config_value_first(
     argv: list[str], command: str | None
 ) -> None:
-    # TS printGlobalHelp: --help-plugins reads --config before the help.
     result = CliRunner().invoke(app, argv)
     assert (result.exit_code, result.stderr) == (1, "Missing value for --config\n")
     if command is None:
@@ -199,7 +185,6 @@ def test_a_leading_value_flag_without_its_value_under_json_writes_the_ts_envelop
     result = CliRunner().invoke(app, argv)
     assert result.exit_code == 1
     assert result.stderr == "Missing value for --config\n"
-    # The top-level catch of packages/cli/src/bin/chkit.ts: command "chkit", code "error".
     assert json.loads(result.stdout) == {
         "command": "chkit",
         "schemaVersion": 1,
@@ -221,9 +206,7 @@ def test_a_leading_value_flag_without_its_value_under_json_writes_the_ts_envelop
         (["--version=1"], "--version=1"),
         (["-"], "-"),
         (["--", "status"], "--"),
-        # After the move, --json is behind the `--`, so it is not an option.
         (["--json", "--", "status"], "--"),
-        # TS reads the config path from the command on, and `--` ends it.
         (["--json", "--", "-c"], "--"),
         (["--help-plugins", "--", "--config"], "--"),
         (["--config", "x.py", "nope"], "nope"),
@@ -264,7 +247,6 @@ def test_an_unknown_command_under_json_writes_the_ts_envelope(argv: list[str], t
         (["nope", "--help", "--config"], False),
         (["nope", "-t", "-c"], False),
         (["nope", "--json", "--config"], True),
-        # As TS: --json only before the `--` (`optionArgs`).
         (["nope", "-c", "--", "--json"], False),
         (["--json", "nope", "--config", "--json"], True),
     ],

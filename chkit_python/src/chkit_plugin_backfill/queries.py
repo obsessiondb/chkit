@@ -1,5 +1,3 @@
-"""Status / cancel / doctor state queries — port of ``packages/plugin-backfill/src/queries.ts``."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -77,9 +75,7 @@ def cancel_backfill_run(
         state_dir=state_dir,
     )
     paths = backfill_paths(resolved_state_dir, plan.plan_id)
-    # Under the plan's lock, so cancel never replaces a checkpoint a running
-    # run or resume is writing, which could drop a replay's query id (#765). A
-    # running run holds the lock: cancel fails, and Ctrl-C stops that run.
+    # Without the lock, cancel could overwrite a running run's checkpoint and drop a query id.
     return with_run_lock(
         run_lock_path(paths.runs_dir, plan.plan_id),
         plan.plan_id,

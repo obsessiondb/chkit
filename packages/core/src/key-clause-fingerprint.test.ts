@@ -2,10 +2,6 @@ import { describe, expect, test } from 'bun:test'
 
 import { keyClauseFingerprint, planDiff, samplingFingerprint, splitTopLevelComma, table } from './index.js'
 
-// A key over columns `a` and `b` is not a key over one column named `a, b`,
-// although the old comparison joined the parts with commas and dropped every
-// backtick and space (#558).
-
 const columns = [
   { name: 'id', type: 'UInt64' },
   { name: 'a', type: 'String' },
@@ -54,8 +50,6 @@ describe('@chkit/core key clause fingerprint', () => {
   })
 
   test('a quoted name decodes its escapes as ClickHouse does', () => {
-    // ClickHouse reads `a\x41` as aA and `a\nb` with a newline, but keeps the
-    // backslash of an unknown escape: `a\q` names the column a\q, not aq.
     expect(keyClauseFingerprint('`a\\x41`')).toBe(keyClauseFingerprint('aA'))
     expect(keyClauseFingerprint('`a\\nb`')).toBe(keyClauseFingerprint('`a\nb`'))
     expect(keyClauseFingerprint('`a\\q`')).toBe(keyClauseFingerprint('`a\\\\q`'))
@@ -68,13 +62,12 @@ describe('@chkit/core key clause fingerprint', () => {
   })
 
   test('null after a dot is a name, the null map of a Nullable column', () => {
-    // ClickHouse writes c.null back as c.`null`.
     expect(keyClauseFingerprint('c.null')).toBe(keyClauseFingerprint('c.`null`'))
     expect(keyClauseFingerprint('`c` . null')).toBe(keyClauseFingerprint('c.`null`'))
   })
 
   test('the same strings as chkit-py', () => {
-    // tests/test_key_clause_fingerprint.py expects these exact strings.
+    // chkit-py's tests/test_key_clause_fingerprint.py expects these exact strings.
     expect(keyClauseFingerprint('`id`, `a, b`, `x\\`y`, "q\\\\z", toStartOfHour( ts ) -- c')).toBe(
       "`'id' , `'a, b' , `'x`y' , `'q\\\\z' , `'toStartOfHour' ( `'ts' )"
     )
@@ -111,7 +104,6 @@ describe('@chkit/core planner: key parts that collide when joined (#558)', () =>
   })
 
   test('reordered keys that read the same once joined recreate the table', () => {
-    // Joined, both sorting keys used to read `id,a,b,a,b`.
     const plan = planDiff([events(['id', 'a', 'b', 'a, b'], ['id', 'a', 'b'])], [events(['id', 'a, b', 'a', 'b'], ['id', 'a, b'])])
     expect(plan.operations.map((op) => op.type)).toEqual(['drop_table', 'create_table'])
   })
@@ -155,7 +147,6 @@ describe('@chkit/core planner: key parts that collide when joined (#558)', () =>
         columns: [{ name: 'id', type: 'UInt64' }, { name: 'true', type: 'UInt8' }],
         orderBy,
       })
-    // system.tables.sorting_key for ORDER BY (`id`, `true`) is `id, true`.
     expect(planDiff([withTrue(['id', 'true'])], [withTrue(splitTopLevelComma('id, true'))]).operations).toEqual([])
     expect(planDiff([withTrue(['id', '`true`'])], [withTrue(['id', 'true'])]).operations).toEqual([])
   })
@@ -192,7 +183,6 @@ describe('@chkit/core planner: key parts that collide when joined (#558)', () =>
   })
 
   test('the key ClickHouse reports, split as pull splits it, plans nothing', () => {
-    // system.tables.sorting_key for ORDER BY (`id`, `a, b`, `a b`, cityHash64(a,b)).
     const pulled = splitTopLevelComma('id, `a, b`, `a b`, cityHash64(a, b)')
     expect(pulled).toEqual(['id', '`a, b`', '`a b`', 'cityHash64(a, b)'])
     expect(planTypes(['id', 'a, b', 'a b', 'cityHash64(a,b)'], pulled)).toEqual([])

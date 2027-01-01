@@ -25,20 +25,9 @@ interface BackfillStrategy {
 
 type ClickHouseQuery = <T>(sql: string, settings?: Record<string, string | number | boolean | undefined>) => Promise<T[]>
 
-/**
- * The same pins every chunk INSERT carries (see `chunking/sql.ts`), so `*` in a
- * view's query expands to the same columns at plan time as at run time, whatever
- * the user's settings profile says. Inline, like the INSERT's, so no client or
- * URL-level setting can override them.
- */
+/** `*` must expand to the same columns at plan time as in the chunk INSERT. Inline, so no client or URL setting overrides them. */
 const ASTERISK_SETTINGS = 'asterisk_include_materialized_columns=0, asterisk_include_alias_columns=0'
 
-/**
- * Inspect the schema to decide how the target gets populated. When one or more
- * materialized views feed it, this is an mv_replay backfill and their queries
- * drive the insert; otherwise it's a plain copy. A schema that can't be loaded
- * falls back to copy — the same lenient behaviour as before.
- */
 async function detectBackfillStrategy(input: {
   schema: ResolvedChxConfig['schema']
   configDir: string
@@ -62,19 +51,13 @@ async function detectBackfillStrategy(input: {
     return { mvs, mvReplayQueries: mvs.map((mv) => mv.as) }
   } catch (error) {
     if (error instanceof BackfillConfigError) throw error
-    // Schema load failed, fall back to direct copy.
     return { mvs: [] }
   }
 }
 
 /**
- * Missing, unreadable or unsupported metadata must never bypass the safety gate.
- * Copy mode re-inserts `SELECT *`, which keeps stored DEFAULT values but
- * recomputes MATERIALIZED ones. Expressions are not parsed, so a copy is refused
- * whenever a MATERIALIZED column could read an EPHEMERAL input.
- *
- * Returns the live target's insertable columns (no MATERIALIZED, ALIAS or
- * EPHEMERAL) in table order.
+ * Copy mode recomputes MATERIALIZED columns, so a copy is refused when one could read an EPHEMERAL input.
+ * Missing or unreadable metadata must never bypass this check.
  */
 export async function assertBackfillTargetSafe(input: {
   database: string
@@ -113,13 +96,7 @@ export async function assertBackfillTargetSafe(input: {
   return rows.filter((column) => ['', 'DEFAULT'].includes(column.default_kind)).map((column) => column.name)
 }
 
-/**
- * Fail before anything is submitted when the server would refuse the
- * settings every chunk INSERT runs with in the plan's mode
- * (`chunkInsertSettingsSql`, with a placeholder dedup token where the chunks
- * carry one): a user with `readonly = 1`, or a settings constraint on one of
- * them.
- */
+/** A user with `readonly = 1`, or a settings constraint, would fail every chunk. */
 export async function assertPinnedInsertSettingsAccepted(input: {
   planId: string
   query: ClickHouseQuery
@@ -137,12 +114,6 @@ export async function assertPinnedInsertSettingsAccepted(input: {
   }
 }
 
-/**
- * The server's other names of the settings chkit writes on a chunk INSERT
- * (`compulsorySettingNames`), from `system.settings.alias_for`. A server
- * without that column, or a read that fails, gives none:
- * `PINNED_SETTING_ALIASES` still applies.
- */
 export async function readPinnedSettingAliases(query: ClickHouseQuery): Promise<Record<string, string>> {
   const names = compulsorySettingNames().map((name) => `'${name}'`).join(', ')
   const rows = await query<{ name?: string; alias_for?: string }>(
@@ -153,13 +124,7 @@ export async function readPinnedSettingAliases(query: ClickHouseQuery): Promise<
   )
 }
 
-/**
- * Why no failure of the backfill target can be proven, when none can (#765):
- * an INSERT SELECT into a Distributed table can run on its shards
- * (parallel_distributed_insert_select, 2 by default in ClickHouse 26.3), and
- * the initial query's written_rows then does not count the rows they wrote.
- * A target whose engine cannot be read counts as one.
- */
+/** An INSERT SELECT into a Distributed table can run on its shards, and the initial query then does not count their rows. */
 export async function unprovableTargetFailures(input: {
   database: string
   table: string
@@ -198,10 +163,6 @@ export async function buildBackfillPlan(input: {
     throw new BackfillConfigError('Invalid target format. Expected <database.table>.')
   }
 
-  // Detect the execution strategy before chunk planning: an mv_replay backfill
-  // sizes its chunks against the MV *source* (the table its SELECT reads),
-  // because the injected chunk conditions run against that source — not the
-  // target, which is legitimately empty when bootstrapping an aggregate. Target column safety is checked separately for both paths.
   const strategy = await detectBackfillStrategy({
     schema: input.config.schema,
     configDir: dirname(input.configPath),
@@ -301,15 +262,7 @@ export async function buildBackfillPlan(input: {
   }
 }
 
-/**
- * Plans the copy step of a `chkit generate --cutover ... --cutover-copy
- * backfill` migration: chunks over the frozen snapshot table the migration
- * took, inserted into the shadow table. Each chunk skips the rows whose key
- * the shadow already holds (mirrored rows, or rows an earlier attempt of the
- * chunk wrote), so a chunk can run again without duplicating rows. The
- * cutover's metadata (snapshot, shadow, key, columns) is read from the
- * snapshot table's comment.
- */
+/** Reads the snapshot, shadow, key and columns from the snapshot table's comment. */
 async function buildCutoverBackfillPlan(input: {
   opts: PlanOptions
   cutover: string
@@ -364,8 +317,7 @@ async function buildCutoverBackfillPlan(input: {
       sourceTarget: `${metadata.database}.${metadata.snapshot}`,
       targetColumns: metadata.columns,
       cutoverKey: metadata.key,
-      // The key-based skip makes a chunk safe to run again. A deduplication
-      // token would instead drop the smaller retry blocks as duplicates.
+      // The key-based skip makes a retry safe; a dedup token would drop its smaller blocks as duplicates.
       requireIdempotencyToken: false,
     },
     options: {
@@ -394,7 +346,6 @@ async function buildCutoverBackfillPlan(input: {
   return { plan, planPath: paths.planPath }
 }
 
-/** Finds the snapshot table of a pending cutover of `cutover` (`db.table`) and reads its metadata. */
 async function readCutoverMetadata(
   cutover: string,
   query: ClickHouseQuery,
@@ -425,18 +376,8 @@ async function readCutoverMetadata(
 }
 
 /**
- * Name the columns an mv_replay INSERT writes, the way ClickHouse does when a
- * materialized view inserts into its `TO` table: each view's output column goes
- * to the target column of the same name, whatever the order, and target columns
- * the view does not output get their DEFAULT. Chunk SQL renders this list on
- * both sides of `INSERT … SELECT`, so a `SELECT *` view never lines up by
- * position. The list is persisted in the plan, so `run` does not depend on
- * what the target looks like later.
- *
- * Fails when a view outputs a column the target cannot take (missing,
- * MATERIALIZED or ALIAS), which ClickHouse also refuses when the view is
- * created, and when views feeding one target output different column sets:
- * one INSERT cannot leave a column to its DEFAULT for some rows only.
+ * By name, as ClickHouse does for a view's `TO` table: a `SELECT *` view must never line up by position.
+ * Views with different column sets are refused: one INSERT cannot use a column's DEFAULT for some rows only.
  */
 async function resolveReplayColumns(input: {
   target: string
@@ -471,11 +412,6 @@ async function resolveReplayColumns(input: {
   return input.insertableColumns.filter((name) => first.names.has(name))
 }
 
-/**
- * A plan names its replay columns at plan time. Before running it, make sure
- * the live target still takes every one of them, so a target altered after
- * planning fails with a clear message instead of on every chunk.
- */
 export function assertReplayColumnsStillInsertable(input: {
   planId: string
   target: string

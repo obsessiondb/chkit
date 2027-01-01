@@ -1,7 +1,3 @@
-/**
- * Rewrite test/fixtures/cli-help.json, the TS CLI help that chkit-py's help is
- * diffed against, from the CLI's source.
- */
 import { writeFile } from 'node:fs/promises'
 
 import { CLI_HELP_FIXTURE, renderCliHelp } from '../packages/cli/src/test/cli-help-cases.js'

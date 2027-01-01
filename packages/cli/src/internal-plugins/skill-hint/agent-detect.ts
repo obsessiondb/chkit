@@ -47,13 +47,6 @@ export interface AgentRootResult {
   agent: AgentKind
 }
 
-/**
- * Walk up from `cwd` to find the best directory for installing agent skills.
- *
- * 1. Look for agentic markers (.claude/, .cursor/, CLAUDE.md, etc.)
- * 2. Fall back to the git root (.git)
- * 3. Fall back to `cwd`
- */
 export function findAgentRoot(cwd: string): AgentRootResult {
   let dir = cwd
   while (true) {

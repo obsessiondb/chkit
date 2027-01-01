@@ -17,8 +17,7 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// A statement whose database does not exist yet falls back to the server's
-// default database, so that is where a stray journal row would land (#365).
+// A statement whose database does not exist falls back to this one, so a stray journal row would land here.
 const SERVER_DEFAULT_DATABASE = 'default'
 
 describe('migrate --apply into a database that does not exist yet', () => {
@@ -40,8 +39,7 @@ describe('migrate --apply into a database that does not exist yet', () => {
       const migrationsDir = join(dir, 'chkit/migrations')
 
       try {
-        // A journal table of this run's name in the default database, so a write
-        // that falls back there lands as a row instead of failing on UNKNOWN_TABLE.
+        // Exists so that a write that falls back there lands as a row instead of failing on UNKNOWN_TABLE.
         await executor.command(
           `CREATE TABLE ${strayJournal} (name String, applied_at DateTime64(3, 'UTC'), checksum String, chkit_version String, migration_completed Bool, operations Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status LowCardinality(String), started_at DateTime64(3, 'UTC'), finished_at Nullable(DateTime64(3, 'UTC')), last_error String))) ENGINE = MergeTree ORDER BY name`,
         )
@@ -61,23 +59,18 @@ describe('migrate --apply into a database that does not exist yet', () => {
         expect(generate.exitCode).toBe(0)
         const [migration] = await readdir(migrationsDir)
         expect(migration).toEndWith(`_${migrationName}.sql`)
-        // #767: an async load in a run that takes no migrate lock.
         await appendFile(
           join(migrationsDir, migration as string),
           `\n-- operation: load_table_data key=table:${database}.events risk=safe mode=async\nINSERT INTO ${quoteIdent(database)}.events SELECT number FROM numbers(3);\n`,
           'utf8',
         )
 
-        // #767: the run holds no migrate lock, so it stops before the async
-        // load; the statements before it are recorded.
         const lockless = runCli(dir, ['migrate', '--config', configPath, '--apply', '--json'], cliEnv)
         expect(lockless.exitCode).toBe(1)
         expect(JSON.parse(lockless.stdout).error).toMatchObject({ code: 'async_needs_lock' })
-        // #810: with the lock turned off the run holds none either.
         const lockOff = runCli(dir, ['migrate', '--config', configPath, '--apply', '--json'], { ...cliEnv, CHKIT_MIGRATE_LOCK: 'off' })
         expect(lockOff.exitCode).toBe(1)
         expect(JSON.parse(lockOff.stdout).error).toMatchObject({ code: 'async_needs_lock' })
-        // The database exists now: this run takes the lock and submits the load.
         const apply = runCli(dir, ['migrate', '--config', configPath, '--apply', '--json'], cliEnv)
         if (apply.exitCode !== 0) {
           throw new Error(formatTestDiagnostic('migrate --apply failed', apply))
@@ -90,11 +83,9 @@ describe('migrate --apply into a database that does not exist yet', () => {
 
         await waitForTable(executor, database, 'events')
         await waitForTable(executor, database, journalTable)
-        // The journal write races propagation on managed ClickHouse, so poll
-        // until the completed row is visible rather than asserting once.
+        // The journal write races propagation on managed ClickHouse, so poll.
         const journal = await waitForRows<{ name: string; migration_completed: boolean }>(
           executor,
-          // The locked run also wrote its migrate lock claim to the journal (#716).
           `SELECT name, migration_completed FROM ${quoteIdent(database)}.${quoteIdent(journalTable)} FINAL WHERE name = '${migration}' SETTINGS select_sequential_consistency = 1`,
           (rows) => rows.length === 1 && rows[0]?.migration_completed === true,
           'journal of the bootstrap migration',

@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url'
 
 import { CATALOG_SCHEMA_URL, parseRegistryCatalog, parseRegistryItem, type RegistryCatalog } from '../packages/cli/src/registry/model.js'
 
-// Each provider owns its manifest; the public catalog is assembled at build time.
 export async function readRegistrySourceCatalog(
   registryRoot = fileURLToPath(new URL('../registry/', import.meta.url)),
 ): Promise<RegistryCatalog> {

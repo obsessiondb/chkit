@@ -87,7 +87,6 @@ describe('@chkit/cli migrate refuses a mode=barrier statement that is not a SELE
         ok: false,
         error: { code: 'barrier_not_select', message: expectedMessage },
       })
-      // Neither migration ran, not even the valid first one.
       expect(await tableCount()).toBe(0)
 
       await writeFile(

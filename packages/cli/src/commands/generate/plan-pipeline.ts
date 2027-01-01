@@ -25,8 +25,7 @@ import {
 
 import { type ActiveRename, type ColumnRenameMapping, rejectCombinedRename } from './rename-mappings.js'
 
-// Drops and object creates keep the order planDiff gave them, which is
-// dependency-aware (#231); the classes this pipeline adds to sort by key.
+// Drops and object creates keep planDiff's dependency-aware order; the other classes sort by key.
 const DROP_RANK = 0
 const CREATE_RANK = 4
 
@@ -34,13 +33,6 @@ export function addsSortingColumn(op: MigrationOperation): boolean {
   return op.type === 'alter_table_add_column' && splitTopLevelComma(op.sql).some(action => action.startsWith('MODIFY ORDER BY ('))
 }
 
-/**
- * Replaces each selected (DROP, ADD) column pair with a RENAME COLUMN, then
- * orders the column statements again with the renames (#746, #758) and groups
- * the type changes:
- * `definitions` is the schema the plan was made from, after table and
- * dictionary renames, and the schema it reaches.
- */
 export function applySelectedRenameSuggestions(
   plan: MigrationPlan,
   selectedSuggestions: ColumnRenameSuggestion[],
@@ -60,16 +52,13 @@ export function applySelectedRenameSuggestions(
     })
   }
 
-  // A grouped ADD also installs the sorting key. Replacing it with a rename
-  // would silently lose MODIFY ORDER BY, and ClickHouse needs a new column.
+  // Replacing a grouped ADD with a rename would silently lose its MODIFY ORDER BY, and ClickHouse needs a new column there.
   for (const op of plan.operations) {
     if (operationKeysToRemove.has(op.key) && addsSortingColumn(op)) {
       throw new Error(`Cannot rename a column into the new sorting key (${op.key}). To add it as a new column, remove its renamedFrom or --rename-column mapping.`)
     }
   }
 
-  // A renamed column that also changes: its table runs the renames first, and
-  // the rest is planned as if the columns already had their new names.
   const previous = renameChangedColumns(definitions, selectedSuggestions)
   const renamedFirst = previous.filter((def, index): def is TableDefinition => def.kind === 'table' && def !== definitions.previous[index])
   const runsFirst = (rename: ColumnRename) => renamedFirst.some((def) => def.database === rename.database && def.name === rename.table)
@@ -141,7 +130,7 @@ export function applyExplicitRenames(
 ): MigrationPlan {
   if (mappings.length === 0) return plan
 
-  // planDiff already compared the source at its new name. A CREATE here is a real replacement.
+  // planDiff already compared the source at its new name, so a CREATE here is a real replacement.
   const creates = new Set(plan.operations
     .filter(op => op.type === 'create_table' || op.type === 'create_dictionary')
     .map(op => op.key))
@@ -199,7 +188,6 @@ export function buildExplicitColumnRenameSuggestions(
   return suggestions
 }
 
-/** Warns where a column is dropped although the schema says that it is renamed. */
 export function ignoredColumnRenameWarnings(plan: MigrationPlan, mappings: ColumnRenameMapping[], previous: SchemaDefinition[]): string[] {
   const dropped = new Set(plan.operations.flatMap((op) => (op.type === 'alter_table_drop_column' ? [op.key] : [])))
   return mappings.flatMap(({ database, table, from, to }) => {
@@ -237,17 +225,7 @@ export function assertCliColumnMappingsResolvable(
   }
 }
 
-/**
- * Combines the planner's operations (minus the ones a rename replaces) with the
- * rename/create_database operations added here. Drops and object creates keep
- * the planner's order, which is dependency-aware (#231); the classes this
- * pipeline adds to are ordered by key, after the drops of skip indexes,
- * constraints and projections as in planDiff (#747), and operations that
- * share a key keep the planner's order, so a column's `REMOVE DEFAULT` still
- * runs before its `MODIFY COLUMN`. The planner's column statements fill their
- * key-order positions in the planner's order, which is dependency-aware (#681,
- * #745); `applySelectedRenameSuggestions` orders them again with its renames.
- */
+/** Operations that share a key keep the planner's order: a column's `REMOVE DEFAULT` must run before its `MODIFY COLUMN`. */
 function mergeOperations(
   kept: MigrationOperation[],
   added: MigrationOperation[],

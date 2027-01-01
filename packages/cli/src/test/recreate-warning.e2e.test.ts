@@ -15,13 +15,6 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-/**
- * #23: a structural change (engine / ORDER BY / PRIMARY KEY / PARTITION BY /
- * UNIQUE KEY) generates a DROP + CREATE that destroys all rows. The drop used
- * to surface the same generic `drop_table_data_loss` warning as a deliberate
- * drop. It now carries the distinct, louder `table_recreate_data_loss` warning.
- * This run is BLOCKED (no --allow-destructive), so no data is actually dropped.
- */
 describe('@chkit/cli table-recreate warning e2e (#23)', () => {
   test('a structural change surfaces the distinct table_recreate_data_loss warning', async () => {
     const liveEnv = getLiveEnv()
@@ -71,14 +64,10 @@ describe('@chkit/cli table-recreate warning e2e (#23)', () => {
       expect(migrateInit.exitCode).toBe(0)
       await waitForTable(executor, database, tableName)
 
-      // Structural change: engine MergeTree -> ReplacingMergeTree forces a
-      // DROP + CREATE recreate of the existing table.
       await writeFile(schemaPath, renderSchema('ReplacingMergeTree()'), 'utf8')
       const genRecreate = runCli(dir, ['generate', '--config', config, '--name', 'recreate', '--migration-id', '20990101000001', '--json'], cliEnv)
       expect(genRecreate.exitCode).toBe(0)
 
-      // Apply in CI without --allow-destructive: blocked (exit 3), and the
-      // blocked operation must carry the distinct recreate warning.
       const migrate = runCli(dir, ['migrate', '--config', config, '--execute', '--json'], cliEnv)
       expect(migrate.exitCode).toBe(3)
       const payload = JSON.parse(migrate.stdout) as {

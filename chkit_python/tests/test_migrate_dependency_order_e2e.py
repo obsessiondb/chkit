@@ -1,18 +1,4 @@
-"""Port of ``packages/cli/src/test/migrate-dependency-order.e2e.test.ts`` (#231).
-
-Objects whose names sort against their dependencies, so the old kind-then-name
-order fails at the steps ClickHouse validates:
-
-- a_top -> b_mid -> c_base -> events: stacked views. b_mid reads c_base
-  unqualified (resolved against the session database). b_mid's digit-led name
-  sorts it before a_top, so a_top -> b_mid stays ordered only if the lexer
-  reads ``1…b_mid`` as a name.
-- a_mv_reader -> m_mv: a view reading a materialized view.
-- a_named -> d and a_events -> d: a view calling dictGet, and a column DEFAULT
-  dictGet (written as ``SQLExpression``), on a dictionary created in the same
-  migration; d reads src through a CLICKHOUSE(TABLE … DB …) source.
-- a_named_ident -> d: dictGet naming the dictionary by a bare identifier.
-"""
+"""The object names sort against their dependencies, so name order fails on ClickHouse."""
 
 from __future__ import annotations
 
@@ -37,7 +23,7 @@ from tests.e2e_testkit import (
 
 
 def _object_name(prefix: str, name: str) -> str:
-    # b_mid's name starts with a digit; ClickHouse reads that as a name.
+    # ClickHouse reads a word that starts with a digit as a name.
     return f"1{prefix}{name}" if name == "b_mid" else f"{prefix}{name}"
 
 
@@ -172,7 +158,6 @@ def test_creates_and_drops_objects_in_dependency_order(  # noqa: PLR0915
     schema_path = tmp_path / "schema.py"
     migrations = tmp_path / "chkit" / "migrations"
     try:
-        # 1. Initial create: every object lands after the objects it reads.
         schema_path.write_text(_render_schema(
             db=db, prefix=p, base_filter="id > 0", mid_filter="id > 0", with_dictionary=True))
         gen = runner.invoke(
@@ -185,7 +170,6 @@ def test_creates_and_drops_objects_in_dependency_order(  # noqa: PLR0915
         _assert_in_order(init_sql, [key("dictionary", "d"), key("table", "a_events")])
         _assert_in_order(init_sql, [key("dictionary", "d"), key("view", "a_named")])
         _assert_in_order(init_sql, [key("dictionary", "d"), key("view", "a_named_ident")])
-        # The SQLExpression default renders as SQL, not a quoted literal.
         assert f"DEFAULT dictGet('{db}.{n('d')}', 'name', id)" in init_sql
 
         migrate = _run_migrate(runner, ["migrate", "--execute", "--json"])
@@ -197,10 +181,7 @@ def test_creates_and_drops_objects_in_dependency_order(  # noqa: PLR0915
         read_mv = lambda: count_rows(f"SELECT count() AS n FROM {obj('a_mv_reader')}")  # noqa: E731
         assert _poll_until(read_mv, lambda c: c == 2) == 2
 
-        # 2. Change the base view and its reader, and remove the dictionary
-        # with everything around it. ClickHouse refuses to drop a dictionary
-        # while a column default calls it, and a table while a dictionary
-        # sources from it; the base view must exist again before its reader.
+        # ClickHouse refuses to drop a dictionary a column default calls, or a table it reads.
         schema_path.write_text(_render_schema(
             db=db, prefix=p, base_filter="kind != 'skip'", mid_filter="id > 1",
             with_dictionary=False))
@@ -208,8 +189,6 @@ def test_creates_and_drops_objects_in_dependency_order(  # noqa: PLR0915
             app, ["generate", "--name", "restack", "--migration-id", "20990101000001", "--json"])
         assert gen.exit_code == 0, format_test_diagnostic("generate (restack) failed", gen)
         restack_sql = (migrations / "20990101000001_restack.sql").read_text()
-        # Views are dropped and recreated under the same key, so drops and
-        # creates are checked separately; drops all run before creates.
         drops = [k for t, k in _markers(restack_sql) if t.startswith("drop_")]
         creates = [k for t, k in _markers(restack_sql) if t.startswith("create_")]
         assert drops.index(key("table", "a_events")) < drops.index(key("dictionary", "d"))
@@ -241,8 +220,7 @@ def test_creates_and_drops_objects_in_dependency_order(  # noqa: PLR0915
 def test_adds_a_column_before_the_add_column_whose_default_reads_it(
     ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # `Total` sorts before `price` by code point, but its DEFAULT reads `price`
-    # (#681). ClickHouse rejects the ADD COLUMN of `Total` while `price` is missing.
+    # `Total` sorts before `price`, which its DEFAULT reads.
     client = ch_client._client
     env = resolve_live_env()
     db = client.database
@@ -310,13 +288,9 @@ _CONCAT_B = _e("concat(b, '!')")
 _LENGTH_ABC = _e("length('abc')")
 
 
-# Each change below fails on ClickHouse in the order of an earlier plan: a
-# statement reads a column that does not exist yet, or a DROP COLUMN runs
-# while another column still reads it (#745, #746, #758). `order` lists
-# operation keys after the table prefix; `rename` is a `from=to` mapping.
+# ClickHouse rejects each change in key order. `order` lists keys after the table prefix.
 _COLUMN_CHANGES: list[dict[str, Any]] = [
     {
-        # #745: MODIFY COLUMN after the ADD COLUMN its new DEFAULT reads.
         "label": "modafteradd",
         "before": "{'name': 'Total', 'type': 'UInt64'}",
         "after": f"{{'name': 'Total', 'type': 'UInt64', {_e('price + 1')}}}, "
@@ -325,7 +299,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "columns": ["Total", "id", "price"],
     },
     {
-        # #746: RENAME COLUMN before the ADD COLUMN that reads the new name.
         "label": "addafterrename",
         "before": "{'name': 'a', 'type': 'String'}",
         "after": "{'name': 'b', 'type': 'String'}, {'name': 'Copy', 'type': 'String', "
@@ -335,7 +308,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "columns": ["Copy", "b", "id"],
     },
     {
-        # #758: RENAME COLUMN before the MODIFY COLUMN that reads the new name.
         "label": "modafterrename",
         "before": f"{{'name': 'a', 'type': 'String'}}, {{'name': 'code', 'type': 'String', {_e('a')}}}",
         "after": f"{{'name': 'b', 'type': 'String'}}, {{'name': 'code', 'type': 'String', {_e('b')}}}",
@@ -344,8 +316,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "columns": ["b", "code", "id"],
     },
     {
-        # Passes on main too; it fails when the DROP keeps its slot while the
-        # MODIFY of `b` moves behind the ADD of `z`.
         "label": "dropaftermod",
         "before": f"{{'name': 'b', 'type': 'UInt64', {_e('c')}}}, {{'name': 'c', 'type': 'UInt64'}}",
         "after": f"{{'name': 'a', 'type': 'UInt64', {_e('z')}}}, "
@@ -362,9 +332,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "columns": ["id", "x"],
     },
     {
-        # #805: reading the CASE's `end` as the column `end` made the two DROPs
-        # a cycle, so `a` was dropped first: Cannot drop column `a`, because
-        # column `end` depends on it.
         "label": "casekeyword",
         "before": f"{{'name': 'a', 'type': 'UInt64', {_e('case when id = 1 then 2 else 3 end')}}}, "
         f"{{'name': 'end', 'type': 'UInt64', {_e('a + 1')}}}",
@@ -373,8 +340,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "columns": ["id", "x"],
     },
     {
-        # Passes on main too; it fails when the ADD and the RENAME move while
-        # the MODIFY of `d` keeps its slot before the ADD of `c`.
         "label": "modaddrename",
         "before": "{'name': 'a', 'type': 'UInt64'}, {'name': 'd', 'type': 'UInt64'}",
         "after": f"{{'name': 'c', 'type': 'UInt64', {_LENGTH_ABC}}}, "
@@ -384,7 +349,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "columns": ["c", "d", "id", "length"],
     },
     {
-        # A function call named like the new column is no read of it.
         "label": "fnrename",
         "before": f"{{'name': 'a', 'type': 'UInt64', {_LENGTH_ABC}}}",
         "after": f"{{'name': 'b', 'type': 'UInt64', {_LENGTH_ABC}}}, "
@@ -393,9 +357,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "order": ["column_rename:a:b", "column:length"],
         "columns": ["b", "id", "length"],
     },
-    # #769: these fail on ClickHouse 26.3 in the #759 order, with `Cyclic alias
-    # detected` (a MODIFY reads back a column whose old DEFAULT still reads
-    # it) or `Missing columns` (a DROP COLUMN while the table TTL reads it).
     {
         "label": "modrelease",
         "before": f"{{'name': 'a', 'type': 'UInt64'}}, {{'name': 'z', 'type': 'UInt64', {_e('a')}}}",
@@ -429,7 +390,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "order": ["column:y", "ttl", "column:x"],
         "columns": ["id", "y"],
     },
-    # #814: these fail on ClickHouse 26.3 in key order with code 43, since
     # ClickHouse checks every expression against a column's new type.
     {
         "label": "typerelease",
@@ -464,9 +424,7 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "columns": ["b", "id", "y"],
     },
     {
-        # #799: ALTER's check for cyclic defaults counts a lambda parameter
-        # named like a column as a read of it, so MODIFY `a` first met the
-        # other side of the cycle: Cyclic alias detected.
+        # ClickHouse's cyclic-default check counts a lambda parameter as a read of the column.
         "label": "lambdaold",
         "before": f"{{'name': 'a', 'type': 'UInt64'}}, "
         f"{{'name': 'b', 'type': 'UInt64', {_e('arraySum(arrayMap(a -> 1, [1]))')}}}",
@@ -483,9 +441,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "columns": ["a", "b", "id"],
     },
     {
-        # #768: reading the lambda parameter `c` as the new column `c` ran
-        # MODIFY `a` last, so MODIFY `b` DEFAULT a met the old `a DEFAULT b`:
-        # Cyclic alias detected in column DEFAULT expressions.
         "label": "lambdaparam",
         "before": f"{{'name': 'a', 'type': 'UInt64', {_e('b')}}}, "
         f"{{'name': 'b', 'type': 'UInt64', {_e('id')}}}",
@@ -494,8 +449,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "order": ["column:a", "column:b"],
         "columns": ["a", "b", "c", "id"],
     },
-    # #775: in key order each of these fails with `Cyclic alias detected`: a
-    # MODIFY closes a cycle that more than one other MODIFY could break first.
     {
         "label": "breakany",
         "before": "{'name': 'a', 'type': 'UInt64'}, "
@@ -524,8 +477,7 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "order": ["column:b", "column:a", "column:c"],
         "columns": ["a", "b", "c", "id"],
     },
-    # #827: ClickHouse rewrites the expressions that read a renamed column, so
-    # the rename keeps `x` (now `y`) on the cycle a -> b -> x -> a.
+    # ClickHouse rewrites the expressions that read a renamed column.
     {
         "label": "breakrename",
         "before": "{'name': 'a', 'type': 'UInt64'}, "
@@ -536,7 +488,6 @@ _COLUMN_CHANGES: list[dict[str, Any]] = [
         "order": ["column:b", "column:a", "column_rename:x:y"],
         "columns": ["a", "b", "id", "y"],
     },
-    # #927: a type change whose key order closes a temporary cycle.
     {
         "label": "typecycle",
         "before": f"{{'name': 'a', 'type': 'String'}}, {{'name': 'b', 'type': 'UInt64', {_e('c')}}}, "
@@ -633,9 +584,7 @@ def test_orders_the_column_statements_of_a_table(
 def test_drops_a_skip_index_before_the_column_it_reads_when_a_column_rename_is_applied(
     ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The DROP INDEX sorts after the DROP COLUMN by key (`column` < `index`);
-    # the planner runs it first, and a rename in the same plan must keep that
-    # (#747). ClickHouse rejects dropping `x` while `idx_x` reads it.
+    # ClickHouse rejects dropping `x` while `idx_x` reads it, but the DROP COLUMN sorts first.
     client = ch_client._client
     env = resolve_live_env()
     db = client.database
@@ -723,10 +672,7 @@ def test_drops_a_skip_index_before_the_column_it_reads_when_a_column_rename_is_a
 def test_adds_a_dotted_column_before_the_add_column_whose_default_reads_it_unquoted(
     ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # `a` sorts before `n.x`, and its DEFAULT reads `n.x` without backquotes
-    # (#748). ClickHouse rejects the ADD COLUMN of `a` while `n.x` is missing.
-    # Then `k.b` sorts before `z`, whose `t.1.k.b` is a path into the tuple `t`,
-    # not a read of `k.b`; ClickHouse rejects `k.b DEFAULT z + 1` before `z`.
+    # `a` sorts before `n.x`, which its DEFAULT reads. `t.1.k.b` is a path into `t`, not `k.b`.
     client = ch_client._client
     env = resolve_live_env()
     db = client.database

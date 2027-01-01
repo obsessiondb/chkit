@@ -13,18 +13,15 @@ type Site = Pick<SchemaWarning, 'migration' | 'statement' | 'operation'>
 interface MigrationFile {
   migration: string
   sql: string
-  /** The indexes of the statements that an earlier run completed. */
   completed?: ReadonlySet<number>
 }
 
-/** A live object, or the part of it, that the migrations replace with a new one. */
 interface Replacement {
   object: string
   part?: { projection: string } | { column: string } | 'query'
   site: Site
 }
 
-/** Warns about live clauses that are gone once the pending migrations replace what they belong to. */
 export async function lostClauseWarnings(
   migrationsDir: string,
   pending: readonly string[],
@@ -100,13 +97,7 @@ async function liveUnmanagedClauses(db: ClickHouseExecutor, objects: string[]): 
   return [...tables, ...views].flatMap((item) => item.unmanagedClauses ?? [])
 }
 
-/**
- * What the migrations replace, with the statement that removes the live one.
- * An object: DROP then CREATE, CREATE OR REPLACE, or a RENAME or EXCHANGE with
- * a table the migrations create. A part of an object that stays: DROP then ADD
- * of a projection or column, the same through RENAME COLUMN, or MODIFY QUERY.
- * All names are the live ones, from before the migrations.
- */
+/** All names are the live ones, from before the migrations. */
 export function findReplacements(
   files: readonly MigrationFile[],
   defaultDatabase: string,
@@ -161,7 +152,6 @@ export function findReplacements(
 interface ObjectParts {
   COLUMN: LiveNames<Site>
   PROJECTION: LiveNames<Site>
-  /** The last MODIFY QUERY. */
   query?: Site
 }
 
@@ -170,7 +160,7 @@ type Tokens = ReturnType<typeof tokenizeSQL>
 function readAlter(parts: ObjectParts, sql: string, statement: Site): void {
   for (const action of splitTopLevelComma(sql)) {
     const tokens = codeTokens(action)
-    // `ALTER TABLE t` comes before the first action, and ClickHouse's formatter puts each action in parentheses.
+    // ClickHouse's formatter puts each action in parentheses.
     const words = tokens.map(wordOf)
     const start = words.findIndex((word, i) => ACTION.test(`${word} ${words[i + 1]}`))
     if (start === -1) continue
@@ -190,7 +180,6 @@ function readAlter(parts: ObjectParts, sql: string, statement: Site): void {
   }
 }
 
-/** A column or projection name, such as `a` or the nested `n.a`, and the index after it. */
 function readPartName(tokens: Tokens, start: number): { name: string; end: number } {
   const names: string[] = []
   let end = start
@@ -213,12 +202,10 @@ function codeTokens(sql: string): Tokens {
   return tokenizeSQL(sql).filter((token) => !isTrivia(token))
 }
 
-/** A bare word in upper case, or `?` for any other token. */
 function wordOf(token: Tokens[number]): string {
   return token.kind === 'identifier' ? token.text.toUpperCase() : '?'
 }
 
-/** The object names of `a, b`, `a AND b, c AND d` or `a TO b, c TO d`, qualified. */
 function readNames(tokens: Tokens, defaultDatabase: string): string[] {
   const names: string[] = []
   for (let i = 0; i < tokens.length; i += 2) {

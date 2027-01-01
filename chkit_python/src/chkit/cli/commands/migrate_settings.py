@@ -1,8 +1,3 @@
-"""``migrate --setting name=value`` parsing.
-
-1:1 port of ``packages/cli/src/commands/migrate/settings.ts``.
-"""
-
 from __future__ import annotations
 
 import re
@@ -22,9 +17,7 @@ if TYPE_CHECKING:
 
 _SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-# ClickHouse HTTP-interface parameters, not query settings: they would change
-# the target database, the credentials, the query text or the query_id chkit
-# tracks, so ``--setting`` rejects them (#353).
+# HTTP parameters, not settings: they would change the target, credentials or query id.
 _RESERVED_NAMES = frozenset({
     "query",
     "database",
@@ -37,11 +30,6 @@ _RESERVED_NAMES = frozenset({
 })
 
 
-# What every migration write sends unless ``--setting`` names it, so that a
-# statement migrate journals as applied is stored (#790), each with the
-# guarantee another value turns off. The client sends them after the other
-# settings, so a settings profile among those cannot change them. TS
-# ``INSERT_SETTING_DEFAULTS``.
 _INSERT_SETTING_DEFAULTS: dict[str, tuple[str, str]] = {
     "async_insert": (
         "0", "an INSERT is queued as an asynchronous insert, which migrate cannot cancel",
@@ -53,17 +41,11 @@ _INSERT_SETTING_DEFAULTS: dict[str, tuple[str, str]] = {
 
 
 def plain_setting_value(value: object) -> str:
-    """A boolean setting's value in plain form, ``true`` and ``false`` as 1
-    and 0. TS ``plainSettingValue``."""
     text = ("true" if value else "false") if isinstance(value, bool) else str(value).lower()
     return {"true": "1", "false": "0"}.get(text, text)
 
 
 def parse_setting_flags(values: Sequence[str] | None) -> dict[str, str] | None:
-    """Parse ``--setting name=value`` flags into ClickHouse query settings,
-    e.g. ``max_table_size_to_drop=0`` to drop a table over the server's size
-    limit (#321). Like the TS ``string[]`` flag, a value may list several
-    comma-separated settings. Returns None when no setting was passed."""
     entries = [
         js_trim(part)
         for value in values or []
@@ -95,9 +77,7 @@ def parse_setting_flags(values: Sequence[str] | None) -> dict[str, str] | None:
 def merge_migration_settings(
     flag_settings: dict[str, str] | None, url_settings: dict[str, str] | None
 ) -> dict[str, str] | None:
-    """A migration statement's settings: ``--setting``, then the insert
-    settings only clickhouse.url sets. They go last, so a ``--setting profile``
-    cannot change them (#879). TS ``mergeMigrationSettings``."""
+    # The URL's settings go last, so a ``--setting profile`` cannot change them.
     flags = flag_settings or {}
     return {**flags, **url_settings, **flags} if url_settings else flag_settings
 
@@ -105,7 +85,6 @@ def merge_migration_settings(
 def insert_settings_override_warning(
     flag_settings: dict[str, str] | None, url_settings: dict[str, str] | None = None
 ) -> str | None:
-    """The single warning for effective insert settings that differ from the defaults."""
     flags = flag_settings or {}
     settings = merge_migration_settings(flag_settings, url_settings) or {}
     overridden: list[tuple[str, str, str]] = []
@@ -134,15 +113,7 @@ def assert_insert_settings_changeable(
     flag_settings: dict[str, str] | None = None,
     url_settings: dict[str, str] | None = None,
 ) -> None:
-    """Refuse an applying run, before anything is sent, for a user whose
-    settings constraints fix ``async_insert`` or ``wait_for_async_insert`` at
-    another value than a write sends: a migration statement sends any flag
-    or URL override, chkit's own journal writes chkit's default
-    (#790). A ``readonly = 1`` user is left to the server's own refusal of its
-    writes. A failed read stops the run, as any failed request does, except
-    while the configured database does not exist yet: a run that creates it is
-    then left to the server's refusal of its writes.
-    TS ``assertInsertSettingsChangeable``."""
+    # A ``readonly = 1`` user is left to the server's own refusal of its writes.
     settings = merge_migration_settings(flag_settings, url_settings) or {}
     try:
         rows = client.query(

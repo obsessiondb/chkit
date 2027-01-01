@@ -1,5 +1,3 @@
-"""Recovery acknowledgement precedes success JSON, including an empty apply."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

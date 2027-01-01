@@ -13,17 +13,7 @@ import {
 } from './e2e-testkit.js'
 import { BACKFILL_PLUGIN_ENTRY, CORE_ENTRY, createFixture, runCli } from './testkit.test'
 
-// #821: distributed_foreground_insert = 1 is a default, not a pin a user
-// cannot change. A user who sets distributed_foreground_insert = 0 in
-// backfill({ insertSettings }) gets it in the chunk INSERT: the chunk is done
-// while its rows still sit in the distribution queue, and the run prints one
-// warning naming what is off.
-//
-// The backfill is an mv_replay into a Distributed table over the local
-// stack's one-node `cluster` (test/infra/clickhouse.xml), planned and run
-// through the CLI. That cluster writes its local shard in place, so the user's
-// insertSettings also set prefer_localhost_replica = 0, and delivery is
-// stopped: rows that go through the queue stay in it.
+// The test cluster writes its local shard in place, so rows reach the distribution queue only with prefer_localhost_replica = 0, and stay there while delivery is stopped.
 
 const env = getLiveEnv()
 const DATABASE = env.clickhouseDatabase

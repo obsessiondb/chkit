@@ -13,11 +13,7 @@ import type { Translation } from './report.js'
 import { parseSchemaColumns, type TinybirdColumn } from './schema-columns.js'
 import { ttlPartitionVerdict } from './ttl-partition.js'
 
-/**
- * The engines Tinybird accepts and their positional parameters
- * (`ENABLED_ENGINES` in `tinybird/ch_utils/engine.py`), in the order Tinybird
- * writes them: `ReplacingMergeTree(ver, is_deleted)`.
- */
+/** `ENABLED_ENGINES` in `tinybird/ch_utils/engine.py`. */
 const ENGINES: Record<string, { name: string; params: string[]; keyless?: boolean }> = {
   mergetree: { name: 'MergeTree', params: [] },
   replacingmergetree: { name: 'ReplacingMergeTree', params: ['ENGINE_VER', 'ENGINE_IS_DELETED'] },
@@ -31,12 +27,8 @@ const ENGINES: Record<string, { name: string; params: string[]; keyless?: boolea
 const INGESTION_PREFIXES = ['IMPORT_', 'PG_']
 
 /**
- * The columns Tinybird appends to every Kafka datasource (observed on
- * Tinybird Local): after the SCHEMA columns, in this order, with these types,
- * whatever the value or key format. A meta column the SCHEMA declares is
- * dropped from its place and its type replaced. `__headers` is added only
- * when KAFKA_STORE_HEADERS is `true` in any case; `__value` exists even
- * without KAFKA_STORE_RAW_VALUE, which only decides whether it is filled.
+ * Observed on Tinybird Local: these columns follow the SCHEMA columns in this order, and replace declared ones of the same name.
+ * `__value` exists even without KAFKA_STORE_RAW_VALUE.
  */
 const KAFKA_COLUMNS: ColumnDefinition[] = [
   { name: '__value', type: 'String' },
@@ -48,9 +40,7 @@ const KAFKA_COLUMNS: ColumnDefinition[] = [
 ]
 const KAFKA_HEADERS: ColumnDefinition = { name: '__headers', type: 'Map(String, String)' }
 const KAFKA_META = new Set([...KAFKA_COLUMNS, KAFKA_HEADERS].map((column) => column.name))
-// `_PATTERN_INDEX_ENTRY` of the Tinybird CLI, matched from the start of the entry as Python's re.match does.
-// Its expression class holds `"->`, which Python reads as the range from `"` to `>` (likely by accident);
-// that range is written out here character by character: "#$%&'()*+,-./0-9:;<=>.
+// `_PATTERN_INDEX_ENTRY` of the Tinybird CLI. Its class holds `"->`, which Python reads as the range from `"` to `>`.
 const INDEX_ENTRY = /^(\w+)\s+([\w\s*[\]"#$%&'()*+,\-./0-9:;<=>]+)\s+TYPE\s+(\w+)(?:\(([\w\s*.,]+)\))?(?:\s+GRANULARITY\s+(\d+))?/
 
 export function translateDatasource(file: Datafile, database: string): Translation<TableDefinition> {
@@ -102,7 +92,6 @@ export function translateDatasource(file: Datafile, database: string): Translati
   const verdict = ttlPartitionVerdict({
     partitionKey: partitionBy,
     ttl,
-    // The columns ClickHouse gets, Kafka meta columns included (a TTL on __timestamp counts).
     columnTypes: new Map(columns.map((column) => [column.name, column.nullable ? `Nullable(${column.type})` : String(column.type)])),
   })
   if (verdict === 'compatible' && !('ttl_only_drop_parts' in settings)) {
@@ -140,7 +129,6 @@ export function translateDatasource(file: Datafile, database: string): Translati
   }
 }
 
-/** SCHEMA columns without Kafka meta columns, then Tinybird's Kafka columns. */
 function kafkaColumns(columns: ColumnDefinition[], storeHeaders: string | undefined): ColumnDefinition[] {
   const headers = storeHeaders?.trim().toLowerCase() === 'true'
   return [...columns.filter((column) => !KAFKA_META.has(column.name)), ...KAFKA_COLUMNS, ...(headers ? [KAFKA_HEADERS] : [])]
@@ -162,14 +150,12 @@ function toColumnDefinition(column: TinybirdColumn): ColumnDefinition {
   }
 }
 
-/** A sorting or primary key; `tuple()` and an empty key are no key columns. */
 function keyColumns(value: string | undefined): string[] {
   const key = stripWrappingParens(value?.trim() ?? '')
   if (!key || key.replace(/\s+/g, '') === 'tuple()') return []
   return splitTopLevelComma(key).map((part) => part.trim()).filter((part) => part.length > 0)
 }
 
-/** `ENGINE_SETTINGS "a = 1, b = 'x'"`: numbers as numbers, anything else as the SQL text Tinybird sends. */
 function parseSettings(value: string | undefined): Record<string, string | number> {
   const settings: Record<string, string | number> = {}
   for (const item of splitTopLevelComma(value ?? '')) {
@@ -177,18 +163,12 @@ function parseSettings(value: string | undefined): Record<string, string | numbe
     if (eq < 0) continue
     const key = item.slice(0, eq).trim()
     const raw = item.slice(eq + 1).trim()
-    // A number beyond 2^53 keeps its digits as SQL text.
     if (key) settings[key] = /^-?\d+(?:\.\d+)?$/.test(raw) && (raw.includes('.') || Number.isSafeInteger(Number(raw))) ? Number(raw) : raw
   }
   return settings
 }
 
-/**
- * INDEXES as the Tinybird CLI reads them (`parse_indexes_structure`): each
- * entry is stripped, its trailing comma dropped, then `lstrip("INDEX")`, which
- * removes every leading I, N, D, E or X, so an index named `EXP_idx` is created
- * as `P_idx`. The names returned are the ones ClickHouse gets.
- */
+/** The Tinybird CLI runs `lstrip("INDEX")`, which removes every leading I, N, D, E or X: `EXP_idx` becomes `P_idx`. */
 function parseIndexes(block: string | undefined, database: string, table: string): Array<SkipIndexDefinition & { written: string }> {
   if (!block) return []
   return block

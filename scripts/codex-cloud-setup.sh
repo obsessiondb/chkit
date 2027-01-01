@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Codex Cloud setup: bash scripts/codex-cloud-setup.sh
-# Target: the Linux universal image, running as root at the repository root.
+# For the Linux universal image, run as root at the repository root.
 set +x
 set -euo pipefail
 printf 'Codex Cloud setup\n'
@@ -16,7 +15,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl gnupg unzip gh sudo
 
-# Match package.json and GitHub Actions. mise persists this selection across shells.
+# mise persists this selection across shells.
 if command -v mise >/dev/null 2>&1; then
   mise use --global bun@1.4.4
   export PATH="$(dirname "$(mise which bun)"):$PATH"
@@ -28,7 +27,6 @@ else
 fi
 test "$(bun --version)" = 1.4.4
 
-# chkit_python's Turbo tasks run through uv. Match the setup action.
 if command -v mise >/dev/null 2>&1; then
   mise use --global uv@0.13.0
   export PATH="$(dirname "$(mise which uv)"):$PATH"
@@ -37,8 +35,7 @@ else
 fi
 test "$(uv --version | cut -d' ' -f2)" = 0.13.0
 
-# Save the setup-only secret in gh's credential store for subsequent agent commands.
-# In a headless container this can be a plaintext file accessible to the agent.
+# In a headless container gh can store the token in a plaintext file that the agent can read.
 if [ -n "$chkit_github_token" ]; then
   printf '%s' "$chkit_github_token" | gh auth login --hostname github.com --git-protocol https --with-token
   unset chkit_github_token
@@ -47,7 +44,6 @@ else
   echo 'No GITHUB_TOKEN secret: authenticated gh commands will need configuration.'
 fi
 
-# Install the same ClickHouse release series as CI, directly in the cloud container.
 install -d -m 0755 /usr/share/keyrings
 curl -fsSL https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key \
   | gpg --batch --yes --dearmor -o /usr/share/keyrings/clickhouse-keyring.gpg
@@ -56,8 +52,7 @@ printf 'deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg arch=%s] https
 apt-get update -qq
 chkit_clickhouse_version="$(apt-cache madison clickhouse-common-static | awk '$3 ~ /^26\.8\./ && !found { print $3; found = 1 }')"
 test -n "$chkit_clickhouse_version" || { echo 'ClickHouse 26.8 package not found.' >&2; exit 1; }
-# The package installer interprets CLICKHOUSE_USER/GROUP as Unix service accounts.
-# Keep the database connection variables configured in Codex out of this process.
+# The package installer reads CLICKHOUSE_USER/GROUP as Unix service accounts.
 env -u CLICKHOUSE_USER -u CLICKHOUSE_GROUP -u CLICKHOUSE_PASSWORD \
   -u CLICKHOUSE_DB -u CLICKHOUSE_URL -u CLICKHOUSE_HOST \
   apt-get install -y -qq \
@@ -84,8 +79,7 @@ cat > /etc/clickhouse-server/config.d/chkit-cloud.xml <<'XML'
 </clickhouse>
 XML
 
-# This helper lives outside the checkout, so the maintenance script can use it
-# even on branches that do not contain these setup files.
+# Outside the checkout, so it also exists on branches without these setup files.
 cat > /usr/local/bin/chkit-cloud-prepare <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail

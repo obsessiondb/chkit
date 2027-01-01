@@ -1,14 +1,3 @@
-"""Public plugin contracts for chkit-py.
-
-1:1 port of ``packages/cli/src/plugins.ts`` — every plugin type, hook
-context, command shape, and runtime interface a third-party plugin
-needs to register itself.
-
-Plugins are registered in the user's ``clickhouse.config.py`` via the
-``plugins`` list. Each entry is a ``ChxPlugin`` (or a callable that
-returns one for parameterised registration).
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
@@ -22,8 +11,6 @@ from chkit.core.model import (
     MigrationPlan,
     SchemaDefinition,
 )
-
-# ---------- manifest + plugin shape ----------
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,9 +30,6 @@ class ChxPluginManifest:
     api_version: Literal[1] = 1
     version: str | None = None
     compatibility: ChxPluginManifestCompatibility | None = None
-
-
-# ---------- hook contexts ----------
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,17 +86,10 @@ class ChxOnBeforeApplyContext(ChxPluginHookContextBase):
 
 @dataclass(frozen=True, slots=True)
 class ChxOnPullIntrospectContext(ChxPluginHookContextBase):
-    """Context for the ``on_pull_introspect`` hook.
-
-    Plugins implementing this hook may return a list of ``SchemaDefinition``
-    objects to bypass the SQL-based pull and inject definitions sourced from
-    elsewhere. Returning ``None`` defers to the default SQL introspection path.
-    """
+    """Return schema definitions to replace the SQL-based pull, or ``None`` to run it."""
 
     clickhouse: Any = None
-    """The resolved ``ChxResolvedClickHouseConfig`` (or compatible object)."""
     databases: Sequence[str] = ()
-    """The (sorted, deduplicated) databases requested via ``--database``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,13 +159,8 @@ ChxOnBeforePluginCommandResult = (
 )
 
 
-# ---------- plugin context (executor) ----------
-
-
 @dataclass(frozen=True, slots=True)
 class PluginContext:
-    """The runtime context handed to a plugin command's `run` method."""
-
     executor: ClickHouseClient | None
     has_executor: bool
 
@@ -200,9 +172,6 @@ class ChxGetContextInput:
     command: str
     flags: dict[str, Any]
     defaults: PluginContext
-
-
-# ---------- plugin commands ----------
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,34 +196,18 @@ class ChxPluginCommand:
     run: Callable[[ChxPluginCommandContext], int | None]
     description: str | None = None
     flags: list[dict[str, Any]] | None = None
-    # False when the command takes no positional arguments: the CLI then
-    # rejects any, before or after ``--``, as it does for its own commands,
-    # and the command does not run (#659). True, it gets them in ``args``.
+    # When False, the CLI rejects positional arguments and does not run the command.
     takes_args: bool = True
 
 
-# ---------- plugin hooks (Protocol-based, optional methods) ----------
-
-
 class ChxPluginHooks(Protocol):
-    """Optional methods a plugin can implement.
-
-    Implementations attach the hook methods they want — missing methods
-    are simply skipped by the runtime. Use ``@dataclass`` or a plain
-    class; the runtime checks ``hasattr`` rather than requiring
-    inheritance.
-    """
-
-    # All hooks are optional. A plugin without any hook still works as a
-    # command-only plugin (see ``ChxPlugin.commands``).
+    """All hooks are optional; the runtime finds them with ``hasattr``."""
 
 
 @dataclass(slots=True)
 class ChxPlugin:
-    """Top-level plugin object: manifest + optional hooks + commands."""
-
     manifest: ChxPluginManifest
-    hooks: Any = None  # any object with the relevant `on_*` methods
+    hooks: Any = None
     commands: list[ChxPluginCommand] | None = None
     options_schema: Any = None
     extend_commands: list[dict[str, Any]] | None = None
@@ -262,20 +215,13 @@ class ChxPlugin:
 
 @dataclass(slots=True)
 class LoadedPlugin:
-    """A plugin that has been validated and is ready to run."""
-
     plugin: ChxPlugin
     options: dict[str, Any]
     raw_options: dict[str, Any]
     internal: bool = False
 
 
-# ---------- runtime protocol ----------
-
-
 class PluginRuntimeProtocol(Protocol):
-    """Subset of the runtime exposed to plugin command implementations."""
-
     @property
     def plugins(self) -> Sequence[LoadedPlugin]: ...
 
@@ -285,5 +231,4 @@ class PluginRuntimeProtocol(Protocol):
 
 
 def define_plugin(plugin: ChxPlugin) -> ChxPlugin:
-    """Identity-typed helper for plugin authors (matches TS `definePlugin`)."""
     return plugin
