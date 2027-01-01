@@ -192,7 +192,10 @@ async function checkView(
   const addReplaced = () => {
     const error = `The server has another object, such as a table, instead of this ${kind.replace('_', ' ')}.`
     if (pending) result.notChecked.push({ view: key, reason: 'not_created', error })
-    else result.broken.push({ view: key, error })
+    else {
+      result.checked++
+      result.broken.push({ view: key, error })
+    }
   }
   if (live && live.kind !== kind) return addReplaced()
   if (live?.kind === 'view' && hasParameters(live.query)) {

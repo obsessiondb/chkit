@@ -233,7 +233,7 @@ test('a table that has replaced a view is found, unless the user may not read it
   ]
   expect(await only(['ids', 'labels', 'days', 'labels_join'], {})).toEqual(replaced)
   expect(await only(['ids', 'labels'], { user })).toMatchObject([{ reason: 'access_denied' }, { reason: 'access_denied' }])
-  expect((await json(['check'], { exitCode: 1 })).failedChecks).toEqual(['schema_drift', 'broken_views'])
+  expect(await json(['check'], { exitCode: 1 })).toMatchObject({ failedChecks: ['schema_drift', 'broken_views'], views: { checked: 15 } })
 }, 180_000)
 
 test('the query cache and the limit of a user do not hide that a view was created or replaced', async () => {
