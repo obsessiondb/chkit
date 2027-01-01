@@ -138,8 +138,10 @@ test('a healthy project passes without a check config for every kind of user', a
   const capped = await createUser('capped', 'max_execution_time = 30 MAX 30', all)
   const cached = await createUser('cached', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'ignore'", all)
   const nulls = await createUser('nulls', 'join_use_nulls = 1', all)
+  // ClickHouse 26.12 has no old analyzer any more and ignores the setting.
+  const old = await createUser('old', 'allow_experimental_analyzer = 0', all)
   const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 15, broken: [], notChecked: [parameterized, ...hidden] } }
-  for (const user of [undefined, capped, cached, nulls]) expect(await json(['check'], { user })).toMatchObject(healthy)
+  for (const user of [undefined, capped, cached, nulls, old]) expect(await json(['check'], { user })).toMatchObject(healthy)
 
   const readonly = await createUser('readonly', 'readonly = 1', all)
   const { ok, views } = await json(['check'], { user: readonly })
@@ -168,6 +170,9 @@ test('a healthy project passes without a check config for every kind of user', a
 
   await migrate(DAY_REMOVED)
   expect((await json(['check'], { user: capped, exitCode: 1 })).views.broken).toHaveLength(9)
+  const found = (await json(['check'], { user: old, exitCode: 1 })).views.broken.map(({ view }: { view: string }) => view.split('.')[1])
+  expect(found).toEqual(expect.arrayContaining(['all_events', 'days', 'days_in', 'join_key', 'labels_join', 'totals']))
+  expect(['all_events', 'days', 'days_chain', 'days_in', 'join_key', 'joined', 'labels_join', 'price_state', 'totals']).toEqual(expect.arrayContaining(found))
 
   // With join_use_nulls = 1 the cast of price_state fails first and hides the join key error.
   await db.command(`DROP TABLE ${database}.events SYNC`)
@@ -275,6 +280,39 @@ test('an IN subquery is not run, and a break inside it is found', async () => {
   await generate(DAY_REMOVED, views)
   await run(['migrate', '--apply', '--allow-destructive'])
   expect((await json(['check', '--only-views'], { exitCode: 1 })).views.broken).toEqual([{ view: `${database}.in_join`, error: expect.stringContaining('supertype') }])
+}, 180_000)
+
+test("the checking user's own settings and limits never lead to a wrong verdict", async () => {
+  const { database, json, generate, run, createUser } = await createProject(false)
+  // The subqueries fail when they are shortened. The first one reads and groups more rows than the capped users may.
+  const zone = "(SELECT if(max(number) > 10, 'UTC', 'x') FROM numbers(1000))"
+  const views = `
+  v('counted', 'SELECT id, (SELECT throwIf(count() < 900000) FROM (SELECT number FROM numbers(1000000) GROUP BY number)) AS n FROM ${database}.source'),
+  v('zone_join', "SELECT s.id AS id, toDateTime(s.id, ${zone}) AS time FROM ${database}.source AS s INNER JOIN ${database}.events AS e ON s.id = e.amount"),
+  mv('zone_label', "SELECT id, 'x' AS label FROM ${database}.source WHERE toDateTime(id, ${zone}) > 0"),`
+  await generate(EVENTS, views)
+  await run(['migrate', '--apply'])
+  const user = (name: string, settings: string) => createUser(name, settings, [`SELECT, SHOW ON ${database}.*`])
+  const free = [
+    undefined, await user('subcolumns', 'describe_include_subcolumns = 1'), await user('force', "force_primary_key = 1, force_index_by_date = 1, force_optimize_projection = 1, force_optimize_projection_name = 'p', force_optimize_skip_unused_shards = 1"),
+    await user('rows', "max_rows_to_read = 10000, read_overflow_mode = 'break'"), await user('bytes', 'max_bytes_to_read = 10000'),
+    await user('time_cap', 'max_execution_time MAX 30'), await user('time_min', 'max_execution_time MIN 90'),
+  ]
+  const capped = [await user('capped', 'max_rows_to_read = 10000 MAX 10000'), await user('capped_break', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break'"), await user('groups', "max_rows_to_group_by = 10000, group_by_overflow_mode = 'break'")]
+  const locked = [await user('index', "force_data_skipping_indices = 'idx'"), await user('endless', 'max_execution_time = 0 CONST'), await user('partial', "max_rows_to_read = 10000 MAX 10000, read_overflow_mode = 'break' CONST")]
+  const notConfirmed = { view: `${database}.counted`, reason: 'server_error', error: expect.stringMatching(/Not confirmed: .*rows/) }
+  for (const user of free) expect(await json(['check', '--only-views'], { user })).toMatchObject({ ok: true, views: { checked: 3, broken: [], notChecked: [] } })
+  for (const user of capped) {
+    expect(await json(['check', '--only-views'], { user, exitCode: 1 })).toMatchObject({ failedChecks: ['views_not_checked'], views: { checked: 2, broken: [], notChecked: [notConfirmed] } })
+  }
+  for (const user of locked) expect((await json(['check', '--only-views'], { user, exitCode: 1 })).error.message).toContain('max_execution_time')
+
+  await generate(DAY_REMOVED, views)
+  await run(['migrate', '--apply', '--allow-destructive'])
+  const broken = [{ view: `${database}.zone_join`, error: expect.stringContaining('common type') }]
+  for (const user of [...free, ...capped]) {
+    expect((await json(['check', '--only-views'], { user, exitCode: 1 })).views).toEqual(capped.includes(user as never) ? { checked: 2, broken, notChecked: [notConfirmed] } : { checked: 3, broken, notChecked: [] })
+  }
 }, 180_000)
 
 test('a view that a pending migration creates is not broken', async () => {
