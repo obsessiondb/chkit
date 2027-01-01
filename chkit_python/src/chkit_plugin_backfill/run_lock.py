@@ -140,7 +140,10 @@ def with_run_lock(  # noqa: PLR0915 — mirrors the TS withRunLock
     *,
     command: str = "run",
 ) -> T:
-    """The lock stays if a request could still be sent, or if a second signal arrives."""
+    """SIGINT or SIGTERM ends the process with os._exit, so a caller's ``finally`` does not run.
+
+    The lock stays if a request could still be sent, or if a second signal arrives.
+    """
     stop = StopFlag()
     state: dict[str, Any] = {"held": False, "released": None}
 
