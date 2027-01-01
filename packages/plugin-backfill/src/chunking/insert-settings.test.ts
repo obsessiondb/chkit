@@ -12,8 +12,7 @@ import {
 } from './sql.js'
 import type { Chunk } from './types.js'
 
-// Port of chkit-py's tests/test_backfill_insert_settings_e2e.py: the same inputs
-// render the same SQL and the same messages in both ports.
+// chkit-py's tests/test_backfill_insert_settings_e2e.py expects the same SQL and messages.
 
 const chunk: Chunk = {
   id: 'c1',
@@ -27,11 +26,8 @@ const WRITTEN = "async_insert=0, asterisk_include_materialized_columns=0, asteri
 const CUTOVER_WRITTEN = WRITTEN.replace('asterisk_include_alias_columns=0, ', 'asterisk_include_alias_columns=0, insert_deduplicate=0, select_sequential_consistency=1, ')
 const refusal = (named: string, written = WRITTEN) =>
   `insertSettings sets ${named}, which chkit sets itself on every backfill chunk INSERT (${written}): remove it from insertSettings.`
-// chkit's delivery defaults, written after the user's other settings, and the
-// proof pins, written last.
 const DELIVERY = 'distributed_foreground_insert=1, materialized_views_ignore_errors=0'
 const PROOF = "allow_experimental_parallel_reading_from_replicas=0, parallel_distributed_insert_select=0, log_queries=1, log_queries_min_type='QUERY_START', log_queries_min_query_duration_ms=0, log_queries_probability=1"
-/** The delivery settings with the user's `values` in place of chkit's. */
 const delivery = (values: Record<string, string> = {}) =>
   Object.entries({ distributed_foreground_insert: '1', materialized_views_ignore_errors: '0' })
     .map(([name, value]) => `${name}=${values[name] ?? value}`)
@@ -78,8 +74,6 @@ describe('insertSettings rendering', () => {
   )
 })
 
-// Codex review r4: a setting chkit writes itself cannot be named in
-// insertSettings, whatever the value: chkit's own is written last and wins.
 describe('insertSettings compulsory settings', () => {
   test.each([
     [{ log_queries: false }, 'log_queries'],
@@ -108,8 +102,6 @@ describe('insertSettings compulsory settings', () => {
   })
 })
 
-// #821: the delivery pins are defaults; an override replaces the pin in place,
-// under the pinned name, and turns a guarantee off, which a run warns about.
 describe('insertSettings delivery pins', () => {
   test.each([
     [{ distributed_foreground_insert: 0 }, delivery({ distributed_foreground_insert: '0' }), `distributed_foreground_insert=0 (${FOREGROUND_GUARANTEE})`],
@@ -127,8 +119,6 @@ describe('insertSettings delivery pins', () => {
     )
   })
 
-  // Codex review r4: a delivery pin's value is always the user's, used as it
-  // is; only chkit's default in its plain forms gives no warning.
   test('the default or a delivery pin at its value does not warn', () => {
     expect(deliveryOverrideWarning(undefined)).toBeUndefined()
     for (const settings of [
@@ -187,9 +177,6 @@ describe('insertSettings delivery pins', () => {
   })
 })
 
-// Codex review: settings chkit writes itself on a chunk INSERT, besides the
-// pins, cannot be changed either: the per-chunk dedup token, synchronous
-// inserts, SELECT * expansion, and a cutover's dedup and consistent reads.
 describe('insertSettings fixed settings', () => {
   const cutoverSql = (insertSettings: InsertSettings) => buildChunkExecutionSql({
     planId: 'p',
@@ -216,11 +203,7 @@ describe('insertSettings fixed settings', () => {
   })
 })
 
-// Codex review r2: the user's settings come first in the SETTINGS clause and
-// everything chkit requires after them, so a later explicit setting wins over
-// whatever the user's own settings set, a settings profile included
-// (ClickHouse applies the clause in order; checked live on 26.3: `profile = p,
-// log_comment = 'explicit'` reads 'explicit').
+// ClickHouse applies the SETTINGS clause in order, a settings profile included.
 describe('insertSettings order', () => {
   test("the user's settings come first and what chkit requires after them", () => {
     expect(settingsLine({ max_insert_threads: 2, distributed_foreground_insert: 0 }, 'tok')).toBe(
@@ -249,9 +232,6 @@ describe('insertSettings order', () => {
 
 })
 
-// Codex review r5: the delivery settings come after the user's other
-// settings, a profile included, so a profile cannot change them, and chkit's
-// compulsory settings come after those.
 describe('insertSettings delivery position', () => {
   test("the delivery settings come after the user's other settings", () => {
     expect(settingsLine(undefined, 'tok')).toBe(`SETTINGS ${DELIVERY}, async_insert=0, ${ASTERISK}, insert_deduplication_token='tok', ${PROOF}`)
@@ -268,7 +248,6 @@ describe('insertSettings options', () => {
     expect(PluginConfigSchema.parse({ insertSettings }).insertSettings).toEqual(insertSettings)
     expect(insertSettingsFromOptions(withFactoryDefaults(PluginConfigSchema, { insertSettings }).safeParse({}))).toEqual(insertSettings)
     expect(insertSettingsFromOptions(withFactoryDefaults(PluginConfigSchema, {}).safeParse({ insertSettings }))).toEqual(insertSettings)
-    // Codex review: as in chkit-py, run and resume take no insertSettings of their own.
     expect(RunSchema.parse({ planId: 'p', insertSettings })).not.toHaveProperty('insertSettings')
     expect(ResumeSchema.parse({ planId: 'p', insertSettings })).not.toHaveProperty('insertSettings')
   })

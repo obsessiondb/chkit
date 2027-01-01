@@ -1,12 +1,5 @@
 #!/usr/bin/env bun
 
-/**
- * Seeds ClickHouse tables for smart-chunking E2E tests. The package's `test`
- * script runs it before the tests, against the same target (see getLiveEnv).
- *
- * Creates tables if they don't exist, truncates them, and re-inserts data.
- */
-
 import { randomBytes } from 'node:crypto'
 import { getLiveEnv, createLiveExecutor } from '@chkit/clickhouse/e2e-testkit'
 
@@ -42,7 +35,6 @@ export const datasets: DatasetConfig[] = [
     generate() {
       const rows: Record<string, unknown>[] = []
 
-      // 80%: single dominant tenant — 8,000 rows
       for (let i = 0; i < 8000; i++) {
         rows.push({
           tenant_id: 'mega-corp',
@@ -52,7 +44,6 @@ export const datasets: DatasetConfig[] = [
         })
       }
 
-      // 20%: 200 small tenants, 10 rows each — 2,000 rows
       for (let t = 0; t < 200; t++) {
         for (let i = 0; i < 10; i++) {
           rows.push({
@@ -80,7 +71,6 @@ export const datasets: DatasetConfig[] = [
     generate() {
       const rows: Record<string, unknown>[] = []
 
-      // 3 hot tenants, ~30% each — 3,000 rows each = 9,000 rows
       for (const tenant of ['alpha-corp', 'beta-corp', 'gamma-corp']) {
         for (let i = 0; i < 3000; i++) {
           rows.push({
@@ -92,7 +82,6 @@ export const datasets: DatasetConfig[] = [
         }
       }
 
-      // 10%: 100 small tenants, 10 rows each — 1,000 rows
       for (let t = 0; t < 100; t++) {
         for (let i = 0; i < 10; i++) {
           rows.push({
@@ -141,7 +130,6 @@ async function seed() {
         console.log(`  Inserted ${Math.min(i + BATCH_SIZE, rows.length)} / ${rows.length} rows`)
       }
 
-      // Verify
       const [result] = await executor.query<{ cnt: number | string }>(
         `SELECT count() AS cnt FROM ${fqn} SETTINGS select_sequential_consistency = 1`,
       )

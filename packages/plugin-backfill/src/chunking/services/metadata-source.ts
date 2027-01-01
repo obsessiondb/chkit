@@ -1,6 +1,6 @@
 import type { Partition, PlannerContext, SortKey, SortKeyCategory } from '../types.js'
 
-/** ClickHouse returns timestamps without timezone — they are always UTC. */
+/** ClickHouse returns timestamps without a time zone; these are UTC. */
 function parseClickHouseUTCTimestamp(value: string): string {
   const trimmed = value.trim()
   const normalized = trimmed.includes('T') ? trimmed : `${trimmed.replace(' ', 'T')}Z`
@@ -91,9 +91,7 @@ export async function introspectPartitions(context: PlannerContext): Promise<Par
     `SELECT 1 FROM ${context.database}.${context.table} LIMIT 1 SETTINGS select_sequential_consistency = 1`
   )
 
-  // system.parts fills min_time/max_time only for a DateTime partition column. For
-  // a Date column it fills min_date/max_date instead, so fall back to those, with
-  // max_date ending at that day's last second like an inclusive max_time.
+  // system.parts fills min_time/max_time only for a DateTime partition column, and min_date/max_date for a Date.
   const rows = await context.query<{
     partition_id: string
     total_rows: string

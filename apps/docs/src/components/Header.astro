@@ -1,11 +1,4 @@
 ---
-/**
- * Override of Starlight's Header.
- * Renders the default nav, then an ob-db-style breadcrumb subheader that
- * spans the full width below the nav, above all three content columns.
- * It is `position: fixed` (see .chk-subheader) so it escapes the nav box;
- * the columns are offset downward by --chk-subheader-h in custom.css.
- */
 import Default from '@astrojs/starlight/components/Header.astro';
 import { DOCS_PRODUCTS, getDocsProduct } from '../data/docs-products';
 
@@ -36,7 +29,7 @@ const isBlog = path === '/blog' || path.startsWith('/blog/');
 const product = DOCS_PRODUCTS[getDocsProduct(path)];
 const rootLabel = isBlog ? 'Blog' : product.label;
 const rootHref = isBlog ? '/blog/' : product.href;
-// Skip the root crumb on a section's own index so it doesn't read "Blog › Blog".
+// Otherwise a section's own index reads "Blog › Blog".
 const isRootIndex = groups.length === 0 && title === rootLabel;
 ---
 

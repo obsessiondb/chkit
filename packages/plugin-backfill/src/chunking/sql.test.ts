@@ -11,9 +11,6 @@ import {
 } from './sql.js'
 import type { Chunk } from './types.js'
 
-// Opus delta review: every chunk INSERT runs without secondary queries, and
-// fully logged, whatever the profile says (#765). The delivery defaults (#821)
-// come first, the proof pins last.
 const DELIVERY = 'distributed_foreground_insert=1, materialized_views_ignore_errors=0'
 const PINNED_INSERT = "allow_experimental_parallel_reading_from_replicas=0, parallel_distributed_insert_select=0, log_queries=1, log_queries_min_type='QUERY_START', log_queries_min_query_duration_ms=0, log_queries_probability=1"
 
@@ -42,7 +39,6 @@ describe('findTopLevelKeywords', () => {
   })
 
   test('treats a backslash-escaped quote as still inside the string', () => {
-    // The escaped quote does not close the literal, so the WHERE inside it is skipped.
     const hits = findTopLevelKeywords("SELECT 'a\\' WHERE b' AS c FROM t", ['WHERE', 'FROM'])
     expect(hits.map((hit) => hit.keyword)).toEqual(['FROM'])
   })
@@ -237,7 +233,6 @@ describe('injectSortKeyFilter', () => {
     )
     expect(sql).toContain("label = 'GROUP BY hack'")
     expect(sql).toContain("AND ts >= '1'")
-    // No fresh WHERE was inserted; the existing one was extended.
     expect(sql.match(/WHERE/g)).toHaveLength(1)
   })
 })
@@ -362,8 +357,7 @@ describe('buildChunkExecutionSql cutover_copy', () => {
 })
 
 describe('buildWhereClauseFromChunk numeric bounds', () => {
-  // chkit#826: a bare '3' equal to the partition id made ClickHouse derive a
-  // string comparison on _partition_id and match no row.
+  // ClickHouse derives a string comparison on _partition_id from a bare '3' that equals the partition id.
   test('renders numeric bounds as constants of the sort key type', () => {
     const where = buildWhereClauseFromChunk(
       { partitionId: '3', ranges: [{ dimensionIndex: 0, from: '3', to: '133334' }, { dimensionIndex: 1, from: '-1.5' }] },

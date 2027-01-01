@@ -13,61 +13,41 @@ import {
 import pMap from 'p-map'
 
 export interface BackfillOptions {
-  /** The executor to submit queries to (target ClickHouse) */
   executor: ClickHouseExecutor
-  /** The configured `clickhouse.cluster`. Resume reads chunk status on every replica of
-   *  this cluster, or of `default` (a multi-replica ObsessionDB service) when unset. */
+  /** The replicas to read on resume. Defaults to the cluster `default` (a multi-replica ObsessionDB service). */
   cluster?: string
-  /** Plan ID used as a namespace in deterministic query IDs */
+  /** Namespace of the deterministic query ids. */
   planId: string
-  /** The chunks to process (from buildChunks) */
   chunks: Array<{ id: string; from?: string; to?: string; [key: string]: unknown }>
-  /** Build the SQL for a given chunk. Called once per chunk at submit time. */
+  /** Called once per chunk, at submit time. */
   buildQuery: (chunk: { id: string; from?: string; to?: string }) => string
-  /** Max concurrent queries running on the server. Default: 3 */
+  /** Max concurrent queries on the server. Defaults to 3. */
   concurrency?: number
-  /** Polling interval in ms. Default: 5000 */
+  /** Defaults to 5000. */
   pollIntervalMs?: number
-  /** Max consecutive poll errors before the chunk's outcome is recorded
-   *  unknown and the run stops. Default: 10 */
+  /** Consecutive poll errors before the chunk's outcome is unknown and the run stops. Defaults to 10. */
   maxPollErrors?: number
-  /** Called whenever progress changes. Use this to persist state. */
+  /** Called whenever progress changes; persist it here. */
   onProgress?: (progress: BackfillProgress) => void | Promise<void>
-  /** Previously saved progress to resume from. */
   resumeFrom?: BackfillProgress
-  /** The format `resumeFrom` was saved in: `CHECKPOINT_VERSION` for progress
-   *  this release reported. Omit it for progress an older release reported,
-   *  which saved a chunk's query id only after its submit: a chunk it lists
-   *  as pending without one, or not at all, may have run. */
+  /** The format of `resumeFrom`: `CHECKPOINT_VERSION` for progress this release reported. Omit it for older progress. */
   checkpointVersion?: number
-  /** When true, replay chunks whose last attempt the server shows failed
-   *  before it wrote any row. */
+  /** Replay chunks that the server shows failed before they wrote any row. */
   replayFailed?: boolean
-  /** When true, replay chunks whose last attempt has an unknown outcome under
-   *  a new query id instead of stopping the resume. It can write their rows twice. */
+  /** Replay chunks with an unknown outcome instead of stopping. It can write their rows twice. */
   acceptUnknown?: boolean
-  /** How many times a resume reads an outcome again when the first read
-   *  cannot settle it (the query_log flush window). Default: 5 */
+  /** Extra reads on resume while an outcome is unsettled. Defaults to 5. */
   outcomeRecheckAttempts?: number
-  /** Interval between those reads in ms. Default: 2000 */
+  /** Defaults to 2000. */
   outcomeRecheckIntervalMs?: number
-  /** Aborting it stops the run: no read is waited for and no new chunk is
-   *  sent, no progress is reported after the last report finishes, and
-   *  executeBackfill rejects with a `BackfillInterruptedError`. Chunks already
-   *  sent keep running on the server; their progress says they may have run.
-   *  Needs an executor with `submitSendsOnce`: another one could send after
-   *  the interrupt returned, so executeBackfill refuses it. */
+  /**
+   * Stops the run with a `BackfillInterruptedError`; chunks already sent keep running on the server.
+   * Needs an executor with `submitSendsOnce`: another one could send after the interrupt returned.
+   */
   signal?: AbortSignal
-  /** How long an interrupt waits for the chunks it admitted to hand their
-   *  request off (see `SubmitAdmission`) before it abandons them: their
-   *  requests are destroyed, and their attempts stay recorded as ones that
-   *  may have run. Default: the executor's connect timeout plus 5 s. */
+  /** How long an interrupt waits for admitted requests before it destroys them. Defaults to the connect timeout plus 5 s. */
   handoffTimeoutMs?: number
-  /** Set when no failure of the target can be proven, to the reason: a
-   *  failure is then unknown, never failed. The plugin sets it for a
-   *  Distributed target, whose shards write the rows of an INSERT SELECT
-   *  (parallel_distributed_insert_select, 2 by default in ClickHouse 26.3)
-   *  while the initial query's written_rows does not count them. */
+  /** The reason why no failure of this target can be proven; its failures are then unknown, never failed. */
   unprovableFailures?: string
 }
 
@@ -83,31 +63,18 @@ export interface BackfillChunkState {
   elapsedMs?: number
   durationMs?: number
   error?: string
-  /** Set on an attempt this release recorded: it is sent once under its
-   *  query id (#765). Older releases could send one id twice (a resume
-   *  resubmitted the chunk's id, and chkit-py's driver resent a reset
-   *  request), so a failure row of an attempt without it proves nothing. */
+  /** Sent once under its query id. Without it a failure row proves nothing: older releases could send one id twice. */
   singleSend?: boolean
-  /** A secondary query this attempt ran on another replica or shard, once
-   *  any read saw one (#765). It stays recorded: the query can leave
-   *  system.processes before its query_log row is visible, and such an
-   *  attempt's failure never proves a safe replay. */
+  /** Kept once seen: the query can leave system.processes before its query_log row is visible. */
   secondaryQueryId?: string
 }
 
 export type BackfillProgress = Record<string, BackfillChunkState>
 
-/**
- * The checkpoint format of this release (#765): every attempt's query id is
- * saved before its submit, so a pending chunk without one was never
- * submitted, and `singleSend` marks an attempt sent once. Older releases
- * saved no version; progress in any other format keeps no `singleSend`.
- */
+/** From version 3 on, every query id is saved before its submit, and `singleSend` marks an attempt sent once. */
 export const CHECKPOINT_VERSION = 3
 
-// A resume reads an unsettled outcome again 5 times, 2 s apart, which covers
-// query_log's default 7.5 s flush interval (as #721 does for migrate). An
-// outcome still missing after that is unknown, never taken for "never ran".
+// Must cover query_log's default 7.5 s flush interval.
 const OUTCOME_RECHECK_ATTEMPTS = 5
 const OUTCOME_RECHECK_INTERVAL_MS = 2000
 const REPLAY_BOUND_MARGIN_MS = 60 * 60 * 1000
@@ -119,11 +86,9 @@ export interface BackfillResult {
   progress: BackfillProgress
 }
 
-/** executeBackfill stopped because its `signal` was aborted. */
 export class BackfillInterruptedError extends Error {
-  /** What the interrupt did beyond the usual stop, for its exit message. */
   readonly note?: string
-  /** Set when a request of the run may still be sent: the plan's lock must stay. */
+  /** A request of the run may still be sent, so the plan's lock must stay. */
   readonly keepLock: boolean
 
   constructor(message: string, options: { note?: string; keepLock?: boolean } = {}) {
@@ -133,19 +98,13 @@ export class BackfillInterruptedError extends Error {
   }
 }
 
-// How long an interrupt waits for abandoned requests to close.
 const ABANDON_GRACE_MS = 1000
 
-/** Build the deterministic query ID of a chunk's first attempt. */
 function chunkQueryId(planId: string, chunkId: string): string {
   return `backfill-${planId}-${chunkId}`
 }
 
-/**
- * Build the query ID of a replayed attempt (#765). It is random, so the
- * system.query_log rows under it belong to that attempt alone, and it keeps the
- * plan's prefix, so syncProgress still finds it.
- */
+/** Random, so its query_log rows belong to this attempt alone. The prefix lets syncProgress find it. */
 function replayQueryId(planId: string, chunkId: string): string {
   return `${chunkQueryId(planId, chunkId)}-${randomUUID()}`
 }
@@ -156,8 +115,7 @@ function runningState(state: BackfillChunkState, row: RunningRow): { state: Back
     status: 'running',
     readRows: Number(row.read_rows),
     readBytes: Number(row.read_bytes),
-    // Written rows are evidence against a failure proof (#765): never lower
-    // than what the checkpoint or an earlier read already saw.
+    // Written rows are evidence against a replay, so the count never goes down.
     writtenRows: raisedWrittenRows(state, rowCount(row.written_rows)),
     writtenBytes: Number(row.written_bytes),
     elapsedMs: Math.round(Number(row.elapsed) * 1000),
@@ -184,18 +142,11 @@ function updateChunk(
   return { ...progress, [id]: next }
 }
 
-// The first format that saved each query id before its submit.
 const ID_BEFORE_SUBMIT_VERSION = 2
 
 /**
- * Progress in another format, in this release's terms. A `singleSend` from
- * another format proves nothing: a release that ignores it (a rollback to an
- * older one) keeps it and may resend the id. Version 2 already saved each
- * query id before its submit, so its pending chunk without one was never
- * sent. Any other format (an older release's, which saved the id only after
- * the submit returned) may list a chunk as pending, submitted or running
- * without an id, or not at all, after it ran under the chunk's id: it is
- * recorded under that id, which this release reads as "may have run".
+ * A release that ignores `singleSend` keeps it but may resend the id, so it proves nothing in another format.
+ * Before version 2 the id was saved only after the submit, so a pending or missing chunk may have run.
  */
 function upgradeProgress(
   planId: string,
@@ -216,22 +167,7 @@ function upgradeProgress(
   return upgraded
 }
 
-/**
- * Reconcile local progress with server-side state.
- *
- * Queries system.processes and system.query_log for all chunk query IDs
- * to discover queries that were submitted but whose status was never
- * persisted locally (e.g. client crash between submit and state write).
- *
- * A chunk query runs on the replica that received it. So on a multi-replica
- * target both tables are read on every replica, also without
- * `clickhouse.cluster`, and a replica (or the replica probe) that cannot be
- * read fails the sync instead of being skipped (#289).
- *
- * This is one read. An outcome it cannot settle (see `classifyAttempt`)
- * leaves the chunk as it was; executeBackfill reads those chunks again
- * through the query_log flush window before it submits anything.
- */
+/** A chunk runs on the replica that received it, so every replica is read, and one that cannot be read fails the sync. */
 export async function syncProgress(
   executor: ClickHouseExecutor,
   planId: string,
@@ -252,21 +188,13 @@ function chunksToSync(chunks: Array<{ id: string }>, progress: BackfillProgress)
   }).map((chunk) => chunk.id)
 }
 
-/** A chunk whose last attempt may have run, and whose outcome the server does not show. */
 interface UnknownAttempt {
   chunkId: string
   queryId: string
   reason: string
 }
 
-/**
- * The sync before a resume submits anything: one read of every chunk, then
- * reads of the chunks whose outcome is not settled yet, `attempts` times,
- * `intervalMs` apart, which covers the query_log flush interval (#765, as
- * #721 does for async migrate). The last read has no time bound, so a replica
- * clock that differs from the one the bound came from cannot hide a row.
- * Returns the chunks whose attempt may have run and has no settled outcome.
- */
+/** The last read has no time bound, so a replica clock that is off cannot hide a row. */
 async function reconcileProgress(
   executor: ClickHouseExecutor,
   planId: string,
@@ -276,8 +204,7 @@ async function reconcileProgress(
     attempts: number
     intervalMs: number
     signal?: AbortSignal
-    /** Saves the progress whenever a read changed it, before the next read
-     *  or wait: what a read saw outlives a later read that fails. */
+    /** Called before the next read or wait, so a later read that fails loses nothing. */
     persist?: (progress: BackfillProgress) => Promise<void>
   },
 ): Promise<{ progress: BackfillProgress; unknown: UnknownAttempt[] }> {
@@ -291,8 +218,7 @@ async function reconcileProgress(
     persisted = current
     await options.persist?.(current)
   }
-  // What system.processes shows is merged and saved before query_log is
-  // read, so a log read that fails or hangs loses none of it.
+  // Saved before query_log is read, so a log read that fails or hangs loses nothing.
   const read = (scope: Parameters<typeof readChunkQueries>[2]) =>
     readChunkQueries(executor, planId, scope, reads, async (seen) => {
       current = observedProgress(planId, chunkIds, current, seen)
@@ -319,21 +245,11 @@ async function reconcileProgress(
   }
 }
 
-/** The query id of a chunk's latest attempt. */
 function attemptQueryId(planId: string, chunkId: string, state: BackfillChunkState): string {
   return state.queryId ?? chunkQueryId(planId, chunkId)
 }
 
-/**
- * How a chunk's latest attempt was recorded:
- * - `replay`: a replay of this release, under a query id of its own (#765).
- *   Its submittedAt is the server time an hour before the replay, a bound
- *   that only prunes query_log by event_date.
- * - `legacy`: a replay recorded by an older release, which reused the
- *   chunk's id and set submittedAt to the client time a minute before the
- *   replay. A failure row of that id may be the earlier attempt's.
- * - `first`: the first attempt, under the chunk's id.
- */
+/** `legacy`: a replay by an older release, which reused the chunk's id, so a failure row may be the earlier attempt's. */
 function attemptKind(planId: string, chunkId: string, state: BackfillChunkState): 'replay' | 'legacy' | 'first' {
   const queryId = attemptQueryId(planId, chunkId, state)
   if (queryId !== chunkQueryId(planId, chunkId)) return 'replay'
@@ -341,17 +257,8 @@ function attemptKind(planId: string, chunkId: string, state: BackfillChunkState)
 }
 
 /**
- * Whether the chunk's last attempt may have reached the server, so that
- * finding no proof of its outcome leaves it unknown:
- * - submitted or running;
- * - pending with a recorded query id, which is saved before every submit;
- * - pending with an older release's replay bound;
- * - failed without `singleSend`: an older release's checkpoint can record a
- *   failure the server never showed (it recorded a lost contact while
- *   polling as failed), or one that wrote rows. Whether it is replayed is up
- *   to the flags, not this. (This release's failures stay proven, see
- *   `classifyAttempt`.)
- * A pending chunk without either was never submitted.
+ * A query id is saved before its submit, so a pending chunk with one may have run.
+ * An older release could record a lost contact as failed.
  */
 function attemptMayHaveRun(state: BackfillChunkState): boolean {
   if (state.status === 'submitted' || state.status === 'running' || state.status === 'failed') return true
@@ -369,31 +276,10 @@ type AttemptOutcome =
 const FAILURE_TYPES = new Set(['ExceptionBeforeStart', 'ExceptionWhileProcessing'])
 
 /**
- * Classify the attempt from every row of its id, not the latest one: a short
- * query's QueryStart and QueryFinish can share an event_time second. The
- * flags never change the classification; they decide what is replayed.
- *
- * - Running on a replica, or any QueryFinish of the id: running, or done.
- *   A QueryFinish means a whole attempt of the chunk committed.
- * - A failure this release recorded (`failed` with `singleSend`, which only
- *   a proof below records): it stays failed. It is not proven again.
- * - A failure row of an attempt sent once under its id (`singleSend`), read
- *   on every replica, with no row of the id that wrote a row: failed. Only
- *   that proves a replay cannot write the chunk's rows twice. A failure
- *   after a written row is unknown at once: those rows stay, and a replay
- *   writes them again. So is any failure of a target whose failures cannot
- *   be proven (`unprovableFailures`), and any failure of an attempt that ran
- *   a secondary query (see `secondaryQueryOf`). A failure is recorded only
- *   on the read after the flush window, so a row a replica flushes late can
- *   still turn it unknown. An attempt an older release recorded may have been
- *   sent twice under its id, so its failure rows prove nothing, and a read
- *   that may have missed a replica cannot rule out a run or a QueryFinish
- *   on it.
- * - Otherwise an attempt that may have run (see `attemptMayHaveRun`) waits
- *   through the flush window, then its outcome is unknown. An empty
- *   query_log is no proof that it never ran: logs can flush late, or not at
- *   all.
- * - Anything else stays as it is.
+ * Reads every row of the id: a QueryStart and a QueryFinish can share an event_time second.
+ * Only the failure of an attempt sent once that wrote no row proves that a replay cannot duplicate rows. Every replica must
+ * be read for conflicting rows, though only the one that ran the attempt logs its failure.
+ * An empty query_log proves nothing: logs can flush late, or not at all.
  */
 function classifyAttempt(
   planId: string,
@@ -408,10 +294,7 @@ function classifyAttempt(
   const own = evidence.logRows.filter((row) => row.query_id === queryId)
   const finish = own.find((row) => row.type === 'QueryFinish')
   if (finish) return { kind: 'done', row: finish }
-  // A failure this release proved stays proven, whatever query_log shows
-  // now: its rows may have aged out (TTL), or sit on a replica this read
-  // cannot reach. Only a newer outcome of the id, read above, replaces it.
-  // Evidence against it, seen now or recorded by an earlier read, revokes it.
+  // Stays proven although its query_log rows may have aged out; only new evidence revokes it.
   if (state.status === 'failed' && state.singleSend === true) {
     const revoked = contradiction(queryId, state, evidence)
     return revoked === undefined ? { kind: 'unchanged' } : { kind: 'unknown', reason: revoked }
@@ -422,15 +305,13 @@ function classifyAttempt(
     if (evidence.unprovable !== undefined) return { kind: 'unknown', reason: evidence.unprovable }
     const secondary = state.secondaryQueryId ?? secondaryQueryOf(queryId, evidence)
     if (secondary !== undefined) return { kind: 'unknown', reason: secondaryReason(secondary) }
-    // Proof needs every row of the id to state, as a number, that it wrote
-    // nothing, and no earlier poll of this attempt to have seen it write.
+    // Proof needs every row of the id to state that it wrote nothing.
     const counts = own.map((row) => rowCount(row.written_rows))
     if (counts.some((count) => count === undefined)) {
       return { kind: 'unknown', reason: 'system.query_log does not say how many rows it wrote' }
     }
     const written = Math.max(...(counts as number[]), state.writtenRows ?? 0)
-    // Only once the flush window is over: a replica that flushes its
-    // query_log late can still show a row that turns it unknown.
+    // Only after the flush window: a replica that flushes late can still show a row that turns it unknown.
     if (written === 0) return final ? { kind: 'failed', row: failure } : { kind: 'wait' }
     return { kind: 'unknown', reason: `it failed after writing ${written} rows, which a replay would write again` }
   }
@@ -452,11 +333,6 @@ function secondaryReason(secondary: string): string {
   return `it ran a secondary query on another replica or shard (query_id ${secondary}), whose writes system.query_log may show late or not at all, so its failure proves nothing`
 }
 
-/**
- * Why a failure this release proved no longer holds, if it does not: a
- * secondary query of the attempt, or a written row, seen now or recorded by
- * an earlier read. query_log rows that aged out prove nothing either way.
- */
 function contradiction(queryId: string, state: BackfillChunkState, evidence: ChunkEvidence): string | undefined {
   const secondary = state.secondaryQueryId ?? secondaryQueryOf(queryId, evidence)
   if (secondary !== undefined) return secondaryReason(secondary)
@@ -473,12 +349,7 @@ function ownWrittenRows(queryId: string, evidence: ChunkEvidence): number {
   return Math.max(0, ...counts)
 }
 
-/**
- * `state` with what this read saw of the attempt that must outlive the read
- * (#765): the first secondary query of it, and the most rows it wrote, by its
- * own query_log rows or its process. The written rows only ever grow. The caller saves it, so a later read, or a
- * resume after a restart, still knows once the evidence is gone.
- */
+/** The caller must save this: the evidence can be gone from the server at the next read. */
 function notedState(planId: string, chunkId: string, state: BackfillChunkState, evidence: ChunkEvidence): BackfillChunkState {
   const queryId = attemptQueryId(planId, chunkId, state)
   let next = state
@@ -490,28 +361,16 @@ function notedState(planId: string, chunkId: string, state: BackfillChunkState, 
   return next
 }
 
-/**
- * The attempt's written rows after a read that reports `count` (#765): the
- * maximum of every count seen, never lower. Every write of `writtenRows`
- * goes through it.
- */
 function raisedWrittenRows(state: BackfillChunkState, count: number | undefined): number {
   return Math.max(state.writtenRows ?? 0, count ?? 0)
 }
 
-/**
- * The query id of a secondary query of the attempt (on another replica or
- * shard, by its `initial_query_id`), if any was seen. Its writes may not be in
- * the initiator's written_rows, and its own query_log row can flush late, or
- * not at all, so a failure with one proves nothing. The chunk INSERT pins
- * settings that keep it from running any (see `PINNED_INSERT_SETTINGS`).
- */
+/** A secondary query's writes may be missing from the initiator's written_rows, so its failure proves nothing. */
 function secondaryQueryOf(queryId: string, evidence: ChunkEvidence): string | undefined {
   return (evidence.secondaryLog ?? []).find((row) => row.initial_query_id === queryId)?.query_id
     ?? (evidence.secondaryRunning ?? []).find((row) => row.initial_query_id === queryId)?.query_id
 }
 
-/** A row count as query_log reports it: a whole number, or its digits. */
 function rowCount(value: number | string | null | undefined): number | undefined {
   if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : undefined
   if (typeof value === 'string' && /^\d+$/.test(value)) return Number(value)
@@ -596,34 +455,21 @@ interface ChunkLogRow {
 interface ChunkEvidence {
   running: Map<string, RunningRow>
   logRows: ChunkLogRow[]
-  /** The secondary queries the attempts started (by `initial_query_id`). */
   secondaryRunning?: RunningRow[]
   secondaryLog?: ChunkLogRow[]
-  /** Why the reads may have missed a replica (see `probeReplicaAccess`). */
   partial?: string
-  /** Why no failure of this target can be proven (see `unprovableFailures`). */
   unprovable?: string
 }
 
-/**
- * Called with what system.processes showed, before query_log is read: the
- * caller merges and saves it (see `observedProgress`). It is evidence against
- * a proof, never a proof.
- */
 type ObserveProcesses = (seen: ChunkEvidence) => Promise<void>
 
-/**
- * A checkpoint save that failed while a read was under way: it is not a read
- * error the read may retry, so it ends the run as a failed save does
- * anywhere else (see `saveDuringRead`).
- */
+/** Not a read error: it must end the run instead of being retried. */
 class CheckpointSaveError extends Error {
   constructor(cause: unknown) {
     super(errorMessage(cause), { cause })
   }
 }
 
-/** `save()`, its failure marked so that read-error handling passes it on. */
 async function saveDuringRead(save: () => Promise<void>): Promise<void> {
   try {
     await save()
@@ -632,12 +478,7 @@ async function saveDuringRead(save: () => Promise<void>): Promise<void> {
   }
 }
 
-/**
- * `progress` with every observation of `evidence` merged into the attempts
- * of `chunkIds` (see `notedState`), whether the read was whole or partial.
- * The one place a read's evidence enters the progress; callers save the
- * result before their next read or wait.
- */
+/** Callers must save the result before their next read or wait. */
 function observedProgress(planId: string, chunkIds: string[], progress: BackfillProgress, evidence: ChunkEvidence): BackfillProgress {
   let updated = progress
   for (const chunkId of chunkIds) {
@@ -648,11 +489,8 @@ function observedProgress(planId: string, chunkIds: string[], progress: Backfill
   return updated
 }
 
-/** Where chunk evidence is read, and what it can prove. */
 interface EvidenceReads {
-  /** The configured `clickhouse.cluster`. */
   cluster?: string
-  /** Set when no failure can be proven (see `BackfillOptions.unprovableFailures`). */
   unprovableFailures?: string
 }
 
@@ -674,11 +512,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/**
- * readEvidence for the resume's sync: a failed read, including a replica
- * probe that fails for any reason other than a missing cluster or a denied
- * user, stops the resume, whatever the flags: nothing was read.
- */
+/** A failed read stops the resume, whatever the flags. */
 async function readChunkQueries(
   executor: ClickHouseExecutor,
   planId: string,
@@ -698,13 +532,8 @@ async function readChunkQueries(
 }
 
 /**
- * Read the chunks' rows in system.processes and system.query_log: by the
- * plan's prefix, or by exact ids, pruned by event_date from `after`. The
- * pruning keeps a day of slack, and no row is filtered by its start time,
- * since replicas' clocks can differ (#765). When the probe cannot show that
- * every replica answers, the reads use the local tables, also with
- * `clickhouse.cluster` set, as chkit-py does, and what they do not find
- * proves nothing.
+ * Replica clocks can differ, so event_date is pruned with a day of slack and no row is filtered by its start time.
+ * Without proof that every replica answers, the local tables are read, and what they do not show proves nothing.
  */
 async function readEvidence(
   executor: ClickHouseExecutor,
@@ -717,9 +546,7 @@ async function readEvidence(
     ? `${column} LIKE '${likePrefix(scope.prefix)}%'`
     : `${column} IN (${scope.ids.map(stringLiteral).join(', ')})`
   const match = matchOn('query_id')
-  // The attempts' own queries, and the secondary queries they started on
-  // other replicas or shards (parallel replicas, a Distributed INSERT
-  // SELECT): those write rows the initial query's written_rows may not count.
+  // Secondary queries (parallel replicas, a Distributed INSERT SELECT) write rows that the initial query may not count.
   const ownOrSecondary = `((user = currentUser() AND ${match} AND is_initial_query = 1) OR (initial_user = currentUser() AND ${matchOn('initial_query_id')} AND is_initial_query = 0))`
   const pruning = 'after' in scope && scope.after
     ? `\n  AND event_date >= toDate32(parseDateTimeBestEffort(${stringLiteral(scope.after)})) - 1`
@@ -731,8 +558,7 @@ async function readEvidence(
     `SELECT query_id, initial_query_id, is_initial_query, read_rows, read_bytes, written_rows, written_bytes, elapsed FROM ${from('processes')} WHERE ${ownOrSecondary} SETTINGS ${STRICT_READ_SETTINGS}`
   )
   const secondary = (row: { is_initial_query?: number | string }) => row.is_initial_query !== undefined && Number(row.is_initial_query) === 0
-  // Saved before the next read: a query_log read that fails or hangs (and
-  // an interrupt during it) loses none of what system.processes showed.
+  // Saved before the next read, so a query_log read that fails or hangs loses nothing.
   await observe?.({
     running: new Map(runningRows.filter((row) => !secondary(row)).map((row) => [row.query_id, row])),
     logRows: [],
@@ -757,11 +583,7 @@ SETTINGS ${STRICT_READ_SETTINGS}`
   }
 }
 
-/**
- * The bound a replay's query_log reads start from: the server's time an hour
- * before the replay. It only prunes query_log by event_date, with a day of
- * slack; the replay's own query id is what tells its rows apart (#765).
- */
+/** An hour before the server's time. It only prunes query_log by event_date. */
 async function readReplayBound(executor: ClickHouseExecutor, planId: string): Promise<string> {
   try {
     const [row] = await executor.query<{ now_ms: number | string }>(
@@ -785,7 +607,6 @@ function unknownOutcomeError(planId: string, unknown: UnknownAttempt[]): Error {
   )
 }
 
-/** `work`, or a rejection with `abortError()` as soon as `signal` aborts. */
 export function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, abortError: () => Error): Promise<T> {
   if (!signal) return work
   return new Promise<T>((resolve, reject) => {
@@ -829,11 +650,7 @@ function interruptedError(
   })
 }
 
-/**
- * A send that failed (a connect timeout, a lost connection, an error the
- * server returned): it may have reached the server, so its attempt stays
- * recorded as one that may have run, and nothing attaches to it.
- */
+/** It may have reached the server, so its attempt stays recorded as one that may have run. */
 function sendFailedError(planId: string, chunkId: string, queryId: string, error: unknown): Error {
   return new Error(
     `Backfill plan ${planId}: the send of chunk ${chunkId} (query_id ${queryId}) failed: ${errorMessage(error)} It may have reached the server, so its attempt stays recorded as one that may have run. Unless system.query_log shows its outcome, a resume stops on it, and only --accept-unknown replays it.`,
@@ -841,7 +658,6 @@ function sendFailedError(planId: string, chunkId: string, queryId: string, error
   )
 }
 
-/** Whether `work` settles within `ms` (at once when it already has). */
 async function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const ended = await Promise.race([
@@ -852,7 +668,6 @@ async function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> 
   return ended
 }
 
-/** Whether every promise in `pending` (as it changes) settles within `ms`. */
 async function settlesWithin(pending: Map<string, Promise<void>>, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms
   while (pending.size > 0) {
@@ -869,16 +684,7 @@ async function settlesWithin(pending: Map<string, Promise<void>>, ms: number): P
   return true
 }
 
-/**
- * Follow a submitted attempt to its outcome, on every replica, classified as
- * the resume's sync does it, so a shared-id failure or a partial write is
- * never taken for a failure a replay can follow. After `maxPollErrors`
- * consecutive poll errors, or once polls have found the attempt neither
- * running nor with an outcome for `emptyWindowMs` (the query_log flush gap
- * every finished attempt goes through), the outcome is unknown: the last
- * read has no time bound, the chunk keeps its state, and the run stops once
- * the chunks in flight end.
- */
+/** Without an outcome for `emptyWindowMs` (the query_log flush gap) the outcome is unknown and the run stops. */
 async function pollChunk(
   executor: ClickHouseExecutor,
   target: { planId: string; chunkId: string } & EvidenceReads,
@@ -908,7 +714,6 @@ async function pollChunk(
       noted = notedState(planId, chunkId, state, evidence)
       outcome = classifyAttempt(planId, chunkId, noted, evidence, final)
     } catch (error) {
-      // A failed checkpoint save is no read error to retry: it ends the run.
       if (error instanceof CheckpointSaveError) throw error.cause
       errors++
       if (errors >= limits.maxPollErrors) {
@@ -917,7 +722,6 @@ async function pollChunk(
       continue
     }
     errors = 0
-    // What this read saw of the attempt is saved whatever its outcome.
     const sawMore = noted !== state
     state = noted
     if (outcome.kind === 'running') {
@@ -931,7 +735,7 @@ async function pollChunk(
       state = settledState(state, queryId, outcome)
       await onChanged(state)
     } else if (outcome.kind === 'unknown') {
-      // No other chunk is sent from here on, before this save is made.
+      // No other chunk may be sent before this save.
       limits.stopDispatch()
       if (sawMore) await onChanged(state)
       return { chunkId, queryId, reason: outcome.reason }
@@ -980,20 +784,11 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
     }),
   )
 
-  // When resuming, reconcile local state with the server before processing.
-  // This catches queries that were submitted but whose status was never
-  // persisted (e.g. client crash between submit() and state file write), and
-  // checks the failure of every chunk the checkpoint records failed.
   let unknown: UnknownAttempt[] = []
-  // A read that hangs (a stalled replica) must not keep an interrupted run,
-  // and its lock, waiting: an abort stops waiting for it.
+  // A read that hangs must not keep an interrupted run, and its lock, waiting.
   const interruptible = <T>(work: Promise<T>) => untilAborted(work, signal, () => interruptedError(planId))
-  // Every checkpoint write goes through one queue, one at a time and in
-  // order, as chkit-py's are: an older write never lands after a newer one,
-  // and waiting for the latest write waits for all of them.
-  // Set once an interrupt has seen the last checkpoint write end: no write
-  // starts after that, not even an admitted chunk's own record, nor one
-  // already queued (checked as it is dequeued).
+  // One write at a time and in order: an older checkpoint must never land after a newer one.
+  // Once `sealed`, no write starts, not even a queued one.
   let sealed = false
   let writeQueue: Promise<void> = Promise.resolve()
   const write = (snapshot: BackfillProgress): Promise<void> => {
@@ -1002,9 +797,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
     return next
   }
   if (resumeFrom) {
-    // The resume's sync saves what each read saw before its next read or
-    // wait. An interrupt starts no such save, and waits for the one under
-    // way as for any checkpoint write: a write still under way keeps the lock.
+    // An interrupt starts no new save, and waits for the one under way.
     let syncWrite: Promise<void> = Promise.resolve()
     const persist = (next: BackfillProgress) => {
       if (signal?.aborted) return Promise.resolve()
@@ -1031,12 +824,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
   }
   if (signal?.aborted) throw interruptedError(planId)
 
-  // Replay the chunks the server shows failed before they wrote a row (with
-  // --replay-failed) and, with --accept-unknown, those whose outcome is
-  // unknown. A replay gets a new random query id only when its chunk is
-  // about to be sent, recorded with its query_log bound before the send, so
-  // polling and a later sync only ever read that attempt's own rows (#765),
-  // and a chunk the run never reaches keeps its proven state.
+  // The replay's query id is assigned only right before its send, so a chunk the run never reaches keeps its proven state.
   const accepted = new Set(acceptUnknown ? unknown.map((attempt) => attempt.chunkId) : [])
   if (acceptUnknown) unknown = []
   const replays = new Set(chunks.filter((chunk) => {
@@ -1047,8 +835,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
     ? await interruptible(readReplayBound(executor, planId))
     : undefined
 
-  // After an abort, nothing is reported once the report in progress ends,
-  // so a caller that stops right after never sees a later checkpoint.
+  // After an abort nothing is reported once the current report ends.
   let closed = false
   let lastReport: Promise<void> = Promise.resolve()
   const report = (): Promise<void> => {
@@ -1058,15 +845,10 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
   }
 
 
-  // Save the reconciled state, every chunk included, before anything is
-  // submitted: a chunk this checkpoint lists as pending without a query id
-  // was never submitted. An interrupt during this write waits for it as long
-  // as for any other (`handoffTimeoutMs`), then seals the run; a write still
-  // under way keeps the lock.
+  // Saved before anything is submitted: a chunk listed as pending without a query id was never submitted.
   await firstReport()
 
-  // An attempt that may have run and has no outcome may have written its
-  // rows: submitting the chunk again could write them twice (#765).
+  // Submitting such a chunk again could write its rows twice.
   if (unknown.length > 0) throw unknownOutcomeError(planId, unknown)
 
   const setChunk = (id: string, next: BackfillChunkState) => {
@@ -1074,31 +856,21 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
     progress = updateChunk(progress, id, next)
     return report()
   }
-  // An admitted chunk's own records, saved even after an interrupt: the
-  // interrupt waits for them (see `send`).
+  // Saved even after an interrupt, which waits for these records.
   const record = (id: string, next: BackfillChunkState) => {
     progress = updateChunk(progress, id, next)
     if (sealed) return lastReport
     lastReport = write(progress)
     return lastReport
   }
-  // Only an executor that sends a request once, and asks the admission as
-  // the request is created, records attempts as single-send (#765).
   const sendsOnce = executor.submitSendsOnce === true
-  // Each chunk between its admission and its request's handoff.
   const handoffs = new Map<string, Promise<void>>()
-  // Aborted once no chunk may be sent: a submit still waiting for a
-  // connection slot is refused without reaching the HTTP agent.
+  // Refuses a submit that still waits for a connection slot.
   const dispatchStopped = new AbortController()
-  // Aborted when an interrupt stops waiting for the handoffs: the requests
-  // not handed off yet are destroyed.
+  // Destroys the requests that were not handed off yet.
   const sendsAbandoned = new AbortController()
 
-  // How long polls wait for a finished attempt's outcome to reach query_log:
-  // never shorter than the resume's recheck window, whatever the poll interval.
-  // On the first chunk whose outcome is unknown, or whose send or poll throws,
-  // no new chunk starts; the chunks in flight end first. A chunk the server
-  // shows failed is recorded failed, and the other chunks keep running.
+  // Never shorter than the resume's recheck window, whatever the poll interval.
   let stopError: { error: unknown } | undefined
   let stopDispatch = false
   const pollLimits = {
@@ -1112,8 +884,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
     },
   }
   const pollUnknown: UnknownAttempt[] = []
-  // Checked again right before each send: a chunk can reach its send after
-  // another chunk stopped the dispatch, or the run was interrupted.
+  // Checked again right before each send: the dispatch may have stopped since the chunk was picked.
   const mayStart = () => !stopDispatch && !closed
   const work = pMap(
     chunks,
@@ -1139,10 +910,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
       closed = true
       stopDispatch = true
       dispatchStopped.abort()
-      // Admitted chunks hand their request off, or are refused and saved
-      // back, before the interrupt returns. One that does not within
-      // `handoffTimeoutMs` is abandoned: its request is destroyed first, so
-      // none of it is written after the interrupt returns.
+      // Admitted chunks must hand off or be refused before the interrupt returns.
       void stopSends().then((outcome) => reject(interruptedError(planId, outcome)))
     }
     if (signal?.aborted) return onAbort()
@@ -1152,18 +920,12 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
       resolve()
     }, reject)
   })
-  // A stop after the last chunk settled may have refused a chunk's send.
+  // A stop after the last chunk settled may have refused a send.
   if (signal?.aborted) throw interruptedError(planId)
   if (stopError) throw stopError.error
   if (pollUnknown.length > 0) throw unknownOutcomeError(planId, pollUnknown)
 
-  /**
-   * Within `handoffTimeoutMs`, the admitted chunks hand off (or are refused
-   * and saved back) and the checkpoint write under way ends. A chunk that
-   * does not hand off in time is abandoned: its request is destroyed. Then
-   * the run is sealed: no checkpoint write starts after the interrupt
-   * returns. A send or a write still under way then keeps the plan's lock.
-   */
+  /** A send or a write still under way at the deadline keeps the plan's lock. */
   async function stopSends(): Promise<{ abandoned: string[]; alive: string[]; writeHung: boolean }> {
     const deadline = Date.now() + handoffTimeoutMs
     let abandoned: string[] = []
@@ -1178,7 +940,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
       const current = lastReport
       const left = Math.max(abandoned.length > 0 ? ABANDON_GRACE_MS : 0, deadline - Date.now())
       const ended = await endsWithin(current, left)
-      // Checked and sealed in one synchronous step: no write starts between.
+      // Checked and sealed in one synchronous step: no write can start between.
       if (!ended || current === lastReport) {
         sealed = true
         return { abandoned, alive, writeHung: !ended }
@@ -1209,7 +971,6 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
   async function runChunk(chunk: { id: string; from?: string; to?: string }): Promise<UnknownAttempt | undefined> {
     const target = { planId, chunkId: chunk.id, cluster, unprovableFailures }
 
-    // A replay: its own query id, recorded with the bound right before the send.
     if (replays.has(chunk.id) && replayBound !== undefined) {
       return send(chunk, target, getChunk(progress, chunk.id), {
         status: 'pending',
@@ -1221,10 +982,8 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
 
     const state = getChunk(progress, chunk.id)
 
-    // Already terminal from a previous run
     if (state.status === 'done' || state.status === 'failed') return undefined
 
-    // Resumed in-flight: poll to completion
     if (state.status === 'submitted' || state.status === 'running') {
       if (!state.queryId) {
         await setChunk(chunk.id, { ...state, status: 'pending' })
@@ -1233,11 +992,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
       }
     }
 
-    // Record the attempt's query id before its submit, so a run that stops
-    // while the INSERT runs leaves a chunk that may have run, never one that
-    // looks unsubmitted. A first attempt runs under the chunk's id, without
-    // submittedAt. (A pending chunk with an id here may have run, and the
-    // resume's sync settled it, so it is never resent under that id.)
+    // The query id is recorded before the submit, so a run that stops during the INSERT never looks unsubmitted.
     const pending = getChunk(progress, chunk.id)
     if (pending.queryId !== undefined) return undefined
     return send(chunk, target, pending, {
@@ -1247,13 +1002,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
     })
   }
 
-  /**
-   * Record `attempt` and send the chunk under its query id. The chunk is
-   * admitted first: from then until its request is created, or refused and
-   * its `previous` state saved back, an interrupt waits for it, so no chunk
-   * of a stopped run is sent or saved after the interrupt returns. The SQL is
-   * built before anything is recorded.
-   */
+  /** The SQL is built before anything is recorded, so a failure there leaves no attempt behind. */
   async function send(
     chunk: { id: string; from?: string; to?: string },
     target: { planId: string; chunkId: string; cluster?: string },
@@ -1277,9 +1026,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
         return undefined
       }
       if (sendsOnce) {
-        // The handoff settles once the request's bytes are on its socket (or
-        // it ended without getting there): only then can no part of it start
-        // after an interrupt returned.
+        // Settles once the request's bytes are on its socket: no part of it can start after that.
         await executor.submit(sql, queryId, undefined, {
           admission: {
             admit: () => mayStart(),
@@ -1289,8 +1036,7 @@ export async function executeBackfill(options: BackfillOptions): Promise<Backfil
           },
         })
       } else {
-        // Nothing proves when another executor's request starts, so its
-        // attempt is not single-send and an interrupt does not wait for it.
+        // Nothing proves when another executor's request starts, so this attempt is not single-send.
         settle()
         await executor.submit(sql, queryId)
       }

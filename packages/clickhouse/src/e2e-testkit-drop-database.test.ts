@@ -2,8 +2,6 @@ import { describe, expect, test } from 'bun:test'
 
 import { dropDatabase } from './e2e-testkit.js'
 
-// The error the ClickHouse client throws when a table reached the serving
-// replica while DROP DATABASE ran.
 function databaseNotEmpty(): Error {
   return Object.assign(new Error('New table appeared in database being dropped or detached. Try again. '), {
     type: 'DATABASE_NOT_EMPTY',

@@ -16,8 +16,7 @@ function words(sql: string) {
   })
 }
 
-// Older servers drop quotes and even print an infinity column as inf in
-// CREATE. The key fields keep the original name but can omit tuple wrappers.
+// Older servers drop quotes, and print an infinity column as inf in CREATE; the key fields keep the original name.
 export function keyReader(columns: KeyColumn[]) {
   const candidates = columns.filter(column => literal.test(column.name))
   const ambiguousKeys: KeyField[] = []
@@ -30,16 +29,14 @@ export function keyReader(columns: KeyColumn[]) {
       const { name } = column
       const matches = source.filter(token => token.name === name)
       if (!column[`is_in_${roles[key]}_key`]) {
-        // A named subcolumn can lose its root's quotes and its membership
-        // flag. CREATE may have rewritten true.a to tupleElement(true, 'a').
+        // A named subcolumn can lose its root's quotes, and CREATE may have rewritten true.a to tupleElement(true, 'a').
         if (matches.some(token => token.dotted && token.kind === 'identifier')) {
           ambiguousKeys.push(key)
           return ddl
         }
         continue
       }
-      // A dependency bit cannot identify which of several bare occurrences
-      // reads the column. Newer servers explicitly quote those occurrences.
+      // Several bare occurrences are ambiguous; newer servers quote the ones that read the column.
       if (target.some(token => token.kind === 'quoted_identifier' && token.name === name)) continue
       const index = matches[0] ? source.indexOf(matches[0]) : -1
       const token = target[index]

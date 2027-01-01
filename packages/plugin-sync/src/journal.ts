@@ -11,12 +11,10 @@ export { canonicalJson, digest, emptyCheckpoint, fromJournalStrings, JOURNAL_STR
 
 export const DEFAULT_JOURNAL_TABLE = '_chkit_ingestion_journal'
 const TABLE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
-// The JSONStrings envelope makes a blank or truncated response fail instead of
-// reading as no rows (OBS-16), and keeps UInt64 values exact.
+// The JSONStrings envelope makes a blank or truncated response fail instead of reading as no rows.
 const FRAMED: ClickHouseSettings = { default_format: 'JSONStrings' }
 const READ_SETTINGS: ClickHouseSettings = { ...FRAMED, select_sequential_consistency: '1', use_query_cache: 0 }
-// As the migration journal: one Keeper path without {shard}, so every replica of
-// every shard shares one journal, and a replica name that is unique cluster-wide.
+// No {shard} in the Keeper path: every replica of every shard shares one journal.
 const REPLICATED_ENGINE = "ReplicatedMergeTree('/clickhouse/tables/{uuid}/chkit_ingestion_journal', '{shard}_{replica}')"
 const REPLICA_CHECKS = 20
 const REPLICA_CHECK_INTERVAL_MS = 500
@@ -28,12 +26,11 @@ export interface ClickHouseJournalOptions {
   database: string
   targetId: string
   table?: string
-  /** `clickhouse.cluster`: the journal is one ReplicatedMergeTree table on every replica of the cluster. */
+  /** With a cluster, the journal is one ReplicatedMergeTree table on every replica. */
   cluster?: string
   now?: () => Date
 }
 
-/** Immutable run-scoped facts are projected from one ClickHouse snapshot. */
 export function createClickHouseJournal(options: ClickHouseJournalOptions): Journal {
   const table = options.table ?? DEFAULT_JOURNAL_TABLE
   validateTableName(table)
@@ -77,15 +74,12 @@ export function createClickHouseJournal(options: ClickHouseJournalOptions): Jour
       return rows.map((row) => ({ ...row, incompatibleBackfill: row.incompatibleBackfill !== '0' }))
     },
     async readCheckpoint(namespaceId) {
-      // A readonly = 1 user cannot change any setting, so only status, which
-      // does not write, can run as one (#414). It reads without the settings:
-      // its checkpoint may lag a write to a replicated journal.
+      // A readonly = 1 user cannot change any setting; its checkpoint may lag a write to a replicated journal.
       const changeable = await options.executor.canChangeSettings?.() ?? true
       const rows = await options.executor.query<JournalStringsRow>(
         `SELECT ${JOURNAL_STRINGS_COLUMNS} FROM ${qualified} WHERE target_id = ${sqlString(options.targetId)} AND namespace_id = ${sqlString(namespaceId)} ORDER BY run_id, event_seq, event_id, payload_hash`,
         changeable ? READ_SETTINGS : FRAMED)
-      // A stale snapshot can cause replay, but its runs cannot overwrite the
-      // identities or checkpoint lineage of another run.
+      // A stale snapshot can cause replay, but cannot overwrite another run's checkpoints.
       return validateJournalHistory(rows.map(fromJournalStrings), namespaceId).checkpoint
     },
   }
@@ -107,12 +101,7 @@ interface ReplicaJournal {
   keeperPath: string | undefined
 }
 
-/**
- * A local journal on a cluster node keeps that node's checkpoints only, so runs
- * through a load balancer diverge. The journal is created ON CLUSTER only when
- * no replica has it, and is not used until every replica holds it in one
- * replicated table; an existing journal is never converted.
- */
+/** A local journal on a cluster node keeps only that node's checkpoints, so runs through a load balancer would diverge. */
 async function ensureReplicatedJournal(executor: ClickHouseExecutor, database: string, table: string, cluster: string): Promise<void> {
   const name = `${database}.${table}`
   let created = false
@@ -141,10 +130,7 @@ async function ensureReplicatedJournal(executor: ClickHouseExecutor, database: s
   }
 }
 
-/**
- * The journal as each replica of the cluster sees it; a replica without it has
- * no engine. Instances on one host differ in their port.
- */
+/** A replica without the journal has no engine. Instances on one host differ in their port. */
 async function inspectReplicas(executor: ClickHouseExecutor, database: string, table: string, cluster: string): Promise<ReplicaJournal[]> {
   const everyReplica = (source: string) => `clusterAllReplicas(${sqlString(cluster)}, ${source})`
   const replicaId = "hostName() || ':' || toString(tcpPort()) AS replica"
@@ -162,7 +148,6 @@ async function inspectReplicas(executor: ClickHouseExecutor, database: string, t
   }))
 }
 
-/** A missing journal table (or database) means no stream has run on the target. */
 export function isMissingJournalError(error: unknown): boolean {
   if (isUnknownDatabaseError(error)) return true
   return error instanceof Error && 'code' in error && String(error.code) === '60'

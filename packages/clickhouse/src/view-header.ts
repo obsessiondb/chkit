@@ -5,16 +5,11 @@ import { codeTokens, keywordOf, skipGroup, unmanagedElementClauses, type Unmanag
 export interface ViewHeader {
   security: ViewSecurity
   refresh?: MaterializedViewRefresh
-  /** Clauses the schema has no field for, without the view they belong to. */
   unmanaged: Array<Omit<UnmanagedClause, 'object'>>
 }
 
 const INTERVAL_UNIT = /^(SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)S?$/
 
-/**
- * Reads the clauses between the name and the query of a stored `CREATE [MATERIALIZED] VIEW`.
- * A materialized view with an inner table is read up to its engine.
- */
 export function readViewHeader(createQuery: string | undefined): ViewHeader {
   const header: ViewHeader = { security: {}, unmanaged: [] }
   const sql = createQuery ?? ''
@@ -36,7 +31,6 @@ export function readViewHeader(createQuery: string | undefined): ViewHeader {
     unknown = undefined
   }
 
-  /** Reads the clause at `at` and returns the index after it, or `at` when chkit does not know it. */
   const readClause = (at: number): number => {
     const two = `${word(at)} ${word(at + 1)}`
     switch (word(at)) {

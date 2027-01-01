@@ -60,7 +60,6 @@ test('synthetic EPHEMERAL defaults compare SQL literals with quotes and backslas
 test('bare EPHEMERAL columns written with type aliases introspect without a synthetic default', () => {
 	const normalize = (type: string, default_kind: string, default_expression: string) =>
 		normalizeColumnFromSystemRow({ database: 'default', table: 'events', name: 'raw', type, position: 1, default_kind, default_expression })
-	// system.columns pairs the canonical type with the DDL spelling (ClickHouse 26.3).
 	for (const [type, written] of [
 		['Int64', 'BIGINT'],
 		['String', 'TEXT'],

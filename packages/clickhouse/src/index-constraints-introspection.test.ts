@@ -56,8 +56,7 @@ describe('skip index introspection', () => {
     })
   })
 
-  // ObsessionDB keeps the parentheses chkit renders (`(s)`); stock ClickHouse
-  // stores `s`. Pull writes the stock form from either server (#512).
+  // ObsessionDB keeps the parentheses chkit renders (`(s)`); stock ClickHouse stores `s`.
   test.each([
     ['(s)', 's'],
     ['s', 's'],
@@ -119,8 +118,6 @@ describe('constraint introspection', () => {
   })
 
   test('unescapes a backtick in a quoted projection or constraint name', () => {
-    // create_table_query as ClickHouse 26.3 returns it (#631); chkit-py's
-    // test_create_table_parser.py asserts the same.
     const query =
       'CREATE TABLE d.t (`a` UInt8, `b` UInt8, CONSTRAINT `c\\`k` CHECK a > 0, CONSTRAINT `c k2` ASSUME b > 0, PROJECTION `p\\`x` (SELECT a ORDER BY b), PROJECTION `p y` (SELECT b ORDER BY a), PROJECTION `i\\`p` INDEX b TYPE basic) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 8192'
     expect(parseProjectionsFromCreateTableQuery(query)).toEqual([
@@ -146,7 +143,6 @@ describe('constraint introspection', () => {
 })
 
 describe('parsed names trim JavaScript whitespace', () => {
-  // chkit-py's test_name_trim.py asserts the same (#580).
   test('projection and constraint names', () => {
     const query =
       'CREATE TABLE app.t (`id` UInt64, PROJECTION `\x85p\ufeff` (SELECT id ORDER BY id), PROJECTION `\x85ip\ufeff` INDEX id TYPE basic, CONSTRAINT `\x85c\ufeff` CHECK id > 0) ENGINE = MergeTree ORDER BY id'

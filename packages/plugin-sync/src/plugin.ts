@@ -21,7 +21,6 @@ import { doctorJournalNamespaces, repairJournal } from './recovery.js'
 import type { PipelineDefinition, StreamResult } from './types.js'
 
 const REQUIRED_COLUMNS = [BATCH_ID_COLUMN, RUN_ID_COLUMN, INGESTED_AT_COLUMN]
-/** The budget arms a timer, whose delay cannot exceed a signed 32-bit millisecond count. */
 const MAX_DURATION_SECONDS = Math.floor(MAX_DURATION_MS / 1000)
 
 const RetryOptionsSchema = z.strictObject({
@@ -34,7 +33,7 @@ const RetryOptionsSchema = z.strictObject({
 
 const IngestOptionsSchema = z.object({
   journalTable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'must be a table name of letters, digits and underscores').default(DEFAULT_JOURNAL_TABLE),
-  /** Host-default execution budget in seconds. */
+  /** Execution budget in seconds. */
   maxDurationSeconds: z.number().positive().max(MAX_DURATION_SECONDS).default(3600),
   retry: RetryOptionsSchema.optional(),
   prefetchBatches: z.number().int().positive().default(1),
@@ -304,7 +303,6 @@ export function createSyncPlugin(options: SyncPluginOptions = {}) {
                 targetId: target.targetId,
                 table: context.options.journalTable,
               })
-              // Read-only: a missing journal means nothing has run yet (#414).
               const read = pLimit(8)
               const checkpoints = await Promise.allSettled(
                 work.map((entry) => read(async () => {
@@ -389,7 +387,7 @@ function describeRunCounts(streams: readonly StreamResult[]): string {
   return `${streams.length - partitions} unpartitioned streams, ${partitions} partitions`
 }
 
-/** Local, zero-network graph checks: they hold in `--offline` mode too. */
+/** Must stay free of network calls: it also runs with `--offline`. */
 export function checkGraph(pipelines: readonly PipelineDefinition[]) {
   const findings: Array<{ code: string; message: string; severity: 'info' | 'warn' | 'error' }> = []
   if (pipelines.length === 0) {
@@ -417,7 +415,6 @@ export function checkGraph(pipelines: readonly PipelineDefinition[]) {
   return findings
 }
 
-// Discover values exported from the configured entry (or legacy schema files).
 async function loadGraph(config: ResolvedChxConfig): Promise<PipelineDefinition[]> {
   if (config.schema.length === 0) return []
   return collectPipelines(await loadDefinitionModules(config.schema, { cwd: process.cwd() }))
@@ -479,10 +476,7 @@ function repairSelection(partitionKey: string | undefined, backfill: BackfillReq
 
 function openTarget(context: SyncPluginCommandContext) {
   const clickhouse = context.config.clickhouse
-  // Ingestion requires JSONEachRow and per-insert deduplication settings.
-  // The host executor contract does not guarantee either capability.
-  // Streams fetch, load and journal concurrently, so the executor must not be
-  // bound to one ClickHouse HTTP session (a session allows one in-flight query).
+  // A session-bound executor allows one in-flight query, but streams fetch, load and journal concurrently.
   if (clickhouse) {
     const executor = createStatelessClickHouseExecutor(clickhouse)
     return { executor, database: clickhouse.database, cluster: clickhouse.cluster, targetId: targetIdOf(clickhouse.url, clickhouse.database), close: () => executor.close() }

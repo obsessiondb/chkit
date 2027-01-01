@@ -1,13 +1,5 @@
 #!/usr/bin/env bun
-/**
- * Fails fast when the running Bun is older than the version pinned in the
- * root package.json `packageManager` field (the single source of truth, also
- * used by CI). An older Bun otherwise fails deep inside the build, e.g. on
- * `Bun.YAML` in scripts/check-registry-docs.ts, with no hint about the version.
- *
- * A newer Bun is allowed. Runs first in the root `build` and `verify` scripts,
- * so it must keep working on old Bun releases: only long-standing APIs here.
- */
+/** Must run on old Bun releases: use only long-standing APIs here. */
 import rootPackage from '../package.json'
 
 const pinned = readPinnedBunVersion(rootPackage.packageManager)

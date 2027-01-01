@@ -41,8 +41,6 @@ import type {
   StreamResult,
 } from './types.js'
 
-// Run facts are correlation only, so each run owns its own namespace: two
-// overlapping processes never share the telemetry namespace.
 const RUN_NAMESPACE_PREFIX = '@run:'
 const DEFAULT_BATCH_SIZE = 10_000
 const DEFAULT_PREFETCH_BATCHES = 1
@@ -51,13 +49,12 @@ const DEFAULT_MAX_DURATION_MS = 60 * 60_000
 export const MAX_DURATION_MS = 2_147_483_647
 const LOAD_ATTEMPTS = 3
 const JOURNAL_APPEND_ATTEMPTS = 4
-// Terminal facts get a bounded chance to land even after the execution is interrupted.
 const TERMINAL_JOURNAL_TIMEOUT_MS = 5000
 const tracer = trace.getTracer('@chkit/plugin-ingest')
 const StrategyIdentitySchema = z.object({ id: z.string().min(1), version: z.int().min(1) })
 
 export interface BackfillRequest {
-  /** Stable identity: resuming the same backfill reuses its isolated checkpoint namespace. */
+  /** Resuming with the same id reuses the backfill's checkpoint namespace. */
   id: string
   from: Date | undefined
   to: Date | undefined
@@ -73,16 +70,16 @@ export interface ExecutionEnv {
   journal: Journal
   destination: DestinationAdapter
   signal?: AbortSignal
-  /** Host-default execution budget. Exhaustion preserves committed progress. */
+  /** Running out keeps committed progress. */
   maxDurationMs?: number
-  /** Finite number of mapped batches buffered between fetch and load. */
+  /** Mapped batches buffered between fetch and load. */
   prefetchBatches?: number
   now?: () => Date
   logger?: Logger
-  /** Legacy text progress callback, used when logger is absent. */
+  /** Used only when `logger` is absent. */
   log?: (message: string) => void
   fetch?: Fetch
-  /** Request retries; defaults to 5 with exponential backoff from 1 second. */
+  /** Defaults to 5 retries with exponential backoff from 1 second. */
   retry?: RetryOptions
 }
 
@@ -91,7 +88,6 @@ interface ResolvedEnv extends Required<Omit<ExecutionEnv, 'signal' | 'logger' | 
   progressLogger: Logger
   /** Host cancellation combined with the execution deadline. */
   signal: AbortSignal
-  /** Host cancellation only: distinguishes a cancelled run from an exhausted budget. */
   hostSignal: AbortSignal
 }
 
@@ -104,18 +100,17 @@ interface PipelinePermits {
 
 interface PendingBatch {
   rows: Row[]
-  /** Declared source-interval ids, or `undefined` once any chunk omitted its id. */
+  /** `undefined` once any chunk omitted its id. */
   intervalIds: string[] | undefined
-  /** Candidate provider state that becomes safe once these rows have sink evidence. */
+  /** Safe to commit only once these rows have sink evidence. */
   state: ReaderCheckpoint | undefined
 }
 
 interface StreamProgress {
   base: CommittedCheckpoint
   startedAt: string
-  /** Last journal sequence confirmed within this run. */
   seq: number
-  /** Serializes appends so a sequence number is only consumed by a confirmed fact. */
+  /** Serializes appends, so only a confirmed fact consumes a sequence number. */
   appendChain: Promise<void>
   version: number
   checkpointId: string
@@ -124,7 +119,6 @@ interface StreamProgress {
   rows: number
   batches: number
   chunks: number
-  /** Unknown fields committed into `_chkit_rest` during this run. */
   restFields: Set<string>
   partition?: { streamId: string; partitionKey: string; backfill: PartitionBackfill | null }
   finishReader?: () => Promise<unknown>
@@ -133,11 +127,6 @@ interface StreamProgress {
 type AppendInput = { namespaceId: string; runId: string; progress: StreamProgress; env: ResolvedEnv }
 type FactFields = Partial<Omit<JournalEvent, 'namespaceId' | 'eventSeq' | 'eventKind' | 'runId'>>
 
-/**
- * One transient execution context for one exact stream selection. The run id
- * correlates journal and telemetry evidence only: every stream plans and
- * recovers independently from its own journal-backed checkpoint.
- */
 export async function runIngestion(request: ExecutionRequest, input: ExecutionEnv): Promise<ExecutionResult> {
   assertUniqueRequestGroups(request.selected.map(({ pipeline }) => pipeline))
   const deadline = new AbortController()
@@ -147,7 +136,6 @@ export async function runIngestion(request: ExecutionRequest, input: ExecutionEn
     ...(request.backfill ? { backfillId: request.backfill.id } : {}),
   })
   const env = resolveEnv(input, deadline.signal, logger)
-  // The budget is a real bound: it interrupts hung readers, retry timers and waits.
   const deadlineTimer = setTimeout(() => deadline.abort(new BudgetExhausted('execution budget exhausted')), env.maxDurationMs)
   const cutoff = new Date(env.now())
   const backfill = request.backfill && {
@@ -231,8 +219,6 @@ export async function runIngestion(request: ExecutionRequest, input: ExecutionEn
   })
 }
 
-// An ordinary failure in one stream never prevents unrelated selected streams
-// from being attempted: every failure is folded into that stream's result.
 async function executeSelectedStream(
   entry: SelectedWork,
   permits: PipelinePermits,
@@ -453,7 +439,6 @@ async function executeStream(input: {
     })
     const selectionJson = canonicalJson(selection)
     workId = digest([namespaceId, progress.successId, progress.checkpointId, selectionJson]).slice(0, 24)
-    // A planned unit of work and its attempt share one insert.
     await appendFacts(input, [
       { eventKind: 'work_planned', fields: { workId, workState: 'planned', detail: { selection: selection === undefined ? undefined : JSON.parse(selectionJson), strategy: stream.incremental.id, strategyVersion: stream.incremental.version, pipelineId: pipeline.id } } },
       { eventKind: 'attempt_started', fields: { workId, attemptNo: 1, workState: 'running' } },
@@ -463,7 +448,6 @@ async function executeStream(input: {
     failure = runtimeFailure(error)
     if (env.signal.aborted) {
       outcome = env.hostSignal.aborted ? 'cancelled' : 'budget_exhausted'
-      // Exhausting the budget is incomplete: committed progress stands.
       if (outcome === 'budget_exhausted') failure = undefined
     }
   }
@@ -486,11 +470,7 @@ async function executeStream(input: {
   return outcome
 }
 
-/**
- * Pull the reader through a finite buffer into the loader. Exactly one next()
- * is pending at a time, and source progress is appended to the journal only
- * after the covering rows have sink evidence.
- */
+/** Source progress is appended to the journal only after the covering rows have sink evidence. */
 async function readAndLoad(input: {
   stream: AnyStreamDefinition
   namespaceId: string
@@ -519,8 +499,7 @@ async function readAndLoad(input: {
   const queue = createBoundedQueue<PendingBatch>(env.prefetchBatches)
   const batchSize = stream.batchSize ?? DEFAULT_BATCH_SIZE
   let budgetExhausted = false
-  // Set once this attempt has reported its outcome: detached work that finishes
-  // later may have written rows (at-least-once) but must never commit progress.
+  // Detached work that finishes after this attempt must never commit progress.
   let abandoned = false
 
   const produce = async () => {
@@ -528,8 +507,7 @@ async function readAndLoad(input: {
     let canPair = false
     const limit = new AbortController()
     const readerSignal = key === undefined ? signal : AbortSignal.any([signal, limit.signal])
-    // At the cap, let one acknowledged emit reach its checkpoint. Stop only the
-    // reader on any intervening request or write, leaving accepted loads to drain.
+    // At the cap, one acknowledged emit may still reach its checkpoint.
     const before: PartitionBudget = (operation) => {
       if (operation === 'checkpoint' && canPair) return
       canPair = false
@@ -552,8 +530,6 @@ async function readAndLoad(input: {
         queue: requests,
         oneFetchPerAttempt: group !== undefined,
         onRetry: (context, retryAfterMs, options) => {
-          // p-retry owns the randomized backoff; record only a provider's known not-before time,
-          // and none when it lies beyond the range of a Date.
           const retryAt = new Date(env.now().getTime() + (retryAfterMs ?? Number.NaN))
           const cause = context.error.cause
           const diagnostic = cause instanceof RequestRejected ? cause.diagnostic ?? RequestError.from(cause.error) : RequestError.from(cause)
@@ -569,8 +545,7 @@ async function readAndLoad(input: {
     }
     const reader = stream.read(readContext)
 
-    // Iterate by hand so a hung next() can be abandoned on abort; return() still
-    // runs on every exit so the reader's finally blocks own cursor cleanup.
+    // Iterated by hand, so a hung next() can be abandoned on abort; return() still runs on every exit.
     const shutdown = shutdownReader in reader ? reader[shutdownReader] : undefined
     const native = typeof shutdown === 'function'
     if (native) progress.finishReader = shutdown as () => Promise<unknown>
@@ -587,9 +562,7 @@ async function readAndLoad(input: {
         const candidate = submitted ?? (chunk.state === undefined ? undefined : { value: snapshotState(stream.incremental, chunk.state) })
         if (!canPair || submitted?.partitionOperation !== 'checkpoint') progress.chunks += 1
         canPair = submitted?.partitionOperation === 'emit'
-        // A chunk that declares its source interval is one logical write unit:
-        // it is never merged with neighbours, so a replay regroups identically
-        // even when row counts changed.
+        // A chunk with an id is never merged with neighbours, so a replay regroups identically.
         if (chunk.id !== undefined && pending.rows.length > 0) {
           await queue.push(pending, signal)
           pending = emptyBatch()
@@ -609,11 +582,10 @@ async function readAndLoad(input: {
     } catch (error) {
       if (!limit.signal.aborted || signal.aborted) throw error
     } finally {
-      // Never await an uncooperative reader: cleanup is best effort once we leave.
+      // Not awaited: an uncooperative reader could hang here.
       void (async () => iterator.return?.())().catch(() => undefined)
     }
 
-    // Only a fully consumed selection may claim the strategy's completion state.
     if (!budgetExhausted) {
       const completed: unknown = stream.incremental.complete?.({ state: input.state, selection: input.selection })
       if (completed !== undefined) pending.state = { value: snapshotState(stream.incremental, completed) }
@@ -623,12 +595,8 @@ async function readAndLoad(input: {
   }
 
   const consume = async () => {
-    // Batch identity uses the last successful sync and checkpoint identities,
-    // plus the batch's position since that boundary, so a
-    // replay in a fresh process reproduces the same id and deduplication token.
-    // Declared source-interval ids complete the identity; without them a
-    // content hash does, preferring a possible duplicate over suppressing rows
-    // that changed between attempts.
+    // A replay in a fresh process must reproduce the same id and deduplication token.
+    // Without interval ids a content hash is used: a possible duplicate is better than suppressing changed rows.
     let sinceBoundary = 0
     for (let batch = await queue.pop(signal); batch !== undefined; batch = await queue.pop(signal)) {
       const shaped = moveUnknownFields(stream.id, stream.destination, batch.rows)
@@ -671,8 +639,7 @@ async function readAndLoad(input: {
     }
   }
 
-  // The first failure is the root cause; the sibling only fails because of the
-  // induced abort, so it must not mask what actually went wrong.
+  // The sibling fails only because of the induced abort, so it must not mask the first failure.
   let rootCause: { error: unknown } | undefined
   const settled = Promise.allSettled(
     [produce(), consume()].map((task) =>
@@ -682,8 +649,7 @@ async function readAndLoad(input: {
       })
     )
   )
-  // After a failure, a source operation that ignores its signal must not pin
-  // the stream (and its permits) forever.
+  // A source operation that ignores its signal must not pin the stream forever.
   try {
     await Promise.race([settled, graceAfterAbort(signal, READER_SHUTDOWN_GRACE_MS)])
     if (rootCause) throw rootCause.error
@@ -699,8 +665,7 @@ async function readAndLoad(input: {
   }
 }
 
-// A fresh Loader instance per attempt. An ambiguous acknowledgement replays the
-// same stable batch identity and accepts a possible duplicate over data loss.
+// A lost acknowledgement replays the same batch identity: a possible duplicate is better than data loss.
 async function loadBatch(
   input: { stream: AnyStreamDefinition; runId: string; permits: PipelinePermits; env: ResolvedEnv },
   batchId: string,
@@ -725,14 +690,13 @@ async function loadBatch(
             signal,
           })
         } catch (error) {
-          // Construction errors are not ambiguous sink acknowledgements.
           throw new AbortError(error instanceof Error ? error : new Error(String(error)))
         }
         try {
           await loader.write({ batchId, rows })
           return await loader.finalize()
         } catch (error) {
-          // Cleanup must not replace the write failure that decides the retry.
+          // A cleanup error must not replace the write failure that decides the retry.
           await loader.abort(error).catch((cleanupError: unknown) => {
             span.recordException(cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)))
           })
@@ -782,10 +746,7 @@ function append(input: AppendInput, eventKind: JournalEvent['eventKind'], fields
   return appendFacts(input, [{ eventKind, fields }], signal)
 }
 
-// Appends for one namespace are serialized and sequence numbers are taken only
-// when the write starts, so facts that never land cannot leave a gap. Facts
-// passed together share one atomic insert. An ambiguous failure retries the
-// exact same deterministic facts.
+// Sequence numbers are taken when the write starts, so facts that never land leave no gap.
 function appendFacts(
   input: AppendInput,
   facts: ReadonlyArray<{ eventKind: JournalEvent['eventKind']; fields: FactFields }>,
@@ -826,15 +787,12 @@ function appendFacts(
     }
     progress.seq += events.length
   })
-  // A fact that could not be confirmed poisons the chain: a later append must
-  // not reuse its sequence number, because the unconfirmed write may have landed.
+  // The unconfirmed write may have landed, so a later append must not reuse its sequence number.
   progress.appendChain = write
   write.catch(() => undefined)
   return abortable(() => write, signal)
 }
 
-// Run facts are deterministic too, so they get the same bounded retry as
-// namespace appends instead of failing the whole run on one transient error.
 function appendRunEvent(env: ResolvedEnv, event: JournalEvent, signal: AbortSignal): Promise<void> {
   return abortable(() => pRetry(() => abortable(() => env.journal.append([event]), signal), {
     retries: JOURNAL_APPEND_ATTEMPTS - 1,
@@ -843,9 +801,7 @@ function appendRunEvent(env: ResolvedEnv, event: JournalEvent, signal: AbortSign
   }), signal)
 }
 
-// A live run bounds terminal facts by its own deadline, not by a fixed window
-// that a slow but healthy journal write can outlast. Only once the run has
-// been interrupted does the fixed grace period apply.
+// A healthy journal write can outlast the fixed window, so that applies only after an interruption.
 function terminalSignal(runSignal: AbortSignal): AbortSignal {
   if (runSignal.aborted) return AbortSignal.timeout(TERMINAL_JOURNAL_TIMEOUT_MS)
   const grace = new AbortController()
@@ -901,7 +857,6 @@ function* rowContents(rows: readonly Row[]): Iterable<string> {
   for (const row of rows) yield canonicalJson(toJsonRow(row))
 }
 
-/** Resolves a fixed grace period after the signal aborts; never resolves otherwise. */
 function graceAfterAbort(signal: AbortSignal, graceMs: number): Promise<void> {
   return new Promise((resolve) => {
     const start = () => {
@@ -930,8 +885,7 @@ const NEVER_ABORTED = new AbortController().signal
 function resolveEnv(input: ExecutionEnv, deadlineSignal: AbortSignal, logger: Logger | undefined): ResolvedEnv {
   const now = input.now ?? (() => new Date())
   const maxDurationMs = input.maxDurationMs ?? DEFAULT_MAX_DURATION_MS
-  // setTimeout clamps a delay outside the signed 32-bit range (Infinity included) to 1 ms,
-  // which would expire the budget before the first fetch instead of never.
+  // setTimeout clamps a delay outside the signed 32-bit range (Infinity included) to 1 ms.
   if (!Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > MAX_DURATION_MS) {
     throw new Error(`maxDurationMs must be a positive number of milliseconds up to ${MAX_DURATION_MS}.`)
   }

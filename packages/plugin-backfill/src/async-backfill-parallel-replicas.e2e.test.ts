@@ -13,18 +13,10 @@ import { CHECKPOINT_VERSION, executeBackfill, type BackfillProgress } from './as
 import { analyzeAndChunk } from './chunking/analyze.js'
 import { buildChunkExecutionSql } from './chunking/sql.js'
 
-// #765: an INSERT SELECT that parallel replicas spread over the replicas of a
-// ReplicatedMergeTree target commits rows on the replicas while the initial
-// query's query_log row says it wrote none. A failure of such an attempt
-// proves nothing, and the chunk INSERT pins settings that keep it from
-// running any secondary query. The local stack's embedded Keeper and its
-// `parallel_replicas` cluster (test/infra/clickhouse.xml) make that real, so
-// this always targets the local stack, also when the rest of the suite targets
-// ObsessionDB.
+// Always the local stack: its embedded Keeper and `parallel_replicas` cluster make the replicas commit rows that the
+// initial query's query_log row does not count.
 
 const SOURCE_ROWS = 200_000
-// What a profile with parallel replicas sets: the INSERT runs on the replicas,
-// each writing its share of the rows.
 const PARALLEL_REPLICAS_PROFILE = [
   'allow_experimental_parallel_reading_from_replicas = 1',
   'max_parallel_replicas = 3',
@@ -38,9 +30,7 @@ const prefix = createPrefix('bf_parallel_replicas')
 const database = `${prefix}db`
 const user = `${prefix}user`
 const source = `${quoteIdent(database)}.source`
-// DDL and counts as the stack's default user, which has no parallel replicas.
 const admin = createStatelessLiveExecutor(LOCAL_STACK_ENV)
-// Chunks run as a user whose profile has parallel replicas on.
 let executor: ClickHouseExecutor
 
 beforeAll(async () => {
@@ -74,12 +64,7 @@ async function countRows(table: string): Promise<number> {
 
 interface LoggedQuery { query_id: string; is_initial_query: number; type: string; written_rows: string }
 
-/**
- * The outcome rows of `initialQueryId` and of the secondary queries it
- * started, once none of them runs and query_log holds an outcome for each
- * one it shows started: a reply can come before its own QueryFinish is
- * logged, and a cancelled secondary can still be writing.
- */
+/** A reply can come before its QueryFinish is logged, and a cancelled secondary can still be writing. */
 async function settledQueries(initialQueryId: string): Promise<LoggedQuery[]> {
   const read = async () => {
     await admin.command('SYSTEM FLUSH LOGS')
@@ -92,8 +77,7 @@ async function settledQueries(initialQueryId: string): Promise<LoggedQuery[]> {
     )
     return { running: Number(running?.running), rows }
   }
-  // A query that has not started by the time the initial one logged its
-  // outcome gets no work from it any more, so it cannot write.
+  // A query that has not started once the initial one logged its outcome cannot write any more.
   const isSettled = ({ running, rows }: Awaited<ReturnType<typeof read>>) => {
     const started = new Set(rows.filter((row) => row.type === 'QueryStart').map((row) => row.query_id))
     const ended = new Set(rows.filter((row) => row.type !== 'QueryStart').map((row) => row.query_id))
@@ -106,8 +90,6 @@ async function settledQueries(initialQueryId: string): Promise<LoggedQuery[]> {
 
 describe('executeBackfill with parallel replicas into a ReplicatedMergeTree target (live)', () => {
   test('the chunk INSERT runs no secondary query under a profile with parallel replicas, and counts its rows', async () => {
-    // The profile spreads an unpinned INSERT over the replicas: the initial
-    // query says it wrote nothing.
     const control = await createTarget('control')
     const controlId = `${prefix}control`
     await executor.submit(`INSERT INTO ${control} SELECT * FROM ${source}`, controlId)
@@ -140,8 +122,6 @@ describe('executeBackfill with parallel replicas into a ReplicatedMergeTree targ
     const planId = `${prefix}failed`
     const chunkId = 'c0'
     const queryId = `backfill-${planId}-${chunkId}`
-    // Unpinned, so the profile spreads it over the replicas; it fails partway,
-    // after a replica may have committed blocks the initial query does not count.
     const spreadFailure = `INSERT INTO ${target} SELECT id, payload FROM ${source} WHERE throwIf(id = 190000, 'late block') = 0 SETTINGS max_block_size = 1000, max_insert_block_size = 1000, min_insert_block_size_rows = 1000, min_insert_block_size_bytes = 0, insert_deduplicate = 0`
     const saved: BackfillProgress[] = []
     await expect(

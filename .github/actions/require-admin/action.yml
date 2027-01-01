@@ -8,8 +8,7 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
-        # triggering_actor is whoever started this attempt: the dispatcher, the
-        # user who merged (for a push), or the user who re-ran the run.
+        # For a re-run, triggering_actor is who started it; github.actor would still be the original user.
         ACTOR: ${{ github.triggering_actor }}
       run: |
         perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission)

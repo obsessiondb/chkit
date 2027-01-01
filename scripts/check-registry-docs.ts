@@ -11,8 +11,6 @@ interface DocsPaths {
   publicDir: string
 }
 
-// Run with `bun scripts/check-registry-docs.ts`; the docs build runs this automatically.
-// Each official app needs a canonical guide, SEO metadata, documented resources, a generated changelog, and local logo assets.
 if (import.meta.main) {
   const repoDir = fileURLToPath(new URL('../', import.meta.url))
   const catalog = await readRegistrySourceCatalog()

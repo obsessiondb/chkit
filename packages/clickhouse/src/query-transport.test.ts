@@ -154,7 +154,6 @@ async function withTransport(
     port: 0,
     async fetch(request) {
       const sql = await request.text()
-      // The executor's once-per-executor readonly lookup (#412).
       if (sql.includes("getSetting('readonly')")) return new Response('{"readonly":"0"}\n')
       requests.push({ sql, url: new URL(request.url), headers: request.headers })
       return reply()

@@ -23,18 +23,10 @@ export interface BackfillEnvironment {
 export type BackfillPlanStatus = 'planned' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled'
 
 interface BackfillExecutionPlan {
-  /**
-   * `cutover_copy` copies a `generate --cutover` snapshot into its shadow
-   * table, skipping rows whose key the shadow already holds.
-   */
+  /** `cutover_copy` skips rows whose key the shadow table already holds. */
   mode: 'copy' | 'mv_replay' | 'cutover_copy'
   sourceTarget: string
-  /** cutover_copy: the unique key that tells copied rows from mirrored rows. */
   cutoverKey?: string[]
-  /**
-   * One `SELECT` per materialized view feeding the target table. mv_replay
-   * inserts all of them (via `UNION ALL`) so every MV's rows are rebuilt.
-   */
   mvReplayQueries?: string[]
   targetColumns?: string[]
   requireIdempotencyToken: boolean
@@ -77,21 +69,16 @@ export interface BackfillRunState {
   completedAt?: string
   lastError?: string
   progress: BackfillProgress
-  /** `CHECKPOINT_VERSION` of the format `progress` is in; unset when an
-   *  older release wrote it (#765). */
+  /** Unset when an older release wrote it. */
   checkpointVersion?: number
 }
 
-/**
- * Written by the `submit` of older releases, which ran the plan's chunks as a
- * job on the ObsessionDB console, so no local run state was written for it.
- */
+/** Written by the `submit` of older releases. */
 export interface BackfillSubmissionState {
   planId: string
   target: string
   jobId: string
   submittedAt: string
-  /** Set once the console reported the job completed. */
   status?: 'completed'
   confirmedAt?: string
 }

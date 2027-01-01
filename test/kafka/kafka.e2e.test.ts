@@ -8,7 +8,6 @@ import { getLiveEnv } from '@chkit/clickhouse/e2e-testkit'
 import { runCli } from '../../packages/cli/src/test/e2e-testkit.js'
 
 const root = resolve(import.meta.dir, '../..')
-// The broker runs in the local test stack, so this suite only runs against it.
 const compose = ['docker', 'compose', '-f', join(root, 'test/infra/docker-compose.yml')]
 const { clickhouseUrl: url, clickhousePassword: password } = getLiveEnv()
 
@@ -81,7 +80,6 @@ export default { schema: './schema.ts', outDir: './chkit', plugins: [pull()], cl
     expect(JSON.parse(cli(['drift']).stdout).drifted).toBe(false)
     cli(['check'])
 
-    // Round-trip through the actual pull command and rerun generation.
     const pulled = join(dir, 'pulled.ts')
     cli(['pull', 'schema', '--database', database, '--out-file', pulled])
     const content = await readFile(pulled, 'utf8')
@@ -92,7 +90,6 @@ export default { schema: './schema.ts', outDir: './chkit', plugins: [pull()], cl
     const roundTrip = cli(['generate', '--dryrun'])
     expect(JSON.parse(roundTrip.stdout).operationCount, roundTrip.stdout).toBe(0)
 
-    // Settings drift is observable without trying unsupported Kafka ALTERs.
     const snapshotPath = join(dir, 'chkit/meta/snapshot.json')
     const snapshotText = await readFile(snapshotPath, 'utf8')
     const snapshot = JSON.parse(snapshotText)
@@ -106,7 +103,6 @@ export default { schema: './schema.ts', outDir: './chkit', plugins: [pull()], cl
     expect(cli(['check'], false).exitCode).not.toBe(0)
     await writeFile(snapshotPath, snapshotText)
 
-    // A refused change must not update either snapshot or migration files.
     const beforeFiles = await readdir(join(dir, 'chkit/migrations'))
     await writeFile(join(dir, 'schema.ts'), source(true, 2))
     const blocked = cli(['generate', '--name', 'unsafe'], false)
@@ -115,7 +111,6 @@ export default { schema: './schema.ts', outDir: './chkit', plugins: [pull()], cl
     expect(await readFile(snapshotPath, 'utf8')).toBe(snapshotText)
     expect(await readdir(join(dir, 'chkit/migrations'))).toEqual(beforeFiles)
 
-    // Explicit two-migration replacement keeps the storage table and snapshot.
     await writeFile(join(dir, 'schema.ts'), source(false))
     cli(['generate', '--name', 'stop-queue', '--migration-id', '002'])
     await writeFile(join(dir, 'schema.ts'), source(true, 2))

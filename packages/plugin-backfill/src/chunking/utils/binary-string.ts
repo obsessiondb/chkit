@@ -51,10 +51,7 @@ export function bigIntToStr(value: bigint, length: number, minLength = 0): strin
     remaining >>= 8n
   }
 
-  // Strip trailing null bytes so boundaries match real string values
-  // in ClickHouse comparisons (where "abc" < "abc\0"), but preserve
-  // at least minLength bytes to avoid losing meaningful trailing nulls
-  // (e.g. from buildObservedStringUpperBound which appends "\0").
+  // In ClickHouse "abc" < "abc\0". buildObservedStringUpperBound appends a "\0" that must stay, hence minLength.
   let end = length
   while (end > minLength && buffer[end - 1] === 0) end--
 

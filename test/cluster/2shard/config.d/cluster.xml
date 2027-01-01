@@ -8,7 +8,6 @@
         </node>
     </zookeeper>
 
-    <!-- 2 shards, 2 replicas each. -->
     <remote_servers replace="true">
         <test_cluster_2s>
             <secret>chkit_cluster_secret</secret>

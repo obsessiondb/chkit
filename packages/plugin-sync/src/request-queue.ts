@@ -84,7 +84,7 @@ export function createRequestQueue(
             cooldown,
             deadline,
             admit: () => {
-              // Aborting the caller never releases a permit held by unfinished transport.
+              // Aborting the caller must not release a permit held by unfinished transport.
               void invoke(operation).then(resolve, reject).finally(() => {
                 listener[Symbol.dispose]()
                 group.active -= 1

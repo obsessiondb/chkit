@@ -13,12 +13,11 @@ export interface MemoryJournal extends Journal {
 }
 
 export interface MemoryDestination extends DestinationAdapter {
-  /** Physical rows per `database.table`, after token deduplication. */
+  /** Rows per `database.table`, after token deduplication. */
   readonly tables: Map<string, Row[]>
   readonly tokens: string[]
 }
 
-/** In-memory journal with the same projection semantics as the ClickHouse one. */
 export function createMemoryJournal(options: { now?: () => Date } = {}): MemoryJournal {
   const events: JournalEvent[] = []
   const rows: JournalRow[] = []
@@ -59,9 +58,7 @@ export function createMemoryJournal(options: { now?: () => Date } = {}): MemoryJ
       return [...history.values()]
     },
     async readCheckpoint(namespaceId): Promise<CommittedCheckpoint> {
-      // Older test fixtures restore a journal by copying its public events.
-      // Materialize any such events before projecting the checkpoint so the
-      // in-memory adapter preserves that supported testing workflow.
+      // Fixtures can restore a journal by copying its public events.
       const known = new Set(rows.map((row) => `${row.event_id}\0${row.payload_hash}`))
       for (const event of events) {
         const row = toJournalRow(event, 'memory', now())
@@ -75,7 +72,7 @@ export function createMemoryJournal(options: { now?: () => Date } = {}): MemoryJ
   }
 }
 
-/** In-memory destination that honours `insert_deduplication_token` like ClickHouse. */
+/** Honours `insert_deduplication_token` like ClickHouse. */
 export function createMemoryDestination(): MemoryDestination {
   const tables = new Map<string, Row[]>()
   const tokens: string[] = []
@@ -98,7 +95,7 @@ export interface TestSourceOptions {
   retry?: RetryOptions
 }
 
-/** A source context with the runtime's request handling, for calling a client or reader directly. */
+/** For calling a client or reader directly, with the runtime's request handling. */
 export function createSourceContext(options: TestSourceOptions): SourceContext {
   return createSourceServices({
     signal: options.signal ?? new AbortController().signal,

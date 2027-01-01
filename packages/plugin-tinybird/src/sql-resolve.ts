@@ -1,32 +1,13 @@
 import { identifierName, isTrivia, quoteIdentifier, renderIdentifier, renderQualifiedName, type SQLToken, tokenizeSQL } from '@chkit/core'
 
-/**
- * Resolves the SQL of a pipe node the way Tinybird does before it sends it to
- * ClickHouse (`replace_tables` in the Tinybird toolset): every table in table
- * position that names a datasource becomes `<database>.<name> AS <alias>`, and
- * every reference to another node (of the same pipe, or the output node of a
- * referenced pipe) is inlined as `(<its resolved SQL>) AS <alias>`. The alias is
- * the one the SQL gives, else the referenced name, and goes before `FINAL`.
- * CTE names are left alone.
- *
- * Table positions are found with chkit's lossless lexer: after `FROM` and any
- * `JOIN` (not `ARRAY JOIN`) and after a comma in a `FROM` list, in query scope
- * only (`extract(DAY FROM ts)` is not a table). Tinybird cannot build
- * `x IN <datasource>` ("Can't replace ... with a subquery"), so a name after
- * `IN` is never a table here.
- */
+/** Follows `replace_tables` in the Tinybird toolset. Tinybird cannot build `x IN <datasource>`, so a name after `IN` is never a table. */
 
 export interface ResolveScope {
   database: string
-  /** Datasource names that translate. */
   datasources: ReadonlySet<string>
-  /** Datasources that exist but do not translate, with the reason. */
   untranslatableDatasources: ReadonlyMap<string, string>
-  /** Node SQL by name in the pipe being resolved. */
   nodes: ReadonlyMap<string, string>
-  /** Other pipes a node may read from, by pipe name: their output node and every node's SQL. */
   pipes: ReadonlyMap<string, { outputNode: string; nodes: ReadonlyMap<string, string> }>
-  /** Pipes that cannot be inlined (template params, INCLUDE), with the reason. */
   unreadablePipes?: ReadonlyMap<string, string>
 }
 
@@ -36,7 +17,6 @@ export interface ResolvedSql {
   pipes: Set<string>
 }
 
-/** The SQL of a node whose template has params: resolving a reference to it fails. */
 export const TEMPLATED_NODE = '\u0000templated'
 
 export class SqlResolveError extends Error {
@@ -57,7 +37,7 @@ const FROM_LIST_END = new Set([
   'QUALIFY', 'ARRAY', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'FULL', 'CROSS', 'ANY', 'ALL', 'ASOF', 'SEMI', 'ANTI',
   'GLOBAL', 'PASTE', 'JOIN', 'ON', 'USING', 'FORMAT', 'INTO',
 ])
-// Functions whose arguments take a scalar `FROM`: `extract(DAY FROM d)`, `substring(s FROM 2)`, `trim(BOTH ' ' FROM s)`.
+// `extract(DAY FROM d)`, `substring(s FROM 2)`, `trim(BOTH ' ' FROM s)`.
 const SCALAR_FROM_FUNCTIONS = new Set(['EXTRACT', 'SUBSTRING', 'TRIM'])
 
 function isScalarFromFunction(token: SQLToken | undefined): boolean {
@@ -65,7 +45,6 @@ function isScalarFromFunction(token: SQLToken | undefined): boolean {
   return SCALAR_FROM_FUNCTIONS.has(identifierName(token)?.toUpperCase() ?? '')
 }
 
-/** Resolves the node `nodeName` of a pipe whose nodes are `scope.nodes`. */
 export function resolveNode(nodeName: string, scope: ResolveScope): ResolvedSql {
   const result: ResolvedSql = { sql: '', datasources: new Set(), pipes: new Set() }
   result.sql = resolveIn({ pipe: '', node: nodeName }, scope.nodes, scope, result, [])
@@ -103,7 +82,7 @@ function resolveIn(
       throw new SqlResolveError(`reads ${ref.database}.${name}, a datasource of another Tinybird workspace`)
     }
     if (ref.cte) continue
-    // A keyword-named alias is quoted, so ClickHouse cannot read it as the next clause.
+    // Quoted, so ClickHouse cannot read a keyword-named alias as the next clause.
     const alias = ref.hasAlias ? '' : ` AS ${NOT_AN_ALIAS.has(name.toUpperCase()) ? quoteIdentifier(name) : renderIdentifier(name)}`
     if (name !== nodeName && nodes.has(name)) {
       const inner = resolveIn({ pipe: at.pipe, node: name }, nodes, scope, result, [...stack, key])
@@ -130,12 +109,7 @@ function resolveIn(
   return tokens.map((token, index) => replacements.get(index) ?? token.text).join('')
 }
 
-/**
- * A second, scope-blind pass over the SQL: a name of the project right after
- * `FROM` or `JOIN` that was not resolved and is not a CTE anywhere in the query.
- * It means `tableReferences` missed a query scope, and the SQL would fail on
- * ClickHouse with UNKNOWN_TABLE, so the object is reported as not translated.
- */
+/** A second, scope-blind pass: a table that `tableReferences` missed would fail on ClickHouse with UNKNOWN_TABLE. */
 export function unresolvedTable(tokens: SQLToken[], replacements: ReadonlyMap<number, string>, known: ReadonlySet<string>): string | undefined {
   const significant = tokens.map((token, index) => ({ token, index })).filter(({ token }) => !isTrivia(token))
   const upper = (at: number) => {
@@ -150,7 +124,6 @@ export function unresolvedTable(tokens: SQLToken[], replacements: ReadonlyMap<nu
       if (name) ctes.add(name)
     }
   }
-  // One entry per open parenthesis: whether it holds the arguments of a function with a scalar `FROM`.
   const parens: boolean[] = []
   for (let at = 1; at < significant.length; at++) {
     const entry = significant[at]
@@ -173,15 +146,10 @@ interface TableReference {
   name: string
   database?: string
   hasAlias: boolean
-  /** The name is a CTE declared in this query or an enclosing one. */
   cte: boolean
 }
 
-/**
- * Every table reference in query scope, by token index into `tokens`. A name
- * that is also a SQL keyword (`window`, `all`) counts only when it is in
- * `known`, the datasources, nodes and pipes it may name.
- */
+/** A name that is also a SQL keyword (`window`, `all`) counts only when it is in `known`. */
 export function tableReferences(tokens: SQLToken[], known: ReadonlySet<string> = new Set()): TableReference[] {
   const significant = tokens.map((token, index) => ({ token, index })).filter(({ token }) => !isTrivia(token))
   const word = (at: number) => {
@@ -190,11 +158,8 @@ export function tableReferences(tokens: SQLToken[], known: ReadonlySet<string> =
   }
   const text = (at: number) => significant[at]?.token.text
   const references: TableReference[] = []
-  // One entry per open parenthesis: whether its content is a query.
   const scopes: boolean[] = [true]
-  // CTE names declared at each depth; visible in that query and the ones it nests.
   const ctes: Array<Set<string>> = [new Set()]
-  // Paren depths at which a FROM list is open.
   const openLists = new Set<number>()
 
   const readTable = (at: number) => {
@@ -221,7 +186,7 @@ export function tableReferences(tokens: SQLToken[], known: ReadonlySet<string> =
   for (let at = 0; at < significant.length; at++) {
     const current = text(at)
     if (current === '(') {
-      // `((SELECT …) INTERSECT SELECT …)` is a query too: look past the parens it opens with.
+      // `((SELECT …) INTERSECT SELECT …)` is a query too.
       let first = at + 1
       while (text(first) === '(') first++
       const next = word(first)
@@ -240,7 +205,6 @@ export function tableReferences(tokens: SQLToken[], known: ReadonlySet<string> =
     if (!scopes.at(-1)) continue
     const keyword = word(at)
     const depth = scopes.length - 1
-    // `WITH name AS (` and `, name AS (` declare a CTE in this query.
     const previousText = text(at - 1)?.toUpperCase()
     if ((previousText === 'WITH' || previousText === ',') && word(at + 1) === 'AS' && text(at + 2) === '(') {
       const name = identifierName(significant[at]?.token ?? { kind: 'whitespace', text: '', start: 0, end: 0, terminated: true })

@@ -16,9 +16,7 @@ function stripPrefix(formatted: string, prefix: RegExp): string | null {
   return formatted.match(prefix)?.[1]?.trim() ?? null
 }
 
-// Keep each batched query well under ClickHouse's default max_query_size
-// (262144 bytes) so a large schema doesn't overflow a single query — which would
-// throw and silently drop the whole run back to string comparison.
+// Well under ClickHouse's default max_query_size (262144 bytes).
 const MAX_BATCH_LITERAL_BYTES = 128_000
 
 function batchFragments(fragments: readonly string[]): string[][] {
@@ -26,7 +24,7 @@ function batchFragments(fragments: readonly string[]): string[][] {
   let current: string[] = []
   let size = 0
   for (const fragment of fragments) {
-    const cost = quoteLiteral(fragment).length + 2 // literal + ", " separator
+    const cost = quoteLiteral(fragment).length + 2
     if (current.length > 0 && size + cost > MAX_BATCH_LITERAL_BYTES) {
       batches.push(current)
       current = []
@@ -39,7 +37,6 @@ function batchFragments(fragments: readonly string[]): string[][] {
   return batches
 }
 
-/** One row of `system.functions` as used for name normalization. */
 export interface FunctionRegistryRow {
   name: string
   case_insensitive: number | boolean
@@ -47,12 +44,6 @@ export interface FunctionRegistryRow {
   create_query?: string
 }
 
-/**
- * Case-resolution rules for function names, derived from `system.functions`.
- * `exact` maps every registered name to its canonical form (`alias_to` when
- * set, else the name itself); `insensitive` does the same keyed by lowercased
- * name, but only for names ClickHouse resolves case-insensitively.
- */
 export interface FunctionRegistry {
   sqlUdfs: ReadonlyMap<string, SQLUDF>
   exact: ReadonlyMap<string, string>
@@ -73,14 +64,7 @@ export function buildFunctionRegistry(rows: readonly FunctionRegistryRow[]): Fun
   return { exact, insensitive, sqlUdfs }
 }
 
-/**
- * Load the server's function-name resolution rules once for a canonicalize
- * run. A view written with `FLOOR` or `LCASE` is stored as `floor` / `lower`,
- * while user-defined (case-sensitive) functions stay as written — only
- * `system.functions` tells the two apart (#729 review). If the registry
- * cannot be read, names are left as written: no normalization is safer than
- * lowercasing case-sensitive names.
- */
+/** ClickHouse stores `FLOOR` as `floor` and `LCASE` as `lower`, but keeps the case of user-defined functions. */
 async function loadFunctionRegistry(
   executor: ClickHouseExecutor,
   onUnavailable?: (error: unknown) => void
@@ -96,18 +80,7 @@ async function loadFunctionRegistry(
   }
 }
 
-/**
- * Resolve every function-call name in a SQL fragment the way ClickHouse does
- * when it stores a query (#729): a registered name rewrites to its canonical
- * form (`CEILING` -> `ceil`, `LCASE` -> `lower`), an unregistered or
- * case-sensitive name keeps its written form — so `rv_f` and `RV_f` still
- * compare different, and drift output keeps readable case (`toUnixTimestamp`).
- * Only an identifier followed by `(` is a call, and only when it is not
- * qualified by a dot: `analytics.FLOOR` names a parameterized view, and
- * ClickHouse normalizes the whole compound name, not its last part — leaving
- * it as written keeps two differently-cased views distinct. Strings, quoted
- * identifiers, comments and plain names keep their case.
- */
+/** A dot-qualified name (`analytics.FLOOR`) is a parameterized view, so its case is kept. */
 export function normalizeFunctionNames(sql: string, registry: FunctionRegistry): string {
   const tokens = tokenizeSQL(sql)
   let out = ''
@@ -144,26 +117,8 @@ interface FormatOptions {
 }
 
 /**
- * Create a formatter for one drift check. Its expression and query batches
- * share one function registry, loaded on the first nonempty batch. The server
- * rewrites expressions on the way in — spacing, operator precedence parens,
- * `INTERVAL n UNIT` → `toIntervalUnit(n)` — which no local string normalizer can
- * reproduce (#195). Function-call names are then resolved through the server's
- * `system.functions` registry, since the server canonicalizes their case and
- * aliases on write but the formatter does not (#729).
- *
- * `storedQueryPairs` additionally analyzes differing view queries through the
- * server storage rewrite path. Unavailable analysis retains both formatted forms.
- *
- * `wrap` distinguishes a scalar expression (wrapped as `SELECT 0, <expr>`, prefix
- * stripped back off; after `0,` a leading `all` or `distinct` column is not read
- * as the SELECT modifier) from a full statement (formatted as-is). A scalar
- * that does not parse there (a bare `from` column) is retried as `SELECT <expr>`.
- * Each batch uses `formatQuerySingleLineOrNull`, which yields
- * NULL for a fragment it can't parse rather than failing the whole batch — those
- * are simply left out of the map so the caller falls back to string comparison.
- *
- * Each call maps nonempty, successfully formatted fragments to their canonical SQL.
+ * `wrap` is for scalar expressions: `SELECT 0, <expr>`, so a leading `all` or `distinct` is not read as the modifier.
+ * Fragments the server cannot parse are left out of the map.
  */
 export function createSqlFormatter(executor: ClickHouseExecutor, onRegistryUnavailable?: (error: unknown) => void) {
   let registry: Promise<FunctionRegistry> | undefined
@@ -172,7 +127,6 @@ export function createSqlFormatter(executor: ClickHouseExecutor, onRegistryUnava
     canonicalize(executor, fragments, options, getRegistry)
 }
 
-/** Format a single batch. Use {@link createSqlFormatter} to share the registry across batches. */
 export function canonicalizeSqlFragments(
   executor: ClickHouseExecutor,
   fragments: readonly string[],
@@ -218,9 +172,7 @@ async function canonicalize(
   return result
 }
 
-// Right after a bare SELECT, a leading `all` or `distinct` reads as the
-// modifier (`SELECT all from` formats as `SELECT from`), so such a fragment is
-// not retried there and falls back to text comparison.
+// `SELECT all from` formats as `SELECT from`, which would match a different fragment.
 function startsWithSelectModifier(fragment: string): boolean {
   const first = tokenizeSQL(fragment).find((token) => !isTrivia(token))
   return first?.kind === 'identifier' && ['all', 'distinct'].includes(first.text.toLowerCase())
@@ -260,8 +212,7 @@ async function formatFragments(
   return result
 }
 
-// Normalize each formatted query once, independently of which view pairs use
-// it. Pair-dependent rewrites can invalidate a previously matching shared query.
+// Pair-dependent rewrites must not change a shared query that already matched another pair.
 async function normalizeStoredQueryPairs(
   executor: ClickHouseExecutor,
   pairs: ReadonlyArray<readonly [string, string]>,
@@ -298,7 +249,7 @@ async function normalizeStoredQueryPairs(
         const text = rows.map((row) => row.explain).join('\n').trim()
         if (text && !text.includes('\uFFFD')) explained.set(value, text)
       } catch {
-        // The valid scalar expansion remains usable when analysis is unavailable.
+        // Analysis is optional.
       }
     }
     const syntax = await formatFragments(executor, [...new Set(explained.values())], 'formatQuerySingleLineOrNull(fragment)', null, registry)
@@ -312,12 +263,11 @@ async function normalizeStoredQueryPairs(
       if (value) result.set(raw, value)
     }
   } catch {
-    // Keep the original formatter results if the server cannot reformat.
+    // The formatter results stand.
   }
 }
 
-// ClickHouse 24.3 assigns a fresh number to an unnamed IN subquery on
-// every EXPLAIN. Keep any name the input declares or references.
+// ClickHouse 24.3 gives an unnamed IN subquery a fresh number on every EXPLAIN.
 function stripGeneratedAliases(query: string, explained: string): string {
   if (explained.includes('__scalarSubqueryResult')) {
     const restored = restoreScalars(query, explained)
@@ -339,8 +289,7 @@ function stripGeneratedAliases(query: string, explained: string): string {
   return result + explained.slice(start)
 }
 
-// Older servers replace scalar subqueries with typed placeholders. Restore only
-// unambiguous SELECT bodies and direct projections of their names (m AS x).
+// Older servers replace scalar subqueries with typed placeholders.
 function restoreScalars(query: string, explained: string): string | undefined {
   const output = tokenizeSQL(explained).filter((token) => !isTrivia(token))
   if (!output.some((token, i) => token.text === '__scalarSubqueryResult' && output[i + 1]?.text === '(')) return explained
@@ -362,8 +311,7 @@ function restoreScalars(query: string, explained: string): string | undefined {
         const direct = ['SELECT', 'DISTINCT', ','].includes(tokens[i - 2]?.text ?? '')
         const reference = direct ? identifierName(previous) : undefined
         const binding = scalar?.end === i - 1 ? scalar : reference ? { sql: previous.text, reference } : undefined
-        // ClickHouse may copy a declaration to several branches. A different
-        // definition or an unrelated use of the same alias rules out substitution.
+        // ClickHouse may copy a declaration to several branches.
         if (bindings.has(alias) && bindings.get(alias)?.sql !== binding?.sql) bindings.set(alias, undefined)
         else bindings.set(alias, binding)
       }
@@ -396,8 +344,7 @@ function restoreScalars(query: string, explained: string): string | undefined {
   return pending.size === 0 ? result + explained.slice(start) : undefined
 }
 
-// A scalar placeholder loses its body. Mirror only the WITH copies the server
-// made, using the original clause so each scalar stays bound to its own alias.
+// A scalar placeholder loses its body, so the original WITH clause is used for each copy the server made.
 function repeatExplainedWith(query: string, explained: string): string {
   if (!query.startsWith('WITH ') || !explained.startsWith('WITH ')) return query
   const select = findTopLevelSQLPattern(query, /^SELECT /)

@@ -1,6 +1,4 @@
-// Visibility policy for live backfill e2e tests (mv_replay and executeBackfill).
-// Production backfill does not read system.replicas; this module stays out of
-// the package build.
+// Only for live tests; not part of the package build.
 
 const ACCESS_DENIED_CODE = '497'
 
@@ -11,16 +9,11 @@ export type ReplicaVisibility =
 
 export type ReplicaSync = 'synced' | 'denied'
 
-// Shared and Replicated engines keep a copy of each part per replica. Plain
-// MergeTree (the single-node verify service) does not.
 export function engineNeedsReplicaSync(engine: string | undefined): boolean {
   return /Shared|Replicated/.test(engine ?? '')
 }
 
-// `readActiveReplicas` runs only for replicated/shared engines. A missing
-// SELECT grant on system.replicas (ObsessionDB's managed role) is not fatal:
-// one ready sample is enough to start, and empty-chunk replay covers a
-// replica that sample did not visit.
+// ObsessionDB's managed role has no SELECT grant on system.replicas.
 export async function resolveReplicaVisibility(
   engine: string | undefined,
   readActiveReplicas: () => Promise<number>,
@@ -40,9 +33,6 @@ export async function resolveReplicaVisibility(
 }
 
 // SYSTEM SYNC REPLICA is a different privilege from SELECT on system.replicas.
-// When the managed role has it, sync the session we landed on. When it does
-// not, keep going — the chunk settings and the empty-chunk replay do not
-// need this command.
 export async function syncReplicaUnlessDenied(sync: () => Promise<void>): Promise<ReplicaSync> {
   try {
     await sync()

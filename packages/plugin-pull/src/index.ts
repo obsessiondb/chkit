@@ -47,8 +47,6 @@ import {
   type SystemTableRow,
 } from './view-parser.js'
 
-// ───── Pull command schema ─────
-
 export const PullSchema = z.object({
   outFile: z.string().min(1).default('./src/db/schema/pulled.ts'),
   databases: z.array(z.string()).default([]).transform((arr) =>
@@ -57,8 +55,6 @@ export const PullSchema = z.object({
   overwrite: z.boolean().default(false),
 })
 type PullOptions = z.infer<typeof PullSchema>
-
-// ───── Types ─────
 
 export interface PullPluginOptions {
   outFile?: string
@@ -76,7 +72,6 @@ export interface PullPluginCommandContext {
   config: ResolvedChxConfig
   configPath: string
   print: (value: unknown) => void
-  /** Executor resolved by the host, when a plugin's getContext hook supplies one. */
   pluginContext?: { executor: ClickHouseExecutor; hasExecutor: boolean }
 }
 
@@ -112,8 +107,6 @@ export type PullIntrospector = (input: {
 
 export type PullPluginRegistration = ChxInlinePluginRegistration<PullPlugin, PullPluginOptions>
 
-// ───── CLI flag definitions ─────
-
 const PULL_SCHEMA_FLAGS = defineFlags([
   { name: '--dryrun', type: 'boolean', description: 'Preview without writing files' },
   { name: '--force', short: '-f', type: 'boolean', description: 'Overwrite existing output file' },
@@ -122,8 +115,6 @@ const PULL_SCHEMA_FLAGS = defineFlags([
   { name: '--database', short: '-d', type: 'string[]', description: 'Database names to pull', placeholder: '<name>' },
 ] as const)
 
-// ───── Flag mapping ─────
-
 const PULL_FLAG_MAP: FlagMapping = {
   '--out-file': { key: 'outFile' },
   '--force': { key: 'overwrite' },
@@ -131,16 +122,12 @@ const PULL_FLAG_MAP: FlagMapping = {
   '--database': { key: 'databases' },
 }
 
-// ───── Errors ─────
-
 class PullConfigError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'PullConfigError'
   }
 }
-
-// ───── Plugin ─────
 
 interface PullSchemaResult {
   outFile: string
@@ -154,14 +141,7 @@ interface PullSchemaResult {
 
 const PASSWORD_LITERAL_RE = /password\s+'(?!\[HIDDEN\])(?:[^'\\]|\\.)*'/i
 
-// ClickHouse redacts a dictionary's SOURCE(...) password to `[HIDDEN]` on
-// introspection by default, and offers no way to recover the real value via
-// pull — flag it so the placeholder doesn't sit unnoticed in the schema
-// file. That redaction can also be turned off server-side (server config
-// `display_secrets_in_show_and_select` plus the `displaySecretsInShowAndSelect`
-// grant on the connecting user), in which case ClickHouse hands chkit the
-// real password and it's written verbatim into the schema file — chkit has
-// no way to detect or opt out of that, so flag it too.
+// ClickHouse redacts the password to `[HIDDEN]` unless server config and grants turn that off; then it returns the real one.
 function dictionaryPasswordWarnings(definitions: SchemaDefinition[]): string[] {
   return definitions
     .filter((def): def is DictionaryDefinition => def.kind === 'dictionary')
@@ -291,11 +271,7 @@ export function pull(options: PullPluginOptions = {}): PullPluginRegistration {
   }
 }
 
-// ───── Internal helpers ─────
-
-// ObsessionDB provisions these product-metadata tables inside customer
-// databases. They are ObsessionDB internals, not part of the user's schema, so
-// pull must neither emit them nor count them as skipped/unsupported (#126).
+// ObsessionDB creates these tables inside customer databases.
 const OBSESSIONDB_METADATA_TABLES = new Set([
   'metadata_folder',
   'metadata_table_folder',
@@ -303,23 +279,17 @@ const OBSESSIONDB_METADATA_TABLES = new Set([
 ])
 
 function isObsessionDbMetadataTable(object: { kind?: string; name: string }): boolean {
-  // An introspected object is a table when it says so or omits `kind` entirely,
-  // mirroring mapIntrospectedObjectToDefinition — a custom introspector returns
-  // bare table objects without a `kind` field.
+  // A custom introspector returns table objects without a `kind`.
   const isTable = object.kind == null || object.kind === 'table'
   return isTable && OBSESSIONDB_METADATA_TABLES.has(object.name)
 }
 
-// chkit's migration journal (CHKIT_JOURNAL_TABLE, `_chkit_migrations` by
-// default) is chkit's own bookkeeping, not part of the user's schema (#466).
 function isJournalTable(object: { kind?: string; name: string }): boolean {
   const isTable = object.kind == null || object.kind === 'table'
   return isTable && object.name === (process.env.CHKIT_JOURNAL_TABLE?.trim() || '_chkit_migrations')
 }
 
-// The table that stores the rows of a materialized view without `TO`
-// (`.inner_id.<uuid>`, or `.inner.<view>` in an Ordinary database). It belongs
-// to the view, which pull skips, so it is not a user table either.
+// `.inner_id.<uuid>`, or `.inner.<view>` in an Ordinary database.
 function isMaterializedViewInnerTable(object: { kind?: string; name: string }): boolean {
   const isTable = object.kind == null || object.kind === 'table'
   return isTable && (object.name.startsWith('.inner_id.') || object.name.startsWith('.inner.'))
@@ -336,13 +306,10 @@ async function pullSchema(input: {
 }): Promise<PullSchemaResult> {
   const customIntrospector = input.options.introspect
 
-  // Prefer the host-provided executor, so pull introspects through whatever target the rest of
-  // the CLI targets. Fall back to building one from the clickhouse config block.
   const db: ClickHouseExecutor | null =
     input.executor ??
     (input.config.clickhouse ? createClickHouseExecutor(input.config.clickhouse) : null)
 
-  // A custom introspector opens its own raw-ClickHouse connection and needs the config block.
   if (customIntrospector && !input.config.clickhouse) {
     throw new PullConfigError('clickhouse config is required for a custom pull introspector')
   }
@@ -350,9 +317,7 @@ async function pullSchema(input: {
     throw new PullConfigError('clickhouse config is required for pull')
   }
 
-  // The pulled tables are compared later against definitions canonicalized
-  // with clickhouse.indexGranularity, which must be this server's default. A
-  // custom introspector reads elsewhere, so ClickHouse is not asked.
+  // A custom introspector may read another server, so this one's default is not checked.
   if (db && !customIntrospector) await assertServerIndexGranularity(db, configuredIndexGranularity(input.config))
 
   const outFile = resolve(process.cwd(), input.options.outFile)
@@ -391,7 +356,6 @@ async function pullSchema(input: {
   const definitions = canonicalizeDefinitions(pulled, {
     indexGranularity: configuredIndexGranularity(input.config),
   })
-  // ObsessionDB reports the engine as Shared*, which canonicalization strips.
   const sharedTables = new Set(
     introspected
       .filter((object) => !('kind' in object) || object.kind === 'table')
@@ -450,7 +414,7 @@ function unmanagedViewClauses(row: SystemTableRow): UnmanagedClause[] {
   return readViewHeader(row.create_table_query).unmanaged.map((clause) => ({ object, ...clause }))
 }
 
-/** Servers add DEFINER to materialized views themselves, so there it says nothing about intent. */
+/** Servers add DEFINER to materialized views themselves. */
 function viewSecurityWarning(row: SystemTableRow): string[] {
   if (row.engine === 'Dictionary') return []
   const mode = readViewHeader(row.create_table_query).security.sqlSecurity
@@ -534,9 +498,7 @@ function mapIntrospectedObjectToDefinition(introspected: IntrospectedObject): Sc
   return mapIntrospectedTableToDefinition(introspected)
 }
 
-// Introspection returns the SQL that ClickHouse stores for a default
-// (`now64(3)`, `'web'`, `0`), so every string is an expression, never a
-// literal to quote again.
+// ClickHouse returns the stored SQL (`now64(3)`, `'web'`, `0`), never a literal to quote again.
 function normalizeDefault(value: ColumnDefaultValue | undefined): ColumnDefaultValue | undefined {
   if (typeof value === 'string') return { expression: value }
   return value
@@ -601,7 +563,7 @@ async function writeSchemaFile(input: {
   await rename(tempPath, input.outFile)
 }
 
-// lstat, not access: a dangling symlink is an existing entry that rename would replace (#702).
+// lstat, not access: rename would replace a dangling symlink.
 async function pathExists(path: string): Promise<boolean> {
   try {
     await lstat(path)

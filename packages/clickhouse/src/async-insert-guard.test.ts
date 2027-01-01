@@ -3,7 +3,6 @@ import { describe, expect, test } from 'bun:test'
 import { assertNoFireAndForgetAsyncInserts, fireAndForgetInsertsSql } from './async-insert-guard.js'
 import type { ClickHouseExecutor } from './index.js'
 
-// `rows` is what the query_log read returns; `replicas` what the fan-out probe counts.
 function queryLogExecutor(rows: Array<{ table: string; inserts: number }> | Error, replicas = 1) {
   const queries: string[] = []
   const db = {
@@ -52,7 +51,6 @@ describe('fireAndForgetInsertsSql', () => {
     const sql = fireAndForgetInsertsSql('system.query_log', ['app.events', 'app.events__cutover_1'])
     expect(sql).toContain("ProfileEvents['AsyncInsertQuery'] > 0")
     expect(sql).toContain("hasAny(tables, ['app.events', 'app.events__cutover_1'])")
-    // A setting missing from Settings has its built-in default (1 in open-source ClickHouse).
     expect(sql).toContain(
       "if(mapContains(Settings, 'wait_for_async_insert'), Settings['wait_for_async_insert'], (SELECT default FROM system.settings WHERE name = 'wait_for_async_insert')) IN ('0', 'false')"
     )

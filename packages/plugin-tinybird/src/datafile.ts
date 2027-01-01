@@ -1,11 +1,4 @@
-/**
- * Parser for Tinybird datafiles (`.datasource`, `.pipe`), following the line
- * grammar of the Tinybird CLI (`tinybird/datafile/common.py`): a command is the
- * first shell token of a line; `CMD >` opens a block that runs until a line
- * starting at column 0 whose first token is another command of the file kind;
- * blank and comment-only lines inside a block are dropped, as Tinybird does.
- * `NODE` starts a node, and node commands attach to the current node.
- */
+/** Follows the line grammar of the Tinybird CLI (`tinybird/datafile/common.py`). */
 
 export type DatafileKind = 'datasource' | 'pipe'
 
@@ -14,22 +7,17 @@ export interface DatafileNode {
   line: number
   sql?: string
   description?: string
-  /** Single-line node commands by upper-case name: TYPE, DATASOURCE, COPY_SCHEDULE, ... */
   vars: Map<string, string>
 }
 
 export interface Datafile {
   path: string
   kind: DatafileKind
-  /** Resource name: the file name without its extension. */
   name: string
   description?: string
-  /** File-level single-line commands by upper-case name (ENGINE, ENGINE_TTL, ...). */
   vars: Map<string, string>
-  /** File-level blocks by upper-case name (SCHEMA, INDEXES, FORWARD_QUERY). */
   blocks: Map<string, string>
   nodes: DatafileNode[]
-  /** Commands the importer does not evaluate (INCLUDE), with their line. */
   unsupported: Array<{ command: string; line: number }>
 }
 
@@ -48,7 +36,7 @@ const DATASOURCE_COMMANDS = new Set([
   'import_strategy', 'import_bucket_uri', 'import_format', 'import_from_timestamp', 'import_service',
   'import_external_datasource', 'import_query', 'import_table_arn', 'import_export_bucket', 'pg_connection_name',
   'pg_table', 'shared_with', 'export_service', 'forward_query', 'backfill',
-  // ENGINE_* parameters and options (tinybird/ch_utils/engine.py VALID_ENGINE_PARAMS)
+  // VALID_ENGINE_PARAMS in tinybird/ch_utils/engine.py
   'engine_ver', 'engine_is_deleted', 'engine_columns', 'engine_sign', 'engine_version', 'engine_partition_key',
   'engine_sorting_key', 'engine_primary_key', 'engine_sampling_key', 'engine_ttl', 'engine_settings',
 ])
@@ -60,12 +48,12 @@ const PIPE_COMMANDS = new Set([
   'export_strategy', 'export_compression', 'export_write_strategy', 'export_kafka_topic',
 ])
 
-/** Pipe commands that Tinybird stores on the current node rather than on the file. */
+/** Tinybird stores these on the current node, not on the file. */
 const PIPE_NODE_COMMANDS = new Set([
   'type', 'datasource', 'target_datasource', 'copy_schedule', 'copy_mode', 'mode', 'on_demand_compute', 'filter',
 ])
 
-// VERSION is a deprecated no-op in the Forward CLI; INCLUDE splices other datafiles in.
+// VERSION is a deprecated no-op in the Forward CLI.
 const UNSUPPORTED_COMMANDS = new Set(['include'])
 
 export function parseDatafile(path: string, text: string): Datafile {
@@ -165,17 +153,12 @@ function resourceName(path: string): string {
   return base.replace(/\.(datasource|pipe)$/, '')
 }
 
-/** Lines with their line terminator, as Python's `StringIO(..., newline=None)` yields them. */
+/** As Python's `StringIO(..., newline=None)`. */
 function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, '\n').match(/[^\n]*\n|[^\n]+$/g) ?? []
 }
 
-/**
- * Tokens as Python's non-POSIX `shlex.shlex(line)` with `whitespace_split`
- * yields them: quoted strings keep their quotes and end at the closing quote,
- * `#` outside quotes starts a comment. A line shlex cannot tokenize (an
- * unclosed quote) is one token, as Tinybird's fallback makes it.
- */
+/** As Python's non-POSIX `shlex.shlex(line)` with `whitespace_split`; a line with an unclosed quote is one token. */
 export function shellTokens(line: string): string[] {
   const tokens: string[] = []
   let token = ''
@@ -212,7 +195,6 @@ export function shellTokens(line: string): string[] {
   return tokens
 }
 
-/** Tinybird's `_unquote`: drops one pair of surrounding quotes. */
 export function unquote(value: string): string {
   if (value.length >= 2 && `"'`.includes(value[0] ?? '') && `"'`.includes(value[value.length - 1] ?? '')) {
     return value.slice(1, -1)
@@ -220,7 +202,7 @@ export function unquote(value: string): string {
   return value
 }
 
-/** Python's `textwrap.dedent`: removes the longest common leading whitespace of non-blank lines. */
+/** As Python's `textwrap.dedent`. */
 function dedent(text: string): string {
   const lines = text.split('\n')
   const indents = lines.filter((line) => line.trim().length > 0).map((line) => /^[ \t]*/.exec(line)?.[0] ?? '')
@@ -235,11 +217,7 @@ function dedent(text: string): string {
 
 const ENV_SUBSTITUTION = /\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/
 
-/**
- * Tinybird substitutes `$VAR` and `${VAR}` from the environment in every
- * single-line command (`eval_var` in `assign_var`); the importer does not, so
- * each command that uses it is reported.
- */
+/** Tinybird substitutes `$VAR` and `${VAR}` in every single-line command; the importer does not. */
 export function envSubstitutions(file: Datafile): string[] {
   // TAGS and SHARED_WITH never affect the DDL (Tinybird substitutes key=value tags, not SHARED_WITH).
   const vars = [...file.vars, ...file.nodes.flatMap((node) => [...node.vars])].filter(([key]) => key !== 'TAGS' && key !== 'SHARED_WITH')

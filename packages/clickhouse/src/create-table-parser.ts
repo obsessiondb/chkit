@@ -23,12 +23,8 @@ const NESTING: Readonly<Record<string, number>> = { '(': 1, '[': 1, ')': -1, ']'
 const OPERATOR_WORDS: ReadonlySet<string> = new Set(['AND', 'OR', 'LIKE', 'ILIKE', 'FROM', 'DEFAULT', 'MATERIALIZED', 'ALIAS'])
 
 /**
- * The clause that starts at token `i`, and where its body starts. ClickHouse
- * prints a column named like a keyword bare (`ORDER BY settings`), so a keyword
- * counts only with what must accompany its clause: the second word,
- * `SETTINGS name =`, `COMMENT 'text'`, or the leading `ENGINE =`. `TTL` has no
- * such mark; it starts a clause only right after a complete expression, and
- * only once (#918).
+ * ClickHouse prints a column named like a keyword bare (`ORDER BY settings`), so a keyword counts only with what must
+ * follow it. `TTL` has no such mark: it counts once, right after a complete expression.
  */
 function clauseHeader(tokens: SQLToken[], i: number, current: string, operandDue: boolean) {
   const [token, next, after] = tokens.slice(i, i + 3)
@@ -45,7 +41,6 @@ function clauseHeader(tokens: SQLToken[], i: number, current: string, operandDue
   return starts ? { clause: word, bodyStart: token.end } : undefined
 }
 
-/** The first top-level clause of each kind in the text after the column list, or in a column after its name (`clause` = 'TYPE'). */
 function readClauses(options: string, clause = ''): Map<string, string> {
   const tokens = tokenizeSQL(options).filter((token) => !isTrivia(token))
   const clauses = new Map<string, string>()
@@ -66,7 +61,6 @@ function readClauses(options: string, clause = ''): Map<string, string> {
       operandDue = step !== -1
       continue
     }
-    // The second word of a header is part of it.
     if (depth > 0 || token.start < bodyStart) continue
     const header = clauseHeader(tokens, i, clause, operandDue)
     if (header) {
@@ -82,12 +76,8 @@ function readClauses(options: string, clause = ''): Map<string, string> {
   return clauses
 }
 
-/** Every table-level clause of a CREATE TABLE, read in one scan. */
 export function parseTableClauses(createTableQuery: string | undefined) {
-  // Table-level clauses (ENGINE, ORDER BY, PRIMARY KEY, ...) only appear after
-  // the column list. Searching the whole query would match a keyword inside the
-  // body — e.g. the `ORDER BY` of a projection's SELECT — and swallow the real
-  // clause plus everything up to the next clause (issue #190).
+  // Only after the column list: a projection's SELECT has its own ORDER BY.
   const clauses = readClauses(createTableQuery ? extractTableOptions(createTableQuery) : '')
   const fragment = (clause: string) =>
     normalizeSQLFragment(clauses.get(clause) ?? '', { escapeQuotedWhitespace: true }) || undefined
@@ -102,13 +92,6 @@ export function parseTableClauses(createTableQuery: string | undefined) {
   }
 }
 
-/**
- * Positions of the parens that open and close the column list — the close being
- * the one right before the table-level `ENGINE =`. Returns undefined when there
- * is no balanced column list (e.g. a view, or a query we can't parse). Quoted
- * strings and identifiers are skipped, so parens or commas inside a quoted
- * table or column name never count.
- */
 function findColumnListBounds(
   createTableQuery: string
 ): { open: number; close: number } | undefined {
@@ -146,7 +129,7 @@ export function extractCreateTableBody(createTableQuery: string | undefined): st
   return body.length > 0 ? body : undefined
 }
 
-/** Column name → its TTL. Columns come first in the list, so later entries (`INDEX i ttl ...`) are not read. */
+/** Columns come first in the list, so later entries (`INDEX i ttl ...`) are not read. */
 export function parseColumnTTLs(createTableQuery: string | undefined, columnCount?: number): Map<string, string> {
   const ttls = new Map<string, string>()
   const body = createTableQuery && /\bTTL\b/.test(createTableQuery) ? extractCreateTableBody(createTableQuery) : undefined
@@ -159,11 +142,7 @@ export function parseColumnTTLs(createTableQuery: string | undefined, columnCoun
   return ttls
 }
 
-/**
- * Everything after the column list: `ENGINE = ... PARTITION BY ... ORDER BY ...`.
- * This is where table-level clauses live. Falls back to the whole query when the
- * column list can't be located, preserving behaviour for unparseable inputs.
- */
+/** Falls back to the whole query when the column list cannot be located. */
 function extractTableOptions(createTableQuery: string): string {
   const bounds = findColumnListBounds(createTableQuery)
   return bounds ? createTableQuery.slice(bounds.close + 1) : createTableQuery
@@ -225,8 +204,7 @@ export function parseProjectionsFromCreateTableQuery(
   const parts = splitTopLevelComma(body)
   const projections: ProjectionDefinitionShape[] = []
   for (const part of parts) {
-    // Index-only projections have no SELECT body, so they must be matched
-    // before the parenthesized SELECT form.
+    // Index-only projections have no SELECT body, so they must be matched before the SELECT form.
     const indexMatch = part.match(
       /^\s*PROJECTION\s+(`(?:[^`\\]|\\.|``)+`|[A-Za-z_][A-Za-z0-9_]*)\s+INDEX\s+([\s\S]+?)\s+TYPE\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+WITH\s+SETTINGS\s*\([\s\S]*\))?\s*$/i
     )
@@ -250,7 +228,6 @@ export function parseProjectionsFromCreateTableQuery(
   return projections
 }
 
-/** `CONSTRAINT name CHECK|ASSUME expr` entries of the column list. */
 export function parseConstraintsFromCreateTableQuery(
   createTableQuery: string | undefined
 ): TableConstraintDefinition[] {

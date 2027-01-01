@@ -1,18 +1,9 @@
-/**
- * The SCHEMA block of a datasource, parsed with the grammar of the Tinybird
- * CLI (`parse_table_structure` in `tinybird/datafile/common.py`):
- * `name [type] [`json:path`] [DEFAULT expr] [CODEC(...)]`, comma-separated.
- * Tinybird rejects MATERIALIZED, ALIAS, column TTL, NULL and NOT NULL, so a
- * project that builds has none of them.
- */
+/** Follows the Tinybird CLI's `parse_table_structure` (`tinybird/datafile/common.py`). */
 
 export interface TinybirdColumn {
   name: string
-  /** The type as Tinybird sends it to ClickHouse (`wrap_nullable` applied). */
   type: string
-  /** The DEFAULT expression, without the keyword. */
   default?: string
-  /** The codec list, e.g. `ZSTD(3)` or `Delta(8), ZSTD(1)`, without `CODEC(...)`. */
   codec?: string
   jsonPath?: string
 }
@@ -37,7 +28,7 @@ const LOOKAHEAD = {
   COMMA: /^,/,
 } as const
 type Lookahead = keyof typeof LOOKAHEAD
-// What ends an expression, per attribute, as in the Tinybird parser: a DEFAULT may contain NULL.
+// A DEFAULT may contain NULL.
 const TYPE_STOPS: Lookahead[] = ['NULL', 'NOTNULL', 'DEFAULT', 'MATERIALIZED', 'ALIAS', 'CODEC', 'TTL', 'JSONPATH', 'COMMA']
 const VALUE_STOPS: Lookahead[] = ['NOTNULL', 'DEFAULT', 'MATERIALIZED', 'ALIAS', 'CODEC', 'TTL', 'JSONPATH', 'COMMA']
 const SIMPLE_AGGREGATE = /SimpleAggregateFunction\((\w+),\s*(?!(?:Nullable))([\w,.()]+)\)/
@@ -146,7 +137,6 @@ export function parseSchemaColumns(rawSchema: string): TinybirdColumn[] {
   }
 }
 
-/** Tinybird's column normalisation: `Nullable(...)` handling and `DEFAULT NULL` on nullable columns. */
 function normalizeColumn(column: { name: string; type: string; default?: string; codec?: string; jsonPath?: string }): TinybirdColumn {
   const nullable = column.type.toLowerCase().startsWith('nullable')
   const inner = nullable ? column.type.slice('Nullable('.length, -1) : column.type
@@ -167,11 +157,7 @@ function wrapNullable(type: string): string {
   return type.includes('Nullable(') ? type : `Nullable(${type})`
 }
 
-/**
- * Tinybird's `clean_comments_rstrip_keep_empty_lines`: on every line, `--`
- * starts a comment unless it is inside a `json:...` path, also inside a
- * backticked name (`c--c` keeps only the c before it, as Tinybird does).
- */
+/** Tinybird's `clean_comments_rstrip_keep_empty_lines`: `--` starts a comment also inside a backticked name, but not in a `json:...` path. */
 export function stripSchemaComments(schema: string): string {
   return schema
     .split(/\r\n|\r|\n/)

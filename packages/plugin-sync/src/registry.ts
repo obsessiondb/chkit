@@ -17,7 +17,6 @@ import type {
 } from './types.js'
 
 const STREAM_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/
-/** Prefixes of the tags every stream derives from its own and its pipeline's id. */
 const DERIVED_TAG_PREFIXES = ['stream:', 'pipeline:']
 const DEFAULT_LIMITS = { maxStreams: 4, maxFetches: 4, maxLoads: 2 }
 
@@ -73,11 +72,7 @@ export function defineStream(
   }
 }
 
-/**
- * Define a non-durable named group of streams. Pipeline identity never
- * participates in checkpoint or batch identity, so moving a stream between
- * pipelines does not reset its state.
- */
+/** Moving a stream between pipelines does not reset its checkpoint. */
 export function definePipeline(input: PipelineInput): PipelineDefinition {
   return {
     kind: 'ingest_pipeline',
@@ -91,7 +86,6 @@ export function definePipeline(input: PipelineInput): PipelineDefinition {
   }
 }
 
-/** Validate identities within this graph, without process-wide registration. */
 function validatePipelines(pipelines: readonly PipelineDefinition[]): void {
   const ids = new Set<string>()
   const owners = new Map<string, string>()
@@ -126,7 +120,6 @@ export function assertUniqueRequestGroups(pipelines: Iterable<PipelineDefinition
   }
 }
 
-/** Only exported pipeline values participate; aliases of the same value count once. */
 export function collectPipelines(modules: readonly Record<string, unknown>[]): PipelineDefinition[] {
   const pipelines = [...new Set(modules.flatMap((mod) => Object.values(mod).filter(
     (value): value is PipelineDefinition => typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'ingest_pipeline'
@@ -135,11 +128,7 @@ export function collectPipelines(modules: readonly Record<string, unknown>[]): P
   return pipelines
 }
 
-/**
- * Repeated exact case-sensitive tags with AND semantics over the union of
- * pipeline and stream tags plus derived `pipeline:<id>` and `stream:<id>`.
- * No filter selects the complete graph; an explicit empty selection throws.
- */
+/** A stream must match every tag, including the derived `pipeline:<id>` and `stream:<id>`. No tags select everything. */
 export function selectStreams(pipelines: readonly PipelineDefinition[], tags: readonly string[]): SelectedStream[] {
   validatePipelines(pipelines)
   const wanted = dedupe(tags)
@@ -209,11 +198,7 @@ function assertValidId(kind: 'stream' | 'pipeline', id: unknown): asserts id is 
   }
 }
 
-/**
- * Declared tags are exact strings. The `stream:` and `pipeline:` prefixes are
- * derived from ids at selection time, so a declared one could make `--tag
- * stream:<id>` select more than that stream.
- */
+/** A declared `stream:` or `pipeline:` tag could make `--tag stream:<id>` select more than that stream. */
 function assertDeclaredTags(scope: string, tags: unknown): void {
   if (!Array.isArray(tags) || tags.some((tag) => typeof tag !== 'string' || tag.length === 0)) {
     throw new Error(`${scope}: tags must be an array of non-empty strings.`)

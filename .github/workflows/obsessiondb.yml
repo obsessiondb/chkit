@@ -6,8 +6,7 @@ on:
 jobs:
   test:
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    # The runs share the service's two servers, and a cancelled one could not
-    # drop what it created. Let an active run finish first.
+    # The runs share two servers, and a cancelled one could not drop what it created.
     concurrency:
       group: obsessiondb-tests
       cancel-in-progress: false

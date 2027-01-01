@@ -462,8 +462,7 @@ describe('staged loader local failure and recovery boundaries', () => {
   }
 
   async function delayPublication(subject: Subject): Promise<void> {
-    // Install this destination-only CHECK before staging: scratch does not inherit constraints.
-    // Its sleep holds the real INSERT after its anti-join; tests poll running state, never guess readiness.
+    // Add the CHECK before staging: scratch does not inherit constraints. Its sleep holds the INSERT after the anti-join.
     await executor.command(`ALTER TABLE ${qualified(subject.destination.name)} ADD CONSTRAINT publication_delay CHECK sleep(3) = 0`)
   }
 

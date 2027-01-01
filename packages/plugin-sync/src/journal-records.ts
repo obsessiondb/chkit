@@ -2,7 +2,7 @@ import { createHash, type Hash } from 'node:crypto'
 
 import type { CommittedCheckpoint, JournalEvent } from './types.js'
 
-// A type alias (not an interface) so it is assignable to the executor's Record-based insert values.
+// Not an interface: it must be assignable to the executor's Record-based insert values.
 export type JournalRow = {
   target_id: string
   namespace_id: string
@@ -25,10 +25,9 @@ export type JournalRow = {
   detail_json: string
 }
 
-/** A journal row read in JSONStrings, which returns every value as a string. */
 export type JournalStringsRow = Omit<JournalRow, 'attempt_no' | 'retry_at'> & { attempt_no: string; retry_at: string }
 
-/** JSONStrings writes NULL as the text ᴺᵁᴸᴸ, so the query reads a missing retry_at as ''. */
+/** JSONStrings writes NULL as the text ᴺᵁᴸᴸ. */
 export const JOURNAL_STRINGS_COLUMNS = "* REPLACE (ifNull(toString(retry_at), '') AS retry_at)"
 
 export function fromJournalStrings(row: JournalStringsRow): JournalRow {
@@ -38,9 +37,7 @@ export function fromJournalStrings(row: JournalStringsRow): JournalRow {
 export function toJournalRow(event: JournalEvent, targetId: string, at: Date): JournalRow {
   const checkpointJson = event.checkpoint ? canonicalJson(event.checkpoint) : ''
   const detailJson = canonicalJson(event.detail)
-  // Identity covers what makes the fact unique; the payload hash covers every
-  // authoritative field a retry of that same fact must reproduce. Only the
-  // physical append time (event_at) is excluded.
+  // Only the append time (event_at) is excluded from both hashes.
   const eventId = digest([targetId, event.namespaceId, event.runId, String(event.eventSeq), event.eventKind, event.workId, event.batchId, String(event.attemptNo)])
   const payload = digest([
     eventId,
@@ -77,7 +74,6 @@ export function toJournalRow(event: JournalEvent, targetId: string, at: Date): J
   }
 }
 
-/** Stable key order so equal values always serialize identically. */
 export function canonicalJson(value: unknown): string {
   // JSON.stringify(undefined) is undefined, not a string.
   return JSON.stringify(sortKeys(value)) ?? 'null'
@@ -89,7 +85,7 @@ export function digest(parts: Iterable<string>): string {
   return hash.digest('hex')
 }
 
-/** Adds one part to a sha256 hash exactly as digest() does. */
+/** Must hash exactly as digest() does. */
 export function updateDigest(hash: Hash, part: string): void {
   hash.update(String(part.length))
   hash.update(':')

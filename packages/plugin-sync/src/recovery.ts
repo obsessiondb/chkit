@@ -24,7 +24,6 @@ export interface JournalRepairPlan {
   healthy: boolean
   repairable: boolean
   problems: string[]
-  /** All physical rows in the source table, preserved in the archive. */
   evidenceRows: number
   selectedEvidenceRows: number
   /** Valid selected facts plus all untouched rows from other namespaces. */
@@ -46,7 +45,7 @@ export interface JournalRecoveryOptions {
 
 export interface JournalRepairResult {
   applied: boolean
-  /** Materializing a repair never changes the active journal configuration. */
+  /** A repair never changes the active journal configuration. */
   activated: false
   plan: JournalRepairPlan
 }
@@ -58,12 +57,10 @@ interface SourceEvidence {
   conflictingBounds: ReadonlySet<string>
 }
 
-/** One source-table snapshot, retaining rows only for the selected namespaces. */
 interface SourceSnapshot extends SourceEvidence {
   selected: Map<string, JournalRow[]>
 }
 
-/** Inspect valid run histories; overlapping runs are normal journal evidence. */
 export function planJournalRepair(
   snapshot: readonly JournalRow[],
   namespaceId: string,
@@ -81,7 +78,6 @@ export function planJournalRepair(
   return sourcePlan(source, selected, validateJournalHistory(selected, namespaceId), namespaceId, sourceTable, targetId)
 }
 
-/** Diagnose one complete source-table snapshot without modifying it. */
 export async function doctorJournal(namespaceId: string, options: JournalRecoveryOptions): Promise<JournalRepairPlan> {
   const table = recoveryTable(options)
   const source = await inspectSource(table, [namespaceId], options)
@@ -97,7 +93,6 @@ export async function doctorJournalNamespaces<T extends { namespaceId: string }>
   return entries.map((entry) => ({ entry, plan: planNamespace(source, entry.namespaceId, table, options.targetId) }))
 }
 
-/** Materialize a reviewed repair; activation is an explicit configuration change. */
 export async function repairJournal(
   namespaceId: string,
   fingerprint: string | undefined,
@@ -113,8 +108,7 @@ export async function repairJournal(
   if (!plan.repairable) throw new Error(plan.problems.join(' '))
   if (plan.healthy) return { applied: false, activated: false, plan }
 
-  // Each attempt writes its own tables. Concurrent or interrupted repairs cannot
-  // change another attempt's verified output; none of them routes active writers.
+  // Each attempt writes its own tables, so a concurrent or interrupted repair cannot change verified output.
   const copyId = randomUUID().replaceAll('-', '').slice(0, 12)
   const archiveTable = `${plan.archiveTable}_${copyId}`
   const replacementTable = `${plan.replacementTable}_${copyId}`
@@ -259,7 +253,6 @@ function sourcePlan(
   }
 }
 
-/** Streams a snapshot in batches; executors without batched reads return it whole. */
 async function* readRows(table: string, options: JournalRecoveryOptions): AsyncGenerator<JournalRow[]> {
   const from = `FROM ${qualified(options.database, table)} ORDER BY target_id, namespace_id, run_id, event_seq, event_id, payload_hash, event_at`
   if (!options.executor.queryBatches) {
@@ -287,7 +280,7 @@ async function createTable(table: string, options: JournalRecoveryOptions): Prom
   await waitForTable(options.executor, options.database, table)
 }
 
-/** Copies rows inside ClickHouse; the token keeps identical source blocks from deduplicating. */
+/** The token keeps identical source blocks from deduplicating. */
 async function copyRows(table: string, select: string, options: JournalRecoveryOptions): Promise<void> {
   await options.executor.command(`INSERT INTO ${qualified(options.database, table)} ${select}`, {
     select_sequential_consistency: '1', insert_deduplication_token: table,

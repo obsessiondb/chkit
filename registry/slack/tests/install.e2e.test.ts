@@ -36,7 +36,6 @@ describe.serial('built Slack template installed into a consumer', () => {
     const directory = await mkdtemp(join(tmpdir(), 'chkit-slack-installed-'))
     temporary.push(directory)
     const outputDir = join(directory, 'registry')
-    // Exercise source with workspace packages, retaining the template version and changelog.
     const sourceCatalog = await readRegistrySourceCatalog()
     const catalog = { ...sourceCatalog, items: sourceCatalog.items.map((item) => ({ ...item,
       dependencies: [`@chkit/core@${CLI_VERSION}`, `@chkit/plugin-sync@${CLI_VERSION}`, ...item.dependencies.filter((dependency) => !dependency.startsWith('@chkit/'))],

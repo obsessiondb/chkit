@@ -20,7 +20,6 @@ const MODIFIER_KEYWORDS = [
   'IS_OBJECT_ID',
 ]
 
-/** The dictionary-level clauses written as `<keyword>(...)` after the attribute list. */
 const PAREN_CLAUSES = new Set(['SOURCE', 'LAYOUT', 'LIFETIME', 'RANGE', 'SETTINGS'])
 
 interface ParenGroup {
@@ -28,25 +27,13 @@ interface ParenGroup {
   close: number
 }
 
-/** Where the parts of a `CREATE DICTIONARY` statement are, as offsets into it. */
 interface DictionaryStatement {
-  /** The parens of the attribute list. */
   attributes: ParenGroup
-  /** The text after `PRIMARY KEY`, up to the next clause. */
   primaryKey?: { start: number; end: number }
-  /** The parens of each `<keyword>(...)` clause, by keyword in upper case; repeated if written twice. */
   clauses: Map<string, ParenGroup[]>
 }
 
-/**
- * Locates the attribute list and the dictionary-level clauses with the SQL
- * lexer, so a clause keyword in a quoted name, a string, a comment or inside
- * another clause's parentheses is never taken for the clause: only a bare
- * keyword at the top level, after the attribute list, followed by `(`.
- * Undefined when the statement can't be read whole: no `DICTIONARY` keyword
- * or attribute list, a string, name or comment without its end, or unbalanced
- * parentheses.
- */
+/** Undefined when the statement cannot be read whole. */
 function locateDictionaryStatement(query: string): DictionaryStatement | undefined {
   const allTokens = tokenizeSQL(query)
   if (allTokens.some((token) => !token.terminated)) return undefined
@@ -86,11 +73,6 @@ function locateDictionaryStatement(query: string): DictionaryStatement | undefin
   return { attributes, primaryKey, clauses }
 }
 
-/**
- * The `PRIMARY KEY` span after reading `tokens[i]`, a top-level token past the
- * attribute list. The span opens right after `PRIMARY KEY`, the two tokens
- * after the list, and ends at the first clause after it.
- */
 function trackPrimaryKey(
   tokens: SQLToken[],
   i: number,
@@ -109,19 +91,16 @@ function trackPrimaryKey(
   return primaryKey
 }
 
-/** The bare word a token is, in upper case; undefined for anything else. */
 function upperWord(token: SQLToken | undefined): string | undefined {
   return token?.kind === 'identifier' ? token.text.toUpperCase() : undefined
 }
 
-/** Whether `tokens[i]`, at the top level, ends the `PRIMARY KEY` list: a `<clause>(`, `COMMENT` or `;`. */
 function startsClauseAfterPrimaryKey(tokens: SQLToken[], i: number): boolean {
   const word = upperWord(tokens[i])
   if (word === 'COMMENT' || tokens[i]?.text === ';') return true
   return word !== undefined && PAREN_CLAUSES.has(word) && tokens[i + 1]?.text === '('
 }
 
-/** The attribute list as written, without its parentheses: `` `id` UInt64, `name` String ``. */
 export function parseAttributeListTextFromCreateDictionaryQuery(query: string | undefined): string | undefined {
   if (!query) return undefined
   const statement = locateDictionaryStatement(query)
@@ -135,19 +114,13 @@ function extractKeywordParenBody(query: string, keyword: string): string | undef
   return group ? query.slice(group.open + 1, group.close).trim() : undefined
 }
 
-/**
- * Positions of the parens of the dictionary-level `<keyword>(...)` clause.
- * Undefined unless the statement has exactly one, so a statement that can't be
- * read whole never has its `SOURCE` masked in the wrong place.
- */
+/** Undefined unless the statement has exactly one, so `SOURCE` is never masked in the wrong place. */
 function findKeywordParenGroup(query: string, keyword: string): ParenGroup | undefined {
   const groups = locateDictionaryStatement(query)?.clauses.get(keyword)
   return groups?.length === 1 ? groups[0] : undefined
 }
 
-// Scans a single attribute's trailing text (everything after `name type`) for the
-// first top-level (paren-depth 0) modifier keyword, so a type argument like
-// `Decimal(9, 2)` isn't mistaken for the start of a modifier.
+// Top level only: `Decimal(9, 2)` is part of the type.
 function splitAttributeTypeAndModifiers(rest: string): { type: string; tail: string } {
   let depth = 0
   let inString = false
@@ -194,8 +167,7 @@ function consumeQuotedOrBareValue(text: string, isDefault = false): { value: str
     const rest = trimmed.slice(token.end)
     // Dictionary settings are rendered with backslashes as written.
     if (!isDefault) return { value: token.text.slice(1, -1).replace(/\\'|''/g, "'"), rest }
-    // Preserve byte literals as SQL. A literal starting with fn: would
-    // otherwise be interpreted as an expression by renderDefault too.
+    // renderDefault would take a literal that starts with `fn:` for an expression.
     if (literalDefaultFingerprint(token.text) === undefined || value.startsWith('fn:')) {
       return { value: `fn:${token.text}`, rest }
     }
@@ -289,11 +261,6 @@ export function parseSourceFromCreateDictionaryQuery(query: string | undefined):
   return extractKeywordParenBody(query, 'SOURCE')
 }
 
-/**
- * The query with the body of its `SOURCE(...)` clause replaced by `body`, or
- * undefined unless the query has exactly one top-level `SOURCE` clause and
- * reads whole.
- */
 export function replaceSourceInCreateDictionaryQuery(query: string, body: string): string | undefined {
   const group = findKeywordParenGroup(query, 'SOURCE')
   return group ? `${query.slice(0, group.open + 1)}${body}${query.slice(group.close)}` : undefined

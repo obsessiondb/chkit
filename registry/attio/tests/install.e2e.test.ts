@@ -21,8 +21,7 @@ describe.serial('built Attio template installed into a consumer', () => {
   const prefix = createPrefix('registry')
   const root = resolve(import.meta.dir, '../../..')
   const temporary: string[] = []
-  // On a multi-replica target (ObsessionDB) a read can reach a replica that has
-  // not yet applied an acknowledged insert (#865), as in the Slack install test.
+  // On ObsessionDB a read can reach a replica that has not yet applied an acknowledged insert.
   const readSettings = { select_sequential_consistency: '1', enable_parallel_replicas: 0 } as const
 
   afterAll(async () => {
@@ -39,7 +38,6 @@ describe.serial('built Attio template installed into a consumer', () => {
     temporary.push(directory)
     const outputDir = join(directory, 'registry')
     const catalog = await readRegistrySourceCatalog()
-    // Exercise source with workspace packages, retaining the template version and changelog.
     const workspaceCatalog = { ...catalog, items: catalog.items.map((item) => item.name === 'attio' ? {
       ...item,
       dependencies: [`@chkit/core@${CLI_VERSION}`, `@chkit/plugin-sync@${CLI_VERSION}`, ...item.dependencies.filter((dependency) => !dependency.startsWith('@chkit/'))],

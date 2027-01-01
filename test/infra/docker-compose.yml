@@ -1,7 +1,3 @@
-# Test infrastructure for `bun run test` and `bun run verify`, locally and in CI.
-# Each test script that needs it starts it through scripts/infra-up.ts; `bun run infra:down` removes it.
-# CHKIT_TEST_PORT (default 8123) moves ClickHouse to another port and its own
-# project (chkit-test-<port>), so several checkouts can each run a stack.
 name: chkit-test${CHKIT_TEST_PORT:+-$CHKIT_TEST_PORT}
 
 services:
@@ -11,8 +7,7 @@ services:
       CLICKHOUSE_PASSWORD: chkit-ci
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
       CHKIT_TEST_PORT: ${CHKIT_TEST_PORT:-8123}
-    # Same port inside and outside the container: the dictionary test points an
-    # HTTP dictionary source at the server's own CLICKHOUSE_URL.
+    # Same port inside and outside: the dictionary test points a source at the server's own CLICKHOUSE_URL.
     ports:
       - "${CHKIT_TEST_PORT:-8123}:${CHKIT_TEST_PORT:-8123}"
     ulimits:
@@ -20,15 +15,13 @@ services:
     volumes:
       - ./clickhouse.xml:/etc/clickhouse-server/config.d/chkit-test.xml:ro
       - ./clickhouse-port.xml:/etc/clickhouse-server/config.d/chkit-test-port.xml:ro
-    # Healthy once the embedded Keeper (clickhouse.xml) answers too.
     healthcheck:
       test: [CMD, clickhouse-client, --password, chkit-ci, --query, "SELECT count() FROM system.zookeeper WHERE path = '/'"]
       interval: 500ms
       timeout: 5s
       retries: 120
 
-  # ClickHouse reaches it as kafka:9092. Kafka engine tables connect lazily, so
-  # both services boot in parallel.
+  # Kafka engine tables connect lazily, so no startup order is needed.
   kafka:
     image: docker.redpanda.com/redpandadata/redpanda:v25.3.1
     command:

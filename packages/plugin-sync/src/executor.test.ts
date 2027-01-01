@@ -104,13 +104,11 @@ describe('runIngestion', () => {
     let acknowledgementLost = false
     const crashing: DestinationAdapter = {
       insert: async (input) => {
-        // A transient error on the first batch must not shift the simulated
-        // acknowledgement loss onto that batch's retry.
+        // A transient error on the first batch must not shift the acknowledgement loss onto its retry.
         if (firstWrite) {
           firstWrite = false
           throw new Error('temporary insert failure')
         }
-        // Second batch: the write lands but the acknowledgement is lost.
         if (input.rows[0]?.id === 2) {
           if (acknowledgementLost) throw new Error('still down')
           await destination.insert(input)
@@ -212,7 +210,6 @@ describe('runIngestion', () => {
     )
 
     expect(calls).toBe(3)
-    // One failing stream does not stop its sibling.
     expect(result.streams.map((stream) => stream.outcome)).toEqual(['succeeded', 'failed'])
     expect(journal.events.filter((event) => event.eventKind === 'retry_scheduled').map((event) => event.errorClass)).toEqual(['rate_limited', 'transient'])
   })
@@ -301,7 +298,6 @@ describe('runtime contracts', () => {
     const pipeline = definePipeline({ id: 'app', streams: [stream] })
     const observed: DestinationAdapter = { async insert(input) {
       tokens.push(input.token)
-      // Custom destinations continue receiving the original values.
       expect(input.rows[0]?.id).toBe(row.id)
       await destination.insert(input)
       if (loseAcknowledgement) throw new TypeError('acknowledgement lost')
@@ -615,7 +611,6 @@ describe('runtime contracts', () => {
     await run(build('after', true), { journal: createMemoryJournal(), destination: declared })
     expect(declared.tables.get('app.events')).toHaveLength(1)
 
-    // Without a declared interval the content hash wins: a duplicate over a suppressed change.
     const undeclared = createMemoryDestination()
     await run(build('before', false), { journal: createMemoryJournal(), destination: undeclared })
     await run(build('after', false), { journal: createMemoryJournal(), destination: undeclared })

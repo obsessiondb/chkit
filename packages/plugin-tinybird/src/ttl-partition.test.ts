@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import matrix from '../test/fixtures/ttl-partition-matrix.json'
 import { ttlPartitionVerdict } from './ttl-partition.js'
 
-// Every verdict Tinybird's own chtoolset gave (recorded with parity/probe-ttl.py).
+// Verdicts of Tinybird's own chtoolset, recorded with parity/probe-ttl.py.
 const columnTypes = new Map(matrix.columns.map((column) => [column.name, column.type]))
 const cases = matrix.cases as Array<[string, string, string]>
 

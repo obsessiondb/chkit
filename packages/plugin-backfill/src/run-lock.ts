@@ -8,15 +8,8 @@ import { BackfillConfigError } from './errors.js'
 import { mkdirDurably, nowIso, syncDirectory, writeFileDurably } from './state.js'
 
 /**
- * The lock a `run`, `resume` or `cancel` holds on its plan from before it
- * reads the checkpoint until it ends, so two of them never write the
- * checkpoint or submit the same chunk under two query ids (#765). chkit-py
- * takes the same lock: same path and format.
- *
- * A lock that exists always blocks: no process takes another's lock over,
- * since no pid or host check proves a holder dead across PID namespaces,
- * containers or a reused pid. A holder releases it when it ends, also on
- * SIGINT or SIGTERM (see `withRunLock`); after a crash the operator deletes it.
+ * chkit-py takes the same lock: same path and format.
+ * Never taken over, because no pid or host check proves a holder dead (PID namespaces, containers, reused pids).
  */
 interface RunLockRecord {
   pid: number
@@ -29,17 +22,11 @@ export interface RunLock {
   release(): Promise<void>
 }
 
-/** `<stateDir>/runs/<planId>.lock`, beside the run checkpoint. */
 export function runLockPath(runsDir: string, planId: string): string {
   return join(runsDir, `${planId}.lock`)
 }
 
-/**
- * Take the plan's lock, or fail at once when it exists. Before that, every
- * directory entry on the way to the checkpoint is synced: `runs/` and the
- * state directory, also when another process created them, so a power loss
- * after a send cannot drop the checkpoint that names it (#765).
- */
+/** Syncs every directory entry first, so a power loss after a send cannot drop the checkpoint that names it. */
 export async function acquireRunLock(lockPath: string, planId: string): Promise<RunLock> {
   const runsDir = dirname(lockPath)
   await mkdirDurably(runsDir)
@@ -51,8 +38,7 @@ export async function acquireRunLock(lockPath: string, planId: string): Promise<
     startedAt: nowIso(),
     token: randomBytes(8).toString('hex'),
   }
-  // Written in full beside the lock, then linked: a link fails when the lock
-  // exists, so one contender wins, and no reader sees a half-written lock.
+  // Written beside the lock, then linked: a link fails when the lock exists, and no reader sees a half-written one.
   const tmpPath = `${lockPath}.${record.token}.tmp`
   await writeFileDurably(tmpPath, `${JSON.stringify(record)}\n`)
   try {
@@ -62,8 +48,7 @@ export async function acquireRunLock(lockPath: string, planId: string): Promise<
     if (errorCode(error) !== 'EEXIST') throw error
     throw lockBusyError(planId, lockPath, await readLockRecord(lockPath))
   }
-  // Owned from the link on: a later failure removes the lock, by its token,
-  // and says whether that worked.
+  // Owned from the link on, so a later failure must remove the lock.
   const release = () => releaseRunLock(lockPath, record.token)
   try {
     await unlink(tmpPath)
@@ -79,13 +64,8 @@ export async function acquireRunLock(lockPath: string, planId: string): Promise<
 }
 
 /**
- * Run `body` holding the plan's lock. A SIGINT or SIGTERM aborts the signal
- * `body` gets; once `body` returns or throws, the lock is released and the
- * process exits with 128 + the signal's number, saying whether the lock was
- * removed. The lock stays when `body` throws a `BackfillInterruptedError`
- * that keeps it: a request of the run could still be sent. A second signal
- * exits at once and leaves the lock in place, so it is never released while
- * `body` can still write the checkpoint or send a chunk.
+ * The first SIGINT or SIGTERM aborts the signal and waits for `body`; a second one exits at once and leaves the lock,
+ * because `body` can still write the checkpoint or send a chunk.
  */
 export async function withRunLock<T>(
   lockPath: string,
@@ -182,7 +162,7 @@ async function readLockRecord(lockPath: string): Promise<RunLockRecord | undefin
       return { pid: parsed.pid, host: parsed.host, startedAt: parsed.startedAt, token: parsed.token }
     }
   } catch {
-    // Not JSON: unreadable, below.
+    // Not JSON.
   }
   return undefined
 }

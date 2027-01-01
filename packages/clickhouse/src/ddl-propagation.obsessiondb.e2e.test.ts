@@ -5,13 +5,6 @@ import { createLiveExecutor, createPrefix, getLiveEnv, quoteIdent, waitForTable,
 import type { ClickHouseExecutor, ClickHouseSettings } from './index.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 
-/**
- * `migrate` calls waitForDDLPropagation after every statement. On managed
- * ClickHouse (e.g. ObsessionDB) DDL propagates asynchronously, so creating a
- * view that reads another view only succeeds reliably once the first CREATE
- * is visible (#231). The executor is live; the wrapper only records the
- * polling queries.
- */
 describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
   test('waits for created views and materialized views to appear and dropped ones to disappear', async () => {
     const liveEnv = getLiveEnv()
@@ -40,11 +33,9 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
       expect(await pollingQueries('create_materialized_view', `materialized_view:${db}.${materializedView}`)).toEqual([
         listedAsView(db, materializedView),
       ])
-      // MODIFY REFRESH keys carry a suffix; the wait checks the view still exists.
       expect(
         await pollingQueries('alter_materialized_view_modify_refresh', `materialized_view:${db}.${materializedView}:refresh`)
       ).toEqual([listed(db, materializedView)])
-      // After MODIFY QUERY every replica must list the view with one query.
       await executor.command(`ALTER TABLE ${object(materializedView)} MODIFY QUERY SELECT id FROM ${object(source)} WHERE id > 1`)
       expect(
         await pollingQueries('alter_materialized_view_modify_query', `materialized_view:${db}.${materializedView}:query`)
@@ -102,7 +93,6 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
     const target = `${p}dst`
     const column = 'c:1'
     const view = `${p}v:1`
-    // Ends like a MODIFY REFRESH key, so only the key's last `:refresh` is cut.
     const materializedView = `${p}mv:refresh`
     const queryView = `${p}mv:query`
     const object = (name: string) => `${quoteIdent(db)}.${quoteIdent(name)}`
@@ -119,7 +109,6 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
       expect(await pollingQueries('alter_table_add_index', `table:${db}.${table}:index:i:1`)).toEqual([
         indexListed(db, table, 'i:1'),
       ])
-      // Other ALTER keys carry a suffix too; the wait checks the table still exists.
       expect(await pollingQueries('alter_table_add_projection', `table:${db}.${table}:projection:p:1`)).toEqual([
         listed(db, table),
       ])
@@ -146,7 +135,6 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
         await pollingQueries('alter_materialized_view_modify_query', `materialized_view:${db}.${queryView}:query`)
       ).toEqual([queriesListed(db, queryView)])
 
-      // A drop wait that polled a shortened name would pass without waiting.
       await executor.command(`DROP VIEW ${object(view)}`)
       expect(await pollingQueries('drop_view', `view:${db}.${view}`)).toEqual([listed(db, view)])
       await executor.command(`DROP VIEW ${object(materializedView)}`)
@@ -202,15 +190,8 @@ describe('@chkit/clickhouse waitForDDLPropagation e2e', () => {
   }, 120_000)
 })
 
-/**
- * Wraps the live executor so each call runs waitForDDLPropagation and returns
- * the distinct polling queries it sent, along with the queries it should send
- * on this target: one replica reads the system table directly, several replicas
- * count the replicas that show the change (#265).
- */
 async function recordPollingQueries(executor: ClickHouseExecutor) {
   const queries: string[] = []
-  // The definition waits poll through openConcurrent(), so record those too.
   const record = (target: ClickHouseExecutor): ClickHouseExecutor => {
     const open = target.openConcurrent?.bind(target)
     return {
@@ -228,7 +209,6 @@ async function recordPollingQueries(executor: ClickHouseExecutor) {
     fanout
       ? `SELECT count(DISTINCT hostName()) AS replicas FROM ${allReplicas(fanout, source)} WHERE ${where}`
       : `SELECT 1 AS x FROM ${source} WHERE ${where}`
-  // The polling queries for names that need no escaping in a string literal.
   const listed = (db: string, name: string) => polled('system.tables', `database = '${db}' AND name = '${name}'`)
   return {
     async pollingQueries(operationType: string, operationKey: string): Promise<string[]> {
@@ -241,7 +221,6 @@ async function recordPollingQueries(executor: ClickHouseExecutor) {
       polled('system.tables', `database = '${db}' AND name = '${name}' AND engine LIKE '%View%'`),
     queriesListed: (db: string, name: string) =>
       `SELECT count(DISTINCT hostName()) AS replicas, uniqExact(as_select) AS queries FROM ${fanout ? allReplicas(fanout, 'system.tables') : 'system.tables'} WHERE database = '${db}' AND name = '${name}'`,
-    // A column wait reads every replica's definition, not a count.
     columnListed: (db: string, table: string, column: string) =>
       `SELECT hostName() AS replica, type, default_kind, default_expression, comment, compression_codec FROM ${fanout ? allReplicas(fanout, 'system.columns') : 'system.columns'} WHERE database = '${db}' AND table = '${table}' AND name = '${column}'`,
     indexListed: (db: string, table: string, index: string) =>

@@ -1,20 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Release guard (source side).
- *
- * Fails if any PUBLISHABLE package declares a dependency on a sibling
- * workspace package using anything other than the `workspace:` protocol.
- * Exact/caret pins on internal packages go stale silently — they require a
- * human to remember to bump every dependent — which is exactly how chkit
- * shipped a CLI pinned to a one-version-old @chkit/plugin-obsessiondb.
- *
- * The `workspace:` protocol lets the publish step (scripts/manual-release.ts)
- * stamp in the just-released version automatically, so the pin can never lag.
- *
- * Wired into CI (every PR + push) and run as a release prerequisite.
- * Private packages (e.g. examples that intentionally consume published
- * versions) are exempt.
- */
 import {
 	buildWorkspaceVersions,
 	DEPENDENCY_FIELDS,

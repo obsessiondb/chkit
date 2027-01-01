@@ -116,7 +116,7 @@ export function buildEvenlySpacedBoundaries(
   const boundaries = Array.from({ length: subCount + 1 }, (_, index) =>
     bigIntToStr(start + ((end - start) * BigInt(index)) / BigInt(subCount), width, width)
   )
-  // Use original values at endpoints to avoid round-trip length changes
+  // The round trip can change the length of the endpoints.
   boundaries[0] = rangeFrom
   boundaries[boundaries.length - 1] = rangeTo
   return boundaries

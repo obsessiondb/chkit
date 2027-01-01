@@ -1,16 +1,5 @@
-# Local 2-shard x 2-replica ClickHouse cluster for chkit MULTI-SHARD verification.
-#
-#   2 shards, 2 replicas each (ch1/ch2 = shard 01, ch3/ch4 = shard 02) + 1 Keeper.
-#   Cluster name: test_cluster_2s
-#
-# Replicas are named PER SHARD (01/02 reused across shards) on purpose — that is
-# the layout that exposes a no-{shard} journal path whose replica id isn't unique
-# cluster-wide. Coexists with the 1-shard cluster (distinct ports/network/names).
-#
-#   docker compose -f test/cluster/2shard/docker-compose.yml up -d --wait
-#   docker compose -f test/cluster/2shard/docker-compose.yml down -v
-#
-# Endpoints: ch1 :8133  ch2 :8134  ch3 :8135  ch4 :8136  (user default / clusterpass)
+# docker compose -f test/cluster/2shard/docker-compose.yml up -d --wait
+# Replica names repeat across shards on purpose, to expose a journal path whose replica id is not unique cluster-wide.
 name: chkit-cluster-2s
 
 x-ch-common: &ch-common

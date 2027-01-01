@@ -50,8 +50,7 @@ export async function evaluateBackfillCheck(input: {
     const runPath = join(runsDir, `${planId}.json`)
     const run = await readRun(runPath)
     if (!run) {
-      // A plan that an older release submitted to the ObsessionDB console has
-      // no local run, so it is not pending here. A local run, if any, still wins.
+      // Older releases could submit a plan to the ObsessionDB console, which leaves no local run.
       const submission = await readSubmission(join(submissionsDir, `${planId}.json`))
       if (!submission) requiredCount += 1
       else {

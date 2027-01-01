@@ -8,11 +8,8 @@ import { BackfillInterruptedError, CHECKPOINT_VERSION, executeBackfill, syncProg
 const PLAN_ID = 'test-plan'
 
 /**
- * A scripted server: each query id walks through its list of statuses. A
- * `running` status is in system.processes, and a read of it there moves the
- * id to its next status; a `finished` or `failed` one is a
- * QueryFinish or ExceptionWhileProcessing row in system.query_log. A key
- * ending in `-*` scripts every id with that prefix (a replay's random id).
+ * Each query id walks through its statuses; a read of a `running` one moves it on.
+ * A key ending in `-*` scripts every id with that prefix (a replay's random id).
  */
 function createMockExecutor(statuses: Map<string, QueryStatus[]>): ClickHouseExecutor {
   const cursors = new Map<string, number>()
@@ -43,9 +40,7 @@ function createMockExecutor(statuses: Map<string, QueryStatus[]>): ClickHouseExe
   return {
     async command() {},
     async query<T>(sql: string): Promise<T[]> {
-      // A replay reads the server time for its query_log bound.
       if (sql.includes('now64')) return [{ now_ms: String(Date.now()) }] as T[]
-      // One replica, which answers the strict probe.
       if (sql.includes('system.one')) return [{ replicas: '1' }] as T[]
       if (sql.includes('system.processes')) {
         return idsIn(sql).flatMap((id) => {
@@ -73,7 +68,6 @@ function createMockExecutor(statuses: Map<string, QueryStatus[]>): ClickHouseExe
     async insert() {},
     async listSchemaObjects() { return [] },
     async listTableDetails() { return [] },
-    // Sends once, and asks the admission as the request is created.
     submitSendsOnce: true,
     async submit(_sql: string, queryId?: string, _settings?: unknown, submitOptions?: SubmitOptions): Promise<string> {
       const admission = submitOptions?.admission
@@ -81,7 +75,6 @@ function createMockExecutor(statuses: Map<string, QueryStatus[]>): ClickHouseExe
       admission?.handedOff?.()
       return queryId ?? crypto.randomUUID()
     },
-    // Backfill reads status through query(), on every replica.
     async queryStatus(): Promise<QueryStatus> {
       throw new Error('queryStatus is not used')
     },
@@ -131,7 +124,6 @@ describe('executeBackfill', () => {
       buildQuery: () => 'SELECT 1',
       concurrency: 2,
       pollIntervalMs: 10,
-      // A failure is recorded on the read after this flush window.
       outcomeRecheckAttempts: 1,
       outcomeRecheckIntervalMs: 20,
     })
@@ -214,20 +206,15 @@ describe('executeBackfill', () => {
       onProgress: (p) => { progressSnapshots.push(structuredClone(p)) },
     })
 
-    // Should have at least 3 progress calls: submitted, running (with metrics), done
     expect(progressSnapshots.length).toBeGreaterThanOrEqual(3)
 
-    // Find the running snapshots with metrics
-    // Each process snapshot is saved before query_log is read, so a poll can
-    // save twice: the process rows, then the poll's outcome.
+    // A poll can save twice: after system.processes and after query_log.
     const runningSnapshots = progressSnapshots.filter((p) => p.c1.status === 'running')
     expect(runningSnapshots.find((p) => p.c1.readRows === 100)?.c1.elapsedMs).toBe(1000)
     const later = runningSnapshots.find((p) => p.c1.readRows === 500)
     expect(later?.c1.elapsedMs).toBe(3000)
-    // Written rows never go down: the scripted log already shows the finish.
     expect(later?.c1.writtenRows).toBeGreaterThanOrEqual(50)
 
-    // Final snapshot should be done
     const lastSnapshot = progressSnapshots[progressSnapshots.length - 1]
     expect(lastSnapshot.c1.status).toBe('done')
     expect(lastSnapshot.c1.writtenRows).toBe(200)
@@ -282,8 +269,6 @@ describe('executeBackfill', () => {
     expect(result.progress.c1.status).toBe('done')
   })
 
-  // #765: losing contact is no evidence that the chunk failed, and a failed
-  // chunk is what --replay-failed runs again. No chunk starts after it.
   test('a polling outage stops the run after the chunk in flight, without recording it failed', async () => {
     const submits: string[] = []
     const executor = createMockExecutor(new Map())
@@ -354,8 +339,6 @@ describe('executeBackfill', () => {
     const saved: BackfillProgress[] = []
     const executor = createMockExecutor(new Map([[`backfill-${PLAN_ID}-c1`, [{ status: 'finished', writtenRows: 1, writtenBytes: 1, durationMs: 1 }]]]))
     executor.submit = async (_sql, queryId) => {
-      // A run that stops while the INSERT runs must not leave a chunk that
-      // looks never submitted: a resume would submit it a second time.
       expect(saved.at(-1)?.c1).toEqual({ status: 'pending', queryId: `backfill-${PLAN_ID}-c1`, singleSend: true })
       return queryId ?? ''
     }
@@ -382,7 +365,6 @@ describe('syncProgress', () => {
 
   test('discovers submitted-but-untracked queries from server', async () => {
     const executor = createMockExecutor(new Map())
-    // Mock query() to return server-side state
     executor.query = async <T>(sql: string): Promise<T[]> => {
       if (sql.includes('system.processes')) {
         return [{ query_id: `backfill-${PLAN_ID}-c2` }] as T[]
@@ -408,13 +390,10 @@ describe('syncProgress', () => {
 
     const synced = await syncProgress(executor, PLAN_ID, chunks, progress)
 
-    // c1 was found completed in query_log
     expect(synced.c1.status).toBe('done')
     expect(synced.c1.writtenRows).toBe(500)
-    // c2 was found running in system.processes
     expect(synced.c2.status).toBe('running')
     expect(synced.c2.queryId).toBe(`backfill-${PLAN_ID}-c2`)
-    // c3 had no server state — stays pending
     expect(synced.c3.status).toBe('pending')
   })
 
@@ -431,8 +410,6 @@ describe('syncProgress', () => {
     expect(synced.c1.writtenRows).toBe(100)
   })
 
-  // One read never proves a failure: a replica that flushes late could still
-  // show a row that turns it unknown. executeBackfill reads it again.
   test('leaves a failure it reads once unsettled', async () => {
     const executor = createMockExecutor(new Map())
     executor.query = async <T>(sql: string): Promise<T[]> => {
@@ -459,8 +436,6 @@ describe('syncProgress', () => {
     expect(synced.c1).toEqual(progress.c1)
   })
 
-  // Round 3: a probe with no replica count proves nothing about the replicas,
-  // so the reads are local and the clustered source of the executor unused.
   test('reads the local tables when the replica probe returns no count', async () => {
     const queries: string[] = []
     const executor = createMockExecutor(new Map())
@@ -510,7 +485,6 @@ describe('syncProgress', () => {
   test('observable fallback still works when systemTableSource is undefined', async () => {
     const queries: string[] = []
     const executor = createMockExecutor(new Map())
-    // Explicitly no capability (default mock omits it)
     expect(executor.systemTableSource).toBeUndefined()
     executor.query = async <T>(sql: string): Promise<T[]> => {
       queries.push(sql)
@@ -531,8 +505,6 @@ describe('syncProgress', () => {
     expect(statusReads(queries)[0]).toMatch(/FROM system\.processes/)
   })
 
-  // #289: a chunk query runs on the replica that received it. Resume submits
-  // every chunk this read does not find, so it reads each replica.
   test('reads every replica of a multi-replica target without clickhouse.cluster', async () => {
     const queries: string[] = []
     const executor = createMockExecutor(new Map())
@@ -550,7 +522,6 @@ describe('syncProgress', () => {
     const [processes, queryLog] = statusReads(queries)
     expect(processes).toContain("FROM clusterAllReplicas('default', system.processes)")
     expect(queryLog).toContain("FROM clusterAllReplicas('default', system.query_log)")
-    // A replica that cannot be read fails the read instead of being skipped.
     expect(processes).toContain('SETTINGS skip_unavailable_shards = 0')
     expect(queryLog).toContain('SETTINGS skip_unavailable_shards = 0')
   })
@@ -581,7 +552,6 @@ describe('executeBackfill resume across replicas (#289)', () => {
     executor.query = async <T>(sql: string): Promise<T[]> => {
       queries.push(sql)
       if (sql.includes("clusterAllReplicas('analytics', system.one)")) return [{ replicas: '4' }] as T[]
-      // Running at the resume's read, finished by the first poll.
       if (sql.includes("clusterAllReplicas('analytics', system.processes)")) {
         return (++processReads === 1 ? [{ query_id: queryId }] : []) as T[]
       }
@@ -602,7 +572,6 @@ describe('executeBackfill resume across replicas (#289)', () => {
       chunks: [{ id: 'c1' }],
       buildQuery: () => 'SELECT 1',
       pollIntervalMs: 10,
-      // A run that crashed between submit and its state write.
       resumeFrom: { c1: { status: 'pending' } },
     })
 
@@ -639,22 +608,13 @@ describe('executeBackfill resume across replicas (#289)', () => {
   })
 })
 
-// The processes and query_log reads, without the replica probe before them.
 function statusReads(queries: string[]): string[] {
   return queries.filter((sql) => sql.includes('system.processes') || sql.includes('system.query_log'))
 }
 
-// A ClickHouse stand-in with the timing that matters for a replay (#765). An
-// attempt the run submits is in system.processes for `runningReads` reads of
-// system.processes, then logged once `unflushedLogReads` more query_log reads
-// have passed: the flush gap. An attempt that ended before the run starts is
-// logged after `hiddenLogReads` query_log reads (Infinity: never, as with
-// log_queries = 0 or a log that has not flushed). Earlier attempts' rows stay
-// visible throughout. The time probe answers `clockOffsetMs` from the
-// client's clock; the replica that runs a submitted attempt stamps it
-// `submitClockOffsetMs` from it. A query_log read pruned by event_date hides
-// the rows of attempts that started before that day.
-// `partial` fails after writing rows, as a late block's failure does.
+// A submitted attempt is in system.processes for `runningReads` reads, then logged after `unflushedLogReads` more log reads.
+// An earlier attempt is logged after `hiddenLogReads` log reads (Infinity: never, as with log_queries = 0).
+// Clock offsets are from the client's clock. `partial` fails after writing rows.
 type SimOutcome = 'finished' | 'failed' | 'partial' | 'started'
 
 interface SimAttempt {
@@ -691,7 +651,6 @@ function createSimulatedServer(options: {
   let logReads = 0
   const isRunning = (attempt: SimAttempt) => attempt.statusReads < attempt.runningReads
   const isLogged = (attempt: SimAttempt) => !isRunning(attempt) && logReads > attempt.loggedAtLogRead
-  // Latest first, as the reader orders by event_time DESC.
   const logged = () => attempts.filter(isLogged).reverse()
   const logRows = (attempt: SimAttempt) => {
     const base = { query_id: attempt.queryId }
@@ -719,7 +678,6 @@ function createSimulatedServer(options: {
       admission?.handedOff?.()
     const id = queryId ?? crypto.randomUUID()
     submits.push(id)
-    // The attempt's id is durable before its submit.
     const saved = persisted.at(-1)?.c1
     if (saved?.status !== 'pending' || saved.queryId !== id) {
       throw new Error(`submitted ${id} before the checkpoint recorded it (saved: ${JSON.stringify(saved)})`)
@@ -761,8 +719,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
   const firstId = `backfill-${PLAN_ID}-c1`
   const recordedReplayId = `${firstId}-recorded`
   const hourAgo = () => new Date(Date.now() - 60 * 60_000).toISOString()
-  // The killed first attempt, seconds before the replay: its failure is newer
-  // than the 60 s window older releases subtracted from the replay's start.
   const killedFirst = { queryId: firstId, outcome: 'failed' as const, startMs: Date.now() - 5_000 }
   const unknownError = (queryId: string, reason: string) =>
     `Backfill plan ${PLAN_ID}: the outcome of the last attempt is unknown for chunk c1 (query_id ${queryId}): ${reason}. A chunk whose outcome is unknown is not submitted again, as it may have written its rows. Re-run the resume once system.query_log records the outcome, or pass --accept-unknown to replay it under a new query id, which can write its rows twice.`
@@ -782,7 +738,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
       outcomeRecheckAttempts: 3,
       outcomeRecheckIntervalMs: 1,
       resumeFrom,
-      // Progress this release saved, unless a test passes another format.
       checkpointVersion: CHECKPOINT_VERSION,
       onProgress: (progress) => {
         server.persisted.push(progress)
@@ -799,7 +754,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
       { replayFailed: true },
     )
 
-    // Releases that reused the first id read its failure while the replay ran.
     expect(result.progress.c1?.status).toBe('done')
     expect(server.submits).toHaveLength(1)
     const replayId = server.submits[0]
@@ -810,8 +764,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
   })
 
   test('a resume in the flush gap of a replay that committed records it done without running it again', async () => {
-    // The run died while the replay's submit waited for the INSERT, which
-    // then committed; its QueryFinish is not in query_log at the first read.
     const server = createSimulatedServer({
       attempts: [killedFirst, { queryId: recordedReplayId, outcome: 'finished', hiddenLogReads: 1 }],
     })
@@ -833,8 +785,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(result.progress.c1).toMatchObject({ status: 'failed', queryId: recordedReplayId })
   })
 
-  // Finding 1: query_log can flush after the recheck window, or not at all,
-  // so no row is no proof that a recorded attempt never ran.
   test('a recorded attempt with no row in query_log after the window stops the resume, and --accept-unknown replays it under a new id', async () => {
     for (const recorded of [
       { status: 'pending' as const, queryId: recordedReplayId, submittedAt: hourAgo(), singleSend: true },
@@ -848,7 +798,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
       await expect(runOnce(server, { c1: recorded })).rejects.toThrow(unknownError(recorded.queryId, NO_OUTCOME))
       await expect(runOnce(server, { c1: recorded }, { replayFailed: true })).rejects.toThrow(unknownError(recorded.queryId, NO_OUTCOME))
       expect(server.submits).toEqual([])
-      // The last read has no time bound.
       expect(server.logQueries.at(-1)).not.toContain('event_date')
 
       const accepted = await runOnce(server, { c1: recorded }, { acceptUnknown: true })
@@ -860,8 +809,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     }
   })
 
-  // The submit returns when the INSERT ends, so every poll starts in the
-  // query_log flush gap. A short poll interval must not shorten the wait.
   test('polls wait out a flush gap longer than maxPollErrors polls, and the attempt ends done', async () => {
     const server = createSimulatedServer({ nextOutcomes: ['finished'], unflushedLogReads: 15 })
 
@@ -921,10 +868,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(second.progress.c1).toMatchObject({ status: 'done', queryId: server.submits[1] })
   })
 
-  // Round-2 item 7: whether an attempt is unknown never depends on the
-  // flags. --replay-failed replays a proved failure, --accept-unknown an
-  // unresolved attempt, such as a failure an older release recorded for a
-  // polling outage, which the server never showed.
   test('--replay-failed and --accept-unknown each replay their own chunks, in every combination', async () => {
     const lostContact = { status: 'failed' as const, error: 'Lost contact with query after 10 consecutive poll errors' }
     const proved = { status: 'failed' as const, queryId: `backfill-${PLAN_ID}-c2`, singleSend: true }
@@ -972,14 +915,11 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     }
   })
 
-  // Round-2 item 5: an attempt that failed after writing rows leaves them in
-  // the table; a replay writes them again.
   test('a failure after written rows is unknown at once, and only --accept-unknown replays it', async () => {
     const server = createSimulatedServer({
       attempts: [{ queryId: recordedReplayId, outcome: 'partial' }],
       nextOutcomes: ['finished'],
     })
-    // In flight when the run stopped: this release never records such a failure.
     const recorded = { c1: { status: 'submitted' as const, queryId: recordedReplayId, submittedAt: hourAgo(), singleSend: true } }
 
     await expect(runOnce(server, recorded, { replayFailed: true })).rejects.toThrow(
@@ -998,13 +938,10 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     await expect(runOnce(server, undefined)).rejects.toThrow(
       unknownError(firstId, 'it failed after writing 42 rows, which a replay would write again'),
     )
-    // Seen running, then failed: it keeps that state, not failed.
     expect(server.persisted.at(-1)?.c1).toMatchObject({ status: 'running', queryId: firstId })
   })
 
-  // Round-2 item 6: an older release saved a chunk's query id only after its
-  // submit returned, so a chunk its checkpoint lists as pending, or not at
-  // all, may have run.
+  // An older release saved a chunk's query id only after its submit returned, so such a chunk may have run.
   test('an unversioned checkpoint\'s pending or missing chunk with no outcome is unknown; this release\'s is submitted', async () => {
     for (const resumeFrom of [{}, { c1: { status: 'pending' as const } }]) {
       const legacy = createSimulatedServer({
@@ -1013,7 +950,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
       })
       await expect(runOnce(legacy, resumeFrom, { checkpointVersion: undefined })).rejects.toThrow(unknownError(firstId, NO_OUTCOME))
       expect(legacy.submits).toEqual([])
-      // Saved in this release's format: recorded as may have run.
       expect(legacy.persisted.at(-1)?.c1).toEqual({ status: 'pending', queryId: firstId })
 
       const accepted = await runOnce(legacy, resumeFrom, { acceptUnknown: true, checkpointVersion: undefined })
@@ -1037,8 +973,7 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(result.progress.c1).toMatchObject({ status: 'done', queryId: firstId })
   })
 
-  // Finding 6: the replica that runs the replay can stamp it days before the
-  // replica the bound came from. Pruned reads miss it; the last read does not.
+  // A replica clock can be days off, and reads pruned by event_date then miss the row; the last read is not pruned.
   test('a replay stamped by a replica clock days behind the time probe still settles done', async () => {
     const server = createSimulatedServer({
       attempts: [killedFirst],
@@ -1050,7 +985,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
 
     const replayId = server.submits[0] ?? ''
     expect(result.progress.c1).toMatchObject({ status: 'done', queryId: replayId })
-    // The bound prunes query_log by event_date: an hour before the server's time.
     const lag = Date.now() - Date.parse(result.progress.c1?.submittedAt ?? '')
     expect(lag).toBeGreaterThan(59 * 60_000)
     expect(lag).toBeLessThan(61 * 60_000)
@@ -1068,8 +1002,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(result.progress.c1).toMatchObject({ status: 'done', queryId: recordedReplayId })
   })
 
-  // Finding 2: an older release replayed under the chunk's id, so the first
-  // attempt's failure is a row of the replay's id too.
   test('an older release\'s shared-id replay with only a failure in query_log is unknown, not failed', async () => {
     const submittedAt = new Date(Date.now() - 60_000).toISOString()
     const server = createSimulatedServer({ attempts: [killedFirst], nextOutcomes: ['finished'] })
@@ -1091,13 +1023,10 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
 
   test('an older release\'s shared-id replay seen running is not taken for the earlier failure once it stops', async () => {
     const submittedAt = new Date(Date.now() - 60_000).toISOString()
-    // Running at the resume's read; its QueryFinish appears a few log reads
-    // after it leaves system.processes, while the first failure is visible.
     const server = createSimulatedServer({
       attempts: [killedFirst, { queryId: firstId, outcome: 'finished', running: 1, hiddenLogReads: 4 }],
     })
 
-    // A wide flush window: the QueryFinish shows a few log reads late.
     const result = await runOnce(server, { c1: { status: 'pending', submittedAt } }, { outcomeRecheckIntervalMs: 100 })
 
     expect(server.submits).toEqual([])
@@ -1117,9 +1046,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
   })
 
   test('an older release\'s replay that committed in the flush gap is not taken for the earlier failure', async () => {
-    // An older release reset c1 (submittedAt = now - 60 s) and submitted the
-    // replay under the shared id; the run died and this release resumes
-    // before the replay's QueryFinish is in query_log.
     const submittedAt = new Date(Date.now() - 60_000).toISOString()
     const server = createSimulatedServer({
       attempts: [killedFirst, { queryId: firstId, outcome: 'finished', hiddenLogReads: 1 }],
@@ -1136,8 +1062,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
   })
 
   test('an older release\'s replay that committed is done even when that client\'s clock ran ahead', async () => {
-    // The older release stamped submittedAt from a client clock 3 minutes
-    // ahead, so the replay's QueryFinish started before that bound.
     const submittedAt = new Date(Date.now() + 2 * 60_000).toISOString()
     const server = createSimulatedServer({ attempts: [killedFirst, { queryId: firstId, outcome: 'finished' }] })
 
@@ -1176,9 +1100,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(server.submits).toEqual([])
   })
 
-  // Finding 4 / round-2 item 4: a user denied clusterAllReplicas reads one
-  // replica. A run or a QueryFinish it finds there holds; anything else,
-  // a failure row included, may differ on another replica.
   test('a resume whose replica probe is denied trusts only a run or a QueryFinish it finds', async () => {
     const denied = 'Code: 497. DB::Exception: default: Not enough privileges. (ACCESS_DENIED)'
     const deniedReason = `the user may not read every replica (${denied}), and the replica it can read shows neither a run of it nor a QueryFinish`
@@ -1202,7 +1123,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
       .rejects.toThrow(unknownError(recordedReplayId, deniedReason))
     expect(failedLocally.submits).toEqual([])
 
-    // A failure this release proved before the denial stays proven.
     const proven = createSimulatedServer({ attempts: [{ queryId: recordedReplayId, outcome: 'failed' }], nextOutcomes: ['finished'] })
     deny(proven)
     const replayed = await runOnce(proven, { c1: { ...recorded.c1, status: 'failed' } }, { replayFailed: true })
@@ -1216,8 +1136,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(found.submits).toEqual([])
   })
 
-  // Round-2 item 8: with clickhouse.cluster set and the cluster denied, the
-  // reads use the local tables, as chkit-py does.
   test('a denied explicit cluster reads the local tables, the polls too', async () => {
     const denied = 'Code: 497. DB::Exception: default: Not enough privileges. (ACCESS_DENIED)'
     const reads: string[] = []
@@ -1266,7 +1184,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     for (const sql of reads) expect(sql).toMatch(/FROM system\.(processes|query_log)/)
   })
 
-  // Round-2 item 1: SIGINT and SIGTERM abort the run's signal.
   test('an aborted run submits no new chunk and reports nothing after it rejects', async () => {
     const controller = new AbortController()
     const submits: string[] = []
@@ -1274,7 +1191,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     const executor = createMockExecutor(new Map([[`backfill-${PLAN_ID}-c1`, [{ status: 'finished', writtenRows: 1, writtenBytes: 1, durationMs: 1 }]]]))
     executor.submit = (_sql, queryId, _settings, submitOptions) => {
       const admission = submitOptions?.admission
-      // The request is created, then the run is interrupted.
       if (admission && !admission.admit()) return Promise.reject(sendNotAdmittedError())
       admission?.handedOff?.()
       submits.push(queryId ?? '')
@@ -1302,9 +1218,7 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(reports.at(-1)?.c1).toEqual({ status: 'pending', queryId: `backfill-${PLAN_ID}-c1`, singleSend: true })
   })
 
-  // Round 3 item 1: before this release a resume could send the chunk's id a
-  // second time, so a failure row of an older release's attempt may belong
-  // to a send whose QueryFinish is still on its way.
+  // An older release could send a chunk's id twice, so a failure row may belong to one send only.
   test('a failure row of an attempt an older release recorded is unknown, not a failure', async () => {
     for (const resumeFrom of [{}, { c1: { status: 'pending' as const } }, { c1: { status: 'failed' as const, queryId: firstId } }]) {
       const server = createSimulatedServer({ attempts: [killedFirst], nextOutcomes: ['finished'] })
@@ -1314,15 +1228,12 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
       expect(server.submits).toEqual([])
     }
 
-    // The second send's QueryFinish arrives: done, with no flag.
     const late = createSimulatedServer({ attempts: [killedFirst, { queryId: firstId, outcome: 'finished', hiddenLogReads: 2 }] })
     const result = await runOnce(late, { c1: { status: 'pending' } }, { replayFailed: true, checkpointVersion: undefined })
     expect(late.submits).toEqual([])
     expect(result.progress.c1).toMatchObject({ status: 'done', queryId: firstId })
   })
 
-  // Round 3 item 2: two replicas, one unavailable. A probe that skipped it
-  // would count one host and read one replica's log as the whole truth.
   test('a resume whose strict probe meets an unavailable replica submits nothing', async () => {
     const server = createSimulatedServer({ attempts: [{ queryId: recordedReplayId, outcome: 'failed' }], nextOutcomes: ['finished'] })
     const query = server.executor.query.bind(server.executor)
@@ -1340,12 +1251,8 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(server.submits).toEqual([])
   })
 
-  // Round 3 item 3: chunk B waits on its pre-send checkpoint while chunk A's
-  // outcome turns out unknown. B must not be sent, and keeps its state.
   test('a chunk whose pre-send checkpoint finishes after the dispatch stopped is not sent', async () => {
     const submits: string[] = []
-    // A is in flight from an earlier run (its polls write nothing until it
-    // turns out unknown), and fails after writing rows: unknown at once.
     const executor = createMockExecutor(new Map<string, QueryStatus[]>([
       [`backfill-${PLAN_ID}-c1`, [{ status: 'running' }, { status: 'failed', error: 'late block', durationMs: 1 }]],
     ]))
@@ -1372,7 +1279,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
       checkpointVersion: CHECKPOINT_VERSION,
       onProgress: async (progress) => {
         saved.push(progress)
-        // Hold B's pre-send write while A's polls classify A.
         if (progress.c2?.queryId !== undefined && !held) {
           held = true
           await new Promise((resolve) => setTimeout(resolve, 100))
@@ -1385,7 +1291,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(saved.at(-1)?.c2).toEqual({ status: 'pending' })
   })
 
-  // Round 3 item 3: the interrupt lands while a chunk's SQL is being built.
   test('a chunk interrupted while its SQL is built is not sent', async () => {
     const controller = new AbortController()
     const submits: string[] = []
@@ -1411,8 +1316,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(submits).toEqual([])
   })
 
-  // Round 3 item 8: a replay gets its id when it is sent, so a proved failure
-  // the run never reaches keeps its evidence.
   test('a replay the run never reaches keeps its failed state and query id', async () => {
     const executor = createMockExecutor(new Map<string, QueryStatus[]>([
       [`backfill-${PLAN_ID}-c1`, [{ status: 'failed', error: 'OOM', durationMs: 1 }]],
@@ -1441,8 +1344,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(saved.at(-1)?.c1?.queryId?.startsWith(`backfill-${PLAN_ID}-c1-`)).toBe(true)
   })
 
-  // Round 3 item 9: a read that hangs before the dispatch does not keep an
-  // interrupted resume waiting.
   test('an abort during a hung resume read rejects at once', async () => {
     const controller = new AbortController()
     const executor = createMockExecutor(new Map())
@@ -1462,8 +1363,7 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     await expect(run).rejects.toThrow(`Backfill plan ${PLAN_ID}: interrupted.`)
   })
 
-  // Round 5 item 5: a version-2 writer saved each id before its submit, so
-  // its pending chunk without one was never sent; only singleSend is dropped.
+  // A version-2 writer saved each id before its submit, so its pending chunk without one was never sent.
   test('a version-2 checkpoint keeps its never-sent chunks and drops singleSend', async () => {
     const server = createSimulatedServer({ attempts: [killedFirst], nextOutcomes: ['finished'] })
     await expect(runOnce(server, { c1: { status: 'failed', queryId: firstId, singleSend: true } }, { replayFailed: true, checkpointVersion: 2 }))
@@ -1476,9 +1376,7 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(result.progress.c1?.status).toBe('done')
   })
 
-  // Round 4 item 3: the checkpoint a rollback to an older release rewrites
-  // without a version keeps this release's singleSend markers; that release
-  // may have resent the ids, so the markers prove nothing (shared fixture).
+  // An older release keeps the singleSend markers it does not know, but may have resent the ids.
   test('a rolled-back checkpoint\'s singleSend markers prove nothing', async () => {
     const fixture = JSON.parse(readFileSync(new URL('../../../test/fixtures/backfill-rollback-checkpoint.json', import.meta.url), 'utf8')) as { progress: BackfillProgress }
     const failedBeforeStart: QueryStatus[] = [{ status: 'failed', error: 'Code: 394. QUERY_WAS_CANCELLED', durationMs: 1 }]
@@ -1517,8 +1415,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
     expect(accepted.completed).toBe(2)
   })
 
-  // Round 4 item 2: an executor that does not say it sends once records no
-  // singleSend, so a failure of its attempt is never proof.
   test('an attempt of an executor that may resend is never proved failed', async () => {
     const executor = createMockExecutor(new Map([[`backfill-${PLAN_ID}-c1`, [{ status: 'failed', error: 'OOM', durationMs: 1 }]]]))
     const generic: ClickHouseExecutor = { ...executor, submitSendsOnce: undefined }
@@ -1539,8 +1435,6 @@ describe('executeBackfill replays under a query id of their own (#765)', () => {
   })
 })
 
-// Round 4 items 1 and 4, through the real executor and its driver: a stand-in
-// for ClickHouse's HTTP interface records every request.
 describe('executeBackfill interrupted around the send (#765, round 4)', () => {
   let server: http.Server
   const received: string[] = []
@@ -1567,7 +1461,6 @@ describe('executeBackfill interrupted around the send (#765, round 4)', () => {
 
   async function interruptedReplay(interrupt: (controller: AbortController, executor: ClickHouseExecutor) => { buildQuery: () => string }) {
     const executor = createStatelessClickHouseExecutor({ url, username: 'default', password: '', database: 'default' })
-    // The resume's reads find the chunk's proved failure.
     const query = executor.query.bind(executor)
     executor.query = async <T>(sql: string, settings?: Record<string, unknown>): Promise<T[]> => {
       if (sql.includes('now64')) return [{ now_ms: String(Date.now()) }] as T[]
@@ -1599,8 +1492,6 @@ describe('executeBackfill interrupted around the send (#765, round 4)', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
     await executor.close()
 
-    // Nothing reached the server, nothing was saved after the interrupt
-    // returned, and the proved failure was saved back before it did.
     expect(received.slice(before).filter((id) => id.startsWith(`backfill-${PLAN_ID}-c1-`))).toEqual([])
     expect(reports).toHaveLength(reported)
     expect(reports.at(-1)?.c1).toMatchObject(previous)
@@ -1627,8 +1518,6 @@ describe('executeBackfill interrupted around the send (#765, round 4)', () => {
     }))
   })
 
-  // Round 5 item 4: an executor that cannot refuse a send as its request is
-  // created could send after the interrupt returned.
   test('an interruptible run refuses an executor without submitSendsOnce', async () => {
     const generic: ClickHouseExecutor = { ...createMockExecutor(new Map()), submitSendsOnce: undefined }
 
@@ -1641,8 +1530,6 @@ describe('executeBackfill interrupted around the send (#765, round 4)', () => {
     })).rejects.toThrow('An interruptible backfill needs an executor with submitSendsOnce')
   })
 
-  // Whole-branch review: a failure proves a safe replay only with an explicit
-  // zero for its written rows, and none seen written before.
   for (const [writtenRows, seen, reason] of [
     [null, undefined, 'system.query_log does not say how many rows it wrote'],
     ['', undefined, 'system.query_log does not say how many rows it wrote'],
@@ -1668,7 +1555,6 @@ describe('executeBackfill interrupted around the send (#765, round 4)', () => {
         planId: PLAN_ID,
         chunks: [{ id: 'c1' }],
         buildQuery: () => 'SELECT 1',
-        // In flight when the run stopped: its failure is proven here or never.
         resumeFrom: { c1: { status: 'submitted', queryId: `backfill-${PLAN_ID}-c1`, singleSend: true, ...(seen === undefined ? {} : { writtenRows: seen }) } },
         checkpointVersion: CHECKPOINT_VERSION,
         replayFailed: true,
@@ -1681,13 +1567,10 @@ describe('executeBackfill interrupted around the send (#765, round 4)', () => {
 })
 
 
-// Opus critic, item 2: a failure this release proved is not proven again. Its
-// query_log rows may have aged out, or sit on a replica the resume cannot read.
 describe('a resume after a proven failure whose query_log rows are gone', () => {
   const failure = { status: 'failed' as const, queryId: `backfill-${PLAN_ID}-c1`, error: 'Code: 241 MEMORY_LIMIT_EXCEEDED' }
 
   async function resume(c1: BackfillProgress[string], flags: { replayFailed?: boolean } = {}) {
-    // query_log has nothing for c1; every attempt sent finishes.
     const statuses = new Map<string, QueryStatus[]>()
     const executor = createMockExecutor(statuses)
     const submits: string[] = []
@@ -1737,8 +1620,6 @@ describe('a resume after a proven failure whose query_log rows are gone', () => 
   })
 })
 
-// Opus critic, item 1: an interrupt never waits without end for a request
-// that was admitted and never started.
 describe('an interrupt while an admitted send never hands off', () => {
   async function stalledRun(executor: ClickHouseExecutor, handoffTimeoutMs: number) {
     const controller = new AbortController()
@@ -1776,8 +1657,7 @@ describe('an interrupt while an admitted send never hands off', () => {
     controller.abort()
     const error = await run.then(() => undefined, (rejection: unknown) => rejection)
     const elapsed = Date.now() - started
-    // The socket chkit opened is gone: nothing of the request is written later.
-    // (The server sees the close a moment later, slower under load.)
+    // The server sees the close a moment later.
     const deadline = Date.now() + 2_000
     while (closed.length < connections.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
     const closedByClient = closed.length
@@ -1795,8 +1675,6 @@ describe('an interrupt while an admitted send never hands off', () => {
   test('a send stuck before it reaches the transport keeps the lock', async () => {
     const executor = createMockExecutor(new Map())
     let sending = false
-    // Admitted by the run, then stuck before its request reaches the
-    // transport (nothing there to abandon).
     executor.submit = () => {
       sending = true
       return new Promise<string>(() => undefined)
@@ -1813,8 +1691,6 @@ describe('an interrupt while an admitted send never hands off', () => {
   })
 })
 
-// Opus critic, parallel_distributed_insert_select: with no failure provable
-// for the target, a zero-row failure is unknown and nothing is replayed.
 test('a zero-row failure of a target whose failures cannot be proven is unknown', async () => {
   const reason = 'its target app.events is a Distributed table, whose shards can write the rows of an INSERT SELECT without system.query_log counting them in its written_rows'
   const submits: string[] = []
@@ -1838,18 +1714,13 @@ test('a zero-row failure of a target whose failures cannot be proven is unknown'
     unprovableFailures: reason,
   })
 
-  // A run that sees the failure stops instead of recording it failed.
   await expect(run(undefined)).rejects.toThrow(`chunk c1 (query_id backfill-${PLAN_ID}-c1): ${reason}.`)
   expect(submits).toEqual([`backfill-${PLAN_ID}-c1`])
-  // A resume with --replay-failed replays nothing.
   await expect(run({ c1: { status: 'submitted', queryId: `backfill-${PLAN_ID}-c1`, singleSend: true } }, true))
     .rejects.toThrow(`chunk c1 (query_id backfill-${PLAN_ID}-c1): ${reason}.`)
   expect(submits).toHaveLength(1)
 })
 
-// Coordinator follow-up: the interrupt never waits without end behind a
-// checkpoint write. A write under way ends within the interrupt's bounded
-// wait, or the lock stays; no write starts after the interrupt returns.
 describe('an interrupt while a checkpoint write is under way', () => {
   const HUNG = 'The checkpoint write under way did not finish in time: it may still complete while this process runs, so the plan\'s lock stays in place.'
 
@@ -1869,7 +1740,6 @@ describe('an interrupt while a checkpoint write is under way', () => {
         writes.push(progress.c1?.status ?? '')
         if (progress.c1?.status !== 'submitted') return
         writing = true
-        // The write that records the chunk submitted is slow, or hangs.
         return new Promise<void>((resolve) => {
           if (writeMs !== undefined) {
             controller.signal.addEventListener('abort', () => setTimeout(resolve, writeMs), { once: true })
@@ -1902,15 +1772,10 @@ describe('an interrupt while a checkpoint write is under way', () => {
     expect(error).toBeInstanceOf(BackfillInterruptedError)
     expect(error).toMatchObject({ keepLock: false })
     expect(elapsed).toBeGreaterThanOrEqual(80)
-    // No write starts after the interrupt returned.
     expect(writes).toHaveLength(written)
   })
 })
 
-// Opus re-review: with parallel replicas, the initiator's failure row says
-// written_rows = 0 while its secondary queries committed rows, and a
-// replica's query_log can flush them late. Any secondary query seen for an
-// attempt makes its failure unknown, whatever its written rows say.
 describe('a failure whose attempt ran secondary queries', () => {
   const id = `backfill-${PLAN_ID}-c1`
   const failure = { query_id: id, is_initial_query: 1, type: 'ExceptionWhileProcessing', written_rows: '0', written_bytes: '0', query_duration_ms: '1', exception: 'transient' }
@@ -1968,17 +1833,12 @@ describe('a failure whose attempt ran secondary queries', () => {
   test('without a secondary query, the failure read after the window is proof, and the chunk is replayed', async () => {
     const { error, submits } = await resume([])
 
-    // The replay's own reads find nothing, so its outcome is unknown; it was sent once.
     expect(submits).toHaveLength(1)
     expect(submits[0]).toStartWith(`${id}-`)
     expect(error?.message).not.toContain('secondary')
   })
 })
 
-// Codex round 9: what a read saw of an attempt outlives the read. A secondary
-// query seen while the primary still ran, or a written row, keeps its failure
-// unproven after that evidence is gone, also across a restart, and revokes a
-// failure recorded as proven.
 describe('evidence against a proof is kept in the checkpoint', () => {
   const id = `backfill-${PLAN_ID}-c1`
   const failureRow = (written: string) => ({ query_id: id, is_initial_query: 1, type: 'ExceptionWhileProcessing', written_rows: written, written_bytes: '0', query_duration_ms: '1', exception: 'transient' })
@@ -2022,8 +1882,6 @@ describe('evidence against a proof is kept in the checkpoint', () => {
   }
 
   test('a secondary query seen only while the primary ran keeps a later zero-row failure unproven, across a restart', async () => {
-    // First the primary and a secondary that wrote 50 rows run; then only the
-    // primary's zero-row failure is left.
     const { executor, submits } = executorWith((read) => read === 1
       ? { processes: [running(id, 1, '0'), running('secondary-1', 0, '50')], log: [] }
       : { processes: [], log: [failureRow('0')] })
@@ -2034,7 +1892,6 @@ describe('evidence against a proof is kept in the checkpoint', () => {
     expect(first.saved).toMatchObject({ queryId: id, secondaryQueryId: 'secondary-1' })
     expect(first.saved?.status).not.toBe('failed')
 
-    // A new process resumes from that checkpoint: the secondary is gone from every table.
     const restarted = await resume(executor, first.saved as BackfillProgress[string])
     expect(restarted.error?.message).toContain(SECONDARY)
     expect(submits).toEqual([])
@@ -2069,8 +1926,6 @@ describe('evidence against a proof is kept in the checkpoint', () => {
   })
 })
 
-// Codex round 9: the first checkpoint write, before any chunk is sent, gets
-// the same bounded interrupt as the others.
 describe('an interrupt during the first checkpoint write', () => {
   async function interruptFirstWrite(writeMs: number | undefined) {
     const controller = new AbortController()
@@ -2131,9 +1986,6 @@ describe('an interrupt during the first checkpoint write', () => {
   })
 })
 
-// Codex round 10: written-row evidence only ever grows. A process snapshot
-// with fewer rows, read before query_log in the same poll, cannot lower it,
-// and a resume records what a running process wrote.
 describe('written rows are a maximum', () => {
   const id = `backfill-${PLAN_ID}-c1`
   const WROTE_5 = `chunk c1 (query_id ${id}): it failed after writing 5 rows, which a replay would write again.`
@@ -2194,10 +2046,6 @@ describe('written rows are a maximum', () => {
   })
 })
 
-// Codex round 11: every successful observation is merged and saved before
-// the next read or wait, whatever comes next: a log read that fails after
-// system.processes answered, a later read of the resume's sync that fails,
-// and a QueryFinish that reports fewer rows.
 describe('every observation is saved before the next read', () => {
   const id = (chunk: string) => `backfill-${PLAN_ID}-${chunk}`
   const processRow = (queryId: string, written: string, initial = 1, of = queryId) => ({ query_id: queryId, initial_query_id: of, is_initial_query: initial, read_rows: '0', read_bytes: '0', written_rows: written, written_bytes: '0', elapsed: 1 })
@@ -2269,7 +2117,6 @@ describe('every observation is saved before the next read', () => {
 
     const { error, reports } = await resume(executor, {
       c1: { status: 'submitted', queryId: id('c1'), singleSend: true },
-      // Recorded, and with no outcome yet: the sync reads it again.
       c2: { status: 'pending', queryId: id('c2'), singleSend: true },
     })
 
@@ -2287,8 +2134,6 @@ describe('every observation is saved before the next read', () => {
   })
 })
 
-// Round 11: a save the resume's sync makes is a checkpoint write like any
-// other: an interrupt waits for it within its bound, or keeps the lock.
 test('an interrupt during a hung save of the resume’s sync keeps the lock', async () => {
   const id = `backfill-${PLAN_ID}-c1`
   const executor = createMockExecutor(new Map())
@@ -2322,8 +2167,6 @@ test('an interrupt during a hung save of the resume’s sync keeps the lock', as
   expect(error).toMatchObject({ keepLock: true })
 })
 
-// Codex round 12: what system.processes showed is saved before query_log is
-// read, so an interrupt while that read hangs keeps it.
 test('an interrupt while the query_log read hangs keeps what system.processes showed', async () => {
   const id = `backfill-${PLAN_ID}-c1`
   const executor = createMockExecutor(new Map())
@@ -2358,8 +2201,6 @@ test('an interrupt while the query_log read hangs keeps what system.processes sh
   expect(reports.at(-1)?.c1).toMatchObject({ writtenRows: 5 })
 })
 
-// Codex round 12: checkpoint writes run one at a time and in order, so an
-// older write never lands after a newer one, and an interrupt waits for all.
 test('checkpoint writes land in order, and an interrupt waits for an older slow one', async () => {
   const statuses = new Map<string, QueryStatus[]>([
     [`backfill-${PLAN_ID}-c1`, [{ status: 'running', writtenRows: 5 }]],
@@ -2382,7 +2223,6 @@ test('checkpoint writes land in order, and an interrupt waits for an older slow 
     onProgress: async () => {
       const call = ++calls
       called.push(call)
-      // The second write (a chunk's pre-send record) is slow.
       if (call === 2) {
         await new Promise((resolve) => setTimeout(resolve, 150))
         slowDone = Date.now()
@@ -2401,9 +2241,6 @@ test('checkpoint writes land in order, and an interrupt waits for an older slow 
   expect(returned).toBeGreaterThanOrEqual(slowDone)
 })
 
-// Codex round 13: a checkpoint save that fails while a poll reads is no
-// read error to retry: it ends the run, as it did before saves moved into
-// the read.
 test('a checkpoint save that fails during a poll ends the run', async () => {
   const statuses = new Map<string, QueryStatus[]>([
     [`backfill-${PLAN_ID}-c1`, [{ status: 'running', writtenRows: 5 }, { status: 'finished', writtenRows: 5 }]],
@@ -2439,8 +2276,6 @@ test('a checkpoint save that fails during a poll ends the run', async () => {
   expect(submits).toEqual([`backfill-${PLAN_ID}-c1`])
 })
 
-// Codex round 13: a checkpoint write already queued when the interrupt
-// returns never starts: the queue checks the seal as it dequeues.
 test('a write queued behind a hung one never starts after the interrupt returned', async () => {
   const controller = new AbortController()
   let calls = 0

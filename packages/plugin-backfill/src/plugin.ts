@@ -92,9 +92,7 @@ async function runBackfill(input: {
 
   const paths = backfillPaths(stateDir, plan.planId)
 
-  // The lock is held from before the checkpoint is read until the run ends,
-  // so two runs or resumes never submit one chunk under two query ids, and
-  // released on SIGINT or SIGTERM once no chunk can write the checkpoint (#765).
+  // Taken before the checkpoint is read, so two runs never submit one chunk under two query ids.
   return withRunLock(runLockPath(paths.runsDir, plan.planId), plan.planId, (signal) =>
     runBackfillLocked(input, plan, paths, signal),
   )
@@ -106,11 +104,8 @@ async function runBackfillLocked(
   paths: ReturnType<typeof backfillPaths>,
   signal: AbortSignal,
 ): Promise<number> {
-  // insertSettings that would undo what chkit writes on the INSERT are
-  // refused before anything is read or submitted.
   const cutover = Boolean(plan.execution.cutoverKey?.length && plan.execution.targetColumns?.length)
   assertInsertSettingsKeepPinned(input.insertSettings, undefined, { cutover })
-  // Check for existing run state
   const existingRun = await readRun(paths.runPath)
 
   if (input.resume) {
@@ -137,8 +132,6 @@ async function runBackfillLocked(
   })
 
   if (existingRun && !input.resume) {
-    // `run` command (no resumeFrom) must not silently continue an existing run.
-    // Users should use `backfill resume` instead.
     const status = existingRun.status
     if (status === 'completed') {
       throw new BackfillConfigError(
@@ -155,8 +148,7 @@ async function runBackfillLocked(
     )
   }
 
-  // Chunk workers read and poll concurrently, which a session-bound executor
-  // rejects ("Session is locked by a concurrent client"): a stateless one.
+  // Chunk workers query concurrently, which a session-bound executor rejects.
   const db = createStatelessClickHouseExecutor(input.clickhouse)
 
   try {
@@ -193,8 +185,7 @@ async function runBackfillLocked(
       targetColumns: plan.execution.targetColumns,
       insertableColumns,
     })
-    // A resume keeps the format it read until executeBackfill reports
-    // progress, which is always in this release's format.
+    // Progress that executeBackfill reports is always in this release's format.
     const checkpointVersion = input.resume ? existingRun?.checkpointVersion : CHECKPOINT_VERSION
     const runState: BackfillRunState = {
       planId: plan.planId,
@@ -240,8 +231,7 @@ async function runBackfillLocked(
       replayFailed: input.resume?.replayFailed,
       acceptUnknown: input.resume?.acceptUnknown,
       unprovableFailures,
-      // Chunks report progress concurrently; one write at a time keeps an
-      // older snapshot's rename from landing after a newer one.
+      // One write at a time, so an older snapshot never lands after a newer one.
       onProgress: (progress) => {
         runState.progress = progress
         runState.checkpointVersion = CHECKPOINT_VERSION
@@ -252,7 +242,6 @@ async function runBackfillLocked(
     })
     await progressWrites
 
-    // A run is completed only when every chunk is done (#765).
     if (result.failed === 0 && result.completed !== result.total) {
       throw new Error(
         `Backfill plan ${plan.planId}: ${result.total - result.completed} of ${result.total} chunks did not run, so the run is not marked completed. Resume it.`,
@@ -293,8 +282,7 @@ async function runBackfillLocked(
 
     return result.failed > 0 ? 1 : 0
   } finally {
-    // After an interrupt the process exits once the lock is released: a
-    // close that waits for a running INSERT would hold it until the INSERT ends.
+    // A close would wait for a running INSERT and hold the lock until it ends.
     if (signal.aborted) void db.close().catch(() => undefined)
     else await db.close()
   }
@@ -334,9 +322,7 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
               )
             }
 
-            // Planning only reads, and chunk refinement reads several slices
-            // at once, which a session-bound executor rejects ("Session is
-            // locked by a concurrent client").
+            // Chunk refinement queries concurrently, which a session-bound executor rejects.
             const db = createStatelessClickHouseExecutor(context.config.clickhouse)
 
             try {
@@ -349,11 +335,8 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
                   const result = await db.query(sql, settings)
                   return result as T[]
                 },
-                // ObsessionDB enables parallel replicas by default, which inflates
-                // aggregate results (count, GROUP BY). Disable for planning queries
-                // until ObsessionDB handles it at the profile level. Under the name
-                // every ClickHouse version accepts: enable_parallel_replicas is only
-                // an alias of it from 24.10 on, and older servers reject it.
+                // Parallel replicas, on by default on ObsessionDB, inflate count and GROUP BY results.
+                // Servers before 24.10 reject the alias enable_parallel_replicas.
                 querySettings: { allow_experimental_parallel_reading_from_replicas: 0 },
               })
 
@@ -551,7 +534,7 @@ export function createBackfillPlugin(options: PluginConfig = {}): BackfillPlugin
     ],
     hooks: {
       onConfigLoaded() {
-        // Plugin-level options validated softly at load time via PluginConfigSchema.
+        // onCheck validates the options.
       },
       async onCheck({ config: appConfig, configPath, options }) {
         const opts = CheckSchema.parse(options)

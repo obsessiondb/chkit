@@ -5,11 +5,6 @@ import { join } from 'node:path'
 
 import type { EndpointRender, OracleObject, OracleSnapshot } from './compare.js'
 
-/**
- * Access to Tinybird Local for the parity harness: its HTTP API (port 7181)
- * and the ClickHouse inside the `tinybird-local` container. Everything here is
- * local; nothing talks to Tinybird Cloud.
- */
 export interface LocalTarget {
   container: string
   apiUrl: string
@@ -33,7 +28,6 @@ export async function run(command: string, args: string[], options: { cwd?: stri
   })
 }
 
-/** Rows of a query run by `clickhouse-client` inside the container; params bind as `{name:Type}`. */
 export async function localQuery<T>(target: LocalTarget, sql: string, params: Record<string, string> = {}): Promise<T[]> {
   // clickhouse-client reads param values in escaped (TSV) form.
   const escapeValue = (value: string) => value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r')
@@ -58,7 +52,6 @@ export async function tbBuild(projectDir: string, tbBin: string, maxDepth: numbe
   return run(tbBin, ['--max-depth', String(maxDepth), 'build'], { cwd: projectDir })
 }
 
-/** The token of the Local workspace `tb build` used for this project folder. */
 export async function workspaceToken(target: LocalTarget, projectDir: string): Promise<{ name: string; token: string }> {
   const tokens = (await (await fetch(`${target.apiUrl}/tokens`)).json()) as { admin_token: string }
   const listing = (await (await fetch(`${target.apiUrl}/v1/user/workspaces?with_organization=true&token=${tokens.admin_token}`)).json()) as {
@@ -73,11 +66,7 @@ export async function workspaceToken(target: LocalTarget, projectDir: string): P
   return { name, token: workspace.token }
 }
 
-/**
- * Inside a git repository on a branch other than main/master, `tb build`
- * targets a Local workspace named after the branch (`sanitize_branch_name` in
- * the Tinybird CLI).
- */
+/** On a git branch other than main/master, `tb build` targets a Local workspace named after the branch (`sanitize_branch_name`). */
 async function gitBranchWorkspace(projectDir: string): Promise<string | undefined> {
   const branch = (await run('git', ['-C', projectDir, 'rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim()
   if (!branch || branch === 'HEAD' || branch === 'main' || branch === 'master') return undefined
@@ -111,7 +100,6 @@ interface CopyPipe {
   schedule?: { cron: string | null; timezone: string }
 }
 
-/** Everything Tinybird created for the project, read from Local. */
 export async function captureOracle(
   target: LocalTarget,
   token: string,
@@ -215,11 +203,6 @@ while True:
     threading.Thread(target=handle, args=(connection,), daemon=True).start()
 `
 
-/**
- * Publishes the Local ClickHouse HTTP port on 127.0.0.1:<port> through a small
- * TCP forwarder container (run from the image Tinybird Local already uses), so
- * chkit can apply the schema to the same ClickHouse that holds the oracle.
- */
 export async function startProxy(target: LocalTarget, port: number): Promise<{ url: string; stop: () => Promise<void> }> {
   const ip = (await run('docker', ['inspect', '-f', '{{.NetworkSettings.IPAddress}}', target.container])).trim()
   const image = (await run('docker', ['inspect', '-f', '{{.Config.Image}}', target.container])).trim()

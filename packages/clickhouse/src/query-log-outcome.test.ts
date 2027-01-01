@@ -13,7 +13,6 @@ const row = (type: string, overrides: Partial<QueryLogRow> = {}): QueryLogRow =>
 })
 const duplicate = row('ExceptionBeforeStart', { exception: 'Code: 216. QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING', exception_code: '216' })
 
-// #767 (Opus review): every entry of the id decides its outcome, newest first.
 describe('queryLogOutcome', () => {
   test('a QueryFinish outranks a newer duplicate-delivery rejection', () => {
     expect(queryLogOutcome([duplicate, row('QueryFinish')])).toEqual({ status: 'finished', writtenRows: 1, writtenBytes: 8, durationMs: 10 })
@@ -24,11 +23,6 @@ describe('queryLogOutcome', () => {
     expect(queryLogOutcome([duplicate, row('ExceptionBeforeStart', { exception: 'Code: 60' })])).toMatchObject({ status: 'failed', error: 'Code: 60', beforeStart: true })
   })
 
-  // #767 (Opus re-review): a redelivered request that ran twice logs two
-  // terminal entries; a partial ExceptionWhileProcessing beside a QueryFinish
-  // says some writes may have been applied twice, so neither decides.
-  // #767 (Opus re-review): a fan-out that lists one node twice returns its
-  // entry twice; that is one run.
   test('one entry returned twice by a node listed twice is one entry', () => {
     const once = row('QueryFinish', { server: 'uuid-a', event_at: '2026-11-19 00:00:00.000001' })
     expect(queryLogOutcome([once, { ...once }]).status).toBe('finished')

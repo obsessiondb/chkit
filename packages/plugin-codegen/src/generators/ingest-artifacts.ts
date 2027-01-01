@@ -19,7 +19,6 @@ function computeRelativeImportPath(fromFile: string, toFile: string): string {
   const fromDir = dirname(fromFile)
   let rel = relative(fromDir, toFile)
   if (!rel.startsWith('.')) rel = `./${rel}`
-  // Replace .ts extension with .js for ESM imports
   return rel.replace(/\.ts$/, '.js')
 }
 
@@ -102,7 +101,6 @@ export function generateIngestArtifacts(
 
   lines.push('')
   lines.push('export interface Ingestor {')
-  // Only schemas with EPHEMERAL inputs need a column list; others keep their output unchanged.
   if (tables.some(hasEphemeralColumns)) {
     lines.push('  /** Forward `columns` as the INSERT column list: without it ClickHouse drops EPHEMERAL inputs. */')
     lines.push('  insert(params: { table: string; values: Record<string, unknown>[]; compressed?: boolean; columns?: string[] }): Promise<void>')

@@ -7,12 +7,6 @@ import { createLiveExecutor, createPrefix, getLiveEnv } from './e2e-testkit.js'
 import type { ClickHouseExecutor } from './index.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 
-/**
- * `migrate` waits after each statement until every replica shows what the
- * statement set (#290). These run the planner's statements against the live
- * target, so a column definition ClickHouse formats differently from how chkit
- * wrote it would time out here.
- */
 describe('@chkit/clickhouse column definition wait e2e', () => {
   test('planned MODIFY, REMOVE, RENAME and index statements pass the wait on every replica', async () => {
     const env = getLiveEnv()
@@ -134,10 +128,6 @@ describe('@chkit/clickhouse column definition wait e2e', () => {
     try {
       await executor.command(`CREATE TABLE ${qualified} (id UInt32, s String DEFAULT 'old') ENGINE = MergeTree ORDER BY id`)
       await waitForDDLPropagation(executor, 'create_table', `table:${env.clickhouseDatabase}.${name}`)
-      // The statement never runs, as if the server accepted it without applying
-      // it. A wait that only checks the column is listed would pass. With a poll
-      // interval as long as the deadline, the wait ends after one check, which
-      // may take until the deadline to answer.
       await expect(
         waitForDDLPropagation(executor, 'alter_table_modify_column', `table:${env.clickhouseDatabase}.${name}:column:s`, {
           pollIntervalMs: 30_000,
@@ -152,7 +142,6 @@ describe('@chkit/clickhouse column definition wait e2e', () => {
   }, 60_000)
 })
 
-/** `fields` of the rows matching `where`, one sorted list per replica. */
 async function everyReplica(
   executor: ClickHouseExecutor,
   source: string,

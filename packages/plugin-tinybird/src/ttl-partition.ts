@@ -1,16 +1,8 @@
 import { identifierName, isTrivia, type SQLToken, tokenizeSQL } from '@chkit/core'
 
 /**
- * Tinybird's rule for defaulting `ttl_only_drop_parts = 1` on a datasource
- * (`should_default_ttl_only_drop_parts` in the Tinybird server, backed by
- * `chtoolset.check_ttl_partition_compatibility`). It is native code, so this is
- * a reimplementation from its observed behaviour; the recorded verdicts in
- * `test/fixtures/ttl-partition-matrix.json` are the specification.
- *
- * The TTL is checked only when it is one `inner ± interval [DELETE]` on the
- * column of a single-function partition key; it is compatible when the TTL
- * interval is at least the partition period and at least the period the TTL
- * truncates its column to.
+ * Reimplements Tinybird's native `chtoolset.check_ttl_partition_compatibility` from observed behaviour;
+ * the verdicts in `test/fixtures/ttl-partition-matrix.json` are the specification.
  */
 export type TtlPartitionVerdict = 'unchecked' | 'compatible' | 'incompatible'
 
@@ -41,7 +33,6 @@ const PARTITION_PERIODS: Record<string, number> = {
   toStartOfYear: 366 * DAY,
 }
 
-/** Functions a TTL may truncate its column with, and their period. */
 const INNER_PERIODS: Record<string, number> = {
   toStartOfMinute: 60,
   toStartOfHour: 3_600,
@@ -87,7 +78,6 @@ function stripWrappingParens(tokens: SQLToken[]): SQLToken[] {
   return current
 }
 
-/** Index of the parenthesis closing the one at `open`. */
 function closes(tokens: SQLToken[], open: number): number {
   let depth = 0
   for (let i = open; i < tokens.length; i++) {
@@ -143,7 +133,6 @@ function parseInner(cursor: Cursor): { column: string; innerPeriod: number } | u
   return { column: name, innerPeriod: period }
 }
 
-/** `toIntervalUnit(n)`, `INTERVAL n UNIT` or `INTERVAL 'n unit'` with a non-negative integer `n`, in seconds. */
 function parseInterval(cursor: Cursor): number | undefined {
   const [a, b, c, d] = cursor.tokens.slice(cursor.at, cursor.at + 4)
   if (a?.kind === 'identifier' && a.text.toUpperCase() === 'INTERVAL') {

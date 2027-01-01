@@ -1,19 +1,3 @@
-/* ════════════════════════════════════════════════════════════════
-   chkit docs — ObsessionDB "Tungsten / V5" design system
-   Ported from ob-db/src (index.css, docs-mdx-components, DocsLayout)
-   so the chkit docs share the same visual identity as the main site.
-
-   Identity:
-   - Near-black canvas (#0a0a0a), hairline borders, SHARP corners.
-   - Warm off-white ink (#f3f1ed), peach/orange accent (#FEA16E).
-   - Inter body, Geist headings, Geist Mono for labels + code.
-   - Mono uppercase micro-labels; bordered, blueprint-style tables.
-   - Centered, capped 1512px shell with a grid-margin gutter.
-   - Light theme available via the nav toggle.
-   ════════════════════════════════════════════════════════════════ */
-
-/* ── Font faces (match ob-db) ─────────────────────── */
-
 @font-face {
 	font-family: 'Geist';
 	src: url('/fonts/Geist-Variable.woff2') format('woff2');
@@ -49,7 +33,6 @@
 		U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/* Goldman — display face used only for the header wordmark. */
 @font-face {
 	font-family: 'Goldman';
 	src: url('/fonts/Goldman-Latin-400.woff2') format('woff2');
@@ -64,10 +47,7 @@
 	font-display: swap;
 }
 
-/* ── Dark theme tokens (default) ──────────────────── */
-
 :root {
-	/* V5 raw palette */
 	--bg: #0a0a0a;
 	--bg-2: #0d0d0d;
 	--line: rgba(255, 255, 255, 0.07);
@@ -78,7 +58,6 @@
 	--accent: #fea16e;
 	--accent-dim: rgba(254, 161, 110, 0.16);
 
-	/* Semantic ink-on-surface (themed) */
 	--txt: rgba(255, 255, 255, 0.72);
 	--txt-strong: #ffffff;
 	--txt-soft: rgba(255, 255, 255, 0.55);
@@ -86,26 +65,19 @@
 	--surface-2: rgba(255, 255, 255, 0.025);
 	--surface-3: rgba(255, 255, 255, 0.02);
 
-	/* Code surfaces — themed (Expressive Code carries dual syntax themes) */
-	--snippet-bg: #000000; /* code block bg (dark) */
+	--snippet-bg: #000000;
 	--code-text: rgba(232, 231, 227, 0.9);
 	--code-inline-bg: #000000;
-	--code-inline-text: var(--accent); /* orange inline code */
+	--code-inline-text: var(--accent);
 	--code-inline-border: rgba(255, 255, 255, 0.1);
-	/* PackagedCommand (pm tab box) chrome + command text */
 	--cmd-chrome: linear-gradient(180deg, rgba(20, 20, 20, 0.98) 0%, rgba(15, 15, 15, 0.98) 100%);
 	--cmd-text: rgba(232, 231, 227, 0.92);
 
-	/* Shell layout */
 	--chk-shell: 1512px;
-	--chk-margin: 1.5rem; /* grid margin (mobile) */
+	--chk-margin: 1.5rem;
 
-	/* Full-width band (e.g. "Compatible with") — lighter than the near-black
-	   canvas in dark mode. */
 	--chk-band: #17171a;
 }
-
-/* ── Light theme tokens ───────────────────────────── */
 
 :root[data-theme='light'] {
 	--bg: #faf9f7;
@@ -125,24 +97,19 @@
 	--surface-2: rgba(0, 0, 0, 0.035);
 	--surface-3: rgba(0, 0, 0, 0.025);
 
-	/* Light code surfaces (deeper so borderless blocks still read) */
 	--snippet-bg: #f6f4ef;
 	--code-inline-bg: rgba(194, 65, 12, 0.08);
-	--code-inline-text: var(--accent); /* burnt-orange inline code */
+	--code-inline-text: var(--accent);
 	--code-inline-border: rgba(0, 0, 0, 0.12);
-	--cmd-chrome: #ece7dd; /* light pm-tab chrome */
-	--cmd-text: #2a211a; /* dark command text */
+	--cmd-chrome: #ece7dd;
+	--cmd-text: #2a211a;
 
-	/* Full-width band — darker than the off-white canvas in light mode. */
 	--chk-band: #ece7dd;
 
-	/* Prefer crisp grey borders over heavy shadows in light mode. */
 	--sl-shadow-sm: 0 1px 1px rgba(0, 0, 0, 0.04);
 	--sl-shadow-md: 0 1px 2px rgba(0, 0, 0, 0.05);
 	--sl-shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.06);
 }
-
-/* ── Starlight variable mapping — dark ────────────── */
 
 :root {
 	--sl-font: 'Inter Variable', sans-serif;
@@ -161,7 +128,6 @@
 	--sl-color-accent: var(--accent);
 	--sl-color-accent-high: #ffc8a8;
 
-	/* Admonition / callout hues */
 	--sl-color-blue: #8cafff;
 	--sl-color-green: #78dcaa;
 	--sl-color-orange: var(--accent);
@@ -187,19 +153,13 @@
 	--sl-line-height: 1.66;
 	--sl-line-height-headings: 1.2;
 
-	/* Column proportions (a touch wider than ob-db's 244/760) */
-	--sl-content-width: 53rem; /* ~848px article */
-	--sl-sidebar-width: 16.75rem; /* ~268px nav rail */
+	--sl-content-width: 53rem;
+	--sl-sidebar-width: 16.75rem;
 
-	/* Breadcrumb subheader height (full-width bar below the nav) */
 	--chk-subheader-h: 50px;
 
-	/* Shared height for header controls (search trigger, GitHub badge,
-	   theme toggle) so they line up. */
 	--chk-control-h: 30px;
 }
-
-/* ── Starlight variable mapping — light ───────────── */
 
 :root[data-theme='light'] {
 	--sl-color-white: #16130f;
@@ -226,10 +186,7 @@
 	--sl-color-hairline-shade: var(--line);
 }
 
-/* ── Typography ───────────────────────────────────── */
-
-/* Paint the canvas on <html> so it persists across MPA navigations —
-   prevents the white "blink" between pages that ob-db (an SPA) avoids. */
+/* Painted on <html>, so the page does not blink white on navigation. */
 html {
 	background-color: var(--sl-color-bg);
 }
@@ -274,8 +231,6 @@ h1 {
 	font-weight: 600;
 }
 
-/* ── Links — accent underline ─────────────────────── */
-
 .sl-markdown-content a:not(:where(.not-content *)) {
 	color: var(--accent);
 	text-decoration-color: var(--accent-dim);
@@ -288,60 +243,39 @@ h1 {
 	text-decoration-color: var(--accent);
 }
 
-/* ════════════════════════════════════════════════════
-   Layout — centered, capped shell (match ob-db)
-   Starlight pins the left rail and right TOC to the viewport
-   (position: fixed), so we compute a "shell gutter" (empty space
-   outside the centered shell + grid margin) and pull the fixed rail,
-   the content start, the content's right edge, and the header content
-   in by that gutter.
-   ════════════════════════════════════════════════════ */
+/* Starlight fixes the left rail and right TOC to the viewport, so each is pulled in by a "shell gutter". */
 
 @media (min-width: 50em) {
 	:root {
-		--chk-margin: 3rem; /* grid margin (desktop, ob-db 48px) */
+		--chk-margin: 3rem;
 		--chk-edge: max(0px, calc((100vw - var(--chk-shell)) / 2));
 		--chk-gutter: calc(var(--chk-edge) + var(--chk-margin));
-		/* Left edge of the content column (rail + gutter + breathing room). */
 		--chk-content-inset: calc(var(--sl-sidebar-width) + var(--chk-gutter) + 1.5rem);
 	}
 
-	/* Pull the fixed left rail inward to the shell's left gutter. */
 	body .sidebar-pane {
 		inset-inline-start: var(--chk-gutter);
 	}
 
-	/* Start content after the rail + gutter, plus breathing room; inset right.
-	   Sidebar pages only — splash pages have no rail, so they keep
-	   Starlight's centered layout instead of being pushed right by the
-	   phantom sidebar-width inset. */
+	/* Sidebar pages only: splash pages have no rail and keep Starlight's centered layout. */
 	[data-has-sidebar] .main-frame {
 		--sl-content-inline-start: var(--chk-content-inset);
 		padding-inline-end: var(--chk-gutter);
 	}
 
-	/* Left-align the article in its column (ob-db style) instead of
-	   center-pushing it — keeps the title at a predictable left edge.
-	   Sidebar pages only (see above). */
 	[data-has-sidebar] .main-pane {
 		--sl-content-margin-inline: 0 0;
 	}
 
-	/* Breadcrumb stays at the shell gutter (far left). */
 	.chk-subheader {
 		padding-inline: var(--chk-gutter);
 	}
 
-	/* Zero the outer <header> element's own nav padding (1.5rem) so the
-	   inner .header's --chk-gutter is the single source of inline inset.
-	   Otherwise the logo gets outer-padding + gutter and sits ~24px right
-	   of the breadcrumb/sidebar. Background stays full-bleed (bg is on the
-	   outer header). */
+	/* The outer padding would add to the inner header's gutter. */
 	body header.header {
 		padding-inline: 0;
 	}
 
-	/* Header content shifted into the shell gutter; bg stays full-bleed. */
 	header.header > .header {
 		display: flex;
 		align-items: center;
@@ -352,27 +286,19 @@ h1 {
 		margin: 0;
 	}
 
-	/* Logo pinned left at the shell gutter; its auto end-margin pushes
-	   the search/controls group to the right edge. */
 	header.header > .header > .title-wrapper {
 		flex: 0 0 auto;
 		order: -1;
 		display: flex;
 		align-items: center;
 		gap: 1.5rem;
-		/* Show the nav links that sit next to the wordmark (Starlight clips
-		   the wrapper by default). */
+		/* Starlight clips the wrapper by default. */
 		overflow: visible;
-		/* Starlight pads the wrapper 0.25rem (focus ring) and compensates
-		   with a -0.25rem margin. Keep that negative start margin so the
-		   logo sits flush at the shell gutter, aligned with the breadcrumb
-		   and sidebar below it. */
+		/* Cancels the 0.25rem that Starlight pads the wrapper with. */
 		margin-inline-start: -0.25rem;
 		margin-inline-end: auto;
 	}
 
-	/* Center the primary nav in the header; search
-	   and the controls sit on the right. */
 	header.header .chk-topnav {
 		position: absolute;
 		left: 50%;
@@ -380,8 +306,6 @@ h1 {
 	}
 }
 
-/* Brand wordmark — Goldman display face, neutral ink (not the orange
-   accent Starlight uses for the site title). */
 .chk-wordmark,
 .chk-wordmark:hover {
 	font-family: 'Goldman', var(--sl-font);
@@ -393,8 +317,6 @@ h1 {
 	gap: 0.5rem;
 }
 
-/* Primary header nav — same mono uppercase face as
-   the "What you will find here" label, with generous spacing. */
 .chk-topnav {
 	display: flex;
 	align-items: center;
@@ -434,8 +356,6 @@ h1 {
 	line-height: 1.2;
 }
 
-/* Keep both product links clear of the wordmark and header controls
-   on smaller desktop screens. */
 @media (min-width: 50em) and (max-width: 75em) {
 	.chk-topnav {
 		gap: 0.75rem;
@@ -448,16 +368,12 @@ h1 {
 	}
 }
 
-/* Hide the centered nav on mobile (below 50em), matching Starlight's
-   mobile breakpoint where the hamburger menu takes over. */
 @media (max-width: 50em) {
 	.chk-topnav {
 		display: none;
 	}
 }
 
-/* Landing-only mobile hamburger (no-JS <details>). Hidden on desktop where
-   the inline nav shows; appears below 50em pinned to the header's right. */
 .chk-navmenu {
 	display: none;
 }
@@ -542,7 +458,6 @@ h1 {
 	}
 }
 
-/* Small "Docs" tag beside the wordmark (non-landing pages only). */
 .chk-wordmark-badge {
 	font-family: var(--sl-font-mono);
 	font-size: 0.625rem;
@@ -556,12 +471,9 @@ h1 {
 	line-height: 1;
 }
 
-/* TOC visible width ≈ ob-db's 200px index. */
 .right-sidebar-panel {
 	max-width: 15rem;
 }
-
-/* ── Chrome hairlines + blurred bars ──────────────── */
 
 .sidebar-pane {
 	border-inline-end: 1px solid var(--line);
@@ -569,7 +481,6 @@ h1 {
 	scrollbar-color: var(--line-2) transparent;
 }
 
-/* Sidebar content flush to the gutter — no left padding. */
 .sidebar-content {
 	padding-inline-start: 0;
 }
@@ -589,8 +500,6 @@ header.header {
 	background: var(--bg);
 }
 
-/* ── Sidebar nav — mono labels + sharp orange active ─ */
-
 .sidebar-content .group-label > span {
 	font-family: var(--sl-font-mono);
 	font-size: 0.6875rem;
@@ -600,9 +509,6 @@ header.header {
 	font-weight: 500;
 }
 
-/* Recreate ob-db's nav rail: a single hairline on the link list, with
-   links sitting directly on it. Neutralize Starlight's per-<li> border
-   and indent so the active orange border lands flush on the rail. */
 .sidebar-content ul.top-level ul {
 	border-inline-start: 1px solid var(--line);
 }
@@ -635,8 +541,6 @@ header.header {
 	font-weight: 500;
 }
 
-/* ── Right rail "On this page" — mono label + active ─ */
-
 .right-sidebar h2,
 mobile-starlight-toc h2,
 starlight-toc h2 {
@@ -653,13 +557,7 @@ starlight-toc a[aria-current='true'] {
 	border-inline-start-color: var(--accent);
 }
 
-/* ════════════════════════════════════════════════════
-   Breadcrumb subheader (PageTitle override)
-   ════════════════════════════════════════════════════ */
-
-/* Full-width bar fixed below the nav, above all three columns.
-   It lives inside the fixed <header> but position:fixed lets it escape
-   the nav box; columns are offset down by --chk-subheader-h below. */
+/* position: fixed lets it escape the fixed <header> it lives in. */
 .chk-subheader {
 	position: fixed;
 	inset-inline: 0;
@@ -672,7 +570,6 @@ starlight-toc a[aria-current='true'] {
 	background: var(--bg);
 }
 
-/* Offset the columns down to clear the fixed subheader (sidebar pages only). */
 :root:has(.chk-subheader) {
 	scroll-padding-top: calc(1.5rem + var(--sl-nav-height) + var(--sl-mobile-toc-height, 0px) + var(--chk-subheader-h));
 }
@@ -689,7 +586,6 @@ starlight-toc a[aria-current='true'] {
 	}
 }
 
-/* Keep mobile section navigation below the fixed breadcrumb bar. */
 mobile-starlight-toc nav {
 	top: calc(var(--sl-nav-height) + var(--chk-subheader-h) - 1px);
 }
@@ -737,8 +633,6 @@ mobile-starlight-toc .dropdown {
 	white-space: nowrap;
 }
 
-/* ── Inline code — sharp chip, themed ─────────────── */
-
 .sl-markdown-content code:not(:where(pre *)) {
 	font-family: var(--sl-font-mono);
 	font-size: 0.85em;
@@ -749,11 +643,6 @@ mobile-starlight-toc .dropdown {
 	border-radius: 0;
 	padding: 0.1em 0.4em;
 }
-
-/* ── Code blocks — sharp, bordered; themed via EC bg var ─
-   Expressive Code carries dual (dark + light) syntax themes and
-   switches on [data-theme]; we only drive its surface colour so the
-   block stays near-black in dark mode and light in light mode. */
 
 .expressive-code {
 	--ec-frm-edBg: var(--snippet-bg);
@@ -776,8 +665,6 @@ mobile-starlight-toc .dropdown {
 	border-radius: 0 !important;
 }
 
-/* ── Tables — blueprint frame, mono header + 1st col ─ */
-
 .sl-markdown-content table {
 	width: 100%;
 	border-collapse: collapse;
@@ -785,10 +672,7 @@ mobile-starlight-toc .dropdown {
 	overflow: hidden;
 }
 
-/* Starlight forces `display: block` on tables (mobile scroll), which stops
-   `width: 100%` from stretching columns and leaves a ragged empty edge.
-   On desktop, lay them out as real tables so columns fill the full width;
-   keep block + horizontal scroll on mobile. */
+/* Starlight sets `display: block` on tables, which stops `width: 100%` from stretching columns. */
 @media (min-width: 50em) {
 	body .sl-markdown-content table:not(:where(.not-content *)) {
 		display: table;
@@ -828,8 +712,6 @@ mobile-starlight-toc .dropdown {
 	color: var(--txt-strong);
 }
 
-/* ── Admonitions / asides — sharp, accent left border ─ */
-
 .starlight-aside {
 	border: 1px solid var(--line-2);
 	border-inline-start-width: 2px;
@@ -854,8 +736,6 @@ mobile-starlight-toc .dropdown {
 .starlight-aside--caution .starlight-aside__title { color: var(--accent); }
 .starlight-aside--danger { border-inline-start-color: #ff8787; }
 .starlight-aside--danger .starlight-aside__title { color: #e5484d; }
-
-/* ── Cards (splash + LinkCard) — sharp, bordered ───── */
 
 .card,
 .sl-link-card {
@@ -883,8 +763,6 @@ mobile-starlight-toc .dropdown {
 	color: var(--accent);
 }
 
-/* ── Prev / Next pagination — minimalist, no cards ──── */
-
 .pagination-links {
 	border-top: 1px solid var(--line);
 	padding-top: 1.5rem;
@@ -901,7 +779,6 @@ mobile-starlight-toc .dropdown {
 	color: var(--txt-soft);
 }
 
-/* The detail label ("Previous" / "Next") — tiny mono uppercase. */
 .pagination-links a > span {
 	font-family: var(--sl-font-mono);
 	font-size: 0.6875rem;
@@ -933,10 +810,6 @@ mobile-starlight-toc .dropdown {
 	color: var(--accent);
 }
 
-/* ── Hero (splash landing) — Drizzle-style content ──── */
-
-/* Hero-only splash: no bottom chrome (the hero divider, the content-panel
-   separator / <hr>, and the prev/next pagination are all dropped). */
 .hero {
 	border-bottom: 0;
 }
@@ -950,13 +823,11 @@ mobile-starlight-toc .dropdown {
 	display: none;
 }
 
-/* Tighter, heavier headline. */
 .hero h1 {
 	letter-spacing: -0.035em;
 	font-weight: 700;
 }
 
-/* "BACKED BY ObsessionDB" credit line under the copy. */
 .chk-backed {
 	display: flex;
 	align-items: center;
@@ -982,7 +853,6 @@ mobile-starlight-toc .dropdown {
 	border-color: var(--accent);
 }
 
-/* Language badges (TypeScript, …) — Drizzle-style pills. */
 .chk-badges {
 	display: flex;
 	flex-wrap: wrap;
@@ -1015,7 +885,6 @@ mobile-starlight-toc .dropdown {
 	flex: 0 0 auto;
 }
 
-/* Wrapper holding the section label + the card grid. */
 .chk-actions {
 	display: flex;
 	flex-direction: column;
@@ -1032,8 +901,6 @@ mobile-starlight-toc .dropdown {
 	color: var(--txt-muted);
 }
 
-/* Action buttons as a compact grid of bordered boxes (Drizzle style)
-   instead of an inline, center-wrapped row. */
 .hero .actions {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1042,8 +909,6 @@ mobile-starlight-toc .dropdown {
 	max-width: 30rem;
 }
 
-/* Uniform boxed buttons — override the primary fill so the grid reads
-   as one consistent set of tiles. */
 .hero .actions .sl-link-button {
 	width: 100%;
 	justify-content: flex-start;
@@ -1070,10 +935,6 @@ mobile-starlight-toc .dropdown {
 	color: var(--accent);
 }
 
-/* ── "Compatible with" provider strip (landing) ─────── */
-
-/* Contained band (content-width), centered content. Lighter than the
-   canvas in dark mode, darker in light mode. */
 .chk-compat {
 	margin-block: 2rem;
 	padding: 2rem 1.5rem;
@@ -1122,10 +983,7 @@ mobile-starlight-toc .dropdown {
 	object-fit: contain;
 }
 
-/* ObsessionDB ships a black (light-bg) and white (dark-bg) variant.
-   Default-show the white (dark-bg) logo so exactly one is visible even
-   before data-theme is set or with JS disabled (the default canvas is
-   dark). Light theme swaps to the black variant. */
+/* The white logo is the default, so exactly one shows before data-theme is set or without JS. */
 .chk-logo--light {
 	display: none;
 }
@@ -1146,14 +1004,12 @@ mobile-starlight-toc .dropdown {
 	background: var(--surface-3);
 }
 
-/* ObsessionDB — primary, accent-tinted. */
 .chk-compat-item--primary a {
 	border-color: var(--accent);
 	background: var(--accent-dim);
 	color: var(--txt-strong);
 }
 
-/* Catch-all — muted, dashed, non-interactive. */
 .chk-compat-item--muted span {
 	border-style: dashed;
 	background: none;
@@ -1161,7 +1017,6 @@ mobile-starlight-toc .dropdown {
 	font-weight: 400;
 }
 
-/* Sync landing page: purpose first, followed by the app-to-ClickHouse visual. */
 .sync-landing-intro {
 	margin-block: 2rem;
 }
@@ -1221,8 +1076,6 @@ mobile-starlight-toc .dropdown {
 	transform: translateY(-1px);
 }
 
-/* ── Search affordance + GitHub badge + theme toggle ─ */
-
 button[data-open-modal] {
 	height: var(--chk-control-h);
 	box-sizing: border-box;
@@ -1241,9 +1094,7 @@ button[data-open-modal]:hover {
 	color: var(--txt-strong);
 }
 
-/* The Ctrl/⌘ + K hint. Starlight nests <kbd><kbd>Ctrl</kbd><kbd>K</kbd></kbd>;
-   the outer kbd is just a layout wrapper, so strip its chrome and keep the
-   two inner keys as small, evenly-sized mono chips. */
+/* Starlight nests <kbd><kbd>Ctrl</kbd><kbd>K</kbd></kbd>. */
 button[data-open-modal] > kbd {
 	display: flex;
 	gap: 0.25rem;
@@ -1261,9 +1112,7 @@ button[data-open-modal] > kbd kbd {
 	color: var(--txt-muted);
 }
 
-/* On mobile, keep the search compact (icon only) — re-hide the Ctrl-K hint
-   that the rule above force-shows, so the search trigger doesn't overlap the
-   fixed mobile menu (hamburger) button on the right. */
+/* The hint would overlap the fixed menu button. */
 @media (max-width: 50em) {
 	button[data-open-modal] > kbd {
 		display: none;
@@ -1281,8 +1130,6 @@ button[data-open-modal] > kbd kbd {
 	}
 }
 
-/* Show the search trigger only on documentation pages — hide it on the
-   landing (no sidebar) and on all blog pages (listing + posts). */
 :root:not([data-has-sidebar]) site-search,
 :root:has(.posts) site-search,
 :root:has(.post-footer) site-search {
@@ -1296,7 +1143,6 @@ kbd {
 	background: var(--surface-2);
 }
 
-/* Theme toggle — single icon button (overrides Starlight's dropdown). */
 .chk-theme-toggle {
 	display: inline-flex;
 	align-items: center;
@@ -1319,13 +1165,11 @@ kbd {
 	width: 16px;
 	height: 16px;
 }
-/* Show only the icon for the active theme. */
 :root[data-theme='dark'] .chk-theme-sun,
 :root[data-theme='light'] .chk-theme-moon {
 	display: none;
 }
 
-/* GitHub star badge (SocialIcons override) */
 .chk-gh-stars {
 	display: inline-flex;
 	align-items: center;
@@ -1355,18 +1199,10 @@ kbd {
 .chk-gh-star-icon {
 	color: var(--accent);
 }
-/* In the mobile burger menu the badge renders inside `.sidebar-content`, whose
-   `.sidebar-content a { display: block }` rule (higher specificity than the bare
-   `.chk-gh-stars` selector) would override the flex layout — collapsing the pill
-   to a block and top-aligning its icons against the border. Re-assert the flex
-   layout with enough specificity to win. */
+/* Must outrank `.sidebar-content a { display: block }`. */
 .sidebar-content .chk-gh-stars {
 	display: inline-flex;
 }
-
-/* ════════════════════════════════════════════════════
-   Site footer (brand + link columns)
-   ════════════════════════════════════════════════════ */
 
 .chk-site-footer {
 	margin-top: 4rem;
@@ -1461,12 +1297,7 @@ kbd {
 	color: var(--accent);
 }
 
-/* ════════════════════════════════════════════════════
-   Blog listing — card grid (ObsessionDB-style)
-   Restyles starlight-blog's .posts / .preview markup from a vertical
-   list into a bordered card grid. `!important` overrides the plugin's
-   scoped component styles. The first post is featured full-width.
-   ════════════════════════════════════════════════════ */
+/* `!important` overrides starlight-blog's scoped component styles. */
 
 .posts {
 	display: grid !important;
@@ -1516,7 +1347,6 @@ kbd {
 	color: var(--accent);
 }
 
-/* Date / author / reading-time row — small mono caps. */
 .preview .metadata {
 	font-family: var(--sl-font-mono);
 	font-size: 0.6875rem;
@@ -1525,13 +1355,11 @@ kbd {
 	color: var(--txt-muted);
 }
 
-/* Smaller author name (the plugin sizes it at --sl-text-base / 600). */
 .metadata .author .name {
 	font-size: 0.8125rem;
 	font-weight: 500;
 }
 
-/* Excerpt grows so the tag footers align across a row. */
 .preview > .sl-markdown-content {
 	flex: 1;
 	font-size: 0.9rem;
@@ -1553,16 +1381,11 @@ kbd {
 	}
 }
 
-/* starlight-blog resets .main-frame's top padding to just the nav height
-   (it assumes no breadcrumb bar), which tucks the listing under our fixed
-   subheader. Restore the full nav + subheader offset on listing pages.
-   `:root:has()` outranks the plugin's `[data-has-toc] .main-frame` rule. */
+/* starlight-blog's own offset ignores the fixed breadcrumb bar. `:root:has()` outranks its `[data-has-toc] .main-frame`. */
 :root:has(.posts) .main-frame {
 	padding-top: calc(var(--sl-nav-height) + var(--sl-mobile-toc-height, 0px) + var(--chk-subheader-h));
 }
 
-/* The plugin hides the page-title panel; bring it back so listing pages keep
-   their "Blog" (or tag/author) heading above the posts. */
 :root:has(.posts) .content-panel:first-of-type {
 	display: block;
 }
@@ -1572,9 +1395,6 @@ kbd {
 	letter-spacing: -0.03em;
 }
 
-/* Per-page chrome (desktop): listing pages (have `.posts`) drop the right
-   "On this page" column; post pages (have `.post-footer`) drop the left nav
-   rail and pull the content back to the shell gutter for a focused read. */
 @media (min-width: 50em) {
 	:root:has(.posts) .right-sidebar {
 		display: none;
@@ -1588,10 +1408,6 @@ kbd {
 		--sl-content-inline-start: var(--chk-gutter);
 	}
 }
-
-/* ════════════════════════════════════════════════════
-   PackagedCommand & Command components (sharp tungsten)
-   ════════════════════════════════════════════════════ */
 
 .pkg-cmd {
 	background: var(--snippet-bg);
@@ -1712,8 +1528,6 @@ kbd {
 	background: rgba(255, 255, 255, 0.06);
 }
 
-/* ── Motion ───────────────────────────────────────── */
-
 html {
 	scroll-behavior: smooth;
 }
@@ -1724,7 +1538,6 @@ html {
 	}
 }
 
-/* Product overview: schema, migrations, and ingestion in one journey. */
 :root:has(.chk-home-hero) {
   --sl-content-width: 72rem;
 }

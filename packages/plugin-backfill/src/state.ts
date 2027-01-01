@@ -99,10 +99,7 @@ function decodePlan(plan: BackfillPlanState): BackfillPlanState {
   }
 }
 
-/** Write `value` to a temporary file beside `filePath`, sync it, rename it
- *  over `filePath`, then sync the directory, so neither a crash nor a power
- *  loss leaves a truncated file or brings back the previous one (the run
- *  checkpoint holds the only record of a replay's query id, #765). */
+/** File and directory are synced, so a crash or power loss never loses the only record of a replay's query id. */
 export async function writeJson(filePath: string, value: unknown): Promise<void> {
   await mkdirDurably(dirname(filePath))
   const tmpPath = `${filePath}.${randomBytes(6).toString('hex')}.tmp`
@@ -111,10 +108,7 @@ export async function writeJson(filePath: string, value: unknown): Promise<void>
   await syncDirectory(dirname(filePath))
 }
 
-/**
- * `mkdir -p dir`, then sync the parent of each directory it created, so a
- * power loss cannot drop a new `runs/` with the checkpoint in it (#765).
- */
+/** Syncs the parent of each created directory, so a power loss cannot drop it with the checkpoint in it. */
 export async function mkdirDurably(dir: string): Promise<void> {
   const missing: string[] = []
   for (let current = resolve(dir); !existsSync(current); current = dirname(current)) {
@@ -125,7 +119,6 @@ export async function mkdirDurably(dir: string): Promise<void> {
   for (const created of missing.reverse()) await syncDirectory(dirname(created))
 }
 
-/** Write `content` to a new file at `filePath` and sync it to disk. */
 export async function writeFileDurably(filePath: string, content: string): Promise<void> {
   const handle = await open(filePath, 'w')
   try {
@@ -136,8 +129,7 @@ export async function writeFileDurably(filePath: string, content: string): Promi
   }
 }
 
-/** Sync a directory, so a rename or link in it survives a power loss.
- *  Windows cannot open a directory for that, and needs no such sync. */
+/** Windows cannot open a directory for a sync, and needs none. */
 export async function syncDirectory(dir: string): Promise<void> {
   if (process.platform === 'win32') return
   const handle = await open(dir, 'r')

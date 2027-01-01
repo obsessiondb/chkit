@@ -90,21 +90,14 @@ export function resolveStripBehavior(
 	config: ResolvedChxConfig,
 	flags: Record<string, string | string[] | boolean | undefined>,
 ): boolean {
-	// Parsed flags keep their `--` prefix (see `parseFlags`).
 	if (flags['--force-shared-engines']) return false
 	if (flags['--no-shared-engines']) return true
-	// Auto-detect: keep ObsessionDB settings such as storage_policy when
-	// targeting ObsessionDB
 	const url = config.clickhouse?.url
 	if (url && isObsessionDBHost(url)) return false
 	return true
 }
 
-/**
- * ObsessionDB runs one shared-storage service with no shards, and its users
- * have no grant for the Distributed engine. Returns one message per Distributed
- * table so `generate` and `check` fail before ClickHouse rejects the CREATE.
- */
+/** ObsessionDB has no shards, and its users have no grant for the Distributed engine. */
 export function findDistributedTables(definitions: SchemaDefinition[]): string[] {
 	return definitions.flatMap((def) =>
 		def.kind === 'table' && isDistributedEngine(def.engine)
@@ -145,11 +138,7 @@ function stripCloudSettings(
 
 const OBSESSIONDB_STORAGE_POLICY = "'s3'"
 
-/**
- * A target the plugin knows is ObsessionDB: an ObsessionDB host, not forced to
- * strip. `--force-shared-engines` on another host may be a self-hosted server
- * with its own policies, so it keeps storage_policy without these rules.
- */
+/** `--force-shared-engines` on another host may be a self-hosted server with its own storage policies. */
 export function isObsessionDBTarget(
 	config: ResolvedChxConfig,
 	flags: Record<string, string | string[] | boolean | undefined>,
@@ -158,13 +147,7 @@ export function isObsessionDBTarget(
 	return !resolveStripBehavior(config, flags) && url !== undefined && isObsessionDBHost(url)
 }
 
-/**
- * ObsessionDB writes `storage_policy = 's3'` into every Shared table, the only
- * policy such a table can have, so a table that does not declare it has it, and
- * pull reads it back. On an ObsessionDB target the schema and the snapshot both
- * get it, so neither plans a change against the other and pull's file matches
- * the snapshot (#466).
- */
+/** ObsessionDB writes `storage_policy = 's3'` into every Shared table, and pull reads it back. */
 export function withObsessionDBStoragePolicy(definitions: SchemaDefinition[]): SchemaDefinition[] {
 	return definitions.map((def) => {
 		if (def.kind !== 'table' || !isMergeTreeEngine(def.engine) || def.settings?.storage_policy !== undefined) return def
@@ -172,13 +155,7 @@ export function withObsessionDBStoragePolicy(definitions: SchemaDefinition[]): S
 	})
 }
 
-/**
- * A Shared table needs a policy on remote object storage, and ALTER accepts only
- * one that keeps the current policy's volumes; ObsessionDB services offer only
- * 's3' for Shared tables today. chkit cannot list a service's policies offline,
- * so on an ObsessionDB target a plan that changes it fails in generate, with
- * the reason, instead of at migrate.
- */
+/** ALTER accepts only a policy that keeps the current one's volumes; ObsessionDB offers only 's3' for Shared tables. */
 export function storagePolicyChangeErrors(plan: MigrationPlan): string[] {
 	return plan.operations
 		.filter(
@@ -192,12 +169,6 @@ export function storagePolicyChangeErrors(plan: MigrationPlan): string[] {
 		})
 }
 
-/**
- * Strip the `Shared` engine prefix and ObsessionDB settings such as
- * storage_policy. Definitions the CLI loads are canonicalized first, and core's
- * normalizeEngine already writes the standard engine name for every target, so
- * on that path only the settings strip changes anything.
- */
 export function rewriteSharedEngines(definitions: SchemaDefinition[]): {
 	definitions: SchemaDefinition[]
 	count: number
@@ -232,10 +203,7 @@ function createObsessionDBPlugin(
 		manifest: { name: 'obsessiondb', apiVersion: 1, version: PLUGIN_VERSION },
 		extendCommands: [
 			{
-				// Only `generate` and `snapshot rebuild` run the onSchemaLoaded hooks,
-				// so only they act on these flags. migrate, status, drift and check
-				// keep accepting them, so existing scripts that pass them to those
-				// commands don't break.
+				// migrate, status, drift and check ignore these flags but keep accepting them for existing scripts.
 				command: ['generate', 'migrate', 'status', 'drift', 'check', 'snapshot'],
 				flags: [
 					{
@@ -278,8 +246,6 @@ function createObsessionDBPlugin(
 				}
 				return rewritten.definitions
 			},
-			// The same settings rewrite as onSchemaLoaded, without its notices and
-			// checks: they are about the schema, not about the last snapshot.
 			onSnapshotLoaded(context) {
 				if (resolveStripBehavior(context.config, context.flags)) {
 					return rewriteSharedEngines(context.definitions).definitions
@@ -295,8 +261,6 @@ function createObsessionDBPlugin(
 				return undefined
 			},
 			async onCheck({ config, configPath, flags }) {
-				// Same target decision as onSchemaLoaded: ObsessionDB host or
-				// --force-shared-engines.
 				if (resolveStripBehavior(config, flags)) return undefined
 				const findings = findDistributedTables(
 					await loadSchemaDefinitions(config.schema, { cwd: resolve(configPath, '..') }),

@@ -2,18 +2,15 @@ import { BATCH_ID_COLUMN, INGESTED_AT_COLUMN, RUN_ID_COLUMN } from './destinatio
 import type { LoaderFactory } from './types.js'
 
 export interface SimpleLoaderOptions {
-  /** - Positive integer rows per physical INSERT; default 50,000. */
+  /** Rows per physical INSERT. Defaults to 50,000. */
   maxRowsPerInsert?: number
 }
 
 const DEFAULT_MAX_ROWS_PER_INSERT = 50_000
 
 /**
- * - Default cheap, direct, at-least-once appends; one stable retry token per write unit.
- * - Native dedup depends on engine settings and finite token retention, not row keys.
- *   Tokens include row ranges; reslicing may reinsert overlaps but cannot suppress unsaved rows.
- * - Choose stagedLoader for immutable-key dedup across overlaps/replays within its
- *   pinned-server/shared-executor/process contract; use a replacing-table/read model for updates.
+ * At-least-once appends. Native deduplication depends on engine settings and finite token retention, not row keys;
+ * use `stagedLoader` to deduplicate by key.
  */
 export function simpleLoader(options: SimpleLoaderOptions = {}): LoaderFactory {
   return (ctx) => {
@@ -30,7 +27,7 @@ export function simpleLoader(options: SimpleLoaderOptions = {}): LoaderFactory {
         for (let offset = 0; offset < batch.rows.length; offset += maxRows) {
           ctx.signal.throwIfAborted()
           const slice = batch.rows.slice(offset, offset + maxRows).map((row) => {
-            // Publication time is destination-owned: never let a mapped row supply it.
+            // The destination sets the publication time; never let a mapped row supply it.
             const { [INGESTED_AT_COLUMN]: _ignored, ...authored } = row
             return { ...authored, [BATCH_ID_COLUMN]: batch.batchId, [RUN_ID_COLUMN]: ctx.runId }
           })

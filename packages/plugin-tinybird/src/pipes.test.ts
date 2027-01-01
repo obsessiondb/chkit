@@ -52,7 +52,6 @@ describe('translateMaterialized', () => {
       ok: false,
       reasons: ['node n: node t uses Tinybird template expressions, which a ClickHouse view cannot take'],
     })
-    // A templated node the output never reads does not matter, as in Tinybird.
     const unread = pipe(['NODE t', 'SQL >', '    %', '    SELECT {{ String(x) }} AS x', 'NODE n', 'SQL >', '    SELECT 1 AS c FROM events', 'TYPE materialized', 'DATASOURCE daily'])
     expect(translateMaterialized(unread.file, unread.output, scope).ok).toBe(true)
     const noTarget = pipe(['NODE n', 'SQL >', '    SELECT 1', 'TYPE materialized'])

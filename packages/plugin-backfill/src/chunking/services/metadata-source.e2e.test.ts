@@ -11,10 +11,6 @@ import {
 import type { PlannerContext } from '../types.js'
 import { introspectPartitions } from './metadata-source.js'
 
-// Regression e2e for chkit#320: a part whose min/max index is empty reports
-// min_time = 1970-01-01 in system.parts. It must not pull its partition into
-// every --from/--to window.
-
 const env = getLiveEnv()
 const db = env.clickhouseDatabase
 const executor = createLiveExecutor(env)
@@ -43,8 +39,7 @@ function plannerContext(from: string, to: string, tableName = table): PlannerCon
 
 describe('e2e: introspectPartitions --from/--to window (chkit#320, chkit#352)', () => {
   test('a zero min_time part does not widen its partition into the window', async () => {
-    // remove_empty_parts = 0 keeps the empty part a DELETE mutation leaves behind,
-    // which background cleanup would otherwise drop at an unpredictable time.
+    // remove_empty_parts = 0 keeps the empty part that a DELETE mutation leaves behind.
     await executor.command(`
       CREATE TABLE ${fqn} (id UInt64, t DateTime)
       ENGINE = MergeTree
@@ -78,8 +73,7 @@ describe('e2e: introspectPartitions --from/--to window (chkit#320, chkit#352)', 
     ])
   }, 60_000)
 
-  // chkit#352: for a Date partition column system.parts reports min_time = max_time
-  // = 1970-01-01 and fills min_date/max_date instead.
+  // For a Date partition column system.parts reports min_time = max_time = 1970-01-01.
   test('a Date partition column windows by min_date/max_date', async () => {
     await executor.command(`
       CREATE TABLE ${dateFqn} (id UInt64, d Date)
