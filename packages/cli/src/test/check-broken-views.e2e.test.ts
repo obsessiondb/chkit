@@ -491,19 +491,17 @@ test('a view whose external source is down or rejects the login is not checked, 
     error: name.startsWith('login') ? expect.stringMatching(/^A source of this view rejects the login: [^\n]*Authentication failed[^\n]*$/) : expect.any(String),
   })))
 
-  // Only the full run of these reaches the source: the shortened subquery fails first.
-  const late = views.map(({ name, as }) => view({ database, name: `late_${name}`, as: `SELECT (SELECT throwIf(count() < 100) FROM numbers(100)) AS id UNION ALL ${as}` }))
-  for (const { name, as } of late) await db.command(`CREATE VIEW ${database}.${name} (id UInt64) AS ${as}`)
-  const full = await checkViews(db, late, { wait: async () => {} })
-  expect({ checked: full.checked, broken: full.broken }).toEqual({ checked: 2, broken: [{ view: `${database}.late_no_table`, error: expect.stringContaining('gone') }] })
+  const reachedByFullRun = views.map(({ name, as }) => view({ database, name: `full_run_${name}`, as: `SELECT (SELECT throwIf(count() < 100) FROM numbers(100)) AS id UNION ALL ${as}` }))
+  for (const { name, as } of reachedByFullRun) await db.command(`CREATE VIEW ${database}.${name} (id UInt64) AS ${as}`)
+  const full = await checkViews(db, reachedByFullRun, { wait: async () => {} })
+  expect({ checked: full.checked, broken: full.broken }).toEqual({ checked: 2, broken: [{ view: `${database}.full_run_no_table`, error: expect.stringContaining('gone') }] })
   expect(full.notChecked).toEqual(notChecked.map((entry) => ({
-    view: entry.view.replace('.', '.late_'), reason: 'server_error', error: expect.stringContaining('Not confirmed: '),
+    view: entry.view.replace('.', '.full_run_'), reason: 'server_error', error: expect.stringContaining('Not confirmed: '),
   })))
 
-  // Only a source that is down is tried again.
-  const waits: string[] = []
+  const retried: string[] = []
   for (const name of ['login', 'login_http', 'remote']) {
-    await checkViews(db, views.filter((definition) => definition.name === name), { wait: async () => waits.push(name) })
+    await checkViews(db, views.filter((definition) => definition.name === name), { wait: async () => retried.push(name) })
   }
-  expect(waits).toEqual(['remote', 'remote'])
+  expect(retried).toEqual(['remote', 'remote'])
 }, 60_000)
