@@ -19,7 +19,6 @@ afterAll(async () => {
 const EVENTS = "{ name: 'day', type: 'Date' }, { name: 'amount', type: 'UInt64' }, { name: 'price', type: 'UInt64' }"
 const DAY_REMOVED = "{ name: 'amount', type: 'String' }, { name: 'price', type: 'UInt64', nullable: true }"
 
-/** A project with its own databases, applied to the server. `check` is its check config, none by default. */
 async function createProject(views = true) {
   const database = createPrefix('broken_views')
   const other = `${database}other`
@@ -132,13 +131,12 @@ test('without a check config, names exactly the views a migration broke, while d
 
 test('a healthy project passes without a check config for every kind of user', async () => {
   const { database, other, run, json, migrate, createUser, parameterized, hidden } = await createProject()
-  // What check needs without this policy.
   const basic = [`SELECT ON ${database}.*`, `SHOW COLUMNS ON ${other}.*`, 'SELECT ON system.data_skipping_indices', 'SELECT ON system.projections']
   const all = [...basic, `SELECT ON ${other}.*`, `dictGet ON ${database}.*`]
   const capped = await createUser('capped', 'max_execution_time = 30 MAX 30', all)
   const cached = await createUser('cached', "use_query_cache = 1, query_cache_nondeterministic_function_handling = 'ignore', query_cache_system_table_handling = 'ignore'", all)
   const nulls = await createUser('nulls', 'join_use_nulls = 1', all)
-  // ClickHouse 26.12 has no old analyzer any more and ignores the setting.
+  // ClickHouse 26.12 has no old analyzer and ignores the setting.
   const old = await createUser('old', 'allow_experimental_analyzer = 0', all)
   const healthy = { ok: true, failedChecks: [], drifted: false, views: { checked: 15, broken: [], notChecked: [parameterized, ...hidden] } }
   for (const user of [undefined, capped, cached, nulls, old]) expect(await json(['check'], { user })).toMatchObject(healthy)
@@ -158,7 +156,7 @@ test('a healthy project passes without a check config for every kind of user', a
     { view: `${database}.other_database`, reason: 'access_denied', error: expect.stringContaining('SELECT') },
     ...hidden,
   ])
-  // SELECT on two tables: 26.12 also hides the query of a materialized view.
+  // ClickHouse 26.12 also hides the query of a materialized view from this user.
   const narrowUser = await createUser('narrow', '', [`SHOW TABLES ON ${database}.*`, `SELECT ON ${database}.source`, `SELECT ON ${database}.target`])
   const narrow = await json(['check', '--only-views'], { user: narrowUser, exitCode: 1 })
   expect(narrow).toMatchObject({ ok: false, failedChecks: ['views_not_checked'], views: { broken: [] } })
@@ -286,7 +284,7 @@ test('an IN subquery is not run, and a break inside it is found', async () => {
 
 test("the checking user's own settings and limits never lead to a wrong verdict", async () => {
   const { database, json, generate, run, createUser } = await createProject(false)
-  // The subqueries fail when they are shortened. The first one reads and groups more rows than the capped users may.
+  // The subqueries in these views fail when they are shortened.
   const zone = "(SELECT if(max(number) > 10, 'UTC', 'x') FROM numbers(1000))"
   const views = `
   v('counted', 'SELECT id, (SELECT throwIf(count() < 900000) FROM (SELECT number FROM numbers(1000000) GROUP BY number)) AS n FROM ${database}.source'),
@@ -342,7 +340,7 @@ test('--only-views passes despite pending migrations and drift, and finds a targ
 
 test('a view whose subquery picks the table or the aggregate function passes until a column it reads is dropped', async () => {
   const { database, run, json, generate } = await createProject(false)
-  // Only the last row has names that work, and a shortened subquery does not reach it.
+  // A shortened subquery does not reach the last row, the only one with names that work.
   await db.command(`CREATE TABLE ${database}.names (n UInt64, tables String, fn String) ENGINE = MergeTree ORDER BY n`)
   await db.command(`INSERT INTO ${database}.names SELECT number, if(number = 49999, '^events$', '^source$'), if(number = 49999, 'max', 'sum') FROM numbers(50000)`)
   const views = `
@@ -376,7 +374,6 @@ test('a view whose subquery picks the table or the aggregate function passes unt
 test('a materialized view is broken when no insert or refresh can convert its output to the target type', async () => {
   const { database, run, json, generate, createUser } = await createProject(false)
   const refresh = { every: '1 YEAR', append: true }
-  // The column's type in source and target, the source's new type, a value of it, and the refresh.
   const cases: Record<string, [string, string, string, object?]> = {
     array: ['UInt64', 'Array(UInt64)', '[1]'],
     enum_moved: ["Enum8('a' = 1, 'b' = 2)", "Enum8('b' = 1, 'a' = 2)", "'a'"],
@@ -406,7 +403,7 @@ test('a materialized view is broken when no insert or refresh can convert its ou
   await run(['migrate', '--apply'])
   expect(await json(['check'])).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
 
-  // A shortened subquery gives scale another type, and this user may not run it in full.
+  // A shortened subquery gives scale another type.
   await db.command(`INSERT INTO ${database}.scale_source SELECT 1`)
   const rows = await createUser('rows', 'max_rows_to_read = 10000', [`SELECT, SHOW ON ${database}.*`])
   expect(await json(['check', '--only-views'], { user: rows })).toMatchObject({ ok: true, views: { checked: 14, broken: [] } })
@@ -428,7 +425,7 @@ test('a materialized view is broken when no insert or refresh can convert its ou
   }
   expect(failing.map(({ view }) => view.split('.')[1])).toEqual(['array', 'enum_moved', 'map', 'refresh_array', 'state', 'tuple'])
 
-  // Each value of join_use_nulls fails in its own way: two_states on b, then on a, and two_errors on v, then on a Nullable map key.
+  // two_states and two_errors fail on another column with each value of join_use_nulls.
   for (const [name, columns] of [['pair', 'a UInt64, b UInt64'], ['keyed', 'v Array(UInt64)']]) {
     await db.command(`DROP TABLE ${database}.${name} SYNC`)
     await db.command(`CREATE TABLE ${database}.${name} (id UInt64, ${columns}) ENGINE = MergeTree ORDER BY id`)
@@ -507,7 +504,6 @@ test('a view with parameters is broken only by an error that no value of them av
 
 test('a view stopped by a memory limit is tried again: a working one passes, a broken one is still found', async () => {
   const { database } = await createProject(false)
-  // Planning these needs more than 50 MB for the constant array.
   const views = Object.entries({ works: 'id', broken: 'day' }).map(([name, column]) =>
     view({ database, name, as: `SELECT length(range(20000000)) AS n, ${column} FROM ${database}.events` }))
   for (const { name, as } of views) await db.command(`CREATE VIEW ${database}.${name} AS ${as}`)
@@ -526,7 +522,7 @@ test('a view stopped by a memory limit is tried again: a working one passes, a b
 
 test('a memory limit at any query of a target check leads to a new attempt, never to a wrong verdict', async () => {
   const { database } = await createProject(false)
-  // A shortened subquery gives v another type, so only the full query decides.
+  // A shortened subquery gives v another type.
   const as = `SELECT id, sumState(toDecimal64(id, if((SELECT max(number) FROM numbers(1, 1000000)) = 1, 0, 2))) AS v FROM ${database}.source GROUP BY id`
   const target = (name: string, scale: number) => db.command(`CREATE TABLE ${database}.${name}_target (id UInt64, v AggregateFunction(sum, Decimal(18, ${scale}))) ENGINE = MergeTree ORDER BY id`)
   for (const name of ['works', 'broken']) {
@@ -541,7 +537,6 @@ test('a memory limit at any query of a target check leads to a new attempt, neve
       checked: 1, notChecked: [],
       broken: name === 'works' ? [] : [{ view: `${database}.broken`, error: expect.stringContaining('cannot store column "v"') }],
     }
-    /** Checks the view while the queries that `stopped` selects by their position run out of memory. */
     const check = async (stopped: (position: number) => boolean) => {
       let queries = 0
       const limited: typeof db = {

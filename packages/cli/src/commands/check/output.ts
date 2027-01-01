@@ -151,7 +151,6 @@ function renderViews({ checked, broken, notChecked }: ViewCheck): void {
   if (notChecked.length === 0) return
   console.log(`Views not checked: ${notChecked.length}`)
   const [first] = notChecked
-  // These two can apply to every view.
   if (first?.reason === 'settings_locked') {
     console.log(`- settings_locked (${first.error})`)
     return
@@ -163,7 +162,6 @@ function renderViews({ checked, broken, notChecked }: ViewCheck): void {
   for (const { view, reason, error } of notChecked) console.log(`- ${view}: ${reason}${error ? ` (${error})` : ''}`)
 }
 
-/** Reports `check --only-views`. */
 export function reportViews(views: ViewCheck, jsonMode: boolean): void {
   const failedChecks = failedViewChecks(views, ['server_error', 'access_denied'])
   const ok = failedChecks.length === 0

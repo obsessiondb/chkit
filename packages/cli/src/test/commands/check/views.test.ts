@@ -6,7 +6,6 @@ import { checkViews } from '../../../commands/check/views.js'
 
 const serverError = (code: string) => Object.assign(new Error(`server said ${code}`), { code })
 
-/** `answer` fails or answers each query that plans view app.v. `probes` lists them. */
 async function check(answer: (settings: ClickHouseSettings, sql: string) => void, { analyzer = true, forced = '', seconds = 0, min = null as string | null, max = null as string | null, rejected = '', refused = (_settings: ClickHouseSettings): boolean => false, wait = async (_seconds: number): Promise<unknown> => undefined, lookup = () => {} } = {}) {
   const probes: string[] = []
   const db = {
