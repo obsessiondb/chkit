@@ -1,5 +1,21 @@
 # chkit
 
+## 0.2.0-beta.30
+
+### Patch Changes
+
+- 6b879e5: `chkit check` now also finds broken views with parameters, such as `WHERE id = {id:UInt64}`, when a column, table or function they use is missing. On ClickHouse 26.12, it no longer reports a working view as broken when that view passes its parameter on to another one.
+
+  - Breaking: `chkit check` can now fail on a view with parameters that was already broken. In your schema, fix the view's query or remove the view, then generate and apply the migration. To skip this check, set `check.failOnBrokenViews: false` and run without `--strict`.
+
+- 09dce97: When an external source of a view, such as PostgreSQL, MongoDB or a remote ClickHouse server, is down, `chkit check` lists the view as not checked instead of broken. When the source rejects its login, the message no longer blames chkit's own user and password. The check still fails.
+- 75689e7: `chkit check` no longer gives a wrong verdict on views because of the row limits or other settings of the user who runs it: it lifts them, or lists the view as not checked. It also checks views for users with the old analyzer, and finds a broken join in a view whose subquery it has to run in full.
+- 5352a44: `chkit check --only-views` now fails when the user may not read a view, and `chkit check` reports a view that a table has replaced as broken.
+
+  - Breaking: `chkit check --only-views` now exits 1 with `views_not_checked` when a view is listed as `access_denied`. Give the user who runs it the grant, or the right to change the setting, that the error names.
+
+- Updated dependencies: `@chkit/core@0.2.0-beta.30`, `@chkit/clickhouse@0.2.0-beta.30`, `@chkit/codegen@0.2.0-beta.30`
+
 ## 0.2.0-beta.29
 
 ### Patch Changes
