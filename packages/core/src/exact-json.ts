@@ -9,7 +9,7 @@ export function parseJsonEachRow<T>(body: string): T[] {
 
 /** A number that a double would round becomes a string of the digits ClickHouse wrote; every other number stays a number. */
 export function parseJsonEachRowLine<T>(line: string): T {
-  // The reviver makes JSON.parse several times slower, and a line without 16 digits in a row has nothing to restore.
+  // The reviver makes JSON.parse several times slower. Points count too, to catch numbers such as 12345678.9012345678.
   if (!SIXTEEN_DIGITS_RE.test(line)) return JSON.parse(line)
   return JSON.parse(line, (_key, value: unknown, context?: { source?: string }) =>
     typeof value === 'number' ? roundTripNumber(context?.source, value) : value,

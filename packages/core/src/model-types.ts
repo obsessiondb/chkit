@@ -69,7 +69,7 @@ export interface ColumnDefinition {
   type: PrimitiveColumnType | string
   renamedFrom?: string
   nullable?: boolean
-  /** A string is always a literal; write SQL as `{ expression: 'now64(3)' }`. `'fn:now64(3)'` is the legacy spelling. */
+  /** A string is a literal, except with the legacy `fn:` prefix. Write SQL as `{ expression: 'now64(3)' }`. */
   default?: ColumnDefaultValue
   /** Defaults to `DEFAULT`. */
   defaultKind?: ColumnDefaultKind

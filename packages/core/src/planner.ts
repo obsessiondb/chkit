@@ -482,7 +482,7 @@ function columnChangeOperations(newDef: TableDefinition, { name, oldItem, newIte
   if (removeExpression) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: removeExpression })
   // MODIFY COLUMN without a COMMENT, CODEC or TTL keeps the stored one.
   if (removeComment) ops.push({ type: 'alter_table_modify_column', key, risk: 'safe', sql: renderAlterRemoveColumnComment(newDef, name) })
-  // REMOVE CODEC runs before any other change of the column.
+  // Before the MODIFY COLUMN: the new type may not take the old codec.
   const codecRemoved = Boolean(oldItem.codec) && !newItem.codec
   if (codecRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveCodec(newDef, name) })
   const ttlRemoved = oldItem.ttl !== undefined && newItem.ttl === undefined
