@@ -220,7 +220,7 @@ async function checkView(
   }
   try {
     // A materialized view's own SELECT only reads its target. ClickHouse stores the query with every name qualified.
-    const error = live?.kind === 'materialized_view' ? await planQuery(db, limits, live.query, live.to) : await planQuery(db, limits, `SELECT * FROM ${view}`)
+    const error = live?.kind === 'materialized_view' ? await planQuery(db, limits, live.query, live.to) : await planQuery(db, limits, `SELECT ${live ? '*' : '1'} FROM ${view}`)
     // ClickHouse lists every object that a user may read.
     if (!live) return addReplaced()
     result.checked++
@@ -229,9 +229,8 @@ async function checkView(
     const code = serverCode(failure)
     const text = errorText(unwrapRejectedLogin(failure))
     const error = isRejectedLogin(failure) && isServerError(failure) ? `A source of this view rejects the login: ${text.split('\n')[0]}` : text
-    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live) addReplaced()
     // A parameterized view reports this even to a user without grants, who cannot see its query.
-    else if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
+    if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
     // The view's query sets something this user may not change.
     else if (code === ACCESS_DENIED || code === SETTING_CONSTRAINT_VIOLATION) result.notChecked.push({ view: key, reason: 'access_denied', error })
     // UNKNOWN_TABLE, UNKNOWN_DATABASE

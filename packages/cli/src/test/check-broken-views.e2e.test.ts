@@ -233,6 +233,8 @@ test('a table that has replaced a view is found, unless the user may not read it
   ]
   expect(await only(['ids', 'labels', 'days', 'labels_join'], {})).toEqual(replaced)
   expect(await only(['ids', 'labels'], { user })).toMatchObject([{ reason: 'access_denied' }, { reason: 'access_denied' }])
+  const old = await createUser('old', 'allow_experimental_analyzer = 0', [`SHOW DATABASES ON ${database}.*`])
+  expect(await only(['by_id'], { user: old })).toMatchObject([{ reason: 'access_denied' }])
   expect(await json(['check'], { exitCode: 1 })).toMatchObject({ failedChecks: ['schema_drift', 'broken_views'], views: { checked: 15 } })
 }, 180_000)
 
