@@ -83,13 +83,19 @@ const NO_COMMON_TYPE = 386
 const SETTING_CONSTRAINT_VIOLATION = 452
 const ACCESS_DENIED = 497
 const QUERY_NOT_ALLOWED = 620
+const REJECTED_LOGIN_CODES = [194, 293, 516]
 /**
  * Server conditions that can pass within seconds, so the view is tried again: timeouts, too many queries, memory,
  * threads, overload, a shutdown, network, storage and Keeper. 373 is a session that a dropped request still locks.
  */
-const TEMPORARY_CODES = [86, 159, 160, 173, 202, 209, 210, 236, 241, 279, 373, 394, 439, 499, 745, 999, 1000]
+const TEMPORARY_CODES = [86, 159, 160, 173, 198, 202, 209, 210, 236, 241, 279, 373, 394, 439, 499, 614, 745, 999, 1000]
 /** These say nothing about the view. Not temporary: a used up quota, a result limit, a table function that cannot read its source. */
-const SERVER_CODES: ReadonlySet<number> = new Set([...TEMPORARY_CODES, 201, 396, 636])
+const SERVER_CODES: ReadonlySet<number> = new Set([...TEMPORARY_CODES, ...REJECTED_LOGIN_CODES, 201, 396, 636])
+/** A missing source table has these codes too. */
+const SOURCE_DOWN: Readonly<Record<number, RegExp>> = {
+  156: /mongocxx::.*(?:No suitable servers found|Authentication failed)/,
+  519: /(?:^|Not confirmed: )(?!.*There is no table)/s,
+}
 /** Limits on rows or bytes that stopped a full run. They are the user's, so they say nothing about the view. */
 const USER_LIMIT_CODES: ReadonlySet<number> = new Set([158, 191, 307])
 /** Seconds to wait before each new attempt, and how long after the first pass one may still start. */
@@ -221,7 +227,8 @@ async function checkView(
     if (error) result.broken.push({ view: key, error })
   } catch (failure) {
     const code = serverCode(failure)
-    const error = errorText(failure)
+    const text = errorText(unwrapRejectedLogin(failure))
+    const error = isRejectedLogin(failure) && isServerError(failure) ? `A source of this view rejects the login: ${text.split('\n')[0]}` : text
     if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live) addReplaced()
     // A parameterized view reports this even to a user without grants, who cannot see its query.
     else if (code === EMPTY_LIST_OF_COLUMNS_QUERIED && !live?.query) result.notChecked.push({ view: key, reason: 'parameterized' })
@@ -316,10 +323,14 @@ async function confirmed(db: ClickHouseExecutor, sql: string, { short, full, old
     const code = serverCode(first)
     // The old analyzer does not always quote the query in its error.
     const context = old ? `${first} ${sql}` : String(first)
-    if (short === full || code === undefined || SERVER_CODES.has(code) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
+    if (short === full || code === undefined || isServerError(first) || (CONCLUSIVE_CODES.has(code) && !PICKED_NAME[code]?.test(context))) throw first
     // A shortened subquery can fail on its own, so only the full query proves other errors.
     return run(full).catch((second: unknown) => {
-      if (first instanceof Error && second instanceof Error && serverCode(second) !== undefined && isServerError(second, true)) second.message = `${first.message.trim()} Not confirmed: ${second.message}`
+      const answer = unwrapRejectedLogin(second)
+      if (first instanceof Error && answer instanceof Error && serverCode(second) !== undefined && isServerError(second, true)) {
+        const shortError = first.message.trim()
+        answer.message = `${isRejectedLogin(second) ? shortError.split('\n')[0] : shortError} Not confirmed: ${answer.message}`
+      }
       throw second
     })
   })
@@ -333,20 +344,29 @@ function hasParameters(query: string): boolean {
 /** `full`: a shortened query can exceed a limit that the full one does not, so only a full run's row limits count. */
 function isServerError(error: unknown, full = false): boolean {
   const code = serverCode(error)
-  return code === undefined || SERVER_CODES.has(code) || (full && USER_LIMIT_CODES.has(code))
+  return code === undefined || SERVER_CODES.has(code) || (full && USER_LIMIT_CODES.has(code)) || Boolean(SOURCE_DOWN[code]?.test(errorText(unwrapRejectedLogin(error))))
 }
 
 function isTemporary(error: unknown): boolean {
-  const code = serverCode(error)
-  return code === undefined || TEMPORARY_CODES.includes(code)
+  const code = serverCode(error) ?? 0
+  return !isRejectedLogin(error) && isServerError(error) && (TEMPORARY_CODES.includes(code) || !SERVER_CODES.has(code))
 }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message.trim() : String(error)
 }
 
+function unwrapRejectedLogin(error: unknown): unknown {
+  return error instanceof Error && error.cause ? error.cause : error
+}
+
+function isRejectedLogin(error: unknown): boolean {
+  return unwrapRejectedLogin(error) !== error
+}
+
 /** The ClickHouse error code, or undefined for another error, such as a lost connection. */
 function serverCode(error: unknown): number | undefined {
-  const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+  const answer = unwrapRejectedLogin(error)
+  const code = answer instanceof Error && 'code' in answer ? String(answer.code) : ''
   return /^\d+$/.test(code) ? Number(code) : undefined
 }

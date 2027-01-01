@@ -64,7 +64,7 @@ Some views are listed as not checked:
 | `hidden_secret` | A materialized view whose query contains a secret, such as an `encrypt` key or a `remote` password. ClickHouse hides it, so the query cannot be tried | No |
 | `not_created` | The view is missing on the server, or another object has its name, and migrations are pending | No |
 | `settings_locked` | The user may not change query settings (`readonly = 1`, a locked setting such as `max_threads`, or `max_execution_time` locked at 0) or has `force_data_skipping_indices` set, so no view is tried. `readonly = 2` works | Only with `--only-views` |
-| `server_error` | A timeout, memory limit, lost connection, a row limit of the user that `check` may not lift, or a similar error, which says nothing about the view, also after the new attempts | Yes, as `views_not_checked` |
+| `server_error` | A timeout, memory limit, lost connection, a row limit of the user that `check` may not lift, an external source that is down or rejects its login, or a similar error, which says nothing about the view, also after the new attempts | Yes, as `views_not_checked` |
 
 Known limits:
 

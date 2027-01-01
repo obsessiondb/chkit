@@ -506,3 +506,50 @@ test('a memory limit at any query of a target check leads to a new attempt, neve
     }
   }
 }, 60_000)
+
+test('a view whose external source is down or rejects the login is not checked, one whose source lacks the table is broken', async () => {
+  const { database } = await createProject(false)
+  const dictionary = async (name: string, source: string) => {
+    await db.command(`CREATE DICTIONARY ${database}.${name}_source (id UInt64) PRIMARY KEY id SOURCE(${source}) LAYOUT(HASHED()) LIFETIME(0)`)
+    return `${database}.${name}_source`
+  }
+  const clickhouse = (table: string, password: string) => `CLICKHOUSE(HOST '127.0.0.1' PORT 9000 USER '${LOCAL_STACK_ENV.clickhouseUser}' PASSWORD '${password}' DB '${database}' TABLE '${table}')`
+  const down = "HOST '127.0.0.1' PORT 1 USER 'u' PASSWORD 'p' DB 'd'"
+  await db.command(`CREATE TABLE ${database}.postgres_table (id UInt64) ENGINE = PostgreSQL('127.0.0.1:1', 'd', 't', 'u', 'p')`)
+  const sources: Record<string, string> = {
+    engine: `${database}.postgres_table`,
+    login: await dictionary('login', clickhouse('source', 'wrong')),
+    login_http: await dictionary('login_http', `HTTP(URL '${LOCAL_STACK_ENV.clickhouseUrl}/?user=${LOCAL_STACK_ENV.clickhouseUser}&password=wrong&query=SELECT+1' FORMAT 'TSV')`),
+    mongo: await dictionary('mongo', `MONGODB(${down} COLLECTION 't')`),
+    mysql: "mysql('127.0.0.1:1', 'd', 't', 'u', 'p')",
+    no_table: await dictionary('no_table', clickhouse('gone', LOCAL_STACK_ENV.clickhousePassword)),
+    postgres: "postgresql('127.0.0.1:1', 'd', 't', 'u', 'p')",
+    postgres_dict: await dictionary('postgres', `POSTGRESQL(${down} TABLE 't')`),
+    postgres_host: "postgresql('nohost.invalid:5432', 'd', 't', 'u', 'p')",
+    remote: `remote('127.0.0.1:1', ${database}.source)`,
+  }
+  // With its columns named, ClickHouse creates a view without asking the source.
+  const views = Object.entries(sources).map(([name, source]) => view({ database, name, as: `SELECT id FROM ${source}` }))
+  for (const { name, as } of views) await db.command(`CREATE VIEW ${database}.${name} (id UInt64) AS ${as}`)
+
+  const { checked, broken, notChecked } = await checkViews(db, views, { wait: async () => {} })
+  expect({ checked, broken }).toEqual({ checked: 2, broken: [{ view: `${database}.no_table`, error: expect.stringContaining('gone') }] })
+  expect(notChecked).toEqual(['login', 'login_http', 'mongo', 'mysql', 'postgres', 'postgres_dict', 'postgres_host', 'remote'].map((name) => ({
+    view: `${database}.${name}`, reason: 'server_error',
+    error: name.startsWith('login') ? expect.stringMatching(/^A source of this view rejects the login: [^\n]*Authentication failed[^\n]*$/) : expect.any(String),
+  })))
+
+  const reachedByFullRun = views.map(({ name, as }) => view({ database, name: `full_run_${name}`, as: `SELECT (SELECT throwIf(count() < 100, 'too\\nfew') FROM numbers(100)) AS id UNION ALL ${as}` }))
+  for (const { name, as } of reachedByFullRun) await db.command(`CREATE VIEW ${database}.${name} (id UInt64) AS ${as}`)
+  const full = await checkViews(db, reachedByFullRun, { wait: async () => {} })
+  expect({ checked: full.checked, broken: full.broken }).toEqual({ checked: 2, broken: [{ view: `${database}.full_run_no_table`, error: expect.stringContaining('gone') }] })
+  expect(full.notChecked).toEqual(notChecked.map((entry) => ({
+    view: entry.view.replace('.', '.full_run_'), reason: 'server_error', error: expect.stringMatching(entry.view.includes('.login') ? /Not confirmed: .*Authentication failed/ : /Not confirmed: /),
+  })))
+
+  const retried: string[] = []
+  for (const name of ['login', 'login_http', 'remote']) {
+    await checkViews(db, views.filter((definition) => definition.name === name), { wait: async () => retried.push(name) })
+  }
+  expect(retried).toEqual(['remote', 'remote'])
+}, 60_000)
