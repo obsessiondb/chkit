@@ -1,5 +1,3 @@
-"""Row estimation probes — port of ``chunking/services/row-probe.ts``."""
-
 from __future__ import annotations
 
 import math
@@ -25,12 +23,6 @@ def get_row_probe_strategy(context: PlannerContext) -> RowProbeStrategy:
 
 
 def _coerce_row_value(value: object) -> float:
-    """JS ``Number(value ?? 0)`` over a JSON cell (str | number | None).
-
-    clickhouse-connect can hand back native driver objects (e.g. Decimal)
-    where the TS JSON transport delivers strings — coerce their string form
-    through the same JS-Number grammar rather than treating them as NaN.
-    """
     if value is None:
         return 0.0
     if isinstance(value, bool):

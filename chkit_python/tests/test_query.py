@@ -1,5 +1,3 @@
-"""Tests for `chkit query` formatters + error cleaner + CLI rejection paths."""
-
 from __future__ import annotations
 
 import json
@@ -68,9 +66,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-# ---------- clean_query_error ----------
-
-
 def test_clean_error_strips_format_json_clause() -> None:
     original = RuntimeError("Syntax error near foo FORMAT JSON, expected term")
     cleaned = clean_query_error(original)
@@ -115,8 +110,6 @@ def test_clean_error_preserves_short_expected_one_of() -> None:
 
 
 def test_clean_error_cleans_the_clickhouse_message_as_ts() -> None:
-    # TS cleans ClickHouseError.message and returns a plain Error, so --json
-    # reports the code "error".
     original = DatabaseError(
         "Received ClickHouse exception, code: 62, server response: Code: 62. "
         "DB::Exception: Syntax error: failed at position 10 (end of query) "
@@ -134,9 +127,6 @@ def test_clean_error_cleans_the_clickhouse_message_as_ts() -> None:
 def test_clean_error_passes_through_non_exception() -> None:
     sentinel: BaseException = SystemExit(0)
     assert clean_query_error(sentinel) is sentinel
-
-
-# ---------- format_rows ----------
 
 
 def test_format_rows_empty_returns_no_rows() -> None:
@@ -177,22 +167,18 @@ def test_format_rows_handles_missing_keys_across_rows() -> None:
     ]
     out = format_rows(rows)
     assert "alice" in out
-    # The row missing "name" should have an empty cell where "name" was.
     lines = out.splitlines()
-    body = lines[3]  # header, separator, row1, row2, '', summary
+    body = lines[3]
     assert body.startswith("2")
 
 
 def test_format_rows_serializes_complex_cells_as_json() -> None:
     rows: list[dict[str, object]] = [{"data": {"nested": True}}]
     out = format_rows(rows)
-    # Compact, as JSON.stringify in TS.
     assert '{"nested":true}' in out
 
 
 def test_format_rows_prints_cells_as_ts_does() -> None:
-    # The table prints the --json values: strings as they are (exact digits,
-    # no quotes), anything else as compact JSON (#381).
     rows: list[dict[str, object]] = [
         {"d": "12345678901234567890.123456789", "b": True, "n": 7, "a": ["18446744073709551615", 1]}
     ]
@@ -206,7 +192,6 @@ def test_format_rows_prints_cells_as_ts_does() -> None:
 
 
 def test_format_rows_prints_floats_as_ts_does() -> None:
-    # String(n) / JSON.stringify of a JS number, not Python's repr (#411).
     floats = [1e-7, 1.5e-7, 1e-6, 0.000001234, 1e-5, 1e16, 1e20, 1e21, 1.5e21]
     floats += [1.7976931348623157e308, 5e-324, -0.0, 0.1, 123456.789, 2.0**53 + 1]
     rows: list[dict[str, object]] = [
@@ -237,13 +222,9 @@ def test_format_rows_prints_floats_as_ts_does() -> None:
 def test_format_rows_handles_none_as_empty() -> None:
     rows: list[dict[str, object]] = [{"id": 1, "name": None}]
     out = format_rows(rows)
-    # The "None" should NOT be in the body — empty string instead.
     lines = out.splitlines()
     body = lines[2]
     assert "None" not in body
-
-
-# ---------- format_query_json ----------
 
 
 def test_format_query_json_returns_indented_envelope() -> None:
@@ -287,7 +268,6 @@ def test_format_query_json_orders_keys_as_ts() -> None:
 
 
 def test_format_query_json_prints_floats_as_ts_does() -> None:
-    # JSON.stringify(payload, null, 2): floats as JS numbers (#411).
     payload = ClickHouseJsonQueryResult.model_validate(
         {
             "data": [{"a": [1e-7, 0.1], "m": {"x": 1e-5}, "e": [], "o": {}}],
@@ -321,9 +301,6 @@ def test_format_query_json_prints_floats_as_ts_does() -> None:
             "}",
         ]
     )
-
-
-# ---------- CLI: rejection paths (no DB needed) ----------
 
 
 def test_cli_rejects_missing_sql(runner: CliRunner, project: Path) -> None:
@@ -372,7 +349,6 @@ def test_cli_rejects_missing_clickhouse_config(
 def test_cli_rejects_an_unknown_flag_instead_of_reading_it_as_sql(
     runner: CliRunner, project: Path, args: list[str], flag: str
 ) -> None:
-    # #584: as TS, an unknown flag is a usage error, not SQL; reported as TS does (#563).
     result = runner.invoke(app, ["query", *args])
     assert result.exit_code == 1, result.output
     assert f"Unknown flag: {flag}" in ANSI_STYLE.sub("", result.output)
@@ -396,8 +372,6 @@ def test_cli_reads_sql_that_starts_with_a_dash_as_sql(
     monkeypatch: pytest.MonkeyPatch,
     args: list[str],
 ) -> None:
-    # #584: as TS, SQL that starts with a line comment is SQL, so the command
-    # gets past argument parsing to the missing target.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     (tmp_path / "clickhouse.config.py").write_text(
@@ -418,7 +392,6 @@ def test_query_sql_goes_behind_the_terminator_and_option_values_stay() -> None:
         "--json",
         "-c=x",
     ]
-    # A declared option's attached value may hold spaces.
     assert _query_sql_behind_terminator(
         ["-c/my dir/c.py", "--config=/my dir/c.py", "SELECT 1"], params
     ) == ["-c/my dir/c.py", "--config=/my dir/c.py", "--", "SELECT 1"]
@@ -429,7 +402,7 @@ def test_query_sql_goes_behind_the_terminator_and_option_values_stay() -> None:
     [
         ("-x", True),
         ("--bogus=a b", True),
-        ("-\x1cx", True),  # not whitespace in JavaScript
+        ("-\x1cx", True),
         ("-- note", False),
         ("--tag=x\nSELECT 1", False),
         ("-\u00a0x", False),

@@ -1,42 +1,4 @@
-"""The migrate lock (#716): one ``migrate --apply`` at a time per journal.
-
-1:1 port of ``packages/cli/src/commands/migrate/lock.ts``; TS and chkit-py
-write and read the same claim rows, so their runs exclude each other.
-
-ClickHouse has no row locks, so each run writes a claim row of its own into
-the journal and reads every claim back:
-
-- A claim is a journal row named ``LOCK_ROW_PREFIX<uuid>``, with
-  ``migration_completed = false``, so every release reads past it as it reads
-  past an in-progress migration. Its ``applied_at`` is its version: the server
-  time of the claim, and of each heartbeat after it, but always above the
-  version the holder last read back, so it grows whatever the replicas'
-  clocks. A released claim gets ``RELEASED_AT``, which wins over every
-  heartbeat in ``ReplacingMergeTree(applied_at)`` and in the argMax read.
-- A run holds the lock when, after its claim is acknowledged, it reads no
-  other claim that is not released. Of two runs that claim at once, at least
-  one reads the other's acknowledged claim, so at most one proceeds; both may
-  back off, release their claim and try again.
-- The read must see every acknowledged claim: on several replicas it reads
-  every replica (``clusterAllReplicas``, failing when one does not answer),
-  where the replica that took an INSERT has it once acknowledged; on one, it
-  reads with ``select_sequential_consistency``, after quorum inserts. A run
-  that cannot read its own claim back stops, rather than take a lock it
-  cannot check.
-- The holder renews its claim every ``heartbeat_ms``, on a thread with its own
-  client, numbering each write in the holder JSON. A renewal counts from the
-  heartbeat's send time once its row reads back as the claim's newest, within
-  ``valid_ms`` of the previous renewal; a heartbeat that does not read back
-  stops the run, since it may still reach the server later.
-  Every request of the run first checks that the last counted renewal was
-  sent less than ``valid_ms`` ago, and that the claim was not released by
-  --break-lock.
-- A claim whose last heartbeat the server dates more than ``lease_ms`` back
-  may belong to a run that stopped. Server clocks of different replicas can
-  disagree, so another run takes it for stopped only after it read the same
-  version for ``valid_ms + observe_margin_ms`` by its own clock: by then that
-  run counts no renewal and makes no request. It then releases it.
-"""
+"""The TS CLI reads and writes the same claim rows, so both must keep this protocol."""
 
 from __future__ import annotations
 
@@ -62,10 +24,9 @@ if TYPE_CHECKING:
     from chkit.cli.commands.migrate_query_intents import QueryIdentity
 
 LOCK_ROW_PREFIX = "__chkit_migrate_lock__/"
-# Reads of a heartbeat's row, and the wait between two (ms).
 _READ_ATTEMPTS = 3
 _READ_RETRY_MS = 1_000
-# The version of a released claim: newer than any heartbeat.
+# Newer than any heartbeat, so a release wins in ReplacingMergeTree(applied_at).
 RELEASED_AT = "2299-12-31 23:59:59.000"
 _RELEASED_FROM = "toDateTime64('2299-01-01 00:00:00', 3, 'UTC')"
 
@@ -75,7 +36,7 @@ class LockTimings:
     lease_ms: float = 120_000
     valid_ms: float = 60_000
     heartbeat_ms: float = 10_000
-    # Added to valid_ms while watching a claim that looks stopped.
+    # Server clocks of different replicas can disagree.
     observe_margin_ms: float = 5_000
     attempts: int = 5
     backoff_min_ms: float = 500
@@ -87,8 +48,6 @@ LOCK_TIMINGS = LockTimings()
 
 @dataclass(frozen=True, slots=True)
 class LockTarget:
-    """Where the claims go: the journal, named in its database."""
-
     database: str
     journal_table: str
     fanout: ReplicaFanout | None
@@ -108,7 +67,7 @@ class LockHolder:
     pid: int
     chkit_version: str
     started_at: str
-    # Which write of the holder the row is: 0 for the claim, then one per heartbeat.
+    # 0 for the claim, then one per heartbeat.
     beat: int
 
 
@@ -116,12 +75,10 @@ class LockHolder:
 class LockClaim:
     name: str
     holder: LockHolder | None
-    # The holder JSON as stored, for a claim chkit cannot parse.
     raw_holder: str
     released: bool
-    # The claim's newest ``applied_at``, as ``YYYY-MM-DD hh:mm:ss.sss``.
     version: str
-    # Milliseconds since the last heartbeat, by the server's clocks.
+    # By the server's clocks.
     age_ms: float
 
 
@@ -135,14 +92,11 @@ class LockDeps:
 
 
 def migrate_lock_disabled() -> bool:
-    """Whether CHKIT_MIGRATE_LOCK turns the lock off."""
     value = (os.environ.get("CHKIT_MIGRATE_LOCK") or "").strip().lower()
     return value in ("off", "0", "false")
 
 
 def async_without_lock_accepted() -> bool:
-    """Whether CHKIT_MIGRATE_ASYNC_WITHOUT_LOCK lets a run with the lock off
-    submit async statements (#810)."""
     value = (os.environ.get("CHKIT_MIGRATE_ASYNC_WITHOUT_LOCK") or "").strip().lower()
     return value in ("1", "true", "on")
 
@@ -163,9 +117,7 @@ def claim_insert_sql(
     released: bool,
     after: str | None = None,
 ) -> str:
-    """A claim row. ``released`` writes the release version; otherwise the
-    version is the server time, and above ``after`` (the version last read
-    back) when set."""
+    # Above the last version read back, or ReplacingMergeTree could keep the older row.
     if released:
         version = f"toDateTime64('{RELEASED_AT}', 3, 'UTC')"
     elif after is None:
@@ -184,12 +136,7 @@ def claim_insert_sql(
 
 
 def claims_select_sql(target: LockTarget, own: str) -> str:
-    """Every claim not released, plus ``own`` whatever its state: the newest row
-    per claim, and of rows with one version the one of the latest heartbeat, so
-    every read of the same rows picks the same one.
-
-    A read that misses a replica could miss the claim on it, so a fanned-out
-    read fails instead of skipping an unavailable replica."""
+    # A read that misses a replica could miss the claim on it, so it must fail instead.
     settings = " SETTINGS skip_unavailable_shards = 0" if target.fanout is not None else ""
     if target.fanout is not None:
         source = (
@@ -210,9 +157,7 @@ def claims_select_sql(target: LockTarget, own: str) -> str:
 
 
 def _write_settings(target: LockTarget) -> dict[str, Any] | None:
-    """On one replica the read cannot fan out, so a claim is acknowledged once a
-    majority of replicas has it, which a read with select_sequential_consistency
-    then sees (ReplicatedMergeTree). Plain MergeTree ignores both."""
+    # select_sequential_consistency sees an INSERT only once a quorum has it.
     if target.fanout is not None:
         return None
     return {"insert_quorum": "auto", "insert_quorum_parallel": 0}
@@ -280,7 +225,6 @@ def _write_claim(
 
 
 def _claim_id(claim: LockClaim) -> str:
-    """The id ``--break-lock`` takes: the claim name without its prefix."""
     return claim.name[len(LOCK_ROW_PREFIX) :]
 
 
@@ -297,7 +241,6 @@ def describe_holder(claim: LockClaim) -> str:
 
 
 def _js_round(value: float) -> int:
-    # Math.round: halves round up.
     return int(value + 0.5) if value >= 0 else -int(-value + 0.5)
 
 
@@ -328,7 +271,6 @@ def _locked_error(
 
 
 def _s(ms: float) -> int:
-    """Whole seconds, at least 0 (TS ``seconds``)."""
     return max(0, _js_round(ms / 1000))
 
 
@@ -350,8 +292,6 @@ def _unverifiable_error(target: LockTarget) -> MigrateError:
 def _break_claim(
     client: Any, target: LockTarget, claim_id: str, log: Callable[[str], None]
 ) -> None:
-    """--break-lock <claim>: releases that claim, which the user checked belongs
-    to a run that is no longer running. Any other claim still holds the lock."""
     claim = next(
         (
             item
@@ -377,11 +317,7 @@ def _release_stopped_claims(
     deps: LockDeps,
     log: Callable[[str], None],
 ) -> list[LockClaim]:
-    """Claims whose last heartbeat the server dates past the lease: reads them
-    again after ``valid_ms + observe_margin_ms`` and releases each whose version
-    did not change. A run with such a claim counts no renewal any more, so it
-    makes no request. Returns the claims whose version changed: their run is
-    alive, with a server clock behind."""
+    # A run whose claim kept its version this long makes no request any more.
     timings = deps.timings
     holders = "; ".join(describe_holder(claim) for claim in stale)
     log(
@@ -408,8 +344,6 @@ def _release_stopped_claims(
 
 
 class MigrateLock:
-    """A held migrate lock: a heartbeat thread renews the claim until release()."""
-
     def __init__(
         self,
         client: Any,
@@ -433,7 +367,6 @@ class MigrateLock:
         self._beat = 0
         self._deps = deps
         self._log = log
-        # Set when release() could not write the release.
         self.release_failed = False
         self._lost: str | None = None
         self._stop = threading.Event()
@@ -460,7 +393,6 @@ class MigrateLock:
             self._heartbeat()
 
     def _read_own(self) -> LockClaim | None:
-        """The claim as read back, retrying a failed read a few times."""
         attempt = 1
         while True:
             try:
@@ -483,15 +415,7 @@ class MigrateLock:
             self._lost = reason
 
     def _heartbeat(self) -> None:
-        # Each heartbeat must read back as the claim's newest row before the
-        # next one is sent, so the heartbeats' versions grow one after the
-        # other, and a merge, which keeps the newest version, keeps the newest
-        # heartbeat. A heartbeat whose row does not read back may still reach
-        # the server later, with a version a later heartbeat could tie: the run
-        # stops instead. A renewal counts from the heartbeat's send time, when
-        # it was acknowledged within the validity of the previous one. Another
-        # run that reads the same row for longer than valid_ms knows this run
-        # counts no renewal.
+        # Each heartbeat must read back before the next: one that lands later could tie it.
         sent_at = self._deps.now()
         if self._lapsed(sent_at):
             self._lose(self._lapsed_reason(sent_at))
@@ -535,7 +459,6 @@ class MigrateLock:
         self._confirmed_at = sent_at
 
     def assert_held(self) -> None:
-        """Raises when the lock may no longer be held."""
         now = self._deps.now()
         if self._lost is None and self._lapsed(now):
             self._lost = self._lapsed_reason(now)
@@ -551,8 +474,7 @@ class MigrateLock:
 
     def release(self) -> None:
         self._stop.set()
-        # A heartbeat still in flight would race the release write. A hung one
-        # is left behind: the release then goes first, and still wins.
+        # A heartbeat in flight would race the release write; a hung one still loses to it.
         self._thread.join(timeout=5)
         try:
             _write_claim(
@@ -581,12 +503,7 @@ def acquire_migrate_lock(
     query_tracking: QueryIdentity | None = None,
     takeover: TakeoverReservation | None = None,
 ) -> MigrateLock:
-    """Takes the migrate lock, or raises ``migrate_locked`` naming the holder.
-
-    ``break_lock`` is the claim id --break-lock names. ``heartbeat_client``
-    renews the claim from another thread; a client with an HTTP session cannot
-    send it while the run's statement is in flight.
-    """
+    # A client with an HTTP session cannot renew the claim while its statement runs.
     deps = deps or LockDeps()
     timings = deps.timings
     holder = {
@@ -719,8 +636,6 @@ def _takeover_lock(
 
 
 class GuardedClient:
-    """Calls ``check`` before every request of ``client`` but ``close``."""
-
     __slots__ = ("_check", "_client")
 
     def __init__(self, client: Any, check: Callable[[], None]) -> None:

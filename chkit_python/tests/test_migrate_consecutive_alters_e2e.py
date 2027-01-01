@@ -1,12 +1,4 @@
-"""Port of ``packages/cli/src/test/migrate-consecutive-alters.obsessiondb.e2e.test.ts`` (#240).
-
-One migration of consecutive dependent ALTERs on one column. Each statement
-only succeeds, or only does what it says, when the replica that runs it has
-applied the previous one: MODIFY COLUMN needs the column, RENAME COLUMN IF
-EXISTS silently skips a column it cannot see, and the MODIFY after the rename
-needs the new name. migrate returns only after its waits saw each change on
-every replica, so the final schema is checked on every replica without polling.
-"""
+"""RENAME COLUMN IF EXISTS silently skips a column that its replica does not have yet."""
 
 from __future__ import annotations
 
@@ -34,7 +26,6 @@ FINAL_COLUMNS = ["id UInt32  ", "ts DateTime  ", "z String DEFAULT 'z'"]
 def write_migrations(
     migrations: Path, db: str, table: str, *, engine: str = "MergeTree()", cluster: str = ""
 ) -> None:
-    """Write the create and ALTER migrations; ``cluster`` stamps ``ON CLUSTER``."""
     fqn = f"{quote_ident(db)}.{quote_ident(table)}"
     on_cluster = f" ON CLUSTER '{cluster}'" if cluster else ""
     key = f"table:{db}.{table}"
@@ -73,12 +64,7 @@ def write_migrations(
 def columns_on_every_replica(
     client: Any, db: str, table: str, *, cluster: str = "default"
 ) -> tuple[int, dict[str, list[str]]]:
-    """Columns of ``db.table`` per replica of ``cluster``, and the replica count.
-
-    ObsessionDB exposes its replicas as the ``default`` cluster; a single
-    server (or one without that cluster) reads ``system.columns`` directly.
-    ``client`` is a clickhouse-connect client.
-    """
+    # ObsessionDB exposes its replicas as the `default` cluster; a single server may not have one.
     try:
         replicas = int(client.query(
             f"SELECT count(DISTINCT hostName()) FROM clusterAllReplicas('{cluster}', system.one)"

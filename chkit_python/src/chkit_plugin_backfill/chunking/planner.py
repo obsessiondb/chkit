@@ -1,12 +1,3 @@
-"""Chunk-plan generation — port of ``chunking/planner.ts``.
-
-The TS module wraps the query callable with slow-query warning timers
-(``setTimeout``); the Python port uses :class:`threading.Timer` for the same
-live "still running" warnings. Estimate probes that TS fans out through
-``pMap`` run sequentially here (order-preserving, results identical —
-documented in DRIFT.md).
-"""
-
 from __future__ import annotations
 
 import json
@@ -101,7 +92,6 @@ _query_logger = get_backfill_logger("chunking", "clickhouse")
 
 
 def _ms_since(started_at: float) -> int:
-    """Milliseconds since ``started_at`` (``time.monotonic()``), rounded like JS ``Math.round``."""
     return int(js_math_round((time.monotonic() - started_at) * 1000))
 
 
@@ -389,7 +379,6 @@ def _split_oversized_slice(  # noqa: PLR0911, PLR0912
 
         if sort_key.category == "string":
             if root_like:
-                # First pass: equal-width EXPLAIN ESTIMATE (fast, metadata-only)
                 estimate_slices = _split_with_equal_width_estimate(
                     context, partition, prepared_slice, sort_keys, dimension_index
                 )
@@ -402,7 +391,6 @@ def _split_oversized_slice(  # noqa: PLR0911, PLR0912
                     )
                     return _apply_focused_value(estimate_slices, focused_value)
             else:
-                # Refinement pass: full GROUP BY key to detect hot keys directly
                 key_slices = split_slice_with_group_by_key(
                     context, partition, prepared_slice, sort_keys, dimension_index
                 )
@@ -416,8 +404,6 @@ def _split_oversized_slice(  # noqa: PLR0911, PLR0912
                     )
                     return _apply_focused_value(key_slices, focused_value)
 
-                # Single hot key: narrow the range and re-enter dispatch so
-                # focused_value is detected
                 if (
                     key_slices is not None
                     and len(key_slices) == 1
@@ -441,7 +427,6 @@ def _split_oversized_slice(  # noqa: PLR0911, PLR0912
                             context, partition, refined, sort_keys, depth
                         )
 
-                # Fallback: GROUP BY prefix when too many distinct keys
                 string_slices = split_slice_with_string_prefixes(
                     context, partition, prepared_slice, sort_keys, dimension_index
                 )
@@ -577,8 +562,6 @@ def _build_quantile_boundaries(
     if range_.from_ is None or range_.to is None:
         return None
 
-    # TS fans the quantile searches through pMap({concurrency: 10}); results
-    # are order-preserving either way, so the sequential loop is identical.
     found_boundaries = [
         find_quantile_boundary_on_dimension(
             context,
@@ -675,8 +658,6 @@ def _is_effective_split(
 
 
 def _ranges_fingerprint(slice_: PartitionSlice) -> str:
-    """TS compares ``JSON.stringify(slice.ranges)`` — replicate the shape
-    (camelCase keys, ``undefined`` omitted, insertion order preserved)."""
     return json.dumps(
         [
             range_.model_dump(by_alias=True, exclude_none=True)

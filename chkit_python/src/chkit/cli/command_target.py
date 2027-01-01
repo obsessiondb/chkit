@@ -1,10 +1,3 @@
-"""The ClickHouse target of a command: a plugin executor, else the `clickhouse` block.
-
-As in TS (``runtime.resolveContext``), a plugin's ``get_context`` executor
-takes precedence over the ``clickhouse`` block, so ``check``, ``status``,
-``migrate``, ``drift``, ``query`` and ``pull`` all run against the same server.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -43,12 +36,6 @@ def resolve_plugin_executor(
     flags: dict[str, Any],
     after_init: Callable[[], None] | None = None,
 ) -> ClickHouseClient | None:
-    """Run the on_init hooks, then return the first plugin executor, or None.
-
-    ``flags`` is the command's parsed-flag dict (``hook_flags.passed_flags``)
-    for both hooks. ``after_init`` runs between the two hooks, where TS runs
-    a plugin command's on_config_loaded hooks.
-    """
     command_lifecycle.run_on_init(
         plugin_runtime,
         ChxOnInitContext(
@@ -74,8 +61,6 @@ def resolve_plugin_executor(
             )
         )
     except PluginExecutionError as error:
-        # Like the TS CLI's top-level handler: print the message and exit 1
-        # instead of a traceback.
         if json_mode:
             emit_json_error(command, {"code": json_error_code(error), "message": str(error)})
         typer.echo(str(error), err=True)
@@ -86,12 +71,6 @@ def resolve_plugin_executor(
 def run_on_config_loaded_or_exit(
     plugin_runtime: PluginRuntime, context: ChxOnConfigLoadedContext, *, output_json: bool
 ) -> None:
-    """Run the on_config_loaded hooks of a plugin command. Report a hook error
-    as the TS dispatcher (``command-dispatch.ts``) reports it, and exit 2.
-
-    With ``--json`` the error goes to stdout as ``{ok: false, error}``.
-    Without it the message goes to stderr.
-    """
     try:
         plugin_runtime.run_on_config_loaded(context)
     except Exception as error:
@@ -105,8 +84,6 @@ def run_on_config_loaded_or_exit(
 def open_client(
     executor: ClickHouseClient | None, clickhouse: ChxResolvedClickHouseConfig | None
 ) -> ClickHouseClient:
-    """The plugin executor, else a connection from the `clickhouse` block."""
-    # Callers have checked that one of the two is set.
     if executor is not None:
         return executor
     assert clickhouse is not None
@@ -114,11 +91,6 @@ def open_client(
 
 
 def exit_no_target(command: str, message: str, *, json_mode: bool) -> NoReturn:
-    """No executor and no `clickhouse` block: a runtime error, not a usage error.
-
-    As in TS, the message goes to stderr (plus the JSON error envelope on
-    stdout under ``--json``) and the command exits 1.
-    """
     if json_mode:
         emit_json_error(command, {"code": "error", "message": message})
     typer.echo(message, err=True)
@@ -128,11 +100,6 @@ def exit_no_target(command: str, message: str, *, json_mode: bool) -> NoReturn:
 def assert_index_granularity_matches_server(
     command: str, client: Any, config: ChxResolvedConfig, *, json_mode: bool
 ) -> None:
-    """Stop a connected command when the server's MergeTree index_granularity
-    default is not ``clickhouse.indexGranularity``: drift, plans and cutovers
-    would all assume the wrong value for tables that do not declare it (#466).
-    The error is reported as TS reports a thrown error: on stderr, plus the JSON
-    error envelope under ``--json``, and exit 1."""
     try:
         assert_server_index_granularity(client, configured_index_granularity(config))
     except IndexGranularityMismatchError as error:

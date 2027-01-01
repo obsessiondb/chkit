@@ -1,11 +1,4 @@
-"""The migrate lock through a long statement on the main client (#874).
-
-Port of ``packages/cli/src/test/migrate-lock-long-statement.e2e.test.ts``. The
-run's statements go through a session client, which takes one query at a time,
-while its heartbeats renew the claim on a session-less client of their own
-(``open_concurrent``, as migrate does). Heartbeats on the main client would wait
-for the statement or be refused, and the lock would lapse during it.
-"""
+"""A session client takes one query at a time, so heartbeats need a client of their own."""
 
 from __future__ import annotations
 
@@ -40,9 +33,7 @@ SHORT = replace(
     observe_margin_ms=500,
     attempts=1,
 )
-# About 9 s at 0.25 s per row. The first renewal is sent within valid_ms of the
-# claim and holds for valid_ms from its send, so a run still holding after
-# 2 * valid_ms renewed at least twice.
+# About 9 s, longer than 2 * valid_ms, so a run still holding the lock renewed at least twice.
 ROWS = 36
 
 

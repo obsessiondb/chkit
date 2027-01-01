@@ -1,9 +1,3 @@
-"""Port of ``packages/core/src/planner-deep-default-chain.test.ts`` (#789).
-
-Ordering the MODIFY COLUMNs of a deep chain of defaults took time quadratic
-in its length: 45 s and more here. Now it takes a few seconds.
-"""
-
 from __future__ import annotations
 
 import time
@@ -52,8 +46,6 @@ def _timed_plan(before: TableDefinition, after: TableDefinition) -> list[str]:
 
 
 def test_a_chain_whose_last_column_stops_reading_the_first_is_ordered_in_linear_time() -> None:
-    # c0 starts to read c1, and c1 leads to the last column, which stops
-    # reading c0: that MODIFY must run first, or c0's closes a cycle.
     last = f"c{DEPTH - 1}"
     before = _chain_table(
         lambda index: (
@@ -67,8 +59,6 @@ def test_a_chain_whose_last_column_stops_reading_the_first_is_ordered_in_linear_
 
 
 def test_a_chain_whose_every_column_stops_reading_a_column_further_down_is_ordered() -> None:
-    # Each column stops reading the one after next; only the last column's
-    # MODIFY, which stops reading c0, must run before c0's.
     length = 1000
 
     def old(index: int) -> str:

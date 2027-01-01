@@ -1,9 +1,4 @@
-"""``CHKIT_DEBUG=1`` with ``--json``: stdout holds one JSON document, debug lines
-go to stderr (#675). Twin of ``packages/cli/src/test/debug-logs-stderr.test.ts``.
-
-Subprocesses, so CHKIT_DEBUG's logging setup stays out of this process.
-"""
-
+# Subprocesses, so CHKIT_DEBUG's logging setup stays out of this process.
 from __future__ import annotations
 
 import json
@@ -24,7 +19,6 @@ SCHEMA = (
 
 
 def run_cli(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    # An empty config home, so a user profile config cannot change the output.
     env = {**os.environ, "XDG_CONFIG_HOME": str(project / "xdg"), "CHKIT_DEBUG": "1"}
     return subprocess.run(
         [sys.executable, "-m", "chkit.cli.main", *args],

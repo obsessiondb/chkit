@@ -1,12 +1,3 @@
-"""Port of ``packages/cli/src/test/obsessiondb-shared-engine-flags.test.ts`` and the
-cfabb19 cases of ``packages/plugin-obsessiondb/src/index.test.ts``.
-
-``--force-shared-engines`` / ``--no-shared-engines`` override the obsessiondb
-plugin's host auto-detection on ``generate`` and ``snapshot rebuild`` (neither
-connects to ClickHouse). The flags only decide whether storage_policy is
-stripped.
-"""
-
 from __future__ import annotations
 
 import json
@@ -73,9 +64,6 @@ def _override_flag_defs() -> list[FlagDef]:
     flags = entry["flags"]
     assert isinstance(flags, list)
     return flags
-
-
-# ---------- resolve_strip_behavior / plugin registration ----------
 
 
 def test_reads_the_overrides_under_the_keys_the_flag_parser_produces() -> None:
@@ -148,15 +136,13 @@ def test_on_schema_loaded_honors_parsed_override_flags_for_storage_policy() -> N
         )
     )
 
-    # Kept as written: not a recognized ObsessionDB host, so no storage_policy rules apply.
     assert kept is None
     assert stripped is not None
     assert stripped[0].settings is None
 
 
 def test_an_obsessiondb_target_gives_every_merge_tree_table_storage_policy_s3() -> None:
-    # ObsessionDB writes storage_policy = 's3' into every Shared table, so pull
-    # reads it back; on ObsessionDB the schema and the snapshot both carry it (#466).
+    # ObsessionDB writes storage_policy = 's3' into every Shared table, so pull reads it back.
     hooks = _ObsessionDBHooks()
 
     def events(name: str, settings: dict[str, Any] | None) -> Any:
@@ -187,14 +173,11 @@ def test_an_obsessiondb_target_gives_every_merge_tree_table_storage_policy_s3() 
     assert schema_side is not None
     assert [d.settings for d in schema_side] == expected
     assert [d.settings for d in hooks.on_snapshot_loaded(context(obsession))] == expected
-    # Regular ClickHouse strips every storage_policy, on both sides.
     assert [d.settings for d in hooks.on_snapshot_loaded(context(LOCAL_URL))] == [
         {"index_granularity": "8192"},
         None,
         None,
     ]
-    # --force-shared-engines on another host may be a self-hosted server with its
-    # own policies: kept as is.
     forced = hooks.on_snapshot_loaded(context(LOCAL_URL, {"--force-shared-engines": True}))
     assert [d.settings for d in forced] == [d.settings for d in definitions]
 
@@ -225,9 +208,6 @@ def test_an_obsessiondb_target_rejects_a_plan_that_changes_storage_policy() -> N
     with pytest.raises(ValueError, match=r"app\.events cannot change storage_policy"):
         run("https://my-cluster.obsessiondb.com:8443")
     assert run(LOCAL_URL) is None
-
-
-# ---------- CLI ----------
 
 
 @pytest.fixture
@@ -324,13 +304,10 @@ def test_a_later_generate_without_the_override_plans_nothing_for_storage_policy(
     later = CliRunner().invoke(app, ["generate", "--dryrun", "--json"])
 
     assert later.exit_code == 0, later.output
-    # The plugin applies the same decision to the previous snapshot as to the
-    # schema, so dropping the flag no longer plans a RESET the server rejects (#466).
     assert json.loads(later.stdout)["operations"] == []
 
 
 def test_an_obsessiondb_host_gives_a_table_without_storage_policy_s3(make_project: Any) -> None:
-    # Pull reads it back, so the schema, snapshot and CREATE carry it too (#466).
     make_project(OBSESSIONDB_URL, None)
 
     sql = _plan_create_table([])
@@ -376,10 +353,8 @@ def test_snapshot_rebuild_accepts_the_overrides_and_matches_generate(make_projec
 def test_other_core_commands_accept_and_ignore_the_overrides(
     tmp_path: Path, command: str, flag: str
 ) -> None:
-    # As in TS: only generate and snapshot rebuild act on the flags, but the
-    # other commands keep accepting them so existing scripts don't break.
     missing = tmp_path / "missing.config.py"
     result = CliRunner().invoke(app, [command, flag, "--config", str(missing)])
 
     assert "No such option" not in result.output
-    assert result.exit_code != 2  # click's usage-error exit code
+    assert result.exit_code != 2

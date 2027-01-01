@@ -1,5 +1,3 @@
-"""Conservative substitution of scalar SQL UDFs from system.functions."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -111,7 +109,7 @@ def expand_sql_udfs(sql: str, definitions: Mapping[str, SQLUDF]) -> str | None:
             if replacement is None:
                 return None
             following = next((part for part in tokens if part.start > end), None)
-            # Older server formatters retain redundant grouping around whole expressions.
+            # Older servers keep redundant parentheses around whole expressions.
             delimited = (
                 i > 0 and tokens[i - 1].text.upper() in ("SELECT", "(", ",", "[")
                 and (following is None or following.text.upper() in ("AS", "FROM", ",", ")", "]"))

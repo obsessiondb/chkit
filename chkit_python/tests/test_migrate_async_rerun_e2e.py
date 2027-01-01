@@ -1,14 +1,3 @@
-"""Async migrate re-run of a started step (#672).
-
-Port of ``packages/cli/src/test/migrate-async-rerun.obsessiondb.e2e.test.ts``: a run can
-leave an async step started although its load finished on the server. A
-re-run reads the attempt's outcome from ``system.query_log`` instead of
-submitting the load again.
-
-The first run is killed, so the CLI runs in subprocesses (``python -m
-chkit.cli.main``) instead of ``CliRunner``.
-"""
-
 from __future__ import annotations
 
 import os
@@ -57,7 +46,6 @@ class Fixture:
 
 def _config_source(dir_: Path, database: str) -> str:
     env = resolve_live_env()
-    # The password reaches the CLI through its environment, not the file.
     return f"""
 import os
 
@@ -88,8 +76,7 @@ def make_fixture() -> Iterator[Fixture]:
     database = f"{prefix}db"
     migration = f"20990101000000_{prefix}load.sql"
     (dir_ / "chkit/migrations").mkdir(parents=True)
-    # About 4 s at 0.25 s per row. No before-retry SQL, so a resubmission
-    # would load the rows a second time.
+    # About 4 s. No before-retry SQL, so a resubmission would load the rows a second time.
     (dir_ / "chkit/migrations" / migration).write_text(
         "-- operation: load_table_data key=table:events risk=caution mode=async\n"
         f"INSERT INTO events SELECT number FROM numbers({_ROWS}) "
@@ -144,7 +131,6 @@ def _start(fixture: Fixture, extra_args: tuple[str, ...] = ()) -> subprocess.Pop
             "CHKIT_JOURNAL_TABLE": fixture.journal_table,
             "CI": "1",
             "CHKIT_E2E_PASSWORD": resolve_live_env().clickhouse_password,
-            # An empty config home, so a user profile config cannot change the run.
             "XDG_CONFIG_HOME": str(fixture.dir / "xdg"),
         },
         stdout=subprocess.PIPE,
@@ -199,7 +185,6 @@ def test_a_rerun_records_the_finished_load_of_its_killed_run_without_loading_it_
     assert running.status == "running"
     killed.kill()
     assert _wait(killed).exit_code != 0
-    # The load goes on without the run and ends; query_log has its QueryFinish.
     finished = poll_until(
         lambda: fixture.client.query_status(query_id, every_replica=True),
         lambda found: found.status == "finished",
@@ -209,7 +194,6 @@ def test_a_rerun_records_the_finished_load_of_its_killed_run_without_loading_it_
     assert finished.status == "finished"
     assert _journal(fixture)[0] == "started"
 
-    # The killed run still holds the migrate lock (#716).
     claim = held_lock_claim(fixture.client, fixture.database, fixture.journal_table)
     rerun = _wait(_start(fixture, ("--break-lock", claim)))
     assert rerun.exit_code == 0, _diagnostic("re-run", rerun)
@@ -225,9 +209,7 @@ def test_a_rerun_records_the_finished_load_of_its_killed_run_without_loading_it_
 def test_a_rerun_right_after_the_load_of_its_killed_run_ended_waits_for_its_query_log_entry(
     make_fixture: Fixture,
 ) -> None:
-    """#701: query_log is flushed on a timer (7.5 s by default), so right after
-    the load ends it is neither running nor in query_log. The re-run checks
-    again while query_log is flushed instead of loading the rows again."""
+    # query_log is flushed on a timer (7.5 s by default), so the finished load is in neither table.
     fixture = make_fixture
     killed = _start(fixture)
     started = poll_until(
@@ -247,7 +229,6 @@ def test_a_rerun_right_after_the_load_of_its_killed_run_ended_waits_for_its_quer
     assert running.status == "running"
     killed.kill()
     assert _wait(killed).exit_code != 0
-    # The load ends; re-run as soon as no replica runs it.
     ended = poll_until(
         lambda: fixture.client.query_status(query_id, every_replica=True, running_only=True),
         lambda found: found.status != "running",

@@ -1,8 +1,3 @@
-"""``setting_value_fingerprint`` gives the same text as TS (#466).
-
-The table is the one in ``packages/core/src/table-settings.test.ts``.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -33,7 +28,7 @@ FINGERPRINTS: list[tuple[str | int | float | bool, str]] = [
     ("123.456", "123.456"),
     ("9007199254740993", "9007199254740993"),
     ("18446744073709551615", "18446744073709551615"),
-    # A ``.``, an exponent, or an integer outside Int64/UInt64 makes ClickHouse read a Float64.
+    # ClickHouse reads a `.`, an exponent or an integer outside Int64/UInt64 as a Float64.
     ("18446744073709551615.", "18446744073709551616"),
     ("9007199254740993.", "9007199254740992"),
     ("18446744073709552000", "18446744073709551616"),
@@ -65,7 +60,6 @@ def test_tells_apart_integers_a_float_cannot() -> None:
     assert setting_value_fingerprint("18446744073709551615") != setting_value_fingerprint(
         "18446744073709551614"
     )
-    # ClickHouse reads ``9007199254740993.`` as the Float64 9007199254740992, so it is another default.
     assert setting_value_fingerprint("9007199254740993.") != setting_value_fingerprint(
         "9007199254740993"
     )

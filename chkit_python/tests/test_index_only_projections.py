@@ -1,9 +1,3 @@
-"""Index-only projections — port of TS 3f1db03 (#193).
-
-Direct ports of the core tests in ``packages/core/src/index.test.ts`` plus the
-create-table-parser tests in ``packages/clickhouse/src/index.test.ts``.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -93,14 +87,11 @@ def test_renders_index_expressions_the_way_clickhouse_normalizes_them() -> None:
         _render_index("(toYYYYMM(ts), a)")
         == "PROJECTION `p` INDEX (toYYYYMM(ts), a) TYPE basic"
     )
-    # Redundant parens are peeled at every level, including inside a tuple...
     assert _render_index("((a, b))") == "PROJECTION `p` INDEX (a, b) TYPE basic"
     assert _render_index("(((a,b)))") == "PROJECTION `p` INDEX (a, b) TYPE basic"
     assert _render_index("(a, (b))") == "PROJECTION `p` INDEX (a, b) TYPE basic"
     assert _render_index("(a), (b)") == "PROJECTION `p` INDEX (a, b) TYPE basic"
-    # ...but a genuine nested tuple is not redundant and survives.
     assert _render_index("(a, (b, c))") == "PROJECTION `p` INDEX (a, (b, c)) TYPE basic"
-    # ClickHouse prints a space after every argument separator.
     assert (
         _render_index("(concat(a,b), ts)")
         == "PROJECTION `p` INDEX (concat(a, b), ts) TYPE basic"
@@ -109,7 +100,6 @@ def test_renders_index_expressions_the_way_clickhouse_normalizes_them() -> None:
         _render_index("cityHash64(a,b)")
         == "PROJECTION `p` INDEX cityHash64(a, b) TYPE basic"
     )
-    # A paren inside a quoted identifier is text, not nesting.
     assert _render_index("(`weird)name`)") == "PROJECTION `p` INDEX `weird)name` TYPE basic"
 
 

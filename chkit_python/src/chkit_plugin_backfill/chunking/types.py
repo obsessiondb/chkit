@@ -1,10 +1,4 @@
-"""Chunk-plan data model.
-
-1:1 port of ``packages/plugin-backfill/src/chunking/types.ts``. The models
-serialize with camelCase aliases and ``exclude_none`` so a Python-written
-plan file is byte-compatible with the TS reader (``JSON.stringify`` omits
-``undefined`` keys).
-"""
+"""chkit (TS) reads the same plan files: camelCase keys, unset keys left out."""
 
 from __future__ import annotations
 
@@ -170,8 +164,6 @@ class TemporalBucket(_Model):
 
 @dataclass(frozen=True)
 class PlannerContext:
-    """Runtime planning context (holds the query callable — not serialized)."""
-
     database: str
     table: str
     target_chunk_bytes: float

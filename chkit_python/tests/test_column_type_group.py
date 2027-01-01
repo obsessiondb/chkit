@@ -1,9 +1,3 @@
-"""Port of ``packages/core/src/column-type-group.test.ts`` (#927).
-
-The statements are the same as in TS, so the live run of these cases is only in
-``packages/cli/src/test/migrate-type-change-defaults.obsessiondb.e2e.test.ts``.
-"""
-
 from __future__ import annotations
 
 from typing import Any

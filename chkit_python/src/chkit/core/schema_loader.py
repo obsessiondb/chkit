@@ -1,12 +1,3 @@
-"""Discover schema modules via glob, import them, and collect SchemaDefinitions.
-
-Generic schema loader exposed from ``@chkit/core`` to mirror the
-TypeScript surface. The CLI also has a thin wrapper but this is the
-canonical entry point so plugins and tests can call it directly.
-
-Mirrors `@chkit/core/schema-loader.ts.loadSchemaDefinitions`.
-"""
-
 from __future__ import annotations
 
 import glob
@@ -23,15 +14,11 @@ NO_MATCH_MESSAGE = "No schema files matched. Check config.schema patterns."
 
 
 class SchemaLoaderError(RuntimeError):
-    """Raised when schema globs match nothing."""
+    pass
 
 
 class SchemaFileLoadError(RuntimeError):
-    """Raised when a matched schema file fails to import.
-
-    The message names the file and the parser position, and says which file
-    holds git conflict markers when they caused the failure.
-    """
+    pass
 
 
 def _discover(patterns: list[str], cwd: Path) -> list[Path]:
@@ -54,24 +41,6 @@ def load_schema_definitions(
     cwd: Path | str | None = None,
     index_granularity: int | None = None,
 ) -> list[SchemaDefinition]:
-    """Resolve schema globs, import each match, return canonicalized definitions.
-
-    Args:
-        schema_globs: Single glob or list of globs. Relative patterns are
-            anchored to ``cwd``. Supports ``**`` recursion.
-        cwd: Working directory for relative globs. Defaults to the process
-            current working directory.
-        index_granularity: ``clickhouse.indexGranularity``, the
-            ``index_granularity`` a MergeTree table that does not declare it
-            gets (8192 when None).
-
-    Returns:
-        Canonicalized list of SchemaDefinition objects (tables, views,
-        materialized views) collected from every matched module.
-
-    Raises:
-        SchemaLoaderError: If no files matched the supplied globs.
-    """
     patterns = [schema_globs] if isinstance(schema_globs, str) else list(schema_globs)
     base = Path(cwd) if cwd is not None else Path.cwd()
 
@@ -90,7 +59,6 @@ def load_schema_definitions(
 
 
 def _import_schema_file(file: Path) -> ModuleType:
-    """Import one schema file. A failure names the file, and points out git conflict markers."""
     try:
         return import_module_file(file)
     except Exception as error:
@@ -99,8 +67,7 @@ def _import_schema_file(file: Path) -> ModuleType:
 
 def _describe_import_failure(file: Path, error: Exception) -> str:
     summary = f"Failed to load schema file {file}: {_describe_error(error)}"
-    # The parser names the file that failed to parse, which can be a module the
-    # schema file imports.
+    # A SyntaxError can name a module that the schema file imports.
     candidates = [str(file)]
     if isinstance(error, SyntaxError) and error.filename:
         candidates.append(error.filename)
@@ -126,7 +93,6 @@ def _find_conflicted_file(files: list[str]) -> str | None:
 
 
 def _describe_error(error: Exception) -> str:
-    """``<Type>: <message>``, plus ``(<file>:<line>:<column>)`` for a parse error."""
     if isinstance(error, SyntaxError):
         position = (
             f" ({error.filename}:{error.lineno}:{error.offset})" if error.filename else ""

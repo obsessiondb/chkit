@@ -1,12 +1,4 @@
-"""Async mutations (#812).
-
-Port of ``packages/cli/src/test/migrate-async-mutation.obsessiondb.e2e.test.ts``. An async
-statement is journaled complete at its QueryFinish. Without mutations_sync an
-ALTER ... UPDATE finishes once its mutation is queued (a lightweight DELETE
-likewise without lightweight_deletes_sync), so the next statement read the
-table before the mutation ran, and a mutation that failed was journaled
-complete.
-"""
+"""Without mutations_sync an ALTER ... UPDATE finishes once its mutation is queued."""
 
 from __future__ import annotations
 
@@ -185,8 +177,6 @@ def _journal(fixture: Fixture) -> list[dict[str, object]]:
 
 
 def _statuses_during(fixture: Fixture, duration: float) -> list[str]:
-    """Every status the journal records for the statement over ``duration``:
-    the check that it does not complete needs a span of time, not a state."""
     seen: list[str] = []
     deadline = time.monotonic() + duration
     while time.monotonic() < deadline:
@@ -202,7 +192,6 @@ def _statuses_during(fixture: Fixture, duration: float) -> list[str]:
     ("label", "statement", "args", "expected"),
     [
         ("py_mutwait", "ALTER TABLE t UPDATE v = v + 1 WHERE 1", (), 10),
-        # A lightweight DELETE run with lightweight_deletes_sync = 0.
         ("py_lwdwait", "DELETE FROM t WHERE k = 4", ("--setting", "lightweight_deletes_sync=0"), 4),
     ],
     ids=["alter-update", "lightweight-delete"],
@@ -214,11 +203,9 @@ def test_the_next_statement_runs_only_once_the_mutation_is_done(
     db = quote_ident(waiting.database)
     process: subprocess.Popen[str] | None = None
     env = resolve_live_env()
-    # SYSTEM STOP MERGES acts on one replica, and any replica may run the
-    # mutation, so merges stop on every replica.
+    # SYSTEM STOP MERGES acts on one replica, and any replica may run the mutation.
     merges_stopped = False
     try:
-        # The mutation stays queued until merges start again.
         merges_stopped = True
         run_on_every_replica(waiting.client, env, f"SYSTEM STOP MERGES {db}.t")
         process = _start(waiting, args)
@@ -245,7 +232,7 @@ def test_the_next_statement_runs_only_once_the_mutation_is_done(
             ),
             lambda rows: len(rows) == 1,
         )
-        # Polls run 1, 2.5 and 5 s after the submit: across them, the statement stays started.
+        # Covers the polls 1, 2.5 and 5 s after the submit.
         assert _statuses_during(waiting, 5.5) == ["started"]
         run_on_every_replica(waiting.client, env, f"SYSTEM START MERGES {db}.t")
         merges_stopped = False

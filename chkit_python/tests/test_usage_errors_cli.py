@@ -1,14 +1,3 @@
-"""click's other usage errors fail as in the TS CLI.
-
-#563 aligned unknown flags and missing flag values. The rest of what click
-rejects (an unexpected argument, a value that is not one of the choices) and
-the usage errors the commands raised as ``typer.BadParameter`` printed click's
-usage banner and exited 2. TS prints one line on stderr and exits 1, with an
-error envelope under ``--json`` (``reportUsageError`` and the top-level catch
-in ``packages/cli/src/bin/chkit.ts``, ``packages/cli/src/commands/plugin.ts``,
-``packages/cli/src/commands/query.ts``).
-"""
-
 from __future__ import annotations
 
 import json
@@ -56,7 +45,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-# click's own errors: TS reports them with code `usage` (init has no --json).
 CLICK_CASES = [
     (["status", "extra"], "Got unexpected extra argument(s) (extra)"),
     (["migrate", "a", "b"], "Got unexpected extra argument(s) (a b)"),
@@ -69,7 +57,6 @@ INIT_CASES = [
     (["init", "--yes", "extra"], "Got unexpected extra argument(s) (extra)"),
     (["init", "--connect", "bogus"], "Unknown flag: --connect"),
 ]
-# Errors TS throws from the command: the top-level catch reports code `error`.
 COMMAND_CASES = [
     (
         ["query"],

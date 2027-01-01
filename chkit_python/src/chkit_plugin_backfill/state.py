@@ -1,10 +1,3 @@
-"""Plan/run state persistence (XDG-aware, atomic-ish writes).
-
-1:1 port of ``packages/plugin-backfill/src/state.ts``. Plans persist their
-string sort-key boundaries hex-encoded (see ``chunking/boundary_codec``);
-``read_plan`` decodes them back after validation.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -50,16 +43,13 @@ _SCHEME_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 
 
 
 def _url_origin(url: str) -> str:
-    """WHATWG ``new URL(url).origin``: lowercase scheme+host, no userinfo,
-    scheme-default ports dropped. Raises ``ValueError`` on an unparseable URL
-    (TS ``new URL`` throws — the fingerprint must not be silently skipped)."""
     split = urlsplit(url)
     if not split.scheme or split.hostname is None:
         msg = f"Invalid URL: {url}"
         raise ValueError(msg)
     scheme = split.scheme.lower()
     host = split.hostname.lower()
-    if ":" in host:  # IPv6 literal — restore brackets
+    if ":" in host:
         host = f"[{host}]"
     port = split.port
     if port is not None and _SCHEME_DEFAULT_PORTS.get(scheme) != port:
@@ -108,8 +98,6 @@ def ensure_environment_match(
 
 
 class _HasMetaDir(Protocol):
-    """Structural slice of ``ChxResolvedConfig`` the state layer needs."""
-
     @property
     def meta_dir(self) -> str: ...
 
@@ -145,9 +133,7 @@ def write_json(file_path: str | Path, value: object) -> None:
     payload = (
         json.dumps(_jsonable(value), indent=2, default=_json_default) + "\n"
     )
-    # Write, sync, replace, then sync the directory, so neither a crash nor a
-    # power loss leaves a truncated checkpoint or brings back the previous one
-    # (the run checkpoint holds the only record of a replay's query id, #765).
+    # The checkpoint is the only record of a replay's query id, so it must survive a power loss.
     tmp_path = path.with_name(f"{path.name}.{secrets.token_hex(6)}.tmp")
     write_file_durably(tmp_path, payload)
     os.replace(tmp_path, path)
@@ -155,8 +141,7 @@ def write_json(file_path: str | Path, value: object) -> None:
 
 
 def mkdir_durably(directory: Path) -> None:
-    """``mkdir -p``, then sync the parent of each directory it created, so a
-    power loss cannot drop a new ``runs/`` with the checkpoint in it (#765)."""
+    # Syncs each parent, so a power loss cannot drop a new directory.
     missing: list[Path] = []
     current = directory.resolve()
     while not current.exists():
@@ -170,7 +155,6 @@ def mkdir_durably(directory: Path) -> None:
 
 
 def write_file_durably(path: Path, content: str) -> None:
-    """Write ``content`` to a new file at ``path`` and sync it to disk."""
     with path.open("w", encoding="utf-8") as handle:
         handle.write(content)
         handle.flush()
@@ -178,8 +162,7 @@ def write_file_durably(path: Path, content: str) -> None:
 
 
 def sync_directory(directory: Path) -> None:
-    """Sync a directory, so a rename or link in it survives a power loss.
-    Windows cannot open a directory for that, and needs no such sync."""
+    # Windows cannot open a directory to sync it.
     if os.name == "nt":
         return
     fd = os.open(directory, os.O_RDONLY)
@@ -193,13 +176,6 @@ _JS_INTEGER_PRINT_BOUND = 1e21
 
 
 def _jsonable(value: object) -> object:
-    """Normalize a value tree for TS-identical JSON.
-
-    Pydantic dumps produce ``float`` for JS-number fields; ``json.dumps``
-    would render ``4096.0`` where ``JSON.stringify`` renders ``4096``.
-    Integral floats collapse to int (within JS's integer-print bound) so
-    Python-written plan files byte-match TS-written ones.
-    """
     if hasattr(value, "model_dump"):
         dumped: object = value.model_dump(by_alias=True, exclude_none=True)
         return _jsonable(dumped)
@@ -241,11 +217,7 @@ def read_plan(
     config: _HasMetaDir,
     state_dir: str | None = None,
 ) -> tuple[BackfillPlanState, str, Path]:
-    """Return ``(plan, plan_path, state_dir)`` for the given plan id.
-
-    Raises ``BackfillConfigError`` if the file is missing or uses an obsolete
-    layout (no ``chunkPlan`` field).
-    """
+    """Raises ``BackfillConfigError`` when the plan is missing or has an obsolete layout."""
     base_state_dir = compute_backfill_state_dir(config, config_path, state_dir)
     paths = backfill_paths(base_state_dir, plan_id)
     raw = _read_json_maybe(Path(paths.plan_path))
@@ -331,19 +303,12 @@ def plan_status_for(
     total_chunks: int,
     counters: dict[str, int],
 ) -> BackfillPlanStatus:
-    """Return the canonical plan-level status for a ``run``.
-
-    1:1 with TS ``summarizeRunStatus``: always return the run's persisted
-    status. Chunk-based status derivation lives in the engine that updates
-    ``run.status`` before persisting — we no longer override it here.
-    """
     _ = total_chunks
     _ = counters
     return run.status
 
 
 def chunk_ids_in_order(plan: BackfillPlanState) -> Iterable[str]:
-    """Chunk ids in plan order (for callers that need plan walk order)."""
     for chunk in plan.chunk_plan.chunks:
         yield chunk.id
 

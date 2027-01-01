@@ -1,8 +1,3 @@
-"""Build the full live-DB drift payload (snapshot ↔ ClickHouse).
-
-1:1 port of ``packages/cli/src/commands/drift/payload.ts``.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -71,11 +66,6 @@ class DriftedFlags:
 
 
 def compute_drifted(flags: DriftedFlags) -> bool:
-    """Return True if any drift category should fire the drift gate.
-
-    ``extra_object`` is opt-in via ``check.failOnExtraObjects`` because in
-    a shared database every unmanaged table would otherwise trip CI.
-    """
     return (
         flags.missing_count > 0
         or flags.kind_mismatch_count > 0
@@ -86,7 +76,6 @@ def compute_drifted(flags: DriftedFlags) -> bool:
 
 
 def _is_unknown_database_error(error: BaseException) -> bool:
-    """Detect ClickHouse error code 81 (Unknown database) by message match."""
     message = str(error)
     return (
         "UNKNOWN_DATABASE" in message
@@ -101,12 +90,6 @@ def _build_sql_canonicalizer(
     object_queries: list[str],
     stored_query_pairs: list[tuple[str, str]],
 ) -> MapSqlCanonicalizer | None:
-    """Canonicalize every SQL fragment across the compared tables, views and dictionaries.
-
-    Returns None when there is nothing to canonicalize or ClickHouse can't
-    format (old server, offline) — the comparer then falls back to plain string
-    normalization.
-    """
     expressions: list[str] = []
     queries: list[str] = list(object_queries)
     for expected, actual in pairs:
@@ -116,8 +99,6 @@ def _build_sql_canonicalizer(
     if not expressions and not queries:
         return None
 
-    # Report an unreadable system.functions registry once for both calls:
-    # without it the #729 FLOOR drift would silently come back.
     registry_warning_logged = False
 
     def on_registry_unavailable(error: Exception) -> None:
@@ -155,7 +136,6 @@ def build_drift_payload(
     scope: TableScope | None = None,
     index_granularity: int = DEFAULT_INDEX_GRANULARITY,
 ) -> DriftPayload:
-    """Run live introspection and produce the full DriftPayload."""
     selected_tables: set[str] | None = (
         set(scope.matched_tables)
         if scope is not None and scope.enabled and scope.match_count > 0

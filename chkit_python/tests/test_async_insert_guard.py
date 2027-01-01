@@ -1,5 +1,3 @@
-"""Port of ``packages/clickhouse/src/async-insert-guard.test.ts``."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -22,8 +20,6 @@ class _Rows:
 
 @dataclass
 class _QueryLogClient:
-    """``rows`` is what the query_log read returns; ``replicas`` what the fan-out probe counts."""
-
     rows: list[dict[str, Any]] | Exception
     replicas: int = 1
     queries: list[str] = field(default_factory=list[str])

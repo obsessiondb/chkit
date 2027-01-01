@@ -1,5 +1,3 @@
-"""Settings keys in schema definitions and previous snapshots."""
-
 from __future__ import annotations
 
 import pytest

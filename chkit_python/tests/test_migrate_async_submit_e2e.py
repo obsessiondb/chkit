@@ -1,12 +1,4 @@
-"""An async load's submit does not block its polling.
-
-``chkit migrate --apply`` sends an async statement without waiting for its
-HTTP response and polls the server meanwhile, as the TS CLI does: progress
-lines come while the load runs. The submit request holds its HTTP session
-until the query ends, so it runs in a session of its own; sent in the session
-the polls use, a poll would fail with ``Session ... is locked by a concurrent
-client`` (or the driver's own concurrent-session error).
-"""
+"""ClickHouse locks a session until its query ends, so the submit needs a session of its own."""
 
 from __future__ import annotations
 
@@ -112,7 +104,7 @@ def test_a_client_polls_its_own_submitted_query_while_the_submit_is_open(
     def submit() -> None:
         try:
             client.submit(_load_sql("events", 0.5), query_id=query_id)
-        except BaseException as error:  # reported by the assertion below
+        except BaseException as error:
             errors.append(error)
 
     submitter = threading.Thread(target=submit)
@@ -125,7 +117,6 @@ def test_a_client_polls_its_own_submitted_query_while_the_submit_is_open(
             time.sleep(0.2)
             status = client.query_status(query_id)
         assert status.status == "running", (status, errors)
-        # The submit is still open: its query runs for about 6 s.
         assert submitter.is_alive(), errors
         finished: QueryStatus = poll_until(
             lambda: client.query_status(query_id),
@@ -143,7 +134,6 @@ def test_a_client_polls_its_own_submitted_query_while_the_submit_is_open(
 
 def _config_source(dir_: Path, database: str) -> str:
     env = resolve_live_env()
-    # The password reaches the CLI through its environment, not the file.
     return f"""
 import os
 

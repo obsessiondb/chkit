@@ -1,10 +1,3 @@
-"""Statement fingerprints are the same as TS (#599).
-
-``test/fixtures/statement-fingerprint.json`` is shared with
-``packages/core/src/sql-fingerprint.test.ts``: both ports must give the same
-values.
-"""
-
 from __future__ import annotations
 
 import json

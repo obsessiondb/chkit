@@ -1,5 +1,3 @@
-"""Tests for the generate rename-mappings module."""
-
 from __future__ import annotations
 
 import pytest
@@ -40,9 +38,6 @@ def _basic_table(
     )
 
 
-# ---------- parse_rename_table_mappings ----------
-
-
 def test_parse_rename_table_single() -> None:
     [mapping] = parse_rename_table_mappings(["db.old=db.new"])
     assert mapping == TableRenameMapping(
@@ -77,17 +72,12 @@ def test_parse_rename_table_rejects_too_many_equals() -> None:
 
 
 def test_parse_rename_table_rejects_missing_dot() -> None:
-    # TS 65c90d6 renamed parseQualifiedTable → parseQualifiedName and made the
-    # message object-generic (shared by --rename-table and --rename-dictionary).
     with pytest.raises(ValueError, match=r"Expected format: database\.name"):
         parse_rename_table_mappings(["bare_table=db.new"])
 
 
 def test_parse_rename_table_returns_empty_for_empty_input() -> None:
     assert parse_rename_table_mappings([]) == []
-
-
-# ---------- parse_rename_column_mappings ----------
 
 
 def test_parse_rename_column_single() -> None:
@@ -116,9 +106,6 @@ def test_parse_rename_column_rejects_extra_dot_segment() -> None:
 def test_parse_rename_column_rejects_missing_equals() -> None:
     with pytest.raises(ValueError, match="Expected format"):
         parse_rename_column_mappings(["db.t.old"])
-
-
-# ---------- collect_schema_rename_mappings ----------
 
 
 def test_collect_schema_picks_up_renamed_from_table() -> None:
@@ -174,9 +161,6 @@ def test_collect_schema_skips_views() -> None:
     assert result.column_mappings == []
 
 
-# ---------- merge_table_mappings ----------
-
-
 def test_merge_cli_replaces_schema_on_same_old_key() -> None:
     schema = [
         TableRenameMapping("db", "old", "db", "new_schema", "schema"),
@@ -213,9 +197,6 @@ def test_merge_empty_inputs() -> None:
     assert merge_table_mappings([], []) == []
 
 
-# ---------- merge_column_mappings ----------
-
-
 def test_merge_column_cli_replaces_schema() -> None:
     schema = [ColumnRenameMapping("db", "t", "x", "y_schema", "schema")]
     cli = [ColumnRenameMapping("db", "t", "x", "y_cli", "cli")]
@@ -228,9 +209,6 @@ def test_merge_column_displaces_by_target_key() -> None:
     cli = [ColumnRenameMapping("db", "t", "old_cli", "new", "cli")]
     merged = merge_column_mappings(schema, cli)
     assert merged == [ColumnRenameMapping("db", "t", "old_cli", "new", "cli")]
-
-
-# ---------- resolve_active_table_mappings ----------
 
 
 def test_resolve_active_keeps_when_both_sides_exist() -> None:
@@ -250,9 +228,6 @@ def test_resolve_active_drops_when_new_missing() -> None:
     previous = [_basic_table("db", "old")]
     mappings = [TableRenameMapping("db", "old", "db", "ghost", "cli")]
     assert resolve_active_table_mappings(previous, [], mappings) == []
-
-
-# ---------- assert_no_conflicting_table_mappings ----------
 
 
 def test_no_conflict_when_unique_sources_and_targets() -> None:
@@ -288,9 +263,6 @@ def test_conflict_on_chained_mapping() -> None:
         assert_no_conflicting_table_mappings(mappings)
 
 
-# ---------- assert_no_conflicting_column_mappings ----------
-
-
 def test_column_conflict_on_same_source_different_target() -> None:
     mappings = [
         ColumnRenameMapping("db", "t", "x", "y", "cli"),
@@ -316,9 +288,6 @@ def test_column_no_conflict_on_unrelated_mappings() -> None:
             ColumnRenameMapping("db", "t", "c", "d", "cli"),
         ]
     )
-
-
-# ---------- assert_cli_table_mappings_resolvable ----------
 
 
 def test_resolvable_passes_when_both_sides_present() -> None:
@@ -352,9 +321,6 @@ def test_resolvable_rejects_new_missing() -> None:
         )
 
 
-# ---------- remap_old_definitions_for_table_renames ----------
-
-
 def test_remap_rewrites_database_and_name() -> None:
     previous = [_basic_table("db", "old")]
     mapping = TableRenameMapping("db", "old", "warehouse", "new", "cli")
@@ -375,7 +341,6 @@ def test_remap_leaves_unrelated_tables_untouched() -> None:
 def test_remap_returns_copy_when_no_mappings() -> None:
     previous = [_basic_table("db", "a")]
     out = remap_old_definitions_for_table_renames(previous, [])
-    # Same items, but a fresh list (avoids accidental mutation of caller's list).
     assert out == previous
     assert out is not previous
 
@@ -387,6 +352,5 @@ def test_remap_ignores_views() -> None:
     ]
     mapping = TableRenameMapping("db", "v", "db", "v2", "cli")
     out = remap_old_definitions_for_table_renames(previous, [mapping])
-    # View must not be remapped; only table mappings touch tables.
     assert any(d.name == "v" for d in out)
     assert any(d.name == "t" for d in out)

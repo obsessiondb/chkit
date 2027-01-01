@@ -1,8 +1,3 @@
-"""Partition-slice building + adjacent-slice merging.
-
-1:1 port of ``chunking/partition-slices.ts``.
-"""
-
 from __future__ import annotations
 
 import math
@@ -38,12 +33,7 @@ def build_root_slice(partition: Partition) -> PartitionSlice:
 
 
 def _js_round(value: float) -> float:
-    """JS ``Math.round`` — half-up (toward +Infinity), unlike Python's banker's.
-
-    Not ``floor(value + 0.5)``: for 0.49999999999999994 the float addition
-    rounds up to 1.0 first, but the spec (and JS engines) return 0. Comparing
-    the fractional part directly avoids that double-rounding.
-    """
+    # Not floor(value + 0.5): that addition rounds 0.49999999999999994 up to 1.
     floor = math.floor(value)
     return floor if value - floor < 0.5 else floor + 1  # noqa: PLR2004 — .5 tie
 

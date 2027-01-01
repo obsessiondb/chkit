@@ -1,11 +1,3 @@
-"""Extract clauses from raw ``CREATE DICTIONARY`` DDL strings.
-
-1:1 port of ``packages/clickhouse/src/create-dictionary-parser.ts``.
-
-Pure parser — no I/O, no Pydantic models, no side effects. The clauses are
-located with the SQL lexer, as in TS.
-"""
-
 from __future__ import annotations
 
 import re
@@ -60,33 +52,17 @@ _ATTRIBUTE_NAME_RE = re.compile(js_regex(r"^(?:`([^`]+)`|([A-Za-z_]\w*))\s+([\s\
 _RANGE_RE = re.compile(js_regex(r"^MIN\s+(\S+)\s+MAX\s+(\S+)$"), re.IGNORECASE)
 
 
-# The dictionary-level clauses written as ``<keyword>(...)`` after the attribute list.
 _PAREN_CLAUSES = frozenset({"SOURCE", "LAYOUT", "LIFETIME", "RANGE", "SETTINGS"})
 
 
 @dataclass
 class _DictionaryStatement:
-    """Where the parts of a ``CREATE DICTIONARY`` statement are, as offsets into it."""
-
-    # The parens of the attribute list.
     attributes: tuple[int, int]
-    # The text after ``PRIMARY KEY``, up to the next clause.
     primary_key: tuple[int, int] | None
-    # The parens of each ``<keyword>(...)`` clause, by keyword in upper case;
-    # repeated if written twice.
     clauses: dict[str, list[tuple[int, int]]]
 
 
 def _locate_dictionary_statement(query: str) -> _DictionaryStatement | None:
-    """Locate the attribute list and the dictionary-level clauses with the SQL lexer.
-
-    A clause keyword in a quoted name, a string, a comment or inside another
-    clause's parentheses is never taken for the clause: only a bare keyword at
-    the top level, after the attribute list, followed by ``(``. ``None`` when
-    the statement can't be read whole: no ``DICTIONARY`` keyword or attribute
-    list, a string, name or comment without its end, or unbalanced
-    parentheses.
-    """
     all_tokens = tokenize_sql(query)
     if any(not token.terminated for token in all_tokens):
         return None
@@ -142,11 +118,6 @@ def _track_primary_key(
     primary_key: tuple[int, int] | None,
     end_of_query: int,
 ) -> tuple[int, int] | None:
-    """The ``PRIMARY KEY`` span after reading ``tokens[i]``, a top-level token past the list.
-
-    The span opens right after ``PRIMARY KEY``, the two tokens after the
-    attribute list, and ends at the first clause after it.
-    """
     token = tokens[i]
     if (
         i == attributes_end + 2
@@ -164,15 +135,10 @@ def _track_primary_key(
 
 
 def _upper_word(token: SQLToken | None) -> str | None:
-    """The bare word a token is, in upper case; ``None`` for anything else."""
     return token.text.upper() if token is not None and token.kind == "identifier" else None
 
 
 def _starts_clause_after_primary_key(tokens: list[SQLToken], i: int) -> bool:
-    """Whether ``tokens[i]``, at the top level, ends the ``PRIMARY KEY`` list.
-
-    That is a ``<clause>(``, ``COMMENT`` or ``;``.
-    """
     word = _upper_word(tokens[i])
     if word == "COMMENT" or tokens[i].text == ";":
         return True
@@ -185,7 +151,6 @@ def _starts_clause_after_primary_key(tokens: list[SQLToken], i: int) -> bool:
 
 
 def parse_attribute_list_text_from_create_dictionary_query(query: str | None) -> str | None:
-    """The attribute list as written, without its parentheses."""
     if not query:
         return None
     statement = _locate_dictionary_statement(query)
@@ -201,23 +166,13 @@ def _extract_keyword_paren_body(query: str, keyword: str) -> str | None:
 
 
 def _find_keyword_paren_group(query: str, keyword: str) -> tuple[int, int] | None:
-    """Positions of the parens of the dictionary-level ``<keyword>(...)`` clause.
-
-    ``None`` unless the statement has exactly one, so a statement that can't be
-    read whole never has its ``SOURCE`` masked in the wrong place.
-    """
+    # Only an unambiguous clause counts: a wrong match would mask a SOURCE in the wrong place.
     statement = _locate_dictionary_statement(query)
     groups = statement.clauses.get(keyword, []) if statement is not None else []
     return groups[0] if len(groups) == 1 else None
 
 
 def _split_attribute_type_and_modifiers(rest: str) -> tuple[str, str]:
-    """Split an attribute's trailing text into ``(type, modifier_tail)``.
-
-    Scans for the first top-level (paren-depth 0) modifier keyword, so a type
-    argument like ``Decimal(9, 2)`` isn't mistaken for the start of a
-    modifier.
-    """
     depth = 0
     in_string = False
     string_quote = "'"
@@ -247,12 +202,7 @@ def _split_attribute_type_and_modifiers(rest: str) -> tuple[str, str]:
     return (js_trim(rest), "")
 
 
-# Numeric tokens are coerced with JS `Number()` semantics, not Python's
-# looser `int()`/`float()`: Python accepts `1_000`, `nan`, `inf`
-# (JS Number → NaN → keep the string), and re-renders `300.0`/`1e5` with a
-# trailing `.0` where JS prints `300`/`100000`. Any divergence here leaks into
-# pulled schema files and re-rendered SETTINGS, becoming a permanent spurious
-# diff against TS-written snapshots.
+# int() and float() accept 1_000 and nan, and print 300.0; snapshots hold JS Number output.
 _JS_DECIMAL_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
 _JS_HEX_RE = re.compile(r"^0[xX][0-9a-fA-F]+$")
 
@@ -263,7 +213,6 @@ def _coerce_number_like_js(token: str) -> str | int | float:
     if _JS_DECIMAL_RE.match(token) is None:
         return token
     value = float(token)
-    # JS renders integer-valued numbers without a fraction (`300.0` → 300).
     if value.is_integer():
         return int(value)
     return value
@@ -379,8 +328,6 @@ def parse_dictionary_primary_key_from_create_dictionary_query(
         return []
     out: list[str] = []
     for part in split_top_level_comma(raw):
-        # At most one backtick per side (TS `.replace(/^`|`$/g, '')`), so a
-        # doubly-quoted pathological token stays distinguishable.
         token = js_trim(part)
         token = token.removeprefix("`").removesuffix("`")
         if token:
@@ -395,11 +342,6 @@ def parse_source_from_create_dictionary_query(query: str | None) -> str | None:
 
 
 def replace_source_in_create_dictionary_query(query: str, body: str) -> str | None:
-    """The query with the body of its ``SOURCE(...)`` clause replaced by ``body``.
-
-    ``None`` unless the query has exactly one top-level ``SOURCE`` clause and
-    reads whole.
-    """
     group = _find_keyword_paren_group(query, "SOURCE")
     if group is None:
         return None
@@ -428,7 +370,6 @@ def _strip_backticks(value: str) -> str:
 def parse_dictionary_range_from_create_dictionary_query(
     query: str | None,
 ) -> tuple[str, str] | None:
-    """Return ``(min, max)`` of the RANGE clause, or ``None``."""
     if not query:
         return None
     body = _extract_keyword_paren_body(query, "RANGE")

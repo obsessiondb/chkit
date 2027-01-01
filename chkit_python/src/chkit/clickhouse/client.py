@@ -1,10 +1,3 @@
-"""Thin, strictly-typed wrapper over ``clickhouse-connect``.
-
-We intentionally expose a minimal surface — only what the CLI needs (execute
-DDL, fetch rows of dictionaries, introspect databases/tables). The third-party
-client returns ``Any`` extensively; this wrapper narrows it down.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -48,46 +41,30 @@ from chkit.core.jsnum import js_math_round
 from chkit.core.model import ChxResolvedClickHouseConfig
 from chkit.core.sql_lexer import js_trim
 
-# chkit prints its own one-line error, as TS silences @clickhouse/client's
-# logger: without a handler, the driver's warnings (``Unexpected Http Driver
-# Exception``) would reach stderr through logging's last-resort handler.
+# Without a handler, the driver's warnings reach stderr through logging's last resort.
 logging.getLogger("clickhouse_connect").addHandler(logging.NullHandler())
 
 QueryStatusKind = Literal["running", "finished", "failed", "unknown"]
 
-# TS's PROGRESS_SETTINGS (``@chkit/clickhouse``): a progress header every 30 s.
 PROGRESS_INTERVAL_MS = "30000"
 
-# TS's DURABLE_INSERT_SETTINGS: a write is stored when it returns. No
-# asynchronous INSERT, and one that a table's own async_insert setting still
-# makes asynchronous waits for its flush (#790).
+# An INSERT that a table's own async_insert makes asynchronous must wait for its flush.
 _DURABLE_INSERT_SETTINGS: dict[str, Any] = {"async_insert": 0, "wait_for_async_insert": 1}
 
 
 def _plain_setting_value(value: object) -> str:
-    """A boolean setting's value in plain form, ``true`` and ``false`` as 1 and 0."""
     text = ("true" if value else "false") if isinstance(value, bool) else str(value).lower()
     return {"true": "1", "false": "0"}.get(text, text)
 
-# Column types whose JSON numbers a float cannot hold exactly: 64-bit and wider
-# integers and Decimals. The TS port (``@chkit/clickhouse``, ``exact-json.ts``)
-# uses the same patterns.
 _EXACT_TYPE_RE = re.compile(r"\b(?:U?Int(?:64|128|256)|Decimal(?:32|64|128|256)?)\b")
-# Column types whose values can hold any number, from a Float64 to a UInt64
-# (#438). A number in them becomes a string only when a float would change it.
 _DYNAMIC_TYPE_RE = re.compile(r"\b(?:JSON|Object|Dynamic)\b")
-# Up to 15 significant digits always survive a float (DBL_DIG).
 _DBL_DIG = 15
 _DECIMAL_RE = re.compile(r"(-?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?")
 
-# How a column's numbers are read: as numbers, as the digits ClickHouse wrote,
-# or as digits only when a float would change them.
 _NumberMode = Literal["number", "digits", "round_trip"]
 
 
 class QueryResult(BaseModel):
-    """Container for a SELECT result."""
-
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     column_names: list[str]
@@ -95,8 +72,6 @@ class QueryResult(BaseModel):
 
 
 class ClickHouseColumnMeta(BaseModel):
-    """One column entry in `ClickHouseJsonQueryResult.meta`."""
-
     model_config = ConfigDict(frozen=True)
 
     name: str
@@ -104,13 +79,6 @@ class ClickHouseColumnMeta(BaseModel):
 
 
 class ClickHouseJsonQueryResult(BaseModel):
-    """Envelope returned by `query_json`.
-
-    Mirrors `@chkit/clickhouse`'s ``ClickHouseJsonQueryResult`` shape so
-    ``chkit query --json`` output is stable across the TS and Python ports.
-    Other keys of the server envelope (``rows_before_limit_at_least``) are kept.
-    """
-
     model_config = ConfigDict(frozen=True, extra="allow")
 
     data: list[dict[str, Any]]
@@ -121,8 +89,6 @@ class ClickHouseJsonQueryResult(BaseModel):
 
 
 class QueryStatus(BaseModel):
-    """Result of `query_status`. Mirrors `QueryStatus` from `@chkit/clickhouse`."""
-
     model_config = ConfigDict(frozen=True)
 
     status: QueryStatusKind
@@ -133,15 +99,11 @@ class QueryStatus(BaseModel):
     elapsed_ms: int | None = None
     duration_ms: int | None = None
     error: str | None = None
-    # A failure the server logged before the query started (ExceptionBeforeStart).
     before_start: bool = False
 
 
 class ClickHouseClient:
-    """Imperative client wrapper. Use as a context manager."""
-
-    #: ``submit_once`` asks ``SEND_ADMISSION`` at its transport (#765): an
-    #: executor needs this marker for an interruptible backfill.
+    # Interruptible backfills require this: submit_once asks SEND_ADMISSION at its transport.
     transport_admission = True
 
     __slots__ = (
@@ -158,31 +120,20 @@ class ClickHouseClient:
     def __init__(self, client: Any, config: ChxResolvedClickHouseConfig) -> None:
         self._client: Any = client
         self._config: ChxResolvedClickHouseConfig = config
-        # The driver `submit` sends through, opened on first use.
         self._submit_client: Any = None
         self._submit_client_lock = threading.Lock()
-        # The driver submit_once sends through, with a pool of its own.
         self._send_once_client: Any = None
         self._send_once_pool: Any = None
-        # submit_once calls in progress, by pool: the last one to end after
-        # close() unregisters that pool again (see submit_once).
         self._send_once_inflight: dict[int, int] = {}
         self._closed = False
 
     @classmethod
     def connect(cls, config: ChxResolvedClickHouseConfig) -> Self:
-        """Connect using a resolved config block."""
         return cls(cls._open_driver(config), config)
 
     @staticmethod
     def _open_driver(config: ChxResolvedClickHouseConfig, **options: Any) -> Any:
-        """Open a ``clickhouse-connect`` client; ``options`` go to ``get_client``."""
         parsed = urlparse(config.url)
-        # Like the TS client (``@clickhouse/client``): the URL scheme sets the
-        # protocol, a URL without a port uses the scheme's default port, and
-        # credentials in the URL take precedence over the configured ones. The
-        # scheme is checked first, so a URL without one (``user:pw@host``)
-        # names only what it read as the scheme.
         if parsed.scheme not in ("http", "https"):
             msg = f"ClickHouse URL protocol must be either http or https. Got: {parsed.scheme}:"
             raise ValueError(msg)
@@ -197,12 +148,7 @@ class ClickHouseClient:
         username = unquote(parsed.username) if parsed.username else config.username
         password = unquote(parsed.password) if parsed.password else config.password
 
-        # Connect without the database: clickhouse-connect's connect-time
-        # probes would send it, and ClickHouse rejects every request for a
-        # database that does not exist yet (UNKNOWN_DATABASE). Setting it
-        # afterwards sends it with each request instead, as the TS client does,
-        # so commands report a missing database and ``migrate --apply`` can
-        # create it (#351).
+        # Connect without the database: ClickHouse rejects every request while it does not exist.
         try:
             client = clickhouse_connect.get_client(
                 host=host,
@@ -216,26 +162,19 @@ class ClickHouseClient:
         except Exception as error:
             wrap_connection_error(error, config.url, config.username)
         client.database = config.database
-        # ``profile`` (a settings profile) is not in system.settings, so
-        # clickhouse-connect would refuse it as an unknown setting; TS sends it,
-        # as the server accepts it (``migrate --setting profile=...``, #790).
+        # clickhouse-connect refuses profile because it is not in system.settings.
         client.valid_transport_settings = {*client.valid_transport_settings, "profile"}
         _use_ts_timeouts(client)
         return client
 
     def open_concurrent(self) -> ClickHouseClient:
-        """A new client to the same target without an HTTP session, for requests
-        sent while one of this client's requests is in flight (ClickHouse runs
-        one query at a time per session). The caller closes it. TS
-        ``openConcurrent``."""
+        """Has no session, since those run one query at a time. The caller closes it."""
         return ClickHouseClient(
             self._open_driver(self._config, autogenerate_session_id=False), self._config
         )
 
     def close(self) -> None:
-        # Does not wait for a submit driver still opening (on the thread of an
-        # interrupted async migrate), which has no connect timeout: that
-        # thread sees ``_closed``, closes its driver and sends nothing.
+        # Must not wait for a submit driver that is still opening: that has no connect timeout.
         self._closed = True
         self._client.close()
         with self._submit_client_lock:
@@ -264,30 +203,13 @@ class ClickHouseClient:
         return self._config.cluster
 
     def execute(self, statement: str, settings: dict[str, Any] | None = None) -> None:
-        """Run a statement (DDL or DML) without returning rows.
-
-        ``settings`` are per-statement ClickHouse settings (mirrors the TS
-        executor's ``command(sql, settings)``). As in TS, a statement that
-        fails because the configured database does not exist is retried without
-        it, which lets the ``CREATE DATABASE`` of a first migration run."""
+        """If the configured database does not exist, the statement is retried without it."""
         self.execute_guarded(statement, lambda: None, settings)
 
     def _write_settings(
         self, settings: dict[str, Any] | None = None, driver: Any = None
     ) -> dict[str, Any]:
-        """``settings``, then the settings that make a write stored when it
-        returns: no asynchronous INSERT, and one that a table's own
-        async_insert setting still makes asynchronous waits for its flush, as
-        TS sends with every write (#790). These are defaults: a caller's own
-        value of either is sent as written. They go last, since the server
-        applies a request's settings in order and a settings profile among the
-        caller's would otherwise change them. A setting the user cannot change
-        (readonly = 1, or a constraint) is left out when it already has that
-        value, where clickhouse-connect would refuse it before the server's
-        own error. Fixed at another value, the write is refused, as the server
-        refuses TS's. A readonly = 1 user gets the server's own error, which
-        refuses its writes. Read from ``driver``, the one that sends the write
-        (the main one by default)."""
+        # Last: the server applies settings in order, and the caller's profile could change these.
         own = settings or {}
         server_settings = (driver or self._client).server_settings
         mode = server_settings.get("readonly")
@@ -318,7 +240,6 @@ class ClickHouseClient:
     def execute_guarded(
         self, statement: str, check: Callable[[], None], settings: dict[str, Any] | None = None
     ) -> None:
-        """Check ownership before each command attempt, including an internal retry."""
         settings = self._write_settings(settings)
         check()
         try:
@@ -337,8 +258,7 @@ class ClickHouseClient:
         before_attempt: Callable[[], str],
         settings: dict[str, Any] | None = None,
     ) -> None:
-        """Persist an id before each physical send; never replay an ambiguous send."""
-        # Refused before an id is recorded, as execute is (#790).
+        """Each physical send gets its own id; an ambiguous send is never replayed."""
         settings = self._write_settings(settings)
         check()
         query_id = before_attempt()
@@ -356,8 +276,7 @@ class ClickHouseClient:
     def _tracked_attempt(
         self, statement: str, query_id: str, settings: dict[str, Any] | None, *, use_database: bool
     ) -> None:
-        # clickhouse-connect 0.15.1 retries a remotely closed connection once,
-        # even with query_retries=0. The same id must never name that replay.
+        # The driver resends after a closed connection even with query_retries=0, reusing the id.
         pool = self._client.http
         self._client.http = _SingleAttemptPool(pool)
         try:
@@ -376,7 +295,6 @@ class ClickHouseClient:
         self, statement: str, timeout_ms: float, *, query_id: str | None = None,
         settings: dict[str, Any] | None = None,
     ) -> QueryResult:
-        """A session-free, non-retrying control request with one absolute budget."""
         def request(deadline: float) -> QueryResult:
             parsed = urlparse(self._config.url)
             url = httpx.URL(scheme=parsed.scheme, host=parsed.hostname or "", port=parsed.port)
@@ -419,12 +337,7 @@ class ClickHouseClient:
         statement: str,
         settings: dict[str, Any] | None = None,
     ) -> QueryResult:
-        """Run a SELECT and return rows as a list of dicts.
-
-        ``settings`` are per-query ClickHouse settings (mirrors the TS
-        executor's ``query(sql, settings)``); ``None``-valued entries are
-        dropped, matching ``JSON.stringify`` omitting ``undefined``.
-        """
+        """``None`` settings are dropped."""
         effective_settings = (
             {key: value for key, value in settings.items() if value is not None}
             if settings is not None
@@ -447,14 +360,6 @@ class ClickHouseClient:
         return QueryResult(column_names=column_names, rows=rows)
 
     def query_json(self, statement: str) -> ClickHouseJsonQueryResult:
-        """Run a SELECT and return ClickHouse's ``JSON`` format envelope.
-
-        As in TS, the server's own ``FORMAT JSON`` output is returned as is
-        (type names in ``meta``, values and ``statistics`` as ClickHouse
-        formats them, read by `parse_json_result`), plus the ``query_id``.
-        Trailing semicolons are dropped before ``FORMAT JSON`` is appended, as
-        ``@clickhouse/client`` does.
-        """
         query_id = str(uuid.uuid4())
         body = self._client.raw_query(
             js_trim(statement).rstrip(";"), settings={"query_id": query_id}, fmt="JSON",
@@ -472,42 +377,18 @@ class ClickHouseClient:
         *,
         before_send: Callable[[], None] | None = None,
     ) -> str:
-        """Send a query that ``query_status`` follows. Returns its query_id.
-
-        ``before_send`` is the caller's guard (#767): called before the
-        request starts and, through ``commit``, once its connection is open and
-        before its first bytes are written. Either raises to stop a request
-        the caller gave up on.
-
-        Used by ``chkit migrate --apply`` for long-running ``ALTER`` /
-        ``OPTIMIZE`` statements: the server starts processing immediately
-        and the CLI polls ``query_status`` until terminal. ``settings`` are
-        sent with the query (TS ``submit(sql, queryId, settings)``).
-
-        Like TS, this returns when the request does, at the end of the query;
-        a caller that polls meanwhile runs it on another thread. The request
-        goes through a driver without a session, as TS's fire-and-forget
-        client does: ClickHouse runs one query at a time per session, so in
-        the session ``query_status`` uses, the polls would be locked out
-        (``Session ... is locked by a concurrent client``) until the query
-        ends, even after a proxy cut the request (HTTP 524).
-        """
+        """Blocks until the query ends; poll ``query_status`` from another thread."""
         qid = query_id or str(uuid.uuid4())
-        # clickhouse-connect's command() has no query_id parameter; over HTTP
-        # the id travels as a query parameter, which the driver forwards from
-        # per-query settings. Verified live: the id lands in system.query_log.
+        # command() has no query_id parameter, but the driver forwards one from the settings.
         _SUBMIT_SEND.before_send = before_send
         _SUBMIT_SEND.wrote = False
         try:
-            # Opening the driver sends the statement nothing.
             driver = self._submit_driver()
-            # Stored when it finishes, as execute sends: an asynchronous INSERT
-            # would finish while its rows are still buffered (#790).
+            # An asynchronous INSERT would finish while its rows are still buffered.
             sent = {**self._write_settings(settings, driver), "query_id": qid}
             driver.command(statement, settings=sent)
         except Exception as error:
-            # The driver sends each request once (#767), so a failure before
-            # its first byte proves the query was never sent (#800).
+            # Each request is sent once, so a failure before its first byte proves it never ran.
             if not _SUBMIT_SEND.wrote and failed_before_sending(error):
                 message = format_connection_error(
                     error, self._config.url, self._config.username
@@ -524,20 +405,8 @@ class ClickHouseClient:
         query_id: str,
         settings: dict[str, Any] | None = None,
     ) -> str:
-        """``submit`` with one physical send: clickhouse-connect 0.15.1 resends a
-        request whose connection the remote closed, even with
-        ``query_retries=0``, and the same id must never name a second send of
-        a write (a backfill chunk could run twice). A connection failure
-        raises instead. TS's client sends a request once.
-
-        It sends through a driver with a urllib3 pool of its own, whose
-        ``urlopen`` asks the ``SEND_ADMISSION`` of this request only (a
-        context variable: an unrelated request, or another thread's, never
-        answers for it). When the admission refuses, nothing is sent and
-        ``SendNotAdmittedError`` is raised. ``prepare_submit_once`` opens
-        that driver ahead of the send."""
+        """Sends at most once, so a write cannot run twice under one id."""
         driver = self.prepare_submit_once()
-        # Stored when it finishes, as submit sends (#790); refused before the send.
         sent = {**self._write_settings(settings, driver), "query_id": query_id}
         pool = driver.http
         with self._submit_client_lock:
@@ -560,21 +429,16 @@ class ClickHouseClient:
                     self._send_once_inflight[id(pool)] = left
                 else:
                     del self._send_once_inflight[id(pool)]
-                # The driver's connection-expiry check can register the pool
-                # again after close() dropped it; the last call out drops it.
+                # The driver's connection-expiry check can register the pool again after close().
                 if not left and self._closed:
                     httputil.all_managers.pop(pool, None)
         return query_id
 
     def prepare_submit_once(self) -> Any:
-        """Open the driver ``submit_once`` sends through, if it is not open
-        yet: connection setup, which may stall, done before a caller admits
-        a send."""
         with self._submit_client_lock:
             client = self._send_once_client
         if client is None and not self._closed:
             pool = _own_pool_manager(self._config.url)
-            # Opened outside the lock, so close() does not wait for it.
             try:
                 opened = self._open_driver(
                     self._config, autogenerate_session_id=False, pool_mgr=pool
@@ -582,8 +446,6 @@ class ClickHouseClient:
             except BaseException:
                 _dispose_pool(pool)
                 raise
-            # Bounded until the request is written (connect, TLS handshake and
-            # the write itself); the wait for the INSERT's response is not.
             opened.timeout = Timeout(connect=SEND_CONNECT_TIMEOUT_MS / 1000, read=None)
             with self._submit_client_lock:
                 if self._send_once_client is None and not self._closed:
@@ -604,11 +466,7 @@ class ClickHouseClient:
         if submit_client is None and not self._closed:
             # Opened outside the lock, so close() does not wait for it.
             opened = self._open_driver(self._config, autogenerate_session_id=False)
-            # One physical send per submit: the id is journaled for this
-            # attempt alone, so the driver must not send it again (#767). A
-            # submit the caller gave up on is not sent once it has connected,
-            # and connecting is bounded, so the caller can tell a late send
-            # is excluded.
+            # The id names this attempt alone, so the driver must not send it again.
             opened.timeout = Timeout(connect=SUBMIT_CONNECT_TIMEOUT_SECONDS, read=None)
             opened.http.pool_classes_by_scheme = {
                 "http": _GuardedHTTPConnectionPool,
@@ -636,13 +494,7 @@ class ClickHouseClient:
         column_names: list[str] | None = None,
         database: str | None = None,
     ) -> None:
-        """Insert rows into a table.
-
-        Thin pass-through to ``clickhouse-connect``'s ``client.insert``.
-        ``values`` may be a list of dicts (then ``column_names`` is inferred
-        from the keys of the first row) or a list of lists (then
-        ``column_names`` is required).
-        """
+        """Dict rows take their columns from the first row; list rows need ``column_names``."""
         if not values:
             return
         cols = column_names
@@ -653,7 +505,6 @@ class ClickHouseClient:
         elif cols is None:
             msg = "insert() requires column_names when values is a list of lists."
             raise ValueError(msg)
-        # No asynchronous INSERT, as TS's insert sends (#767).
         self._client.insert(
             table, rows, column_names=cols, database=database, settings=self._write_settings()
         )
@@ -668,25 +519,7 @@ class ClickHouseClient:
         running_only: bool = False,
         include_before_start: bool = False,
     ) -> QueryStatus:
-        """Check whether a previously-submitted query is running / finished / failed.
-
-        ``include_before_start`` counts an ExceptionBeforeStart entry (a
-        statement the server rejected) as the query's failure, for an id that
-        names one attempt alone (#767): a reused id can find an earlier
-        attempt's entry.
-
-        Polls ``system.processes`` first (running?), then falls back to
-        ``system.query_log`` for the terminal state. The query runs on the
-        replica that received it, so on a multi-replica target (#246) both are
-        read on every replica of ``clickhouse.cluster`` (or ``default``)
-        through ``clusterAllReplicas``. A replica that cannot be read is
-        skipped, so a poll keeps going while one is down; ``every_replica``
-        fails the read instead, so a status other than ``running`` means that
-        no replica runs the query. ``running_only`` reads only
-        ``system.processes``, so the status is ``running`` or ``unknown``: a
-        server creates ``system.query_log`` on its first log flush, so a fresh
-        one has none yet.
-        """
+        """Unreadable replicas are skipped unless ``every_replica`` is set."""
         fanout = resolve_replica_fanout(self, self._config.cluster)
 
         def source(table: str) -> str:
@@ -715,17 +548,13 @@ class ClickHouseClient:
             return QueryStatus(status="unknown")
 
         after = after_time or "1970-01-01 00:00:00"
-        # event_date prunes query_log's partitions: the entry is logged no earlier
-        # than the query started. A day of slack covers a session time zone other
-        # than the server's; toDate32, as a Date before 1970 wraps around.
+        # A day of slack covers session time zones; toDate32 as a Date before 1970 wraps around.
         types = (
             "'QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart'"
             if include_before_start
             else "'QueryFinish', 'ExceptionWhileProcessing'"
         )
-        # With ExceptionBeforeStart, every entry of the id is read: a rejected
-        # duplicate delivery logs one early, which must not hide the
-        # QueryFinish of the attempt that ran (#767).
+        # A rejected duplicate logs ExceptionBeforeStart early, which must not hide the QueryFinish.
         log_sql = (
             "SELECT type, written_rows, written_bytes, query_duration_ms, exception, "
             "exception_code, toString(serverUUID()) AS server, "
@@ -747,23 +576,11 @@ class ClickHouseClient:
         return [str(row["name"]) for row in result.rows]
 
     def list_tables(self, database: str) -> list[str]:
-        # Parameterized via format string is OK here: only safe identifiers.
         result = self.query(f"SHOW TABLES FROM {database}")
         return [str(row["name"]) for row in result.rows]
 
     def list_schema_objects(self) -> Any:
-        """Mirror of TS ``ClickHouseExecutor.listSchemaObjects``.
-
-        Delegates to the module-level helper so the standalone function and
-        method form return the exact same shape. Useful when callers hold a
-        ``ClickHouseClient`` (or compatible duck) and don't want to import the
-        introspect module directly.
-        """
-        # Imported lazily inside the method to avoid the
-        # ``introspect → client → introspect`` import cycle that would happen
-        # if we hoisted it to module-level (``introspect.py`` doesn't import
-        # ``client.py`` today, but reversing the dependency direction would
-        # rule it out forever).
+        # Imported here to avoid an import cycle with introspect.
         from chkit.clickhouse.introspect import (  # noqa: PLC0415
             list_schema_objects,
         )
@@ -771,7 +588,6 @@ class ClickHouseClient:
         return list_schema_objects(self)
 
     def list_table_details(self, databases: list[str]) -> Any:
-        """Mirror of TS ``ClickHouseExecutor.listTableDetails``."""
         from chkit.clickhouse.introspect import (  # noqa: PLC0415
             list_table_details,
         )
@@ -780,37 +596,22 @@ class ClickHouseClient:
 
 
 class SendAdmission(Protocol):
-    """Asked by ``submit_once`` right before its request enters the transport
-    (#765). ``admit`` returning False sends nothing. ``handed_off`` is called
-    once urllib3 has written the whole request (request line, headers and
-    body) to the socket; a caller also ends its own wait when ``submit_once``
-    returns or raises without getting there. A caller that stops can
-    therefore wait until every admitted send has handed off, and know that no
-    request of it starts afterwards. An admission may also have
-    ``attach(abandon)``, called once ``admit`` returned True, with the
-    request's ``abandon``: calling it destroys the request's socket and
-    refuses any later write, so no more of the request is sent (TS's
-    ``abandon``)."""
-
+    # A caller that stops must wait until every admitted send was handed off or abandoned.
     def admit(self) -> bool: ...
 
     def handed_off(self) -> None: ...
 
 
-#: How long an admitted request may take to connect (TCP and TLS) and write
-#: itself to its socket (TS ``SEND_CONNECT_TIMEOUT_MS``). Past it, the send
-#: fails: a connection that never completes (a stalled load balancer or TLS
-#: terminator) must not hold a backfill's interrupt (#765). The wait for the
-#: INSERT's response has no limit.
+# Without it, a connection that never completes would block a backfill's interrupt.
 SEND_CONNECT_TIMEOUT_MS = 10_000
 
 
 class SendConnectTimeoutError(RuntimeError):
-    """``submit_once``'s request did not connect and get written in time."""
+    pass
 
 
 class SendAbandonedError(RuntimeError):
-    """``submit_once``'s request was abandoned before it was written."""
+    pass
 
 
 def _connect_timeout_message() -> str:
@@ -834,22 +635,17 @@ def _timed_out(error: BaseException) -> bool:
     return False
 
 
-#: Set by a caller that must not send once it stops (#765), asked after any
-#: lazy connection setup.
 SEND_ADMISSION: ContextVar[SendAdmission | None] = ContextVar(
     "chkit_send_admission", default=None
 )
 
 
 class SendNotAdmittedError(RuntimeError):
-    """``submit_once`` did not send: ``SEND_ADMISSION`` refused it."""
+    pass
 
 
 @dataclass
 class _Send:
-    """One ``submit_once`` request: its admission, whether it was sent and
-    handed off, and what ``abandon`` needs: the connection it writes to."""
-
     admission: SendAdmission | None
     sent: bool = False
     handed_off: bool = False
@@ -858,23 +654,19 @@ class _Send:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def writing(self, conn: Any) -> None:
-        """Called by the connection right before it writes the request: from
-        then on, ``abandon`` shuts its socket down."""
+        # Must run before the first write: abandon() only shuts down a registered socket.
         with self.lock:
             if self.abandoned:
                 raise SendAbandonedError(_ABANDONED_MESSAGE)
             self.conn = conn
 
     def abandon(self) -> None:
-        """No more of the request is written: a later write is refused, and a
-        write in progress fails on its shut-down socket."""
         with self.lock:
             self.abandoned = True
             conn = self.conn
         sock = getattr(conn, "sock", None)
         if sock is not None:
-            # socket.socket's own shutdown: SSLSocket's would also drop its
-            # TLS state under the writing thread.
+            # SSLSocket's own shutdown would also drop its TLS state under the writing thread.
             with contextlib.suppress(OSError):
                 socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
@@ -889,12 +681,6 @@ _CURRENT_SEND: ContextVar[_Send | None] = ContextVar("chkit_current_send", defau
 
 
 def _own_pool_manager(url: str) -> Any:
-    """A urllib3 pool for ``submit_once`` alone, routed as clickhouse-connect
-    routes a driver without a pool of its own: an HTTPS URL takes
-    ``HTTPS_PROXY``, then (like any URL) ``HTTP_PROXY``, each unless
-    ``NO_PROXY`` names the host; otherwise a direct pool. Its ``urlopen``
-    carries a stable hook that resolves the current request's own ``_Send``.
-    It is never shared, and ``_dispose_pool`` clears and unregisters it."""
     parsed = urlparse(url)
     scheme = parsed.scheme
     host = parsed.hostname or ""
@@ -912,18 +698,13 @@ def _own_pool_manager(url: str) -> Any:
 
 
 def _dispose_pool(pool: Any) -> None:
-    """Close a ``submit_once`` pool and drop it from clickhouse-connect's
-    process-wide registry of managers, which would keep it alive."""
+    # clickhouse-connect's process-wide registry would keep the pool alive.
     pool.clear()
     httputil.all_managers.pop(pool, None)
 
 
 def _body_after_handoff(kwargs: dict[str, Any], send: _Send) -> dict[str, Any]:
-    """``urlopen``'s arguments with the body as an iterable that reports the
-    handoff once urllib3 has written it (it asks for the next part only after
-    writing the last), as TS reports it on the request's ``finish``. The
-    body's Content-Length is set explicitly, so urllib3 sends it as is, not
-    chunked: some proxies reject chunked POSTs."""
+    # Content-Length is set because some proxies reject chunked POSTs.
     body = kwargs.get("body")
     data = body.encode() if isinstance(body, str) else (body or b"")
     admission = send.admission
@@ -944,7 +725,6 @@ def _body_after_handoff(kwargs: dict[str, Any], send: _Send) -> dict[str, Any]:
 
 
 def install_send_hook(pool: Any) -> None:
-    """Make ``pool.urlopen`` ask the current request's admission (#765)."""
     original = pool.urlopen
 
     def urlopen(method: str, url: str, *args: Any, **kwargs: Any) -> Any:
@@ -959,20 +739,14 @@ def install_send_hook(pool: Any) -> None:
             raise SendNotAdmittedError(msg)
         attach = getattr(send.admission, "attach", None)
         if callable(attach):
-            # An admitted request can be abandoned from here on.
             attach(send.abandon)
         send.sent = True
         admission = send.admission
         if admission is not None:
-            # Handed off once urllib3 has written the body: the whole request
-            # is on the socket. A request that fails before that ends its
-            # caller's wait when submit_once returns.
             kwargs = _body_after_handoff(kwargs, send)
         return original(method, url, *args, **{**kwargs, "retries": False})
 
     pool.urlopen = urlopen
-    # The connections tell the request when they write it, so that an
-    # abandon can stop them.
     pool.pool_classes_by_scheme = {
         "http": _SendHTTPConnectionPool,
         "https": _SendHTTPSConnectionPool,
@@ -980,14 +754,9 @@ def install_send_hook(pool: Any) -> None:
 
 
 class _SendConnectionMixin:
-    """A connection that registers with the current ``submit_once`` request
-    before it writes it, connected first (a plain HTTP connection otherwise
-    connects inside its first write), so an abandon finds its socket."""
-
+    # Plain HTTP otherwise connects inside its first write, where abandon() finds no socket.
     def _new_conn(self) -> socket.socket:
-        """The socket, with the name resolved under the connect timeout too
-        (TS's timer covers its lookup): ``getaddrinfo`` cannot time out, so it
-        runs on a daemon thread, and the TCP connect gets what is left."""
+        # getaddrinfo cannot time out, so it runs on a daemon thread.
         conn: Any = self
         new_conn: Callable[[], socket.socket] = super()._new_conn  # type: ignore[misc]
         timeout = conn.timeout
@@ -1025,8 +794,6 @@ class _SendConnectionMixin:
 
 
 def _resolve_within(host: str, port: int, timeout: float) -> list[str]:
-    """The addresses of ``host``, or a ``ConnectTimeoutError`` after
-    ``timeout`` seconds: the lookup runs on a daemon thread left behind."""
     outcome: list[tuple[bool, object]] = []
     done = threading.Event()
 
@@ -1066,8 +833,6 @@ class _SendHTTPSConnectionPool(HTTPSConnectionPool):
 
 
 class _SingleAttemptPool:
-    """Allow one driver HTTP send and disable urllib3's separate retry budget."""
-
     def __init__(self, pool: Any) -> None:
         self._pool = pool
         self._sent = False
@@ -1083,22 +848,12 @@ class _SingleAttemptPool:
         return self._pool.request(*args, **{**kwargs, "retries": False})
 
 
-# QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING: a second delivery of the id, rejected
-# while the first runs. It says nothing about that first one.
 _SAME_ID_RUNNING = 216
 
 
 def query_log_outcome(rows: list[dict[str, Any]]) -> QueryStatus:
-    """The outcome query_log records for a query id, from its entries newest first (#767).
-
-    A QueryFinish, then an ExceptionWhileProcessing, outranks an
-    ExceptionBeforeStart, which a rejected duplicate delivery logs early; and
-    that rejection is never the query's own failure. Two terminal entries (a
-    redelivered request that ran twice) leave the outcome unknown: one of them
-    may have applied part of its writes.
-    """
-    # Each entry once per server: one node the cluster lists twice is not a
-    # second run.
+    # Two terminal entries mean the request ran twice, so its writes may be partly applied.
+    # A cluster can list one node twice, which is not a second run.
     entries = {
         (row.get("server"), row.get("type"), row.get("event_at"), row.get("exception"))
         for row in rows
@@ -1140,26 +895,16 @@ def _is_same_id_running(row: dict[str, Any]) -> bool:
     )
 
 
-# The check a submit runs right before its request is sent, per thread: the
-# submit driver is shared by concurrent submits (#767). ``wrote`` is set once
-# the submit wrote a byte of a request (#800).
+# Per thread, because concurrent submits share the driver.
 _SUBMIT_SEND = threading.local()
 
 
 class SubmitNotSentError(RuntimeError):
-    """A submit that provably never sent its request (#800): its TCP connect was
-    refused, or its host name did not resolve. The server never saw the query."""
+    pass
 
 
 def failed_before_sending(error: BaseException) -> bool:
-    """Whether a request failed before it wrote a byte (#800).
-
-    Only the connection's own connect failing with ECONNREFUSED, or the host
-    lookup failing, shows that: urllib3 raises them as a ``NewConnectionError``
-    while it opens the connection, before the request is written. A reset, a
-    timeout or an HTTP response may follow a request the server read. The
-    caller also checks that the submit wrote no byte (``_SUBMIT_SEND.wrote``).
-    """
+    # Only a failed connect or lookup proves this; the server may have read a request it reset.
     seen: set[int] = set()
     pending: list[BaseException | None] = [error]
     while pending:
@@ -1180,15 +925,7 @@ _T = TypeVar("_T")
 
 
 class _NoReplayPool:
-    """Never replay a sent request, for clients whose requests run concurrently.
-
-    clickhouse-connect sends a request again when the server reset the
-    connection, even with ``query_retries=0``, and urllib3 has a retry budget
-    of its own. A replayed async submit could run its statement twice under
-    one journaled id (#767). The reset is raised as an error the driver does
-    not retry, so the poller decides the outcome from the server's record.
-    """
-
+    # The driver replays a request after a reset even with query_retries=0: a double apply.
     def __init__(self, pool: Any) -> None:
         self._pool = pool
 
@@ -1196,7 +933,6 @@ class _NoReplayPool:
         return getattr(self._pool, name)
 
     def request(self, *args: Any, **kwargs: Any) -> Any:
-        # The submitting thread's guard, before the request starts (#767).
         before_send = getattr(_SUBMIT_SEND, "before_send", None)
         if before_send is not None:
             before_send()
@@ -1209,23 +945,13 @@ class _NoReplayPool:
             raise
 
 
-# How long a submit may take to connect (#767): a submit the caller gave up
-# on is excluded from sending once it connected or failed to, so this bounds
-# how long the caller waits to know.
+# Bounds how long a caller that gave up waits to know that nothing was sent.
 SUBMIT_CONNECT_TIMEOUT_SECONDS = 10.0
-# How long writing a submit's request may take (#767): the run that gave up
-# on the submit keeps its migrate lock until the write completed or failed.
 SUBMIT_WRITE_TIMEOUT_SECONDS = 30.0
 
 
 def guard_begin_write(guard: Any) -> None:
-    """Start writing a request under the submit's guard (#767).
-
-    A guard with ``begin_write`` refuses once the run gave up on the submit,
-    and from here on holds the run's give-up until ``guard_end_write``: a
-    request is either written whole (or its write failed) before the run
-    stops, or never started.
-    """
+    # Holds the run's give-up until the write ends, so a request is written whole or never started.
     begin = getattr(guard, "begin_write", None)
     if begin is not None:
         begin()
@@ -1238,13 +964,6 @@ def guard_end_write(guard: Any) -> None:
 
 
 class _GuardedSend:
-    """The submitting thread's guard on writing each request.
-
-    The connection is opened first (connection setup is not sending); the
-    request's first ``send`` starts the guarded write, under the write
-    timeout, and it ends once ``request`` returned or failed.
-    """
-
     _guard: Any = None
     _writing: Any = None
     _timeout_before: Any = None
@@ -1263,7 +982,7 @@ class _GuardedSend:
 
     def send(self, data: Any) -> None:
         guard, self._guard = self._guard, None
-        # Connected before any write, so a refused connect writes nothing (#800).
+        # Connected before any write, so a refused connect writes nothing.
         if self.sock is None:  # type: ignore[attr-defined]
             self.connect()  # type: ignore[attr-defined]
         if guard is not None:
@@ -1275,7 +994,7 @@ class _GuardedSend:
             self._writing = guard
             self._timeout_before = self.sock.gettimeout()  # type: ignore[attr-defined]
             self.sock.settimeout(SUBMIT_WRITE_TIMEOUT_SECONDS)  # type: ignore[attr-defined]
-        # Every write of a request, a proxy's CONNECT included (#800).
+        # Every write counts, a proxy's CONNECT included.
         _SUBMIT_SEND.wrote = True
         super().send(data)  # type: ignore[misc]
 
@@ -1297,17 +1016,7 @@ class _GuardedHTTPSConnectionPool(HTTPSConnectionPool):
 
 
 def _use_ts_timeouts(client: Any) -> None:
-    """Wait for a request as long as the TS client does, with its progress headers.
-
-    TS sets ``request_timeout: 0`` (no timeout at all, connect included) and
-    sends progress headers every 30 s, which keep a long query's connection
-    alive through a proxy with an idle timeout. clickhouse-connect defaults to
-    a 300 s read timeout and derives the progress interval from it (120 s), and
-    rejects ``send_receive_timeout=None`` while it derives it, so both are set
-    on the driver once it is open. The driver sends the interval only when the
-    user may change settings, as TS sends progress settings on reads, and a
-    setting passed with a query still wins, as in TS.
-    """
+    # The driver rejects send_receive_timeout=None, so the timeouts are set after it opened.
     client.timeout = Timeout(connect=None, read=None)
     if client._progress_interval is not None:
         client._progress_interval = PROGRESS_INTERVAL_MS
@@ -1345,37 +1054,19 @@ def _safe_round_ms(value: object) -> int | None:
 
 
 class ClickHouseConnectionError(RuntimeError):
-    """Wraps a connection-time failure with a human-readable message.
-
-    Mirrors the TS ``ClickHouseConnectionError`` shape — preserves the
-    original cause for tooling that wants to inspect the underlying
-    exception, while the ``str(error)`` form gives a friendly message
-    that differentiates auth vs network failures.
-    """
+    pass
 
 
 class _JsonInt(str):
-    """A JSON integer, with the digits ClickHouse wrote."""
+    pass
 
 
 class _JsonFloat(str):
-    """A JSON number with a fraction or an exponent, as ClickHouse wrote it."""
+    pass
 
 
 def parse_json_result(body: str | bytes) -> dict[str, Any]:
-    """Parse a ClickHouse ``FORMAT JSON`` body without losing digits (#381).
-
-    ClickHouse writes 64-bit and wider integers and Decimals as bare JSON
-    numbers, and a Decimal read as a float loses digits. In a column whose type
-    is or contains one of them, every number becomes a string of the digits
-    ClickHouse sent, as ``output_format_json_quote_64bit_integers = 1`` and
-    ``output_format_json_quote_decimals = 1`` would do. Sending those settings
-    instead would fail for a ``readonly = 1`` user (#402). In a column whose
-    type is or contains ``JSON``, ``Object`` or ``Dynamic``, only a number a
-    float would change becomes a string, as TS ``parseJsonEachRowLine`` does
-    (#438). Other numbers stay numbers. A statement without a result set (DDL,
-    ``OPTIMIZE``) has an empty body, read as no rows. Same as TS ``parseJsonResult``.
-    """
+    # ClickHouse's quoting settings would do this, but a readonly = 1 user cannot send them.
     if not body.strip():
         return {"data": [], "meta": [], "rows": 0}
     parsed: dict[str, Any] = json.loads(body, parse_int=_JsonInt, parse_float=_JsonFloat)
@@ -1383,7 +1074,6 @@ def parse_json_result(body: str | bytes) -> dict[str, Any]:
         column["name"]: _number_mode(column["type"]) for column in parsed.get("meta", [])
     }
 
-    # Rows keyed by column name: data, totals (WITH TOTALS) and extremes.min/max.
     def restore_row(row: Any) -> Any:
         if not isinstance(row, dict):
             return _restore(row, "number")
@@ -1423,18 +1113,12 @@ def _restore(value: Any, mode: _NumberMode) -> Any:
 
 
 def _float_keeps_digits(text: str) -> bool:
-    """Whether a float prints back to these digits, as TS ``roundTripNumber`` checks."""
     if len(text) <= _DBL_DIG:
         return True
     return _canonical_decimal(text) == _canonical_decimal(repr(float(text)))
 
 
 def _canonical_decimal(text: str) -> str:
-    """A JSON number's value as ``<sign><significant digits>e<exponent>``.
-
-    ``100000000000000000000`` and ``1e+20``, or ``0.10`` and ``0.1``, compare
-    equal. Same as TS ``canonicalDecimal``.
-    """
     match = _DECIMAL_RE.fullmatch(text)
     if match is None:
         return text
@@ -1448,28 +1132,16 @@ def _canonical_decimal(text: str) -> str:
 
 
 def is_unknown_database_error(error: BaseException) -> bool:
-    """Return True if ``error`` looks like ClickHouse's UNKNOWN_DATABASE (code 81).
-
-    The Python ``clickhouse-connect`` driver only exposes the error code as
-    part of the message string. Matching on both the numeric code and the
-    canonical name is more robust than either alone.
-    """
+    # clickhouse-connect exposes the error code only in the message.
     text = str(error)
     return "Code: 81" in text or "UNKNOWN_DATABASE" in text
 
 
 _CLICKHOUSE_CODE_RE = re.compile(r"\bcode: (\d+)", re.IGNORECASE)
-# REQUIRED_PASSWORD, AUTHENTICATION_FAILED: the TS client rethrows these as a
-# plain error without a code (``wrapConnectionError``).
 _AUTH_ERROR_CODES = frozenset({"194", "516"})
 
 
 def clickhouse_error_code(error: BaseException) -> str | None:
-    """The ClickHouse exception code (e.g. ``"60"``) of a server error, else None.
-
-    The TS client exposes it as ``ClickHouseError.code``; ``clickhouse-connect``
-    only puts it in the message (``Received ClickHouse exception, code: 60, ...``).
-    """
     if not isinstance(error, DatabaseError):
         return None
     match = _CLICKHOUSE_CODE_RE.search(str(error))
@@ -1478,9 +1150,6 @@ def clickhouse_error_code(error: BaseException) -> str | None:
     return match.group(1)
 
 
-# ``errorRe`` of ``@clickhouse/client``'s ``parseError``, which gives the TS
-# ``ClickHouseError`` its message: the innermost exception's text, up to its
-# ``(TYPE)`` marker.
 _CLICKHOUSE_ERROR_RE = re.compile(
     r"(Code|Error): (?P<code>\d+).*Exception: (?P<message>.+?)"
     r"\((?P<type>(?=[A-Z0-9_]*[A-Z]{3})[A-Z0-9_]+)\)",
@@ -1489,13 +1158,6 @@ _CLICKHOUSE_ERROR_RE = re.compile(
 
 
 def clickhouse_error_message(error: BaseException) -> str:
-    """The message of ``error``, as the TS CLI prints it.
-
-    For a server error that is ClickHouse's own message, without
-    ``clickhouse-connect``'s ``Received ClickHouse exception, code: N, server
-    response: Code: N. DB::Exception:`` prefix and the ``(NAME) (for url ...)``
-    suffix; for any other error ``str(error)``.
-    """
     text = str(error)
     if isinstance(error, DatabaseError):
         match = _CLICKHOUSE_ERROR_RE.search(text)
@@ -1504,8 +1166,6 @@ def clickhouse_error_message(error: BaseException) -> str:
     return text
 
 
-# NETWORK_MESSAGE_PATTERNS of the TS client, plus the texts Python's socket
-# layer uses for the same failures.
 _NETWORK_ERROR_PATTERNS = (
     (
         re.compile(
@@ -1543,16 +1203,9 @@ def _url_without_credentials(url: str) -> str:
 def format_connection_error(
     error: BaseException, url: str, username: str | None = None
 ) -> str | None:
-    """The message for an authentication or network failure, else None.
-
-    Port of TS ``formatConnectionError``: a wrong password reads as one line
-    instead of the server's reset instructions, an unreachable server names
-    the cause. Credentials in ``url`` are left out, as in TS.
-    """
     text = str(error)
     shown_url = _url_without_credentials(url)
     if _is_auth_error(text):
-        # A user in the URL is the one the client signs in as (see ``connect``).
         user = unquote(urlparse(url).username or "") or username
         who = f'user "{user}"' if user else "the configured user"
         return (
@@ -1579,9 +1232,6 @@ def format_connection_error(
 def wrap_connection_error(
     error: BaseException, url: str, username: str | None = None
 ) -> NoReturn:
-    """Raise a ``ClickHouseConnectionError`` with the `format_connection_error`
-    message, or ``error`` itself when that does not recognize it (TS
-    ``wrapConnectionError``)."""
     message = format_connection_error(error, url, username)
     if message is None:
         raise error

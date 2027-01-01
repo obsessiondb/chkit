@@ -112,21 +112,14 @@ select = [
     "RET", "ARG", "PL", "PERF", "RUF", "PT", "PIE", "ERA", "FBT",
 ]
 ignore = [
-    "ANN401",   # Allow Any in narrow internal cases
-    "PLR0913",  # Too many arguments - common for data models
-    "FBT001",   # Boolean positional arg (CLI flags etc)
+    "ANN401",
+    "PLR0913",
+    "FBT001",
     "FBT002",
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# Tests are exempt from arg-count/magic-value/annotation noise, and from
-# UPPERCASE acronyms in function names (we mirror TS describe-block names).
 "tests/**" = ["PLR2004", "ANN", "ARG", "B009", "N802", "E501", "PERF401"]
-# Parser/planner code is necessarily branchy: exhaustive discriminated-union
-# dispatch and per-operation-type branches are clearer as flat code than as
-# data-driven dispatch tables. PERF401 prefers comprehensions over append loops
-# but the imperative style is explicit and intentional here.
-# Text-index lexical scanning uses byte values and explicit parser state.
 "src/chkit/core/text_index_sql.py" = ["PLR0912", "PLR0915", "PLR2004"]
 "src/chkit/core/text_index.py" = ["PLR0912", "PLR2004"]
 "src/chkit/core/codec.py" = ["PLR0911", "PLR0912", "PLR2004", "E501"]
@@ -136,10 +129,7 @@ ignore = [
 "src/chkit/core/column_reads.py" = ["PLR0911", "PLR0912"]
 "src/chkit/core/model.py" = ["E501", "PLC0415"]
 "src/chkit/core/flags.py" = ["PLR0912"]
-# CLI commands necessarily branch on flag combinations + output mode.
 "src/chkit/cli/commands/migrate.py" = ["PLR0912", "PLR0915"]
-# Imperative ClickHouse interactions: broad exception catching is on purpose
-# (every error path falls through to the "database missing" check).
 "src/chkit/cli/journal_store.py" = ["BLE001"]
 
 [tool.towncrier]

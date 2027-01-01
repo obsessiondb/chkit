@@ -1,5 +1,3 @@
-"""String-prefix distribution splitting — port of ``strategies/string-prefix-split.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.partition_slices import build_slice_from_rows

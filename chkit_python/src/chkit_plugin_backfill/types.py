@@ -1,9 +1,3 @@
-"""Pydantic models for backfill plan/run state.
-
-1:1 port of ``packages/plugin-backfill/src/types.ts``, including the typed
-``ChunkPlan`` payload from the Phase-2 chunking engine.
-"""
-
 from __future__ import annotations
 
 from typing import Literal, TypeAlias
@@ -30,14 +24,9 @@ class BackfillEnvironment(BaseModel):
 
 
 class BackfillExecutionPlan(BaseModel):
-    # ``cutover_copy`` copies a ``generate --cutover`` snapshot into its shadow
-    # table, skipping rows whose key the shadow already holds.
     mode: Literal["copy", "mv_replay", "cutover_copy"]
     source_target: str = Field(..., alias="sourceTarget")
-    # cutover_copy: the unique key that tells copied rows from mirrored rows.
     cutover_key: list[str] | None = Field(default=None, alias="cutoverKey")
-    # One `SELECT` per materialized view feeding the target table. mv_replay
-    # inserts all of them (via `UNION ALL`) so every MV's rows are rebuilt.
     mv_replay_queries: list[str] | None = Field(
         default=None, alias="mvReplayQueries"
     )
@@ -76,8 +65,6 @@ class BackfillPlanLimits(BaseModel):
 
 
 class BackfillPlanState(BaseModel):
-    """Persisted plan blob (``<state_dir>/plans/<plan_id>.json``)."""
-
     plan_id: str = Field(..., alias="planId")
     target: str
     created_at: str = Field(..., alias="createdAt")
@@ -94,8 +81,6 @@ class BackfillPlanState(BaseModel):
 
 
 class BackfillChunkProgress(BaseModel):
-    """Per-chunk execution state (TS ``BackfillChunkState``)."""
-
     status: BackfillChunkStatus
     query_id: str | None = Field(default=None, alias="queryId")
     submitted_at: str | None = Field(default=None, alias="submittedAt")
@@ -107,15 +92,9 @@ class BackfillChunkProgress(BaseModel):
     elapsed_ms: int | None = Field(default=None, alias="elapsedMs")
     duration_ms: int | None = Field(default=None, alias="durationMs")
     error: str | None = None
-    # Set on an attempt this release recorded: it is sent once under its query
-    # id (#765). Older releases could send one id twice (a resume resubmitted
-    # the chunk's id, and the driver resent a reset request), so a failure row
-    # of an attempt without it proves nothing.
+    # Without it the id may have been sent twice, so a failure row of it proves nothing.
     single_send: bool | None = Field(default=None, alias="singleSend")
-    # A secondary query this attempt ran on another replica or shard, once any
-    # read saw one (#765). It stays recorded: the query can leave
-    # system.processes before its query_log row is visible, and such an
-    # attempt's failure never proves a safe replay.
+    # Kept because the query can leave system.processes before its query_log row is visible.
     secondary_query_id: str | None = Field(default=None, alias="secondaryQueryId")
 
     model_config = ConfigDict(frozen=True, extra="ignore", populate_by_name=True)
@@ -134,23 +113,17 @@ class BackfillRunState(BaseModel):
     completed_at: str | None = Field(default=None, alias="completedAt")
     last_error: str | None = Field(default=None, alias="lastError")
     progress: dict[str, BackfillChunkProgress] = Field(default_factory=dict)
-    # CHECKPOINT_VERSION of the format ``progress`` is in; unset when an older
-    # release wrote it (#765).
     checkpoint_version: int | None = Field(default=None, alias="checkpointVersion")
 
     model_config = ConfigDict(frozen=False, extra="ignore", populate_by_name=True)
 
 
 class BackfillSubmissionState(BaseModel):
-    """Written by the ``submit`` of older releases, which ran the plan's chunks
-    as a job on the ObsessionDB console, so no local run state was written for it.
-    """
-
+    # Older releases ran the plan on the ObsessionDB console, so it has no local run state.
     plan_id: str = Field(..., alias="planId")
     target: str
     job_id: str = Field(..., alias="jobId")
     submitted_at: str = Field(..., alias="submittedAt")
-    # Set once the console reported the job completed.
     status: Literal["completed"] | None = None
     confirmed_at: str | None = Field(default=None, alias="confirmedAt")
 

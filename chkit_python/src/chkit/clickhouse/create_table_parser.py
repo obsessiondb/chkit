@@ -1,12 +1,3 @@
-"""Extract clauses from raw ``CREATE TABLE`` DDL strings.
-
-1:1 port of ``packages/clickhouse/src/create-table-parser.ts``.
-
-Used by ``listTableDetails`` (live ClickHouse introspection) and by
-the future ``pull`` plugin to reconstruct a chkit schema from existing
-tables. Pure parser — no I/O, no Pydantic models, no side effects.
-"""
-
 from __future__ import annotations
 
 import re
@@ -39,8 +30,6 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class ProjectionDefinitionShape:
-    """A SELECT projection (``query``) or an index-only projection (``index``/``type``)."""
-
     name: str
     query: str | None = None
     index: str | None = None
@@ -63,8 +52,7 @@ _CONSTRAINT_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-# Index-only projections have no SELECT body, so they must be matched before
-# the parenthesized SELECT form.
+# Must be matched before the parenthesized SELECT form.
 _INDEX_PROJECTION_RE = re.compile(
     js_regex(
         r"^\s*PROJECTION\s+(`(?:[^`\\]|\\.|``)+`|[A-Za-z_][A-Za-z0-9_]*)"
@@ -83,14 +71,7 @@ _OPERATOR_WORDS: Final = frozenset({"AND", "OR", "LIKE", "ILIKE", "FROM"})
 def _clause_header(
     tokens: list[SQLToken], i: int, current: str, operand_due: bool
 ) -> tuple[str, int] | None:
-    """The clause that starts at token ``i``, and where its body starts.
-
-    ClickHouse prints a column named like a keyword bare (``ORDER BY settings``),
-    so a keyword counts only with what must accompany its clause: the second
-    word, ``SETTINGS name =``, ``COMMENT 'text'``, or the leading ``ENGINE =``.
-    ``TTL`` has no such mark; it starts a clause only right after a complete
-    expression, and only once (#918).
-    """
+    # ClickHouse prints a column named like a keyword bare, as in ORDER BY settings.
     token = tokens[i]
     if token.kind != "identifier" or i + 1 >= len(tokens):
         return None
@@ -111,7 +92,6 @@ def _clause_header(
 
 
 def _read_table_clauses(options: str) -> dict[str, str]:
-    """The first top-level clause of each kind in the text after the column list."""
     tokens = [token for token in tokenize_sql(options) if not is_trivia(token)]
     clauses: dict[str, str] = {}
     clause = ""
@@ -128,7 +108,6 @@ def _read_table_clauses(options: str) -> dict[str, str]:
             depth = max(0, depth + step)
             operand_due = step != -1
             continue
-        # The second word of a header is part of it.
         if depth > 0 or token.start < body_start:
             continue
         header = _clause_header(tokens, i, clause, operand_due)
@@ -157,12 +136,7 @@ class TableClauses:
 
 
 def parse_table_clauses(query: str | None) -> TableClauses:
-    """Every table-level clause of a ``CREATE TABLE``, read in one scan."""
-    # Table-level clauses (ENGINE, ORDER BY, PRIMARY KEY, ...) only appear
-    # after the column list. Searching the whole query would match a keyword
-    # inside the body — e.g. the `ORDER BY` of a projection's SELECT — and
-    # swallow the real clause plus everything up to the next clause
-    # (issue #190).
+    # A projection's SELECT has its own ORDER BY, so only the text after the column list is read.
     clauses = _read_table_clauses(_extract_table_options(query)) if query else {}
 
     def fragment(clause: str) -> str | None:
@@ -180,13 +154,6 @@ def parse_table_clauses(query: str | None) -> TableClauses:
 
 
 def _find_column_list_bounds(query: str) -> tuple[int, int] | None:
-    """Positions of the parens that open and close the column list.
-
-    The close is the one right before the table-level ``ENGINE =``. Returns
-    ``None`` when there is no balanced column list (e.g. a view, or a query we
-    can't parse). Quoted strings and identifiers are skipped, so parens or
-    commas inside a quoted table or column name never count.
-    """
     depth = 0
     open_index = -1
     i = 0
@@ -210,7 +177,6 @@ def _find_column_list_bounds(query: str) -> tuple[int, int] | None:
 
 
 def _extract_create_table_body(query: str | None) -> str | None:
-    """Return the body between the opening ``(`` and matching ``)`` before ENGINE."""
     if not query:
         return None
     bounds = _find_column_list_bounds(query)
@@ -221,12 +187,6 @@ def _extract_create_table_body(query: str | None) -> str | None:
 
 
 def _extract_table_options(query: str) -> str:
-    """Everything after the column list: ``ENGINE = ... ORDER BY ...``.
-
-    This is where table-level clauses live. Falls back to the whole query when
-    the column list can't be located, preserving behaviour for unparseable
-    inputs.
-    """
     bounds = _find_column_list_bounds(query)
     return query[bounds[1] + 1 :] if bounds is not None else query
 
@@ -246,7 +206,6 @@ def _parse_settings(raw: str) -> dict[str, str]:
 
 
 def parse_settings_from_create_table_query(query: str | None) -> dict[str, str]:
-    """Extract ``SETTINGS k=v, k=v`` as a dict (last write wins)."""
     return parse_table_clauses(query).settings
 
 
@@ -308,7 +267,6 @@ def parse_projections_from_create_table_query(
 def parse_constraints_from_create_table_query(
     query: str | None,
 ) -> list[TableConstraintDefinition]:
-    """``CONSTRAINT name CHECK|ASSUME expr`` entries of the column list."""
     body = _extract_create_table_body(query)
     if body is None:
         return []

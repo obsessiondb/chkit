@@ -1,20 +1,4 @@
-"""Port of ``packages/cli/src/test/backfill-asterisk-columns.e2e.test.ts`` (chkit#243, #291).
-
-Backfill chunks run ``INSERT INTO t SELECT * FROM t``. A user profile with
-``asterisk_include_materialized_columns`` / ``asterisk_include_alias_columns``
-enabled adds MATERIALIZED and ALIAS columns to ``*``, but not to the INSERT's
-implicit column list. Without pinning those settings in the chunk query, copy
-mode fails with NUMBER_OF_COLUMNS_DOESNT_MATCH, and an mv_replay of a
-``SELECT *`` view whose target has one more column silently shifts values.
-
-The profile is simulated by giving every ``clickhouse_connect`` client the
-CLI opens those settings as client-level settings, which are sent with each
-request: the same layer a server-side settings profile sets.
-
-Requires a reachable ClickHouse (see ``tests/e2e_testkit.py``). Hard-fails when
-the server is unreachable; never skips.
-"""
-
+# Client-level settings reach the server at the same layer as a settings profile.
 from __future__ import annotations
 
 import json
@@ -95,11 +79,10 @@ def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Ctx]:
     try:
         db = ClickHouseClient.connect(config)
         db.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable server
+    except Exception as exc:
         pytest.fail(f"ClickHouse unreachable at {env.clickhouse_url}: {exc!r}", pytrace=False)
 
-    # `db` (opened above) has no profile. Every client opened after this point
-    # (the CLI's planner and run executor, and `profiled`) carries it.
+    # `db` is opened before this patch, so it has no profile.
     original_get_client: Callable[..., Any] = clickhouse_connect.get_client
 
     def profiled_get_client(*args: Any, **kwargs: Any) -> Any:
@@ -177,12 +160,6 @@ def test_copy_of_a_table_with_ephemeral_inputs_keeps_the_stored_defaults_derived
         {"id": "1", "a": "X", "al": "X_al", "b": "bx", "copies": "2"},
         {"id": "2", "a": "Y", "al": "Y_al", "b": "by", "copies": "2"},
     ]
-
-
-# chkit#291: an mv_replay of a `SELECT *` view writes each target column by
-# name, as ClickHouse does when the view inserts into its TO table, whatever the
-# target's column order or extra DEFAULT/MATERIALIZED/ALIAS columns. The source
-# has a MATERIALIZED column the widened profile would add to `*`.
 
 
 def test_mv_replay_fills_an_extra_default_column_of_a_target_outside_the_schema(
@@ -289,9 +266,6 @@ def _run_mv_replay(
     read_columns: list[str],
     declare_target: str | None = None,
 ) -> list[dict[str, str]]:
-    """Plan and run an mv_replay backfill of a ``SELECT *`` view from the shared
-    source shape into a target with ``target_columns``, under the widened
-    profile, and return the target's rows as strings."""
     with _mv_replay_fixture(
         ctx, label=label, target_columns=target_columns, declare_target=declare_target
     ) as (_prefix, target):
@@ -317,11 +291,6 @@ def _run_mv_replay(
 def _mv_replay_fixture(
     ctx: _Ctx, *, label: str, target_columns: str, declare_target: str | None = None
 ) -> Iterator[tuple[str, str]]:
-    """Create the source (with a MATERIALIZED column the profile adds to ``*``)
-    and the target, insert one source row, and declare the ``SELECT *`` view
-    (and optionally the target) in the schema. The view itself is never
-    created: the replay reads its query from the schema. Yields the name prefix
-    and the target's qualified name."""
     database = ctx.env.clickhouse_database
     prefix = create_prefix(label)
     source = f"{database}.{prefix}source"
@@ -384,9 +353,6 @@ definitions = schema({declared_target}
 def _run_copy_backfill(
     ctx: _Ctx, *, label: str, columns: str, insert: str, read_columns: list[str]
 ) -> tuple[list[str], list[dict[str, str]]]:
-    """Plan and run a copy backfill of a two-partition table through the CLI under
-    the widened-asterisk profile. Returns what ``SELECT *`` exposes under that
-    profile plus each distinct row with its number of copies."""
     database = ctx.env.clickhouse_database
     table = f"{create_prefix(label)}events"
     fqn = f"{database}.{table}"

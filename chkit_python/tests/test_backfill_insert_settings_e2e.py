@@ -1,11 +1,3 @@
-"""Backfill ``insertSettings``: per-chunk INSERT settings from ``backfill({...})``.
-
-Port of the TS change that renders ``PluginConfig.insertSettings`` into the
-single ``SETTINGS`` clause of every chunk ``INSERT … SELECT`` (ClickHouse
-rejects a second SETTINGS clause there). The e2e test runs the rendered INSERT
-against the live server; it hard-fails when ClickHouse is unreachable.
-"""
-
 from __future__ import annotations
 
 import time
@@ -62,8 +54,6 @@ def _chunk(partition_id: str = "all") -> Chunk:
 PINNED = "asterisk_include_materialized_columns=0, asterisk_include_alias_columns=0"
 
 
-# chkit's delivery defaults, written after the user's other settings, and the
-# proof pins, written last.
 _DELIVERY = "distributed_foreground_insert=1, materialized_views_ignore_errors=0"
 _PROOF = (
     "allow_experimental_parallel_reading_from_replicas=0, "
@@ -74,16 +64,12 @@ _PROOF = (
 
 
 def _delivery(**values: str) -> str:
-    """The delivery settings with the user's ``values`` in place of chkit's."""
     defaults = {"distributed_foreground_insert": "1", "materialized_views_ignore_errors": "0"}
     return ", ".join(f"{name}={values.get(name, value)}" for name, value in defaults.items())
 
 
 def _settings_line(sql: str) -> str:
     return sql.splitlines()[-1]
-
-
-# ---------- SETTINGS clause rendering ----------
 
 
 def test_without_insert_settings_the_clause_is_unchanged() -> None:
@@ -161,8 +147,6 @@ def _refusal(named: str, written: str = _WRITTEN) -> str:
     )
 
 
-# Codex review r4: a setting chkit writes itself cannot be named in
-# insertSettings, whatever the value: chkit's own is written last and wins.
 @pytest.mark.parametrize(
     ("settings", "named"),
     [
@@ -198,8 +182,6 @@ def test_a_setting_chkit_writes_itself_is_refused_whatever_its_value(
     assert str(raised.value) == _refusal(named)
 
 
-# #821: the delivery pins are defaults; an override replaces the pin in place,
-# under the pinned name, and turns a guarantee off, which a run warns about.
 _DELIVERY_WARNING = {
     "distributed_foreground_insert": (
         "distributed_foreground_insert=0 (a chunk can be recorded done before its rows "
@@ -260,8 +242,6 @@ def test_an_override_of_a_delivery_pin_replaces_it_and_warns(
     )
 
 
-# Codex review r4: a delivery pin's value is always the user's, used as it
-# is; only chkit's default in its plain forms gives no warning.
 def test_the_default_or_a_delivery_pin_at_its_value_does_not_warn() -> None:
     assert delivery_override_warning(None) is None
     cases: tuple[dict[str, str | int | float | bool], ...] = (
@@ -410,9 +390,6 @@ def test_insert_settings_apply_to_the_mv_replay_union_insert() -> None:
     )
 
 
-# ---------- plugin options ----------
-
-
 def test_plugin_config_accepts_insert_settings_by_alias_and_field_name() -> None:
     by_alias = PluginConfig.model_validate(
         {"insertSettings": {"max_insert_threads": 4, "log_comment": "x", "flag": True}}
@@ -467,11 +444,7 @@ def test_insert_deduplicate_is_the_users_own_outside_a_cutover_copy() -> None:
     )
 
 
-# Codex review r2: the user's settings come first in the SETTINGS clause and
-# everything chkit requires after them, so a later explicit setting wins over
-# whatever the user's own settings set, a settings profile included
-# (ClickHouse applies the clause in order; checked live on 26.3: `profile = p,
-# log_comment = 'explicit'` reads 'explicit').
+# ClickHouse applies the SETTINGS clause in order, a profile included: the last one wins.
 def test_the_users_settings_come_first_and_what_chkit_requires_after_them() -> None:
     sql = build_chunk_execution_sql(
         plan_id="p", chunk=_chunk(), target="app.events", table=TABLE,
@@ -506,8 +479,6 @@ def test_a_settings_profile_comes_before_every_setting_chkit_requires() -> None:
     )
 
 
-# Codex review r2: the preflight tries every setting the chunks run with in
-# the plan's mode, the user's own first.
 def test_the_preflight_tries_every_setting_of_the_chunk_insert() -> None:
     reads: list[str] = []
 
@@ -527,8 +498,6 @@ def test_the_preflight_tries_every_setting_of_the_chunk_insert() -> None:
     ]
 
 
-# Codex review r3: a plan whose chunks carry a dedup token preflights one too,
-# in the same place, so a constraint on the token fails before anything runs.
 def test_the_preflight_of_a_token_bearing_plan_carries_a_token() -> None:
     reads: list[str] = []
 
@@ -544,11 +513,6 @@ def test_the_preflight_of_a_token_bearing_plan_carries_a_token() -> None:
         f"SELECT 1 SETTINGS max_insert_threads=2, {_DELIVERY}, async_insert=0, {PINNED}, "
         f"insert_deduplication_token='chkit_preflight', {_PROOF}"
     ]
-
-
-# Codex review r5: the delivery settings come after the user's other
-# settings, a profile included, so a profile cannot change them, and chkit's
-# compulsory settings come after those.
 
 
 def test_the_delivery_settings_come_after_the_users_other_settings() -> None:
@@ -574,9 +538,6 @@ def test_the_delivery_settings_come_after_the_users_other_settings() -> None:
     )
 
 
-# ---------- live ClickHouse ----------
-
-
 def test_insert_with_insert_settings_runs_on_clickhouse() -> None:
     env = resolve_live_env()
     config = ChxResolvedClickHouseConfig(
@@ -593,7 +554,7 @@ def test_insert_with_insert_settings_runs_on_clickhouse() -> None:
     try:
         client = ClickHouseClient.connect(config)
         client.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable server
+    except Exception as exc:
         pytest.fail(f"ClickHouse unreachable at {env.clickhouse_url}: {exc!r}", pytrace=False)
 
     try:
@@ -620,8 +581,7 @@ def test_insert_with_insert_settings_runs_on_clickhouse() -> None:
             source_target=source,
             table=table,
             idempotency_token=f"{prefix}-token",
-            # The INSERT pins parallel replicas off itself, so the filter on
-            # `_partition_id` sees every part ObsessionDB has.
+            # The INSERT pins parallel replicas off, so its _partition_id filter sees every part.
             insert_settings={
                 "max_insert_threads": 2,
                 "min_insert_block_size_rows": 100,
@@ -629,9 +589,7 @@ def test_insert_with_insert_settings_runs_on_clickhouse() -> None:
                 "insert_deduplicate": True,
             },
         )
-        # The INSERT may land on a replica that has not fetched the source parts
-        # yet (eventual consistency). The idempotency token makes a re-run safe,
-        # the same way a backfill retries a chunk.
+        # The INSERT may land on a replica without the source parts; the token makes a re-run safe.
         count = -1
         deadline = time.monotonic() + 60.0
         while count != 500 and time.monotonic() < deadline:
@@ -648,7 +606,6 @@ def test_insert_with_insert_settings_runs_on_clickhouse() -> None:
 def _poll_count(
     client: ClickHouseClient, table: str, expected: int, timeout_s: float = 30.0
 ) -> int:
-    """State-based poll: replicas may serve the INSERTed parts a moment later."""
     deadline = time.monotonic() + timeout_s
     count = -1
     while time.monotonic() < deadline:
@@ -659,8 +616,7 @@ def _poll_count(
     return count
 
 
-# Final check: a key that is not a setting name could smuggle a setting past
-# the pinned-settings filter, and a value must never close its quote.
+# Such a key could smuggle a setting past the pinned-settings filter.
 @pytest.mark.parametrize(
     "key",
     [" parallel_distributed_insert_select", "max_threads=1, parallel_distributed_insert_select"],

@@ -1,17 +1,3 @@
-"""Zero-downtime cutover scenario (#202), shared by ``tests/test_cutover_e2e.py``
-(local ClickHouse, ObsessionDB) and ``tests_cluster/test_cutover_cluster_e2e.py``.
-
-Port of ``packages/cli/src/test/cutover-scenario.ts``. The table changes its
-ORDER BY while writers keep inserting, directly and through a materialized view
-chained in front of it. A second materialized view reads from the table. After
-the cutover the table must hold every row exactly once, the reading view must
-have seen every row exactly once, and chkit must report nothing pending,
-drifted or left to generate.
-
-The CLI runs in-process (``typer.testing.CliRunner``) while writer threads,
-each with its own connection, keep inserting.
-"""
-
 from __future__ import annotations
 
 import json
@@ -57,19 +43,13 @@ NESTED_Y = "arrayMap(i -> toDecimal64(id, 2) + toDecimal64(i * 10 + 5, 2) / 100,
 @dataclass
 class CutoverTarget:
     database: str
-    # url, username, password, database[, cluster] of the chkit config.
     connection: dict[str, str]
-    # Runs DDL and verification reads.
     admin: ClickHouseClient
-    # Connection settings the writer threads open their own clients with.
     writer_configs: list[ChxResolvedClickHouseConfig]
     engine: str
-    # Every row of a table across shards: a qualified name, or cluster(...).
     rows_of: Callable[[str], str]
-    # Appended to verification reads, e.g. select_sequential_consistency on ObsessionDB.
     read_settings: str
-    # Makes every replica hold the rows of the tables before they are counted
-    # (Replicated tables fetch parts asynchronously). TS ``settle``.
+    # Replicated tables fetch parts asynchronously, so rows are counted after this.
     settle: Callable[[list[str]], None] | None = None
 
     @property
@@ -86,7 +66,6 @@ class CutoverProject:
     ingest: str
     previous: str
     historic: int = HISTORIC_ROWS
-    # The table's columns in the schema, when they are not id, user_id and payload.
     columns: list[dict[str, Any]] | None = None
 
 
@@ -111,10 +90,6 @@ def create_cutover_project(
     directory: Path,
     columns: list[dict[str, Any]] | None = None,
 ) -> CutoverProject:
-    """Write config + schema, migrate the initial table and insert the historic rows.
-
-    The caller chdirs into ``directory`` and sets ``CHKIT_JOURNAL_TABLE``.
-    """
     prefix = create_prefix(f"py_{label}")
     project = CutoverProject(
         dir=directory,
@@ -142,8 +117,7 @@ def create_cutover_project(
         "config = define_config(_config)\n",
         encoding="utf-8",
     )
-    # chkit creates the journal and reads it right away; on a multi-replica
-    # service the read can land on a replica that has not applied that CREATE.
+    # A read right after the CREATE can land on a replica that has not applied it.
     JournalStore(target.admin, target.cluster)._ensure_table(create=True)
     if target.cluster is None:
         wait_for_table_on_every_replica(target.admin, target.database, project.journal_table)
@@ -174,9 +148,6 @@ def write_schema(
     project: CutoverProject,
     order_by: list[str],
 ) -> None:
-    # The chained source is a MergeTree table here, not Null as in the TS
-    # scenario: chkit-py's live drift reports a Null table as engine_mismatch
-    # (pre-existing, unrelated to the cutover).
     db = target.database
     engine = target.engine
     (project.dir / "schema.py").write_text(
@@ -210,15 +181,8 @@ definitions = schema(events, by_user, by_user_mv, ingest, ingest_mv)
 
 
 def _insert_across_swap(client: ClickHouseClient, table: str, insert: str, token: str) -> None:
-    """Repeat an INSERT the swap rejected: once after TABLE_UUID_MISMATCH (741),
-    which wrote nothing, and for about 5 s after ObsessionDB's 342, which can
-    leave the rows in the old table and in a dependent view. A batch is one
-    block, so repeating it at once with its deduplication token stores it once.
-    The reconcile starts later: ``migrate`` first waits until every replica has
-    applied the swap, and then for running inserts, twice.
-
-    This hides a possible double count: without the repeat, the reconcile can run
-    the views for those rows a second time. A green test does not rule that out."""
+    # A batch is one block, so its deduplication token stores a repeated one once. A repeat can
+    # hide that the reconcile runs the views for those rows a second time.
     attempt = 1
     while True:
         try:
@@ -230,7 +194,6 @@ def _insert_across_swap(client: ClickHouseClient, table: str, insert: str, token
             if not (code == "741" and attempt == 1) and not (unbound and attempt < 50):
                 raise
             attempt += 1
-            # A warning, because pytest hides what a passing test prints.
             warnings.warn(
                 f"{datetime.now(UTC).isoformat()} INSERT INTO {table} failed with {code} at the swap, "
                 f"repeating it (attempt {attempt})",
@@ -241,11 +204,6 @@ def _insert_across_swap(client: ClickHouseClient, table: str, insert: str, token
 
 
 class Writers:
-    """Insert batches of fresh ids until stopped, alternating a direct INSERT and
-    an INSERT into the chained source, round robin over the writer connections.
-    Only batches that succeeded count. Any error that ``_insert_across_swap``
-    does not expect fails the scenario."""
-
     def __init__(
         self, target: CutoverTarget, project: CutoverProject, parallel: int = 2, *, nested: bool = False
     ) -> None:
@@ -295,7 +253,7 @@ class Writers:
                         self.report.rows += BATCH_ROWS
                         if with_nested:
                             self.report.nested_rows += BATCH_ROWS
-                except Exception as error:  # reported, the test fails on it
+                except Exception as error:
                     with self._lock:
                         self.report.errors.append(str(error))
                 self._stop.wait(WRITER_PAUSE_SECONDS)
@@ -330,7 +288,6 @@ def json_of(outcome: CliOutcome, label: str) -> dict[str, Any]:
 
 
 def cutover_migration(project: CutoverProject) -> str:
-    # Generated with --name cutover; the init migration may share its timestamp.
     files = sorted(p.name for p in (project.dir / "chkit/migrations").glob("*_cutover.sql"))
     assert len(files) == 1, f"expected one cutover migration, found {files}"
     return files[0]
@@ -341,8 +298,6 @@ def rows(target: CutoverTarget, sql: str) -> list[dict[str, Any]]:
 
 
 def assert_cutover_rows(target: CutoverTarget, project: CutoverProject, report: WriterReport) -> None:
-    """The table holds the historic rows and every row a writer inserted, each
-    once; the view reading from it saw each of them once."""
     expected = project.historic + report.rows
     if target.settle is not None:
         target.settle([project.table, project.by_user])
@@ -391,8 +346,7 @@ def _nested_drift(table: str) -> dict[str, Any]:
     payload = json_of(cli(["drift", "--table", table, "--json"]), "drift")
     table_drift: list[dict[str, Any]] = payload["tableDrift"]
     detail = next(item for item in table_drift if item["table"] == table)
-    # Drift compares the stored leaves (#867). ClickHouse stores the `y z` leaf's
-    # Decimal64(2) as Decimal(18, 2), which drift does not equate yet.
+    # ClickHouse stores Decimal64(2) as Decimal(18, 2), which drift does not equate yet.
     assert detail["reasonCodes"] == ["changed_column"], detail
     assert detail["missingColumns"] == [], detail
     assert detail["extraColumns"] == [], detail
@@ -453,7 +407,6 @@ def sorting_keys(target: CutoverTarget, project: CutoverProject) -> dict[str, st
 
 
 def assert_chkit_clean(*, nested: bool = False) -> None:
-    """check (no pending migration, no drift) and generate --dryrun report nothing to do."""
     check = cli(["check", "--json"])
     plan = json_of(cli(["generate", "--dryrun", "--json"]), "generate --dryrun")
     payload = json.loads(check.stdout)
@@ -480,7 +433,6 @@ def edit_journal_state(
     file: str,
     edit: Callable[[MigrationRowState], MigrationRowState],
 ) -> None:
-    """Rewrite the migration's journal state, e.g. to simulate a lost acknowledgement."""
     store = JournalStore(target.admin, target.cluster)
     state = store.read_migration_state(file)
     assert state is not None, f"no journal state for {file}"
@@ -529,8 +481,6 @@ def _generate_cutover(
 def run_keep_scenario(
     target: CutoverTarget, label: str, directory: Path, *, nested: bool = False
 ) -> None:
-    """The default cutover: copy inside the migration, old table kept as
-    ``<table>_previous``, while writers insert the whole time."""
     project = create_cutover_project(target, label, directory, NESTED_COLUMNS if nested else None)
     try:
         before = _seed_nested(target, project) if nested else None
@@ -550,9 +500,7 @@ def run_keep_scenario(
             project.table: "user_id, id",
             project.previous: "id",
         }
-        # The old table kept every row it received until the mirror was dropped.
-        # The rows of an INSERT that straddled the swap are in it twice (and were
-        # attached to the new table by the reconcile step).
+        # The rows of an INSERT that straddled the swap are in the old table twice.
         if target.settle is not None:
             target.settle([project.previous])
         previous = rows(
@@ -572,9 +520,6 @@ def run_keep_scenario(
 def run_backfill_scenario(
     target: CutoverTarget, label: str, directory: Path
 ) -> None:
-    """The backfill copy: migrate stops at the copy check, the backfill plugin
-    copies the snapshot, and the next apply verifies and swaps. The old table
-    is dropped."""
     project = create_cutover_project(target, label, directory, NESTED_COLUMNS)
     fqn = f"{target.database}.{project.table}"
     try:
@@ -623,14 +568,6 @@ def run_retry_scenario(
     label: str,
     directory: Path,
 ) -> None:
-    """Fail once every statement whose retry runs other SQL than its first run
-    (before-retry SQL, or the lookup of an async attempt), and the statement
-    after each one whose acknowledgement is lost. A retry of any other statement
-    only runs it again, which the migrate resume unit tests cover. Resume them
-    with --retry, and replay the statements whose acknowledgement can be lost:
-    the snapshot (re-taken after a TRUNCATE), the copy (skips what it wrote),
-    the EXCHANGE (refuses: it must never swap back) and the drop of the old
-    table. Writers insert the whole time; no row may be lost or duplicated."""
     project = create_cutover_project(target, label, directory)
     writers: Writers | None = None
     try:
@@ -667,8 +604,6 @@ def run_retry_scenario(
             if lost is None:
                 continue
 
-            # The previous statement ran, but its acknowledgement was lost: it is
-            # recorded as started, and this statement never ran.
             def lose_ack(state: MigrationRowState, step: int = step) -> MigrationRowState:
                 operations = [
                     op.model_copy(update={"status": "started", "finished_at": None, "query_id": ""})
@@ -696,10 +631,8 @@ def run_retry_scenario(
                 keys = sorting_keys(target, project)
                 assert keys[project.table] == "user_id, id", f"swapped back: {keys}"
             elif "the ATTACH may already have run" not in replay.output:
-                # Nothing was staged, so the replayed ATTACH ran and the next statement failed.
                 assert f"injected failure at statement {step + 2}" in replay.output, replay.output
                 continue
-            # Documented recovery: the statement ran, so it becomes a no-op.
             blocks[step] = "\n".join(
                 "SELECT 1;" if line.startswith(("EXCHANGE TABLES", "ALTER TABLE")) else line
                 for line in blocks[step].split("\n")
@@ -719,7 +652,6 @@ def run_retry_scenario(
         drop_cutover_project(target, project)
 
 
-# How long a table re-created by a scenario may take to leave and reach every replica.
 RECREATE_WAIT_SECONDS = 120.0
 
 
@@ -731,9 +663,8 @@ def _recreate_table(
     on_cluster: str = "",
 ) -> None:
     target.admin.execute(f"DROP TABLE {target.database}.{project.table}{on_cluster} SYNC")
-    # The CREATE may land on a replica that has not applied the DROP. A loaded
-    # ObsessionDB service can take longer than chkit's 30 s wait to show a drop
-    # on every replica (#864).
+    # The CREATE may land on a replica that has not applied the DROP, and a loaded ObsessionDB
+    # service can need more than chkit's 30 s wait.
     wait_for_table_absent_on_every_replica(
         target.admin,
         target.database,
@@ -761,12 +692,6 @@ def run_refused_at_start_scenario(
     message: str,
     order_by: str = "id",
 ) -> None:
-    """The table is created outside chkit with ``columns`` and the engine that
-    ``engine`` returns for its name, which differ from the schema
-    (id, user_id and payload). The snapshot is created AS
-    the table, so it would take the server's state: the cutover must stop at its
-    first statement, before it creates anything. TS
-    ``runRefusedAtStartScenario``."""
     project = create_cutover_project(target, label, directory)
     try:
         fqn = f"{target.database}.{project.table}"
@@ -812,10 +737,7 @@ def _retry_steps(
 
 
 def _inject_failure(blocks: list[str], step: int) -> str:
-    """Replace the SQL of operation ``step`` (0-based) with a statement that
-    fails, keeping its marker lines. The server rejects it before it starts
-    (an unknown identifier): an async step that fails while it runs may have
-    applied writes, so it is never retried without an abandon (#767)."""
+    # An unknown identifier, because a step that fails while it runs is never retried.
     out: list[str] = []
     for index, block in enumerate(blocks):
         if index != step + 1:

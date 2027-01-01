@@ -1,13 +1,3 @@
-"""Pydantic-validated option models for the backfill plugin.
-
-1:1 port of ``packages/plugin-backfill/src/options.ts``. The TS module uses
-Zod schemas + coercion helpers tied to its CLI flag pipeline. Python uses
-Pydantic models + standalone coercion helpers; the runtime calls the helpers
-when promoting CLI flags into the option dict.
-
-Defaults match TS exactly.
-"""
-
 from __future__ import annotations
 
 import math
@@ -23,8 +13,6 @@ from chkit_plugin_backfill.errors import BackfillConfigError
 
 _GiB = 1024**3
 
-# ---------- coercion helpers ----------
-
 
 def _normalize_timestamp(raw: str, flag_name: str) -> str:
     value = js_trim(raw)
@@ -39,7 +27,6 @@ def _normalize_timestamp(raw: str, flag_name: str) -> str:
         raise BackfillConfigError(msg) from error
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
-    # Same shape as JS Date.toISOString(): always UTC + millisecond precision + 'Z'.
     utc = parsed.astimezone(UTC)
     return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
 
@@ -100,8 +87,6 @@ def _normalize_plan_id(raw: str) -> str:
 
 
 def _coerce_positive_int(raw: str, flag: str) -> int:
-    # JS `Number(raw)` grammar (rejects `3_0`, accepts `0x10`), then the TS
-    # isInteger/positivity checks.
     parsed = parse_js_number(raw)
     if not math.isfinite(parsed) or parsed <= 0 or not parsed.is_integer():
         msg = f"Invalid value for {flag}. Expected integer > 0."
@@ -109,13 +94,8 @@ def _coerce_positive_int(raw: str, flag: str) -> int:
     return int(parsed)
 
 
-# ---------- option models ----------
-
-
 class PluginConfig(BaseModel):
-    """User-supplied options to ``backfill({...})``. All fields optional."""
-
-    # Accepts an int or a suffixed size string ("10G", "500M") like TS.
+    # An int or a size such as "10G".
     max_chunk_bytes: int | None = Field(default=None, alias="maxChunkBytes", gt=0)
 
     @field_validator("max_chunk_bytes", mode="before")
@@ -139,7 +119,7 @@ class PluginConfig(BaseModel):
     max_window_hours: float | None = Field(default=None, alias="maxWindowHours", gt=0)
     min_chunk_minutes: float | None = Field(default=None, alias="minChunkMinutes", gt=0)
     state_dir: str | None = Field(default=None, alias="stateDir", min_length=1)
-    # Extra ClickHouse settings appended to every chunk INSERT (e.g. max_insert_threads).
+    # Added to every chunk INSERT.
     insert_settings: dict[str, str | int | float | bool] | None = Field(
         default=None, alias="insertSettings"
     )
@@ -149,20 +129,17 @@ class PluginConfig(BaseModel):
     def _finite_insert_settings(
         cls, value: dict[str, str | int | float | bool] | None
     ) -> dict[str, str | int | float | bool] | None:
-        # TS zod numbers refuse NaN and infinities; so does chkit-py.
         for key, item in (value or {}).items():
             if isinstance(item, float) and not math.isfinite(item):
                 msg = f"insertSettings.{key} must be a finite number"
                 raise ValueError(msg)
         return value
 
-    # TS PluginConfigSchema is non-strict zod: unknown keys are stripped, not
-    # rejected ("validated softly at load time").
     model_config = ConfigDict(frozen=True, extra="ignore", populate_by_name=True)
 
 
 class PlanOptions(BaseModel):
-    # Empty when --cutover names the table: the plan then targets the cutover's shadow table.
+    # Empty with --cutover: the plan then targets the shadow table of the cutover.
     target: str = ""
     cutover: str | None = None
     from_: str | None = Field(default=None, alias="from")
@@ -216,8 +193,6 @@ class CheckOptions(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
-
-# ---------- flag definitions ----------
 
 LOCAL_FLAG_DEPRECATION = (
     "Deprecated: backfills always run locally, so --local does nothing. "
@@ -322,8 +297,6 @@ PLAN_ID_FLAGS: list[dict[str, Any]] = [
     _LOCAL_FLAG,
 ]
 
-
-# ---------- flag mappings ----------
 
 PLAN_FLAG_MAP: dict[str, dict[str, Any]] = {
     "--target": {"key": "target", "coerce": _normalize_target},

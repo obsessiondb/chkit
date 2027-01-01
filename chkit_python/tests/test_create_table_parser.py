@@ -1,10 +1,3 @@
-"""Tests for `chkit.clickhouse.create_table_parser`.
-
-Test cases mirror the kind of `system.tables.create_table_query`
-strings ClickHouse actually returns for a variety of engines and
-clauses.
-"""
-
 from __future__ import annotations
 
 from chkit.clickhouse.create_table_parser import (
@@ -64,9 +57,6 @@ WITH_UNIQUE_KEY_DDL = (
 )
 
 
-# ---------- parse_settings_from_create_table_query ----------
-
-
 def test_settings_basic() -> None:
     out = parse_settings_from_create_table_query(SIMPLE_DDL)
     assert out == {"index_granularity": "8192", "allow_nullable_key": "1"}
@@ -98,9 +88,6 @@ def test_settings_drops_items_without_equals() -> None:
     assert out == {"valid": "1"}
 
 
-# ---------- parse_ttl_from_create_table_query ----------
-
-
 def test_ttl_basic() -> None:
     assert parse_ttl_from_create_table_query(SIMPLE_DDL) == "ts + INTERVAL 7 DAY"
 
@@ -119,9 +106,6 @@ def test_ttl_stops_before_settings() -> None:
     assert parse_ttl_from_create_table_query(ddl) == "ts"
 
 
-# ---------- parse_engine_from_create_table_query ----------
-
-
 def test_engine_simple() -> None:
     assert parse_engine_from_create_table_query(SIMPLE_DDL) == "MergeTree"
 
@@ -136,18 +120,12 @@ def test_engine_returns_none_when_absent() -> None:
     assert parse_engine_from_create_table_query("CREATE TABLE t (id UInt64) ORDER BY id") is None
 
 
-# ---------- parse_primary_key_from_create_table_query ----------
-
-
 def test_primary_key_basic() -> None:
     assert parse_primary_key_from_create_table_query(SIMPLE_DDL) == "(id)"
 
 
 def test_primary_key_returns_none_when_absent() -> None:
     assert parse_primary_key_from_create_table_query(REPLICATED_DDL) is None
-
-
-# ---------- parse_order_by_from_create_table_query ----------
 
 
 def test_order_by_basic() -> None:
@@ -158,18 +136,12 @@ def test_order_by_returns_none_when_absent() -> None:
     assert parse_order_by_from_create_table_query("ENGINE = Memory") is None
 
 
-# ---------- parse_partition_by_from_create_table_query ----------
-
-
 def test_partition_by_basic() -> None:
     assert parse_partition_by_from_create_table_query(SIMPLE_DDL) == "toYYYYMM(ts)"
 
 
 def test_partition_by_returns_none_when_absent() -> None:
     assert parse_partition_by_from_create_table_query(REPLICATED_DDL) is None
-
-
-# ---------- parse_unique_key_from_create_table_query ----------
 
 
 def test_unique_key_basic() -> None:
@@ -180,9 +152,6 @@ def test_unique_key_returns_none_when_absent() -> None:
     assert parse_unique_key_from_create_table_query(SIMPLE_DDL) is None
 
 
-# ---------- parse_projections_from_create_table_query ----------
-
-
 def test_projections_extracts_both_quoted_and_bare_names() -> None:
     projections = parse_projections_from_create_table_query(WITH_PROJECTIONS_DDL)
     names = [p.name for p in projections]
@@ -191,7 +160,6 @@ def test_projections_extracts_both_quoted_and_bare_names() -> None:
 
 
 def test_projection_name_decodes_escapes_as_clickhouse_does() -> None:
-    # TS index-constraints-introspection.test.ts asserts the same (#631, #639).
     ddl = (
         "CREATE TABLE d.t (`a` UInt8, PROJECTION `p\\x41` (SELECT a ORDER BY a)) "
         "ENGINE = MergeTree ORDER BY a"
@@ -230,11 +198,7 @@ def test_projection_with_nested_parens() -> None:
     assert "WHERE id IN (1, 2, 3)" in projections[0].query
 
 
-# ---------- Integration: all clauses on one DDL ----------
-
-
 def test_round_trip_all_clauses() -> None:
-    """Verify every parser independently extracts its clause from a full DDL."""
     assert parse_engine_from_create_table_query(SIMPLE_DDL) == "MergeTree"
     assert parse_primary_key_from_create_table_query(SIMPLE_DDL) == "(id)"
     assert parse_order_by_from_create_table_query(SIMPLE_DDL) == "(id, ts)"
@@ -255,12 +219,7 @@ def test_projection_dataclass_is_frozen() -> None:
     raise AssertionError("ProjectionDefinitionShape should be frozen")
 
 
-# ---------- quote-aware body scan (#196) ----------
-
-
 def test_handles_a_backtick_column_name_containing_a_paren() -> None:
-    # Regression for #196: a backtick-quoted column name containing a paren used
-    # to unbalance the body scan and truncate the parse, dropping the projection.
     query = (
         "CREATE TABLE app.events (`id` UInt64, `weird)name` String, "
         "PROJECTION p INDEX id TYPE basic) ENGINE = MergeTree ORDER BY id"
@@ -281,9 +240,7 @@ def test_keeps_backtick_identifiers_intact_inside_key_clauses() -> None:
     assert parse_order_by_from_create_table_query(query) == "(`w)x`, id)"
 
 
-# TS packages/clickhouse/src/index-constraints-introspection.test.ts "unescapes a
-# backtick in a quoted projection or constraint name": create_table_query as
-# ClickHouse 26.3 returns it (#631).
+# create_table_query as ClickHouse 26.3 returns it.
 def test_unescapes_a_backtick_in_a_quoted_projection_or_constraint_name() -> None:
     query = (
         "CREATE TABLE d.t (`a` UInt8, `b` UInt8, CONSTRAINT `c\\`k` CHECK a > 0, "

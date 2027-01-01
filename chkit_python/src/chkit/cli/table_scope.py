@@ -1,21 +1,3 @@
-"""``--table`` selector parsing, resolution, and plan filtering.
-
-1:1 port of ``packages/cli/src/runtime/table-scope.ts``.
-
-This is the foundation for the ``--table`` flag across ``generate``,
-``migrate``, ``status``, ``check`` and ``drift``. It exposes:
-
-- ``TableScope`` — the resolved result handed to each command.
-- ``parse_table_selector`` — turn a CLI string into structured intent.
-- ``resolve_table_scope`` — intersect a selector with a set of known
-  table keys.
-- ``filter_plan_by_table_scope`` / ``build_scoped_snapshot_definitions``
-  — narrow a ``MigrationPlan`` or a snapshot down to the selected tables.
-
-TS lives under ``runtime/``; Python keeps CLI helpers flat under
-``chkit.cli``. See ``DRIFT.md`` for the path-layout note.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -31,15 +13,11 @@ from chkit.core.model import (
 )
 from chkit.core.sql_lexer import js_trim
 
-# Module-private "magic" constants kept named so the comparisons in
-# parse_table_selector read clearly.
 _MAX_WILDCARDS = 1
 
 
 @dataclass(frozen=True, slots=True)
 class TableScope:
-    """Result of resolving a ``--table`` selector against available tables."""
-
     enabled: bool
     matched_tables: tuple[str, ...] = field(default_factory=tuple)
     match_count: int = 0
@@ -60,12 +38,6 @@ class TableScopeFilterResult:
 
 
 class _RenameMapping(Protocol):
-    """Duck-typed view of a table rename mapping.
-
-    Defined here so this module doesn't depend on
-    ``generate_rename_mappings`` (matches the TS file-level isolation).
-    """
-
     old_database: str
     old_name: str
     new_database: str
@@ -79,7 +51,6 @@ def _table_key(database: str, name: str) -> str:
 def table_keys_from_definitions(
     definitions: Sequence[SchemaDefinition],
 ) -> list[str]:
-    """Return the sorted unique set of ``database.table`` keys for tables."""
     keys = {
         _table_key(d.database, d.name)
         for d in definitions
@@ -89,18 +60,6 @@ def table_keys_from_definitions(
 
 
 def parse_table_selector(input_: str) -> _ParsedTableSelector:
-    """Parse a CLI ``--table`` value into structured intent.
-
-    Supported shapes::
-
-        events                  → exact, table=events
-        events_*                → prefix, table starts with "events_"
-        analytics.events        → exact, database=analytics, table=events
-        analytics.events_*      → prefix, database=analytics
-
-    Raises ``ValueError`` for empty input, bare ``*``, mid-string ``*``,
-    multiple ``*``, or an empty database qualifier.
-    """
     selector = js_trim(input_)
     if not selector:
         msg = (
@@ -164,7 +123,6 @@ def parse_table_selector(input_: str) -> _ParsedTableSelector:
 def resolve_table_scope(
     selector: str | None, available_tables: Sequence[str]
 ) -> TableScope:
-    """Intersect a selector with the known set of ``db.table`` keys."""
     if not selector:
         return TableScope(enabled=False, matched_tables=(), match_count=0)
 
@@ -195,7 +153,6 @@ def resolve_table_scope(
 
 
 def scope_to_payload(scope: TableScope) -> dict[str, object]:
-    """The TS ``TableScope`` JSON shape and key order (``selector`` only when set)."""
     payload: dict[str, object] = {"enabled": scope.enabled}
     if scope.selector is not None:
         payload["selector"] = scope.selector
@@ -205,7 +162,6 @@ def scope_to_payload(scope: TableScope) -> dict[str, object]:
 
 
 def table_key_from_operation_key(operation_key: str) -> str | None:
-    """``table:db.t:rest`` → ``db.t``. Returns None for non-table operations."""
     prefix = "table:"
     if not operation_key.startswith(prefix):
         return None
@@ -215,7 +171,6 @@ def table_key_from_operation_key(operation_key: str) -> str | None:
 
 
 def database_key_from_operation_key(operation_key: str) -> str | None:
-    """``database:foo`` → ``foo``. Returns None for non-database operations."""
     prefix = "database:"
     if not operation_key.startswith(prefix):
         return None
@@ -228,12 +183,7 @@ def filter_plan_by_table_scope(
     *,
     rename_mappings: Sequence[_RenameMapping] | None = None,
 ) -> TableScopeFilterResult:
-    """Drop operations + rename suggestions that don't touch the matched tables.
-
-    Rename mappings are expanded both ways: if ``old`` is selected the ``new``
-    key is also kept (and vice versa) so a rename's drop+create pair stays
-    together in the filtered plan.
-    """
+    # Both sides of a rename are kept, so its drop and create stay together.
     if not matched_tables:
         return TableScopeFilterResult(
             plan=MigrationPlan(
@@ -294,16 +244,6 @@ def build_scoped_snapshot_definitions(
     matched_tables: frozenset[str] | set[str],
     rename_mappings: Sequence[_RenameMapping] | None = None,
 ) -> list[SchemaDefinition]:
-    """Build the snapshot subset for ``--table``-scoped ``generate``.
-
-    Starts from the previous snapshot, then for each selected table:
-      * remove the entry if it no longer exists in the new schema (drop)
-      * otherwise replace with the new schema's version (update)
-
-    Non-table definitions and tables outside the scope pass through
-    unchanged. Rename mappings extend the selected set the same way as in
-    ``filter_plan_by_table_scope``.
-    """
     if not matched_tables:
         return list(previous_definitions)
 
@@ -315,8 +255,6 @@ def build_scoped_snapshot_definitions(
             selected_tables.add(old_key)
             selected_tables.add(new_key)
 
-    # Preserve insertion order from previous_definitions; later we merge in
-    # next_definitions's selected tables.
     result: dict[str, SchemaDefinition] = {}
     for definition in previous_definitions:
         key = f"{definition.kind}:{definition.database}.{definition.name}"

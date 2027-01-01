@@ -1,8 +1,3 @@
-"""Object dependencies between schema definitions, for ordering migration DDL.
-
-1:1 port of ``packages/core/src/object-dependencies.ts`` (#231).
-"""
-
 from __future__ import annotations
 
 import re
@@ -27,42 +22,33 @@ from chkit.core.sql_lexer import (
     tokenize_sql,
 )
 
-# Definition key -> keys of the other definitions in the same set it references.
 DependencyGraph: TypeAlias = Mapping[str, Set[str]]
 
 _T = TypeVar("_T")
 
-# Functions whose first argument names a dictionary or Join table, plus the
-# dictionary() table function.
 _OBJECT_NAME_FUNCTION: Final[re.Pattern[str]] = re.compile(
     r"(dictGet\w*|dictHas|dictIsIn|joinGet|joinGetOrNull|dictionary)", re.IGNORECASE
 )
-# Table functions that find their tables by name or pattern.
 _INDIRECT_TABLE_FUNCTION: Final[re.Pattern[str]] = re.compile(
     r"(merge|cluster(AllReplicas)?|remote(Secure)?)", re.IGNORECASE
 )
 _MEMBERSHIP_FUNCTION: Final[re.Pattern[str]] = re.compile(
     r"(global)?(not)?(null)?in", re.IGNORECASE
 )
-# The words a WITH list can follow, besides `(` and the start of the query.
 _BEFORE_WITH_LIST: Final[frozenset[str]] = frozenset(
     {"(", "union", "except", "intersect", "all", "distinct"}
 )
-# After these words comes an operand or a name, never a clause.
 _BEFORE_NAME: Final[re.Pattern[str]] = re.compile(
     r"as|from|join|using|on|and|or|not|in|is|like|ilike|between|case|when|then|else|div|mod"
 )
-# The clauses after a FROM list that can hold commas, matched on three words.
-# ClickHouse accepts most keywords as names (`app.settings`, `t AS group`), and
-# missing a bare table is worse than reading one too many, so doubt keeps the list open.
+# ClickHouse accepts most keywords as names (`app.settings`, `t AS group`). Missing a table is
+# worse than reading one too many, so doubt keeps the list open.
 _AFTER_FROM_LIST: Final[re.Pattern[str]] = re.compile(
     r"select (?![.,=)]? )|(group|order) by |settings .* =$|window .* as$|limit [\d({-]"
     r"|(union|except|intersect) (all|distinct|select|with|from|\() "
 )
 # `USING a, b`, not `USING (a, b)`.
 _USING_COLUMN: Final[re.Pattern[str]] = re.compile(r'using [\w`"]')
-# `WITH TOTALS`, `WITH ROLLUP`, `WITH CUBE`, `WITH FILL` and `WITH TIES` are
-# modifiers, not the start of a WITH list.
 _WITH_MODIFIER: Final[frozenset[str]] = frozenset({"totals", "rollup", "cube", "fill", "ties"})
 
 
@@ -81,36 +67,20 @@ class _PendingCte:
 
 @dataclass(slots=True)
 class _QueryScope:
-    """One parenthesis or bracket level of a SQL text; the whole text is the outermost level."""
-
-    # The level holds a query, so `FROM`/`JOIN` name tables here.
     query: bool
-    # What a comma adds here: a table in a FROM list, a column after `USING a` or ARRAY JOIN.
     comma_adds: Literal["table", "column"] | None = None
-    # CTE names declared by this level's WITH list so far.
     cte_names: set[str] = field(default_factory=set[str])
-    # Literal aliases (`WITH (1, 2) AS ids`) declared by this level's WITH list so far.
     literal_aliases: set[str] = field(default_factory=set[str])
-    # The first token of the WITH entry being read.
     entry_at: int = 0
-    # Inside `position(`, before its first `IN` or comma.
     position: bool = False
-    # This level's WITH list, from `WITH` to its SELECT.
     with_list: Literal["none", "open", "recursive"] = "none"
-    # A CTE whose body opens at token `body_at`; its name is declared when that body closes.
     pending_cte: _PendingCte | None = None
-    # On a CTE body: the name the enclosing level declares when this body closes.
     declares_on_close: str | None = None
 
 
 def build_dependency_graph(
     definitions: Sequence[SchemaDefinition], renamed: Mapping[str, str] | None = None
 ) -> dict[str, set[str]]:
-    """Edges from every definition to the definitions it reads, restricted to the given set.
-
-    Expects canonical definitions (``canonicalize_definitions``).
-    ``renamed`` maps names from before a rename to the renamed definitions' keys.
-    """
     keys_by_name: dict[str, list[str]] = {}
     for definition in definitions:
         keys_by_name.setdefault(f"{definition.database}.{definition.name}", []).append(
@@ -136,13 +106,7 @@ def order_by_dependencies(
     key_of: Callable[[_T], str],
     prerequisites_of: Callable[[str], Iterable[str]],
 ) -> list[_T]:
-    """Stable topological order.
-
-    Items whose prerequisites are all placed keep their input order; an item
-    moves behind every prerequisite found in ``items``. Members of a dependency
-    cycle stay together in input order, and whatever depends on the cycle
-    comes after all of them.
-    """
+    # Members of a cycle stay together in input order; what depends on the cycle comes after them.
     indexes_by_key: dict[str, list[int]] = {}
     for index, item in enumerate(items):
         indexes_by_key.setdefault(key_of(item), []).append(index)
@@ -163,7 +127,6 @@ def order_by_dependencies(
 
     placed: set[int] = set()
     ordered: list[_T] = []
-    # Components sorted by their earliest member keep cycle-free input order.
     pending = sorted(
         ((component, sorted(members)) for component, members in enumerate(components)),
         key=lambda entry: entry[1][0] if entry[1] else 0,
@@ -191,7 +154,6 @@ def order_by_dependencies(
 
 
 def invert_dependency_graph(graph: DependencyGraph) -> dict[str, set[str]]:
-    """Reverses every edge: key -> keys of the definitions that reference it."""
     inverted: dict[str, set[str]] = {}
     for key, targets in graph.items():
         for target in targets:
@@ -215,8 +177,6 @@ def _definition_references(definition: SchemaDefinition) -> list[_ObjectReferenc
 
 
 def _table_references(definition: TableDefinition) -> list[_ObjectReference]:
-    # Column default expressions, such as
-    # `SQLExpression(expression="dictGet('db.dict', 'name', id)")`.
     references: list[_ObjectReference] = []
     for column in definition.columns:
         if column.default is None:
@@ -228,7 +188,6 @@ def _table_references(definition: TableDefinition) -> list[_ObjectReference]:
 
 
 def _dictionary_source_references(definition: DictionaryDefinition) -> list[_ObjectReference]:
-    # SOURCE(CLICKHOUSE(... TABLE 't' DB 'd' ...)) or SOURCE(CLICKHOUSE(... QUERY '...' ...)).
     tokens = _significant_tokens(definition.source)
     if len(tokens) < 2 or tokens[0].text.lower() != "clickhouse" or tokens[1].text != "(":  # noqa: PLR2004
         return []
@@ -250,12 +209,6 @@ def _dictionary_source_references(definition: DictionaryDefinition) -> list[_Obj
 
 
 def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
-    """Objects a SQL query or expression reads.
-
-    Qualified ``db.name`` pairs anywhere, the name argument of
-    dictGet-family/joinGet/dictionary(), and unqualified FROM/JOIN targets,
-    resolved against ``own_database`` unless a CTE in scope has that name.
-    """
     tokens = _significant_tokens(sql)
     root = _QueryScope(query=True)
     scopes = [root]
@@ -278,12 +231,10 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
                 _word(tokens, i + 1) in ("select", "with")
                 and not (lists_tables and _starts_with_table(tokens, i + 1))
             )
-            # A CTE's column list is a parenthesis of its own; only the body declares.
             declares_on_close: str | None = None
             if scope.pending_cte is not None and scope.pending_cte.body_at == i:
                 declares_on_close = scope.pending_cte.name
                 scope.pending_cte = None
-            # FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
             table_list = not query and lists_tables
             if lists_tables:
                 scope.comma_adds = "table"
@@ -317,11 +268,7 @@ def _sql_references(sql: str, own_database: str) -> list[_ObjectReference]:
 
 
 def _track_with_list(tokens: list[SQLToken], i: int, scope: _QueryScope) -> None:
-    # `WITH a AS (…), b AS (…) SELECT …` declares the CTEs `a` and `b` for this
-    # level and every level inside it. Each name takes effect when its body
-    # closes: a CTE body that names its own CTE reads the real object, and only
-    # `WITH RECURSIVE` lets a body see its own name. The list ends at the
-    # level's SELECT, so a later `WINDOW w AS (…)` declares nothing.
+    # A CTE body that names its own CTE reads the real object, unless it is WITH RECURSIVE.
     token = tokens[i]
     keyword = token.text.lower() if token.kind == "identifier" else ""
     nxt = _text_at(tokens, i + 1).lower()
@@ -359,22 +306,18 @@ def _track_with_list(tokens: list[SQLToken], i: int, scope: _QueryScope) -> None
 
 
 def _is_literal(tokens: list[SQLToken]) -> bool:
-    # ClickHouse 26.3 substitutes only literal aliases before it binds an `IN`
-    # operand to a table. A computed alias loses to a table there, but not on 26.12.
+    # ClickHouse 26.3 substitutes only literal aliases before it binds an `IN` operand to a table.
+    # A computed alias loses to a table there, but not on 26.12.
     shape = "".join(
         "1" if kind in ("number", "string") or text.lower() == "null" else text
         for kind, text in ((token.kind, token.text) for token in tokens)
     )
-    # An operator or an index, as in `1 - 2` and `[1][1]`, puts two of these side by side.
     return bool(re.fullmatch(r"[-1,()\[\]]+", shape)) and not re.search(
         r"[1)\]][-1(\[]|-[^1]|[(\[,][,)\]]", shape
     )
 
 
 def _cte_body_start(tokens: list[SQLToken], after_name: int) -> int | None:
-    # The `(` that opens a CTE body, after the CTE name: an optional column list
-    # `(a, b)`, `AS`, an optional `MATERIALIZED`, then the body. Anything else,
-    # such as `lower(x) AS alias`, is an expression alias, not a CTE.
     i = (
         _closing_parenthesis(tokens, after_name) + 1
         if _text_at(tokens, after_name) == "("
@@ -389,7 +332,6 @@ def _cte_body_start(tokens: list[SQLToken], after_name: int) -> int | None:
 
 
 def _closing_parenthesis(tokens: list[SQLToken], open_at: int) -> int:
-    # Index of the `)` matching the `(` at `open_at`, or past the end when unbalanced.
     depth = 0
     for i in range(open_at, len(tokens)):
         text = tokens[i].text
@@ -403,8 +345,7 @@ def _closing_parenthesis(tokens: list[SQLToken], open_at: int) -> int:
 
 
 def _qualified_reference(tokens: list[SQLToken], i: int) -> _ObjectReference | None:
-    # `db.name`, with bare or quoted parts and any comments around the dot. A
-    # pair right after another dot is a column path (`db.t.col`), not an object.
+    # A pair right after another dot is a column path (`db.t.col`).
     if i + 2 >= len(tokens) or tokens[i + 1].text != ".":
         return None
     if i > 0 and tokens[i - 1].text == ".":
@@ -419,10 +360,7 @@ def _qualified_reference(tokens: list[SQLToken], i: int) -> _ObjectReference | N
 def _object_name_argument(
     tokens: list[SQLToken], i: int, own_database: str
 ) -> _ObjectReference | None:
-    # The first argument of dictGet and the other _OBJECT_NAME_FUNCTION calls:
-    # a string (`dictGet('db.dict', …)`) or a bare or quoted name
-    # (`dictGet(dict, …)`). ClickHouse resolves an unqualified one against the
-    # current database; a qualified `db.dict` is found as a pair.
+    # ClickHouse resolves an unqualified name here against the current database.
     token = tokens[i]
     if token.kind != "identifier" or _OBJECT_NAME_FUNCTION.fullmatch(token.text) is None:
         return None
@@ -440,7 +378,6 @@ def _object_name_argument(
 
 
 def _rest_of_level(tokens: list[SQLToken], i: int) -> Iterator[int]:
-    # The tokens after `i` at its parenthesis level, without what nested parentheses hold.
     at = i + 1
     while at < len(tokens) and tokens[at].text != ")":
         yield at
@@ -448,16 +385,15 @@ def _rest_of_level(tokens: list[SQLToken], i: int) -> Iterator[int]:
 
 
 def _expects_name(tokens: list[SQLToken], i: int) -> bool:
-    # Whether an operand or a name, not a clause, comes after the token at `i`.
     if _kind_at(tokens, i) == "punctuation":
         return tokens[i].text not in ("(", ")", "]", "}", "*")
     return _BEFORE_NAME.fullmatch(_word(tokens, i)) is not None
 
 
 def _membership_target(tokens: list[SQLToken], at: int) -> int:
-    # x IN ((t)) and in(x, t) can both read a table as a set.
+    # Both x IN ((t)) and in(x, t) can read a table as a set.
     target = at + 1
-    # The commas of x IN (SELECT a, b …) belong to the subquery. A column can be named `select`.
+    # A column can be named `select`.
     subquery = _word(tokens, at + 2) in ("select", "with") and (
         _text_at(tokens, at + 3) == "("
         or not (_kind_at(tokens, at + 3) == "punctuation" or _expects_name(tokens, at + 3))
@@ -471,9 +407,7 @@ def _membership_target(tokens: list[SQLToken], at: int) -> int:
 
 
 def _drops_columns(tokens: list[SQLToken], at: int) -> bool:
-    # `* EXCEPT a` and `* EXCEPT (a, b)` drop columns, while a query follows the set
-    # operator. `EXCEPT from` is a column only before a comma, the real FROM or another
-    # such EXCEPT: `EXCEPT FROM except SELECT a` reads a table.
+    # `* EXCEPT a` drops a column, but `EXCEPT FROM except SELECT a` reads a table.
     following = _word(tokens, at + 1)
     after = _word(tokens, at + 2)
     if following == "(":
@@ -486,8 +420,7 @@ def _drops_columns(tokens: list[SQLToken], at: int) -> bool:
 
 
 def _is_selected_column(tokens: list[SQLToken], i: int) -> bool:
-    # A query has one FROM and its JOINs come after it, so a `from` or `join` with
-    # `FROM db.` or `FROM (` still to come at its level is a column of that name.
+    # A query has one FROM, before its JOINs, so an earlier `from` or `join` is a column.
     if _word(tokens, i) == "join" and _text_at(tokens, i - 1) == ",":
         return True
     for at in _rest_of_level(tokens, i):
@@ -502,13 +435,11 @@ def _is_selected_column(tokens: list[SQLToken], i: int) -> bool:
 
 
 def _is_distinct_from(tokens: list[SQLToken], i: int) -> bool:
-    # `x IS [NOT] DISTINCT FROM y`, with FROM at `i`.
     words = " ".join(_word(tokens, at) for at in range(i - 3, i + 1))
     return re.search(r"(^| )is (not )?distinct from$", words) is not None
 
 
 def _opens_tables(tokens: list[SQLToken], i: int) -> bool:
-    # Whether `from` or `join` at `i` starts a list of tables, not a column of that name.
     return (
         _word(tokens, i) in ("from", "join")
         # The dot of `1. FROM` belongs to the number.
@@ -523,9 +454,6 @@ def _opens_tables(tokens: list[SQLToken], i: int) -> bool:
 
 
 def _starts_with_table(tokens: list[SQLToken], i: int) -> bool:
-    # Whether `select` or `with` at `i`, first in a parenthesis that can hold tables,
-    # is a table of that name. Tables reach a JOIN before any FROM; without either,
-    # only a token that can follow a table name makes it one.
     following = _word(tokens, i + 1)
     kind = _kind_at(tokens, i + 1)
     if kind in ("number", "string") or (kind == "punctuation" and following not in (".", ",", ")")):
@@ -539,7 +467,6 @@ def _starts_with_table(tokens: list[SQLToken], i: int) -> bool:
 
 
 def _is_clause(tokens: list[SQLToken], i: int, clause: re.Pattern[str]) -> bool:
-    # Whether the word at `i` is the clause `clause`, not a name.
     words = " ".join(_word(tokens, at) for at in range(i, i + 3))
     return not _expects_name(tokens, i - 1) and clause.match(words) is not None
 
@@ -547,10 +474,6 @@ def _is_clause(tokens: list[SQLToken], i: int, clause: re.Pattern[str]) -> bool:
 def _unqualified_table_target(
     tokens: list[SQLToken], i: int, own_database: str, scopes: list[_QueryScope]
 ) -> _ObjectReference | None:
-    # `FROM name` / `JOIN name` in query context. Skips `ARRAY JOIN expr`,
-    # `x IS [NOT] DISTINCT FROM y`, qualified names (found as pairs), table
-    # functions (`numbers(10)`) and CTE names declared at this level or above.
-    # Comma joins and IN operands count only for an empty `own_database`.
     scope = scopes[-1]
     keyword = _word(tokens, i)
     # position(needle IN haystack) is not a membership test.
@@ -587,7 +510,6 @@ def _unqualified_table_target(
     # In `(from JOIN (a …))` the table is `from`: there is no function `join(…)`.
     if target is None or after == "." or (after == "(" and word != "join"):
         return None
-    # A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
     subquery = (
         word in ("select", "with", "from")
         and _text_at(tokens, index - 1) == "("
@@ -602,8 +524,7 @@ def _unqualified_table_target(
 
 
 def _parse_object_name(value: str, own_database: str) -> _ObjectReference | None:
-    # Mirrors ClickHouse's QualifiedTableName::tryParseFromString: one dot
-    # splits database and name; no dot means the current database.
+    # As ClickHouse's QualifiedTableName::tryParseFromString.
     parts = value.split(".")
     if any(len(part) == 0 for part in parts) or len(parts) > 2:  # noqa: PLR2004
         return None
@@ -613,11 +534,7 @@ def _parse_object_name(value: str, own_database: str) -> _ObjectReference | None
 
 
 def has_unqualified_reference(sql: str) -> bool:
-    """Whether a materialized view query names an object without its database.
-
-    CREATE binds such a name to the session's database, MODIFY QUERY to the
-    view's. The table functions can resolve names of their own the same way.
-    """
+    # CREATE binds such a name to the session's database, MODIFY QUERY to the view's.
     if any(ref.unqualified for ref in _sql_references(sql, "")):
         return True
     tokens = _significant_tokens(sql)
@@ -637,7 +554,6 @@ def _text_at(tokens: list[SQLToken], i: int) -> str:
 
 
 def _word(tokens: list[SQLToken], i: int) -> str:
-    # In lower case. A quoted name keeps its quotes, so it never equals a keyword.
     return _text_at(tokens, i).lower()
 
 
@@ -646,15 +562,13 @@ def _kind_at(tokens: list[SQLToken], i: int) -> str | None:
 
 
 def strongly_connected_components(edges: list[list[int]]) -> list[list[int]]:
-    # Tarjan's algorithm over index-based edges (`edges[v]` = nodes v points to).
     counter = 0
     index: dict[int, int] = {}
     low_link: dict[int, int] = {}
     on_stack: set[int] = set()
     stack: list[int] = []
     components: list[list[int]] = []
-    # The depth-first search keeps its own stack of [node, next edge position],
-    # so a long chain (thousands of columns) can't exhaust Python's recursion limit.
+    # Not recursive: a chain of thousands of columns would exceed Python's recursion limit.
     frames: list[list[int]] = []
 
     def enter(v: int) -> None:

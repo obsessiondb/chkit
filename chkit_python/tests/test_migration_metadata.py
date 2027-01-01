@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.migration_metadata.extract_migration_metadata`."""
-
 from __future__ import annotations
 
 from chkit.cli.migration_metadata import (
@@ -54,6 +52,4 @@ def test_value_trimmed_of_surrounding_whitespace() -> None:
 
 
 def test_known_keys_only_contains_documented_keys() -> None:
-    # Regression: keep this in sync with the TS side. If TS adds new keys,
-    # extend KNOWN_KEYS and add a test case here.
     assert {"log"} == KNOWN_KEYS

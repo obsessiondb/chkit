@@ -1,17 +1,4 @@
-"""1:1 port of ``packages/plugin-backfill/src/chunking/e2e/chunk-coverage.e2e.test.ts``.
-
-Coverage invariant (chkit#826): every source row matches exactly one chunk,
-read through the SQL the run executes. A numeric bound rendered as a string
-literal equal to the partition id ('3' in ``_partition_id = '3' AND id >= '3'``)
-made ClickHouse's analyzer derive a string comparison on ``_partition_id``, so
-the planner dropped ranges it counted as empty and the run copied 0 rows for
-chunks it kept.
-
-Requires a reachable ClickHouse (defaults to the local test stack on
-``CHKIT_TEST_PORT``, default 8123; see ``tests/e2e_testkit.py``). Hard-fails
-when the server is unreachable — never skips.
-"""
-
+# A bound '3' equal to the partition id makes ClickHouse compare _partition_id as a string.
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -99,7 +86,7 @@ def client() -> Iterator[ClickHouseClient]:
     try:
         connected = ClickHouseClient.connect(config)
         connected.query("SELECT 1")
-    except Exception as exc:  # connection failure must fail loudly, never skip
+    except Exception as exc:
         pytest.fail(
             f"Failed to connect to ClickHouse at {env.clickhouse_url}: {exc!r}",
             pytrace=False,
@@ -145,7 +132,6 @@ def test_chunk_plan_covers_every_source_row_exactly_once(
         assert len(plan.chunks) > 1
 
         predicates = [build_where_clause_from_chunk(chunk, plan.table) for chunk in plan.chunks]
-        # Each chunk counted through its own WHERE, as the run's INSERT ... SELECT reads it.
         per_chunk = [
             count_rows(f"SELECT count() AS cnt FROM {fqn} WHERE {where}") for where in predicates
         ]

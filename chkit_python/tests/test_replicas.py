@@ -1,9 +1,3 @@
-"""Reads across every replica of a multi-replica target (#265).
-
-Port of ``packages/clickhouse/src/replicas.test.ts`` plus the journal cases of
-``packages/cli/src/test/runtime/journal-store.test.ts``.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -34,9 +28,6 @@ class _Result:
 
 @dataclass
 class _ReplicaClient:
-    """Two replicas behind one endpoint; ``visible`` is how many replicas report
-    the object on each successive poll."""
-
     visible: list[int]
     replicas: int = 2
     queries: list[str] = field(default_factory=list[str])
@@ -116,12 +107,9 @@ def test_probe_replica_access_reports_a_denied_or_missing_cluster_or_no_count_as
     assert probe_replica_access(_Empty()) == ReplicaAccess(
         kind="partial", reason="the replica probe of cluster default returned no replica count"
     )
-    # The lenient and strict fan-out helpers keep their single-replica fallback.
     assert resolve_replica_fanout_or_raise(_Failing(denied)) is None
 
 
-# Two replicas, one unavailable: a probe that skipped it would count one host
-# and pass for a single-node target.
 def test_probe_replica_access_raises_when_a_replica_does_not_answer() -> None:
     class _OneDown:
         def query(self, sql: str, settings: object = None) -> _Result:
@@ -136,8 +124,6 @@ def test_probe_replica_access_raises_when_a_replica_does_not_answer() -> None:
 
 @dataclass
 class _ColumnReplicaClient(_ReplicaClient):
-    """A column wait reads every replica's definition: one row per replica."""
-
     def query(self, sql: str, settings: object = None) -> _Result:
         if sql.startswith("SELECT hostName() AS replica, engine"):
             return _Result([])
@@ -160,8 +146,6 @@ def test_keeps_waiting_while_only_one_of_two_replicas_shows_an_added_column() ->
 
 
 def test_waits_until_every_replica_stores_the_same_dictionary_uuid_after_a_password_only_replace() -> None:
-    """A replace leaves the row in place. The redacted definition can already match
-    while one replica still has the previous uuid."""
     queries: list[str] = []
     visible = [{"replicas": 2, "agreed": 0}, {"replicas": 2, "agreed": 1}]
 

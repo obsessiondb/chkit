@@ -1,5 +1,3 @@
-"""Tests for the `chkit_plugin_obsessiondb` plugin factory and its schema hook."""
-
 from __future__ import annotations
 
 import pytest
@@ -22,8 +20,6 @@ from chkit_plugin_obsessiondb import (
     obsessiondb,
 )
 
-# ---------- plugin factory ----------
-
 
 def test_obsessiondb_returns_valid_plugin() -> None:
     plugin = obsessiondb()
@@ -37,9 +33,6 @@ def test_obsessiondb_returns_valid_plugin() -> None:
 def test_create_obsessiondb_plugin_can_be_loaded_by_runtime() -> None:
     runtime = load_plugin_runtime([create_obsessiondb_plugin()])
     assert [e.plugin.manifest.name for e in runtime.plugins] == ["obsessiondb"]
-
-
-# ---------- hook integration ----------
 
 
 def _config(url: str | None = None) -> ChxResolvedConfig:

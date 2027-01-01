@@ -1,5 +1,3 @@
-"""Shared integer literals for codec arguments and Enum values."""
-
 from __future__ import annotations
 
 import re
@@ -11,20 +9,14 @@ _MAX_SAFE: Final[int] = 2**53 - 1
 _UINT64_DECIMAL_DIGITS: Final[int] = 20
 
 
-# The integer literals ClickHouse takes as a codec argument; a float such as `1.0` is not one.
-# Beyond ±(2^53 - 1) a JS number is not exact, so such an argument stays unparsed, as in TS.
+# Beyond ±(2^53 - 1) the argument stays unparsed, because chkit (TS) cannot hold it exactly.
 _INTEGER_ARG: Final[re.Pattern[str]] = re.compile(
     r"[+-]?(?:0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*|0b[01]+(?:_[01]+)*|[0-9]+(?:_[0-9]+)*)"
 )
 
 
 def parse_integer_arg(raw: str) -> int | None:
-    """An integer codec argument as ClickHouse reads it.
-
-    Decimal (``1_0`` is 10), ``0x`` hex or ``0b`` binary, optionally signed.
-    ClickHouse prints a negative level unsigned: ``ZSTD(-1)`` reads back as
-    ``ZSTD(18446744073709551615)``.
-    """
+    # ClickHouse prints a negative level unsigned: ZSTD(-1) as ZSTD(18446744073709551615).
     signed = parse_integer_literal(raw)
     if signed is None:
         return None
@@ -33,7 +25,6 @@ def parse_integer_arg(raw: str) -> int | None:
 
 
 def parse_integer_literal(raw: str) -> int | None:
-    """An exact integer literal, before codec argument wrapping and JS number bounds."""
     if _INTEGER_ARG.fullmatch(raw) is None:
         return None
     digits = raw.lstrip("+-").replace("_", "")
@@ -42,7 +33,7 @@ def parse_integer_literal(raw: str) -> int | None:
     elif digits[:2] == "0b":
         magnitude = int(digits[2:], 2)
     else:
-        # More than 20 digits is beyond UInt64; int() refuses very long strings.
+        # int() refuses very long strings.
         decimal = digits.lstrip("0") or "0"
         if len(decimal) > _UINT64_DECIMAL_DIGITS:
             return None

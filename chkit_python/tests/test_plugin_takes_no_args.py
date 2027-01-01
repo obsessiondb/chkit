@@ -1,7 +1,3 @@
-"""A plugin command with ``takes_args=False`` rejects any argument, before or
-after ``--``, as core commands do, and does not run; the others keep getting
-theirs, as in the TS CLI (#659)."""
-
 from __future__ import annotations
 
 import json
@@ -15,9 +11,6 @@ from typer.testing import CliRunner
 from chkit.cli.json_output import _reset_for_testing
 from chkit.cli.main import app
 
-# The real backfill and codegen command definitions, with a run that prints
-# the call instead of running a backfill or writing files, beside a
-# third-party command that keeps the default.
 CONFIG = """
 import dataclasses
 import json
@@ -116,7 +109,6 @@ def test_a_command_that_takes_no_arguments_rejects_them_before_it_runs(
     args: list[str], rest: str
 ) -> None:
     result = CliRunner().invoke(app, args)
-    # Nothing on stdout and no hook on stderr: neither the command nor on_init ran.
     assert (result.exit_code, result.stdout, result.stderr.strip()) == (
         1,
         "",

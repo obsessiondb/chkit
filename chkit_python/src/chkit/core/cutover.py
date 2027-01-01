@@ -1,33 +1,8 @@
-"""Zero-downtime cutover of a structural table change (``chkit generate --cutover``).
+"""The order prevents lost rows.
 
-Port of TS ``packages/core/src/cutover.ts``. Writers keep inserting into the
-table the whole time:
-
-1. Create a shadow table with the new definition and a mirror materialized
-   view ``FROM <table> TO <shadow>``, so every INSERT that starts from now on
-   is written to both tables.
-2. Wait until every INSERT that was already running has finished: those built
-   their pipeline before the mirror existed and are not mirrored.
-3. Snapshot the table's parts into a frozen copy (``ATTACH PARTITION ALL``,
-   hard links) and wait for the INSERTs running at that moment, so every
-   mirrored row of the snapshot has reached the shadow.
-4. Copy the snapshot rows whose unique key is not in the shadow yet.
-5. Verify per key that the shadow holds exactly the snapshot's rows.
-6. ``EXCHANGE TABLES`` the table and the shadow, then drop the mirror.
-7. Reconcile: an INSERT builds its pipeline a few names at a time, so one
-   that starts at the instant of the swap can resolve the table before it and
-   the rest after it. It then writes its rows only to the old table: once,
-   without running any view, or twice, with the views having run (the mirror
-   wrote the second copy back to the old table). Once no INSERT runs that
-   could still do that, the rows of the old table whose key the new one lacks
-   are added to it: rows held once by an INSERT, which runs the table's
-   materialized views; rows held twice by ATTACH PARTITION from a staging
-   table, which does not run them a second time.
-8. The old table is kept as ``<table>_previous`` or dropped; the snapshot is
-   dropped.
-
-The unique key is the boundary between mirrored and copied rows, so the
-cutover requires it: no INSERT may reuse a key that already exists.
+INSERTs that started before the mirror are not mirrored, so the snapshot waits for them. An INSERT
+that starts during the EXCHANGE can write only to the old table, so a reconcile step follows it.
+Copied and mirrored rows are told apart by key, so no INSERT may reuse an existing key.
 """
 
 from __future__ import annotations
@@ -88,8 +63,8 @@ CUTOVER_OLD_TABLE_MODES: Final[tuple[CutoverOldTableMode, ...]] = ("keep", "drop
 _PLAIN_MERGE_TREE_ENGINES: Final = frozenset(
     {"MergeTree", "ReplicatedMergeTree", "SharedMergeTree"}
 )
-# Engines whose writers stream batches from a background thread, not from a
-# query in system.processes, so the insert barrier cannot see them.
+# These write from a background thread, not from a query in system.processes, so the insert
+# barrier cannot see them.
 _STREAMING_ENGINES: Final = frozenset(
     {
         "Kafka",
@@ -109,7 +84,7 @@ _REPLICATED_PATH: Final = re.compile(r"^\s*\w+\s*\(\s*'((?:[^'\\]|\\.)*)'")
 class CutoverRequest:
     database: str
     table: str
-    # Columns that identify a row; no two rows ever share them.
+    # No two rows may share a key.
     key: list[str]
 
 
@@ -117,32 +92,24 @@ class CutoverRequest:
 class CutoverOptions:
     copy: CutoverCopyMode
     old_table: CutoverOldTableMode
-    # YYYYMMDDHHMMSS, makes the temporary object names unique per cutover.
     stamp: str
-    # clickhouse.cluster: DDL runs ON CLUSTER and data steps run on every shard.
     cluster: str | None = None
-    # clickhouse.indexGranularity: what a table without index_granularity
-    # stores. 8192 when None.
+    # ``clickhouse.indexGranularity``; None means 8192.
     index_granularity: int | None = None
 
 
 @dataclass(frozen=True)
 class CutoverNames:
-    # Created with the new definition; after the swap it holds the old table.
+    # Holds the old table after the swap.
     shadow: str
     mirror: str
     snapshot: str
-    # Holds the rows the swap left behind in the old table, until they are
-    # attached to the new one.
     reconcile: str
-    # Final name of the old table with --cutover-old keep.
     previous: str
 
 
 @dataclass(frozen=True)
 class CutoverMetadata:
-    """Stored as the snapshot table's comment; ``plugin backfill --cutover`` reads it."""
-
     database: str
     table: str
     shadow: str
@@ -156,10 +123,9 @@ class PlannedCutover:
     request: CutoverRequest
     options: CutoverOptions
     names: CutoverNames
-    # Columns copied and mirrored, with Nested columns listed as their flattened leaves.
+    # Nested columns are listed as their flattened leaves.
     columns: list[str]
     operations: list[MigrationOperation]
-    # With --cutover-old keep, the old definition as <table>_previous.
     retained: TableDefinition | None
 
 
@@ -175,7 +141,6 @@ def cutover_names(table: str, stamp: str) -> CutoverNames:
 
 
 def parse_cutover_request(value: str) -> CutoverRequest:
-    """Parses ``db.table=col[,col...]`` from ``--cutover``."""
     eq = value.find("=")
     target = js_trim(value if eq == -1 else value[:eq])
     key_part = "" if eq == -1 else value[eq + 1 :]
@@ -214,7 +179,6 @@ def format_cutover_metadata(metadata: CutoverMetadata) -> str:
 
 
 def parse_cutover_metadata(comment: str) -> CutoverMetadata | None:
-    """Reads the metadata a cutover stores as its snapshot table's comment, if it is one."""
     if not comment.startswith(_COMMENT_PREFIX):
         return None
     try:
@@ -246,15 +210,8 @@ def plan_cutover(
     options: CutoverOptions,
     definitions: list[SchemaDefinition],
 ) -> PlannedCutover:
-    """Plans the cutover of ``request`` from ``old_def`` to ``new_def``.
-
-    ``definitions`` is the full new schema, read for writers of the table the
-    cutover cannot cover. Raises ``ChxValidationError`` (``cutover_unsupported``)
-    when the change cannot be cut over safely.
-    """
     index_granularity = options.index_granularity or DEFAULT_INDEX_GRANULARITY
     assert_snapshot_setting_keys(old_def)
-    # Canonical: a MergeTree table has its index_granularity filled in.
     old_canonical = _canonical_table(old_def, index_granularity)
     new_canonical = _canonical_table(new_def, index_granularity)
     names = cutover_names(request.table, options.stamp)
@@ -424,8 +381,7 @@ def _build_operations(
         ),
     ]
 
-    # Replicated tables apply parts asynchronously on the other replicas: the
-    # copy and the verification read whichever replica cluster() picks.
+    # Replicas apply parts asynchronously, and the copy and the verify can read any replica.
     def sync_replicas(step: str) -> list[MigrationOperation]:
         return [
             _op(
@@ -591,15 +547,9 @@ def _create_snapshot_sql(
     names: CutoverNames,
     metadata: CutoverMetadata,
 ) -> str:
-    """The snapshot is created AS the table, so it gets the table's definition as
-    the server stores it. ATTACH PARTITION compares the keys as they are
-    written, so before ClickHouse 26.7 a table created with only ORDER BY does
-    not attach to one that declares PRIMARY KEY (#524). A Replicated table
-    keeps the old definition unless its path in the schema has {uuid}: ClickHouse
-    expands {table} when it creates a table, also in a default_replica_path that
-    chkit cannot see, so a copy could register at the table's own path. The
-    first statement checks that the path the server stores has {uuid} too. TS
-    ``createSnapshotSQL``."""
+    # Before ClickHouse 26.7, ATTACH PARTITION fails between a table with only ORDER BY and one that
+    # also declares PRIMARY KEY, so AS copies the stored definition. Without {uuid} in its path, a
+    # Replicated copy could register at the table's own path.
     comment = format_cutover_metadata(metadata)
     if _snapshot_from_definition(old_def):
         return _create_cutover_table_sql(
@@ -631,9 +581,7 @@ class _CutoverSql:
     truncate_reconcile: str
     attach_reconciled: str
     not_attached_guard: str
-    # Empty without a cluster.
     sync_after_exchange: list[str]
-    # Empty without a cluster.
     sync_replicas: list[str]
     copy: str
     verify_after_copy: str
@@ -684,12 +632,7 @@ def _create_cutover_sql(
         if readonly_settings
         else ""
     )
-    # The EXCHANGE guards tell the old table from the new one by layout, so the
-    # old table must store the read-only settings the migration expects, or
-    # the guard stops the cutover after the copy. Check before anything is
-    # created: the old table stores what it was created with, and a missing
-    # index_granularity is the server's default, which chkit only assumes
-    # (clickhouse.indexGranularity).
+    # The EXCHANGE guards tell the two tables apart by these settings, so check them first.
     settings_match = (
         f"({table_count(table)} = 0 OR (SELECT any("
         f"{readonly_settings_layout_sql(readonly_settings, index_granularity)}) "
@@ -734,21 +677,16 @@ def _create_cutover_sql(
             f"{settings})) AS {alias}"
         )
 
-    # AS copies the table's engine, which can differ from the schema's. An
-    # engine such as SummingMergeTree or ReplacingMergeTree would merge rows of
-    # the snapshot away before the copy, and the EXCHANGE guard would pass, as
-    # both tables have it. engine_full names it: on ObsessionDB, engine is
-    # SharedMergeTree for every Shared engine, and every table is Shared.
+    # Another stored engine, such as SummingMergeTree, could merge snapshot rows away before the
+    # copy. ObsessionDB reports `engine` SharedMergeTree for every engine.
     stored_engine = stored_table(
         f"extract(engine_full, {_string_literal(_ENGINE_NAME_SQL_REGEX)}) IN "
         f"({_string_literal(old_engine)}, 'SharedMergeTree')",
         "stored_engine",
     )
 
-    # AS copies the replication path the server stores, which can differ from
-    # the schema's. Without {uuid} the snapshot would register at the table's
-    # own path, and ClickHouse refuses that only after the mirror exists. The
-    # path is the engine's first argument: {uuid} in a key or setting does not count.
+    # Without {uuid} in its path the snapshot would register at the table's own path, which
+    # ClickHouse refuses only after the mirror exists.
     uuid_path = (
         None
         if snapshot_from_definition
@@ -758,10 +696,7 @@ def _create_cutover_sql(
             "uuid_path",
         )
     )
-    # AS also copies the table's TTLs. A TTL merge on the snapshot could change
-    # rows before the copy, and the verify would compare the changed rows on
-    # both sides. The query is read with every identifier quoted, then without
-    # its strings, quoted names and comments: a column named TTL is not a TTL.
+    # A TTL merge on the snapshot could change rows before the copy, unseen by the verify.
     stored_ttl = (
         None
         if snapshot_from_definition
@@ -772,9 +707,8 @@ def _create_cutover_sql(
             " SETTINGS show_create_query_identifier_quoting_rule = 'always'",
         )
     )
-    # A snapshot rendered from the old definition always declares PRIMARY KEY.
-    # Before ClickHouse 26.7 parts attach only between tables that both declare
-    # it or both leave it out; 26.7 compares the key by value.
+    # Before ClickHouse 26.7, parts attach only between tables that both declare PRIMARY KEY or both
+    # leave it out.
     server_version = (
         "toUInt32OrZero(splitByChar('.', version())[1]) "
         "* 100 + toUInt32OrZero(splitByChar('.', version())[2])"
@@ -792,7 +726,6 @@ def _create_cutover_sql(
         else None
     )
 
-    # Per replica: 1 when the condition holds. A guard throws unless every replica reports 1.
     def guard(condition: str, message: str) -> str:
         return (
             "SELECT throwIf(countIf(ok = 0) > 0 OR count() = 0, "
@@ -822,8 +755,7 @@ def _create_cutover_sql(
     )
 
     settings = "" if cluster else " SETTINGS select_sequential_consistency = 1"
-    # Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL,
-    # and sumIf skips NULLs, so a row with a NULL column would not be compared.
+    # cityHash64 returns NULL when an argument is NULL, and sumIf skips NULLs; a tuple avoids that.
     hash_elements = ", ".join(_verify_hash_element(leaf) for leaf in copied_leaves)
     row_hash = f"cityHash64(tuple({hash_elements}))"
     verify_query = " ".join(
@@ -871,11 +803,8 @@ def _create_cutover_sql(
             ]
         )
 
-    # Keys of the old table that the new one lacks. GROUP BY spills to disk on
-    # a large table; the IN set only holds the few rows left behind.
-    # ``copies`` tells the two straddles apart: one copy in the old table means
-    # the INSERT ran no views (inserted again, so they run once); several mean
-    # it ran them, mirrored into the old table (staged and attached).
+    # One copy in the old table: the INSERT ran no views, so insert the row again. Several copies:
+    # the views ran, so attach the row without running them twice.
     def missing_keys(copies: str) -> str:
         return (
             f"SELECT {key_list} FROM (SELECT {key_list}, toUInt8(1) AS old FROM "
@@ -928,7 +857,7 @@ def _create_cutover_sql(
 
     validate_start_query = " ".join(
         [
-            # Both snapshot paths use ATTACH PARTITION ALL FROM, which needs ClickHouse 24.9.
+            # ATTACH PARTITION ALL FROM needs ClickHouse 24.9.
             f"SELECT {server_version} >= 2409 AS supported_version,",
             f"(SELECT count() FROM system.databases WHERE name = "
             f"{_string_literal(database)} AND engine IN ('Atomic', 'Replicated')) AS atomic,",
@@ -1112,8 +1041,7 @@ def _create_cutover_sql(
                 if settings_match
                 else []
             ),
-            # Apply strict settings to the outer query so inherited settings cannot
-            # skip a replica, serve a cached pass, or return a partial result (#866).
+            # On the outer query, or inherited settings could skip a replica or give a stale result.
             f"FROM {every_replica(validate_start_query)} SETTINGS {STRICT_READ_SETTINGS}, "
             "input_format_force_null_for_omitted_fields = 0, data_type_default_nullable = 0;",
         ]
@@ -1277,7 +1205,6 @@ def _assert_cutover_supported(  # noqa: PLR0912, PLR0915
             "settings (such as index_granularity), so at least one of them must change."
         )
 
-    # Canonicalization removes an explicit DEFAULT kind.
     defaulted_nested = dict.fromkeys(
         js_trim(column.name)
         for column in input_columns
@@ -1409,7 +1336,6 @@ def _assert_cutover_supported(  # noqa: PLR0912, PLR0915
 def _copied_columns(
     old_def: TableDefinition, new_def: TableDefinition, problems: list[str]
 ) -> list[str]:
-    """Stored in the old table and insertable in the new one; a type change is refused."""
     new_columns = {column.name: column for column in new_def.columns}
     columns: list[str] = []
     for old_column in old_def.columns:
@@ -1429,12 +1355,7 @@ def _copied_columns(
 
 
 def _is_nullable_type(type_: str) -> bool:
-    """Whether a column type is ``Nullable(T)`` or ``LowCardinality(Nullable(T))``.
-
-    ClickHouse skips comments and Unicode whitespace, and reads type names quoted in
-    backticks, double quotes or ``“…”``, so a type with a comment before ``Nullable``
-    or ```Nullable`(UInt64)`` is Nullable too (#699). Type names are case-sensitive.
-    """
+    # ClickHouse accepts quoted type names and comments here. Names are case-sensitive.
     tokens = _type_tokens(type_)
 
     def is_open(index: int) -> bool:
@@ -1450,10 +1371,10 @@ def _is_nullable_type(type_: str) -> bool:
     return name == "Nullable" and is_open(after)
 
 
-# Types whose RowBinary depends on output settings and on how parts store their paths.
+# Their RowBinary depends on output settings and on how parts store their paths.
 _SETTING_DEPENDENT_TYPES: Final = frozenset({"json", "object", "dynamic", "variant"})
 
-# Aggregate functions, with their combinators, whose state is a hash table.
+# A copy or a merge can write these states in another order.
 _HASH_TABLE_STATE: Final = re.compile(
     r"^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|cramersV|theilsU"
     r"|contingency|sparkbar|(?:quantiles?|median)(?:(?:Exact|Interpolated)Weighted|BFloat16"
@@ -1462,22 +1383,11 @@ _HASH_TABLE_STATE: Final = re.compile(
 
 
 def _verify_hash_element(leaf: tuple[str, str]) -> str:
-    """How the verify hashes a column.
-
-    The tuple hash throws on NULL before ClickHouse 25.3 and hashes AggregateFunction
-    states differently per table before 25.11, so those columns are hashed as RowBinary:
-    a NULL has its own flag byte and a state its serialized bytes. RowBinary has no type
-    tags, so the stored type goes beside it: a profile can create the shadow with another
-    type (data_type_default_nullable).
-
-    A copy or a merge can write a hash-table state in another order, on every version.
-    Its bytes are hashed one by one and added up, which ignores the order but cannot tell
-    apart two states made of the same bytes. Every other column is compared exactly.
-    """
+    # The tuple hash throws on NULL before ClickHouse 25.3 and hashes aggregate states differently
+    # per table before 25.11, so those are hashed as RowBinary, plus the type, as it has no tags.
     column_name, type_ = leaf
     column = quote_identifier(column_name)
     tokens = _type_tokens(type_)
-    # A name before another name is a Tuple field, not a type.
     types: list[str] = []
     for index in range(len(tokens)):
         name, after = _type_name_at(tokens, index)
@@ -1531,11 +1441,7 @@ def _column_checks(
     columns: list[str],
     table_present: str,
 ) -> tuple[str | None, str, str, str, str]:
-    """The first statement's checks for column names, kinds and types."""
-    # The snapshot holds every column the table stores, but the mirror and the
-    # copy move only the columns of the old definition: a column only the server
-    # has would not reach the new table, and a copied column it lacks stops the
-    # mirror. Stored Nested columns must use flattened leaves.
+    # A column that only the server has would be lost: only the schema's columns are moved.
     def literals(values: list[str]) -> str:
         return "[" + ", ".join(_string_literal(value) for value in values) + "]"
 
@@ -1590,9 +1496,7 @@ def _column_checks(
         f"{literals(plain_leaves)}){has_nested} "
         f"{stored_columns})) AS declared_columns"
     )
-    # The mirror, the copy and the verify skip a column the schema declares
-    # ALIAS or EPHEMERAL. If the table stores that column, its values would not
-    # reach the new table, so the kinds must match too.
+    # A stored column that the schema declares ALIAS or EPHEMERAL would be lost.
     kind_pairs = (
         "["
         + ", ".join(
@@ -1607,21 +1511,9 @@ def _column_checks(
         f"has({kind_pairs}, (name, toUInt8(default_kind NOT IN ('ALIAS', 'EPHEMERAL'))))) "
         f"{live_columns}) AS column_kinds"
     )
-    # The snapshot takes the column types the server stores, and the copy then
-    # converts each value to the new type. The verify hash does not see every
-    # change: cityHash64 is the same for UInt32 and UInt64. ClickHouse stores
-    # some types in another spelling (`Decimal64(2)` as `Decimal(18, 2)`), so the
-    # server gives the schema's type in its stored form too. It reads the type
-    # from a one-row format() table, without building a value of it:
-    # defaultValueOfTypeName fails for some types before ClickHouse 26.4, such
-    # as AggregateFunction(argMax, LowCardinality(String), DateTime). The row
-    # omits the column, which input_format_force_null_for_omitted_fields would
-    # refuse for a type that is not Nullable, and data_type_default_nullable
-    # would make the type Nullable. Both are set on the outer query: format()
-    # ignores them in its subquery on ClickHouse 24.9 to 26.1 (26.2 reads them).
-    # toTypeName prints a named Tuple over several lines, and system.columns
-    # on one: the line breaks go. A newline in an Enum label is escaped, so no
-    # label changes.
+    # cityHash64 is the same for UInt32 and UInt64, so the verify cannot see every type change. The
+    # format() table gives the stored spelling of a type; defaultValueOfTypeName fails for some
+    # types before ClickHouse 26.4. ClickHouse 24.9 to 26.1 ignores settings inside the subquery.
     def stored_type(type_: str) -> str:
         return (
             "replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, "
@@ -1642,17 +1534,14 @@ def _column_checks(
     return unflattened_nested, undeclared_columns, declared_columns, column_kinds, mistyped_columns
 
 
-# The first argument of a stored Replicated*MergeTree engine: its replication path.
 _REPLICATED_PATH_SQL_REGEX: Final = r"^Replicated\w*MergeTree\(\s*'((?:[^'\\]|\\.)*)'"
 
-# A string, quoted name or comment in a query ClickHouse stores.
 _SQL_QUOTED_REGEX: Final = (
     r"""'(?:[^'\\]|\\.)*'|\`(?:[^\`\\]|\\.)*\`|"(?:[^"\\]|\\.)*"|--[^\n]*|/\*[\s\S]*?\*/"""
 )
 
 _TTL_WORD_REGEX: Final = r"\bTTL\b"
 
-# The name a stored engine_full starts with.
 _ENGINE_NAME_SQL_REGEX: Final = r"^\w+"
 
 def _nested_open(tokens: list[SQLToken]) -> SQLToken | None:
@@ -1668,9 +1557,7 @@ def _is_nested_type(type_: str) -> bool:
 
 
 def _sets_flatten_nested(definition: TableDefinition) -> bool:
-    """Settings keys are rendered verbatim. Read a single name as ClickHouse does,
-    including quoted escapes and ignoring surrounding whitespace and comments.
-    """
+    # ClickHouse accepts quotes, whitespace and comments around a setting name.
     for key in definition.settings or {}:
         tokens = _type_tokens(key)
         name, after = _type_name_at(tokens, 0)
@@ -1698,11 +1585,7 @@ def _flatten_nested_version_reason(
 
 
 def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:
-    """The columns ClickHouse stores for a declared column, with their types.
-
-    With the default flatten_nested = 1, ``n Nested(x T)`` is stored as
-    ``n.x Array(T)``.
-    """
+    # With the default flatten_nested = 1, `n Nested(x T)` is stored as `n.x Array(T)`.
     fields = nested_fields(column)
     if fields is None:
         return [(column.name, render_column_type(column))]
@@ -1710,8 +1593,6 @@ def _column_leaves(column: ColumnDefinition) -> list[tuple[str, str]]:
 
 
 def nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
-    """The fields of a ``Nested(...)`` column, or None for another type or a
-    field chkit cannot read."""
     tokens = _type_tokens(column.type)
     opening = _nested_open(tokens)
     if opening is None or tokens[-1].kind != "punctuation" or tokens[-1].text != ")":
@@ -1733,7 +1614,6 @@ def nested_fields(column: ColumnDefinition) -> list[tuple[str, str]] | None:
 
 
 def _replicated_path(engine: str) -> str | None:
-    """The first argument of a Replicated*MergeTree engine with explicit arguments."""
     if not engine_name(engine).startswith("Replicated"):
         return None
     match = _REPLICATED_PATH.match(engine)
@@ -1746,8 +1626,6 @@ def _streaming_source(
     default_database: str,
     visited: set[str] | None = None,
 ) -> str | None:
-    """The streaming table a materialized view's query reads, directly or through
-    tables that other materialized views fill from one (Kafka -> Null -> view)."""
     if visited is None:
         visited = set()
     for definition in definitions:
@@ -1776,8 +1654,6 @@ def _streaming_source(
 
 
 def reads_table(query: str, table: tuple[str, str], default_database: str) -> bool:
-    """Whether a view's query reads ``table`` (database, name), qualified or (in its
-    own database) bare."""
     database, name = table
     qualified = re.compile(rf"\b{re.escape(database)}\s*\.\s*`?{re.escape(name)}\b")
     bare = (
@@ -1789,10 +1665,8 @@ def reads_table(query: str, table: tuple[str, str], default_database: str) -> bo
 
 
 def _is_buffer_into(engine: str, request: CutoverRequest) -> bool:
-    """A ``Buffer(database, table, ...)`` engine that flushes into the cutover table."""
     if engine_name(engine) != "Buffer":
         return False
-    # Split instead of matching with a regex: the arguments are user input.
     arguments = engine[engine.find("(") + 1 :].split(",", 2)
     if len(arguments) < 3:  # noqa: PLR2004 - database, table, then the flush settings
         return False
@@ -1819,9 +1693,6 @@ def _canonical_table(definition: TableDefinition, index_granularity: int) -> Tab
 
 
 def _with_plain_quotes(type_: str) -> str:
-    """A type with its “names” in backticks and its \u2018strings\u2019 in single
-    quotes, the quotes all of chkit's SQL readers and the migration splitter know.
-    """
     out = ""
     for token in iter_sql_tokens(type_):
         quote = token.text[0] if token.terminated else None
@@ -1830,7 +1701,7 @@ def _with_plain_quotes(type_: str) -> str:
             text = quote_identifier(identifier_name(token) or "")
         elif quote == "\u2018":
             text = _string_literal(string_literal_value(token) or "")
-        # A space keeps two quoted names apart: `x``UInt8` would read as one.
+        # Without a space, `x``UInt8` would read as one name.
         if out.endswith("`") and text.startswith("`"):
             out += " "
         out += text

@@ -1,5 +1,3 @@
-"""Render canonical schema definitions to ClickHouse DDL."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -79,11 +77,6 @@ def _normalize_projection(projection: ProjectionInput) -> ProjectionDefinition:
 
 
 def _comment_literal(comment: str) -> str:
-    """A comment as a ClickHouse string literal.
-
-    ClickHouse reads backslash escapes in string literals, so a backslash is
-    doubled as well as a quote; the server then stores exactly the schema's text.
-    """
     escaped = comment.replace("\\", "\\\\").replace("'", "''")
     return f"'{escaped}'"
 
@@ -102,30 +95,21 @@ def _render_column(col: ColumnDefinition) -> str:
 
 
 def render_column_type(column: ColumnDefinition) -> str:
-    """A column's type as chkit renders it in DDL (TS ``renderColumnType``)."""
     type_ = js_trim(str(column.type))
     return nullable_column_type(type_) if column.nullable else type_
 
 
 def column_codec_fingerprint(column: ColumnInput) -> str:
-    """A column codec compared using its rendered type, including Nullable."""
     col = _normalize_column(column)
     return codec_fingerprint(col.codec, render_column_type(col))
 
 
 def column_type_fingerprint(column: ColumnDefinition) -> str:
-    """A column type in comparison form (TS ``columnTypeFingerprint``): its
-    tokens, so ``Decimal(10,2)`` equals the ``Decimal(10, 2)`` ClickHouse stores,
-    while text inside quotes (an Enum label, a time zone) is compared as
-    written. Only for comparing: chkit renders and stores the type as declared."""
+    # Only for comparing: ClickHouse stores Decimal(10,2) as Decimal(10, 2).
     return sql_expression_fingerprint(render_column_type(column))
 
 
 def render_key_clause_columns(columns: list[str], column_names: set[str]) -> str:
-    """Key clause columns as chkit renders them in DDL (TS ``renderKeyClauseColumns``)."""
-    # Quote a token when it names a declared column (including names that need
-    # quoting like `user-id`) or is a bare identifier. Only true expressions
-    # (e.g. `toStartOfHour(ts)`) are emitted verbatim.
     return ", ".join(
         quote_identifier(c) if c in column_names or is_plain_column_reference(c) else c
         for c in normalize_key_columns(columns, column_names)
@@ -133,18 +117,10 @@ def render_key_clause_columns(columns: list[str], column_names: set[str]) -> str
 
 
 def key_fingerprint(definition: TableDefinition, keys: list[str] | None) -> str:
-    """A key (``order_by``, ``primary_key``, ``unique_key``) in comparison form.
-
-    Its tokens as chkit renders them, so whitespace, identifier quoting and how
-    the parts are split across entries (``['cityHash64(a', 'b)']``) carry no
-    meaning (#176, #178), while a declared column named ``a, b`` stays one name
-    rather than reading as columns ``a`` and ``b`` (#558). String literals compare
-    by value, since ClickHouse prints a raw tab as ``\\t``. The planner and the
-    cutover compare keys through it, so they agree on whether a key changed.
-    """
+    # ClickHouse prints a raw tab in a string literal as \t, so literals compare by value.
     column_names = {column.name for column in definition.columns}
     sql = escape_quoted_cr(render_key_clause_columns(keys or [], column_names))
-    # A string here means the literals' spelling can matter, as in a `::` cast.
+    # In a `::` cast the spelling of a literal can matter.
     literal_values = not isinstance(view_query_fingerprint(sql), str)
     return key_clause_fingerprint(sql, literal_values=literal_values)
 
@@ -165,7 +141,6 @@ def _render_index_type(idx: SkipIndexDefinition) -> str:  # noqa: PLR0911
         return "bloom_filter" if rate is None else f"bloom_filter({rate})"
     if isinstance(idx, SkipIndexTokenBF):
         return f"tokenbf_v1({idx.size_bytes}, {idx.hash_functions}, {idx.random_seed})"
-    # SkipIndexNgramBF is the only remaining variant in the discriminated union.
     return (
         f"ngrambf_v1({idx.ngram_size}, {idx.size_bytes}, {idx.hash_functions}, "
         f"{idx.random_seed})"
@@ -202,10 +177,7 @@ def _render_table_sql(definition: TableDefinition) -> str:
     def key(columns: list[str] | None) -> str:
         return escape_quoted_cr(render_key_clause_columns(columns or [], column_names))
 
-    # Only engines that support sort order take key clauses; ClickHouse rejects
-    # them on Distributed, Memory, Null, Kafka and the like. MergeTree always
-    # gets PRIMARY KEY/ORDER BY (an empty key is `()`), other engines only the
-    # keys they set.
+    # ClickHouse rejects key clauses on engines without sort order, such as Distributed and Memory.
     if supports_sort_order(definition.engine):
         merge_tree = is_merge_tree_engine(definition.engine)
         if definition.partition_by is not None:
@@ -239,8 +211,7 @@ def _render_table_sql(definition: TableDefinition) -> str:
     )
 
 
-# Before `AS`, where ClickHouse itself stores it: after the query, the parser
-# would read `COMMENT` as an alias of a trailing `FROM <table>`.
+# After the query, `COMMENT` would parse as an alias of a trailing `FROM <table>`.
 def _render_view_comment(comment: str | None) -> str:
     if comment is None or len(comment) == 0:
         return ""
@@ -331,7 +302,6 @@ def render_alter_modify_refresh(definition: MaterializedViewDefinition) -> str:
 
 
 def render_alter_modify_query(definition: MaterializedViewDefinition) -> str:
-    """Render ALTER TABLE ... MODIFY QUERY, which replaces a materialized view's query in place."""
     name = render_qualified_name(definition.database, definition.name)
     return f"ALTER TABLE {name} MODIFY QUERY\n{definition.as_};"
 
@@ -427,7 +397,6 @@ def render_alter_modify_column(definition: TableDefinition, column: ColumnInput)
 
 
 def render_alter_comment_column(definition: TableDefinition, column: ColumnDefinition) -> str:
-    """Set a column comment without restating the column's type."""
     return (
         f"ALTER TABLE {render_qualified_name(definition.database, definition.name)} "
         f"COMMENT COLUMN {quote_identifier(column.name)} {_comment_literal(column.comment or '')};"
@@ -435,7 +404,7 @@ def render_alter_comment_column(definition: TableDefinition, column: ColumnDefin
 
 
 def render_alter_remove_column_comment(definition: TableDefinition, column_name: str) -> str:
-    """MODIFY COLUMN without COMMENT keeps the old comment, so removing it is a statement."""
+    # MODIFY COLUMN without COMMENT keeps the old comment.
     return (
         f"ALTER TABLE {render_qualified_name(definition.database, definition.name)} "
         f"MODIFY COLUMN {quote_identifier(column_name)} REMOVE COMMENT;"
@@ -443,10 +412,6 @@ def render_alter_remove_column_comment(definition: TableDefinition, column_name:
 
 
 def render_alter_modify_comment(definition: SchemaDefinition) -> str:
-    """Set the comment of a table, view, materialized view or dictionary in place.
-
-    ``''`` removes it, so a comment change never recreates the object.
-    """
     return (
         f"ALTER TABLE {render_qualified_name(definition.database, definition.name)} "
         f"MODIFY COMMENT {_comment_literal(definition.comment or '')};"
@@ -456,11 +421,7 @@ def render_alter_modify_comment(definition: SchemaDefinition) -> str:
 def render_alter_remove_column_expression(
     definition: TableDefinition, column: ColumnDefinition, previous: ColumnDefinition
 ) -> str | None:
-    """MODIFY COLUMN without an expression keeps the old one, so dropping it needs a REMOVE.
-
-    It must run before the MODIFY: in one statement ClickHouse casts the retained
-    default to the new type first, so ``'abc'`` -> UInt64 fails.
-    """
+    # Must run before the MODIFY: in one statement ClickHouse casts the old default to the new type.
     if previous.default is None or column.default is not None or column.default_kind == "EPHEMERAL":
         return None
     return (

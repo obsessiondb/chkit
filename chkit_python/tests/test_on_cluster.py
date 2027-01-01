@@ -1,10 +1,3 @@
-"""Tests for ``chkit.core.on_cluster`` — parity with TS ``on-cluster.test.ts``.
-
-The full TS test surface is ported case-by-case so behavioral drift shows up
-immediately if the injector or the anchor tables are edited. Test names mirror
-the TS ``describe/test`` labels for cross-referencing.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -39,15 +32,11 @@ def _plan_of(operations: list[MigrationOperation]) -> MigrationPlan:
     )
 
 
-# ---------- on_cluster_clause ----------
-
-
 def test_on_cluster_clause_is_empty_when_none() -> None:
     assert on_cluster_clause(None) == ""
 
 
 def test_on_cluster_clause_is_empty_when_empty_string() -> None:
-    # Falsy check mirrors TS: an unset cluster never engages the clause.
     assert on_cluster_clause("") == ""
 
 
@@ -57,9 +46,6 @@ def test_on_cluster_clause_renders_single_quoted() -> None:
 
 def test_on_cluster_clause_supports_the_macro_form() -> None:
     assert on_cluster_clause("{cluster}") == " ON CLUSTER '{cluster}'"
-
-
-# ---------- apply_on_cluster_to_plan ----------
 
 
 def test_returns_plan_unchanged_when_cluster_is_none() -> None:
@@ -148,7 +134,6 @@ def test_injects_into_rename_suggestion_confirmation_sql() -> None:
         stamped.confirmation_sql
         == "ALTER TABLE db.t ON CLUSTER 'c' RENAME COLUMN IF EXISTS `a` TO `b`;"
     )
-    # All non-SQL fields must survive the copy — regression guard for the port.
     assert stamped.kind == "column"
     assert stamped.from_ == "a"
     assert stamped.to == "b"
@@ -166,10 +151,6 @@ def test_leaves_statements_without_a_known_anchor_untouched() -> None:
 
 
 def test_injects_on_cluster_for_dictionary_create_or_replace_drop_and_rename() -> None:
-    # The injector inspects ``sql``, not ``type`` — the dictionary op types are
-    # a separate port (Category B). Use ``create_table``/``drop_table`` here so
-    # this covers the SQL-shape behavior without depending on Dictionary being
-    # ported first.
     plan = _plan_of(
         [
             _op(
@@ -203,8 +184,6 @@ def test_injects_on_cluster_for_dictionary_create_or_replace_drop_and_rename() -
 
 
 def test_injects_into_speculative_after_name_anchors() -> None:
-    # Not emitted by chkit yet; the anchors exist as a forward-compatible
-    # safety net so injection already works if a future command produces them.
     plan = _plan_of(
         [
             _op(
@@ -282,8 +261,6 @@ def test_is_idempotent_never_double_injects_when_on_cluster_present() -> None:
 
 
 def test_still_injects_when_user_content_contains_words_on_cluster() -> None:
-    # Regression guard for the positional-idempotency fix: scanning the whole
-    # statement for "on cluster" would have caused these to skip injection.
     plan = _plan_of(
         [
             _op(
@@ -329,9 +306,6 @@ def test_appends_on_cluster_at_end_for_speculative_trailing_anchors() -> None:
     ]
 
 
-# ---------- resolve_config cluster validation ----------
-
-
 def test_resolve_config_passes_through_identifier_and_macro() -> None:
     resolved = resolve_config(_user_config("my_cluster")).clickhouse
     assert resolved is not None
@@ -363,7 +337,5 @@ def test_resolve_config_rejects_injection_unsafe_cluster_name() -> None:
 
 
 def test_resolve_config_rejects_multiline_cluster_name() -> None:
-    # Regression guard for the ``re.fullmatch`` (vs ``re.match``) fix — a
-    # start-only anchor would silently accept ``"prod\nDROP TABLE x"``.
     with pytest.raises(ValueError, match=r"Invalid clickhouse\.cluster"):
         resolve_config(_user_config("prod\nDROP TABLE x"))

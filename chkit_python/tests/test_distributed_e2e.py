@@ -1,10 +1,3 @@
-"""Port of ``packages/cli/src/test/distributed.e2e.test.ts`` (#279).
-
-On open-source ClickHouse a local table and a Distributed table over it go
-through generate, migrate, insert, drift, pull, ALTER and a resharding
-recreate.
-"""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +18,6 @@ from tests.e2e_testkit import (
     resolve_live_env,
 )
 
-# The local stack defines a one-node cluster named `cluster` (test/infra/clickhouse.xml).
 CLUSTER = "cluster"
 
 
@@ -140,19 +132,15 @@ def _assert_distributed_lifecycle(project: _Project, client: Any) -> None:
             f"SETTINGS distributed_foreground_insert = 1 VALUES {values}"
         )
 
-    # 1. Create both tables through chkit.
     project.write_schema([])
     project.migrate("init")
     assert engine_full() == f"Distributed('{CLUSTER}', '{database}', '{local}', rand())"
 
-    # 2. Rows inserted through the Distributed table land in the local table.
     insert("(1, '2026-01-01 00:00:00'), (2, '2026-01-02 00:00:00')")
     assert poll_until(count, lambda c: c == 2) == 2
 
-    # 3. Drift is clean for both tables.
     project.assert_no_drift()
 
-    # 4. A pulled schema round-trips: generating from it plans nothing.
     pulled = project.invoke(
         ["pull", "--out-file", "pulled.py", "--database", database, "--force", "--json"]
     )
@@ -164,7 +152,6 @@ def _assert_distributed_lifecycle(project: _Project, client: Any) -> None:
     assert plan.exit_code == 0, format_test_diagnostic("generate from pulled schema", plan)
     assert json.loads(plan.stdout)["operations"] == []
 
-    # 5. Add a column to both tables: two ALTERs, one per table.
     project.write_schema([{"name": "country", "type": "String"}])
     plan = project.invoke(["generate", "--dryrun", "--json"])
     assert plan.exit_code == 0, format_test_diagnostic("generate add column", plan)
@@ -177,8 +164,6 @@ def _assert_distributed_lifecycle(project: _Project, client: Any) -> None:
     assert poll_until(lambda: count("WHERE country = 'ES'"), lambda c: c == 1) == 1
     project.assert_no_drift()
 
-    # 6. A new sharding key recreates the Distributed table at caution risk, so
-    # migrate applies it without --allow-destructive and the rows stay readable.
     project.write_schema([{"name": "country", "type": "String"}], "cityHash64(id)")
     project.migrate("reshard")
     assert poll_until(engine_full, lambda e: "cityHash64" in e) == (

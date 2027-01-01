@@ -1,5 +1,3 @@
-"""Rejected ALIAS/EPHEMERAL storage-kind changes surface as validation issues (#206)."""
-
 from __future__ import annotations
 
 import json
@@ -43,7 +41,6 @@ ISSUE = {
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Snapshot ``day`` as DEFAULT, then declare it ALIAS and add ``users.email``."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "clickhouse.config.py").write_text(
         'from chkit import define_config\n\nconfig = define_config({"schema": "./schema.py", '

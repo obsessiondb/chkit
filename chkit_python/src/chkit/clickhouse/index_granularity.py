@@ -1,8 +1,3 @@
-"""The server's MergeTree ``index_granularity`` default (#466).
-
-Mirrors ``packages/clickhouse/src/index-granularity.ts``.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -12,11 +7,7 @@ _LOG = logging.getLogger("chkit.config")
 
 
 class IndexGranularityMismatchError(Exception):
-    """A server whose ``<merge_tree><index_granularity>`` differs from the value
-    chkit assumes (``clickhouse.indexGranularity``, 8192 by default). Tables
-    created without the setting store the server's value, so chkit would report
-    drift, plan their recreation, or strand a cutover."""
-
+    # Tables created without the setting store the server's value, which would read as drift.
     code = "index_granularity_mismatch"
 
     def __init__(self, server_value: int, configured_value: int) -> None:
@@ -30,16 +21,11 @@ class IndexGranularityMismatchError(Exception):
 
 
 def assert_server_index_granularity(client: Any, configured: int) -> None:
-    """Raise ``IndexGranularityMismatchError`` when the server's MergeTree
-    ``index_granularity`` default is not ``configured``. When the server cannot
-    be asked (no grant on system.merge_tree_settings, an executor that cannot
-    run the query), nothing is checked and the command goes on; ``--debug``
-    logs why."""
     try:
         rows = client.query(
             "SELECT value FROM system.merge_tree_settings WHERE name = 'index_granularity'"
         ).rows
-    except Exception as error:  # any failure only skips the check
+    except Exception as error:
         _LOG.debug("index_granularity default not checked: %s", error)
         return
     value = rows[0].get("value") if rows else None

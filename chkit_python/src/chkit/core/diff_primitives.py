@@ -1,5 +1,3 @@
-"""Generic diff helpers used by the migration planner."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -97,8 +95,6 @@ def diff_settings(
                 changes.append(_SettingReset(key=key))
             continue
         next_value = new_settings[key]
-        # ``index_granularity=4096`` and the "4096" pull reads back are the
-        # same, and so are 2.0 and 2.
         old_fingerprint = setting_value_fingerprint(old_settings[key]) if had else None
         if old_fingerprint != setting_value_fingerprint(next_value):
             changes.append(_SettingModify(key=key, value=next_value))

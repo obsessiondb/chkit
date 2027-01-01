@@ -1,5 +1,3 @@
-"""Partition + sort-key introspection — port of ``chunking/services/metadata-source.ts``."""
-
 from __future__ import annotations
 
 import re
@@ -17,12 +15,11 @@ from chkit_plugin_backfill.time_utils import parse_planner_datetime_to_iso
 
 _NUMERIC_TYPES = re.compile(r"^(U?Int|Float|Decimal)")
 _DATETIME_TYPES = re.compile(r"^(Date|DateTime)")
-# re.ASCII: JS `\b` is ASCII-word-based; Python's default is Unicode-aware.
 _IDENTIFIER_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b", re.ASCII)
 
 
 def _parse_clickhouse_utc_timestamp(value: str) -> str:
-    """ClickHouse returns timestamps without timezone — they are always UTC."""
+    # ClickHouse returns these in UTC without a time zone.
     trimmed = js_trim(value)
     normalized = trimmed if "T" in trimmed else trimmed.replace(" ", "T", 1) + "Z"
     if not normalized.endswith("Z"):
@@ -114,9 +111,7 @@ def introspect_partitions(context: PlannerContext) -> list[Partition]:
         None,
     )
 
-    # system.parts fills min_time/max_time only for a DateTime partition column. For
-    # a Date column it fills min_date/max_date instead, so fall back to those, with
-    # max_date ending at that day's last second like an inclusive max_time.
+    # system.parts fills min_time and max_time only for a DateTime partition column.
     rows = context.query(
         f"""SELECT
   partition_id,
@@ -207,7 +202,6 @@ def introspect_sort_keys(context: PlannerContext) -> list[SortKey]:
             if type_ is None and column_rows:
                 first_fallback = column_rows[0].get("type")
                 type_ = str(first_fallback) if first_fallback is not None else None
-        # TS `if (!column || !type) return []` — empty string is falsy too.
         if not column or not type_:
             continue
 

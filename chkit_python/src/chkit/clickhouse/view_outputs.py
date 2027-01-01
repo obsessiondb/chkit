@@ -1,5 +1,3 @@
-"""Check a materialized view's new query against its target (TS ``view-outputs.ts``)."""
-
 from __future__ import annotations
 
 import json
@@ -15,10 +13,7 @@ from chkit.core.sql_lexer import identifier_name, is_trivia, tokenize_sql
 def assert_view_outputs_in_target(
     client: ClickHouseClient, sql: str, settings: dict[str, Any] | None = None
 ) -> None:
-    """Stop a MODIFY QUERY whose query outputs a column the view's target lacks.
-
-    ClickHouse accepts it, then drops that column's values on every insert.
-    """
+    # ClickHouse accepts such a query, then drops the column's values on every insert.
     tokens = [token for token in tokenize_sql(sql) if not is_trivia(token)]
     words = [token.text.upper() for token in tokens]
     modify = next((i for i in range(len(words)) if words[i : i + 2] == ["MODIFY", "QUERY"]), None)

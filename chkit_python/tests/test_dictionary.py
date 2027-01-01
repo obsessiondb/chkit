@@ -1,11 +1,3 @@
-"""Dictionary primitive — port of TS 65c90d6 (#191).
-
-Direct ports of the dictionary tests in ``packages/core/src/index.test.ts``,
-``packages/clickhouse/src/index.test.ts``,
-``packages/cli/src/test/runtime/safety-markers.test.ts``, and
-``packages/cli/src/test/drift.test.ts``.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -68,9 +60,6 @@ def _dict(**overrides: Any) -> Any:
     return dictionary(**{**_BASE_DICTIONARY, **overrides})
 
 
-# ---------- core: DSL + SQL rendering ----------
-
-
 def test_dictionary_builds_a_valid_definition() -> None:
     d = _dict()
     assert d.kind == "dictionary"
@@ -108,9 +97,6 @@ def test_renders_range_settings_and_bidirectional_clauses() -> None:
     assert "`parent_id` UInt64 HIERARCHICAL BIDIRECTIONAL" in sql
     assert "RANGE(MIN `start_date` MAX `end_date`)" in sql
     assert "SETTINGS(dictionary_use_async_executor = 1, max_threads = 8)" in sql
-
-
-# ---------- core: validation ----------
 
 
 def test_validation_missing_primary_key() -> None:
@@ -182,9 +168,6 @@ def test_validation_bidirectional_requires_hierarchical() -> None:
         )
     ]
     assert "dictionary_bidirectional_requires_hierarchical" in codes
-
-
-# ---------- core: planner ----------
 
 
 def test_diff_unchanged_definitions_produce_no_operations() -> None:
@@ -279,9 +262,6 @@ def test_create_dictionary_ranks_after_create_table() -> None:
     assert types.index("create_table") < types.index("create_dictionary")
 
 
-# ---------- create-dictionary-parser ----------
-
-
 _PARSER_QUERY = """CREATE DICTIONARY default.users_dict
 (
   `id` UInt64,
@@ -334,18 +314,12 @@ def test_parses_a_source_whose_string_ends_in_an_escaped_backslash() -> None:
 _REAL_SOURCE = "HTTP(URL 'https://user:fake-password@host/data?token=fake-token' FORMAT 'TSV')"
 _SOURCE_TAIL = f"SOURCE({_REAL_SOURCE}) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT())"
 _DECOY_SOURCE_QUERIES = [
-    # A quoted name.
     f"CREATE DICTIONARY app.d (`SOURCE(x)` UInt64) PRIMARY KEY `SOURCE(x)` {_SOURCE_TAIL}",
-    # A quoted name with a closing paren.
     f"CREATE DICTIONARY app.d (`a) SOURCE(x` UInt64) PRIMARY KEY `a) SOURCE(x` {_SOURCE_TAIL}",
-    # A block comment.
     f"CREATE DICTIONARY app.d (`id` UInt64) PRIMARY KEY id /* SOURCE(x) */ {_SOURCE_TAIL}",
-    # A line comment.
     f"CREATE DICTIONARY app.d (`id` UInt64) PRIMARY KEY id -- SOURCE(x)\n{_SOURCE_TAIL}",
-    # A string literal.
     "CREATE DICTIONARY app.d (`id` UInt64) PRIMARY KEY id "
     f"SETTINGS(format_csv_delimiter = 'SOURCE(x)') {_SOURCE_TAIL}",
-    # Another clause.
     f"CREATE DICTIONARY app.d (`id` UInt64) PRIMARY KEY id LAYOUT(SOURCE(x)) {_SOURCE_TAIL}",
 ]
 
@@ -449,9 +423,6 @@ def test_range_and_settings_return_none_when_absent() -> None:
 
 
 def test_expression_calling_range_function_does_not_shadow_real_range_clause() -> None:
-    # `range(...)` is a real ClickHouse array function, so it can legitimately
-    # appear inside an attribute's EXPRESSION. The parser must not mistake it
-    # for the dictionary-level RANGE(MIN ... MAX ...) clause.
     shadowed = """CREATE DICTIONARY default.rates_dict
 (
   `id` UInt64,
@@ -485,9 +456,6 @@ RANGE(MIN start_date MAX end_date)"""
     )
 
 
-# ---------- safety markers ----------
-
-
 def test_synthesizes_danger_marker_for_handwritten_drop_dictionary() -> None:
     sql = "DROP DICTIONARY default.users_dict;"
     markers = collect_destructive_operations("20260101_handwritten.sql", sql)
@@ -513,9 +481,6 @@ def test_planner_emitted_drop_dictionary_gets_dependency_break_warning() -> None
     assert markers[0].warning_code == "drop_dictionary_dependency_break"
 
 
-# ---------- drift: object existence ----------
-
-
 def test_dictionary_treated_like_other_kinds_for_existence_drift() -> None:
     result = compare_schema_objects(
         [SchemaObjectShape(kind="dictionary", database="app", name="users_dict")],
@@ -538,9 +503,6 @@ def test_no_drift_when_dictionary_exists_on_both_sides() -> None:
     assert result.object_drift == []
 
 
-# ---------- rename pipeline (TS generate.e2e.test.ts, pipeline level) ----------
-
-
 def _rename_pipeline_plan(
     old_name: str,
     new_name: str,
@@ -548,7 +510,6 @@ def _rename_pipeline_plan(
     renamed_from: dict[str, str] | None = None,
     cli_mappings: list[str] | None = None,
 ) -> Any:
-    """Run the generate rename pipeline the way `chkit generate` composes it."""
     old_defs = [_dict(name=old_name)]
     new_kwargs: dict[str, Any] = {"name": new_name}
     if renamed_from is not None:
@@ -593,9 +554,6 @@ def test_schema_renamed_from_emits_explicit_rename_dictionary() -> None:
     assert "create_dictionary" not in types
 
 
-# ---------- password warnings (generate + pull) ----------
-
-
 def test_generate_warns_on_plain_text_dictionary_password() -> None:
     plan = plan_diff([], [_dict()])
     warnings = detect_dictionary_password_warnings(plan)
@@ -621,9 +579,6 @@ def test_pull_warns_on_hidden_and_plain_text_passwords() -> None:
     assert "plain-text password" in warnings[1]
 
 
-# ---------- pull render ----------
-
-
 def test_pull_render_emits_dictionary_definition() -> None:
     content = render_schema_file([_dict()])
     assert "from chkit import" in content
@@ -641,9 +596,6 @@ def test_pull_render_adds_hidden_note_for_redacted_password() -> None:
     assert "password redacted by ClickHouse" in content
 
 
-# ---------- codegen ----------
-
-
 def test_codegen_renders_dictionary_model_even_without_include_views() -> None:
     output = generate_type_artifacts(
         definitions=[_dict()], options={"includeViews": False}
@@ -651,9 +603,6 @@ def test_codegen_renders_dictionary_model_even_without_include_views() -> None:
     assert "class AppUsersDictRow(BaseModel):" in output.content
     assert "id: str" in output.content or "id: int" in output.content
     assert "email: str" in output.content
-
-
-# ---------- JS Number() coercion parity in the parser ----------
 
 
 def test_settings_values_coerce_with_js_number_semantics() -> None:
@@ -666,12 +615,10 @@ def test_settings_values_coerce_with_js_number_semantics() -> None:
         return parse_dictionary_settings_from_create_dictionary_query(query)
 
     assert settings_for("300") == {"k": 300}
-    # JS Number('300.0') is the integer-valued 300, rendered without '.0'.
     assert settings_for("300.0") == {"k": 300}
     assert settings_for("1e5") == {"k": 100000}
     assert settings_for("1.5") == {"k": 1.5}
     assert settings_for("0x1A") == {"k": 26}
-    # Python-only numeric spellings must stay strings, as in JS.
     assert settings_for("1_000") == {"k": "1_000"}
     assert settings_for("nan") == {"k": "nan"}
     assert settings_for("inf") == {"k": "inf"}

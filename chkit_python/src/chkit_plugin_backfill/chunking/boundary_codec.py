@@ -1,9 +1,4 @@
-"""Hex-latin1 boundary encoding for persisted plans.
-
-1:1 port of ``chunking/boundary-codec.ts``. String sort-key boundaries can
-contain arbitrary bytes; plans persist them hex-encoded so the JSON file
-stays valid and TS/Python read each other's plans.
-"""
+"""Sort-key boundaries can hold arbitrary bytes, so the plan's JSON stores them as hex."""
 
 from __future__ import annotations
 

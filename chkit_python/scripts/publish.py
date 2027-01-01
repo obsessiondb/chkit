@@ -1,13 +1,4 @@
-"""Publish to PyPI.
-
-Loads credentials from `.env` (TWINE_USERNAME, TWINE_PASSWORD, optional
-TWINE_REPOSITORY_URL) and injects the Windows certificate store via
-``truststore`` so corporate-proxied connections don't fail with SSL errors.
-
-Usage:
-    python scripts/publish.py             # uploads dist/* to PyPI
-    python scripts/publish.py --test      # uses TestPyPI repository URL
-"""
+"""Reads TWINE_USERNAME and TWINE_PASSWORD from ``.env``."""
 
 from __future__ import annotations
 

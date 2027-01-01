@@ -1,9 +1,3 @@
-"""Table-clause parsing past the column list + derived PK — port of TS 8296b8a (#198).
-
-Direct ports of the #190/#194 tests in ``packages/clickhouse/src/index.test.ts``
-and ``packages/cli/src/test/drift.test.ts``.
-"""
-
 from __future__ import annotations
 
 from chkit.cli.commands.drift_compare import compare_table_shape
@@ -94,14 +88,14 @@ def test_treats_a_primary_key_derived_from_order_by_as_clean() -> None:
             {"name": "day", "type": "Date"},
             {"name": "csin", "type": "String"},
         ],
-        primary_key=["day", "csin"],  # what `chkit pull` writes out (derived)
+        primary_key=["day", "csin"],
         order_by=["day", "csin"],
     )
 
     result = compare_table_shape(
         expected,
         _live_table(
-            primary_key=None,  # live table has no PRIMARY KEY clause
+            primary_key=None,
             order_by="(day, csin)",
             columns=[
                 ColumnDefinition(name="day", type="Date"),

@@ -1,5 +1,3 @@
-"""End-to-end CLI tests for `chkit generate --rename-table / --rename-column`."""
-
 from __future__ import annotations
 
 import json
@@ -98,7 +96,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _generate_initial_snapshot(runner: CliRunner) -> None:
-    """Run a first generate so a snapshot exists for the rename tests to compare against."""
     result = runner.invoke(app, ["generate", "--name", "init"])
     assert result.exit_code == 0, result.output
 
@@ -107,7 +104,6 @@ def test_rename_table_emits_rename_operation(
     runner: CliRunner, project: Path
 ) -> None:
     _generate_initial_snapshot(runner)
-    # Swap to the renamed schema.
     (project / "schema_v1.py").write_text(RENAMED_TABLE_SCHEMA, encoding="utf-8")
 
     result = runner.invoke(
@@ -124,7 +120,6 @@ def test_rename_table_emits_rename_operation(
     payload = json.loads(result.output)
     operation_types = [op["type"] for op in payload["operations"]]
     assert "alter_table_rename_table" in operation_types
-    # Should not also include a drop+create pair for these tables.
     assert "drop_table" not in operation_types
     assert "create_table" not in operation_types
 
@@ -191,8 +186,6 @@ def test_rename_table_with_malformed_mapping_fails(
 def test_repeatable_rename_flags(
     runner: CliRunner, project: Path, tmp_path: Path
 ) -> None:
-    """Two --rename-table flags should both be respected."""
-    # Initial: two tables.
     initial = """
 from chkit import ColumnDefinition, schema, table
 

@@ -1,19 +1,3 @@
-"""`chkit check` — policy gate for CI / release pipelines.
-
-Mirrors the TS ``checkCommand`` policy contract:
-
-- ``--strict`` enables all policy checks (``failOnPending``, ``failOnChecksumMismatch``,
-  ``failOnDrift``) regardless of config.
-- Returns exit code 1 when any failing policy fires.
-
-As in TS, ``failOnDrift`` is evaluated against the live database: the drift
-payload of ``chkit drift`` (snapshot vs. ClickHouse). Without a snapshot, drift
-is not evaluated. ``--live`` is accepted for scripts written when it was
-required. As in TS, check does not validate the schema files (``generate`` and
-``snapshot rebuild`` do), and a plugin fails the check only with an evaluated,
-not-ok result that has an error-severity finding.
-"""
-
 from __future__ import annotations
 
 import os
@@ -77,15 +61,12 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         typer.Option(
             "--live",
             help="No-op, kept for existing scripts: check always reads the live server",
-            # TS has no --live, so the help leaves it out, as TS does (#776).
             hidden=True,
         ),
     ] = False,
     output_json: Annotated[
         bool, typer.Option("--json", help="Emit a JSON-formatted summary.")
     ] = False,
-    # As in TS, the ObsessionDB plugin's on_check reads these: a Distributed
-    # table fails check when the target counts as ObsessionDB.
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
 ) -> None:
@@ -94,7 +75,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         [p for p in config.plugins if isinstance(p, ChxPlugin)]
     )
     resolved_config_path = str(config_path or "clickhouse.config.py")
-    # As in TS, every hook gets the parsed flags.
     hook_flags = passed_flags(
         {
             "--config": str(config_path) if config_path is not None else None,
@@ -138,7 +118,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         journal = store.read_journal(project_files=files)
         database_missing = store.database_missing
         applied_names = {entry.name for entry in journal.applied}
-        # As in TS, ``--table`` scopes only the drift and plugin checks.
         pending = [f for f in files if f not in applied_names]
         mismatches = find_checksum_mismatches(migrations_dir, journal)
         if table_scope.enabled and table_scope.match_count == 0:
@@ -167,10 +146,8 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     if fail_on_mismatch and mismatches:
         failed_checks.append("checksum_mismatch")
     if fail_on_drift and drifted:
-        # Match the TS finding code: ``schema_drift`` (was ``drift``).
         failed_checks.append("schema_drift")
 
-    # As in TS, the on_config_loaded hooks run right before on_check.
     plugin_runtime.run_on_config_loaded(
         ChxOnConfigLoadedContext(
             command="check",
@@ -181,7 +158,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             options={},
         )
     )
-    # Plugin-driven findings (e.g. codegen, backfill).
     plugin_results = plugin_runtime.run_on_check(
         ChxOnCheckContext(
             command="check",
@@ -203,7 +179,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         *collect_migration_data_copy_warnings(migrations_dir, pending),
     ]
 
-    # TS envelope: top-level ``policy`` + ``driftEvaluated`` + scope + plugins map.
     policy_payload: dict[str, bool] = {
         "failOnPending": fail_on_pending,
         "failOnChecksumMismatch": fail_on_mismatch,
@@ -217,8 +192,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         "pendingCount": len(pending),
         "checksumMismatchCount": len(mismatches),
         "drifted": drifted,
-        # TS exposes ``driftEvaluated`` so callers can distinguish "no snapshot
-        # → drift unchecked" from "snapshot present → drift evaluated, none".
         "driftEvaluated": snapshot is not None,
         "driftReasonCounts": dict(drift_reasons.counts),
         "driftReasonTotals": {
@@ -291,7 +264,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
 
 
 def _plugin_failed(result: ChxOnCheckResult) -> bool:
-    """TS: only an evaluated, not-ok result with an error finding fails check."""
     has_error = any(f.severity == "error" for f in result.findings)
     return result.evaluated and not result.ok and has_error
 
@@ -301,7 +273,6 @@ def _on_off(enabled: bool) -> str:
 
 
 def _emit_scope_no_op(strict: bool, table_scope: TableScope, *, output_json: bool) -> None:
-    """TS: a ``--table`` selector that matches no snapshot table makes check a no-op."""
     warning = f'No tables matched selector "{table_scope.selector or ""}".'
     if not output_json:
         typer.echo(f"{warning} Check is a no-op.")

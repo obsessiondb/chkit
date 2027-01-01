@@ -1,11 +1,3 @@
-"""`chkit init` — scaffold a starter project.
-
-1:1 port of ``packages/cli/src/commands/init.ts``. Writes
-``clickhouse.config.py`` and ``src/db/schema/example.py`` into the
-current working directory if they don't exist, then prints the static
-"Next steps" runbook (same as the TS version).
-"""
-
 from __future__ import annotations
 
 import os

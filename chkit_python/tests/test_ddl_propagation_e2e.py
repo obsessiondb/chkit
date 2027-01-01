@@ -1,12 +1,3 @@
-"""Port of ``packages/clickhouse/src/ddl-propagation.obsessiondb.e2e.test.ts`` (#231).
-
-``migrate`` calls ``wait_for_ddl_propagation`` after every statement. On
-managed ClickHouse (e.g. ObsessionDB) DDL propagates asynchronously, so
-creating a view that reads another view only succeeds reliably once the first
-CREATE is visible. The client is live; the wrapper only records the polling
-queries.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -23,8 +14,6 @@ pytestmark = pytest.mark.obsessiondb
 
 
 class _LiveClient:
-    """Adapts clickhouse-connect to the ``query(sql) -> .rows`` shape the waits use."""
-
     def __init__(self, client: Any) -> None:
         self._client = client
         self.queries: list[str] = []
@@ -34,13 +23,10 @@ class _LiveClient:
         return SimpleNamespace(rows=list(self._client.query(sql).named_results()))
 
 
-# The target's replicas, probed by ``_recorder``: one replica reads the system
-# table directly, several count the replicas that show the change (#265).
 _fanout: ReplicaFanout | None = None
 
 
 def _recorder(live: _LiveClient) -> Callable[[str, str], list[str]]:
-    """Run ``wait_for_ddl_propagation`` and return the distinct polling queries it sent."""
     global _fanout  # noqa: PLW0603
     _fanout = resolve_replica_fanout(live)
 
@@ -62,7 +48,6 @@ def _polled(source: str, where: str) -> str:
     )
 
 
-# The polling queries for names that need no escaping in a string literal.
 def _listed(db: str, name: str) -> str:
     return _polled("system.tables", f"database = '{db}' AND name = '{name}'")
 
@@ -74,7 +59,6 @@ def _listed_as_view(db: str, name: str) -> str:
 
 
 def _column_listed(db: str, table: str, column: str) -> str:
-    # A column wait reads every replica's definition, not a count.
     source = all_replicas(_fanout, "system.columns") if _fanout else "system.columns"
     return (
         "SELECT hostName() AS replica, type, default_kind, default_expression, comment, "
@@ -127,11 +111,9 @@ def test_waits_for_created_views_and_materialized_views_and_dropped_ones(ch_clie
         assert polling("create_materialized_view", f"materialized_view:{db}.{mv}") == [
             _listed_as_view(db, mv)
         ]
-        # MODIFY REFRESH keys carry a suffix; the wait checks the view still exists.
         assert polling(
             "alter_materialized_view_modify_refresh", f"materialized_view:{db}.{mv}:refresh"
         ) == [_listed(db, mv)]
-        # After MODIFY QUERY every replica must list the view with one query.
         run(f"ALTER TABLE {obj(mv)} MODIFY QUERY SELECT id FROM {obj(source)} WHERE id > 1")
         assert polling(
             "alter_materialized_view_modify_query", f"materialized_view:{db}.{mv}:query"
@@ -209,8 +191,6 @@ def test_waits_for_the_whole_name_of_objects_and_columns_containing_colons(ch_cl
         assert polling("alter_table_add_column", f"table:{db}.{table}:column:{column}") == [
             _column_listed(db, table, column)
         ]
-        # The wait checks the index itself, so it is created first; its name is
-        # cut at the key's `:index:`.
         run(
             f"ALTER TABLE {obj(table)} ADD INDEX {quote_ident(index)} id TYPE minmax GRANULARITY 1"
         )

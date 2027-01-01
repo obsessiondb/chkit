@@ -1,9 +1,3 @@
-"""``clickhouse.indexGranularity``: the server's MergeTree default (#466).
-
-Mirrors ``packages/core/src/model.test.ts`` and
-``packages/clickhouse/src/index-granularity.test.ts``.
-"""
-
 from __future__ import annotations
 
 from typing import Any

@@ -1,5 +1,3 @@
-"""Tests for the generate plan-pipeline module."""
-
 from __future__ import annotations
 
 import pytest
@@ -74,9 +72,6 @@ def _basic_table(database: str, name: str) -> TableDefinition:
     )
 
 
-# ---------- apply_selected_rename_suggestions ----------
-
-
 def test_apply_selected_renames_returns_input_when_empty() -> None:
     plan = _empty_plan()
     out = apply_selected_rename_suggestions(plan, [], previous_definitions=[], next_definitions=[])
@@ -101,7 +96,6 @@ def test_apply_selected_renames_replaces_drop_add_with_rename() -> None:
     assert out.risk_summary.caution == 1
     assert out.risk_summary.safe == 0
     assert out.risk_summary.danger == 0
-    # Suggestion list should drop the materialized suggestion.
     assert out.rename_suggestions == []
 
 
@@ -135,9 +129,6 @@ def test_apply_selected_renames_keeps_unselected_suggestions() -> None:
     )
     out = apply_selected_rename_suggestions(plan, [selected], previous_definitions=[], next_definitions=[])
     assert out.rename_suggestions == [other]
-
-
-# ---------- apply_explicit_table_renames ----------
 
 
 def test_apply_explicit_table_renames_empty_is_noop() -> None:
@@ -179,7 +170,6 @@ def test_apply_explicit_cross_database_rename_emits_create_database() -> None:
     keys = [op.key for op in out.operations]
     assert "create_database" in types
     assert "database:newdb" in keys
-    # create_database must precede the rename in the sorted output.
     assert keys.index("database:newdb") < keys.index("table:newdb.t:rename_table")
 
 
@@ -210,18 +200,13 @@ def test_operations_are_sorted_by_rank_then_key() -> None:
         rename_suggestions=[],
     )
     out = apply_explicit_table_renames(plan, [])
-    # apply_explicit_table_renames returns plan unchanged on empty mappings.
     assert out is plan
-
-
-# ---------- build_explicit_column_rename_suggestions ----------
 
 
 def test_build_column_suggestions_skips_when_pair_missing() -> None:
     plan = MigrationPlan(
         operations=[
             _op("alter_table_drop_column", "table:db.t:column:old", risk="danger"),
-            # No matching add op
         ],
         risk_summary=_RiskSummary(safe=0, caution=0, danger=1),
         rename_suggestions=[],
@@ -263,9 +248,6 @@ def test_build_column_suggestions_uses_schema_reason_when_schema_source() -> Non
     assert "schema metadata" in sug.reason
 
 
-# ---------- assert_cli_column_mappings_resolvable ----------
-
-
 def test_assert_cli_column_mappings_rejects_missing_table() -> None:
     plan = _empty_plan()
     next_defs: list[SchemaDefinition] = []
@@ -293,5 +275,4 @@ def test_assert_cli_column_mappings_passes_when_pair_present() -> None:
     )
     next_defs: list[SchemaDefinition] = [_basic_table("db", "t")]
     mapping = ColumnRenameMapping("db", "t", "x", "y", "cli")
-    # No exception.
     assert_cli_column_mappings_resolvable([mapping], plan, next_defs)

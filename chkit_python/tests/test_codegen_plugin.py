@@ -1,14 +1,3 @@
-"""Tests for the chkit_plugin_codegen package.
-
-Coverage:
-- ClickHouse → Python type mapping (scalars, Nullable, LowCardinality, Array,
-  Map, Tuple, JSON, SimpleAggregateFunction, unsupported types).
-- ``generate_type_artifacts`` end-to-end: rendering, naming styles, include_views,
-  unsupported-type behaviour (raise vs warn), bigint mode, deterministic ordering.
-- Plugin wiring: ``codegen()`` factory shape, ``--check`` exit codes,
-  write-mode atomicity, ``on_check`` hook.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -50,8 +39,6 @@ from chkit_plugin_codegen import (
     normalize_codegen_options,
 )
 
-# ---------- helpers ----------
-
 
 def _col(name: str, type_: str, *, nullable: bool | None = None) -> ColumnDefinition:
     return ColumnDefinition(name=name, type=type_, nullable=nullable)
@@ -83,9 +70,6 @@ def _resolved_config(tmp_path: Path) -> ChxResolvedConfig:
     )
 
 
-# ---------- options ----------
-
-
 def test_normalize_codegen_options_fills_defaults() -> None:
     opts = normalize_codegen_options(None)
     assert opts.bigint_mode == "int"
@@ -111,9 +95,6 @@ def test_normalize_codegen_options_passes_through_codegen_options() -> None:
 def test_normalize_codegen_options_rejects_extra_keys() -> None:
     with pytest.raises(CodegenConfigError):
         normalize_codegen_options({"bogus": True})
-
-
-# ---------- type mapping ----------
 
 
 def _opts(**kw: object) -> CodegenOptions:
@@ -237,9 +218,6 @@ def test_map_column_nullable_flag_wins_when_resolved_not_nullable() -> None:
     assert result.nullable is True
 
 
-# ---------- generator ----------
-
-
 def test_generate_type_artifacts_reports_unsupported_type_once_across_models() -> None:
     columns = [
         _col("id", "UInt64"),
@@ -266,7 +244,6 @@ def test_generate_type_artifacts_emits_header_and_class() -> None:
 def test_generate_type_artifacts_sanitizes_python_keyword_column() -> None:
     table_def = _t(columns=[_col("class", "String")])
     out = generate_type_artifacts(definitions=[table_def])
-    # 'class' isn't a valid attribute → rendered with Field alias
     assert 'alias=' in out.content
     assert "BaseModel" in out.content
 
@@ -323,7 +300,6 @@ def test_generate_type_artifacts_sorts_definitions_deterministically() -> None:
     out1 = generate_type_artifacts(definitions=[a, b]).content
     out2 = generate_type_artifacts(definitions=[b, a]).content
     assert out1 == out2
-    # 'a' database comes before 'z'
     assert out1.index("AZRow") < out1.index("ZARow")
 
 
@@ -334,9 +310,6 @@ def test_generate_type_artifacts_unsupported_type_warns_with_option() -> None:
     )
     assert any(f.code == "codegen_unsupported_type" for f in out.findings)
     assert ": Any" in out.content
-
-
-# ---------- plugin factory ----------
 
 
 def test_codegen_factory_returns_valid_plugin() -> None:
@@ -351,9 +324,6 @@ def test_codegen_factory_returns_valid_plugin() -> None:
 def test_codegen_factory_accepts_plugin_config() -> None:
     plugin = create_codegen_plugin(PluginConfig(out_file="./gen.py"))
     assert plugin.options_schema is PluginConfig
-
-
-# ---------- command run ----------
 
 
 def _make_command_context(
@@ -436,7 +406,6 @@ def test_command_check_mode_returns_zero_when_up_to_date(tmp_path: Path) -> None
     out_file = tmp_path / "models.py"
     plugin = codegen()
     assert plugin.commands is not None
-    # Generate first
     plugin.commands[0].run(
         _make_command_context(
             config=cfg, tmp_path=tmp_path, options={"out_file": str(out_file)}, flags={}
@@ -518,15 +487,11 @@ def test_command_json_mode_prints_payload(tmp_path: Path) -> None:
     assert payload["declarationCount"] == 1
 
 
-# ---------- on_check hook ----------
-
-
 def test_on_check_hook_returns_ok_when_up_to_date(tmp_path: Path) -> None:
     schema = _write_schema_with_table(tmp_path)
     cfg = _config_for_schema(tmp_path, schema)
     out_file = tmp_path / "models.py"
     plugin = codegen({"outFile": str(out_file)})
-    # Generate first
     assert plugin.commands is not None
     plugin.commands[0].run(
         _make_command_context(

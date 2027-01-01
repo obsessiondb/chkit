@@ -1,5 +1,3 @@
-"""Tests for ``chkit.cli.user_config`` and ``chkit.cli.config_merge``."""
-
 from __future__ import annotations
 
 import json
@@ -33,8 +31,6 @@ from chkit.core.model import (
 )
 from chkit.plugins import ChxPlugin, ChxPluginManifest
 
-# ---------- user_config ----------
-
 
 def test_get_user_config_dir_honors_xdg(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -59,9 +55,6 @@ def test_user_config_paths_compose_constants(
     assert get_user_profile_config_path() == tmp_path / "chkit" / USER_PROFILE_CONFIG_FILE
 
 
-# ---------- config_merge: plugin_name_of ----------
-
-
 def test_plugin_name_of_extracts_from_chxplugin() -> None:
     plugin = ChxPlugin(
         manifest=ChxPluginManifest(name="codegen", api_version=1)
@@ -83,9 +76,6 @@ def test_plugin_name_of_returns_none_when_unknown() -> None:
     assert plugin_name_of(object()) is None
 
 
-# ---------- config_merge: merge_user_config ----------
-
-
 def _ucfg(**overrides: object) -> ChxUserConfig:
     base: dict[str, object] = {"schema": "./schema.py"}
     base.update(overrides)
@@ -101,7 +91,7 @@ def test_overlay_scalar_wins_when_set() -> None:
 
 def test_overlay_scalar_none_falls_back_to_base() -> None:
     base = _ucfg(outDir="./base/out")
-    overlay = _ucfg()  # no outDir
+    overlay = _ucfg()
     merged = merge_user_config(base, overlay)
     assert merged.out_dir == "./base/out"
 
@@ -118,9 +108,9 @@ def test_merge_clickhouse_shallow_overlay_wins() -> None:
     merged = merge_user_config(base, overlay)
     assert merged.clickhouse is not None
     assert merged.clickhouse.url == "http://overlay"
-    assert merged.clickhouse.username == "base"  # preserved
+    assert merged.clickhouse.username == "base"
     assert merged.clickhouse.password == "p"
-    assert merged.clickhouse.database == "d1"  # preserved
+    assert merged.clickhouse.database == "d1"
 
 
 def test_merge_plugins_overlay_replaces_by_name() -> None:
@@ -132,7 +122,6 @@ def test_merge_plugins_overlay_replaces_by_name() -> None:
     merged = merge_user_config(base, overlay)
     assert merged.plugins is not None
     names = [plugin_name_of(p) for p in merged.plugins]
-    # 'other' from base preserved; 'codegen' replaced by overlay's entry.
     assert names == ["pull", "codegen"]
     assert merged.plugins[1] is overlay_plugin
 
@@ -144,8 +133,8 @@ def test_merge_check_overlay_overrides_specific_fields() -> None:
     overlay = _ucfg(check=ChxCheckConfig(fail_on_drift=True))
     merged = merge_user_config(base, overlay)
     assert merged.check is not None
-    assert merged.check.fail_on_pending is True  # base preserved
-    assert merged.check.fail_on_drift is True  # overlay won
+    assert merged.check.fail_on_pending is True
+    assert merged.check.fail_on_drift is True
 
 
 def test_merge_safety_overlay_overrides() -> None:
@@ -157,7 +146,6 @@ def test_merge_safety_overlay_overrides() -> None:
 
 
 def test_load_config_supports_function_config(tmp_path: Path) -> None:
-    """TS parity: `config` may be a callable receiving ChxConfigEnv."""
     config_file = tmp_path / "clickhouse.config.py"
     config_file.write_text(
         "from chkit import define_config\n"
@@ -176,9 +164,6 @@ def test_load_config_supports_function_config(tmp_path: Path) -> None:
     assert resolved_default.schema_ == ["./schema-none/**/*.py"]
 
 
-# ---------- load_config: user profile layering ----------
-
-
 def _write_project(tmp_path: Path, body: str) -> Path:
     config_file = tmp_path / "project" / "clickhouse.config.py"
     config_file.parent.mkdir()
@@ -195,7 +180,6 @@ def _write_profile(xdg: Path, body: str) -> None:
 def test_load_config_layers_profile_under_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """TS parity (runtime/config.ts): the profile is merged under the project."""
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     _write_profile(
@@ -261,7 +245,6 @@ def test_load_config_without_profile_reads_only_the_project(
 def test_load_config_invalid_profile_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """As in TS, a profile that cannot be read fails the command."""
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     _write_profile(xdg, 'settings = {"outDir": "./x"}\n')
@@ -269,9 +252,6 @@ def test_load_config_invalid_profile_fails(
 
     with pytest.raises(AttributeError, match="must export a `config` attribute"):
         load_config(config_file)
-
-
-# ---------- load_config: a leftover ObsessionDB login is no profile ----------
 
 
 def _write_credentials(xdg: Path) -> None:
@@ -335,9 +315,6 @@ def test_load_config_reads_the_profile_file_next_to_leftover_credentials(
 
     assert resolved.out_dir == "./profile-out"
     assert resolved.plugins == []
-
-
-# ---------- load_config: no project config ----------
 
 
 def test_load_config_without_project_runs_query_from_the_profile(
@@ -435,8 +412,6 @@ def test_load_config_explicit_missing_path_does_not_fall_back(
 def test_cli_missing_config_reports_the_absolute_path_like_ts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """TS resolves the config path against the working directory (Node
-    ``path.resolve``: ``..`` collapsed, symlinks kept) before naming it."""
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     (tmp_path / "proj").mkdir()
@@ -492,7 +467,6 @@ def test_cli_plugin_needs_a_config_also_for_obsessiondb(
 def test_loaded_config_path_reports_the_source_like_ts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """TS LoadedConfig.path: the project config, else the profile file."""
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     monkeypatch.chdir(tmp_path)
@@ -521,7 +495,6 @@ def test_loaded_config_path_reports_the_source_like_ts(
 def test_load_config_profile_model_may_leave_out_schema(
     profile_body: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """As in TS, ``schema`` is optional, so a profile built as a model may omit it."""
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     _write_profile(xdg, profile_body)
@@ -538,7 +511,6 @@ def test_load_config_profile_model_may_leave_out_schema(
 def test_load_config_project_without_schema_resolves_to_no_globs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """TS parity (resolveConfig): a missing ``schema`` resolves to ``[]``."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     config_file = _write_project(tmp_path, 'config = {"outDir": "./out"}\n')
 

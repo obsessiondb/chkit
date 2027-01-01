@@ -1,17 +1,3 @@
-"""Backfill plugin/options tests not covered by ``test_backfill_plugin.py``.
-
-Ports the ``packages/plugin-backfill/src/plugin.test.ts`` cases (command
-order, factory options carried into runtime option resolution, root vs sdk
-module surface) and the ``packages/plugin-backfill/src/options.test.ts``
-cases missing from ``test_backfill_plugin.py`` (byte-size parsing edge
-cases, full schema defaults, resume/check defaults, flag-vs-factory
-resolution, plugin config parsing).
-
-Python has no generic ``resolve_options`` helper (TS ``@chkit/core``); the
-equivalent pipeline is ``_options_from_flags`` + ``_with_factory_defaults``
-+ Pydantic validation, which these tests exercise directly.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -38,8 +24,6 @@ from chkit_plugin_backfill.plugin import (
     backfill,
     create_backfill_plugin,
 )
-
-# ---------- plugin surface (plugin.test.ts) ----------
 
 
 def test_plugin_exposes_commands_in_ts_order() -> None:
@@ -98,16 +82,11 @@ def test_keeps_internals_off_the_package_root_and_exposes_them_via_sdk() -> None
 
 
 def test_root_and_sdk_declare_separate_public_surfaces() -> None:
-    """Python analog of the TS package-exports test: the root package and the
-    ``sdk`` module keep distinct ``__all__`` surfaces."""
     assert "analyze_and_chunk" not in chkit_plugin_backfill.__all__
     assert "execute_backfill" not in chkit_plugin_backfill.__all__
     assert "backfill" in chkit_plugin_backfill.__all__
     assert "analyze_and_chunk" in sdk.__all__
     assert "execute_backfill" in sdk.__all__
-
-
-# ---------- parse_byte_size (options.test.ts) ----------
 
 
 def test_parse_byte_size_parses_kilobytes() -> None:
@@ -134,9 +113,6 @@ def test_parse_byte_size_raises_on_invalid_input() -> None:
         parse_byte_size("")
     with pytest.raises(BackfillConfigError, match="Invalid byte size"):
         parse_byte_size("10X")
-
-
-# ---------- schema defaults (options.test.ts) ----------
 
 
 def test_plan_options_applies_all_documented_defaults() -> None:
@@ -190,9 +166,6 @@ def test_accept_unknown_flag_sets_accept_unknown() -> None:
     assert opts.replay_failed is False
 
 
-# ---------- flag + factory resolution (options.test.ts resolveOptions) ----------
-
-
 def test_cli_flags_override_factory_options() -> None:
     factory = PluginConfig.model_validate({"maxChunkBytes": 8 * 1024**3})
     flag_options = _options_from_flags(
@@ -233,8 +206,6 @@ def test_schema_defaults_apply_when_no_override_provided() -> None:
     assert opts.force_environment is False
 
 
-# --target is optional at the schema level: --cutover can name the table
-# instead, and planning rejects a plan with neither.
 def test_validation_raises_on_invalid_options() -> None:
     with pytest.raises(ValidationError):
         PlanOptions.model_validate(
@@ -242,9 +213,6 @@ def test_validation_raises_on_invalid_options() -> None:
                 set(PlanOptions.model_fields), PluginConfig(), {"max_chunk_bytes": -1}
             )
         )
-
-
-# ---------- PluginConfig + CheckOptions (options.test.ts) ----------
 
 
 def test_plugin_config_accepts_empty_config() -> None:

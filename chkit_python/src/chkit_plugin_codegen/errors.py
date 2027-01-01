@@ -1,23 +1,16 @@
-"""Custom errors emitted by the codegen plugin."""
-
 from __future__ import annotations
 
 
 class CodegenError(Exception):
-    """Base class for all codegen plugin errors."""
+    pass
 
 
 class CodegenConfigError(CodegenError):
-    """Raised when codegen plugin options can't be parsed."""
+    pass
 
 
 class UnsupportedTypeError(CodegenError):
-    """Raised when a ClickHouse column type can't be mapped to a Python type.
-
-    Only thrown when ``fail_on_unsupported_type=True`` (the default). With
-    ``fail_on_unsupported_type=False`` the generator emits ``Any`` and adds a
-    finding instead.
-    """
+    """Not raised with ``fail_on_unsupported_type=False``, which emits ``Any`` and a finding."""
 
     def __init__(self, path: str, type_str: str) -> None:
         super().__init__(

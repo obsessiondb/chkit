@@ -1,5 +1,3 @@
-"""#767 (Opus review): every query_log entry of the id decides its outcome."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -33,8 +31,6 @@ def test_a_query_finish_outranks_a_newer_duplicate_delivery_rejection() -> None:
 
 
 def test_one_entry_returned_twice_by_a_node_listed_twice_is_one_entry() -> None:
-    """#767 (Opus re-review): a fan-out that lists one node twice returns its
-    entry twice; that is one run."""
     once = _row("QueryFinish", server="uuid-a", event_at="2026-11-19 00:00:00.000001")
     assert query_log_outcome([once, dict(once)]).status == "finished"
     assert query_log_outcome([once, {**once, "server": "uuid-b"}]) == QueryStatus(
@@ -43,9 +39,6 @@ def test_one_entry_returned_twice_by_a_node_listed_twice_is_one_entry() -> None:
 
 
 def test_two_terminal_entries_of_one_id_are_unknown() -> None:
-    """#767 (Opus re-review): a redelivered request that ran twice logs two
-    terminal entries; a partial ExceptionWhileProcessing beside a QueryFinish
-    says some writes may have been applied twice, so neither decides."""
     unknown = QueryStatus(status="unknown")
     partial = _row("ExceptionWhileProcessing", exception="Code: 241")
     assert query_log_outcome([_row("QueryFinish"), partial]) == unknown

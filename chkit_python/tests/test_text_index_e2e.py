@@ -1,5 +1,3 @@
-"""Execute real CREATE/ALTER/pull/drift and compare indexed search results."""
-
 from __future__ import annotations
 
 import functools
@@ -111,13 +109,10 @@ def test_live_text_index_round_trip(text_client: TextClient, case: dict[str, Any
         assert plan_diff([definition], [pulled]).operations == []
         client.execute(to_create_sql(pulled.model_copy(update={"name": name + "_clone"})))
         wait_for_table(client, database, name + "_clone")
-        # Insert the rows directly rather than INSERT ... SELECT from the
-        # original: on a multi-replica service the copy can run on a replica
-        # that hasn't seen the original's rows yet and copy nothing.
+        # INSERT ... SELECT can run on a replica that has not seen the original's rows yet.
         run_once_visible(lambda: client.execute(f"INSERT INTO {clone_name} VALUES {ROWS}"))
 
-        # Read both tables in one query so both come from the same replica, and
-        # re-read until that replica sees every row of both.
+        # One query, so that the same replica reads both tables.
         def search(target: str) -> str:
             return (
                 f"(SELECT groupArray(id) FROM (SELECT id FROM {target} "
@@ -129,9 +124,7 @@ def test_live_text_index_round_trip(text_client: TextClient, case: dict[str, Any
                 f"SELECT [(SELECT count() FROM {full_name}), (SELECT count() FROM {clone_name})] "
                 f"AS counts, {search(full_name)} AS original, {search(clone_name)} AS clone"
             ).rows[0],
-            # The text index can trail the rows it covers on a fresh replica, so
-            # also wait for the clone's results to match; on timeout the last
-            # observation is returned and a real mismatch fails below.
+            # The text index can trail the rows it covers on a fresh replica.
             lambda row: all(int(count) == ROW_COUNT for count in row["counts"])
             and list(row["clone"]) == list(row["original"]),
         )
@@ -333,8 +326,7 @@ def test_quoted_null_column_round_trips_and_literal_change_migrates(
         client.execute(f"DROP TABLE IF EXISTS {full_name} SYNC")
 
 
-# ClickHouse stores a text index expression the way its formatter prints it:
-# `NOT a AND b` comes back as `(NOT a) AND b`, BETWEEN as two comparisons.
+# ClickHouse stores `NOT a AND b` as `(NOT a) AND b`, and BETWEEN as two comparisons.
 _EXPRESSION_COLUMNS = [
     ColumnDefinition(name="id", type="UInt64"),
     ColumnDefinition(name="s", type="String"),
@@ -404,8 +396,7 @@ def test_generate_migrate_and_drift_read_clean_when_clickhouse_reparenthesizes(
     env = resolve_live_env()
     name = create_prefix("py_text_expr") + "docs"
     expressions = list(dict.fromkeys(p["schema"] for p in EXPRESSION_PAIRS if p["equal"]))
-    # One table holds them all. ClickHouse allows one text index per expression
-    # and several spellings in the fixture parse the same, so each is suffixed.
+    # ClickHouse allows one text index per expression, so each gets a suffix.
     definition = _expression_table(
         [
             _text_index(f"concat({expression}, '{i}')", f"idx{i}")
@@ -444,7 +435,7 @@ def test_generate_migrate_and_drift_read_clean_when_clickhouse_reparenthesizes(
         generate = runner.invoke(app, ["generate", "--json"])
         assert generate.exit_code == 0, format_test_diagnostic("generate", generate)
         migrate = runner.invoke(app, ["migrate", "--execute", "--json"])
-        for _ in range(4):  # like runCliWithRetry in the TS port
+        for _ in range(4):
             if migrate.exit_code == 0:
                 break
             time.sleep(2)

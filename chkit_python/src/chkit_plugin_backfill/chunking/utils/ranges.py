@@ -1,5 +1,3 @@
-"""Range helpers over a slice's dimension ranges — port of ``chunking/utils/ranges.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.types import ChunkRange

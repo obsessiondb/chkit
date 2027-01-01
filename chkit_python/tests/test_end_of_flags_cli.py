@@ -1,7 +1,3 @@
-"""``--`` ends a core command's flags, as in the TS CLI (#614): what follows it
-is an argument, even ``--help`` or ``--json``, and a command that takes none
-rejects it. A bare trailing ``--`` is ignored."""
-
 from __future__ import annotations
 
 import json
@@ -46,7 +42,6 @@ def _extra_args(args: str) -> str:
 
 
 def _usage_message(output: str) -> str:
-    """The usage error's text, without click's colors, box drawing and line wrapping."""
     plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
     return " ".join(re.sub(r"[│╭╮╰╯─]", " ", plain).split())
 
@@ -66,7 +61,6 @@ def test_a_trailing_dash_dash_is_ignored(project: Path) -> None:
 @pytest.mark.parametrize(
     ("args", "rest"),
     [
-        # After --, --help and --json are arguments: no help, no JSON mode.
         (["generate", "--dryrun", "--", "--help"], "--help"),
         (["generate", "--dryrun", "--", "-h"], "-h"),
         (["generate", "--dryrun", "--", "--json"], "--json"),
@@ -82,7 +76,6 @@ def test_what_follows_dash_dash_is_a_stray_argument(
     project: Path, args: list[str], rest: str
 ) -> None:
     result = CliRunner().invoke(app, args)
-    # The exit code and the form of click's report are #607.
     assert result.exit_code != 0, args
     assert result.stdout == "", args
     assert _extra_args(rest) in _usage_message(result.stderr), args
@@ -103,7 +96,6 @@ def test_a_flag_error_before_dash_dash_ignores_a_json_after_it(project: Path) ->
 def test_a_config_without_value_ignores_a_json_after_dash_dash(
     project: Path, command: list[str]
 ) -> None:
-    # --config followed by -- has no value (#620); the --json after it is no option.
     result = CliRunner().invoke(app, [*command, "--config", "--", "--json"])
     assert (result.exit_code, result.stdout, result.stderr) == (
         1,

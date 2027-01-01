@@ -1,5 +1,3 @@
-"""Port of ``packages/cli/src/test/generate-dependency-order.test.ts`` (#231)."""
-
 from __future__ import annotations
 
 import json
@@ -72,7 +70,7 @@ def test_creates_a_view_after_the_view_it_reads_including_with_a_rename(
 def test_creates_a_view_after_the_view_it_reads_through_an_escaped_quoted_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ClickHouse reads `z\x5fbase` as z_base and keeps the backslash of `z\q` (#639).
+    # ClickHouse reads `z\x5fbase` as z_base and keeps the backslash of `z\q`.
     monkeypatch.chdir(tmp_path)
     (tmp_path / "clickhouse.config.py").write_text(
         'from chkit import define_config\n\nconfig = define_config({"schema": "./schema.py", '

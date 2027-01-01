@@ -1,9 +1,4 @@
-"""The rules ClickHouse applies to a column codec, checked at generate (#465).
-
-1:1 port of ``packages/core/src/codec-rules.ts``: ClickHouse 26.3 with
-``allow_suspicious_codecs = 0``, so a bad codec fails ``generate`` instead of a
-migration partway.
-"""
+"""The codec rules of ClickHouse 26.3 with ``allow_suspicious_codecs = 0``."""
 
 from __future__ import annotations
 
@@ -28,7 +23,6 @@ from chkit.core.sql_lexer import js_trim
 class CodecProblem:
     code: ValidationIssueCode
     message: str
-    """Completes ``Table db.t column "c" ``."""
 
 
 CodecClass: TypeAlias = Literal[
@@ -41,7 +35,6 @@ class _ChainStep:
     kind: str
     codec_class: CodecClass
     codec: ColumnCodec | None = None
-    """The typed codec, also for an atom of a raw codec that parses as one."""
 
 
 _CODEC_CLASSES: Final[dict[str, CodecClass]] = {
@@ -66,7 +59,6 @@ _FLOAT_SERIES_KINDS: Final = frozenset({"Gorilla", "FPC", "ALP"})
 
 
 def column_codec_problem(spec: ColumnCodecSpec, column_type: str) -> CodecProblem | None:
-    """The first problem of a column codec, or None when ClickHouse accepts it."""
     atoms = spec if isinstance(spec, list) else [spec]
     if not atoms:
         return CodecProblem(
@@ -100,13 +92,12 @@ def _expand_step(atom: ColumnCodec) -> list[_ChainStep] | CodecProblem:
         name_match = re.match(r"^\w+", parsed.text)
         name = name_match.group(0) if name_match is not None else parsed.text
         codec_class = _CODEC_CLASSES.get(name)
-        # A typed kind whose arguments do not parse: `Delta(3)`, `T64('BIT')`.
         if codec_class is not None and codec_class != "encryption":
             return CodecProblem(
                 "codec_parameter_invalid",
                 f'codec raw "{parsed.text}" has invalid arguments for {name}',
             )
-        # Codec names are case-sensitive: ClickHouse knows no `zstd`.
+        # ClickHouse's codec names are case-sensitive.
         known = (
             None
             if codec_class is not None
@@ -188,7 +179,6 @@ def _chain_problem(steps: list[_ChainStep]) -> CodecProblem | None:  # noqa: PLR
 def _type_problem(steps: list[_ChainStep], column_type: str) -> CodecProblem | None:
     values = codec_value_types(column_type) or []
     for step in steps:
-        # An explicit Delta/Gorilla size bypasses leaf checks; float reachability is checked below.
         if (
             isinstance(step.codec, _CodecDeltaLike)
             and step.codec.kind in {"Delta", "Gorilla"}
@@ -250,4 +240,3 @@ _TYPE_RULES: Final[dict[str, Callable[[CodecValueType], bool]]] = {
     "FPC": lambda v: v.family == "float",
     "ALP": lambda v: v.family == "float",
 }
-"""The value types each codec accepts, as ClickHouse 26.3 checks them."""

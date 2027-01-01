@@ -1,12 +1,3 @@
-"""Port of ``packages/cli/src/test/snapshot-rebuild.e2e.test.ts`` (#235).
-
-Two branches each generate and apply a migration; their snapshots merge with
-conflict markers. ``chkit snapshot rebuild`` must write view entries that match
-the views ClickHouse holds after both migrations ran, leaving nothing to plan.
-
-Runs the CLI in-process.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -114,20 +105,17 @@ def test_rebuilt_snapshot_matches_the_views_two_merged_branches_left_in_clickhou
     )
 
     try:
-        # main: a table and a view over it, applied.
         base_schema_path.write_text(render_base(main_view_sql), encoding="utf-8")
         generate("base", "20260101000000")
         migrate()
         wait_for_view(client, database, events_view)
         main_snapshot = snapshot_path.read_text(encoding="utf-8")
 
-        # Branch A changes the view; its migration is applied.
         base_schema_path.write_text(render_base(branch_a_view_sql), encoding="utf-8")
         generate("change_view", "20260102000000")
         migrate()
         branch_a_snapshot = snapshot_path.read_text(encoding="utf-8")
 
-        # Branch B starts from main, adds a table and a view; its migration is applied too.
         base_schema_path.write_text(render_base(main_view_sql), encoding="utf-8")
         snapshot_path.write_text(main_snapshot, encoding="utf-8")
         (tmp_path / "src" / "b.py").write_text(branch_b_schema, encoding="utf-8")
@@ -137,7 +125,6 @@ def test_rebuilt_snapshot_matches_the_views_two_merged_branches_left_in_clickhou
         wait_for_view(client, database, users_view)
         branch_b_snapshot = snapshot_path.read_text(encoding="utf-8")
 
-        # The merge: both branches' schema files, and a snapshot git could not merge.
         base_schema_path.write_text(render_base(branch_a_view_sql), encoding="utf-8")
         snapshot_path.write_text(
             f"<<<<<<< HEAD\n{branch_a_snapshot}=======\n{branch_b_snapshot}>>>>>>> branch-b\n",
@@ -159,7 +146,6 @@ def test_rebuilt_snapshot_matches_the_views_two_merged_branches_left_in_clickhou
         assert payload["definitionCount"] == 4
         assert payload["previous"] == {"status": "conflicted"}
 
-        # The rebuilt view entries match the view definitions ClickHouse holds.
         rebuilt = json.loads(snapshot_path.read_text(encoding="utf-8"))
 
         def rebuilt_sql(name: str) -> str:
@@ -209,7 +195,6 @@ def _read_as_select(client: ClickHouseClient, database: str, name: str) -> str:
 
 
 def _poll_until(read: Callable[[], Any], done: Callable[[Any], bool]) -> Any:
-    """State-based poll: ObsessionDB DDL is eventually consistent."""
     deadline = time.monotonic() + _POLL_TIMEOUT_SECONDS
     value = read()
     while not done(value) and time.monotonic() < deadline:

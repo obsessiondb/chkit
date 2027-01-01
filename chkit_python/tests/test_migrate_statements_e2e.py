@@ -1,13 +1,3 @@
-"""migrate --apply hands plugins and ClickHouse the same statements as TS (#486).
-
-Port of ``packages/cli/src/test/migrate-statements.e2e.test.ts``: the migration
-of ``test/fixtures/sql-splitter.json`` runs through ``migrate --apply`` with a
-probe plugin that records what ``on_before_apply`` gets. Both ports must hand it
-the fixture's statements. The test also records what clickhouse-connect sends
-over HTTP: the statement without its trailing ``;``, which the driver drops,
-as ``@clickhouse/client`` does.
-"""
-
 from __future__ import annotations
 
 import json
@@ -16,8 +6,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-# clickhouse-connect ships no py.typed marker or stubs.
 from clickhouse_connect.driver.httpclient import HttpClient  # type: ignore[import-untyped]
 from typer.testing import CliRunner
 
@@ -127,7 +115,6 @@ def test_on_before_apply_gets_the_fixture_statements_and_they_keep_their_meaning
         for statement in expected:
             assert statement[:-1] in sent
 
-        # The strings, the heredoc and the quoted name reached ClickHouse whole.
         live.execute(f"INSERT INTO {target} (id) VALUES (1)")
         rows = poll_until(
             lambda: live.query(

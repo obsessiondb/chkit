@@ -1,15 +1,4 @@
-"""Port of ``packages/cli/test/cluster-2shard-definition-wait.e2e.test.ts`` (#290).
-
-A replica that has not applied a MODIFY COLUMN yet still lists the column. This
-stops one replica's replication queue so it keeps the old definition, then
-checks that the migrate wait holds until that replica catches up, where the
-column-presence wait did not.
-
-The ALTERs run on one replica of each shard without ON CLUSTER: an ON CLUSTER
-ALTER would hold the cluster's DDL queue until the stopped replica applies it.
-Run explicitly after ``bun run cluster:2shard:up`` with ``pytest tests_cluster``.
-Hard-fails (never skips) if a node is unreachable.
-"""
+"""No ON CLUSTER here: it would block the DDL queue until the stopped replica catches up."""
 
 from __future__ import annotations
 
@@ -41,8 +30,6 @@ LAG_SECONDS = 3.0
 
 
 class _LiveClient:
-    """Adapts clickhouse-connect to the ``query(sql) -> .rows`` shape the waits use."""
-
     def __init__(self, client: Any) -> None:
         self._client = client
 
@@ -77,8 +64,6 @@ def test_modify_column_waits_until_a_lagging_replica_shows_the_new_default() -> 
         shard1.command(statement)
         shard2.command(statement)
 
-        # The gap: the column is listed on every replica, so a presence wait
-        # passes while the lagging replica still has the old default.
         wait_for_column(live, DATABASE, table, "s", cluster=CLUSTER)
         assert default_on(lagging) == "'old'"
 
@@ -110,6 +95,6 @@ def _connect_or_fail(url: str) -> Any:
             database=DATABASE,
         )
         client.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable node
+    except Exception as exc:
         pytest.fail(f"Cluster node unreachable at {url}: {exc!r}", pytrace=False)
     return client

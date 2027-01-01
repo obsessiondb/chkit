@@ -1,21 +1,3 @@
-"""`chkit generate` — diff current schema vs. last snapshot and emit a migration.
-
-Flag set matches the TypeScript ``generateCommand``:
-
-- ``--name``           Migration name (sanitized via ``safe_name``; default "auto").
-- ``--migration-id``   Override the timestamp prefix in the migration filename.
-- ``--rename-table``   Explicit table rename (``old_db.old_t=new_db.new_t``); repeatable.
-- ``--rename-column``  Explicit column rename (``db.t.old=new``); repeatable.
-- ``--dryrun``         Print the plan without writing artifacts.
-- ``--json``           Emit a JSON-formatted summary instead of human text.
-- ``--empty``          Scaffold a blank manual migration (no diff, snapshot untouched).
-- ``--cutover``        Zero-downtime cutover of a structural change (``db.table=key``); repeatable.
-- ``--cutover-copy``   Where a cutover copies existing rows: ``migration`` or ``backfill``.
-- ``--cutover-old``    What happens to the pre-cutover table: ``keep`` or ``drop``.
-- ``--drop-retained``  Drop a table a keep-mode cutover retained; repeatable.
-- ``--config``         Path to the config file (default ``clickhouse.config.py``).
-"""
-
 from __future__ import annotations
 
 import os
@@ -128,21 +110,12 @@ def _run_codegen_integration(
     table_scope: TableScope,
     output_json: bool,
 ) -> None:
-    """Auto-invoke the codegen plugin (if registered + run_on_generate not disabled).
-
-    Mirrors the TS ``generate/command.ts`` integration: looks up the ``codegen``
-    plugin, checks its ``run_on_generate`` option, and if both are positive
-    dispatches its ``codegen`` command with no flags. A failure exits 1.
-    """
     codegen_entry = next(
         (e for e in plugin_runtime.plugins if e.plugin.manifest.name == "codegen"),
         None,
     )
     if codegen_entry is None:
         return
-    # Read from the hook's captured options first (where the codegen() factory
-    # parked them), falling back to the LoadedPlugin's options dict for runtimes
-    # that DO thread factory options through.
     hook_options = getattr(codegen_entry.plugin.hooks, "options", None)
     factory_options: dict[str, object] = {}
     if hook_options is not None and hasattr(hook_options, "model_dump"):
@@ -177,7 +150,6 @@ def _run_codegen_integration(
 
 
 def _emit_empty_migration(migration_file: Path, *, output_json: bool) -> None:
-    """TS ``emitGenerateEmptyOutput``."""
     if output_json:
         emit_json("generate", {"mode": "empty", "migrationFile": str(migration_file)})
         return
@@ -201,8 +173,6 @@ def _exit_validation_failed(error: ChxValidationError, *, output_json: bool) -> 
 
 
 def _operation_payload(op: MigrationOperation) -> dict[str, object]:
-    """An operation in ``--json`` output. ``warning``/``mode``/``beforeRetry``
-    appear only when set, like TS ``JSON.stringify`` omitting undefined fields."""
     payload = op.model_dump(by_alias=True)
     for field in ("warning", "mode", "beforeRetry"):
         if payload.get(field) is None:
@@ -211,14 +181,10 @@ def _operation_payload(op: MigrationOperation) -> dict[str, object]:
 
 
 def _migration_stamp(moment: datetime) -> str:
-    """The migration file's timestamp prefix, ``YYYYMMDDHHMMSS``; names a cutover's
-    temporary objects (TS ``migrationStamp``)."""
     return "".join(ch for ch in moment.isoformat() if ch not in "-:TZ.+")[:14]
 
 
 def _exit_error(message: str, *, output_json: bool) -> NoReturn:
-    """TS top-level catch: the message on stderr, plus a JSON error envelope on
-    stdout under ``--json``; exits 1."""
     if output_json:
         emit_json_error("generate", {"code": "error", "message": message})
     typer.echo(message, err=True)
@@ -239,12 +205,6 @@ def _apply_rename_mappings(
     list[ColumnRenameMapping],
     list[DictionaryRenameMapping],
 ]:
-    """Parse rename flags, reconcile with schema metadata.
-
-    Returns:
-        (remapped_old_defs, active_table_mappings, cli_column_mappings,
-        column_mappings, active_dictionary_mappings)
-    """
     cli_table_mappings = parse_rename_table_mappings(rename_table or [])
     cli_column_mappings = parse_rename_column_mappings(rename_column or [])
     cli_dictionary_mappings = parse_rename_dictionary_mappings(rename_dictionary or [])
@@ -388,14 +348,11 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         _exit_error(str(error), output_json=output_json)
     now = datetime.now(tz=UTC)
     config = load_config(config_path, ChxConfigEnv(command="generate"))
-    # Absolute, as TS ``resolveDirs`` resolves them, so every printed path
-    # (``migrationFile``, ``snapshotFile``) reads the same in both CLIs.
     meta_dir = Path(os.path.abspath(config.meta_dir))
     migrations_dir = Path(os.path.abspath(config.migrations_dir))
     plugin_runtime = load_plugin_runtime(
         [p for p in config.plugins if isinstance(p, ChxPlugin)]
     )
-    # As in TS, every hook gets the flags that were passed, keyed by long name.
     hook_flags = passed_flags(
         {
             "--config": str(config_path) if config_path is not None else None,
@@ -416,7 +373,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             "--no-shared-engines": no_shared_engines,
         }
     )
-    # As in TS, on_init and get_context run, though generate sends no SQL.
     executor = resolve_plugin_executor(
         plugin_runtime,
         config,
@@ -427,9 +383,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     )
     if executor is not None:
         executor.close()
-    # `--empty` scaffolds a blank manual migration: no schema diff, no schema
-    # hooks, and the snapshot is left untouched. Short-circuit before any of
-    # that machinery so the file is a pristine stub for hand-editing.
     if empty:
         _emit_empty_migration(
             generate_empty_migration(
@@ -450,7 +403,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         plugin_runtime=plugin_runtime,
         table_selector=table_selector,
     )
-    # What a MergeTree table that does not declare index_granularity gets.
     index_granularity = configured_index_granularity(config)
     schema_canonical = canonicalize_definitions(threaded_defs, index_granularity=index_granularity)
 
@@ -465,8 +417,7 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
             assert_snapshot_setting_keys(definition, str(meta_dir / "snapshot.json"))
     except ChxValidationError as error:
         _exit_validation_failed(error, output_json=output_json)
-    # The schema went through the plugins' rewrites; a snapshot written before
-    # a rewrite existed goes through it too, so it plans no change (#466).
+    # A snapshot older than a plugin's rewrite must go through it too, or it plans a change.
     old_defs = canonicalize_definitions(
         plugin_runtime.run_on_snapshot_loaded(
             ChxOnSchemaLoadedContext(
@@ -548,10 +499,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         else canonical
     )
 
-    # Mirror TS ``generate.command``: surface validation failures as a
-    # structured JSON envelope (or an issue list in human mode) rather than
-    # letting them escape as a stack trace. ``plan_diff`` itself may raise a
-    # ChxValidationError for invariant violations or unsupported changes.
     try:
         plan = plan_diff(
             remapped_old_defs,
@@ -578,9 +525,7 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     except ChxValidationError as error:
         _exit_validation_failed(error, output_json=output_json)
 
-    # Plugins may rewrite the plan (e.g. inject pre/post statements). As in
-    # TS they see the full plan, and the scope filter then also drops what
-    # they add for tables outside --table.
+    # Before the scope filter, so it also drops what plugins add outside --table.
     plan = plugin_runtime.run_on_plan_created(
         ChxOnPlanCreatedContext(
             command="generate",
@@ -592,8 +537,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     )
 
     if table_scope.enabled:
-        # TableRenameMapping is structurally compatible with table_scope's
-        # internal _RenameMapping Protocol but mypy can't infer that without help.
         filtered = filter_plan_by_table_scope(
             plan,
             set(table_scope.matched_tables),
@@ -601,9 +544,7 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         )
         plan = filtered.plan
 
-    # A cutover replaces the DROP + CREATE of a structural change with a
-    # zero-downtime copy and swap. It runs after scope filtering, so a table
-    # outside --table has no DROP + CREATE to replace.
+    # After scope filtering: a table outside --table has no DROP + CREATE to replace.
     cluster = config.clickhouse.cluster if config.clickhouse else None
     cutovers: list[PlannedCutover] = []
     if cutover_flags.requests:
@@ -626,11 +567,7 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         {"cutovers": cutover_summaries} if cutover_summaries else {}
     )
 
-    # Cluster mode: stamp ``ON CLUSTER <name>`` onto every DDL statement as a
-    # final post-pass, after all plan transforms (renames, plugins, scope
-    # filtering) — so plugin-injected SQL is also covered. ``migrate`` never
-    # re-runs this: the clause is baked into the migration file at generate
-    # time and applied verbatim.
+    # Last, so SQL that plugins injected gets ON CLUSTER too.
     plan = apply_on_cluster_to_plan(
         plan, config.clickhouse.cluster if config.clickhouse else None
     )
@@ -649,7 +586,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
     ]
 
     if dryrun:
-        # TS ``emitGeneratePlanOutput``.
         if output_json:
             emit_json(
                 "generate",
@@ -690,8 +626,7 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
                 typer.echo(f"  Confirm with: {suggestion.confirmation_sql}")
         return
 
-    # A keep-mode cutover leaves the old table as <table>_previous: record it so
-    # drift, check and the next generate treat it as managed.
+    # Recorded so drift, check and the next generate treat the retained table as managed.
     artifact_definitions = [
         *scoped_definitions,
         *(c.retained for c in cutovers if c.retained is not None),
@@ -718,8 +653,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         output_json=output_json,
     )
 
-    # A no-op plan writes no migration file (TS ``migrationFile: null``) but
-    # still refreshes the snapshot, like TS ``generateArtifacts``.
     migration_file = str(artifact.sql_path) if artifact is not None else None
     if output_json:
         emit_json(
@@ -737,7 +670,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         )
         return
 
-    # TS ``emitGenerateApplyOutput``.
     if migration_file is not None:
         typer.echo(f"Generated migration: {migration_file}")
     else:

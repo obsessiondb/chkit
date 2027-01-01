@@ -1,10 +1,3 @@
-"""Port of ``packages/cli/src/test/migrate-barrier.e2e.test.ts`` (#634).
-
-``migrate --apply`` refuses a pending statement marked ``mode=barrier`` that
-is not a SELECT before any migration runs, with the same text, exit code and
-``--json`` envelope as the TS CLI, and applies a ``WITH ... SELECT`` barrier.
-"""
-
 from __future__ import annotations
 
 import json
@@ -113,7 +106,6 @@ def test_migrate_refuses_a_barrier_that_is_not_a_select(
             "ok": False,
             "error": {"code": "barrier_not_select", "message": expected_message},
         }
-        # Neither migration ran, not even the valid first one.
         assert table_count() == 0
 
         second_file.write_text(

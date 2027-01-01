@@ -1,8 +1,3 @@
-"""--mark-applied / --mark-not-applied act only on an unknown outcome (#824).
-
-Port of ``packages/cli/src/test/commands/migrate/mark-outcome.test.ts``.
-"""
-
 from __future__ import annotations
 
 from typing import Any, cast

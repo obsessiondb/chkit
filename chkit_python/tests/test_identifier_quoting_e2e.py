@@ -1,10 +1,3 @@
-"""Port of ``packages/core/src/identifier-quoting.e2e.test.ts``.
-
-Executes chkit-py-generated DDL whose database, table and column names need
-quoting, then reads the names back from system tables to prove ClickHouse
-stored exactly what was declared.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -70,13 +63,7 @@ def _exec(client: Any, sql: str) -> None:
 
 
 def _column_names(client: Any, definition: TableDefinition) -> list[list[str]]:
-    """The column names on each replica that lists the table.
-
-    ObsessionDB exposes its replicas as the ``default`` cluster, and each
-    request lands on any of them. An ALTER that runs on a replica that has not
-    applied the previous DDL writes back its stale schema and loses that
-    change (#709), so the names are read on every replica.
-    """
+    # On every replica: an ALTER on one that has not applied the previous DDL loses that change.
     rows = client.query(
         "SELECT hostName() AS replica, name FROM clusterAllReplicas('default', system.columns) "
         "WHERE database = {db:String} AND table = {table:String} ORDER BY replica, position",

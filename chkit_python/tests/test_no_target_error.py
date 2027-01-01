@@ -1,6 +1,3 @@
-"""Without a `clickhouse` block, each command fails with the TS CLI's message,
-stream and exit code (#459)."""
-
 from __future__ import annotations
 
 import json
@@ -51,7 +48,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "clickhouse.config.py").write_text(CONFIG, encoding="utf-8")
     (tmp_path / "schema.py").write_text("", encoding="utf-8")
-    # drift reads the snapshot before it looks for a target, as in TS.
     assert CliRunner().invoke(app, ["generate"]).exit_code == 0
     _reset_for_testing()
     yield tmp_path

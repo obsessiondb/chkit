@@ -1,5 +1,3 @@
-"""Migration planner: produce a ``MigrationPlan`` from old vs new definitions."""
-
 from __future__ import annotations
 
 import json
@@ -196,7 +194,7 @@ def _requires_table_recreate(old: TableDefinition, new: TableDefinition) -> bool
     if diff_clauses(
         [
             (old.engine, new.engine),
-            # ClickHouse refuses to change or reset these on an existing table (#466).
+            # ClickHouse refuses to change or reset these on an existing table.
             (
                 readonly_settings_fingerprint(old.settings),
                 readonly_settings_fingerprint(new.settings),
@@ -204,8 +202,7 @@ def _requires_table_recreate(old: TableDefinition, new: TableDefinition) -> bool
         ]
     ) or _clause_changed(old.partition_by, new.partition_by):
         return True
-    # A key entry that names a declared column renders quoted, so equal keys can
-    # still differ when the columns do.
+    # A key entry that names a declared column renders quoted, so equal keys can still differ.
     same_names = {c.name for c in old.columns} == {c.name for c in new.columns}
     return any(
         not (same_names and old_key == new_key)
@@ -219,10 +216,6 @@ def _requires_table_recreate(old: TableDefinition, new: TableDefinition) -> bool
 
 
 def _column_identity_after_removals(column: ColumnDefinition, remove_comment: bool) -> str:
-    """A column without its codec, and without its comment.
-
-    The comment is left out when the plan removes it in its own operation.
-    """
     data = _normalized_column(column)
     data.pop("codec", None)
     if remove_comment:
@@ -231,11 +224,7 @@ def _column_identity_after_removals(column: ColumnDefinition, remove_comment: bo
 
 
 def _index_identity(index: SkipIndexDefinition) -> str:
-    # chkit renders ``INDEX name (expr)``. Stock ClickHouse stores ``s`` for
-    # ``(s)``, ObsessionDB keeps ``(s)``, so the parentheses around the whole
-    # expression are not compared (#512). Inside the rendered parentheses
-    # ``(a, b)`` and ``a, b`` are the same tuple, and ``((s))``, ``(s)`` and
-    # ``s`` the same expression.
+    # Stock ClickHouse stores `s` for `(s)`, ObsessionDB keeps `(s)`.
     data = index.model_dump(mode="json", by_alias=False)
     data["expression"] = sql_expression_fingerprint(index.expression)
     return json.dumps(data, sort_keys=True, default=str)
@@ -258,11 +247,7 @@ def _is_comment_only_change(old: ColumnDefinition, new: ColumnDefinition) -> boo
 
 
 def _diff_comment(old: SchemaDefinition, new: SchemaDefinition) -> list[MigrationOperation]:
-    """A comment change on a table, view, materialized view or dictionary.
-
-    It is an ALTER of the object in place: recreating a materialized view would
-    lose the rows its source receives in between.
-    """
+    # Recreating a materialized view would lose the rows its source receives in between.
     if old.comment == new.comment:
         return []
     return [
@@ -276,7 +261,7 @@ def _diff_comment(old: SchemaDefinition, new: SchemaDefinition) -> list[Migratio
 
 
 def _same_default(left: ColumnDefaultValue | None, right: ColumnDefaultValue | None) -> bool:
-    """Mirror TS ``===``: Python treats ``0 == False`` and ``1 == True``."""
+    # Python treats 0 == False and 1 == True.
     return isinstance(left, bool) == isinstance(right, bool) and left == right
 
 
@@ -371,12 +356,8 @@ def _recreate_materialized_view(new: MaterializedViewDefinition) -> list[Migrati
 def _diff_materialized_view(
     old: MaterializedViewDefinition, new: MaterializedViewDefinition
 ) -> list[MigrationOperation]:
-    """Plan a changed materialized view (TS diffMaterializedView).
-
-    MODIFY QUERY keeps a view feeding its target, so a new query misses no
-    INSERT. A query that names a table without its database could then read
-    another one, so its view is recreated.
-    """
+    # Recreating the view misses INSERTs, but MODIFY QUERY can bind a name without a database to
+    # another table.
     old_append = old.refresh is not None and old.refresh.append is True
     new_append = new.refresh is not None and new.refresh.append is True
     has_old_refresh = old.refresh is not None
@@ -430,7 +411,6 @@ def _diff_materialized_view(
 
 
 def _reachable(graph: DependencyGraph, start: str) -> set[str]:
-    """Every key reachable from ``start`` along ``graph``'s edges."""
     seen: set[str] = set()
     pending = [start]
     while pending:
@@ -447,13 +427,7 @@ def _diff_materialized_views(
     old_graph: DependencyGraph,
     new_graph: DependencyGraph,
 ) -> list[MigrationOperation]:
-    """Plan changed materialized views once the other operations are known.
-
-    A view is recreated when its new query is not valid until the migration
-    has run, or its old query would break before that. ``changed_objects`` are
-    renamed or have column statements, which affects both.
-    """
-    # CREATE OR REPLACE creates an object without dropping it, so old queries can keep reading it.
+    # CREATE OR REPLACE does not drop the object, so old queries can keep reading it.
     created = changed_objects | {op.key for op in operations if op.type.startswith("create_")}
     dropped = changed_objects | {op.key for op in operations if op.type.startswith("drop_")}
     definitions = {definition_key(new): new for _, new in views}
@@ -477,15 +451,12 @@ def _diff_materialized_views(
         for key, plan in plans.items()
         if any(op.type == "drop_materialized_view" for op in plan)
     )
-    # ``_reachable`` follows every dependency, so one pass finds every reader of a recreated view.
     recreate_readers(old_graph, dropped)
     return [op for plan in plans.values() for op in plan]
 
 
 def _recreate_drop_risk(old: TableDefinition) -> RiskLevel:
-    """Distributed stores no rows, and DROP sends the inserts it still queues
-    to the shards (flush_on_detach, on by default), so recreating one to change
-    its engine arguments loses no data. Every other table loses its rows."""
+    # Distributed stores no rows, and DROP sends its queued inserts to the shards (flush_on_detach).
     if not is_distributed_engine(old.engine):
         return "danger"
     flush_on_detach = (old.settings or {}).get("flush_on_detach")
@@ -560,7 +531,6 @@ def _diff_tables(  # noqa: PLR0915 — mirrors TS diffTables
     )
     added_columns = column_diff.added
     dropped_columns = column_diff.removed
-    # Report every blocked column of the table at once, not one per generate run.
     kind_change_issues: list[ValidationIssue] = []
     for column_change in column_diff.changed:
         old_kind = column_change.old_item.default_kind or "DEFAULT"
@@ -611,7 +581,7 @@ def _diff_tables(  # noqa: PLR0915 — mirrors TS diffTables
         remove_expression = render_alter_remove_column_expression(
             new, column_change.new_item, column_change.old_item
         )
-        # Its own operation: migrate pairs each `-- operation:` marker with exactly one statement.
+        # migrate pairs each `-- operation:` marker with exactly one statement.
         if remove_expression is not None:
             ops.append(
                 MigrationOperation(
@@ -628,8 +598,7 @@ def _diff_tables(  # noqa: PLR0915 — mirrors TS diffTables
                     sql=render_alter_remove_column_comment(new, column_change.name),
                 )
             )
-        # MODIFY COLUMN without a codec keeps the stored one: a removal is always
-        # REMOVE CODEC, its own operation before any other change (#465).
+        # MODIFY COLUMN without a codec keeps the stored one.
         codec_removed = (
             column_change.old_item.codec is not None and column_change.new_item.codec is None
         )
@@ -642,7 +611,6 @@ def _diff_tables(  # noqa: PLR0915 — mirrors TS diffTables
                     sql=render_alter_remove_codec(new, column_change.name),
                 )
             )
-        # The removals above already reach the schema when nothing else changed.
         if codec_removed and _column_identity_after_removals(
             column_change.old_item, remove_comment
         ) == _column_identity_after_removals(column_change.new_item, remove_comment):
@@ -868,9 +836,7 @@ def _constraint_warning(definition: TableDefinition, constraint: TableConstraint
     )
 
 
-# Skip indexes, constraints and projections that read a column block its DROP
-# COLUMN (and a changed column's MODIFY), so their drops run before every other
-# ALTER. Their adds keep key order, which puts them after the column ALTERs.
+# These block the DROP COLUMN and MODIFY COLUMN of a column they read, so their drops run first.
 _DEPENDENT_DROPS = frozenset(
     {"alter_table_drop_index", "alter_table_drop_constraint", "alter_table_drop_projection"}
 )
@@ -881,7 +847,6 @@ def _alter_rank(op: MigrationOperation) -> int:
 
 
 def _rank(op: MigrationOperation) -> int:
-    # drop_* 0, alter_* 1, create_database 2, create_table 3, create_view 4, other creates 5.
     t = op.type
     if t.startswith("drop_"):
         return 0
@@ -904,12 +869,6 @@ def _order_operations(
     previous: Sequence[SchemaDefinition],
     next_: Sequence[SchemaDefinition],
 ) -> list[MigrationOperation]:
-    """Reorder the drop and create segments of a (rank, key)-sorted plan by object dependencies.
-
-    Drops run dependents first, creates run dependencies first (#231). Alters
-    and create_database keep their place, except that the column statements
-    of a table are ordered by the columns they read and remove.
-    """
     drops = [op for op in ordered if _rank(op) == 0]
     middle = [op for op in ordered if _rank(op) in (1, 2)]
     creates = [op for op in ordered if _rank(op) >= 3]  # noqa: PLR2004
@@ -921,13 +880,7 @@ def _order_operations(
 
 
 def _dictionary_source_is_hidden(source: str) -> bool:
-    # `chkit pull` writes ClickHouse's own introspection placeholder
-    # (`password '[HIDDEN]'`) into `source` when it can't recover a
-    # dictionary's real credential. That placeholder must never drive a diff —
-    # rendering it would deploy the literal string "[HIDDEN]" as the password.
-    # A real password value, by contrast, is fully known to chkit (it's a
-    # plain string in the schema file) and a change to it is a genuine diff
-    # like any other.
+    # ClickHouse's placeholder for a password it hides; it must never be deployed as the password.
     return "[HIDDEN]" in source
 
 
@@ -948,12 +901,7 @@ _LIFETIME_RANGE_RE = re.compile(
 
 
 def _dictionary_lifetime_fingerprint(lifetime: str) -> str:
-    """The stored form of a ``LIFETIME`` (TS ``dictionaryLifetimeFingerprint``).
-
-    ClickHouse stores ``LIFETIME(300)`` as ``LIFETIME(MIN 0 MAX 300)`` and
-    ``LIFETIME(MAX 300 MIN 10)`` as ``LIFETIME(MIN 10 MAX 300)``, so a
-    dictionary pulled back compares by that stored form.
-    """
+    # ClickHouse stores LIFETIME(300) as LIFETIME(MIN 0 MAX 300).
     trimmed = js_trim(lifetime)
     if re.fullmatch(r"\d+", trimmed, re.ASCII):
         return f"MIN 0 MAX {trimmed}"
@@ -992,11 +940,7 @@ def plan_diff(  # noqa: PLR0915
     defer_type_change_groups: bool = False,
     renamed: Mapping[str, str] | None = None,
 ) -> MigrationPlan:
-    """Plan a diff.
-
-    ``renamed`` maps names from before each table or dictionary rename to the
-    renamed definition's key.
-    """
+    """``renamed`` maps old names to the definition keys of renamed tables and dictionaries."""
     for definition in old_definitions:
         assert_snapshot_setting_keys(definition)
     old_canonical = canonicalize_definitions(old_definitions, index_granularity=index_granularity)
@@ -1005,7 +949,6 @@ def plan_diff(  # noqa: PLR0915
     old_map = _map_by_key(old_canonical)
     new_map = _map_by_key(new_canonical)
     create_graph = build_dependency_graph(new_canonical)
-    # Renamed objects and tables with column statements.
     changed_objects = set((renamed or {}).values())
     operations: list[MigrationOperation] = []
     rename_suggestions: list[ColumnRenameSuggestion] = []
@@ -1076,8 +1019,7 @@ def plan_diff(  # noqa: PLR0915
     for database in sorted(databases_to_create):
         _push_create_database(operations, database, "safe")
 
-    # The sort is stable, so operations that share a key keep the order
-    # _diff_tables pushed them in: a column's REMOVE DEFAULT before its MODIFY COLUMN.
+    # Must stay stable: a column's REMOVE DEFAULT runs before its MODIFY COLUMN.
     operations.sort(key=lambda op: (_rank(op), _alter_rank(op), op.key))
     operations = _order_operations(
         operations,
@@ -1086,7 +1028,7 @@ def plan_diff(  # noqa: PLR0915
         previous=old_canonical,
         next_=new_canonical,
     )
-    # The CLI groups them after it adds renames, which change the order.
+    # Added renames change the order, so the CLI groups afterwards.
     if not defer_type_change_groups:
         operations = group_type_changes(operations, previous=old_canonical, next_=new_canonical)
 

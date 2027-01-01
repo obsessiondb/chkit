@@ -1,5 +1,3 @@
-"""The type changes of ``test/fixtures/type-change-defaults.json``, shared with the TS tests (#927)."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ _COLUMN = re.compile(
 
 
 def _column(ddl: str) -> dict[str, Any]:
-    """``x UInt64 DEFAULT a + 1`` as a column."""
     match = _COLUMN.fullmatch(ddl)
     assert match is not None, ddl
     name, type_, kind, expression, codec = match.groups()
@@ -41,7 +38,6 @@ def definition(
 
 
 def cases() -> list[dict[str, Any]]:
-    """Every case once for each of its ``kinds``, which replace ``KIND``."""
     expanded: list[dict[str, Any]] = []
     for case in FIXTURE["cases"]:
         for kind in case.get("kinds", [""]):

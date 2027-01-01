@@ -1,5 +1,3 @@
-"""Execute expression-column DDL, inserts, pull and ALTER against ClickHouse."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -78,11 +76,9 @@ def test_expression_column_lifecycle(ch_client: Any) -> None:  # noqa: PLR0915 â
             lambda: list(client.query(f"SELECT * FROM {target}").named_results()),
             lambda rows: len(rows) == 1,
         )[0])
-        # UInt64 models use the same string encoding as ClickHouse JSON output.
         explicit.model_validate({"id": 1, "size": "3", "label": "3"})
         with pytest.raises(Exception, match="MATERIALIZED"):
             client.command(f"INSERT INTO {target} (id, size) VALUES (2, 10)")
-        # Changing the expression leaves the already stored value intact.
         changed = definition.model_copy(
             update={
                 "columns": [
@@ -174,8 +170,7 @@ def test_hand_written_heredoc_and_alias_typed_ephemeral_columns_show_no_drift(
     )
     target = f"{definition.database}.{definition.name}"
     try:
-        # ClickHouse stores heredocs as quoted literals and canonicalizes alias types,
-        # but keeps the written spelling in the synthesized EPHEMERAL default.
+        # ClickHouse canonicalizes heredocs and alias types, except in the EPHEMERAL default.
         client.command(
             f"CREATE TABLE {target} (id UInt32, msg String DEFAULT $$it's$$, "
             "wrapped String DEFAULT concat($$(x$$, 'y'), big BIGINT EPHEMERAL, "
@@ -189,22 +184,11 @@ def test_hand_written_heredoc_and_alias_typed_ephemeral_columns_show_no_drift(
 
 
 def _settled_rows(client: Any, sql: str, count: int) -> list[Any]:
-    """Re-read until ``count`` rows are visible (TS ``settledRows``).
-
-    Inserted rows can reach replicas at different times on managed ClickHouse
-    (e.g. ObsessionDB).
-    """
+    # On ObsessionDB, inserted rows can reach replicas at different times.
     return poll_until(lambda: list(client.query(sql).result_rows), lambda rows: len(rows) == count)
 
 
 def _settled_shape(client: Any, definition: TableDefinition) -> IntrospectedTable:
-    """Re-read ``system.columns`` on every replica until all of them match ``definition``.
-
-    On a multi-replica service (ObsessionDB) each request may reach a replica
-    that has not applied the previous DDL yet (#240). Returns a replica's shape
-    that differs from ``definition``, or any replica's when all match, so the
-    caller's assert shows the drift.
-    """
     replicas = _replica_count(client)
     shapes = poll_until(
         lambda: _replica_shapes(client, definition, replicas),
@@ -217,12 +201,7 @@ def _settled_shape(client: Any, definition: TableDefinition) -> IntrospectedTabl
 
 
 def _replicas_agree(client: Any, definition: TableDefinition) -> None:
-    """Wait until every replica lists the same columns after one statement.
-
-    A step can run several statements (e.g. REMOVE DEFAULT, then MODIFY COLUMN)
-    whose final state is not the target definition yet. The replica that ran a
-    statement has applied it, so once every replica agrees, all of them have.
-    """
+    # A step can run several statements, so the state between them is not the target definition.
     replicas = _replica_count(client)
     shapes = poll_until(
         lambda: [shape.columns for shape in _replica_shapes(client, definition, replicas)],
@@ -233,7 +212,6 @@ def _replicas_agree(client: Any, definition: TableDefinition) -> None:
 
 
 def _replica_count(client: Any) -> int:
-    """Replicas of the ``default`` cluster ObsessionDB exposes; 1 without it."""
     try:
         rows = client.query(
             "SELECT count(DISTINCT hostName()) FROM clusterAllReplicas('default', system.one)"

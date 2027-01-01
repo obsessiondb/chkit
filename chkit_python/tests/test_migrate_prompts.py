@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.commands.migrate_prompts`."""
-
 from __future__ import annotations
 
 import io
@@ -17,9 +15,6 @@ from chkit.cli.commands.migrate_prompts import (
 @pytest.fixture
 def clean_ci_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CI", raising=False)
-
-
-# ---------- is_background_or_ci ----------
 
 
 class _FakeStream:
@@ -79,11 +74,7 @@ def test_ci_env_other_values_do_not_trigger(
 ) -> None:
     monkeypatch.setenv("CI", "yes")
     _stub_streams(monkeypatch, stdin_tty=True, stdout_tty=True)
-    # TS only matches "1" or "true" exactly.
     assert is_background_or_ci() is False
-
-
-# ---------- confirm_apply ----------
 
 
 @pytest.fixture

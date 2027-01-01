@@ -1,10 +1,3 @@
-"""Port of ``packages/cli/src/test/snapshot-rebuild.test.ts`` (CLI contract of
-``chkit snapshot rebuild`` and of commands reading a conflicted snapshot).
-
-Hermetic: no ClickHouse connection. Cases that exercise Bun/jiti module
-caching and the TS user-profile config have no chkit-py counterpart.
-"""
-
 from __future__ import annotations
 
 import json
@@ -58,7 +51,6 @@ EVENTS = """events = table(
 
 USERS_VIEW = 'users_view = view(database="app", name="users_view", as_="SELECT id FROM app.users")'
 
-# Column kinds and expression defaults in key orders and spellings that canonicalization rewrites.
 LOGS = """logs = table(
     database="app",
     name="logs",
@@ -84,7 +76,6 @@ BROKEN = """broken = table(
     order_by=["id"],
 )"""
 
-# A plain string MATERIALIZED default and an ALIAS sort key, which validation rejects.
 UNSTORED = """unstored = table(
     database="app",
     name="unstored",
@@ -134,7 +125,6 @@ class Project:
 
 
 def create_project(root: Path, schema: str, *, config_body: str | None = None) -> Project:
-    """A project whose config uses project-relative paths, like a real config."""
     (root / "schema.py").write_text(schema, encoding="utf-8")
     config_path = root / "clickhouse.config.py"
     config_path.write_text(
@@ -200,9 +190,6 @@ def payload_of(result: Result) -> dict[str, Any]:
     return payload
 
 
-# ---------- chkit snapshot rebuild ----------
-
-
 def test_writes_the_snapshot_generate_writes_apart_from_generated_at(project_dir: Path) -> None:
     project = create_project(
         project_dir,
@@ -210,7 +197,6 @@ def test_writes_the_snapshot_generate_writes_apart_from_generated_at(project_dir
     )
     assert chkit(project, ["generate", "--name", "init", "--json"]).exit_code == 0
     generated = project.snapshot_path.read_text(encoding="utf-8")
-    # The fixture exercises column kinds and the canonical `fn:` form of expression defaults.
     assert '"defaultKind": "MATERIALIZED"' in generated
     assert '"default": "fn:now64(3)"' in generated
     project.snapshot_path.unlink()
@@ -268,7 +254,6 @@ def test_reports_added_removed_and_changed_entries_and_absorbs_them(project_dir:
     }
     assert payload["written"] is True
     assert payload["definitionCount"] == 2
-    # By construction: the rebuilt snapshot already holds the edited definitions.
     assert operation_count(project) == 0
 
 
@@ -326,7 +311,6 @@ def test_leaves_an_up_to_date_snapshot_untouched(project_dir: Path) -> None:
 
 
 def test_keeps_a_table_that_a_keep_mode_cutover_retained(project_dir: Path) -> None:
-    """Only the snapshot declares the retained ``<table>_previous``."""
     project = create_project(project_dir, INITIAL_SCHEMA)
     assert chkit(project, ["generate", "--name", "init", "--json"]).exit_code == 0
     snapshot = json.loads(project.snapshot_path.read_text(encoding="utf-8"))
@@ -556,7 +540,6 @@ def config(env):
         sys.modules.pop("hook_probe_plugin", None)
 
     assert result.exit_code == 0, result.output
-    # Without the hook (or without canonicalizing its output) both entries would read as changed.
     payload = payload_of(result)
     assert payload["previous"] == {"status": "parsed", "added": [], "removed": [], "changed": []}
     assert payload["written"] is False
@@ -625,7 +608,7 @@ def test_help_shows_the_rebuild_usage(project_dir: Path) -> None:
     command_help = chkit(project, ["snapshot", "--help"])
     global_help = CliRunner().invoke(app, ["--help"])
 
-    # Typer forces a styled terminal when GITHUB_ACTIONS is set; compare text.
+    # Typer forces a styled terminal when GITHUB_ACTIONS is set.
     command_text = ANSI_STYLE.sub("", command_help.stdout)
     global_text = ANSI_STYLE.sub("", global_help.stdout)
     assert command_help.exit_code == 0
@@ -633,9 +616,6 @@ def test_help_shows_the_rebuild_usage(project_dir: Path) -> None:
     assert "--dryrun" in command_text
     assert global_help.exit_code == 0
     assert re.search(r"snapshot\s+.*Rebuild snapshot\.json", global_text)
-
-
-# ---------- commands reading a conflicted snapshot ----------
 
 
 def test_generate_and_drift_name_the_conflict_markers_and_point_to_rebuild(
@@ -652,7 +632,6 @@ def test_generate_and_drift_name_the_conflict_markers_and_point_to_rebuild(
 
     assert result.exit_code == 1
     message = result.stderr
-    # Absolute, as TS generate resolves the meta dir against the cwd (#458).
     assert message.startswith(
         f"Snapshot {project.snapshot_path} contains unresolved merge conflict markers."
     )
@@ -661,7 +640,6 @@ def test_generate_and_drift_name_the_conflict_markers_and_point_to_rebuild(
 
 
 def test_check_and_migrate_print_the_absolute_paths_like_ts(project_dir: Path) -> None:
-    # Both errors are raised before connecting, so the target is never reached.
     project = create_project(
         project_dir,
         INITIAL_SCHEMA,

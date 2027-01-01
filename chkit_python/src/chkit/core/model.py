@@ -1,10 +1,3 @@
-"""Strict Pydantic v2 schema model for chkit.
-
-Mirrors the TypeScript `@chkit/core` model with the same field names converted
-to snake_case where required. All models are frozen and forbid extra fields to
-guarantee that round-tripping a definition produces an equal object.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,13 +30,6 @@ _STRICT_MODEL_CONFIG: Final[ConfigDict] = ConfigDict(
 
 
 class _StrictModel(BaseModel):
-    """Base for all chkit models.
-
-    `frozen=True` makes instances hashable and immutable. `extra="forbid"`
-    keeps schemas honest — typos surface as validation errors instead of
-    being silently ignored.
-    """
-
     model_config = _STRICT_MODEL_CONFIG
 
 
@@ -98,15 +84,11 @@ class _CodecZSTD(_StrictModel):
 
 
 GeneralColumnCodec: TypeAlias = _GeneralCodecSimple | _CodecLZ4HC | _CodecZSTD
-"""General-purpose codecs: at most one per chain, followed only by encryption.
-
-``NONE`` stores data uncompressed and must be the only codec of its column;
-``Default`` is the server's default compression.
-"""
+"""At most one per chain, followed only by encryption; ``NONE`` must be the only codec."""
 
 
 def _reject_bool(value: object) -> object:
-    # Literal[1, ...] would take True as 1; TS rejects a boolean size.
+    # Literal[1, ...] would take True as 1.
     if isinstance(value, bool):
         raise ValueError("size must be 1, 2, 4 or 8")
     return value
@@ -116,9 +98,7 @@ _PreprocessorSize: TypeAlias = Annotated[Literal[1, 2, 4, 8], BeforeValidator(_r
 
 
 class _CodecDeltaLike(_StrictModel):
-    """``Delta``/``Gorilla`` without a size render bare: ClickHouse uses the
-    byte width of the column's values. ``DoubleDelta`` renders its size when
-    set; ClickHouse retains it only in verbatim chains."""
+    """ClickHouse fills in a missing ``Delta`` or ``Gorilla`` size from the column's type."""
 
     kind: Literal["Delta", "DoubleDelta", "Gorilla"]
     size: _PreprocessorSize | None = None
@@ -129,7 +109,7 @@ class _CodecGCD(_StrictModel):
 
 
 class _CodecALP(_StrictModel):
-    """Experimental: ClickHouse needs ``allow_experimental_codecs = 1``."""
+    """Needs ``allow_experimental_codecs = 1``."""
 
     kind: Literal["ALP"] = "ALP"
 
@@ -140,7 +120,7 @@ class _CodecT64(_StrictModel):
 
 
 class _CodecFPC(_StrictModel):
-    """``level`` 1-28 (default 12). ClickHouse retains ``float_size`` only in verbatim chains."""
+    """``level`` is 1 to 28, default 12."""
 
     kind: Literal["FPC"] = "FPC"
     level: int | None = None
@@ -155,22 +135,14 @@ PreprocessingColumnCodec: TypeAlias = (
 
 
 class RawColumnCodec(_StrictModel):
-    """Escape hatch for codecs the typed model does not cover.
-
-    Atoms that parse as typed codecs are validated and compared like them.
-    """
+    """For codecs the typed models do not cover."""
 
     kind: Literal["raw"] = "raw"
     expression: str
 
 
 class InvalidColumnCodec(_StrictModel):
-    """A codec atom no typed model accepts, kept as written.
-
-    ``validate_definitions`` reports it with the issue code and message chkit
-    (TS) gives the same atom, instead of a pydantic error when the schema loads.
-    """
-
+    # validate_definitions reports it, instead of a pydantic error when the schema loads.
     kind: Literal["invalid"] = "invalid"
     value: Any
 
@@ -179,10 +151,8 @@ ColumnCodec: TypeAlias = Annotated[
     GeneralColumnCodec | PreprocessingColumnCodec | RawColumnCodec | InvalidColumnCodec,
     Field(discriminator="kind"),
 ]
-"""Single codec atom — one step of a chain."""
 
 ColumnCodecSpec: TypeAlias = ColumnCodec | list[ColumnCodec]
-"""Either a single atom or a list of atoms (at most one general codec, last)."""
 
 _CODEC_ATOM_ADAPTER: Final[TypeAdapter[ColumnCodec]] = TypeAdapter(ColumnCodec)
 
@@ -203,21 +173,13 @@ ColumnDefaultKind: TypeAlias = Literal["DEFAULT", "MATERIALIZED", "ALIAS", "EPHE
 
 
 class SQLExpression(_StrictModel):
-    """Raw ClickHouse SQL, rendered unquoted (trimmed, with SQL comments removed).
-
-    Used where chkit would otherwise render a literal: a column
-    ``default=SQLExpression(expression="now64(3)")`` (or
-    ``default={"expression": "now64(3)"}``) renders ``DEFAULT now64(3)``.
-    """
+    """Rendered unquoted: ``default=SQLExpression(expression="now64(3)")``."""
 
     expression: str
 
 
 ColumnDefaultValue: TypeAlias = str | int | float | bool | SQLExpression
-"""A column default: a literal (strings are single-quoted, numbers and booleans
-render as written) or a :class:`SQLExpression` rendered as SQL. ``'fn:<sql>'`` is
-the legacy spelling of ``SQLExpression(expression='<sql>')``; canonical
-definitions and snapshots store both as the ``fn:`` string."""
+"""Strings are quoted as literals; ``'fn:<sql>'`` is the legacy form of ``SQLExpression``."""
 
 
 class ColumnDefinition(_StrictModel):
@@ -241,7 +203,6 @@ class ColumnDefinition(_StrictModel):
     @field_validator("codec", mode="wrap")
     @classmethod
     def _keep_invalid_codec(cls, value: object, handler: ValidatorFunctionWrapHandler) -> object:
-        # A malformed atom reaches validate_definitions, which reports it like chkit (#465).
         try:
             return handler(value)
         except ValidationError:
@@ -318,7 +279,7 @@ class SkipIndexNgramBF(_SkipIndexBase):
 
 
 class SkipIndexText(_SkipIndexBase):
-    """Full-text index (26.2+); ClickHouse fixes granularity per part."""
+    """Needs ClickHouse 26.2, which fixes the granularity per part."""
 
     type: Literal["text"] = "text"
     granularity: int = 100_000_000
@@ -338,12 +299,9 @@ class SkipIndexText(_SkipIndexBase):
 
 
 class SkipIndexVectorSimilarity(_SkipIndexBase):
-    """Vector similarity (HNSW) index; mirrors TS ``VectorSimilaritySkipIndex``.
+    """ClickHouse requires ``dimensions`` from 25.4 on and rejects it before.
 
-    Renders ``vector_similarity(method, distance[, dimensions][, quantization,
-    M, ef])``. ``dimensions`` is required from ClickHouse 25.4 and rejected
-    before it; the three tuning fields are positional, so set all or none.
-    Values are checked by ``validate.py`` (``vector_index_invalid_parameters``).
+    The three tuning fields are positional: set all or none.
     """
 
     type: Literal["vector_similarity"] = "vector_similarity"
@@ -364,12 +322,7 @@ class SkipIndexVectorSimilarity(_SkipIndexBase):
 
 
 class SkipIndexRaw(_SkipIndexBase):
-    """Escape hatch for an index type without a structured form (TS ``RawSkipIndex``).
-
-    ``raw_type`` renders verbatim after ``TYPE``, e.g. ``sparse_grams(3, 20, 256,
-    2, 0)``. Introspection emits it for any type or argument list it cannot
-    express structurally, so pull and drift never rewrite an index.
-    """
+    """``raw_type`` renders verbatim after ``TYPE``, e.g. ``sparse_grams(3, 20, 256, 2, 0)``."""
 
     type: Literal["raw"] = "raw"
     raw_type: str = Field(..., alias="rawType")
@@ -392,11 +345,7 @@ SkipIndexDefinition: TypeAlias = Annotated[
 
 
 class TableConstraintDefinition(_StrictModel):
-    """``CONSTRAINT name CHECK expr`` or ``CONSTRAINT name ASSUME expr``.
-
-    Set exactly one of ``check``/``assume``; ``validate.py`` reports anything
-    else as ``constraint_invalid`` (TS enforces the shape in its type).
-    """
+    """Set exactly one of ``check`` and ``assume``."""
 
     name: str
     check: str | None = None
@@ -404,22 +353,7 @@ class TableConstraintDefinition(_StrictModel):
 
 
 class ProjectionDefinition(_StrictModel):
-    """A SELECT projection or an index-only projection.
-
-    Mirrors the TS ``SelectProjectionDefinition | IndexProjectionDefinition``
-    union: a SELECT projection sets ``query``; an index-only projection
-    (``PROJECTION p INDEX (a, b) TYPE basic``) sets ``index`` and ``type`` and
-    has no SELECT body — it only reorders parts to prune on a secondary key.
-    ClickHouse currently accepts ``basic`` as the only index type, but ``type``
-    stays a string so new types work without a DSL change.
-
-    Kind constraints split two ways, mirroring where TS enforces them:
-    states TS's type system cannot represent (neither kind set; ``index``
-    without ``type``) are rejected at construction, while the both-set case —
-    which TS admits structurally — surfaces through ``validate.py`` as
-    ``projection_ambiguous_kind`` (plus ``projection_empty_index`` for a blank
-    index expression).
-    """
+    """Set ``query``, or set ``index`` and ``type`` (only ``basic`` in ClickHouse today)."""
 
     name: str
     query: str | None = None
@@ -444,8 +378,6 @@ SettingValue: TypeAlias = str | int | float | bool
 
 
 class TableRef(_StrictModel):
-    """Database-qualified object reference."""
-
     database: str
     name: str
 
@@ -456,9 +388,7 @@ class TableRenamedFrom(_StrictModel):
 
 
 class TableRetainedBy(_StrictModel):
-    """Set by ``chkit generate --cutover`` with ``--cutover-old keep`` on the
-    table that keeps the pre-cutover rows (``<table>_previous``). Only the
-    snapshot carries it (TS ``TableDefinition.retainedBy``)."""
+    """Marks the ``<table>_previous`` that ``--cutover-old keep`` leaves; only snapshots have it."""
 
     cutover: str
 
@@ -480,13 +410,8 @@ class TableDefinition(_StrictModel):
     projections: list[ProjectionDefinition] | None = None
     constraints: list[TableConstraintDefinition] | None = None
     comment: str | None = None
-    # Per-table plugin configuration (TS `TablePlugins`, e.g.
-    # `{"backfill": {"timeColumn": "ts"}}`). Ignored by the diff engine —
-    # never affects migration planning or SQL generation.
     plugins: dict[str, Any] | None = None
-    # Set on the `<table>_previous` a keep-mode cutover retains (TS
-    # `retainedBy`). `generate` keeps planning it as declared until
-    # `--drop-retained` removes it, so it never reads as a pending drop.
+    # Without this, `generate` would plan to drop the table that a cutover kept.
     retained_by: TableRetainedBy | None = Field(default=None, alias="retainedBy")
 
     model_config = ConfigDict(
@@ -561,12 +486,11 @@ class MaterializedViewDefinition(_StrictModel):
 class DictionaryAttribute(_StrictModel):
     name: str
     type: ColumnType
-    # DEFAULT / null_value for missing keys. Mutually exclusive with expression.
+    # Mutually exclusive with expression.
     default: str | int | float | bool | None = None
-    # EXPRESSION — computed from source columns. Mutually exclusive with default.
     expression: str | None = None
     hierarchical: bool | None = None
-    # Enables bidirectional parent/child lookups. Only valid alongside hierarchical.
+    # Only valid with hierarchical.
     bidirectional: bool | None = None
     injective: bool | None = None
     is_object_id: bool | None = Field(default=None, alias="isObjectId")
@@ -581,7 +505,7 @@ class DictionaryAttribute(_StrictModel):
 
 
 class DictionaryRange(_StrictModel):
-    """``RANGE(MIN ... MAX ...)`` — required by RANGE_HASHED-family layouts."""
+    """Required by RANGE_HASHED-family layouts."""
 
     min: str
     max: str
@@ -594,14 +518,13 @@ class DictionaryDefinition(_StrictModel):
     renamed_from: TableRenamedFrom | None = Field(default=None, alias="renamedFrom")
     attributes: list[DictionaryAttribute]
     primary_key: list[str] = Field(..., alias="primaryKey")
-    # Raw SOURCE(...) body, e.g. `MYSQL(host '...' password '...' ...)`.
+    # The body of SOURCE(...), e.g. `MYSQL(host '...' password '...' ...)`.
     source: str
-    # Raw LAYOUT(...) body, e.g. `HASHED()` / `COMPLEX_KEY_HASHED()`.
+    # The body of LAYOUT(...), e.g. `HASHED()`.
     layout: str
-    # Raw LIFETIME(...) body, e.g. `300` / `MIN 300 MAX 360`.
+    # The body of LIFETIME(...), e.g. `300` or `MIN 300 MAX 360`.
     lifetime: str
     range: DictionaryRange | None = None
-    # Raw SETTINGS(...) key/value pairs.
     settings: dict[str, str | int | float] | None = None
     comment: str | None = None
 
@@ -629,7 +552,6 @@ class ChxCheckConfig(_StrictModel):
         default=None, alias="failOnChecksumMismatch"
     )
     fail_on_drift: bool | None = Field(default=None, alias="failOnDrift")
-    # Off by default so chkit coexists with unmanaged tables on a shared DB.
     fail_on_extra_objects: bool | None = Field(
         default=None, alias="failOnExtraObjects"
     )
@@ -647,8 +569,6 @@ class ChxResolvedCheckConfig(_StrictModel):
     fail_on_pending: bool
     fail_on_checksum_mismatch: bool
     fail_on_drift: bool
-    # Defaulted so pre-existing constructions stay valid; resolve_config
-    # always sets it explicitly (TS default: false).
     fail_on_extra_objects: bool = False
 
 
@@ -674,18 +594,10 @@ class ChxUserClickHouseConfig(_StrictModel):
     password: str | None = None
     database: str | None = None
     secure: bool | None = None
-    # Cluster name for self-managed multi-node clusters. When set, chkit emits
-    # ``ON CLUSTER <name>`` on generated DDL and stores its migration journal
-    # in a replicated engine. Leave unset for single-node, ClickHouse Cloud, or
-    # ObsessionDB (SharedMergeTree auto-replicates — ``ON CLUSTER`` is
-    # unnecessary). Accepts an identifier (e.g. ``"my_cluster"``) or a macro
-    # (e.g. ``"{cluster}"``).
+    # Only for self-managed clusters; leave unset for ClickHouse Cloud and ObsessionDB. An
+    # identifier or a macro such as "{cluster}".
     cluster: str | None = None
-    # The server's MergeTree ``index_granularity`` default (its
-    # ``<merge_tree><index_granularity>`` setting): the value chkit assumes for
-    # a MergeTree table that does not declare ``index_granularity``. Defaults
-    # to 8192, ClickHouse's default. ``drift``, ``check``, ``migrate`` and
-    # ``pull`` stop when the server reports another value.
+    # The server's MergeTree default, 8192 when unset. Commands stop if the server has another.
     index_granularity: int | None = Field(default=None, alias="indexGranularity")
 
     model_config = ConfigDict(
@@ -708,12 +620,7 @@ class ChxResolvedClickHouseConfig(_StrictModel):
     index_granularity: int | None = None
 
 
-# A cluster name is interpolated into ``ON CLUSTER '<name>'``, so constrain it
-# to the characters legal in a ``remote_servers`` key (an XML element name:
-# letters, digits, ``_``, ``-``, ``.``) or a ``{macro}`` — injection-safe
-# inside the single quotes, while still failing fast on typos like quotes or
-# whitespace. ``re.fullmatch`` is used so a multi-line value like
-# ``"prod\nDROP TABLE x"`` cannot slip past a start-only anchor.
+# The name is interpolated into ON CLUSTER '<name>', so only safe characters are allowed.
 _CLUSTER_NAME_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"([A-Za-z_][A-Za-z0-9_.-]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
 )
@@ -750,12 +657,6 @@ class ChxUserConfig(_StrictModel):
 
 
 class ChxConfigEnv(_StrictModel):
-    """Environment passed to a function-style config export.
-
-    Mirrors TS ``ChxConfigEnv`` — lets ``clickhouse.config.py`` export a
-    callable that varies the config per command (e.g. CI vs local).
-    """
-
     command: str | None = None
     mode: str | None = None
 
@@ -819,7 +720,6 @@ MigrationOperationType: TypeAlias = Literal[
     "create_dictionary",
     "drop_dictionary",
     "rename_dictionary",
-    # Zero-downtime cutover of a structural table change (`generate --cutover`).
     "exchange_tables",
     "cutover_validate",
     "cutover_wait_for_inserts",
@@ -833,9 +733,7 @@ MigrationOperationType: TypeAlias = Literal[
 
 
 MigrationOperationMode: TypeAlias = Literal["async", "barrier"]
-"""How `migrate` runs a statement: `async` submits it and polls its query id;
-`barrier` reads the running INSERT query ids once and waits until none of them
-is still running. Unset means synchronous."""
+"""``barrier`` waits for the INSERTs running at its start; None runs the statement synchronously."""
 
 
 class MigrationOperation(_StrictModel):
@@ -845,8 +743,7 @@ class MigrationOperation(_StrictModel):
     sql: str
     warning: str | None = None
     mode: MigrationOperationMode | None = None
-    # One line of SQL `migrate` runs before it attempts the statement again
-    # after an earlier attempt failed or was interrupted.
+    # SQL that `migrate` runs before it attempts the statement again.
     before_retry: str | None = Field(default=None, alias="beforeRetry")
 
     model_config = ConfigDict(
@@ -974,8 +871,6 @@ class ValidationIssue(_StrictModel):
 
 
 class ChxValidationError(Exception):
-    """Raised when a set of definitions fails validation."""
-
     def __init__(self, issues: list[ValidationIssue]) -> None:
         plural = "" if len(issues) == 1 else "s"
         super().__init__(
@@ -984,10 +879,6 @@ class ChxValidationError(Exception):
         self.issues: list[ValidationIssue] = issues
 
 
-# --- DSL constructors -------------------------------------------------------
-
-# Inputs accepted by the public factories. Mirrors the TS shape: callers can
-# pass either Pydantic instances OR plain dicts and we'll validate-on-the-way-in.
 ColumnInput: TypeAlias = ColumnDefinition | dict[str, object]
 SkipIndexInput: TypeAlias = SkipIndexDefinition | dict[str, object]
 ProjectionInput: TypeAlias = ProjectionDefinition | dict[str, object]
@@ -1030,10 +921,8 @@ def table(
     ob = order_by if order_by is not None else orderBy
     from chkit.core.engine import supports_sort_order
 
-    # TS model.ts: an omitted primary key inherits ORDER BY (MergeTree semantics).
     if pk is None:
         pk = ob
-    # Kafka, Distributed, Memory and other engines without sort order take no keys.
     if not supports_sort_order(engine):
         pk = pk or []
         ob = ob or []
@@ -1192,7 +1081,6 @@ def is_schema_definition(value: object) -> bool:
 def collect_definitions_from_module(
     mod: dict[str, object], *, index_granularity: int | None = None
 ) -> list[SchemaDefinition]:
-    """Walk module values, collect SchemaDefinition instances, deduplicate via canonicalization."""
     from chkit.core.canonical import canonicalize_definitions
 
     out: list[SchemaDefinition] = []
@@ -1221,14 +1109,7 @@ ChxConfigFn: TypeAlias = Callable[
 def define_config(
     config: ChxUserConfig | dict[str, object] | ChxConfigFn,
 ) -> ChxUserConfig | ChxConfigFn:
-    """Identity helper that anchors a config object at the call site.
-
-    Mirrors the TypeScript ``defineConfig`` API: accepts a fully constructed
-    ``ChxUserConfig`` model, a plain dict (validated through Pydantic on
-    entry), or a function ``(env: ChxConfigEnv) -> config`` for dynamic
-    per-command configs. Functions are returned unchanged — the config
-    loader calls them with the active ``ChxConfigEnv``.
-    """
+    """A function gets a ``ChxConfigEnv`` and runs on every command."""
     if callable(config) and not isinstance(config, ChxUserConfig):
         return config
     if isinstance(config, ChxUserConfig):
@@ -1279,9 +1160,6 @@ def resolve_config(config: ChxUserConfig) -> ChxResolvedConfig:
             password=ch.password if ch.password is not None else "",
             database=ch.database if ch.database is not None else "default",
             secure=_resolve_secure(ch),
-            # Falsy check (matches TS ``config.clickhouse.cluster``) — ``None``
-            # and ``""`` skip validation and stay ``None``, so cluster mode is
-            # opt-in and never engages silently.
             cluster=_assert_valid_cluster_name(ch.cluster) if ch.cluster else None,
             index_granularity=_assert_valid_index_granularity(ch.index_granularity),
         )
@@ -1300,7 +1178,6 @@ def resolve_config(config: ChxUserConfig) -> ChxResolvedConfig:
 
 
 def configured_index_granularity(config: ChxResolvedConfig) -> int:
-    """The ``index_granularity`` chkit gives a MergeTree table that does not declare it."""
     from chkit.core.table_settings import DEFAULT_INDEX_GRANULARITY
 
     if config.clickhouse is None or config.clickhouse.index_granularity is None:
@@ -1324,13 +1201,7 @@ def _assert_valid_index_granularity(value: int | None) -> int:
 
 
 def _resolve_secure(ch: ChxUserClickHouseConfig) -> bool:
-    """TS ``resolveSecure``: the URL scheme sets the protocol.
-
-    The client takes the protocol, and without a port the scheme's default
-    port, from ``clickhouse.url``, so ``secure`` can only confirm the scheme.
-    A contradicting value raises instead of silently downgrading to plain HTTP
-    or being ignored.
-    """
+    # A contradicting value must not silently downgrade the connection to plain HTTP.
     scheme = urlparse(ch.url).scheme
     if scheme not in ("http", "https"):
         return ch.secure if ch.secure is not None else False
@@ -1345,7 +1216,6 @@ def _resolve_secure(ch: ChxUserClickHouseConfig) -> bool:
         raise ValueError(msg)
     return from_url
 
-# Used by canonical.py to keep dataclass-like helpers in one place.
 @dataclass(frozen=True, config=ConfigDict(extra="forbid", strict=True))
 class _DefinitionKey:
     kind: SchemaKind

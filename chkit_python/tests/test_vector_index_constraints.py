@@ -1,5 +1,3 @@
-"""vector_similarity / raw skip indexes and table constraints (#278), TS parity."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -53,9 +51,6 @@ def vectors(**overrides: Any) -> TableDefinition:
 
 def codes(definition: TableDefinition) -> list[str]:
     return [issue.code for issue in validate_definitions([definition])]
-
-
-# ---------- vector_similarity ----------
 
 
 def test_renders_three_argument_form_with_default_granularity() -> None:
@@ -133,9 +128,6 @@ def test_omitted_granularity_equals_explicit_default() -> None:
     assert plan.operations == []
 
 
-# ---------- raw ----------
-
-
 def test_raw_index_renders_verbatim_and_needs_a_type() -> None:
     raw = {"name": "sg", "expression": "id", "type": "raw",
            "rawType": "sparse_grams(3, 20, 256, 2, 0)", "granularity": 1}
@@ -143,9 +135,6 @@ def test_raw_index_renders_verbatim_and_needs_a_type() -> None:
         vectors(indexes=[raw])
     )
     assert codes(vectors(indexes=[{**raw, "rawType": "  "}])) == ["raw_index_invalid_type"]
-
-
-# ---------- constraints ----------
 
 
 def test_constraints_render_in_create_table_after_indexes() -> None:
@@ -254,9 +243,6 @@ def test_invalid_definitions_fail_planning() -> None:
         plan_diff([], [vectors(constraints=[{"name": "c"}])])
 
 
-# ---------- introspection ----------
-
-
 def _row(type_full: str, granularity: int = 1) -> SystemSkippingIndexRow:
     return SystemSkippingIndexRow(
         database="app", table="vectors", name="idx", expr="embedding", type=type_full,
@@ -318,8 +304,6 @@ def test_parses_constraints_as_clickhouse_stores_them() -> None:
     ) == [TableConstraintDefinition(name="c", check="id > 0")]
     assert parse_constraints_from_create_table_query(None) == []
 
-
-# ---------- drift ----------
 
 CANONICALIZER = MapSqlCanonicalizer(
     expressions={
@@ -409,9 +393,6 @@ def test_drift_reports_changed_vector_index_and_matches_raw_spelling() -> None:
     raw = {"name": "e", "expression": "embedding", "type": "raw",
            "rawType": "vector_similarity('hnsw', 'cosineDistance', 4)", "granularity": 100_000_000}
     assert compare_table_shape(_expected(indexes=[raw, RAW_SPARSE]), _actual(), CANONICALIZER) is None
-
-
-# ---------- pull ----------
 
 
 def test_pull_renders_vector_raw_and_constraints_and_loads_back() -> None:

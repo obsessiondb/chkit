@@ -1,12 +1,3 @@
-"""Build the ``ChxPlugin`` object that registers the ObsessionDB hooks.
-
-The factory ``obsessiondb()`` is what the user puts in their
-``clickhouse.config.py`` ``plugins`` list. It contributes:
-
-- ``on_schema_loaded`` — auto-rewrites ``Shared*`` engines + strips
-  cloud-only settings when the target isn't an ObsessionDB host.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -41,13 +32,11 @@ from chkit_plugin_obsessiondb.engine import (
 
 @dataclass(frozen=True, slots=True)
 class ObsessionDBPluginOptions:
-    """Plugin factory options. Reserved for future tunables."""
+    pass
 
 
 @dataclass
 class _ObsessionDBHooks:
-    """Concrete hook object the plugin runtime introspects via ``hasattr``."""
-
     json_mode_default: bool = False
 
     def on_schema_loaded(
@@ -78,8 +67,6 @@ class _ObsessionDBHooks:
         return result.definitions
 
     def on_snapshot_loaded(self, ctx: ChxOnSchemaLoadedContext) -> list[Any]:
-        # The same settings rewrite as on_schema_loaded, without its notices
-        # and checks: they are about the schema, not about the last snapshot.
         flags = dict(ctx.flags) if ctx.flags else {}
         if resolve_strip_behavior(ctx.config, flags):
             return rewrite_shared_engines(list(ctx.definitions)).definitions
@@ -97,8 +84,6 @@ class _ObsessionDBHooks:
         return None
 
     def on_check(self, ctx: ChxOnCheckContext) -> ChxOnCheckResult | None:
-        # Same target decision as on_schema_loaded: ObsessionDB host or
-        # --force-shared-engines.
         flags = dict(ctx.flags) if ctx.flags else {}
         if resolve_strip_behavior(ctx.config, flags):
             return None
@@ -127,15 +112,11 @@ class _ObsessionDBHooks:
 def create_obsessiondb_plugin(
     _options: ObsessionDBPluginOptions | None = None,
 ) -> ChxPlugin:
-    """Return a ``ChxPlugin`` for inclusion in ``config.plugins``."""
     return ChxPlugin(
         manifest=ChxPluginManifest(name="obsessiondb", api_version=1, version=__version__),
         hooks=_ObsessionDBHooks(),
         extend_commands=[
-            # Mirror of the TS shared-engine override flags. Only `generate` and
-            # `snapshot rebuild` run the on_schema_loaded hooks, so only they act
-            # on these flags (chkit-py declares them as Typer options on those two
-            # commands; see chkit.cli.shared_engine_flags).
+            # Only `generate` and `snapshot rebuild` act on these flags.
             {
                 "command": ["generate", "migrate", "status", "drift", "check", "snapshot"],
                 "flags": [
@@ -158,5 +139,4 @@ def create_obsessiondb_plugin(
 def obsessiondb(
     options: ObsessionDBPluginOptions | None = None,
 ) -> ChxPlugin:
-    """Public factory matching the TS ``obsessiondb()`` registration helper."""
     return create_obsessiondb_plugin(options)

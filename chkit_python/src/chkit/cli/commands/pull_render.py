@@ -1,31 +1,3 @@
-"""Render a Python schema module from a list of SchemaDefinition objects.
-
-Python equivalent of ``packages/plugin-pull/src/render-schema.ts``.
-
-The TS version emits a ``.ts`` file using ``table()/view()/materializedView()``
-from ``@chkit/core``. This Python version emits a ``.py`` file using the
-same-named factories from ``chkit``:
-
-    from chkit import ColumnDefinition, schema, table
-
-    db_events = table(
-        database="db",
-        name="events",
-        engine="MergeTree",
-        columns=[
-            ColumnDefinition(name="id", type="UInt64"),
-        ],
-        primary_key=["id"],
-        order_by=["id"],
-    )
-
-    definitions = schema(db_events)
-
-The output is canonicalized first (deterministic ordering), and the variable
-names are sanitized + collision-deduped so two tables with the same stem
-across databases coexist.
-"""
-
 from __future__ import annotations
 
 import json
@@ -70,7 +42,6 @@ _OBSESSIONDB_STORAGE_POLICY_COMMENT = "set by ObsessionDB on every Shared table;
 
 
 def _table_setting_comment(key: str, *, shared: bool) -> str | None:
-    """Why a pulled setting cannot be altered in place, written next to it (#466)."""
     if key in READONLY_MERGE_TREE_SETTINGS:
         return _READONLY_SETTING_COMMENT
     if key == "storage_policy" and shared:
@@ -83,11 +54,6 @@ def render_schema_file(  # noqa: PLR0912, PLR0915
     *,
     shared_tables: frozenset[str] = frozenset(),
 ) -> str:
-    """Render canonical Python schema source from a list of definitions.
-
-    ``shared_tables`` holds ``database.name`` of the tables ObsessionDB stores
-    as ``Shared*``, whose storage_policy gets a comment.
-    """
     canonical = canonicalize_definitions(list(definitions))
     declaration_counts: dict[str, int] = {}
 
@@ -213,9 +179,6 @@ def render_schema_file(  # noqa: PLR0912, PLR0915
     return "\n".join(lines) + "\n"
 
 
-# ---------- table ----------
-
-
 def _render_table(
     variable_name: str, definition: TableDefinition, *, shared: bool = False
 ) -> list[str]:
@@ -228,7 +191,6 @@ def _render_table(
     ]
     lines.extend(f"        {_render_column(column)}," for column in definition.columns)
     lines.append("    ],")
-    # Distributed, Memory, Kafka and other engines without sort order take no keys.
     if supports_sort_order(definition.engine):
         lines.append(f"    primary_key={_render_string_list(definition.primary_key)},")
         lines.append(f"    order_by={_render_string_list(definition.order_by)},")
@@ -297,7 +259,6 @@ def _render_column(column: ColumnDefinition) -> str:
 
 
 def _render_column_default(value: ColumnDefaultValue) -> str:
-    """Expression defaults (canonical ``fn:`` strings) are written as ``SQLExpression``."""
     parsed = parse_column_default(value)
     if parsed.kind == "expression":
         return f"SQLExpression(expression={_render_string(parsed.sql)})"
@@ -368,9 +329,6 @@ def _render_projection(projection: ProjectionDefinition) -> str:
     return f"ProjectionDefinition(name={_render_string(projection.name)}, {fields})"
 
 
-# ---------- dictionary ----------
-
-
 _HIDDEN_SECRET_NOTE = (
     "# NOTE: password redacted by ClickHouse — replace '[HIDDEN]' with your "
     'credential (e.g. os.environ["X"]).'
@@ -435,9 +393,6 @@ def _render_dictionary_attribute(attribute: DictionaryAttribute) -> str:
     return f"DictionaryAttribute({', '.join(parts)})"
 
 
-# ---------- view ----------
-
-
 def _render_view(variable_name: str, definition: ViewDefinition) -> list[str]:
     return [
         f"{variable_name} = view(",
@@ -447,9 +402,6 @@ def _render_view(variable_name: str, definition: ViewDefinition) -> list[str]:
         *_render_comment_lines(definition.comment),
         ")",
     ]
-
-
-# ---------- materialized view ----------
 
 
 def _render_materialized_view(
@@ -504,9 +456,6 @@ def _render_refresh(refresh: MaterializedViewRefresh) -> list[str]:
     return lines
 
 
-# ---------- helpers ----------
-
-
 def _resolve_variable_name(
     database: str, name: str, counts: dict[str, int]
 ) -> str:
@@ -529,9 +478,7 @@ def _sanitize_identifier(value: str) -> str:
 
 
 def _render_string(value: str) -> str:
-    # Non-ASCII stays as is, as in TS: json.dumps would escape a character
-    # outside the BMP (an emoji) as a surrogate pair, which Python reads back as
-    # two lone surrogates, not the character.
+    # json.dumps would escape an emoji as two surrogates, which Python reads as two characters.
     return json.dumps(value, ensure_ascii=False)
 
 

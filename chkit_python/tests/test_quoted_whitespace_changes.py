@@ -1,5 +1,3 @@
-"""An older snapshot has whitespace in quoted TTL values collapsed to one space (#918)."""
-
 from __future__ import annotations
 
 import pytest

@@ -1,14 +1,3 @@
-"""Class-name and attribute-name rendering for codegen.
-
-1:1 port of ``packages/plugin-codegen/src/naming.ts`` adapted for Python:
-
-- Class names use Pascal/Camel/raw styles plus a ``Row`` suffix
-  (e.g. ``EventsUserActionsRow`` for ``events.user_actions``).
-- Attribute names: Python identifier rules differ from JS (no ``$``).
-  Non-identifier column names get sanitized with an underscore prefix; if
-  even that fails, we fall back to ``f_<safe>``.
-"""
-
 from __future__ import annotations
 
 import keyword
@@ -60,12 +49,6 @@ def _is_valid_python_identifier(value: str) -> bool:
 
 
 def render_attribute_name(name: str) -> str:
-    """Map a ClickHouse column name to a valid Python attribute identifier.
-
-    Returns a tuple-free string. Pydantic models then declare the field via
-    ``Field(..., alias="<original-name>")`` only when the rendered name differs
-    from the original (the caller handles that).
-    """
     if _is_valid_python_identifier(name):
         return name
     sanitized = _NON_IDENT.sub("_", name)
@@ -104,7 +87,6 @@ def resolve_table_names(
     ],
     style: TableNameStyle,
 ) -> list[ResolvedTableName]:
-    """Compute the per-table emitted class names, deduplicating collisions."""
     bases: list[
         tuple[
             TableDefinition

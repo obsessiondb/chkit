@@ -1,8 +1,3 @@
-"""Programmatic SDK surface — port of ``packages/plugin-backfill/src/sdk.ts``.
-
-Everything third-party tooling needs, re-exported from one module.
-"""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.async_backfill import (

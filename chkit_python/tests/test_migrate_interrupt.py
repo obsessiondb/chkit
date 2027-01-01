@@ -1,5 +1,3 @@
-"""Ctrl-C handling of migrate (#816), with real SIGINTs sent to this process."""
-
 from __future__ import annotations
 
 import os

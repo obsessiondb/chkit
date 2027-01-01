@@ -1,11 +1,3 @@
-"""Whitespace outside names is JavaScript's, as in TS (#637).
-
-TS trims with ``String.prototype.trim`` and matches with JS ``\\s``: those skip
-``\\x1c``-``\\x1f`` and ``\\x85`` (NEL) but take ``\\ufeff`` (BOM), which Python's
-``str.strip`` and ``re`` ``\\s`` treat the other way round. Each test mirrors a
-TS test with the same input and expected output (named in its comment).
-"""
-
 from __future__ import annotations
 
 import re
@@ -83,7 +75,6 @@ def test_js_regex_keeps_any_char_and_other_escapes() -> None:
         js_regex(r"[a\S]")
 
 
-# TS packages/core/src/js-whitespace.test.ts "canonical refresh intervals".
 def test_canonical_refresh_intervals() -> None:
     [mv] = canonicalize_definitions([
         materialized_view(
@@ -99,7 +90,6 @@ def test_canonical_refresh_intervals() -> None:
     assert (mv.refresh.every, mv.refresh.offset) == (f"1 HOUR{NEL}", f"{FS}5{FS}MINUTE")
 
 
-# TS packages/core/src/js-whitespace.test.ts "engines".
 def test_engines() -> None:
     assert [is_kafka_engine(f"{BOM}Kafka()"), is_kafka_engine(f"{NEL}Kafka()")] == [True, False]
     assert [engine_name(f"{BOM}MergeTree()"), engine_name(f"{FS}MergeTree()")] == ["MergeTree", ""]
@@ -116,7 +106,6 @@ def test_engines() -> None:
     ]
 
 
-# TS packages/core/src/js-whitespace.test.ts "expressions".
 def test_expressions() -> None:
     assert strip_wrapping_parens(f"({BOM}a{NEL})") == f"a{NEL}"
     assert is_synthetic_ephemeral_default(f"{BOM}defaultValueOfTypeName('UInt8')")
@@ -127,15 +116,12 @@ def test_expressions() -> None:
     assert parse_codec(f"CODEC{NEL}(ZSTD(1))") != parse_codec("CODEC(ZSTD(1))")
 
 
-# chkit-py only: the cutover dependency guard keeps Python's whitespace, which,
-# like ClickHouse's lexer, reads NEL as a space. JavaScript whitespace would
-# miss `FROM<NEL>t` and let a cutover recreate a view that reads the table.
+# ClickHouse's lexer reads NEL as a space; JavaScript does not.
 def test_cutover_dependency_guard_keeps_reading_nel_as_whitespace() -> None:
     assert reads_table(f"SELECT * FROM{NEL}t", ("default", "t"), "default")
     assert reads_table(f"SELECT * FROM app{NEL}.{NEL}t", ("app", "t"), "default")
 
 
-# TS packages/core/src/js-whitespace.test.ts "validation".
 def test_validation() -> None:
     issues = validate_definitions([
         dictionary(
@@ -183,7 +169,6 @@ def test_validation() -> None:
     assert "app.mv1" in issues[2].message
 
 
-# TS packages/clickhouse/src/js-whitespace.test.ts "SHOW CREATE DICTIONARY".
 def test_show_create_dictionary() -> None:
     query = (
         f"CREATE DICTIONARY app.d (`k` UInt64,{FS}`v` String{NEL}DEFAULT 'x') PRIMARY KEY k "
@@ -198,7 +183,6 @@ def test_show_create_dictionary() -> None:
     assert parse_dictionary_settings_from_create_dictionary_query(query) == {"max_threads": 1}
 
 
-# TS packages/clickhouse/src/js-whitespace.test.ts "SHOW CREATE TABLE".
 def test_show_create_table() -> None:
     query = (
         f"CREATE TABLE app.t (`id` UInt64, PROJECTION{BOM}p (SELECT id ORDER BY id))"
@@ -211,7 +195,6 @@ def test_show_create_table() -> None:
     assert parse_settings_from_create_table_query(query) == {"index_granularity": "8192"}
 
 
-# TS packages/clickhouse/src/js-whitespace.test.ts "system tables".
 def test_system_tables() -> None:
     column = normalize_column_from_system_row(
         SystemColumnRow(
@@ -234,7 +217,6 @@ def test_system_tables() -> None:
     assert isinstance(index, SkipIndexMinmax)
 
 
-# TS packages/plugin-pull/src/js-whitespace.test.ts "REFRESH separated by JavaScript whitespace".
 def test_pulled_refresh_clause() -> None:
     query = (
         f"CREATE MATERIALIZED VIEW db.mv REFRESH{BOM}EVERY{BOM}1{BOM}HOUR{NEL} "
@@ -243,7 +225,6 @@ def test_pulled_refresh_clause() -> None:
     assert parse_refresh_clause(query) == MaterializedViewRefreshShape(every="1 HOUR")
 
 
-# TS packages/cli/src/test/js-whitespace.test.ts "migrate inputs".
 def test_migrate_inputs() -> None:
     assert preview_statement(f"{BOM}SELECT{FS}1{BOM}") == f"SELECT{FS}1"
     assert parse_setting_flags([f"{BOM}max_threads={BOM}2{NEL}"]) == {"max_threads": f"2{NEL}"}
@@ -253,13 +234,11 @@ def test_migrate_inputs() -> None:
     assert normalize_migration_name(f"{BOM}20260101_x{NEL}", "--retry") == f"20260101_x{NEL}.sql"
 
 
-# TS packages/core/src/js-whitespace.test.ts "string[] flag values".
 def test_string_list_flag_values() -> None:
     flags = parse_flags(["--table", f"{BOM}a,{NEL}b"], [{"name": "--table", "type": "string[]"}])
     assert flags == {"--table": ["a", f"{NEL}b"]}
 
 
-# TS packages/plugin-backfill/src/js-whitespace.test.ts "options and SQL summaries".
 def test_backfill_options_and_sql_summaries() -> None:
     assert parse_byte_size(f"{BOM}10{BOM}M") == 10 * 1024**2
     assert summarize_sql(f"{BOM}SELECT{FS}1{BOM}") == f"SELECT{FS}1"

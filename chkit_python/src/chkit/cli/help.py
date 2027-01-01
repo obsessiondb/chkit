@@ -1,12 +1,3 @@
-"""Help text in the layout of the TS CLI (``packages/cli/src/runtime/help.ts``).
-
-``chkit -h`` and ``chkit <command> -h`` print the same plain text as TS, on
-stdout. Where both CLIs have the same command and flags the text is the same,
-byte for byte (``tests/test_cli_help_parity.py`` diffs it against
-``test/fixtures/cli-help.json``, generated from the TS CLI). Each port lists
-its own commands and flags.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -14,30 +5,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 DOCS_URL = "https://chkit.obsessiondb.com/"
-# A flag label this long or longer goes on its own line (TS ``formatFlagLine``).
 _LABEL_WIDTH = 22
 
-# TS ``TABLE_FLAG`` (``packages/cli/src/runtime/global-flags.ts``).
 TABLE_FLAG_HELP = "Limit command scope to tables by exact name or trailing wildcard prefix"
 
-# ``ctx.meta`` keys the CLI's parser sets for the help (``chkit.cli.main``).
 HELP_PLUGINS_META = "chkit.help_plugins"
 HELP_SUBCOMMAND_META = "chkit.help_subcommand"
 
 INIT_HELP_DESCRIPTION = "Create a Python config and example schema."
 
-# TS's pull is a plugin whose one command is `schema` (``chkit.cli.commands.pull``).
 PULL_SCHEMA_COMMAND = "schema"
 PULL_SCHEMA_DESCRIPTION = "Pull live ClickHouse table schema and write chkit schema file"
 
-# Every command takes these; the help lists them under "Global options".
 _GLOBAL_OPTIONS = frozenset({"--config", "--json"})
 
-# The flags the TS ObsessionDB plugin adds to commands through
-# ``extendCommands``, one help section per extension, shown with
-# --help-plugins. chkit-py declares them on the commands themselves
-# (``chkit.cli.shared_engine_flags``), so its --help-plugins shows them
-# without loading the config.
 _PLUGIN_FLAG_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("obsessiondb", ("--force-shared-engines", "--no-shared-engines")),
 )
@@ -57,7 +38,6 @@ class HelpCommand:
     name: str
     description: str
     flags: tuple[HelpFlag, ...] = ()
-    # (plugin name, flags) for each flag group a plugin adds (TS ``pluginFlags``).
     plugin_flags: tuple[tuple[str, tuple[HelpFlag, ...]], ...] = ()
     subcommands: tuple[HelpCommand, ...] | None = field(default=None)
 
@@ -153,7 +133,6 @@ def format_command_help(command: HelpCommand, subcommand_name: str | None = None
 
 
 def format_init_help(description: str, flags: Sequence[HelpFlag]) -> str:
-    """``chkit init`` has its own layout in TS (``packages/cli/src/commands/init.ts``)."""
     rows = [*flags, HelpFlag("--help", "Show help without creating files", "-h")]
     lines = ["chkit init [options]", "", description, ""]
     lines.extend(f"  {_flag_label(flag).ljust(26)}{flag.description}" for flag in rows)
@@ -162,9 +141,6 @@ def format_init_help(description: str, flags: Sequence[HelpFlag]) -> str:
 
 
 def plugin_help_command(plugin: Any) -> HelpCommand:
-    """A plugin's entry in the help, as TS ``createCommandRegistry`` builds it:
-    a plugin whose only command has the plugin's name is that command, any
-    other plugin is ``chkit <plugin> <command>``."""
     name = plugin.manifest.name
     commands = [
         HelpCommand(
@@ -180,9 +156,6 @@ def plugin_help_command(plugin: Any) -> HelpCommand:
 
 
 def plugin_shortcuts() -> dict[str, Any]:
-    """The plugins whose commands chkit-py runs as top-level commands
-    (``chkit codegen``). The help lists them as TS lists a configured
-    plugin's commands."""
     # Imported here: the plugin imports chkit.cli modules.
     from chkit_plugin_codegen import codegen  # noqa: PLC0415
 
@@ -190,7 +163,6 @@ def plugin_shortcuts() -> dict[str, Any]:
 
 
 def global_help_text(commands: Mapping[str, Any], version: str) -> str:
-    """``chkit -h`` from the Typer group's commands (``click.Command``)."""
     shortcuts = plugin_shortcuts()
     return format_global_help(
         [
@@ -204,9 +176,6 @@ def global_help_text(commands: Mapping[str, Any], version: str) -> str:
 
 
 def command_help_text(command: Any, meta: Mapping[str, Any]) -> str:
-    """``chkit <command> -h`` from a Typer command (``click.Command``) and
-    the ``ctx.meta`` the CLI's parser filled in (``--help-plugins``, the
-    plugin command named before ``-h``)."""
     shortcut = plugin_shortcuts().get(command.name)
     if shortcut is not None:
         return format_command_help(plugin_help_command(shortcut))
@@ -232,7 +201,6 @@ def command_help_text(command: Any, meta: Mapping[str, Any]) -> str:
             if any(name in options for name in names)
         )
     if command.name == "pull":
-        # As TS shows the pull plugin, whose one command is `schema` (#771).
         return format_command_help(
             HelpCommand(
                 "pull",
@@ -279,7 +247,6 @@ def _flag_label(flag: HelpFlag) -> str:
 def _format_flag_line(flag: HelpFlag) -> str:
     label = _flag_label(flag)
     if len(label) >= _LABEL_WIDTH:
-        # TS pads this line to 24, one short of the description column.
         return f"  {label}\n{''.ljust(24)}{flag.description}"
     return f"  {label.ljust(_LABEL_WIDTH)} {flag.description}"
 

@@ -1,29 +1,3 @@
-"""`chkit migrate` — preview or apply pending migrations.
-
-Default behaviour (no flags) is a **plan/preview**, matching the TS reference.
-Pass ``--apply`` (or alias ``--execute``) to actually execute the SQL and
-record entries in the ClickHouse ``_chkit_migrations`` journal.
-
-Flags mirror the TypeScript ``migrateCommand``:
-
-- ``--apply`` / ``--execute``  Apply pending migrations (no prompt).
-- ``--allow-destructive``      Allow migrations whose plan includes
-                               ``risk=danger`` operations.
-- ``--retry <migration>``      Resume a failed migration after editing its
-                               file (skips completed statements).
-- ``--abandon <migration>``    Reset a failed migration so the next apply
-                               runs it from statement 1 (journal only;
-                               previews without ``--apply``).
-- ``--mark-applied <migration>`` / ``--mark-not-applied <migration>``
-                               Record whether the statement that stopped with
-                               ``async_outcome_unknown`` ran, so the next apply
-                               continues from it (journal only; previews
-                               without ``--apply``).
-- ``--setting <name=value>``   ClickHouse query setting sent with each
-                               migration statement (repeatable).
-- ``--json``                   Emit JSON instead of human text.
-"""
-
 from __future__ import annotations
 
 import os
@@ -162,12 +136,9 @@ from chkit.plugins import ChxOnConfigLoadedContext, ChxPlugin
 
 @dataclass(slots=True)
 class _MigrateContext:
-    """Shared state resolved once and threaded through the phases."""
-
     json_mode: bool
     execute_requested: bool
     allow_destructive: bool
-    # Effective settings sent with every migration statement.
     settings: dict[str, str] | None
     mode: str
     migrations_dir: Path
@@ -177,18 +148,15 @@ class _MigrateContext:
     config: ChxResolvedConfig
     plugin_runtime: PluginRuntime
     table_scope: TableScope
-    # The parsed flags the plugin hooks get, keyed as in TS.
     flags: dict[str, Any]
     files: list[str]
     applied_names: set[str]
     pending_all: list[str]
     retry_target: str | None
-    # Runs ``fn`` holding the migrate lock (#716).
     with_lock: WithLock
     query_tracker: Callable[[], QueryTracker | None] = field(default=lambda: None)
     complete_recovery: Callable[[], None] = field(default=lambda: None)
-    # Whether the run applies without the migrate lock because the target
-    # database did not exist (#767).
+    # Applies without the migrate lock because the target database did not exist.
     lockless_bootstrap: Callable[[], bool] = field(default=lambda: False)
 
 
@@ -196,16 +164,12 @@ _T = TypeVar("_T")
 
 
 class WithLock:
-    """Runs a function holding the migrate lock (#716)."""
-
     def __call__(self, fn: Callable[[], _T]) -> _T:
         return fn()
 
 
 @dataclass(frozen=True, slots=True)
 class AbandonContext:
-    """The parts of the migrate context that --abandon reads."""
-
     json_mode: bool
     execute_requested: bool
     journal_store: JournalStateStore
@@ -218,9 +182,6 @@ class AbandonContext:
 
 @dataclass(slots=True)
 class _PendingPlan:
-    """What this run would apply, resolved before any gate."""
-
-    # --table matched no table, so no migration is selected.
     no_scope_match: bool
     pending: list[str]
     undetermined: list[str]
@@ -337,12 +298,9 @@ def run(  # noqa: PLR0917
         bool,
         typer.Option("--json", help="Emit a JSON-formatted summary."),
     ] = False,
-    # Accepted so existing scripts keep working; only generate and snapshot
-    # rebuild run the on_schema_loaded hooks that act on them (as in TS).
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
 ) -> None:
-    # As in TS, every hook gets the flags that were passed, keyed by long name.
     hook_flags = passed_flags(
         {
             "--config": str(config_path) if config_path is not None else None,
@@ -381,9 +339,6 @@ def run(  # noqa: PLR0917
     except (typer.Exit, typer.Abort, TyperException):
         raise
     except Exception as error:
-        # Like the TS CLI's top-level handler: in --json mode stdout carries a
-        # parseable error envelope (with the error's stable code, if it has
-        # one); the message always goes to stderr.
         message = clickhouse_error_message(error)
         if output_json:
             emit_json_error("migrate", {"code": json_error_code(error), "message": message})
@@ -407,7 +362,6 @@ def _run(
     output_json: bool,
     hook_flags: dict[str, Any],
 ) -> None:
-    # Usage errors surface before any connection is made.
     targets = resolve_recovery_targets(
         retry=retry,
         abandon=abandon,
@@ -456,8 +410,7 @@ def _run(
     migrations_dir = Path(os.path.abspath(config.migrations_dir))
     meta_dir = Path(os.path.abspath(config.meta_dir))
 
-    # --abandon and --mark-(not-)applied only change the journal and reject
-    # --table, so they do not read snapshot.json: a conflicted snapshot cannot block them.
+    # These only change the journal, so a conflicted snapshot must not block them.
     snapshot = (
         read_snapshot(meta_dir, index_granularity=configured_index_granularity(config))
         if targets.abandon_target is None and targets.mark_target is None
@@ -468,8 +421,6 @@ def _run(
         table_selector, table_keys_from_definitions(snapshot_defs)
     )
 
-    # As in TS, the on_config_loaded hooks run after the scope is resolved and
-    # before the migrations are listed.
     plugin_runtime.run_on_config_loaded(
         ChxOnConfigLoadedContext(
             command="migrate",
@@ -508,17 +459,14 @@ def _run(
             recovery_coverage = ReplicaFanout(
                 initial_identity.cluster, len(initial_identity.server_uuids),
             )
-        # Every request of the run, journal writes included, first checks
-        # that the run still holds the migrate lock, once it took it (#716).
+        # Every request, journal writes included, must check that the lock is still held.
         lock_holder = _LockHolder()
         client = cast(ClickHouseClient, GuardedClient(raw_client, lock_holder.check))
-        # ``cluster`` opts the journal into ReplicatedReplacingMergeTree
-        # created ``ON CLUSTER`` so history stays consistent across nodes.
         journal_store = JournalStore(
             client, cluster=config.clickhouse.cluster if config.clickhouse else None,
             **({"fanout_override": recovery_coverage} if recovery_coverage else {}),
         )
-        # Reading the journal can upgrade its schema, a write (#790).
+        # Reading the journal can upgrade its schema, a write.
         if execute_requested:
             assert_insert_settings_changeable(
                 cast(ClickHouseClient, raw_client), flag_settings, url_settings
@@ -585,8 +533,6 @@ def _run(
         if targets.mark_target is not None:
             run_mark_outcome(MarkTarget(*targets.mark_target), ctx)
             return
-        # A migration generated for another index_granularity default would
-        # create tables unlike the ones chkit planned for (#466).
         assert_index_granularity_matches_server("migrate", client, config, json_mode=output_json)
 
         _run_checksum_gate(ctx, journal)
@@ -618,12 +564,6 @@ def run_abandon(
     is_interactive: Callable[[], bool] | None = None,
     confirm: Callable[[str], bool] = confirm_abandon,
 ) -> None:
-    """--abandon <migration>: reset a failed migration's journal state.
-
-    The next apply runs it from statement 1. Without --apply it only
-    previews, like the rest of migrate, or asks first in an interactive
-    terminal. Runs before every other gate and applies nothing.
-    """
     interactive = is_interactive or (lambda: not is_background_or_ci())
     state = read_abandonable_state(
         migration=migration,
@@ -661,14 +601,6 @@ def run_abandon(
 
 
 def run_mark_outcome(target: MarkTarget, ctx: _MigrateContext) -> None:
-    """--mark-applied / --mark-not-applied <migration>: record the stopped statement's outcome.
-
-    The operator's outcome for the one statement that stopped with
-    async_outcome_unknown, so the next apply continues from it without running
-    the statements the journal records as completed again. Refuses while that
-    attempt runs on any replica. Without --apply it only previews. Runs before
-    every other gate and applies nothing.
-    """
     flag = "mark-applied" if target.outcome == "applied" else "mark-not-applied"
 
     def log(line: str) -> None:
@@ -719,9 +651,7 @@ def run_mark_outcome(target: MarkTarget, ctx: _MigrateContext) -> None:
 
 
 def _abandon_under_lock(ctx: AbandonContext, migration: str, state: MigrationRowState) -> None:
-    """Resets the state the user saw, holding the migrate lock, so --abandon
-    never rewrites a migration that a running apply is recording (#716)."""
-
+    # Read again under the lock: a running apply may be recording this migration.
     def abandon() -> None:
         current = read_abandonable_state(
             migration=migration,
@@ -743,7 +673,6 @@ def _abandon_under_lock(ctx: AbandonContext, migration: str, state: MigrationRow
 
 
 def _run_checksum_gate(ctx: _MigrateContext, journal: MigrationJournal) -> None:
-    """Block when applied migrations no longer match their recorded checksum."""
     checksum_mismatches = find_checksum_mismatches(ctx.migrations_dir, journal)
     if not checksum_mismatches:
         return
@@ -768,11 +697,6 @@ def _run_checksum_gate(ctx: _MigrateContext, journal: MigrationJournal) -> None:
 
 
 def _resolve_pending_plan(ctx: _MigrateContext) -> _PendingPlan:
-    """Filter by scope, find empty files, and resolve --retry before any gate.
-
-    --retry is resolved even when nothing is pending, so every run reports
-    what it did.
-    """
     plan = _resolve_pending_scope(ctx)
     plan.empty_migrations = find_empty_migrations(ctx.migrations_dir, plan.pending)
     if ctx.retry_target is not None:
@@ -810,7 +734,6 @@ def _resolve_pending_scope(ctx: _MigrateContext) -> _PendingPlan:
 
 
 def _render_nothing_pending(ctx: _MigrateContext, plan: _PendingPlan) -> None:
-    """Nothing to apply: say why, with what --retry did."""
     ctx.complete_recovery()
     if plan.no_scope_match:
         selector = ctx.table_scope.selector or ""
@@ -847,7 +770,6 @@ def _render_nothing_pending(ctx: _MigrateContext, plan: _PendingPlan) -> None:
 
 
 def _render_plan(ctx: _MigrateContext, plan: _PendingPlan) -> bool:
-    """Render the pending plan. True when the JSON plan ended the run."""
     if ctx.json_mode and not ctx.execute_requested:
         payload: dict[str, object] = {
             "mode": ctx.mode,
@@ -896,10 +818,8 @@ def _render_plan(ctx: _MigrateContext, plan: _PendingPlan) -> bool:
 
 
 def _run_empty_migration_gate(ctx: _MigrateContext, empty_migrations: list[str]) -> None:
-    """Refuse to apply pending files without statements; a plan-only run warns."""
     if not empty_migrations:
         return
-    # A JSON plan already returned from _render_plan, so json_mode means --apply.
     apply_possible = ctx.execute_requested or (
         not ctx.json_mode and not is_background_or_ci()
     )
@@ -921,9 +841,6 @@ def _run_empty_migration_gate(ctx: _MigrateContext, empty_migrations: list[str])
 
 
 def _run_barrier_gate(ctx: _MigrateContext, pending: list[str]) -> None:
-    """Refuse to apply when a pending file marks a statement other than a
-    SELECT ``mode=barrier`` (#634), before any migration runs; a plan-only
-    run does not check."""
     apply_possible = ctx.execute_requested or (
         not ctx.json_mode and not is_background_or_ci()
     )
@@ -935,7 +852,6 @@ def _run_barrier_gate(ctx: _MigrateContext, pending: list[str]) -> None:
 
 
 def _run_confirm_gate(ctx: _MigrateContext) -> bool:
-    """In plan mode, stop unless the user confirms an interactive apply."""
     if ctx.execute_requested:
         return True
     if is_background_or_ci() or ctx.json_mode:
@@ -954,7 +870,6 @@ def _run_confirm_gate(ctx: _MigrateContext) -> bool:
 
 
 def _run_destructive_gate(ctx: _MigrateContext, pending: list[str]) -> None:
-    """Block destructive migrations unless allowed, confirmed, or forced."""
     destructive_markers = _collect_destructive_markers_for_pending(
         ctx.migrations_dir, pending
     )
@@ -1010,8 +925,6 @@ def _run_destructive_gate(ctx: _MigrateContext, pending: list[str]) -> None:
 
 
 def _apply_pending(ctx: _MigrateContext, plan: _PendingPlan) -> None:
-    """Apply each pending migration holding the migrate lock (#716), journal
-    it, and emit the final summary."""
     def apply() -> None:
         _apply_plan(ctx, _replan_under_lock(ctx, plan))
     if isinstance(ctx.with_lock, _MigrateLockRunner):
@@ -1021,10 +934,7 @@ def _apply_pending(ctx: _MigrateContext, plan: _PendingPlan) -> None:
 
 
 def _replan_under_lock(ctx: _MigrateContext, plan: _PendingPlan) -> _PendingPlan:
-    """The plan again, from the journal as it is now that this run holds the
-    lock: a run that held it meanwhile may have applied some of the pending
-    migrations, which this run then skips. Anything the plan the user saw
-    does not cover stops the run."""
+    # A run that held the lock meanwhile may have applied some of these migrations.
     journal = ctx.journal_store.read_journal(project_files=ctx.files)
     applied_names = {entry.name for entry in journal.applied}
     mismatches = find_checksum_mismatches(ctx.migrations_dir, journal)
@@ -1054,16 +964,12 @@ def _replan_under_lock(ctx: _MigrateContext, plan: _PendingPlan) -> _PendingPlan
 
 
 class _LockHolder:
-    """The migrate lock this run holds, if any, checked before each request."""
-
     __slots__ = ("completion", "lock", "lockless_bootstrap", "tracker")
 
     def __init__(self) -> None:
         self.lock: MigrateLock | None = None
         self.tracker: QueryTracker | None = None
         self.completion: Callable[[], None] | None = None
-        # Set while the run applies without the lock because the target
-        # database did not exist (#767).
         self.lockless_bootstrap = False
 
     def complete_recovery(self) -> None:
@@ -1074,13 +980,10 @@ class _LockHolder:
     def check(self) -> None:
         if self.lock is not None:
             self.lock.assert_held()
-        # After a first Ctrl-C, only cleanup's requests are sent (#816).
         raise_if_interrupted()
 
 
 class _MigrateLockRunner(WithLock):
-    """Runs a function holding the migrate lock, as TS's ``withLock``."""
-
     def __init__(
         self,
         *,
@@ -1118,7 +1021,6 @@ class _MigrateLockRunner(WithLock):
         self, target: LockTarget | None, allowed: str | None = None,
         identity: QueryIdentity | None = None,
     ) -> None:
-        # With query tracking off, ordinary runs skip the recovery barrier entirely.
         if target is None or (query_tracking_disabled() and not self._cancel_queries):
             return
         assert_cancellation_clear(self._raw_client, target, allowed, identity)
@@ -1131,14 +1033,12 @@ class _MigrateLockRunner(WithLock):
         return LockTarget(database=database, journal_table=table, fanout=fanout)
 
     def assert_recovery_clear(self) -> None:
-        """Fails while a stopped run's recovery is unfinished; read-only, no lock."""
         self._check_recovery_clear(self._lock_target())
 
     def __call__(
         self, fn: Callable[[], _T], selected_files: list[str] | None = None,
         abandon: str | None = None,
     ) -> _T:
-        """`abandon` names the migration --abandon resets, which also leaves unfinished recovery."""
         lock_state = InterruptLock()
         return with_interrupt(
             lock_state, lambda: self._call_held(fn, selected_files, abandon, lock_state)
@@ -1148,7 +1048,6 @@ class _MigrateLockRunner(WithLock):
         self, fn: Callable[[], _T], selected_files: list[str] | None,
         abandon: str | None, lock_state: InterruptLock,
     ) -> _T:
-        # Every run that writes passes here first, interactive or not (#790).
         assert_insert_settings_changeable(
             self._raw_client, self._flag_settings, self._url_settings
         )
@@ -1184,8 +1083,7 @@ class _MigrateLockRunner(WithLock):
             finally:
                 self._holder.lockless_bootstrap = False
         database, table, fanout = found
-        # The heartbeat runs while the run's own requests are in flight; a
-        # client with an HTTP session takes one query at a time.
+        # A client with an HTTP session takes one query at a time.
         open_concurrent = getattr(self._raw_client, "open_concurrent", None)
         heartbeat_client = open_concurrent() if callable(open_concurrent) else None
 
@@ -1315,8 +1213,7 @@ class _MigrateLockRunner(WithLock):
                     abandon_recovery(self._raw_client, target, abandon, lock)
                 return result
             except BaseException:
-                # A step that retries or wraps the guard's error (a poll loop,
-                # a statement error) reports the lost lock, with its code.
+                # A step that retries or wraps the guard's error must still report the lost lock.
                 lock.assert_held()
                 raise
             finally:
@@ -1331,7 +1228,6 @@ class _MigrateLockRunner(WithLock):
 
 
 def _apply_plan(ctx: _MigrateContext, plan: _PendingPlan) -> None:
-    # Progress lines go to stderr in --json mode, so stdout stays one JSON document.
     def log(line: str) -> None:
         typer.echo(line, err=ctx.json_mode)
 
@@ -1393,7 +1289,6 @@ def _apply_plan(ctx: _MigrateContext, plan: _PendingPlan) -> None:
 def _collect_destructive_markers_for_pending(
     migrations_dir: Path, pending: list[str]
 ) -> list[DestructiveOperationMarker]:
-    """List destructive operations in statement order across pending migrations."""
     out: list[DestructiveOperationMarker] = []
     for filename in pending:
         sql = (migrations_dir / filename).read_text(encoding="utf-8")

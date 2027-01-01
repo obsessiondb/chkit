@@ -1,8 +1,3 @@
-"""Text and JSON output of ``chkit snapshot rebuild``.
-
-1:1 port of ``packages/cli/src/commands/snapshot/output.ts``.
-"""
-
 from __future__ import annotations
 
 import os
@@ -25,7 +20,6 @@ _UNREADABLE_LABELS: Final[dict[str, str]] = {
     "invalid_json": "invalid JSON",
     "invalid_shape": "not a chkit snapshot",
 }
-# Text lines kept verbatim from the TS output (some exceed the line length).
 _PLAN_REVIEW_INTRO: Final = "After the rebuild, compare snapshot.json with both sides of the conflict before you commit it:"  # noqa: E501
 _WRITE_REVIEW_INTRO: Final = "Compare snapshot.json with both sides of the conflict before you commit it:"  # noqa: E501
 _REVIEW_RULE: Final = "Every entry that differs from one side must come from a migration file of the other side."  # noqa: E501
@@ -43,8 +37,6 @@ _SHELL_SAFE_PATH: Final[re.Pattern[str]] = re.compile(r"^[\w./-]+$", re.ASCII)
 
 @dataclass(frozen=True, slots=True)
 class PreviousSnapshotReport:
-    """What ``snapshot rebuild`` found in the existing snapshot.json before rewriting it."""
-
     status: PreviousSnapshotStatus
     reason: UnreadableReason | None = None
     added: list[str] = field(default_factory=list[str])
@@ -109,8 +101,7 @@ def format_snapshot_rebuild_text(payload: SnapshotRebuildPayload) -> list[str]:
         lines.extend(f"  ~ {key}" for key in previous.changed)
 
     if previous.status == "conflicted":
-        # Only one of MERGE_HEAD and REBASE_HEAD exists at a time, so each gets its
-        # own line. The labels are shell comments: a line still runs when pasted.
+        # Only one of MERGE_HEAD and REBASE_HEAD exists at a time. Labels must be safe to paste.
         lines.extend(
             [
                 "",
@@ -123,9 +114,7 @@ def format_snapshot_rebuild_text(payload: SnapshotRebuildPayload) -> list[str]:
         )
 
     if previous.status == "unreadable":
-        # `git checkout -- <path>` restores from the index, which still holds a
-        # staged damaged file and refuses an unmerged one. HEAD is the committed
-        # version, but during a merge or rebase it is only one side of the conflict.
+        # Not `git checkout -- <path>`: it restores from the index, which can hold the damaged file.
         lines.extend(
             [
                 "",
@@ -165,8 +154,6 @@ def _format_previous_summary(previous: PreviousSnapshotReport) -> str:
 
 
 def _format_shell_path(file: str) -> str:
-    """The snapshot path for a copy-pasteable command: relative when it is inside
-    cwd, quoted when needed."""
     try:
         from_cwd = os.path.relpath(file, os.getcwd())
     except ValueError:  # different drives on Windows

@@ -1,15 +1,3 @@
-"""Ctrl-C on migrate, as in TS (``packages/cli/src/commands/migrate/interrupt.ts``, #816).
-
-A first SIGINT stops the run with ``KeyboardInterrupt``. While a sync statement
-runs (``deferred_interrupt``), it is deferred: the statement finishes and its
-outcome is recorded first (``as_cleanup``); every other request is refused
-(``raise_if_interrupted``, which the guarded client calls before each one).
-Once the run has ended, its migrate lock released, the process exits with 130.
-When the run does not end within ``INTERRUPT_WAIT_SECONDS``, or on a second
-SIGINT, it exits at once and the lock claim stays in place: a request of the
-run may still be in flight.
-"""
-
 from __future__ import annotations
 
 import os
@@ -30,7 +18,6 @@ _T = TypeVar("_T")
 
 
 class MigrateInterrupted(Exception):  # noqa: N818 - named as the TS abort reason
-    """A request refused, unsent, after a first SIGINT; recorded like a failure."""
 
     def __init__(self) -> None:
         super().__init__("The run was interrupted (SIGINT).")
@@ -38,8 +25,6 @@ class MigrateInterrupted(Exception):  # noqa: N818 - named as the TS abort reaso
 
 @dataclass
 class InterruptLock:
-    """The migrate lock as the interrupted run reports it; ``with_lock`` keeps it current."""
-
     claim: str | None = None
     released: bool = False
 
@@ -56,19 +41,16 @@ _state = _State()
 
 
 def interrupted() -> bool:
-    """Whether a first SIGINT came."""
     return _state.received
 
 
 def raise_if_interrupted() -> None:
-    """Refuses a request not sent yet once a first SIGINT came, unless it is cleanup's."""
     if _state.received and _state.cleanups == 0:
         raise MigrateInterrupted
 
 
 @contextmanager
 def deferred_interrupt() -> Iterator[None]:
-    """A first SIGINT waits for this block (a sync statement and its record)."""
     _state.deferring += 1
     error: Exception | None = None
     stopped = False
@@ -89,7 +71,6 @@ def deferred_interrupt() -> Iterator[None]:
 
 @contextmanager
 def as_cleanup() -> Iterator[None]:
-    """A stop's own writes (a record of an outcome, a revert to prepared), sent after a SIGINT."""
     _state.cleanups += 1
     try:
         yield
@@ -98,7 +79,7 @@ def as_cleanup() -> Iterator[None]:
 
 
 def with_interrupt(lock: InterruptLock, body: Callable[[], _T]) -> _T:
-    """Runs ``body`` with the SIGINT handler (main thread, outermost call only)."""
+    # An exit with a request in flight must leave the lock claim in place.
     if _state.depth > 0 or threading.current_thread() is not threading.main_thread():
         return body()
     timer: threading.Timer | None = None
@@ -157,7 +138,7 @@ def with_interrupt(lock: InterruptLock, body: Callable[[], _T]) -> _T:
 
 
 def _write_bounded(message: str) -> None:
-    """A blocked or closed stderr never keeps the process alive."""
+    # A blocked or closed stderr must not keep the process alive.
     writer = threading.Thread(target=_write_stderr, args=(message,), daemon=True)
     writer.start()
     writer.join(timeout=1.0)
@@ -170,9 +151,7 @@ def _write_stderr(message: str) -> None:
 
 
 def _detail(error: BaseException | None) -> str:
-    """A stop's own error, as TS prints it; not the interrupt itself."""
     cause = error.__cause__ if isinstance(error, KeyboardInterrupt) else error
-    # The refusal itself, or a statement error wrapping it, as TS rethrows it.
     seen = cause
     while seen is not None and not isinstance(seen, KeyboardInterrupt):
         if isinstance(seen, MigrateInterrupted):

@@ -1,10 +1,3 @@
-"""JSON payload builders — port of ``packages/plugin-backfill/src/payload.ts``.
-
-Payloads are plain dicts with camelCase keys so ``--json`` output matches the
-TS CLI byte-for-byte (``None``-valued optional keys are omitted, mirroring
-``JSON.stringify`` dropping ``undefined``).
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -23,8 +16,6 @@ def plan_payload(output: BuildBackfillPlanOutput) -> dict[str, Any]:
         "to": output.plan.to,
         "chunkCount": len(output.plan.chunk_plan.chunks),
     }
-    # Optional keys sit in the TS literal's position; JSON.stringify drops
-    # them when undefined, so omit-on-None keeps key order identical.
     if output.plan.options.max_chunk_bytes is not None:
         payload["maxChunkBytes"] = output.plan.options.max_chunk_bytes
     if output.plan.options.sort_key_column is not None:

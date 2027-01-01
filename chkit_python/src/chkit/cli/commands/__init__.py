@@ -1,5 +1,3 @@
-"""chkit CLI commands."""
-
 from chkit.cli.commands import (
     check,
     drift,

@@ -1,13 +1,3 @@
-"""Read-only commands work for read-only ClickHouse users (#402).
-
-Port of the TS ``read-only-user.e2e.test.ts``. ``status``, ``check`` and
-``migrate`` (plan) read a missing journal as empty and never create it. A user
-with ``readonly = 1`` or ``readonly = 2`` and only ``SELECT`` runs ``query``
-(every digit, #381), ``status``, ``check``, ``drift`` and ``migrate`` (plan);
-``migrate --apply`` fails with ClickHouse's own error, and a journal from before
-per-operation tracking says it needs a user that can ALTER it.
-"""
-
 from __future__ import annotations
 
 import json
@@ -64,7 +54,6 @@ def admin() -> Iterator[ClickHouseClient]:
 
 
 def _project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, label: str) -> tuple[str, str]:
-    """Write the schema; return the table and the journal table names."""
     env = resolve_live_env()
     table = f"{create_prefix(label)}events"
     journal_table = create_journal_table_name(label)
@@ -183,8 +172,6 @@ def test_a_read_only_user_runs_the_read_only_commands(
         plan = as_user("migrate")
         assert (plan["mode"], plan["pending"]) == ("plan", [])
 
-        # A missing journal reads as no applied migrations, and writing one
-        # fails with ClickHouse's own error.
         monkeypatch.setenv("CHKIT_JOURNAL_TABLE", missing_journal)
         status = as_user("status")
         assert (status["applied"], status["pending"]) == (0, 1)
@@ -193,16 +180,13 @@ def test_a_read_only_user_runs_the_read_only_commands(
         assert "Not enough privileges" in json.dumps(apply["error"])
         assert not _journal_exists(admin, missing_journal)
 
-        # A journal from before per-operation tracking needs an ALTER the user
-        # cannot run: say so.
         admin.execute(
             f"CREATE TABLE {quote_ident(env.clickhouse_database)}.{quote_ident(legacy_journal)} "
             "(name String, applied_at DateTime64(3, 'UTC'), checksum String, chkit_version String) "
             "ENGINE = ReplacingMergeTree(applied_at) ORDER BY name"
         )
         monkeypatch.setenv("CHKIT_JOURNAL_TABLE", legacy_journal)
-        # The CLI runs in-process: the error envelope is written only when no
-        # earlier invocation has written JSON.
+        # The error envelope is written only if no earlier invocation in this process wrote JSON.
         _reset_for_testing()
         legacy = CliRunner().invoke(
             app, ["status", "--json", "--config", str(tmp_path / f"{user}.config.py")]
@@ -223,8 +207,6 @@ def test_a_read_only_user_runs_the_read_only_commands(
 def test_a_user_without_alter_on_an_older_journal_migrates_with_one_warning_on_stderr(
     admin: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A user that cannot ALTER a journal an older release created migrates
-    without fingerprints and says so, once, on stderr only (#599)."""
     env = resolve_live_env()
     database = quote_ident(env.clickhouse_database)
     table, journal_table = _project(tmp_path, monkeypatch, "noalter_py")
@@ -273,9 +255,6 @@ def test_a_user_without_alter_on_an_older_journal_migrates_with_one_warning_on_s
 def test_migrate_apply_refuses_a_user_with_async_insert_fixed_before_the_journal_is_upgraded(
     admin: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#790, as TS read-only-user.e2e.test.ts: a user whose constraints fix
-    async_insert = 1 stops with insert_settings_fixed before --apply writes
-    anything, the journal schema upgrade included; plan mode does not check."""
     env = resolve_live_env()
     table, journal_table = _project(tmp_path, monkeypatch, "fixed_insert_py")
     missing_journal = create_journal_table_name("fixed_insert_missing_py")
@@ -306,8 +285,6 @@ def test_migrate_apply_refuses_a_user_with_async_insert_fixed_before_the_journal
             ),
         }
         assert as_user("migrate", "--apply", exit_code=1)["error"] == fixed
-        # An override at the fixed value is checked as sent, and still refused:
-        # chkit's own journal writes send its default.
         override = as_user("migrate", "--apply", "--setting", "async_insert=true", exit_code=1)
         assert override["error"] == fixed
         columns = admin.query(

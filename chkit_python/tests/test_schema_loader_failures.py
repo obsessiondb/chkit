@@ -1,12 +1,3 @@
-"""Port of the load-failure cases in ``packages/core/src/schema-loader.test.ts``.
-
-A schema file that fails to import names the file and the parser position, and
-says which file holds git conflict markers when they caused the failure. The
-Bun/jiti module-cache cases (second import of a failed module) do not apply to
-Python, which compiles each schema file afresh; the same-error-twice
-expectation is still checked.
-"""
-
 from __future__ import annotations
 
 import os
@@ -53,8 +44,7 @@ HINT = "contains unresolved merge conflict markers. Resolve the conflict and run
 
 
 def _schema_dir(tmp_path: Path, files: dict[str, str]) -> Path:
-    # Real path: the loader reports files by their resolved path, and on macOS
-    # the temp directory sits behind the /var symlink.
+    # The loader reports resolved paths, and the macOS temp directory is behind a symlink.
     root = Path(os.path.realpath(tmp_path))
     for name, content in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -82,7 +72,6 @@ def test_names_a_schema_file_that_still_has_merge_conflict_markers(tmp_path: Pat
 
     message = _load_error(root, "*.py")
 
-    # The parser's own error first, then the hint.
     assert message.startswith(f"Failed to load schema file {file}: SyntaxError: ")
     assert f"({file}:" in message
     assert message.endswith(f"\nThe file {HINT}")

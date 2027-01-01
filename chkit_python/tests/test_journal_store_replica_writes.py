@@ -1,10 +1,3 @@
-"""Journal writes on a multi-replica target (#700).
-
-A journal INSERT or ALTER that reaches a replica without the database is
-retried by the client without it, so it must name the database and run only
-once every replica has the journal.
-"""
-
 from __future__ import annotations
 
 import re
@@ -24,10 +17,6 @@ _UNKNOWN_IDENTIFIER = (
 
 @dataclass
 class _Target:
-    """Answers the replica probe with ``probe`` in turn (a str raises it, an
-    int is the replica count, the last one repeats). ``legacy`` makes it a
-    journal an older release created, without the per-operation columns."""
-
     probe: list[str | int]
     legacy: bool = False
     calls: list[str] = field(default_factory=list[str])
@@ -89,7 +78,6 @@ def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_replica_probe_that_fails_is_not_taken_for_a_single_replica() -> None:
-    # The probe reached a replica without the new database yet.
     target = _Target(probe=[_UNKNOWN_DATABASE, 2])
 
     JournalStore(target).write_migration_state(_state())  # type: ignore[arg-type]
@@ -108,8 +96,6 @@ def test_a_replica_probe_that_keeps_failing_stops_the_write() -> None:
 
 
 def test_a_database_that_never_reaches_the_probed_replica_stops_the_write() -> None:
-    """The journal probe succeeded, so a missing database later is lag, not a
-    database to create: the write fails instead of being dropped."""
     target = _Target(probe=[_UNKNOWN_DATABASE])
 
     with pytest.raises(RuntimeError, match="its database is still missing on the replica"):

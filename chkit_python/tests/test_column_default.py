@@ -1,5 +1,3 @@
-"""Port of ``packages/core/src/column-default.test.ts`` (#234)."""
-
 from __future__ import annotations
 
 import json
@@ -68,7 +66,6 @@ def ops(old: list[Column], new: list[Column]) -> list[dict[str, Any]]:
 
 
 def historical_values_warning(column: str) -> str:
-    """The planner's note on a MODIFY COLUMN that changes a DEFAULT or MATERIALIZED expression."""
     return (
         f"Changing the expression for app.events.{column} does not rewrite stored historical "
         "values. Review a separate MATERIALIZE COLUMN migration if a rewrite is required; never "
@@ -78,9 +75,6 @@ def historical_values_warning(column: str) -> str:
 
 def expr(sql: str) -> dict[str, str]:
     return {"expression": sql}
-
-
-# ---------- parse_column_default ----------
 
 
 def test_parse_reads_strings_numbers_and_booleans_as_literals() -> None:
@@ -104,8 +98,6 @@ def test_parse_keeps_comments_inside_the_expression() -> None:
 
 @pytest.mark.parametrize("expression", ["now() # ", "now() #  \n# \t", "now() # \n\u00a0"])
 def test_parse_trims_an_empty_hash_comment_at_the_end_like_whitespace(expression: str) -> None:
-    # ClickHouse reads # as a comment only before a space or `!`: trimming the
-    # space of an empty `# ` comment would leave a bare #, a syntax error.
     assert parse_column_default(SQLExpression(expression=expression)) == ExpressionDefault("now()")
 
 
@@ -121,12 +113,8 @@ def test_parse_keeps_hash_comment_with_text_bang_comment_and_stray_hash() -> Non
     assert parse("now() # note ") == ExpressionDefault("now() # note")
     assert parse("now() #! ") == ExpressionDefault("now() #!")
     assert parse("concat('a', '# ') ") == ExpressionDefault("concat('a', '# ')")
-    # A tab or a no-break space after # starts no comment; validation reports the #.
     assert parse("now() #\t") == ExpressionDefault("now() #")
     assert parse("now() #\u00a0") == ExpressionDefault("now() #")
-
-
-# ---------- canonicalize_column_default ----------
 
 
 def test_canonicalize_stores_an_expression_as_the_trimmed_fn_string() -> None:
@@ -147,9 +135,6 @@ def test_canonicalize_returns_literals_unchanged() -> None:
     assert canonicalize_column_default(True) is True  # noqa: FBT003
 
 
-# ---------- render_default ----------
-
-
 def test_render_quotes_string_literals_escaping_quotes_and_backslashes() -> None:
     assert render_default("it's") == "'it''s'"
     assert render_default("C:\\temp") == "'C:\\\\temp'"
@@ -165,9 +150,6 @@ def test_render_expression_in_either_spelling_without_comments() -> None:
 def test_render_ends_with_newline_after_a_stray_hash() -> None:
     assert render_default(SQLExpression(expression="1 #")) == "1 #\n"
     assert render_default(SQLExpression(expression="now() #\t-- note")) == "now() #\n"
-
-
-# ---------- type helpers ----------
 
 
 @pytest.mark.parametrize(
@@ -240,9 +222,6 @@ def test_does_not_start_with_function_call(value: str) -> None:
     assert starts_with_function_call(value) is False
 
 
-# ---------- rendering ----------
-
-
 def test_renders_sql_expression_as_sql() -> None:
     sql = to_create_sql(events([
         {"name": "updated_at", "type": "DateTime64(3, 'UTC')", "default": expr("now64(3)")}
@@ -269,8 +248,6 @@ def test_quotes_string_literals_and_renders_numbers_and_booleans() -> None:
     assert "`flag` Bool DEFAULT false" in sql
 
 
-# What TS ``String(value)`` writes for each (#466): plain notation for an
-# exponent in [-7, 20], exponential notation outside it.
 @pytest.mark.parametrize(
     ("value", "rendered"),
     [
@@ -374,8 +351,6 @@ def test_each_added_column_stays_its_own_statement_in_a_planned_migration() -> N
     assert "# one" not in migration
 
 
-# ---------- canonicalization and planning ----------
-
 OBJECT_FORM: list[Column] = [
     {"name": "updated_at", "type": "DateTime64(3, 'UTC')", "default": expr("now64(3)")}
 ]
@@ -429,7 +404,6 @@ def test_changing_the_expression_modifies_the_column() -> None:
 
 
 def test_editing_only_a_comment_modifies_the_column_with_the_same_default() -> None:
-    # The snapshot keeps the expression as written, comments included.
     assert [op["sql"] for op in ops(
         [{"name": "ts", "type": "DateTime", "default": expr("now() -- set on insert")}],
         [{"name": "ts", "type": "DateTime", "default": expr("now() -- server time")}],
@@ -453,8 +427,6 @@ def test_adds_no_default_to_a_column_without_one() -> None:
 
 
 def test_upgrades_a_snapshot_holding_a_quoted_function_call_with_one_modify() -> None:
-    # Users who already hit #234 have the quoted literal in snapshot.json. Only
-    # new definitions are validated, so the fix plans one MODIFY COLUMN.
     assert ops(
         [{"name": "seen_at", "type": "DateTime", "nullable": True, "default": "now()"}],
         [{"name": "seen_at", "type": "DateTime", "nullable": True, "default": expr("now()")}],
@@ -468,9 +440,6 @@ def test_upgrades_a_snapshot_holding_a_quoted_function_call_with_one_modify() ->
     assert [op["sql"] for op in ops(
         [{"name": "updated_at", "type": "DateTime64(3, 'UTC')", "default": "now64(3)"}], OBJECT_FORM
     )] == ["ALTER TABLE app.events MODIFY COLUMN `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3);"]
-
-
-# ---------- validation ----------
 
 
 def test_rejects_a_function_call_written_as_a_plain_string() -> None:
@@ -605,7 +574,6 @@ def test_accepts_plain_strings_on_string_columns_or_without_a_call(column: Colum
         {"name": "c", "type": "DateTime", "default": expr("now() # ")},
         {"name": "c", "type": "DateTime", "default": "fn:now() # "},
         {"name": "c", "type": "String", "default": expr("concat('#x', `#y`)")},
-        # `::` casts a column named fn; it is not the legacy prefix.
         {"name": "c", "type": "String", "default": expr("fn::String")},
         {"name": "c", "type": "String", "default": "fn:fn::String"},
     ],
@@ -626,8 +594,6 @@ def test_rejects_an_empty_expression_with_one_issue(value: Any) -> None:
 
 @pytest.mark.parametrize("raw", ['{"expr":"now()"}', "{}", "[]", '{"expression":42}'])
 def test_rejects_a_default_object_that_is_not_an_sql_expression(raw: str) -> None:
-    # TS reports column_default_invalid; the strict Pydantic model refuses the
-    # value when the definition is built.
     with pytest.raises(ValidationError):
         events([{"name": "c", "type": "DateTime", "default": json.loads(raw)}])
 
@@ -736,7 +702,6 @@ def test_reports_the_same_issues_for_canonical_definitions() -> None:
         {"name": "ts", "type": "DateTime", "default": expr("")},
         {"name": "ts", "type": "DateTime", "default_kind": "MATERIALIZED"},
         {"name": "ts", "type": "DateTime", "default_kind": "EPHEMERAL", "default": "now()"},
-        # An ALIAS or bare EPHEMERAL column cannot have a codec either; removing the kind fixes both.
         {"name": "ts", "type": "DateTime", "default_kind": "ALIAS", "default": "fn:now()",
          "codec": {"kind": "ZSTD", "level": 1}},
         {"name": "ts", "type": "DateTime", "default_kind": "EPHEMERAL",
@@ -770,9 +735,6 @@ def test_blocks_to_create_sql_and_plan_diff() -> None:
         to_create_sql(broken)
     with pytest.raises(ChxValidationError):
         plan_diff([], [broken])
-
-
-# ---------- column default kinds ----------
 
 
 def day(**column: Any) -> Column:

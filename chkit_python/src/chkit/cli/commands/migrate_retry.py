@@ -1,8 +1,3 @@
-"""Resolve what ``migrate --retry <migration>`` does in this run.
-
-1:1 port of ``packages/cli/src/commands/migrate/retry.ts``.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
@@ -44,14 +39,11 @@ class RetryResume(BaseModel):
     checksum: str
     total_statements: int = Field(..., serialization_alias="totalStatements")
     completed_statements: int = Field(..., serialization_alias="completedStatements")
-    # 1-based number of the first statement that runs; None when every statement completed.
+    # 1-based; None when every statement completed.
     resume_at_statement: int | None = Field(..., serialization_alias="resumeAtStatement")
-    # Completed statements without an ``-- operation:`` marker.
     unmarked_completed_statements: int = Field(
         ..., serialization_alias="unmarkedCompletedStatements"
     )
-    # The unmarked completed statements the journal recorded without a
-    # fingerprint, so nothing checks their SQL: matched by position only.
     position_only_completed_statements: int = Field(
         ..., serialization_alias="positionOnlyCompletedStatements"
     )
@@ -82,12 +74,6 @@ def resolve_retry(  # noqa: PLR0911 - one return per TS no-op reason
     journal_store: _ReadsMigrationState,
     plugins_rewrite_statements: bool,
 ) -> RetryResolution:
-    """Decide what --retry does, before anything is applied.
-
-    A target that is not an edited in-progress migration is a no-op, so the
-    same command can run against every environment; an edit that moved or
-    changed a statement that already ran raises ``retry_mismatch``.
-    """
     if migration in applied_names:
         return RetryNoop(migration=migration, reason="already_applied")
     if migration not in pending:
@@ -103,11 +89,7 @@ def resolve_retry(  # noqa: PLR0911 - one return per TS no-op reason
     checksum = checksum_sql(sql)
     if state.checksum == checksum:
         return RetryNoop(migration=migration, reason="checksum_unchanged")
-    # The file's statements before on_before_apply; apply checks again against
-    # the statements the plugins return.
-    # When a plugin's on_before_apply may rewrite the statements, the SQL of
-    # the statements that ran is checked by apply, against what the plugins
-    # return, instead of here (#599).
+    # A plugin may rewrite the statements, so apply checks the SQL against what it returns.
     identities = statement_identities(
         extract_statement_operations(sql),
         [
@@ -132,5 +114,4 @@ def resolve_retry(  # noqa: PLR0911 - one return per TS no-op reason
 
 
 def retry_payload(retry: RetryResolution) -> dict[str, Any]:
-    """The ``retry`` object of the ``--json`` payload (camelCase keys)."""
     return retry.model_dump(by_alias=True)

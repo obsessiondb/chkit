@@ -1,8 +1,3 @@
-"""A materialized view whose query changes (#760): in place, unless that could fail or misread.
-
-``test/fixtures/mv-query-changes.json`` is shared with ``mv-query-changes.test.ts``.
-"""
-
 from __future__ import annotations
 
 import json

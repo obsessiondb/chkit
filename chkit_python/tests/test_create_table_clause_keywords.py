@@ -1,10 +1,4 @@
-"""A column named after a clause keyword in a table clause (#918).
-
-ClickHouse stores column names unquoted in the table clauses, so ``ORDER BY
-settings`` names a column. The parser reads a keyword as a clause start only
-where ClickHouse does. Port of ``create-table-clause-keywords.test.ts``.
-"""
-
+# ClickHouse stores column names unquoted in the table clauses.
 from __future__ import annotations
 
 from collections.abc import Callable

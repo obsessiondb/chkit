@@ -1,11 +1,3 @@
-"""`check` prints the same JSON and text as the TS command (#435).
-
-The expected values follow ``packages/cli/src/commands/check/output.ts``: the
-TS keys in TS order (``plugins`` always written), the TS text lines, no schema
-validation, and a plugin fails only with an evaluated, not-ok result that has
-an error-severity finding.
-"""
-
 from __future__ import annotations
 
 import json
@@ -255,14 +247,12 @@ def test_text_matches_the_ts_lines(project: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def test_generate_and_check_warn_about_a_quoted_string_default(project: Path) -> None:
-    """As in TS, a plain string default written as a SQL literal warns without failing."""
     (project / "schema.py").write_text(QUOTED_DEFAULT_SCHEMA, encoding="utf-8")
     expected = [
         "Table app.plans column \"tier\" has plain string default \"'standard'\", which renders "
         "as DEFAULT '''standard''' and keeps the quotes in the value. Use default: \"standard\" "
         "for the value, or use default: { expression: \"'standard'\" } for SQL. If the quotes "
         "belong to the value, ignore this warning.",
-        # SQL escapes are not decoded, so no value is suggested for them.
         "Table app.plans column \"note\" has plain string default \"'line1\\\\nline2'\", which "
         "renders as DEFAULT '''line1\\\\nline2''' and keeps the quotes in the value. Write the "
         "value itself, without SQL quotes or escapes, as a plain string, or use default: "
@@ -281,7 +271,6 @@ def test_generate_and_check_warn_about_a_quoted_string_default(project: Path) ->
 
 
 def test_table_scope_keeps_pending_migrations_of_other_tables(project: Path) -> None:
-    """As in TS, ``--table`` scopes only the drift and plugin checks."""
     (project / "chkit" / "migrations" / "20990101000000_events_only.sql").write_text(
         EVENTS_ONLY_MIGRATION, encoding="utf-8"
     )
@@ -327,7 +316,6 @@ def test_only_an_evaluated_result_with_an_error_finding_fails(project: Path) -> 
 
 
 def test_on_config_loaded_runs_before_on_check_with_the_table_scope(project: Path) -> None:
-    """TS check runs ``onConfigLoaded`` (command, table scope) right before ``onCheck`` (#449)."""
     _write_config(project, "[_config_loaded_probe(False)]")
 
     result = _check("--json", "--table", "events")
@@ -341,7 +329,7 @@ def test_on_config_loaded_runs_before_on_check_with_the_table_scope(project: Pat
 
 def test_an_on_config_loaded_error_fails_check_as_in_ts(project: Path) -> None:
     _write_config(project, "[_config_loaded_probe(True)]")
-    _reset_for_testing()  # an earlier --json run in this process marks JSON as written
+    _reset_for_testing()  # An earlier --json run in this process marks JSON as written.
 
     result = _check("--json")
 
@@ -371,7 +359,6 @@ def test_schema_validation_is_left_to_generate(project: Path) -> None:
 
 
 def test_on_check_gets_the_passed_flags_keyed_as_in_ts(project: Path) -> None:
-    """As in TS, on_config_loaded and on_check get only the flags that were passed, by long name (#450)."""
     config = project / "clickhouse.config.py"
     config.write_text(
         CONFIG.replace("config = define_config", FLAG_PROBE + "\nconfig = define_config")
@@ -401,7 +388,6 @@ def test_on_check_gets_the_passed_flags_keyed_as_in_ts(project: Path) -> None:
 
 
 def test_force_shared_engines_fails_a_distributed_table(project: Path) -> None:
-    """As in TS, the ObsessionDB check reads --force-shared-engines (#450)."""
     (project / "schema.py").write_text(DISTRIBUTED_SCHEMA, encoding="utf-8")
     (project / "clickhouse.config.py").write_text(
         "from chkit_plugin_obsessiondb import obsessiondb\n"

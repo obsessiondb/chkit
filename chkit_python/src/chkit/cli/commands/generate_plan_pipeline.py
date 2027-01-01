@@ -1,14 +1,3 @@
-"""Apply explicit table renames + materialise selected column rename suggestions.
-
-1:1 port of ``packages/cli/src/commands/generate/plan-pipeline.ts``.
-
-Both functions return a new ``MigrationPlan`` with operations sorted by a
-stable rank (drops first, then create-database, then renames, alters,
-object creates). Drops and object creates keep the planner's
-dependency-aware order (#231); the other classes are ordered by key. The
-risk summary is recomputed and the rename suggestions list is filtered.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -32,15 +21,11 @@ from chkit.core.model import (
     _RiskSummary,
 )
 
-# Rank used to order operations within a plan. Drops happen first so the
-# subsequent create/alter steps see a clean slate; rename comes after
-# create-database so a cross-DB rename can land in a freshly-created DB.
+# Drops free names for the creates; a cross-database rename needs its new database.
 _DROP_RANK = 0
 _CREATE_DATABASE_RANK = 1
 _ALTER_TABLE_RENAME_RANK = 2
 _ALTER_RANK = 3
-# Drops and object creates keep the order plan_diff gave them, which is
-# dependency-aware (#231); the classes this pipeline adds to sort by key.
 _CREATE_RANK = 4
 
 
@@ -51,13 +36,6 @@ def apply_selected_rename_suggestions(
     previous_definitions: Sequence[SchemaDefinition],
     next_definitions: Sequence[SchemaDefinition],
 ) -> MigrationPlan:
-    """Replace pairs of (drop, add) column ops with a single RENAME COLUMN.
-
-    The column statements are then ordered again with the renames (#746,
-    #758): ``previous_definitions`` is the schema the plan was made from,
-    after table and dictionary renames, and ``next_definitions`` the schema
-    it reaches.
-    """
     if not selected_suggestions:
         return plan
 
@@ -102,7 +80,6 @@ def apply_explicit_table_renames(
     plan: MigrationPlan,
     mappings: Sequence[TableRenameMapping],
 ) -> MigrationPlan:
-    """Replace pairs of (drop-old, create-new) with a RENAME TABLE statement."""
     if not mappings:
         return plan
 
@@ -159,7 +136,6 @@ def apply_explicit_dictionary_renames(
     plan: MigrationPlan,
     mappings: Sequence[DictionaryRenameMapping],
 ) -> MigrationPlan:
-    """Replace pairs of (drop-old, create-new) with a RENAME DICTIONARY statement."""
     if not mappings:
         return plan
 
@@ -219,7 +195,6 @@ def build_explicit_column_rename_suggestions(
     plan: MigrationPlan,
     mappings: Sequence[ColumnRenameMapping],
 ) -> list[ColumnRenameSuggestion]:
-    """Match CLI/schema column mappings to existing (drop, add) operation pairs."""
     if not mappings:
         return []
 
@@ -262,7 +237,6 @@ def assert_cli_column_mappings_resolvable(
     plan: MigrationPlan,
     next_definitions: Sequence[SchemaDefinition],
 ) -> None:
-    """Every CLI column rename must reference an existing planner pair."""
     for mapping in cli_mappings:
         if not _table_exists(next_definitions, mapping.database, mapping.table):
             spec = (
@@ -312,8 +286,7 @@ def _rank_operation(op: MigrationOperation) -> int:
     return _CREATE_RANK
 
 
-# As in plan_diff, these drops run before every other ALTER: a skip index,
-# constraint or projection that reads a column blocks its DROP COLUMN (#747).
+# A skip index, constraint or projection that reads a column blocks its DROP COLUMN.
 _DEPENDENT_DROPS = frozenset(
     {"alter_table_drop_index", "alter_table_drop_constraint", "alter_table_drop_projection"}
 )
@@ -322,18 +295,7 @@ _DEPENDENT_DROPS = frozenset(
 def _sorted(
     kept: Sequence[MigrationOperation], added: Sequence[MigrationOperation]
 ) -> list[MigrationOperation]:
-    """Combine the planner's operations with the ones this pipeline adds.
-
-    Drops and object creates keep the planner's order, which is
-    dependency-aware (#231); the classes this pipeline adds to are ordered by
-    key, after the drops of skip indexes, constraints and projections as in
-    plan_diff (#747), and operations that share a key keep the planner's order
-    (the sort is stable), so a column's ``REMOVE DEFAULT`` still runs before its
-    ``MODIFY COLUMN``. The planner's column statements fill their key-order
-    positions in the planner's order, which is dependency-aware (#681, #745);
-    ``apply_selected_rename_suggestions`` orders them again with its renames.
-    """
-
+    # Needs a stable sort: a column's REMOVE DEFAULT must stay before its MODIFY COLUMN.
     def sort_key(op: MigrationOperation) -> tuple[int, int, str]:
         rank = _rank_operation(op)
         if rank in (_DROP_RANK, _CREATE_RANK):

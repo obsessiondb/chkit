@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.logging_setup`."""
-
 from __future__ import annotations
 
 import logging
@@ -17,13 +15,7 @@ from chkit.cli.logging_setup import (
 
 @pytest.fixture(autouse=True)
 def _isolated_chkit_logger(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Configure from scratch, then leave the ``chkit`` logger as the test found it.
-
-    A handler configured here writes to this test's captured stderr, which is
-    closed once the test ends. Left in place, it turns every later DEBUG record
-    on the same pytest-xdist worker into a "--- Logging error ---" on the
-    stderr of whichever command is running then.
-    """
+    # A handler left in place would write to a closed stderr in every later test of the worker.
     logger = logging.getLogger("chkit")
     handlers, level, propagate = logger.handlers[:], logger.level, logger.propagate
     monkeypatch.setattr(logging_setup, "_CONFIGURED", False)
@@ -79,7 +71,6 @@ def test_debug_writes_when_enabled(
     monkeypatch.setenv("CHKIT_DEBUG", "1")
     debug("test", "hello", detail={"k": 1})
     captured = capsys.readouterr()
-    # configure_cli_logging() writes to stderr via StreamHandler() default.
     assert "hello" in captured.err
     assert "'k': 1" in captured.err
 

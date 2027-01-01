@@ -1,10 +1,3 @@
-"""Port of ``packages/clickhouse/src/quoted-escapes.e2e.test.ts`` (#639).
-
-The server reads every name and string in ``test/fixtures/quoted-escapes.json``
-as the fixture says, so the lexer tests that share it (both ports) hold
-against ClickHouse itself.
-"""
-
 from __future__ import annotations
 
 import json
@@ -28,8 +21,6 @@ def test_clickhouse_reads_the_escapes_in_quoted_names_and_strings_as_the_shared_
         sql = case["sql"]
         is_string = sql.startswith(("'", "\u2018"))
         query = f"SELECT {sql} AS v" if is_string else f"DESCRIBE (SELECT 1 AS {sql})"
-        # JSON over raw bytes, read as UTF-8 the way the TS client reads them,
-        # so a name that is not valid UTF-8 compares as U+FFFD in both ports.
         raw = client.raw_query(query, fmt="JSONEachRow").decode("utf-8", "replace")
         row = json.loads(raw.splitlines()[0])
         read.append({"sql": sql, "value": row["v" if is_string else "name"]})

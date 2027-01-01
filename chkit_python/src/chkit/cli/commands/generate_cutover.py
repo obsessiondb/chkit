@@ -1,8 +1,3 @@
-"""``generate --cutover``: replace a structural DROP + CREATE with a zero-downtime cutover.
-
-Port of ``packages/cli/src/commands/generate/cutover.ts``.
-"""
-
 from __future__ import annotations
 
 import re
@@ -46,7 +41,6 @@ def resolve_cutover_flags(
     copy: str | None,
     old_table: str | None,
 ) -> ResolvedCutovers:
-    """Reads ``--cutover``, ``--cutover-copy`` and ``--cutover-old``; usage errors raise."""
     requests = [parse_cutover_request(value) for value in cutover]
     if not requests and (copy is not None or old_table is not None):
         msg = (
@@ -85,11 +79,6 @@ def carry_retained_definitions(
     definitions: list[SchemaDefinition],
     drop_retained: list[str],
 ) -> list[SchemaDefinition]:
-    """Tables a keep-mode cutover retained stay planned as they are.
-
-    ``--drop-retained`` leaves one out, which plans its DROP like any removed
-    table. A table the schema declares again is planned from the schema.
-    """
     retained = [
         definition
         for definition in previous_definitions
@@ -121,8 +110,6 @@ def apply_cutovers(
     stamp: str,
     index_granularity: int | None = None,
 ) -> tuple[MigrationPlan, list[PlannedCutover]]:
-    """Replace the DROP + CREATE that ``plan_diff`` emits for each cutover table
-    with the cutover's operations, at the CREATE's position."""
     operations = list(plan.operations)
     planned: list[PlannedCutover] = []
     for request in cutovers.requests:
@@ -190,7 +177,6 @@ def apply_cutovers(
 
 
 def summarize_cutover(cutover: PlannedCutover) -> dict[str, object]:
-    """What ``generate`` reports for each cutover, in JSON and text (TS ``CutoverSummary``)."""
     request, options, names = cutover.request, cutover.options, cutover.names
     target = f"{request.database}.{request.table}"
     next_steps = (
@@ -220,7 +206,6 @@ def summarize_cutover(cutover: PlannedCutover) -> dict[str, object]:
 
 
 def cutover_text_lines(summaries: list[dict[str, object]]) -> list[str]:
-    """Human output for each cutover (TS ``printCutovers``)."""
     lines: list[str] = []
     for summary in summaries:
         key = ", ".join(cast("list[str]", summary["key"]))
@@ -245,9 +230,7 @@ def _assert_no_dependent_recreated(
     definitions: list[SchemaDefinition],
     request: CutoverRequest,
 ) -> None:
-    """A view that reads from or writes into the cutover table and is dropped and
-    recreated by the same migration would miss every INSERT of the cutover: the
-    drop runs before the cutover's first step and the CREATE after its last."""
+    # Such a view is missing during the whole cutover, so it would miss every INSERT.
     target = f"{request.database}.{request.table}"
     table = (request.database, request.table)
     dependents: set[str] = set()

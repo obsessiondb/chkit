@@ -1,5 +1,3 @@
-"""Canonicalize definitions for stable comparison and key derivation."""
-
 from __future__ import annotations
 
 import re
@@ -41,8 +39,6 @@ _T = TypeVar("_T")
 
 
 def _sort_by_name(items: list[_T]) -> list[_T]:
-    # Items always carry a `name: str` attribute (enforced at construction time
-    # by the Pydantic models that flow through here).
     return sorted(items, key=attrgetter("name"))
 
 
@@ -57,8 +53,7 @@ def _sort_kind(kind: SchemaKind) -> int:
 
 
 def _canonicalize_comment(comment: str | None) -> str | None:
-    # An empty comment is no comment: ClickHouse stores both as ''. Trimmed as
-    # TS ``String.prototype.trim`` does.
+    # ClickHouse stores a missing comment as ''.
     return (js_trim(comment) or None) if comment is not None else None
 
 
@@ -75,8 +70,6 @@ def _canonicalize_column(column: ColumnDefinition) -> ColumnDefinition:
             "type": canon_type,
             "comment": _canonicalize_comment(column.comment),
             "codec": canonicalize_codec(column.codec) if column.codec is not None else None,
-            # `SQLExpression` becomes the legacy `fn:` string, so snapshots,
-            # plans, drift and chkit (TS) share one representation (#234).
             "default": canonicalize_column_default(column.default)
             if column.default is not None
             else None,
@@ -106,8 +99,7 @@ def _sorted_settings(
 
 
 def _normalize_optional_clause(value: str | None, *, encode_cr: bool = True) -> str | None:
-    # A clause that is only comments is no clause: `ttl='-- ts + INTERVAL 1 DAY'`
-    # must render `REMOVE TTL`, not `MODIFY TTL ;`.
+    # A comment-only TTL must render REMOVE TTL, not MODIFY TTL ;.
     if not value:
         return None
     return normalize_sql_fragment(value, preserve_quoted=True, encode_cr=encode_cr) or None
@@ -151,9 +143,7 @@ def _canonicalize_table(
     column_names = {js_trim(column.name) for column in definition.columns}
     normalized_order_by = normalize_key_columns(definition.order_by, column_names)
     normalized_primary_key = normalize_key_columns(definition.primary_key, column_names)
-    # TS canonical.ts: when primary_key is empty, fall back to order_by.
-    # Without this, a snapshot written by TS (where omitted PK == order_by)
-    # would never match a Python snapshot (where omitted PK == []).
+    # Snapshots written by chkit (TS) store an omitted primary key as the ORDER BY.
     if not normalized_primary_key:
         normalized_primary_key = list(normalized_order_by)
     return definition.model_copy(
@@ -243,11 +233,6 @@ def _canonicalize_refresh(
     if randomize is not None:
         payload["randomize"] = randomize
     if depends_on is not None and len(depends_on) > 0:
-        # Use the camelCase alias key for the canonical dict so callers that
-        # compare the raw dict to a TS-emitted snapshot see matching keys.
-        # ``model_validate`` accepts both forms thanks to
-        # ``populate_by_name=True``; ``by_alias=True`` on the inner dump
-        # future-proofs us if TableRef ever grows an alias.
         payload["dependsOn"] = [
             d.model_dump(by_alias=True) for d in depends_on
         ]
@@ -334,9 +319,7 @@ def _canonicalize_dictionary(definition: DictionaryDefinition) -> DictionaryDefi
 def canonicalize_definition(
     definition: SchemaDefinition, *, index_granularity: int | None = None
 ) -> SchemaDefinition:
-    """``index_granularity`` is what a MergeTree table that does not declare it
-    gets: the server's MergeTree default, ``clickhouse.indexGranularity`` (8192
-    when None)."""
+    """``index_granularity`` applies to MergeTree tables that do not set it; None means 8192."""
     if isinstance(definition, TableDefinition):
         return _canonicalize_table(definition, index_granularity)
     if isinstance(definition, ViewDefinition):

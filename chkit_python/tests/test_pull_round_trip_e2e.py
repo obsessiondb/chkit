@@ -1,11 +1,3 @@
-"""On a database chkit migrated, pull then generate plans nothing and drift is clean (#466).
-
-The journal table is not pulled, literal defaults read back as expressions,
-every stored setting is pulled (index_granularity, floats in the form
-ClickHouse stores), hidden minmax indexes are left out, and the LIFETIME forms
-ClickHouse stores compare equal to the ones the schema declares.
-"""
-
 from __future__ import annotations
 
 import json
@@ -51,8 +43,7 @@ def test_pull_then_generate_plans_nothing(
     })
     (tmp_path / "clickhouse.config.py").write_text(
         "from chkit import define_config\n"
-        # ObsessionDB writes storage_policy = 's3' into every Shared table; its
-        # plugin gives the schema and the snapshot the same value.
+        # ObsessionDB writes storage_policy = 's3' into every Shared table; the plugin adds it too.
         "from chkit_plugin_obsessiondb import obsessiondb\n\n"
         "config = define_config({\n"
         '    "schema": "./schema.py",\n'
@@ -201,7 +192,6 @@ definitions = schema(
         payload = json.loads(drift.stdout)
         assert payload["tableDrift"] == []
         assert payload["drifted"] is False
-        # Pull writes the form stock ClickHouse stores, on either server (#512).
         assert 'expression="s"' in pulled_content
         assert 'expression="lower(s)"' in pulled_content
         assert 'expression="(a + b) * c"' in pulled_content
@@ -223,8 +213,6 @@ definitions = schema(
 def _assert_rekeyed_table_recreates_and_drifts(
     chkit: Callable[..., Any], tmp_path: Path, pulled_content: str, database: str
 ) -> None:
-    """The pulled key names the column `a, b`; as columns a and b it is another
-    key, which generate plans and drift reports (#558)."""
     assert 'order_by=["id", "`a, b`", "`a b`", "cityHash64(a, b)"]' in pulled_content
     (tmp_path / "schema.py").write_text(pulled_content.replace('"`a, b`"', '"a", "b"'))
     rekeyed = chkit("generate", "--dryrun", "--json")
@@ -233,7 +221,6 @@ def _assert_rekeyed_table_recreates_and_drifts(
         ("drop_table", f"table:{database}.keyed"),
         ("create_table", f"table:{database}.keyed"),
     ]
-    # Drift compares the snapshot, which generate writes, with the live table.
     regenerated = chkit("generate", "--name", "rekey", "--json")
     assert regenerated.exit_code == 0, format_test_diagnostic("chkit generate", regenerated)
     drift = chkit("drift", "--json")
@@ -248,7 +235,6 @@ def _assert_rekeyed_table_recreates_and_drifts(
 def test_pull_uses_order_by_as_the_primary_key_a_table_does_not_declare(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a table created without chkit, pull then drift is clean (#487)."""
     env = resolve_live_env()
     database = f"{create_prefix('pull_keys_py')}db"
     monkeypatch.chdir(tmp_path)
@@ -313,13 +299,6 @@ def test_pull_uses_order_by_as_the_primary_key_a_table_does_not_declare(
 def test_pull_then_generate_plans_nothing_for_objects_whose_names_need_escapes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Names that need escapes in SQL round-trip through pull (#639).
-
-    A table, its columns and key, a view and a materialized view (whose TO
-    target pull reads from the stored query), and a dictionary whose source
-    names the table. The views and the source spell the names as ClickHouse
-    stores them.
-    """
     env = resolve_live_env()
     database = f"{create_prefix('pull_esc_py')}db"
     monkeypatch.chdir(tmp_path)
@@ -344,7 +323,6 @@ def test_pull_then_generate_plans_nothing_for_objects_whose_names_need_escapes(
         '    "plugins": [obsessiondb()],\n'
         "})\n"
     )
-    # Python source for each value, so no backslash sits inside the f-string below.
     q = {
         "db": json.dumps(database),
         "raw": json.dumps("raw\\q"),

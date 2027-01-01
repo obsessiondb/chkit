@@ -1,14 +1,3 @@
-"""Filter pending migrations by ``--table`` scope.
-
-1:1 port of ``packages/cli/src/commands/migrate/scope.ts``.
-
-TS pulls operation summaries from the full ``safety-markers.ts``
-parser. Until that ports, we use the minimal subset needed for scope
-filtering: the ``-- operation: <type> key=<key> risk=<risk>`` line
-emitted by ``migration_store.write_migration``. The same regex would
-fall out of the safety-markers parser anyway.
-"""
-
 from __future__ import annotations
 
 import re
@@ -28,13 +17,9 @@ _OPERATION_LINE = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class ScopeFilterResult:
-    """Result of filtering pending migrations by ``--table`` scope."""
-
     in_scope: list[str]
-    """Migrations to apply under the scope (matched + fail-safe-included)."""
 
     undetermined: list[str]
-    """Migrations included because their target tables can't be parsed."""
 
 
 def _extract_operation_keys(sql: str) -> list[str]:
@@ -46,12 +31,7 @@ def filter_pending_by_scope(
     pending: list[str],
     selected_tables: frozenset[str] | set[str],
 ) -> ScopeFilterResult:
-    """Keep pending migrations whose ``-- operation:`` keys touch a selected table.
-
-    A migration with NO parseable operation markers (hand-written, no
-    chkit header) is included with a record in ``undetermined`` — so the
-    caller can warn rather than silently skip them (the TS gap #36).
-    """
+    # Hand-written migrations without markers must be included, not silently skipped.
     selected_databases = {key.split(".", 1)[0] for key in selected_tables}
 
     in_scope: list[str] = []

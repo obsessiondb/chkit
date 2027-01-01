@@ -1,5 +1,3 @@
-"""Text index normalization and SQL round trips, in parity with TypeScript."""
-
 from __future__ import annotations
 
 import json

@@ -1,9 +1,3 @@
-"""Tests for `chkit.clickhouse.introspect`.
-
-Pure-function tests (no live ClickHouse). The list_* SQL functions are
-exercised via a fake client to keep these in the unit-test suite.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -35,8 +29,6 @@ from chkit.core.model import (
 )
 from chkit.core.text_index_sql import normalize_text_index_sql
 
-# ---------- infer_schema_kind_from_engine ----------
-
 
 def test_infer_kind_for_view() -> None:
     assert infer_schema_kind_from_engine("View") == "view"
@@ -52,15 +44,11 @@ def test_infer_kind_for_table_engines() -> None:
 
 
 def test_infer_kind_returns_dictionary_for_dictionary_engine() -> None:
-    # First-class since the Dictionary primitive (TS 65c90d6).
     assert infer_schema_kind_from_engine("Dictionary") == "dictionary"
 
 
 def test_infer_kind_returns_none_for_empty_string() -> None:
     assert infer_schema_kind_from_engine("") is None
-
-
-# ---------- normalize_column_from_system_row ----------
 
 
 def test_normalize_column_basic() -> None:
@@ -152,11 +140,6 @@ def test_normalize_column_preserves_comment_and_codec() -> None:
         assert isinstance(column.codec, GeneralColumnCodec)
 
 
-# ---------- normalize_index_from_system_row ----------
-
-
-# ObsessionDB keeps the parentheses chkit renders (``(s)``); stock ClickHouse
-# stores ``s``. Pull writes the stock form from either server (#512).
 @pytest.mark.parametrize(
     ("expr", "expected"),
     [
@@ -261,7 +244,7 @@ def test_normalize_index_set_with_max_rows() -> None:
 
 
 def test_normalize_index_set_without_args_stays_raw() -> None:
-    # Rewriting a bare `set` as `set(0)` would change the index (#278).
+    # Rewriting a bare `set` as `set(0)` would change the index.
     row = SystemSkippingIndexRow(
         database="db", table="t", name="idx", expr="x", type="set", granularity=1
     )
@@ -271,16 +254,12 @@ def test_normalize_index_set_without_args_stays_raw() -> None:
 
 
 def test_normalize_index_tokenbf_with_partial_args_stays_raw() -> None:
-    # Zero-padding missing arguments would invent a different index (#278).
     row = SystemSkippingIndexRow(
         database="db", table="t", name="idx", expr="x", type="tokenbf_v1(256)", granularity=1
     )
     idx = normalize_index_from_system_row(row)
     assert isinstance(idx, SkipIndexRaw)
     assert idx.raw_type == "tokenbf_v1(256)"
-
-
-# ---------- build_introspected_tables ----------
 
 
 def _t(name: str, *, engine: str = "MergeTree", create: str | None = None) -> SystemTableRow:
@@ -360,9 +339,6 @@ def test_build_introspected_returns_empty_when_no_tables() -> None:
     assert out == []
 
 
-# ---------- list_schema_objects / list_table_details (fake client) ----------
-
-
 class _FakeResult:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -394,14 +370,12 @@ def test_list_schema_objects_filters_by_kind() -> None:
     assert ("events", "table") in kinds
     assert ("agg", "view") in kinds
     assert ("mv", "materialized_view") in kinds
-    # Dictionaries are first-class since the Dictionary primitive (TS 65c90d6).
     assert ("dict", "dictionary") in kinds
 
 
 def test_list_schema_objects_excludes_chkit_tables_via_sql_text() -> None:
     client = _FakeClient([[]])
     list_schema_objects(client)
-    # The SQL should embed the exclusion clauses.
     assert "NOT startsWith(name, '_chkit_')" in client.queries[0]
     assert "system" in client.queries[0]
 
@@ -472,9 +446,6 @@ def test_schema_object_ref_is_frozen() -> None:
     except (AttributeError, TypeError):
         return
     raise AssertionError("SchemaObjectRef should be frozen")
-
-
-# ---------- parse_materialized_view_target (#382) ----------
 
 
 def test_parse_materialized_view_target_reads_stored_to() -> None:

@@ -1,14 +1,3 @@
-"""1:1 port of ``packages/plugin-backfill/src/async-backfill-parallel-replicas.e2e.test.ts``.
-
-#765: an INSERT SELECT that parallel replicas spread over the replicas of a
-ReplicatedMergeTree target commits rows on the replicas while the initial
-query's query_log row says it wrote none. A failure of such an attempt proves
-nothing, and the chunk INSERT pins settings that keep it from running any
-secondary query. The local stack's embedded Keeper and its
-``parallel_replicas`` cluster (``test/infra/clickhouse.xml``) make that real,
-so this always targets the local stack (``LOCAL_STACK_ENV``).
-"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -28,8 +17,6 @@ from chkit_plugin_backfill.types import BackfillProgress
 from tests.e2e_testkit import LOCAL_STACK_ENV, LiveEnv, create_prefix, poll_until
 
 SOURCE_ROWS = 200_000
-# What a profile with parallel replicas sets: the INSERT runs on the replicas,
-# each writing its share of the rows.
 PARALLEL_REPLICAS_PROFILE = ", ".join(
     [
         "allow_experimental_parallel_reading_from_replicas = 1",
@@ -67,11 +54,10 @@ def ctx() -> Iterator[_Ctx]:
     database = f"{prefix}db"
     user = f"{prefix}user"
     source = f"`{database}`.source"
-    # DDL and counts as the stack's default user, which has no parallel replicas.
     try:
         admin = ClickHouseClient.connect(_config(LOCAL_STACK_ENV))
         admin.query("SELECT 1")
-    except Exception as exc:  # connection failure must fail loudly, never skip
+    except Exception as exc:
         pytest.fail(
             f"Failed to connect to the local test stack at {LOCAL_STACK_ENV.clickhouse_url}: {exc!r}",
             pytrace=False,
@@ -91,7 +77,6 @@ def ctx() -> Iterator[_Ctx]:
     admin.execute(f"GRANT ALL ON `{database}`.* TO `{user}`")
     admin.execute(f"GRANT SELECT ON system.* TO `{user}`")
     admin.execute(f"GRANT REMOTE ON *.* TO `{user}`")
-    # Chunks run as a user whose profile has parallel replicas on.
     executor = _ThreadLocalExecutor(
         _config(
             dataclasses.replace(LOCAL_STACK_ENV, clickhouse_user=user, clickhouse_password=PASSWORD)
@@ -121,11 +106,7 @@ def _count_rows(ctx: _Ctx, table: str) -> int:
 
 
 def _settled_queries(ctx: _Ctx, initial_query_id: str) -> list[dict[str, object]]:
-    """The outcome rows of ``initial_query_id`` and of the secondary queries it
-    started, once none of them runs and query_log holds an outcome for each
-    one it shows started: a reply can come before its own QueryFinish is
-    logged, and a cancelled secondary can still be writing."""
-
+    # A reply can come before its own QueryFinish, and a cancelled secondary can still be writing.
     def read() -> tuple[int, list[dict[str, object]]]:
         ctx.admin.execute("SYSTEM FLUSH LOGS")
         running = ctx.admin.query(
@@ -144,8 +125,7 @@ def _settled_queries(ctx: _Ctx, initial_query_id: str) -> list[dict[str, object]
         ended = {row["query_id"] for row in rows if row["type"] != "QueryStart"}
         return running == 0 and initial_query_id in ended and started <= ended
 
-    # A query that has not started by the time the initial one logged its
-    # outcome gets no work from it any more, so it cannot write.
+    # A query that starts after the initial one's outcome gets no work, so it cannot write.
     value = poll_until(read, settled, timeout=30.0, interval=0.5)
     assert settled(value), (
         f"queries of {initial_query_id} still running or without an outcome: {value!r}"
@@ -164,8 +144,7 @@ def _secondaries(rows: list[dict[str, object]]) -> list[dict[str, object]]:
 def test_the_chunk_insert_runs_no_secondary_query_under_a_profile_with_parallel_replicas(
     ctx: _Ctx,
 ) -> None:
-    # The profile spreads an unpinned INSERT over the replicas: the initial
-    # query says it wrote nothing.
+    # The profile spreads the unpinned INSERT, so the initial query says it wrote nothing.
     control = _create_target(ctx, "control")
     control_id = f"{ctx.prefix}control"
     ctx.executor.submit(f"INSERT INTO {control} SELECT * FROM {ctx.source}", control_id)
@@ -223,8 +202,7 @@ def test_a_failed_attempt_that_ran_secondary_queries_is_not_replayed_by_replay_f
     plan_id = f"{ctx.prefix}failed"
     chunk_id = "c0"
     query_id = f"backfill-{plan_id}-{chunk_id}"
-    # Unpinned, so the profile spreads it over the replicas; it fails partway,
-    # after a replica may have committed blocks the initial query does not count.
+    # Fails partway, after a replica may have committed blocks the initial query does not count.
     spread_failure = (
         f"INSERT INTO {target} SELECT id, payload FROM {ctx.source} "
         "WHERE throwIf(id = 190000, 'late block') = 0 "

@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.plugin_runtime` — load, hooks, dispatch, errors."""
-
 from __future__ import annotations
 
 from typing import Any, cast
@@ -70,9 +68,6 @@ def _plugin(
     )
 
 
-# ---------- validation ----------
-
-
 def test_load_rejects_empty_plugin_name() -> None:
     bad = ChxPlugin(manifest=ChxPluginManifest(name=""))
     with pytest.raises(PluginValidationError, match="missing a `name`"):
@@ -89,9 +84,6 @@ def test_load_rejects_duplicate_plugin_names() -> None:
 def test_load_accepts_valid_plugins() -> None:
     runtime = load_plugin_runtime([_plugin("alpha"), _plugin("beta")])
     assert [e.plugin.manifest.name for e in runtime.plugins] == ["alpha", "beta"]
-
-
-# ---------- on_init / on_complete ----------
 
 
 class _RecordingHooks:
@@ -141,12 +133,7 @@ def test_on_complete_propagates_exit_code() -> None:
     assert hooks.events == ["complete:migrate:3"]
 
 
-# ---------- on_schema_loaded threading ----------
-
-
 class _AppendsTagHook:
-    """A schema-hook that appends a marker definition between plugins."""
-
     def __init__(self, marker: str) -> None:
         self.marker = marker
 
@@ -211,9 +198,6 @@ def test_on_schema_loaded_returning_none_keeps_input() -> None:
     assert out[0].name == "t"
 
 
-# ---------- on_check (collects results) ----------
-
-
 def test_on_check_collects_results_from_each_plugin() -> None:
     class _Hook:
         def __init__(self, name: str) -> None:
@@ -242,9 +226,6 @@ def test_on_check_collects_results_from_each_plugin() -> None:
         )
     )
     assert {r.plugin for r in results} == {"a", "b"}
-
-
-# ---------- command dispatch ----------
 
 
 def test_run_plugin_command_returns_int_exit_code() -> None:
@@ -288,9 +269,6 @@ def test_run_plugin_command_returns_int_exit_code() -> None:
 
 
 def test_run_plugin_command_invokes_on_before_plugin_command_short_circuit() -> None:
-    """Mirrors TS `runPluginCommand`: if any plugin's on_before_plugin_command
-    returns Handled, the command's `run` is skipped and the exit_code propagated.
-    """
     command_ran = {"value": False}
 
     def cmd_run(_ctx: Any) -> int:
@@ -336,7 +314,7 @@ def test_run_plugin_command_invokes_on_before_plugin_command_short_circuit() -> 
     )
 
     assert code == 7
-    assert command_ran["value"] is False  # short-circuited
+    assert command_ran["value"] is False
 
 
 def test_run_plugin_command_raises_for_unknown_command() -> None:
@@ -364,9 +342,6 @@ def _make_command_ctx(runtime: PluginRuntime) -> Any:
         plugin_runtime=runtime,
         plugin_context=null_plugin_context(),
     )
-
-
-# ---------- get_context ----------
 
 
 class _FakeExecutor:
@@ -402,8 +377,6 @@ def _get_context_input() -> ChxGetContextInput:
 
 
 def test_resolve_context_runs_every_hook_and_the_last_executor_wins() -> None:
-    # As TS resolveContext (#686): each plugin executor replaces the one
-    # before it, which is closed.
     events: list[str] = []
     first = _FakeExecutor("first", events)
     second = _FakeExecutor("second", events)
@@ -433,9 +406,6 @@ def test_resolve_context_hook_error_closes_the_current_executor() -> None:
         runtime.resolve_context(_get_context_input())
     assert str(excinfo.value) == 'Plugin "broken" failed in getContext: no service'
     assert events == ["get_context:first", "get_context:broken", "close:first"]
-
-
-# ---------- error wrapping ----------
 
 
 class _BoomHook:
@@ -483,9 +453,6 @@ def test_internal_plugin_hook_error_is_not_wrapped() -> None:
                 options={},
             )
         )
-
-
-# ---------- runtime introspection ----------
 
 
 def test_get_command_returns_none_when_plugin_missing() -> None:

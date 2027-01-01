@@ -1,11 +1,3 @@
-"""Reads of :class:`chkit.cli.journal_store.JournalStore` never write (#402).
-
-A read-only user (``readonly = 1`` or ``2``, ``SELECT`` only) runs status,
-check and migrate (plan): reading must not create or alter the journal, and a
-missing journal reads as no applied migrations. Same as the TS
-``reads never write the journal (#402)`` tests.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -28,8 +20,6 @@ class _Result:
 
 @dataclass
 class _Client:
-    """Answers every query with no rows, unless ``fail`` returns an error."""
-
     fail: Callable[[str, list[str]], Exception | None]
     queries: list[str] = field(default_factory=list[str])
     executed: list[str] = field(default_factory=list[str])

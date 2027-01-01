@@ -1,14 +1,3 @@
-"""`chkit plugin [<name> [<command>]]` — list configured plugins / dispatch commands.
-
-1:1 port of the user-facing surface of ``packages/cli/src/commands/plugin.ts``.
-
-Usage:
-
-    chkit plugin                     # list every configured plugin + its commands
-    chkit plugin <name>              # list commands registered by one plugin
-    chkit plugin <name> <command>    # dispatch the plugin command (with --args)
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -59,16 +48,12 @@ from chkit.plugins import (
 
 NO_PLUGINS_MESSAGE = "No plugins configured. Add entries to config.plugins first."
 
-# The shortcuts that report a missing plugin by name, as TS
-# ``WELL_KNOWN_PLUGIN_COMMANDS`` (#776).
 _WELL_KNOWN_PLUGIN_COMMANDS: dict[str, str] = {
     "codegen": "Codegen",
 }
 
 class UnknownPluginError(LookupError):
-    """No configured plugin has the name. As in TS, a plain error of the
-    command: its message on stderr, exit 1 and the ``error`` envelope under
-    ``--json``."""
+    pass
 
 
 def _unknown_plugin_error(plugin_name: str, loaded: list[LoadedPlugin]) -> UnknownPluginError:
@@ -79,8 +64,6 @@ def _unknown_plugin_error(plugin_name: str, loaded: list[LoadedPlugin]) -> Unkno
 
 
 def _fail_no_plugins(*, json_mode: bool) -> NoReturn:
-    """As TS: the message on stderr, or under ``--json`` a payload whose
-    ``error`` is the message; exit 1 either way."""
     if json_mode:
         emit_json("plugin", {"error": NO_PLUGINS_MESSAGE, "plugins": []})
     else:
@@ -139,14 +122,6 @@ def _list_one(entry: LoadedPlugin, *, json_mode: bool) -> None:
 def _split_positionals_and_flags(
     tokens: list[str], flag_defs: list[dict[str, Any]]
 ) -> tuple[list[str], ParsedFlags]:
-    """Separate forwarded tokens into positionals and parsed option flags.
-
-    Mirrors the TS dispatcher: option tokens are validated against the plugin
-    command's declared flags (unknown ``--flags`` error out via
-    ``UnknownFlagError``), everything else stays positional. A flag never
-    takes ``--`` as its value, so the first one ends the flags: every token
-    after it is a positional as is, even when it starts with ``-`` (#568).
-    """
     allowed = {"name", "type", "description", "placeholder", "negation", "short"}
     defs = [
         cast("FlagDef", {k: v for k, v in entry.items() if k in allowed})
@@ -182,7 +157,6 @@ def _split_positionals_and_flags(
 def _extended_flag_defs(
     runtime: Any, plugin_name: str
 ) -> list[dict[str, Any]]:
-    """Flags other plugins register against this command (TS ``extendCommands``)."""
     extended: list[dict[str, Any]] = []
     for entry in runtime.plugins:
         for extension in entry.plugin.extend_commands or []:
@@ -201,7 +175,6 @@ def _init_hooks(
     output_json: bool,
     flags: ParsedFlags,
 ) -> None:
-    """Run the on_init hooks, as TS ``bin/chkit.ts`` does before any command."""
     command_lifecycle.run_on_init(
         runtime,
         ChxOnInitContext(
@@ -220,10 +193,6 @@ def _init_hooks(
 def _forwarder_context(
     runtime: PluginRuntime, config: ChxResolvedConfig, *, config_path: str, flags: ParsedFlags
 ) -> Iterator[None]:
-    """``chkit plugin`` is itself a command, so its get_context hooks run with
-    its own flags, as in TS (where every command is a plugin command). As in
-    TS ``runPluginCommand``, the context lives until the command (listing or
-    the target command) ends, then is disposed."""
     plugin_context = runtime.resolve_context(
         ChxGetContextInput(
             config=config,
@@ -243,14 +212,6 @@ def _forwarder_context(
 def _resolve_plugin_table_scope(
     schema: list[str], selector: str | None
 ) -> TableScope:
-    """The scope of a plugin command that declares ``--table`` (TS
-    ``resolvePluginTableScope``, #565).
-
-    Without a selector the scope is unfiltered whatever the schema holds, so
-    only a selector needs the schema. A plugin command that needs the schema
-    loads it and reports its load errors itself, so a load error here leaves
-    the selector resolved against no tables. An invalid selector raises.
-    """
     if not selector:
         return resolve_table_scope(None, [])
     try:
@@ -271,24 +232,6 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
     config_flag: str | None = None,
     print_help: Callable[[], None] | None = None,
 ) -> None:
-    """Load config + plugins, parse forwarded flags, run one plugin command.
-
-    Shared by ``chkit plugin <name> <cmd>`` and the top-level shortcuts
-    (``chkit codegen``), mirroring the TS CLI.
-    As there, a flag error ends the command before any hook; then on_init
-    runs, then on_config_loaded on a shortcut, then the command (with its
-    on_before_plugin_command and get_context hooks). The CLI group runs
-    on_complete (#488). An unknown plugin or command is reported after
-    on_init, as in TS; a shortcut given an unknown command runs
-    ``print_help`` after the error (not under ``--json``), as TS prints the
-    command's help; given no command (``command_name`` None), it runs
-    ``print_help`` alone.
-
-    As in TS, the command's flags also hold the global flags given:
-    ``--json`` on every path, and ``--config`` (``config_flag``, the raw
-    value) only from the shortcuts, which parse it with the command's flags;
-    ``chkit plugin`` strips it first. A flag not given has no key.
-    """
     config = load_config(config_path, ChxConfigEnv(command=invoking_command))
     plugins = [p for p in config.plugins if isinstance(p, ChxPlugin)]
     is_forwarder = invoking_command == "plugin"
@@ -297,9 +240,6 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
     )
     resolved_config_path = loaded_config_path(config_path)
 
-    # The global flags TS parses with the command's own: --json, and on a
-    # shortcut also --config (`chkit plugin` strips it, so passes no
-    # config_flag).
     own_flags: ParsedFlags = {}
     if config_flag is not None:
         own_flags["--config"] = config_flag
@@ -313,8 +253,6 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
     flags: ParsedFlags
     positionals: list[str] = []
     if found is None:
-        # As in TS, an unknown plugin or command is reported after on_init,
-        # which then gets only the forwarder's flags (none on a shortcut).
         flags = own_flags if is_forwarder else {}
     else:
         flag_defs = [*(found[0].flags or []), *_extended_flag_defs(runtime, plugin_name)]
@@ -322,8 +260,6 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
             positionals, parsed = _split_positionals_and_flags(tokens, flag_defs)
         except (UnknownFlagError, MissingFlagValueError) as error:
             report_flag_error(invoking_command, str(error), json_mode=output_json)
-        # A command that takes no arguments rejects them as core commands do, in
-        # click's words, before on_init and the command run (#659).
         if not found[0].takes_args and positionals:
             report_usage_error(
                 invoking_command,
@@ -353,7 +289,6 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
         if entry is None:
             well_known = _WELL_KNOWN_PLUGIN_COMMANDS.get(invoking_command)
             if well_known is not None:
-                # As TS reports a well-known plugin command whose plugin is missing.
                 report_usage_error(
                     invoking_command,
                     f"{well_known} plugin is not configured. Add it to config.plugins first.",
@@ -362,8 +297,6 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
                 )
             raise _unknown_plugin_error(plugin_name, list(runtime.plugins))
         if command_name is None:
-            # A shortcut given no command shows its help after on_init (with
-            # no flags), as TS does, also under --json.
             if print_help is not None:
                 print_help()
             return
@@ -383,16 +316,12 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
                 on_text=print_help,
             )
 
-        # Set only when the command declares --table (#565). As in TS, the scope
-        # is resolved after on_init and before on_config_loaded, which gets it.
         table_selector = flags.get("--table")
         table_scope = _resolve_plugin_table_scope(
             config.schema_,
             table_selector if isinstance(table_selector, str) else None,
         )
         if not is_forwarder:
-            # TS runs on_config_loaded for a plugin command run by its own name,
-            # not through `chkit plugin`.
             run_on_config_loaded_or_exit(
                 runtime,
                 ChxOnConfigLoadedContext(
@@ -422,11 +351,6 @@ def dispatch_plugin_command(  # noqa: PLR0912, PLR0915
 
 
 class _LazyClickHouseClient:
-    """A :class:`ClickHouseClient` for the ``clickhouse`` block that connects
-    when a command first calls one of its methods. Reading its configuration,
-    looking a method up or closing it sends nothing; once closed it does not
-    connect again."""
-
     def __init__(self, config: ChxResolvedClickHouseConfig) -> None:
         self._config = config
         self._client: ClickHouseClient | None = None
@@ -451,8 +375,6 @@ class _LazyClickHouseClient:
             return self._client
 
     def __getattr__(self, name: str) -> Any:
-        # Only the client's public methods; anything else (a private name, or
-        # a dunder `copy` looks up) is missing, as on an object without it.
         method = getattr(ClickHouseClient, name, None) if not name.startswith("_") else None
         if not callable(method):
             raise AttributeError(name)
@@ -488,10 +410,7 @@ def _run_command(
     flags: ParsedFlags,
     table_scope: TableScope,
 ) -> int:
-    # As TS createClickHouseExecutor, the default executor connects on first
-    # use: a command that sends no SQL (codegen, or one a plugin's get_context
-    # gives its own executor) never connects to the `clickhouse` block, and
-    # one that does gets the connection error.
+    # Connects on first use: a command that sends no SQL must not need a connection.
     plugin_context = null_plugin_context()
     cm = None
     if config.clickhouse is not None:
@@ -508,9 +427,6 @@ def _run_command(
             options={},
             raw_options={},
             table_scope=table_scope,
-            # TS routes plugin prints through printOutput: --json emits real
-            # JSON (bare strings wrapped in {schemaVersion, message}); plain
-            # mode prints strings only.
             print=lambda value: print_output(value, json_mode=output_json),
             plugin_runtime=runtime,
             plugin_context=plugin_context,
@@ -557,7 +473,6 @@ def run(
                 [p for p in config.plugins if isinstance(p, ChxPlugin)], plugin_name
             )
         )
-        # As in TS, listing is a command too: on_init and get_context run.
         resolved_config_path = loaded_config_path(config_path)
         own_flags: ParsedFlags = {"--json": True} if output_json else {}
         _init_hooks(
@@ -595,9 +510,6 @@ def run(
 
 
 def _with_builtin_pull(plugins: list[ChxPlugin], plugin_name: str | None) -> list[ChxPlugin]:
-    """The configured plugins and, for ``chkit plugin pull``, the TS pull
-    plugin (#771) unless one named pull is configured: chkit-py has pull as
-    the built-in ``chkit pull``, and TS runs it as a plugin."""
     if plugin_name != "pull" or any(p.manifest.name == "pull" for p in plugins):
         return plugins
     return [*plugins, builtin_pull_plugin()]

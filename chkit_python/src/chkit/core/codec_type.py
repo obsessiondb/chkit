@@ -1,10 +1,4 @@
-"""The value types a column codec sees.
-
-1:1 port of ``packages/core/src/codec-type.ts``. ClickHouse applies a codec to
-each data stream of a column: the values inside Nullable, Array and
-LowCardinality, and each element of a Tuple or Map. Array sizes and null maps
-are not codec input.
-"""
+"""ClickHouse applies codecs to the values inside Nullable, Array, LowCardinality, Tuple and Map."""
 
 from __future__ import annotations
 
@@ -38,8 +32,6 @@ CodecTypeFamily: TypeAlias = Literal[
 
 @dataclass(frozen=True)
 class CodecValueType:
-    """A value type of a column. ``width`` is its size in bytes when known."""
-
     type: str
     family: CodecTypeFamily
     width: int | None = None
@@ -56,8 +48,6 @@ _AGGREGATE_RE: Final = re.compile(
 
 
 def codec_value_types(column_type: str) -> list[CodecValueType] | None:
-    """The value types of a column type, or None when one of them is a type
-    chkit does not model (Variant, Nested, AggregateFunction, ...)."""
     type_ = _normalize_codec_type(column_type)
     wrapper = _WRAPPER_RE.match(type_)
     if wrapper is not None:
@@ -82,10 +72,6 @@ def codec_value_types(column_type: str) -> list[CodecValueType] | None:
 
 
 def codec_has_reachable_float(column_type: str) -> bool | None:
-    """Whether a float is reachable without entering Map or LowCardinality.
-
-    Unknown types stay unknown.
-    """
     type_ = _normalize_codec_type(column_type)
     if re.match(rf"^(LowCardinality|Map)[{JS_WHITESPACE}]*\(", type_):
         return False
@@ -110,11 +96,6 @@ def codec_has_reachable_float(column_type: str) -> bool | None:
 
 
 def codec_value_width(column_type: str) -> int | None:
-    """The byte width ClickHouse fills in for a bare ``Delta`` or ``Gorilla``.
-
-    None (the codec stays bare) when the column's values differ in width, as in
-    ``Tuple(UInt8, UInt64)``, or are unknown.
-    """
     values = codec_value_types(column_type)
     widths = {value.width for value in values} if values is not None else set()
     if len(widths) != 1:
@@ -122,8 +103,7 @@ def codec_value_width(column_type: str) -> int | None:
     return next(iter(widths))
 
 
-# ClickHouse's geo types are aliases it keeps by name in system.columns, so a
-# codec on Point behaves as on Tuple(Float64, Float64).
+# ClickHouse stores these aliases by name; a codec on Point acts on Tuple(Float64, Float64).
 _GEO_TYPES: Final[dict[str, str]] = {
     "Point": "Tuple(Float64, Float64)",
     "Ring": "Array(Point)",
@@ -135,7 +115,6 @@ _GEO_TYPES: Final[dict[str, str]] = {
 
 
 def _normalize_codec_type(column_type: str) -> str:
-    """A column type without comments, with a geo alias replaced by what it stands for."""
     type_ = js_trim("".join(
         " " if token.kind in {"line_comment", "block_comment"} else token.text
         for token in tokenize_sql(column_type)
@@ -227,8 +206,7 @@ def _enum_width(arguments_text: str) -> int | None:
     if not entries:
         return None
     for entry in entries:
-        # A quoted label, then nothing or ``= value``. Scanned, not matched with
-        # a regex, so a long run of whitespace cannot backtrack.
+        # Scanned because a regex can backtrack on a long run of whitespace.
         if not entry.startswith("'"):
             return None
         label_end = find_quote_end(entry, 0, "'")
@@ -256,6 +234,5 @@ _ELEMENT_NAME_RE: Final = re.compile(
 
 
 def _strip_element_name(element: str) -> str:
-    """``a UInt8`` or ```a b` UInt8`` in a named Tuple is the element type ``UInt8``."""
     named = _ELEMENT_NAME_RE.match(js_trim(element))
     return named.group(1) if named is not None and not named.group(1).startswith("(") else element

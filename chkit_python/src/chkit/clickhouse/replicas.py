@@ -1,11 +1,4 @@
-"""Read every replica of a multi-replica target.
-
-Port of ``packages/clickhouse/src/replicas.ts`` (#265). On a target whose
-requests a load balancer spreads over several replicas (a multi-replica
-ObsessionDB service), a read answers from whichever replica it lands on, which
-may not have applied the latest DDL or journal write yet. chkit reads every
-replica through ``clusterAllReplicas`` instead.
-"""
+"""A load balancer can send each read to a replica that has not applied the latest write yet."""
 
 from __future__ import annotations
 
@@ -15,7 +8,7 @@ from typing import Any
 
 from chkit.core.read_settings import STRICT_READ_SETTINGS as STRICT_READ_SETTINGS  # noqa: PLC0414 -- public re-export
 
-# ObsessionDB services expose their replicas as the cluster named ``default``.
+# ObsessionDB services expose their replicas as the cluster named default.
 DEFAULT_CLUSTER = "default"
 
 
@@ -25,18 +18,11 @@ class ReplicaFanout:
     replicas: int
 
 
-# Keyed by ``id(client)``; the client is kept in the value so the id stays valid.
+# The client is kept in the value so its id() is not reused.
 _probes: dict[tuple[int, str], tuple[Any, ReplicaFanout | None]] = {}
 
 
 def resolve_replica_fanout(client: Any, cluster: str | None = None) -> ReplicaFanout | None:
-    """Count the replicas of ``cluster`` (default ``default``) once per client.
-
-    Returns None for a single replica, or when the cluster does not exist or
-    the user cannot query it, so callers keep their single-replica path. Any
-    other failure also returns None, but is not cached: the next call probes
-    again.
-    """
     try:
         return resolve_replica_fanout_or_raise(client, cluster)
     except Exception:
@@ -46,9 +32,6 @@ def resolve_replica_fanout(client: Any, cluster: str | None = None) -> ReplicaFa
 def resolve_replica_fanout_or_raise(
     client: Any, cluster: str | None = None
 ) -> ReplicaFanout | None:
-    """``resolve_replica_fanout`` for a caller that must not take a failed probe
-    for a single replica (#700): a failure other than a missing cluster or a
-    user that cannot query it raises, and is not cached."""
     name = cluster or DEFAULT_CLUSTER
     key = (id(client), name)
     cached = _probes.get(key)
@@ -60,7 +43,6 @@ def resolve_replica_fanout_or_raise(
 
 
 def all_replicas(fanout: ReplicaFanout, source: str) -> str:
-    """``source`` read on every replica, e.g. ``all_replicas(fanout, "system.tables")``."""
     return f"clusterAllReplicas({string_literal(fanout.cluster)}, {source})"
 
 
@@ -81,28 +63,13 @@ def _probe_replicas(client: Any, cluster: str) -> ReplicaFanout | None:
 
 @dataclass(frozen=True)
 class ReplicaAccess:
-    """Whether every replica of a cluster can be read (TS ``ReplicaAccess``).
-
-    The probe reads every replica with ``skip_unavailable_shards = 0``, so a
-    replica that does not answer fails it instead of being left out:
-
-    - ``fanout``: every replica answered; read them through
-      ``clusterAllReplicas``. One host is never taken for a single-node
-      target: the fan-out reads it.
-    - ``partial``: the cluster does not exist, the user may not query it, or
-      the probe returned no replica count. A local read sees one replica of an
-      unknown number, and a row it does not find may be on another.
-    """
-
-    kind: str  # fanout | partial
+    # partial: a row that a local read does not find may be on another replica.
+    kind: str
     fanout: ReplicaFanout | None = None
     reason: str | None = None
 
 
 def probe_replica_access(client: Any, cluster: str | None = None) -> ReplicaAccess:
-    """Probe ``cluster`` (default ``default``) for a caller that must prove a
-    query runs, or ran, on no replica (#765). Any other failure, an
-    unavailable replica included, raises. Not cached."""
     name = cluster or DEFAULT_CLUSTER
     try:
         rows = client.query(
@@ -155,15 +122,13 @@ def _error_code(error: BaseException) -> str | None:
 
 
 def _is_missing_cluster(error: BaseException) -> bool:
-    """The cluster does not exist (CLUSTER_DOESNT_EXIST, or BAD_GET on older
-    servers)."""
+    # Older servers return BAD_GET instead of CLUSTER_DOESNT_EXIST.
     if _error_code(error) in _MISSING_CLUSTER_CODES:
         return True
     return _MISSING_CLUSTER_MESSAGE.search(str(error)) is not None
 
 
 def _is_access_denied(error: BaseException) -> bool:
-    """The user may not query the cluster (ACCESS_DENIED)."""
     if _error_code(error) == "497":
         return True
     return _ACCESS_DENIED_MESSAGE.search(str(error)) is not None

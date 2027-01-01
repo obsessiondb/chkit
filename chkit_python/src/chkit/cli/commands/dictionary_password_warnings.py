@@ -1,8 +1,3 @@
-"""Detect plain-text dictionary passwords in a migration plan.
-
-1:1 port of ``packages/cli/src/commands/generate/dictionary-password-warnings.ts``.
-"""
-
 from __future__ import annotations
 
 import re

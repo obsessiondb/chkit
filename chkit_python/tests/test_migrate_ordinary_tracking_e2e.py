@@ -1,11 +1,3 @@
-"""Ordinary migrate with query tracking (#733).
-
-Port of ``packages/cli/src/test/migrate-ordinary-tracking.e2e.test.ts``: query
-tracking must not change what an ordinary migrate needs or does. A user
-without the REMOTE grant applies as before, and a migrate with nothing pending
-exits without taking the lock.
-"""
-
 from __future__ import annotations
 
 import os
@@ -79,9 +71,7 @@ def make_fixture() -> Iterator[Fixture]:
             f"CREATE TABLE {db}.events (id UInt64) ENGINE = MergeTree ORDER BY id "
             "SETTINGS index_granularity = 1"
         )
-        # A cluster journal is created ON CLUSTER with a replicated engine. The
-        # test creates it first, as a plain table, so it does not depend on ON
-        # CLUSTER DDL.
+        # Created up front as a plain table, so the test does not depend on ON CLUSTER DDL.
         client.execute(
             f"CREATE TABLE {db}.{quote_ident(fixture.journal_table)} (name String, "
             "applied_at DateTime64(3, 'UTC'), checksum String, chkit_version String, "
@@ -94,7 +84,7 @@ def make_fixture() -> Iterator[Fixture]:
         )
         for table in ("events", fixture.journal_table):
             wait_for_table_on_every_replica(client, fixture.database, table)
-        # Everything on its own database, and nothing else: no REMOTE grant.
+        # No REMOTE grant, on purpose.
         client.execute(
             f"CREATE USER {quote_ident(fixture.user)} IDENTIFIED WITH sha256_password "
             f"BY '{_PASSWORD}'"
@@ -112,7 +102,6 @@ def make_fixture() -> Iterator[Fixture]:
 
 
 def _project(fixture: Fixture, name: str, statements: list[str]) -> Path:
-    """A project directory with one migration per statement, against the fixture database."""
     env = resolve_live_env()
     dir_ = fixture.root / name
     migrations = dir_ / "chkit/migrations"
@@ -124,7 +113,6 @@ def _project(fixture: Fixture, name: str, statements: list[str]) -> Path:
             f"{statement}\n",
             encoding="utf-8",
         )
-    # The user and password reach the CLI through its environment, not the file.
     (dir_ / "clickhouse.config.py").write_text(
         f"""
 import os
@@ -169,7 +157,6 @@ def _start(
             "CI": "1",
             "CHKIT_E2E_USER": user,
             "CHKIT_E2E_PASSWORD": password,
-            # An empty config home, so a user profile config cannot change the run.
             "XDG_CONFIG_HOME": str(project / "xdg"),
             **(extra_env or {}),
         },
@@ -227,7 +214,7 @@ def test_a_migrate_with_nothing_pending_exits_0_while_another_run_holds_the_lock
 ) -> None:
     fixture = make_fixture
     env = resolve_live_env()
-    # About 8 s at 0.25 s per row: long enough to hold the lock.
+    # About 8 s: long enough to hold the lock.
     loading = _project(fixture, "loading", [
         "INSERT INTO events SELECT number FROM numbers(32) WHERE sleepEachRow(0.25) = 0;",
     ])
@@ -238,7 +225,6 @@ def test_a_migrate_with_nothing_pending_exits_0_while_another_run_holds_the_lock
 
     noop = _wait(_start(fixture, empty, env.clickhouse_user, env.clickhouse_password))
     assert noop.exit_code == 0, _diagnostic("no-op beside a held lock", noop)
-    # It wrote no claim of its own: the running load still holds the only one.
     assert held_lock_claim(fixture.client, fixture.database, fixture.journal_table) == claim
 
     held = _wait(holder)

@@ -1,10 +1,3 @@
-"""`drift --live` prints the same JSON and text as the TS command (#410).
-
-The expected values follow ``packages/cli/src/commands/drift/command.ts``:
-camelCase keys, unset object drift fields left out (not null), and the TS
-text sections.
-"""
-
 from __future__ import annotations
 
 import json

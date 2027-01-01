@@ -1,5 +1,3 @@
-"""Validation rules for schema definitions."""
-
 from __future__ import annotations
 
 import json
@@ -85,7 +83,6 @@ def _validate_column_codec(
 ) -> None:
     if column.codec is None:
         return
-    # The type as rendered, like render_column_type.
     type_ = js_trim(str(column.type))
     problem = column_codec_problem(
         column.codec, nullable_column_type(type_) if column.nullable else type_
@@ -161,10 +158,7 @@ def _validate_constraints(definition: TableDefinition, issues: list[ValidationIs
 def _validate_sort_order_support(
     definition: TableDefinition, issues: list[ValidationIssue]
 ) -> None:
-    """ClickHouse accepts PARTITION BY, PRIMARY KEY and ORDER BY only on engines
-    that support sort order (MergeTree family, EmbeddedRocksDB, S3, ...). The
-    renderer omits them for other engines, so a key set there would be dropped
-    silently; reject it instead. Kafka reports its own clauses."""
+    # The renderer omits these clauses for other engines, so they would be dropped silently.
     if supports_sort_order(definition.engine) or is_kafka_engine(definition.engine):
         return
     clauses = {
@@ -265,8 +259,7 @@ def _validate_unstored_column_codec(
     definition: TableDefinition, column: ColumnDefinition, issues: list[ValidationIssue]
 ) -> None:
     kind = column.default_kind
-    # A bare `EPHEMERAL CODEC(...)` parses the codec as the default expression;
-    # after an EPHEMERAL default or comment ClickHouse accepts the codec.
+    # A bare `EPHEMERAL CODEC(...)` parses the codec as the default expression.
     bare_ephemeral = kind == "EPHEMERAL" and column.default is None and not column.comment
     if column.codec is not None and (kind == "ALIAS" or bare_ephemeral):
         _push(issues, definition, "column_kind_codec_unsupported",
@@ -277,13 +270,6 @@ def _validate_unstored_column_codec(
 def _validate_column_default(
     definition: TableDefinition, column: ColumnDefinition, issues: list[ValidationIssue]
 ) -> None:
-    """Default checks (#216, #234, #237).
-
-    Runs on raw definitions (``to_create_sql``) and canonical ones
-    (``plan_diff``), where ``SQLExpression`` is already the ``fn:`` string;
-    ``parse_column_default`` reads both. Pydantic already rejects a default
-    object that is not an ``SQLExpression``.
-    """
     subject = f'Table {definition.database}.{definition.name} column "{column.name}"'
     kind: ColumnDefaultKind = column.default_kind or "DEFAULT"
     value = column.default
@@ -299,16 +285,12 @@ def _validate_column_default(
         return
     if not isinstance(parsed.value, str):
         return
-    # A string renders as a quoted literal for every kind. MATERIALIZED and
-    # ALIAS compute their value, so there it is almost always SQL written
-    # without { expression }; a constant string is spelled { expression: "'text'" }.
+    # MATERIALIZED and ALIAS compute their value, so a plain string is almost always unwrapped SQL.
     if kind in ("MATERIALIZED", "ALIAS"):
         _push(issues, definition, "column_expression_requires_fn",
               _describe_plain_string_expression(subject, kind, parsed.value))
         return
-    # DEFAULT and EPHEMERAL keep a string as a literal. On a column that cannot
-    # hold a string, one that starts with a function call is SQL written
-    # without { expression }: ClickHouse rejects the literal, or reads it as NULL (#234).
+    # ClickHouse rejects such a literal on a non-string column, or reads it as NULL.
     if not starts_with_function_call(parsed.value):
         return
     type_ = js_trim(column.type)
@@ -333,9 +315,7 @@ def _validate_default_expression(
               f"{subject} has an empty default expression. Put the SQL in "
               f'default: {{ expression: "<sql>" }}{", or remove default" if removable else ""}.')
         return
-    # The expression is rendered mid-statement, so an open string, quoted
-    # identifier or block comment would swallow the SQL after it, the next
-    # statements of the migration file included.
+    # An open quote or comment would swallow the next statements of the migration file.
     tokens = tokenize_sql(sql)
     unterminated = next((token for token in tokens if not token.terminated), None)
     if unterminated is not None:
@@ -343,17 +323,12 @@ def _validate_default_expression(
               f"{subject} has default expression {_js_string(sql)} with an unterminated "
               f"{_describe_open_token(unterminated)}, which would swallow the rest of the "
               "generated SQL. Close it or remove it.")
-    # ClickHouse reads `#` as a comment only before a space or `!`; any other
-    # `#` is a syntax error. Report it here instead of at migrate: at the end of
-    # an expression it used to turn the ` COMMENT` or ` CODEC` rendered after
-    # it into a comment, and the statement applied without them.
+    # A stray `#` at the end would turn the COMMENT or CODEC after it into a comment.
     if any(_is_stray_hash(token) for token in tokens):
         _push(issues, definition, "column_default_invalid",
               f"{subject} has default expression {_js_string(sql)} with a # that starts no "
               "comment, which ClickHouse rejects. Remove it, or put a space after it to "
               'start a comment: "# note".')
-    # The prefix only marks a plain string as SQL. Inside an expression it is
-    # text: `SQLExpression(expression='fn:now()')` would render `DEFAULT fn:now()`.
     if _keeps_legacy_prefix(rendered):
         unprefixed = js_trim(rendered[len(LEGACY_EXPRESSION_PREFIX) :])
         _push(issues, definition, "column_default_invalid",
@@ -363,8 +338,6 @@ def _validate_default_expression(
 
 
 def _passes_expression_checks(sql: str) -> bool:
-    # Whether _validate_default_expression accepts `sql`, so that a message can
-    # suggest it as the fix.
     rendered = render_default(SQLExpression(expression=sql))
     return (
         rendered != ""
@@ -374,7 +347,7 @@ def _passes_expression_checks(sql: str) -> bool:
 
 
 def _keeps_legacy_prefix(sql: str) -> bool:
-    # `fn::String` is not a leftover prefix: it casts a column named fn.
+    # `fn::String` casts a column named fn.
     prefix_length = len(LEGACY_EXPRESSION_PREFIX)
     next_char = sql[prefix_length : prefix_length + 1]
     return sql.startswith(LEGACY_EXPRESSION_PREFIX) and next_char != ":"
@@ -385,7 +358,6 @@ def _is_stray_hash(token: SQLToken) -> bool:
 
 
 def _describe_open_token(token: SQLToken) -> str:
-    # The lexer leaves only strings, quoted identifiers and block comments open.
     if token.kind == "block_comment":
         return "block comment"
     if token.kind == "quoted_identifier":
@@ -415,9 +387,6 @@ def _describe_plain_string_expression(subject: str, kind: ColumnDefaultKind, val
 def _describe_quoted_function_default(
     subject: str, kind: ColumnDefaultKind, effective_type: str, value: str
 ) -> str:
-    # `effective_type` is the type as rendered, with `nullable=True` applied.
-    # The quoted-text option is for a type chkit misreads, such as a string type
-    # it does not know: on the types it recognizes, that literal is what fails.
     literal = render_default(value)
     fix = _suggested_expression(value)
     ephemeral = kind == "EPHEMERAL"
@@ -450,12 +419,6 @@ def _describe_quoted_function_default(
 
 
 def _suggested_expression(value: str) -> tuple[str, str] | None:
-    """The plain string as the ``{ expression }`` a message suggests.
-
-    Returns the expression and the SQL it renders on one line, or ``None`` when
-    validation would reject that expression too (no SQL, a leftover ``fn:``
-    prefix, an unterminated token or a stray ``#``).
-    """
     expression = trim_expression(value)
     if not _passes_expression_checks(expression):
         return None
@@ -467,26 +430,18 @@ def _suggested_expression(value: str) -> tuple[str, str] | None:
 
 
 def _js_string(value: str) -> str:
-    """``JSON.stringify`` of a string, so messages match the TS port byte for byte."""
     return json.dumps(value, ensure_ascii=False)
 
 
 def _validate_unstored_column_references(
     definition: TableDefinition, column_set: set[str], issues: list[ValidationIssue]
 ) -> None:
-    """Flag ALIAS/EPHEMERAL columns named directly where ClickHouse needs a stored column.
-
-    References inside larger expressions (``toStartOfDay(day)``, TTL) are left for
-    ClickHouse to report at migrate time.
-    """
+    # References inside larger expressions are left for ClickHouse to report.
     unstored = {c.name: c.default_kind for c in definition.columns
                 if c.default_kind in {"ALIAS", "EPHEMERAL"}}
     if not unstored:
         return
     label = f"Table {definition.database}.{definition.name}"
-    # Fragments are read without their comments, as canonicalization stores
-    # them (#232), so raw definitions (to_create_sql) and canonical ones
-    # (plan_diff) check the same fragment text.
     partition = strip_wrapping_parens(
         normalize_sql_fragment(definition.partition_by or "", preserve_quoted=True)
     )
@@ -520,8 +475,6 @@ def _validate_unstored_column_references(
             )
         except (ValueError, IndexError):
             continue
-        # A token followed by `(` is a function that merely shares the column's name,
-        # and one after AS names an output alias.
         names = [_unquote(token) for token in tokens]
         before, after = ["", *tokens[:-1]], [*tokens[1:], ""]
         for name in dict.fromkeys(
@@ -536,8 +489,6 @@ def _validate_unstored_column_references(
 
 
 def _engine_arguments(engine: str) -> list[str]:
-    """Bare engine arguments, with one tuple level flattened: ``SummingMergeTree((a, b))``."""
-    # Only MergeTree-family parameters name columns; e.g. Distributed takes a cluster name.
     match = re.fullmatch(js_regex(r"\s*\w*MergeTree\s*\((.*)\)\s*"), engine, re.DOTALL)
     arguments = split_top_level_comma(match.group(1)) if match else []
     parts = [p for arg in arguments for p in split_top_level_comma(strip_wrapping_parens(arg))]
@@ -545,7 +496,6 @@ def _engine_arguments(engine: str) -> list[str]:
 
 
 def _unquote(name: str) -> str:
-    """A column name with its backtick or double-quote identifier quotes removed."""
     name = js_trim(name)
     return name[1:-1] if len(name) > 1 and name[0] == name[-1] and name[0] in "`\"" else name
 
@@ -612,9 +562,6 @@ def _validate_table(definition: TableDefinition, issues: list[ValidationIssue]) 
             continue
         column_seen.add(column.name)
         column_set.add(column.name)
-        # Kafka already rejects every default and column kind
-        # (kafka_column_default), which also covers the codec of an ALIAS or
-        # EPHEMERAL column; one error per mistake.
         if not kafka:
             _validate_unstored_column_codec(definition, column, issues)
         _validate_column_codec(definition, column, issues)
@@ -637,9 +584,7 @@ def _validate_table(definition: TableDefinition, issues: list[ValidationIssue]) 
             continue
         projection_seen.add(projection.name)
 
-        # A projection carrying both keys satisfies the model, so Pydantic
-        # admits it. Renders as index-only and drops the SELECT body on the
-        # floor.
+        # It would render as index-only and drop the SELECT body.
         if projection.index is not None and projection.query is not None:
             _push(
                 issues,
@@ -879,9 +824,6 @@ def _collect_identifiers(definition: SchemaDefinition) -> list[tuple[str, str]]:
     return identifiers
 
 
-# Names are quoted and escaped when rendered, so any character is safe except
-# those ClickHouse cannot store in a name. Catching them here gives a clear
-# error instead of a server-side failure (e.g. names from a CDC source catalog).
 def _validate_identifiers(definition: SchemaDefinition, issues: list[ValidationIssue]) -> None:
     for label, name in _collect_identifiers(definition):
         problem = describe_invalid_identifier(name)
@@ -926,11 +868,7 @@ def _has_ambiguous_quoted_whitespace(previous: str, next_: str) -> bool:
 def validate_quoted_whitespace_changes(
     previous: Iterable[SchemaDefinition], next_: Iterable[SchemaDefinition]
 ) -> list[ValidationIssue]:
-    """TTL changes that a snapshot with collapsed whitespace cannot show were intended.
-
-    Keys and partitions are not checked: changing one drops the table, which
-    ``migrate`` already blocks by default.
-    """
+    """Reports TTL changes that an old snapshot with collapsed whitespace may have hidden."""
     before = {definition_key(definition): definition for definition in previous}
     issues: list[ValidationIssue] = []
     for definition in next_:
@@ -995,18 +933,7 @@ def assert_valid_definitions(definitions: Iterable[SchemaDefinition]) -> None:
 
 
 def collect_definition_warnings(definitions: Iterable[SchemaDefinition]) -> list[ValidationIssue]:
-    """Schema issues that are reported but never fail (TS ``collectDefinitionWarnings``).
-
-    A plain string default that is one quoted SQL string literal, such as
-    ``"'standard'"``, renders as ``'''standard'''`` and keeps the quotes in the
-    value, which is usually SQL written without ``SQLExpression``. A value may
-    contain quotes, so it only warns.
-
-    A refreshable materialized view without APPEND whose target is ``Replicated*``
-    also only warns: ClickHouse refuses it in a non-replicated database (Atomic),
-    but ObsessionDB, ClickHouse Cloud and Replicated databases accept it, and
-    chkit cannot see the database engine offline.
-    """
+    """Issues that never fail, because chkit cannot be sure of them offline."""
     materialized: list[SchemaDefinition] = list(definitions)
     issues: list[ValidationIssue] = []
     for definition in materialized:
@@ -1080,11 +1007,6 @@ def _warn_replace_refresh_of_replicated_target(
 
 
 def _quoted_string_default(value: ColumnDefaultValue | None) -> tuple[str, str | None] | None:
-    """A plain string default that is exactly one terminated ``'…'`` literal, as (raw, value).
-
-    The value is None when the literal has backslash escapes (``\\n``,
-    ``\\x41``), which chkit does not decode. ``fn:`` strings are expressions.
-    """
     if value is None:
         return None
     parsed = parse_column_default(value)

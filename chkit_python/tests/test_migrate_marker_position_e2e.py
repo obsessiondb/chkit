@@ -1,10 +1,3 @@
-"""A marker belongs to the statement after it (#831).
-
-Port of ``packages/cli/src/test/migrate-marker-position.e2e.test.ts``. An
-unmarked statement before an async load runs as itself, and the load runs
-async.
-"""
-
 from __future__ import annotations
 
 import os
@@ -122,7 +115,6 @@ config = define_config(
             (0, "sql_statement", "statement:0", "completed"),
             (1, "load_table_data", "table:events", "completed"),
         ]
-        # Only the load ran async, under a query id of its own.
         assert operations[0]["query_id"] == ""
         assert _UUID_V4.match(str(operations[1]["query_id"]))
         rows = client.query(f"SELECT toString(count()) AS n FROM {db}.events").rows

@@ -1,12 +1,3 @@
-"""Port of ``packages/cli/src/test/migrate-settings.e2e.test.ts`` (#321).
-
-``migrate --setting`` sends ClickHouse settings with every migration
-statement: a 1-byte ``max_table_size_to_drop`` makes the server refuse a DROP,
-and 0 lets the resumed run drop the table. The DROP's before-retry SQL, an async
-INSERT and a barrier read a unique ``log_comment`` back with ``getSetting()``,
-and a run without ``--setting`` sends none.
-"""
-
 from __future__ import annotations
 
 import json
@@ -89,7 +80,6 @@ def test_parse_setting_flags() -> None:
 
 
 def test_parse_setting_flags_keeps_insert_settings_and_profile_as_written() -> None:
-    # #790, as TS settings.test.ts.
     assert parse_setting_flags(["async_insert=TRUE,wait_for_async_insert = 0", "profile=bulk"]) == {
         "async_insert": "TRUE",
         "wait_for_async_insert": "0",
@@ -98,8 +88,6 @@ def test_parse_setting_flags_keeps_insert_settings_and_profile_as_written() -> N
 
 
 def test_insert_settings_override_warning() -> None:
-    # #790, as TS settings.test.ts: nothing for chkit's defaults in any
-    # spelling, one line naming each other value as written.
     assert insert_settings_override_warning(None) is None
     assert insert_settings_override_warning({"max_threads": "1", "profile": "bulk"}) is None
     assert insert_settings_override_warning(
@@ -176,7 +164,7 @@ def test_url_insert_settings_override_warning() -> None:
 
 
 def test_merge_migration_settings() -> None:
-    # In order: a profile must come before the settings it could change.
+    # The order matters: a profile changes the settings sent before it.
     merged = merge_migration_settings(
         {"profile": "bulk", "async_insert": "0"},
         {"async_insert": "1", "wait_for_async_insert": "0"},
@@ -199,7 +187,6 @@ def test_migrate_sends_settings_with_every_statement(
     journal_table = create_journal_table_name("setting_py")
     fqn = f"{quote_ident(db)}.{quote_ident(table)}"
     sink_fqn = f"{quote_ident(db)}.{quote_ident(sink)}"
-    # A unique log_comment the statements read back with getSetting().
     tag = prefix
 
     def unset_check(step: str) -> str:
@@ -230,8 +217,6 @@ def test_migrate_sends_settings_with_every_statement(
     )
     migrations = tmp_path / "chkit" / "migrations"
     migrations.mkdir(parents=True)
-    # A sync DROP with a before-retry guard, an async INSERT and a barrier,
-    # each of which reads the settings it was sent.
     (migrations / "20990101000000_drop_big.sql").write_text(
         f"-- operation: drop_table key=table:{db}.{table} risk=danger\n"
         f"-- before-retry: SELECT {unset_check('before-retry SQL')}\n"
@@ -259,14 +244,11 @@ def test_migrate_sends_settings_with_every_statement(
         live.execute(f"CREATE TABLE {sink_fqn} (comment String) ENGINE = MergeTree ORDER BY comment")
         wait_for_table_on_every_replica(live, db, sink)
 
-        # A 1-byte limit makes the server refuse the drop: the setting reached it.
         refused = migrate("max_table_size_to_drop=1", f"log_comment={tag}")
         assert refused.exit_code != 0, format_test_diagnostic("drop was not refused", refused)
         assert "max_[table/partition]_size_to_drop" in refused.output, refused.output
         assert count(f"SELECT count() AS n FROM {fqn}{sequential}") == 1000
 
-        # Without --setting no setting is sent: the before-retry guard of the
-        # failed DROP finds log_comment unset and stops the run.
         unset = migrate()
         assert unset.exit_code != 0, format_test_diagnostic("guard did not stop the run", unset)
         assert "--setting log_comment is not set for the before-retry SQL" in unset.output, (
@@ -274,8 +256,6 @@ def test_migrate_sends_settings_with_every_statement(
         )
         assert count(f"SELECT count() AS n FROM {fqn}{sequential}") == 1000
 
-        # 0 lifts the limit: the run resumes at the DROP, and the before-retry
-        # SQL, the async INSERT and the barrier all see the settings.
         applied = migrate("max_table_size_to_drop=0", f"log_comment={tag}")
         assert applied.exit_code == 0, format_test_diagnostic("migrate --apply failed", applied)
         remaining = poll_until(
@@ -296,10 +276,6 @@ def test_migrate_sends_settings_with_every_statement(
 def test_insert_setting_overrides_are_sent_as_written_after_a_profile_with_one_warning(  # noqa: PLR0915
     live: ClickHouseClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#790, as TS migrate-settings.e2e.test.ts: async_insert and
-    wait_for_async_insert are defaults --setting may override, used as written
-    on sync and async statements with one warning, and sent after a --setting
-    profile, so the profile cannot change them."""
     env = resolve_live_env()
     db = live.database
     prefix = create_prefix("insert_override_py")
@@ -376,8 +352,7 @@ def test_insert_setting_overrides_are_sent_as_written_after_a_profile_with_one_w
 
     try:
         write_config(env.clickhouse_url)
-        # Fire-and-forget: without chkit's settings after it, an INSERT would
-        # return with its rows still buffered for 3 s.
+        # With these settings alone, an INSERT returns with its rows still buffered for 3 s.
         live.execute(
             f"CREATE SETTINGS PROFILE {quote_ident(profile)} SETTINGS async_insert = 1, "
             "wait_for_async_insert = 0, async_insert_use_adaptive_busy_timeout = 0, "
@@ -386,8 +361,6 @@ def test_insert_setting_overrides_are_sent_as_written_after_a_profile_with_one_w
         live.execute(f"CREATE TABLE {sink_fqn} (id UInt64) ENGINE = MergeTree ORDER BY id")
         wait_for_table_on_every_replica(live, db, sink)
 
-        # A profile, and async_insert at chkit's default in another spelling:
-        # no warning, and both statements are stored when the run exits.
         write_migration("20990101000000_first.sql", 1)
         profiled = migrate(f"log_comment={prefix}a", f"profile={profile}", "async_insert=FALSE")
         assert profiled.exit_code == 0, format_test_diagnostic("migrate with a profile", profiled)
@@ -397,7 +370,6 @@ def test_insert_setting_overrides_are_sent_as_written_after_a_profile_with_one_w
             {"async_insert": "0", "wait_for_async_insert": "1"},
         ] * 2
 
-        # An override is used as written on both statements, with one warning.
         write_migration("20990101000001_second.sql", 3)
         overridden = migrate(f"log_comment={prefix}b", "async_insert=true")
         assert overridden.exit_code == 0, format_test_diagnostic(
@@ -413,7 +385,6 @@ def test_insert_setting_overrides_are_sent_as_written_after_a_profile_with_one_w
             {"async_insert": "1", "wait_for_async_insert": "1"},
         ] * 2
 
-        # #879: a URL override follows the profile too. Journal writes stay durable.
         url = urlsplit(env.clickhouse_url)
         query = "&".join(filter(None, [url.query, "ch_async_insert=1"]))
         write_config(url._replace(query=query).geturl())
@@ -472,7 +443,6 @@ _CHANGEABLE: list[dict[str, object]] = [
 
 
 def test_insert_settings_check_passes_changeable_matching_and_readonly_users() -> None:
-    # #790, as TS settings.test.ts.
     for rows in [
         _CHANGEABLE,
         [{"name": "async_insert", "value": "0", "readonly": 1},
@@ -484,7 +454,6 @@ def test_insert_settings_check_passes_changeable_matching_and_readonly_users() -
 
 
 def test_insert_settings_check_stops_the_run_when_it_cannot_read() -> None:
-    # As TS: a failed read stops the run, unless the database does not exist yet.
     with pytest.raises(DatabaseError, match="denied"):
         assert_insert_settings_changeable(_SettingsClient(DatabaseError("denied")))  # type: ignore[arg-type]
     missing = DatabaseError("Code: 81. DB::Exception: Database x does not exist. (UNKNOWN_DATABASE)")
@@ -511,8 +480,6 @@ def test_insert_settings_fixed_elsewhere_are_refused(name: str, value: str, dura
 
 
 def test_insert_settings_check_uses_the_value_sent() -> None:
-    # #790, as TS settings.test.ts: an override is checked as sent, and
-    # chkit's default as its journal writes send it.
     def fixed_at(name: str, value: str) -> list[dict[str, object]]:
         return [
             {"name": name, "value": value, "readonly": 1} if row["name"] == name else row

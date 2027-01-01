@@ -1,16 +1,3 @@
-"""Port of ``packages/cli/test/cluster-2shard-distributed.e2e.test.ts`` (#279).
-
-A Distributed table over a ReplicatedMergeTree table on the 2-shard x
-2-replica cluster (``test/cluster/2shard``): chkit-py creates both ``ON
-CLUSTER``, rows inserted through the Distributed table spread over both
-shards, and adding a column to both tables leaves drift clean from either
-shard.
-
-Like the TS cluster suites this lives outside the default test path: run it
-explicitly after ``bun run cluster:2shard:up`` with
-``pytest tests_cluster``. Hard-fails (never skips) if a node is unreachable.
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,7 +23,6 @@ USER = os.environ.get("CLICKHOUSE_USER") or "default"
 PASSWORD = os.environ.get("CLICKHOUSE_PASSWORD") or "clusterpass"
 DATABASE = os.environ.get("CLICKHOUSE_DB") or "default"
 ROWS = 100
-# NODES[0] is a shard-1 replica, NODES[2] a shard-2 replica.
 SHARD2_NODE = 2
 
 CONFIG_TEMPLATE = """
@@ -81,9 +67,7 @@ def test_distributed_over_replicated_merge_tree(  # noqa: PLR0915 — mirrors th
 
     def write_schema(extra_columns: list[dict[str, str]]) -> None:
         columns = [{"name": "id", "type": "UInt64"}, *extra_columns]
-        # Explicit replication arguments: a bare ReplicatedMergeTree reads back
-        # with the server's default path, and ClickHouse unfolds {database} and
-        # {table}, so either would show as an engine mismatch in drift.
+        # A bare ReplicatedMergeTree reads back with the server's default path and shows as drift.
         path = f"/clickhouse/tables/{{shard}}/{DATABASE}/{local}"
         local_engine = f"ReplicatedMergeTree('{path}', '{{replica}}')"
         dist_engine = f"Distributed({CLUSTER}, {DATABASE}, {local}, rand())"
@@ -119,15 +103,12 @@ def test_distributed_over_replicated_merge_tree(  # noqa: PLR0915 — mirrors th
         return poll_until(read, expected)
 
     try:
-        # 1. Both tables are created on every node of both shards.
         write_schema([])
         migrate("init")
         for node in nodes:
             wait_for_table(node, DATABASE, local)
             wait_for_table(node, DATABASE, distributed)
 
-        # 2. Rows inserted through the Distributed table land on both shards and
-        # read back whole through the Distributed table from either shard.
         shard1.execute(
             f"INSERT INTO {DATABASE}.{distributed} SETTINGS distributed_foreground_insert = 1 "
             f"SELECT number + 1 FROM numbers({ROWS})"
@@ -141,7 +122,6 @@ def test_distributed_over_replicated_merge_tree(  # noqa: PLR0915 — mirrors th
         assert on_shard1 + on_shard2 == ROWS
         assert_no_drift()
 
-        # 3. Adding a column to both tables applies one ALTER per table ON CLUSTER.
         write_schema([{"name": "country", "type": "String"}])
         migrate("add_country")
         for node in nodes:
@@ -168,6 +148,6 @@ def _connect_or_fail(url: str) -> ClickHouseClient:
     try:
         client = ClickHouseClient.connect(config)
         client.query("SELECT 1")
-    except Exception as exc:  # never skip on an unreachable node
+    except Exception as exc:
         pytest.fail(f"Cluster node unreachable at {url}: {exc!r}", pytrace=False)
     return client

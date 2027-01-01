@@ -1,8 +1,3 @@
-"""Text rendering of ``migrate --retry`` / ``--abandon`` and empty migrations.
-
-Port of the recovery parts of ``packages/cli/src/commands/migrate/output.ts``.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -14,7 +9,6 @@ from chkit.cli.commands.migrate_apply import preview_statement
 from chkit.cli.commands.migrate_retry import RetryNoopReason, RetryResolution, RetryResume
 from chkit.core.sql_lexer import js_trim
 
-# A regenerated migration plans the statements that completed again.
 _REPEATED_STATEMENTS_HINT = (
     "The new migration may repeat statements that completed; remove those that "
     "cannot run twice, such as a REMOVE DEFAULT or REMOVE MATERIALIZED, before you "
@@ -81,12 +75,6 @@ def render_abandon_text(
     file_exists: bool,
     snapshot_file: str,
 ) -> None:
-    """What stays applied in ClickHouse, what failed or was interrupted, what next.
-
-    ``performed`` is False for the preview. A statement an earlier --abandon
-    marked failed is reported by the status it had before, so a statement
-    that completed still shows as applied.
-    """
     migration = report.migration
     typer.echo(
         f"Abandoned in-progress migration {migration}: every recorded statement is "
@@ -145,8 +133,6 @@ def render_abandon_text(
         "them from the file. A column's MODIFY COLUMN ... REMOVE DEFAULT or REMOVE "
         "MATERIALIZED is not safe: it fails once the column has no such expression."
     )
-    # chkit runs -- before-retry: only for a record whose operation type and key
-    # still match (rebase_in_progress_state).
     typer.echo(
         "A data load adds its rows again unless it has a -- before-retry: line "
         "that undoes it. That line runs only for a statement that keeps its "

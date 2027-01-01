@@ -1,5 +1,3 @@
-"""Server fixture contract, identical to codec-server-matrix.test.ts."""
-
 from __future__ import annotations
 
 import hashlib
@@ -27,7 +25,6 @@ FIXTURE = json.loads(
     (Path(__file__).resolve().parents[2] / "test/fixtures/codec-server-matrix.json").read_text()
 )
 
-# Identical ordered patterns and reasons in codec-server-matrix.test.ts.
 EXCEPTIONS = [
     ("non-codec", "error", r"Incompatible data types between aggregate function", "SimpleAggregateFunction return type differs from its storage type."),
     ("non-codec", "error", r"similar types", "Variant alternatives require a server setting."),
@@ -60,7 +57,6 @@ def check_stored(
     assert live is not None
     pulled = canonicalize_codec(live)
     expected = codec_fingerprint(live, entry["storedType"])
-    # Do not let both sides silently erase a significant stored size.
     for atom in live:
         if atom.kind == "DoubleDelta" and atom.size is not None:
             check(f"DoubleDelta({atom.size})" in expected,
@@ -119,8 +115,7 @@ def test_codec_server_matrix() -> None:
                 if entry["server"] == "stored":
                     counts["stored"] += 1
                     check_stored(entry, forms, issues, check)
-    # Same digest in both ports: every raw/typed verdict and exact issue text,
-    # including exceptions, in fixture order.
+    # codec-server-matrix.test.ts must print the same digest.
     digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     print("codec-server-matrix", json.dumps(counts), digest)
     assert all(hits)

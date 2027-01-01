@@ -1,5 +1,3 @@
-"""Explicit recovery reads must not mistake cached journal absence for a first run."""
-
 from __future__ import annotations
 
 import json
@@ -184,7 +182,6 @@ def test_command_preflight_rejects_historical_async_before_kill_or_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     writes: list[str] = []
-    # The insert settings check (#790) reads system.settings first.
     raw = SimpleNamespace(query_control=lambda sql, *args, **kwargs: (
                               QueryResult(column_names=[], rows=[]) if "system.settings" in sql else []),
                           execute_tracked=lambda *args: None, execute=writes.append)
@@ -265,7 +262,7 @@ def test_changed_initial_identity_refuses_before_takeover(tmp_path: Path, monkey
     writes: list[str] = []
 
     def control(sql: str, _timeout: float, **kwargs: Any) -> QueryResult:
-        if "system.settings" in sql:  # the insert settings check (#790)
+        if "system.settings" in sql:
             return QueryResult(column_names=[], rows=[])
         return QueryResult(column_names=[], rows=[{"server_uuid": UUID, "principal": "writer"}])
 

@@ -1,5 +1,3 @@
-"""Plan / chunk / token id generation — port of ``chunking/utils/ids.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.state import hash_id, random_plan_id

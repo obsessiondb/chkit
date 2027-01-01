@@ -1,14 +1,3 @@
-"""`chkit query` — run a SQL string against the configured target.
-
-1:1 port of ``packages/cli/src/commands/query.ts``.
-
-- Single positional SQL arg (multi-positional rejected with hint).
-- ``--json`` returns the ``ClickHouseJsonQueryResult`` envelope.
-- Text mode emits an aligned table with row count.
-- Errors are cleaned of the injected ``FORMAT JSON`` clause and the
-  ``Expected one of`` token dump is truncated to keep output readable.
-"""
-
 from __future__ import annotations
 
 import json
@@ -43,12 +32,10 @@ _EXPECTED_ONE_OF_RE = re.compile(r"Expected one of: ([^.]*)\.")
 
 
 class QueryArgumentError(ValueError):
-    """Missing or extra SQL. As in TS, a plain error of the command: its
-    message on stderr, exit 1 and the ``error`` envelope under ``--json``."""
+    pass
 
 
 def clean_query_error(error: BaseException) -> BaseException:
-    """Strip injected FORMAT JSON + truncate "Expected one of" lists."""
     if not isinstance(error, Exception):
         return error
     original = clickhouse_error_message(error)
@@ -67,13 +54,10 @@ def clean_query_error(error: BaseException) -> BaseException:
     message = _EXPECTED_ONE_OF_RE.sub(_truncate_expected, message)
     if message == original:
         return error
-    # As TS, a plain error: --json reports its code as "error".
     return RuntimeError(js_trim(message))
 
 
-# Keys in the order TS prints them: data, meta, the rest of the envelope as
-# ClickHouse writes it, then query_id. Pydantic dumps the extra keys
-# (``rows_before_limit_at_least``, ``totals``) after the declared ones.
+# Pydantic dumps the extra keys after the declared ones.
 _ENVELOPE_KEY_ORDER = (
     "data",
     "meta",
@@ -89,11 +73,8 @@ _ENVELOPE_KEY_ORDER = (
 
 def format_query_json(payload: ClickHouseJsonQueryResult) -> str:
     rank = {key: index for index, key in enumerate(_ENVELOPE_KEY_ORDER)}
-    # Unknown keys go just before statistics.
     unknown = rank["statistics"] - 0.5
     dumped = payload.model_dump(mode="json")
-    # An absent statistics or query_id is left out, as JSON.stringify leaves
-    # out an undefined key.
     ordered = {
         key: value
         for key, value in sorted(dumped.items(), key=lambda item: rank.get(item[0], unknown))
@@ -103,10 +84,7 @@ def format_query_json(payload: ClickHouseJsonQueryResult) -> str:
 
 
 def _to_js_json(value: Any, indent: str = "", prefix: str = "") -> str:
-    """``JSON.stringify(value, null, indent)``: ``json.dumps`` output, except
-    that floats print as JavaScript prints a number (``1e-7`` and
-    ``0.000001``, not ``1e-07`` and ``1e-06``) (#411).
-    """
+    # json.dumps prints 1e-07 where JavaScript prints 1e-7.
     if isinstance(value, float):
         return js_number_to_string(value)
     if not isinstance(value, (dict, list)) or not value:
@@ -128,8 +106,6 @@ def _to_js_json(value: Any, indent: str = "", prefix: str = "") -> str:
 
 
 def _stringify_cell(value: Any) -> str:
-    # As TS stringifyCell: strings as they are, anything else as compact JSON
-    # (``true``, ``7``, ``[1,2]``).
     if value is None:
         return ""
     if isinstance(value, str):
@@ -142,7 +118,6 @@ def format_rows(
     *,
     limit: int | None = None,
 ) -> str:
-    """Format rows as an aligned text table with a trailing row-count line."""
     if not rows:
         return "(no rows)"
 
@@ -215,7 +190,6 @@ def run(
         command="query",
         config_path=loaded_config_path(config_path),
         json_mode=output_json,
-        # As in TS, the hooks get the flags that were passed, keyed by long name.
         flags=passed_flags(
             {
                 "--config": str(config_path) if config_path is not None else None,
@@ -230,15 +204,12 @@ def run(
     statement = sql[0]
     try:
         with open_client(executor, config.clickhouse) as client:
-            # query_json keeps every digit of 64-bit and wider integers and
-            # Decimals (#381), so the table reads through it too, as in TS.
+            # query_json keeps every digit of 64-bit and wider integers and Decimals.
             payload = client.query_json(statement)
             typer.echo(format_query_json(payload) if output_json else format_rows(payload.data))
     except typer.BadParameter:
         raise
     except Exception as error:
-        # A failed query is not a usage error: like the TS CLI, print the
-        # message (plus the --json error envelope) and exit 1.
         cleaned = clean_query_error(error)
         message = clickhouse_error_message(cleaned)
         if output_json:

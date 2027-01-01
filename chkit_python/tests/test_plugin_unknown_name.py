@@ -1,9 +1,3 @@
-"""An unknown plugin, or an unknown command of a configured plugin, fails as
-in the TS CLI (``packages/cli/src/commands/plugin.ts`` and the shortcut
-dispatch in ``packages/cli/src/bin/chkit.ts``): the message on stderr, exit 1,
-and under ``--json`` the TS envelope on stdout, never click's usage banner and
-exit 2."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +29,6 @@ config = define_config({"schema": "./schema.py", "plugins": [echoer, alpha]})
 
 @pytest.fixture(autouse=True)
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    # No user profile: only the project's plugins load.
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.chdir(tmp_path)
     (tmp_path / "clickhouse.config.py").write_text(CONFIG)
@@ -78,8 +71,6 @@ def test_a_json_flag_after_dash_dash_is_an_argument_not_json_mode() -> None:
 
 
 def test_a_usage_error_with_json_after_dash_dash_prints_no_envelope() -> None:
-    # Since #614, TS reads --json only before `--` here too: `status -- --json`
-    # reports the stray argument on stderr, with no JSON envelope.
     exit_code, stdout, stderr = _run("status", "--", "--json")
 
     assert (exit_code, stdout) == (1, "")

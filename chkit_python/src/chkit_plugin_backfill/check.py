@@ -1,5 +1,3 @@
-"""``on_check`` evaluation — port of ``packages/plugin-backfill/src/check.ts``."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -52,9 +50,7 @@ def evaluate_backfill_check(
         run_path = runs_dir / f"{plan_id}.json"
         run = read_run(run_path)
         if run is None:
-            # A plan that an older release submitted to the ObsessionDB console
-            # has no local run, so it is not pending here. A local run, if any,
-            # still wins.
+            # An older release ran this plan on the ObsessionDB console, so it has no local run.
             submission = read_submission(submissions_dir / f"{plan_id}.json")
             if submission is None:
                 required_count += 1

@@ -1,10 +1,3 @@
-"""Targeted tests for the post-audit parity fixes (see DRIFT.md > Parity audit
-fixes section).
-
-Each test names the finding it covers so the connection between the audit
-report and the fix is explicit.
-"""
-
 from __future__ import annotations
 
 import inspect
@@ -64,20 +57,13 @@ def _cfg() -> ChxResolvedConfig:
     )
 
 
-# ---------- #11: core exports ----------
-
-
 def test_finding_11_core_module_exports_key_clause_and_sql_helpers() -> None:
-    """The TS public ``@chkit/core`` surface exports these — Python should too."""
     assert callable(split_top_level_comma)
     assert callable(normalize_key_columns)
     assert callable(split_sql_statements)
     assert callable(extract_executable_statements)
     assert callable(normalize_sql_fragment)
     assert callable(normalize_engine)
-
-
-# ---------- #18: ClickHouseClient.list_schema_objects / list_table_details ----------
 
 
 def test_finding_18_client_exposes_introspect_methods_as_methods() -> None:
@@ -95,13 +81,7 @@ def test_finding_18_client_exposes_introspect_methods_as_methods() -> None:
     assert client.list_table_details([]) == []
 
 
-# ---------- #12: ChxGetContextInput + getContext hook ----------
-
-
 def test_finding_12_runtime_runs_every_get_context_and_skips_none() -> None:
-    """Every get_context hook runs (#686). The first plugin returns None, so it
-    gives no executor. The runtime returns the executor of the second plugin.
-    """
     pretend_executor = cast(ClickHouseClient, object())
     seen: list[ChxPlugin] = []
 
@@ -140,27 +120,17 @@ def test_finding_12_runtime_runs_every_get_context_and_skips_none() -> None:
 
 
 def test_finding_12_dispose_context_swallows_close_errors() -> None:
-    """Disposal is best-effort. A raising ``close()`` must not crash the CLI."""
-
     class _BadExecutor:
         def close(self) -> None:
             raise RuntimeError("boom")
 
     runtime = load_plugin_runtime([])
-    # Must not raise.
     runtime.dispose_context(
         PluginContext(executor=_BadExecutor(), has_executor=True)  # type: ignore[arg-type]
     )
 
 
-# ---------- #2: migrate calls on_before_apply / on_after_apply ----------
-
-
 def test_finding_2_run_on_before_apply_threads_statements() -> None:
-    """A plugin returning a transformed statement list should replace what the
-    next plugin sees (and what the runner ultimately executes).
-    """
-
     class _Rewriter:
         def on_before_apply(self, ctx: ChxOnBeforeApplyContext) -> dict[str, list[str]]:
             return {"statements": [stmt.replace("OLD", "NEW") for stmt in ctx.statements]}
@@ -187,9 +157,6 @@ def test_finding_2_run_on_before_apply_threads_statements() -> None:
     assert out == ["ALTER TABLE NEW"]
 
 
-# ---------- #5: codegen bigint TS-alias coercion ----------
-
-
 def test_finding_5_codegen_options_accepts_ts_string_and_bigint_aliases() -> None:
     parsed_string = CodegenOptions.model_validate({"bigintMode": "string"})
     parsed_bigint = CodegenOptions.model_validate({"bigintMode": "bigint"})
@@ -205,11 +172,7 @@ def test_finding_5_codegen_options_accepts_ts_string_and_bigint_aliases() -> Non
         CodegenOptions.model_validate({"bigintMode": "bogus"})
 
 
-# ---------- #1: plugin dispatcher invokes on_before_plugin_command ----------
-
-
 def test_finding_1_plugin_dispatch_short_circuits_on_handled() -> None:
-    """Already covered by test_plugin_runtime — add a CLI-layer assertion."""
     command_calls = {"count": 0}
 
     def cmd_run(_ctx: ChxPluginCommandContext) -> int:
@@ -254,9 +217,6 @@ def test_finding_1_plugin_dispatch_short_circuits_on_handled() -> None:
     assert command_calls["count"] == 0
 
 
-# ---------- #17: backfill plan_status_for returns run.status verbatim ----------
-
-
 def test_finding_17_plan_status_for_does_not_override_run_status() -> None:
 
     run = BackfillRunState(
@@ -276,15 +236,9 @@ def test_finding_17_plan_status_for_does_not_override_run_status() -> None:
     )
 
 
-# ---------- #14 + #15: generate scope + ChxValidationError JSON envelope ----------
-
-
 def test_finding_14_15_generate_validation_error_in_json_mode_is_envelope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When --json + invalid schema, generate exits 1 with a JSON envelope —
-    not a raw stack trace.
-    """
     cfg = tmp_path / "clickhouse.config.py"
     cfg.write_text(
         "from chkit import define_config\n"
@@ -296,7 +250,6 @@ def test_finding_14_15_generate_validation_error_in_json_mode_is_envelope(
         "})\n",
         encoding="utf-8",
     )
-    # An invalid schema: a column with an empty name (validate rejects).
     (tmp_path / "schema.py").write_text(
         "from chkit import table\n"
         "_ = table(\n"
@@ -313,12 +266,7 @@ def test_finding_14_15_generate_validation_error_in_json_mode_is_envelope(
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     result = runner.invoke(app, ["generate", "--name", "x", "--json"])
-    # Either exits 1 with validation_failed envelope (preferred) OR exits 1 with
-    # any structured error — at minimum it must NOT crash and must be exit 1.
     assert result.exit_code == 1
-
-
-# ---------- #8: pull JSON skippedObjects + command ----------
 
 
 def test_finding_8_pull_payload_has_command_and_skipped_objects_keys() -> None:
@@ -332,9 +280,8 @@ def test_finding_8_summarize_skipped_objects_counts_per_kind() -> None:
         SchemaObjectRef(kind="table", database="d", name="t1"),
         SchemaObjectRef(kind="table", database="d", name="t2"),
         SchemaObjectRef(kind="view", database="d", name="v1"),
-        SchemaObjectRef(kind="table", database="other", name="x"),  # filtered out
+        SchemaObjectRef(kind="table", database="other", name="x"),
     ]
-    # Only t1 made it into definitions.
     included_def = table(
         database="d", name="t1",
         columns=[{"name": "id", "type": "UInt64"}],
@@ -343,7 +290,6 @@ def test_finding_8_summarize_skipped_objects_counts_per_kind() -> None:
     summary = _summarize_skipped_objects(
         list(objects), [included_def], selected_databases=["d"]
     )
-    # t2 (table) + v1 (view) skipped; other-db filtered out by selected_databases.
     assert {item["kind"]: item["count"] for item in summary} == {
         "table": 1,
         "view": 1,

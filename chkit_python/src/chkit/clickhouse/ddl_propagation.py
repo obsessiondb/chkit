@@ -1,25 +1,3 @@
-"""Poll ClickHouse system tables until DDL changes are visible.
-
-1:1 port of ``packages/clickhouse/src/ddl-propagation.ts``.
-
-ClickHouse DDL is *eventually consistent* on ReplicatedMergeTree and on
-ObsessionDB's Shared engines: a successful ``CREATE TABLE`` returns
-before every replica has the new schema. Migrations that follow up with
-``ALTER`` / ``INSERT`` on the freshly-created object would race and
-fail. These helpers poll ``system.tables`` / ``system.columns`` until
-the operation is observable, then return.
-
-Retry strategy: checks 500 ms apart until a 30 s deadline, starting no check
-that would begin at or after it, and no delay after the last check. A loaded
-ObsessionDB service can take well over 10 s to show a CREATE or DROP on every
-replica (#719). Matches TS, which polls with ``p-retry`` (``factor: 1`` ->
-fixed delay, no exponential backoff) until the same deadline.
-
-The polling client is passed in (any object with a ``query(sql) ->
-QueryResult`` method) so this module can be unit-tested without a live
-database.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,16 +15,11 @@ from chkit.clickhouse.alter_column_statement import (
 )
 from chkit.clickhouse.replicas import ReplicaFanout, all_replicas, resolve_replica_fanout
 
-# Retries after the first check, like TS ``retries: 20``: 21 checks in all.
-# The journal reads use it; the propagation waits poll until the deadline.
 MAX_RETRIES = 20
 RETRY_DELAY_SECONDS = 0.5
-# How long a propagation wait gives every replica to show the change (#719).
 DEFINITION_WAIT_DEADLINE_SECONDS = 30.0
 
 
-# What each ALTER or rename appends to the `<kind>:<database>.<name>` key of
-# the object it changes. Creates and drops use the bare key.
 _KEY_SUFFIXES: dict[str, str] = {
     "alter_materialized_view_modify_refresh": ":refresh",
     "alter_materialized_view_modify_query": ":query",
@@ -69,38 +42,22 @@ _KEY_SUFFIXES: dict[str, str] = {
 }
 _OBJECT_KEY_PREFIXES = ("table:", "dictionary:", "view:", "materialized_view:")
 
-# The ``system.columns`` fields a column definition wait compares.
 _COLUMN_FIELDS = ("type", "default_kind", "default_expression", "comment", "compression_codec")
 
 
 @dataclass(frozen=True)
 class _ExpectedColumnValue:
-    """A field value the statement sets; ``prefix`` matches the start only."""
-
     field: str
     value: str
     prefix: bool = False
 
 
 def _quote(value: str) -> str:
-    """Escape a value for embedding in a single-quoted SQL string literal.
-
-    Object names may contain quotes and backslashes (DDL backtick-quotes them),
-    so the names compared against system tables are escaped string literals.
-    """
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
 def _poll(check_fn: Callable[[], bool]) -> None:
-    """Call ``check_fn`` until it returns truthy or the deadline passes.
-
-    Sleeps ``RETRY_DELAY_SECONDS`` between checks and starts no check that
-    would begin at or after ``DEFINITION_WAIT_DEADLINE_SECONDS``, like TS
-    ``pollUntilDeadline``. Raises the last error from ``check_fn`` if every
-    check fails. A ``TypeError`` or ``AttributeError`` is a bug in the check,
-    not lag, and is raised at once: p-retry does not retry a ``TypeError`` that
-    is not a fetch network failure, and these are its Python equivalents (#627).
-    """
+    # TypeError and AttributeError are bugs in the check, not lag, so they are not retried.
     deadline = time.monotonic() + DEFINITION_WAIT_DEADLINE_SECONDS
     last_error: BaseException | None = None
     while True:
@@ -120,8 +77,7 @@ def _poll(check_fn: Callable[[], bool]) -> None:
     raise RuntimeError(msg)
 
 
-# Engines that keep their rows on one server. Only Memory is proven to stay on
-# the server that created it on ObsessionDB.
+# On ObsessionDB, only Memory is proven to stay on the server that created it.
 _SERVER_LOCAL_ENGINES = {"Memory", "Log", "TinyLog", "StripeLog", "Set", "Join", "Buffer"}
 # A Replicated database copies such a table to every server, so give it time to.
 _SERVER_LOCAL_GRACE_SECONDS = 5.0
@@ -135,10 +91,6 @@ def _table_fanout(
     *,
     cluster: str | None,
 ) -> tuple[ReplicaFanout | None, str | None]:
-    """The replicas that must show a change to a table: only the servers that
-    list it, also returned by name, when its engine is server-local. With
-    ``clickhouse.cluster`` the statement ran on every server, so all of them
-    (TS ``tableFanout``)."""
     if fanout is None or cluster:
         return fanout, None
     rows = reader.query(
@@ -161,8 +113,6 @@ def wait_for_table(
     cluster: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> None:
-    """Poll ``system.tables`` until ``database.table_name`` appears. ``log`` is
-    told when the wait passes for a table that only some servers list."""
     where = _table_where(database, table_name)
     every_replica = resolve_replica_fanout(client, cluster)
     grace_end = time.monotonic() + _SERVER_LOCAL_GRACE_SECONDS
@@ -188,7 +138,6 @@ def wait_for_table(
 def wait_for_view(
     client: Any, database: str, view_name: str, *, cluster: str | None = None
 ) -> None:
-    """Poll ``system.tables`` until ``database.view_name`` appears as a view."""
     _wait_for_system_rows(
         client,
         source="system.tables",
@@ -204,21 +153,7 @@ def wait_for_view(
 def wait_for_dictionary(
     client: Any, database: str, dictionary_name: str, *, cluster: str | None = None
 ) -> None:
-    """Wait until every replica's catalog lists this dictionary.
-
-    ``system.dictionaries`` is each replica's in-memory loader, not the
-    replicated catalog. ``CREATE OR REPLACE DICTIONARY`` drops that loader
-    entry while the replica reloads, so the dictionary can be missing there
-    after the DDL is already in ``system.tables``. On several replicas the
-    wait holds until every replica stores the same non-nil ``uuid``. A
-    replace does not remove the row, and ClickHouse redacts a SOURCE password
-    to ``[HIDDEN]`` in ``create_table_query``, so a password-only replace
-    compares equal to the previous definition. ``CREATE OR REPLACE`` still
-    assigns one new UUID in the replicated DDL, and every replica that has
-    applied it reports that UUID. ``metadata_modification_time`` is each
-    replica's metadata-file mtime at second precision, so it can stay
-    unchanged across a replace and differ between replicas that applied it.
-    """
+    # Only the uuid shows a replace: system.tables redacts the password and keeps the row.
     where = (
         f"database = '{_quote(database)}' AND name = '{_quote(dictionary_name)}' "
         "AND engine = 'Dictionary'"
@@ -241,7 +176,6 @@ def wait_for_column(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Poll ``system.columns`` until the column appears under the table."""
     _wait_for_system_rows(
         client,
         source="system.columns",
@@ -258,7 +192,6 @@ def wait_for_column(
 def wait_for_table_absent(
     client: Any, database: str, table_name: str, *, cluster: str | None = None
 ) -> None:
-    """Poll ``system.tables`` until ``database.table_name`` no longer appears."""
     _wait_for_system_rows(
         client,
         source="system.tables",
@@ -276,7 +209,6 @@ def wait_for_column_absent(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Poll ``system.columns`` until the column is gone from the table."""
     _wait_for_system_rows(
         client,
         source="system.columns",
@@ -298,7 +230,6 @@ def wait_for_index(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Poll ``system.data_skipping_indices`` until the index appears."""
     _wait_for_system_rows(
         client,
         source="system.data_skipping_indices",
@@ -320,7 +251,6 @@ def wait_for_index_absent(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Poll ``system.data_skipping_indices`` until the index is gone."""
     _wait_for_system_rows(
         client,
         source="system.data_skipping_indices",
@@ -342,7 +272,6 @@ def wait_for_projection(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Poll ``system.projections`` until the projection appears."""
     _wait_for_system_rows(
         client,
         source="system.projections",
@@ -364,7 +293,6 @@ def wait_for_projection_absent(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Poll ``system.projections`` until the projection is gone."""
     _wait_for_system_rows(
         client,
         source="system.projections",
@@ -389,12 +317,7 @@ def wait_for_constraint(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Poll every replica's ``create_table_query`` until it lists the constraint.
-
-    There is no system table of constraints. A replica that has not applied the
-    ADD yet would let a following ``DROP CONSTRAINT IF EXISTS`` or ``ADD
-    CONSTRAINT IF NOT EXISTS`` silently do nothing.
-    """
+    # On a lagging replica, DROP IF EXISTS or ADD IF NOT EXISTS would silently do nothing.
     _wait_for_system_rows(
         client,
         source="system.tables",
@@ -413,7 +336,6 @@ def wait_for_constraint_absent(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Poll every replica's ``create_table_query`` until the constraint is gone."""
     _wait_for_system_rows(
         client,
         source="system.tables",
@@ -436,24 +358,7 @@ def wait_for_column_definition(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Wait until every replica reports the column with one definition.
-
-    Agreement: the replica that ran an ALTER has applied it when the statement
-    returns, so once every replica reports the same ``type``,
-    ``default_kind``, ``default_expression``, ``comment`` and
-    ``compression_codec``, all of them have. Each replica formats these values
-    itself, so the comparison never trips over how chkit wrote an expression.
-
-    Intent: agreement alone passes when every replica kept the old definition,
-    e.g. ObsessionDB ignoring ``MODIFY COLUMN ... EPHEMERAL <default>`` (#285).
-    So the fields the statement sets are compared too: the default kind and
-    comment verbatim, a removed codec as empty, and the default expression
-    after the server formats it with ``formatQuerySingleLine``, the formatter
-    that writes ``system.columns.default_expression``. Types and codecs the
-    statement sets are only compared between replicas: ClickHouse rewrites
-    them (``Decimal(10,2)`` becomes ``Decimal(10, 2)``, ``ZSTD`` becomes
-    ``ZSTD(1)``).
-    """
+    # Agreement alone is not enough: ObsessionDB ignores MODIFY COLUMN ... EPHEMERAL <default>.
     fanout = resolve_replica_fanout(client, cluster)
     expected = _expected_column_values(client, intent)
     source = all_replicas(fanout, "system.columns") if fanout else "system.columns"
@@ -480,7 +385,6 @@ def wait_for_column_rename(
     *,
     cluster: str | None = None,
 ) -> None:
-    """Wait until no replica lists the old name and every replica lists the new one."""
     fanout = resolve_replica_fanout(client, cluster)
     source = all_replicas(fanout, "system.columns") if fanout else "system.columns"
     sql = (
@@ -507,13 +411,7 @@ def wait_for_column_rename(
 def wait_for_view_query(
     client: Any, database: str, view_name: str, *, cluster: str | None = None
 ) -> None:
-    """Wait until every replica lists the materialized view with one query.
-
-    The query is ``system.tables.as_select``. The replica that ran MODIFY
-    QUERY has applied it when the statement returns, so once every replica
-    agrees, all have. A replica that still runs the old query would refuse a
-    following DROP COLUMN of a column the old query reads.
-    """
+    # A replica that still runs the old query refuses to drop a column the query reads.
     fanout = resolve_replica_fanout(client, cluster)
     replicas = fanout.replicas if fanout else 1
     source = all_replicas(fanout, "system.tables") if fanout else "system.tables"
@@ -533,19 +431,7 @@ def wait_for_view_query(
 
 
 def _wait_until_applied(client: Any, subject: str, check: Callable[[Any], str | None]) -> None:
-    """Poll ``check`` until it reports no mismatch.
-
-    Checks 0.5 s apart until the 30 s deadline; a check that does not return
-    ends the wait at the deadline, as in TS. chkit-py requests have no read
-    timeout (#661). On timeout the error names what was still different on the
-    last check that returned, and says so when the check after it did not
-    return (#750).
-
-    A check cut off at the deadline is still in flight, so the checks go
-    through ``client.open_concurrent()`` when the client has one: ClickHouse
-    runs one query at a time per session, and a check left running on the
-    caller's session would lock out its next request (TS ``waitUntilApplied``).
-    """
+    # Uses its own connection: a check left running would lock the caller's session.
     deadline = time.monotonic() + DEFINITION_WAIT_DEADLINE_SECONDS
     open_concurrent = getattr(client, "open_concurrent", None)
     concurrent = open_concurrent() if callable(open_concurrent) else None
@@ -577,18 +463,12 @@ def _wait_until_applied(client: Any, subject: str, check: Callable[[Any], str | 
 
 
 def _check_before(check: Callable[[], str | None], deadline: float) -> tuple[bool, str | None]:
-    """Run ``check`` and stop waiting for it at ``deadline`` (TS ``checkBefore``).
-
-    Returns whether the check timed out, else its mismatch or error message.
-    The check runs on a daemon thread, so a check that never returns does not
-    keep the process alive.
-    """
     outcome: list[str | None] = []
 
     def _run() -> None:
         try:
             outcome.append(check())
-        except Exception as error:  # reported on timeout
+        except Exception as error:
             outcome.append(str(error))
 
     thread = threading.Thread(target=_run, name="chkit-ddl-propagation-check", daemon=True)
@@ -600,19 +480,7 @@ def _check_before(check: Callable[[], str | None], deadline: float) -> tuple[boo
 
 
 def wait_for_exchange(client: Any, statement: str, *, cluster: str | None = None) -> None:
-    """Wait until every replica lists both tables of ``EXCHANGE TABLES a AND b``
-    with one uuid each, and the two uuids differ.
-
-    The replica that ran the statement has swapped them, so once all replicas
-    agree, all have. A statement that runs on a replica that has not applied
-    the swap yet would see the old names: a following DROP of the pre-cutover
-    table would drop the new one.
-
-    With ``clickhouse.cluster`` the statement ran ``ON CLUSTER``, which returns
-    once every host executed it, and each host may hold its own uuids, so
-    there is nothing to wait for. A single replica has nothing to wait for
-    either. (TS ``waitForExchange``.)
-    """
+    # On a replica that has not swapped yet, a following DROP would drop the new table.
     if cluster:
         return
     tables = parse_exchange_tables(statement)
@@ -665,7 +533,6 @@ _EXCHANGE_PATTERN = re.compile(
 
 
 def parse_exchange_tables(statement: str) -> tuple[tuple[str, str], tuple[str, str]] | None:
-    """The two ``(database, table)`` of ``EXCHANGE TABLES db.a AND db.b``, or None."""
     match = _EXCHANGE_PATTERN.match(statement)
     if match is None:
         return None
@@ -680,12 +547,6 @@ def _unquote_identifier(identifier: str) -> str:
 
 
 def _expected_column_values(client: Any, intent: ColumnIntent) -> list[_ExpectedColumnValue]:
-    """The ``system.columns`` values ``intent`` pins down.
-
-    The default expression is formatted by the server; when it cannot be
-    formatted (a server without ``formatQuerySingleLine``), the expression is
-    left to the agreement check.
-    """
     expected: list[_ExpectedColumnValue] = []
     if intent.default_kind is not None:
         expected.append(_ExpectedColumnValue("default_kind", intent.default_kind))
@@ -712,7 +573,7 @@ def _format_expression(client: Any, expression: str) -> str | None:
         rows = client.query(
             f"SELECT formatQuerySingleLine('{_quote(select + expression)}') AS formatted"
         ).rows
-    except Exception:  # left to the agreement check
+    except Exception:
         return None
     formatted = rows[0].get("formatted") if rows else None
     if not isinstance(formatted, str) or not formatted.startswith(select):
@@ -725,8 +586,6 @@ def _column_definition_mismatch(
     replicas: int,
     expected: list[_ExpectedColumnValue],
 ) -> str | None:
-    """Why the replicas' rows do not show the intended definition yet, or None."""
-
     def value(row: dict[str, Any], field: str) -> str:
         return str(row.get(field) or "")
 
@@ -780,11 +639,6 @@ def _json(value: str) -> str:
 
 
 def _renamed_column(member: str, statement: str | None) -> tuple[str, str] | None:
-    """The old and new names of a column rename.
-
-    The statement names them; without it the key's ``<from>:<to>`` is split
-    only when it holds exactly one ':'.
-    """
     parsed = parse_rename_column(statement) if statement is not None else None
     if parsed is not None and f"{parsed[0]}:{parsed[1]}" == member:
         return parsed
@@ -799,8 +653,7 @@ def _table_where(database: str, table_name: str) -> str:
 
 
 def _constraint_where(database: str, table_name: str, constraint_name: str) -> str:
-    # ClickHouse writes a constraint name bare when it is a plain identifier
-    # and backquoted otherwise (`backQuoteIfNeed`), so match either spelling.
+    # ClickHouse backquotes a constraint name only when it is not a plain identifier.
     escaped = constraint_name.replace("\\", "\\\\").replace("`", "\\`")
     spellings = [f"CONSTRAINT {constraint_name} ", f"CONSTRAINT `{escaped}` "]
     listed = " OR ".join(
@@ -818,14 +671,7 @@ def _wait_for_system_rows(
     label: str,
     cluster: str | None,
 ) -> None:
-    """Poll ``source`` until rows matching ``where`` are present (or absent).
-
-    On a target with several replicas (#265) the wait holds until every
-    replica shows the change: the next statement may land on any of them, and
-    an ALTER that runs on a replica that has not applied the previous one can
-    write back its stale schema. Pass the configured ``clickhouse.cluster``;
-    without one the ``default`` cluster is probed (ObsessionDB).
-    """
+    # An ALTER on a replica that lags behind can write back its stale schema.
     fanout = resolve_replica_fanout(client, cluster)
 
     def _check() -> bool:
@@ -882,19 +728,7 @@ def _system_rows_match(
 def _parse_operation_key(
     operation_type: str, key: str
 ) -> tuple[str, str, str | None, str | None, str | None] | None:
-    """Parse an operation key into (database, table, column, index, projection).
-
-    Keys look like ``table:app.users``, ``table:app.users:column:name``,
-    ``dictionary:app.users_dict``, ``view:app.active_users`` or
-    ``materialized_view:app.events_mv:refresh``. ``table`` is the object's name
-    in system.tables, which lists views and dictionaries too.
-
-    Names may contain ':', so the object's name runs to the last occurrence of
-    the suffix its operation type appends; without a known suffix the rest of
-    the key is the name. The database runs to the first '.': the key cannot
-    tell a '.' inside a database name from the separator, so objects in such a
-    database are not found.
-    """
+    # Names may contain ':', so the object's name runs to the last known suffix.
     prefix = next((p for p in _OBJECT_KEY_PREFIXES if key.startswith(p)), None)
     if prefix is None:
         return None
@@ -928,35 +762,8 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
     statement: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> None:
-    """Dispatch the right ``wait_for_*`` based on the operation type + key.
-
-    Operation-type → wait predicate map (mirrors TS ddl-propagation.ts):
-
-    - create_table / alter_rename_table              → wait_for_table
-    - create_view / create_materialized_view         → wait_for_view
-    - create_dictionary                               → wait_for_dictionary
-    - alter_materialized_view_modify_query            → wait_for_view_query
-    - drop_dictionary                                 → wait_for_table_absent
-    - alter_table_add_column / alter_table_modify_column → wait_for_column_definition
-      (MODIFY also checks what ``statement`` sets)
-    - alter_table_rename_column                       → wait_for_column_rename
-    - alter_table_drop_column                         → wait_for_column_absent
-    - drop_table / drop_view / drop_materialized_view → wait_for_table_absent
-    - alter_table_add_index                           → wait_for_index
-    - alter_table_drop_index                          → wait_for_index_absent
-    - alter_table_add_projection                      → wait_for_projection
-    - alter_table_drop_projection                     → wait_for_projection_absent
-    - alter_table_add_constraint                      → wait_for_constraint
-    - alter_table_drop_constraint                     → wait_for_constraint_absent
-    - everything else (modify_setting, modify_ttl …) → wait_for_table (best-effort)
-    """
-    # Backfill assertions execute SELECT guards. Their keys identify the guard,
-    # not an object changed by DDL, so there is no schema propagation to await.
     if operation_type == "assert_backfill":
         return
-    # Cutover guards, barriers, copies and the snapshot ALTER change no object
-    # in the catalog; the objects a cutover creates and drops use the regular
-    # create/drop operation types.
     if operation_type.startswith("cutover_"):
         return
     if operation_type == "exchange_tables":
@@ -965,7 +772,6 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
         return
     parsed = _parse_operation_key(operation_type, operation_key)
     if parsed is None:
-        # database-level ops or unrecognised keys — nothing to poll for.
         return
     database, table, column, index, projection = parsed
 
@@ -981,8 +787,7 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
     if operation_type == "alter_materialized_view_modify_query":
         wait_for_view_query(client, database, table, cluster=cluster)
         return
-    # ADD COLUMN IF NOT EXISTS leaves an existing column as it is, so only
-    # agreement between replicas is checked; MODIFY also checks what it sets.
+    # ADD COLUMN IF NOT EXISTS keeps an existing column, so its definition may differ.
     if operation_type in {"alter_table_add_column", "alter_table_modify_column"}:
         if column is not None:
             intent = (
@@ -1035,6 +840,4 @@ def wait_for_ddl_propagation(  # noqa: PLR0911, PLR0912
         wait_for_projection_absent(client, database, table, projection, cluster=cluster)
         return
 
-    # alter_table_modify_setting, alter_table_modify_ttl, alter_table_reset_setting,
-    # alter_materialized_view_modify_refresh, etc. → basic table presence check.
     wait_for_table(client, database, table, cluster=cluster, log=log)
