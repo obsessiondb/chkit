@@ -2,8 +2,6 @@ import { describe, test } from 'bun:test'
 
 import { migrateColumnChange } from './migrate-column-change.js'
 
-// In key order each change below fails with `Cyclic alias detected`: a MODIFY
-// closes a cycle that more than one other MODIFY could break first.
 describe('@chkit/cli migrate runs a breaker before the MODIFY that closes a temporary cycle (#775)', () => {
   test('a MODIFY COLUMN runs after the first of two MODIFYs that could break its cycle', async () => {
     await migrateColumnChange({
@@ -41,8 +39,7 @@ describe('@chkit/cli migrate runs a breaker before the MODIFY that closes a temp
     })
   }, 120_000)
 
-  // ClickHouse rewrites the expressions that read a renamed column, so the
-  // rename keeps `x` (now `y`) on the cycle a → b → x → a (#827).
+  // ClickHouse rewrites the expressions that read a renamed column, so `x` (now `y`) stays on the cycle a → b → x → a.
   test('a MODIFY COLUMN runs after its breaker when a column on the cycle is renamed', async () => {
     await migrateColumnChange({
       label: 'breakrename',

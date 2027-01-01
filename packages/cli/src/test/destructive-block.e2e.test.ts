@@ -33,7 +33,6 @@ describe('@chkit/cli destructive block e2e (#2)', () => {
       )
       await waitForColumn(executor, database, table, 'email')
 
-      // Hand-written destructive migration with NO `-- operation:` markers.
       await writeFile(
         join(migrationsDir, '20990101000000_drop_email.sql'),
         `ALTER TABLE ${database}.${table} DROP COLUMN email;\n`,
@@ -43,7 +42,6 @@ describe('@chkit/cli destructive block e2e (#2)', () => {
       const cliEnv = { CHKIT_JOURNAL_TABLE: journalTable, CI: '1' }
       const result = runCli(dir, ['migrate', '--config', configPath, '--execute', '--json'], cliEnv)
 
-      // Blocked: exit 3, lists the offending migration — not applied.
       expect(result.exitCode).toBe(3)
       const payload = JSON.parse(result.stdout) as {
         destructiveMigrations: string[]
@@ -52,7 +50,6 @@ describe('@chkit/cli destructive block e2e (#2)', () => {
       expect(payload.destructiveMigrations).toContain('20990101000000_drop_email.sql')
       expect(payload.destructiveOperations.some((op) => op.type === 'alter_table_drop_column')).toBe(true)
 
-      // Text mode blocks with the same exit code.
       const text = runCli(dir, ['migrate', '--config', configPath, '--execute'], cliEnv)
       expect(text.exitCode).toBe(3)
       expect(text.stderr.trim().split('\n')).toEqual([
@@ -61,7 +58,6 @@ describe('@chkit/cli destructive block e2e (#2)', () => {
         'Non-interactive run detected. Pass --allow-destructive to proceed.',
       ])
 
-      // In a real terminal, answering "no" at the prompt cancels with the same exit code.
       const cancelled = await runCliInTerminal(dir, ['migrate', '--config', configPath, '--execute'], {
         CHKIT_JOURNAL_TABLE: journalTable,
       })
@@ -69,7 +65,6 @@ describe('@chkit/cli destructive block e2e (#2)', () => {
       expect(cancelled.output).toContain('Destructive migration cancelled by user.')
       expect(cancelled.output).toContain('Destructive migrations: 20990101000000_drop_email.sql')
 
-      // The column must still exist — the destructive migration was NOT applied.
       const cols = await executor.query<{ x: number }>(
         `SELECT 1 AS x FROM system.columns WHERE database = '${database}' AND table = '${table}' AND name = 'email'`,
       )
@@ -150,13 +145,12 @@ async function writeProject(dir: string, liveEnv: ReturnType<typeof getLiveEnv>)
 
 const CLI_ENTRY = join(import.meta.dir, '../bin/chkit.ts')
 
-/** Runs the CLI in a pseudo-terminal and types "no" at the first [no/yes] prompt. */
 async function runCliInTerminal(
   cwd: string,
   args: string[],
   extraEnv: Record<string, string>,
 ): Promise<{ exitCode: number; output: string }> {
-  // HOME is cwd, with a recent dismissal of the skill-install prompt, so that prompt does not show.
+  // HOME is cwd; a recent dismissal keeps the skill-install prompt from showing.
   await mkdir(join(cwd, '.chkit'), { recursive: true })
   await writeFile(join(cwd, '.chkit/skill-hint.json'), JSON.stringify({ lastDismissed: new Date().toISOString() }))
   const isolated = createIsolatedCliEnv({ ...extraEnv, HOME: cwd })

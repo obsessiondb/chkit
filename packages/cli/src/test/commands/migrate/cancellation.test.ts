@@ -34,12 +34,12 @@ function fake(identity: QueryIdentity = IDENTITY) {
     localServer: SERVER, localPrincipal: 'writer', grants: [{ access_type: 'ALL', database: null, table: null, is_partial_revoke: 0 }] as unknown[],
     replaceAfterReads: -1, replacedServers: [] as string[], tableReads: 0, compensated: false, untracked: false,
     loseAfterKill: false, killFailure: false, failCompletion: false, held: true, killed: false, unreadable: false, legacy: false,
-    // Polls of system.processes that still find a recorded statement; `lateUUID` lands once it ends.
+    // `lateUUID` lands once the recorded statement ends.
     runningPolls: 0, lateUUID: '', processesUnreadable: false, droppedServers: [] as string[] }
   const db = {
     queryControlCluster: 'declared',
     commandTracked: async () => {},
-    // Ordinary journal reads: the same fake, without the control deadline.
+    // The same fake as queryControl, without the control deadline.
     async query(sql: string) { return await db.queryControl(sql, 0) },
     async queryControl(sql: string, timeout: number) {
       calls.push({ sql, timeout })
@@ -120,8 +120,7 @@ describe('explicit predecessor cancellation (#732)', () => {
     const plan = await prepareCancellation(f.db, TARGET, IDENTITY, CLAIM)
     await markCancellationPending(f.db, TARGET, plan)
     await expect(assertCancellationClear(f.db, TARGET)).rejects.toThrow('unfinished')
-    // An ordinary run reads the journal as its store does: no clusterAllReplicas,
-    // so it needs no REMOTE grant (#733 review A).
+    // clusterAllReplicas would need a REMOTE grant.
     expect(f.calls.at(-1)?.sql).not.toContain('clusterAllReplicas')
     await assertCancellationClear(f.db, TARGET, CLAIM)
     const recovery = await cancelPredecessor(f.db, TARGET, plan, f.lock)
@@ -214,7 +213,6 @@ describe('replace settlement', () => {
     const replaced = await settleCompensation(f.db, TARGET, plan, targetTable(plan.targets), f.lock)
     expect(replaced).toEqual({ database: 'app', name: 'events', uuid: REPLACED, engine: 'SharedMergeTree' })
     expect(JSON.parse(f.markers.get(`${REPLACE_PREFIX}${ID}`) ?? '{}')).toMatchObject({ from: ID, uuid: REPLACED })
-    // Later reads resolve the recorded UUID through the marker.
     expect((await prepareCancellation(f.db, TARGET, identity, CLAIM)).targets[0]?.uuid).toBe(REPLACED)
   })
 
@@ -228,7 +226,6 @@ describe('replace settlement', () => {
   })
 
   test('never adopts a table whose UUID recovery did not record (#733 review C)', async () => {
-    // A replace the stopped run recorded but left without its marker.
     const f = fake()
     f.state.compensated = true
     f.state.targetUUID = REPLACED
@@ -367,7 +364,6 @@ describe('durable inherited recovery handoff', () => {
       { migration: 'load.sql', statementIndex: 1, forwardSQL: 'INSERT INTO app.metrics SELECT 2', beforeRetry: 'CREATE OR REPLACE TABLE app.metrics AS app.metrics' },
     ]
     const full = await expandRecoveryPlan(f.db, TARGET, initial, contexts)
-    // Only the recorded statement holds the barrier; the other is checked and may run (#733 review B).
     expect(full.obligations).toEqual(initial.obligations)
     expect(full.extra.map((item) => item.target.name)).toEqual(['metrics'])
     expect(full.targets.map((item) => item.name)).toEqual(['events', 'metrics'])
@@ -392,8 +388,6 @@ describe('durable inherited recovery handoff', () => {
     const withSource = fake()
     withSource.state.source = true
     const sourcePlan = await prepareCancellation(withSource.db, TARGET, IDENTITY, CLAIM)
-    // The original intent's forward fingerprint is fixed to SELECT 1; construct
-    // the tested full plan directly from its supported statement metadata below.
     await expect(expandRecoveryPlan(withSource.db, TARGET, { ...sourcePlan, obligations: [] }, chain)).rejects.toThrow('frozen source')
     expect(f.calls.some((call) => call.sql.startsWith('KILL') || call.sql.startsWith('INSERT'))).toBe(false)
     expect(withSource.calls.some((call) => call.sql.startsWith('KILL') || call.sql.startsWith('INSERT'))).toBe(false)
@@ -461,14 +455,12 @@ describe('--abandon releases a stuck recovery (#733 review B)', () => {
     const plan = await prepareCancellation(f.db, TARGET, IDENTITY, CLAIM)
     await markCancellationPending(f.db, TARGET, plan)
     await cancelPredecessor(f.db, TARGET, plan, f.lock)
-    // The recovery's own extra migration b.sql was sent and failed; its table
-    // was then recreated, so its recorded UUID no longer matches.
+    // The table of the recovery's own b.sql was recreated, so its recorded UUID no longer matches.
     const forward = statementFingerprint('INSERT INTO app.metrics SELECT 2')
     const own: QueryIntent = { ...IDENTITY, claim: SUCCESSOR, queryId: '00000000-0000-4000-8000-000000000010', migration: 'b.sql', statementIndex: 0, phase: 'forward', kind: 'insert', fingerprint: forward, forwardFingerprint: forward, target: { database: 'app', name: 'metrics', uuid: SOURCE, engine: 'MergeTree' } }
     f.intents.set(SUCCESSOR, [own])
     f.state.metricsUUID = '00000000-0000-4000-8000-000000000011'
     await expect(prepareCancellation(f.db, TARGET, IDENTITY, SUCCESSOR)).rejects.toThrow('no longer has the UUID')
-    // load.sql still unfinished: b.sql is released, the barrier stays for load.sql.
     await expect(abandonRecovery(f.db, TARGET, 'b.sql', f.lock)).rejects.toThrow('still holds other migrations')
     expect(f.markers.has(`__chkit_migrate_recovery_abandon__/${SUCCESSOR}/b.sql`)).toBe(true)
     expect(f.markers.has(`${RECOVERY_PREFIX}${SUCCESSOR}/completed`)).toBe(false)
@@ -489,7 +481,6 @@ describe('ordinary barrier reads (#733 re-review 2)', () => {
     // A profile-level query cache would answer ordinary reads with the old, empty history.
     const cached = { ...f.db, query: async () => [] } as unknown as ClickHouseExecutor
     await expect(assertCancellationClear(cached, TARGET)).rejects.toThrow('unfinished')
-    // Without a control read, the ordinary read itself disables the cache and truncation.
     const settingsSeen: unknown[] = []
     const plain = {
       async query(sql: string, settings?: Record<string, unknown>) {

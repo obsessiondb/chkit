@@ -14,13 +14,7 @@ import {
   waitForTable,
 } from '../src/test/e2e-testkit.js'
 
-// Cluster-mode e2e against a local replicated ClickHouse cluster
-// (test/cluster/docker-compose.yml: 1 shard, 2 replicas, cluster `test_cluster`).
-//
-// Defaults match that setup; override via env for a different cluster. This file
-// lives OUTSIDE src/, so the default `bun test src` suite (the managed-ObsessionDB
-// CI job) never collects it. Run explicitly via `bun run test:cluster` after
-// `bun run cluster:up`. It hard-fails (never skips) if the cluster is unreachable.
+// Opt-in, outside default CI: `bun run cluster:up`, then `bun run test:cluster`.
 const NODE1 = process.env.CLICKHOUSE_URL ?? 'http://localhost:8123'
 const NODE2 = process.env.CHKIT_CLUSTER_E2E_URL2 ?? 'http://localhost:8124'
 const USER = process.env.CLICKHOUSE_USER ?? 'default'
@@ -115,7 +109,6 @@ export default schema(events, sum, vw, mv)
 
     const project = await scaffold(schema(false))
 
-    // generate: ON CLUSTER baked into every CREATE.
     const generate = runCli(project.dir, ['generate', '--config', project.configPath, '--name', 'init', '--json'], cliEnv)
     expect(generate.exitCode, formatTestDiagnostic('generate', generate)).toBe(0)
     const sql = await latestMigrationSql(project.migrationsDir)
@@ -129,7 +122,6 @@ export default schema(events, sum, vw, mv)
       expect(sql).toContain(fragment)
     }
 
-    // migrate: every object lands on BOTH replicas.
     const migrate = runCli(project.dir, ['migrate', '--config', project.configPath, '--execute', '--json'], cliEnv)
     expect(migrate.exitCode, formatTestDiagnostic('migrate', migrate)).toBe(0)
     for (const name of [events, sum, vw, mv]) {
@@ -137,7 +129,6 @@ export default schema(events, sum, vw, mv)
       await waitForTable(node2, DATABASE, name)
     }
 
-    // journal is a replicated engine on both nodes, with the row replicated.
     for (const node of [node1, node2]) {
       await waitForTable(node, DATABASE, journalTable)
       const rows = await node.query<{ engine: string }>(
@@ -146,17 +137,14 @@ export default schema(events, sum, vw, mv)
       expect(rows[0]?.engine).toBe('ReplicatedReplacingMergeTree')
     }
 
-    // cross-endpoint: chkit run against node2 sees the replicated journal — nothing pending.
     const planOnNode2 = runCli(project.dir, ['migrate', '--config', project.config2Path, '--json'], cliEnv)
     expect(planOnNode2.exitCode, formatTestDiagnostic('plan on node2', planOnNode2)).toBe(0)
     expect((JSON.parse(planOnNode2.stdout) as { pending: string[] }).pending).toEqual([])
 
-    // idempotent: re-running migrate applies nothing.
     const rerun = runCli(project.dir, ['migrate', '--config', project.configPath, '--execute', '--json'], cliEnv)
     expect(rerun.exitCode, formatTestDiagnostic('rerun', rerun)).toBe(0)
     expect((JSON.parse(rerun.stdout) as { applied: unknown[] }).applied.length).toBe(0)
 
-    // ALTER fans out too.
     await writeFile(project.schemaPath, schema(true), 'utf8')
     const generateAlter = runCli(project.dir, ['generate', '--config', project.configPath, '--name', 'add_label', '--json'], cliEnv)
     expect(generateAlter.exitCode, formatTestDiagnostic('generate alter', generateAlter)).toBe(0)
@@ -197,8 +185,7 @@ export default schema(table({
     await waitForTable(node1, DATABASE, box)
     await waitForTable(node2, DATABASE, box)
 
-    // drop+recreate (ORDER BY change): both DROP and CREATE carry ON CLUSTER, and
-    // the recreate is collision-free ({uuid} default_replica_path).
+    // The recreate is collision-free because default_replica_path holds {uuid}.
     await writeFile(project.schemaPath, schema(box, "'id', 'ts'"), 'utf8')
     const genRecreate = runCli(project.dir, ['generate', '--config', project.configPath, '--name', 'reorder', '--json'], cliEnv)
     expect(genRecreate.exitCode, formatTestDiagnostic('generate recreate', genRecreate)).toBe(0)
@@ -214,7 +201,6 @@ export default schema(table({
       expect(rows[0]?.sorting_key).toBe('id, ts')
     }
 
-    // rename: ON CLUSTER must sit at the END of the statement.
     await writeFile(project.schemaPath, schema(renamed, "'id', 'ts'"), 'utf8')
     const genRename = runCli(
       project.dir,
@@ -234,8 +220,7 @@ export default schema(table({
     await node1.command(`DROP TABLE IF EXISTS ${DATABASE}.\`${journalTable}\` ON CLUSTER '${CLUSTER}' SYNC`)
   }, 90_000)
 
-  // Without `clickhouse.cluster`, as on ObsessionDB: the Atomic database keeps
-  // the tables on ch1, and the Replicated one gives both servers the journal.
+  // The Atomic database keeps the tables on ch1, and the Replicated one gives both servers the journal.
   test('migrate creates and changes a Memory table that one of two servers holds', async () => {
     const prefix = createPrefix('serverlocal')
     const local = `${prefix}local`

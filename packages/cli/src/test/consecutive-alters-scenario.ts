@@ -1,11 +1,4 @@
-/**
- * A `chkit migrate` scenario of consecutive dependent ALTERs on one column
- * (#240). Each statement only succeeds, or only does what it says, when the
- * replica that runs it has applied the previous one: MODIFY COLUMN needs the
- * column, RENAME COLUMN IF EXISTS silently skips a column it cannot see, and
- * the MODIFY after the rename needs the new name. Shared by the default e2e
- * suite (local ClickHouse, ObsessionDB) and the 2-shard cluster suite.
- */
+/** Each statement depends on the previous one having reached its replica: RENAME COLUMN IF EXISTS, for one, silently skips a column it cannot see. */
 
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -18,7 +11,6 @@ export interface ScenarioTarget {
   database: string
   table: string
   engine: string
-  /** Stamps `ON CLUSTER` on every statement and reads every replica of it. */
   cluster?: string
 }
 
@@ -36,11 +28,6 @@ export async function writeScenarioMigrations(migrationsDir: string, target: Sce
   await writeFile(join(migrationsDir, '20990101000001_alters.sql'), altersMigration(target), 'utf8')
 }
 
-/**
- * Reads the table's columns on every replica of the target (`clickhouse.cluster`,
- * or the `default` cluster ObsessionDB exposes). A single-replica server
- * returns one entry read from `system.columns`.
- */
 export async function columnsOnEveryReplica(
   executor: ClickHouseExecutor,
   target: ScenarioTarget,

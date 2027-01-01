@@ -21,23 +21,18 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// Ctrl-C on migrate, as chkit-py handles it: a first SIGINT starts no new
-// statement, stops polling an async statement, puts an attempt not sent yet
-// back to prepared, and releases the migrate lock; a second one exits at once
-// and leaves the lock claim in place.
-
 const TIMEOUT_MS = 180_000
 const ROWS = 16
 const SRC = resolve(import.meta.dir, '..')
 const CLUSTER = 'cluster'
 const CLICKHOUSE_TESTKIT = resolve(import.meta.dir, '../../../clickhouse/src/e2e-testkit.ts')
 
-/** An async load of about 4 s, at 0.25 s per row. */
+/** About 4 s, at 0.25 s per row. */
 const ASYNC_LOAD = [
   '-- operation: load_table_data key=table:events risk=caution mode=async',
   `INSERT INTO events SELECT number FROM numbers(${ROWS}) WHERE sleepEachRow(0.25) = 0 SETTINGS max_block_size = 1;`,
 ]
-/** A sync statement of about 3 s. */
+/** About 3 s. */
 const SYNC_LOAD = [
   '-- operation: load_table_data key=table:events risk=caution',
   `INSERT INTO events SELECT number + 1000 FROM numbers(12) WHERE sleepEachRow(0.25) = 0 SETTINGS max_block_size = 1;`,
@@ -73,11 +68,8 @@ describe('migrate on SIGINT', () => {
       expect(result.stderr).toContain('migrate: interrupted (SIGINT). No new statement was started. The migrate lock is released.')
       expect(result.stderr).toContain(`query_id ${queryId}) was submitted, and the run was interrupted (SIGINT) before its outcome`)
       expect(await heldClaims(fixture)).toEqual([])
-      // The record still names the attempt as one that may have been sent.
       expect(await readOperations(fixture)).toEqual([{ status: 'started', marker: ATTEMPT_RECORD_MARKER, queryId }])
 
-      // No --break-lock: the lock is free. The re-run attaches to the load,
-      // or reads its outcome, and does not load the rows again.
       const rerun = await migrate(fixture).result
       expect(rerun.exitCode, formatTestDiagnostic('re-run', rerun)).toBe(0)
       expect(rerun.stderr).not.toContain('resubmitting')
@@ -88,8 +80,7 @@ describe('migrate on SIGINT', () => {
     }
   }, TIMEOUT_MS)
 
-  // With a cluster, the statement runs through query tracking, which records
-  // the outcome of a statement sent before the SIGINT.
+  // With a cluster, the statement runs through query tracking.
   test('a SIGINT during a sync statement lets it finish, starts no next statement, and releases the lock', async () => {
     const fixture = await createFixture('sigint_sync', [...SYNC_LOAD, ...ASYNC_LOAD], { cluster: CLUSTER })
     try {
@@ -101,7 +92,6 @@ describe('migrate on SIGINT', () => {
       expect(result.exitCode, formatTestDiagnostic('interrupted run', result)).toBe(130)
       expect(result.stderr).toContain('migrate: interrupted (SIGINT). No new statement was started. The migrate lock is released.')
       expect(await heldClaims(fixture)).toEqual([])
-      // The sync statement completed; the async one was never attempted.
       expect((await readOperations(fixture)).map((op) => op.status)).toEqual(['completed'])
       expect(await countEvents(fixture)).toBe(12)
       expect(await countQueryIntents(fixture)).toBe(1)
@@ -132,9 +122,7 @@ describe('migrate on SIGINT', () => {
     }
   }, TIMEOUT_MS)
 
-  // The window between the attempt's record and its submit is too short to
-  // hit through the CLI: a child holds the run there, with a real SIGINT
-  // handler, guarded executor, journal and server.
+  // The window between the attempt's record and its submit is too short to hit through the CLI, so a child holds the run there.
   test('a SIGINT before the submit puts the attempt back to prepared and sends nothing', async () => {
     const fixture = await createFixture('sigint_prepared', ASYNC_LOAD)
     try {
@@ -142,7 +130,6 @@ describe('migrate on SIGINT', () => {
 
       expect(run.exitCode, run.stderr).toBe(130)
       expect(run.stderr).toContain('migrate: interrupted (SIGINT). No new statement was started.')
-      // The revert is cleanup: it is sent after the SIGINT.
       expect(run.writesAfterSignal).toEqual([PREPARED_RECORD_MARKER])
       await expectNothingSent(fixture)
     } finally {
@@ -153,7 +140,6 @@ describe('migrate on SIGINT', () => {
   test('after a SIGINT the run sends no request but cleanup', async () => {
     const fixture = await createFixture('sigint_refused', ASYNC_LOAD)
     try {
-      // Held after the prepared write: the attempt write that would follow is refused.
       const run = await runHeldAfterWrite(fixture, PREPARED_RECORD_MARKER)
 
       expect(run.exitCode, run.stderr).toBe(130)
@@ -165,7 +151,6 @@ describe('migrate on SIGINT', () => {
   }, TIMEOUT_MS)
 })
 
-/** The attempt is recorded prepared, and no replica runs or logged it. */
 async function expectNothingSent(fixture: Fixture): Promise<void> {
   const [op] = await readOperations(fixture)
   expect(op?.marker).toBe(PREPARED_RECORD_MARKER)
@@ -175,11 +160,7 @@ async function expectNothingSent(fixture: Fixture): Promise<void> {
   expect(await countEvents(fixture)).toBe(0)
 }
 
-/**
- * Runs the fixture's async statement in a child that holds the run for 1 s
- * after its journal write with `holdAfter`, sends it SIGINT then, and returns
- * the record markers the child wrote after the SIGINT.
- */
+/** Returns the record markers the child wrote after the SIGINT. */
 async function runHeldAfterWrite(fixture: Fixture, holdAfter: string): Promise<{ exitCode: number; stderr: string; writesAfterSignal: string[] }> {
   const script = join(fixture.dir, 'held.ts')
   await writeFile(script, heldScript(fixture, holdAfter), 'utf8')
@@ -297,8 +278,7 @@ async function createFixture(label: string, statements: string[], { cluster }: {
   await fixture.executor.command(`CREATE TABLE ${quoteIdent(database)}.events (id UInt64) ENGINE = MergeTree ORDER BY id`)
   await waitForTable(fixture.executor, database, 'events')
   if (cluster) {
-    // A cluster journal is created ON CLUSTER with a replicated engine; the
-    // local stack has no Keeper, so the journal exists before the first run.
+    // Created first: chkit would create a cluster journal ON CLUSTER with a replicated engine.
     await fixture.executor.command(
       `CREATE TABLE ${quoteIdent(database)}.${quoteIdent(fixture.journalTable)} (name String, applied_at DateTime64(3, 'UTC'), checksum String, ` +
         "chkit_version String, migration_completed Bool DEFAULT true, operations Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status LowCardinality(String), started_at DateTime64(3, 'UTC'), finished_at Nullable(DateTime64(3, 'UTC')), last_error String)) DEFAULT [], " +
@@ -345,7 +325,6 @@ async function waitForOperations(fixture: Fixture, ready: (ops: Operation[]) => 
   return ops[0] as Operation
 }
 
-/** Waits until the server runs the sync load, so a SIGINT comes after it was sent. */
 async function waitForSyncLoadRunning(fixture: Fixture): Promise<void> {
   const query =
     "SELECT toString(count()) AS n FROM system.processes WHERE query LIKE '%number + 1000%' " +
@@ -358,7 +337,6 @@ async function waitForSyncLoadRunning(fixture: Fixture): Promise<void> {
   if (running[0]?.n !== '1') throw new Error('the sync load never ran')
 }
 
-/** Claims of the migrate lock not released. */
 async function heldClaims(fixture: Fixture): Promise<string[]> {
   const rows = await fixture.executor.query<{ claim: string }>(
     `SELECT substring(name, ${'__chkit_migrate_lock__/'.length + 1}) AS claim FROM ${quoteIdent(fixture.database)}.${quoteIdent(fixture.journalTable)} ` +

@@ -8,11 +8,6 @@ import { createFixture, runCli } from './testkit.test'
 
 const PROFILE_ERROR = 'developer profile config was loaded'
 
-/**
- * Stands in for a developer's own `~/.config/chkit`: points this process's
- * XDG_CONFIG_HOME at a user config dir whose profile config throws while `fn`
- * runs, so any CLI that reads it fails with {@link PROFILE_ERROR}.
- */
 async function withDeveloperConfigDir<T>(fn: (configHome: string) => Promise<T> | T): Promise<T> {
   const configHome = mkdtempSync(join(tmpdir(), 'chkit-developer-xdg-'))
   mkdirSync(join(configHome, 'chkit'))
@@ -39,7 +34,6 @@ describe('CLI test runners keep the developer user config dir out', () => {
     rmSync(fixture.dir, { recursive: true, force: true })
 
     expect(result.stderr).not.toContain(PROFILE_ERROR)
-    // No profile plugin leaked in: the fixture's empty plugin list is reported (#613).
     expect([result.exitCode, JSON.parse(result.stdout).error]).toEqual([1, NO_PLUGINS])
   })
 
@@ -51,7 +45,6 @@ describe('CLI test runners keep the developer user config dir out', () => {
     rmSync(fixture.dir, { recursive: true, force: true })
 
     expect(result.stderr).not.toContain(PROFILE_ERROR)
-    // No profile plugin leaked in: the fixture's empty plugin list is reported (#613).
     expect([result.exitCode, JSON.parse(result.stdout).error]).toEqual([1, NO_PLUGINS])
   })
 
@@ -63,7 +56,6 @@ describe('CLI test runners keep the developer user config dir out', () => {
     rmSync(fixture.dir, { recursive: true, force: true })
 
     expect(result.stderr).not.toContain(PROFILE_ERROR)
-    // No profile plugin leaked in: the fixture's empty plugin list is reported (#613).
     expect([result.exitCode, JSON.parse(result.stdout).error]).toEqual([1, NO_PLUGINS])
   })
 

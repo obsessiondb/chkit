@@ -2,8 +2,6 @@ import { describe, expect, test } from 'bun:test'
 
 import { asyncSubmitSettings } from '../../../commands/migrate/async-apply.js'
 
-// #812: an async statement is journaled complete at its QueryFinish, so a
-// statement that can queue work is sent with settings that make it wait.
 describe('asyncSubmitSettings', () => {
   const waits = {
     mutations_sync: '2',

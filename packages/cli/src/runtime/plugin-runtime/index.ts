@@ -37,8 +37,7 @@ function resolvePluginOptions(
 ): Record<string, unknown> {
   if (!plugin.optionsSchema) return options
   const result = plugin.optionsSchema.safeParse(options)
-  // Soft-validate at load time: command-level optionsSchema catches strict errors at dispatch.
-  // This lets hooks see filled-in defaults when valid, and raw values otherwise.
+  // Dispatch reports invalid options; until then hooks see the raw values.
   if (!result.success) return options
   return result.data
 }
@@ -140,7 +139,7 @@ export async function loadPluginRuntime(input: {
           throw formatPluginError(item.plugin.manifest.name, 'getContext', error)
         }
       }
-      // A plugin's own executor does not use clickhouse.url (#879).
+      // A plugin's own executor does not use clickhouse.url.
       return { ...ctx, urlInsertSettings: ctx.executor === defaults.executor ? split?.settings : undefined }
     },
     async disposeContext(ctx) {
@@ -230,9 +229,6 @@ export async function loadPluginRuntime(input: {
         })
         return typeof code === 'number' ? code : 0
       } catch (error) {
-        // Built-in plugins (core) own the user-facing commands; their errors
-        // should read as the command's own clean message, not as a leaked
-        // internal-plugin failure. Only wrap third-party plugin errors.
         if (item.internal) {
           throw error instanceof Error ? error : new Error(String(error))
         }

@@ -348,9 +348,7 @@ describe('@chkit/cli drift comparer', () => {
     }
   })
 
-  // #383: a codec added, removed or changed on the server is drift, while the
-  // forms ClickHouse fills in (ZSTD(1), LZ4HC(0), no DoubleDelta width, no FPC
-  // float size) are not.
+  // ClickHouse fills in ZSTD(1), LZ4HC(0), the DoubleDelta width and the FPC float size.
   test('compares column codecs in the form ClickHouse stores them', () => {
     const column = { name: 'value', type: 'Float64' }
     const live = (compressionCodec: string) => ({ ...column, codec: parseCodec(compressionCodec) })
@@ -377,9 +375,7 @@ describe('@chkit/cli drift comparer', () => {
     }
   })
 
-  // #194: ClickHouse derives PRIMARY KEY from ORDER BY when it is omitted, then
-  // omits it from SHOW CREATE. A pulled schema carries the derived primary key,
-  // so the live table (no PRIMARY KEY) must not read as drift against it.
+  // ClickHouse derives PRIMARY KEY from ORDER BY when it is omitted, then omits it from SHOW CREATE.
   test('treats a primary key derived from ORDER BY as clean', () => {
     const expected = table({
       database: 'bi',
@@ -389,13 +385,13 @@ describe('@chkit/cli drift comparer', () => {
         { name: 'day', type: 'Date' },
         { name: 'csin', type: 'String' },
       ],
-      primaryKey: ['day', 'csin'], // what `chkit pull` writes out (derived)
+      primaryKey: ['day', 'csin'], // What `chkit pull` writes out.
       orderBy: ['day', 'csin'],
     })
 
     const result = compareTableShape(expected, {
       engine: 'MergeTree()',
-      primaryKey: undefined, // live table has no PRIMARY KEY clause
+      primaryKey: undefined,
       orderBy: '(day, csin)',
       columns: [
         { name: 'day', type: 'Date' },
@@ -438,8 +434,7 @@ describe('@chkit/cli drift comparer', () => {
     expect(result?.reasonCodes).toContain('primary_key_mismatch')
   })
 
-  // ClickHouse rewrites a single-column `INDEX (id)` to `INDEX id`, so a schema
-  // written with parens must not read as drift against the live table.
+  // ClickHouse rewrites a single-column `INDEX (id)` to `INDEX id`.
   test('treats an index-only projection as clean regardless of index parens', () => {
     const expected = table({
       database: 'app',
@@ -522,9 +517,6 @@ describe('@chkit/cli drift comparer', () => {
     expect(compare("s = '\\\\t\\n\\r\\f\\0\\b'")?.projectionDiffs).toEqual(['p'])
   })
 
-  // chkit renders `INDEX name (expr)` and ClickHouse keeps the parentheses in
-  // system.data_skipping_indices.expr, so a freshly applied index read back as
-  // drift.
   test('treats a skip index as clean when ClickHouse keeps the enclosing parens', () => {
     const expected = table({
       database: 'app',
@@ -568,9 +560,7 @@ describe('@chkit/cli drift comparer', () => {
     ).toContain('index_mismatch')
   })
 
-  // A schema may write more than one pair (`((s))`); ObsessionDB keeps the one
-  // chkit renders and stock ClickHouse none, so every enclosing pair is peeled,
-  // quote-aware (#512).
+  // ObsessionDB keeps the one pair of parentheses chkit renders and stock ClickHouse none.
   test.each([
     ['((lower(a)))', 'lower(a)'],
     ['((lower(a)))', '(lower(a))'],
@@ -642,8 +632,6 @@ describe('@chkit/cli drift comparer', () => {
     expect(result?.projectionDiffs).toEqual(['by_receiver'])
   })
 
-  // A SELECT projection and an index-only projection sharing a name are
-  // different objects; the fingerprint must not collapse them.
   test('reports projection_mismatch when a select projection becomes index-only', () => {
     const expected = table({
       database: 'app',
@@ -709,8 +697,6 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
-  // #234: snapshot columns hold the fn: string; a raw { expression } must
-  // compare the same way, never as the text "[object Object]".
   test('compares { expression } and fn: defaults with the introspected expression', () => {
     const expected = table({
       database: 'app',
@@ -776,10 +762,7 @@ describe('@chkit/cli drift comparer', () => {
     expect(result?.changedColumns).toEqual(['updated_at'])
   })
 
-  // Pins the comparison documented under `default` in the DSL reference and in
-  // cli/drift.md: tokens, with comments, whitespace and outer parentheses
-  // ignored, against the formatting ClickHouse stores. Update those docs
-  // together with this test when the comparison changes.
+  // Documented under `default` in the DSL reference and in cli/drift.md: update those docs when the comparison changes.
   test('compares expression defaults token by token with the formatting ClickHouse stores', () => {
     const expected = table({
       database: 'app',
@@ -819,13 +802,9 @@ describe('@chkit/cli drift comparer', () => {
       projections: [],
     })
 
-    // Whitespace and line breaks match; ClickHouse's canonical spellings do not.
     expect(result?.changedColumns).toEqual(['id_text', 'later', 'upper_now'])
   })
 
-  // The shared SQL lexer strips every comment ClickHouse accepts before the
-  // comparison, so a comment the fingerprint alone cannot skip (`#`, `//`,
-  // nested `/* */`, an apostrophe inside one) does not read as drift.
   test('ignores every kind of comment in an expression default', () => {
     const expected = table({
       database: 'app',
@@ -887,7 +866,7 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
-  // ObsessionDB and ClickHouse Cloud store Replicated* as Shared*, without the path and replica (#669).
+  // ObsessionDB and ClickHouse Cloud store Replicated* as Shared*, without the path and replica.
   const replicatedOnShared: Array<[string, string, boolean]> = [
     ['ReplicatedMergeTree()', 'SharedMergeTree', false],
     ["ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')", 'SharedMergeTree', false],
@@ -934,7 +913,6 @@ describe('@chkit/cli drift comparer', () => {
     })
   }
 
-  // Column names and string literals in engine arguments are case-sensitive (#673).
   // The server rewrites the case of function names and operator keywords only.
   const engineArgumentCase: Array<[string, string, boolean]> = [
     ['CollapsingMergeTree(Sign)', 'CollapsingMergeTree(sign)', true],
@@ -955,7 +933,6 @@ describe('@chkit/cli drift comparer', () => {
     ['Distributed(c, app, t, id is distinct from 0)', "Distributed('c', 'app', 't', id IS DISTINCT FROM 0)", false],
     ["Distributed(c, app, t, s not like 'a')", "Distributed('c', 'app', 't', s NOT LIKE 'a')", false],
   ]
-  // A quoted name compares as the server writes it back (#679).
   const engineQuoting: Array<[string, string, boolean]> = [
     // The server writes the Null engine as `Null`.
     ['Null', '`Null`', false],
@@ -979,7 +956,7 @@ describe('@chkit/cli drift comparer', () => {
     // Newer servers quote `cube` as a keyword, older ones write it bare.
     ['ReplacingMergeTree(`cube`)', 'ReplacingMergeTree(cube)', false],
     ['ReplacingMergeTree(`cube`)', 'ReplacingMergeTree(`cube`)', false],
-    // Quoting that changes the name or what it means still counts: a bare `true` or `nan` is a literal.
+    // A bare `true` or `nan` is a literal.
     ['ReplacingMergeTree(`Ver`)', 'ReplacingMergeTree(ver)', true],
     ['ReplacingMergeTree(`from`)', 'ReplacingMergeTree(From)', true],
     ['ReplacingMergeTree(`my ver`)', 'ReplacingMergeTree(`my Ver`)', true],
@@ -988,7 +965,6 @@ describe('@chkit/cli drift comparer', () => {
     ['ReplacingMergeTree(`Null`)', 'ReplacingMergeTree(`null`)', true],
     ['ReplacingMergeTree(`true`)', 'ReplacingMergeTree(true)', true],
     ['ReplacingMergeTree(`nan`)', 'ReplacingMergeTree(nan)', true],
-    // In an expression, as the server writes a sharding key back.
     ['Distributed(c, app, t, cityHash64(`And` + 1))', "Distributed('c', 'app', 't', cityHash64(And + 1))", false],
     ['Distributed(c, app, t, cityHash64(`And` + 1))', "Distributed('c', 'app', 't', cityHash64(and + 1))", true],
     ['Distributed(c, app, t, if(`And` > 1, 1, 0))', "Distributed('c', 'app', 't', if(And > 1, 1, 0))", false],
@@ -1157,7 +1133,6 @@ describe('@chkit/cli drift comparer', () => {
     expect(result.partitionByMismatch).toBe(true)
   })
 
-  // #232: comment markers inside a literal default are text, not comments.
   test('compares literal defaults as values, so comment markers inside them are not drift', () => {
     const expected = table({
       database: 'app',
@@ -1191,8 +1166,6 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
-  // #232: ClickHouse stores no comments, so commented schema SQL must compare
-  // equal to what it reports back.
   test('ignores comments in expression defaults, TTL, partition, index and projection SQL', () => {
     const expected = table({
       database: 'app',
@@ -1230,8 +1203,6 @@ describe('@chkit/cli drift comparer', () => {
     expect(result).toBeNull()
   })
 
-  // #232: chkit backticks key columns in the DDL, so `--`, `#` or `//` in a key
-  // column's name is part of the name. ClickHouse reports the key backticked.
   for (const column of ['user--id', '# visits', 'a//b']) {
     test(`compares the key column ${column} as a name, not as a comment`, () => {
       const expected = table({
@@ -1259,8 +1230,7 @@ describe('@chkit/cli drift comparer', () => {
     })
   }
 
-  // Unquoted, `user--id` would comment out the rest of the key: the schema's
-  // `user--id, ts` would read as `user` and the live `(user--id, ts)` as `(user`.
+  // Unquoted, `user--id` would comment out the rest of the key.
   test('compares the key columns after one whose name holds a comment marker', () => {
     const expected = table({
       database: 'app',
@@ -1293,8 +1263,6 @@ describe('@chkit/cli drift comparer', () => {
     expect(live('(`user--id`, `received_at`)')?.reasonCodes).toEqual(['order_by_mismatch'])
   })
 
-  // The live clause loses its backticks before its parentheses are unwrapped;
-  // the rest must not be read as SQL again, where `--` would start a comment.
   test('compares a parenthesized partition clause past a quoted name that holds --', () => {
     const expected = table({
       database: 'app',
@@ -1475,7 +1443,6 @@ describe('@chkit/cli drift comparer: a quoted key column holding a comma or spac
   ]
   const expected = (orderBy: string[]) =>
     table({ database: 'app', name: 'events', engine: 'MergeTree()', columns, orderBy })
-  // What system.tables reports; primary_key is the sorting key here.
   const actual = (key: string) => ({
     engine: 'MergeTree',
     primaryKey: key,
@@ -1603,8 +1570,6 @@ describe('@chkit/cli drift comparer with column expressions', () => {
 })
 
 describe('@chkit/cli drift SQL canonicalization (#195)', () => {
-  // Stand-in for ClickHouse's formatter: collapse whitespace and space after
-  // commas, so `cityHash64(a,b)` and `cityHash64(a, b)` share a canonical form.
   const fakeClickHouseFormat = (fragment: string): string =>
     fragment.replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').trim()
   const canonicalizer: SqlCanonicalizer = {
@@ -1636,14 +1601,11 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
         { name: 'b', type: 'String' },
       ],
       settings: {},
-      // What ClickHouse actually stores for `cityHash64(a,b)`.
       indexes: [{ name: 'i', expression: 'cityHash64(a, b)', type: 'minmax' as const, granularity: 1 }],
       projections: [],
     }
 
-    // Without the canonicalizer the spacing reads as drift (today's behavior)...
     expect(compareTableShape(expected, actual)?.reasonCodes).toContain('index_mismatch')
-    // ...with it, the two are recognized as equal.
     expect(compareTableShape(expected, actual, canonicalizer)).toBeNull()
   })
 
@@ -1749,8 +1711,7 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
   })
 
   test('key columns reach the canonicalizer still quoted', () => {
-    // Like ClickHouse, an unquoted `user--a` parses as `user` plus a comment, so
-    // two different names would canonicalize to the same thing.
+    // Like ClickHouse, an unquoted `user--a` parses as `user` plus a comment.
     const commentAwareFormat: SqlCanonicalizer = {
       expression: (fragment) =>
         fragment.startsWith('`') ? fragment : fragment.replace(/--.*$/, '').trim(),
@@ -1790,8 +1751,6 @@ describe('@chkit/cli drift SQL canonicalization (#195)', () => {
 })
 
 describe('@chkit/cli drift: vector indexes, raw indexes and constraints (#278)', () => {
-  // Stand-in for ClickHouse's formatter on the shapes used below: it adds the
-  // parentheses ClickHouse stores around `IN` and arithmetic.
   const formatted: Record<string, string> = {
     "s IN ('a','b') AND (id+1)*2 > 0": "(s IN ('a', 'b')) AND (((id + 1) * 2) > 0)",
     'sparse_grams(3,100, 512,1,3,0)': 'sparse_grams(3, 100, 512, 1, 3, 0)',
@@ -1886,7 +1845,6 @@ describe('@chkit/cli drift: vector indexes, raw indexes and constraints (#278)',
 })
 
 describe('@chkit/cli drift: view and materialized view queries (#382)', () => {
-  // Stand-in for ClickHouse's formatter: spaces after commas, `!=` spaced.
   const format = (fragment: string): string =>
     fragment.replace(/\s*,\s*/g, ', ').replace(/\s*!=\s*/g, ' != ').trim()
   const canonicalizer: SqlCanonicalizer = { expression: format, query: format }
@@ -2016,8 +1974,7 @@ describe('@chkit/cli drift: view and materialized view queries (#382)', () => {
       [privateUse, 'd'],
     ])
 
-    // A bare sort() compares UTF-16 units and puts the surrogate pair first;
-    // Python's str order, and everything else in drift, puts U+E000 first.
+    // A bare sort() compares UTF-16 units and puts the surrogate pair first; Python's str order puts U+E000 first.
     expect(diffNamedShapeMaps(expected, actual)).toEqual([privateUse, high])
   })
 
@@ -2260,7 +2217,6 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       ['f(ts DELETE)', 'f(ts)'],
       ["ts TO VOLUME 'DELETE'", 'ts'],
       ['ts GROUP BY id SET tag = DELETE', 'ts GROUP BY id SET tag ='],
-      // No local rule splitting, even for an equivalent expiry.
       ["ts TO DISK 'a', later DELETE", "ts TO DISK 'a', later"],
       ["ts TO DISK 'a', later", "later, ts TO DISK 'a'"],
     ] as const) expect(differs(left, right)).toBe(true)
@@ -2502,7 +2458,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
       [{ expression: '9007199254740993.' }, '9007199254740992.'],
       [2.0, '2.'],
       ["it's", "'it\\'s'"],
-      // The `)` inside the heredoc is text, so the outer pair still wraps it (#587).
+      // The `)` inside the heredoc is text, so the outer pair still wraps it.
       [{ expression: '($$a)$$)' }, "'a)'"],
     ]
     for (const [declared, stored] of same) {
@@ -2530,9 +2486,7 @@ describe('@chkit/cli drift comparer on what ClickHouse stores (#466)', () => {
 })
 
 describe('@chkit/cli drift: text index expressions as ClickHouse stores them', () => {
-  // Stand-in for ClickHouse's formatter on the fragments under test. The real
-  // formatter runs over test/fixtures/text-index-expressions.json in
-  // text-index.e2e.test.ts.
+  // The real formatter runs over test/fixtures/text-index-expressions.json in text-index.e2e.test.ts.
   const formatted = new Map([
     ["if(NOT a AND b, s, '')", "if((NOT a) AND b, s, '')"],
     ["if((NOT a) AND b, s, '')", "if((NOT a) AND b, s, '')"],
@@ -2563,7 +2517,7 @@ describe('@chkit/cli drift: text index expressions as ClickHouse stores them', (
       orderBy: ['id'],
       indexes: [textIndex(expression, tokenizer)],
     })
-  // What ClickHouse stores: ObsessionDB keeps the outer parentheses (#512).
+  // ObsessionDB keeps the outer parentheses.
   const actual = (expression: string) => ({
     engine: 'MergeTree()',
     primaryKey: '(id)',
@@ -2608,8 +2562,7 @@ describe('@chkit/cli drift: text index expressions as ClickHouse stores them', (
 })
 
 describe('@chkit/cli drift: column default expressions as ClickHouse stores them (#752)', () => {
-  // Stand-in for ClickHouse's formatter on the fragments under test; the real
-  // formatter runs in drift.e2e.test.ts.
+  // The real formatter runs in drift.e2e.test.ts.
   const formatted = new Map([
     ['id*2+1', '(id * 2) + 1'],
     ['(id * 2) + 1', '(id * 2) + 1'],

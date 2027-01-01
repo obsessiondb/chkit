@@ -24,7 +24,6 @@ describe('cleanQueryError (#24)', () => {
     )
     const cleaned = cleanQueryError(raw) as Error
     expect(cleaned.message).toContain('Expected one of: token, OR, AND, IS NULL, BETWEEN, LIKE, IN, MOD, … (8 more).')
-    // None of the capped-off tokens leak.
     expect(cleaned.message).not.toContain('GROUP BY')
   })
 

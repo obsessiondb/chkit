@@ -1,12 +1,4 @@
-/**
- * Bounded synchronous process runner for CLI tests.
- *
- * `Bun.spawnSync` blocks the test worker's event loop, so bun's per-test
- * timeout cannot fire while a child is running. Without a spawn-level timeout a
- * stalled child (e.g. a CLI waiting on a slow ClickHouse) hangs the whole test
- * run silently. Every CLI invocation from tests goes through here, and each one
- * gets an empty user config dir (see {@link createIsolatedCliEnv}).
- */
+/** `Bun.spawnSync` blocks the event loop, so bun's per-test timeout cannot fire while a child runs: without a spawn-level timeout a stalled child hangs the whole run. */
 
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,7 +15,6 @@ export interface SpawnResult {
 export interface SpawnOptions {
   cwd: string
   env?: Record<string, string | undefined>
-  /** Kill the child and throw after this many ms. Defaults to {@link DEFAULT_CLI_TIMEOUT_MS}. */
   timeoutMs?: number
 }
 
@@ -45,15 +36,7 @@ export class SpawnTimeoutError extends Error {
   }
 }
 
-/**
- * Creates the environment for a CLI a test spawns: the test's own environment,
- * with XDG_CONFIG_HOME set to a fresh empty directory, then `env` on top.
- *
- * The developer's `~/.config/chkit` must not reach a test: a profile config
- * there is layered under every project config, and a leftover ObsessionDB
- * login prints a warning on stderr. A test that needs a user config dir passes
- * its own XDG_CONFIG_HOME, which wins. Call `cleanup` once the child has exited.
- */
+/** The developer's `~/.config/chkit` must not reach a test: a profile config is layered under every project config, and a leftover ObsessionDB login prints a warning on stderr. */
 export function createIsolatedCliEnv(env?: Record<string, string | undefined>): {
   env: Record<string, string | undefined>
   cleanup: () => void

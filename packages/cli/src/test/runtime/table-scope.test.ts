@@ -17,7 +17,7 @@ describe('table scope selector', () => {
   })
 
   test('trims JavaScript whitespace', () => {
-    // chkit-py's test_name_trim.py asserts the same (#580).
+    // chkit-py's test_name_trim.py asserts the same.
     expect(parseTableSelector('\ufeffanalytics\ufeff.\ufeffevents\x85')).toEqual({
       database: 'analytics',
       mode: 'exact',

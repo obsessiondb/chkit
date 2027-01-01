@@ -1,13 +1,4 @@
-/**
- * The names a `CREATE TABLE` statement defines in its column list, as
- * ClickHouse renders it in `system.tables.create_table_query`: each column,
- * plus the name after INDEX, PROJECTION, CONSTRAINT or STATISTICS. A name may
- * be quoted with backticks or double quotes, or bare, depending on
- * `show_create_query_identifier_quoting_style` and `_rule`; text in string
- * literals and comments is never a name. Returns undefined when the statement
- * cannot be read this way, so a caller never takes it for a missing column.
- * Same as the Python `create_table_element_names`.
- */
+/** Undefined when the statement cannot be read, so a caller never takes it for a missing column. ClickHouse may quote names or not, depending on `show_create_query_identifier_quoting_style` and `_rule`. */
 export function createTableElementNames(createQuery: string): string[] | undefined {
   const elements = columnListElements(createQuery)
   if (!elements) return undefined
@@ -27,7 +18,6 @@ export function createTableElementNames(createQuery: string): string[] | undefin
 
 const NAMED_ELEMENT_KEYWORDS = new Set(['INDEX', 'PROJECTION', 'CONSTRAINT', 'STATISTICS'])
 
-/** The text of each top-level element between the first `(` and its `)`. */
 function columnListElements(sql: string): string[] | undefined {
   let index = 0
   let depth = 0
@@ -71,7 +61,6 @@ function columnListElements(sql: string): string[] | undefined {
   return undefined
 }
 
-/** The index after the quoted text that starts at `start`; undefined when it never closes. */
 function skipQuoted(sql: string, start: number): number | undefined {
   const quote = sql[start]
   let index = start + 1

@@ -1,14 +1,3 @@
-/**
- * Zero-downtime cutover scenario (#202), shared by the default e2e suite
- * (local ClickHouse, ObsessionDB) and the 2-shard cluster suite.
- *
- * The table changes its ORDER BY while writers keep inserting, directly and
- * through a materialized view chained in front of it. A second materialized
- * view reads from the table. After the cutover the table must hold every row
- * exactly once, the reading view must have seen every row exactly once, and
- * chkit must report nothing pending, drifted or left to generate.
- */
-
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,20 +41,15 @@ const MIGRATE_TIMEOUT_MS = 600_000
 export interface CutoverTarget {
   database: string
   connection: { url: string; username: string; password: string; database: string; cluster?: string }
-  /** Runs DDL and verification reads. */
   admin: ClickHouseExecutor
-  /** Stateless executors the concurrent writers insert through, round robin. */
   writers: [ClickHouseExecutor, ...ClickHouseExecutor[]]
   engine: string
-  /** Every row of a table across shards: a qualified name, or cluster(...). */
+  /** A qualified table name, or cluster(...) to cover every shard. */
   rowsOf: (table: string) => string
-  /** Appended to verification reads, e.g. select_sequential_consistency on ObsessionDB. */
   readSettings: string
-  /** Runs before verification reads, e.g. syncing the replicas of a cluster. */
   settle?: (tables: string[]) => Promise<void>
 }
 
-/** The default test target: the local stack, or ObsessionDB during test:obsessiondb. */
 export function liveCutoverTarget(): CutoverTarget {
   const env = getLiveEnv()
   const remote = env.clickhouseUrl.startsWith('https://')
@@ -95,9 +79,7 @@ export interface CutoverProject {
   byUser: string
   ingest: string
   previous: string
-  /** Rows inserted before the cutover. */
   historic: number
-  /** The table's columns in the schema, when they are not id, user_id and payload. */
   columns?: Array<Record<string, unknown>>
 }
 
@@ -153,7 +135,6 @@ export async function createCutoverProject(
   return project
 }
 
-/** Rewrites the schema so the table sorts by `orderBy`. */
 export async function writeSchema(
   target: CutoverTarget,
   project: CutoverProject,
@@ -186,15 +167,8 @@ export default schema(
 }
 
 /**
- * Repeats an INSERT the swap rejected: once after TABLE_UUID_MISMATCH (741),
- * which wrote nothing, and for about 5 s after ObsessionDB's 342, which can
- * leave the rows in the old table and in a dependent view. A batch is one block,
- * so repeating it at once with its deduplication token stores it once. The
- * reconcile starts later: `migrate` first waits until every replica has applied
- * the swap, and then for running inserts, twice.
- *
- * This hides a possible double count: without the repeat, the reconcile can run
- * the views for those rows a second time. A green test does not rule that out.
+ * TABLE_UUID_MISMATCH (741) wrote nothing; ObsessionDB's 342 can leave the rows in the old table and in a dependent view. A batch is one block, so repeating it at once with its deduplication token stores it once.
+ * This hides a possible double count: without the repeat, the reconcile can run the views for those rows a second time.
  */
 async function insertAcrossSwap(table: string, insert: () => Promise<void>): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
@@ -210,12 +184,6 @@ async function insertAcrossSwap(table: string, insert: () => Promise<void>): Pro
   }
 }
 
-/**
- * Inserts batches of fresh ids until stopped, alternating a direct INSERT and
- * an INSERT into the chained source, round robin over the writer executors.
- * Only batches that succeeded count. Any error that `insertAcrossSwap` does not
- * expect fails the scenario.
- */
 function startWriters(target: CutoverTarget, project: CutoverProject, parallel = 2, nested = false): { stop: () => Promise<WriterReport> } {
   let stopped = false
   let next = 0
@@ -260,7 +228,7 @@ export function cli(project: CutoverProject, args: string[]): CliResult {
   return runCli(project.dir, [...args, '--config', project.configPath], project.env, { timeoutMs: MIGRATE_TIMEOUT_MS })
 }
 
-/** Like `cli`, without blocking the event loop, so writers keep inserting meanwhile. */
+/** Does not block the event loop, so writers keep inserting meanwhile. */
 async function cliAsync(project: CutoverProject, args: string[]): Promise<CliResult> {
   return startCli(project.dir, [...args, '--config', project.configPath], project.env, {
     timeoutMs: MIGRATE_TIMEOUT_MS,
@@ -272,7 +240,6 @@ function expectOk(result: CliResult, label: string): CliResult {
   return result
 }
 
-/** The cutover migration's file name (generated with --name cutover; init may share its timestamp). */
 async function cutoverMigration(project: CutoverProject): Promise<string> {
   const files = (await readdir(join(project.dir, 'chkit/migrations'))).filter((file) => file.endsWith('_cutover.sql'))
   if (files.length !== 1) throw new Error(`expected one cutover migration, found ${files.join(', ')}`)
@@ -287,11 +254,6 @@ async function rows<T>(target: CutoverTarget, sql: string): Promise<T[]> {
   return target.admin.query<T>(`${sql}${target.readSettings}`)
 }
 
-/**
- * Asserts the table holds the historic rows and every row a writer inserted,
- * each exactly once, that the view reading from it saw each of them exactly
- * once, and that its layout is `orderBy`.
- */
 async function assertCutoverRows(
   target: CutoverTarget,
   project: CutoverProject,
@@ -382,7 +344,6 @@ async function sortingKeys(target: CutoverTarget, project: CutoverProject): Prom
   return Object.fromEntries(result.map((row) => [row.name, row.sorting_key.replace(/^\(|\)$/g, '')]))
 }
 
-/** check (no pending migration, no drift) and generate --dryrun report nothing to do. */
 function assertChkitClean(project: CutoverProject): void {
   const check = cli(project, ['check', '--json'])
   const payload = JSON.parse(check.stdout) as { pendingCount: number; driftEvaluated: boolean; drifted: boolean; failedChecks: string[] }
@@ -400,7 +361,6 @@ function assertChkitClean(project: CutoverProject): void {
   }
 }
 
-/** Reads and rewrites the cutover migration's journal state, e.g. to simulate a lost acknowledgement. */
 async function editJournalState(
   target: CutoverTarget,
   project: CutoverProject,
@@ -420,7 +380,6 @@ async function editJournalState(
   }
 }
 
-/** Drops every object the scenario created, including the cutover's leftovers. */
 export async function dropCutoverProject(target: CutoverTarget, project: CutoverProject): Promise<void> {
   const onCluster = target.connection.cluster ? ` ON CLUSTER '${target.connection.cluster}'` : ''
   const objects = await target.admin.query<{ name: string }>(
@@ -432,10 +391,6 @@ export async function dropCutoverProject(target: CutoverTarget, project: Cutover
   await target.admin.command(`DROP TABLE IF EXISTS ${target.database}.\`${project.journalTable}\`${onCluster} SYNC`)
 }
 
-/**
- * The default cutover: the copy runs inside the migration and the old table
- * is kept as `<table>_previous`, while writers insert the whole time.
- */
 export async function runKeepScenario(target: CutoverTarget, label: string, nested = false): Promise<void> {
   const project = await createCutoverProject(target, label, nested ? NESTED_COLUMNS : undefined)
   try {
@@ -458,9 +413,7 @@ export async function runKeepScenario(target: CutoverTarget, label: string, nest
     const keys = await sortingKeys(target, project)
     const want = { [project.table]: 'user_id, id', [project.previous]: 'id' }
     if (JSON.stringify(keys) !== JSON.stringify(want)) throw new Error(`layouts after the cutover: ${JSON.stringify(keys)}`)
-    // The old table kept every row it received until the mirror was dropped.
-    // The rows of an INSERT that straddled the swap are in it twice (and were
-    // attached to the new table by the reconcile step).
+    // The rows of an INSERT that straddled the swap are in the old table twice.
     await target.settle?.([project.previous])
     const [previous] = await rows<{ total: number | string; ids: number | string }>(
       target,
@@ -476,11 +429,6 @@ export async function runKeepScenario(target: CutoverTarget, label: string, nest
   }
 }
 
-/**
- * The backfill copy: the migration stops at the copy check, the backfill
- * plugin copies the snapshot, and the next apply verifies and swaps. The old
- * table is dropped.
- */
 export async function runBackfillScenario(target: CutoverTarget, label: string): Promise<void> {
   const project = await createCutoverProject(target, label, NESTED_COLUMNS)
   try {
@@ -511,7 +459,6 @@ export async function runBackfillScenario(target: CutoverTarget, label: string):
       )
       expectOk(await cliAsync(project, ['migrate', '--apply', '--allow-destructive', '--json']), 'migrate --apply after the backfill')
     })()
-    // Writers stop whether or not the steps succeed; a failed step is reported after.
     const [outcome] = await Promise.allSettled([copied])
     const report = await writers.stop()
     if (outcome.status === 'rejected') throw outcome.reason
@@ -528,16 +475,7 @@ export async function runBackfillScenario(target: CutoverTarget, label: string):
   }
 }
 
-/**
- * Fails once every statement whose retry runs other SQL than its first run
- * (before-retry SQL, or the lookup of an async attempt), and the statement
- * after each one whose acknowledgement is lost. A retry of any other statement
- * only runs it again, which apply-resume.test.ts covers. Resumes them with
- * --retry, and replays the statements whose acknowledgement can be lost:
- * the snapshot (re-taken after a TRUNCATE), the copy (skips what it wrote),
- * the EXCHANGE (refuses: it must never swap back) and the drop of the old
- * table. Writers insert the whole time; no row may be lost or duplicated.
- */
+/** Covers only statements whose retry runs other SQL than the first run; apply-resume.test.ts covers the rest. */
 export async function runRetryScenario(
   target: CutoverTarget,
   label: string,
@@ -581,8 +519,7 @@ export async function runRetryScenario(
       }
       const lost = replayed.get(step - 1)
       if (lost === undefined) continue
-      // The previous statement ran, but its acknowledgement was lost: it is
-      // recorded as started, and this statement never ran.
+      // The previous statement ran, but its acknowledgement was lost: it is recorded as started, and this statement never ran.
       await editJournalState(target, project, file, (state) => ({
         ...state,
         // A newer version, so FINAL reads it instead of the recorded one.
@@ -602,13 +539,11 @@ export async function runRetryScenario(
         const keys = await sortingKeys(target, project)
         if (keys[project.table] !== 'user_id, id') throw new Error(`the refused replay swapped the tables back: ${JSON.stringify(keys)}`)
       } else if (!output.includes('the ATTACH may already have run')) {
-        // Nothing was staged, so the replayed ATTACH ran and the next statement failed.
         if (!output.includes(`injected failure at statement ${step + 2}`)) {
           throw new Error(formatTestDiagnostic('a replayed empty ATTACH must run', replay))
         }
         continue
       }
-      // Documented recovery: the statement ran, so it becomes a no-op.
       blocks[step] = (blocks[step] as string)
         .split('\n')
         .filter((line) => !line.startsWith('-- before-retry:'))
@@ -631,7 +566,6 @@ export async function runRetryScenario(
   }
 }
 
-// How long a table re-created by a scenario may take to leave and reach every replica.
 const RECREATE_WAIT_MS = 120_000
 
 async function recreateTable(
@@ -644,21 +578,13 @@ async function recreateTable(
   // Probed once and cached, so a failed probe fails here instead of letting the waits read one replica.
   await resolveReplicaFanoutOrThrow(target.admin, options.cluster)
   await target.admin.command(`DROP TABLE ${target.database}.${project.table}${onCluster} SYNC`)
-  // The CREATE may land on a replica that has not applied the DROP. A loaded
-  // ObsessionDB service can take longer than chkit's 30 s wait to show a drop
-  // on every replica (#864).
+  // The CREATE may land on a replica that has not applied the DROP. A loaded ObsessionDB service can take longer than chkit's 30 s wait.
   await waitForTableAbsent(target.admin, target.database, project.table, options)
   await target.admin.command(createSql)
   await waitForTable(target.admin, target.database, project.table, options)
 }
 
-/**
- * The table is created outside chkit with `columns` and the engine that
- * `engine` returns for its name, which differ from the schema (id, user_id and
- * payload). The snapshot is created AS the table, so it
- * would take the server's state: the cutover must stop at its first statement,
- * before it creates anything.
- */
+/** The snapshot is created AS the table, so it would take the server's state. */
 export async function runRefusedAtStartScenario(
   target: CutoverTarget,
   label: string,
@@ -694,11 +620,7 @@ export async function runRefusedAtStartScenario(
   }
 }
 
-/**
- * Replaces the SQL of operation `step` (0-based) with a statement that fails, keeping its marker lines.
- * The server rejects it before it starts (an unknown identifier): an async step that fails while it
- * runs may have applied writes, so it is never retried without an abandon (#767).
- */
+/** The server rejects an unknown identifier before the statement starts: an async step that fails while it runs is never retried without an abandon. */
 function injectFailure(blocks: string[], step: number): string {
   return blocks
     .map((block, index) => {

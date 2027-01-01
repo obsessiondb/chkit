@@ -8,9 +8,7 @@ const WRAPPER_PATH = fileURLToPath(
 )
 const LOCK_PATH = fileURLToPath(new URL('../../commands/migrate/lock.ts', import.meta.url))
 
-// `isDebugEnabled()` is fixed when the module loads, so the wrapper runs in a
-// child process started with CHKIT_DEBUG=1. It calls every method of the
-// debug wrapper around a recording executor and prints what reached it.
+// `isDebugEnabled()` is fixed when the module loads, so the wrapper runs in a child process.
 const SCRIPT = `
 import { wrapExecutorWithDebug } from ${JSON.stringify(WRAPPER_PATH)}
 import { guardExecutor } from ${JSON.stringify(LOCK_PATH)}
@@ -83,7 +81,6 @@ describe('wrapExecutorWithDebug', () => {
         ['explainSyntax', 'SELECT 1'],
         ['queryJson', 'QJ', { s_query_json: 3 }],
         ['insert', { table: 't', values: [{ a: 1 }], compressed: true }],
-        // The submit's options (its abort signal, #767) reach the executor too.
         ['submit', 'S', 'id-1', { s_submit: 4 }, { s_submit_options: 6 }],
         ['queryStatus', 'id-1', { afterTime: '2026-01-01T00:00:00Z' }],
         ['listSchemaObjects', ['db1', 'db2']],

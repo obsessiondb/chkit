@@ -102,8 +102,7 @@ export default schema(table({
     const args = ['--config', fixture.configPath, '--table', `${database}.${usersTable}`, '--json']
 
     try {
-      // ClickHouse stores these as `(id * 2) + 1`, `ts + toIntervalDay(1)`,
-      // `floor(id)` and `lower(s)`.
+      // ClickHouse stores these as `(id * 2) + 1`, `ts + toIntervalDay(1)`, `floor(id)` and `lower(s)`.
       await writeFile(fixture.schemaPath, `import { schema, table } from '${CORE_ENTRY}'
 export default schema(table({
   database: '${database}', name: '${usersTable}', engine: 'MergeTree()', orderBy: ['id'],
@@ -165,8 +164,7 @@ export default schema(table({
     const args = ['--config', fixture.configPath, '--table', `${database}.${usersTable}`, '--json']
 
     try {
-      // `from` does not format after `SELECT 0,`, and `all` reads as the
-      // modifier right after `SELECT`.
+      // `from` does not format after `SELECT 0,`, and `all` reads as the modifier right after `SELECT`.
       await writeFile(fixture.schemaPath, `import { schema, table } from '${CORE_ENTRY}'
 export default schema(table({
   database: '${database}', name: '${usersTable}', engine: 'MergeTree()', orderBy: ['id'],
@@ -240,14 +238,12 @@ export default schema(table({
           throw new Error(formatTestDiagnostic('migrate --execute failed', executed))
         }
 
-        // Wait for the table to be visible before altering it
         await waitForTable(executor, database, usersTable)
 
         await executor.command(
           `ALTER TABLE ${quoteIdent(database)}.${quoteIdent(usersTable)} ADD COLUMN rogue String`
         )
 
-        // Wait for the column to propagate (managed ClickHouse DDL is eventually consistent)
         await waitForColumn(executor, database, usersTable, 'rogue')
 
         await executor.command(

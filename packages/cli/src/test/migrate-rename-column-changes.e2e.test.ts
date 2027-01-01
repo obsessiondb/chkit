@@ -22,7 +22,7 @@ interface Change {
   after: string
   beforeTable?: string
   afterTable?: string
-  /** Rows written before the change and after it, as `(id, …) VALUES …`. */
+  /** As `(id, …) VALUES …`. */
   insert: string
   insertAfter: string
   select: string

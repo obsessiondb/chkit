@@ -11,10 +11,7 @@ const entry = join(WORKSPACE_ROOT, 'packages/cli/src/bin/chkit.ts')
 const OBSESSIONDB_PLUGIN_ENTRY = join(WORKSPACE_ROOT, 'packages/plugin-obsessiondb/src/index.ts')
 const NO_TARGET = 'clickhouse config is required for pull'
 
-/**
- * A project whose config registers `plugins`, run without a ClickHouse target
- * and with an empty user config dir, so no profile or login reaches it.
- */
+/** An empty user config dir, so no profile or login reaches the project. */
 async function createProject(plugins: { imports: string; list: string } = { imports: '', list: '' }) {
   const fixture = await createFixture()
   await writeFile(
@@ -86,7 +83,6 @@ describe('commands in a project match chkit-py (#776)', () => {
         expect([args, help.exitCode, help.stderr]).toEqual([args, 0, ''])
         expect(help.stdout).toContain(usage)
       }
-      // Guard: codegen still needs the plugin to run, as in chkit-py.
       const message = 'Codegen plugin is not configured. Add it to config.plugins first.'
       const codegen = project.run(['codegen'])
       expect([codegen.exitCode, codegen.stdout, codegen.stderr.trim()]).toEqual([1, '', message])
@@ -167,7 +163,6 @@ describe('commands in a project match chkit-py (#776)', () => {
         const stray = project.run(['plugin', 'pull', 'schema', 'foo'])
         expect([stray.exitCode, stray.stderr.trim()]).toEqual([1, 'Got unexpected extra argument(s) (foo)'])
       }
-      // Guard: only `chkit plugin pull` gets the fallback, not the plugin listing.
       const absent = projects[0]
       expect(absent?.run(['plugin']).stderr.trim()).toBe('No plugins configured. Add entries to config.plugins first.')
     } finally {

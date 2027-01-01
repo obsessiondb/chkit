@@ -8,10 +8,7 @@ import { WORKSPACE_ROOT, createFixture } from './testkit.test'
 const ITEM_COUNT = 1000
 const BIG_TEXT = Array.from({ length: ITEM_COUNT }, (_, i) => `${i} ${'x'.repeat(100)}`).join('\n')
 
-// Prints about 145 KB of JSON (`ok`, `fail`) or about 105 KB of text
-// (`text-ok`, `text-fail`), well past the 64 KiB pipe buffer, touches
-// `printedMarker`, then exits 0 or 1. A plain object (what `definePlugin`
-// returns) so Node loads it through jiti without the CLI sources.
+// The output is well past the 64 KiB pipe buffer. A plain object, so Node loads it through jiti without the CLI sources.
 function renderBigPlugin(printedMarker: string): string {
   return `import { writeFileSync } from 'node:fs'
 
@@ -30,7 +27,6 @@ export const plugin = {
 `
 }
 
-// Writes the fixture plugin and a config that registers it.
 async function writeBigPluginConfig(
   fixture: Awaited<ReturnType<typeof createFixture>>,
   printedMarker: string
@@ -47,20 +43,14 @@ async function writeBigPluginConfig(
 const BUN_ENTRY = 'bun ./packages/cli/src/bin/chkit.ts'
 const NODE_ENTRY = 'node ./packages/cli/dist/bin/chkit.js'
 
-// Bun runs the sources. Node runs the published entry, which `test` builds
-// first (packages/cli/turbo.json); under Node only a non-zero exit lost output.
+// Node runs the published entry, which `test` builds first (packages/cli/turbo.json).
 const SLOW_READER_CASES = [
   { runtime: 'bun', entry: BUN_ENTRY, subcommand: 'ok', exitCode: 0 },
   { runtime: 'bun', entry: BUN_ENTRY, subcommand: 'fail', exitCode: 1 },
   { runtime: 'node', entry: NODE_ENTRY, subcommand: 'fail', exitCode: 1 },
 ] as const
 
-// Runs `cli` piped to a reader that waits until the command has printed,
-// then until the CLI exits (at most 2 s more: a fixed CLI waits for the reader
-// to drain the pipe), so anything the CLI did not hand to the pipe before
-// exiting is lost. The pipeline's status is cat's, so the CLI's own exit code
-// goes to stderr, which must hold nothing else (a CLI that could not start
-// shows its error here).
+// The reader waits until the CLI exits (at most 2 s more), so anything not handed to the pipe before exiting is lost. The pipeline's status is cat's, so the CLI's own exit code goes to stderr.
 function runThroughSlowReader(cli: string, printedMarker: string, exitedMarker: string) {
   const waitFor = `waitFor() { i=0; while [ ! -e "$1" ] && [ $i -lt $2 ]; do sleep 0.1; i=$((i+1)); done; }`
   return spawnWithTimeout(
@@ -103,8 +93,7 @@ describe('output through a slow pipe reader', () => {
         const result = runThroughSlowReader(cli, printedMarker, join(fixture.dir, 'exited'))
 
         expect(result.stderr).toBe(`cli-exit=${exitCode}\n`)
-        // The text comes last; a logged-in ObsessionDB session may print a
-        // notice before it.
+        // A logged-in ObsessionDB session may print a notice before the text.
         expect(result.stdout).toEndWith(`${BIG_TEXT}\n`)
       } finally {
         await rm(fixture.dir, { recursive: true, force: true })

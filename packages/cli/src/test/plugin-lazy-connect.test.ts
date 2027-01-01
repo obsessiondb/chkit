@@ -5,11 +5,7 @@ import { join } from 'node:path'
 import { startCli } from './e2e-testkit.js'
 import { CLI_ENTRY, createFixture } from './testkit.test'
 
-// `chkit plugin <name> <command>` connects to the `clickhouse` block only when
-// the command sends SQL through its default executor: a command that a
-// plugin's getContext gives its own executor, or one that sends no SQL, never
-// connects there. chkit-py does the same (tests/test_plugin_lazy_connect_e2e.py).
-// A local listener counts the connections made to the configured URL.
+// chkit-py does the same (tests/test_plugin_lazy_connect_e2e.py).
 
 const PROBE_PLUGIN = `import { definePlugin } from '${CLI_ENTRY}'
 

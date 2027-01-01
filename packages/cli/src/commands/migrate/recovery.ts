@@ -8,11 +8,8 @@ import type { MigrationOperationSummary } from '../../runtime/safety-markers.js'
 import { MigrateError, recordedStatementsChangedError } from './errors.js'
 
 export interface RecoveryTargets {
-  /** `--retry <migration>` as a file name. */
   retryTarget: string | undefined
-  /** `--abandon <migration>` as a file name. */
   abandonTarget: string | undefined
-  /** `--mark-applied <migration>` or `--mark-not-applied <migration>`. */
   markTarget: { migration: string; outcome: 'applied' | 'not-applied' } | undefined
 }
 
@@ -24,42 +21,28 @@ export interface StatementMarker {
 }
 
 export interface StatementIdentity extends StatementMarker {
-  /**
-   * The `statementFingerprint` of the statement; undefined when its SQL
-   * cannot be checked yet, because a plugin's onBeforeApply may still rewrite it.
-   */
+  /** Undefined when a plugin's onBeforeApply may still rewrite the SQL. */
   fingerprint: string | undefined
-  /**
-   * The marker releases before #831 gave the statement, when it differs: they
-   * paired the n-th marker of the file with the n-th statement, and the
-   * journal names the marker they gave each statement they ran.
-   */
+  /** Older releases paired the n-th marker of the file with the n-th statement, and journaled that marker. */
   legacy?: StatementMarker
 }
 
 export interface OperationMismatch {
-  /** 1-based statement number. */
+  /** 1-based. */
   statement: number
-  /** `completed`, or `started` for an async statement that may still be running. */
   status: OperationStatus
   queryId: string
   recorded: { type: string; key: string }
   /** null when the edited file has no statement at that position. */
   current: { type: string; key: string } | null
-  /** The marker matches, but the statement's SQL is not the one that ran (#599). */
   sqlChanged: boolean
 }
 
-/**
- * A marker that a completed statement shares with other statements, which the
- * edited file carries on fewer statements than the journal recorded.
- */
 export interface SharedMarkerMismatch {
   type: string
   key: string
-  /** The statements the journal recorded with this marker (1-based), in file order. */
+  /** 1-based, in file order. */
   recorded: Array<{ statement: number; status: OperationStatus }>
-  /** How many statements of the edited file carry the marker. */
   currentCount: number
 }
 
@@ -68,17 +51,16 @@ export type RetryEditCheck =
       ok: true
       completed: number
       unmarkedCompleted: number
-      /** The unmarked ones the journal recorded without a fingerprint: matched by position only. */
+      /** Recorded without a fingerprint, so matched by position only. */
       positionOnlyCompleted: number
-      /** 0-based index of the first statement that did not complete; null when all did. */
+      /** 0-based; null when all completed. */
       resumeIndex: number | null
     }
   | { ok: false; mismatches: OperationMismatch[]; sharedMarkers: SharedMarkerMismatch[] }
 
-/** Flags that mean nothing next to --abandon, which only changes the journal. */
 const ABANDON_CONFLICTING_FLAGS = ['--retry', '--table', '--allow-destructive'] as const
 
-/** Read --retry and --abandon; usage errors surface before any connection is made. */
+/** Usage errors must surface before any connection is made. */
 export function resolveRecoveryTargets(flags: ParsedFlags): RecoveryTargets {
   const retryRaw = flags['--retry']
   const abandonRaw = flags['--abandon']
@@ -99,7 +81,6 @@ export function resolveRecoveryTargets(flags: ParsedFlags): RecoveryTargets {
   return { retryTarget, abandonTarget, markTarget: resolveMarkTarget(flags) }
 }
 
-/** Flags that mean nothing next to --mark-applied or --mark-not-applied, which only change the journal. */
 const MARK_CONFLICTING_FLAGS = ['--retry', '--abandon', '--table', '--allow-destructive', '--cancel-lock-queries'] as const
 
 function resolveMarkTarget(flags: ParsedFlags): RecoveryTargets['markTarget'] {
@@ -121,7 +102,6 @@ function resolveMarkTarget(flags: ParsedFlags): RecoveryTargets['markTarget'] {
   return { migration, outcome: flag === '--mark-applied' ? 'applied' : 'not-applied' }
 }
 
-/** `name`, `name.sql` or a path to the file → `name.sql`. */
 export function normalizeMigrationName(raw: string, flag: '--retry' | '--abandon' | '--mark-applied' | '--mark-not-applied'): string {
   const base = raw.trim().split(/[\\/]/).pop()?.trim() ?? ''
   if (base === '' || base === '.sql') {
@@ -133,7 +113,6 @@ export function normalizeMigrationName(raw: string, flag: '--retry' | '--abandon
   return base.endsWith('.sql') ? base : `${base}.sql`
 }
 
-/** The (type, key) the journal records for statement `index`; apply and --retry share it. */
 export function statementIdentity(
   operations: ReadonlyArray<MigrationOperationSummary | undefined>,
   index: number,
@@ -144,12 +123,6 @@ export function statementIdentity(
     : { type: operation.type, key: operation.key, marked: true }
 }
 
-/**
- * One identity per statement; `fingerprints` has one entry per statement.
- * `operations` has the marker of each statement (`extractStatementOperations`),
- * `legacyOperations` the file's markers in order, as releases before #831
- * paired them (`extractMigrationOperationSummaries`).
- */
 export function statementIdentities(
   operations: ReadonlyArray<MigrationOperationSummary | undefined>,
   fingerprints: ReadonlyArray<string | undefined>,
@@ -163,16 +136,8 @@ export function statementIdentities(
 }
 
 /**
- * Whether --retry may resume an in-progress migration with an edited file.
- * apply skips completed statements and re-attaches a running async statement
- * by position, so each of them must keep its position, operation marker and,
- * where the journal recorded its fingerprint, its SQL (#599). A record from
- * an older release has no fingerprint and is matched by position and marker.
- *
- * The records of a release before #831 name the markers it paired by order.
- * When the statements' own markers do not match them, every record is checked
- * against that pairing instead, as a whole, so a marker that several statements
- * share keeps its count (#831).
+ * apply skips completed statements and re-attaches running ones by position, so each must keep its position, marker and SQL.
+ * Markers an older release paired by order are checked as a whole, so a marker that several statements share keeps its count.
  */
 export function verifyRetryEdit(
   operations: readonly OperationState[],
@@ -215,8 +180,7 @@ function checkRetryEdit(
     completed += 1
     if (current.marked) continue
     unmarkedCompleted += 1
-    // A recorded fingerprint is checked here, or by apply once plugins have
-    // rewritten the statements.
+    // Checked here, or by apply once plugins have rewritten the statements.
     if (op.fingerprint === '') positionOnlyCompleted += 1
   }
   const sharedMarkers = findSharedMarkerMismatches(operations, identities, mismatches)
@@ -278,16 +242,7 @@ export function retryMismatchError(
   )
 }
 
-/**
- * Re-key an in-progress state to an edited file. Completed statements stay
- * recorded (--retry verified them). A failed or started statement stays only
- * if the same operation still sits at its index, so a retry keeps its
- * `-- before-retry:` compensation and query id; any other record is dropped.
- * A record under the marker a release before #831 gave the statement stays
- * too when it is an attempt of this statement: an async attempt --retry
- * matched, or one the journal recorded with the statement's SQL. Another
- * statement's record never passes on its compensation (#831).
- */
+/** A failed or started record stays only for the same operation at its index: another statement's record must never pass on its compensation or query id. */
 export function rebaseInProgressState(
   state: MigrationRowState,
   input: { checksum: string; identities: readonly StatementIdentity[]; appliedAt: string },
@@ -304,17 +259,8 @@ export function rebaseInProgressState(
 }
 
 /**
- * The statements (1-based) of an in-progress state that completed or started
- * at a position where the split before #562 and the current split of the file
- * give different statements. A state recorded with the old split would resume
- * at the wrong statements there: skip one that never ran, or run one again.
- *
- * The journal indexes the statements onBeforeApply returns. They keep the
- * positions of the split only when the plugins returned them unchanged; when
- * a plugin added, removed, moved or rewrote any, the positions cannot be
- * matched, so every recorded statement counts as changed once the two splits
- * differ. A statement recorded with its fingerprint is checked by
- * `recordedStatementMismatches` instead (#599).
+ * Resuming a state recorded with the older split at a changed position would skip a statement that never ran, or run one again.
+ * When a plugin changed any statement, positions cannot be matched, so every recorded one counts as changed.
  */
 export function splitChangedStatements(
   operations: readonly OperationState[],
@@ -330,13 +276,7 @@ export function splitChangedStatements(
     .sort((a, b) => a - b)
 }
 
-/**
- * The statements (1-based) that an in-progress state records as completed,
- * or as a running async statement, with a fingerprint that the statement at
- * that position no longer has (#599). `fingerprints` holds one per statement
- * this run would execute. apply would skip or re-attach those statements by
- * position, though they are not the statements that ran.
- */
+/** apply would skip or re-attach these by position, though they are not the statements that ran. */
 export function recordedStatementMismatches(
   operations: readonly OperationState[],
   fingerprints: readonly string[],
@@ -348,12 +288,7 @@ export function recordedStatementMismatches(
     .sort((a, b) => a - b)
 }
 
-/**
- * Throws when the journal records statement `index` as completed with a
- * fingerprint the statement this run would skip does not have (#599). Every
- * skip checks the record it reads, not only the state the run started with:
- * a later read can return a version the first check never saw.
- */
+/** Every skip checks the record it reads: a later read can return a version the first check never saw. */
 export function assertCompletedStatement(
   state: MigrationRowState,
   input: { migration: string; index: number; fingerprint: string; cliVersion: string },
@@ -370,20 +305,11 @@ export function assertCompletedStatement(
   })
 }
 
-/** Whether any statement of an in-progress state completed or may have run. */
 export function hasStatementProgress(state: MigrationRowState): boolean {
   return state.operations.some((op) => op.status === 'completed' || op.status === 'started')
 }
 
-/**
- * Statements can share a marker: a column's generated `REMOVE DEFAULT` or
- * `REMOVE MATERIALIZED` carries the type and key of the MODIFY COLUMN after
- * it. When a completed statement holds such a marker and the edited file
- * carries it on fewer statements than the journal recorded, the position
- * check cannot tell which one the edit removed: deleting the completed REMOVE
- * slides the MODIFY into its slot, where apply would skip it as completed.
- * A marker that a positional mismatch already reports is left out.
- */
+/** A column's generated `REMOVE DEFAULT` shares its marker with the MODIFY COLUMN after it. Deleting the completed REMOVE slides the MODIFY into its slot, where apply would skip it as completed. */
 function findSharedMarkerMismatches(
   operations: readonly OperationState[],
   identities: readonly StatementIdentity[],
@@ -404,13 +330,11 @@ function findSharedMarkerMismatches(
   })
 }
 
-// A completed statement, or an async statement whose query may still be running.
 function isBoundToPosition(op: OperationState): boolean {
   return op.status === 'completed' || (op.status === 'started' && op.queryId !== '')
 }
 
-// A record without a fingerprint, or a statement that cannot be checked yet,
-// is matched by position and marker only.
+// Without a fingerprint on both sides, only position and marker can match.
 function sameSql(identity: StatementIdentity, op: OperationState): boolean {
   return op.fingerprint === '' || identity.fingerprint === undefined || identity.fingerprint === op.fingerprint
 }
@@ -423,7 +347,6 @@ function sameMarker(a: { type: string; key: string }, b: { type: string; key: st
   return a.type === b.type && a.key === b.key
 }
 
-/** `['1', '2', '3']` → `1, 2 and 3`. */
 function joinWithAnd(items: readonly string[]): string {
   return items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
 }

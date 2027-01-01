@@ -127,9 +127,6 @@ describe('extractExecutableStatements', () => {
       -- before-retry: TRUNCATE TABLE app.events;
     `
 
-    // The before-retry line comes AFTER an executable statement — that's
-    // for a different (later) operation, not this one. This operation's
-    // beforeRetry should be null.
     const ops = extractMigrationOperationSummaries(sql)
     expect(ops).toHaveLength(1)
     expect(ops[0]?.beforeRetry).toBeNull()
@@ -156,8 +153,7 @@ describe('extractExecutableStatements', () => {
       INSERT INTO app.events SELECT 1;
     `
 
-    // Forward compat: a future mode value an older chkit doesn't know about
-    // should fall back to sync execution rather than silently dropping the op.
+    // Forward compat: a future mode value falls back to sync instead of dropping the op.
     const ops = extractMigrationOperationSummaries(sql)
     expect(ops).toHaveLength(1)
     expect(ops[0]?.mode).toBe('sync')
@@ -171,8 +167,6 @@ describe('extractExecutableStatements', () => {
       CREATE VIEW app.v1 AS SELECT id FROM app.\`my events\`;
     `
 
-    // migrate pairs the n-th summary with the n-th statement; a summary lost to
-    // the space would make it wait for v1 right after creating the table.
     expect(extractMigrationOperationSummaries(sql).map((op) => `${op.type} ${op.key} ${op.risk}`)).toEqual([
       'create_table table:app.my events safe',
       'create_view view:app.v1 safe',
@@ -216,8 +210,6 @@ describe('collectDestructiveOperations (defense-in-depth for unmarked SQL)', () 
     expect(collectDestructiveOperations('m.sql', sql)).toEqual([])
   })
 
-  // #642: every comment form ClickHouse reads, plus string literals and quoted
-  // names, is text the scan must not read as SQL.
   const ignored: Array<[string, string]> = [
     ['a // comment', '// DROP TABLE default.events\nSELECT 1;'],
     ['a # comment', '# DROP TABLE default.events\nSELECT 1;'],
@@ -245,8 +237,7 @@ describe('collectDestructiveOperations (defense-in-depth for unmarked SQL)', () 
     ['a comment naming another table before it', '/* TABLE default.wrong */ DROP TABLE default.events;', 'drop_table', 'default.events'],
     ['a comment and a string around it', "DROP TABLE default.events /* 'x */ -- y\n;", 'drop_table', 'default.events'],
     ['a quoted name', 'DETACH TABLE `events`;', 'detach', 'events'],
-    // ClickHouse reads U+2018...U+2019 as a string, so the ASCII quotes inside are text;
-    // the chkit lexer does not, and pairs them across the DROP.
+    // ClickHouse reads U+2018...U+2019 as a string, so the ASCII quotes inside are text; the chkit lexer pairs them across the DROP.
     [
       'Unicode-quoted strings holding ASCII quotes around it',
       "ALTER TABLE t COMMENT COLUMN x ‘it's’, DROP COLUMN y, COMMENT COLUMN z ‘it's’;",
@@ -316,8 +307,6 @@ describe('collectDestructiveOperations (#888)', () => {
 
 describe('collectDestructiveOperations table-recreate warning (#23)', () => {
   test('a drop+create of the same table gets the distinct recreate warning', () => {
-    // What the planner emits for an engine/ORDER BY/PRIMARY KEY/PARTITION BY/
-    // UNIQUE KEY change: drop_table then create_table for the SAME key.
     const sql = [
       '-- operation: drop_table key=table:default.events risk=danger',
       'DROP TABLE IF EXISTS default.events;',
@@ -454,8 +443,6 @@ describe('findNonSelectBarriers (#634)', () => {
   })
 })
 
-// #767 (Opus review): only a SELECT or an INSERT applies nothing before its
-// pipeline starts; every other statement, and one that cannot be told, may.
 describe('rejectionRunsNothing', () => {
   for (const statement of [
     'SELECT 1',
@@ -487,8 +474,7 @@ describe('rejectionRunsNothing', () => {
   }
 })
 
-// test/fixtures/statement-operations.json is shared with chkit-py
-// (tests/test_safety_markers.py): both ports pair the same marker with each statement.
+// test/fixtures/statement-operations.json is shared with chkit-py (tests/test_safety_markers.py).
 describe('extractStatementOperations (#831)', () => {
   const fields = (op: MigrationOperationSummary | undefined) =>
     op === undefined ? null : { type: op.type, key: op.key, risk: op.risk, mode: op.mode, beforeRetry: op.beforeRetry }
@@ -497,7 +483,6 @@ describe('extractStatementOperations (#831)', () => {
       const statements = extractExecutableStatements(sql)
       expect(extractStatementOperations(sql).map(fields)).toEqual(operations)
       expect(operations).toHaveLength(statements.length)
-      // What a release before #831 paired with each statement.
       const ordered = extractMigrationOperationSummaries(sql)
       expect(statements.map((_, index) => fields(ordered[index]))).toEqual(legacy === 'same' ? operations : legacy)
     })

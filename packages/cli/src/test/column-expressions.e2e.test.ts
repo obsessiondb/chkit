@@ -78,13 +78,10 @@ test('column expressions survive create, pull, drift, inserts and ALTER on live 
 				clickhouse_settings: { output_format_json_quote_64bit_integers: 1 },
 			})
 		).json<T>()
-	// Inserted rows can reach replicas at different times on managed ClickHouse
-	// (e.g. ObsessionDB): re-read until the expected rows are visible.
+	// Inserted rows can reach replicas at different times on managed ClickHouse.
 	const settledRows = <T>(sql: string, count: number) =>
 		pollUntil(() => query<T>(sql), (rows) => rows.length === count)
-	// On a multi-replica service (ObsessionDB) each request may reach a replica
-	// that has not applied the previous DDL yet (#240), so every check reads the
-	// columns of every replica, one list per replica.
+	// Each request may reach a replica that has not applied the previous DDL yet, so read every replica.
 	const fanout = await resolveReplicaFanout(executor)
 	const replicas = fanout?.replicas ?? 1
 	const replicaColumns = async () => {
@@ -107,14 +104,11 @@ test('column expressions survive create, pull, drift, inserts and ALTER on live 
 				orderBy: 'id',
 			}),
 		)
-	// Re-read until every replica reflects the definition, then compare.
 	const expectSettled = async () =>
 		expect(
 			await pollUntil(drift, (shapes) => shapes.length === replicas && shapes.every((shape) => shape === null)),
 		).toEqual(Array(replicas).fill(null))
-	// A step can run several statements (e.g. REMOVE DEFAULT, then MODIFY COLUMN)
-	// whose final state is not `def` yet. The replica that ran a statement has
-	// applied it, so once every replica lists the same columns, all of them have.
+	// The replica that ran a step's last statement has applied all of them, so once every replica lists the same columns, all have.
 	const replicasAgree = async () => {
 		const lists = await pollUntil(
 			async () => (await replicaColumns()).map((columns) => JSON.stringify(columns)),
@@ -263,8 +257,7 @@ test('column expressions survive create, pull, drift, inserts and ALTER on live 
 				column.name === 'raw' ? { ...column, default: undefined } : column,
 			),
 		})
-		// In one ALTER, ClickHouse casts the retained 'abc' to UInt64 before the REMOVE.
-		// A fresh single-part table: merging older parts that lack `code` would store 'abc'.
+		// ClickHouse casts the retained 'abc' to UInt64 before the REMOVE in one ALTER. Needs a fresh single-part table: merging older parts that lack `code` would store 'abc'.
 		def = table({
 			...def,
 			name: coded,
@@ -333,8 +326,7 @@ test('hand-written heredoc defaults and alias-typed EPHEMERAL columns show no dr
 	})
 	const fqn = `${quoteIdent(def.database)}.${quoteIdent(def.name)}`
 	try {
-		// ClickHouse stores heredocs as quoted literals and canonicalizes alias types,
-		// but keeps the written spelling in the synthesized EPHEMERAL default.
+		// ClickHouse stores heredocs as quoted literals and canonicalizes alias types, but keeps the written spelling in the synthesized EPHEMERAL default.
 		await executor.command(
 			`CREATE TABLE ${fqn} (id UInt32, msg String DEFAULT $$it's$$, wrapped String DEFAULT concat($$(x$$, 'y'), big BIGINT EPHEMERAL, dec Decimal32(2) EPHEMERAL, opt Nullable(BIGINT) EPHEMERAL, explicit String EPHEMERAL defaultValueOfTypeName('String')) ENGINE = MergeTree ORDER BY id`,
 		)

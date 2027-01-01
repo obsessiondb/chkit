@@ -66,9 +66,7 @@ export async function planDependencies(input: { cwd: string; item: RegistryItem;
 }
 
 async function installedVersion(cwd: string, name: string): Promise<string | undefined> {
-  // Inspect the current filesystem rather than module-resolution caches, which
-  // may retain a miss across package installation in the same Bun process.
-  // Reading through node_modules links also supports pnpm's strict layout.
+  // Module-resolution caches may keep a miss across an install in the same Bun process.
   let path = resolve(cwd)
   while (true) {
     const text = await readOptional(resolve(path, 'node_modules', name, 'package.json'))
@@ -84,7 +82,7 @@ async function installedVersion(cwd: string, name: string): Promise<string | und
 
 export async function installDependencies(cwd: string, packageManager: PackageManager): Promise<void> {
   await new Promise<void>((resolvePromise, reject) => {
-    // stdout remains available for the CLI's JSON response; package-manager logs go to stderr.
+    // stdout is reserved for the CLI's JSON response.
     const child = spawn(packageManager, ['install'], { cwd, stdio: ['ignore', 2, 2] })
     child.on('error', reject)
     child.on('close', (code) => code === 0 ? resolvePromise() : reject(new Error(`${packageManager} install failed (${code}). Files are installed; run ${packageManager} install in ${cwd} to complete setup.`)))

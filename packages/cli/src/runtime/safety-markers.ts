@@ -32,15 +32,7 @@ export interface MigrationOperationSummary {
   key: string
   risk: string
   mode: MigrationOperationMode
-  /**
-   * SQL to run BEFORE re-attempting this operation, parsed from a
-   * `-- before-retry: <sql>` header line that follows the `-- operation:`
-   * line. Empty / null on first attempt; runs on every retry. Compensates
-   * for partial side effects left behind by a failed prior attempt
-   * (e.g. TRUNCATE a partially-loaded table before re-INSERTing), or guards
-   * a statement that must not run twice (a SELECT throwIf before an
-   * EXCHANGE TABLES that may already have run).
-   */
+  /** SQL to run before every retry: undoes a failed attempt's side effects, or guards a statement that must not run twice. */
   beforeRetry: string | null
   summary: string
 }
@@ -49,8 +41,7 @@ function parseOperationLine(
   summary: string,
   beforeRetry: string | null,
 ): MigrationOperationSummary | null {
-  // A key holds object names, which may contain spaces (they are backtick-quoted
-  // in the SQL), so it runs up to the trailing risk= (and mode=) fields.
+  // A key may contain spaces, so it runs up to the trailing risk= field.
   const match = summary.match(
     /^([a-z_]+)\s+key=(.+?)\s+risk=([a-z_]+)(?:\s+mode=([a-z_]+))?$/,
   )
@@ -80,9 +71,6 @@ export function extractMigrationOperationSummaries(sql: string): MigrationOperat
     const line = lines[i]
     if (!line?.startsWith('-- operation:')) continue
     const summary = line.replace(/^-- operation:\s*/, '')
-    // A `-- before-retry: <sql>` line is associated with the operation if it
-    // appears in the comment block immediately following the operation line
-    // (allowing blank/comment lines in between, but not executable SQL).
     let beforeRetry: string | null = null
     for (let j = i + 1; j < lines.length; j++) {
       const next = lines[j]
@@ -101,16 +89,7 @@ export function extractMigrationOperationSummaries(sql: string): MigrationOperat
   return summaries
 }
 
-/**
- * The `-- operation:` marker of each statement of `sql`, one entry per
- * statement of `extractExecutableStatements(sql)`, undefined for a statement
- * without one (#831). A marker belongs to the statement after it, so a
- * statement without a marker leaves the markers of the others where they are.
- * Where several markers come before one statement, as when a statement above
- * it was commented out, the last one counts; a marker after the last
- * statement, or one that does not parse, marks nothing. The marker's
- * `-- before-retry:` line follows it in the same run of comment lines.
- */
+/** One entry per statement, undefined without a marker. Of several markers before one statement (one above it was commented out), the last counts. */
 export function extractStatementOperations(sql: string): Array<MigrationOperationSummary | undefined> {
   return extractExecutableStatementsWithComments(sql).map(statementOperation)
 }
@@ -133,21 +112,12 @@ export function statementOperation({ commentBlocks }: ExecutableStatementWithCom
 }
 
 export interface NonSelectBarrier {
-  /** 0-based position among the statements. */
   index: number
   statement: string
-  /** The `-- operation:` marker text after the prefix. */
   summary: string
 }
 
-/**
- * The statements marked `mode=barrier` that are not a SELECT (#634);
- * `operations` has the marker of each statement, as `extractStatementOperations`
- * returns them. The barrier read runs
- * its statement as a query, once and then every second, and nothing waits for
- * a change it makes to reach the other replicas, so migrate refuses any other
- * statement there.
- */
+/** A barrier statement runs as a query, once and then every second, and nothing waits for its changes to reach other replicas. */
 export function findNonSelectBarriers(
   statements: readonly string[],
   operations: ReadonlyArray<MigrationOperationSummary | undefined>,
@@ -161,14 +131,7 @@ export function findNonSelectBarriers(
   return found
 }
 
-/**
- * A SELECT, possibly in parentheses, a `WITH ... SELECT` or a FROM-first
- * `FROM ... SELECT`. ClickHouse also reads `WITH ... INSERT INTO`, and runs
- * the statements joined by `PARALLEL WITH` even when it then rejects a SELECT
- * among them, so an `INSERT INTO` or a `PARALLEL WITH` outside a subquery
- * makes it something else. A column or alias named `parallel` followed by a
- * WITH modifier (`GROUP BY parallel WITH TOTALS`) there has to be quoted.
- */
+/** ClickHouse also reads `WITH ... INSERT INTO`, and runs the statements joined by `PARALLEL WITH` even when it then rejects a SELECT among them. */
 export function isSelectStatement(statement: string): boolean {
   const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
   let start = 0
@@ -184,16 +147,7 @@ export function isSelectStatement(statement: string): boolean {
   return true
 }
 
-/**
- * Whether a rejection the server records before the statement starts
- * (`ExceptionBeforeStart`) shows that it applied nothing (#767). Only a
- * SELECT and an INSERT build their whole pipeline first: other statements
- * can apply effects before that, such as an ALTER's mutation, which keeps
- * running when the statement waiting for it is killed, or a mutation that
- * applied to some partitions before one failed. Anything not certainly a
- * SELECT or an INSERT (`INSERT INTO ...`, `WITH ... INSERT INTO`) counts as
- * one that may have applied effects; `PARALLEL WITH` runs several statements.
- */
+/** Only a SELECT and an INSERT build their whole pipeline before they start; others can apply effects before an `ExceptionBeforeStart`, such as an ALTER's mutation. */
 export function rejectionRunsNothing(statement: string): boolean {
   if (isSelectStatement(statement)) return true
   const tokens = tokenizeSQL(statement).filter((token) => !isTrivia(token))
@@ -286,16 +240,7 @@ function describeDestructiveOperation(
   }
 }
 
-// Defense-in-depth (#2): planner-emitted `-- operation: risk=danger` markers only
-// exist on generated migrations. A hand-written or hand-edited migration can
-// contain destructive SQL with no marker — so we also scan the executable SQL
-// itself. The statement is read through the lexer (#642): every comment form
-// ClickHouse reads (`--`, `//`, `# `, `#!`, `/* */`) only separates tokens, and
-// text inside a string or quoted name is never a keyword. So a commented-out
-// `DROP TABLE` is not flagged, while `DROP /* x */ TABLE t` is.
-// Each rule requires the statement keyword that follows the verb, so a SQL
-// function such as `truncate(x)` (a ClickHouse math function) is NOT mistaken
-// for a `TRUNCATE TABLE` statement.
+// Hand-written SQL has no markers, so the SQL itself is scanned too. Each rule needs the keyword after the verb: `truncate(x)` is a function.
 const DESTRUCTIVE_SQL_RULES: Array<{ type: string; re: RegExp }> = [
   { type: 'drop_database', re: /\bDROP\s+DATABASE\b/i },
   { type: 'drop_materialized_view', re: /\bDROP\s+MATERIALIZED\s+VIEW\b/i },
@@ -315,10 +260,7 @@ function classifyDestructiveStatement(statement: string): string | null {
   return null
 }
 
-// The statement as ClickHouse reads it: each comment becomes one space, since a
-// comment separates tokens (`DROP/**/TABLE` is `DROP TABLE`), and every string
-// literal and quoted name becomes `''`, so the text inside one is not read as a
-// keyword.
+// A comment separates tokens (`DROP/**/TABLE` is `DROP TABLE`), and quoted text is never a keyword.
 function codeText(statement: string): string {
   return tokenizeSQL(statement)
     .map((token) => {
@@ -330,9 +272,6 @@ function codeText(statement: string): string {
 
 const OBJECT_KEYWORDS = new Set(['TABLE', 'VIEW', 'DATABASE', 'DICTIONARY'])
 
-// The objects a destructive statement names, unquoted: `db.name`, or
-// `db.a, db.b` for `DROP TABLE db.a, db.b` and for statements joined by PARALLEL WITH.
-// A table `db.name` without its database keeps its quotes (#936).
 function objectNames(statement: string): string {
   return parallelStatements(tokenizeSQL(statement).filter((token) => !isTrivia(token)))
     .map((tokens) => objectName(tokens) ?? 'unknown')
@@ -343,7 +282,6 @@ function objectName(tokens: SQLToken[], forMarker = false): string | undefined {
   return nameAfter(tokens, (word) => OBJECT_KEYWORDS.has(word), forMarker)
 }
 
-// The tokens of each statement that PARALLEL WITH joins.
 function parallelStatements(tokens: SQLToken[]): SQLToken[][] {
   const joins = tokens.flatMap((token, i) =>
     `${keyword(token)} ${keyword(tokens[i + 1])}` === 'PARALLEL WITH' ? [i] : []
@@ -351,10 +289,7 @@ function parallelStatements(tokens: SQLToken[]): SQLToken[][] {
   return [0, ...joins].map((start, n) => tokens.slice(start, joins[n]))
 }
 
-// The dotted name, or comma-separated names, after the first keyword `matches`
-// accepts and an optional IF EXISTS. A marker key separates database and table
-// with a dot, so no key names a table written alone with a dot in its name
-// (`forMarker`). ClickHouse itself joins the parts of a column name with dots.
+// No marker key names a table written alone with a dot in its name (`forMarker`).
 function nameAfter(
   tokens: SQLToken[],
   matches: (word: string, previous: string | undefined) => boolean,
@@ -384,15 +319,9 @@ function nameAfter(
 }
 
 const PLANNER_RISKS = new Set(['safe', 'caution', 'danger'])
-// A list (`DROP TABLE a, b`), several ALTER actions or joined statements.
 const SEVERAL_OBJECTS = /,|\bPARALLEL\s+WITH\b/i
 
-// Whether a marker describes the statement it is paired with (#888): the marker
-// of a commented-out statement, or one moved after its own, is paired with the
-// next statement. `type` is what the SQL itself does; where the scan finds
-// nothing destructive, the marker stands, so a danger marker still blocks.
-// A marker names one object, so it does not describe a statement that names
-// several, nor does one with a mistyped risk describe any (#929).
+// The marker of a commented-out statement is paired with the next one. Where the scan finds nothing destructive, the marker stands, so a danger marker still blocks.
 function describesStatement(marker: MigrationOperationSummary, type: string | null, statement: string): boolean {
   if (type === null) return true
   // The planner drops a materialized view with DROP TABLE; DROP VIEW does it too.
@@ -408,12 +337,7 @@ function describesStatement(marker: MigrationOperationSummary, type: string | nu
   return object !== undefined && key === `${object}:column:${column}`
 }
 
-/**
- * The destructive statements of a migration, each once and in order. A
- * statement's own planner marker decides, so a generated materialized-view
- * recreate is not listed; any other statement, such as a hand-written one, is
- * read from its SQL and listed under its own name.
- */
+/** A statement's own marker decides, so a generated materialized-view recreate is not listed. */
 export function collectDestructiveOperations(migration: string, sql: string): DestructiveOperationMarker[] {
   const markers = extractStatementOperations(sql)
   const statements = extractExecutableStatements(sql).map((statement, i) => {
@@ -421,10 +345,7 @@ export function collectDestructiveOperations(migration: string, sql: string): De
     const marker = markers[i]
     return { statement, type, marker: marker && describesStatement(marker, type, statement) ? marker : undefined }
   })
-  // A table recreate emits a drop_table + create_table for the SAME key in the
-  // same migration (an engine/ORDER BY/PRIMARY KEY/PARTITION BY/UNIQUE KEY
-  // change). Flag those drops with a louder, distinct warning than a plain drop
-  // so the user knows all rows are lost and the table is recreated empty (#23).
+  // A drop and create of the same key recreates the table empty, which needs a louder warning than a plain drop.
   const createdTableKeys = new Set(
     statements.flatMap(({ marker }) => (marker?.type === 'create_table' ? [marker.key] : []))
   )

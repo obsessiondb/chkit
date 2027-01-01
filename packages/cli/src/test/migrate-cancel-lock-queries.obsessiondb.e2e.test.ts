@@ -22,13 +22,8 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// #732: a run killed while its INSERT still loads on the server. The next run
-// with --cancel-lock-queries replaces the target (new UUID, empty) before it
-// reloads, so the stopped INSERT cannot add rows to the reloaded table.
-
 const TIMEOUT_MS = 180_000
 const ROWS = 32
-// The declared cluster: the local stack's one-node `cluster`, or ObsessionDB's `default`.
 const CLUSTER = process.env.CHKIT_E2E_TARGET === 'obsessiondb' ? 'default' : 'cluster'
 
 interface Fixture {
@@ -61,7 +56,6 @@ describe('migrate --cancel-lock-queries (#732)', () => {
       expect(await countEvents(fixture)).toBe(ROWS)
       expect(await journalStatuses(fixture)).toBe('completed')
 
-      // The barrier is released: an ordinary run has nothing left to do.
       const rerun = await migrate(fixture).result
       expect(rerun.exitCode, formatTestDiagnostic('re-run', rerun)).toBe(0)
       expect(await countEvents(fixture)).toBe(ROWS)
@@ -125,9 +119,7 @@ async function createFixture(label: string): Promise<Fixture> {
   // One-row granules keep the sleep per block below the server's limit.
   await executor.command(`CREATE TABLE ${table(fixture, 'frozen')} (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1`)
   await executor.command(`CREATE TABLE ${table(fixture, 'events')} (id UInt64) ENGINE = MergeTree ORDER BY id`)
-  // A cluster journal is created ON CLUSTER with a replicated engine. The
-  // test creates it first, as a plain table, so it does not depend on ON
-  // CLUSTER DDL and runs the same on the local stack and on ObsessionDB.
+  // Created first, as a plain table: chkit would create a cluster journal ON CLUSTER with a replicated engine.
   await executor.command(
     `CREATE TABLE ${table(fixture, fixture.journalTable)} (name String, applied_at DateTime64(3, 'UTC'), checksum String, ` +
       "chkit_version String, migration_completed Bool DEFAULT true, operations Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status LowCardinality(String), started_at DateTime64(3, 'UTC'), finished_at Nullable(DateTime64(3, 'UTC')), last_error String)) DEFAULT [], " +

@@ -4,14 +4,12 @@ import { describe, expect, test as bunTest } from 'bun:test'
 
 import { createFixture, runCli } from './testkit.test'
 
-// These tests shell out to the CLI several times. Keep them serial even when the
-// package test script runs with --concurrent.
+// These tests shell out several times, so keep them serial under --concurrent.
 const test = bunTest.serial
 
 type Envelope = { ok: boolean; command: string; error: { code: string; message: string } }
 
-// The fixture config has no clickhouse block: a usage error must surface
-// before the "clickhouse config is required" check, so no connection is needed.
+// No clickhouse block: a usage error must surface before the "clickhouse config is required" check.
 async function runMigrate(args: string[]): Promise<{ exitCode: number; envelope: Envelope }> {
   const fixture = await createFixture()
   const result = runCli(['migrate', '--config', fixture.configPath, '--json', ...args])

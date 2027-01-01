@@ -19,10 +19,7 @@ const BASE = [
   { name: 'payload', type: 'String' },
 ]
 
-// Zero-downtime cutover of a sort-key change (#202) under concurrent writers,
-// against the local stack. The keep, backfill and retry scenarios live in their own files so
-// `bun test --parallel` runs them beside this one. The 2-shard cluster runs
-// the same scenarios in test/cluster-2shard-cutover.e2e.test.ts.
+// The other scenarios live in their own files so `bun test --parallel` runs them beside this one.
 describe('generate --cutover e2e (#202)', () => {
   test('statement 1 detects a new undeclared column with the query cache enabled', async () => {
     const env = getLiveEnv()
@@ -62,8 +59,6 @@ describe('generate --cutover e2e (#202)', () => {
     await runRefusedAtStartScenario(target, 'cutover_uint', { columns: 'id UInt32, user_id UInt64, payload String', engine: () => target.engine }, MISTYPED)
   }, 300_000)
 
-  // Runs the planned statements in order, with no CLI and no concurrent writers, and checks each
-  // guard of a retry. The other cutover files run the CLI.
   async function runPlannedStatements(
     columns: TableDefinition['columns'],
     change: Partial<TableDefinition>,
@@ -112,18 +107,15 @@ describe('generate --cutover e2e (#202)', () => {
     expect((await runPlannedStatements(BASE, { settings: { index_granularity: 4096 } }))?.engine_full).toContain('index_granularity = 4096')
   })
 
-  // Before ClickHouse 26.7 the parts of such a table attach only to a table that leaves PRIMARY KEY
-  // out too, so the snapshot must copy the table's stored definition.
+  // Before ClickHouse 26.7 the parts of such a table attach only to a table that leaves PRIMARY KEY out too.
   test('cuts over a table created with only ORDER BY, without PRIMARY KEY (#524)', async () => {
     const created = await runPlannedStatements(BASE, NEW_KEY, ({ database, name }) =>
       `CREATE TABLE ${quoteIdent(database)}.${quoteIdent(name)} (id UInt64, user_id UInt64, payload String) ENGINE = MergeTree ORDER BY id`)
     expect(created?.sorting_key).toBe('user_id, id')
   })
 
-  // The INSERT resolves the old table, then waits for a lock on the target of `gate_mv` while the
-  // tables are swapped. If the mirror is gone when it goes on, it writes its rows only to the old
-  // table but still runs the views, and the reconcile step runs them again. ClickHouse visits the
-  // newest view first, so `gate_mv` is created after the mirror.
+  // The INSERT resolves the old table, then waits for a lock on the target of `gate_mv` during the swap. Without the mirror it would write only to the old table but still run the views.
+  // ClickHouse visits the newest view first, so `gate_mv` must be created after the mirror.
   test('an INSERT that straddles the swap reaches a dependent view once', async () => {
     const env = getLiveEnv()
     const database = env.clickhouseDatabase
@@ -178,7 +170,6 @@ describe('generate --cutover e2e (#202)', () => {
     }
   }, 60_000)
 
-  // One table with every type whose stored form or copy differs from what the schema declares.
   test('cuts over a table with types stored in another spelling, curly-quoted Nested fields (#872) and AggregateFunction columns', async () => {
     const created = await runPlannedStatements([
       ...BASE,
@@ -188,8 +179,7 @@ describe('generate --cutover e2e (#202)', () => {
       { name: 'prices', type: 'Array(Decimal64(2))' },
       { name: 'pair', type: 'Tuple(a Decimal128(4), `b c` INT)' },
       { name: 'n', type: 'Nested(“a b” UInt8, “x\\y” String, “c,d” Enum8(‘in-progress’ = 1))' },
-      // defaultValueOfTypeName fails for this type on ClickHouse 26.3 (ClickHouse#102403), and so does
-      // the default of an omitted column: the DEFAULT expression lets the scenario insert without it.
+      // defaultValueOfTypeName, and the default of an omitted column, fail for this type on ClickHouse 26.3 (ClickHouse#102403).
       {
         name: 'last',
         type: 'AggregateFunction(argMax, LowCardinality(String), DateTime)',
@@ -205,9 +195,7 @@ describe('generate --cutover e2e (#202)', () => {
     expect(created?.sorting_key).toBe('user_id, id')
   })
 
-  // The snapshot is created AS the table, so it would take the server's state. Every refusal
-  // stops at statement 1; the UInt32 scenario above shows that the CLI then creates nothing.
-  // chkit-py plans the same SQL (cutover-plans.json), so only chkit runs these cases.
+  // The snapshot is created AS the table, so it would take the server's state.
   test.each(startCases)('statement 1 checks $name', async ({ created, createSettings, schemaColumns, refusal }) => {
     const env = getLiveEnv()
     const database = env.clickhouseDatabase

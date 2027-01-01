@@ -5,9 +5,7 @@ import { normalizeMigrationName } from '../commands/migrate/recovery.js'
 import { parseSettingFlags } from '../commands/migrate/settings.js'
 import { extractMigrationMetadata } from '../runtime/migration-metadata.js'
 
-// TS trims with String.prototype.trim and matches with JS \s, which skip
-// \x1c-\x1f and \x85 (NEL) but take \ufeff (BOM). chkit-py's
-// test_js_whitespace.py asserts the same (#637).
+// JS trim and \s skip \x1c-\x1f and \x85 (NEL) but take \ufeff (BOM). chkit-py's test_js_whitespace.py asserts the same.
 const BOM = '\ufeff'
 const NEL = '\x85'
 const FS = '\x1c'

@@ -15,12 +15,6 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-/**
- * #36: `migrate --apply --table <t>` used to SILENTLY skip hand-written
- * migrations that carry no operation markers (their target tables can't be
- * determined), so the user believed all pending work was applied. The fix
- * fail-safe includes them and reports them as undetermined.
- */
 describe('@chkit/cli table-scope unmarked migrations e2e (#36)', () => {
   test('an unmarked migration is applied under --table, not silently skipped', async () => {
     const liveEnv = getLiveEnv()
@@ -68,8 +62,6 @@ describe('@chkit/cli table-scope unmarked migrations e2e (#36)', () => {
         'utf8',
       )
 
-      // Generated migration (carries `-- operation:` markers for usersTable),
-      // and a hand-written one with NO markers — both pending.
       const gen = runCli(dir, ['generate', '--config', config, '--name', 'init', '--migration-id', '20990101000000', '--json'], cliEnv)
       expect(gen.exitCode).toBe(0)
       const handMigration = '20990101000001_hand_written.sql'
@@ -86,9 +78,6 @@ describe('@chkit/cli table-scope unmarked migrations e2e (#36)', () => {
           `SELECT 1; ALTER TABLE ${prefix}_other ADD COLUMN x UInt64;\n`,
       )
 
-      // Scope to the generated table. The hand-written migration has no markers,
-      // so its target table is undetermined — it must still be applied (and
-      // reported), not silently dropped.
       const migrate = runCli(dir, ['migrate', '--config', config, '--execute', '--table', usersTable, '--json'], cliEnv)
       expect(migrate.exitCode).toBe(0)
 
@@ -103,8 +92,6 @@ describe('@chkit/cli table-scope unmarked migrations e2e (#36)', () => {
       expect(payload.undeterminedMigrations).toContain(handMigration)
       expect((payload.applied ?? []).map((entry) => entry.name)).toContain(handMigration)
 
-      // The real proof: the hand-written migration's table actually exists.
-      // Before the fix it would have been skipped and never created.
       await waitForTable(executor, database, handTable)
     } finally {
       await rm(dir, { recursive: true, force: true })

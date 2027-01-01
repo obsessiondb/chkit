@@ -37,12 +37,6 @@ interface Fixture {
   distributed: string
 }
 
-/**
- * #279: a Distributed table used to render `PRIMARY KEY () ORDER BY ()`, which
- * ClickHouse rejects. On open-source ClickHouse the local table and the
- * Distributed table over it go through generate, migrate, insert, drift, pull
- * and ALTER.
- */
 describe('Distributed tables e2e', () => {
   test(
     'Distributed table: create, insert, drift, pull, ALTER and recreate',
@@ -71,7 +65,6 @@ async function assertDistributedLifecycle(
   const { database, local, distributed } = fixture
   const distributedName = `${quoteIdent(database)}.${quoteIdent(distributed)}`
 
-  // 1. Create both tables through chkit.
   await writeSchema(fixture, [])
   await generateAndMigrate(fixture, 'init')
   await waitForTable(executor, database, local)
@@ -84,16 +77,13 @@ async function assertDistributedLifecycle(
     sorting_key: '',
   })
 
-  // 2. Rows inserted through the Distributed table land in the local table.
   await executor.command(
     `INSERT INTO ${distributedName} (id, ts) SETTINGS distributed_foreground_insert = 1 VALUES (1, '2026-01-01 00:00:00'), (2, '2026-01-02 00:00:00')`
   )
   expect(await countRows(executor, distributedName, 2)).toBe(2)
 
-  // 3. Drift is clean for both tables.
   expectNoDrift(fixture)
 
-  // 4. A pulled schema round-trips: generating from it plans nothing.
   const pulled = runCli(
     fixture.dir,
     ['pull', '--config', fixture.configPath, '--out-file', fixture.pulledPath, '--database', database, '--force', '--json'],
@@ -107,8 +97,6 @@ async function assertDistributedLifecycle(
   expect(pulledPlan.exitCode, formatTestDiagnostic('generate from pulled schema', pulledPlan)).toBe(0)
   expect((JSON.parse(pulledPlan.stdout) as { operations: unknown[] }).operations).toEqual([])
 
-  // 5. Add a column to both tables: two ALTERs, one per table, in code-point
-  // order of their keys, as in chkit-py (#489).
   await writeSchema(fixture, [{ name: 'country', type: 'String' }])
   const alterPlan = runCli(fixture.dir, ['generate', '--config', fixture.configPath, '--dryrun', '--json'], fixture.cliEnv)
   expect(alterPlan.exitCode, formatTestDiagnostic('generate add column', alterPlan)).toBe(0)
@@ -127,8 +115,6 @@ async function assertDistributedLifecycle(
   expect(await countRows(executor, `${distributedName} WHERE country = 'ES'`, 1)).toBe(1)
   expectNoDrift(fixture)
 
-  // 6. A new sharding key recreates the Distributed table at caution risk, so
-  // migrate applies it without --allow-destructive and the rows stay readable.
   await writeSchema(fixture, [{ name: 'country', type: 'String' }], 'cityHash64(id)')
   const recreate = runCli(fixture.dir, ['generate', '--config', fixture.configPath, '--name', 'reshard', '--json'], fixture.cliEnv)
   expect(recreate.exitCode, formatTestDiagnostic('generate reshard', recreate)).toBe(0)

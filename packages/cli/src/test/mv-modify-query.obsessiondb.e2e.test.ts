@@ -22,12 +22,7 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-/**
- * #760: a materialized view whose query changes and whose target stays the
- * same is changed with ALTER TABLE ... MODIFY QUERY, so it keeps feeding its
- * target while the migration runs. chkit-py's
- * tests/test_mv_modify_query_e2e.py runs the same cases.
- */
+/** chkit-py's tests/test_mv_modify_query_e2e.py runs the same cases. */
 
 const env = getLiveEnv()
 const session = env.clickhouseDatabase
@@ -41,7 +36,6 @@ interface TableShape {
 
 const counts: TableShape = { name: 'counts', engine: 'SummingMergeTree()', columns: { kind: 'String', events: 'UInt64' }, orderBy: ['kind'] }
 
-/** A project with an `events` table that one materialized view reads, in a database of its own. */
 async function withProject(label: string, run: (project: Awaited<ReturnType<typeof createProject>>) => Promise<void>): Promise<void> {
   const project = await createProject(label)
   const { dir, database, journal, executor } = project
@@ -76,7 +70,7 @@ async function createProject(label: string) {
   const migrateArgs = ['migrate', '--config', configPath, '--apply', '--json']
   const apply = async (...flags: string[]) => {
     let migrate = await startCli(dir, [...migrateArgs, ...flags], cliEnv).result
-    // As runCliWithRetry, without blocking the tests beside this one.
+    // runCliWithRetry would block the tests beside this one.
     for (let attempt = 1; attempt < 5 && migrate.exitCode !== 0; attempt++) {
       await Bun.sleep(2_000)
       migrate = await startCli(dir, [...migrateArgs, ...flags], cliEnv).result
@@ -129,8 +123,7 @@ describe('materialized view query change e2e (#760)', () => {
       const delivered = { name: 'delivered', engine: 'MergeTree()', columns: row, orderBy: ['id'] }
       const query = `SELECT id, kind FROM ${database}.events`
       const expected: string[] = []
-      // Every insert holds one new row and one duplicate pair. Shared tables
-      // drop an insert whose block repeats an earlier one, so that is off.
+      // Shared tables drop an insert whose block repeats an earlier one, so deduplication is off.
       const insert = async (kind: string, { reaches = true, client = executor } = {}) => {
         const [single, twice] = [randomUUID(), randomUUID()]
         const rows = [single, twice, twice]
@@ -153,7 +146,6 @@ describe('materialized view query change e2e (#760)', () => {
       await insert('click')
       await insert('heart  beat')
 
-      // Only the kind with two spaces is filtered out.
       const changed = `${query} WHERE kind != 'heart  beat'`
       await project.writeSchema({ ts: 'DateTime', ...row }, changed, delivered)
       expect(await project.plan()).toMatchObject([
@@ -286,7 +278,6 @@ describe('materialized view query change e2e (#760)', () => {
         await waitForDDLPropagation(executor, type, key, { statement: sql })
         await write(`after ${index + 1}`)
       }
-      // The view is missing between its DROP and its CREATE, as in every migration that recreates one.
       await project.expectCounts({ before: 2, 'after 4': 63 })
       expect(await executor.query(`SELECT kind, toString(size) AS size, toString(total) AS total FROM ${events} ORDER BY kind SETTINGS select_sequential_consistency = 1`)).toEqual(
         Object.entries({ 'after 1': '2', 'after 2': '42', 'after 3': '42', 'after 4': '42', before: '2' }).map(([kind, total]) => ({ kind, size: '21', total }))

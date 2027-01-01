@@ -29,7 +29,6 @@ export interface ResolvedCutovers {
   oldTable: CutoverOldTableMode
 }
 
-/** What `generate` reports for each cutover, in JSON and text. */
 export interface CutoverSummary {
   table: string
   key: string[]
@@ -43,7 +42,6 @@ export interface CutoverSummary {
   nextSteps: string[]
 }
 
-/** Reads `--cutover`, `--cutover-copy` and `--cutover-old`; usage errors throw. */
 export function resolveCutoverFlags(flags: CutoverFlags): ResolvedCutovers {
   const requests = flags.cutover.map(parseCutoverRequest)
   if (requests.length === 0 && (flags.copy !== undefined || flags.oldTable !== undefined)) {
@@ -66,12 +64,7 @@ export function resolveCutoverFlags(flags: CutoverFlags): ResolvedCutovers {
   return { requests, copy: copy as CutoverCopyMode, oldTable: oldTable as CutoverOldTableMode }
 }
 
-/**
- * Tables a keep-mode cutover retained (`retainedBy` in the snapshot) stay
- * planned as they are, so they never read as a pending drop. `--drop-retained`
- * leaves one out, which plans its DROP like any removed table. A table the
- * schema declares again is planned from the schema.
- */
+/** Without this, the next `generate` would plan a DROP of each table a keep-mode cutover retained. */
 export function carryRetainedDefinitions(input: {
   previousDefinitions: SchemaDefinition[]
   definitions: SchemaDefinition[]
@@ -97,11 +90,7 @@ export function carryRetainedDefinitions(input: {
   return [...input.definitions, ...carried]
 }
 
-/**
- * Replaces the DROP + CREATE that `planDiff` emits for each cutover table with
- * the cutover's operations, at the CREATE's position (after the drops, before
- * objects created on top of the table).
- */
+/** The cutover goes at the CREATE's position: after the drops, before objects created on top of the table. */
 export function applyCutovers(input: {
   plan: MigrationPlan
   previousDefinitions: SchemaDefinition[]
@@ -109,7 +98,6 @@ export function applyCutovers(input: {
   cutovers: ResolvedCutovers
   cluster: string | undefined
   stamp: string
-  /** `clickhouse.indexGranularity`; 8192 when unset. */
   indexGranularity?: number
 }): { plan: MigrationPlan; cutovers: PlannedCutover[] } {
   const { cutovers } = input
@@ -181,11 +169,7 @@ export function summarizeCutover(cutover: PlannedCutover): CutoverSummary {
   }
 }
 
-/**
- * A view that reads from or writes into the cutover table and is dropped and
- * recreated by the same migration would miss every INSERT of the cutover: the
- * drop runs before the cutover's first step and the CREATE after its last.
- */
+/** A dependent view dropped and recreated in the same migration would miss every INSERT of the cutover. */
 function assertNoDependentRecreated(operations: MigrationOperation[], definitions: SchemaDefinition[], request: CutoverRequest): void {
   const target = `${request.database}.${request.table}`
   const table = { database: request.database, name: request.table }

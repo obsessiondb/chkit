@@ -19,14 +19,10 @@ export interface RetryResume {
   checksum: string
   totalStatements: number
   completedStatements: number
-  /** 1-based number of the first statement that runs; null when every statement already completed. */
+  /** 1-based; null when every statement already completed. */
   resumeAtStatement: number | null
-  /** Completed statements without an `-- operation:` marker. */
   unmarkedCompletedStatements: number
-  /**
-   * The unmarked completed statements the journal recorded without a
-   * fingerprint, so nothing checks their SQL: matched by position only.
-   */
+  /** Recorded without a fingerprint, so nothing checks their SQL. */
   positionOnlyCompletedStatements: number
 }
 
@@ -45,25 +41,15 @@ export interface RetryNoop {
 
 export type RetryResolution = RetryResume | RetryNoop
 
-/**
- * Decide what --retry <migration> does in this run, before anything is
- * applied. A target that is not an edited in-progress migration is a no-op,
- * so the same command can run against every environment; an edit that moved
- * or changed a statement that already ran throws `retry_mismatch`.
- */
+/** A target that is not an edited in-progress migration is a no-op, so the same command can run against every environment. */
 export async function resolveRetry(
   input: {
     migration: string
     migrationsDir: string
     pending: readonly string[]
-    /** Pending files without executable statements, which apply refuses. */
     emptyMigrations: readonly string[]
     appliedNames: ReadonlySet<string>
-    /**
-     * Whether a plugin's onBeforeApply may rewrite the statements. The SQL of
-     * the statements that ran is then checked by apply, against what the
-     * plugins return, instead of here (#599).
-     */
+    /** apply then checks the SQL of the statements that ran, against what the plugins return. */
     pluginsRewriteStatements: boolean
   },
   deps: { journalStore: JournalStore },
@@ -78,8 +64,6 @@ export async function resolveRetry(
   const sql = await readFile(join(input.migrationsDir, migration), 'utf8')
   const checksum = checksumSQL(sql)
   if (state.checksum === checksum) return { action: 'none', migration, reason: 'checksum_unchanged' }
-  // The file's statements before onBeforeApply; apply checks again against the
-  // statements the plugins return.
   const statements = extractExecutableStatements(sql)
   const identities = statementIdentities(
     extractStatementOperations(sql),

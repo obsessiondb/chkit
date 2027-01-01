@@ -10,11 +10,7 @@ import { createClickHouseJournal, journalTableSql } from '../../plugin-sync/src/
 import { definePipeline, defineStream, selectStreams } from '../../plugin-sync/src/registry.js'
 import { createPrefix } from '../src/test/e2e-testkit.js'
 
-// The ingest journal on test/cluster/2shard (2 shards x 2 replicas). A run can
-// land on any node, so every node must read and write one replicated journal.
-//
-// Outside src/, excluded from default CI. Run via `bun run test:cluster:2shard`
-// after `bun run cluster:2shard:up`. Hard-fails (never skips) if unreachable.
+// Opt-in, outside default CI: `bun run cluster:2shard:up`, then `bun run test:cluster:2shard`.
 const NODES = (
   process.env.CHKIT_CLUSTER_2S_NODES ??
   'http://localhost:8133,http://localhost:8134,http://localhost:8135,http://localhost:8136'
@@ -32,7 +28,6 @@ function qualified(table: string): string {
   return `\`${DATABASE}\`.\`${table}\``
 }
 
-/** How many replicas hold the table, with which engines, and how many Keeper paths they replicate. */
 async function onEveryReplica(executor: ClickHouseExecutor, table: string) {
   const where = `database = '${DATABASE}' AND name = '${table}'`
   const [row] = await executor.query<{ tables: number | string; engines: string[]; keeper_paths: number | string }>(`SELECT
@@ -70,8 +65,7 @@ describe('chkit ingest journal on a multi-shard cluster', () => {
     // ch1 and ch2 are shard 1, ch3 and ch4 shard 2. One target id, as behind a load balancer.
     for (const [step, node] of [0, 2, 1, 3].entries()) {
       const executor = executors[node] as ClickHouseExecutor
-      // Replication lag can make a node read an older checkpoint and replay
-      // (at least once); this test is about every node reading one journal.
+      // Replication lag can make a node read an older checkpoint and replay (at least once).
       if (step > 0) await executor.command(`SYSTEM SYNC REPLICA ${qualified(journalTable)}`)
       const result = await runIngestion(request, {
         journal: createClickHouseJournal({ executor, database: DATABASE, table: journalTable, targetId: 'load-balancer', cluster: CLUSTER }),

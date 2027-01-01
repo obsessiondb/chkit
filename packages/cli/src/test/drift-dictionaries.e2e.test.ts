@@ -68,9 +68,7 @@ describe('@chkit/cli drift dictionaries e2e', () => {
 `,
         'utf8'
       )
-      // Spellings that ClickHouse stores another way: lower-case source keys, `Decimal(10,2)`,
-      // `hashed(shards 4)`, `MAX 600 MIN 60`, a password it stores as '[HIDDEN]', `\n` and `\t`
-      // escapes in a string, and a comment that reads like a SETTINGS clause.
+      // Spellings that ClickHouse stores another way, and a comment that reads like a SETTINGS clause.
       await writeFile(
         schemaPath,
         `import { dictionary, schema, table } from '${CORE_ENTRY}'
@@ -132,9 +130,7 @@ export default schema(users, usersDict, ratesDict)
       await executor.command(`CREATE DICTIONARY ${q(nullDict)} (id UInt64) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0)`)
       await waitForDictionary(executor, database, nullDict)
       await executor.command(`CREATE TABLE ${q(nullTable)} (id UInt64) ENGINE = Dictionary('${database}.${nullDict}')`)
-      // ObsessionDB shows the ENGINE = Dictionary table on one replica only, and a read
-      // may land on any replica. So each listing also asks, in the same query and so on
-      // the same replica, if that replica has the table, until one does.
+      // ObsessionDB shows the ENGINE = Dictionary table on one replica only, so ask in the same query whether that replica has it.
       const listOnTableReplica = async () => {
         let tableHere = false
         const sameReplica = {
@@ -154,8 +150,7 @@ export default schema(users, usersDict, ratesDict)
       expect(listed.names).toContain(nullDict)
       expect(listed.names).not.toContain(nullTable)
 
-      // DROP + CREATE rather than CREATE OR REPLACE, which ObsessionDB does not
-      // apply on every replica.
+      // ObsessionDB does not apply CREATE OR REPLACE DICTIONARY on every replica.
       await executor.command(`DROP DICTIONARY ${q(usersDict)} SYNC`)
       // The CREATE below can land on a replica that hasn't applied the DROP yet.
       await waitForTableAbsent(executor, database, usersDict)

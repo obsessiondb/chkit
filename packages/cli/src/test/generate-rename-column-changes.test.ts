@@ -8,7 +8,6 @@ const RENAME = 'RENAME COLUMN IF EXISTS `s` TO `s2`;'
 const schema = (columns: string, extra = '') =>
   `import { schema, table } from '${CORE_ENTRY}'\nexport default schema(table({ database: 'app', name: 't', engine: 'MergeTree()', orderBy: ['id'], columns: [{ name: 'id', type: 'UInt64' }, ${columns}], ${extra} }))\n`
 
-/** Plans one change with the schema hint and with the flag, which must agree, and returns the statements without `ALTER TABLE app.t `. */
 async function plan(before: string, after: string, beforeExtra = '', afterExtra = '') {
   const fixture = await createFixture(schema(before, beforeExtra))
   const generate = (...args: string[]) => runCli(['generate', '--config', fixture.configPath, '--json', ...args])

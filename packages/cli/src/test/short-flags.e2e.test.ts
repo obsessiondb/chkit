@@ -17,7 +17,6 @@ function runCli(args: string[], cwd = WORKSPACE_ROOT) {
 
 async function createPullFixture(): Promise<{ dir: string; configPath: string }> {
   const fixture = await createFixture()
-  // A stub introspector: the test covers flag parsing, not ClickHouse.
   await writeFile(
     fixture.configPath,
     `import { pull } from ${JSON.stringify(PULL_PLUGIN_ENTRY)}
@@ -95,11 +94,9 @@ describe('@chkit/cli short flags (#491)', () => {
         expect([args, JSON.parse(result.stdout)]).toEqual([args, expected])
       }
 
-      // A --config without a value is a usage error before any config loads.
       for (const args of [
         ['generate', '--config', '--json'],
         ['generate', '-c', a, '--config', '--json'],
-        // A --json after -- is no option (#614), so this one comes before it.
         ['generate', '-c', a, '--json', '-c', '--', '--config', b],
       ]) {
         const result = runCli(args, first.dir)
@@ -210,7 +207,6 @@ describe('@chkit/cli short flags (#491)', () => {
         [['init', 'foo', '-y'], 'Got unexpected extra argument(s) (foo)'],
         [['init', '-y', 'foo', 'bar'], 'Got unexpected extra argument(s) (foo bar)'],
         [['init', '-', '-y'], 'Got unexpected extra argument(s) (-)'],
-        // An unknown flag is reported before a stray argument, as click does.
         [['init', 'foo', '--connect', 'bogus'], 'Unknown flag: --connect'],
       ] as const) {
         const result = runCli([...args], dir)
@@ -219,7 +215,6 @@ describe('@chkit/cli short flags (#491)', () => {
       expect(existsSync(join(dir, 'clickhouse.config.ts'))).toBe(false)
       expect(existsSync(join(dir, 'src'))).toBe(false)
 
-      // init takes no --json, so the usage envelope names that flag first, as before.
       const json = runCli(['init', 'foo', '--json'], dir)
       expect(json.exitCode).toBe(1)
       expect(JSON.parse(json.stdout)).toEqual({

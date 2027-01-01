@@ -57,8 +57,7 @@ describe('@chkit/cli migrate consecutive ALTERs e2e (#240)', () => {
       })
       expect(migrate.exitCode, formatTestDiagnostic('migrate --apply', migrate)).toBe(0)
 
-      // migrate returns only after its waits saw each change on every replica,
-      // so the final schema must already be everywhere: no polling here.
+      // No polling: migrate returns only after its waits saw each change on every replica.
       const { replicas, hosts } = await columnsOnEveryReplica(executor, target)
       expect(hosts).toHaveLength(replicas)
       for (const host of hosts) expect(host.columns).toEqual(FINAL_COLUMNS)

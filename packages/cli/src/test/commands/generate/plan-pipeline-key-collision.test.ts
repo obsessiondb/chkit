@@ -18,8 +18,7 @@ const t = (columns: ColumnDefinition[]) =>
   })
 
 describe('column renames whose keys collide (#801)', () => {
-  // Renames `a:b` → `c` and `a` → `b:c` both give the operation key
-  // `table:app.t:column_rename:a:b:c`.
+  // Renames `a:b` → `c` and `a` → `b:c` both give the operation key `table:app.t:column_rename:a:b:c`.
   test('a DEFAULT that reads a renamed column runs after the rename to it', () => {
     const previous = [
       t([

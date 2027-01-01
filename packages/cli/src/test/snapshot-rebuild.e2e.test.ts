@@ -92,20 +92,17 @@ describe('@chkit/cli snapshot rebuild e2e (#235)', () => {
           'utf8',
         )
 
-        // main: a table and a view over it, applied.
         await writeFile(baseSchemaPath, renderBase(mainViewSql), 'utf8')
         generate('base', '20260101000000')
         await migrate()
         await waitForView(executor, database, eventsView)
         const mainSnapshot = await readFile(snapshotPath, 'utf8')
 
-        // Branch A changes the view; its migration is applied.
         await writeFile(baseSchemaPath, renderBase(branchAViewSql), 'utf8')
         generate('change_view', '20260102000000')
         await migrate()
         const branchASnapshot = await readFile(snapshotPath, 'utf8')
 
-        // Branch B starts from main, adds a table and a view; its migration is applied too.
         await writeFile(baseSchemaPath, renderBase(mainViewSql), 'utf8')
         await writeFile(snapshotPath, mainSnapshot, 'utf8')
         await writeFile(join(dir, 'src/b.ts'), branchBSchema, 'utf8')
@@ -115,7 +112,6 @@ describe('@chkit/cli snapshot rebuild e2e (#235)', () => {
         await waitForView(executor, database, usersView)
         const branchBSnapshot = await readFile(snapshotPath, 'utf8')
 
-        // The merge: both branches' schema files, and a snapshot git could not merge.
         await writeFile(baseSchemaPath, renderBase(branchAViewSql), 'utf8')
         await writeFile(
           snapshotPath,
@@ -138,7 +134,6 @@ describe('@chkit/cli snapshot rebuild e2e (#235)', () => {
           previous: { status: 'conflicted' },
         })
 
-        // The rebuilt view entries match the view definitions ClickHouse holds.
         const rebuilt = JSON.parse(await readFile(snapshotPath, 'utf8')) as SnapshotFile
         const rebuiltSql = (name: string) =>
           rebuilt.definitions.find((definition) => definition.kind === 'view' && definition.name === name)?.as ?? ''

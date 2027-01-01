@@ -121,7 +121,6 @@ test('configured plugin help shows extensions without running initialization or 
 
 test('init supports offline generation and fails closed on incomplete connection credentials', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chkit-init-credentials-'))
-  // Resolve the installed workspace dependency without invoking a package manager.
   await symlink(join(WORKSPACE_ROOT, 'node_modules'), join(dir, 'node_modules'))
   const env = {
     HOME: dir, XDG_CONFIG_HOME: dir,
@@ -164,7 +163,7 @@ test('init preserves explicit target configuration during offline generation and
   await symlink(join(WORKSPACE_ROOT, 'node_modules'), join(dir, 'node_modules'))
   const env = {
     HOME: dir, XDG_CONFIG_HOME: dir,
-    // These hosts do not exist: successful dry-run/rebuild also proves no network connection.
+    // These hosts do not exist, so a successful run also proves it made no connection.
     CLICKHOUSE_URL: 'https://fixture.obsessiondb.com:8443',
     CLICKHOUSE_USER: 'provided_user', CLICKHOUSE_PASSWORD: 'provided_password',
     CLICKHOUSE_DB: 'chosen_database', CLICKHOUSE_CLUSTER: 'chosen_cluster',

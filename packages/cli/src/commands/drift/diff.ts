@@ -52,9 +52,7 @@ export function diffNamedShapeMaps(
   expected: ReadonlyMap<string, string>,
   actual: ReadonlyMap<string, string>
 ): string[] {
-  // Code-point order, like every other name comparison here: a bare sort()
-  // compares UTF-16 units, so U+E000 and U+1F600 come out in the opposite
-  // order from Python's str ordering and live drift reports only one side.
+  // A bare sort() compares UTF-16 units, unlike Python's str ordering, and live drift would then report only one side.
   const keys = [...new Set([...expected.keys(), ...actual.keys()])].sort(compareCodePoints)
   const diffs: string[] = []
   for (const key of keys) {

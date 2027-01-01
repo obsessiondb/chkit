@@ -95,9 +95,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
 
   debug('generate', `flags: name=${migrationName ?? '(auto)'}, dryrun=${planMode}, json=${jsonMode}, empty=${emptyMode}`)
 
-  // `--empty` scaffolds a blank manual migration: no schema diff, no plugin
-  // pipeline, and the snapshot is left untouched. Short-circuit before any of
-  // that machinery so the file is a pristine stub for hand-editing.
   if (emptyMode) {
     debug('generate', 'empty mode: scaffolding blank migration')
     const result = await generateEmptyMigration({
@@ -117,7 +114,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     dropRetained: f['--drop-retained'] ?? [],
   })
   const now = new Date()
-  // What a MergeTree table that does not declare index_granularity gets.
   const indexGranularity = configuredIndexGranularity(config)
 
   const { migrationsDir, metaDir } = dirs
@@ -128,7 +124,6 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     {
       command: 'generate', config, configPath, flags, jsonMode, tableSelector, pinned,
       resolveScope(loaded) {
-        // Catch ambiguous renames before DESCRIBE, then validate the final plugin definitions below.
         const needsInference = loaded.some(def => def.kind === 'table' && def.inferredColumns && !def.columns.length)
         if (!tableSelector && !needsInference) return resolveTableScope(tableSelector, [])
         const mappings = mergeObjectMappings(collectSchemaRenameMappings(loaded).tableMappings, cliTableMappings)
@@ -158,8 +153,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   } catch (error) {
     return reportValidationError(error, jsonMode)
   }
-  // The schema went through the plugins' rewrites; a snapshot written before
-  // a rewrite existed goes through it too, so it plans no change (#466).
+  // A snapshot written before a plugin rewrite existed needs it too, or it plans a change.
   const previousDefinitions = await pluginRuntime.runOnSnapshotLoaded({
     command: 'generate',
     config,
@@ -266,9 +260,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     return reportValidationError(error, jsonMode)
   }
 
-  // A cutover replaces the DROP + CREATE of a structural change with a
-  // zero-downtime copy and swap. It runs after scope filtering, so a table
-  // outside --table has no DROP + CREATE to replace.
+  // After scope filtering, so a table outside --table has no DROP + CREATE to replace.
   let cutovers: PlannedCutover[] = []
   if (cutoverFlags.requests.length > 0) {
     try {
@@ -287,8 +279,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
   }
   const cutoverSummaries = cutovers.map(summarizeCutover)
 
-  // Cluster mode: stamp `ON CLUSTER <name>` onto every DDL statement as a final
-  // post-pass, after all plan transforms (renames, plugins, scope filtering).
+  // After every other plan transform, since those add DDL statements.
   plan = applyOnClusterToPlan(plan, config.clickhouse?.cluster)
 
   const previousTables = new Map(remappedPreviousDefinitions
@@ -308,7 +299,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     }),
     ...await collectMigrationDataCopyWarnings(migrationsDir),
     ...plan.operations.flatMap((op) => collectDataCopyWarnings(op.sql, op.key, op.type, op.mode)),
-    // A plugin hook may leave definitions noncanonical; warn on what the planner sees, as chkit-py does.
+    // A plugin hook may leave definitions noncanonical.
     ...collectDefinitionWarnings(canonicalizeDefinitions(schemaDefinitions, { indexGranularity })).map((issue) => issue.message),
     ...detectDictionaryPasswordWarnings(plan),
     ...detectExperimentalCodecWarnings(plan),
@@ -320,8 +311,7 @@ async function cmdGenerate(ctx: import('../../plugins.js').ChxPluginCommandConte
     return 0
   }
 
-  // A keep-mode cutover leaves the old table as <table>_previous: record it so
-  // drift, check and the next generate treat it as managed.
+  // Record the kept <table>_previous, or drift, check and the next generate treat it as unmanaged.
   const artifactDefinitions = [
     ...scopedDefinitions,
     ...cutovers.flatMap((cutover) => (cutover.retained ? [cutover.retained] : [])),
@@ -398,7 +388,6 @@ function databaseWarnings(previous: SchemaDefinition[], next: SchemaDefinition[]
   return warnings
 }
 
-/** Prints a schema or cutover validation failure; rethrows anything else. */
 function reportValidationError(error: unknown, jsonMode: boolean): number {
   if (!(error instanceof ChxValidationError)) throw error
   if (jsonMode) {
@@ -412,7 +401,6 @@ function reportValidationError(error: unknown, jsonMode: boolean): number {
   throw new Error(`${error.message}\n${details}`)
 }
 
-/** The migration file's timestamp prefix, `YYYYMMDDHHMMSS`; names a cutover's temporary objects. */
 function migrationStamp(now: Date): string {
   return now.toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)
 }

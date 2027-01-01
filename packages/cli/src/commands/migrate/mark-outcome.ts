@@ -8,7 +8,6 @@ import { CLI_VERSION } from '../../runtime/version.js'
 import { BEFORE_START_EFFECTS_REASON, finishedRecordOf, isoWithoutZone, resolveRecordedAttempt, stopRunningAdvice } from './async-apply.js'
 import { MigrateError, journalChangedError } from './errors.js'
 
-/** What the operator says about the attempt chkit could not resolve (#824). */
 export type MarkedOutcome = 'applied' | 'not-applied'
 
 export interface MarkTarget {
@@ -19,7 +18,6 @@ export interface MarkTarget {
 export interface MarkReport {
   migration: string
   outcome: MarkedOutcome
-  /** The stopped statement's record before the mark. */
   operation: ReportedOperation
 }
 
@@ -35,25 +33,16 @@ export interface MarkInput {
   migration: string
   appliedNames: ReadonlySet<string>
   flag: string
-  /** The migration file's statements by fingerprint, empty when the file is gone. */
   sqlByFingerprint: ReadonlyMap<string, string>
 }
 
-/**
- * The async statement of `migration` whose attempt has no known outcome
- * (async_outcome_unknown), read on every replica as an apply reads it. Refuses
- * while the attempt runs on any replica, when chkit can tell its outcome
- * itself, and when more than one statement has no known outcome.
- */
 export async function readStoppedStatement(
   input: MarkInput,
   deps: MarkDeps,
 ): Promise<{ state: MigrationRowState; op: OperationState }> {
   const { migration, flag } = input
   const state = await readAbandonableState({ migration, appliedNames: input.appliedNames }, deps, flag)
-  // The journal writer stamps this release on the state, after which apply no
-  // longer checks the positions another release recorded without fingerprints
-  // against this release's split (#562), so such a state is not marked.
+  // The write stamps this release on the state, after which apply no longer checks positions an older release recorded without fingerprints.
   if (state.chkitVersion !== CLI_VERSION && state.operations.some((op) => op.fingerprint === '')) {
     throw new MigrateError(
       'mark_refused',
@@ -82,8 +71,7 @@ export async function readStoppedStatement(
         `Cannot ${flag} ${migration}: statement ${op.operationIndex + 1} (query_id ${op.queryId}) is still running on the server, so its outcome is not known yet. Nothing was changed. ${stopRunningAdvice(op.queryId)}`,
       )
     }
-    // Only the statement's SQL tells whether a rejection before the start ran
-    // nothing (a SELECT or an INSERT), which apply then retries itself.
+    // Only the statement's SQL tells whether a rejection before the start ran nothing, which apply then retries itself.
     if (recorded.kind === 'unknown' && recorded.reason === BEFORE_START_EFFECTS_REASON && sql === undefined) {
       throw new MigrateError(
         'mark_refused',
@@ -113,12 +101,7 @@ export function markReport(target: MarkTarget, op: OperationState): MarkReport {
   return { migration: target.migration, outcome: target.outcome, operation }
 }
 
-/**
- * Records the operator's outcome for the stopped statement only. Applied: it
- * is completed, and the next apply continues after it. Not applied: it is
- * failed as an abandon records it, so the next apply runs its before-retry SQL
- * and submits it again. The other statements keep their records.
- */
+/** Not applied is recorded as an abandon records it, so the next apply runs its before-retry SQL and submits it again. */
 export async function markStoppedStatement(
   state: MigrationRowState,
   op: OperationState,
@@ -139,7 +122,6 @@ export async function markStoppedStatement(
   })
 }
 
-/** Re-reads and re-resolves the stopped statement under the lock, then marks it. */
 export async function markUnderLock(
   target: MarkTarget,
   shown: { state: MigrationRowState; op: OperationState },

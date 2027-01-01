@@ -24,11 +24,7 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// #812: an async statement is journaled complete at its QueryFinish. Without
-// mutations_sync an ALTER ... UPDATE finishes once its mutation is queued (a
-// lightweight DELETE likewise without lightweight_deletes_sync), so the next
-// statement read the table before the mutation ran, and a mutation that
-// failed was journaled complete.
+// Without mutations_sync an ALTER ... UPDATE finishes once its mutation is queued, likewise a lightweight DELETE without lightweight_deletes_sync.
 
 const TIMEOUT_MS = 180_000
 
@@ -56,12 +52,10 @@ describe('async mutations', () => {
     async ({ label, statement, args, sum }) => {
       const fixture = await createFixture(label, statement)
       const db = quoteIdent(fixture.database)
-      // SYSTEM STOP MERGES acts on one replica, and any replica may run the
-      // mutation, so merges stop on every replica.
+      // SYSTEM STOP MERGES acts on one replica, and any replica may run the mutation.
       let mergesStopped = false
       let run: ReturnType<typeof migrate> | undefined
       try {
-        // The mutation stays queued until merges start again.
         mergesStopped = true
         await runOnEveryReplica(fixture.executor, getLiveEnv(), `SYSTEM STOP MERGES ${db}.t`)
         run = migrate(fixture, args)
@@ -77,7 +71,7 @@ describe('async mutations', () => {
           (rows) => rows.length === 1,
           'the mutation is queued',
         )
-        // Polls run 1, 2.5 and 5 s after the submit: across them, the statement stays started.
+        // Polls run 1, 2.5 and 5 s after the submit.
         expect(await statusesDuring(fixture, 5_500)).toEqual(['started'])
         await runOnEveryReplica(fixture.executor, getLiveEnv(), `SYSTEM START MERGES ${db}.t`)
         mergesStopped = false
@@ -193,7 +187,6 @@ function journalSQL(fixture: Fixture): string {
   )
 }
 
-// The query id of the async attempt, once the journal records it as started.
 async function waitForStartedQueryId(fixture: Fixture, run: ReturnType<typeof migrate>): Promise<string> {
   const [row] = await waitDuringRun(
     run,
@@ -204,8 +197,7 @@ async function waitForStartedQueryId(fixture: Fixture, run: ReturnType<typeof mi
   return row?.queryId ?? ''
 }
 
-// Every status the journal records for the statement over durationMs: the
-// check that it does not complete needs a span of time, not a state to wait for.
+// Proving that it does not complete needs a span of time, not a state to wait for.
 async function statusesDuring(fixture: Fixture, durationMs: number): Promise<string[]> {
   const seen = new Set<string>()
   const deadline = Date.now() + durationMs

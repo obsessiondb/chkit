@@ -12,12 +12,11 @@ import { checkViewBeforeSend } from './view-replacement.js'
 import { plainSettingValue } from './settings.js'
 
 export const QUERY_INTENT_PREFIX = '__chkit_migrate_query__/'
-/** Suffix of the row that marks a claim as having run untracked statements. */
 export const UNTRACKED = 'untracked'
 
 const CANCELLABLE_SETTINGS = new Set(['max_threads', 'max_insert_threads', 'max_block_size', 'max_insert_block_size', 'min_insert_block_size_rows', 'min_insert_block_size_bytes', 'async_insert', 'wait_for_async_insert'])
 
-/** The effective SQL identity and verified topology, shared by both ports. */
+/** The Python port reads and writes the same JSON. */
 export interface QueryIdentity {
   protocol: 1
   principal: string
@@ -37,7 +36,7 @@ export type QueryPhase = 'forward' | 'compensation'
 export interface QueryTarget { database: string; name: string; uuid?: string; engine?: string }
 export type QueryKind = 'insert' | 'replace' | 'async' | 'unsupported'
 
-/** Immutable checksum JSON; never contains SQL or credentials. */
+/** Immutable once written, and never contains SQL or credentials. */
 export interface QueryIntent extends QueryIdentity {
   claim: string
   queryId: string
@@ -54,19 +53,16 @@ export interface QueryIntent extends QueryIdentity {
 export interface QueryRecovery {
   targets: readonly QueryTarget[]
   sources?: readonly QueryTarget[]
-  /** Every statement this recovery may send: the recorded obligations and the other checked ones. */
   statements?: readonly RecoveryObligation[]
-  /** Settles a replace and returns the target under its new UUID. */
   afterCompensation(target: QueryTarget): Promise<QueryTarget>
 }
 
 export interface QueryTracker {
   command(context: QueryContext, phase: QueryPhase, sql: string, settings?: ClickHouseSettings): Promise<void>
-  /** Async identities/recovery remain unchanged and are explicitly noncancellable in v1. */
+  /** Async statements cannot be cancelled. */
   recordAsync(context: QueryContext, queryId: string): Promise<void>
 }
 
-/** CHKIT_MIGRATE_QUERY_TRACKING=off turns query tracking off for ordinary runs. */
 export function queryTrackingDisabled(): boolean {
   const value = process.env.CHKIT_MIGRATE_QUERY_TRACKING?.trim().toLowerCase()
   return value === 'off' || value === '0' || value === 'false'
@@ -79,7 +75,7 @@ export function createQueryTracker(input: {
   lock: MigrateLock
   recovery?: QueryRecovery
   log?: (line: string) => void
-  /** Aborted by Ctrl-C: no intent or statement is sent after it (#816). */
+  /** Aborted by Ctrl-C: no intent or statement is sent after it. */
   signal?: AbortSignal
 }): QueryTracker {
   const { db, target, identity, lock, recovery } = input
@@ -88,8 +84,7 @@ export function createQueryTracker(input: {
   if (!command || !claim) throw cancellationError('This executor does not support tracked commands.')
   // A replace gives the target a new UUID; later intents must match it.
   let targets = recovery ? [...recovery.targets] : []
-  // An ordinary run whose intent cannot be recorded continues untracked, once
-  // a durable marker makes its claim uncancellable. Recovery stays strict.
+  // An ordinary run that cannot record an intent continues untracked, once a durable marker makes its claim uncancellable. Recovery stays strict.
   let untracked = false
 
   const record = async (context: QueryContext, phase: QueryPhase, sql: string, queryId: string, kind?: QueryKind, settings?: ClickHouseSettings): Promise<QueryIntent> => {
@@ -99,8 +94,7 @@ export function createQueryTracker(input: {
     const forward = classifyQueryIntent(context.forwardSQL, 'forward', context.beforeRetry, target.database)
     const matched = phase !== 'compensation' || (forward.kind === 'insert' && sameTarget(classification.target, forward.target))
     let recordedTarget = classification.target
-    // Compensation retains its forward source so a crash before reload can
-    // recover the same frozen input even when only a replace intent exists.
+    // Compensation keeps its forward source, so a crash before the reload can recover the same input from a replace intent alone.
     let recordedSource = classification.source ?? (phase === 'compensation' ? forward.source : undefined)
     let verified = true
     if (kind !== 'async' && classification.kind !== 'unsupported' && identity.cluster) {
@@ -111,8 +105,7 @@ export function createQueryTracker(input: {
           if (recordedSource.uuid === recordedTarget?.uuid) throw cancellationError('A compensation target cannot also be its source.')
         }
       } catch {
-        // Ordinary execution keeps its existing behavior. Unsupported coverage
-        // is durable and explicit cancellation must refuse the entire claim.
+        // An ordinary run continues, but explicit cancellation must then refuse the entire claim.
         verified = false
       }
       lock.assertHeld()
@@ -134,7 +127,7 @@ export function createQueryTracker(input: {
     const name = `${QUERY_INTENT_PREFIX}${claim}/${queryId}`
     const checksum = JSON.stringify(intent)
     input.signal?.throwIfAborted()
-    // Explicit raw dependency: storing an intent must never record another intent.
+    // Uses the raw executor: storing an intent must never record another intent.
     await db.command(
       `INSERT INTO ${quoteIdentifier(target.database)}.${target.journalTable} ` +
       '(name, applied_at, checksum, chkit_version, migration_completed, operations) ' +
@@ -169,7 +162,7 @@ export function createQueryTracker(input: {
       let physicalTarget: QueryTarget | undefined
       // Recovery reloads synchronously, on both transports; ordinary runs keep the user's settings.
       const sent: ClickHouseSettings | undefined = recovery ? { ...settings, async_insert: 0 } : settings
-      // Checked before the statement is sent only: once it ran, its outcome is recorded.
+      // Checked only before the statement is sent: once it ran, its outcome is recorded.
       await command(sql, () => { lock.assertHeld(); input.signal?.throwIfAborted() }, async () => {
         const queryId = randomUUID()
         if (!untracked) {
@@ -202,15 +195,14 @@ export function createQueryTracker(input: {
   }
 }
 
-/** Deliberately small executable-SQL whitelist, independent of operation markers. */
+/** Deliberately small whitelist, independent of operation markers. */
 export function classifyQueryIntent(sql: string, phase: QueryPhase, beforeRetry: string | null, database = ''): { kind: QueryKind; target?: QueryTarget; source?: QueryTarget } {
   const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
   if (tokens.at(-1)?.text === ';') tokens.pop()
   if (tokens.some((token) => !token.terminated || token.text === ';')) return { kind: 'unsupported' }
   const word = (index: number) => tokens[index]?.kind === 'identifier' ? tokens[index]?.text.toUpperCase() : undefined
   if (phase === 'compensation') {
-    // Exactly CREATE OR REPLACE TABLE t AS t: the same definition, empty, under
-    // a new UUID, so a statement still writing to the old table stores nothing.
+    // The same definition, empty, under a new UUID, so a statement still writing to the old table stores nothing.
     if (word(0) !== 'CREATE' || word(1) !== 'OR' || word(2) !== 'REPLACE' || word(3) !== 'TABLE') return { kind: 'unsupported' }
     const parsed = readTarget(tokens, 4, database)
     if (!parsed || word(parsed.end) !== 'AS') return { kind: 'unsupported' }
@@ -228,8 +220,7 @@ export function classifyQueryIntent(sql: string, phase: QueryPhase, beforeRetry:
     return name !== undefined && (unsafe.has(name) || /CLUSTER$/.test(name) || /^REMOTE(SECURE)?$/.test(name))
   })) return { kind: 'unsupported' }
   if (!rest.some((token) => token.kind === 'identifier' && ['SELECT', 'VALUES'].includes(token.text.toUpperCase()))) return { kind: 'unsupported' }
-  // One named source is attested before sending. Joins, nested SELECTs, views
-  // and arbitrary functions cannot hide work beyond the recorded topology.
+  // Joins, nested SELECTs, views and arbitrary functions could hide work beyond the recorded topology.
   const functions = new Set(['NUMBERS', 'NUMBERS_MT', 'SLEEP', 'SLEEPEACHROW', 'TOUINT8', 'TOUINT16', 'TOUINT32', 'TOUINT64', 'TOINT8', 'TOINT16', 'TOINT32', 'TOINT64', 'TOSTRING', 'SELECT', 'VALUES'])
   let depth = 0
   let sourceDepth: number | undefined

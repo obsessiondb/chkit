@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { CLI_ENTRY, createFixture, runCli } from './testkit.test'
 
-// chkit-py prints the same bytes (#613): chkit_python/tests/test_plugin_listing.py.
+// chkit-py prints the same bytes: chkit_python/tests/test_plugin_listing.py.
 
 const NO_PLUGINS_MESSAGE = 'No plugins configured. Add entries to config.plugins first.'
 
@@ -113,7 +113,6 @@ describe('chkit plugin listing', () => {
   test('a built-in plugin is not a plugin of chkit plugin', async () => {
     const fixture = await createListingFixture(true)
     try {
-      // Not even to check the flags of its commands first.
       for (const args of [['core'], ['core', 'status'], ['core', 'status', '--bogus']]) {
         const result = fixture.run(args)
         expect(result.stdout).toBe('')

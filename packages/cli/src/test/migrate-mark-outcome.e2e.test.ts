@@ -21,10 +21,6 @@ import {
   waitForTable,
 } from './e2e-testkit.js'
 
-// After async_outcome_unknown, --mark-applied / --mark-not-applied record the
-// outcome of the stopped statement only: the statements the journal records
-// as completed do not run again, as they do after --abandon.
-
 const TIMEOUT_MS = 180_000
 // About 6 s at 0.25 s per row, so a second run starts while a killed run's load still runs.
 const ROWS = 24
@@ -84,7 +80,6 @@ describe('migrate --mark-applied / --mark-not-applied', () => {
   test('refuses while the stopped attempt still runs on the server, and changes nothing', async () => {
     const fixture = await createFixture('mark_running')
     try {
-      // No failure: the killed run's load keeps running.
       await fixture.executor.command(`TRUNCATE TABLE ${table(fixture, 'fail_marker')}`)
       const killed = migrate(fixture)
       const queryId = await waitForRunningLoad(fixture)
@@ -104,7 +99,6 @@ describe('migrate --mark-applied / --mark-not-applied', () => {
   }, TIMEOUT_MS)
 })
 
-// The first run completes the audit insert, then its load fails while it runs.
 async function stopOnUnknownOutcome(fixture: Fixture): Promise<void> {
   const failed = await migrate(fixture).result
   expect(failed.exitCode, formatTestDiagnostic('first run', failed)).toBe(1)

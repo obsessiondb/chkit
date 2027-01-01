@@ -36,7 +36,6 @@ test('tables with columns named after clauses survive pull, replay and drift', a
     await db.command(`CREATE DATABASE ${database}`)
     await create('issue', 'ORDER BY settings SETTINGS index_granularity = 1024')
     await create('partitioned', 'PARTITION BY ttl ORDER BY `and` TTL d + INTERVAL 1 DAY SETTINGS index_granularity = 1024')
-    // The two spaces tell the expired rows apart, and the keys of different rows.
     const literal = (text: string) => ({
       expiry: `ORDER BY tags[1] TTL d + INTERVAL 1 DAY DELETE WHERE settings = 1 AND comment = '${text}'`,
       keyed: `ORDER BY cityHash64(settings, '${text}', comment)`,

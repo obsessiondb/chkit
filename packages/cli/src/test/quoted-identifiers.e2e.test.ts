@@ -17,9 +17,7 @@ import {
 } from './e2e-testkit.js'
 
 
-// Names a CDC source catalog (e.g. Postgres) may legally contain. Each one
-// breaks unescaped SQL or naive parsing: parens and commas in the table name,
-// spaces, escaped backticks, and a comma inside a key column.
+// Names a CDC source catalog (e.g. Postgres) may legally contain.
 function renderSchema(database: string, tableName: string): string {
   const definition = {
     database,

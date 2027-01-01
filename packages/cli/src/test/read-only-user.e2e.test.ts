@@ -38,7 +38,6 @@ interface Project {
   dir: string
   table: string
   journalTable: string
-  /** Runs the CLI as `user`, against `journalTable` unless another is given. */
   cli(user: User, args: string[], journalTable?: string): CliResult
 }
 
@@ -136,8 +135,6 @@ describe('read-only commands (#402)', () => {
           expect(json(project.cli(user, ['drift', '--json']), 'drift')).toMatchObject({ drifted: false })
           expect(json(project.cli(user, ['migrate', '--json']), 'migrate')).toMatchObject({ mode: 'plan', pending: [] })
 
-          // A missing journal reads as no applied migrations, and writing one fails
-          // with ClickHouse's own error.
           expect(json(project.cli(user, ['status', '--json'], missingJournal), 'status (no journal)')).toMatchObject({
             applied: 0,
             pending: 1,
@@ -150,8 +147,6 @@ describe('read-only commands (#402)', () => {
           )
           expect(journals).toEqual([])
 
-          // A journal from before per-operation tracking needs an ALTER the user
-          // cannot run: say so, instead of a settings error.
           await executor.command(
             `CREATE TABLE ${quoteIdent(env.clickhouseDatabase)}.${quoteIdent(legacyJournal)} (name String, applied_at DateTime64(3, 'UTC'), checksum String, chkit_version String) ENGINE = ReplacingMergeTree(applied_at) ORDER BY name`,
           )
@@ -175,8 +170,6 @@ describe('read-only commands (#402)', () => {
     )
   }
 
-  // A user that cannot ALTER a journal an older release created migrates
-  // without fingerprints and says so, once, on stderr only (#599).
   test(
     'a user without ALTER on an older journal migrates with one warning on stderr and one JSON document',
     async () => {
@@ -222,9 +215,7 @@ describe('read-only commands (#402)', () => {
     120_000,
   )
 
-  // #790: a user whose constraints fix async_insert = 1 stops with
-  // insert_settings_fixed before --apply writes anything, the journal schema
-  // upgrade included; plan mode does not check. chkit-py: test_read_only_user_e2e.py.
+  // chkit-py: test_read_only_user_e2e.py.
   test('migrate --apply refuses a user with async_insert fixed at 1 before the journal is upgraded', async () => {
     const executor = createLiveExecutor(env)
     const user: User = { name: `${createPrefix('fixed_insert')}user`, password: crypto.randomUUID() }
@@ -244,8 +235,7 @@ describe('read-only commands (#402)', () => {
         message: 'Setting async_insert is fixed at 1 for this ClickHouse user, and chkit migrate needs async_insert = 0 so that a statement it records as applied is stored. Nothing ran.',
       }
       expect(json(project.cli(user, ['migrate', '--apply', '--json']), 'migrate --apply', 1).error).toEqual(fixed)
-      // An override at the fixed value is checked as sent, and still refused:
-      // chkit's own journal writes send its default.
+      // Still refused at the fixed value: chkit's own journal writes send its default.
       const override = json(project.cli(user, ['migrate', '--apply', '--json', '--setting', 'async_insert=true']), 'migrate --apply --setting', 1)
       expect(override.error).toEqual(fixed)
       const columns = await executor.query<{ name: string }>(

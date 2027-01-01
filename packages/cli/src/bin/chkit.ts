@@ -37,14 +37,8 @@ const WELL_KNOWN_PLUGIN_COMMANDS = new Map([
   ['sync', 'Sync'],
 ])
 
-/**
- * The plugin commands that chkit-py has as top-level commands. Outside a
- * project they report the missing config; any other unknown command is
- * unknown, as in chkit-py (#687).
- */
 const CONFIGLESS_PLUGIN_COMMANDS = new Set(['codegen', 'pull'])
 
-/** Commands that parse their own arguments before any config is loaded. */
 const OWN_PARSER_COMMANDS = new Set(['init', 'skills', 'add', 'registry'])
 
 const PROJECT_ONLY_COMMANDS = new Set([
@@ -60,14 +54,12 @@ const PROJECT_ONLY_COMMANDS = new Set([
 
 let activeCommand = 'chkit'
 
-/** The tokens before the first `--`: after it, `--help` or `--json` is an argument, not an option (#568). */
 function optionArgs(argv: string[]): string[] {
   const end = argv.indexOf('--')
   return end === -1 ? argv : argv.slice(0, end)
 }
 
 function firstPluginPositional(argv: string[]): string | undefined {
-  // --table's value is never the plugin name, also where the target rejects the flag (#565).
   const globalFlags = new Map<string, FlagDef>(
     [...GLOBAL_FLAGS, TABLE_FLAG].map((flag) => [flag.name, flag]),
   )
@@ -76,7 +68,6 @@ function firstPluginPositional(argv: string[]): string | undefined {
     if (!token) continue
     const eqIdx = token.startsWith('--') ? token.indexOf('=') : -1
     const name = eqIdx === -1 ? token : token.slice(0, eqIdx)
-    // `chkit plugin -- <plugin> ...` names the plugin after the `--` (#568).
     if (token === '--') return argv[i + 1]
     const flag = globalFlags.get(name)
     if (flag) {
@@ -111,13 +102,6 @@ function toJsonError(error: unknown): JsonError {
   return { code, message: formatFatalError(error) }
 }
 
-/**
- * Report a usage error from a non-throwing early-return path (unknown command,
- * missing project config, plugin not configured). Mirrors the top-level catch:
- * the human message always goes to stderr; in --json mode a parseable error
- * envelope goes to stdout (instead of nothing — or, for unknown commands, help
- * text that would break a `jq` consumer). Sets a failing exit code.
- */
 function reportUsageError(input: {
   command: string
   code: string
@@ -172,7 +156,6 @@ function createInternalRegistry(): ReturnType<typeof createCommandRegistry> {
   })
 }
 
-/** The `pull` plugin when it is installed: `pull` is a built-in command in chkit-py (#687). */
 async function pullFallbackPlugins(): Promise<ChxPluginRegistration[]> {
   try {
     const mod = (await import('@chkit/plugin-pull')) as { pull?: () => ChxPluginRegistration }
@@ -182,7 +165,6 @@ async function pullFallbackPlugins(): Promise<ChxPluginRegistration[]> {
   }
 }
 
-/** The `codegen` plugin when it is installed: chkit-py prints its help without a config (#771). */
 async function codegenFallbackPlugins(): Promise<ChxPluginRegistration[]> {
   try {
     const mod = (await import('@chkit/plugin-codegen')) as { codegen?: () => ChxPluginRegistration }
@@ -201,12 +183,6 @@ async function obsessiondbFallbackPlugins(): Promise<ChxPluginRegistration[]> {
   }
 }
 
-/**
- * The plugin that a project config does not register but chkit-py has anyway
- * (#776): `pull`, a built-in command in chkit-py, also as `chkit plugin pull`
- * (#771), and the `codegen` help. A registration with that name, also a
- * disabled one, keeps its own.
- */
 async function projectFallbackPlugins(
   registrations: readonly ChxPluginRegistration[],
   argv: string[],
@@ -223,12 +199,6 @@ async function projectFallbackPlugins(
   return []
 }
 
-/**
- * The commands chkit knows when no project config gives the plugins: the
- * built-in commands, `pull`, `codegen`, the ObsessionDB flags (as chkit-py
- * shows them also for a user profile that lists no plugins, #771), and the
- * commands and flags of `registrations`.
- */
 async function createConfiglessRegistry(
   registrations: readonly ChxPluginRegistration[],
 ): Promise<ReturnType<typeof createCommandRegistry>> {
@@ -257,11 +227,6 @@ async function createConfiglessRegistry(
   })
 }
 
-/**
- * Reports what chkit-py reports when no project config loaded (#687): the
- * help, an unknown command, or an argument error. Returns whether it did. If
- * not, the missing config is the error.
- */
 async function reportsWithoutProjectConfig(input: {
   argv: string[]
   commandName: string
@@ -273,7 +238,6 @@ async function reportsWithoutProjectConfig(input: {
   const registry = await createConfiglessRegistry(input.registrations)
   const resolved = registry.get(commandName)
   if (!resolved) {
-    // A plugin in the config can add this command.
     if (CONFIGLESS_PLUGIN_COMMANDS.has(commandName)) return false
     reportUsageError({
       command: commandName,
@@ -288,12 +252,10 @@ async function reportsWithoutProjectConfig(input: {
     console.log(formatCommandHelp(resolved, registry.globalFlags, firstPluginPositional(argv)))
     return true
   }
-  // As in chkit-py, codegen checks its arguments once the config is loaded.
   if (commandName === 'codegen') return false
   if (commandName === 'query') {
     const parsed = parseCommandArgs(commandName, argv.slice(1), registry.resolveFlags(commandName))
     if (!parsed) return true
-    // Throws the same error as `chkit query` in a project.
     querySql(parsed.positionals)
     return false
   }
@@ -302,17 +264,11 @@ async function reportsWithoutProjectConfig(input: {
 
 async function run(): Promise<void> {
   configureCliLogging()
-  // Text output from commands, plugins and prompts goes through writeStdout
-  // too, so it stays in order with JSON output and the exit path waits for it
-  // to drain instead of losing what did not fit in the pipe buffer.
+  // All console.log output goes through writeStdout, to stay in order with JSON output and to drain before exit.
   console.log = (...args: unknown[]) => writeStdout(format(...args))
 
   const normalized = normalizeGlobalArgs(process.argv.slice(2))
   const commandName = normalized[0]
-  // Short flags (`-c`, `-t`, `generate -n`) read as their long form from here on,
-  // so config lookup, help and dispatch see only long flags (#491). Commands with
-  // their own parser expand their own short flags; plugin commands expand theirs
-  // once the config has registered them.
   const argv =
     commandName === undefined || OWN_PARSER_COMMANDS.has(commandName)
       ? normalized
@@ -338,23 +294,18 @@ async function run(): Promise<void> {
     return
   }
 
-  // `skills` proxies to the external `skills` CLI and needs no project config, so handle it
-  // before config loading (like `init`).
   if (commandName === 'skills') {
     process.exitCode = await cmdSkills(wantsHelp ? ['--help'] : argv.slice(1))
     return
   }
 
-  // Registry discovery and bootstrapping work before a project config exists.
   if (commandName === 'add' || commandName === 'registry') {
     const { cmdRegistry } = await import('../commands/registry.js')
     await cmdRegistry(commandName, wantsHelp ? ['--help'] : argv.slice(1))
     return
   }
 
-  // Built-in help must work in an empty directory, with missing credentials,
-  // or with an invalid config. In particular, do not run initialization hooks
-  // (which may connect or bootstrap metadata) just to describe a command.
+  // Help must not run init hooks: they may connect or bootstrap metadata.
   if (wantsHelp && !includePluginHelp) {
     const registry = createInternalRegistry()
     const command = registry.get(commandName)
@@ -554,7 +505,6 @@ async function printGlobalHelp(argv: string[]): Promise<void> {
     try {
       loaded = await loadConfig(configPathArg)
     } catch (error) {
-      // Without a project config there are no plugins to list, as in chkit-py (#687).
       if (!(error instanceof ConfigNotFoundError)) throw error
       console.log(formatGlobalHelp(registry, CLI_VERSION))
       return
@@ -593,10 +543,6 @@ run()
         : error,
     )
     const jsonMode = optionArgs(process.argv.slice(2)).includes('--json')
-    // In --json mode emit a machine-readable envelope to stdout (so a pipe to
-    // jq doesn't break on the first error) unless a command already wrote a
-    // structured JSON payload. The human-readable message always goes to
-    // stderr — stdout stays parseable, stderr stays diagnostic.
     if (jsonMode && !hasEmittedJson()) {
       emitJsonError(activeCommand, toJsonError(error))
     }

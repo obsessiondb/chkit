@@ -63,7 +63,6 @@ export async function writeManifest(path: string, item: RegistryItem): Promise<v
   await write(path, JSON.stringify({ $schema: CATALOG_SCHEMA_URL, name: 'fixtures', homepage: 'https://example.com', items: [item] }, null, 2))
 }
 
-/** Real resolvable package files for installer readiness checks, without fetching npm. */
 export async function installFixtureDependencies(cwd: string): Promise<void> {
   for (const name of ['chkit', '@chkit/core', '@chkit/plugin-sync']) {
     const directory = join(cwd, 'node_modules', name)

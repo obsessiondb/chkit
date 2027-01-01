@@ -36,9 +36,6 @@ describe('scanDestructive (#2)', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  // Regression guard: a generated migration whose DROP the planner classified as
-  // non-danger (e.g. a materialized-view recreate) carries operation markers, so
-  // the raw SQL scan must NOT override the planner and block it.
   test('does NOT flag a markered migration whose DROP is planner-classified non-danger', async () => {
     const { dir, names } = withMigrations({
       '003_recreate_mv.sql':
@@ -53,9 +50,6 @@ describe('scanDestructive (#2)', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  // A generated migration carries markers, but a destructive statement APPENDED
-  // by hand (no marker) is still caught — the planner-marked statements are
-  // trusted, the appended one is not.
   test('flags an unmarked destructive statement appended to a generated migration', async () => {
     const { dir, names } = withMigrations({
       '004_appended.sql':
@@ -88,8 +82,6 @@ describe('scanDestructive (#2)', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  // #888: a marker counts only when it describes its SQL, so the keys and the
-  // SQL that generate writes must name the same objects.
   test('lists exactly the danger operations of a generated migration, under their keys', async () => {
     const database = 'if'
     const events = (name: string, orderBy: string, extra: string[] = []) =>

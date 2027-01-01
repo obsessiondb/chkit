@@ -15,8 +15,6 @@ import {
 } from '../../../commands/migrate/lock.js'
 import { CLI_VERSION } from '../../../runtime/version.js'
 
-// #716: the migrate lock, against a fake server that keeps the claim rows.
-
 const TARGET: LockTarget = { database: 'app', journalTable: '_chkit_migrations', fanout: undefined }
 const RELEASED = Number.POSITIVE_INFINITY
 
@@ -29,18 +27,13 @@ interface Row {
 interface FakeServer {
   db: ClickHouseExecutor
   rows: Row[]
-  /** The server clock, in ms. */
   clock: { now: number }
   /** Names of the claims a read leaves out, as a lagging replica would. */
   hidden: Set<string>
   /** Names of the claims whose writes the server drops. */
   dropped: Set<string>
-  /** When set, the next read fails, after calling it. */
   failNextRead?: () => void
-  /**
-   * Decides each heartbeat write by its beat: `hold` fails the request but
-   * keeps the row in `held`, for the test to commit later.
-   */
+  /** `hold` fails the request but keeps the row in `held`, for the test to commit later. */
   onBeat?: (beat: number) => 'write' | 'drop' | 'hold'
   held: Row[]
 }
@@ -49,7 +42,6 @@ const UNQUOTE = (value: string) => value.replace(/\\(.)/g, '$1')
 const VERSION =
   /SELECT '((?:[^'\\]|\\.)*)', (now64\(3\)|toDateTime64\('([^']*)'[^)]*\)|greatest\(now64\(3\), toDateTime64\('([^']*)'.*?\)\)), '((?:[^'\\]|\\.)*)'/
 
-/** A version as ClickHouse's toString(DateTime64(3)) prints it. */
 function formatVersion(ms: number): string {
   return new Date(ms).toISOString().replace('T', ' ').slice(0, 23)
 }
@@ -223,7 +215,6 @@ describe('acquireMigrateLock', () => {
     expect(error.message).toContain(`${OTHER_DESCRIBED}; last heartbeat 5s ago, free in 115s unless renewed`)
     expect(error.message).toContain('re-run with --break-lock other.')
     expect(sleeps).toHaveLength(LOCK_TIMINGS.attempts - 1)
-    // Each attempt released its own claim.
     for (let attempt = 1; attempt <= LOCK_TIMINGS.attempts; attempt++) {
       expect(claimsOf(server, `${LOCK_ROW_PREFIX}run-${attempt}`).at(-1)?.version).toBe(RELEASED)
     }
@@ -381,7 +372,6 @@ describe('holding the migrate lock', () => {
     await waitFor(() => isLost(lock))
     expect(() => lock.assertHeld()).toThrow('a heartbeat failed (connection lost) and may still reach the server')
     expect(server.held).toHaveLength(1)
-    // No heartbeat after it.
     expect(claimsOf(server, name)).toHaveLength(1)
     server.onBeat = undefined
     await lock.release()

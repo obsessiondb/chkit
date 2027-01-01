@@ -29,45 +29,25 @@ export interface OperationState {
   startedAt: string
   finishedAt: string | null
   lastError: string
-  /**
-   * The `statementFingerprint` of the statement this record is about, so a
-   * resume can tell it is still that statement (#599). Empty when it was not
-   * recorded: an older chkit wrote the row, or the journal has no column for it.
-   */
+  /** Empty when an older chkit wrote the row, or the journal has no column for it. */
   fingerprint: string
-  /**
-   * Whether this async record names a query id that only this attempt was
-   * submitted under, recorded before its submit (#767). Only that write sets
-   * it; every other write carries it as a read returned it. On a failed
-   * record it also means the server recorded the failure. A write stores it
-   * in the fingerprint (FENCED_FINGERPRINT_PREFIX), never on a completed
-   * record, so a journal without the fingerprint column never has it.
-   */
+  /** The query id names only this attempt and was recorded before its submit. On a failed record: the server recorded the failure. Never stored on a completed record. */
   attemptFenced?: boolean
 }
 
-/**
- * The prefix of the stored fingerprint of a fenced started or failed record (#767).
- * Releases from #599 on compare a started record's fingerprint with the
- * statement's before they resume, so an earlier release stops with
- * statement_split_changed instead of running before-retry SQL without
- * recording the attempt failed first. A read strips it again.
- */
+/** Makes an earlier release stop with statement_split_changed instead of running before-retry SQL without recording the attempt failed first. */
 const FENCED_FINGERPRINT_PREFIX = 'fenced-attempt;'
 
-/** The fingerprint a write stores for `op` (#767). */
 function storedFingerprint(op: OperationState): string {
   return op.status !== 'completed' && op.attemptFenced === true ? `${FENCED_FINGERPRINT_PREFIX}${op.fingerprint}` : op.fingerprint
 }
 
-/** The fingerprint a read finds stored, and whether it was fenced (#767). */
 function readStoredFingerprint(stored: string): Pick<OperationState, 'fingerprint' | 'attemptFenced'> {
   return stored.startsWith(FENCED_FINGERPRINT_PREFIX)
     ? { fingerprint: stored.slice(FENCED_FINGERPRINT_PREFIX.length), attemptFenced: true }
     : { fingerprint: stored }
 }
 
-/** `op` as a read returns it after a write with or without the fingerprint column (#767). */
 export function operationAsStored(op: OperationState, fingerprints: boolean): OperationState {
   const { attemptFenced: _attemptFenced, ...rest } = op
   return fingerprints ? { ...rest, ...readStoredFingerprint(storedFingerprint(op)) } : rest
@@ -85,32 +65,15 @@ export interface MigrationRowState {
 export interface JournalStore {
   readJournal(): Promise<MigrationJournal>
   readMigrationState(migrationName: string): Promise<MigrationRowState | null>
-  /**
-   * One statement's record as the journal's server returns it, without the
-   * last write this process made (#767): what an async submit requires.
-   */
+  /** As the journal's server returns it, without this process's last write: what an async submit requires. */
   readStoredOperation(migrationName: string, statementIndex: number): Promise<OperationState | undefined>
-  /**
-   * Whether the journal stores an async attempt's fence (#767): it has, or
-   * this run adds, the operation_fingerprints column. A journal not created
-   * yet gets it with the table.
-   */
+  /** Also true when this run will add the operation_fingerprints column. */
   storesAttemptFences(): Promise<boolean>
-  /**
-   * The statement's record, read in one query from every copy of the journal
-   * (#767). `covered` is false when that read cannot be shown to cover every
-   * copy: a replicated journal with a replica the read did not reach, or with
-   * replicas it cannot name, or a journal that is not replicated on a target
-   * with several replicas or without a declared cluster (#802).
-   */
+  /** `covered` is false when the read cannot be shown to cover every copy of the journal. */
   readOperationOnEveryCopy(migrationName: string, statementIndex: number): Promise<EveryCopyRead>
   writeMigrationState(state: MigrationRowState): Promise<void>
   appendEntry(entry: MigrationJournalEntry): Promise<void>
-  /**
-   * Where the migrate lock writes its claims (#716): the journal, created
-   * if missing, with its database and replicas. Null while the database
-   * does not exist.
-   */
+  /** Creates the journal if missing; null while the database does not exist. */
   lockTarget(): Promise<{ database: string; journalTable: string; fanout: ReplicaFanout | undefined } | null>
   readonly databaseMissing: boolean
 }
@@ -132,7 +95,6 @@ export type EveryCopyRead = { covered: false } | { covered: true; op: OperationS
 
 export interface CopyRow extends Record<string, unknown> {
   replica: string
-  /** The replica set as JSON text. */
   members: string
   present: number | string
   applied_at: string
@@ -146,12 +108,7 @@ interface MigrationRow extends Record<string, unknown> {
   checksum: string
   chkit_version: string
   migration_completed?: boolean | number | string
-  // Read via `toJSONString(operations)`, so it arrives as a JSON-encoded
-  // string. `parseOperations` still tolerates an already-decoded array for
-  // mocks/back-compat.
   operations?: string | OperationTupleRow[]
-  // `toJSONString(operation_fingerprints)`, parallel to `operations`; only
-  // selected when the journal has the column.
   operation_fingerprints?: string | string[]
 }
 
@@ -169,23 +126,12 @@ interface OperationTupleRow {
 const OPERATIONS_TUPLE_TYPE =
   'Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status LowCardinality(String), started_at DateTime64(3, \'UTC\'), finished_at Nullable(DateTime64(3, \'UTC\')), last_error String))'
 
-/**
- * The `operations` tuple with its times as strings. A DateTime64 that
- * toJSONString or the output format renders follows the user's
- * date_time_output_format ('1794350634.552' with 'unix_timestamp'), while a
- * CAST to String always gives 'YYYY-MM-DD HH:MM:SS.mmm' (#672).
- */
+/** toJSONString renders a DateTime64 in the user's date_time_output_format; a CAST to String always gives 'YYYY-MM-DD HH:MM:SS.mmm'. */
 const OPERATIONS_READ_TYPE =
   'Array(Tuple(operation_index Int32, operation_key String, operation_type String, query_id String, status String, started_at String, finished_at Nullable(String), last_error String))'
 const OPERATIONS_SELECT = `toJSONString(CAST(operations, '${OPERATIONS_READ_TYPE}'))`
 
-/**
- * One fingerprint per entry of `operations`, in the same order (#599). A
- * separate column, so the `operations` type older releases write stays the
- * same. Older releases name their INSERT columns, so a row they write gets
- * `[]` here: a fingerprint is only ever read from a row whose writer recorded
- * it for that very record.
- */
+/** A separate column, so the `operations` type stays the one older releases write. Rows they write get `[]` here. */
 const FINGERPRINTS_COLUMN = 'operation_fingerprints'
 const FINGERPRINTS_COLUMN_DEFINITION = `${FINGERPRINTS_COLUMN} Array(String) DEFAULT []`
 
@@ -199,7 +145,6 @@ const UNKNOWN_IDENTIFIER: ClickHouseErrorKind = { code: '47', name: 'UNKNOWN_IDE
 const READONLY: ClickHouseErrorKind = { code: '164', name: 'READONLY' }
 const ACCESS_DENIED: ClickHouseErrorKind = { code: '497', name: 'ACCESS_DENIED' }
 
-/** Whether `error` is the ClickHouse error `kind`. The native client sets `code`. */
 function isClickHouseError(error: unknown, kind: ClickHouseErrorKind): boolean {
   if (!(error instanceof Error)) return false
   if ('code' in error && String(error.code) === kind.code) return true
@@ -210,10 +155,6 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/**
- * The one line a run prints when it cannot add the fingerprint column, so a
- * user without ALTER on the journal knows the SQL check of --retry is off.
- */
 function fingerprintColumnWarning(journalTable: string, error: unknown): string {
   const reason = (errorText(error).split('\n')[0] ?? '').trim().replace(/\.$/, '')
   return (
@@ -223,7 +164,6 @@ function fingerprintColumnWarning(journalTable: string, error: unknown): string 
   )
 }
 
-/** Retries of a journal request while its database reaches the replica (#493). */
 const CREATE_RETRIES = 20
 
 function isRetryableInsertRace(error: unknown): boolean {
@@ -277,22 +217,13 @@ function parseBool(value: unknown): boolean {
   return value === true || value === 1 || value === '1' || value === 'true'
 }
 
-// `operations` is selected via `toJSONString(...)`, so it arrives as a JSON
-// string from every executor. Tolerate an already-decoded array too (mocks /
-// any future typed executor) and degrade to [] on anything unparseable.
-/**
- * Whether the per-replica rows of one read cover every replica of the
- * journal's replica set, and the newest record among them (#767). A row
- * without a replica name, or a member no row names, leaves the read uncovered.
- */
 export function everyCopyRead(
   rows: CopyRow[],
   findOp: (operations: unknown, fingerprints: unknown) => OperationState | undefined,
 ): EveryCopyRead {
   if (rows.length === 0 || rows.some((row) => typeof row.replica !== 'string' || row.replica === '')) return { covered: false }
   const read = new Set(rows.map((row) => row.replica))
-  // Each server answers once: a duplicate reply (one server listed twice, or
-  // two that share a name) leaves the read uncovered.
+  // A duplicate reply (one server listed twice, or two that share a name) leaves the read uncovered.
   if (read.size !== rows.length) return { covered: false }
   const memberLists = rows.map((row) => decodeMembers(row.members))
   if (memberLists.some((list) => list === undefined)) return { covered: false }
@@ -304,7 +235,6 @@ export function everyCopyRead(
   return { covered: true, op: newest ? findOp(newest.operations, newest.operation_fingerprints) : undefined }
 }
 
-/** A JSON array of non-empty strings, or undefined when it is anything else. */
 function decodeMembers(value: unknown): string[] | undefined {
   if (typeof value !== 'string') return undefined
   let decoded: unknown
@@ -325,8 +255,6 @@ function parseOperations(value: unknown, fingerprintsValue: unknown): OperationS
   return decoded.map((row, index) => operationFromTuple(row as OperationTupleRow, fingerprints[index] ?? ''))
 }
 
-// The fingerprints count only when there is one per operation: a row an older
-// release wrote has `[]`, and its operations then have none.
 function parseFingerprints(value: unknown, operationCount: number): string[] {
   const decoded = parseJsonArray(value)
   if (decoded.length !== operationCount || !decoded.every((item) => typeof item === 'string')) return []
@@ -346,11 +274,7 @@ function parseJsonArray(value: unknown): unknown[] {
   return Array.isArray(decoded) ? decoded : []
 }
 
-/**
- * The `ReplacingMergeTree(applied_at)` version as epoch milliseconds. ClickHouse
- * returns `DateTime64(3, 'UTC')` without a zone and chkit writes ISO strings with
- * or without `Z`; all of them are UTC.
- */
+/** ClickHouse returns `DateTime64(3, 'UTC')` without a zone. */
 function rowVersion(appliedAt: string): number {
   const iso = appliedAt.trim().replace(' ', 'T')
   return Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`)
@@ -365,23 +289,13 @@ export function createJournalStore(executor: ClickHouseExecutor, cluster?: strin
   }
   const journalTable = resolveJournalTableName()
   debug('journal', `journal table: ${journalTable}${process.env.CHKIT_JOURNAL_TABLE ? ' (from CHKIT_JOURNAL_TABLE)' : ''}${cluster ? ` (ON CLUSTER ${cluster})` : ''}`)
-  // In cluster mode the journal must be consistent across every node, so it uses
-  // a replicated engine with a no-`{shard}` Keeper path (one cluster-wide group)
-  // created `ON CLUSTER`. `{uuid}` is minted once per CREATE and propagated to
-  // all nodes by ON CLUSTER, so a dropped journal's stale Keeper entries can
-  // never collide with a recreate (REPLICA_ALREADY_EXISTS). The replica id is
-  // `{shard}_{replica}` rather than bare `{replica}`: because the path omits
-  // `{shard}`, all nodes across all shards share it, so the replica name must be
-  // unique cluster-wide — per-shard `{replica}` naming (the common multi-shard
-  // layout) would otherwise collide. The read path already uses SYNC REPLICA +
-  // FINAL + sequential consistency. Single-node/Cloud keeps the plain engine.
+  // `{uuid}` is new for each CREATE, so a recreate never hits a dropped journal's stale Keeper entries.
+  // The path has no `{shard}`, so all nodes share it and need `{shard}_{replica}` as a unique replica name.
   const onCluster = onClusterClause(cluster)
   const journalEngine = cluster
     ? "ReplicatedReplacingMergeTree('/clickhouse/tables/{uuid}/chkit_journal', '{shard}_{replica}', applied_at)"
     : 'ReplacingMergeTree(applied_at)'
-  // Named in its database: the executor retries a statement that fails with
-  // UNKNOWN_DATABASE without the database, which would otherwise create the
-  // journal in the server's default database (#493).
+  // The executor retries UNKNOWN_DATABASE without the database, so an unqualified name would create the journal in the server's default database.
   const createTableSql = (database: string) => `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(database)}.${journalTable}${onCluster} (
     name String,
     applied_at DateTime64(3, 'UTC'),
@@ -396,39 +310,21 @@ SETTINGS index_granularity = 1`
 
   let bootstrapped = false
   let _databaseMissing = false
-  // The database exists but the journal does not: reads see no rows, and the
-  // first write creates it.
   let tableMissing = false
   let replicaSyncSupported: boolean | undefined
-  // Whether the journal has the operation_fingerprints column (#599). It is
-  // false only once chkit saw that the column is missing, in a journal an
-  // older release created: this run then reads and writes it as that release
-  // does. Any other failure to tell stops the run instead, so fingerprints
-  // that were recorded are never read as missing.
   let fingerprintColumn = false
   let fingerprintColumnAdded = false
-  // The user may not read system.columns; the column is then read from the
-  // journal's definition in system.tables.
   let columnsUnreadable = false
   let journalDatabase: Promise<string> | undefined
-  // Read-your-writes: the last row version this store wrote per migration.
   const lastWritten = new Map<string, MigrationRowState>()
-  // The newest applied_at version per migration that this store read or
-  // wrote. Each write takes a newer one (#672): ReplacingMergeTree keeps the
-  // newest version and the replicated read either row of a tie, so a write
-  // stamped by a clock that stalls, steps back or runs behind the writer of
-  // the version it read would otherwise be lost.
+  // Each write takes a newer version than any seen: ReplacingMergeTree would drop a write stamped by a clock that stalls or runs behind.
   const newestVersion = new Map<string, number>()
   function noteVersion(name: string, appliedAt: string): void {
     const version = rowVersion(appliedAt)
     if (Number.isFinite(version)) newestVersion.set(name, Math.max(newestVersion.get(name) ?? version, version))
   }
 
-  /**
-   * Makes sure the journal can be read or, with `create`, written. Only a
-   * write creates the journal or adds the columns an old one lacks, so
-   * status, check and migrate (plan) run as a read-only user (#402).
-   */
+  /** Only a write creates or alters the journal, so status, check and migrate (plan) run as a read-only user. */
   async function ensureTable(create: boolean): Promise<void> {
     if (bootstrapped || (tableMissing && !create)) return
     debug('journal', `probing journal table "${journalTable}"`)
@@ -438,8 +334,7 @@ SETTINGS index_granularity = 1`
     } catch (error) {
       probeError = error
     }
-    // Only the probe's own error is read below: a failure of the waits
-    // after it stops the run (#700).
+    // Only the probe's own error is handled below: a failed wait must stop the run.
     if (probeError === undefined) {
       debug('journal', 'journal table exists')
       await waitForEveryReplica()
@@ -457,7 +352,7 @@ SETTINGS index_granularity = 1`
     }
     if (isClickHouseError(error, UNKNOWN_IDENTIFIER)) {
       debug('journal', 'journal table predates per-operation tracking — upgrading')
-      // Every replica must have the journal before its ALTERs run (#700).
+      // Every replica must have the journal before its ALTERs run.
       await waitForEveryReplica()
       await ensureSchemaUpgraded()
       fingerprintColumn = await detectFingerprintColumn()
@@ -483,16 +378,13 @@ SETTINGS index_granularity = 1`
       debug('journal', `DDL propagation confirmed (attempt ${attempt})`)
     }, { retries: 9, minTimeout: 250, factor: 1 }).catch(() => undefined)
     await waitForEveryReplica()
-    // Another process, maybe an older release, may have created it first.
+    // An older release may have created it first.
     fingerprintColumn = await detectFingerprintColumn()
     bootstrapped = true
     tableMissing = false
   }
 
-  // The probe found the database, so UNKNOWN_DATABASE here means this request
-  // reached a replica that has not applied CREATE DATABASE yet (#493): retry
-  // until it has. A database that never arrives stops the run, so the state
-  // being written is never dropped.
+  // The probe found the database, so UNKNOWN_DATABASE here means a replica that has not applied CREATE DATABASE yet.
   async function whileDatabasePropagates<T>(what: string, run: () => Promise<T>): Promise<T> {
     try {
       return await pRetry(run, {
@@ -507,8 +399,7 @@ SETTINGS index_granularity = 1`
       })
     } catch (error) {
       if (!isUnknownDatabaseError(error)) throw error
-      // The server's message is left out, so the error never reads as a
-      // missing database itself; it stays the cause.
+      // Without the server's message, which would make this error read as a missing database.
       throw new Error(
         `Cannot ${what}: its database is still missing on the replica that received the request after ${CREATE_RETRIES + 1} attempts. Re-run chkit once the database has reached every replica.`,
         { cause: error },
@@ -522,17 +413,11 @@ SETTINGS index_granularity = 1`
     })
   }
 
-  /**
-   * The journal as `database.table`. The executor retries a statement that
-   * fails with UNKNOWN_DATABASE without the database, so every journal
-   * INSERT and ALTER names it, or one that reaches a replica without the
-   * database would write a journal in the server's default database (#700).
-   */
+  /** Every journal INSERT and ALTER must use this: unqualified, it could write to the server's default database. */
   async function qualifiedJournal(): Promise<string> {
     return `${quoteIdentifier(await databaseName())}.${journalTable}`
   }
 
-  /** currentDatabase(), read once it answers. */
   async function databaseName(): Promise<string> {
     if (!journalDatabase) {
       const read = whileDatabasePropagates(`read the database of ${journalTable}`, currentDatabase)
@@ -544,22 +429,15 @@ SETTINGS index_granularity = 1`
     return await journalDatabase
   }
 
-  /**
-   * The replicas to wait for. A probe that fails for another reason than a
-   * missing cluster or a user that cannot query it stops the run, rather
-   * than skip the waits that keep journal writes off a replica without the
-   * journal (#700).
-   */
+  /** A failed probe stops the run: skipping the waits could write to a replica without the journal. */
   async function replicaFanout(): Promise<ReplicaFanout | undefined> {
-    // Explicit recovery supplies attested UUID coverage, including one server.
     if (fanoutOverride) return fanoutOverride.replicas > 1 ? fanoutOverride : undefined
     return await whileDatabasePropagates('discover the replicas of the journal', () =>
       resolveReplicaFanoutOrThrow(db, cluster),
     )
   }
 
-  // On a multi-replica target, the replica that answered the probe may not
-  // have applied another process's CREATE yet.
+  // The replica that answered the probe may not have applied another process's CREATE yet.
   async function existsOnAnotherReplica(): Promise<boolean> {
     const fanout = await replicaFanout()
     if (!fanout) return false
@@ -569,9 +447,7 @@ SETTINGS index_granularity = 1`
     return Number(row?.replicas ?? 0) > 0
   }
 
-  // A multi-replica target reads the journal from every replica (#265), which
-  // fails while one of them does not have the table yet, e.g. right after the
-  // CREATE above or another process's. A single replica needs no wait.
+  // Journal reads go to every replica and fail while one of them lacks the table.
   async function waitForEveryReplica(): Promise<void> {
     if (!(await replicaFanout())) return
     await waitForTable(db, await databaseName(), journalTable, { cluster })
@@ -582,13 +458,7 @@ SETTINGS index_granularity = 1`
     return row?.database ?? 'default'
   }
 
-  /**
-   * Whether the journal has the fingerprint column. Only a server that says
-   * the column is missing makes it false; any other error stops the run. On
-   * several replicas, the column counts when any replica has it (one that
-   * lags may not yet), and then every replica must get it, because reads and
-   * writes name it.
-   */
+  /** False only when the server says the column is missing; any other error stops the run, or recorded fingerprints would read as missing. */
   async function detectFingerprintColumn(): Promise<boolean> {
     const fanout = await replicaFanout()
     if (!fanout) {
@@ -621,16 +491,7 @@ SETTINGS index_granularity = 1`
     return true
   }
 
-  /**
-   * How many replicas list the journal, and how many of them define the
-   * fingerprint column, read from each replica's CREATE statement in
-   * system.tables. For a user that cannot read system.columns (#402): it
-   * answers per replica, as system.columns does. A probe through the journal
-   * itself cannot, because a remote query takes its columns from one replica,
-   * and `hasColumnInTable` is folded into a constant on the replica that
-   * runs the query. The CREATE statement is read whatever identifier quoting
-   * the user's settings choose; one chkit cannot read stops the run.
-   */
+  /** For a user that cannot read system.columns. Probing the journal itself cannot answer per replica: a remote query takes its columns from one replica, and `hasColumnInTable` is folded into a constant. */
   async function replicasWithFingerprintColumn(fanout: ReplicaFanout): Promise<{ replicas: number; withColumn: number }> {
     const rows = await db.query<{ replica: string; create_table_query: string }>(
       `SELECT hostName() AS replica, create_table_query FROM ${allReplicas(fanout, 'system.tables')} WHERE database = currentDatabase() AND name = '${journalTable}'`,
@@ -650,12 +511,7 @@ SETTINGS index_granularity = 1`
     return { replicas: replicas.size, withColumn: withColumn.size }
   }
 
-  /**
-   * detectFingerprintColumn without system.columns. The column is missing only
-   * when every replica lists the journal without it; when a replica does not
-   * list the journal, chkit cannot tell, and stops rather than read recorded
-   * fingerprints as missing. A column some replicas have is waited for.
-   */
+  /** When a replica does not list the journal, chkit cannot tell, and stops rather than read recorded fingerprints as missing. */
   async function detectFingerprintColumnFromTables(fanout: ReplicaFanout): Promise<boolean> {
     const { replicas, withColumn } = await replicasWithFingerprintColumn(fanout)
     if (withColumn > 0) {
@@ -680,17 +536,12 @@ SETTINGS index_granularity = 1`
     }, { retries: 20, minTimeout: 500, factor: 1 })
   }
 
-  /** Waits until every replica has the fingerprint column, after this run added it. */
   async function waitForFingerprintColumn(fanout: ReplicaFanout): Promise<void> {
     if (columnsUnreadable) return await waitForFingerprintColumnInTables(fanout)
     await waitForColumn(db, await databaseName(), journalTable, FINGERPRINTS_COLUMN, { cluster })
   }
 
-  /**
-   * Adds the fingerprint column to a journal that an older release created,
-   * on the first write of a run. A user that cannot ALTER the journal still
-   * migrates, without fingerprints, as before (#599).
-   */
+  /** A user that cannot ALTER the journal still migrates, without fingerprints. */
   async function ensureFingerprintColumn(): Promise<void> {
     if (fingerprintColumn || fingerprintColumnAdded) return
     fingerprintColumnAdded = true
@@ -707,10 +558,6 @@ SETTINGS index_granularity = 1`
   }
 
   async function ensureSchemaUpgraded(): Promise<void> {
-    // Pre-existing journal tables predate per-operation tracking. Add the
-    // columns idempotently so older deployments pick them up on first run
-    // of the new chkit. ALTER ADD COLUMN IF NOT EXISTS is a metadata op,
-    // no data rewrite.
     try {
       await db.command(
         `ALTER TABLE ${await qualifiedJournal()}${onCluster} ADD COLUMN IF NOT EXISTS migration_completed Bool DEFAULT true`,
@@ -722,7 +569,6 @@ SETTINGS index_granularity = 1`
         `ALTER TABLE ${await qualifiedJournal()}${onCluster} ADD COLUMN IF NOT EXISTS ${FINGERPRINTS_COLUMN_DEFINITION}`,
       )
     } catch (error) {
-      // A read-only user cannot run the ALTER (#402).
       throw new Error(
         `The journal table ${journalTable} predates per-operation tracking and needs its new columns added. Run chkit once as a user that can ALTER it (as migrate --apply needs). ${error instanceof Error ? error.message : String(error)}`,
         { cause: error },
@@ -730,14 +576,7 @@ SETTINGS index_granularity = 1`
     }
   }
 
-  /**
-   * The rows to read the journal from. A single replica reads the table with
-   * FINAL. With several replicas (#265), the replica a read lands on may not
-   * have the latest version yet, while the replica that ran an INSERT always
-   * has it: read every replica and keep the newest version per migration. Each
-   * write stamps applied_at in milliseconds as the row version, which is what
-   * ReplacingMergeTree(applied_at) keeps too.
-   */
+  /** A read can land on a replica without the latest version, which the replica that ran the INSERT always has: read them all and keep the newest. */
   async function journalRows(where: string, limit = ''): Promise<MigrationRow[]> {
     const fingerprints = fingerprintColumn
     const fanout = await replicaFanout()
@@ -748,15 +587,13 @@ SETTINGS index_granularity = 1`
       try {
         return await db.query<MigrationRow>(`${sql} SETTINGS select_sequential_consistency = 1`)
       } catch (error) {
-        // A readonly = 1 user cannot change any setting (#402). It only
-        // reads, so there is no write of its own to wait for.
+        // A readonly = 1 user cannot change any setting.
         if (!isClickHouseError(error, READONLY)) throw error
         debug('journal', 'read-only user — reading the journal without select_sequential_consistency')
         return await db.query<MigrationRow>(sql)
       }
     }
     debug('journal', `reading the journal across ${fanout.replicas} replicas of cluster ${fanout.cluster}`)
-    // The fingerprints come from the same row version as the operations.
     const latest = fingerprints ? `, latest.6 AS ${FINGERPRINTS_COLUMN}` : ''
     const versioned = fingerprints ? `, ${fingerprintSelect}` : ''
     return await db.query<MigrationRow>(
@@ -767,8 +604,7 @@ SETTINGS index_granularity = 1`
   async function insertState(state: MigrationRowState, fingerprints: boolean): Promise<void> {
     const fingerprintColumnName = fingerprints ? `, ${FINGERPRINTS_COLUMN}` : ''
     const fingerprintValue = fingerprints ? `, ${fingerprintsArrayLiteral(state.operations)}` : ''
-    // Acknowledged once written on every transport, never as an asynchronous
-    // insert, so what follows a journal write runs after it is stored (#767).
+    // Never as an asynchronous insert: what follows a journal write must run after it is stored.
     const insertSql = `INSERT INTO ${await qualifiedJournal()} (name, applied_at, checksum, chkit_version, migration_completed, operations${fingerprintColumnName}) SETTINGS async_insert = 0 VALUES ('${escapeSqlString(state.name)}', '${escapeSqlString(state.appliedAt)}', '${escapeSqlString(state.checksum)}', '${escapeSqlString(state.chkitVersion)}', ${state.migrationCompleted ? 'true' : 'false'}, ${operationsArrayLiteral(state.operations)}${fingerprintValue})`
     await whileDatabasePropagates(`write to ${journalTable}`, () => pRetry(() => db.command(insertSql), {
       retries: 4,
@@ -788,8 +624,7 @@ SETTINGS index_granularity = 1`
         const rows = await db.query<{ engine: string }>(
           `SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = '${journalTable}'`,
         )
-        // Only skip synchronization when the actual engine is known. If system
-        // metadata is unavailable, retain the existing best-effort sync behavior.
+        // Skip the sync only when the engine is known.
         replicaSyncSupported = rows[0] ? rows[0].engine.startsWith('Replicated') : true
       } catch {
         replicaSyncSupported = true
@@ -799,7 +634,7 @@ SETTINGS index_granularity = 1`
     try {
       await db.command(`SYSTEM SYNC REPLICA ${journalTable}`)
     } catch {
-      // Non-replicated or single-node setups don't support SYSTEM SYNC REPLICA.
+      // Non-replicated setups don't support SYSTEM SYNC REPLICA.
     }
   }
 
@@ -836,35 +671,22 @@ SETTINGS index_granularity = 1`
         `SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = '${journalTable}'`,
       )
       const replicated = table === undefined || /^(Replicated|Shared)/.test(table.engine)
-      // A journal that is not replicated is one copy only on a single server,
-      // and only a declared cluster can show that (#802): behind a load
-      // balancer each server lists itself alone in its own clusters, so a
-      // cluster chkit guesses proves nothing about the others.
+      // Without replication, only a declared cluster can show a single copy: behind a load balancer each server lists itself alone.
       const declaredCluster = fanoutOverride?.cluster ?? cluster
       if (!replicated && declaredCluster === undefined) return { covered: false }
       const fingerprints = fingerprintColumn ? `toJSONString(${FINGERPRINTS_COLUMN})` : `'[]'`
       const name = escapeSqlString(migrationName)
-      // Each server answers for itself, in the same query that reads its
-      // copy's newest version of the record. (A scalar subquery would run on
-      // the server that receives the query only.) The topology is read fresh
-      // for this read, never from an earlier probe: a cluster that does not
-      // exist, or that the user may not read, fails it.
+      // Each server must read its own copy: a scalar subquery would run only on the server that receives the query.
       const latest = `(SELECT count() AS present, argMax(tuple(toString(applied_at), ${OPERATIONS_SELECT}, ${fingerprints}), applied_at) AS latest FROM ${await qualifiedJournal()} WHERE name = '${name}') AS j`
       const columns = 'j.present AS present, j.latest.1 AS applied_at, j.latest.2 AS operations, j.latest.3 AS operation_fingerprints'
-      // A replicated journal: every replica in the table's replica set, named
-      // by the set itself, must answer. One that is not replicated is one
-      // copy only on a single server: every server of the cluster answers by
-      // its server UUID, and there must be one.
       const perCopy = replicated
         ? `SELECT r.replica_name AS replica, toJSONString(mapKeys(r.replica_is_active)) AS members, ${columns} FROM system.replicas AS r CROSS JOIN ${latest} WHERE r.database = '${escapeSqlString(database)}' AND r.table = '${journalTable}'`
         : `SELECT toString(serverUUID()) AS replica, toJSONString([toString(serverUUID())]) AS members, ${columns} FROM ${latest}`
-      // Every server of the cluster answers, or the read fails: an
-      // unavailable one is never skipped, and no limit cuts the reply short.
+      // An unavailable server must fail the read, never be skipped.
       const rows = await db.query<CopyRow>(
         `SELECT replica, members, present, applied_at, operations, operation_fingerprints FROM clusterAllReplicas('${escapeSqlString(declaredCluster ?? 'default')}', view(${perCopy}))`,
         { ...STRICT_CONTROL_SETTINGS, skip_unavailable_shards: 0 },
       )
-      // Not replicated: exactly one server, named by its UUID.
       if (!replicated && (rows.length !== 1 || !SERVER_UUID.test(String(rows[0]?.replica)))) return { covered: false }
       return everyCopyRead(rows, (operations, fingerprintsValue) =>
         parseOperations(operations, fingerprintsValue).find((op) => op.operationIndex === statementIndex),
@@ -904,10 +726,7 @@ SETTINGS index_granularity = 1`
         migrationCompleted: parseBool(row.migration_completed),
         operations: parseOperations(row.operations, row.operation_fingerprints),
       }
-      // Each request can land on a different replica, and SYSTEM SYNC REPLICA
-      // on one request does not make the next one read our write. Never hand a
-      // read-modify-write caller a version older than the one we just wrote, or
-      // its write would drop the progress recorded in between.
+      // SYSTEM SYNC REPLICA on one request does not make the next one read our write, and writing from a stale version would drop recorded progress.
       if (written && rowVersion(state.appliedAt) < rowVersion(written.appliedAt)) {
         debug('journal', `stale journal read for ${migrationName} — using the last written version`)
         return written
@@ -916,9 +735,6 @@ SETTINGS index_granularity = 1`
     },
 
     async writeMigrationState(input: MigrationRowState): Promise<void> {
-      // The release that wrote the state last. migrate checks a state another
-      // release wrote before it resumes it, so the statement positions in a
-      // state this release wrote are always this release's split (#562).
       const floor = newestVersion.get(input.name)
       const requested = rowVersion(input.appliedAt)
       const version =
@@ -935,8 +751,7 @@ SETTINGS index_granularity = 1`
       }
       await ensureTable(true)
       if (_databaseMissing) {
-        // Nothing to journal until the migration creates the database; the
-        // INSERT would otherwise fall back to the server's default database.
+        // The migration has yet to create the database; the INSERT would fall back to the server's default one.
         debug('journal', 'database still missing — skipping journal write')
         return
       }
@@ -960,8 +775,7 @@ SETTINGS index_granularity = 1`
 
     async appendEntry(entry: MigrationJournalEntry): Promise<void> {
       debug('journal', `appending entry: ${entry.name} (checksum: ${entry.checksum})`)
-      // Preserve any per-operation history that async statements wrote
-      // earlier in this migration's apply — we just flip migrationCompleted.
+      // Keep the per-operation history written earlier in this migration's apply.
       const existing = await this.readMigrationState(entry.name)
       await this.writeMigrationState({
         name: entry.name,

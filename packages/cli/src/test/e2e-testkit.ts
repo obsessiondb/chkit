@@ -1,10 +1,3 @@
-/**
- * CLI-specific E2E test utilities.
- *
- * Re-exports shared ClickHouse utilities from @chkit/clickhouse/e2e-testkit
- * and adds CLI runner helpers (Bun-specific).
- */
-
 import { mkdtempSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -16,7 +9,6 @@ import { quoteIdent } from '@chkit/clickhouse/e2e-testkit'
 
 import { createIsolatedCliEnv, spawnWithTimeout } from './spawn-cli.js'
 
-// Re-export all shared utilities so CLI tests only need one import
 export {
   getLiveEnv,
   createLiveExecutor,
@@ -41,10 +33,6 @@ const WORKSPACE_ROOT = resolve(import.meta.dir, '../../../..')
 const CLI_ENTRY = join(WORKSPACE_ROOT, 'packages/cli/src/bin/chkit.ts')
 export const CORE_ENTRY = join(WORKSPACE_ROOT, 'packages/core/src/index.ts')
 
-// ---------------------------------------------------------------------------
-// CLI runner
-// ---------------------------------------------------------------------------
-
 export interface CliResult {
   exitCode: number
   stdout: string
@@ -60,11 +48,6 @@ export function runCli(
   return spawnWithTimeout(['bun', CLI_ENTRY, ...args], { cwd, env: extraEnv, timeoutMs })
 }
 
-/**
- * Starts the CLI without waiting for it, for tests that run several at once.
- * Like runCli, the child is killed after `timeoutMs`; `kill` ends it earlier
- * (SIGKILL unless given another signal).
- */
 export function startCli(
   cwd: string,
   args: string[],
@@ -72,8 +55,7 @@ export function startCli(
   { timeoutMs = 120_000 }: { timeoutMs?: number } = {}
 ): { result: Promise<CliResult>; kill: (signal?: NodeJS.Signals) => void } {
   const isolated = createIsolatedCliEnv(extraEnv)
-  // Files, not pipes: Bun 1.4.4 sometimes never ends the stdout stream of a
-  // child that has exited, and the test then waits until its time limit.
+  // Files, not pipes: Bun 1.4.4 sometimes never ends the stdout stream of a child that has exited.
   const output = mkdtempSync(join(tmpdir(), 'chkit-test-cli-'))
   const [stdout, stderr] = [join(output, 'stdout'), join(output, 'stderr')]
   const proc = Bun.spawn(['bun', CLI_ENTRY, ...args], {
@@ -97,11 +79,7 @@ export function startCli(
   return { result, kill: (signal = 'SIGKILL') => proc.kill(signal) }
 }
 
-/**
- * Reads until `predicate` accepts the value, for a state that only a CLI still
- * running can reach. Throws with the CLI's output once `run` ends without it.
- * A failing read counts as not there yet: the run may still create the table.
- */
+/** For a state that only a CLI still running can reach. A failing read counts as not there yet: the run may still create the table. */
 export async function waitDuringRun<T>(
   run: { result: Promise<CliResult> },
   read: () => Promise<T>,
@@ -162,14 +140,6 @@ export async function runCliWithRetry(
   return runCli(cwd, args, extraEnv, { timeoutMs })
 }
 
-// ---------------------------------------------------------------------------
-// Polling helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Polls a CLI command until a predicate on the parsed JSON output passes.
- * Useful for waiting on managed-ClickHouse (e.g. ObsessionDB) replication lag after writes.
- */
 export async function waitForCliJson<T>(
   cwd: string,
   args: string[],
@@ -203,13 +173,6 @@ export async function waitForCliJson<T>(
   throw new Error('waitForCliJson: unreachable')
 }
 
-// ---------------------------------------------------------------------------
-// Diagnostics
-// ---------------------------------------------------------------------------
-
-/**
- * Formats a structured diagnostic for test failures involving CLI results.
- */
 export function formatTestDiagnostic(
   label: string,
   result: CliResult,
@@ -227,10 +190,6 @@ export function formatTestDiagnostic(
   return parts.join('\n')
 }
 
-/**
- * The migrate lock claim that a killed run left behind in the journal
- * (#716), for `--break-lock`.
- */
 export async function heldLockClaim(
   executor: ClickHouseExecutor,
   database: string,

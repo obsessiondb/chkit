@@ -9,11 +9,6 @@ function extraArgs(args: string): string {
   return `Got unexpected extra argument(s) (${args})`
 }
 
-/**
- * The real backfill and codegen command definitions, without their options
- * schema and with a `run` that prints the call instead of running a backfill
- * or writing files, beside a third-party command that does not set `takesArgs`.
- */
 async function createNoArgsFixture() {
   const fixture = await createFixture()
   const home = await mkdtemp(join(tmpdir(), 'chkit-no-args-home-'))
@@ -89,7 +84,6 @@ describe('a plugin command with takesArgs: false rejects arguments (#659)', () =
       ]
       for (const [args, rest] of cases) {
         const result = fixture.run(args)
-        // No RAN on stdout and no hook on stderr: neither the command nor onInit ran.
         expect([args, result.exitCode, result.stdout, result.stderr.trim()]).toEqual([args, 1, '', extraArgs(rest)])
       }
     } finally {
