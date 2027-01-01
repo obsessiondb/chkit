@@ -1,5 +1,3 @@
-"""Pull renders expression defaults as ``SQLExpression`` (port of #234 pull tests)."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -109,8 +107,6 @@ def test_introspected_defaults_become_sql_expressions_and_load_back_as_fn_string
     )
     assert 'ColumnDefinition(name="raw", type="String", default_kind="EPHEMERAL")' in content
 
-    # The pulled SQLExpression defaults load back, canonicalize to the fn:
-    # strings earlier pulls produced, and render as SQL.
     [loaded] = _load(content)
     assert isinstance(loaded, TableDefinition)
     assert "`updated_at` DateTime DEFAULT now()" in to_create_sql(loaded)

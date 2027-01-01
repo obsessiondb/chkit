@@ -1,17 +1,5 @@
-"""A chunk send whose TLS handshake never completes (#765, Opus critic item 1).
-
-Port of the TS ``a send whose TLS handshake never completes`` cases in
-``packages/plugin-backfill/src/run-lock.test.ts``: a load balancer or TLS
-terminator accepts the TCP connection and never answers the ClientHello. The
-interrupt abandons the stalled send after its handoff wait, releases the lock
-and says the chunk may have run; without an interrupt, the connect timeout
-fails the run.
-
-clickhouse-connect sends probe queries as it opens a driver, so the driver
-opens against the test target, and only the INSERT's connection is sent to a
-server that accepts TCP and never answers TLS.
-"""
-
+# clickhouse-connect sends probe queries as it opens a driver, so only the INSERT's
+# connection goes to the silent server.
 from __future__ import annotations
 
 import json
@@ -36,7 +24,6 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 @pytest.fixture
 def silent_server() -> Iterator[tuple[int, list[socket.socket]]]:
-    """Accepts TCP connections and never answers the TLS ClientHello."""
     listener = socket.create_server(("127.0.0.1", 0))
     connections: list[socket.socket] = []
     done = threading.Event()

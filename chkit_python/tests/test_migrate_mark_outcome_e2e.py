@@ -1,14 +1,3 @@
-"""migrate --mark-applied / --mark-not-applied.
-
-Port of ``packages/cli/src/test/migrate-mark-outcome.e2e.test.ts``: after
-async_outcome_unknown, the flags record the outcome of the stopped statement
-only, so the statements the journal records as completed do not run again, as
-they do after --abandon.
-
-The CLI runs in subprocesses (``python -m chkit.cli.main``), so a run can be
-killed.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,9 +24,8 @@ from tests.e2e_testkit import (
     wait_for_table_on_every_replica,
 )
 
-# About 6 s at 0.25 s per row, so a second run starts while a killed run's load still runs.
+# About 6 s, so a second run starts while a killed run's load still runs.
 _ROWS = 24
-# The load fails on this row while the database's fail_marker has a row.
 _FAIL_AT = 3
 _CLI_TIMEOUT_SECONDS = 120.0
 _POLL_TIMEOUT_SECONDS = 90.0
@@ -61,7 +49,6 @@ class Fixture:
 
 def _config_source(dir_: Path, database: str) -> str:
     env = resolve_live_env()
-    # The password reaches the CLI through its environment, not the file.
     return f"""
 import os
 
@@ -153,7 +140,6 @@ def _start(fixture: Fixture, extra_args: tuple[str, ...] = ()) -> subprocess.Pop
             "CHKIT_JOURNAL_TABLE": fixture.journal_table,
             "CI": "1",
             "CHKIT_E2E_PASSWORD": resolve_live_env().clickhouse_password,
-            # An empty config home, so a user profile config cannot change the run.
             "XDG_CONFIG_HOME": str(fixture.dir / "xdg"),
         },
         stdout=subprocess.PIPE,
@@ -206,7 +192,6 @@ def _count(fixture: Fixture, name: str, expected: int | None = None) -> int:
 
 
 def _stop_on_unknown_outcome(fixture: Fixture) -> None:
-    # The first run completes the audit insert, then its load fails while it runs.
     failed = _migrate(fixture)
     assert failed.exit_code == 1, _diagnostic("first run", failed)
     assert json.loads(failed.stdout)["error"]["code"] == "async_outcome_unknown"
@@ -255,7 +240,6 @@ def test_mark_refuses_while_the_stopped_attempt_still_runs_and_changes_nothing(
     make_fixture: Fixture,
 ) -> None:
     fixture = make_fixture
-    # No failure: the killed run's load keeps running.
     fixture.client.execute(f"TRUNCATE TABLE {_table(fixture, 'fail_marker')}")
     killed = _start(fixture)
     found = poll_until(

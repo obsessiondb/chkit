@@ -1,10 +1,3 @@
-"""Unit tests for ``migrate --retry`` / ``--abandon`` and empty migrations (#233).
-
-Ports of the TS ``commands/migrate/{recovery,retry,abandon,abandon-command,
-abandon-output,retry-output,empty,apply-resume}.test.ts`` and
-``migrate-recovery-usage.test.ts``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -141,7 +134,6 @@ def summary(type_: str, key: str) -> MigrationOperationSummary:
 @dataclass
 class FakeStore:
     state: MigrationRowState | None = None
-    # Whether the journal stores an async attempt's fence (#767).
     fences: bool = True
     reads: list[str] = field(default_factory=list)
     writes: list[MigrationRowState] = field(default_factory=list)
@@ -173,9 +165,6 @@ class FakeStore:
             self.state = self.state.model_copy(
                 update={"checksum": entry.checksum, "migration_completed": True}
             )
-
-
-# ---------- normalize_migration_name / resolve_recovery_targets ----------
 
 
 def test_normalize_migration_name_accepts_names_and_paths() -> None:
@@ -215,9 +204,6 @@ def test_resolve_recovery_targets_rejects_abandon_with_other_flags() -> None:
     with pytest.raises(MigrateError) as info:
         resolve_recovery_targets(retry=None, abandon="x", table="app.users")
     assert info.value.code == "invalid_usage"
-
-
-# ---------- statement_identity / verify_retry_edit ----------
 
 
 def test_statement_identity_uses_marker_or_position() -> None:
@@ -344,9 +330,6 @@ def test_verify_retry_edit_after_abandon_has_no_shared_check() -> None:
     ) == RetryEditOk(completed=0, unmarked_completed=0, position_only_completed=0, resume_index=0)
 
 
-# ---------- errors ----------
-
-
 def test_retry_mismatch_error_names_mismatches_and_kill_query() -> None:
     error = retry_mismatch_error(
         "m.sql",
@@ -426,9 +409,7 @@ def test_rebase_in_progress_state_keeps_completed_and_unchanged() -> None:
     )
 
 
-# Releases before #831 paired the n-th marker with the n-th statement, and the
-# journal names the marker they gave each statement. After an upgrade, a
-# --retry of such an in-progress migration still matches those records.
+# Older releases paired the n-th marker with the n-th statement and journaled that marker.
 def _order_paired_file(failing: str) -> str:
     return "\n".join(
         [
@@ -448,7 +429,6 @@ def _file_identities(sql: str) -> list[StatementIdentity]:
     )
 
 
-# What the earlier release recorded: statement 1 ran as the load, statement 2 unmarked.
 _ORDER_PAIRED_RECORDS = [op(0, "completed", LOAD, query_id="q-0"), op(1, "completed"), op(2, "failed")]
 
 
@@ -476,7 +456,6 @@ def test_retry_refuses_a_recorded_marker_neither_pairing_gives_the_statement() -
 
 def test_retry_checks_the_order_pairing_as_a_whole_so_a_shared_marker_keeps_its_count() -> None:
     shared = "-- operation: alter_table_modify_column key=table:db.t:column:f risk=caution"
-    # The REMOVE DEFAULT that completed was deleted; only the MODIFY after it is left.
     sql = "\n".join(["SELECT 0;", shared, "ALTER TABLE db.t MODIFY COLUMN f UInt64;"])
     result = verify_retry_edit(
         [op(0, "completed", MODIFY_F), op(1, "completed", MODIFY_F), op(2, "failed", MODIFY_F)],
@@ -524,7 +503,6 @@ def test_rebase_keeps_a_failed_attempt_of_the_same_sql_under_the_order_pairing()
     assert check.resume_index == 1
     rebased = rebase_in_progress_state(state, checksum="new", identities=identities, applied_at="T")
     assert rebased.operations == [op(0, "completed", LOAD), failed]
-    # A record of other SQL is another statement's attempt.
     other = failed.model_copy(update={"fingerprint": "other"})
     rebased_other = rebase_in_progress_state(
         state.model_copy(update={"operations": [other]}),
@@ -548,9 +526,6 @@ def test_rebase_keeps_a_started_attempt_recorded_under_the_order_pairing() -> No
 
 @pytest.mark.parametrize("fenced", [True, False])
 def test_rebase_in_progress_state_carries_the_attempt_fence_as_read(fenced: bool) -> None:
-    """#767 (Codex review of #770): a --retry re-key carries each started
-    record's fence as the journal returned it, so it never makes an unfenced
-    record trusted, nor drops the fence of one this release wrote."""
     started = op(0, "started", LOAD, query_id="q-0").model_copy(
         update={"attempt_fenced": fenced}
     )
@@ -591,8 +566,6 @@ def test_empty_migrations_error_lists_every_file() -> None:
     assert "contain no executable statements" in message
     assert "  - a.sql\n  - b.sql" in message
 
-
-# ---------- resolve_retry ----------
 
 RETRY_SQL = "\n".join(
     [
@@ -711,8 +684,6 @@ def test_resolve_retry_refuses_fewer_shared_markers(retry_dir: Path) -> None:
         in info.value.message
     )
 
-
-# ---------- abandon ----------
 
 _NOON = datetime(2026, 9, 30, 12, 0, 0, tzinfo=UTC)
 
@@ -861,9 +832,6 @@ def test_status_before_abandon() -> None:
     )
 
 
-# ---------- run_abandon (prompt behaviour) ----------
-
-
 def _abandon_store() -> FakeStore:
     return FakeStore(in_progress([_abandon_op(0, "completed"), _abandon_op(1, "failed")]))
 
@@ -932,8 +900,6 @@ def test_run_abandon_with_apply_does_not_ask(capsys: pytest.CaptureFixture[str])
         "Abandoned in-progress migration m.sql: every recorded statement is now marked failed."
     )
 
-
-# ---------- render_abandon_text ----------
 
 _REPORT = AbandonReport(
     migration="20260929001110_funnel-model.sql",
@@ -1029,8 +995,6 @@ def test_render_abandon_text_file_gone(capsys: pytest.CaptureFixture[str]) -> No
     assert "The new migration may repeat statements that completed" in lines[-1]
 
 
-# ---------- retry notice ----------
-
 _RESUME = RetryResume(
     migration="m.sql",
     previous_checksum="old",
@@ -1048,7 +1012,6 @@ def test_format_retry_notice() -> None:
         "Retry m.sql: the file changed after a failed apply. 1 completed statement(s) "
         "will be skipped; resuming at statement 2 of 3."
     ]
-    # Unmarked statements whose fingerprints were checked are not position-only.
     checked = _RESUME.model_copy(update={"unmarked_completed_statements": 1})
     assert len(format_retry_notice(checked)) == 1
     unmarked = format_retry_notice(
@@ -1075,9 +1038,6 @@ def test_format_retry_notice() -> None:
     assert format_retry_notice(RetryNoop(migration="m.sql", reason="empty_migration")) == [
         "Retry m.sql: no executable statements; --retry has no effect."
     ]
-
-
-# ---------- empty migrations + splitter ----------
 
 
 def test_find_empty_migrations(tmp_path: Path) -> None:
@@ -1119,10 +1079,10 @@ def test_split_sql_statements_keeps_comment_only_piece() -> None:
         ("SELECT '/* not a comment */';", ["SELECT '/* not a comment */';"]),
         ("SELECT `/*x*/` FROM t;", ["SELECT `/*x*/` FROM t;"]),
         ("SELECT '# a; b';\n/* end */", ["SELECT '# a; b';"]),
-        # `#x` is not a comment (ClickHouse needs `# ` or `#!`).
+        # ClickHouse reads `# ` and `#!` as the start of a comment, but not `#x`.
         ("#x;", ["#x;"]),
         ("SELECT 1;\n/* never closed", ["SELECT 1;", "/* never closed;"]),
-        # ClickHouse reads the whole line as one comment, and so does the splitter (#562).
+        # ClickHouse reads the whole `//` line as one comment.
         (
             "// DROP TABLE a; DROP TABLE b;\nSELECT 1;",
             ["// DROP TABLE a; DROP TABLE b;\nSELECT 1;"],
@@ -1140,8 +1100,6 @@ def test_extract_executable_statements_drops_comment_only(
 ) -> None:
     assert extract_executable_statements(sql) == expected
 
-
-# ---------- apply_migration (sync resume + edited in-progress, #6 / #233) ----------
 
 EDITED_SQL = "ALTER TABLE t ADD COLUMN a UInt64;\nALTER TABLE t ADD COLUMN b2 UInt64;\n"
 
@@ -1171,7 +1129,6 @@ class _RecordingClient:
             raise RuntimeError(msg)
 
     def query(self, _sql: str) -> QueryResult:
-        # wait_for_ddl_propagation: a non-empty row means the object is visible.
         self.events.append("propagation-query")
         return QueryResult(column_names=["x"], rows=[{"x": 1}])
 
@@ -1236,8 +1193,6 @@ def test_sync_retry_tracks_compensation_and_forward_separately(tmp_path: Path) -
 
 
 class _ModeOnlyEditClient(_RecordingClient):
-    """Answers the recorded async attempt's check; records the journal at each command."""
-
     def __init__(self, store: FakeStore, status: QueryStatus) -> None:
         super().__init__()
         self._store = store
@@ -1271,9 +1226,6 @@ class _ModeOnlyEditClient(_RecordingClient):
 def _mode_only_edit(
     tmp_path: Path, status: QueryStatus, *, last_error: str | None = None
 ) -> tuple[FakeStore, _ModeOnlyEditClient, Callable[[], MigrationJournalEntry], str]:
-    """#767 (Codex review of #770, rounds 1 and 2): a mode-only async to sync
-    edit with --retry resolves the recorded async attempt before the sync path
-    runs anything."""
     statement = "INSERT INTO db.a SELECT 1;"
     original = (
         "-- operation: load_table_data key=table:db.a risk=safe mode=async\n"
@@ -1342,8 +1294,6 @@ def test_a_mode_only_edit_stops_with_async_outcome_unknown_without_an_outcome(
 
 
 class _NoOutcomeAsyncClient(_RecordingClient):
-    """No replica runs the recorded async attempt; nothing is ever submitted."""
-
     def query(self, _sql: str) -> QueryResult:
         return QueryResult(
             column_names=["now_ms", "database"],
@@ -1364,8 +1314,6 @@ class _NoOutcomeAsyncClient(_RecordingClient):
 def test_an_async_statement_without_a_readable_outcome_keeps_async_outcome_unknown(
     tmp_path: Path,
 ) -> None:
-    """#767: the stop keeps its code through apply_migration's statement
-    error, so --json reports async_outcome_unknown."""
     statement = "INSERT INTO db.a SELECT 1;"
     sql = f"-- operation: load_table_data key=table:db.a risk=safe mode=async\n{statement}\n"
     attempt = op(0, "started", LOAD, query_id="legacy-query-id").model_copy(
@@ -1386,8 +1334,6 @@ def test_an_async_statement_without_a_readable_outcome_keeps_async_outcome_unkno
 
 
 class _FailedLookupAsyncClient(_NoOutcomeAsyncClient):
-    """The outcome lookup of the recorded async attempt fails."""
-
     def __init__(self, error: Exception) -> None:
         super().__init__()
         self.error = error
@@ -1420,9 +1366,6 @@ class _FailedLookupAsyncClient(_NoOutcomeAsyncClient):
 def test_an_async_statement_whose_fenced_attempt_lookup_fails_keeps_async_outcome_unknown(
     tmp_path: Path, lookup_error: Exception, text: str
 ) -> None:
-    """A lookup of a fenced attempt's outcome that fails leaves the outcome
-    unknown, so --json reports async_outcome_unknown, with the request's error
-    as the cause."""
     statement = "INSERT INTO db.a SELECT 1;"
     sql = f"-- operation: load_table_data key=table:db.a risk=safe mode=async\n{statement}\n"
     attempt = op(0, "started", LOAD, query_id="fenced-query-id").model_copy(
@@ -1440,7 +1383,6 @@ def test_an_async_statement_whose_fenced_attempt_lookup_fails_keeps_async_outcom
     assert info.value.code == "async_outcome_unknown"
     assert info.value.message.startswith("Migration m.sql failed at statement 1 of 1")
     assert f"(query_id fenced-query-id): {text}" in info.value.message
-    # The stop's own error, then the request's.
     stop = info.value.__cause__
     assert isinstance(stop, MigrateError)
     assert stop.code == "async_outcome_unknown"
@@ -1505,26 +1447,19 @@ def test_apply_marks_completed_before_ddl_propagation(tmp_path: Path) -> None:
 
     store = _OrderStore()
     _apply(_write(tmp_path, sql), client, store)
-    # The second write clears the pending-wait marker once the wait passed (#513).
     assert client.events == ["command", "completed-write", "propagation-query", "completed-write"]
     assert store.state is not None
     assert store.state.operations[0].last_error == ""
 
 
-# ---------- resume after a propagation wait timeout (#513) ----------
-
 _CREATE_T = "CREATE TABLE IF NOT EXISTS default.t (id UInt64) ENGINE = MergeTree ORDER BY id"
 _INSERT_T = "INSERT INTO default.t VALUES (1)"
 _CREATE_MARKER = "-- operation: create_table key=table:default.t risk=safe\n"
 _WAIT_SQL = f"{_CREATE_MARKER}{_CREATE_T};\n{_INSERT_T};\n"
-# The statement as sent: comments stripped and the `;` kept, as in TS (#486).
 _CREATE_SENT = f"{_CREATE_T};"
 
 
 class _PropagationClient:
-    """A single-replica target on which default.t is listed in system.tables
-    only while ``visible`` is set."""
-
     def __init__(self, events: list[str], *, visible: bool) -> None:
         self.events = events
         self.visible = visible
@@ -1577,8 +1512,6 @@ def test_apply_waits_again_for_completed_statement_after_wait_timeout(tmp_path: 
 
 @pytest.mark.usefixtures("propagation_clock")
 def test_apply_waits_again_after_abandon_restart_with_later_record(tmp_path: Path) -> None:
-    # --abandon keeps every record as failed, so the next run restarts at
-    # statement 1 with the abandoned record of statement 2 still in the state.
     def abandoned(index: int, was: str, marker: Marker | None = None) -> OperationState:
         return op(
             index, "failed", marker, last_error=f"abandoned via chkit migrate --abandon (was {was})"
@@ -1635,10 +1568,6 @@ def test_apply_does_not_record_when_wait_times_out_again(tmp_path: Path) -> None
 def test_apply_does_not_wait_again_for_completed_statement_whose_wait_passed(
     tmp_path: Path,
 ) -> None:
-    # A completed statement whose wait passed is not waited for again, even
-    # when no later statement is recorded (--retry drops the record of an
-    # edited statement). Here a DROP that ran before its acknowledgement was
-    # lost removed what the CREATE's wait looks for: that wait could never pass.
     drop = (
         "-- operation: drop_table key=table:default.t risk=danger\nDROP TABLE IF EXISTS default.t"
     )
@@ -1658,13 +1587,7 @@ def test_apply_does_not_wait_again_for_completed_statement_whose_wait_passed(
     assert events == ["command DROP TABLE IF EXISTS default.t;", "propagation-query", "append"]
 
 
-# ---------- a SELECT barrier has no propagation wait ----------
-
-
 class _TwoReplicaClient:
-    """A two-replica target where no INSERT is running; every other read (a
-    propagation wait) is recorded."""
-
     def __init__(self) -> None:
         self.events: list[str] = []
 
@@ -1678,8 +1601,7 @@ class _TwoReplicaClient:
 
 @pytest.fixture
 def _two_replicas(single_replica: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Depends on the module's single_replica pin so that it runs first and
-    # this fanout replaces it.
+    # Depends on single_replica so that it runs first and this fanout replaces its pin.
     from chkit.clickhouse.replicas import ReplicaFanout  # noqa: PLC0415
 
     fanout = ReplicaFanout(cluster="default", replicas=2)
@@ -1808,8 +1730,6 @@ def test_apply_edited_file_without_progress_runs_from_statement_1(
 
 
 class _StatusClient(_RecordingClient):
-    """Answers the in-flight check of a dropped async attempt."""
-
     def __init__(self, running: bool | Exception) -> None:
         super().__init__()
         self._running = running
@@ -1834,15 +1754,11 @@ class _StatusClient(_RecordingClient):
 def test_apply_edit_dropping_an_async_attempt_checks_it_stopped(
     tmp_path: Path, running: bool
 ) -> None:
-    """#701: an async retry runs under a random query id, so a record the edit
-    drops is the only trace of an attempt that may still run (a submit that
-    failed while the server ran it). The edit stops while it runs."""
     client = _StatusClient(running)
     store = FakeStore(
         in_progress(
             [
                 op(0, "failed"),
-                # A rejection the server recorded for the id (#767).
                 op(
                     1,
                     "failed",
@@ -1890,8 +1806,6 @@ def test_mode_only_edit_preserves_async_attempt_until_stopped(
         ).model_copy(
             update={
                 "fingerprint": statement_fingerprint(sql),
-                # A failure the server recorded for the id (#767); 'unverified'
-                # is a failed record without one, as an earlier release wrote.
                 "attempt_fenced": prior != "unverified",
             }
         )],
@@ -1924,7 +1838,6 @@ def test_mode_only_edit_preserves_async_attempt_until_stopped(
         assert store.state is not None
         assert store.state.migration_completed is True
     elif prior == "unverified":
-        # #767 (round 2): it may have finished, so nothing is written or run.
         with pytest.raises(MigrateError) as unknown:
             _apply(tmp_path, client, store, retry=retry)
         assert unknown.value.code == "async_outcome_unknown"
@@ -1943,8 +1856,6 @@ def test_mode_only_edit_preserves_async_attempt_until_stopped(
         assert store.state is not None
         assert store.state.operations[0].query_id == "random-retry-query-id"
         assert all(write.operations[0].query_id == "random-retry-query-id" for write in store.writes)
-    # A fenced started attempt is also read from query_log (#767). An attempt
-    # that ended is read before the re-key and again before the statement runs.
     check = ("random-retry-query-id", True, prior not in {"started", "no-before-retry"})
     assert client.status_calls == ([check, check] if prior == "stopped" else [check])
 
@@ -2020,7 +1931,6 @@ def test_apply_retry_checks_statements_returned_by_plugins(tmp_path: Path) -> No
             checksum="old",
         )
     )
-    # A plugin that drops the first statement shifts every index.
     with pytest.raises(MigrateError) as info:
         _apply(
             _write(tmp_path, sql),
@@ -2032,8 +1942,6 @@ def test_apply_retry_checks_statements_returned_by_plugins(tmp_path: Path) -> No
     assert info.value.code == "retry_mismatch"
     assert client.calls == []
 
-
-# ---------- CLI usage errors (no connection needed) ----------
 
 _NO_CLICKHOUSE_CONFIG = """
 from chkit import define_config
@@ -2129,10 +2037,7 @@ def test_cli_abandon_text_mode_prints_usage_error(usage_project: Path) -> None:
     assert "--abandon cannot be combined with --table" in result.stderr
 
 
-# ---------- apply_migration with a state another release split differently (#562) ----------
-
-# Releases before #562 cut at a `;` inside a `//` comment: this file was
-# [a, DROP z, b, c] for them, and is [a…b, c] now.
+# Older releases cut at the `;` inside the `//` comment: [a, DROP z, b, c], now [a...b, c].
 SPLIT_SQL = (
     "ALTER TABLE t ADD COLUMN a UInt64 // keep; ALTER TABLE t DROP COLUMN z;\n"
     "ALTER TABLE t ADD COLUMN b UInt64;\n"
@@ -2142,8 +2047,6 @@ SPLIT_SQL = (
 
 def test_apply_refuses_a_state_whose_recorded_statements_changed_split(tmp_path: Path) -> None:
     client = _RecordingClient()
-    # The old release ran a and DROP z, then b failed. Resuming by position
-    # would skip c, which never ran.
     store = FakeStore(
         state=in_progress(
             [op(0, "completed"), op(1, "completed"), op(2, "failed")],
@@ -2240,8 +2143,6 @@ def test_apply_runs_an_abandoned_state_from_statement_1(tmp_path: Path) -> None:
 def test_apply_refuses_when_on_before_apply_removed_statements_of_a_file_the_splits_differ_on(
     tmp_path: Path,
 ) -> None:
-    """The journal indexes the statements on_before_apply returns: once a
-    plugin removes one, the old and new positions cannot be matched."""
     sql = f"SET allow_experimental_x = 1;\n{SPLIT_SQL}"
     client = _RecordingClient()
     store = FakeStore(state=in_progress([op(0, "completed")], checksum=checksum_sql(sql)))
@@ -2266,10 +2167,6 @@ def test_apply_refuses_when_on_before_apply_moved_statements_without_changing_th
         _apply(_write(tmp_path, sql), client, store, runtime=runtime)
     assert info.value.code == "statement_split_changed"
     assert client.calls == []
-
-
-# ---------- statement fingerprints (#599) ----------
-# A record with a fingerprint is matched by its SQL too.
 
 
 def _with_fingerprint(record: OperationState, fingerprint: str) -> OperationState:
@@ -2350,13 +2247,10 @@ def test_verify_retry_edit_counts_as_position_only_just_statements_without_a_fin
     expected = RetryEditOk(
         completed=3, unmarked_completed=3, position_only_completed=1, resume_index=None
     )
-    # Every unmarked completed statement still counts in unmarked_completed.
     assert (
         verify_retry_edit(mixed, [unmarked(s0, "v1:a"), unmarked(s1, "v1:b"), unmarked(s2, "v1:c")])
         == expected
     )
-    # A check deferred until plugins rewrite the statements still checks the
-    # recorded fingerprints.
     assert (
         verify_retry_edit(mixed, [unmarked(s0, None), unmarked(s1, None), unmarked(s2, None)])
         == expected
@@ -2395,7 +2289,6 @@ def test_split_changed_statements_leaves_fingerprinted_statements_out() -> None:
 
 
 def test_resolve_retry_with_fingerprints(retry_dir: Path) -> None:
-    """The first statement of RETRY_SQL is kept; only its recorded SQL varies."""
     first = extract_executable_statements(RETRY_SQL)[0]
     marker = statement_identity(extract_migration_operation_summaries(RETRY_SQL), 0)
     recorded = Marker(type=marker.type, key=marker.key)
@@ -2418,7 +2311,6 @@ def test_resolve_retry_with_fingerprints(retry_dir: Path) -> None:
         f"statement 1: completed as {recorded.type} {recorded.key}, but the edited file has "
         "different SQL there"
     ) in str(info.value)
-    # A plugin may rewrite the statements: apply checks them instead.
     resumed = _resolve(retry_dir, state_with(changed), plugins_rewrite_statements=True)
     assert isinstance(resumed, RetryResume)
 
@@ -2427,7 +2319,6 @@ def test_resolve_retry_with_fingerprints(retry_dir: Path) -> None:
 def test_resolve_retry_counts_as_position_only_unmarked_statements_without_a_fingerprint(
     tmp_path: Path, *, plugins_rewrite_statements: bool
 ) -> None:
-    """A journal a no-ALTER run continued: statement 1 has a fingerprint, 2 not."""
     unmarked = [
         "CREATE TABLE db.a (id UInt64) ENGINE = MergeTree ORDER BY id;",
         "CREATE TABLE db.b (id UInt64) ENGINE = MergeTree ORDER BY id;",
@@ -2463,7 +2354,6 @@ _FP_ORIGINAL = "\n".join([_FP_A, _FP_B, _FP_C_BROKEN, _FP_D])
 
 
 def _failed_fingerprint_run(tmp_path: Path) -> MigrationRowState:
-    """Run _FP_ORIGINAL until statement 3 fails; the recorded state."""
     run_dir = tmp_path / "first"
     run_dir.mkdir()
     store = FakeStore()
@@ -2515,8 +2405,6 @@ def test_apply_retry_refuses_an_edit_that_changed_the_sql_of_a_completed_stateme
     tmp_path: Path,
 ) -> None:
     recorded = _failed_fingerprint_run(tmp_path)
-    # The completed statement 2 (p_b) was removed and p_c fixed: by position
-    # the fixed statement would be skipped as completed.
     edited = "\n".join([_FP_A, _FP_C, _FP_D])
     client = _RecordingClient()
     store = FakeStore(recorded)
@@ -2555,7 +2443,6 @@ def test_apply_resumes_a_state_without_fingerprints_by_position_and_marker(
         FakeStore(legacy),
         retry=_retry_for(edited, recorded.checksum),
     )
-    # What every release before #599 does with this state.
     assert client.calls == [_FP_D]
 
 
@@ -2565,7 +2452,6 @@ def test_apply_refuses_an_unchanged_file_whose_statements_no_longer_match(
     recorded = _failed_fingerprint_run(tmp_path)
     client = _RecordingClient()
     store = FakeStore(recorded)
-    # A plugin that now drops the first statement moves every other one.
     with pytest.raises(MigrateError) as info:
         _apply(
             _write(tmp_path, _FP_ORIGINAL),
@@ -2592,8 +2478,6 @@ def test_apply_resumes_an_unchanged_file_whose_statements_match(tmp_path: Path) 
 
 
 class _StaleFirstReadStore(FakeStore):
-    """The first read sees no state (a stale replica); later reads see it."""
-
     def read_migration_state(self, name: str) -> MigrationRowState | None:
         self.reads.append(name)
         return None if len(self.reads) == 1 else self.state
@@ -2614,8 +2498,6 @@ def test_apply_checks_the_record_of_every_skip(tmp_path: Path) -> None:
 def test_apply_checks_another_releases_fingerprinted_state_by_fingerprint(
     tmp_path: Path,
 ) -> None:
-    """The two splits differ on statement 1; its fingerprint shows the statement
-    there is the one that ran."""
     sql = (
         "SELECT 1 // x; SELECT 2\n;\nALTER TABLE t ADD COLUMN b UInt64;\n"
         "ALTER TABLE t ADD COLUMN c UInt64;\n"
@@ -2639,8 +2521,6 @@ def test_apply_checks_another_releases_fingerprinted_state_by_fingerprint(
 
 
 class _AlwaysUnknownClient(_RecordingClient):
-    """No replica runs the recorded async attempt, and query_log has nothing of it."""
-
     def __init__(self) -> None:
         super().__init__()
         self.status_ids: list[str] = []
@@ -2672,11 +2552,6 @@ class _AlwaysUnknownClient(_RecordingClient):
 def test_a_marker_key_edit_that_would_drop_an_unverified_failed_record_stops(
     tmp_path: Path,
 ) -> None:
-    """#767 (round 3): an edit of only the marker's key drops the record of an
-    async attempt that an earlier release journaled failed without a server
-    failure (a lost response after the INSERT committed). The record is read
-    against the identity it was recorded with first, and the run stops with
-    the journal as it was: the INSERT would otherwise run again."""
     statement = "INSERT INTO db.a SELECT 1;"
     original = f"-- operation: load_table_data key=table:db.a risk=safe mode=async\n{statement}\n"
     edited = original.replace("key=table:db.a", "key=table:db.renamed")
@@ -2705,9 +2580,6 @@ def test_a_marker_key_edit_that_would_drop_an_unverified_failed_record_stops(
 def test_a_migration_with_async_work_on_a_journal_that_cannot_fence_stops_before_it_runs(
     tmp_path: Path,
 ) -> None:
-    """#767 (round 3): a journal that cannot store an async attempt's fence
-    stops the migration before any statement runs, so nothing needs
-    reconciling."""
     sql = (
         "-- operation: sql_statement key=statement:0 risk=safe\nINSERT INTO db.log VALUES (1);\n"
         "-- operation: load_table_data key=table:db.a risk=safe mode=async\n"
@@ -2726,8 +2598,6 @@ def test_a_migration_with_async_work_on_a_journal_that_cannot_fence_stops_before
 def test_a_mode_only_edit_of_a_prepared_attempt_runs_without_before_retry_sql(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#767 (round 4): a prepared attempt with nothing of its id on the server
-    was never sent and ran nothing, so the sync run gets no before-retry SQL."""
     monkeypatch.setattr("chkit.cli.commands.migrate_async_apply.time.sleep", lambda _s: None)
     _store, client, run, statement = _mode_only_edit(
         tmp_path,
@@ -2736,14 +2606,11 @@ def test_a_mode_only_edit_of_a_prepared_attempt_runs_without_before_retry_sql(
     )
     run()
     assert client.calls == [statement]
-    # The sync path reuses the edit check's lookup: the check and its 5
-    # query_log flush rechecks run once.
+    # The check and its 5 query_log flush rechecks run once.
     assert len(client.checks) == 6
 
 
 class _RewritingRuntime(_FakeRuntime):
-    """A plugin whose onBeforeApply rewrites the statement, the file unchanged."""
-
     def __init__(self) -> None:
         super().__init__(lambda statements: [s.replace("SELECT 1", "SELECT 2") for s in statements])
 
@@ -2752,10 +2619,6 @@ class _RewritingRuntime(_FakeRuntime):
 def test_a_plugin_rewrite_never_skips_the_reconcile_of_a_recorded_attempt(
     tmp_path: Path, recorded: str
 ) -> None:
-    """#767 (round 4): with the file unchanged, a plugin's onBeforeApply
-    rewrite changes the statement's fingerprint. The recorded attempt is still
-    read as it was recorded, so a load that may have left rows stops the run
-    instead of being compensated and run again."""
     statement = "INSERT INTO db.a SELECT 1;"
     sql = (
         "-- operation: load_table_data key=table:db.a risk=safe mode=async\n"
@@ -2778,8 +2641,6 @@ def test_a_plugin_rewrite_never_skips_the_reconcile_of_a_recorded_attempt(
     client = _AlwaysUnknownClient()
     with pytest.raises(MigrateError) as info:
         _apply(_write(tmp_path, sql), cast(Any, client), store, runtime=_RewritingRuntime())
-    # A started record of other SQL stops at the recorded-statements check;
-    # a failed one at the record's own outcome.
     assert info.value.code == (
         "statement_split_changed" if recorded == "fenced-started" else "async_outcome_unknown"
     )
@@ -2791,9 +2652,6 @@ def test_a_plugin_rewrite_never_skips_the_reconcile_of_a_recorded_attempt(
 def test_a_plugin_that_drops_a_statement_with_an_unresolved_async_attempt_stops(
     tmp_path: Path,
 ) -> None:
-    """#767 (round 5): a plugin's onBeforeApply that drops a statement with a
-    recorded async attempt never marks the migration applied while that
-    attempt has no outcome."""
     first = "ALTER TABLE db.a ADD COLUMN x UInt8;"
     load = "INSERT INTO db.a SELECT 1;"
     sql = f"{first}\n-- operation: load_table_data key=table:db.a risk=safe mode=async\n{load}\n"
@@ -2829,8 +2687,6 @@ def test_a_plugin_that_drops_a_statement_with_an_unresolved_async_attempt_stops(
 
 
 class _PreparedRerunClient(_AlwaysUnknownClient):
-    """Nothing of the prepared attempt on the server; its re-run finishes."""
-
     def __init__(self) -> None:
         super().__init__()
         self.submitted: list[str | None] = []
@@ -2860,9 +2716,6 @@ class _PreparedRerunClient(_AlwaysUnknownClient):
 def test_an_async_rerun_after_a_retry_edit_looks_its_prepared_attempt_up_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#767 (round 6): an async statement after a --retry edit reuses the
-    edit check's lookup of its prepared attempt: the check and its 5 query_log
-    flush rechecks run once, then the attempt runs again under a new id."""
     monkeypatch.setattr("chkit.cli.commands.migrate_async_apply.time.sleep", lambda _s: None)
     statement = "INSERT INTO db.a SELECT 1;"
     original = (
@@ -2915,8 +2768,6 @@ class _OutcomeClient(_AlwaysUnknownClient):
 def test_a_plugin_that_drops_a_statement_with_a_fenced_started_attempt_reads_it_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, code: str
 ) -> None:
-    """#767 (round 6): a fenced started attempt the plugin dropped is read
-    against its record before the recorded statements are checked."""
     monkeypatch.setattr("chkit.cli.commands.migrate_async_apply.time.sleep", lambda _s: None)
     first = "ALTER TABLE db.a ADD COLUMN x UInt8;"
     load = "INSERT INTO db.a SELECT 1;"
@@ -2965,8 +2816,6 @@ class _FirstLookupFinishesClient(_AlwaysUnknownClient):
 def test_an_async_statement_after_a_retry_edit_records_the_query_finish_the_check_read(
     tmp_path: Path,
 ) -> None:
-    """#767 (round 6): a retained async statement takes the edit check's
-    QueryFinish, even when a later lookup would find nothing."""
     statement = "INSERT INTO db.a SELECT 1;"
     original = f"-- operation: load_table_data key=table:db.a risk=safe mode=async\n{statement}\n"
     edited = f"-- an edited comment\n{original}"

@@ -1,5 +1,3 @@
-"""Tests for `chkit.core.schema_loader.load_schema_definitions`."""
-
 from __future__ import annotations
 
 from pathlib import Path

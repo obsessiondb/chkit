@@ -1,19 +1,3 @@
-"""Parse and reconcile CLI + schema rename mappings for ``chkit generate``.
-
-1:1 port of ``packages/cli/src/commands/generate/rename-mappings.ts``.
-
-Two kinds of mapping:
-  - Table:  ``old_db.old_name = new_db.new_name``
-  - Column: ``db.table.old_col = new_col``
-
-Sources: ``--rename-table`` / ``--rename-column`` CLI flags (``source='cli'``)
-and schema-declared ``renamed_from`` metadata (``source='schema'``).
-
-This module is pure (no I/O, no side effects); it only manipulates lists
-of frozen dataclasses, so it is trivial to unit test against the TS
-behaviour.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -62,11 +46,6 @@ class SchemaRenameMappings:
 
 
 def parse_rename_table_mappings(values: list[str]) -> list[TableRenameMapping]:
-    """Parse ``--rename-table`` values into mappings.
-
-    Each value must match ``old_db.old_table=new_db.new_table``. Whitespace
-    around the parts is tolerated; missing/extra ``=`` segments error.
-    """
     result: list[TableRenameMapping] = []
     for mapping in values:
         parts = [js_trim(part) for part in mapping.split("=")]
@@ -94,10 +73,6 @@ def parse_rename_table_mappings(values: list[str]) -> list[TableRenameMapping]:
 def parse_rename_dictionary_mappings(
     values: list[str],
 ) -> list[DictionaryRenameMapping]:
-    """Parse ``--rename-dictionary`` values into mappings.
-
-    Each value must match ``old_db.old_dict=new_db.new_dict``.
-    """
     result: list[DictionaryRenameMapping] = []
     for mapping in values:
         parts = [js_trim(part) for part in mapping.split("=")]
@@ -123,10 +98,6 @@ def parse_rename_dictionary_mappings(
 
 
 def parse_rename_column_mappings(values: list[str]) -> list[ColumnRenameMapping]:
-    """Parse ``--rename-column`` values into mappings.
-
-    Each value must match ``db.table.old_column=new_column``.
-    """
     result: list[ColumnRenameMapping] = []
     for mapping in values:
         parts = [js_trim(part) for part in mapping.split("=")]
@@ -159,7 +130,6 @@ def parse_rename_column_mappings(values: list[str]) -> list[ColumnRenameMapping]
 def collect_schema_rename_mappings(
     definitions: Sequence[SchemaDefinition],
 ) -> SchemaRenameMappings:
-    """Walk definitions, harvest ``renamed_from`` metadata into mappings."""
     table_mappings: list[TableRenameMapping] = []
     column_mappings: list[ColumnRenameMapping] = []
     dictionary_mappings: list[DictionaryRenameMapping] = []
@@ -215,12 +185,10 @@ def merge_table_mappings(
     schema_mappings: Sequence[TableRenameMapping],
     cli_mappings: Sequence[TableRenameMapping],
 ) -> list[TableRenameMapping]:
-    """CLI mappings displace schema mappings sharing a source or target key."""
     merged = list(schema_mappings)
     for cli_mapping in cli_mappings:
         cli_old_key = f"{cli_mapping.old_database}.{cli_mapping.old_name}"
         cli_new_key = f"{cli_mapping.new_database}.{cli_mapping.new_name}"
-        # Iterate back-to-front so deletions don't invalidate indices.
         for index in range(len(merged) - 1, -1, -1):
             entry = merged[index]
             old_key = f"{entry.old_database}.{entry.old_name}"
@@ -235,7 +203,6 @@ def merge_dictionary_mappings(
     schema_mappings: Sequence[DictionaryRenameMapping],
     cli_mappings: Sequence[DictionaryRenameMapping],
 ) -> list[DictionaryRenameMapping]:
-    """CLI mappings displace schema mappings sharing a source or target key."""
     merged = list(schema_mappings)
     for cli_mapping in cli_mappings:
         cli_old_key = f"{cli_mapping.old_database}.{cli_mapping.old_name}"
@@ -254,7 +221,6 @@ def merge_column_mappings(
     schema_mappings: Sequence[ColumnRenameMapping],
     cli_mappings: Sequence[ColumnRenameMapping],
 ) -> list[ColumnRenameMapping]:
-    """CLI mappings displace schema mappings sharing a source or target key."""
     merged = list(schema_mappings)
     for cli_mapping in cli_mappings:
         cli_from_key = (
@@ -276,7 +242,6 @@ def resolve_active_table_mappings(
     next_definitions: Sequence[SchemaDefinition],
     mappings: Sequence[TableRenameMapping],
 ) -> list[TableRenameMapping]:
-    """Keep only mappings whose source exists in old and target exists in new."""
     return [
         mapping
         for mapping in mappings
@@ -290,7 +255,6 @@ def resolve_active_dictionary_mappings(
     next_definitions: Sequence[SchemaDefinition],
     mappings: Sequence[DictionaryRenameMapping],
 ) -> list[DictionaryRenameMapping]:
-    """Keep only mappings whose source exists in old and target exists in new."""
     return [
         mapping
         for mapping in mappings
@@ -304,7 +268,6 @@ def resolve_active_dictionary_mappings(
 def assert_no_conflicting_dictionary_mappings(
     mappings: Sequence[DictionaryRenameMapping],
 ) -> None:
-    """Reject duplicate sources, duplicate targets, and chained/cyclic mappings."""
     by_old: dict[str, DictionaryRenameMapping] = {}
     by_new: dict[str, DictionaryRenameMapping] = {}
 
@@ -344,7 +307,6 @@ def assert_cli_dictionary_mappings_resolvable(
     previous_definitions: Sequence[SchemaDefinition],
     next_definitions: Sequence[SchemaDefinition],
 ) -> None:
-    """Every CLI dictionary mapping must reference a real source and target."""
     for mapping in cli_mappings:
         has_old = _dictionary_exists(
             previous_definitions, mapping.old_database, mapping.old_name
@@ -382,11 +344,6 @@ def remap_old_definitions_for_dictionary_renames(
     previous_definitions: Sequence[SchemaDefinition],
     mappings: Sequence[DictionaryRenameMapping],
 ) -> list[SchemaDefinition]:
-    """Rewrite old DictionaryDefinition entries to use the new database/name.
-
-    Used by the diff engine so that an explicit rename doesn't appear as
-    a drop + create pair.
-    """
     if not mappings:
         return list(previous_definitions)
 
@@ -417,7 +374,6 @@ def remap_old_definitions_for_dictionary_renames(
 def assert_no_conflicting_table_mappings(
     mappings: Sequence[TableRenameMapping],
 ) -> None:
-    """Reject duplicate sources, duplicate targets, and chained/cyclic mappings."""
     by_old: dict[str, TableRenameMapping] = {}
     by_new: dict[str, TableRenameMapping] = {}
 
@@ -455,7 +411,6 @@ def assert_no_conflicting_table_mappings(
 def assert_no_conflicting_column_mappings(
     mappings: Sequence[ColumnRenameMapping],
 ) -> None:
-    """Reject conflicting CLI column renames (same source mapped twice, etc.)."""
     by_from: dict[str, ColumnRenameMapping] = {}
     by_to: dict[str, ColumnRenameMapping] = {}
 
@@ -481,7 +436,6 @@ def assert_cli_table_mappings_resolvable(
     previous_definitions: Sequence[SchemaDefinition],
     next_definitions: Sequence[SchemaDefinition],
 ) -> None:
-    """Every CLI table mapping must reference a real source and target."""
     for mapping in cli_mappings:
         has_old = _table_exists(
             previous_definitions, mapping.old_database, mapping.old_name
@@ -518,11 +472,6 @@ def remap_old_definitions_for_table_renames(
     previous_definitions: Sequence[SchemaDefinition],
     mappings: Sequence[TableRenameMapping],
 ) -> list[SchemaDefinition]:
-    """Rewrite old TableDefinition entries to use the new database/name.
-
-    Used by the diff engine so that an explicit rename doesn't appear as
-    a drop + create pair.
-    """
     if not mappings:
         return list(previous_definitions)
 
@@ -551,7 +500,6 @@ def remap_old_definitions_for_table_renames(
 
 
 def _parse_qualified_table(input_: str) -> tuple[str, str]:
-    # Shared by --rename-table and --rename-dictionary (TS parseQualifiedName).
     parts = [js_trim(part) for part in input_.split(".")]
     if len(parts) != _TWO_PARTS or not all(parts):
         msg = f'Invalid object reference "{input_}". Expected format: database.name'

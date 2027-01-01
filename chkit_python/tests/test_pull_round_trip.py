@@ -1,5 +1,3 @@
-"""What ``chkit pull`` reads back must plan nothing against the migrated schema (#466)."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -158,15 +156,13 @@ def test_hidden_minmax_indexes_the_server_creates_plan_nothing() -> None:
     without_auto = _events(settings={"add_minmax_index_for_numeric_columns": 1})
     assert plan_diff([with_auto], [without_auto]).operations == []
     assert plan_diff([without_auto], [with_auto]).operations == []
-    # With the settings off, the server allows a user index of that name, so it is compared.
     user_index = _events(indexes=[auto_index])
     assert [op.type for op in plan_diff([_events()], [user_index]).operations] == [
         "alter_table_add_index"
     ]
 
 
-# chkit renders ``INDEX name (expr)``: stock ClickHouse reads ``(s)`` back as
-# ``s``, ObsessionDB as ``(s)``, and a tuple as ``a, b`` on both (#512).
+# Stock ClickHouse reads INDEX name (s) back as `s`, ObsessionDB as `(s)`.
 def _index_plan(before: str, after: str) -> list[str]:
     def indexed(expression: str) -> TableDefinition:
         return _events(
@@ -274,7 +270,6 @@ def test_pull_comments_the_settings_that_cannot_change() -> None:
     assert (
         "\"storage_policy\": \"'s3'\",  # set by ObsessionDB on every Shared table; it cannot change"
     ) in shared[: shared.index("\n)\n")]
-    # An 's3' policy a self-hosted server defines is an ordinary setting.
     self_hosted = content[content.index('name="self_hosted_s3"') :]
     assert "\"storage_policy\": \"'s3'\",\n" in self_hosted[: self_hosted.index("\n)\n")]
 
@@ -310,13 +305,11 @@ def test_a_changed_default_plans_a_change_where_a_float_would_round_both_alike(
 
 def test_defaults_clickhouse_stores_in_another_number_form_plan_nothing() -> None:
     assert plan_diff([_events(default=1e21)], [_events(default="fn:1e21")]).operations == []
-    # The forms ClickHouse 26.3 stores: an integer within UInt64 as written, and
-    # ``9007199254740993.`` as the Float64 it reads, ``9007199254740992.``.
+    # ClickHouse reads `9007199254740993.` as the Float64 9007199254740992.
     stored = _events(default="fn:18446744073709551615")
     assert plan_diff([stored], [_events(default=18446744073709551615)]).operations == []
     float_spelled = _events(default="fn:9007199254740993.")
     assert plan_diff([float_spelled], [_events(default="fn:9007199254740992.")]).operations == []
-    # An integer and the Float64 spelling of it above 2^53 are different defaults.
     changed = plan_diff([float_spelled], [_events(default="fn:9007199254740993")])
     assert [op.type for op in changed.operations] == ["alter_table_modify_column"]
 

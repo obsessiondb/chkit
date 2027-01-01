@@ -1,10 +1,3 @@
-"""`migrate` runs the plugins' ``on_config_loaded`` hooks as TS does (#455).
-
-TS ``packages/cli/src/commands/migrate/command.ts`` calls ``onConfigLoaded``
-(command ``migrate``, the resolved ``--table`` scope) after resolving the
-scope and before listing the migrations, in plan and apply mode.
-"""
-
 from __future__ import annotations
 
 import json
@@ -20,8 +13,6 @@ from chkit.cli.json_output import _reset_for_testing
 from chkit.cli.main import app
 from chkit.cli.migration_store import MigrationJournal
 
-# The probe records each call in hook-calls.json, including whether the
-# migrations directory exists yet (migrate creates it when it lists them).
 CONFIG = """
 import json
 from pathlib import Path
@@ -79,8 +70,7 @@ class _EmptyJournalStore:
         return MigrationJournal(applied=[])
 
     def lock_target(self) -> None:
-        # The isolated hook test has no database; even an empty apply now
-        # enters the lock path to check for interrupted cancellation.
+        # Even an empty apply enters the lock path.
         return None
 
 
@@ -91,9 +81,8 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "chkit/meta/snapshot.json").write_text(json.dumps(SNAPSHOT), encoding="utf-8")
     monkeypatch.setattr(migrate, "open_client", lambda *_args: nullcontext(None))
     monkeypatch.setattr(migrate, "JournalStore", _EmptyJournalStore)
-    # No server: the insert settings check (#790) has nothing to read.
     monkeypatch.setattr(migrate, "assert_insert_settings_changeable", lambda *_args: None)
-    _reset_for_testing()  # an earlier --json run in this process marks JSON as written
+    _reset_for_testing()  # An earlier --json run marks JSON as written.
     return tmp_path
 
 

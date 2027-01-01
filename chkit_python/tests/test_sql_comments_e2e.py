@@ -1,14 +1,3 @@
-"""Port of ``packages/cli/src/test/sql-comments.e2e.test.ts`` (#232).
-
-Every comment form ClickHouse knows, in the places #232 broke: the issue's
-``--`` comment with an apostrophe between CTEs, ``#``, ``//`` (with an
-apostrophe too), a nested block comment, and a trailing comment that used to
-swallow the statement's ``;``; a commented TTL and partition; a commented
-materialized view; a block comment in an expression default, which drift must
-ignore. The visits table names its key columns with comment markers
-(``user--id``, ``# visits``, ``a//b``), which drift must read as names.
-"""
-
 from __future__ import annotations
 
 import json
@@ -148,8 +137,6 @@ def test_objects_whose_sql_carries_comments_migrate_and_comment_edits_plan_nothi
     schema_path = tmp_path / "schema.py"
     schema_path.write_text(_render_schema(names, ISSUE_NOTE))
     try:
-        # 1. Every operation stays its own statement, and no comment text
-        #    reaches the migration; the literal that looks like comments does.
         generated = runner.invoke(app, [
             "generate", "--name", "sql_comments", "--migration-id", "20990101000000", "--json"])
         assert generated.exit_code == 0, format_test_diagnostic("generate failed", generated)
@@ -164,11 +151,9 @@ def test_objects_whose_sql_carries_comments_migrate_and_comment_edits_plan_nothi
         assert [text for text in comment_texts if text in sql] == []
         assert f"'{MARKER}'" in sql
 
-        # 2. ClickHouse accepts every statement.
         migrated = _invoke_with_retry(runner, ["migrate", "--execute", "--json"])
         assert migrated.exit_code == 0, format_test_diagnostic("migrate --execute failed", migrated)
 
-        # 3. The view holds the whole query, not the text before a comment.
         [stored] = _wait_for_rows(
             client,
             f"SELECT as_select FROM system.tables WHERE database = '{database}' "
@@ -178,7 +163,6 @@ def test_objects_whose_sql_carries_comments_migrate_and_comment_edits_plan_nothi
         assert "meeting_company" in stored["as_select"]
         assert f"'{MARKER}'" in stored["as_select"]
 
-        # 4. The view and the materialized view return the full query's rows.
         client.command(
             f"INSERT INTO {obj(names['people'])} (person_id, company_id, emails) "
             "VALUES (1, 10, ['a@x.io', 'b@x.io']), (2, 20, ['c@y.io'])"
@@ -202,16 +186,12 @@ def test_objects_whose_sql_carries_comments_migrate_and_comment_edits_plan_nothi
         )
         assert count_rows == [{"company_id": "10", "n": "1"}, {"company_id": "20", "n": "1"}]
 
-        # 5. ClickHouse stores no comments; the commented TTL, partition and
-        #    expression default still compare clean, and so do the backticked
-        #    keys ClickHouse reports for the visits table.
         drift = runner.invoke(app, ["drift", "--live", "--table", f"{database}.{prefix}*", "--json"])
         assert drift.exit_code == 0, format_test_diagnostic("drift failed", drift)
         drift_payload = json.loads(drift.stdout)
         assert drift_payload["tableDrift"] == []
         assert drift_payload["drifted"] is False
 
-        # 6. The snapshot round-trips, and editing a comment is not a change.
         def planned_operations() -> list[Any]:
             planned = runner.invoke(app, ["generate", "--dryrun", "--json"])
             assert planned.exit_code == 0, format_test_diagnostic("generate --dryrun failed", planned)

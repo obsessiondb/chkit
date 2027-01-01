@@ -1,10 +1,3 @@
-"""Drift compares view and materialized view queries and targets, live (#382).
-
-ClickHouse stores a view's query reformatted and with its table names
-qualified, so an unchanged view must read clean, and a view recreated with
-another query or ``TO`` target must drift.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -127,9 +120,7 @@ def test_unchanged_views_read_clean_and_changed_query_or_target_drifts(tmp_path:
             ]
 
         try:
-            # Each request can land on another replica: wait for every CREATE on
-            # all of them before the next one reads it (the report view calls
-            # dictGet on the dictionary) (#712).
+            # Each request can land on another replica, so wait for every CREATE on all of them.
             for definition in definitions:
                 client.execute(to_create_sql(definition))
                 wait_for_ddl_propagation(
@@ -139,9 +130,8 @@ def test_unchanged_views_read_clean_and_changed_query_or_target_drifts(tmp_path:
                 )
             assert poll_until(view_drift, lambda seen: seen == []) == []
 
-            # DROP + CREATE rather than CREATE OR REPLACE, which ObsessionDB does not
-            # apply on every replica. Each CREATE waits for its DROP on every
-            # replica, or it can land on one that still lists the view (#712).
+            # Not CREATE OR REPLACE, which ObsessionDB does not apply on every replica.
+            # A CREATE can land on a replica that still lists the dropped view.
             client.execute(f"DROP VIEW {database}.{report} SYNC")
             wait_for_ddl_propagation(client, "drop_view", f"view:{database}.{report}")
             client.execute(

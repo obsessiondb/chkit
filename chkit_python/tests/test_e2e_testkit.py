@@ -1,5 +1,3 @@
-"""Unit tests for :mod:`tests.e2e_testkit` — the shared e2e helper primitives."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -17,8 +15,6 @@ from tests.e2e_testkit import (
     resolve_live_env,
     run_once_visible,
 )
-
-# ---------- get_required_env (hard-fail variant) ----------
 
 
 def test_get_required_env_hard_fails_when_url_missing(
@@ -49,8 +45,8 @@ def test_get_required_env_derives_url_from_host(
     env = get_required_env()
     assert env.clickhouse_url == "https://ch.example.com"
     assert env.clickhouse_password == "s3cret"
-    assert env.clickhouse_user == "default"  # implicit default
-    assert env.clickhouse_database == "default"  # implicit default
+    assert env.clickhouse_user == "default"
+    assert env.clickhouse_database == "default"
 
 
 def test_get_required_env_returns_all_overrides(
@@ -67,9 +63,6 @@ def test_get_required_env_returns_all_overrides(
         clickhouse_password="s3cret",
         clickhouse_database="analytics",
     )
-
-
-# ---------- resolve_live_env (TS getLiveEnv) ----------
 
 
 def _clear_clickhouse_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,9 +115,6 @@ def test_resolve_live_env_obsessiondb_target_requires_a_server_and_password(
         resolve_live_env()
 
 
-# ---------- live_env_to_client_kwargs ----------
-
-
 def test_live_env_to_client_kwargs_parses_https_default_port() -> None:
     env = LiveEnv(
         clickhouse_url="https://ch.example.com",
@@ -161,9 +151,6 @@ def test_live_env_to_client_kwargs_honors_explicit_port() -> None:
         clickhouse_database="d",
     )
     assert live_env_to_client_kwargs(env)["port"] == 9440
-
-
-# ---------- run_once_visible (#712) ----------
 
 
 def _failing_then(errors: list[Exception], value: str) -> tuple[list[int], Callable[[], str]]:

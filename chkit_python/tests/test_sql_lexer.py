@@ -1,5 +1,3 @@
-"""Port of ``packages/core/src/sql-lexer.test.ts`` (#231)."""
-
 from __future__ import annotations
 
 import json
@@ -24,9 +22,6 @@ def kinds(sql: str) -> list[tuple[str, str]]:
 
 
 def searched_heredoc_end(sql: str, i: int) -> int | None:
-    # Where a `$tag$` opener at `i` ends: the first later occurrence of the
-    # same `$tag$`, found by searching the rest of the input (the lexer before
-    # #585).
     opener = re.match(r"\$[A-Za-z0-9_]*\$", sql[i:])
     if opener is None:
         return None
@@ -131,7 +126,6 @@ def test_reads_heredocs_as_strings_only_when_closed() -> None:
 
 
 def test_ends_each_heredoc_at_the_first_later_occurrence_of_its_tag() -> None:
-    # #585
     pieces = ["$", "$$", "$a$", "$b$", "$a_1$", "a", "_", "1", " ", "\n"]
     pieces += ["'", "`", "/*", "*/", "--", ";", "é", "\U0001d538"]
     rng = random.Random(585)
@@ -149,15 +143,11 @@ def test_ends_each_heredoc_at_the_first_later_occurrence_of_its_tag() -> None:
 
 
 def test_lexes_many_distinct_unclosed_tag_openers_in_linear_time() -> None:
-    # #585
     count = 32_000
-    # Same shape and length; only the openers make the lexer look for a closer.
     openers = " ".join(f"$t{k}$" for k in range(count))
     names = " ".join(f"_t{k}_" for k in range(count))
-    # The fastest of three runs, so a pause in one does not set the bound.
     baseline = min(elapsed_ms(lambda: tokenize_sql(names)) for _ in range(3))
     with_openers = elapsed_ms(lambda: tokenize_sql(openers))
-    # A search per opener to the end of the input makes this about 60x the baseline.
     assert with_openers < 10 * baseline + 250
 
 
@@ -174,7 +164,7 @@ def test_reads_digit_led_run_as_name_when_word_characters_continue() -> None:
     ]
     for name in ["2024_events", "1e5x", "0x1G", "0b101x"]:
         assert kinds(name) == [("identifier", name)]
-    # ClickHouse ends such a name at `$`: `1a$b` is `1a` followed by `$b`.
+    # ClickHouse ends such a name at `$`.
     assert kinds("1a$b") == [("identifier", "1a"), ("identifier", "$b")]
 
 
@@ -189,7 +179,7 @@ def test_keeps_numeric_literals_and_tuple_access_as_numbers() -> None:
         ("punctuation", "."),
         ("number", "2"),
     ]
-    # After a dot only digits form a number, so `1e5` there is a name.
+    # After a dot only digits form a number.
     assert kinds("db.1e5") == [("identifier", "db"), ("punctuation", "."), ("identifier", "1e5")]
     assert kinds("1.x") == [("number", "1"), ("punctuation", "."), ("identifier", "x")]
 
@@ -204,8 +194,7 @@ def test_marks_unterminated_strings_identifiers_and_block_comments() -> None:
     assert tokenize_sql("'abc'")[0].terminated is True
 
 
-# Checked with clickhouse-format on 24.9 and 26.3 (#934), except U+1680, which
-# ClickHouse rejects and chkit reads as whitespace.
+# Checked with clickhouse-format on 24.9 and 26.3, except U+1680, which ClickHouse rejects.
 def test_reads_the_unicode_spaces_clickhouse_skips_as_whitespace() -> None:
     spaces = (
         "\u0085\u00a0\u1680\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
@@ -221,7 +210,6 @@ def test_reads_the_unicode_spaces_clickhouse_skips_as_whitespace() -> None:
         ]
 
 
-# Checked on ClickHouse 24.9 and 26.3 (#937).
 def test_reads_unicode_quotes_up_to_the_first_closing_one_without_escapes() -> None:
     assert kinds("\u2018it's \\\u2019x“a”“b”") == [
         ("string", "\u2018it's \\\u2019"),
@@ -262,8 +250,6 @@ def test_string_literal_value_unescapes_literals_and_heredocs() -> None:
     assert string_literal_value(c) == "x'y"
 
 
-# test/fixtures/quoted-escapes.json is shared with sql-lexer.test.ts and
-# checked against the server by test_quoted_escapes_e2e.py (#639).
 QUOTED_ESCAPES: list[dict[str, str]] = json.loads(
     (Path(__file__).resolve().parents[2] / "test/fixtures/quoted-escapes.json").read_text(
         encoding="utf-8"

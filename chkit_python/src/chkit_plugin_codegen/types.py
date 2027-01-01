@@ -1,5 +1,3 @@
-"""Public types for the codegen plugin (findings, name resolution)."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -26,8 +24,6 @@ class CodegenFinding:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedTableName:
-    """Pairs a schema definition with its emitted Python class name."""
-
     definition: SchemaDefinition
     class_name: str
 

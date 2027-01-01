@@ -1,5 +1,3 @@
-"""``build_backfill_plan`` orchestration — port of ``packages/plugin-backfill/src/planner.ts``."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -47,8 +45,6 @@ from chkit_plugin_backfill.types import (
 
 
 class _PlanConfig(Protocol):
-    """The slice of ``ChxResolvedConfig`` the planner needs."""
-
     @property
     def meta_dir(self) -> str: ...
 
@@ -56,10 +52,7 @@ class _PlanConfig(Protocol):
     def schema_(self) -> list[str]: ...
 
 
-# The same pins every chunk INSERT carries (see ``chunking/sql.py``), so ``*``
-# in a view's query expands to the same columns at plan time as at run time,
-# whatever the user's settings profile says. Inline, like the INSERT's, so no
-# client or URL-level setting can override them.
+# Inline, so no client or URL setting can override them.
 _ASTERISK_SETTINGS = (
     "asterisk_include_materialized_columns=0, asterisk_include_alias_columns=0"
 )
@@ -78,11 +71,6 @@ def _detect_backfill_strategy(
     database: str,
     table: str,
 ) -> _BackfillStrategy:
-    """Inspect the schema to decide how the target gets populated. When one or
-    more materialized views feed it, this is an mv_replay backfill and their
-    queries drive the insert; otherwise it's a plain copy. A schema that can't
-    be loaded falls back to copy — the same lenient behaviour as TS.
-    """
     try:
         definitions = load_schema_definitions(schema, cwd=config_dir)
         mvs = find_mvs_for_target(definitions, database, table)
@@ -110,7 +98,6 @@ def _detect_backfill_strategy(
     except BackfillConfigError:
         raise
     except Exception:
-        # Schema load failed, fall back to direct copy.
         return _BackfillStrategy(mvs=[])
 
 
@@ -122,11 +109,6 @@ def assert_pinned_insert_settings_accepted(
     cutover: bool = False,
     token: bool = False,
 ) -> None:
-    """Fail before anything is submitted when the server would refuse the
-    settings every chunk INSERT runs with in the plan's mode
-    (``chunk_insert_settings_sql``, with a placeholder dedup token where the
-    chunks carry one): a user with ``readonly = 1``, or a settings constraint
-    on one of them."""
     settings = chunk_insert_settings_sql(
         insert_settings, cutover=cutover, token=PREFLIGHT_TOKEN if token else ""
     )
@@ -142,10 +124,6 @@ def assert_pinned_insert_settings_accepted(
 
 
 def read_pinned_setting_aliases(query: PlannerQuery) -> dict[str, str]:
-    """The server's other names of the settings chkit writes on a chunk INSERT
-    (``compulsory_setting_names``), from ``system.settings.alias_for``. A
-    server without that column, or a read that fails, gives none:
-    ``PINNED_SETTING_ALIASES`` still applies."""
     names = ", ".join(f"'{name}'" for name in compulsory_setting_names())
     try:
         rows = query(
@@ -163,12 +141,7 @@ def read_pinned_setting_aliases(query: PlannerQuery) -> dict[str, str]:
 def unprovable_target_failures(
     *, database: str, table: str, query: PlannerQuery
 ) -> str | None:
-    """Why no failure of the backfill target can be proven, when none can
-    (#765): an INSERT SELECT into a Distributed table can run on its shards
-    (parallel_distributed_insert_select, 2 by default in ClickHouse 26.3), and
-    the initial query's written_rows then does not count the rows they wrote.
-    A target whose engine cannot be read counts as one."""
-
+    # A Distributed INSERT SELECT can run on shards, whose rows written_rows does not count.
     def quote(value: str) -> str:
         return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
@@ -202,15 +175,7 @@ def assert_backfill_target_safe(
     query: PlannerQuery,
     query_settings: QuerySettings | None = None,
 ) -> list[str]:
-    """Fail closed when live metadata cannot establish safe input semantics.
-
-    Copy mode re-inserts ``SELECT *``, which keeps stored DEFAULT values but
-    recomputes MATERIALIZED ones. Expressions are not parsed, so a copy is
-    refused whenever a MATERIALIZED column could read an EPHEMERAL input.
-
-    Returns the live target's insertable columns (no MATERIALIZED, ALIAS or
-    EPHEMERAL) in table order.
-    """
+    # A copy recomputes MATERIALIZED columns, which is wrong if one reads an EPHEMERAL input.
     def quote(value: str) -> str:
         return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
@@ -288,11 +253,6 @@ def build_backfill_plan(
         msg = "Invalid target format. Expected <database.table>."
         raise BackfillConfigError(msg)
 
-    # Detect the execution strategy before chunk planning: an mv_replay
-    # backfill sizes its chunks against the MV *source* (the table its SELECT
-    # reads), because the injected chunk conditions run against that source —
-    # not the target, which is legitimately empty when bootstrapping an
-    # aggregate. Target column safety is checked separately for both paths.
     strategy = _detect_backfill_strategy(
         schema=config.schema_,
         config_dir=Path(config_path).resolve().parent,
@@ -431,15 +391,6 @@ def _build_cutover_backfill_plan(
     clickhouse: dict[str, str] | None,
     query_settings: QuerySettings | None,
 ) -> BuildBackfillPlanOutput:
-    """Plan the copy step of a ``generate --cutover ... --cutover-copy backfill``
-    migration (TS ``buildCutoverBackfillPlan``).
-
-    Chunks over the frozen snapshot table the migration took, inserted into the
-    shadow table. Each chunk skips the rows whose key the shadow already holds
-    (mirrored rows, or rows an earlier attempt of the chunk wrote), so a chunk
-    can run again without duplicating rows. The cutover's metadata is read from
-    the snapshot table's comment.
-    """
     if opts.target:
         msg = (
             "Use either --target or --cutover, not both: --cutover targets the shadow "
@@ -493,8 +444,7 @@ def _build_cutover_backfill_plan(
             source_target=f"{metadata.database}.{metadata.snapshot}",
             target_columns=list(metadata.columns),
             cutover_key=list(metadata.key),
-            # The key-based skip makes a chunk safe to run again. A deduplication
-            # token would instead drop the smaller retry blocks as duplicates.
+            # A deduplication token would drop the smaller blocks of a retry as duplicates.
             require_idempotency_token=False,
         ),
         options=BackfillPlanOptions(
@@ -531,7 +481,6 @@ def _build_cutover_backfill_plan(
 def _read_cutover_metadata(
     cutover: str, query: PlannerQuery, query_settings: QuerySettings | None
 ) -> CutoverMetadata:
-    """Find the snapshot table of a pending cutover of ``cutover`` and read its metadata."""
     parts = cutover.split(".")
     database = parts[0] if parts else ""
     table = parts[1] if len(parts) > 1 else ""
@@ -584,19 +533,7 @@ def _resolve_replay_columns(
     query: PlannerQuery,
     query_settings: QuerySettings | None,
 ) -> list[str]:
-    """Name the columns an mv_replay INSERT writes, the way ClickHouse does when
-    a materialized view inserts into its ``TO`` table: each view's output column
-    goes to the target column of the same name, whatever the order, and target
-    columns the view does not output get their DEFAULT. Chunk SQL renders this
-    list on both sides of ``INSERT … SELECT``, so a ``SELECT *`` view never
-    lines up by position. The list is persisted in the plan, so ``run`` does not
-    depend on what the target looks like later.
-
-    Fails when a view outputs a column the target cannot take (missing,
-    MATERIALIZED or ALIAS), which ClickHouse also refuses when the view is
-    created, and when views feeding one target output different column sets:
-    one INSERT cannot leave a column to its DEFAULT for some rows only.
-    """
+    # Matched by name, like a view's TO table: SELECT * by position can shift values.
     outputs: list[tuple[MaterializedViewDefinition, list[str]]] = []
     for mv in mvs:
         rows = query(
@@ -641,10 +578,7 @@ def assert_replay_columns_still_insertable(
     target_columns: list[str] | None,
     insertable_columns: list[str],
 ) -> None:
-    """A plan names its replay columns at plan time. Before running it, make
-    sure the live target still takes every one of them, so a target altered
-    after planning fails with a clear message instead of on every chunk.
-    """
+    # The target may have been altered since the plan was made.
     missing = [name for name in target_columns or [] if name not in insertable_columns]
     if missing:
         raise BackfillConfigError(

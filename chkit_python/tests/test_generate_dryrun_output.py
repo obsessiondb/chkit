@@ -1,5 +1,3 @@
-"""``generate --dryrun`` prints what TS ``emitGeneratePlanOutput`` prints (#461)."""
-
 from __future__ import annotations
 
 import json

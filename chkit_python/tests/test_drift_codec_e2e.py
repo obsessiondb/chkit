@@ -1,10 +1,3 @@
-"""Port of ``packages/cli/src/test/drift-codec.obsessiondb.e2e.test.ts`` (#383).
-
-Every codec form migrates without drift, the same codecs respelled on the
-server stay clean, and a codec changed, added or removed on the server reports
-``changed_column`` and fails ``check --strict``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -58,8 +51,7 @@ COLUMNS = [
     "'codec': [{'kind': 'FPC', 'level': 12, 'floatSize': 8}, {'kind': 'LZ4'}]}",
     "{'name': 'fpc4', 'type': 'Float32', "
     "'codec': [{'kind': 'FPC', 'level': 5, 'floatSize': 4}, {'kind': 'LZ4HC'}]}",
-    # nullable=True, not an inline Nullable(Int64): chkit-py's drift does not
-    # yet equate the two, unlike chkit's.
+    # nullable=True, because drift does not equate it with an inline Nullable(Int64).
     "{'name': 'nullable_delta', 'type': 'Int64', 'nullable': True, "
     "'codec': [{'kind': 'Delta', 'size': 8}, {'kind': 'LZ4'}]}",
     "{'name': 'low_cardinality', 'type': 'LowCardinality(String)', 'codec': {'kind': 'ZSTD'}}",
@@ -70,7 +62,6 @@ COLUMNS = [
     "{'name': 'raw_fpc', 'type': 'Float64', 'codec': {'kind': 'raw', 'expression': 'FPC, LZ4'}}",
     "{'name': 'mixed', 'type': 'Int32', "
     "'codec': [{'kind': 'Delta', 'size': 4}, {'kind': 'raw', 'expression': 'ZSTD(3)'}]}",
-    # #465: a bare Delta/Gorilla renders bare and ClickHouse fills in the value width.
     "{'name': 'delta_u32', 'type': 'UInt32', 'codec': [{'kind': 'Delta'}, {'kind': 'ZSTD'}]}",
     "{'name': 'delta_date', 'type': 'Date', 'codec': [{'kind': 'Delta'}, {'kind': 'ZSTD'}]}",
     "{'name': 'delta_dt64', 'type': 'DateTime64(3)', 'codec': [{'kind': 'Delta'}, {'kind': 'ZSTD'}]}",
@@ -204,9 +195,8 @@ def test_every_codec_form_migrates_without_drift_and_server_codec_changes_drift(
         }
         expect_no_drift()
 
-        # One out-of-band ALTER at a time, each on every replica before the next:
-        # on ObsessionDB an ALTER on a replica that has not applied the previous
-        # one writes back its stale schema and loses that change (#709).
+        # Each ALTER on every replica before the next: on ObsessionDB an ALTER on a replica that has
+        # not applied the previous one writes back its stale schema and loses that change.
         chkit_config = ChxResolvedClickHouseConfig(
             url=env.clickhouse_url,
             username=env.clickhouse_user,
@@ -226,7 +216,6 @@ def test_every_codec_form_migrates_without_drift_and_server_codec_changes_drift(
                     statement=statement,
                 )
 
-        # The same codecs, spelled the way ClickHouse fills in itself.
         modify_column("lz4hc", "CODEC(LZ4HC)")
         modify_column("double_delta4", "CODEC(DoubleDelta(8), ZSTD(2))")
         modify_column("gorilla8", "CODEC(Gorilla, ZSTD(2))")

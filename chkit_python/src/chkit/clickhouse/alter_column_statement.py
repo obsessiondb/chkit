@@ -1,10 +1,3 @@
-"""Read what an ALTER TABLE column statement sets.
-
-1:1 port of ``packages/clickhouse/src/alter-column-statement.ts`` (#290). The
-DDL propagation wait compares these values with ``system.columns`` on every
-replica.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -21,7 +14,6 @@ from chkit.core.sql_lexer import (
 _DEFAULT_KINDS: Final[frozenset[str]] = frozenset(
     {"DEFAULT", "MATERIALIZED", "ALIAS", "EPHEMERAL"}
 )
-# Clauses that may follow a column's type or default expression.
 _TRAILING_CLAUSES: Final[frozenset[str]] = frozenset(
     {"TTL", "SETTINGS", "FIRST", "AFTER", "STATISTICS", "PRIMARY"}
 )
@@ -29,31 +21,16 @@ _TRAILING_CLAUSES: Final[frozenset[str]] = frozenset(
 
 @dataclass(frozen=True)
 class ColumnIntent:
-    """What a ``MODIFY COLUMN`` statement sets, in ``system.columns`` terms.
-
-    A field is set only when the statement sets it: ClickHouse keeps a
-    column's default, comment and codec when MODIFY COLUMN leaves them out.
-    """
-
-    # ``""`` after ``REMOVE DEFAULT`` (or MATERIALIZED, ALIAS, EPHEMERAL).
+    # Unset fields are left out: ClickHouse keeps the default, comment and codec MODIFY omits.
     default_kind: str | None = None
-    # The expression as written; the server formats it before it is compared.
     default_expression: str | None = None
-    # ``EPHEMERAL`` without an expression stores ``defaultValueOfTypeName(<type>)``.
+    # ClickHouse stores defaultValueOfTypeName(<type>) for EPHEMERAL without an expression.
     type_default: bool = False
     comment: str | None = None
-    # ``REMOVE CODEC``. A codec the statement sets is compared between replicas only.
     codec_removed: bool = False
 
 
 def parse_modify_column_intent(statement: str, column: str) -> ColumnIntent:  # noqa: PLR0911, PLR0912
-    """Read what ``ALTER TABLE ... MODIFY COLUMN <column> ...`` sets.
-
-    Also reads ``COMMENT COLUMN <column> '<text>'``. Returns an empty intent
-    when the statement is not a single MODIFY COLUMN of ``column``
-    (hand-written or plugin-rewritten SQL), so the wait falls back to checking
-    that every replica agrees.
-    """
     tokens = _significant_tokens(statement)
     i = _find_top_level(tokens, ("MODIFY", "COLUMN"))
     if i < 0:
@@ -123,10 +100,7 @@ def _parse_comment_column_intent(tokens: list[SQLToken], column: str) -> ColumnI
 
 
 def parse_rename_column(statement: str) -> tuple[str, str] | None:
-    """Read ``ALTER TABLE ... RENAME COLUMN [IF EXISTS] <from> TO <to>``.
-
-    Names may contain ':', so an operation key cannot tell where ``from`` ends.
-    """
+    # Names may contain ':', so an operation key cannot tell where the old name ends.
     tokens = _significant_tokens(statement)
     i = _find_top_level(tokens, ("RENAME", "COLUMN"))
     if i < 0:
@@ -147,7 +121,6 @@ def _significant_tokens(statement: str) -> list[SQLToken]:
 
 
 def _find_top_level(tokens: list[SQLToken], keywords: tuple[str, ...]) -> int:
-    """Index just past the first top-level occurrence of the keyword sequence."""
     depth = 0
     for i, token in enumerate(tokens):
         depth += _nesting(token)
@@ -159,11 +132,6 @@ def _find_top_level(tokens: list[SQLToken], keywords: tuple[str, ...]) -> int:
 
 
 def _skip_to_clause(tokens: list[SQLToken], start: int) -> int:
-    """Index of the next top-level clause keyword at or after ``start``.
-
-    A default kind, ``COMMENT '<text>'``, ``CODEC(...)``, a trailing clause,
-    ``,`` or ``;``.
-    """
     depth = 0
     for i in range(start, len(tokens)):
         if depth == 0 and _is_clause_start(tokens, i):

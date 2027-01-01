@@ -1,10 +1,3 @@
-"""Drift compares dictionary definitions, live (#492).
-
-ClickHouse stores a dictionary reformatted and with its SOURCE password hidden,
-so an unchanged dictionary must read clean, and a dictionary recreated with
-another source, structure, layout, lifetime or settings must drift.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -49,10 +42,7 @@ def test_unchanged_dictionaries_read_clean_and_recreated_ones_drift_per_clause(
         users, users_dict, rates_dict = f"{prefix}users", f"{prefix}users_dict", f"{prefix}rates_dict"
         null_dict, null_table = f"{prefix}null_dict", f"{prefix}null_table"
         rates_query = f"SELECT id, start, stop, price\\nFROM\\t{users}"
-        # Spellings that ClickHouse stores another way: lower-case source keys,
-        # ``Decimal(10,2)``, ``hashed(shards 4)``, ``MAX 600 MIN 60``, a password
-        # it stores as '[HIDDEN]', ``\n`` and ``\t`` escapes in a string, and a
-        # comment that reads like a SETTINGS clause.
+        # Every spelling here is one that ClickHouse stores another way.
         definitions: list[SchemaDefinition] = [
             table(
                 database=database,
@@ -110,7 +100,6 @@ def test_unchanged_dictionaries_read_clean_and_recreated_ones_drift_per_clause(
             return [
                 (d.code, d.object, d.expected, d.actual)
                 for d in payload.object_drift
-                # The ENGINE = Dictionary table and its dictionary are not in the schema.
                 if prefix in d.object and d.code != "extra_object"
             ]
 
@@ -121,8 +110,7 @@ def test_unchanged_dictionaries_read_clean_and_recreated_ones_drift_per_clause(
             wait_for_dictionary(client, database, rates_dict)
             assert poll_until(dictionary_drift, lambda seen: seen == []) == []
 
-            # A table with ENGINE = Dictionary has the engine name of a dictionary,
-            # but it is not one.
+            # A table with ENGINE = Dictionary has the engine name of a dictionary but is not one.
             client.execute(
                 f"CREATE DICTIONARY {database}.{null_dict} (id UInt64) PRIMARY KEY id "
                 "SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0)"
@@ -132,9 +120,8 @@ def test_unchanged_dictionaries_read_clean_and_recreated_ones_drift_per_clause(
                 f"CREATE TABLE {database}.{null_table} (id UInt64) "
                 f"ENGINE = Dictionary('{database}.{null_dict}')"
             )
-            # ObsessionDB shows the ENGINE = Dictionary table on one replica only, and a
-            # read may land on any replica. So each listing also asks, in the same query
-            # and so on the same replica, if that replica has the table, until one does.
+            # ObsessionDB shows this table on one replica only, so each listing asks in the same
+            # query whether the replica that answers has it.
             table_here_sql = (
                 "(SELECT count() FROM system.tables WHERE database = "
                 f"{string_literal(database)} AND name = {string_literal(null_table)})"
@@ -160,10 +147,9 @@ def test_unchanged_dictionaries_read_clean_and_recreated_ones_drift_per_clause(
             assert null_dict in listed
             assert null_table not in listed
 
-            # DROP + CREATE rather than CREATE OR REPLACE, which ObsessionDB does not
-            # apply on every replica.
+            # Not CREATE OR REPLACE, which ObsessionDB does not apply on every replica.
             client.execute(f"DROP DICTIONARY {database}.{users_dict} SYNC")
-            # The CREATE below can land on a replica that hasn't applied the DROP yet.
+            # The CREATE below can land on a replica that has not applied the DROP yet.
             wait_for_table_absent(client, database, users_dict)
             client.execute(
                 f"CREATE DICTIONARY {database}.{users_dict} "
@@ -173,7 +159,6 @@ def test_unchanged_dictionaries_read_clean_and_recreated_ones_drift_per_clause(
                 "LAYOUT(FLAT()) LIFETIME(300) SETTINGS(format_csv_allow_single_quotes = 1)"
             )
             client.execute(f"DROP DICTIONARY {database}.{rates_dict} SYNC")
-            # The CREATE below can land on a replica that hasn't applied the DROP yet.
             wait_for_table_absent(client, database, rates_dict)
             client.execute(
                 f"CREATE DICTIONARY {database}.{rates_dict} "
@@ -223,8 +208,7 @@ def test_unchanged_dictionaries_read_clean_and_recreated_ones_drift_per_clause(
         finally:
             client.execute(f"DROP DICTIONARY IF EXISTS {database}.{users_dict}")
             client.execute(f"DROP DICTIONARY IF EXISTS {database}.{rates_dict}")
-            # On ObsessionDB only one replica may have the table: re-run the DROP until
-            # it lands there.
+            # On ObsessionDB only one replica may have the table, so retry the DROP.
             with contextlib.suppress(Exception):
                 run_once_visible(
                     lambda: client.execute(f"DROP TABLE {database}.{null_table}"), timeout=10.0

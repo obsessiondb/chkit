@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.commands.pull*` — view parser, render, command."""
-
 from __future__ import annotations
 
 import json
@@ -34,8 +32,6 @@ from chkit.core.model import (
     TableRef,
 )
 
-# ---------- parse_as_clause ----------
-
 
 def test_parse_as_clause_returns_select_body() -> None:
     ddl = "CREATE VIEW db.v AS SELECT id, ts FROM db.events"
@@ -61,9 +57,6 @@ def test_parse_as_clause_strips_definer_and_security_clauses() -> None:
     assert parse_as_clause(ddl) == "SELECT id FROM db.events"
 
 
-# ---------- parse_to_clause ----------
-
-
 def test_parse_to_clause_qualified() -> None:
     ddl = "CREATE MATERIALIZED VIEW db.mv TO analytics.events_agg AS SELECT 1"
     assert parse_to_clause(ddl, "fallback") == ToClauseShape(
@@ -79,9 +72,6 @@ def test_parse_to_clause_unqualified_uses_fallback() -> None:
 
 
 def test_parse_to_clause_handles_backticks() -> None:
-    # Matches TS behaviour: backticks around individual segments are stripped,
-    # but a name containing a dot inside backticks is split on the dot (TS does
-    # the same naive split; documented in DRIFT.md as future improvement).
     ddl = "CREATE MATERIALIZED VIEW db.mv TO `analytics`.`weird table` AS SELECT 1"
     out = parse_to_clause(ddl, "fallback")
     assert out is not None
@@ -91,9 +81,6 @@ def test_parse_to_clause_handles_backticks() -> None:
 
 def test_parse_to_clause_returns_none_when_missing() -> None:
     assert parse_to_clause("CREATE VIEW x AS SELECT 1", "fallback") is None
-
-
-# ---------- parse_refresh_clause ----------
 
 
 def test_parse_refresh_every_normalises_interval() -> None:
@@ -122,9 +109,6 @@ def test_parse_refresh_after_with_randomize_and_depends_on() -> None:
     ]
 
 
-# TS packages/plugin-pull/src/index.test.ts "parseRefreshClause reads quoted
-# DEPENDS ON names as ClickHouse means them": create_table_query as ClickHouse
-# 26.3 returns it (#631).
 def test_parse_refresh_depends_on_reads_quoted_names() -> None:
     ddl = (
         "CREATE MATERIALIZED VIEW d.mv2 REFRESH EVERY 1 HOUR DEPENDS ON d.r1, "
@@ -144,8 +128,6 @@ def test_parse_refresh_depends_on_reads_quoted_names() -> None:
     ]
 
 
-# TS packages/plugin-pull/src/index.test.ts "parseRefreshClause decodes escapes in
-# quoted DEPENDS ON names as ClickHouse does".
 def test_parse_refresh_depends_on_decodes_escapes() -> None:
     refresh = parse_refresh_clause(
         "CREATE MATERIALIZED VIEW d.mv REFRESH EVERY 1 HOUR DEPENDS ON d.`x\\ny`, d.`b\\x41` "
@@ -158,8 +140,6 @@ def test_parse_refresh_depends_on_decodes_escapes() -> None:
     ]
 
 
-# TS packages/plugin-pull/src/index.test.ts "parseRefreshClause ignores DEPENDS
-# ON text inside a string or the SELECT".
 def test_parse_refresh_ignores_depends_on_inside_a_string() -> None:
     refresh = parse_refresh_clause(
         "CREATE MATERIALIZED VIEW d.mv REFRESH EVERY 1 HOUR TO d.dst "
@@ -190,9 +170,6 @@ def test_parse_refresh_append_and_empty_flags() -> None:
 
 def test_parse_refresh_returns_none_when_no_refresh_block() -> None:
     assert parse_refresh_clause("CREATE MATERIALIZED VIEW db.mv TO db.t AS SELECT 1") is None
-
-
-# ---------- render_schema_file ----------
 
 
 def test_render_emits_table_with_imports() -> None:
@@ -232,7 +209,6 @@ def test_render_emits_columns_with_optional_attrs() -> None:
 
 
 def test_render_pulls_stored_codecs_as_typed_atoms_without_filled_in_sizes() -> None:
-    # #465: the forms system.columns.compression_codec reports, as chkit (TS) pulls them.
     stored = {
         "d": ("UInt64", "CODEC(Delta(8), ZSTD(1))"),
         "g": ("Float64", "CODEC(Gorilla(8))"),
@@ -322,13 +298,10 @@ def test_render_dedupes_same_stem_same_db_with_numeric_suffix() -> None:
         order_by=["id"],
     )
     output = render_schema_file([t1, t1.model_copy(update={"name": "x"})])
-    # canonicalize would dedup based on identity, but if two distinct defs with same key existed,
-    # the variable suffix should kick in.
     assert output.count("db_x") >= 1
 
 
 def test_render_round_trips_back_through_exec(tmp_path: Path) -> None:
-    """Output should be valid Python that re-creates the same definitions."""
     t = table(
         database="default",
         name="events",
@@ -379,9 +352,6 @@ def test_render_indexes_include_bloom_filter_rate() -> None:
     assert "false_positive_rate=0.01" in output
 
 
-# ---------- CLI: chkit pull (rejection paths) ----------
-
-
 CONFIG_WITHOUT_CH = """
 from chkit import define_config
 
@@ -409,9 +379,6 @@ def test_cli_rejects_missing_clickhouse_config(
     result = runner.invoke(app, ["pull"])
     assert result.exit_code != 0
     assert "clickhouse" in result.output.lower()
-
-
-# ---------- key clauses with quoted identifiers (#196) ----------
 
 
 def _introspected(name: str, **overrides: Any) -> IntrospectedTable:
@@ -447,9 +414,6 @@ def test_unwraps_key_tuples_whose_identifiers_contain_parens() -> None:
     content = render_schema_file([definition])
     assert 'order_by=["`w)x`", "id"],' in content
     assert 'primary_key=["`w)x`", "id"],' in content
-
-
-# ---------- CLI: ObsessionDB metadata tables ----------
 
 
 CONFIG_WITH_CH = """
@@ -492,7 +456,6 @@ def test_excludes_obsessiondb_metadata_tables_from_pulled_schema_output(
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)
-    # The same keys, in the same order, as the TS pull plugin (#487).
     assert list(payload) == [
         "ok",
         "command",
@@ -513,11 +476,7 @@ def test_excludes_obsessiondb_metadata_tables_from_pulled_schema_output(
     assert "metadata_table_tag" not in payload["content"]
 
 
-# ---------- code-point order (#703) ----------
-
-# The TS plugin sorted these with a bare sort(), which compares UTF-16 units
-# and puts U+1F600 (a surrogate pair) before U+FF5E. Both ports sort by code
-# point, which puts U+FF5E first.
+# A UTF-16 sort would put U+1F600, a surrogate pair, before U+FF5E.
 EMOJI = "\U0001f600"
 FULLWIDTH_TILDE = "\uff5e"
 

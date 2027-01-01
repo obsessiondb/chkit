@@ -1,9 +1,3 @@
-"""Port of ``packages/cli/src/test/commands/generate/plan-pipeline-order.test.ts`` (#231).
-
-The rename pipeline keeps the planner's (dependency-aware) order of drops and
-creates.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -38,8 +32,6 @@ def _op(type_: str, key: str) -> MigrationOperation:
     )
 
 
-# What plan_diff emits for a plan with dependencies: drops dependents-first and
-# creates dependencies-first (neither in key order); alters in key order.
 PLAN = MigrationPlan(
     operations=[
         _op("drop_view", "view:app.z_top"),
@@ -143,9 +135,7 @@ def test_column_rename() -> None:
 
 
 def test_column_rename_keeps_remove_default_right_before_its_modify_column() -> None:
-    # plan_diff removes a column's expression in its own operation, with the
-    # MODIFY COLUMN's key, and it must still run first once a rename merges the
-    # alters: ClickHouse would cast the retained 'abc' to Int64 and fail.
+    # Without the REMOVE DEFAULT first, ClickHouse casts the retained 'abc' to Int64 and fails.
     def t(columns: list[dict[str, Any]]) -> TableDefinition:
         return table(
             database="app",
@@ -169,8 +159,6 @@ def test_column_rename_keeps_remove_default_right_before_its_modify_column() -> 
         previous_definitions=previous,
         next_definitions=next_,
     )
-    # Keys sort by code point in both ports (#489), so the rename comes last.
-    # The pinned invariant: REMOVE DEFAULT runs right before its MODIFY COLUMN.
     assert [op.sql for op in plan.operations] == [
         "ALTER TABLE app.t MODIFY COLUMN `code` REMOVE DEFAULT;",
         "ALTER TABLE app.t MODIFY COLUMN `code` Int64;",
@@ -179,8 +167,6 @@ def test_column_rename_keeps_remove_default_right_before_its_modify_column() -> 
 
 
 def test_column_rename_keeps_an_add_column_after_the_add_column_its_default_reads() -> None:
-    # #681: the rename pipeline re-sorts the alters by key; `Total` sorts
-    # before `price`, but its DEFAULT reads `price`.
     def t(columns: list[dict[str, Any]]) -> TableDefinition:
         return table(
             database="app",
@@ -211,9 +197,6 @@ def test_column_rename_keeps_an_add_column_after_the_add_column_its_default_read
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `Total` UInt64 DEFAULT price + 1;",
         "ALTER TABLE app.t RENAME COLUMN IF EXISTS `a` TO `b`;",
     ]
-
-
-# ---------- column statements ordered with the column renames (#746, #758) ----------
 
 
 def _t(columns: list[dict[str, Any]]) -> TableDefinition:
@@ -279,8 +262,6 @@ def test_renames_a_column_before_the_modify_column_that_reads_its_new_name() -> 
 
 
 def test_keeps_a_modify_column_after_the_add_column_it_reads_when_a_rename_moves() -> None:
-    # Reordering only the ADDs and the RENAME left the MODIFY of `d` in its
-    # slot, before the ADD of `c` it reads.
     assert _renamed(
         [_t([{"name": "a", "type": "UInt64"}, {"name": "d", "type": "UInt64"}])],
         [_t([
@@ -315,8 +296,6 @@ def test_keeps_a_chain_of_reads_in_order_around_a_rename() -> None:
 
 
 def test_a_function_call_named_like_a_column_does_not_hold_back_the_rename() -> None:
-    # A function call named like the new column used to read it, which made a
-    # cycle that kept the ADD before the RENAME it reads.
     assert _renamed(
         [_t([{"name": "a", "type": "UInt64", "default": _expr("length('abc')")}])],
         [_t([
@@ -372,8 +351,7 @@ def test_a_table_rename_keeps_the_planner_order_of_the_column_statements() -> No
 
 
 def test_column_rename_keeps_index_constraint_and_projection_drops_before_the_drop_column() -> None:
-    # ClickHouse rejects a DROP COLUMN while a skip index, constraint or
-    # projection still reads the column; plan_diff drops those first (#747).
+    # ClickHouse rejects a DROP COLUMN while an index, constraint or projection reads the column.
     previous = [
         table(
             database="app",
@@ -417,9 +395,6 @@ def test_column_rename_keeps_index_constraint_and_projection_drops_before_the_dr
         "ALTER TABLE app.t DROP COLUMN IF EXISTS `x`;",
         "ALTER TABLE app.t RENAME COLUMN IF EXISTS `a` TO `b`;",
     ]
-
-
-# ---------- a table TTL change stays between the columns it reads and drops (#769) ----------
 
 
 def _with_ttl(columns: list[dict[str, Any]], ttl: str) -> TableDefinition:
@@ -468,9 +443,6 @@ def test_ttl_change_keeps_its_order_with_a_table_rename() -> None:
     ]
 
 
-# ---------- a cycle breaker runs first in tables with a column rename (#775, #827) ----------
-
-
 def _named(name: str, columns: list[dict[str, Any]]) -> TableDefinition:
     return table(
         database="app",
@@ -490,8 +462,7 @@ def _u(name: str, expression: str | None = None) -> dict[str, Any]:
 
 
 def test_cycle_breaker_runs_first_with_a_column_rename_in_one_of_two_tables() -> None:
-    # ClickHouse rewrites every expression that reads a renamed column to its
-    # new name, so a column rename keeps the column on the repair's graph.
+    # ClickHouse rewrites every expression that reads a renamed column to its new name.
     before = [_u("a"), _u("b", "c"), _u("c", "a")]
     after = [_u("a", "b"), _u("b", "id"), _u("c", "id")]
     assert _renamed(
@@ -511,7 +482,6 @@ def test_cycle_breaker_runs_first_with_a_column_rename_in_one_of_two_tables() ->
 
 
 def test_cycle_breaker_runs_first_with_the_renamed_column_on_the_cycle() -> None:
-    # `a DEFAULT b` closes a -> b -> x (renamed y) -> a until `b` changes.
     assert _renamed(
         [_named("t", [_u("a"), _u("b", "x"), _u("x", "a")])],
         [_named("t", [_u("a", "b"), _u("b", "id"), _u("y", "a")])],
@@ -525,7 +495,6 @@ def test_cycle_breaker_runs_first_with_the_renamed_column_on_the_cycle() -> None
 
 
 def test_a_modify_that_only_follows_the_rename_does_not_break_the_cycle() -> None:
-    # `b DEFAULT x` -> `b DEFAULT y` reads the same column, so `c` breaks the cycle.
     assert _renamed(
         [_named("t", [_u("a"), _u("b", "x"), _u("x", "c"), _u("c", "a")])],
         [_named("t", [_u("a", "b"), _u("b", "y"), _u("y", "c"), _u("c", "id")])],
@@ -539,8 +508,7 @@ def test_a_modify_that_only_follows_the_rename_does_not_break_the_cycle() -> Non
     ]
 
 
-# ClickHouse 26.3 rewrites a read of a column renamed to `true` as the literal
-# and one renamed to `not` as the operator, so those keep the sorted order.
+# ClickHouse 26.3 reads a column renamed to `true` as the literal, and to `not` as the operator.
 @pytest.mark.parametrize("to", ["TRUE", "Not"])
 def test_a_rename_to_a_literal_word_keeps_the_sorted_order(to: str) -> None:
     assert _renamed(

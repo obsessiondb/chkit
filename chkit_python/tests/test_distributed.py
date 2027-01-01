@@ -1,5 +1,3 @@
-"""Distributed and other keyless engines, matching packages/core/src/engine.test.ts (#279)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -57,9 +55,6 @@ def distributed(
     return table(
         database="app", name="events", engine=engine, columns=list(columns), settings=settings
     )
-
-
-# ---------- rendering + validation ----------
 
 
 def test_renders_distributed_without_key_clauses() -> None:
@@ -176,14 +171,10 @@ def test_normalizes_distributed_identifier_arguments() -> None:
     )
 
 
-# ---------- planner ----------
-
-
 def test_adds_a_column_to_local_and_distributed_tables_separately() -> None:
     added: list[ColumnInput] = [*COLUMNS, {"name": "country", "type": "String"}]
     before = canonicalize_definitions([local(), distributed()])
     after = canonicalize_definitions([local(added), distributed(columns=added)])
-    # Code-point key order, as in TS (#489).
     assert [(op.risk, op.sql) for op in plan_diff(before, after).operations] == [
         ("safe", "ALTER TABLE app.events ADD COLUMN IF NOT EXISTS `country` String;"),
         ("safe", "ALTER TABLE app.events_local ADD COLUMN IF NOT EXISTS `country` String;"),
@@ -221,9 +212,6 @@ def test_identifier_quoting_alone_plans_nothing() -> None:
     assert plan_diff(before, after).operations == []
 
 
-# ---------- pull ----------
-
-
 def test_pull_renders_distributed_without_keys() -> None:
     content = render_schema_file(
         [distributed("Distributed('cluster', 'app', 'events_local', rand())")]
@@ -231,9 +219,6 @@ def test_pull_renders_distributed_without_keys() -> None:
     assert "engine=\"Distributed('cluster', 'app', 'events_local', rand())\"" in content
     assert "primary_key" not in content
     assert "order_by" not in content
-
-
-# ---------- obsessiondb plugin ----------
 
 
 def _config(url: str, schema: str = "./schema.py") -> ChxResolvedConfig:

@@ -1,5 +1,3 @@
-"""Tests for `chkit init` — scaffolding."""
-
 from __future__ import annotations
 
 import re
@@ -22,9 +20,6 @@ def runner() -> CliRunner:
 def isolated_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     return tmp_path
-
-
-# ---------- scaffolding ----------
 
 
 def test_writes_config_and_schema_when_missing(
@@ -51,13 +46,8 @@ def test_does_not_overwrite_existing_files(
     assert result.exit_code == 0
     assert config_path.read_text(encoding="utf-8") == "# user-customized\n"
     assert schema_path.read_text(encoding="utf-8") == "# custom\n"
-    # Nothing "Created" line should appear; nothing was scaffolded.
     assert "Created" not in result.stdout
-    # And no next-steps either (because nothing was written).
     assert "Next steps" not in result.stdout
-
-
-# ---------- --yes flag ----------
 
 
 def test_yes_short_form_works(runner: CliRunner, isolated_cwd: Path) -> None:
@@ -87,12 +77,10 @@ def test_yes_changes_nothing(
 
 
 def _usage_message(output: str) -> str:
-    """The usage error's text, without click's colors, box drawing and line wrapping."""
     plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
     return " ".join(re.sub(r"[│╭╮╰╯─]", " ", plain).split())
 
 
-# TS prints the same messages (packages/cli/src/test/short-flags.e2e.test.ts, #569).
 @pytest.mark.parametrize(
     ("args", "message"),
     [
@@ -120,14 +108,9 @@ def test_rejects_removed_flags_and_extra_arguments_before_writing(
 
 
 def test_default_config_file_name() -> None:
-    # Sanity: keep the Python default filename in lockstep with the TS one,
-    # adjusted for language (.py vs .ts).
     assert DEFAULT_CONFIG_FILE == "clickhouse.config.py"
 
 
 def test_init_module_does_not_use_typer_context_truthiness() -> None:
-    """Regression: earlier port had `bool(typer.Context)` which is always True.
-    The current `run()` should not import or call typer.Context at all.
-    """
     src = Path(init.__file__).read_text(encoding="utf-8")
     assert "typer.Context" not in src

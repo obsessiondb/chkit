@@ -1,5 +1,3 @@
-"""Small text-index SQL lexer; mirrors core/src/text-index-sql.ts."""
-
 from __future__ import annotations
 
 import re
@@ -10,8 +8,7 @@ _ESCAPES = {"0": 0, "a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, 
 _WORD = re.compile(r"(?:\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|[\w$]+|->|<=|>=|!=|<>|\|\||::|==)")
 _CLOSE = {")": "(", "]": "[", "}": "{"}
 _HEREDOC_TAG = re.compile(r"\$[A-Za-z0-9_]*\$")
-# Mirror ClickHouse's writeProbablyQuotedStringImpl (src/IO/WriteHelpers.cpp),
-# plus NULL, which its isValidIdentifier helper excludes separately.
+# ClickHouse quotes these names (writeProbablyQuotedStringImpl, and NULL in isValidIdentifier).
 _QUOTED_IDENTIFIERS = {
     "null",
     "true",
@@ -31,7 +28,6 @@ _QUOTED_IDENTIFIERS = {
 
 
 def string_literal(body: str) -> str:
-    """A string literal's body as the canonical literal of the bytes ClickHouse reads from it."""
     data = bytearray()
     i = 0
     while i < len(body):
@@ -120,7 +116,7 @@ def text_sql_tokens(sql: str) -> list[str]:
             continue
         closing_quote = UNICODE_CLOSING_QUOTE.get(char)
         if closing_quote is not None:
-            # ClickHouse reads curly-quoted text as written and stores it as '...' or `...`.
+            # ClickHouse stores curly-quoted text, without reading escapes, as '...' or `...`.
             end = sql.find(closing_quote, i + 1)
             if end < 0:
                 raise ValueError("Unterminated SQL quote")
@@ -133,7 +129,7 @@ def text_sql_tokens(sql: str) -> list[str]:
             i = end + 1
             continue
         if char == "$":
-            # ClickHouse reads $tag$...$tag$ as a raw string and stores it as '...'.
+            # ClickHouse stores $tag$...$tag$, without reading escapes, as '...'.
             tag = _HEREDOC_TAG.match(sql, i)
             end = -1 if tag is None else sql.find(tag.group(), tag.end())
             if tag is not None and end >= 0:
@@ -155,8 +151,6 @@ def text_sql_tokens(sql: str) -> list[str]:
     return tokens
 
 
-# Keywords that are operators after an operand (`a OR (b)`) but function names
-# in operand position (`or(a, b)`), and keywords that are never function names.
 _BINARY_KEYWORDS = {"and", "or", "in", "is", "like", "ilike", "between", "div", "mod", "regexp"}
 _PREFIX_KEYWORDS = {"not", "case", "when", "then", "else"}
 
@@ -167,7 +161,6 @@ def _ends_operand(token: str | None) -> bool:
     if token in (")", "]", "}") or token[:1] in ("'", '"', "`"):
         return True
     word = token.lower()
-    # NOT and GLOBAL end an operand for what follows: `x NOT IN (...)`, `x GLOBAL IN (...)`.
     return (
         re.match(r"[\w$]", token) is not None
         and word not in _BINARY_KEYWORDS
@@ -176,7 +169,6 @@ def _ends_operand(token: str | None) -> bool:
 
 
 def _is_call(tokens: list[str], i: int) -> bool:
-    """Whether `(` at tokens[i] calls the word before it rather than following a keyword."""
     word = tokens[i - 1]
     if not re.fullmatch(r"[^\W\d]\w*", word):
         return False
@@ -195,8 +187,7 @@ def format_text_sql(tokens: list[str]) -> str:
             or token in (")", "]", "}", ",", ".")
             or previous in ("(", "[", "{", ".")
             or (token == "(" and _is_call(tokens, i))
-            # `[` after an operand subscripts it, as ClickHouse writes `lower(s)[1]`;
-            # after an operator or keyword it opens an array: `x IN [1]`, `NOT [1]`.
+            # ClickHouse writes lower(s)[1], but x IN [1] and NOT [1].
             or (token == "[" and _ends_operand(previous) and previous.lower() != "not")
         )
         parts.append(("" if tight else " ") + token)
@@ -227,13 +218,11 @@ def text_expression_fingerprint(sql: str) -> str:
 
 
 def text_sql_fingerprint(sql: str) -> list[str]:
-    """Ignore redundant simple identifier quotes only for comparisons."""
     result = []
     for token in text_sql_tokens(sql):
         match = re.fullmatch(r'([`"])([A-Za-z_][A-Za-z0-9_]*)\1', token)
         if match:
             identifier = match[2]
-            # Normalize quote style without erasing meaningful quotes or case.
             result.append(
                 f"`{identifier}`" if identifier.lower() in _QUOTED_IDENTIFIERS else identifier
             )

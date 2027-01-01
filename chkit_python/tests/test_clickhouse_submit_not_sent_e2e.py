@@ -1,11 +1,3 @@
-"""A submit that never sent its request (#800).
-
-A submit proves it was never sent only when its connect was refused or its
-host did not resolve, before it wrote a byte. Every other failure may follow
-a request the server read, and keeps the error a poll has to explain. The
-twin of TS ``packages/clickhouse/src/submit-not-sent.test.ts``.
-"""
-
 from __future__ import annotations
 
 import socket
@@ -27,8 +19,6 @@ from tests.e2e_testkit import resolve_live_env
 
 
 class _Listener:
-    """A TCP listener that hands each connection to ``serve``, recording what it read."""
-
     def __init__(self, serve: Callable[[socket.socket, _Listener], None]) -> None:
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
@@ -70,7 +60,7 @@ def _config(url: str) -> ChxResolvedClickHouseConfig:
 
 
 def _guard() -> None:
-    """A submit's guard that never refuses, as migrate's is before a give-up."""
+    ...
 
 
 def _submit_error(client: ClickHouseClient) -> BaseException:
@@ -80,8 +70,7 @@ def _submit_error(client: ClickHouseClient) -> BaseException:
 
 
 def _client_sending_to(port: int) -> ClickHouseClient:
-    """A client whose submit driver opened against the live target, then sends
-    its requests to ``port``: the open is not the submit's request."""
+    # The driver sends queries as it opens, so it opens against the live target.
     env = resolve_live_env()
     config = ChxResolvedClickHouseConfig(
         url=env.clickhouse_url,
@@ -118,7 +107,6 @@ def test_a_refused_connect_of_the_request_is_never_sent() -> None:
 
 
 def test_a_refused_connect_of_a_submit_without_a_guard_is_never_sent() -> None:
-    """As in TS, the proof needs no guard: backfill submits without one."""
     port = _closed_port()
     with pytest.raises(SubmitNotSentError, match="connection refused"):
         _client_sending_to(port).submit("INSERT INTO t SELECT 1", query_id="r800-id")
@@ -161,7 +149,6 @@ def test_a_request_that_reached_the_server_may_have_been_sent(
 def test_a_refused_connect_after_the_submit_wrote_a_byte_may_have_been_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A second connection's refusal says nothing about the first one's write."""
     listener = _Listener(lambda conn, lst: lst.read_request(conn))
     client = _client_sending_to(listener.port)
     driver = client._submit_driver()

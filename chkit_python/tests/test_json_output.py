@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.json_output`."""
-
 from __future__ import annotations
 
 import json

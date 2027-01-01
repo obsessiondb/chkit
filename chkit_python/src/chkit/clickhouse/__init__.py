@@ -1,5 +1,3 @@
-"""Strict ClickHouse client wrapper."""
-
 from chkit.clickhouse.client import (
     ClickHouseClient,
     ClickHouseColumnMeta,

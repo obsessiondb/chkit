@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.commands.drift_diff` + `drift_compare`."""
-
 from __future__ import annotations
 
 import re
@@ -50,8 +48,6 @@ from chkit.core.model import (
     view,
 )
 
-# ---------- diff_by_name ----------
-
 
 def test_diff_by_name_missing_extra_changed() -> None:
     expected = [{"name": "a", "v": 1}, {"name": "b", "v": 2}, {"name": "c", "v": 3}]
@@ -65,9 +61,6 @@ def test_diff_by_name_missing_extra_changed() -> None:
 def test_diff_by_name_empty_lists() -> None:
     result = diff_by_name([], [], lambda _: "", lambda _: "")
     assert result.missing == result.extra == result.changed == []
-
-
-# ---------- diff_settings ----------
 
 
 def test_diff_settings_detects_value_mismatch_and_missing() -> None:
@@ -85,12 +78,9 @@ def test_diff_settings_orders_keys() -> None:
 
 
 def test_diff_settings_orders_keys_by_code_point() -> None:
-    # #703: same order as TS, U+FF5E before U+1F600 (a UTF-16 surrogate pair).
+    # U+FF5E before U+1F600: UTF-16 code unit order, unlike Python's.
     high, fullwidth = "a\U0001f600", "a\uff5e"
     assert diff_settings({high: 1, fullwidth: 1}, {high: 2, fullwidth: 2}) == [fullwidth, high]
-
-
-# ---------- diff_named_shape_maps ----------
 
 
 def test_diff_named_shape_maps_diffs_changed_and_missing() -> None:
@@ -98,9 +88,6 @@ def test_diff_named_shape_maps_diffs_changed_and_missing() -> None:
     assert "b" in diffs
     assert "c" in diffs
     assert "a" not in diffs
-
-
-# ---------- compare_schema_objects ----------
 
 
 def _so(kind: str, database: str, name: str) -> SchemaObjectShape:
@@ -143,9 +130,6 @@ def test_compare_objects_identical_returns_empty_buckets() -> None:
     assert result.object_drift == []
 
 
-# ---------- summarize_drift_reasons ----------
-
-
 def test_summarize_drift_aggregates_object_and_table_codes() -> None:
     expected = [_so("table", "db", "a")]
     object_result = compare_schema_objects(expected, [])
@@ -154,9 +138,6 @@ def test_summarize_drift_aggregates_object_and_table_codes() -> None:
     assert summary.object == 1
     assert summary.table == 0
     assert summary.counts.get("missing_object") == 1
-
-
-# ---------- compare_table_shape ----------
 
 
 def _t(
@@ -306,15 +287,12 @@ _INNER = ("n.p", "Nested(q UInt16)")
     # A column declared with a leaf's name replaces the leaf, in either order.
     ([_N, _PLAIN], [_PLAIN], None),
     ([_PLAIN, _N], [_PLAIN], None),
-    # A dotted column that is no leaf of `n`.
     ([_N, _TAG], [_TAG], (["n"], [], [])),
-    # A leaf with the name of another Nested column.
     (
         [_INNER, _OUTER],
         [("n.p.q", "Array(UInt16)"), ("n.p", "Array(UInt8)"), ("n.r", "Array(UInt8)")],
         None,
     ),
-    # The first of two leaves with the same name.
     ([("n", "Nested(`p.q` UInt8)"), _INNER], [("n.p.q", "Array(UInt8)")], None),
 ])
 def test_nested_follows_clickhouse_when_names_collide(
@@ -361,7 +339,6 @@ def test_table_shape_detects_engine_mismatch() -> None:
     assert "engine_mismatch" in detail.reason_codes
 
 
-# ObsessionDB and ClickHouse Cloud store Replicated* as Shared*, without the path and replica (#669).
 @pytest.mark.parametrize(
     ("expected_engine", "actual_engine", "mismatch"),
     [
@@ -373,7 +350,6 @@ def test_table_shape_detects_engine_mismatch() -> None:
             False,
         ),
         ("ReplicatedReplacingMergeTree(v)", "SharedReplacingMergeTree(v)", False),
-        # ObsessionDB keeps an expression path as written.
         (
             "ReplicatedReplacingMergeTree(concat('/clickhouse/tables/', currentDatabase()), '{replica}', v)",
             "SharedReplacingMergeTree(concat('/clickhouse/tables/', currentDatabase()), '{replica}', v)",
@@ -383,7 +359,6 @@ def test_table_shape_detects_engine_mismatch() -> None:
         ("ReplicatedVersionedCollapsingMergeTree(id, v)", "SharedVersionedCollapsingMergeTree(id, v)", False),
         ("ReplicatedReplacingMergeTree(v)", "SharedMergeTree", True),
         ("ReplicatedReplacingMergeTree('/p', '{replica}', v)", "SharedReplacingMergeTree(id)", True),
-        # A server without Shared engines really has a non-replicated table.
         ("ReplicatedMergeTree()", "MergeTree", True),
     ],
 )
@@ -397,8 +372,6 @@ def test_table_shape_replicated_engine_on_shared_server(
     assert (detail is not None and detail.engine_mismatch) is mismatch
 
 
-# Column names and string literals in engine arguments are case-sensitive (#673).
-# The server rewrites the case of function names and operator keywords only.
 @pytest.mark.parametrize(
     ("expected_engine", "actual_engine", "mismatch"),
     [
@@ -430,15 +403,12 @@ def test_table_shape_engine_argument_case(expected_engine: str, actual_engine: s
     assert (detail is not None and detail.engine_mismatch) is mismatch
 
 
-# A quoted name compares as the server writes it back (#679).
 @pytest.mark.parametrize(
     ("expected_engine", "actual_engine", "mismatch"),
     [
-        # The server writes the Null engine as `Null`.
         ("Null", "`Null`", False),
         ("Null()", "`Null`", False),
         ("`Null`", "`Null`", False),
-        # It writes a quoted name bare unless the name needs its quotes.
         ("ReplacingMergeTree(`Ver`)", "ReplacingMergeTree(Ver)", False),
         ('ReplacingMergeTree("Ver")', "ReplacingMergeTree(Ver)", False),
         ("`ReplacingMergeTree`(Ver)", "ReplacingMergeTree(Ver)", False),
@@ -456,7 +426,6 @@ def test_table_shape_engine_argument_case(expected_engine: str, actual_engine: s
         # Newer servers quote `cube` as a keyword, older ones write it bare.
         ("ReplacingMergeTree(`cube`)", "ReplacingMergeTree(cube)", False),
         ("ReplacingMergeTree(`cube`)", "ReplacingMergeTree(`cube`)", False),
-        # Quoting that changes the name or what it means still counts: a bare `true` or `nan` is a literal.
         ("ReplacingMergeTree(`Ver`)", "ReplacingMergeTree(ver)", True),
         ("ReplacingMergeTree(`from`)", "ReplacingMergeTree(From)", True),
         ("ReplacingMergeTree(`my ver`)", "ReplacingMergeTree(`my Ver`)", True),
@@ -465,7 +434,6 @@ def test_table_shape_engine_argument_case(expected_engine: str, actual_engine: s
         ("ReplacingMergeTree(`Null`)", "ReplacingMergeTree(`null`)", True),
         ("ReplacingMergeTree(`true`)", "ReplacingMergeTree(true)", True),
         ("ReplacingMergeTree(`nan`)", "ReplacingMergeTree(nan)", True),
-        # In an expression, as the server writes a sharding key back.
         ("Distributed(c, app, t, cityHash64(`And` + 1))", "Distributed('c', 'app', 't', cityHash64(And + 1))", False),
         ("Distributed(c, app, t, cityHash64(`And` + 1))", "Distributed('c', 'app', 't', cityHash64(and + 1))", True),
         ("Distributed(c, app, t, if(`And` > 1, 1, 0))", "Distributed('c', 'app', 't', if(And > 1, 1, 0))", False),
@@ -521,9 +489,6 @@ def test_table_shape_ignores_stored_enclosing_index_parens() -> None:
     assert compare_table_shape(_t(indexes=[expected_idx]), _it(indexes=[stored_idx])) is None
 
 
-# A schema may write more than one pair (``((s))``); ObsessionDB keeps the one
-# chkit renders and stock ClickHouse none, so every enclosing pair is peeled,
-# quote-aware (#512).
 @pytest.mark.parametrize(
     ("declared", "stored"),
     [
@@ -614,9 +579,6 @@ def test_table_shape_detects_select_vs_index_projection_mismatch() -> None:
     assert "projection_mismatch" in detail.reason_codes
 
 
-# ---------- column expressions ----------
-
-
 def _changed_columns(expected: ColumnDefinition, actual: ColumnDefinition) -> list[str] | None:
     id_ = ColumnDefinition(name="id", type="UInt64")
     detail = compare_table_shape(_t(columns=[id_, expected]), _it(columns=[id_, actual]))
@@ -638,8 +600,6 @@ def test_table_shape_default_value_of_type_name_matches_bare_column_only_when_ep
     assert _changed_columns(materialized, zero) == ["zero"]
 
 
-# #409 (port of #275): introspection unwraps Nullable(T) into type=T plus
-# nullable=True, so an inline Nullable type matches it.
 def test_table_shape_equates_inline_nullable_types_with_the_introspected_nullable_property() -> None:
     for type_ in ["String", "DateTime64(3, 'UTC')", "Decimal(12, 3)"]:
         inline = ColumnDefinition(name="value", type=f"Nullable({type_})")
@@ -693,12 +653,7 @@ def test_table_shape_keeps_defaults_comments_and_default_kinds_in_nullable_compa
         assert _changed_columns(expected, column) == ["value"]
 
 
-# ---------- compare_view_shape (#382) ----------
-
-
 class _FormatCanonicalizer:
-    """Stand-in for ClickHouse's formatter: spaces after commas, ``!=`` spaced."""
-
     def __init__(self, *, queries: bool = True) -> None:
         self._queries = queries
 
@@ -840,10 +795,6 @@ def test_view_query_strips_the_session_database_clickhouse_adds_to_a_dictionary_
     )
     drift = compare_view_shape(expected, elsewhere, "app", _FormatCanonicalizer())
     assert [d.code for d in drift] == ["query_mismatch"]
-
-
-# ---------- compare_dictionary_shape SOURCE (#492) ----------
-# Without a canonicalizer, compare_dictionary_shape compares only SOURCE.
 
 
 def _with_source(source: str) -> DictionaryDefinition:
@@ -1036,9 +987,6 @@ def test_a_source_in_a_quoted_name_never_sends_the_credentials_to_the_formatter(
         assert marker not in printed
 
 
-# #383: a codec added, removed or changed on the server is drift, while the
-# forms ClickHouse fills in (ZSTD(1), LZ4HC(0), no DoubleDelta width, no FPC
-# float size) are not.
 def test_table_shape_compares_column_codecs_in_the_form_clickhouse_stores_them() -> None:
     column = ColumnDefinition(name="value", type="Float64")
 
@@ -1074,7 +1022,6 @@ def test_table_shape_compares_column_codecs_in_the_form_clickhouse_stores_them()
         assert _changed_columns(expected, actual) == ["value"]
 
 
-# #466: what ClickHouse stores compares equal to what the schema declares.
 def test_table_shape_compares_a_column_type_in_the_spacing_clickhouse_stores() -> None:
     pairs = [
         ("Decimal(10,2)", "Decimal(10, 2)"),
@@ -1108,11 +1055,9 @@ def test_table_shape_compares_a_column_type_in_the_spacing_clickhouse_stores() -
 def test_table_shape_compares_a_literal_default_by_value_as_generate_does() -> None:
     same: list[tuple[object, str]] = [
         (1e21, "1e21"),
-        # ClickHouse stores ``9007199254740993.`` as the Float64 it reads.
         ("fn:9007199254740993.", "9007199254740992."),
         (2.0, "2."),
         ("it's", "'it\\'s'"),
-        # The `)` inside the heredoc is text, so the outer pair still wraps it (#587).
         ("fn:($$a)$$)", "'a)'"),
     ]
     for declared, stored in same:

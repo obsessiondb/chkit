@@ -1,5 +1,3 @@
-"""Analyze facade — port of ``chunking/analyze.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.planner import generate_chunk_plan

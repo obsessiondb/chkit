@@ -1,10 +1,3 @@
-"""Names are trimmed as TS ``String.prototype.trim`` trims them (#580).
-
-JavaScript strips ``\\ufeff`` but keeps ``\\x1c``-``\\x1f`` and ``\\x85``, which
-Python's ``str.strip`` treats the other way round. Each test mirrors a TS test
-with the same input and expected output (named in its comment).
-"""
-
 from __future__ import annotations
 
 from chkit.cli.commands.generate_rename_mappings import (
@@ -43,7 +36,6 @@ def _wrap(name: str) -> str:
     return f"﻿{name}\x85"
 
 
-# TS packages/core/src/name-trim.test.ts "canonical names of every kind".
 def test_canonical_names_of_every_kind_trim_javascript_whitespace() -> None:
     t, v, mv, d = canonicalize_definitions([
         table(
@@ -110,7 +102,6 @@ def test_canonical_names_of_every_kind_trim_javascript_whitespace() -> None:
     assert (d.range.min, d.range.max) == ("lo\x85", "hi\x85")
 
 
-# TS packages/core/src/name-trim.test.ts "a column named in the engine arguments ...".
 def test_an_engine_argument_keeps_a_trailing_nel() -> None:
     definition = table(
         database="app",
@@ -127,14 +118,12 @@ def test_an_engine_argument_keeps_a_trailing_nel() -> None:
     ]
 
 
-# TS packages/core/src/cutover.test.ts "parseCutoverRequest" > "trims JavaScript whitespace".
 def test_cutover_request_trims_javascript_whitespace() -> None:
     assert parse_cutover_request("﻿app.events﻿=﻿id\x85, \x1cuser_id") == (
         CutoverRequest("app", "events", ["id\x85", "\x1cuser_id"])
     )
 
 
-# TS packages/cli/src/test/runtime/table-scope.test.ts "trims JavaScript whitespace".
 def test_table_selector_trims_javascript_whitespace() -> None:
     selector = parse_table_selector("﻿analytics﻿.﻿events\x85")
     assert (selector.mode, selector.database, selector.value) == (
@@ -144,7 +133,6 @@ def test_table_selector_trims_javascript_whitespace() -> None:
     )
 
 
-# TS packages/cli/src/test/commands/generate/rename-mappings.test.ts.
 def test_rename_mappings_trim_javascript_whitespace() -> None:
     assert parse_rename_table_mappings(["﻿db.old\x85 = db﻿.﻿new"]) == [
         TableRenameMapping(
@@ -162,7 +150,6 @@ def test_rename_mappings_trim_javascript_whitespace() -> None:
     ]
 
 
-# TS packages/clickhouse/src/index-constraints-introspection.test.ts "projection and constraint names".
 def test_create_table_parser_names_trim_javascript_whitespace() -> None:
     query = (
         "CREATE TABLE app.t (`id` UInt64, "
@@ -177,7 +164,6 @@ def test_create_table_parser_names_trim_javascript_whitespace() -> None:
     assert [c.name for c in parse_constraints_from_create_table_query(query)] == ["\x85c"]
 
 
-# TS packages/clickhouse/src/index-constraints-introspection.test.ts "dictionary attribute ...".
 def test_create_dictionary_parser_names_trim_javascript_whitespace() -> None:
     query = (
         "CREATE DICTIONARY app.d (`\x85k﻿` UInt64, `k2` UInt64) "
@@ -189,7 +175,6 @@ def test_create_dictionary_parser_names_trim_javascript_whitespace() -> None:
     assert parse_dictionary_primary_key_from_create_dictionary_query(query) == ["k1\x85", "k2"]
 
 
-# TS packages/plugin-pull/src/index.test.ts "parseRefreshClause DEPENDS ON entries trim ...".
 def test_refresh_depends_on_trims_javascript_whitespace() -> None:
     refresh = parse_refresh_clause(
         "CREATE MATERIALIZED VIEW app.mv REFRESH EVERY 1 HOUR "

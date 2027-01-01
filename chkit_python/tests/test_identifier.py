@@ -1,5 +1,3 @@
-"""Tests for ``chkit.core.identifier`` (TS ``unquoteIdentifiers``)."""
-
 from __future__ import annotations
 
 from chkit.core.identifier import unquote_identifiers
@@ -14,7 +12,6 @@ def test_unquotes_backtick_identifiers_and_resolves_escapes() -> None:
 
 
 def test_reads_other_escapes_as_clickhouse_does() -> None:
-    # #639
     assert unquote_identifiers("(`a\\q`, `b\\x41`, `c\\Nd`, `e\\%`)") == "(a\\q, bA, cd, e\\%)"
 
 

@@ -1,14 +1,3 @@
-"""Port of ``packages/plugin-backfill/src/async-backfill-replicas.obsessiondb.e2e.test.ts`` (#289).
-
-A chunk query runs on the replica that received it. On a multi-replica
-service (ObsessionDB, without ``clickhouse.cluster``) a resume whose reads
-land on another replica used to miss the running chunk and submit it again.
-The test submits until a chunk runs on a replica other than the one the
-resuming client reads from; the single-node local stack has only that replica.
-
-Hard-fails (never skips) when the server is unreachable.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -44,8 +33,7 @@ def test_chunk_running_on_another_replica_resumes_as_running() -> None:
         for index in range(_MAX_SUBMITS):
             candidate = f"c{index}"
             query_id = f"backfill-{plan_id}-{candidate}"
-            # A new client is a new connection, which the load balancer may
-            # send to any replica. submit() blocks until the query finishes.
+            # A new connection may reach any replica; submit() blocks until the query finishes.
             worker = threading.Thread(target=_submit, args=(env, query_id), daemon=True)
             worker.start()
             workers.append(worker)
@@ -79,7 +67,6 @@ def test_chunk_running_on_another_replica_resumes_as_running() -> None:
             build_query=lambda _chunk_id: _CHUNK_SQL,
             concurrency=1,
             poll_interval_ms=250,
-            # A run that stopped between submitting the chunk and recording it.
             resume_from={chunk_id: BackfillChunkState(status="pending")},
             on_progress=on_progress,
         )
@@ -128,8 +115,6 @@ def _running_hosts(
 
 
 class _RecordingExecutor:
-    """Delegates to a native client and records submissions."""
-
     def __init__(self, inner: ClickHouseClient) -> None:
         self._inner = inner
         self.submitted: list[str] = []

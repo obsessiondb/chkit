@@ -1,14 +1,4 @@
-"""1:1 port of ``packages/plugin-backfill/src/chunking/services/metadata-source.e2e.test.ts``.
-
-Regression e2e for chkit#320: a part whose min/max index is empty reports
-min_time = 1970-01-01 in system.parts. It must not pull its partition into
-every --from/--to window.
-
-Requires a reachable ClickHouse (defaults to the local test stack on
-``CHKIT_TEST_PORT``, default 8123; see ``tests/e2e_testkit.py``). Hard-fails
-when the server is unreachable — never skips.
-"""
-
+# A part whose min/max index is empty reports min_time = 1970-01-01 in system.parts.
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -36,7 +26,7 @@ def client() -> Iterator[ClickHouseClient]:
     try:
         connected = ClickHouseClient.connect(config)
         connected.query("SELECT 1")
-    except Exception as exc:  # connection failure must fail loudly, never skip
+    except Exception as exc:
         pytest.fail(
             f"Failed to connect to ClickHouse at {env.clickhouse_url}: {exc!r}",
             pytrace=False,
@@ -68,9 +58,7 @@ def test_zero_min_time_part_does_not_widen_partition_into_window(
         return [(p.partition_id, p.min_time) for p in introspect_partitions(context)]
 
     try:
-        # remove_empty_parts = 0 keeps the empty part a DELETE mutation leaves
-        # behind, which background cleanup would otherwise drop at an
-        # unpredictable time.
+        # Otherwise background cleanup drops the empty part at an unpredictable time.
         client.execute(
             f"""
             CREATE TABLE {fqn} (id UInt64, t DateTime)
@@ -113,8 +101,7 @@ def test_zero_min_time_part_does_not_widen_partition_into_window(
 def test_date_partition_column_windows_by_min_date_max_date(
     client: ClickHouseClient,
 ) -> None:
-    # chkit#352: for a Date partition column system.parts reports min_time =
-    # max_time = 1970-01-01 and fills min_date/max_date instead.
+    # For a Date partition column system.parts fills min_date/max_date, and min_time is 1970-01-01.
     db = client.database
     table = f"{create_prefix('backfill_date_parts')}events"
     fqn = f"{db}.{table}"

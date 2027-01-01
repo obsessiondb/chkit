@@ -1,11 +1,3 @@
-"""`chkit query --json` prints what the TS CLI prints for the same query (#377).
-
-Both print ClickHouse's own ``FORMAT JSON`` envelope plus the ``query_id``.
-The expected ``meta`` and ``data`` below are the TS output for ``SQL``.
-64-bit integers and Decimals are strings with every digit ClickHouse sent
-(#381), and the table prints the same values.
-"""
-
 from __future__ import annotations
 
 import json
@@ -58,8 +50,6 @@ EXPECTED_META = [
 EXPECTED_DATA = [
     {
         "u8": 1,
-        # Unquoted, TS printed 18446744073709552000 and -9223372036854776000
-        # because JSON.parse reads them as doubles.
         "u64": "18446744073709551615",
         "i64": "-9223372036854775808",
         "s": 'a"b',
@@ -68,7 +58,6 @@ EXPECTED_DATA = [
         "dt": "2026-10-31 00:32:27",
         "dt64": "2026-10-31 00:32:27.123",
         "dec": "12.345",
-        # Unquoted, json.loads read it as the float 1.2345678901234567e+19.
         "d128": "12345678901234567890.123456789",
         "arr_u64": ["18446744073709551615", "1"],
         "nd": "-12.345",
@@ -105,7 +94,6 @@ def test_query_json_prints_the_clickhouse_json_envelope_like_ts(
     result = CliRunner().invoke(app, ["query", SQL, "--json"])
 
     assert result.exit_code == 0, format_test_diagnostic("query --json failed", result)
-    # Like JSON.stringify, non-ASCII text is printed as is, not \u-escaped.
     assert '"utf8": "ñandú €"' in result.stdout
     payload: dict[str, Any] = json.loads(result.stdout)
     assert list(payload) == ["data", "meta", "rows", "statistics", "query_id"]
@@ -145,8 +133,6 @@ def test_query_table_prints_every_digit_like_ts(
 
     assert result.exit_code == 0, format_test_diagnostic("query failed", result)
     cells = [cell.strip() for cell in result.stdout.splitlines()[2].split("│")]
-    # The --json values: strings as they are (no quotes), anything else as
-    # compact JSON, as the TS table prints them.
     assert cells == [
         "1",
         "18446744073709551615",
@@ -169,7 +155,6 @@ def test_query_table_prints_every_digit_like_ts(
 def test_query_json_keeps_numbers_in_json_and_dynamic_columns_like_ts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # #438: a number becomes a string only when a float would change it.
     env = resolve_live_env()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -242,9 +227,6 @@ def test_a_statement_without_a_result_set_prints_no_rows_like_ts(
 def test_a_failing_query_prints_the_clickhouse_message_like_ts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # #413: without clickhouse-connect's "Received ClickHouse exception, code:
-    # N, server response: Code: N. DB::Exception:" prefix and its "(NAME) (for
-    # url ...)" suffix, in the text output and in --json's error.message.
     env = resolve_live_env()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -278,7 +260,6 @@ def test_a_failing_query_prints_the_clickhouse_message_like_ts(
 def test_query_runs_sql_that_starts_with_a_dash_like_ts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # #584: click read SQL that starts with a line comment as an unknown option.
     env = resolve_live_env()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -306,7 +287,6 @@ def test_query_runs_sql_that_starts_with_a_dash_like_ts(
         assert result.exit_code == 0, format_test_diagnostic(f"query {args} failed", result)
         assert json.loads(result.stdout)["data"] == [{"n": -1}], args
 
-    # After `--`, `-1` is SQL: ClickHouse rejects it, not the option parser.
     terminated = CliRunner().invoke(app, ["query", "--", "-1"])
     assert terminated.exit_code == 1, format_test_diagnostic("query -- -1", terminated)
     assert "syntax error" in terminated.stderr.lower()

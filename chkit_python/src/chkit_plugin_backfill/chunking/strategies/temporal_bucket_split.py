@@ -1,5 +1,3 @@
-"""Temporal-bucket splitting — port of ``strategies/temporal-bucket-split.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.partition_slices import (

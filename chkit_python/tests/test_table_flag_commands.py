@@ -1,10 +1,3 @@
-"""``--table`` only where it scopes the command (#565).
-
-generate, migrate, check and drift take it; snapshot rebuild rejects it with
-its own message. Every other command rejects it as an unknown option, as TS
-does, instead of accepting a scope it would ignore.
-"""
-
 from __future__ import annotations
 
 import re
@@ -18,7 +11,6 @@ from chkit.cli.main import app
 # CI forces rich to colour usage errors.
 ANSI_STYLE = re.compile(r"\x1b\[[0-9;]*m")
 
-# The server is never contacted: every command here fails on the flag first.
 CONFIG = """
 from chkit import define_config
 from chkit_plugin_codegen import codegen
@@ -63,7 +55,6 @@ def test_commands_that_ignore_a_scope_reject_table(project: Path, command: list[
     ):
         result = CliRunner().invoke(app, [*command, *flag_args])
         output = ANSI_STYLE.sub("", result.output)
-        # Reported as TS reports an unknown flag (#563).
         assert result.exit_code == 1, (command, flag_args, output)
         assert f"Unknown flag: {flag}" in output, (command, flag_args, output)
     assert not (project / "gen").exists()

@@ -1,6 +1,3 @@
-"""A plugin command gets its flags in ``flags`` and only its positionals in
-``args``, and ``--`` ends its flags, as in the TS CLI (#568)."""
-
 from __future__ import annotations
 
 import json
@@ -59,7 +56,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _echo(*args: str) -> dict[str, Any]:
-    # --json goes first: after --, it would be a positional.
     result = CliRunner().invoke(app, ["plugin", "--json", "echoer", "echo", *args])
     assert result.exit_code == 0, result.output
     payload: dict[str, Any] = json.loads(result.stdout)
@@ -73,13 +69,11 @@ def test_args_hold_the_positionals_and_dash_dash_ends_the_flags() -> None:
         "name": "ada",
         "loud": True,
     }
-    # After --, every token is a positional, global flags included.
     assert _echo("alpha", "--loud", "--", "--name", "x", "-z", "--json", "--") == {
         "args": ["alpha", "--name", "x", "-z", "--json", "--"],
         "name": None,
         "loud": True,
     }
-    # After --, help and the JSON flag are arguments too.
     assert _echo("--", "--help", "-h", "--help-plugins")["args"] == [
         "--help",
         "-h",
@@ -101,7 +95,6 @@ def test_a_dash_dash_before_the_names_ends_the_flags_and_the_names_come_first() 
 @pytest.mark.usefixtures("project")
 def test_a_flag_never_takes_dash_dash_as_its_value() -> None:
     result = CliRunner().invoke(app, ["plugin", "echoer", "echo", "--name", "--", "beta"])
-    # Exit 1, as TS reports a flag error (#563).
     assert result.exit_code == 1, result.output
     assert "Missing value for --name" in ANSI_STYLE.sub("", result.output)
 
@@ -109,7 +102,6 @@ def test_a_flag_never_takes_dash_dash_as_its_value() -> None:
 @pytest.mark.usefixtures("project")
 def test_an_unknown_flag_before_dash_dash_is_still_rejected() -> None:
     result = CliRunner().invoke(app, ["plugin", "echoer", "other", "-z", "--", "x"])
-    # Exit 1, as TS reports a flag error (#563).
     assert result.exit_code == 1, result.output
     assert "Unknown flag: -z" in ANSI_STYLE.sub("", result.output)
 

@@ -1,43 +1,3 @@
-"""Apply one async (long-running) statement with deterministic resume.
-
-1:1 port of ``packages/cli/src/commands/migrate/async-apply.ts``.
-
-Submits the statement via ``ClickHouseClient.submit`` with a random
-``query_id`` of its own, recorded in the journal before the submit (#767),
-and, without waiting for its response, polls
-``query_status`` until terminal. The per-statement journal state
-is written before submit (prepared, then submitted) and on a terminal
-outcome (completed, or failed for a SELECT or INSERT the server rejected
-before it started) so a CLI crash or kill mid-migration can resume on the
-next run.
-
-Key invariants:
-
-- A re-run attaches to an in-flight server-side query by the id a fenced
-  journal record names. Every attempt submits under a new random id (#701,
-  #767), which no other attempt or run submits.
-- ``before_retry`` SQL (parsed from the migration's ``-- before-retry:``
-  line) runs only on resubmit, never on first attempt.
-- A re-run of a step journaled ``started`` that no replica runs any more
-  reads that attempt's outcome from ``system.query_log`` (#672) when the
-  record is fenced: a ``QueryFinish`` is recorded as completed instead of
-  resubmitted, and a missing entry is checked again while query_log is
-  flushed (#701). A started attempt without an outcome stops the run with
-  ``async_outcome_unknown`` (#767).
-- Status ``unknown`` is a transient state (just-submitted or
-  just-finished gap); loop until ``running`` / ``finished`` / ``failed``.
-  A submit the client proved was never sent, found before a poll and
-  before any poll found the query, tries to put the record back to
-  prepared and stops the run; a re-run that confirms it prepared submits
-  it again (#800). Any other failed submit request records nothing: only
-  the server's record for the id decides the outcome (#767). After
-  ``MAX_UNKNOWN_POLLS`` unknown polls in a row, every replica is read
-  again and, while still unknown, rechecked as query_log is flushed; still
-  unknown, the run stops with ``async_outcome_unknown`` and the attempt
-  stays recorded as started.
-- Every entry of an attempt's id is that attempt's.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -77,51 +37,20 @@ from chkit.clickhouse.client import (
 from chkit.core.jsnum import js_math_round, js_number_to_string, js_to_fixed
 
 POLL_INTERVAL_SECONDS = 5.0
-# How the first poll interval is split, so a short statement ends early. Only
-# its last poll counts toward the limits below and logs, as each later one does.
 _FIRST_INTERVAL_WAITS = (0.05, 0.15, 0.3, 0.5)
-# Every attempt, the first included, submits under a random query id of its
-# own, recorded in the journal before the submit (#767), so every
-# system.query_log entry of that id is the attempt's. The bound on them only
-# lets query_log prune its partitions (event_date), and leaves replica clocks
-# an hour of skew: an entry it misses reads as no outcome, which stops a
-# re-run instead of retrying.
+# Allows for replica clock skew; the bound lets query_log prune its partitions.
 QUERY_LOG_MARGIN_MS = 3_600_000
-# Poll request failures in a row (#657).
 MAX_TRANSIENT_POLL_ERRORS = 20
-# The last_error of a 'started' record this release writes. The record is
-# fenced (OperationState.attempt_fenced): its query id names this attempt
-# alone, and a retry by this release journals the attempt failed before its
-# before-retry SQL runs, so a QueryFinish of the id is the statement's
-# outcome (#767). Releases from #701 wrote the same text, under the
-# statement's deterministic id for a first attempt, without the fence.
 ATTEMPT_RECORD_MARKER = (
     "submitted under its own query id; a retry reads its outcome from system.query_log"
 )
-# The last_error of a 'started' record of an attempt that was never sent
-# (#767). The record moves to ATTEMPT_RECORD_MARKER, and the server returns
-# it, before the statement is submitted, so a re-run that finds an attempt
-# still prepared, with nothing of its id on the server, runs it again.
+# Stored in the journal and matched by re-runs, so the text must not change.
 PREPARED_RECORD_MARKER = "prepared under its own query id; not submitted yet"
-# query_log is flushed on a timer, every 7.5 s by default. A fenced started
-# attempt that no replica runs and that has no query_log entry is checked
-# again this many times, QUERY_LOG_FLUSH_RECHECK_INTERVAL_SECONDS apart,
-# before it counts as having no outcome, so an attempt that ended right before
-# the check is found (#701).
+# query_log is flushed every 7.5 s by default, so an ended attempt can be missing from it.
 QUERY_LOG_FLUSH_RECHECKS = 5
-# Polls in a row that find the query neither running nor in query_log before
-# the run reads every replica once more, then stops without an outcome (#767).
 MAX_UNKNOWN_POLLS = 20
 QUERY_LOG_FLUSH_RECHECK_INTERVAL_SECONDS = 2.0
-# An async statement is journaled complete at its QueryFinish (#812). A
-# mutation (ALTER ... UPDATE/DELETE, a lightweight DELETE) and a replicated
-# ALTER, OPTIMIZE or TRUNCATE finish once queued unless the query waits for
-# them on every replica, and ON CLUSTER DDL once queued when its wait is off
-# (a timeout of 0) or a mode finishes despite a host that timed out or
-# failed. These make the query wait for the work, and fail when it does not
-# complete. They go after --setting values; a SETTINGS clause in the
-# statement still wins. A SELECT or an INSERT queues no such work and is sent
-# without them, so a profile that fixes one of them does not reject a load.
+# Mutations, replicated ALTERs and ON CLUSTER DDL finish once queued unless told to wait.
 ASYNC_COMPLETION_SETTINGS: dict[str, str] = {
     "mutations_sync": "2",
     "alter_sync": "2",
@@ -131,12 +60,9 @@ ASYNC_COMPLETION_SETTINGS: dict[str, str] = {
 
 
 def async_submit_settings(sql: str, settings: dict[str, str] | None) -> dict[str, str] | None:
-    """The settings an async statement is submitted with (TS ``asyncSubmitSettings``)."""
     if rejection_runs_nothing(sql):
         return settings
-    # A server before ClickHouse 24.4 rejects lightweight_deletes_sync as an
-    # unknown setting (its lightweight DELETE always waits), so it is pinned
-    # only over a --setting value, which that server would reject anyway.
+    # ClickHouse before 24.4 rejects lightweight_deletes_sync as an unknown setting.
     deletes = (
         {}
         if settings is None or "lightweight_deletes_sync" not in settings
@@ -145,8 +71,6 @@ def async_submit_settings(sql: str, settings: dict[str, str] | None) -> dict[str
     return {**(settings or {}), **ASYNC_COMPLETION_SETTINGS, **deletes}
 
 
-# ClickHouse's ACCESS_DENIED (497) for system.query_log, as the native client
-# relays it.
 _QUERY_LOG_ACCESS_DENIED = re.compile(
     r"(ACCESS_DENIED|Code: 497|Not enough privileges)[\s\S]*query_log"
     r"|query_log[\s\S]*(ACCESS_DENIED|Code: 497)"
@@ -179,37 +103,23 @@ class AsyncApplyInput:
     statement_index: int
     operation_type: str
     operation_key: str
-    # ``statement_fingerprint(sql)``, recorded with every write of this statement (#599).
     fingerprint: str
     before_retry: str | None
     log: Callable[[str], None]
     poll_interval_seconds: float = POLL_INTERVAL_SECONDS
-    # --setting values, sent with the submitted statement and its before-retry SQL.
     settings: dict[str, str] | None = None
     query_tracker: QueryTracker | None = None
-    # The run holds no migrate lock because the target database did not exist (#767).
     lockless_bootstrap: bool = False
-    # The outcome a --retry edit's check read for this statement's record (#767).
     known: KnownOutcome | None = None
 
 
 def iso_without_zone(dt: datetime) -> str:
-    """ISO timestamp matching the TS ``new Date().toISOString().replace('Z','')``."""
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
 
 
 def make_deterministic_query_id(
     database: str, journal_table: str, migration_name: str, statement_index: int
 ) -> str:
-    """SHA-256 of ``chkit:{database}:{journal table}:{migration}:{index}`` as a UUID.
-
-    The id earlier releases submitted a statement's first attempt under. The
-    database and journal table keep runs of one migration file against other
-    databases, or by other projects in the same database, from sharing the id
-    (#463). This release submits every attempt under a random id recorded
-    before its submit (#767), and only checks this one in system.processes
-    when the journal has no record of the statement.
-    """
     digest = hashlib.sha256(
         f"chkit:{database}:{journal_table}:{migration_name}:{statement_index}".encode()
     ).hexdigest()
@@ -238,7 +148,6 @@ def upsert_operation(
         update={
             "applied_at": now_iso,
             "operations": operations,
-            # migration_completed stays as-is until apply_migration flips it
             "migration_completed": state.migration_completed,
         }
     )
@@ -248,7 +157,6 @@ def _first_line(value: str) -> str:
     return value.split("\n", 1)[0]
 
 
-# float(value): TS reads a count as a double before dividing it.
 def _format_rows(value: int | None) -> str:
     if value is None or value == 0:
         return "0 rows"
@@ -285,35 +193,15 @@ _T = TypeVar("_T")
 
 
 class _Submission:
-    """The submit request, open on its own thread while the poller runs.
-
-    The request returns when the query ends (or a proxy cuts it), so the
-    poller does not wait for it: TS starts ``db.submit`` without awaiting it.
-    ``error`` is set once the request has failed.
-
-    It is also the request's guard (#767): called before the request starts,
-    and around writing the request (``begin_write`` at its first bytes,
-    ``end_write`` once written), once its connection is open. A run that gives
-    up on it (``abandon``) refuses both, and waits until a send that started
-    connecting was stopped, or one writing was written or failed: the request
-    is written before the run stops, or never started.
-
-    It is created before its thread starts (``start``), so a run stopped while
-    the thread starts can already give it up (#793).
-    """
-
+    # Also the request's guard: once given up, the request was written or never starts.
     def __init__(self, submit: Callable[[_Submission], object]) -> None:
         self.error: Exception | None = None
         self._cond = threading.Condition()
         self._cancelled = False
-        # idle, connecting, writing, sent, done
         self._state = "idle"
-        # Whether a write of the request was let through.
         self._written = False
-        # What a completed abandon returned, so a later one does not wait again.
         self._excluded: bool | None = None
-        # A daemon, so an interrupted run exits while the request is open;
-        # the query keeps running and a re-run attaches to it.
+        # A daemon, so an interrupted run exits while the request is open.
         self._thread = threading.Thread(
             target=self._run, args=(submit,), name=SUBMIT_THREAD_NAME, daemon=True
         )
@@ -324,7 +212,7 @@ class _Submission:
     def _run(self, submit: Callable[[_Submission], object]) -> None:
         try:
             submit(self)
-        except Exception as error:  # the poller decides what it means
+        except Exception as error:
             self.error = error
         finally:
             with self._cond:
@@ -339,7 +227,6 @@ class _Submission:
             self._state = "connecting"
 
     def begin_write(self) -> None:
-        """Start writing the request, unless the run gave up on it."""
         with self._cond:
             if self._cancelled:
                 msg = "The run stopped without an outcome; the submit was not sent"
@@ -348,14 +235,12 @@ class _Submission:
             self._written = True
 
     def end_write(self) -> None:
-        """The request is written, or its write failed."""
         with self._cond:
             if self._state == "writing":
                 self._state = "sent"
                 self._cond.notify_all()
 
     def first_write(self, write: Callable[[], _T]) -> _T:
-        """Write a whole request in one call, unless the run gave up on it."""
         self.begin_write()
         try:
             return write()
@@ -363,20 +248,10 @@ class _Submission:
             self.end_write()
 
     def commit(self) -> None:
-        """A write that writes nothing (a transport without a hook)."""
         self.first_write(lambda: None)
 
     def abandon(self) -> bool:
-        """Give up on the request; return whether a late send is excluded.
-
-        A send not started never starts, and one still connecting never
-        writes: it is waited for up to the connect timeout and a margin. A
-        request whose bytes are being written keeps the run, and its migrate
-        lock, until its write completed or failed, however long that takes;
-        the transport's write timeout bounds it. Once it returned, a later
-        call returns the same answer at once (#793); an interrupted one waits
-        again.
-        """
+        # The run, and its migrate lock, must outlast a write in progress.
         with self._cond:
             self._cancelled = True
             if self._excluded is not None:
@@ -389,7 +264,6 @@ class _Submission:
             return excluded
 
     def abandon_unsent(self) -> bool:
-        """Give up on the request; return whether it was, and will be, never written."""
         excluded = self.abandon()
         with self._cond:
             return excluded and not self._written
@@ -405,7 +279,6 @@ class _Submission:
 
 
 def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa: PLR0912
-    """Submit ``sql`` and poll until terminal, journalling each transition."""
     client = input_.client
     journal_store = input_.journal_store
 
@@ -425,7 +298,6 @@ def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa:
             None,
         )
 
-    # 1. Already completed → skip entirely, when it is this statement that ran (#599)
     if initial_state is not None and prior_op is not None and prior_op.status == "completed":
         assert_completed_statement(
             initial_state,
@@ -440,11 +312,8 @@ def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa:
         )
         return AsyncApplyResult(kind="skipped", operation=prior_op)
 
-    # 2. Currently in flight on the server → attach (no submit, just poll).
     server_now_ms, database = _read_server_state(client)
-    # The id of the attempt the journal tracks. Without a record, the id an
-    # earlier release submitted a statement's first attempt under, so an
-    # attempt of it whose record the journal lost is not run twice.
+    # Without a record, check the id an earlier release used: its attempt may be running.
     query_id = (prior_op.query_id if prior_op is not None else "") or make_deterministic_query_id(
         database,
         resolve_journal_table_name(),
@@ -466,9 +335,7 @@ def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa:
     if recorded.kind == "running":
         return _attach(input_, initial_state, prior_op, query_id, recorded)
 
-    # 3. A started attempt that no replica runs any more finished on the
-    # server when query_log has its QueryFinish (#672): its run ended before
-    # it journaled the outcome. Record it, without compensating or resubmitting.
+    # Its run ended before it journaled the outcome: record it, do not resubmit.
     if (
         recorded.kind == "finished"
         and recorded.status is not None
@@ -477,10 +344,7 @@ def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa:
     ):
         return _record_finished_attempt(input_, initial_state, prior_op, recorded.status)
 
-    # 4. An attempt of this statement's SQL without a server-recorded outcome
-    # may have finished (#767), so running it again, even after before-retry
-    # SQL, could load its rows twice or remove rows that landed. Stop,
-    # writing nothing, so a later run still finds a late query_log entry.
+    # It may have finished, so running it again could load its rows twice.
     if recorded.kind == "unknown":
         raise outcome_unknown_error(
             input_.operation_type,
@@ -491,13 +355,9 @@ def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa:
         )
     _assert_lock_held(input_)
 
-    # 5 / 6. Submit (with optional before-retry on resubmit) under a new
-    # random id, which no other attempt or run ever submits and which is
-    # recorded before its submit (#701, #767). A started attempt that failed
-    # on the server is retried the same way, reported with its error.
+    # A random id, recorded before its submit: no other run can submit under it.
     attempt_query_id = str(uuid.uuid4())
-    # An attempt that was never sent ran nothing: it is submitted again
-    # without the before-retry SQL, which runs only after a rejection or an abandon.
+    # Never sent, so it ran nothing: before-retry SQL must not run.
     if recorded.kind == "unsent":
         input_.log(
             f"  {input_.operation_type}: previous attempt of query_id={query_id} was never "
@@ -515,12 +375,7 @@ def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa:
             f"no longer running (status={prior_status}{err_tail}) — "
             f"running before-retry then resubmitting as query_id={attempt_query_id}"
         )
-        # The checked attempt is journaled failed before it is compensated.
-        # Its QueryFinish can still reach query_log after this check (query_log
-        # is flushed on a timer), and a run that stops between the compensation
-        # and the next 'started' write must not take it for this statement's
-        # outcome on its re-run (#672). Without compensation nothing is written
-        # until the next 'started' write, which replaces the record.
+        # Journaled failed before compensating: a re-run must not take its late QueryFinish.
         if (
             recorded.kind == "failed"
             and initial_state is not None
@@ -534,8 +389,7 @@ def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa:
             f"  {input_.operation_type}: submitting async (query_id={attempt_query_id})"
         )
 
-    # The attempt's start on the server clock, which also stamps query_log,
-    # read before the attempt is journaled and submitted.
+    # On the server clock, which also stamps query_log.
     started_at = iso_without_zone(_EPOCH + timedelta(milliseconds=server_now_ms))
 
     base_state = initial_state or fresh_migration_state(
@@ -553,8 +407,6 @@ def apply_async_statement(input_: AsyncApplyInput) -> AsyncApplyResult:  # noqa:
                 attempt_query_id,
             )
         poll_after_time = _query_log_lower_bound(server_now_ms)
-        # Polling decides the outcome, as in TS: the submit error is raised only
-        # when the server never saw the query, so it is not logged here (#561).
         submission = _Submission(
             lambda before_send: client.submit(
                 input_.sql,
@@ -588,13 +440,7 @@ def _start_and_poll(
     poll_after_time: str,
     started_at: str,
 ) -> AsyncApplyResult:
-    """Start the submit and poll until terminal.
-
-    From the thread's start on, every stop, Ctrl-C included, gives the submit
-    up before the migrate lock is released (#793). A stop before polling
-    whose request was never written puts the record back to prepared; once
-    polling started, the fenced record stays, as in TS.
-    """
+    # Every stop must give the submit up before the migrate lock is released.
     polling = False
     try:
         submission.start()
@@ -616,10 +462,7 @@ def _start_and_poll(
 
 
 def _assert_lock_held(input_: AsyncApplyInput) -> None:
-    """Two runs without the lock could both submit the statement, each under an
-    id of its own (#767). The run stops before it; the next one takes the lock."""
-    # A run with the lock turned off holds none either, unless the user
-    # accepts the risk (#810).
+    # Without the lock, two runs could both submit the statement.
     if migrate_lock_disabled() and not async_without_lock_accepted():
         msg = (
             f"Async migration step {input_.operation_type} (statement "
@@ -649,16 +492,8 @@ def _assert_lock_held(input_: AsyncApplyInput) -> None:
 def _record_attempt(
     input_: AsyncApplyInput, base_state: MigrationRowState, attempt_query_id: str, started_at: str
 ) -> Callable[[BaseException], None]:
-    """Journal the attempt before its submit, read back from the server (#767).
-
-    Returns what puts the record back to prepared when the run stops before
-    the submit.
-    """
     journal_store = input_.journal_store
-    # These writes alone fence a record (#767). The attempt is prepared first,
-    # and moves to "may have been sent" only once the server returned the
-    # prepared record: a run that stops before that move, or whose read of it
-    # lags, leaves an attempt a re-run can tell was never sent.
+    # Marked as sent only once the server returned the prepared record.
     def attempt_record(last_error: str) -> OperationState:
         return OperationState(
             operation_index=input_.statement_index,
@@ -685,8 +520,7 @@ def _record_attempt(
     write_attempt(ATTEMPT_RECORD_MARKER)
 
     def back_to_prepared(error: BaseException) -> None:
-        # Not sent: put the record back to prepared, so a re-run runs it
-        # again without an abandon (#767). Ctrl-C included: it is cleanup (#816).
+        # Never sent: back to prepared, so a re-run runs it without an abandon.
         try:
             with as_cleanup():
                 write_attempt(PREPARED_RECORD_MARKER)
@@ -710,10 +544,7 @@ def _attach(
     query_id: str,
     recorded: RecordedAttempt,
 ) -> AsyncApplyResult:
-    """Poll a running earlier attempt until terminal, when its fenced record names it."""
-    # Only a fenced record's id names the running attempt alone; any other
-    # may also name earlier attempts, whose QueryFinish polls could take
-    # for this one's outcome (#767).
+    # Only a fenced id names one attempt; another can match an older QueryFinish.
     if recorded.after_time is None or prior_op is None:
         reason = recorded.reason
         msg = (
@@ -727,7 +558,6 @@ def _attach(
         f"  {input_.operation_type}: query_id={query_id} already running on "
         f"server — attaching to in-flight query"
     )
-    # The record already names the attempt, and stays as it is.
     return _poll_until_terminal(
         input_=input_,
         migration_state=initial_state,
@@ -763,13 +593,6 @@ def _poll_until_terminal(
     fingerprint: str,
     back_to_prepared: Callable[[BaseException], None] | None = None,
 ) -> AsyncApplyResult:
-    """Poll, then wait for the submit request to close, as TS does.
-
-    Only an ``Exception`` waits for it. On Ctrl-C (any ``BaseException``) the
-    run gives the submit up first, through its guard, which waits for a
-    connect or a write under way (#767), then stops without waiting for the
-    response: the migrate lock is released only after that.
-    """
     try:
         result = _poll(
             input_=input_,
@@ -782,8 +605,7 @@ def _poll_until_terminal(
             back_to_prepared=back_to_prepared,
         )
     except Exception:
-        # A run that stopped without an outcome does not wait for a submit
-        # request that may never settle (#767).
+        # The submit request may never settle.
         if submission is not None and not submission.abandoned:
             submission.wait()
         raise
@@ -809,11 +631,7 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
 ) -> AsyncApplyResult:
     poll_started_at = time.monotonic()
     transient_errors = 0
-    # Polls in a row that found the query neither running nor in query_log,
-    # however polling started (#767).
     unknown_polls = 0
-    # Whether a poll found the query on the server: then its submit was sent,
-    # whatever its error says (#800).
     seen_on_server = False
 
     first_waits = list(_FIRST_INTERVAL_WAITS) if input_.poll_interval_seconds > 0 else []
@@ -821,9 +639,6 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
         share = first_waits.pop(0) if first_waits else 1
         early = len(first_waits) > 0
         time.sleep(input_.poll_interval_seconds * share)
-        # A submit the executor proved was never sent (a refused connect, a
-        # failed host lookup) ran nothing: the attempt goes back to prepared and
-        # the run stops, so a re-run submits it again without an abandon (#800).
         not_sent = submission.error if submission is not None else None
         if (
             submission is not None
@@ -847,8 +662,7 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
             transient_errors = 0
         except Exception as poll_error:
             if early:
-                # A gateway can hold each failing poll for minutes, so one failure
-                # ends the early checks.
+                # A gateway can hold each failing poll for minutes.
                 first_waits.clear()
                 debug(
                     "migrate:async",
@@ -879,11 +693,7 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
             input_.migration_name, input_.migration_checksum
         )
 
-        # A submit error (a gateway 524, a lost response) says nothing about
-        # the outcome: the query may have run (#657, #767). Only the server's
-        # record for the id decides it. After the budget, every replica is
-        # read once more, through a query_log flush, before the run stops
-        # with the attempt still recorded as started.
+        # A submit error says nothing about the outcome: only the server's record decides it.
         if not early:
             unknown_polls = unknown_polls + 1 if status.status == "unknown" else 0
         if unknown_polls >= MAX_UNKNOWN_POLLS:
@@ -892,7 +702,6 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
                     input_.client, query_id, input_.operation_type, poll_after_time
                 )
             except Exception as error:
-                # The request's own error, not the check's wrapped message.
                 cause = error.__cause__ or error
                 raise _stop_without_outcome(
                     input_,
@@ -909,7 +718,6 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
                     f"{unknown_polls}\u00d7 in a row",
                 )
             unknown_polls = 0
-        # After the final check too: it can find the query (#800).
         if status.status != "unknown":
             seen_on_server = True
         if early and status.status in ("unknown", "running"):
@@ -927,9 +735,7 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
                 last_error="",
                 fingerprint=fingerprint,
             )
-            # Once the outcome's journal write settled, written or rejected, a
-            # proxy holding the submit's response does not keep the run, or
-            # its migrate lock (#767).
+            # A proxy holding the submit's response must not keep the run or its lock.
             try:
                 input_.journal_store.write_migration_state(
                     upsert_operation(
@@ -941,7 +747,6 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
             finally:
                 if submission is not None:
                     submission.abandon()
-            # TS reads the duration as a double and prints the result as String(n).
             finished_sec = js_number_to_string(
                 js_math_round(float(status.duration_ms or 0) / 1000)
             )
@@ -953,12 +758,8 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
             return AsyncApplyResult(kind="completed", operation=finished_op)
 
         if status.status == "failed":
-            # Only a statement the server rejected before it started (#767)
-            # ran nothing: one that failed while it ran can have applied
-            # writes, so its fenced started record stays for the operator.
+            # A statement that failed while it ran can have applied writes: keep its record.
             if not status.before_start or not rejection_runs_nothing(input_.sql):
-                # A proxy may hold the submit's response: the run stops as
-                # every other stop without an outcome does, without waiting.
                 if submission is not None:
                     submission.abandon()
                 raise _failed_while_running_error(
@@ -977,7 +778,6 @@ def _poll(  # noqa: PLR0912, PLR0915 - one branch per poll outcome, as in TS
                 finished_at=iso_without_zone(datetime.now(tz=UTC)),
                 last_error=status.error or "<unknown>",
                 fingerprint=fingerprint,
-                # A rejection the server recorded for this id: a re-run may retry it.
                 attempt_fenced=True,
             )
             try:
@@ -1012,12 +812,6 @@ def _accept_changed_checksum(
     migration_name: str,
     migration_checksum: str,
 ) -> MigrationRowState | None:
-    """Defense in depth behind apply's re-keying of an edited in-progress state.
-
-    A state whose checksum still differs is accepted only when no statement
-    is recorded as completed or started, and the writes that follow carry
-    the new checksum.
-    """
     if (
         state is None
         or state.migration_completed
@@ -1037,12 +831,6 @@ def _accept_changed_checksum(
 def _stop_without_outcome(
     input_: AsyncApplyInput, query_id: str, submission: _Submission | None, reason: str
 ) -> MigrateError:
-    """Every stop without an outcome (#767).
-
-    The submit is given up, so a request not sent yet never starts, the run
-    does not wait for one that may never settle, and the fenced started
-    record stays for the next run.
-    """
     submit_error = submission.error if submission is not None else None
     if submission is not None:
         submission.abandon()
@@ -1063,7 +851,6 @@ def _stop_without_outcome(
 def _final_outcome_check(
     client: ClickHouseClient, query_id: str, operation_type: str, after_time: str
 ) -> QueryStatus:
-    """After the unknown-poll budget: every replica, then the query_log flush rechecks."""
     status = _check_in_flight(client, query_id, operation_type, after_time)
     if status.status != "unknown":
         return status
@@ -1073,7 +860,6 @@ def _final_outcome_check(
 def _recheck_through_flush(
     client: ClickHouseClient, query_id: str, operation_type: str, after_time: str
 ) -> QueryStatus:
-    """Check the attempt again while query_log is flushed (#701)."""
     status = QueryStatus(status="unknown")
     for _ in range(QUERY_LOG_FLUSH_RECHECKS):
         time.sleep(QUERY_LOG_FLUSH_RECHECK_INTERVAL_SECONDS)
@@ -1089,20 +875,7 @@ def _check_in_flight(
     operation_type: str,
     attempt_after_time: str | None,
 ) -> QueryStatus:
-    """Whether a previous attempt still runs, read on every replica (#246).
-
-    The retry path that follows a 'not running' answer runs before-retry SQL
-    (e.g. a TRUNCATE) and resubmits, so the answer must cover every replica:
-    the attempt runs on the replica that received it. A replica that cannot be
-    read fails the check instead of being skipped, and a failed check stops
-    here, before anything is compensated or resubmitted. Without a started
-    attempt only ``system.processes`` is read: the check needs no outcome, and
-    a fresh server has no ``system.query_log`` until its first log flush. With
-    one, the check also reads the attempt's outcome from ``system.query_log``
-    (#672), and fails like an unreadable replica when query_log cannot be read.
-    A failed outcome lookup leaves the attempt's outcome unknown, so it stops
-    with ``async_outcome_unknown`` (#782).
-    """
+    # Must cover every replica: a retry can TRUNCATE and resubmit under a running attempt.
     try:
         if attempt_after_time is None:
             return client.query_status(query_id, every_replica=True, running_only=True)
@@ -1142,7 +915,6 @@ def _record_finished_attempt(
     op: OperationState,
     status: QueryStatus,
 ) -> AsyncApplyResult:
-    """Journal a started attempt that finished on the server as completed (#672)."""
     finished_op = op.model_copy(
         update={
             "status": "completed",
@@ -1153,7 +925,6 @@ def _record_finished_attempt(
     input_.journal_store.write_migration_state(
         upsert_operation(state, finished_op, iso_without_zone(datetime.now(tz=UTC)))
     )
-    # TS reads the duration as a double and prints the result as String(n).
     finished_sec = js_number_to_string(js_math_round(float(status.duration_ms or 0) / 1000))
     input_.log(
         f"  {input_.operation_type}: previous attempt of query_id={op.query_id} "
@@ -1170,7 +941,6 @@ def _journal_attempt_failed(
     op: OperationState,
     last_error: str,
 ) -> None:
-    """Journal a checked started attempt failed before it is compensated (#672)."""
     journal_store.write_migration_state(
         upsert_operation(
             state,
@@ -1191,15 +961,7 @@ RecordedAttemptKind = Literal["running", "finished", "failed", "unknown", "unsen
 
 @dataclass(frozen=True, slots=True)
 class RecordedAttempt:
-    """What the server shows of the attempt a statement's record names (#767).
-
-    ``running``: ``after_time`` is set when the record is fenced, so its id
-    names that attempt alone. ``failed``: the server's failure of the fenced
-    id. ``unknown``: an attempt of this statement without a server-recorded
-    outcome. ``ended``: no attempt to resolve (none, a server-recorded failure
-    or an abandon, or another statement's SQL).
-    """
-
+    # ``ended``: no attempt to resolve. ``unknown``: it may have run.
     kind: RecordedAttemptKind
     after_time: str | None = None
     reason: str = ""
@@ -1207,21 +969,13 @@ class RecordedAttempt:
     error: str = ""
 
 
-# An outcome ``resolve_recorded_attempt`` read earlier in this run, with the
-# record it read it for (#767).
 KnownOutcome = tuple[OperationState, RecordedAttempt]
 
 
 def reusable_outcome(
     known: KnownOutcome | None, op: OperationState | None, fingerprint: str
 ) -> RecordedAttempt | None:
-    """The outcome read earlier for ``op``, when it stands for a new lookup (#767).
-
-    Only one query_log settled (an unsent, failed or finished attempt, which
-    stays so under the lock), for this very record and the SQL the statement
-    still has. An attempt that ended without one is checked in
-    system.processes again right before the statement runs.
-    """
+    # Only an outcome that query_log settled can stand for a new lookup.
     if known is None or op is None or known[1].kind == "ended":
         return None
     recorded_op, recorded = known
@@ -1277,8 +1031,7 @@ _FAILED_RUNNING = (
     "the next chkit migrate --apply runs the statement again (after its before-retry SQL, "
     "when it has one)"
 )
-# The last_error prefix of a record --abandon reset: the operator's decision
-# to run the statement again (migrate_abandon.py).
+# Must match the text migrate_abandon.py writes.
 _ABANDONED_PREFIX = "abandoned via chkit migrate --abandon (was "
 
 
@@ -1289,27 +1042,14 @@ def resolve_recorded_attempt(  # noqa: PLR0911, PLR0912 - one return per outcome
     migration_name: str,
     op: OperationState | None,
     fingerprint: str,
-    # The statement's SQL, when known: only it can show a rejection ran nothing (#767).
     sql: str | None,
     query_id: str,
     operation_type: str,
     log: Callable[[str], None],
 ) -> RecordedAttempt:
-    """Read the outcome of the attempt ``op`` records, on every replica (#246).
-
-    Only a fenced record's id names its attempt alone, so only its query_log
-    entries count (#767): a QueryFinish completes it, a rejection before the
-    start lets it be retried, and no entry, after the query_log flush
-    rechecks (#701), is unknown. A started record without the fence, or a
-    failed one that no rejection or abandon recorded, may have finished, so
-    it is unknown once it no longer runs. The record is read as it was
-    recorded, whatever SQL the statement has now (an edit, a plugin's
-    onBeforeApply rewrite).
-    """
+    # Without a fence, a started attempt that no longer runs may have finished.
     recorded = op is not None and op.query_id != ""
     other_sql = op is not None and op.fingerprint not in ("", fingerprint)
-    # Only this release writes a prepared record, and only under an id of its
-    # own, so its id names that attempt alone too.
     prepared = (
         recorded
         and op is not None
@@ -1334,8 +1074,7 @@ def resolve_recorded_attempt(  # noqa: PLR0911, PLR0912 - one return per outcome
         status = _recheck_through_flush(client, query_id, operation_type, after_time)
     if status.status == "running":
         if other_sql:
-            # The running attempt is the SQL its record names (#599): an attempt
-            # of other SQL, kept by --abandon and an edit, must not finish as this one.
+            # An attempt with other SQL must not finish as this statement.
             msg = (
                 f"Async migration step {operation_type} (query_id {query_id}): an "
                 "earlier attempt with different SQL is still running on the server. "
@@ -1359,8 +1098,6 @@ def resolve_recorded_attempt(  # noqa: PLR0911, PLR0912 - one return per outcome
             return RecordedAttempt(kind="unknown", reason=BEFORE_START_EFFECTS_REASON)
         if not prepared:
             return RecordedAttempt(kind="unknown", reason=_NO_ENTRY_REASON)
-        # A prepared attempt with nothing of its id on the server was never
-        # sent, when no copy of the journal holds a newer record of it.
         if _prepared_is_current(journal_store, migration_name, op):
             return RecordedAttempt(kind="unsent")
         return RecordedAttempt(kind="unknown", reason=_STALE_PREPARED_REASON)
@@ -1376,12 +1113,7 @@ def resolve_recorded_attempt(  # noqa: PLR0911, PLR0912 - one return per outcome
 def _prepared_is_current(
     journal_store: JournalStore, migration_name: str, op: OperationState
 ) -> bool:
-    """Whether a journal read that covers every copy still holds ``op`` as prepared (#767).
-
-    A read of one replica behind a load balancer can return a prepared row
-    that another replica has superseded with a record of an attempt that may
-    have been sent. A read that fails counts as no.
-    """
+    # One replica can return a prepared row that another has superseded.
     try:
         read = journal_store.read_operation_on_every_copy(migration_name, op.operation_index)
     except Exception:
@@ -1398,7 +1130,6 @@ def _prepared_is_current(
 
 
 def finished_record_of(op: OperationState) -> OperationState:
-    """The record of an attempt that finished on the server."""
     return op.model_copy(
         update={
             "status": "completed",
@@ -1408,21 +1139,13 @@ def finished_record_of(op: OperationState) -> OperationState:
     )
 
 
-# How many times, and how far apart, a started record's read-back is tried
-# before the attempt is not submitted: a read can land on a replica that has
-# not got the write yet.
+# A read can land on a replica that has not got the write yet.
 _STORED_ATTEMPT_READS = 5
 _STORED_ATTEMPT_READ_INTERVAL_SECONDS = 1.0
 
 
 def _assert_attempt_stored(input_: AsyncApplyInput, query_id: str, last_error: str) -> None:
-    """Refuse to submit until the journal's server returns the attempt's record (#767).
-
-    It must carry the attempt's id, fingerprint, marker and fence: only the
-    journal knows the random id, and only the fence stops an earlier release
-    from resuming the record without recording it failed first. A read that
-    fails is tried again like one that lags.
-    """
+    # Only the journal knows the random id: never submit before it is stored.
     stored: OperationState | None = None
     read_error: Exception | None = None
     for read in range(_STORED_ATTEMPT_READS):
@@ -1470,7 +1193,6 @@ def _assert_attempt_stored(input_: AsyncApplyInput, query_id: str, last_error: s
 def _not_reverted_message(
     error: BaseException, revert_error: BaseException, migration_name: str
 ) -> str:
-    """A stop before the submit whose record could not go back to prepared (#767)."""
     return (
         f"{_describe_error(error)}. The attempt was never sent, but chkit could not put its "
         f"record back to prepared ({_describe_error(revert_error)}), so the next chkit "
@@ -1480,11 +1202,7 @@ def _not_reverted_message(
 
 
 def stop_running_advice(query_id: str) -> str:
-    """What to do about an attempt still running (#767).
-
-    A killed statement can still have applied effects, so the operator
-    reconciles before applying.
-    """
+    # A killed statement can still have applied effects.
     return (
         f"Wait for it to finish, or stop it with KILL QUERY WHERE query_id = '{query_id}'. "
         "A stopped statement can still have applied effects (an ALTER's mutation keeps "
@@ -1534,7 +1252,6 @@ def outcome_unknown_error(
 
 
 def _record_outcome_advice(migration_name: str) -> str:
-    """How the operator records an attempt's outcome once they checked it."""
     return (
         f"Then record what you found: chkit migrate --apply --mark-applied {migration_name} "
         "if it applied all of its writes, or chkit migrate --apply --mark-not-applied "
@@ -1547,7 +1264,7 @@ def _record_outcome_advice(migration_name: str) -> str:
 
 
 def _journal_time(value: str) -> datetime:
-    """The journal returns DateTime64 without a zone, all of it UTC."""
+    # The journal returns DateTime64 in UTC, without a zone.
     parsed = datetime.fromisoformat(value.strip().replace(" ", "T"))
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
 

@@ -1,5 +1,3 @@
-"""chkit — ClickHouse schema and migration toolkit."""
-
 from chkit.core import (
     ChxResolvedClickHouseConfig,
     ChxResolvedConfig,

@@ -1,10 +1,3 @@
-"""``backfill()`` plugin factory — full Phase-2 surface.
-
-Port of ``packages/plugin-backfill/src/plugin.ts``: real ``plan`` / ``run`` /
-``resume`` / ``status`` / ``cancel`` / ``doctor`` command handlers plus the
-``on_check`` hook.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -102,8 +95,6 @@ _ZERO_ROWS_WARNING = (
 def _options_from_flags(
     flags: dict[str, Any], flag_map: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
-    """Promote parsed CLI flags into an option dict via a flag mapping
-    (mirrors the TS plugin runner's ``flagMapping`` step)."""
     options: dict[str, Any] = {}
     for flag_name, mapping in flag_map.items():
         if flag_name not in flags:
@@ -123,8 +114,6 @@ def _with_factory_defaults(
     factory_options: PluginConfig,
     flag_options: dict[str, Any],
 ) -> dict[str, Any]:
-    """TS ``withFactoryDefaults``: factory options act as schema defaults,
-    explicit CLI values override them."""
     defaults = {
         key: value
         for key, value in factory_options.model_dump(exclude_none=True).items()
@@ -140,14 +129,7 @@ def _clickhouse_dict(
 
 
 class _ThreadLocalExecutor:
-    """Thread-safe executor for the backfill run loop.
-
-    ``clickhouse-connect`` clients auto-generate an HTTP session id, and
-    concurrent queries within one session error out — so each worker thread
-    gets its own connection. This preserves the TS loop's server-side
-    parallelism (N concurrent INSERTs) with unchanged checkpoint semantics.
-    """
-
+    # ClickHouse rejects concurrent queries in one session, so each thread has its own client.
     def __init__(self, config: ChxResolvedClickHouseConfig) -> None:
         self._config = config
         self._local = threading.local()
@@ -164,20 +146,15 @@ class _ThreadLocalExecutor:
         return client
 
     def submit(self, statement: str, query_id: str | None = None) -> str:
-        # One physical send per attempt id (#765): the driver would resend a
-        # request whose connection was reset, and run the chunk twice.
+        # The driver would resend after a reset connection and run the chunk twice.
         return self._client().submit_once(statement, query_id or str(uuid.uuid4()))
 
-    #: Its ``submit_once`` is ``ClickHouseClient.submit_once`` (#765).
     transport_admission = True
 
     def prepare_submit_once(self) -> object:
-        """Open this thread's client and its ``submit_once`` driver."""
         return self._client().prepare_submit_once()
 
     def submit_once(self, statement: str, query_id: str) -> str:
-        """``ClickHouseClient.submit_once``: one send, and the backfill's
-        ``SEND_ADMISSION`` asked at the transport."""
         return self._client().submit_once(statement, query_id)
 
     def query_status(self, query_id: str, *, running_only: bool = False) -> QueryStatus:
@@ -238,9 +215,7 @@ def _run_backfill(
 
     paths = backfill_paths(resolved_state_dir, plan.plan_id)
 
-    # The lock is held from before the checkpoint is read until the run ends,
-    # so two runs or resumes never submit one chunk under two query ids, and
-    # released on SIGINT or SIGTERM once no chunk can write the checkpoint (#765).
+    # Locked before the checkpoint is read, so two runs never submit the same chunk.
     return with_run_lock(
         run_lock_path(paths.runs_dir, plan.plan_id),
         plan.plan_id,
@@ -280,11 +255,8 @@ def _run_backfill_locked(  # noqa: PLR0912, PLR0915 — mirrors TS runBackfill
     insert_settings: dict[str, str | int | float | bool] | None,
     stop: StopFlag,
 ) -> int:
-    # insertSettings that would undo what chkit writes on the INSERT are
-    # refused before anything is read or submitted.
     cutover = bool(plan.execution.cutover_key and plan.execution.target_columns)
     assert_insert_settings_keep_pinned(insert_settings, cutover=cutover)
-    # Check for existing run state
     existing_run = read_run(paths.run_path)
 
     if resume is not None:
@@ -321,8 +293,6 @@ def _run_backfill_locked(  # noqa: PLR0912, PLR0915 — mirrors TS runBackfill
     )
 
     if existing_run is not None and resume is None:
-        # `run` command (no resume_from) must not silently continue an existing
-        # run. Users should use `backfill resume` instead.
         status = existing_run.status
         if status == "completed":
             msg = f"Run already completed for plan {plan.plan_id}. Nothing to do."
@@ -343,7 +313,7 @@ def _run_backfill_locked(  # noqa: PLR0912, PLR0915 — mirrors TS runBackfill
 
     try:
         database, table = plan.target.split(".")
-        # A metadata read that hangs must not keep an interrupted run, and its lock.
+        # A hung read must not keep an interrupted run and its lock waiting.
         insertable_columns = run_interruptible(
             lambda: assert_backfill_target_safe(
                 database=database, table=table, mode=plan.execution.mode, query=db.query_rows
@@ -392,8 +362,6 @@ def _run_backfill_locked(  # noqa: PLR0912, PLR0915 — mirrors TS runBackfill
             ),
             updated_at=now_iso(),
             progress=resume_from if resume_from is not None else {},
-            # A resume keeps the format it read until execute_backfill reports
-            # progress, which is always in this release's format.
             checkpoint_version=(
                 existing_run.checkpoint_version
                 if resume is not None and existing_run is not None
@@ -452,7 +420,6 @@ def _run_backfill_locked(  # noqa: PLR0912, PLR0915 — mirrors TS runBackfill
             unprovable_failures=unprovable_failures,
         )
 
-        # A run is completed only when every chunk is done (#765).
         if result.failed == 0 and result.completed != result.total:
             msg = (
                 f"Backfill plan {plan.plan_id}: {result.total - result.completed} of "
@@ -508,8 +475,7 @@ def _run_backfill_locked(  # noqa: PLR0912, PLR0915 — mirrors TS runBackfill
 
         return 1 if result.failed > 0 else 0
     finally:
-        # After an interrupt the process exits once the lock is released: a
-        # close that waits for a running INSERT would hold it until it ends.
+        # After an interrupt, close() would hold the lock until a running INSERT ends.
         if not stop.is_set():
             db.close()
 
@@ -517,7 +483,6 @@ def _run_backfill_locked(  # noqa: PLR0912, PLR0915 — mirrors TS runBackfill
 def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS factory
     options: PluginConfig | dict[str, Any] | None = None,
 ) -> ChxPlugin:
-    """Build the ``backfill`` ChxPlugin."""
     if options is None:
         plugin_options = PluginConfig()
     elif isinstance(options, PluginConfig):
@@ -580,12 +545,8 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
                 config=ctx.config,
                 clickhouse=_clickhouse_dict(clickhouse),
                 clickhouse_query=clickhouse_query,
-                # ObsessionDB enables parallel replicas by default, which
-                # inflates aggregate results (count, GROUP BY). Disable for
-                # planning queries until ObsessionDB handles it at the profile
-                # level. Under the name every ClickHouse version accepts:
-                # enable_parallel_replicas is only an alias of it from 24.10 on,
-                # and older servers reject it.
+                # ObsessionDB's default parallel replicas inflate count() and GROUP BY.
+                # Servers before 24.10 reject the alias enable_parallel_replicas.
                 query_settings={
                     "allow_experimental_parallel_reading_from_replicas": 0
                 },
@@ -720,17 +681,13 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
         return 0 if payload["ok"] else 1
 
     def _guarded(parse: Any, run: Any, command: str, label: str) -> Any:
-        """Wrap a command handler in the TS ``wrapPluginRun`` envelope: json
-        ``{ok: false, command, error}`` / text ``"<Label> failed: <msg>"``,
-        exit 2 for config errors and 1 for anything else."""
-
         def wrapped(ctx: ChxPluginCommandContext) -> int:
             try:
                 opts = parse(ctx.flags)
                 if ctx.flags.get("--local") is True:
                     print(LOCAL_FLAG_DEPRECATION, file=sys.stderr)
                 return int(run(ctx, opts))
-            except Exception as error:  # mirrors wrapPluginRun catch-all
+            except Exception as error:
                 message = str(error)
                 if ctx.json_mode:
                     ctx.print({"ok": False, "command": command, "error": message})
@@ -839,8 +796,6 @@ def create_backfill_plugin(  # noqa: PLR0915 — command table, mirrors TS facto
 
 
 class _BackfillHooks:
-    """Lifecycle hooks (``on_check`` / ``on_check_report``)."""
-
     def __init__(self, options: PluginConfig) -> None:
         self.options = options
 
@@ -889,7 +844,6 @@ class _BackfillHooks:
 def backfill(
     options: PluginConfig | dict[str, Any] | None = None,
 ) -> ChxPlugin:
-    """Public factory mirroring the TS ``backfill()`` registration helper."""
     return create_backfill_plugin(options)
 
 

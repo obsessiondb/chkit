@@ -1,12 +1,3 @@
-"""1:1 port of ``packages/core/src/sql-validation.e2e.test.ts``.
-
-Validates every SQL statement emitted by chkit is syntactically valid
-ClickHouse SQL via ``EXPLAIN AST`` against a live instance. No DDL executes.
-
-Connection defaults to the local test stack on ``CHKIT_TEST_PORT``, default 8123
-(started by ``bun run infra:up``).
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -32,13 +23,7 @@ from chkit.core.sql import (
     to_create_sql,
 )
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 AssertValidSql: TypeAlias = Callable[[str], None]
-"""The ``assert_valid_sql`` fixture from ``conftest.py``."""
 
 
 def _base_table(**overrides: Any) -> TableDefinition:
@@ -52,11 +37,6 @@ def _base_table(**overrides: Any) -> TableDefinition:
     }
     base.update(overrides)
     return table(**base)
-
-
-# =========================================================================
-# CREATE TABLE — Primitive column types
-# =========================================================================
 
 
 _PRIMITIVE_TYPES = [
@@ -94,11 +74,6 @@ def test_create_table_primitive_column_type(assert_valid_sql: AssertValidSql, ty
     assert_valid_sql(to_create_sql(def_))
 
 
-# =========================================================================
-# CREATE TABLE — Parameterized types
-# =========================================================================
-
-
 _PARAMETERIZED_TYPES = [
     "DateTime64(3)",
     "DateTime64(3, 'UTC')",
@@ -119,11 +94,6 @@ def test_create_table_parameterized_type(assert_valid_sql: AssertValidSql, type_
         ]
     )
     assert_valid_sql(to_create_sql(def_))
-
-
-# =========================================================================
-# CREATE TABLE — Complex/nested types
-# =========================================================================
 
 
 _COMPLEX_TYPES = [
@@ -153,11 +123,6 @@ def test_create_table_complex_type(assert_valid_sql: AssertValidSql, type_: str)
         ]
     )
     assert_valid_sql(to_create_sql(def_))
-
-
-# =========================================================================
-# CREATE TABLE — Column defaults
-# =========================================================================
 
 
 _DEFAULT_CASES = [
@@ -197,19 +162,12 @@ def test_create_table_column_default(
 def test_create_table_expression_default_with_line_comment_before_another_column(
     assert_valid_sql: AssertValidSql,
 ) -> None:
-    # #234: rendered as written, the `--` comment would swallow the comma
-    # before the next column.
     def_ = _base_table(columns=[
         {"name": "id", "type": "UInt64"},
         {"name": "ts", "type": "DateTime", "default": {"expression": "now() -- set on insert"}},
         {"name": "n", "type": "UInt8"},
     ])
     assert_valid_sql(to_create_sql(def_))
-
-
-# =========================================================================
-# CREATE TABLE — Column CODEC
-# =========================================================================
 
 
 _CODEC_CASES = [
@@ -285,11 +243,6 @@ def test_alter_modify_column_remove_codec(assert_valid_sql: AssertValidSql) -> N
     assert_valid_sql(render_alter_remove_codec(def_, "payload"))
 
 
-# =========================================================================
-# CREATE TABLE — Comments & nullable
-# =========================================================================
-
-
 def test_create_table_column_with_comment(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table(
         columns=[
@@ -334,11 +287,6 @@ def test_create_table_nullable_column_with_default_and_comment(assert_valid_sql:
         ]
     )
     assert_valid_sql(to_create_sql(def_))
-
-
-# =========================================================================
-# CREATE TABLE — Engine family
-# =========================================================================
 
 
 _ENGINE_CASES: list[tuple[str, dict[str, Any]]] = [
@@ -392,11 +340,6 @@ def test_create_table_engine_family(
     assert_valid_sql(to_create_sql(def_))
 
 
-# =========================================================================
-# CREATE TABLE — PARTITION BY
-# =========================================================================
-
-
 _PARTITION_CASES = [
     ("toYYYYMM", "toYYYYMM(created_at)"),
     ("toDate", "toDate(created_at)"),
@@ -417,11 +360,6 @@ def test_create_table_partition_by(assert_valid_sql: AssertValidSql, label: str,
     assert_valid_sql(to_create_sql(def_))
 
 
-# =========================================================================
-# CREATE TABLE — ORDER BY / PRIMARY KEY
-# =========================================================================
-
-
 def test_create_table_multi_column_order_by(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table(
         columns=[
@@ -436,8 +374,6 @@ def test_create_table_multi_column_order_by(assert_valid_sql: AssertValidSql) ->
 
 
 def test_create_table_expression_in_order_by(assert_valid_sql: AssertValidSql) -> None:
-    # Bypasses chkit validation since to_create_sql would reject an expression
-    # in orderBy. We still want ClickHouse to confirm the syntax.
     sql = (
         "CREATE TABLE IF NOT EXISTS default.test_expr_order\n"
         "(\n"
@@ -448,11 +384,6 @@ def test_create_table_expression_in_order_by(assert_valid_sql: AssertValidSql) -
         "ORDER BY (`id`, toDate(`created_at`))"
     )
     assert_valid_sql(sql)
-
-
-# =========================================================================
-# CREATE TABLE — TTL
-# =========================================================================
 
 
 def test_create_table_simple_ttl(assert_valid_sql: AssertValidSql) -> None:
@@ -477,11 +408,6 @@ def test_create_table_ttl_with_delete(assert_valid_sql: AssertValidSql) -> None:
     assert_valid_sql(to_create_sql(def_))
 
 
-# =========================================================================
-# CREATE TABLE — SETTINGS
-# =========================================================================
-
-
 def test_create_table_numeric_setting(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table(settings={"index_granularity": 8192})
     assert_valid_sql(to_create_sql(def_))
@@ -492,11 +418,6 @@ def test_create_table_multiple_settings(assert_valid_sql: AssertValidSql) -> Non
         settings={"index_granularity": 8192, "min_bytes_for_wide_part": 0}
     )
     assert_valid_sql(to_create_sql(def_))
-
-
-# =========================================================================
-# CREATE TABLE — Skip indexes
-# =========================================================================
 
 
 _INDEX_CASES: list[tuple[str, dict[str, Any]]] = [
@@ -598,11 +519,6 @@ def test_create_table_skip_index(
     assert_valid_sql(to_create_sql(def_))
 
 
-# =========================================================================
-# CREATE TABLE — Projections
-# =========================================================================
-
-
 def test_create_table_simple_projection(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table(
         columns=[
@@ -625,11 +541,6 @@ def test_create_table_projection_with_order_by(assert_valid_sql: AssertValidSql)
         projections=[{"name": "proj_ts", "query": "SELECT * ORDER BY created_at"}],
     )
     assert_valid_sql(to_create_sql(def_))
-
-
-# =========================================================================
-# CREATE TABLE — Table comment / kitchen sink
-# =========================================================================
 
 
 def test_create_table_table_comment(assert_valid_sql: AssertValidSql) -> None:
@@ -711,11 +622,6 @@ def test_create_table_deeply_nested_type(assert_valid_sql: AssertValidSql) -> No
     assert_valid_sql(to_create_sql(def_))
 
 
-# =========================================================================
-# CREATE VIEW
-# =========================================================================
-
-
 def test_create_view_simple(assert_valid_sql: AssertValidSql) -> None:
     def_ = view(database="default", name="test_view", as_="SELECT 1 AS x")
     assert_valid_sql(to_create_sql(def_))
@@ -729,11 +635,6 @@ def test_create_view_with_comment(assert_valid_sql: AssertValidSql) -> None:
         comment="A test view's comment",
     )
     assert_valid_sql(to_create_sql(def_))
-
-
-# =========================================================================
-# CREATE MATERIALIZED VIEW
-# =========================================================================
 
 
 def test_create_mv_with_target_table(assert_valid_sql: AssertValidSql) -> None:
@@ -856,11 +757,6 @@ def test_create_refreshable_mv_empty_clause(assert_valid_sql: AssertValidSql) ->
     assert_valid_sql(to_create_sql(def_))
 
 
-# =========================================================================
-# ALTER TABLE — MODIFY REFRESH
-# =========================================================================
-
-
 def test_alter_modify_refresh_every(assert_valid_sql: AssertValidSql) -> None:
     def_ = materialized_view(
         database="default",
@@ -905,11 +801,6 @@ def test_alter_modify_refresh_after_randomize_settings(assert_valid_sql: AssertV
     assert_valid_sql(render_alter_modify_refresh(def_))
 
 
-# =========================================================================
-# ALTER TABLE — ADD COLUMN
-# =========================================================================
-
-
 _ADD_COLUMN_CASES = [
     ("simple string", {"name": "name", "type": "String"}),
     ("nullable", {"name": "email", "type": "String", "nullable": True}),
@@ -931,11 +822,6 @@ def test_alter_add_column(
 ) -> None:
     def_ = _base_table()
     assert_valid_sql(render_alter_add_column(def_, col))
-
-
-# =========================================================================
-# ALTER TABLE — MODIFY COLUMN
-# =========================================================================
 
 
 def test_alter_modify_column_type_change(assert_valid_sql: AssertValidSql) -> None:
@@ -963,19 +849,9 @@ def test_alter_modify_column_default_change(assert_valid_sql: AssertValidSql) ->
     )
 
 
-# =========================================================================
-# ALTER TABLE — DROP COLUMN
-# =========================================================================
-
-
 def test_alter_drop_column(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table()
     assert_valid_sql(render_alter_drop_column(def_, "old_column"))
-
-
-# =========================================================================
-# ALTER TABLE — ADD INDEX
-# =========================================================================
 
 
 _ALTER_ADD_INDEX_CASES: list[tuple[str, dict[str, Any]]] = [
@@ -1048,19 +924,9 @@ def test_alter_add_index(
     assert_valid_sql(render_alter_add_index(def_, idx))
 
 
-# =========================================================================
-# ALTER TABLE — DROP INDEX
-# =========================================================================
-
-
 def test_alter_drop_index(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table()
     assert_valid_sql(render_alter_drop_index(def_, "idx_old"))
-
-
-# =========================================================================
-# ALTER TABLE — ADD/DROP PROJECTION
-# =========================================================================
 
 
 def test_alter_add_projection(assert_valid_sql: AssertValidSql) -> None:
@@ -1081,11 +947,6 @@ def test_alter_drop_projection(assert_valid_sql: AssertValidSql) -> None:
     assert_valid_sql(render_alter_drop_projection(def_, "proj_old"))
 
 
-# =========================================================================
-# ALTER TABLE — MODIFY SETTING / RESET SETTING
-# =========================================================================
-
-
 def test_alter_modify_setting(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table()
     assert_valid_sql(render_alter_modify_setting(def_, "index_granularity", 4096))
@@ -1094,11 +955,6 @@ def test_alter_modify_setting(assert_valid_sql: AssertValidSql) -> None:
 def test_alter_reset_setting(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table()
     assert_valid_sql(render_alter_reset_setting(def_, "index_granularity"))
-
-
-# =========================================================================
-# ALTER TABLE — MODIFY TTL / REMOVE TTL
-# =========================================================================
 
 
 def test_alter_modify_ttl(assert_valid_sql: AssertValidSql) -> None:
@@ -1111,11 +967,6 @@ def test_alter_modify_ttl(assert_valid_sql: AssertValidSql) -> None:
 def test_alter_remove_ttl(assert_valid_sql: AssertValidSql) -> None:
     def_ = _base_table()
     assert_valid_sql(render_alter_modify_ttl(def_, None))
-
-
-# =========================================================================
-# planDiff — migration plans
-# =========================================================================
 
 
 def test_plan_new_table_creation_sql_valid(assert_valid_sql: AssertValidSql) -> None:

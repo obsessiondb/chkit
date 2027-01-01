@@ -1,11 +1,3 @@
-"""Unknown flags and missing flag values fail as in the TS CLI (#563).
-
-The message goes to stderr, the exit code is 1 and ``--json`` adds an error
-envelope with code ``usage`` (``parseFlagsOrReport`` in
-``packages/cli/src/runtime/command-dispatch.ts``). ``chkit plugin <name>
-<command>`` keeps its string error (``packages/cli/src/commands/plugin.ts``).
-"""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +37,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 CASES = [
-    # Core commands.
     (["status", "--nope"], "Unknown flag: --nope"),
     (["status", "-x"], "Unknown flag: -x"),
     (["status", "--nope=1"], "Unknown flag: --nope"),
@@ -61,11 +52,9 @@ CASES = [
     (["drift", "--table"], "Missing value for --table"),
     (["check", "-t"], "Missing value for --table"),
     (["generate", "-n"], "Missing value for --name"),
-    # A value flag followed by a `--` token has no value, as in TS.
     (["generate", "--name", "--dryrun"], "Missing value for --name"),
     (["generate", "-n", "--"], "Missing value for --name"),
     (["migrate", "--setting", "--apply"], "Missing value for --setting"),
-    # The shortcut forwarders.
     (["codegen", "--nope"], "Unknown flag: --nope"),
     (["codegen", "-x"], "Unknown flag: -x"),
     (["codegen", "--check", "--out-file"], "Missing value for --out-file"),
@@ -74,24 +63,17 @@ CASES = [
     (["plugin", "codegen", "codegen", "--nope"], "Unknown flag: --nope"),
     (["plugin", "codegen", "codegen", "--out-file"], "Missing value for --out-file"),
     (["plugin", "codegen", "codegen", "-c"], "Missing value for --config"),
-    # A forwarder's --config followed by a `--` token has no value, as in TS
-    # (`extractConfigPath`): click would load the config path `--check`.
     (["codegen", "--config", "--check"], "Missing value for --config"),
     (["codegen", "-c", "--check"], "Missing value for --config"),
     (["codegen", "--config", "--"], "Missing value for --config"),
     (["plugin", "--config", "--check"], "Missing value for --config"),
     (["plugin", "codegen", "codegen", "--config", "--check"], "Missing value for --config"),
     (["plugin", "codegen", "codegen", "-c", "--"], "Missing value for --config"),
-    # The --help-plugins help reads --config first in TS, as the config
-    # gives the plugins (#619).
     (["generate", "--config", "--help-plugins"], "Missing value for --config"),
     (["status", "--help-plugins", "-c"], "Missing value for --config"),
-    # TS shows the help of its built-in commands before reading --config, but
-    # reads it first for its plugin commands: the shortcut and pull (#619).
     (["codegen", "--help", "--config"], "Missing value for --config"),
     (["codegen", "-h", "-c"], "Missing value for --config"),
     (["pull", "--help", "--config"], "Missing value for --config"),
-    # There TS knows only the global flags, so -c is no --out-file value.
     (["pull", "--out-file", "-c", "--help"], "Missing value for --config"),
 ]
 
@@ -117,9 +99,6 @@ def test_a_flag_error_under_json_writes_the_ts_envelope(
     result = CliRunner().invoke(app, [*args[:words], "--json", *args[words:]])
 
     assert result.exit_code == 1, result.output
-    # TS reads --config before dispatching (`extractConfigPath` in
-    # `bin/chkit.ts`), so even `chkit plugin` reports its missing value with
-    # the usage envelope; only the plugin command's own flags keep the string.
     if command == "plugin" and message != "Missing value for --config":
         assert result.stderr == ""
         assert json.loads(result.stdout) == {
@@ -162,7 +141,6 @@ def test_a_forwarder_config_takes_a_single_dash_value_as_in_ts(
     command: list[str],
 ) -> None:
     result = CliRunner().invoke(app, [*command, "--config", "-x"])
-    # The config-not-found text and absolute path are TS's (#610).
     assert (result.exit_code, result.stderr) == (
         1,
         f"Config not found at {os.path.abspath('-x')}.\n",
@@ -176,8 +154,6 @@ def test_a_forwarder_config_takes_a_single_dash_value_as_in_ts(
         ["status", "--nope", "-h"],
         ["generate", "--name", "--help"],
         ["drift", "--table", "-h"],
-        # plugin's --config with no value still shows the help (#620 review);
-        # a shortcut's does not, as in TS (CASES above).
         ["plugin", "--help", "--config", "--check"],
         ["plugin", "-h", "-c", "--json"],
         ["plugin", "codegen", "codegen", "--help", "--config", "--check"],

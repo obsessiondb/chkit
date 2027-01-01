@@ -1,5 +1,3 @@
-"""Helpers to split ClickHouse key expressions on top-level commas."""
-
 from __future__ import annotations
 
 import json
@@ -20,25 +18,11 @@ _PLAIN_COLUMN_REFERENCE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0
 
 
 def is_plain_column_reference(token: str) -> bool:
-    """A key entry references a table column only when it is a bare identifier.
-
-    Anything else — function calls like ``toDate(ts)``, arithmetic, or tuples —
-    is an expression that ClickHouse validates itself, so it must not be
-    checked against the table's declared column list.
-    """
     return _PLAIN_COLUMN_REFERENCE.fullmatch(token) is not None
 
 
 def split_top_level_comma(text: str) -> list[str]:
-    """Split on commas outside parentheses and square brackets.
-
-    The input is read with the SQL lexer, so a delimiter in a string,
-    quoted name, heredoc (``$$a, b$$``) or comment is text (#596). Comments are
-    dropped, each leaving one space so the tokens around it never fuse: a part
-    is trimmed and its callers rejoin parts on one line, where a kept ``--``
-    comment would swallow the rest. An unterminated block comment is kept as
-    written for ClickHouse to report.
-    """
+    # Callers rejoin the parts on one line, where a kept `--` comment would swallow the rest.
     out: list[str] = []
     current: list[str] = []
     depth = 0
@@ -68,12 +52,7 @@ def split_top_level_comma(text: str) -> list[str]:
 def normalize_key_columns(
     values: list[str], declared_columns: Set[str] = frozenset()
 ) -> list[str]:
-    """Flatten key entries into one token per key part.
-
-    An entry may hold several comma-separated parts (``'id, toDate(ts)'``), but
-    one that exactly names a declared column is kept whole, since the name
-    itself may contain a comma.
-    """
+    # A declared column's name can contain a comma.
     out: list[str] = []
     for value in values:
         trimmed = js_trim(value)
@@ -85,19 +64,7 @@ def normalize_key_columns(
 
 
 def key_clause_fingerprint(sql: str, *, literal_values: bool = False) -> str:
-    """A key clause reduced to what it means, for comparing two clauses only.
-
-    Never rendered. It keeps one entry per token: whitespace and comments go,
-    every identifier compares by its name whether written bare, in backticks or
-    in double quotes (ClickHouse re-quotes names when it stores a key), and a
-    quoted name keeps its commas and spaces. So ``` `a, b` ``` differs from
-    ``` `a`, `b` ``` and ``` `a b` ``` from ``ab`` (#558), while
-    ``toStartOfHour( ts )`` matches ``toStartOfHour(ts)`` and ``` `user-id` ```
-    matches ``"user-id"``. Pass the clause as rendered
-    (``render_key_clause_columns``): a declared column such as ``user-id`` must
-    already be quoted, or it reads as ``user - id``. ``literal_values`` compares
-    string literals by their bytes instead of their spelling.
-    """
+    # Pass the clause as rendered: an unquoted `user-id` reads as `user - id`.
     parts: list[str] = []
     for token in iter_sql_tokens(sql):
         if is_trivia(token):
@@ -112,15 +79,7 @@ def key_clause_fingerprint(sql: str, *, literal_values: bool = False) -> str:
 
 
 def _name_fingerprint(token: SQLToken, *, qualified: bool) -> str | None:
-    r"""A name as the bytes ClickHouse reads from it, in one canonical spelling.
-
-    So ``` `a\x41` ``` matches ``aA`` while ``` `a\q` ``` keeps its backslash
-    (ClickHouse decodes escapes in a quoted name as in a string literal). A bare
-    NULL is the literal and stays as written, unless a dot qualifies it
-    (``c.null``, the null map of a Nullable column): ClickHouse always quotes a
-    column named ``null``. It does not quote one named ``true``, ``false``,
-    ``inf`` or ``nan``, so those compare as names however they are written.
-    """
+    # ClickHouse always quotes a column named `null`, but not one named true, false, inf or nan.
     if token.kind == "identifier":
         if token.text.lower() == "null" and not qualified:
             return None
@@ -132,8 +91,7 @@ def _name_fingerprint(token: SQLToken, *, qualified: bool) -> str | None:
     # ClickHouse reads a “…” name as written, without escapes.
     if quote == "“":
         return "`" + string_literal(re.sub(r"['\\]", r"\\\g<0>", body))
-    # As a string literal body: the doubled quote becomes an escaped one, and a
-    # bare `'` is escaped so it is never read as half of a doubled `''`.
+    # A bare `'` is escaped so it is never read as half of a doubled `''`.
     literal: list[str] = []
     i = 0
     while i < len(body):
@@ -150,5 +108,4 @@ def _name_fingerprint(token: SQLToken, *, qualified: bool) -> str | None:
     try:
         return "`" + string_literal("".join(literal))
     except ValueError:
-        # An invalid escape (`\xZZ`) is compared as written.
         return None

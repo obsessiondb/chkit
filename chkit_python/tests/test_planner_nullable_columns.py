@@ -1,5 +1,3 @@
-"""Planner: inline ``Nullable(T)`` and ``nullable=True`` compare as rendered (#433, port of #275)."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -40,7 +38,7 @@ def test_inline_nullable_and_nullable_property_plan_nothing(type_: str) -> None:
     assert plan_diff(prop, inline).operations == []
 
 
-# ClickHouse rejects Nullable(LowCardinality(T)) and stores LowCardinality(Nullable(T)).
+# ClickHouse rejects Nullable(LowCardinality(T)).
 def test_nullable_low_cardinality_renders_low_cardinality_nullable() -> None:
     inline = _definition({"name": "value", "type": "LowCardinality(Nullable(String))"})
     prop = _definition({"name": "value", "type": "LowCardinality(String)", "nullable": True})

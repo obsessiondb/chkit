@@ -1,12 +1,4 @@
-"""Async ALTER rejected before it started (#767, Opus review).
-
-Port of ``packages/cli/src/test/migrate-async-before-start.e2e.test.ts``.
-ExceptionBeforeStart shows nothing ran only for a SELECT or an INSERT. A
-killed ALTER ... UPDATE with mutations_sync logs it while its mutation still
-completes, and a mutation that fails on one partition logs it after it changed
-the others. Neither may be compensated and run again: the run, and the next
-one, stop with async_outcome_unknown.
-"""
+"""A killed or partly failed ALTER ... UPDATE logs ExceptionBeforeStart but may change rows."""
 
 from __future__ import annotations
 
@@ -214,7 +206,6 @@ def test_a_killed_alter_update_whose_mutation_completed_is_not_run_again(
     again = _wait(_start(killed))
     assert again.exit_code == 1, _diagnostic("re-run", again)
     assert json.loads(again.stdout)["error"]["code"] == "async_outcome_unknown"
-    # Never applied twice.
     assert _values(killed) == expected
 
 
@@ -227,5 +218,4 @@ def test_an_alter_update_that_failed_on_one_partition_is_not_run_again(
     again = _wait(_start(partial))
     assert again.exit_code == 1, _diagnostic("re-run", again)
     assert json.loads(again.stdout)["error"]["code"] == "async_outcome_unknown"
-    # The partitions the mutation changed before it failed are never changed again.
     assert [v for v in _values(partial) if v >= 200] == []

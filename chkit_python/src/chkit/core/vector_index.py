@@ -1,5 +1,3 @@
-"""Vector similarity index rendering and parsing, in parity with TS ``vector-index.ts``."""
-
 from __future__ import annotations
 
 import re
@@ -12,7 +10,7 @@ if TYPE_CHECKING:
 
 VECTOR_INDEX_GRANULARITY = 100_000_000
 
-# Accepted values, from MergeTreeIndexVectorSimilarity.cpp (ClickHouse 26.8).
+# From MergeTreeIndexVectorSimilarity.cpp (ClickHouse 26.8).
 METHODS = ("hnsw",)
 DISTANCE_FUNCTIONS = ("L2Distance", "cosineDistance", "dotProduct")
 QUANTIZATIONS = ("f64", "f32", "f16", "bf16", "i8", "b1")
@@ -27,7 +25,6 @@ _INTEGER_ARG = re.compile(r"^\d+$")
 
 
 def render_vector_index_type(index: SkipIndexVectorSimilarity) -> str:
-    """Render ``vector_similarity(...)``, raising ``ValueError`` on rejected arguments."""
     problem = vector_index_problem(index)
     if problem is not None:
         raise ValueError(problem)
@@ -44,7 +41,6 @@ def render_vector_index_type(index: SkipIndexVectorSimilarity) -> str:
 
 
 def parse_vector_index_args(args: str) -> dict[str, object] | None:
-    """Parse ``type_full`` arguments into model fields (aliases), or None to keep it raw."""
     parts = [js_trim(part) for part in args.split(",")]
     if len(parts) not in (2, 3, 5, 6):
         return None
@@ -73,7 +69,6 @@ def parse_vector_index_args(args: str) -> dict[str, object] | None:
 
 
 def vector_index_problem(index: SkipIndexVectorSimilarity) -> str | None:
-    """Why ClickHouse would reject the index, or None when it is valid."""
     return _problem(
         {
             "method": index.method,

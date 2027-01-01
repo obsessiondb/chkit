@@ -1,6 +1,3 @@
-"""Port of ``packages/cli/src/test/generate-empty.test.ts`` and the
-``generateEmptyMigration`` cases in ``packages/codegen/src/index.test.ts``."""
-
 from __future__ import annotations
 
 import json
@@ -59,8 +56,7 @@ def test_scaffolds_a_blank_migration_and_leaves_the_snapshot_untouched(project: 
     assert "-- operation-count: 0" in migration
     assert "-- Empty migration scaffold. Write your SQL statements below." in migration
     assert "CREATE TABLE" not in migration
-    # Empty mode must never write a snapshot — otherwise it would silently
-    # absorb pending schema drift.
+    # A snapshot here would silently absorb pending schema changes.
     assert not (project / "chkit" / "meta" / "snapshot.json").exists()
 
 
@@ -70,7 +66,6 @@ def test_defaults_the_migration_name_to_manual(project: Path) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    # Absolute, as TS resolves the migrations dir against the cwd.
     assert json.loads(result.stdout)["migrationFile"] == str(
         project / "chkit" / "migrations" / "20260101000000_manual.sql"
     )
@@ -135,7 +130,6 @@ def test_a_no_op_plan_reports_a_null_migration_file_and_refreshes_the_snapshot(
 
     text = CliRunner().invoke(app, ["generate"])
     assert text.exit_code == 0, text.output
-    # TS ``emitGenerateApplyOutput``, byte for byte.
     assert text.stdout == (
         "No migration generated: plan is empty.\n"
         f"Updated snapshot:   {project}/chkit/meta/snapshot.json\n"

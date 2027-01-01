@@ -1,5 +1,3 @@
-"""Absolute wall-clock limits for migration cancellation control requests."""
-
 from __future__ import annotations
 
 import math
@@ -29,11 +27,7 @@ _T = TypeVar("_T")
 
 
 def run_control_request(request: Callable[[float], _T], timeout_ms: float) -> _T:
-    """Bound connection, headers and body together; a late worker never blocks exit.
-
-    The callback receives its absolute monotonic deadline. Cancellation callers
-    must stop on expiry; a late request only names immutable old query ids.
-    """
+    # On expiry the request may still run, so callers may only name old query ids in it.
     if not math.isfinite(timeout_ms) or timeout_ms <= 0:
         raise TimeoutError("Cancellation deadline expired")
     deadline = time.monotonic() + timeout_ms / 1000

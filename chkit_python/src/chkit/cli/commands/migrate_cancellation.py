@@ -1,5 +1,3 @@
-"""Verified cancellation of one stopped migrate holder's immutable query ids."""
-
 from __future__ import annotations
 
 import json
@@ -36,9 +34,9 @@ from chkit.core.sql_fingerprint import statement_fingerprint
 
 RECOVERY_PREFIX = "__chkit_migrate_recovery__/"
 CANCELLATION_PREFIX = "__chkit_migrate_cancel__/"
-# `<prefix><old uuid>`: a recovery replaced that table; the row names its new UUID.
+# `<prefix><old uuid>`; the row names the new UUID.
 REPLACE_PREFIX = "__chkit_migrate_replace__/"
-# `<prefix><claim>/<migration>`: --abandon released that migration from the claim's recovery.
+# `<prefix><claim>/<migration>`
 ABANDON_PREFIX = "__chkit_migrate_recovery_abandon__/"
 _LOGGER = logging.getLogger("chkit.migrate.queries")
 _DEADLINE_MS = 30_000
@@ -91,11 +89,7 @@ class _RecoveryRecord:
 
 @dataclass(frozen=True, slots=True)
 class CancellationPlan:
-    """`obligations` are the statements the stopped run recorded: only they hold
-    the recovery barrier. `extra` are the other selected statements, checked as
-    supported before takeover, which this run may also send.
-    """
-
+    # Only `obligations` hold the recovery barrier.
     claim: str
     holder: str
     identity: QueryIdentity
@@ -110,8 +104,6 @@ class CancellationPlan:
 
 @dataclass(slots=True)
 class _Resolution:
-    """How recorded target UUIDs map to live tables, through durable replace markers only."""
-
     replaced: dict[str, str] = field(default_factory=dict)
 
 
@@ -128,8 +120,6 @@ class _LockCheck(Protocol):
 
 
 class FreshRecoveryClient:
-    """Fresh, complete decision reads for explicit recovery, including clones."""
-
     __slots__ = ("_client",)
 
     def __init__(self, client: Any) -> None:
@@ -189,9 +179,7 @@ class _Control:
         self, sql: str, *, query_id: str | None = None, settings: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         if self._fallback:
-            # The journal store's permissions (no replica-wide control read),
-            # but fresh and complete: a cached or truncated history could hide
-            # an unfinished recovery.
+            # A cached or truncated history could hide an unfinished recovery.
             if callable(getattr(self._client, "query_control", None)):
                 return list(self._client.query_control(sql, _DEADLINE_MS).rows)
             return list(self._client.query(sql, dict(STRICT_CONTROL_SETTINGS)).rows)
@@ -284,11 +272,7 @@ def prepare_cancellation(
 def expand_recovery_plan(
     client: Any, target: LockTarget, plan: CancellationPlan, contexts: list[QueryContext]
 ) -> CancellationPlan:
-    """Attest the complete selected plan before breaking a claim or killing a query.
-
-    Statements the stopped run never recorded must be supported, but do not
-    become obligations.
-    """
+    # Must run before breaking a claim or killing a query.
     conn = _Control(client)
     additions: list[RecoveryObligation] = []
     metadata = SimpleNamespace(
@@ -380,11 +364,7 @@ def assert_cancellation_clear(
     allowed_claim: str | None = None,
     identity: QueryIdentity | None = None,
 ) -> None:
-    """All later owners, including no-pending runs, must honor interrupted cancellation.
-
-    Ordinary runs (no `identity`) read the journal as its store does, so they
-    need no grant beyond the journal's.
-    """
+    # Ordinary runs fall back, so they need no grant beyond the journal's.
     conn = _Control(client, fallback=identity is None)
     coverage = identity
     history = _recovery_history(conn, target, coverage)
@@ -436,11 +416,7 @@ def assert_cancellation_clear(
 def cancel_predecessor(
     client: Any, target: LockTarget, plan: CancellationPlan, lock: _LockCheck,
 ) -> RecoveryContext:
-    """No compensation or replacement statement may run until this returns.
-
-    The KILL only frees the server: the replace of each target is what keeps a
-    stopped statement from storing rows (#732).
-    """
+    # Nothing may be sent until this returns: the replace, not the KILL, stops old writes.
     conn = _Control(client, lock)
     identity, claim = plan.identity, plan.claim
     _assert_identity_topology(conn, identity)
@@ -456,7 +432,6 @@ def cancel_predecessor(
         _validate_obligations(conn, identity, plan.obligations, target, resolution)
     )
     _assert_intents_covered(intents, obligations)
-    # Abandoned statements are still stopped and waited for.
     ids = _recorded_statements(conn, _source(target, identity), claim)[0]
     if ids:
         id_list = ",".join(sql_string(query_id) for query_id in ids)
@@ -474,8 +449,7 @@ def cancel_predecessor(
                     "A recorded query id belongs to another SQL principal; no query was canceled."
                 )
         _kill_recorded_queries(conn, identity, ids)
-        # A stopped run's own replace still running could land after the reload
-        # and empty it: wait until none of its recorded statements runs anywhere.
+        # A replace of the stopped run could land after the reload and empty the target.
         settled = _Control(client, lock)
         _wait_for_queries_gone(settled, identity, ids)
         # One of them may have been a replace that landed while we waited.
@@ -489,7 +463,7 @@ def cancel_predecessor(
     context = RecoveryContext(
         1, active_claim, identity, sorted({claim, *plan.parents}), obligations
     )
-    # Durable successor ownership precedes ancestor completion and every user send.
+    # Must be durable before ancestor completion and every user statement.
     _write_recovery_marker(conn, target, context, "required")
     for ancestor in context.parents:
         cancellation_rows = _variants(
@@ -508,7 +482,6 @@ def cancel_predecessor(
 def finish_recovery(
     client: Any, target: LockTarget, context: RecoveryContext, lock: _LockCheck,
 ) -> None:
-    """Release the barrier only after durable journal proof covers the entire plan."""
     conn = _Control(client, lock)
     _assert_identity_topology(conn, context.identity)
     resolution = _read_resolution(conn, target, context.identity)
@@ -559,11 +532,7 @@ def _assert_journal_coverage(
 
 
 def _wait_for_queries_gone(conn: _Control, identity: QueryIdentity, ids: list[str]) -> None:
-    """Poll every replica until none of `ids` (or a child) runs; refuse past the deadline.
-
-    Each poll must answer from exactly the recorded servers: a cluster that shrank mid-wait
-    would otherwise hide a replica still running a recorded statement.
-    """
+    # Must answer from exactly the recorded servers: a shrunk cluster could hide a replica.
     while True:
         rows = conn.query(
             "SELECT server_uuid, principal, n FROM "
@@ -600,13 +569,6 @@ def _wait_for_queries_gone(conn: _Control, identity: QueryIdentity, ids: list[st
 def abandon_recovery(
     client: Any, target: LockTarget, migration: str, lock: _LockCheck | None = None,
 ) -> None:
-    """`--abandon <migration> --apply` releases that migration from unfinished recovery.
-
-    It leaves every recovery and stopped-run cancellation that holds it, so a
-    statement that keeps failing cannot block migrate for good. One left with
-    nothing else to finish completes. Runs holding the migrate lock; the next
-    apply reruns the migration with its before-retry.
-    """
     reads = _Control(client, fallback=True)
     history = _recovery_history(reads, target)
     for record in history.values():
@@ -614,8 +576,6 @@ def abandon_recovery(
             continue
         conn = _Control(client, lock)
         source = _source(target, record.context.identity)
-        # The recovering run's own recorded statements (an extra migration it
-        # sent) hold the barrier as much as the inherited ones.
         own_ids, own = _recorded_statements(conn, source, record.context.claim)
         held: list[RecoveryObligation | _StatementRef] = [*record.context.obligations, *own]
         if not any(item.migration == migration for item in held):
@@ -633,8 +593,6 @@ def abandon_recovery(
                     "it still holds other migrations. Apply or abandon them too."
                 ) from None
         _write_recovery_marker(conn, target, record.context, "completed")
-    # A takeover that stopped before its recovery record: only the stopped
-    # run's recorded statements hold it.
     rows = _variants(
         reads, _source(target), f"startsWith(name, {sql_string(CANCELLATION_PREFIX)})"
     )
@@ -654,8 +612,7 @@ def abandon_recovery(
         migrations = {item.migration for item in recorded}
         if migration not in migrations:
             continue
-        # The takeover may have stopped while waiting for these: a replace of the
-        # stopped run still running could land after a later reload.
+        # A replace of the stopped run could still land after a later reload.
         _drain_claim(client, identity, ids, lock)
         _write_abandon(conn, target, source, claim, migration)
         if migrations - _read_abandoned(conn, source, claim):
@@ -676,7 +633,6 @@ class _StatementRef:
 def _recorded_statements(
     conn: _Control, source: str, claim: str,
 ) -> tuple[list[str], list[_StatementRef]]:
-    """A claim's recorded query ids and statements, read without validating live tables."""
     prefix = f"{QUERY_INTENT_PREFIX}{claim}/"
     ids: list[str] = []
     statements: list[_StatementRef] = []
@@ -700,13 +656,12 @@ def _recorded_statements(
 def _drain_claim(
     client: Any, identity: QueryIdentity, ids: list[str], lock: _LockCheck | None,
 ) -> None:
-    """Before --abandon releases a barrier: KILL the claim's queries, prove none still runs."""
     if not ids:
         return
     conn = _Control(client, lock)
     _assert_identity_topology(conn, identity)
     _kill_recorded_queries(conn, identity, ids)
-    # Raises, before anything is written, while one may still run.
+    # Must raise before anything is written.
     _wait_for_queries_gone(conn, identity, ids)
 
 
@@ -733,7 +688,6 @@ def _write_abandon(
 
 
 def _read_abandoned(conn: _Control, source: str, claim: str) -> set[str]:
-    """Migrations --abandon released from `claim`."""
     prefix = f"{ABANDON_PREFIX}{claim}/"
     result: set[str] = set()
     for row in _variants(conn, source, f"startsWith(name, {sql_string(prefix)})"):
@@ -749,18 +703,17 @@ def _read_abandoned(conn: _Control, source: str, claim: str) -> set[str]:
 
 
 def _kill_recorded_queries(conn: _Control, identity: QueryIdentity, ids: list[str]) -> None:
-    """Local KILLs, one per declared member, so a round-robin endpoint reaches each. Best effort."""
+    # One KILL per member, so a round-robin endpoint reaches each.
     for _member in identity.server_uuids:
         try:
             conn.query(f"KILL QUERY WHERE {_process_predicate(identity, ids)} ASYNC")
         except MigrateError:
             raise
-        except Exception as error:  # the replace, not the KILL, is the gate
+        except Exception as error:
             _LOGGER.debug("KILL failed: %s", error)
 
 
 def _assert_replace_grants(conn: _Control, obligations: list[RecoveryObligation]) -> None:
-    """The replace needs CREATE TABLE and DROP TABLE on each target, directly or via roles."""
     rows = conn.query(
         "SELECT access_type, ifNull(database, '') AS database, "
         "ifNull(table, '') AS table, is_partial_revoke FROM system.grants "
@@ -855,8 +808,7 @@ def _validate_intents(
             "The predecessor ran statements chkit could not track, so it cannot be cancelled. "
             "Stop it and recover by hand."
         )
-    # Migrations --abandon released from the claim are left out before
-    # validation: their tables may legitimately have changed.
+    # The tables of released migrations may legitimately have changed.
     abandoned = _read_abandoned(conn, _source(target, identity), claim)
     parsed = [
         (query_id, data) for query_id, data in (
@@ -937,7 +889,6 @@ def _validate_table(
     conn: _Control, identity: QueryIdentity, value: Any, *, source_table: bool,
     resolution: _Resolution,
 ) -> QueryTarget:
-    """The live table a recorded one stands for now, refusing any change recovery did not make."""
     if (
         not isinstance(value, dict)
         or not isinstance(value.get("database"), str)
@@ -982,8 +933,7 @@ def _validate_table(
         raise cancellation_error(
             "A recorded source or target identity changed; replacement work is blocked."
         )
-    # A replace whose record is missing (a crash right after it) and a table
-    # recreated by someone else look the same: never guess which one it is.
+    # A crash right after a replace and a recreated table look the same: never guess.
     if any(row["uuid"] != expected for row in metadata):
         raise cancellation_error(
             f"{value['database']}.{value['name']} no longer has the UUID recovery recorded: it "
@@ -997,7 +947,6 @@ def settle_compensation(
     client: Any, target: LockTarget, plan: CancellationPlan, table: QueryTarget,
     lock: _LockCheck,
 ) -> QueryTarget:
-    """Wait until every replica serves the new, empty table, then record its new UUID (#732)."""
     conn = _Control(client, lock)
     _assert_identity_topology(conn, plan.identity)
     if table.uuid is None:
@@ -1065,7 +1014,6 @@ def _read_resolution(conn: _Control, target: LockTarget, identity: QueryIdentity
 
 
 def _resolve_uuid(resolution: _Resolution, value: str) -> str:
-    """The UUID a recorded one resolves to through durable replace markers."""
     seen: set[str] = set()
     current = value
     while current in resolution.replaced:
@@ -1200,7 +1148,6 @@ def _validate_obligations(
     conn: _Control, identity: QueryIdentity, obligations: list[RecoveryObligation],
     journal: LockTarget, resolution: _Resolution,
 ) -> list[RecoveryObligation]:
-    """Each obligation with its tables resolved to the live ones."""
     if not obligations:
         raise cancellation_error("Recovery has no complete forward obligations.")
     validated: list[RecoveryObligation] = []

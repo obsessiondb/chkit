@@ -1,5 +1,3 @@
-"""Executable-SQL classification and durable migration query intent admission."""
-
 from __future__ import annotations
 
 import json
@@ -117,7 +115,6 @@ def test_ordinary_run_continues_untracked_behind_a_durable_marker() -> None:
     tracker.command(CONTEXT, "forward", CONTEXT.forward_sql, {"max_threads": 2})
     tracker.command(replace(CONTEXT, statement_index=1), "forward", CONTEXT.forward_sql)
     assert client.events == ["intent", "read-back", "intent", "user SQL", "user SQL"]
-    # Ordinary runs send the user's settings unchanged; only recovery adds async_insert=0.
     assert client.sent_settings == [{"max_threads": 2}, None]
     assert json.loads(client.checksum) == {"protocol": 1, "claim": "claim"}
     assert "continues untracked" in logs[0]
@@ -200,7 +197,6 @@ def test_unsupported_settings_are_recorded_for_refusal(settings: dict[str, Any])
     {"async_insert": "false", "wait_for_async_insert": "TRUE"},
 ])
 def test_durable_insert_settings_keep_an_insert_cancellable(settings: dict[str, Any]) -> None:
-    # #790: chkit's defaults, in any spelling, keep the statement stored when it returns.
     lock = FakeLock()
     client = IntentClient(lock, "none")
     tracker = QueryTracker(client, TARGET, IDENTITY, lock)  # type: ignore[arg-type]
@@ -310,7 +306,6 @@ def test_explicit_recovery_admission_and_settlement_precede_forward_sql(fault: s
             before()
             check()
             compensation = sql.startswith("CREATE OR REPLACE")
-            # Recovery reloads synchronously on every transport (#733 review G).
             assert settings == {"async_insert": 0}
             self.events.append("compensation" if compensation else "forward")
             if fault == "lost after SQL":
@@ -355,8 +350,6 @@ def test_explicit_recovery_admission_and_settlement_precede_forward_sql(fault: s
 
 
 def test_an_intent_failure_after_a_sigint_writes_no_untracked_marker() -> None:
-    """#816: the run stops; the claim stays cancellable."""
-
     class InterruptedIntentClient(IntentClient):
         def execute(self, sql: str) -> None:
             self.events.append("intent")

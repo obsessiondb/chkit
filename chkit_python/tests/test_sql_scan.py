@@ -1,5 +1,3 @@
-"""Port of ``packages/core/src/sql-scan.test.ts`` (#200)."""
-
 from __future__ import annotations
 
 import json
@@ -29,8 +27,6 @@ FIXTURE: dict[str, Any] = json.loads(
     )
 )
 
-# ---------- split_top_level_comma ----------
-
 
 def test_splits_only_at_top_level_commas() -> None:
     assert split_top_level_comma("a, b, c") == ["a", "b", "c"]
@@ -47,9 +43,6 @@ def test_ignores_commas_and_parens_inside_quotes_of_every_kind() -> None:
 def test_honours_backslash_escapes_and_doubled_quotes() -> None:
     assert split_top_level_comma("'a\\\\', b") == ["'a\\\\'", "b"]
     assert split_top_level_comma("'it''s, ok', b") == ["'it''s, ok'", "b"]
-
-
-# ---------- strip_wrapping_parens ----------
 
 
 def test_peels_exactly_one_wrapping_layer_and_only_a_genuine_wrapper() -> None:
@@ -69,14 +62,9 @@ def test_is_not_fooled_by_an_escaped_backslash_before_a_closing_quote() -> None:
 
 
 def test_reads_a_paren_inside_a_heredoc_as_text() -> None:
-    # #587
     assert strip_wrapping_parens("($$a)$$)") == "$$a)$$"
     assert strip_wrapping_parens("($t$(a$t$)") == "$t$(a$t$"
-    # The first `(` closes right after its heredoc, not at the end.
     assert strip_wrapping_parens("($$($$) || ($$)$$)") == "($$($$) || ($$)$$)"
-
-
-# ---------- find_quote_end ----------
 
 
 def test_returns_the_index_of_the_closing_quote() -> None:
@@ -94,16 +82,12 @@ def test_runs_to_the_end_of_unterminated_input() -> None:
     assert find_quote_end("'abc", 0, "'") == 4
 
 
-# ---------- find_matching_paren ----------
-
-
 def test_finds_the_close_matching_the_open_at_the_given_index() -> None:
     assert find_matching_paren("(a, b) rest", 0) == 5
     assert find_matching_paren("f(g(x)) rest", 1) == 6
 
 
 def test_ignores_parens_inside_quotes() -> None:
-    # The ')' inside the quoted region must not close the group.
     assert find_matching_paren("(`w)x`) tail", 0) == 6
     assert find_matching_paren("('a)b') tail", 0) == 6
 
@@ -113,23 +97,14 @@ def test_returns_none_when_unbalanced() -> None:
 
 
 def test_ignores_parens_inside_a_heredoc_or_a_comment() -> None:
-    # #587
     assert find_matching_paren("($$a)$$) tail", 0) == 7
     assert find_matching_paren("f($tag$)$tag$) tail", 1) == 13
     assert find_matching_paren("(a /* ) */) tail", 0) == 10
 
 
 def test_reads_a_dollar_as_clickhouse_does_where_no_heredoc_closes() -> None:
-    # No second `$$`: the `$`s are punctuation and the parens are structure.
     assert find_matching_paren("($$a) tail", 0) == 4
-    # `f$$` is a name, so the later `$$` opens no heredoc.
     assert find_matching_paren("(f$$(x) || $$) tail", 0) == 13
-
-
-# ---------- heredocs and comments (#596) ----------
-# ``test/fixtures/sql-scan.json`` is shared with
-# ``packages/core/src/sql-scan.test.ts``: both ports read a heredoc and a
-# comment as text, not structure.
 
 
 @pytest.mark.parametrize("case", FIXTURE["splitTopLevelComma"], ids=lambda case: case["name"])
@@ -156,10 +131,6 @@ def test_normalize_projection_index_shared_fixture(case: dict[str, Any]) -> None
 )
 def test_normalize_distributed_engine_shared_fixture(case: dict[str, Any]) -> None:
     assert normalize_distributed_engine(case["input"]) == case["expected"]
-
-
-# The scanners as they were before #596, which skipped only quotes. On input
-# without heredocs and comments the lexer-based ones must agree with them.
 
 
 def _legacy_split_top_level_comma(text: str) -> list[str]:
@@ -244,9 +215,6 @@ def _legacy_normalize_projection_index(index: str) -> str:
     return f"({', '.join(_legacy_normalize_projection_index(part) for part in parts)})"
 
 
-# Pieces that exercise every branch of the old scanners: quotes of each kind,
-# escapes, parens, commas, keywords inside and next to words, and the
-# characters that start comments and heredocs (``-``, ``/``, ``*``, ``#``, ``$``).
 _PIECES = [
     "SETTINGS", "settings", "xSETTINGS", "1SETTINGS", "$SETTINGS", "COMMENT", "ORDER BY", "a", "b_1",
     "1", "1.5e3", "(", ")", ",", ", ", " ", "\n", "\t", "'", '"', "`", "\\", "''", "$", "-", "/",
@@ -271,8 +239,6 @@ def _random_inputs(seed: int, count: int) -> list[str]:
 
 _INPUTS = _random_inputs(596, 3000)
 
-# The legacy Python scanner had no word-start check; its patterns all start
-# with \b or a delimiter, so it found the same match as TS.
 _PATTERNS = [
     re.compile(r"\bSETTINGS\b", re.IGNORECASE),
     re.compile(r"\bCOMMENT\b|;", re.IGNORECASE),

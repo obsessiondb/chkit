@@ -1,5 +1,3 @@
-"""Port of ``packages/plugin-backfill/src/chunking/strategy-policy.test.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.strategy_policy import get_candidate_dimensions

@@ -1,5 +1,3 @@
-"""Port of ``packages/core/src/planner-dependency-order.test.ts`` (#231)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -73,12 +71,8 @@ def edges_of(definitions: list[SchemaDefinition], key: str) -> list[str]:
 
 
 def quote(name: str) -> str:
-    """Backtick-quote a name the way TS's renderQualifiedName does (#230)."""
     escaped = name.replace("\\", "\\\\").replace("`", "\\`")
     return f"`{escaped}`"
-
-
-# ---------- plan_diff dependency order ----------
 
 
 def test_issue_repro_changed_view_recreated_before_changed_view_reading_it() -> None:
@@ -436,9 +430,7 @@ def test_plan_without_dependencies_keeps_rank_key_order() -> None:
 
 
 def test_reordering_keeps_column_remove_right_before_its_modify_column() -> None:
-    # Removing a column's expression is its own operation, with the MODIFY
-    # COLUMN's key, and must run first: ClickHouse would cast the retained 'abc'
-    # to Int64 and fail.
+    # Without the REMOVE DEFAULT first, ClickHouse casts the retained 'abc' to Int64 and fails.
     def events(columns: list[dict[str, Any]]) -> TableDefinition:
         return app_table("events", [{"name": "id", "type": "UInt64"}, *columns])
 
@@ -471,9 +463,6 @@ def test_reordering_keeps_column_remove_right_before_its_modify_column() -> None
         "ALTER TABLE app.events MODIFY COLUMN `code` REMOVE DEFAULT;",
         "ALTER TABLE app.events MODIFY COLUMN `code` Int64;",
     ]
-
-
-# ---------- build_dependency_graph ----------
 
 
 def test_graph_resolves_only_to_definitions_in_the_set_and_never_to_itself() -> None:
@@ -551,9 +540,7 @@ def test_bare_or_quoted_identifier_name_argument_is_a_reference_in_object_databa
     ]
     assert edges_of(defs, "view:app.v1") == ["dictionary:app.d", "table:app.j"]
     assert edges_of(defs, "view:app.v2") == ["dictionary:app.d"]
-    # `app.d` is one qualified name, not the name `app` in the view's database.
     assert edges_of(defs, "view:app.v3") == ["dictionary:app.d"]
-    # A function call or another database's object is not a name in app.
     assert edges_of(defs, "view:app.v4") == []
 
 
@@ -588,7 +575,6 @@ def test_cte_with_column_list_or_materialized_hides_same_named_object() -> None:
     assert _cte_edges(
         "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r"
     ) == []
-    # As in the plain form, a non-recursive CTE body that names its own CTE reads the real object.
     assert _cte_edges("WITH b(id) AS (SELECT id FROM b) SELECT id FROM b") == ["view:app.b"]
     assert _cte_edges("WITH b AS MATERIALIZED (SELECT id FROM b) SELECT id FROM b") == ["view:app.b"]
     # `name(args) AS alias` in a WITH list is an expression alias, not a CTE.
@@ -601,7 +587,6 @@ def test_window_names_declare_nothing() -> None:
         [w, app_view("v", "SELECT id, count() OVER w AS c FROM w WINDOW w AS (ORDER BY id)")],
         "view:app.v",
     ) == ["table:app.w"]
-    # The WITH list ends at its SELECT, so `, w AS (` in the WINDOW clause is not a CTE.
     assert edges_of(
         [
             w,
@@ -660,9 +645,6 @@ def test_table_functions_and_qualified_targets_are_not_unqualified_references() 
     ) == ["table:app.t"]
 
 
-# ---------- order_by_dependencies ----------
-
-
 def test_order_returns_input_order_without_edges() -> None:
     assert order_by_dependencies(["c", "a", "b"], lambda x: x, lambda _: []) == ["c", "a", "b"]
 
@@ -679,13 +661,9 @@ def test_order_ignores_prerequisites_not_in_the_list() -> None:
 
 
 def test_order_keeps_a_50000_item_cycle_in_input_order_without_recursion_error() -> None:
-    # Item i needs i+1 and the last item needs 0: the search walks all 50,000 before it returns.
     n = 50_000
     items = list(range(n))
     assert order_by_dependencies(items, str, lambda key: [str((int(key) + 1) % n)]) == items
-
-
-# ---------- ADD COLUMN order by the columns an expression reads (#681) ----------
 
 
 def _added_columns(columns: list[dict[str, Any]]) -> list[str]:
@@ -743,9 +721,6 @@ def test_keeps_key_order_for_a_cycle_and_for_names_inside_string_literals() -> N
     ]
 
 
-# ---------- column statements of a table ordered by reads and removals (#745) ----------
-
-
 def _t(columns: list[dict[str, Any]], name: str = "t", **extra: Any) -> TableDefinition:
     return table(
         database="app",
@@ -780,8 +755,6 @@ def test_runs_a_modify_column_after_the_add_column_its_new_default_reads() -> No
 
 
 def test_drops_a_column_only_after_the_modify_of_the_column_whose_old_default_reads_it() -> None:
-    # Sorting only the ADDs and MODIFYs left DROP `c` in its slot, before the
-    # MODIFY of `b`, so `c` was dropped while `b` still read it.
     assert _sqls(
         [_t([
             {"name": "b", "type": "UInt64", "default": _expr("c")},
@@ -862,8 +835,6 @@ def test_a_function_call_named_like_a_column_is_not_a_read() -> None:
     ]
 
 
-# Reading the lambda parameter `c` as the column `c` ran MODIFY `a` last, so
-# MODIFY `b` DEFAULT a met the old `a DEFAULT b`: Cyclic alias detected (#768).
 def test_a_lambda_parameter_named_like_a_column_is_not_a_read() -> None:
     assert _sqls(
         [_t([
@@ -882,9 +853,7 @@ def test_a_lambda_parameter_named_like_a_column_is_not_a_read() -> None:
     ]
 
 
-# ALTER's check for cyclic defaults counts a lambda parameter named like a
-# column as a read of it, so MODIFY `a` DEFAULT b first met the old `b`
-# DEFAULT that declares `a`: Cyclic alias detected (#799).
+# ClickHouse's cyclic-default check counts a lambda parameter as a read of the column.
 @pytest.mark.parametrize(
     "expression",
     [
@@ -934,8 +903,7 @@ def test_a_lambda_parameter_use_reads_the_dotted_column_it_names() -> None:
     ]
 
 
-# ALTER's cycle check reads `w.a` as the column `w.a` or `w`, never `a`, so
-# the new `b` no longer reads `a` and its MODIFY releases the cycle (#799).
+# ClickHouse's cyclic-default check reads `w.a` as the column `w.a` or `w`, never `a`.
 def test_a_lambda_parameter_use_does_not_read_the_column_named_by_its_last_part() -> None:
     assert _sqls(
         [_t([{"name": "a", "type": "UInt64"}, {"name": "b", "type": "UInt64", "default": _expr("a")}])],
@@ -991,8 +959,6 @@ def test_a_dotted_run_followed_by_a_paren_is_a_function_call_not_a_read() -> Non
 
 
 def test_a_dotted_run_reads_only_its_longest_leading_column_not_a_later_part() -> None:
-    # `n.a` reads the element `a` of the tuple `n`, not the column `a`; reading
-    # `a` too made a cycle with `a DEFAULT z + 1` that kept the key order.
     assert _sqls(
         [_t([{"name": "n", "type": "Tuple(a UInt64)"}])],
         [_t([
@@ -1007,8 +973,6 @@ def test_a_dotted_run_reads_only_its_longest_leading_column_not_a_later_part() -
 
 
 def test_a_dotted_run_ends_at_a_tuple_element_by_position() -> None:
-    # `t.1.a.b` is a path into the tuple `t`; reading its suffix as the column
-    # `a.b` made a cycle with `a.b DEFAULT z + 1` that kept the key order.
     assert _sqls(
         [_t([{"name": "t", "type": "Tuple(u Tuple(a Tuple(b UInt64)))"}])],
         [_t([
@@ -1076,9 +1040,7 @@ def test_keeps_the_other_statements_other_tables_and_same_column_statements_in_p
     ]
 
 
-# ---------- the column reads skip keywords and alias names (#805) ----------
-# Each expected read below is what ClickHouse 26.3 reads: a DROP COLUMN of a
-# column it reads is refused.
+# What ClickHouse 26.3 reads: it refuses a DROP COLUMN of a column an expression reads.
 
 
 _KEYWORD_COLUMNS = [
@@ -1149,17 +1111,14 @@ def test_reads_skip_keywords(expression: str, expected: list[str]) -> None:
         ("toUInt64(`not`)", ["not"]),
         ("toUInt64(c as c)", ["c"]),
         ("(x + 1 as c) * c", ["c", "x"]),
-        # A column named like a prefix keyword may be that keyword: the name after it is still read.
         ("toUInt64(toDateTime(0) + interval end day)", ["end", "interval"]),
         ("arraySum(arrayMap(interval -> toUInt64(toDateTime(0) + interval end day), [1]))", ["end"]),
         ("length(extract(interval end day > interval 0 day ? 'a' : 'b', '.'))", ["end", "interval"]),
         ("arraySum(arrayMap(and -> 1 and end, [1]))", ["end"]),
         ("arraySum(arrayMap(both -> both not like end, ['x']))", ["end", "like"]),
         ("toUInt8(t.x and end)", ["and", "end", "x"]),
-        # Unclear positions keep the read: after a lambda parameter, and before a single `=`.
         ("arraySum(arrayMap(i -> i is null, [x]))", ["is", "x"]),
         ("toUInt8(null = 1)", ["null"]),
-        # An alias named `case` (`s AS case`) is no CASE keyword.
         ("length(concat(toString(s) AS case, substring(case from then)))", ["from", "s", "then"]),
         ("length(extract(interval from day > interval 0 day ? 'a' : 'b', '.'))", ["from", "interval"]),
     ],
@@ -1170,9 +1129,7 @@ def test_reads_keep_keyword_named_columns_where_an_operand_is_expected(
     assert _keyword_reads_of(expression) == expected
 
 
-# With a column named `case`, a bare `case` keeps its read: ClickHouse reads
-# the column wherever CASE does not parse (`INTERVAL case DAY`, `case when`
-# with the alias `when`), and chkit does not tell the two apart.
+# ClickHouse reads the column `case` wherever CASE does not parse.
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
@@ -1244,9 +1201,6 @@ def test_a_ttl_that_reads_a_column_after_a_column_named_interval_changes_before_
     ]
 
 
-# ---------- MODIFY read releases and table TTL changes (#769) ----------
-
-
 def test_removes_the_old_default_that_reads_a_column_before_that_column_reads_it_back() -> None:
     assert _sqls(
         [_t([{"name": "a", "type": "UInt64"}, {"name": "z", "type": "UInt64", "default": _expr("a")}])],
@@ -1277,7 +1231,6 @@ def test_releases_a_read_that_closes_a_longer_cycle_through_an_unchanged_column(
 
 
 def test_releases_a_read_that_closes_a_cycle_through_an_added_column() -> None:
-    # `b` -> `a` -> `c` -> `b` once `a` is added, which runs first.
     assert _sqls(
         [_t([{"name": "b", "type": "UInt64"}, {"name": "c", "type": "UInt64", "default": _expr("b")}])],
         [_t([
@@ -1294,8 +1247,6 @@ def test_releases_a_read_that_closes_a_cycle_through_an_added_column() -> None:
 
 
 def test_keeps_key_order_when_the_read_back_only_appears_after_the_release() -> None:
-    # `y` reads `a` only in the new schema, so `a` -> `x` -> `y` -> `a` never
-    # exists at once: the key order works and stays.
     assert _sqls(
         [_t([
             {"name": "a", "type": "UInt64"},
@@ -1333,8 +1284,6 @@ def test_removes_the_table_ttl_before_the_drop_of_the_column_it_reads() -> None:
 
 
 def test_a_drop_held_back_by_the_ttl_takes_a_later_slot_and_other_statements_stay() -> None:
-    # The statements fill the column statement slots: the DROP moves to the
-    # TTL statement's slot, after the setting change.
     assert _sqls(
         [_t(
             [{"name": "b", "type": "UInt64"}, {"name": "x", "type": "DateTime"}],
@@ -1355,8 +1304,6 @@ def test_a_drop_held_back_by_the_ttl_takes_a_later_slot_and_other_statements_sta
 
 
 def test_a_cast_type_in_the_ttl_is_not_a_read_of_a_column_with_that_name() -> None:
-    # The TTL is read like a column expression: the CAST type is no column, so
-    # the DROP of a column named `DateTime` does not wait for the TTL change.
     assert _sqls(
         [_t(
             [{"name": "DateTime", "type": "UInt64"}, {"name": "ts", "type": "UInt64"}],
@@ -1390,9 +1337,6 @@ def test_a_ttl_change_that_reads_no_changed_column_keeps_its_slot() -> None:
     ]
 
 
-# ---------- a breaker runs before the MODIFY that closes a temporary cycle (#775) ----------
-
-
 def _u(name: str, expression: str | None = None, **extra: Any) -> dict[str, Any]:
     column: dict[str, Any] = {"name": name, "type": "UInt64", **extra}
     if expression is not None:
@@ -1401,7 +1345,6 @@ def _u(name: str, expression: str | None = None, **extra: Any) -> dict[str, Any]
 
 
 def test_runs_the_first_breaker_in_key_order_before_the_modify_that_would_close_the_cycle() -> None:
-    # `a DEFAULT b` closes `a` -> `b` -> `c` -> `a`; either `b` or `c` breaks it.
     assert _sqls(
         [_t([_u("a"), _u("b", "c"), _u("c", "a")])],
         [_t([_u("a", "b"), _u("b", "id"), _u("c", "id")])],
@@ -1413,8 +1356,6 @@ def test_runs_the_first_breaker_in_key_order_before_the_modify_that_would_close_
 
 
 def test_removes_the_breaking_default_before_the_second_of_two_modifies_that_close_a_cycle() -> None:
-    # `a DEFAULT b` and `b DEFAULT c` close `a` -> `b` -> `c` -> `a` together,
-    # so whichever runs second waits for `c` to drop its read of `a`.
     assert _sqls(
         [_t([_u("a"), _u("b"), _u("c", "a")])],
         [_t([_u("a", "b"), _u("b", "c"), _u("c")])],
@@ -1427,8 +1368,6 @@ def test_removes_the_breaking_default_before_the_second_of_two_modifies_that_clo
 
 
 def test_moves_another_breaker_before_a_breaker_that_would_close_a_cycle_itself() -> None:
-    # `b` breaks `a` -> `d` -> `b` -> `a` but closes `b` -> `d` -> `b` itself,
-    # so `d` runs before `b`, and `b` before `a`.
     assert _sqls(
         [_t([_u("a", "1"), _u("b", "a"), _u("c"), _u("d", "b + c")])],
         [_t([_u("a", "c + d"), _u("b", "c + d"), _u("c"), _u("d", "1")])],
@@ -1440,7 +1379,6 @@ def test_moves_another_breaker_before_a_breaker_that_would_close_a_cycle_itself(
 
 
 def test_the_breaker_is_the_remove_default_not_the_comment_removal_of_the_same_column() -> None:
-    # The REMOVE DEFAULT breaks the cycle; the REMOVE COMMENT after it does not.
     assert _sqls(
         [_t([_u("a"), _u("b", "c", comment="x"), _u("c", "a")])],
         [_t([_u("a", "b"), _u("b"), _u("c", "id")])],
@@ -1454,8 +1392,6 @@ def test_the_breaker_is_the_remove_default_not_the_comment_removal_of_the_same_c
 
 
 def test_keeps_key_order_when_no_statement_closes_a_cycle() -> None:
-    # `c` reads `a` only until it changes, and `a` reads `b` only after it:
-    # the key order never holds the cycle, so nothing moves.
     assert _sqls(
         [_t([_u("a"), _u("b"), _u("c", "a")])],
         [_t([_u("a", "b"), _u("b", "id"), _u("c", "id")])],
@@ -1467,9 +1403,6 @@ def test_keeps_key_order_when_no_statement_closes_a_cycle() -> None:
 
 
 def test_repairs_a_wide_table_whose_every_modify_closes_a_cycle_with_work_that_grows() -> None:
-    # Each column reads the one before it and changes to read the one two
-    # places ahead, so every MODIFY waits for a breaker. Four times the columns
-    # take about four times the work; a quadratic repair would take sixteen.
     def name(i: int) -> str:
         return f"c{i:04d}"
 
@@ -1496,8 +1429,6 @@ def test_repairs_a_wide_table_whose_every_modify_closes_a_cycle_with_work_that_g
     ],
 )
 def test_adds_the_column_read_after_an_interval_first(expression: str) -> None:
-    # Each expression reads `day` after an INTERVAL. The reads keep it, so the
-    # ADD of `day` runs first.
     assert _sqls([_t([])], [_t([_u("a", expression), {"name": "day", "type": "UInt8"}])]) == [
         "ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `day` UInt8;",
         f"ALTER TABLE app.t ADD COLUMN IF NOT EXISTS `a` UInt64 DEFAULT {expression};",
@@ -1505,7 +1436,6 @@ def test_adds_the_column_read_after_an_interval_first(expression: str) -> None:
 
 
 def test_adds_a_column_named_interval_before_the_expression_that_reads_it() -> None:
-    # `interval.x` reads the column `interval`, so its ADD runs first.
     assert _sqls(
         [_t([])],
         [_t([_u("a", "tuple(interval.x day).1"), {"name": "interval", "type": "Tuple(x UInt64)"}])],
@@ -1516,11 +1446,6 @@ def test_adds_a_column_named_interval_before_the_expression_that_reads_it() -> N
 
 
 def test_keeps_the_sorted_order_of_a_table_whose_expression_has_an_interval() -> None:
-    # The reads take each INTERVAL unit for a column (`day`, `month`, `hour`),
-    # so these tables seem to close a cycle `a` -> `month` -> `z` -> `a`. A
-    # table with INTERVAL keeps its sorted order: `month` still runs after the
-    # ALIAS that calls `length(month)` on the old String, and `a` changes to
-    # String before the ALIAS `length(a)` is added.
     assert _sqls(
         [_t([
             _u("a", "toUInt64(toDateTime(id) + INTERVAL 1 day)"),
@@ -1569,8 +1494,6 @@ _CYCLE_AFTER = [_u("a", "b"), _u("b", "id"), _u("c", "id")]
 
 
 def test_keeps_the_sorted_order_of_a_table_whose_expression_has_a_case_and_repairs_the_other() -> None:
-    # `when` inside the CASE is read as a column, so `u` keeps its sorted
-    # order, while `t` is still repaired.
     case_columns = [_u("when", "zz"), _u("zz", "case when id > 0 then 1 else 0 end")]
     assert _sqls(
         [_t(_CYCLE_BEFORE, "t"), _t([*_CYCLE_BEFORE, *case_columns], "u")],
@@ -1592,7 +1515,6 @@ def test_keeps_the_sorted_order_of_a_table_whose_expression_has_a_case_and_repai
     [("identity(id AS v)", ["a", "b", "c"]), ("CAST(id AS UInt64)", ["b", "a", "c"])],
 )
 def test_an_alias_keeps_the_sorted_order_and_a_cast_does_not(expression: str, order: list[str]) -> None:
-    # An alias makes the reads uncertain; the AS of a CAST does not.
     operations = plan_diff(
         [_t(_CYCLE_BEFORE)], [_t([_u("a", "b"), _u("b", "id"), _u("c", expression)])]
     ).operations
@@ -1600,10 +1522,6 @@ def test_an_alias_keeps_the_sorted_order_and_a_cast_does_not(expression: str, or
 
 
 def test_keeps_the_sorted_order_of_a_table_whose_cycle_no_statement_breaks() -> None:
-    # `p` and `q` read each other in the new schema, so their ADDs form a
-    # cycle among the prerequisites. ADD `p` replays, then ADD `q` closes
-    # `p` -> `q` -> `p`, which no statement breaks: the group is replayed back,
-    # `u` keeps its sorted order, and `t` is still repaired.
     assert _sqls(
         [_t(_CYCLE_BEFORE, "t"), _t([], "u")],
         [_t(_CYCLE_AFTER, "t"), _t([_u("p", "q"), _u("q", "p")], "u")],
@@ -1617,7 +1535,6 @@ def test_keeps_the_sorted_order_of_a_table_whose_cycle_no_statement_breaks() -> 
 
 
 def _order_of(previous: list[SchemaDefinition], next_: list[SchemaDefinition]) -> list[str]:
-    """The column order of a plan, as ``table.column`` without the database."""
     order = []
     for op in plan_diff(previous, next_).operations:
         at = op.key.rindex(":column:")
@@ -1648,9 +1565,6 @@ def _text(name: str, expression: str) -> dict[str, Any]:
 def test_a_table_with_an_uncertain_expression_keeps_its_sorted_order(
     expression: str, name: str, changed: dict[str, Any]
 ) -> None:
-    # `a` gets a new DEFAULT; the ALIAS `b` calls `length(a)`. Each expression
-    # for `a` reads `month` or `date` only seemingly, so these tables keep their
-    # sorted order. No column changes its type, so none is ordered by one (#814).
     assert _order_of(
         [_t([{"name": "a", "type": "String"}, _text(name, "toString(z)"), _u("z", "length(toString(a))")])],
         [_t([_text("a", expression), _u("b", "length(a)", default_kind="ALIAS"), changed, _u("z", "id")])],
@@ -1674,8 +1588,6 @@ _OVERLAPPING_CYCLES: dict[str, tuple[_Columns, _Columns, list[str]]] = {
 
 @pytest.mark.parametrize("label", list(_OVERLAPPING_CYCLES))
 def test_with_two_overlapping_cycles_every_breaker_counts(label: str) -> None:
-    # Two reads of `a` close cycles that share columns; each cycle's breakers
-    # count, so the first breaker in key order runs first in both ports.
     before, after, order = _OVERLAPPING_CYCLES[label]
     assert _order_of(
         [_t([_u(name, expression) for name, expression in before])],
@@ -1684,7 +1596,6 @@ def test_with_two_overlapping_cycles_every_breaker_counts(label: str) -> None:
 
 
 def test_overlapping_cycles_plan_the_same_under_every_hash_seed() -> None:
-    # The orders the TS tests assert, in fresh interpreters with other seeds.
     script = (
         "import json, sys\n"
         "from chkit.core.model import table\n"
@@ -1711,8 +1622,6 @@ def test_overlapping_cycles_plan_the_same_under_every_hash_seed() -> None:
 
 
 def test_a_table_whose_name_has_column_is_a_table_of_its_own() -> None:
-    # A table named like another table's column keys (`t:column_archive`,
-    # `t:column:other`) is still a table of its own.
     archive = "t:column_archive"
     assert _order_of(
         [_t([_u("a"), _text("month", "toString(z)"), _u("z", "length(toString(a))")], archive)],
@@ -1736,8 +1645,6 @@ def test_a_table_whose_name_has_column_is_a_table_of_its_own() -> None:
 
 
 def test_does_no_repair_work_on_the_acyclic_groups_fixture() -> None:
-    # Old and new reads that form no cycle are not replayed at all: every `a`
-    # and `z` goes through the `b` chain.
     def name(prefix: str, i: int) -> str:
         return f"{prefix}{i:05d}"
 
@@ -1754,14 +1661,7 @@ def test_does_no_repair_work_on_the_acyclic_groups_fixture() -> None:
 
 
 def test_a_bare_null_is_no_read_of_a_column_named_null() -> None:
-    # A bare NULL is a literal even when a column is named `null`, so these
-    # tables close no cycle: the ALIAS `b` runs after `a` changes. Only a
-    # quoted `null` reads the column. In the first plan `a` changes its type
-    # and the old DEFAULT of `z` reads it, so `z` changes first (#814). Read as
-    # a column, `null`, whose type changes too, would have to change before
-    # `a`: that reorders the type changes, so the plan would keep its sorted
-    # order. In the second plan no column changes its type, so none is
-    # ordered by one.
+    # A bare NULL is a literal even when a column is named `null`.
     assert _order_of(
         [_t([_u("a"), _text("null", "toString(z)"), _u("z", "length(toString(a))")])],
         [_t([
@@ -1792,9 +1692,6 @@ def test_a_bare_null_is_no_read_of_a_column_named_null() -> None:
 
 
 def test_a_key_that_also_names_an_unchanged_column_of_another_table_keeps_the_repair() -> None:
-    # Table `t:column:other` with column `a` and table `t` with column
-    # `other:column:a` give the same key; the unchanged `t` leaves the other
-    # table's repair alone.
     other = "t:column:other"
     assert _order_of(
         [_t(_CYCLE_BEFORE, other), _t([_u("other:column:a")], "t")],
@@ -1824,8 +1721,6 @@ _SORTED = ["t.a", "t.b", "t.c"]
 def test_literals_and_casts_the_parser_accepts_keep_the_repair(
     extra: dict[str, Any], order: list[str]
 ) -> None:
-    # Literals and casts the parser accepts leave the table's repair alone;
-    # a cast it cannot parse, or a subquery, keeps the sorted order.
     assert _order_of([_t([*_CYCLE_BEFORE, extra])], [_t([*_CYCLE_AFTER, extra])]) == order
 
 
@@ -1906,11 +1801,6 @@ def _many_reads(size: int) -> tuple[list[SchemaDefinition], list[SchemaDefinitio
 def test_plans_with_work_that_grows_with_the_size(
     schemas: Callable[[int], tuple[list[SchemaDefinition], list[SchemaDefinition]]],
 ) -> None:
-    # Each table is replayed on its own with its own budget, so many tables,
-    # tables whose cycles no statement breaks, a prerequisite chain every
-    # breaker check walks, and breakers that read many other columns cost work
-    # that grows with the plan: four times the size takes at most about four
-    # times the work.
     def work(size: int) -> int:
         previous, next_ = schemas(size)
         plan_diff(previous, next_)
@@ -1923,16 +1813,11 @@ def test_plans_with_work_that_grows_with_the_size(
 
 
 def test_repairs_cycles_whose_breakers_read_many_other_columns() -> None:
-    # A table with breakers that read many other columns still has enough
-    # work to repair all its cycles.
     previous, next_ = _many_reads(640)
     assert _order_of(previous, next_)[:2] == ["t.b000", "t.a000"]
 
 
 def test_repairs_cycles_whose_breakers_wait_for_one_long_chain_of_statements() -> None:
-    # Every breaker ``b_i`` waits for the 128 changes of the ``p`` chain, which
-    # do not wait for ``a_i``. The search from ``a_i``'s end stops at once, so
-    # the checks do not walk the chain again for each cycle (#829).
     previous, next_ = _shared_chain(512)
     order = _order_of(previous, next_)
     assert order[0] == "t.p0127"
@@ -1960,10 +1845,6 @@ def test_repairs_cycles_whose_breakers_wait_for_one_long_chain_of_statements() -
 def test_keeps_the_sorted_order_when_the_old_defaults_read_each_other_in_a_cycle(
     before: list[dict[str, Any]], after: list[dict[str, Any]], order: list[str]
 ) -> None:
-    # An old schema whose defaults read each other in a cycle (ClickHouse
-    # refuses one) cannot be replayed, so the table keeps its sorted order: a
-    # cycle among unchanged single reads (``c``, ``d``) and one the walk meets
-    # again (``b``, ``z``).
     assert _order_of([_t(before)], [_t(after)]) == order
 
 
@@ -1975,10 +1856,6 @@ def test_keeps_the_sorted_order_when_the_old_defaults_read_each_other_in_a_cycle
     ],
 )
 def test_a_bare_special_word_is_no_read_of_a_column_with_that_name(expression: str, name: str) -> None:
-    # The unit of `date_add`, `dateDiff` and the like, a bare NOT and a bare
-    # SELECT are not reads even when a column has that name, so these tables
-    # keep their sorted order: the ALIAS `b` runs after `a` changes. `a` keeps
-    # its type, so no type change orders `z` (#814).
     assert _order_of(
         [_t([{"name": "a", "type": "String"}, _u(name, "z"), _u("z", "length(toString(a))")])],
         [_t([
@@ -1991,7 +1868,6 @@ def test_a_bare_special_word_is_no_read_of_a_column_with_that_name(expression: s
 
 
 def test_a_datediff_unit_is_no_read_of_a_column_with_that_name() -> None:
-    # `a` keeps its type, so no type change orders `c` (#814).
     assert _order_of(
         [_t([_u("a"), _u("b"), _text("c", "a"), _text("hour", "c")])],
         [_t([
@@ -2014,7 +1890,6 @@ def test_a_bare_select_keeps_the_sorted_order_even_with_a_column_of_that_name() 
     "expression", ["CAST(tuple(id) AS Tuple(`a-b` UInt64))", "tuple(id)::Tuple(`a-b` UInt64)"]
 )
 def test_an_unchanged_quoted_tuple_field_keeps_the_repair(expression: str) -> None:
-    # A quoted Tuple element name is part of the type, in both casts.
     extra = {"name": "extra", "type": "Tuple(`a-b` UInt64)", "default": _expr(expression)}
     assert _order_of(
         [_t([*_CYCLE_BEFORE, extra])], [_t([*_CYCLE_AFTER, extra])]
@@ -2022,18 +1897,12 @@ def test_an_unchanged_quoted_tuple_field_keeps_the_repair(expression: str) -> No
 
 
 def test_a_deeply_nested_cast_in_an_unchanged_table_plans_nothing() -> None:
-    # A deeply nested cast is not parsed, and an unchanged table is not looked at.
     nested = "CAST(id AS " + "Array(" * 1050 + "UInt64" + ")" * 1050 + ")"
     deep = {"name": "deep", "type": "String", "default": _expr(nested)}
     assert plan_diff([_t([_u("a"), deep])], [_t([_u("a"), deep])]).operations == []
 
 
 def test_a_shared_key_does_not_link_two_tables_so_the_other_table_is_still_repaired() -> None:
-    # Column `x:column:a` of `t` and column `a` of `t:column:x` share a key,
-    # but their statements are keyed by column (#801), so no prerequisite links
-    # the two tables. `t:column:x` keeps its sorted order because of its
-    # INTERVAL; `t` is still repaired: `MODIFY y` runs before the MODIFY of
-    # `x:column:a` that would close the cycle through `y` and `z`.
     interval = _u("k", "toUInt64(toDateTime(id) + INTERVAL 1 day)")
     previous = [
         _t([_u("x:column:a"), _u("y", "z"), _u("z", "`x:column:a`")], "t"),
@@ -2125,12 +1994,7 @@ _REPAIRED = ["t.b", "t.a", "t.c"]
 def test_query_words_and_unit_calls_keep_the_sorted_order(
     extra: list[dict[str, Any]], order: list[str]
 ) -> None:
-    # A call to a function whose arguments can be units or keywords (in any
-    # case, with any arguments) keeps the sorted order. A bare query or join
-    # word reads its column and a call to one is a function, as ClickHouse 26.3
-    # parses them, so both keep the repair; such a word after an operand does
-    # not, nor does `values` (a VALUES subquery from 26.4). A quoted name is a column read, and other calls, in any case, keep
-    # the repair.
+    # ClickHouse 26.3 reads a bare query or join word as a column and a call to one as a function.
     assert _order_of(
         [_t([*_CYCLE_BEFORE, *extra])], [_t([*_CYCLE_AFTER, *extra])]
     ) == order
@@ -2153,12 +2017,8 @@ def test_query_words_and_unit_calls_keep_the_sorted_order(
     ],
 )
 def test_a_quoted_literal_word_keeps_the_sorted_order(name: str, order: list[str]) -> None:
-    # ALTER's cycle check reads a quoted `true`, `false`, `inf`, `nan` or
-    # `infinity` as a literal, and ClickHouse stores a quoted `not` before an
-    # operand as NOT, so an expression with one keeps the sorted order. A
-    # quoted `null`, and a quoted name of any other keyword, reads its column:
-    # on ClickHouse 26.3, of the 388 one-word `system.keywords`, only `not`,
-    # `true` and `false` escaped ALTER's cycle check in eleven positions.
+    # ClickHouse's cyclic-default check reads quoted `true`, `false`, `inf`, `nan` and `infinity` as
+    # literals, and ClickHouse stores a quoted `not` before an operand as NOT.
     extra = [_u(name), _u("extra", f"toUInt64(`{name}`)")]
     assert _order_of(
         [_t([*_CYCLE_BEFORE, *extra])], [_t([*_CYCLE_AFTER, *extra])]
@@ -2166,9 +2026,6 @@ def test_a_quoted_literal_word_keeps_the_sorted_order(name: str, order: list[str
 
 
 def test_a_quoted_true_is_no_read_of_a_column_with_that_name() -> None:
-    # `toUInt64(`true`)` reads no column, so `a` does not read the column
-    # `true`: the table keeps its sorted order, where `b DEFAULT a + 1` runs
-    # after `a` changes. `a` keeps its type, so no type change orders `c` (#814).
     assert _order_of(
         [_t([_u("a"), _u("b"), _text("c", "a"), _text("true", "c")])],
         [_t([_u("a", "toUInt64(`true`)"), _u("b", "a + 1"), _text("c", "'x'"), _text("true", "'y'")])],
@@ -2176,8 +2033,7 @@ def test_a_quoted_true_is_no_read_of_a_column_with_that_name() -> None:
 
 
 def test_a_quoted_all_is_a_read_of_the_column_with_that_name() -> None:
-    # ALTER's cycle check reads a quoted `all` as the column (ClickHouse 26.3
-    # rejects main's order with code 174), so the table is repaired.
+    # ClickHouse's cyclic-default check reads a quoted `all` as the column.
     assert _order_of(
         [_t([_u("a"), _u("aa"), _u("ab", "a"), _u("all", "ab")])],
         [_t([_u("a", "`all` + 1"), _u("aa", "a + 1"), _u("ab", "5"), _u("all", "5")])],
@@ -2185,10 +2041,7 @@ def test_a_quoted_all_is_a_read_of_the_column_with_that_name() -> None:
 
 
 def test_a_bare_left_on_the_cycle_is_a_read_of_its_column() -> None:
-    # ClickHouse 26.3 reads a bare `left` as the column: main's order fails
-    # with code 174 when `a DEFAULT left + 1` closes a -> left -> c -> a.
-    # Either `c` or `left` breaks it, so the first in key order, `c`, runs
-    # first.
+    # ClickHouse 26.3 reads a bare `left` as the column.
     assert _order_of(
         [_t([_u("a"), _u("c", "a"), _u("left", "c")])],
         [_t([_u("a", "left + 1"), _u("c", "id"), _u("left", "id")])],
@@ -2196,9 +2049,7 @@ def test_a_bare_left_on_the_cycle_is_a_read_of_its_column() -> None:
 
 
 def test_a_quoted_not_is_no_read_of_a_column_with_that_name() -> None:
-    # ClickHouse stores `` `not` + 1 `` as `NOT 1`, so `a` does not read the
-    # column `not` and the table keeps its sorted order. `a` keeps its type, so
-    # no type change orders `c` (#814).
+    # ClickHouse stores `` `not` + 1 `` as `NOT 1`.
     assert _order_of(
         [_t([_u("a"), _u("b"), _text("c", "a"), _u("not", "length(c)")])],
         [_t([_u("a", "`not` + 1"), _u("b", "a + 1"), _text("c", "'x'"), _u("not", "5")])],
@@ -2206,7 +2057,6 @@ def test_a_quoted_not_is_no_read_of_a_column_with_that_name() -> None:
 
 
 def test_charges_the_reads_a_modify_keeps() -> None:
-    # Every read the replay looks at uses work, also the reads a change keeps.
     def work(width: int) -> int:
         p = [f"p{i:05d}" for i in range(width)]
         total = " + ".join(p)
@@ -2258,7 +2108,6 @@ def _chain_and_fan_in() -> tuple[_Schema, _Schema]:
 
 
 def _fan_in(m: int) -> tuple[_Schema, _Schema]:
-    # ``m`` cycles ``a_i`` -> ``b_i`` -> ``c000`` -> ... -> ``c029`` -> ``z`` -> ``a_i``.
     k = range(m)
     links = [[f"c{i:03d}", f"c{i + 1:03d}" if i + 1 < 30 else "z"] for i in range(30)]
     total = " + ".join(f"a{i:03d}" for i in k)
@@ -2270,12 +2119,6 @@ def _fan_in(m: int) -> tuple[_Schema, _Schema]:
     )
 
 
-# The work and the plan near the edge of the work budget, the same as in the
-# TS tests (planner-dependency-order.test.ts). Nine cycles through one long
-# chain of unchanged defaults are repaired whatever its length: the walks skip
-# the chain (#829). Cycles through one chain whose end reads every cycle's
-# column still cost the cycles squared: 50 are repaired, 60 run out of work and
-# keep the sorted order.
 _BUDGET_EDGE: dict[str, tuple[tuple[_Schema, _Schema], int, str, str]] = {
     "nine cycles through 449 links": (
         _nine_cycles(449), 1291, "c", "7fc14481e96d7b6347bd4aabe0c280403a5d8ed4e4da69854070032d1b5dc098"
@@ -2331,7 +2174,6 @@ def test_plans_the_budget_edge_with_the_same_work_and_sql_as_ts_under_every_hash
         assert found_units == units, seed
         assert found_first.startswith(f"ALTER TABLE app.t MODIFY COLUMN `{first}` "), seed
         assert found_digest == digest, seed
-    # And in this interpreter.
     before, after = columns
     sql = [
         op.sql
@@ -2342,9 +2184,6 @@ def test_plans_the_budget_edge_with_the_same_work_and_sql_as_ts_under_every_hash
     ]
     assert _cycle_repair_work.units == units
     assert hashlib.sha256("\n".join(sql).encode()).hexdigest() == digest
-
-
-# ---------- the column reads skip lambda parameters and CAST types (#768) ----------
 
 
 _READ_COLUMNS = ["a", "arr", "c", "id", "n.x", "threshold", "UInt64", "x", "y"]
@@ -2467,9 +2306,6 @@ def test_a_qualifier_that_is_no_column_is_dropped_and_a_column_prefix_is_read() 
     ]
 
 
-# ---------- a column type change ordered against the expressions that read it (#814) ----------
-
-
 def test_changes_the_type_after_the_modify_whose_new_default_stops_reading_the_column() -> None:
     assert _sqls(
         [_t([{"name": "a", "type": "String"}, {"name": "b", "type": "UInt64", "default": _expr("length(a)")}])],
@@ -2493,7 +2329,6 @@ def test_keeps_type_change_order_in_t_when_u_closes_a_cycle(type_change: bool) -
         _u("c", "id"),
         *([_u("d"), _u("e", "0")] if type_change else []),
     ], name="u")
-    # The cycle repair moves b ahead of a. In the type-change case, d still runs before e.
     repaired_u = [
         "ALTER TABLE app.u MODIFY COLUMN `b` UInt64 DEFAULT id;",
         "ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;",
@@ -2562,8 +2397,6 @@ def test_runs_the_modify_and_the_add_whose_new_default_starts_reading_the_column
     ]
 
 
-# Moving MODIFY `a` behind `b` must not move it behind `z`, whose new
-# DEFAULT needs the new type and which ran after it before.
 def test_a_statement_whose_old_and_new_default_both_read_the_column_keeps_its_side_of_the_type_change() -> None:
     assert _sqls(
         [_t([
@@ -2583,8 +2416,6 @@ def test_a_statement_whose_old_and_new_default_both_read_the_column_keeps_its_si
     ]
 
 
-# `b` would wait for `a`, `z` for `b`, and `a` already waits for `z`: the
-# edge the sort already satisfies goes in, the other is left out.
 def test_keeps_the_sorted_order_when_two_type_change_edges_conflict() -> None:
     assert _sqls(
         [_t([{"name": "a", "type": "UInt64", "default": _expr("toUInt64(b)")}, {"name": "b", "type": "UInt8"}])],
@@ -2600,8 +2431,6 @@ def test_keeps_the_sorted_order_when_two_type_change_edges_conflict() -> None:
     ]
 
 
-# Holding `a` and `b` behind `x` would run `c DEFAULT a` while the old
-# `a DEFAULT b` and `b DEFAULT c` stand, so the sorted order stays.
 def test_keeps_the_sorted_order_when_the_type_change_edges_would_close_a_cycle_of_expressions() -> None:
     assert _sqls(
         [_t([
@@ -2624,8 +2453,6 @@ def test_keeps_the_sorted_order_when_the_type_change_edges_would_close_a_cycle_o
     ]
 
 
-# The TTL edges would run `b` first, and the unchanged `c` would then add
-# two DateTimes: type changes keep their order, so the sorted order stays.
 def test_keeps_the_sorted_order_when_it_would_reorder_two_type_changes() -> None:
     assert _sqls(
         [_t(
@@ -2651,8 +2478,6 @@ def test_keeps_the_sorted_order_when_it_would_reorder_two_type_changes() -> None
     ]
 
 
-# The unchanged `c DEFAULT if(id = 0, a, b)` sees the types of `a` and `b`
-# in the order their changes run, so that order stays.
 def test_type_changes_keep_their_order_among_themselves() -> None:
     assert _sqls(
         [_t([
@@ -2674,8 +2499,6 @@ def test_type_changes_keep_their_order_among_themselves() -> None:
     ]
 
 
-# Each ADD COLUMN appends its column, so moving `a` behind the type change
-# and past the ADD of `b` would change the table's column order.
 def test_keeps_the_sorted_order_when_it_would_change_the_order_of_the_add_columns() -> None:
     assert _sqls(
         [_t([{"name": "z", "type": "UInt32"}])],
@@ -2691,8 +2514,7 @@ def test_keeps_the_sorted_order_when_it_would_change_the_order_of_the_add_column
     ]
 
 
-# Moving ADD `n` and ADD `k` behind the type change would run ADD `k`
-# while `k.x` exists, which ClickHouse skips: ADDs and DROPs keep their order.
+# ClickHouse skips ADD COLUMN IF NOT EXISTS `k` while `k.x` exists.
 def test_keeps_the_sorted_order_when_it_would_move_an_add_past_a_drop() -> None:
     assert _sqls(
         [_t([
@@ -2722,8 +2544,6 @@ def test_changes_the_type_after_the_table_ttl_stops_reading_the_column() -> None
     ) == ["ALTER TABLE app.t MODIFY TTL toDateTime(id) + INTERVAL 1 DAY;", "ALTER TABLE app.t MODIFY COLUMN `a` UInt64;"]
 
 
-# Moving MODIFY `a` behind the TTL change would move it past the ADD INDEX
-# that sits between them, so the sorted order stays.
 def test_keeps_the_sorted_order_when_a_statement_would_move_past_another_alter() -> None:
     assert _sqls(
         [_t([{"name": "a", "type": "String"}], ttl="toDateTime(id) + toIntervalDay(length(a))")],

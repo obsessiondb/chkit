@@ -1,5 +1,3 @@
-"""Port of ``packages/plugin-backfill/src/detect.test.ts``."""
-
 from __future__ import annotations
 
 from chkit.core.model import SchemaDefinition, materialized_view, table

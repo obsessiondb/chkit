@@ -1,11 +1,3 @@
-"""A write is stored when it returns, also under a fire-and-forget profile (#767).
-
-TS sends ``async_insert = 0`` with every command
-(``packages/clickhouse/src/write-settings.e2e.test.ts``), so a statement chkit
-journals as completed is not left in an asynchronous-insert buffer. chkit-py
-sends the same setting.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -53,13 +45,10 @@ def test_a_statement_is_no_asynchronous_insert_under_a_fire_and_forget_profile(
         admin.execute(f"GRANT SELECT, INSERT ON {table} TO {quote_ident(user)}")
         with ClickHouseClient.connect(_config(user, password)) as client:
             client.execute(f"INSERT INTO {table} VALUES (1)")
-            # Stored when the statement returned: a buffered insert would
-            # wait out the profile's 30 s flush timeout.
+            # A buffered insert would wait out the profile's 30 s flush timeout.
             after_execute = client.query(f"SELECT toString(count()) AS n FROM {table}").rows
-            # The insert API too, as TS's insert sends (#767, round 4).
             client.insert(f"{prefix}t", [{"id": 2}], database=env.clickhouse_database)
             after_insert = client.query(f"SELECT toString(count()) AS n FROM {table}").rows
-            # And submit, which async migrate statements go through (#790).
             client.submit(f"INSERT INTO {table} VALUES (3)")
             after_submit = client.query(f"SELECT toString(count()) AS n FROM {table}").rows
         assert after_execute == [{"n": "1"}]
@@ -73,9 +62,7 @@ def test_a_statement_is_no_asynchronous_insert_under_a_fire_and_forget_profile(
 def test_a_write_into_a_table_that_turns_on_async_inserts_waits_for_the_flush(
     admin: ClickHouseClient,
 ) -> None:
-    """#790: a table's own async_insert setting makes an INSERT asynchronous
-    even with async_insert = 0 in the query; it is stored when it returns only
-    because it waits for the flush, as in TS."""
+    # A table's own async_insert makes an INSERT asynchronous even with async_insert = 0.
     env = resolve_live_env()
     prefix = create_prefix("write_settings_table_py")
     user = f"{prefix}user"

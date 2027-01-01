@@ -1,8 +1,3 @@
-"""Object and column comments (#464).
-
-Port of TS ``packages/core/src/comments.test.ts``: the same input gives the same SQL.
-"""
-
 from __future__ import annotations
 
 from typing import cast
@@ -27,7 +22,6 @@ from chkit.core.model import (
 from chkit.core.planner import plan_diff
 from chkit.core.sql import to_create_sql
 
-# Each value, and the string literal ClickHouse must receive to store it as is.
 EDGE_COMMENTS: list[tuple[str, str]] = [
     ('it\'s "q"', "'it''s \"q\"'"),
     ("a\\b C:\\new\\t", "'a\\\\b C:\\\\new\\\\t'"),
@@ -196,7 +190,6 @@ def test_adding_or_changing_only_a_column_comment_is_comment_column() -> None:
 
 
 def test_a_comment_change_on_a_column_whose_fields_are_reordered_is_comment_column() -> None:
-    # TS comments.test.ts asserts the same (#523).
     assert _column_plan(
         ColumnDefinition.model_validate(
             {"name": "id", "type": "UInt64", "comment": "old", "default": 7,
@@ -273,9 +266,6 @@ def test_comment_alters_quote_table_and_column_names_that_need_it() -> None:
     ]
 
 
-# ---------- DDL wait, drift, pull (TS alter-column-statement, drift, plugin-pull tests) ----------
-
-
 def test_the_ddl_wait_reads_the_comment_comment_column_sets() -> None:
     assert parse_modify_column_intent(
         "ALTER TABLE t COMMENT COLUMN `id` 'a\\\\b it''s';", "id"
@@ -347,8 +337,6 @@ class _Rows:
 
 
 class _PullClient:
-    """system.tables / system.columns as ClickHouse reports them for one database."""
-
     def query(self, sql: str) -> _Rows:
         if "system.columns" in sql:
             return _Rows(

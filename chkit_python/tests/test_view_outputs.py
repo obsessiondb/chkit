@@ -1,5 +1,3 @@
-"""The check before MODIFY QUERY (TS ``view-outputs.test.ts``)."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -13,8 +11,6 @@ _TARGET = "CREATE MATERIALIZED VIEW app.mv TO app.out (`id` UInt64) AS SELECT id
 
 
 class _Server:
-    """The reads of a view app.mv whose target has the column id."""
-
     def __init__(self, outputs: list[str], ddl: str | None = _TARGET) -> None:
         self.outputs, self.ddl = outputs, ddl
         self.described: list[str] = []

@@ -1,5 +1,3 @@
-"""Port of ``packages/cli/src/test/drift-nested.obsessiondb.e2e.test.ts`` (#867)."""
-
 from __future__ import annotations
 
 import json
@@ -113,7 +111,6 @@ definitions = schema(
             )
 
     try:
-        # Create the unflattened table out of band as the setting isn't stored.
         client.command(
             f"CREATE TABLE {whole_obj} (id UInt64, n Nested(x UInt32, y String)) "
             "ENGINE = MergeTree() ORDER BY id SETTINGS flatten_nested = 0"
@@ -141,7 +138,7 @@ definitions = schema(
         assert clean_check["drifted"] is False
         assert clean_check["failedChecks"] == []
 
-        # Wait for each ALTER on every replica before issuing the next (#709).
+        # Each ALTER on every replica before the next, or ObsessionDB can lose the earlier one.
         alter(f"ALTER TABLE {flat_obj} MODIFY COLUMN `n.x` Array(UInt64)",
               "alter_table_modify_column", flat, "n.x")
         alter(f"ALTER TABLE {flat_obj} DROP COLUMN `n.y`", "alter_table_drop_column", flat, "n.y")

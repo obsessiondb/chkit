@@ -1,9 +1,3 @@
-"""#812: an async statement is journaled complete at its QueryFinish, so a
-statement that can queue work is sent with settings that make it wait.
-
-Port of ``packages/cli/src/test/commands/migrate/async-submit-settings.test.ts``.
-"""
-
 from __future__ import annotations
 
 import pytest

@@ -1,10 +1,3 @@
-"""A plugin target with no configured database: ``database`` is left out (#452).
-
-Without a ``clickhouse`` block no database is configured, so when the target's
-database is missing, ``check`` and ``status`` write ``databaseMissing`` alone
-under ``--json`` (TS drops the undefined key) and print an empty name in text.
-"""
-
 from __future__ import annotations
 
 import json

@@ -1,13 +1,3 @@
-"""Live coverage for recovering a migration that failed part-way (#233).
-
-Port of ``packages/cli/src/test/migrate-recovery*.e2e.test.ts``: ``--retry``
-with an edited file, ``--abandon`` (preview and perform), the automatic
-restart of an edited file once nothing has completed, and the refusal of
-pending files without executable statements.
-
-Runs the CLI in-process through ``typer.testing.CliRunner``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -118,9 +108,7 @@ def make_project(
             prefix=create_prefix(f"py_{label}"),
             client=client,
         )
-        # chkit creates the journal and reads it right away; on a multi-replica
-        # service the read can land on a replica that has not applied that
-        # CREATE yet. Create it up front and wait until every replica lists it.
+        # A later read can land on a replica that has not applied the journal's CREATE yet.
         JournalStore(client)._ensure_table(create=True)
         wait_for_table_on_every_replica(client, project.database, journal_table)
         created.append((project, [], []))
@@ -166,7 +154,6 @@ def _create_table(project: Project, table: str) -> None:
         f"CREATE TABLE {quote_ident(project.database)}.{quote_ident(table)} "
         "(id UInt64) ENGINE = MergeTree ORDER BY id"
     )
-    # The test writes to the table next; every replica must have it.
     wait_for_table_on_every_replica(project.client, project.database, table)
 
 
@@ -176,7 +163,6 @@ def _wait_rows(
     predicate: Callable[[list[dict[str, Any]]], bool],
     label: str,
 ) -> list[dict[str, Any]]:
-    """State-based polling: ObsessionDB writes are eventually consistent."""
     deadline = time.monotonic() + _POLL_TIMEOUT_SECONDS
     rows: list[dict[str, Any]] = []
     while time.monotonic() < deadline:
@@ -191,7 +177,6 @@ def _wait_rows(
 def _wait_journal(
     project: Project, migration: str, predicate: Callable[[JournalRow], bool]
 ) -> JournalRow:
-    """The journal is a ReplacingMergeTree read with FINAL; poll for the newest version."""
     sql = (
         "SELECT checksum, toString(toUInt8(migration_completed)) AS completed, "
         "arrayStringConcat(arrayMap(o -> o.status, operations), ',') AS statuses "
@@ -223,7 +208,6 @@ def _count(project: Project, sql: str) -> int:
 
 
 def _three_statement_migration(*, db: str, a: str, v: str, view_source: str, b: str) -> str:
-    """Statement 1 is not idempotent; statement 2 fails until ``view_source`` exists."""
     return "\n".join(
         [
             f"-- operation: alter_table_add_column key=table:{db}.{a} risk=safe",
@@ -284,15 +268,12 @@ def test_retry_resumes_edited_migration_and_later_failure_resumes_without_retry(
             "unmarkedCompletedStatements": 0,
             "positionOnlyCompletedStatements": 0,
         }
-        # The preview wrote nothing.
         _wait_journal(project, m, lambda r: r.checksum == checksum_sql(v1) and r.completed == 0)
-        # A --table selector that matches nothing still reports what --retry did.
         no_match = _parse(_migrate(["--json", "--retry", m, "--table", f"{db}.nomatch"]))
         assert no_match["pending"] == []
         assert no_match["warning"] == f'No tables matched selector "{db}.nomatch".'
         assert no_match["retry"] == {"action": "none", "migration": m, "reason": "not_in_scope"}
 
-        # Statement 2 still fails (table c is missing), but statement 1 was skipped.
         retry_run = _migrate(["--execute", "--json", "--retry", f"chkit/migrations/{m}"])
         assert retry_run.exit_code == 1
         assert f"Migration {m} failed at statement 2 of 3" in _error_of(retry_run)["message"]
@@ -312,7 +293,6 @@ def test_retry_resumes_edited_migration_and_later_failure_resumes_without_retry(
             and r.statuses == "completed,completed,completed",
         )
 
-        # The same --retry command in an environment where nothing is pending.
         done = _parse(_migrate(["--execute", "--json", "--retry", m]))
         assert (done["mode"], done["pending"], done["applied"]) == ("execute", [], [])
         assert done["retry"] == {"action": "none", "migration": m, "reason": "already_applied"}
@@ -332,7 +312,6 @@ def test_abandon_previews_then_resets_so_edited_file_runs_from_statement_1(  # n
     a, b, v = f"{prefix}a", f"{prefix}b", f"{prefix}v"
     m = "20990101000000_recover.sql"
     v1 = _three_statement_migration(db=db, a=a, v=v, view_source=b, b=b)
-    # Statement 1 moved: --retry must refuse, and the whole file is safe to run twice.
     v3 = "\n".join(
         [
             f"-- operation: create_table key=table:{db}.{b} risk=safe",
@@ -389,7 +368,6 @@ def test_abandon_previews_then_resets_so_edited_file_runs_from_statement_1(  # n
             and r.statuses == "failed,failed",
         )
 
-        # Abandoning again keeps the record that statement 1 completed.
         was_completed = "abandoned via chkit migrate --abandon (was completed)"
         again = _parse(_migrate(["--abandon", m, "--apply", "--json"]))
         assert again["abandon"]["completedStatements"] == 1
@@ -399,8 +377,6 @@ def test_abandon_previews_then_resets_so_edited_file_runs_from_statement_1(  # n
         assert kept["abandon"]["completedStatements"] == 1
         assert kept["abandon"]["operations"][0]["lastError"] == was_completed
 
-        # Nothing is recorded as completed any more, so the edited file runs
-        # again from statement 1 without --retry.
         rerun = _migrate(["--execute", "--json"])
         assert rerun.exit_code == 0, format_test_diagnostic("apply after abandon", rerun)
         assert (
@@ -451,7 +427,6 @@ def test_abandon_needs_neither_file_nor_parseable_snapshot(
         )
         (project.migrations_dir / m).unlink()
 
-        # A plain migrate cannot read the conflicted snapshot.
         blocked = _migrate(["--json"])
         assert blocked.exit_code != 0
 
@@ -494,7 +469,6 @@ def test_apply_refuses_pending_files_without_statements(
         plan = _parse(_migrate(["--json"]))
         assert plan["pending"] == [real, stub, note]
         assert plan["emptyMigrations"] == [stub, note]
-        # An empty file has nothing to resume, so --retry has no effect on it.
         empty_retry = _parse(_migrate(["--json", "--retry", stub]))
         assert empty_retry["retry"] == {"action": "none", "migration": stub, "reason": "empty_migration"}
         assert empty_retry["emptyMigrations"] == [stub, note]
@@ -512,7 +486,6 @@ def test_apply_refuses_pending_files_without_statements(
         assert "contain no executable statements" in blocked_text.stderr
         assert stub in blocked_text.stderr
 
-        # Nothing ran and nothing was journaled.
         assert (
             _count(
                 project,
@@ -536,7 +509,6 @@ def test_apply_refuses_pending_files_without_statements(
                 == 0
             )
 
-        # Fill in the stub, drop the note: both remaining files apply.
         with (project.migrations_dir / stub).open("a", encoding="utf-8") as handle:
             handle.write(f"INSERT INTO {db}.{t} VALUES (1);\n")
         (project.migrations_dir / note).unlink()
@@ -556,8 +528,6 @@ def test_apply_refuses_pending_files_without_statements(
 def test_migrate_json_has_the_ts_envelope_scope_and_keys(
     make_project: Callable[[str], Project],
 ) -> None:
-    """Every migrate --json payload is ``{command, schemaVersion, mode, scope, ...}``
-    with the TS keys, as ``emitJson('migrate', ...)`` writes it (#460)."""
     project = make_project("json_envelope")
     db, t = project.database, f"{project.prefix}t"
     m = "20990101000000_init.sql"
@@ -595,17 +565,10 @@ def test_migrate_json_has_the_ts_envelope_scope_and_keys(
 def test_abandoned_async_load_failing_before_start_is_not_journaled_completed(
     make_project: Callable[[str], Project],
 ) -> None:
-    """query_log keeps the first run's QueryFinish.
-
-    An edited load that fails before it starts must not inherit that success,
-    and the abandoned load's ``-- before-retry:`` line runs before every later
-    attempt so the load never adds its rows twice.
-    """
     project = make_project("abandon_async")
     db, prefix = project.database, project.prefix
     src, dst, v = f"{prefix}src", f"{prefix}dst", f"{prefix}v"
-    # The query id is global on the server: a per-run file name keeps
-    # concurrent runs from sharing it.
+    # The query id is global on the server, so concurrent runs need their own file name.
     m = f"20990101000000_{prefix}load.sql"
 
     def dst_rows(expected: int, label: str) -> None:
@@ -639,7 +602,6 @@ def test_abandoned_async_load_failing_before_start_is_not_journaled_completed(
         _write(project, m, migration(src, f"{prefix}missing"))
         run1 = _migrate(["--execute", "--json"])
         assert run1.exit_code == 1
-        # Async progress goes to stderr, so stdout holds only the JSON envelope.
         assert f"Migration {m} failed at statement 2 of 2" in _error_of(run1)["message"]
         assert "load_table_data: finished" in run1.stderr
         _wait_journal(project, m, lambda r: r.statuses == "completed,failed")
@@ -655,8 +617,6 @@ def test_abandoned_async_load_failing_before_start_is_not_journaled_completed(
         assert f"Migration {m} failed at statement 1 of 2" in _error_of(run2)["message"]
         assert f"{src}_typo" in _error_of(run2)["message"]
         _wait_journal(project, m, lambda r: r.completed == 0 and r.statuses == "failed,failed")
-        # The abandoned load took the retry path: its -- before-retry: line
-        # emptied the table before the edited load failed.
         assert "load_table_data: running before-retry SQL" in run2.stderr
         dst_rows(0, "abandon-async: before-retry emptied the table")
         assert (
@@ -668,7 +628,6 @@ def test_abandoned_async_load_failing_before_start_is_not_journaled_completed(
             == 0
         )
 
-        # Nothing completed, so the fixed file runs again without --retry.
         _write(project, m, migration(src, src))
         run3 = _migrate(["--execute", "--json"])
         assert run3.exit_code == 0, format_test_diagnostic("fixed load", run3)
@@ -680,8 +639,6 @@ def test_abandoned_async_load_failing_before_start_is_not_journaled_completed(
 
 
 def _record_old_release_state(project: Project, migration: str, statuses: list[str]) -> None:
-    """Writes the next version of a migration's row as a release that records
-    ``0.0.1-old`` would, with unmarked statements of the given statuses."""
     journal = f"{quote_ident(project.database)}.{quote_ident(project.journal_table)}"
     operations = ", ".join(
         f"({index}, 'statement:{index}', 'sql_statement', '', '{status}', applied_at, "
@@ -700,9 +657,7 @@ def _record_old_release_state(project: Project, migration: str, statuses: list[s
 def test_refuses_to_resume_a_partial_run_another_release_split_differently(
     make_project: Callable[[str], Project],
 ) -> None:
-    """Releases before #562 cut at the ``;`` inside the ``//`` comment: for them
-    this file was [CREATE a, ALTER a ADD x, CREATE b]; ClickHouse reads
-    [CREATE a, CREATE b]."""
+    # Older releases split this file as [CREATE a, ALTER a ADD x, CREATE b].
     project = make_project("split")
     db, prefix = project.database, project.prefix
     a, b = f"{prefix}a", f"{prefix}b"
@@ -724,14 +679,10 @@ def test_refuses_to_resume_a_partial_run_another_release_split_differently(
         assert f"Migration {m} failed at statement 2 of 2" in _error_of(run1)["message"]
         _wait_journal(project, m, lambda r: r.statuses == "completed,failed")
 
-        # A state this release recorded resumes: statement 1 is skipped.
         run2 = _migrate(["--execute", "--json"])
         assert run2.exit_code == 1
         assert f"Migration {m} failed at statement 2 of 2" in _error_of(run2)["message"]
 
-        # An older release's state with nothing completed resumes. The run
-        # writes the state as this release, so after another failure it
-        # resumes again.
         _record_old_release_state(project, m, ["failed"])
         _wait_journal(project, m, lambda r: r.statuses == "failed")
         run3 = _migrate(["--execute", "--json"])
@@ -740,8 +691,6 @@ def test_refuses_to_resume_a_partial_run_another_release_split_differently(
         run4 = _migrate(["--execute", "--json"])
         assert f"Migration {m} failed at statement 2 of 2" in _error_of(run4)["message"]
 
-        # The state an older release would have left: it ran the CREATE and the
-        # commented-out ALTER, then CREATE b failed.
         _record_old_release_state(project, m, ["completed", "completed", "failed"])
         _wait_journal(project, m, lambda r: r.statuses == "completed,completed,failed")
         refused = _migrate(["--execute", "--json"])
@@ -755,8 +704,7 @@ def test_refuses_to_resume_a_partial_run_another_release_split_differently(
 
         _parse(_migrate(["--abandon", m, "--apply", "--json"]))
         project.client.execute(f"DROP TABLE {quote_ident(db)}.{quote_ident(b)}")
-        # The next request may land on a replica that has not dropped b yet,
-        # where the rerun's CREATE TABLE b would fail.
+        # The rerun's CREATE fails on a replica that has not dropped b yet.
         wait_for_table_absent(project.client, db, b)
         rerun = _migrate(["--execute", "--json"])
         assert rerun.exit_code == 0, format_test_diagnostic("apply after abandon", rerun)
@@ -769,8 +717,6 @@ def test_refuses_to_resume_a_partial_run_another_release_split_differently(
     finally:
         _drop(project, views=[], tables=[a, b])
 
-
-# ---------- statement fingerprints (#599) ----------
 
 _OLD_OPERATIONS_TYPE = (
     "Array(Tuple(operation_index Int32, operation_key String, operation_type String, "
@@ -789,7 +735,6 @@ class FingerprintRow:
 def _wait_fingerprints(
     project: Project, migration: str, predicate: Callable[[FingerprintRow], bool]
 ) -> None:
-    """The journal row with how many of its operations carry a fingerprint."""
     sql = (
         "SELECT toString(toUInt8(migration_completed)) AS completed, "
         "arrayStringConcat(arrayMap(o -> o.status, operations), ',') AS statuses, "
@@ -821,8 +766,6 @@ def _create(db: str, table: str, order: str = "id") -> str:
 def test_retry_resumes_a_comment_only_edit_and_refuses_an_sql_edit_to_a_completed_statement(
     make_project: Callable[[str], Project],
 ) -> None:
-    """The journal records each statement's fingerprint, so --retry checks that
-    a statement it skips as completed is the one that ran (#599)."""
     project = make_project("fingerprint")
     db, prefix = project.database, project.prefix
     a, b, c, d = (f"{prefix}{x}" for x in "abcd")
@@ -839,8 +782,6 @@ def test_retry_resumes_a_comment_only_edit_and_refuses_an_sql_edit_to_a_complete
             lambda r: r.statuses == "completed,completed,failed" and r.fingerprints == 3,
         )
 
-        # The completed statement 2 was removed and statement 3 fixed: by
-        # position, the fixed statement would be skipped as completed.
         _write(project, m, "\n".join([_create(db, a), _create(db, c), _create(db, d)]))
         refused = _migrate(["--execute", "--json", "--retry", m])
         assert refused.exit_code == 1
@@ -852,8 +793,6 @@ def test_retry_resumes_a_comment_only_edit_and_refuses_an_sql_edit_to_a_complete
         ) in error["message"]
         _wait_journal(project, m, lambda r: r.checksum == checksum_sql(v1) and r.completed == 0)
 
-        # Comments and whitespace changed, and the failed statement was fixed.
-        # Statements 1 and 2 are not idempotent: running them again would fail.
         v3 = "\n".join(
             [
                 "-- the first table",
@@ -888,18 +827,14 @@ def test_retry_resumes_a_comment_only_edit_and_refuses_an_sql_edit_to_a_complete
 def test_old_release_journal_gets_the_column_and_old_state_resumes_by_position(
     make_project: Callable[[str], Project],
 ) -> None:
-    """A journal an older release created gets the fingerprint column; a state
-    an older release wrote has no fingerprints and resumes by position (#599)."""
     project = make_project("fp_old")
     db, prefix = project.database, project.prefix
     a, b, c, d = (f"{prefix}{x}" for x in "abcd")
     m = "20990101000000_fp_old.sql"
     journal = f"{quote_ident(db)}.{quote_ident(project.journal_table)}"
     try:
-        # The journal as releases before #599 create it.
         project.client.execute(f"DROP TABLE {journal}")
-        # The CREATE may land on a replica that has not dropped the journal
-        # yet, where it would fail with TABLE_ALREADY_EXISTS.
+        # The CREATE fails on a replica that has not dropped the journal yet.
         wait_for_table_absent(project.client, db, project.journal_table)
         project.client.execute(
             f"CREATE TABLE {journal} (name String, applied_at DateTime64(3, 'UTC'), "
@@ -925,7 +860,6 @@ def test_old_release_journal_gets_the_column_and_old_state_resumes_by_position(
             lambda r: r.statuses == "completed,completed,failed" and r.fingerprints == 3,
         )
 
-        # An older release writes the row without the column: no fingerprints.
         _record_old_release_state(project, m, ["completed", "completed", "failed"])
         _wait_fingerprints(
             project,

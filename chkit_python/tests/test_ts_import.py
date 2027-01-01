@@ -1,5 +1,3 @@
-"""Tests for `chkit.core.ts_import.import_module_file`."""
-
 from __future__ import annotations
 
 from pathlib import Path

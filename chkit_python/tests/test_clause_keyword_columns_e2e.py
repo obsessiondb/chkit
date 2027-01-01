@@ -1,5 +1,3 @@
-"""Port of ``packages/cli/src/test/clause-keyword-columns.e2e.test.ts`` (#918)."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,7 @@ from tests.e2e_testkit import (
 
 
 def _with_literal(text: str) -> dict[str, str]:
-    """The two spaces tell the expired rows apart, and the keys of different rows."""
+    # The two spaces tell the expired rows apart, and the keys of different rows.
     return {
         "expiry": "ORDER BY tags[1] TTL d + INTERVAL 1 DAY "
         f"DELETE WHERE settings = 1 AND comment = '{text}'",
@@ -107,7 +105,6 @@ def test_tables_with_columns_named_after_clauses_survive_pull_replay_and_drift(
             chkit("migrate", "--apply")
             replayed = stored()
             for row, source in zip(replayed, original, strict=True):
-                # ClickHouse 26.12 keeps the parentheses chkit writes around a key.
                 if row["sorting_key"] == f"({source['sorting_key']})":
                     row["sorting_key"] = source["sorting_key"]
             assert replayed == original
@@ -195,7 +192,6 @@ def test_collapsed_ttl_in_an_older_snapshot_stops_before_changing_which_rows_exp
 
     with _project(tmp_path, monkeypatch, journal) as db:
         try:
-            # What an older version saved and applied for the two-space schema.
             write(" ")
             chkit("generate")
             chkit("migrate", "--apply")

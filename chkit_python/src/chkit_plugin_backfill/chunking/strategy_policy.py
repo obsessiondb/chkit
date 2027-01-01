@@ -1,5 +1,3 @@
-"""Candidate dimension policy — port of ``chunking/strategy-policy.ts``."""
-
 from __future__ import annotations
 
 from chkit_plugin_backfill.chunking.types import PartitionSlice, SortKey

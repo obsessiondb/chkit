@@ -1,5 +1,3 @@
-"""Column expression lifecycle and legacy snapshot compatibility (#206)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -133,7 +131,7 @@ def test_remove_expression_with_type_change(kind: str) -> None:
     operations = plan_diff(
         [definition(default_kind=kind, default="fn:toDate(ts)")], [definition(type="Date32")]
     ).operations
-    # REMOVE runs first on its own: ClickHouse checks the old default against the new type.
+    # REMOVE runs first: ClickHouse checks the old default against the new type.
     assert [(operation.key, operation.sql) for operation in operations] == [
         ("table:default.events:column:day", f"ALTER TABLE default.events MODIFY COLUMN `day` REMOVE {kind};"),
         ("table:default.events:column:day", "ALTER TABLE default.events MODIFY COLUMN `day` Date32;"),
@@ -244,7 +242,6 @@ mv = materialized_view(database="default", name="mv", to={"database": "default",
     strategy = _detect_backfill_strategy(
         schema=["schema.py"], config_dir=tmp_path, database="default", table="events"
     )
-    # The replay's column list now comes from the live target at plan time.
     assert strategy.mv_replay_queries == ["SELECT id FROM default.source"]
     path = tmp_path / "ephemeral.py"
     path.write_text(
@@ -376,7 +373,6 @@ def test_expression_kinds_require_sql_expression_for_string_defaults(kind: str) 
     with pytest.raises(ChxValidationError):
         plan_diff([], [plain])
     code = "column_expression_requires_fn"
-    # The suggested expression renders without its comments.
     assert issue_messages(definition(default_kind=kind, default="toDate(ts) -- the day"), code) == [
         f'Table default.events column "day" is {kind} with plain string default '
         "\"toDate(ts) -- the day\", which renders as the quoted literal 'toDate(ts) -- the day' "
@@ -389,8 +385,6 @@ def test_expression_kinds_require_sql_expression_for_string_defaults(kind: str) 
         "as the quoted literal ' ' instead of SQL. Use default: { expression: \"<sql>\" } for a SQL "
         "expression, or default: { expression: \"' '\" } for a constant string."
     ]
-    # No suggestion that validation rejects in turn: a leftover fn: prefix (the
-    # space hides it from the legacy spelling), a stray #, an open string.
     assert issue_messages(definition(default_kind=kind, default=" fn:toDate(ts)"), code) == [
         f'Table default.events column "day" is {kind} with plain string default " fn:toDate(ts)", '
         "which renders as the quoted literal ' fn:toDate(ts)' instead of SQL. Use "
@@ -401,8 +395,6 @@ def test_expression_kinds_require_sql_expression_for_string_defaults(kind: str) 
         [message] = issue_messages(definition(default_kind=kind, default=value), code)
         assert 'Use default: { expression: "<sql>" } for a SQL expression, or' in message
         assert "\n" not in message
-    # Raw definitions (to_create_sql) keep SQLExpression; canonical ones
-    # (plan_diff, snapshot rebuild) hold it as the fn: string.
     for valid in [
         "fn:'text'",
         SQLExpression(expression="toDate(ts)"),
@@ -507,7 +499,6 @@ def test_codecs_on_columns_without_storage(column: dict[str, Any], flagged: bool
 
 
 def test_comment_only_expression_on_codec_column_reports_one_issue() -> None:
-    # An expression of only comments renders empty, which is its own mistake.
     defn = definition(
         default_kind="EPHEMERAL", default={"expression": "-- todo"}, codec={"kind": "LZ4"}
     )

@@ -1,10 +1,3 @@
-"""`chkit drift` — compare the snapshot against the live ClickHouse database.
-
-Mirrors ``packages/cli/src/commands/drift/command.ts``: it needs a snapshot and
-a target (a ``clickhouse`` block). ``--live`` is accepted for scripts written
-when it was required.
-"""
-
 from __future__ import annotations
 
 import os
@@ -55,18 +48,13 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         typer.Option(
             "--live",
             help="No-op, kept for existing scripts: drift always reads the live server",
-            # TS has no --live, so the help leaves it out, as TS does (#776).
             hidden=True,
         ),
     ] = False,
-    # Accepted so existing scripts keep working, and handed to on_init and
-    # get_context; only generate and snapshot rebuild run the on_schema_loaded
-    # hooks that act on them (as in TS).
     force_shared_engines: ForceSharedEnginesOption = False,
     no_shared_engines: NoSharedEnginesOption = False,
 ) -> None:
     config = load_config(config_path, ChxConfigEnv(command="drift"))
-    # Absolute, as TS resolves it, so ``snapshotFile`` reads the same in both CLIs.
     meta_dir = Path(os.path.abspath(config.meta_dir))
     snapshot = read_snapshot(meta_dir, index_granularity=configured_index_granularity(config))
     if snapshot is None:
@@ -104,7 +92,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
         command="drift",
         config_path=str(config_path or "clickhouse.config.py"),
         json_mode=output_json,
-        # As in TS, the hooks get the flags that were passed, keyed by long name.
         flags=passed_flags(
             {
                 "--config": str(config_path) if config_path is not None else None,
@@ -203,7 +190,6 @@ def run(  # noqa: PLR0912, PLR0915, PLR0917
 
 
 def _object_drift_json(detail: ObjectDriftDetail) -> dict[str, object]:
-    """camelCase keys; unset fields are left out, as TS does, not written as null."""
     fields: dict[str, object] = {
         "code": detail.code,
         "object": detail.object,
@@ -216,7 +202,6 @@ def _object_drift_json(detail: ObjectDriftDetail) -> dict[str, object]:
 
 
 def _table_drift_json(detail: TableDriftDetail) -> dict[str, object]:
-    """camelCase keys in the TS ``TableDriftDetail`` order."""
     return {
         "table": detail.table,
         "reasonCodes": detail.reason_codes,

@@ -1,7 +1,3 @@
-"""#767 (round 5): a read of a replicated journal counts as a read of every
-copy only when every member of the table's replica set answered it, by the
-replica name the set records; the newest version across them is the record."""
-
 from __future__ import annotations
 
 import json
@@ -80,9 +76,6 @@ def test_no_copy_holds_the_record_is_covered_without_one() -> None:
     assert every_copy_read(rows, _find_op) == EveryCopyRead(covered=True, op=None)
 
 
-# #767 (round 6): the topology of an every-copy read is read fresh, in the
-# same query, and only positive evidence of a single server counts a journal
-# that is not replicated as one copy.
 _PREPARED = json.dumps(
     [
         {
@@ -144,8 +137,6 @@ def _store(
     engine: str = "ReplacingMergeTree",
     cluster: str | None = "c",
 ) -> tuple[JournalStore, _TopologyClient]:
-    # A journal that is not replicated is read as one copy only on a declared
-    # cluster (#802).
     client = _TopologyClient(every_copy, engine)
     return JournalStore(cast(Any, client), None if engine.startswith("Replicated") else cluster), client
 
@@ -158,7 +149,6 @@ def test_one_server_answering_with_string_cells_is_covered_with_its_prepared_rec
     assert read.op.query_id == "qid"
     assert read.op.last_error == "prepared under its own query id; not submitted yet"
     assert "clusterAllReplicas('c', view(SELECT toString(serverUUID())" in client.reads[0]
-    # An unavailable server fails the read; no limit cuts the reply short.
     settings = client.read_settings[0] or {}
     assert settings["skip_unavailable_shards"] == 0
     assert settings["result_overflow_mode"] == "throw"
@@ -166,16 +156,13 @@ def test_one_server_answering_with_string_cells_is_covered_with_its_prepared_rec
 
 
 def test_not_replicated_without_a_declared_cluster_is_not_covered_and_reads_nothing() -> None:
-    # #802: behind a load balancer over independent servers, each lists only
-    # itself in its own clusters, so the one that answers proves nothing about
-    # the copies on the others.
+    # Independent servers behind a load balancer each list only themselves.
     store, client = _store(lambda: [_copy(_UUID_A)], cluster=None)
     assert store.read_operation_on_every_copy("m.sql", 0) == EveryCopyRead(covered=False, op=None)
     assert client.reads == []
 
 
 def test_a_declared_cluster_is_read_as_declared_even_when_empty() -> None:
-    # As in TS: an empty cluster is declared, and names no server (#802).
     client = _TopologyClient(lambda: [_copy(_UUID_A)])
     override = ReplicaFanout(cluster="", replicas=1)
     JournalStore(cast(Any, client), fanout_override=override).read_operation_on_every_copy(
@@ -238,8 +225,6 @@ def test_a_server_added_after_the_first_read_is_not_covered_on_the_next() -> Non
 
 
 class _RecoveryClient(_TopologyClient):
-    """A target whose journal holds a prepared attempt that nothing ran."""
-
     submitted: list[str]
 
     def query(self, sql: str, settings: dict[str, Any] | None = None) -> _Result:
@@ -289,11 +274,6 @@ def test_recovery_through_the_journal_store_submits_nothing(
     cluster: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#767 (round 7): through the real journal store, a fan-out that answers
-    one server twice, or that a server added since cannot answer, never lets a
-    prepared attempt run again: the run stops with nothing submitted. Nor does
-    one server answering for a journal that is not replicated, without a
-    declared cluster (#802): behind a load balancer it may not be the only one."""
     monkeypatch.setattr("chkit.cli.commands.migrate_async_apply.time.sleep", lambda _s: None)
     client = _RecoveryClient(every_copy)
     client.submitted = []

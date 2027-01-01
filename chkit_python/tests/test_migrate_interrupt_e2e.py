@@ -1,13 +1,3 @@
-"""migrate on SIGINT (#816).
-
-Port of the CLI cases of ``packages/cli/src/test/migrate-interrupt.e2e.test.ts``:
-a SIGINT while an async load runs stops polling and releases the migrate lock,
-the attempt stays recorded as one that may have been sent, and a re-run
-records the load once; a SIGINT during a sync statement lets it finish and
-records it; a second SIGINT exits at once and keeps the lock claim. The CLI
-runs in a subprocess, sent a real SIGINT.
-"""
-
 from __future__ import annotations
 
 import signal
@@ -46,7 +36,6 @@ def _write_migration(fixture: Fixture, sql: str) -> None:
 
 
 def _wait_for_sync_load(fixture: Fixture) -> None:
-    """Waits until the server runs the sync load, so a SIGINT comes after it was sent."""
     query = (
         "SELECT toString(count()) AS n FROM system.processes "
         "WHERE query LIKE '%number + 1000%' "
@@ -115,14 +104,13 @@ def test_a_sigint_while_an_async_load_runs_releases_the_lock_and_keeps_the_attem
     result = _wait(run)
 
     assert result.exit_code == 130, _diagnostic("interrupted run", result)
-    # It does not wait for the load (about 4 s) or for its next poll (5 s).
+    # Shorter than the load (about 4 s) and the wait for the next poll (5 s).
     assert time.monotonic() - sent_at < 3.0
     assert _RELEASED in result.stderr
     assert _held_claims(fixture) == []
     assert _journal(fixture) == ("started", query_id)
     assert _marker(fixture) == ATTEMPT_RECORD_MARKER
 
-    # No --break-lock: the lock is free, and the load is recorded once.
     rerun = _wait(_start(fixture))
     assert rerun.exit_code == 0, _diagnostic("re-run", rerun)
     assert "resubmitting" not in rerun.stderr
@@ -146,7 +134,6 @@ def test_a_sigint_during_a_sync_statement_lets_it_finish_and_releases_the_lock(
     assert result.exit_code == 130, _diagnostic("interrupted run", result)
     assert _RELEASED in result.stderr
     assert _held_claims(fixture) == []
-    # The sync statement completed; the async one was never attempted.
     assert _statuses(fixture) == ["completed"]
     count = fixture.client.query(
         f"SELECT count() AS n FROM {quote_ident(fixture.database)}.events"

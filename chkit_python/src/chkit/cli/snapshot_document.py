@@ -1,10 +1,3 @@
-"""Parse ``snapshot.json`` text and diff snapshot definitions.
-
-1:1 port of ``packages/cli/src/runtime/snapshot-document.ts``. Text that is not
-JSON is classified instead of raised, so callers can tell an unresolved git
-merge conflict from other damage.
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,33 +29,20 @@ ParsedSnapshotDocument: TypeAlias = ReadableSnapshotDocument | UnreadableSnapsho
 
 @dataclass(frozen=True, slots=True)
 class SnapshotDiff:
-    """Definition keys (``kind:database.name``) that differ between two lists."""
-
-    #: Keys only in ``next``, in ``next`` order.
     added: list[str] = field(default_factory=list[str])
-    #: Keys only in ``previous``, in ``previous`` order.
     removed: list[str] = field(default_factory=list[str])
-    #: Keys in both lists whose entries differ, in ``next`` order.
     changed: list[str] = field(default_factory=list[str])
 
 
 def parse_snapshot_document(
     raw: str, *, index_granularity: int | None = None
 ) -> ParsedSnapshotDocument:
-    """Parse the text of a ``snapshot.json``.
-
-    JSON is read as leniently as before: missing fields default and definitions
-    are canonicalized (``index_granularity``: ``clickhouse.indexGranularity``).
-    Entries chkit never writes may still raise.
-    """
     if js_trim(raw) == "":
         return UnreadableSnapshotDocument(reason="empty")
 
     try:
         parsed: Any = json.loads(raw)
     except ValueError:
-        # A marker line is never valid JSON, so this check only runs on text that
-        # already failed to parse and cannot misread a valid snapshot.
         reason: SnapshotUnreadableReason = (
             "conflict_markers" if has_conflict_markers(raw) else "invalid_json"
         )
@@ -90,12 +70,6 @@ def parse_snapshot_document(
 def diff_snapshot_definitions(
     previous: list[SchemaDefinition], next_definitions: list[SchemaDefinition]
 ) -> SnapshotDiff:
-    """Compare two canonical definition lists entry by entry.
-
-    Entries are equal when their JSON is equal regardless of object key order;
-    ``None`` values count as absent, as they do in the written file.
-    ``generatedAt`` is not part of the comparison.
-    """
     previous_by_key = {definition_key(d): _fingerprint(d) for d in previous}
     next_keys = {definition_key(d) for d in next_definitions}
 
@@ -114,8 +88,5 @@ def diff_snapshot_definitions(
 
 
 def _fingerprint(definition: SchemaDefinition) -> str:
-    # Same projection the snapshot writer uses (exclude_none mirrors JSON.stringify
-    # dropping undefined). sort_keys sorts every nested object; arrays keep their
-    # order because column and key order is meaningful.
     payload = definition.model_dump(mode="json", by_alias=True, exclude_none=True)
     return json.dumps(payload, sort_keys=True)

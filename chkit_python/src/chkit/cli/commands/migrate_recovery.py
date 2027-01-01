@@ -1,8 +1,3 @@
-"""Shared logic of ``migrate --retry`` and ``migrate --abandon``.
-
-1:1 port of ``packages/cli/src/commands/migrate/recovery.ts``.
-"""
-
 from __future__ import annotations
 
 import re
@@ -20,11 +15,8 @@ from chkit.core.sql_lexer import js_trim
 
 @dataclass(frozen=True, slots=True)
 class RecoveryTargets:
-    """``--retry`` / ``--abandon`` targets as migration file names."""
-
     retry_target: str | None
     abandon_target: str | None
-    # ``--mark-applied`` / ``--mark-not-applied <migration>``: (migration, outcome).
     mark_target: tuple[str, Literal["applied", "not-applied"]] | None = None
 
 
@@ -32,14 +24,11 @@ class RecoveryTargets:
 class StatementIdentity:
     type: str
     key: str
-    # False for a statement without an ``-- operation:`` marker, matched by position only.
+    # False: matched by position only.
     marked: bool
-    # The ``statement_fingerprint`` of the statement; None when its SQL cannot
-    # be checked yet, because a plugin's on_before_apply may still rewrite it.
+    # None when a plugin's on_before_apply may still rewrite the SQL.
     fingerprint: str | None = None
-    # The marker releases before #831 gave the statement, when it differs:
-    # they paired the n-th marker of the file with the n-th statement, and the
-    # journal names the marker they gave each statement they ran.
+    # The marker an older release gave the statement: it paired markers by order.
     legacy: StatementIdentity | None = None
 
 
@@ -53,15 +42,12 @@ class Marker(BaseModel):
 class OperationMismatch(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    # 1-based statement number.
+    # 1-based.
     statement: int
-    # ``completed``, or ``started`` for an async statement that may still be running.
     status: OperationStatus
     query_id: str = Field(..., serialization_alias="queryId")
     recorded: Marker
-    # None when the edited file has no statement at that position.
     current: Marker | None
-    # The marker matches, but the statement's SQL is not the one that ran (#599).
     sql_changed: bool = Field(..., serialization_alias="sqlChanged")
 
 
@@ -73,8 +59,6 @@ class RecordedStatement(BaseModel):
 
 
 class SharedMarkerMismatch(BaseModel):
-    """A shared marker the edited file carries on fewer statements than recorded."""
-
     model_config = ConfigDict(frozen=True)
 
     type: str
@@ -87,10 +71,8 @@ class SharedMarkerMismatch(BaseModel):
 class RetryEditOk:
     completed: int
     unmarked_completed: int
-    # The unmarked ones the journal recorded without a fingerprint: matched by
-    # position only.
     position_only_completed: int
-    # 0-based index of the first statement that did not complete; None when all did.
+    # 0-based; None when every statement completed.
     resume_index: int | None
     ok: bool = True
 
@@ -104,7 +86,6 @@ class RetryEditMismatch:
 
 RetryEditCheck = RetryEditOk | RetryEditMismatch
 
-# Flags that mean nothing next to --abandon, which only changes the journal.
 _ABANDON_CONFLICTING_FLAGS = ("--retry", "--table", "--allow-destructive")
 
 
@@ -118,7 +99,6 @@ def resolve_recovery_targets(
     mark_not_applied: str | None = None,
     cancel_lock_queries: bool = False,
 ) -> RecoveryTargets:
-    """Read --retry and --abandon; usage errors surface before any connection."""
     retry_target = (
         normalize_migration_name(retry, "--retry") if retry is not None else None
     )
@@ -168,7 +148,6 @@ def _resolve_mark_target(
     if raw is None:
         return None
     migration = normalize_migration_name(raw, flag)
-    # Flags that mean nothing next to a mark, which only changes the journal.
     conflicts = [name for name, given in present.items() if given]
     if conflicts:
         msg = (
@@ -180,7 +159,6 @@ def _resolve_mark_target(
 
 
 def normalize_migration_name(raw: str, flag: str) -> str:
-    """``name``, ``name.sql`` or a path to the file → ``name.sql``."""
     base = js_trim(re.split(r"[\\/]", js_trim(raw))[-1])
     if base in {"", ".sql"}:
         msg = (
@@ -194,7 +172,6 @@ def normalize_migration_name(raw: str, flag: str) -> str:
 def statement_identity(
     operations: Sequence[MigrationOperationSummary | None], index: int
 ) -> StatementIdentity:
-    """The (type, key) the journal records for statement ``index``."""
     operation = operations[index] if index < len(operations) else None
     if operation is None:
         return StatementIdentity(type="sql_statement", key=f"statement:{index}", marked=False)
@@ -206,13 +183,6 @@ def statement_identities(
     fingerprints: Sequence[str | None],
     legacy_operations: Sequence[MigrationOperationSummary],
 ) -> list[StatementIdentity]:
-    """One identity per statement; ``fingerprints`` has one entry per statement.
-
-    ``operations`` has the marker of each statement
-    (``extract_statement_operations``), ``legacy_operations`` the file's
-    markers in order, as releases before #831 paired them
-    (``extract_migration_operation_summaries``).
-    """
     out: list[StatementIdentity] = []
     for index, fingerprint in enumerate(fingerprints):
         marker = statement_identity(operations, index)
@@ -234,19 +204,7 @@ def verify_retry_edit(
     operations: Sequence[OperationState],
     identities: Sequence[StatementIdentity],
 ) -> RetryEditCheck:
-    """Whether --retry may resume an in-progress migration with an edited file.
-
-    apply skips completed statements and re-attaches a running async
-    statement by position, so each of them must keep its position, operation
-    marker and, where the journal recorded its fingerprint, its SQL (#599). A
-    record from an older release has no fingerprint and is matched by position
-    and marker.
-
-    The records of a release before #831 name the markers it paired by order.
-    When the statements' own markers do not match them, every record is
-    checked against that pairing instead, as a whole, so a marker that several
-    statements share keeps its count (#831).
-    """
+    # Older records name markers paired by order: check them against that pairing as a whole.
     own = _check_retry_edit(operations, identities)
     if isinstance(own, RetryEditOk) or all(i.legacy is None for i in identities):
         return own
@@ -307,8 +265,6 @@ def _check_retry_edit(
         if current.marked:
             continue
         unmarked_completed += 1
-        # A recorded fingerprint is checked here, or by apply once plugins have
-        # rewritten the statements.
         if op.fingerprint == "":
             position_only_completed += 1
     shared = _find_shared_marker_mismatches(operations, identities, mismatches)
@@ -398,18 +354,7 @@ def rebase_in_progress_state(
     identities: Sequence[StatementIdentity],
     applied_at: str,
 ) -> MigrationRowState:
-    """Re-key an in-progress state to an edited file.
-
-    Completed statements stay recorded (--retry verified them). A failed or
-    started statement stays only if the same operation still sits at its
-    index, so a retry keeps its ``-- before-retry:`` compensation and query
-    id; any other record is dropped. A record under the marker a release
-    before #831 gave the statement stays too when it is an attempt of this
-    statement: an async attempt --retry matched, or one the journal recorded
-    with the statement's SQL. Another statement's record never passes on its
-    compensation (#831).
-    """
-
+    # A record of another statement would pass on the wrong before-retry compensation.
     def keep(op: OperationState) -> bool:
         if op.status == "completed":
             return True
@@ -440,20 +385,7 @@ def split_changed_statements(
     current: Sequence[str],
     positions_kept: bool,
 ) -> list[int]:
-    """The statements (1-based) of an in-progress state that completed or
-    started at a position where the split before #562 and the current split of
-    the file give different statements.
-
-    A state recorded with the old split would resume at the wrong statements
-    there: skip one that never ran, or run one again.
-
-    The journal indexes the statements ``on_before_apply`` returns. They keep
-    the positions of the split only when the plugins returned them unchanged;
-    when a plugin added, removed, moved or rewrote any, the positions cannot be
-    matched, so every recorded statement counts as changed once the two splits
-    differ. A statement recorded with its fingerprint is checked by
-    ``recorded_statement_mismatches`` instead (#599).
-    """
+    # Resuming there could skip a statement that never ran, or run one again.
     if list(legacy) == list(current):
         return []
 
@@ -475,14 +407,6 @@ def split_changed_statements(
 def recorded_statement_mismatches(
     operations: Sequence[OperationState], fingerprints: Sequence[str]
 ) -> list[int]:
-    """Statements (1-based) recorded with a fingerprint they no longer have.
-
-    Those an in-progress state records as completed, or as a running async
-    statement, where the statement at that position of this run (one entry of
-    ``fingerprints`` per statement) has another fingerprint (#599). apply would
-    skip or re-attach them by position, though they are not the statements
-    that ran.
-    """
     return sorted(
         op.operation_index + 1
         for op in operations
@@ -505,12 +429,7 @@ def assert_completed_statement(
     fingerprint: str,
     cli_version: str,
 ) -> None:
-    """Raise when statement ``index`` is recorded as completed with a
-    fingerprint the statement this run would skip does not have (#599).
-
-    Every skip checks the record it reads, not only the state the run started
-    with: a later read can return a version the first check never saw.
-    """
+    # Checked on every skip: a later read can return a version the first check never saw.
     recorded = next(
         (
             op
@@ -530,7 +449,6 @@ def assert_completed_statement(
 
 
 def has_statement_progress(state: MigrationRowState) -> bool:
-    """Whether any statement of an in-progress state completed or may have run."""
     return any(op.status in {"completed", "started"} for op in state.operations)
 
 
@@ -539,14 +457,7 @@ def _find_shared_marker_mismatches(
     identities: Sequence[StatementIdentity],
     mismatches: Sequence[OperationMismatch],
 ) -> list[SharedMarkerMismatch]:
-    """Markers a completed statement shares, now on fewer statements.
-
-    A column's generated ``REMOVE DEFAULT`` or ``REMOVE MATERIALIZED``
-    carries the type and key of the MODIFY COLUMN after it. When the edited
-    file carries such a marker on fewer statements than the journal
-    recorded, the position check cannot tell which one the edit removed. A
-    marker that a positional mismatch already reports is left out.
-    """
+    # A column's REMOVE DEFAULT shares its marker with the MODIFY COLUMN after it.
     markers: list[Marker] = []
     for op in operations:
         if not _is_bound_to_position(op):
@@ -582,7 +493,6 @@ def _find_shared_marker_mismatches(
 
 
 def _is_bound_to_position(op: OperationState) -> bool:
-    """A completed statement, or an async statement whose query may still run."""
     return op.status == "completed" or (op.status == "started" and op.query_id != "")
 
 
@@ -591,8 +501,6 @@ def _same_identity(identity: StatementIdentity, op: OperationState) -> bool:
 
 
 def _same_sql(identity: StatementIdentity, op: OperationState) -> bool:
-    """A record without a fingerprint, or a statement that cannot be checked
-    yet, is matched by position and marker only."""
     return (
         op.fingerprint == ""
         or identity.fingerprint is None
@@ -605,7 +513,6 @@ def _marker_of(op: OperationState) -> Marker:
 
 
 def _join_with_and(items: Sequence[str]) -> str:
-    """``['1', '2', '3']`` → ``1, 2 and 3``."""
     if len(items) <= 1:
         return "".join(items)
     return f"{', '.join(items[:-1])} and {items[-1]}"

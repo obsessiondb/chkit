@@ -1,11 +1,3 @@
-"""Read-your-writes in :class:`chkit.cli.journal_store.JournalStore`.
-
-On a replicated service each request can land on a different replica, so a
-read right after a write may return the previous row version. Every apply step
-is a read-modify-write, so a stale read would drop the progress written in
-between (a migration marked completed while a statement still reads "started").
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -26,8 +18,6 @@ class _Result:
 
 @dataclass
 class _LaggingClient:
-    """Answers every journal read with a fixed (stale) row."""
-
     stale_rows: list[dict[str, Any]]
     executed: list[str] = field(default_factory=list[str])
 
@@ -130,9 +120,6 @@ def test_read_returns_our_write_when_the_replica_has_no_row_yet() -> None:
     assert store.read_migration_state("001_init.sql") == written
 
 
-# migrate resumes a state without checking its split only when this release
-# wrote it last (#562), so every write records this release, read back from
-# the server or from the last write.
 def test_write_records_this_release_on_every_write() -> None:
     client = _LaggingClient([])
     store = _store(client)
@@ -147,9 +134,6 @@ def test_write_records_this_release_on_every_write() -> None:
     assert state.chkit_version == __version__
 
 
-# #672: ReplacingMergeTree keeps the newest applied_at, so a write stamped by a
-# clock that stalls, steps back or runs behind the writer of the row it read
-# must still carry a newer version. Same cases as journal-store.test.ts.
 def _inserted_versions(client: _LaggingClient) -> list[str]:
     return [
         sql.split("VALUES ('001_init.sql', '", 1)[1].split("'", 1)[0]

@@ -1,5 +1,3 @@
-"""Shared adversarial corpus exercises both Python and TypeScript implementations."""
-
 from __future__ import annotations
 
 import json
@@ -88,7 +86,6 @@ def test_granularity_does_not_change_schema(granularity: int) -> None:
     assert plan_diff([docs(index)], [changed]).operations == []
 
 
-# Operator keywords keep their space before `(`; function calls stay tight (#586).
 @pytest.mark.parametrize(
     ("sql", "expected"), [(case["sql"], case["expected"]) for case in FORMATS], ids=str
 )
@@ -97,7 +94,6 @@ def test_keyword_spacing(sql: str, expected: str) -> None:
 
 
 def test_indexes_written_before_keyword_spacing_fix_plan_no_migration() -> None:
-    # Snapshots and pulled files from before #586 hold `OR(` and `NOT(`.
     before = SkipIndexText(
         name="idx",
         expression="if((s = '(') OR(t = ')'), s, t)",
@@ -119,7 +115,6 @@ def test_indexes_written_before_keyword_spacing_fix_plan_no_migration() -> None:
 
 
 def test_indexes_written_before_subscript_spacing_fix_plan_no_migration() -> None:
-    # Snapshots and pulled files from before #645 hold `lower(s) [1]`.
     before = SkipIndexText(
         name="idx",
         expression="splitByChar(',', lower(body)) [1]",

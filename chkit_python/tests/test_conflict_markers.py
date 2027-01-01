@@ -1,5 +1,3 @@
-"""1:1 port of ``packages/core/src/conflict-markers.test.ts``."""
-
 from __future__ import annotations
 
 import pytest

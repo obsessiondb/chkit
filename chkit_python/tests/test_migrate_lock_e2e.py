@@ -1,10 +1,3 @@
-"""The migrate lock against a live server, with a short lease (#716).
-
-Port of ``packages/cli/src/test/migrate-lock*.e2e.test.ts``. A lock held through
-its renewals, its refusal of another run and its release are in
-``test_migrate_lock_long_statement_e2e.py``.
-"""
-
 from __future__ import annotations
 
 import time
@@ -38,7 +31,7 @@ from tests.e2e_testkit import (
     wait_for_table_on_every_replica,
 )
 
-# A claim and its read-back took up to 4.5 s on ObsessionDB (#861).
+# A claim and its read-back took up to 4.5 s on ObsessionDB.
 SHORT = replace(
     LOCK_TIMINGS,
     lease_ms=25_000,
@@ -47,7 +40,6 @@ SHORT = replace(
     observe_margin_ms=2_000,
     attempts=1,
 )
-# For tests that run only on the local server.
 LOCAL = replace(SHORT, lease_ms=5_000, valid_ms=4_000, heartbeat_ms=250, observe_margin_ms=500)
 
 
@@ -67,7 +59,7 @@ def _connect() -> ClickHouseClient:
 @dataclass
 class Live:
     db: ClickHouseClient
-    # Another run's connection: a client takes one request at a time.
+    # A client takes one request at a time.
     other: ClickHouseClient
     target: LockTarget
 
@@ -132,7 +124,6 @@ def _refused(client: ClickHouseClient, target: LockTarget) -> MigrateError:
 
 
 def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
-    # No heartbeat within the test: the run stopped.
     crashed = _acquire(live.db, live.target, LockDeps(timings=replace(LOCAL, heartbeat_ms=600_000)))
     assert _refused(live.other, live.target).code == "migrate_locked"
     time.sleep((LOCAL.lease_ms + 500) / 1000)
@@ -143,8 +134,6 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
     assert before is not None
     assert not before.released
 
-    # The takeover first watches the stale claim for valid_ms + observe_margin_ms,
-    # then releases it: record the waits and log lines in their order.
     events: list[str] = []
 
     def read_crashed() -> LockClaim | None:
@@ -154,7 +143,6 @@ def test_the_claim_of_a_stopped_run_expires_after_the_lease(live: Live) -> None:
     def sleep(ms: float) -> None:
         events.append(f"sleep {ms:g}")
         time.sleep(ms / 1000)
-        # Still not released when the wait ends.
         crashed_now = read_crashed()
         released = None if crashed_now is None else crashed_now.released
         events.append(f"released after sleep: {released}")

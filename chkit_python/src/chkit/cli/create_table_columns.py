@@ -1,12 +1,3 @@
-"""The names a ``CREATE TABLE`` statement defines in its column list.
-
-Read as ClickHouse renders the statement in ``system.tables.create_table_query``:
-each column, plus the name after INDEX, PROJECTION, CONSTRAINT or STATISTICS.
-A name may be quoted with backticks or double quotes, or bare, depending on
-``show_create_query_identifier_quoting_style`` and ``_rule``; text in string
-literals and comments is never a name. Same as the TS ``createTableElementNames``.
-"""
-
 from __future__ import annotations
 
 import re
@@ -24,8 +15,7 @@ class _Identifier:
 
 
 def create_table_element_names(create_query: str) -> list[str] | None:
-    """The element names, or None when the statement cannot be read this way,
-    so a caller never takes it for a missing column."""
+    # None when unreadable, so a caller never takes it for a missing column.
     elements = _column_list_elements(create_query)
     if elements is None:
         return None
@@ -44,7 +34,6 @@ def create_table_element_names(create_query: str) -> list[str] | None:
 
 
 def _column_list_elements(sql: str) -> list[str] | None:
-    """The text of each top-level element between the first ``(`` and its ``)``."""
     index = 0
     depth = 0
     start = -1
@@ -86,7 +75,6 @@ def _column_list_elements(sql: str) -> list[str] | None:
 
 
 def _skip_quoted(sql: str, start: int) -> int | None:
-    """The index after the quoted text that starts at ``start``; None when it never closes."""
     quote = sql[start]
     index = start + 1
     while index < len(sql):

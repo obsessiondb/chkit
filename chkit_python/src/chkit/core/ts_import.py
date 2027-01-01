@@ -1,14 +1,3 @@
-"""Load a user config or schema module from an absolute file path.
-
-Mirrors `@chkit/core/ts-import.ts`. In TypeScript that helper has to
-choose between Bun's native loader and `jiti` (for Node) because `.ts`
-files need transpilation. Python has no such split — `importlib.util`
-loads `.py` directly — but exporting a named helper keeps the public
-API surface parallel and lets us centralise the synthetic module
-naming convention so two schema files with the same stem can coexist
-in `sys.modules`.
-"""
-
 from __future__ import annotations
 
 import itertools
@@ -18,34 +7,20 @@ from types import ModuleType
 
 
 class ModuleLoadError(RuntimeError):
-    """Raised when the module file cannot be read or compiled."""
+    pass
 
 
 _load_counter = itertools.count()
 
 
 def _synthetic_module_name(path: Path) -> str:
-    """Generate a unique synthetic name per call.
-
-    A monotonic counter (rather than a hash of the path) is used so that
-    re-loading the same path twice produces two distinct modules. This
-    is required because Python's importlib caches bytecode keyed by
-    mtime, and on Windows NTFS mtime granularity (~10ms) can mask
-    back-to-back rewrites of the same source — a real issue when tests
-    or watch-mode dev loops mutate a schema file in quick succession.
-    """
+    # A path-based name would hit importlib's mtime-keyed cache when a file is rewritten quickly.
     serial = next(_load_counter)
     return f"chkit_user_module_{path.stem}_{serial:08x}"
 
 
 def import_module_file(path: Path | str) -> ModuleType:
-    """Import a Python module from a file path, always reading fresh source.
-
-    The file is read via ``read_text``, compiled with the builtin
-    ``compile()``, and executed against a fresh ``ModuleType``. This
-    intentionally bypasses ``importlib``'s mtime-keyed cache so that
-    successive calls always reflect the latest on-disk content.
-    """
+    # Compiled from source because importlib's mtime-keyed cache can serve a stale module.
     file_path = Path(path)
     if not file_path.is_absolute():
         file_path = file_path.resolve()

@@ -1,11 +1,3 @@
-"""Zero-downtime cutover of a sort-key change (#202) under concurrent writers.
-
-The scenarios that run chkit-py's own code for every kind of step: migrate with its
-retries, the backfill plugin's copy and, on ObsessionDB too, the waits for every replica.
-The other scenarios run the same SQL as chkit (``test/fixtures/cutover-plans.json``), so
-only ``packages/cli/src/test/cutover*.e2e.test.ts`` runs them. The 2-shard cluster runs ``tests_cluster/test_cutover_cluster_e2e.py``.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator

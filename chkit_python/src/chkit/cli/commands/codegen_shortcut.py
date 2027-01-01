@@ -1,11 +1,3 @@
-"""``chkit codegen`` — top-level shortcut for ``chkit plugin codegen codegen``.
-
-Mirrors the TS CLI, where ``chkit codegen`` is a first-class command that
-dispatches to the registered codegen plugin. Flags are forwarded to the
-plugin command (``--check``, ``--out-file``, ``--bigint-mode``,
-``--include-views``, ``--table-name-style``).
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -26,7 +18,6 @@ def run(
             )
         ),
     ] = None,
-    # A str, not a Path: the command gets the raw value in its flags, as in TS.
     config_path: Annotated[
         str | None,
         typer.Option("--config", "-c", help="Path to clickhouse.config.py."),

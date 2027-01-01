@@ -1,8 +1,3 @@
-"""Distribution probes (string prefix / key / temporal buckets).
-
-Port of ``chunking/services/distribution-source.ts``.
-"""
-
 from __future__ import annotations
 
 from typing import Literal

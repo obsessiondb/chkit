@@ -1,13 +1,3 @@
-"""Zero-downtime cutover (``generate --cutover``, #202).
-
-Ports of the TS ``packages/core/src/cutover.test.ts``,
-``packages/cli/src/test/commands/generate/cutover.test.ts``, the cutover cases
-of ``codegen/src/index.test.ts``, ``runtime/safety-markers.test.ts``,
-``commands/migrate/apply-resume.test.ts``,
-``packages/clickhouse/src/insert-barrier.test.ts`` and the cutover chunk SQL
-case of ``plugin-backfill/src/chunking/sql.test.ts``.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -77,8 +67,6 @@ PLANS: list[dict[str, Any]] = json.loads(
 )
 
 
-# The TS cutover.test.ts checks the same operations (a hash of each one's SQL), so the live
-# scenarios in packages/cli/src/test/cutover*.e2e.test.ts cover this SQL too.
 @pytest.mark.parametrize("case", PLANS, ids=[case["name"] for case in PLANS])
 def test_plans_the_shared_cutover(case: dict[str, Any]) -> None:
     old: dict[str, Any] = {
@@ -128,7 +116,6 @@ def events(
 
 
 def _norm(sql: str) -> str:
-    """The normalization the cutover applies to a stored read-only setting."""
     return (
         f"multiIf(lower({sql}) = 'true', '1', lower({sql}) = 'false', '0', "
         f"ifNull(toString(toFloat64OrNull({sql})), {sql}))"
@@ -183,9 +170,6 @@ def messages(**kwargs: Any) -> list[str]:
     return [issue.message for issue in info.value.issues]
 
 
-# ---------- request / metadata ----------
-
-
 def test_parse_cutover_request_reads_table_and_key() -> None:
     assert parse_cutover_request("app.events=id") == CutoverRequest("app", "events", ["id"])
     assert parse_cutover_request(" app.events = user_id, id ") == CutoverRequest(
@@ -217,9 +201,6 @@ def test_cutover_metadata_round_trips_through_the_comment() -> None:
     assert parse_cutover_metadata("events table") is None
     assert parse_cutover_metadata('chkit cutover {"chkitCutover":2}') is None
     assert parse_cutover_metadata("chkit cutover not json") is None
-
-
-# ---------- plan_cutover ----------
 
 
 def test_names_temporary_objects_after_the_table_and_stamp() -> None:
@@ -303,8 +284,7 @@ def test_verify_compares_rows_per_key(copy: str, cluster: str | None) -> None:
 
 
 def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_order() -> None:
-    # #868: the tuple hash fails for NULLs on ClickHouse 24.9-25.2 and for aggregate
-    # states on 24.9-25.10.
+    # The tuple hash fails for NULLs on ClickHouse 24.9-25.2, for aggregate states on 24.9-25.10.
     mixed: list[Any] = [
         {"name": "id", "type": "UInt64"},
         {"name": "price", "type": "Decimal64(2)", "nullable": True},
@@ -361,7 +341,6 @@ def test_hashes_nullable_and_state_columns_as_rowbinary_ignoring_hash_table_orde
 
 
 def test_compares_a_numeric_read_only_setting_by_value() -> None:
-    # ClickHouse may store 1e6 as 1000000. on one table and 1000000 on another (#511).
     ops = plan(new_def=events(settings={"index_granularity_bytes": 1e6})).operations
     guard = next(op for op in ops if op.type == "exchange_tables").before_retry or ""
     stored = "extract(engine_full, '(?:SETTINGS |, )index_granularity_bytes = ([^,]*)')"
@@ -369,7 +348,6 @@ def test_compares_a_numeric_read_only_setting_by_value() -> None:
 
 
 def test_cuts_over_a_change_of_read_only_settings_only() -> None:
-    # The layout tells the tables apart by those settings too (#511).
     new_def = events(settings={"index_granularity": 4096})
     ops = plan(new_def=new_def).operations
     guard = next(op for op in ops if op.type == "exchange_tables").before_retry or ""
@@ -381,9 +359,6 @@ def test_cuts_over_a_change_of_read_only_settings_only() -> None:
     assert "add_minmax_index_for_numeric_columns = ([^,]*)" in minmax_guard
 
 
-# An INSERT that resolved the table before the swap and the mirror's target
-# after it wrote its rows to the old table only: they are attached to the new
-# table, which does not run its materialized views again.
 def test_reconciles_rows_the_swap_left_in_the_old_table() -> None:
     by_key = {op.key: op for op in plan().operations}
     ops = {op.type: op for op in plan().operations}
@@ -395,7 +370,6 @@ def test_reconciles_rows_the_swap_left_in_the_old_table() -> None:
             f"app.events) GROUP BY `id` HAVING min(old) = 1 AND sum(old) {copies})"
         )
 
-    # Rows the old table holds once never ran the views: INSERT them.
     unmirrored = by_key["table:app.events:cutover:reconcile_unmirrored"]
     assert unmirrored.sql == "\n".join(
         [
@@ -407,7 +381,6 @@ def test_reconciles_rows_the_swap_left_in_the_old_table() -> None:
         ]
     )
     assert unmirrored.before_retry is None
-    # Rows it holds twice did: attach them through the staging table.
     staged = by_key["table:app.events:cutover:reconcile"]
     assert staged.sql == "\n".join(
         [
@@ -483,7 +456,6 @@ def test_copies_columns_stored_in_old_and_insertable_in_new() -> None:
 
 
 def test_creates_the_snapshot_as_the_table_as_the_server_stores_it() -> None:
-    # #524; TS cutover.test.ts asserts the same.
     snapshot = plan().operations[4].sql
     assert snapshot.startswith(
         "CREATE TABLE IF NOT EXISTS app.events__cutover_20261024120000_snapshot AS app.events\n"
@@ -492,7 +464,6 @@ def test_creates_the_snapshot_as_the_table_as_the_server_stores_it() -> None:
 
 
 def test_creates_a_replicated_snapshot_as_the_table_only_with_uuid_in_the_path() -> None:
-    # ClickHouse expands {table} when it creates a table, so a copy could share its path.
     def snapshot_of(engine: str) -> str:
         cutover = plan(
             old_def=events(["id"], engine=engine),
@@ -524,7 +495,6 @@ def test_creates_a_replicated_snapshot_as_the_table_only_with_uuid_in_the_path()
 
 
 def test_checks_the_table_stores_the_old_columns_no_more_and_no_fewer() -> None:
-    # Before it creates anything; TS cutover.test.ts asserts the same.
     nested: list[Any] = [
         *COLUMNS,
         {"name": "meta", "type": "String"},
@@ -570,7 +540,6 @@ def test_checks_the_table_stores_the_old_columns_no_more_and_no_fewer() -> None:
 
 
 def test_recognizes_the_nested_parent_name_only_for_an_unflattened_nested_type() -> None:
-    # TS cutover.test.ts asserts the same.
     nested = [*COLUMNS, {"name": "n", "type": "Nested(x UInt64)"}]
     start = plan(
         old_def=events(["id"], columns=nested),
@@ -595,10 +564,6 @@ def test_recognizes_the_nested_parent_name_only_for_an_unflattened_nested_type()
 
 
 def test_checks_the_table_stores_the_old_column_types() -> None:
-    # The snapshot takes the types the server stores, and cityHash64 hides UInt32 vs
-    # UInt64. ClickHouse stores Decimal64(2) as Decimal(18, 2), so the server renders
-    # the schema's types too, from a one-row format() table: defaultValueOfTypeName
-    # fails for some types before ClickHouse 26.4. TS cutover.test.ts asserts the same.
     typed: list[Any] = [
         *COLUMNS,
         {"name": "price", "type": "Decimal64(2)", "nullable": True},
@@ -632,7 +597,6 @@ def test_checks_the_table_stores_the_old_column_types() -> None:
 
 @pytest.mark.parametrize("cluster", [None, "c2"])
 def test_sets_cutover_type_check_settings_once_on_the_outer_query(cluster: str | None) -> None:
-    # TS cutover.test.ts asserts the same.
     engine = "ReplicatedMergeTree" if cluster else "MergeTree"
     start = plan(
         old_def=events(["id"], engine=engine),
@@ -998,16 +962,12 @@ def test_recognizes_nested_spellings_and_refuses_them_as_keys(type_: str) -> Non
 def test_checks_every_replica_stores_uuid_in_the_path_when_the_snapshot_is_created_as_it() -> (
     None
 ):
-    # AS copies the path the server stores, not the schema's. TS cutover.test.ts
-    # asserts the same.
     engine = "ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')"
     start = plan(
         old_def=events(["id"], engine=engine),
         new_def=events(["user_id", "id"], engine=engine),
         cluster="c2",
     ).operations[0].sql
-    # Only the engine's first argument is the path: {uuid} in a key or a setting
-    # does not count.
     path_regex = r"'^Replicated\\w*MergeTree\\(\\s*\'((?:[^\'\\\\]|\\\\.)*)\''"
     assert (
         "((SELECT count() FROM system.tables WHERE database = 'app' AND name = 'events') = 0 OR "
@@ -1022,12 +982,10 @@ def test_checks_every_replica_stores_uuid_in_the_path_when_the_snapshot_is_creat
 
 
 def _settings(clause: str) -> dict[str, str]:
-    # A repeated setting keeps its last value, as ClickHouse does.
     return {name: value for name, _, value in (setting.partition(" = ") for setting in clause.split(", "))}
 
 
 def _outer_settings(sql: str, closing: str) -> dict[str, str]:
-    # Statement 1's last SETTINGS clause, after ``closing``: other settings may share it (#869).
     _, found, clause = sql.rpartition(f"{closing} SETTINGS ")
     return _settings(clause.removesuffix(";")) if found and sql.endswith(";") else {}
 
@@ -1047,8 +1005,6 @@ def test_statement_1_uses_strict_read_settings_outside_cluster_all_replicas() ->
 
 
 def test_checks_the_table_stores_the_stored_columns_and_computes_the_alias_ones() -> None:
-    # The mirror, the copy and the verify skip an ALIAS column, so a stored one would
-    # lose its values. TS cutover.test.ts asserts the same.
     kinds: list[Any] = [
         *COLUMNS,
         {"name": "label", "type": "String", "default_kind": "ALIAS", "default": "fn:payload"},
@@ -1069,10 +1025,8 @@ def test_checks_the_table_stores_the_stored_columns_and_computes_the_alias_ones(
 
 
 def test_checks_every_replica_has_no_ttl_when_the_snapshot_is_created_as_it() -> None:
-    # AS keeps the table's TTLs. TS cutover.test.ts asserts the same.
     start = plan().operations[0].sql
     assert "(SELECT any(NOT match(replaceRegexpAll(create_table_query, " in start
-    # Every identifier is quoted, so a column named TTL is not taken for one.
     assert (
         r", '\\bTTL\\b')) FROM system.tables WHERE database = 'app' AND name = 'events' "
         "SETTINGS show_create_query_identifier_quoting_rule = 'always')) AS no_ttl"
@@ -1112,9 +1066,6 @@ def test_checks_every_replica_runs_clickhouse_24_9_or_later_for_both_snapshot_pa
 
 
 def test_checks_every_replica_stores_the_engine_of_the_old_definition() -> None:
-    # AS copies the table's engine: a SummingMergeTree snapshot would merge rows away
-    # before the copy. On ObsessionDB, engine is SharedMergeTree for every Shared
-    # engine; engine_full names it. TS cutover.test.ts asserts the same.
     for engine, name, cluster in [
         ("MergeTree", "MergeTree", None),
         (
@@ -1141,7 +1092,6 @@ def test_checks_every_replica_stores_the_engine_of_the_old_definition() -> None:
 
 
 def test_checks_primary_key_before_26_7_when_the_snapshot_comes_from_the_definition() -> None:
-    # TS cutover.test.ts asserts the same.
     engine = "ReplicatedMergeTree"
     start = plan(
         old_def=events(["id"], engine=engine),
@@ -1227,9 +1177,6 @@ def test_cluster_runs_data_steps_on_every_shard() -> None:
     )
 
 
-# ---------- refusals ----------
-
-
 def test_refuses_engines_that_merge_rows_away() -> None:
     new_def = events(["user_id", "id"], engine="ReplacingMergeTree")
     assert messages(new_def=new_def) == [
@@ -1252,13 +1199,11 @@ def test_refuses_missing_or_nullable_keys() -> None:
         "Nullable(UInt64)",
         "LowCardinality(Nullable(String))",
         " LowCardinality ( Nullable (String))",
-        # ClickHouse skips comments and reads quoted type names (#699).
         "LowCardinality(/* c */ Nullable(String))",
         "`LowCardinality`(Nullable(String))",
         "`Nullable`(UInt64)",
         '"Nullable" /* c */ (UInt64)',
         "-- c\nLowCardinality(`Nullable`(String))",
-        # ClickHouse reads Unicode whitespace and “…” quotes too.
         "Nullable\u00a0(UInt64)",
         "LowCardinality(\u3000Nullable(String))",
         "\u201cNullable\u201d(UInt64)",
@@ -1294,7 +1239,6 @@ def test_refuses_an_engine_argument_only_change() -> None:
 
 
 def test_refuses_keys_that_differ_only_in_spelling() -> None:
-    # As the planner compares keys; TS cutover.test.ts asserts the same.
     old = events(["user_id", "id"], engine="ReplicatedMergeTree('/t/{uuid}', '{replica}')")
     new = table(
         database="app",
@@ -1325,13 +1269,10 @@ def test_refuses_a_key_and_partition_that_differ_only_in_literal_spelling() -> N
     found = messages(old_def=old, new_def=spelled("/t2/{uuid}", r"\t"), cluster="c2")
     assert len(found) == 1
     assert "only the engine arguments change" in found[0]
-    # A different value is a layout change, which the cutover supports.
     assert plan(old_def=old, new_def=spelled("/t2/{uuid}", r"\n"), cluster="c2")
 
 
 def test_cuts_over_a_key_on_a_column_named_with_a_comma() -> None:
-    # A key on column `a,b` to one on columns a and b, as the planner reads it;
-    # TS cutover.test.ts asserts the same.
     named: list[Any] = [
         {"name": "a,b", "type": "UInt64"},
         {"name": "a", "type": "UInt64"},
@@ -1411,7 +1352,6 @@ def test_refuses_a_new_check_constraint() -> None:
         "would fail the mirror, and with it the writers' INSERTs. Add the constraint in a "
         "separate migration."
     ]
-    # Unchanged CHECK constraints and ASSUME constraints are fine.
     assert plan(
         old_def=OLD.model_copy(update={"constraints": [check]}),
         new_def=NEW.model_copy(update={"constraints": [check]}),
@@ -1455,17 +1395,14 @@ def test_refuses_a_buffer_table_and_a_streaming_source_behind_an_intermediate_ta
         "from the app.events_queue (Kafka) table, whose consumer is invisible to the insert "
         "barrier. Detach the consumer view for the cutover and attach it afterwards.",
     ]
-    # A Buffer table into another table is fine.
     other = buffer.model_copy(
         update={"engine": "Buffer(app, other, 16, 10, 100, 10000, 1000000, 10000000, 100000000)"}
     )
     assert plan(definitions=[NEW, other]).operations
-    # Quoted arguments match too.
     quoted = buffer.model_copy(
         update={"engine": 'Buffer(`app`, "events", 16, 10, 100, 10000, 1000000, 10000000, 100000000)'}
     )
     assert len(messages(definitions=[NEW, quoted])) == 1
-    # Arguments trim JavaScript whitespace, as in TS (#580).
     bom = buffer.model_copy(
         update={
             "engine": "Buffer(\ufeffapp\ufeff, \ufeffevents, 16, 10, 100, 10000, 1000000, "
@@ -1524,11 +1461,7 @@ def test_refuses_invisible_writers_and_a_taken_previous_name() -> None:
     assert "materialized view app.events_consumer feeds app.events from the app.events_queue (Kafka) table" in found[0]
     assert "refreshable materialized view app.events_refresh writes into app.events" in found[1]
     assert "app.events_previous already exists in the schema" in found[2]
-    # The drop mode does not keep the old table under that name.
     assert len(messages(definitions=[NEW, queue, consumer, previous], old_table="drop")) == 1
-
-
-# ---------- migration file rendering + markers ----------
 
 
 def test_renders_mode_and_before_retry_lines() -> None:
@@ -1578,9 +1511,6 @@ def test_renders_mode_and_before_retry_lines() -> None:
     ]
 
 
-# ---------- insert barrier + exchange wait ----------
-
-
 @dataclass
 class _Rows:
     rows: list[dict[str, Any]]
@@ -1588,8 +1518,6 @@ class _Rows:
 
 @dataclass
 class _ProcessesClient:
-    """``polls`` lists the query ids system.processes returns on each read."""
-
     polls: list[list[str]]
     replicas: int = 1
     queries: list[str] = field(default_factory=list[str])
@@ -1634,7 +1562,6 @@ def test_barrier_sends_settings_with_its_reads_only() -> None:
     client = _ProcessesClient([["a"], []], replicas=2)
     settings = {"max_execution_time": "60"}
     wait_for_insert_barrier(client, _BARRIER, settings=settings, sleep=lambda _s: None)
-    # The replica probe is chkit's own query; the barrier's reads get the settings.
     assert client.sent_settings == [{"default_format": "JSONStrings"}, settings, settings]
 
 
@@ -1660,8 +1587,6 @@ def test_barrier_times_out_with_the_running_query_ids() -> None:
 
 
 def test_barrier_rounds_elapsed_seconds_half_up_like_js() -> None:
-    # TS prints Math.round(elapsed / 1000): a .5 tie rounds up, where Python's
-    # round() rounds to even (2.5 -> 2, 30.5 -> 30).
     clock = [0.0]
     lines: list[str] = []
 
@@ -1725,7 +1650,6 @@ def test_wait_for_exchange_waits_for_uuid_agreement(monkeypatch: pytest.MonkeyPa
 
     wait_for_exchange(_Client(), "EXCHANGE TABLES app.a AND app.b;")
     assert len(polls) == 2
-    # The same SQL as TS waitForExchange: the names are string literals.
     assert polls[0] == (
         "SELECT database, name, count(DISTINCT hostName()) AS replicas, "
         "uniqExact(uuid) AS uuids, any(toString(uuid)) AS sample_uuid "
@@ -1743,8 +1667,6 @@ def test_wait_for_exchange_skips_on_cluster() -> None:
 
     wait_for_exchange(_Client(), "EXCHANGE TABLES app.a AND app.b ON CLUSTER 'c';", cluster="c")
 
-
-# ---------- apply: sync before-retry + barrier ----------
 
 _SQL = (
     "-- operation: cutover_validate key=table:default.t:cutover:start risk=caution\n"
@@ -1909,8 +1831,6 @@ def test_apply_barrier_waits_instead_of_executing(
     assert len(store.appended) == 1
 
 
-# ---------- apply: fire-and-forget async insert guard ----------
-
 _GUARD_SQL = (
     "-- operation: cutover_validate key=table:app.events:cutover:start risk=caution\n"
     "SELECT 1;\n"
@@ -1922,8 +1842,6 @@ _GUARD_SQL = (
 
 
 class _QueryLogClient(_RecordingClient):
-    """query_log reports fire-and-forget async inserts into the tables ``busy`` returns."""
-
     def __init__(self, busy: Any) -> None:
         super().__init__()
         self.guard_reads: list[str] = []
@@ -1975,7 +1893,6 @@ def test_apply_refuses_the_exchange_when_such_inserts_started_during_the_cutover
         "SELECT 1;",
         "ALTER TABLE app.events__cutover_1_snapshot ATTACH PARTITION ALL FROM app.events;",
     ]
-    # The refused EXCHANGE is not journaled as started.
     assert store.state is not None
     assert [op.operation_index for op in store.state.operations] == [0, 1]
 
@@ -2001,7 +1918,6 @@ def test_apply_does_not_guard_other_statements(
 def test_apply_stops_when_the_exchange_does_not_reach_every_replica(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Two replicas behind a load balancer, and system.tables never agrees on the swap.
     monkeypatch.setattr(
         "chkit.clickhouse.ddl_propagation.resolve_replica_fanout",
         lambda *_: ReplicaFanout(cluster="default", replicas=2),
@@ -2017,7 +1933,7 @@ def test_apply_stops_when_the_exchange_does_not_reach_every_replica(
         _run(tmp_path, _GUARD_SQL, client, store)
     assert any("system.tables" in read for read in client.reads)
     assert store.appended == []
-    # The EXCHANGE ran and is journaled as completed, so a re-run does not swap back.
+    # Journaled as completed, so a re-run does not swap back.
     assert store.state is not None
     assert [op.status for op in store.state.operations] == ["completed"] * 3
 
@@ -2026,7 +1942,6 @@ def test_apply_stops_when_the_exchange_does_not_reach_every_replica(
 def test_apply_stops_when_another_propagation_wait_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # As in TS (#464): the migration fails and is not recorded as applied.
     def slow(*_args: Any, **_kwargs: Any) -> None:
         msg = "not visible yet"
         raise RuntimeError(msg)
@@ -2050,12 +1965,8 @@ def test_apply_stops_when_another_propagation_wait_fails(
             )
         )
     assert store.appended == []
-    # The DROP ran and is journaled as completed, so a re-run does not replay it.
     assert store.state is not None
     assert [op.status for op in store.state.operations] == ["completed"]
-
-
-# ---------- generate helpers ----------
 
 
 def test_resolve_cutover_flags_defaults() -> None:
@@ -2188,9 +2099,6 @@ def test_apply_cutovers_refuses_a_recreated_view_that_reads_the_table() -> None:
         )
 
 
-# ---------- backfill cutover chunk SQL ----------
-
-
 def test_cutover_chunk_skips_keys_the_shadow_holds() -> None:
     chunk = Chunk.model_validate(
         {
@@ -2260,7 +2168,6 @@ def test_checks_the_old_table_stores_the_readonly_settings_before_it_creates_any
     ) in start.sql
     assert "Nothing was created or copied." in start.sql
 
-    # A setting only the new table declares is expected absent from the old one.
     minmax = plan(
         new_def=events(settings={"add_minmax_index_for_numeric_columns": True})
     ).operations[0].sql

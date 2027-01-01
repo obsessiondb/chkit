@@ -1,5 +1,3 @@
-"""Kafka engine recognition and literal settings, matching the TypeScript core."""
-
 from __future__ import annotations
 
 import re

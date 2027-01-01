@@ -1,5 +1,3 @@
-"""Parity with the scalar SQL UDF binding regressions in sql-udf.test.ts."""
-
 from chkit.clickhouse.sql_udf import SQLUDF, expand_sql_udfs, parse_sql_udf
 
 

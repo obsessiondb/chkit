@@ -1,8 +1,3 @@
-"""SQL fragment / named-shape diffing helpers used by drift compare.
-
-1:1 port of ``packages/cli/src/commands/drift/diff.ts``.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
@@ -27,7 +22,6 @@ def diff_by_name(
     get_name: Callable[[_T], str],
     get_shape: Callable[[_T], str],
 ) -> DiffByNameResult:
-    """Bucket items into missing / extra / changed by name + shape fingerprint."""
     expected = {get_name(item): get_shape(item) for item in expected_items}
     actual = {get_name(item): get_shape(item) for item in actual_items}
     missing: list[str] = []
@@ -51,8 +45,6 @@ def diff_settings(
     expected_settings: Mapping[str, str | int | float | bool],
     actual_settings: Mapping[str, str | int | float | bool],
 ) -> list[str]:
-    """Return keys whose value differs between expected and actual, compared by
-    ``setting_value_fingerprint`` (``8192`` and ``"8192"``, ``2.0`` and ``2.``)."""
     diffs: list[str] = []
     for key in sorted(expected_settings):
         left = setting_value_fingerprint(expected_settings[key])
@@ -66,6 +58,5 @@ def diff_named_shape_maps(
     expected: Mapping[str, str],
     actual: Mapping[str, str],
 ) -> list[str]:
-    """Return keys whose normalized shape strings differ between the two maps."""
     keys = sorted(set(expected) | set(actual))
     return [key for key in keys if expected.get(key, "") != actual.get(key, "")]

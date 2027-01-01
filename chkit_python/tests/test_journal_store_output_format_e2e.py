@@ -1,11 +1,3 @@
-"""Journal reads under ``date_time_output_format`` (#672).
-
-Port of ``packages/cli/src/test/journal-store-output-format.e2e.test.ts``: a
-user profile can set ``date_time_output_format``, which changes how a
-DateTime64 is rendered inside ``toJSONString``. The journal reads its times the
-same way under every format.
-"""
-
 from __future__ import annotations
 
 from chkit.cli.journal_store import JournalStore, MigrationRowState, OperationState
@@ -37,7 +29,6 @@ def test_journal_reads_times_in_one_format_under_unix_timestamp() -> None:
         probe = client.query(
             "SELECT toJSONString(toDateTime64('2026-05-26 10:00:00.123', 3, 'UTC')) AS t"
         ).rows[0]["t"]
-        # The setting reaches the server: without the fix the journal reads this form.
         assert probe == '"1779789600.123"'
 
         state = MigrationRowState(

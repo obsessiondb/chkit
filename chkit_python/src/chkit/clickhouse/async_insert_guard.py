@@ -1,21 +1,4 @@
-"""Refuse to swap a table while fire-and-forget async inserts write to it.
-
-Port of ``packages/clickhouse/src/async-insert-guard.ts``.
-
-ClickHouse binds the async insert buffer of a table to its uuid. When the
-table is renamed or exchanged before a buffer is flushed, the flush fails with
-TABLE_UUID_MISMATCH and the buffered rows are dropped. A writer that waits for
-the flush (``wait_for_async_insert = 1``) receives that error and can retry; a
-fire-and-forget writer already got its acknowledgement, so its rows are lost
-without a trace. A cutover swaps the table while writers keep inserting, so it
-must not run while such writers are active.
-
-``system.query_log`` is read on every replica, because an INSERT is logged by
-the replica that received it. Only queries that went through the async queue
-count (``ProfileEvents['AsyncInsertQuery']``), and a setting absent from
-``Settings`` has its built-in default. A user who cannot read ``query_log``
-gets a warning instead of a refusal.
-"""
+"""A swap drops async inserts still in the buffer, which ClickHouse binds to the table's uuid."""
 
 from __future__ import annotations
 
@@ -24,7 +7,6 @@ from typing import Any
 
 from chkit.clickhouse.replicas import all_replicas, resolve_replica_fanout, string_literal
 
-# How far back ``system.query_log`` is searched for fire-and-forget async inserts.
 ASYNC_INSERT_WINDOW_MINUTES = 10
 
 
@@ -35,18 +17,12 @@ def assert_no_fire_and_forget_async_inserts(
     cluster: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> None:
-    """Raise when an asynchronous INSERT with ``wait_for_async_insert = 0``
-    wrote to one of ``tables`` (database, name) in the last 10 minutes.
-
-    ``cluster`` is ``clickhouse.cluster``; without it the ``default`` cluster
-    is probed (ObsessionDB).
-    """
     names = [f"{database}.{name}" for database, name in tables]
     fanout = resolve_replica_fanout(client, cluster)
     source = all_replicas(fanout, "system.query_log") if fanout else "system.query_log"
     try:
         rows = client.query(fire_and_forget_inserts_sql(source, names)).rows
-    except Exception as error:  # any read failure only warns, as in TS
+    except Exception as error:
         if log is not None:
             first_line = str(error).split("\n")[0]
             log(

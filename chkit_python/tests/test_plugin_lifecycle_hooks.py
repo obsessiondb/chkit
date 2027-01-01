@@ -1,15 +1,3 @@
-"""on_init, on_config_loaded, get_context and on_complete run around every
-command, in the order and with the flags TS runs them (#488).
-
-TS (``packages/cli/src/bin/chkit.ts``, ``runtime/command-dispatch.ts``) runs
-on_init before the command and on_complete after it, with the exit code, on
-success and on error. A plugin command gets on_config_loaded when it runs
-through its shortcut (``chkit codegen``), and
-get_context right before it runs. ``chkit plugin`` is itself a command, so it
-also gets get_context with its own flags first. A probe plugin records each
-hook call, the command it names and the flags it got.
-"""
-
 from __future__ import annotations
 
 import json
@@ -169,7 +157,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delenv("PROBE_FAIL", raising=False)
     monkeypatch.delenv("PROBE_CONTEXT", raising=False)
-    # Its own module name: other tests import other probe modules.
+    # Needs a unique module name: other tests import other probe modules.
     (tmp_path / "lifecycle_probe.py").write_text(PROBE_PLUGIN, encoding="utf-8")
     (tmp_path / "schema.py").write_text(
         "from chkit import schema\n\ndefinitions = schema()\n", encoding="utf-8"
@@ -241,7 +229,6 @@ def test_codegen_shortcut_runs_every_hook_in_order(project: Path) -> None:
     result = _invoke(["codegen", "--config", "clickhouse.config.py"])
 
     assert result.exit_code == 0, result.output
-    # As in TS, the shortcut's flags include --config; `chkit plugin` drops it.
     flags = {"--config": "clickhouse.config.py"}
     assert _calls(project) == [
         ["on_init", "codegen", flags, False],
@@ -309,8 +296,6 @@ def test_unknown_plugin_runs_on_complete_with_the_exit_code(project: Path) -> No
 def test_forwarder_context_lives_until_the_command_ends(
     project: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], inner: list[list[Any]]
 ) -> None:
-    # As TS runPluginCommand, `chkit plugin` disposes its own context only
-    # after the target command (or the listing) ran.
     monkeypatch.setenv("PROBE_CONTEXT", "1")
 
     result = _invoke(args)
@@ -353,7 +338,6 @@ def test_shortcut_table_scope_reaches_on_config_loaded(stand_in_project: Path) -
 def test_invalid_table_selector_runs_on_complete(
     stand_in_project: Path, args: list[str], before_error: list[list[Any]]
 ) -> None:
-    # As in TS, the selector is resolved after on_init, before on_config_loaded.
     result = _invoke(args)
 
     assert result.exit_code == 1, result.output
@@ -365,8 +349,6 @@ def test_invalid_table_selector_runs_on_complete(
 def test_usage_error_after_on_init_runs_on_complete_with_exit_1(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A click usage error the command raises after on_init is reported as TS
-    # reports one (exit 1), and on_complete gets that exit code.
     def _raise_usage_error(*_args: Any, **_kwargs: Any) -> Any:
         msg = "late"
         raise typer.BadParameter(msg)
@@ -510,9 +492,6 @@ def test_on_complete_error_after_a_failure_keeps_the_original_error(
 
 
 def test_plugin_pull_runs_pull_as_a_plugin_command(project: Path) -> None:
-    # As TS runs its pull plugin through `chkit plugin` (#771): no
-    # on_config_loaded, and the plugin command hooks name pull's `schema`.
-    # Nothing listens on the target, so the pull itself fails.
     result = _invoke(["plugin", "pull", "schema", "--dryrun", "--json"])
 
     assert result.exit_code == 1, result.output

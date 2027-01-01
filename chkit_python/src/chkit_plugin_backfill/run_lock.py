@@ -1,17 +1,4 @@
-"""The lock a backfill ``run``, ``resume`` or ``cancel`` holds on its plan (#765).
-
-Port of ``packages/plugin-backfill/src/run-lock.ts``: same path
-(``<stateDir>/runs/<planId>.lock``) and format (one JSON line of pid, host,
-startedAt and token), so a TS and a Python run of one plan exclude each other.
-It is held from before the checkpoint is read until the command ends, so two
-of them never write the checkpoint or submit the same chunk under two query
-ids.
-
-A lock that exists always blocks: no process takes another's lock over, since
-no pid or host check proves a holder dead across PID namespaces, containers or
-a reused pid. A holder releases it when it ends, also on SIGINT or SIGTERM
-(see ``with_run_lock``); after a crash the operator deletes it.
-"""
+"""An existing lock always blocks: no pid or host check proves its holder dead."""
 
 from __future__ import annotations
 
@@ -69,15 +56,11 @@ class RunLock:
 
 
 def run_lock_path(runs_dir: str | Path, plan_id: str) -> Path:
-    """``<stateDir>/runs/<planId>.lock``, beside the run checkpoint."""
     return Path(runs_dir) / f"{plan_id}.lock"
 
 
 def acquire_run_lock(lock_path: str | Path, plan_id: str) -> RunLock:
-    """Take the plan's lock, or fail at once when it exists. Before that, every
-    directory entry on the way to the checkpoint is synced: ``runs/`` and the
-    state directory, also when another process created them, so a power loss
-    after a send cannot drop the checkpoint that names it (#765)."""
+    # Synced first, so a power loss after a send cannot drop the checkpoint that names it.
     path = Path(lock_path)
     runs_dir = path.parent
     mkdir_durably(runs_dir)
@@ -89,8 +72,7 @@ def acquire_run_lock(lock_path: str | Path, plan_id: str) -> RunLock:
         started_at=now_iso(),
         token=secrets.token_hex(8),
     )
-    # Written in full beside the lock, then linked: a link fails when the lock
-    # exists, so one contender wins, and no reader sees a half-written lock.
+    # A link fails when the lock exists, and no reader sees a half-written lock.
     tmp_path = path.with_name(f"{path.name}.{record.token}.tmp")
     write_file_durably(tmp_path, record.to_json() + "\n")
     try:
@@ -101,8 +83,7 @@ def acquire_run_lock(lock_path: str | Path, plan_id: str) -> RunLock:
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
-    # Owned from the link on: a later failure removes the lock, by its token,
-    # and says whether that worked.
+    # Owned from the link on, so a later failure must remove the lock.
     lock = RunLock(path=path, token=record.token)
     try:
         tmp_path.unlink()
@@ -128,10 +109,7 @@ _EXIT_CODES = {signal.SIGINT: 130, signal.SIGTERM: 143}
 
 
 class StopFlag:
-    """Set from a signal handler. Recording a signal is a plain list append,
-    which takes no lock: a handler that set a ``threading.Event`` could
-    deadlock on the lock of an ``Event.wait`` the main thread is inside."""
-
+    # No threading.Event: setting one in a signal handler can deadlock with a wait() on it.
     def __init__(self) -> None:
         self._signals: list[int] = []
 
@@ -162,15 +140,7 @@ def with_run_lock(  # noqa: PLR0915 — mirrors the TS withRunLock
     *,
     command: str = "run",
 ) -> T:
-    """Run ``body`` holding the plan's lock. A SIGINT or SIGTERM sets the flag
-    ``body`` gets (instead of raising KeyboardInterrupt); once ``body``
-    returns or raises, the lock is released and the process exits with
-    128 + the signal's number, saying whether the lock was removed. The lock
-    stays when ``body`` raises a ``BackfillInterruptedError`` that keeps it:
-    a request of the run could still be sent. A second signal exits at once
-    and leaves the lock in place, so it is never released while a worker can
-    still write the checkpoint or send a chunk. Signals are only caught on
-    the main thread, where Python delivers them."""
+    """The lock stays if a request could still be sent, or if a second signal arrives."""
     stop = StopFlag()
     state: dict[str, Any] = {"held": False, "released": None}
 
@@ -180,8 +150,7 @@ def with_run_lock(  # noqa: PLR0915 — mirrors the TS withRunLock
             message = _second_signal_message(
                 plan_id, signal.Signals(signum).name, command, str(lock_path) if held else None
             )
-            # os.write, not sys.stderr: the main thread may be inside a
-            # write to it, which this handler interrupted.
+            # os.write, because the handler may have interrupted a write to sys.stderr.
             os.write(2, (message + "\n").encode())
             os._exit(_EXIT_CODES[signal.Signals(signum)])
         stop.record(signum)
@@ -224,8 +193,7 @@ def with_run_lock(  # noqa: PLR0915 — mirrors the TS withRunLock
         return result
     finally:
         signum = stop.signum
-        # On the way to the forced exit the handlers stay installed: a second
-        # signal must not raise KeyboardInterrupt and wait for an INSERT.
+        # A second signal must not raise KeyboardInterrupt and then wait for an INSERT.
         if signum is None:
             for caught, handler in previous.items():
                 signal.signal(caught, handler)
@@ -235,8 +203,7 @@ def with_run_lock(  # noqa: PLR0915 — mirrors the TS withRunLock
             sys.stderr.write((f"{message} {note}" if note else message) + "\n")
             sys.stdout.flush()
             sys.stderr.flush()
-            # Chunks in flight still block in their submit; they report
-            # nothing now, and the process must not wait for their INSERT.
+            # A normal exit would wait for the INSERTs in flight.
             os._exit(_EXIT_CODES[signal.Signals(signum)])
 
 
@@ -275,7 +242,6 @@ def _interrupt_message(plan_id: str, name: str, command: str, released: str | No
 
 
 def _read_lock_record(path: Path) -> RunLockRecord | None:
-    """The lock's record, or None when it is missing or cannot be read."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:

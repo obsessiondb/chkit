@@ -1,8 +1,3 @@
-"""1:1 port of ``packages/core/src/codec.test.ts``.
-
-Tests are grouped to mirror the TS describe/test structure.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -20,8 +15,6 @@ from chkit.core.codec import (
     parse_codec,
     render_codec,
 )
-
-# ───────────── renderCodec ─────────────
 
 
 def test_render_single_general_codec_without_level() -> None:
@@ -55,7 +48,6 @@ def test_render_fpc_with_both_args() -> None:
 
 
 def test_render_gcd_as_preprocessor_before_general_codec() -> None:
-    # #408: GCD only transforms, so it precedes the general codec.
     gcd = parse_codec("CODEC(GCD)")
     assert gcd is not None
     assert is_preprocessor_codec(gcd[0])
@@ -64,7 +56,6 @@ def test_render_gcd_as_preprocessor_before_general_codec() -> None:
 
 
 def test_render_t64_as_preprocessor_before_general_codec() -> None:
-    # #434: T64 compresses alone and also precedes a general codec.
     t64 = parse_codec("CODEC(T64)")
     assert t64 is not None
     assert is_preprocessor_codec(t64[0])
@@ -86,9 +77,6 @@ def test_render_raw_verbatim() -> None:
 def test_render_raw_embedded_in_chain() -> None:
     chain: list[Any] = [{"kind": "Delta", "size": 4}, codec_raw("SomeNewCodec(42)")]
     assert render_codec(chain) == "CODEC(Delta(4), SomeNewCodec(42))"
-
-
-# ───────────── parseCodec ─────────────
 
 
 def test_parse_empty_returns_none() -> None:
@@ -180,9 +168,6 @@ def test_parse_reads_a_negative_level_back_from_the_unsigned_form_clickhouse_pri
     assert [c.model_dump(exclude_none=True) for c in lz4hc] == [{"kind": "LZ4HC", "level": -2}]
 
 
-# ───────────── canonicalizeCodec ─────────────
-
-
 def test_canonicalize_fills_in_zstd_default_level() -> None:
     canon = canonicalize_codec({"kind": "ZSTD"})
     assert [c.model_dump(exclude_none=True) for c in canon] == [
@@ -198,7 +183,6 @@ def test_canonicalize_fills_in_lz4hc_default_level() -> None:
 
 
 def test_canonicalize_keeps_bare_delta_gorilla_and_explicit_double_delta_size() -> None:
-    # #465: ClickHouse fills in the column's value width for a bare Delta/Gorilla.
     def canon(spec: CodecSpecInput) -> list[dict[str, Any]]:
         return [c.model_dump(exclude_none=True) for c in canonicalize_codec(spec)]
 
@@ -235,9 +219,6 @@ def test_canonicalize_preserves_chain_order() -> None:
     ]
 
 
-# ───────────── codecsEqual ─────────────
-
-
 def test_codecs_equal_both_none() -> None:
     assert codecs_equal(None, None) is True
 
@@ -265,10 +246,7 @@ def test_codecs_equal_chain_order_matters() -> None:
     assert codecs_equal(a, b) is False
 
 
-# ───────────── codecFingerprint ─────────────
-
-# Each schema codec beside the compression_codec ClickHouse 26.3 and
-# ObsessionDB 26.8 store for the CREATE TABLE chkit renders from it (#383).
+# The compression_codec ClickHouse 26.3 and ObsessionDB 26.8 store for each schema codec.
 _STORED: list[tuple[CodecSpecInput, str]] = [
     ({"kind": "NONE"}, "CODEC(NONE)"),
     ({"kind": "LZ4"}, "CODEC(LZ4)"),
@@ -351,9 +329,6 @@ def test_codec_fingerprint_matches_the_typescript_strings() -> None:
     )
 
 
-# ───────────── codec forms ClickHouse stores (#465) ─────────────
-
-
 def test_render_bare_delta_gorilla_and_explicit_double_delta_size() -> None:
     assert render_codec([{"kind": "Delta"}, {"kind": "ZSTD"}]) == "CODEC(Delta, ZSTD)"
     assert render_codec({"kind": "Gorilla"}) == "CODEC(Gorilla)"
@@ -395,7 +370,6 @@ def test_codec_fingerprint_fills_in_the_value_width_for_bare_delta_or_gorilla() 
     ]
     for type_, spec, stored in widths:
         assert codec_fingerprint(spec, type_) == codec_fingerprint(parse_codec(stored), type_)
-    # An explicit size is compared as written: no equivalence with the bare form.
     assert not codecs_equal({"kind": "Delta", "size": 1}, {"kind": "Delta"}, "UInt64")
     assert codecs_equal({"kind": "Delta", "size": 8}, {"kind": "Delta"}, "UInt64")
 
@@ -412,13 +386,11 @@ def test_codec_fingerprint_compares_respelled_codecs_equal() -> None:
         ("String", codec_raw("ZSTD"), {"kind": "ZSTD", "level": 1}),
         ("String", codec_raw("ZSTD, AES_128_GCM_SIV"), codec_raw("ZSTD(1), AES_128_GCM_SIV")),
         ("UInt64", {"kind": "T64", "mode": "byte"}, {"kind": "T64"}),
-        # Integer literals ClickHouse reads: hex, binary, underscores.
         ("String", codec_raw("ZSTD(0x1)"), {"kind": "ZSTD", "level": 1}),
         ("String", codec_raw("ZSTD(1_0)"), {"kind": "ZSTD", "level": 10}),
         ("String", codec_raw("ZSTD(3, 0x18)"), {"kind": "ZSTD", "level": 3, "windowLog": 24}),
         ("String", codec_raw("LZ4HC(0b1_0)"), {"kind": "LZ4HC", "level": 2}),
         ("UInt64", codec_raw("T64( 'bit' )"), {"kind": "T64", "mode": "bit"}),
-        # ClickHouse keeps the low 32 bits of an LZ4HC level (observed on 26.3).
         ("String", {"kind": "LZ4HC", "level": 4294967297}, parse_codec("CODEC(LZ4HC(1))") or []),
         (
             "String",
@@ -443,7 +415,6 @@ def test_codec_fingerprint_leaves_a_decimal_argument_too_long_for_a_number_unpar
 
 
 def test_codec_fingerprint_keeps_whitespace_inside_a_quoted_argument() -> None:
-    # ClickHouse rejects T64('b it').
     assert codec_fingerprint(codec_raw("T64('b it')")) == "T64('b it')"
 
 
@@ -534,7 +505,6 @@ def test_zero_zstd_window_remains_distinct_from_an_omitted_window() -> None:
     )
 
 
-# Parser coverage beyond the server matrix; these are not server verdicts.
 @pytest.mark.parametrize(("type_", "expected"), [
     ("Enum('can\\'t' = 1000, 'b' = 1)", "Delta(2),LZ4"),
     ("Enum('a\\', b' = 1, 'c' = 2)", "Delta(1),LZ4"),
@@ -549,7 +519,7 @@ def test_enum_value_parsing_parity(type_: str, expected: str) -> None:
     assert codec_fingerprint([{"kind": "Delta"}, {"kind": "LZ4"}], type_) == expected
 
 
-# STORED rows from both additional ClickHouse 26.3 server matrices.
+# Observed on ClickHouse 26.3.
 @pytest.mark.parametrize(("type_", "expression", "stored_type", "stored_codec"), [
     ('Tuple(LowCardinality(UInt64), Float64)', 'Gorilla', 'Tuple(LowCardinality(UInt64), Float64)', 'CODEC(Gorilla(8))'),
     ('Tuple(LowCardinality(Float64), Float64)', 'FPC', 'Tuple(LowCardinality(Float64), Float64)', 'CODEC(FPC(12))'),
@@ -597,7 +567,6 @@ def test_additional_server_matrix_fingerprints(
     assert codec_fingerprint(spec, type_) == codec_fingerprint(parsed_stored, stored_type)
 
 
-# Parser parity includes JS whitespace that Python's built-in \s treats differently.
 _JS_TYPE_WHITESPACE = (
     "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
     "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"

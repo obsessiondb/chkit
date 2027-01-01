@@ -1,18 +1,3 @@
-"""Async migrate against the 2-shard x 2-replica cluster (#246).
-
-Port of the async case in ``packages/cli/test/cluster-2shard.e2e.test.ts``. An
-async statement runs on the node that received it; a re-run whose requests
-reach another node must still see the attempt and attach to it, instead of
-running the statement's before-retry SQL and resubmitting.
-
-Opt-in like the TS cluster tests (outside ``testpaths``). Start the cluster
-with ``bun run cluster:2shard:up``, then run::
-
-    .venv/bin/python -m pytest tests_cluster
-
-Hard-fails (never skips) when the cluster is unreachable.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -43,12 +28,10 @@ _USER = os.environ.get("CLICKHOUSE_USER", "default")
 _PASSWORD = os.environ.get("CLICKHOUSE_PASSWORD", "clusterpass")
 _DATABASE = os.environ.get("CLICKHOUSE_DB", "default")
 _MIGRATION_CHECKSUM = "c1"
-# Rows the attempt inserts.
 _ATTEMPT_ROWS = 20
 
 
 def test_rerun_through_another_replica_attaches_to_running_attempt() -> None:
-    # _NODES[0] and _NODES[1] are the two replicas of shard 1.
     submitter = _connect(_NODES[0], cluster=None)
     other_replica = _connect(_NODES[1], cluster=_CLUSTER)
     name = f"py_twoshard_async_{int(time.time())}_{uuid.uuid4().hex[:6]}_dst"
@@ -59,7 +42,6 @@ def test_rerun_through_another_replica_attaches_to_running_attempt() -> None:
     attempt_outcome: list[str] = []
 
     def run_attempt() -> None:
-        # The attempt a run that lost its connection left behind: about 6 s.
         # Its own client, since a client runs one query at a time.
         with _connect(_NODES[0], cluster=None) as lost_run:
             lost_run.submit(
@@ -85,7 +67,6 @@ def test_rerun_through_another_replica_attaches_to_running_attempt() -> None:
         worker.start()
         processes_sql = f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'"
         _poll_until(lambda: _count(submitter, processes_sql), lambda n: n == 1, interval=0.1)
-        # The other replica's own system.processes does not show the attempt.
         assert _count(other_replica, processes_sql) == 0
 
         recording = _RecordingClient(other_replica)
@@ -98,9 +79,6 @@ def test_rerun_through_another_replica_attaches_to_running_attempt() -> None:
                 "status": "started",
                 "startedAt": "2026-10-02 00:00:00.000",
                 "finishedAt": None,
-                # A record this release wrote before the submit: fenced, under an
-                # id of its own (#767). A record of an earlier release would stop
-                # the run.
                 "lastError": ATTEMPT_RECORD_MARKER,
                 "attemptFenced": True,
             }
@@ -122,7 +100,6 @@ def test_rerun_through_another_replica_attaches_to_running_attempt() -> None:
             AsyncApplyInput(
                 client=recording,  # type: ignore[arg-type]
                 journal_store=journal,  # type: ignore[arg-type]
-                # Never submitted: chkit attaches to the running attempt.
                 sql="SELECT 1",
                 migration_name=migration_name,
                 migration_checksum=_MIGRATION_CHECKSUM,
@@ -153,8 +130,6 @@ def test_rerun_through_another_replica_attaches_to_running_attempt() -> None:
 
 
 class _RecordingClient:
-    """Delegates to a native client and records before-retry SQL and submissions."""
-
     def __init__(self, inner: ClickHouseClient) -> None:
         self._inner = inner
         self.executed: list[str] = []

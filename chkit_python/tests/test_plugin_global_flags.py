@@ -1,9 +1,3 @@
-"""A plugin command's ``flags`` hold the global flags given, as in TS: ``--json``
-on every path, and ``--config`` on the shortcut (``chkit codegen``), whose
-flags TS parses with the global ones.
-``chkit plugin`` strips ``--config`` before the command parses its flags.
-A flag that was not given has no key."""
-
 from __future__ import annotations
 
 import json
@@ -77,10 +71,8 @@ def _flags(*argv: str) -> dict[str, Any]:
         (["plugin", "--json", "probe", "p"], {"--json": True}),
         (["plugin", "probe", "p", "--json", "--name", "x"], {"--json": True, "--name": "x"}),
         (["plugin", "probe", "p", "-t", "foo", "--json"], {"--json": True, "--table": "foo"}),
-        # The forwarder strips --config, so the command never sees it.
         (["plugin", "--config", "./alt.config.py", "--json", "probe", "p"], {"--json": True}),
         (["plugin", "-c", "./alt.config.py", "probe", "p"], {}),
-        # After --, --json is a positional, not a flag.
         (["plugin", "probe", "p", "--", "--json"], {}),
     ],
 )
@@ -97,7 +89,6 @@ def test_the_plugin_forwarder_passes_json_to_the_command(
         (["codegen", "--json"], {"--json": True}),
         (["codegen", "--name", "x", "--json"], {"--json": True, "--name": "x"}),
         (["codegen", "-t", "foo", "--json"], {"--json": True, "--table": "foo"}),
-        # The raw value, as given: no path normalisation.
         (["codegen", "--config", "./alt.config.py"], {"--config": "./alt.config.py"}),
         (["codegen", "--config=./alt.config.py"], {"--config": "./alt.config.py"}),
         (

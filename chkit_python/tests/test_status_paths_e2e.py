@@ -1,5 +1,3 @@
-"""``chkit status`` prints the migrations directory absolute, as TS does (#458)."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +30,6 @@ config = define_config(
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
-    # status only reads the journal: a fresh name that is never created.
     monkeypatch.setenv("CHKIT_JOURNAL_TABLE", create_journal_table_name("py_status_paths"))
     env = resolve_live_env()
     config = CONFIG_TEMPLATE.format(

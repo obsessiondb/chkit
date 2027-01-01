@@ -1,20 +1,3 @@
-"""1:1 port of ``packages/plugin-backfill/src/mv-replay-plan.e2e.test.ts``.
-
-Regression e2e for chkit#187: an mv_replay backfill of a from-scratch EMPTY
-aggregate target must plan its chunks against the MV *source* (the table the
-view reads), not the target. Before the fix, planning introspected the empty
-target and failed with "No partitions found for <target>".
-
-This drives the full path against a live cluster: ``build_backfill_plan``
-(schema load -> MV detection -> source introspection -> chunking) followed by
-``execute_backfill`` running the generated INSERT...SELECTs, then verifies the
-populated target matches the forward MV output.
-
-Requires a reachable ClickHouse (defaults to the local test stack on
-``CHKIT_TEST_PORT``, default 8123; see ``tests/e2e_testkit.py``). Hard-fails
-when the server is unreachable — never skips.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -45,8 +28,7 @@ from tests.e2e_testkit import (
 
 SOURCE_ROWS = 4000
 BUCKETS = 4
-# Replaying a chunk under the same plan id reuses its dedup token. An empty
-# INSERT can record that token, and the next attempt then commits nothing again.
+# An empty INSERT records its dedup token, and a replay under it then commits nothing.
 MAX_EMPTY_CHUNK_REPLAYS = 3
 
 
@@ -63,11 +45,10 @@ def _clickhouse_config(env: LiveEnv) -> ChxResolvedClickHouseConfig:
 def _connect_or_fail(
     config: ChxResolvedClickHouseConfig, env: LiveEnv
 ) -> ClickHouseClient:
-    """Hard-fail (never skip) when ClickHouse is unreachable."""
     try:
         client = ClickHouseClient.connect(config)
         client.query("SELECT 1")
-    except Exception as exc:  # connection failure must fail loudly, never skip
+    except Exception as exc:
         pytest.fail(
             f"Failed to connect to ClickHouse at {env.clickhouse_url} "
             f"(user={env.clickhouse_user}, database={env.clickhouse_database}). "
@@ -80,8 +61,6 @@ def _connect_or_fail(
 
 @dataclass(frozen=True)
 class _ReplicaVisibility:
-    """How many fresh sessions must see the source (TS ``ReplicaVisibility``)."""
-
     kind: str
     samples: int
 
@@ -94,13 +73,7 @@ def _is_access_denied(error: BaseException) -> bool:
 
 
 def _resolve_replica_visibility(ddl: ClickHouseClient, db: str, table: str) -> _ReplicaVisibility:
-    """Port of TS ``resolveReplicaVisibility`` (``mv-replay-visibility.ts``).
-
-    Shared and Replicated engines keep a copy of each part per replica; plain
-    MergeTree does not. A missing SELECT grant on system.replicas
-    (ObsessionDB's managed role) is not fatal: one ready sample is enough to
-    start, and the empty-chunk replay covers a replica that sample missed.
-    """
+    # ObsessionDB's managed role has no SELECT on system.replicas.
     rows = ddl.query(
         f"SELECT engine FROM system.tables WHERE database = '{db}' AND name = '{table}'"
     ).rows
@@ -133,8 +106,6 @@ def _aggregate_by_bucket(
 
 
 def _schema_source(db: str, source_table: str, target_table: str) -> str:
-    """Self-contained schema module ``load_schema_definitions`` can import from
-    a temp dir, matching the unit-test convention."""
     return f'''from chkit import materialized_view, table
 
 events_target = table(
@@ -178,10 +149,8 @@ class _MvReplayContext:
 def mv_ctx(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_MvReplayContext]:
     env = resolve_live_env()
     config = _clickhouse_config(env)
-    # DDL / inserts / counts go through the session-bound client (sequential).
     ddl = _connect_or_fail(config, env)
-    # The execute loop submits + polls in parallel; per-thread connections avoid
-    # session-locking errors under concurrency.
+    # Per-thread connections avoid session-locking errors under concurrency.
     run_executor = _ThreadLocalExecutor(config)
 
     db = env.clickhouse_database
@@ -191,7 +160,6 @@ def mv_ctx(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_MvReplayContex
     source_fqn = f"{db}.{source_table}"
     target_fqn = f"{db}.{target_table}"
 
-    # Partitioned source with real data.
     ddl.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {source_fqn} (
@@ -203,7 +171,6 @@ def mv_ctx(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_MvReplayContex
         ORDER BY id
         """
     )
-    # Aggregate target that starts EMPTY — the scenario the bug blocked.
     ddl.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {target_fqn} (
@@ -255,15 +222,7 @@ def mv_ctx(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_MvReplayContex
 
 
 def _wait_until_source_visible(ctx: _MvReplayContext) -> None:
-    """Sample a fresh session per active replica until each sees every source row.
-
-    Chunk queries are fire-and-forget on per-thread clients, so each one can
-    land on a different replica than the session that inserted the source.
-    select_sequential_consistency does not fetch parts that were never quorum
-    commits, so a replica that has not attached the partition finishes the
-    INSERT with 0 written rows. On replicated/shared engines each sampled
-    session syncs its replica first, when SYSTEM SYNC REPLICA is granted.
-    """
+    # select_sequential_consistency does not fetch parts that were never quorum commits.
     ready_samples = 0
 
     def sample() -> int:
@@ -310,7 +269,6 @@ def _written_rows_by_chunk(result: BackfillResult) -> dict[str, int | None]:
 def test_plans_from_the_source_then_execute_backfill_populates_the_empty_target(
     mv_ctx: _MvReplayContext,
 ) -> None:
-    # Confirm the target really is empty before we plan against it.
     assert len(_aggregate_by_bucket(mv_ctx.ddl, mv_ctx.target_fqn, "sum(total)")) == 0
 
     config = resolve_config(
@@ -319,21 +277,12 @@ def test_plans_from_the_source_then_execute_backfill_populates_the_empty_target(
         )
     )
 
-    # The source insert has already returned, but another replica may not have
-    # attached those parts yet. Planning reads the source's parts too.
     _wait_until_source_visible(mv_ctx)
 
-    # Size chunks so each source partition is one chunk (partition-aligned, no
-    # intra-partition range splitting) — the same shape the copy e2e uses. This
-    # keeps the test on the part the fix touches (source introspection + the
-    # per-partition INSERT...SELECT) rather than the sort-key splitter.
-    # Planning reads the source's parts on whichever replica answers, so poll
-    # until every replica lists every partition (#718). One replica that has
-    # not loaded the inserted parts yet would otherwise size or plan too few.
+    # Planning reads the source's parts on any replica; one without them would plan too few chunks.
     fanout = resolve_replica_fanout_or_raise(mv_ctx.ddl)
     replicas = fanout.replicas if fanout else 1
-    # Through view(): reading system.parts itself across replicas needs a grant
-    # on every column, which ObsessionDB users lack.
+    # Through view(): reading system.parts across replicas needs a grant ObsessionDB users lack.
     parts_sql = (
         "SELECT hostName() AS replica, data_uncompressed_bytes, partition FROM system.parts "
         f"WHERE database = '{mv_ctx.db}' AND table = '{mv_ctx.source_table}' AND active = 1"
@@ -359,8 +308,6 @@ def test_plans_from_the_source_then_execute_backfill_populates_the_empty_target(
         {"target": mv_ctx.target_fqn, "maxChunkBytes": uncompressed_bytes}
     )
 
-    # The bug: this threw "No partitions found for <target>". Now it plans off
-    # the source instead.
     output = build_backfill_plan(
         opts=opts,
         config_path=str(mv_ctx.config_path),
@@ -371,10 +318,8 @@ def test_plans_from_the_source_then_execute_backfill_populates_the_empty_target(
 
     plan = output.plan
     assert plan.execution.mode == "mv_replay"
-    # Chunk plan is sourced from the MV's FROM table, not the empty target.
     assert plan.chunk_plan.table.database == mv_ctx.db
     assert plan.chunk_plan.table.table == mv_ctx.source_table
-    # One chunk per source partition — a real multi-chunk plan over the source.
     assert len(plan.chunk_plan.chunks) == BUCKETS
 
     chunk_by_id = {chunk.id: chunk for chunk in plan.chunk_plan.chunks}
@@ -385,10 +330,7 @@ def test_plans_from_the_source_then_execute_backfill_populates_the_empty_target(
             if plan_chunk is None:
                 msg = f"Chunk {chunk_id} not found in plan"
                 raise AssertionError(msg)
-            # enable_parallel_replicas is on by default on ObsessionDB. A stale
-            # follower can answer one partition with an empty scan while the
-            # coordinator still reports the query finished. Planning already
-            # disables it for the same reason.
+            # With parallel replicas a stale follower can answer one partition with an empty scan.
             sql = build_chunk_execution_sql(
                 plan_id=plan_id,
                 chunk=plan_chunk,
@@ -419,8 +361,7 @@ def test_plans_from_the_source_then_execute_backfill_populates_the_empty_target(
     missing = _empty_chunk_ids(result)
     attempt = 1
     while missing and attempt <= MAX_EMPTY_CHUNK_REPLAYS:
-        # A new plan id is a new query id and a new dedup token. Reusing the
-        # token from the empty INSERT would commit another 0-row replay.
+        # A new plan id: the empty INSERT's dedup token would commit 0 rows again.
         _wait_until_source_visible(mv_ctx)
         retry = run_chunks(f"{plan.plan_id}-r{attempt}", missing)
         assert retry.failed == 0
@@ -439,12 +380,9 @@ def test_plans_from_the_source_then_execute_backfill_populates_the_empty_target(
     assert statuses.count("failed") == 0
     assert statuses.count("done") == len(plan.chunk_plan.chunks)
 
-    # Per-bucket values must match a forward run of the MV over the whole source.
     expected = _aggregate_by_bucket(mv_ctx.ddl, mv_ctx.source_fqn, "sum(id)")
     assert len(expected) == BUCKETS
-    # Poll the target read too: a finished INSERT's parts can still be settling
-    # on the replica serving the SELECT. Data that never landed still fails the
-    # diff below instead of being waited away.
+    # A finished INSERT's parts can still be settling on the replica that serves the SELECT.
     actual = poll_until(
         lambda: _aggregate_by_bucket(mv_ctx.ddl, mv_ctx.target_fqn, "sum(total)"),
         lambda rows: rows == expected,

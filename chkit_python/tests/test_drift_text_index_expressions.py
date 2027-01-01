@@ -1,10 +1,3 @@
-"""Text index expressions as ClickHouse stores them.
-
-Port of the ``@chkit/cli drift: text index expressions as ClickHouse stores
-them`` suite in ``packages/cli/src/test/drift.test.ts``. The real formatter runs
-over ``test/fixtures/text-index-expressions.json`` in ``test_text_index_e2e.py``.
-"""
-
 from __future__ import annotations
 
 from chkit.cli.commands.drift_compare import (
@@ -15,7 +8,6 @@ from chkit.cli.commands.drift_compare import (
 from chkit.clickhouse.introspect import IntrospectedTable
 from chkit.core.model import ColumnDefinition, SkipIndexText, TableDefinition, table
 
-# Stand-in for ClickHouse's formatter on the fragments under test.
 _CANONICALIZER = MapSqlCanonicalizer(
     expressions={
         "if(NOT a AND b, s, '')": "if((NOT a) AND b, s, '')",
@@ -49,7 +41,6 @@ def _expected(expression: str, tokenizer: str = "splitByNonAlpha") -> TableDefin
 
 
 def _actual(expression: str) -> IntrospectedTable:
-    # What ClickHouse stores: ObsessionDB keeps the outer parentheses (#512).
     return IntrospectedTable(
         database="app",
         name="docs",

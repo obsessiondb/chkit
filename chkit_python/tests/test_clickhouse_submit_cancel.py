@@ -1,10 +1,4 @@
-"""A submit the run gave up on is not sent once its connection opens (#767).
-
-The run that stops an async statement without an outcome releases the
-migrate lock, so a submit still connecting must never write its request after
-that. Same guarantee as TS's ``AbortSignal`` on the submit.
-"""
-
+# A stopped run releases the migrate lock, so a pending submit must never write after that.
 from __future__ import annotations
 
 import contextlib
@@ -22,8 +16,6 @@ from chkit.clickhouse import client as client_module
 
 
 class _Server:
-    """A TCP listener that records every byte a connection sends."""
-
     def __init__(self) -> None:
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
@@ -50,8 +42,6 @@ class _Server:
 
 
 class _SlowConnection(client_module._GuardedHTTPConnection):
-    """Its TCP connect waits until the test lets it through."""
-
     connecting = threading.Event()
     release = threading.Event()
 
@@ -66,7 +56,6 @@ def test_a_submit_given_up_while_it_connects_never_writes_its_request() -> None:
     outcome: list[Any] = []
 
     def submit(guard: _Submission) -> None:
-        # The submitting thread's guard, as ClickHouseClient.submit sets it.
         client_module._SUBMIT_SEND.before_send = guard
         try:
             guard()
@@ -85,7 +74,6 @@ def test_a_submit_given_up_while_it_connects_never_writes_its_request() -> None:
     excluded: list[bool] = []
     abandoning = threading.Thread(target=lambda: excluded.append(submission.abandon()))
     abandoning.start()
-    # The run gave up between the guard's check and the first socket write.
     _SlowConnection.release.set()
     abandoning.join(timeout=10)
     assert excluded == [True]
@@ -97,8 +85,6 @@ def test_a_submit_given_up_while_it_connects_never_writes_its_request() -> None:
 
 
 def test_a_submit_that_connected_before_the_run_gave_up_is_sent() -> None:
-    """A request already committed was sent before the run gave up: the
-    abandon does not wait for its response."""
     server = _Server()
     committed = threading.Event()
 
@@ -109,7 +95,6 @@ def test_a_submit_that_connected_before_the_run_gave_up_is_sent() -> None:
             conn = client_module._GuardedHTTPConnection("127.0.0.1", server.port, timeout=5)
             conn.request("POST", "/", body=b"INSERT INTO t SELECT 1")
             committed.set()
-            # The listener answers nothing; only the request bytes matter.
             with contextlib.suppress(OSError):
                 conn.getresponse()
         finally:
@@ -125,9 +110,6 @@ def test_a_submit_that_connected_before_the_run_gave_up_is_sent() -> None:
 
 
 class _PausedBeforeFirstWrite:
-    """The submit's guard, with its thread paused right before the first
-    write: connected, nothing sent yet."""
-
     def __init__(self, guard: _Submission) -> None:
         self._guard = guard
         self.paused = threading.Event()
@@ -148,10 +130,6 @@ class _PausedBeforeFirstWrite:
 def test_a_submit_paused_before_its_first_write_never_sends_after_the_run_stopped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#767 (round 5): the run gives up while the submit is connected but has
-    written nothing, its wait runs out and it releases the lock; the submit
-    then resumes, and no byte of it reaches the server."""
-    # The run's wait for a connecting submit runs out at once.
     monkeypatch.setattr(
         "chkit.cli.commands.migrate_async_apply.SUBMIT_CONNECT_TIMEOUT_SECONDS", -4.9
     )
@@ -175,8 +153,6 @@ def test_a_submit_paused_before_its_first_write_never_sends_after_the_run_stoppe
     while not paused and not deadline.wait(0.01):
         pass
     assert paused[0].paused.wait(timeout=5)
-    # The poll budget ran out: the run gives up, its wait runs out, and it
-    # would release the migrate lock here.
     assert submission.abandon() is False
     paused[0].release.set()
     error = submission.wait()
@@ -187,8 +163,6 @@ def test_a_submit_paused_before_its_first_write_never_sends_after_the_run_stoppe
 
 
 class _PausedWhileWriting(_PausedBeforeFirstWrite):
-    """The submit's guard, with its thread paused after its write started."""
-
     def begin_write(self) -> None:
         self._guard.begin_write()
         self.paused.set()
@@ -199,8 +173,7 @@ def _submit_through(port: int, guard: Any, body: bytes) -> None:
     client_module._SUBMIT_SEND.before_send = guard
     try:
         guard()
-        # No socket timeout, as the submit driver's (read=None): only the
-        # write timeout bounds the write.
+        # No socket timeout, so only the write timeout bounds the write.
         conn = client_module._GuardedHTTPConnection("127.0.0.1", port, timeout=None)
         conn.request("POST", "/", body=body)
     finally:
@@ -210,9 +183,6 @@ def _submit_through(port: int, guard: Any, body: bytes) -> None:
 def test_the_run_keeps_its_lock_while_the_submit_writes_its_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#767 (round 6): a run that gives up while the request is being written
-    does not return, and so keeps its migrate lock, until the write ends,
-    however long past the connect bound that is."""
     monkeypatch.setattr(
         "chkit.cli.commands.migrate_async_apply.SUBMIT_CONNECT_TIMEOUT_SECONDS", -4.9
     )
@@ -237,7 +207,6 @@ def test_the_run_keeps_its_lock_while_the_submit_writes_its_request(
 
     abandoning = threading.Thread(target=abandon)
     abandoning.start()
-    # Well past the connect bound (0.1 s here), the write is still under way.
     assert not returned.wait(timeout=1)
     paused[0].release.set()
     assert returned.wait(timeout=10)
@@ -248,8 +217,6 @@ def test_the_run_keeps_its_lock_while_the_submit_writes_its_request(
 
 
 class _SilentServer:
-    """Accepts a connection and never reads from it."""
-
     def __init__(self) -> None:
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
@@ -274,8 +241,6 @@ class _SilentServer:
 def test_a_request_write_that_stalls_ends_at_the_write_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#767 (round 6): the run waits for a stalled write only until the
-    submit's write timeout fires; the submit then fails."""
     monkeypatch.setattr(client_module, "SUBMIT_WRITE_TIMEOUT_SECONDS", 0.5)
     server = _SilentServer()
     started = threading.Event()
@@ -309,8 +274,6 @@ def test_a_request_write_that_stalls_ends_at_the_write_timeout(
 
 
 def _interrupted_poll(submission: _Submission, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The poller, interrupted by Ctrl-C at its first sleep."""
-
     def interrupt(_seconds: float) -> None:
         raise KeyboardInterrupt
 
@@ -329,9 +292,6 @@ def _interrupted_poll(submission: _Submission, monkeypatch: pytest.MonkeyPatch) 
 def test_ctrl_c_while_the_submit_connects_never_lets_it_send(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#767 (round 7): Ctrl-C gives the submit up through its guard before the
-    run unwinds to the lock release, so a submit still connecting never
-    writes its request once it connects."""
     monkeypatch.setattr(migrate_async_apply, "SUBMIT_CONNECT_TIMEOUT_SECONDS", -4.9)
     server = _Server()
     paused: list[_PausedBeforeFirstWrite] = []
@@ -361,8 +321,6 @@ def test_ctrl_c_while_the_submit_connects_never_lets_it_send(
 def test_ctrl_c_while_the_submit_writes_waits_for_the_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#767 (round 7): Ctrl-C during a blocked request write unwinds, and so
-    releases the lock, only once the write ended."""
     monkeypatch.setattr(migrate_async_apply, "SUBMIT_CONNECT_TIMEOUT_SECONDS", -4.9)
     server = _Server()
     paused: list[_PausedWhileWriting] = []

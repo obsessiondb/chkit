@@ -1,9 +1,3 @@
-"""Port of ``packages/cli/src/test/destructive-block.e2e.test.ts``.
-
-A hand-written DROP COLUMN with no markers is blocked in text mode with exit
-code 3, as in the TS CLI (#486).
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +23,6 @@ MIGRATION = "20990101000000_drop_email.sql"
 def project(
     ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[str]:
-    """A project with one pending DROP COLUMN migration; yields the journal table name."""
     client = ch_client._client
     env = resolve_live_env()
     db = client.database

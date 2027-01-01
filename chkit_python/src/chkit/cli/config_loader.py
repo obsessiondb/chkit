@@ -1,5 +1,3 @@
-"""Load and validate a user's ``clickhouse.config.py`` config file."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -31,20 +29,16 @@ def _load_module(config_path: Path, module_name: str) -> Any:
 
 DEFAULT_CONFIG_FILE = "clickhouse.config.py"
 
-# Commands that need a project config even when a user profile exists
-# (``PROJECT_ONLY_COMMANDS`` in ``packages/cli/src/bin/chkit.ts``).
 PROJECT_ONLY_COMMANDS = frozenset(
     {"generate", "migrate", "status", "drift", "check", "snapshot", "codegen", "pull"}
 )
 
 
 class ConfigNotFoundError(FileNotFoundError):
-    """No config file where one was looked for (TS ``ConfigNotFoundError``)."""
+    pass
 
 
 class ProjectConfigRequiredError(RuntimeError):
-    """A project-only command ran from the user profile alone."""
-
     code = "project_config_required"
 
 
@@ -69,7 +63,6 @@ def _to_user_config(raw_config: Any) -> ChxUserConfig:
 
 
 def _read_profile_config(env: ChxConfigEnv | None) -> ChxUserConfig | None:
-    """Port of TS ``readProfileConfig``: the profile config, when it exists."""
     profile_path = get_user_profile_config_path()
     if not profile_path.exists():
         return None
@@ -77,11 +70,9 @@ def _read_profile_config(env: ChxConfigEnv | None) -> ChxUserConfig | None:
 
 
 def resolve_like_node(path: Path) -> str:
-    """The path TS names in its config errors: Node ``path.resolve`` makes it
-    absolute against the working directory and collapses ``.`` and ``..``
-    lexically, keeping symlinks (unlike :meth:`Path.resolve`)."""
+    # Path.resolve would follow symlinks.
     resolved = os.path.abspath(path)
-    # POSIX ``abspath`` keeps exactly two leading slashes; Node collapses them.
+    # POSIX ``abspath`` keeps exactly two leading slashes.
     if resolved.startswith("//") and not resolved.startswith("///"):
         resolved = resolved[1:]
     return resolved
@@ -93,23 +84,6 @@ def load_config(
     *,
     allow_profile_only: bool = False,
 ) -> ChxResolvedConfig:
-    """Resolve a ``ChxResolvedConfig`` from a config file.
-
-    The default path is ``./clickhouse.config.py`` — matching the TypeScript
-    ``clickhouse.config.ts`` convention. The module must export a ``config``
-    attribute: a ``ChxUserConfig``, a dict that validates against it, or —
-    mirroring the TS function-config form — a callable
-    ``(env: ChxConfigEnv) -> config`` for dynamic per-command configs.
-
-    As in TS, a user profile config (``<user config dir>/config.py``, same
-    export) is layered under the project config when it exists: project values
-    win, see :func:`merge_user_config`. ``schema`` is optional, as in TS, so a
-    profile may leave it out.
-
-    Without a project config (and no explicit ``config_path``) the profile is
-    used alone, except for :data:`PROJECT_ONLY_COMMANDS` (``env.command``)
-    unless ``allow_profile_only``.
-    """
     path = config_path if config_path is not None else Path(DEFAULT_CONFIG_FILE)
     if path.exists():
         user_config = _to_user_config(_read_raw_config(path, env, "chkit_user_config"))
@@ -152,8 +126,6 @@ def load_config(
 
 
 def loaded_config_path(config_path: Path | None = None) -> str:
-    """The path TS ``LoadedConfig.path`` reports for :func:`load_config`: the
-    project config, else the profile ``config.py``."""
     path = config_path if config_path is not None else Path(DEFAULT_CONFIG_FILE)
     if config_path is not None or path.exists():
         return str(path)

@@ -1,10 +1,3 @@
-"""Cluster-mode SQL rewrites in :class:`chkit.cli.journal_store.JournalStore`.
-
-These tests exercise the SQL strings the store issues without needing a live
-ClickHouse — we stub the client, capture ``execute`` calls, and assert the
-resulting DDL. Behavioral parity with TS ``runtime/journal-store.ts``.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -37,9 +30,6 @@ def _stub_store(cluster: str | None) -> tuple[JournalStore, MagicMock]:
     return JournalStore(client, cluster=cluster), fake
 
 
-# ---------- CREATE TABLE ----------
-
-
 def test_create_table_uses_replicated_engine_and_on_cluster_when_cluster_set() -> None:
     store, _fake = _stub_store("prod")
     sql = store._create_table_sql("default")
@@ -61,14 +51,7 @@ def test_create_table_uses_macro_form_when_cluster_is_macro() -> None:
     assert " ON CLUSTER '{cluster}' " in sql
 
 
-# ---------- ALTER TABLE (schema upgrade path) ----------
-
-
 def test_ensure_schema_upgraded_stamps_on_cluster_on_both_alter_statements() -> None:
-    # Cluster-mode ALTERs must carry ON CLUSTER so every replica converges on
-    # the new column set in the same DDL round-trip. This is the TS parity
-    # guarantee — if either ALTER goes out un-clustered, that node's journal
-    # diverges silently.
     store, fake = _stub_store("prod-eu-1")
     store._ensure_schema_upgraded()
 
@@ -91,13 +74,10 @@ def test_ensure_schema_upgraded_omits_on_cluster_when_no_cluster() -> None:
 
 
 def _captured_sql(fake: Any) -> list[str]:
-    """Extract the SQL string from each ``execute`` call on the fake client."""
     calls: list[str] = []
     for call in fake.command.call_args_list:
         if call.args:
             calls.append(str(call.args[0]))
-    # ``ClickHouseClient.execute`` delegates to the underlying client's
-    # ``command``; older code paths may go through other names — normalise.
     if not calls:
         for call in fake.query.call_args_list:
             if call.args:

@@ -1,11 +1,3 @@
-"""XDG-compliant user-config directory helpers.
-
-1:1 port of ``packages/cli/src/runtime/user-config.ts``.
-
-The Python file names use the language convention (``.py`` instead of
-``.ts``) — see DRIFT.md > Cross-cutting polish for the rationale.
-"""
-
 from __future__ import annotations
 
 import os
@@ -13,18 +5,12 @@ from pathlib import Path
 from typing import Final
 
 USER_PROFILE_CONFIG_FILE: Final[str] = "config.py"
-"""Per-user chkit profile config file name (under the user-config dir)."""
 
 USER_CREDENTIALS_FILE: Final[str] = "credentials.json"
-"""Login file of the removed ObsessionDB console (``chkit.cli.console_leftovers``)."""
+# Left behind by the removed ObsessionDB console.
 
 
 def get_user_config_dir() -> Path:
-    """Return the chkit user-config directory (creates nothing).
-
-    Honors ``XDG_CONFIG_HOME`` when set, else defaults to ``~/.config``.
-    The returned path is ``<base>/chkit``.
-    """
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
     return base / "chkit"

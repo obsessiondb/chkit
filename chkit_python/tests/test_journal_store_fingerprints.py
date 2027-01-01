@@ -1,10 +1,4 @@
-"""Statement fingerprints in :class:`chkit.cli.journal_store.JournalStore` (#599).
-
-Fingerprints live in a column of their own, which older releases never name:
-their writes leave it ``[]``. Same as the TS ``statement fingerprints (#599)``
-journal-store tests.
-"""
-
+# Older releases never name the fingerprint column, so their writes leave it ``[]``.
 from __future__ import annotations
 
 import json
@@ -43,7 +37,6 @@ class _Client:
             raise error
         if "WHERE name = 'm.sql'" not in sql:
             return _Result([])
-        # A read that does not select the column does not get it.
         if "operation_fingerprints" in sql:
             return _Result(self.rows)
         return _Result(
@@ -138,7 +131,6 @@ def test_writes_the_fingerprints_next_to_the_operations() -> None:
     client = _Client()
     _store(client).write_migration_state(_state(["v1:a", "v1:'b"]))
     insert = next(sql for sql in client.executed if sql.startswith("INSERT INTO"))
-    # Never an asynchronous insert, on any transport (#767).
     assert (
         "migration_completed, operations, operation_fingerprints) SETTINGS async_insert = 0 VALUES"
         in insert
@@ -147,12 +139,7 @@ def test_writes_the_fingerprints_next_to_the_operations() -> None:
     assert not any(sql.startswith("ALTER TABLE") for sql in client.executed)
 
 
-# ---------- attempt fence (#767) ----------
-#
-# A fenced started record stores its fingerprint with a prefix, so releases
-# from #599 on stop at it. Only the write that sets the fence stores it; any
-# other write of the record stores it as it was read. Same cases as the TS
-# ``attempt fence (#767)`` tests.
+# The prefix makes releases that know fingerprints stop at the record.
 
 _ATTEMPT_MARKER = (
     "submitted under its own query id; a retry reads its outcome from system.query_log"
@@ -192,8 +179,6 @@ def test_a_fenced_started_record_is_stored_with_the_prefix_and_read_back_fenced(
 
 
 def test_a_started_record_with_the_marker_but_without_the_fence_is_stored_without_it() -> None:
-    """770b, 770c, 770d: a rewrite of a record read without the fence (a
-    --retry re-key, an abandon) never adds it, whatever its last_error says."""
     client = _Client()
     _store(client).write_migration_state(_started())
     assert _insert_of(client).endswith(", ['v1:a'])")
@@ -205,8 +190,6 @@ def test_a_started_record_with_the_marker_but_without_the_fence_is_stored_withou
 def test_a_copy_of_a_fenced_record_in_another_status_keeps_the_fence_unless_completed(
     status: str, stored: str
 ) -> None:
-    """A failed record keeps the fence (the server recorded its failure); a
-    completed one never has it, so every release skips it as before."""
     client = _Client()
     _store(client).write_migration_state(
         _started(attempt_fenced=True, status=status, finished_at="2026-11-09T12:00:02.000")
@@ -215,8 +198,6 @@ def test_a_copy_of_a_fenced_record_in_another_status_keeps_the_fence_unless_comp
 
 
 def test_read_stored_operation_returns_the_server_row_only_never_the_last_write() -> None:
-    """#767 (round 2): an async submit requires the server's record, not
-    this process's last write."""
     client = _Client()
     store = _store(client)
     store.write_migration_state(_started(attempt_fenced=True))
@@ -249,7 +230,6 @@ def test_a_journal_without_the_column_stores_no_fence_and_the_cached_write_has_n
     )
     store = _store(client)
     store.write_migration_state(_started(attempt_fenced=True))
-    # The server returns no row, so the read returns the last write.
     read = store.read_migration_state("m.sql")
     assert "operation_fingerprints" not in _insert_of(client)
     assert read is not None
@@ -306,7 +286,6 @@ def test_a_user_that_cannot_alter_the_journal_still_writes_without_fingerprints(
     inserts = [sql for sql in client.executed if sql.startswith("INSERT INTO")]
     assert len(inserts) == 2
     assert all("operation_fingerprints" not in sql for sql in inserts)
-    # The ALTER is tried once per run.
     assert len([sql for sql in client.executed if sql.startswith("ALTER TABLE")]) == 1
 
 
@@ -371,8 +350,6 @@ def test_a_run_that_has_the_column_says_nothing_on_stderr(
 
 
 def test_a_probe_that_fails_for_another_reason_stops_the_read() -> None:
-    """Fingerprints that were recorded are never read as missing: only a server
-    that says the column is missing switches to the old format."""
     client = _Client(
         rows=[_row([_tuple(0)], ["v1:a"])],
         query_error=lambda sql, _executed: (
@@ -411,8 +388,6 @@ def test_an_insert_that_fails_on_the_column_is_not_written_again_without_it() ->
 
 @dataclass
 class _ReplicatedClient:
-    """Two replicas; ``with_column`` is how many have the column on each poll."""
-
     with_column: list[int]
     queries: list[str] = field(default_factory=list[str])
     polls: int = 0
@@ -437,7 +412,7 @@ class _ReplicatedClient:
 
 @pytest.fixture
 def two_replicas(single_replica: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    _ = single_replica  # replaced below
+    _ = single_replica
     fanout = ReplicaFanout(cluster="default", replicas=2)
     monkeypatch.setattr("chkit.clickhouse.ddl_propagation.resolve_replica_fanout", lambda *_: fanout)
     monkeypatch.setattr("chkit.cli.journal_store.resolve_replica_fanout_or_raise", lambda *_: fanout)
@@ -477,12 +452,6 @@ def _definition(fingerprints: bool) -> str:
 
 @dataclass
 class _DeniedColumnsClient:
-    """Two replicas, for a user without SHOW COLUMNS on system.columns (#402).
-
-    ``with_column[n]`` replicas define the column on the nth probe of
-    system.tables; ``listed`` replicas list the journal.
-    """
-
     with_column: list[int]
     listed: int = 2
     render: Callable[[bool], str] = _definition

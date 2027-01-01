@@ -1,5 +1,3 @@
-"""Tests for `chkit.cli.safety_markers`."""
-
 from __future__ import annotations
 
 import json
@@ -25,8 +23,6 @@ from chkit.cli.safety_markers import (
 from chkit.core.model import SchemaDefinition, dictionary, materialized_view, table, view
 from chkit.core.planner import plan_diff
 
-# ---------- extract_migration_operation_summaries ----------
-
 
 def test_extract_summaries_keeps_a_key_with_spaces_so_later_operations_stay_aligned() -> None:
     sql = """
@@ -35,8 +31,6 @@ def test_extract_summaries_keeps_a_key_with_spaces_so_later_operations_stay_alig
       -- operation: create_view key=view:app.v1 risk=safe
       CREATE VIEW app.v1 AS SELECT id FROM app.`my events`;
     """
-    # migrate pairs the n-th summary with the n-th statement; a summary lost to
-    # the space would make it wait for v1 right after creating the table (#231).
     assert [
         f"{op.type} {op.key} {op.risk}" for op in extract_migration_operation_summaries(sql)
     ] == ["create_table table:app.my events safe", "create_view view:app.v1 safe"]
@@ -98,8 +92,6 @@ def test_extract_summaries_drops_malformed_lines() -> None:
     assert extract_migration_operation_summaries(sql) == []
 
 
-# ---------- collect_destructive_operations (#888) ----------
-
 _DESTRUCTIVE_OPERATIONS_FIXTURE = json.loads(
     (Path(__file__).resolve().parents[2] / "test/fixtures/destructive-operations.json").read_text(
         encoding="utf-8"
@@ -120,9 +112,6 @@ def test_collect_destructive_operations(sql: str, operations: list[dict[str, str
         {"type": op.type, "key": op.key, "summary": op.summary, "warningCode": op.warning_code}
         for op in found
     ] == operations
-
-
-# ---------- collect_destructive_operations ----------
 
 
 def test_collect_destructive_markers_for_drop_table() -> None:
@@ -168,9 +157,6 @@ def test_collect_destructive_markers_default_warning_for_unknown_type() -> None:
     assert marker.warning_code == "destructive_operation_review_required"
 
 
-# ---------- collect_destructive_operations: unmarked SQL ----------
-
-
 def test_scan_detects_unmarked_drop_table() -> None:
     sql = "DROP TABLE db.t;"
     [stmt] = collect_destructive_operations("m.sql", sql)
@@ -196,7 +182,6 @@ def test_scan_detects_unmarked_drop_column() -> None:
 
 
 def test_scan_does_not_flag_truncate_function_call() -> None:
-    # Statement does NOT include the noun keyword TABLE/DATABASE/ALL TABLES.
     sql = "SELECT truncate(x, 2) FROM t;"
     assert collect_destructive_operations("m.sql", sql) == []
 
@@ -206,14 +191,13 @@ def test_scan_skips_marker_covered_position() -> None:
         "-- operation: drop_table key=table:db.t risk=safe\n"
         "DROP TABLE db.t;"
     )
-    # Marker present → trusted to planner classification, not flagged.
     assert collect_destructive_operations("m.sql", sql) == []
 
 
 def test_scan_flags_extra_unmarked_statement() -> None:
     sql = (
         "-- operation: create_table key=table:db.a risk=safe\nCREATE TABLE a (id UInt64);\n"
-        "DROP TABLE b;"  # extra, no marker
+        "DROP TABLE b;"
     )
     [stmt] = collect_destructive_operations("m.sql", sql)
     assert stmt.type == "drop_table"
@@ -257,8 +241,6 @@ def test_scan_ignores_commented_destructive() -> None:
     assert collect_destructive_operations("m.sql", sql) == []
 
 
-# #642: every comment form ClickHouse reads, plus string literals and quoted
-# names, is text the scan must not read as SQL.
 @pytest.mark.parametrize(
     "sql",
     [
@@ -293,8 +275,7 @@ def test_scan_ignores_destructive_text_in_comments_strings_and_names(sql: str) -
         ("/* TABLE default.wrong */ DROP TABLE default.events;", "drop_table", "default.events"),
         ("DROP TABLE default.events /* 'x */ -- y\n;", "drop_table", "default.events"),
         ("DETACH TABLE `events`;", "detach", "events"),
-        # ClickHouse reads U+2018...U+2019 as a string, so the ASCII quotes inside
-        # are text; the chkit lexer does not, and pairs them across the DROP.
+        # ClickHouse reads U+2018...U+2019 as a string, so the ASCII quotes inside are text.
         (
             "ALTER TABLE t COMMENT COLUMN x \u2018it's\u2019, DROP COLUMN y, COMMENT COLUMN z \u2018it's\u2019;",
             "alter_table_drop_column",
@@ -316,9 +297,6 @@ def test_scan_flags_only_the_real_statement_after_a_commented_out_one() -> None:
     found = collect_destructive_operations("m.sql", sql)
     assert [f.type for f in found] == ["truncate_table"]
     assert found[0].summary == "unmarked destructive SQL: # DROP TABLE default.b\nTRUNCATE TABLE default.events;"
-
-
-# ---------- collect_destructive_operations ----------
 
 
 def test_unmarked_yields_synthesized_markers() -> None:
@@ -344,12 +322,6 @@ def test_unmarked_key_extracts_db_table() -> None:
 
 
 def test_lists_exactly_the_danger_operations_of_a_generated_migration(tmp_path: Path) -> None:
-    """#888, same case as the TS scanDestructive test.
-
-    A marker counts only when it describes its SQL, so the keys and the SQL
-    that generate writes must name the same objects.
-    """
-
     def events(name: str, order_by: str, *extra: str) -> SchemaDefinition:
         return table(
             database="if",
@@ -410,9 +382,6 @@ def test_lists_exactly_the_danger_operations_of_a_generated_migration(tmp_path: 
     )
     markers = _collect_destructive_markers_for_pending(tmp_path, ["1_auto.sql"])
     assert [(m.type, m.key) for m in markers] == danger
-
-
-# ---------- is_select_statement / find_non_select_barriers (#634) ----------
 
 
 @pytest.mark.parametrize(
@@ -501,11 +470,6 @@ def test_find_non_select_barriers_ignores_other_modes() -> None:
     ) == []
 
 
-# ---------- extract_statement_operations (#831) ----------
-# test/fixtures/statement-operations.json is shared with TS
-# (packages/cli/src/test/runtime/safety-markers.test.ts): both ports pair the
-# same marker with each statement.
-
 _STATEMENT_OPERATIONS: dict[str, Any] = json.loads(
     (Path(__file__).resolve().parents[2] / "test/fixtures/statement-operations.json").read_text(
         encoding="utf-8"
@@ -533,7 +497,6 @@ def test_statement_operations_shared_cases(case: dict[str, Any]) -> None:
     statements = extract_executable_statements(sql)
     assert [_fields(op) for op in extract_statement_operations(sql)] == case["operations"]
     assert len(case["operations"]) == len(statements)
-    # What a release before #831 paired with each statement.
     ordered = extract_migration_operation_summaries(sql)
     legacy = [_fields(ordered[i]) if i < len(ordered) else None for i in range(len(statements))]
     assert legacy == (case["operations"] if case["legacy"] == "same" else case["legacy"])

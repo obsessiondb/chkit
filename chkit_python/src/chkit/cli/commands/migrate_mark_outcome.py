@@ -1,10 +1,3 @@
-"""``migrate --mark-applied`` / ``--mark-not-applied <migration>``.
-
-Record the operator's outcome for the one statement that stopped with
-``async_outcome_unknown``. 1:1 port of
-``packages/cli/src/commands/migrate/mark-outcome.ts``.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
@@ -42,23 +35,14 @@ def read_stopped_statement(
     migration: str,
     applied_names: Collection[str],
     flag: str,
-    # The migration file's statements by fingerprint, empty when the file is gone.
     sql_by_fingerprint: Mapping[str, str],
     journal_store: JournalStore,
     log: Callable[[str], None],
 ) -> tuple[MigrationRowState, OperationState]:
-    """The async statement of ``migration`` whose attempt has no known outcome.
-
-    Read on every replica as an apply reads it. Refuses while the attempt runs
-    on any replica, when chkit can tell its outcome itself, and when more than
-    one statement has no known outcome.
-    """
     state = read_abandonable_state(
         migration=migration, applied_names=applied_names, journal_store=journal_store, action=flag
     )
-    # The journal writer stamps this release on the state, after which apply no
-    # longer checks the positions another release recorded without fingerprints
-    # against this release's split (#562), so such a state is not marked.
+    # The write stamps this release, and apply then skips its check of older positions.
     if state.chkit_version != __version__ and any(
         op.fingerprint == "" for op in state.operations
     ):
@@ -93,8 +77,6 @@ def read_stopped_statement(
                 f"(query_id {op.query_id}) is still running on the server, so its outcome "
                 f"is not known yet. Nothing was changed. {stop_running_advice(op.query_id)}",
             )
-        # Only the statement's SQL tells whether a rejection before the start ran
-        # nothing (a SELECT or an INSERT), which apply then retries itself.
         if (
             recorded.kind == "unknown"
             and recorded.reason == BEFORE_START_EFFECTS_REASON
@@ -130,7 +112,6 @@ def read_stopped_statement(
 
 
 def mark_report(target: MarkTarget, op: OperationState) -> dict[str, Any]:
-    """The ``mark`` object of the ``--json`` payload (camelCase keys)."""
     return {
         "migration": target.migration,
         "outcome": target.outcome,
@@ -145,13 +126,6 @@ def mark_stopped_statement(
     *,
     journal_store: JournalStore,
 ) -> None:
-    """Records the operator's outcome for the stopped statement only.
-
-    Applied: it is completed, and the next apply continues after it. Not
-    applied: it is failed as an abandon records it, so the next apply runs its
-    before-retry SQL and submits it again. The other statements keep their
-    records.
-    """
     now = iso_without_zone(datetime.now(tz=UTC))
     marked = (
         finished_record_of(op)
@@ -185,7 +159,6 @@ def mark_under_lock(
     journal_store: JournalStore,
     log: Callable[[str], None],
 ) -> None:
-    """Re-reads and re-resolves the stopped statement under the lock, then marks it."""
     state, op = read_stopped_statement(
         client,
         migration=target.migration,

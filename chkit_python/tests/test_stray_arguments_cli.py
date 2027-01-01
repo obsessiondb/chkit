@@ -1,12 +1,3 @@
-"""A stray argument fails as in the TS CLI (#612).
-
-``generate``, ``migrate``, ``status``, ``drift``, ``check`` and ``init`` take
-no arguments other than flags. One of them gets click's message, on stderr,
-with exit code 1 and, under ``--json``, a ``usage`` error envelope, as an
-unknown flag does (``parseCommandArgs`` in
-``packages/cli/src/runtime/command-dispatch.ts``).
-"""
-
 from __future__ import annotations
 
 import json
@@ -55,7 +46,6 @@ CASES = [
     (["drift", "foo"], "foo"),
     (["check", "--table", "app.users", "foo"], "foo"),
     (["init", "foo", "--yes"], "foo"),
-    # Before and after `--` together, as TS reports them (#614).
     (["status", "foo", "--", "bar"], "foo bar"),
     (["migrate", "prod", "--", "--apply"], "prod --apply"),
     (["status", "foo", "--", "--json"], "foo --json"),

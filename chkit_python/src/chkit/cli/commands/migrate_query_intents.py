@@ -1,4 +1,4 @@
-"""Immutable migration query intents, shared on the wire with the TS CLI."""
+"""The TS CLI reads and writes the same intents, so both must keep this format."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ if TYPE_CHECKING:
     from chkit.cli.commands.migrate_lock import LockTarget, MigrateLock
 
 QUERY_INTENT_PREFIX = "__chkit_migrate_query__/"
-# Suffix of the row that marks a claim as having run untracked statements.
 UNTRACKED = "untracked"
 CANCELLABLE_SETTINGS = {
     "max_threads", "max_insert_threads", "max_block_size", "max_insert_block_size",
@@ -80,22 +79,17 @@ class QueryClassification:
 @dataclass(frozen=True, slots=True)
 class QueryRecovery:
     targets: list[QueryTarget]
-    # Settles a replace and returns the target under its new UUID.
     after_compensation: Callable[[QueryTarget], QueryTarget]
     sources: tuple[QueryTarget, ...] = ()
-    # Every statement this recovery may send: the recorded obligations and the other checked ones.
     statements: tuple[RecoveryObligation, ...] = ()
 
 
 def query_tracking_disabled() -> bool:
-    """Whether CHKIT_MIGRATE_QUERY_TRACKING turns query tracking off for ordinary runs."""
     value = (os.environ.get("CHKIT_MIGRATE_QUERY_TRACKING") or "").strip().lower()
     return value in {"off", "0", "false"}
 
 
 class QueryTracker:
-    """Record a verified intent before admitting each physical command attempt."""
-
     def __init__(
         self, client: Any, target: LockTarget, identity: QueryIdentity, lock: MigrateLock,
         recovery: QueryRecovery | None = None, *, log: Callable[[str], None] | None = None,
@@ -110,8 +104,7 @@ class QueryTracker:
         self._log = log
         # A replace gives the target a new UUID; later intents must match it.
         self._targets = list(recovery.targets) if recovery else []
-        # An ordinary run whose intent cannot be recorded continues untracked,
-        # once a durable marker makes its claim uncancellable. Recovery stays strict.
+        # Recovery never continues untracked.
         self._untracked = False
 
     def command(
@@ -136,10 +129,10 @@ class QueryTracker:
                     return str(intent["queryId"])
             return str(uuid.uuid4())
 
-        # Recovery reloads synchronously on both transports; ordinary runs keep their settings.
+        # Recovery must reload synchronously.
         sent = {**(settings or {}), "async_insert": 0} if self._recovery else settings
         def check() -> None:
-            # Before the send only: once it ran, its outcome is recorded (#816).
+            # Not after the send: once it ran, its outcome must be recorded.
             self._lock.assert_held()
             raise_if_interrupted()
 
@@ -235,7 +228,6 @@ class QueryTracker:
                     if recorded_target and recorded_source.uuid == recorded_target.uuid:
                         raise cancellation_error("A compensation target cannot also be its source.")
             except Exception:
-                # Ordinary SQL still runs; explicit cancellation refuses this claim.
                 verified = False
             self._lock.assert_held()
         intent = {
@@ -325,7 +317,6 @@ def attest_query_table(client: Any, identity: QueryIdentity, target: QueryTarget
 def classify_query_intent(  # noqa: PLR0911 — mirrors the small TS whitelist's refusal branches
     sql: str, phase: QueryPhase, before_retry: str | None, database: str = ""
 ) -> QueryClassification:
-    """Small executable-SQL whitelist, independent of operation markers."""
     tokens = [token for token in tokenize_sql(sql) if not is_trivia(token)]
     if tokens and tokens[-1].text == ";":
         tokens.pop()
@@ -338,8 +329,7 @@ def classify_query_intent(  # noqa: PLR0911 — mirrors the small TS whitelist's
         return tokens[index].text.upper()
 
     if phase == "compensation":
-        # Exactly CREATE OR REPLACE TABLE t AS t: the same definition, empty, under
-        # a new UUID, so a statement still writing to the old table stores nothing.
+        # An empty copy under a new UUID: a statement still writing to the old one stores nothing.
         if [word(index) for index in range(4)] != ["CREATE", "OR", "REPLACE", "TABLE"]:
             return QueryClassification("unsupported")
         parsed = _read_target(tokens, 4, database)

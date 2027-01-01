@@ -1,5 +1,3 @@
-"""Tests for ``chkit.clickhouse.canonicalize`` (port of ``canonicalize.test.ts``)."""
-
 from __future__ import annotations
 
 import re
@@ -14,8 +12,6 @@ from chkit.clickhouse.canonicalize import (
 )
 from chkit.clickhouse.client import QueryResult
 
-# A small system.functions stand-in: the case-insensitive entries the drift
-# tests exercise, plus camelCase natives that must keep their written case.
 TEST_REGISTRY_ROWS: list[dict[str, Any]] = [
     {"name": "floor", "case_insensitive": 1, "alias_to": ""},
     {"name": "ceil", "case_insensitive": 1, "alias_to": ""},
@@ -34,10 +30,6 @@ TEST_REGISTRY: FunctionRegistry = build_function_registry(TEST_REGISTRY_ROWS)
 
 @dataclass
 class _FakeClient:
-    """Records the SQL it was asked to run, answers the system.functions read
-    from ``registry_rows`` (or raises for it when they are None), and replays a
-    canned arrayMap result for the formatting query."""
-
     reply: list[str | None]
     sqls: list[str] = field(default_factory=list[str])
     registry_rows: list[dict[str, Any]] | None = field(
@@ -76,9 +68,6 @@ def test_does_not_wrap_when_formatting_full_queries() -> None:
 
 @dataclass
 class _ReplayClient:
-    """Answers the system.functions read from ``TEST_REGISTRY_ROWS`` and
-    replays one canned arrayMap result per formatting query, in order."""
-
     replies: list[list[str | None]]
     sqls: list[str] = field(default_factory=list[str])
 
@@ -103,7 +92,6 @@ def test_retries_bare_what_did_not_format_after_0_and_omits_what_never_formats()
     )
 
     assert result["cityHash64(a,b)"] == "cityHash64(a, b)"
-    # The retried result resolves function names too.
     assert result["FLOOR(from)"] == "floor(`from`)"
     assert "((bad" not in result
     assert len(client.sqls) == 2
@@ -128,7 +116,6 @@ def test_escapes_quotes_and_backslashes_and_drops_blank_input() -> None:
 
     result = canonicalize_sql_fragments(client, ["concat(a,'x,y')", "", "   "], wrap=True)
 
-    # Single-quote doubled, blanks dropped — a valid single-element array literal.
     assert "['concat(a,''x,y'')']" in client.sqls[-1]
     assert result["concat(a,'x,y')"] == "concat(a, 'x,y')"
 
@@ -165,8 +152,6 @@ class _EchoClient:
 
 
 def test_splits_large_input_into_bounded_queries_and_merges_results() -> None:
-    # Guards against overflowing ClickHouse's max_query_size (256 KiB) on a
-    # large schema, which would throw and drop the run to string comparison.
     client = _EchoClient()
     fragments = [f"expr_{i}_{'x' * 30}" for i in range(8000)]
 
@@ -180,8 +165,6 @@ def test_splits_large_input_into_bounded_queries_and_merges_results() -> None:
 
 
 def test_resolves_case_insensitive_names_and_aliases_like_the_server() -> None:
-    """The formatter echoes the written names while the stored query carries
-    ClickHouse's canonical names; after registry normalization both agree (#729)."""
     written_query = (
         "SELECT FLOOR(toUnixTimestamp(ts) / 300) AS bucket, CEILING(x), LCASE(s) "
         "FROM drift_repro.events"
@@ -197,13 +180,10 @@ def test_resolves_case_insensitive_names_and_aliases_like_the_server() -> None:
     stored_map = canonicalize_sql_fragments(stored, [stored_query], wrap=False)
 
     assert written_map[written_query] == stored_map[stored_query]
-    # Registered camelCase names keep their readable case in drift output.
     assert "toUnixTimestamp" in written_map[written_query]
 
 
 def test_keeps_case_sensitive_function_names_distinct() -> None:
-    """User-defined functions are case-sensitive: lowercasing them would hide
-    a real change between rv731_f and RV731_F."""
     a = _FakeClient(["SELECT rv731_f(x)"])
     b = _FakeClient(["SELECT RV731_F(x)"])
 
@@ -220,7 +200,6 @@ def test_still_formats_when_system_functions_cannot_be_read() -> None:
 
     result = canonicalize_sql_fragments(client, ["SELECT FLOOR(x)"], wrap=False)
 
-    # No registry, no name normalization — names stay exactly as formatted.
     assert result["SELECT FLOOR(x)"] == "SELECT FLOOR(x)"
 
 
@@ -252,8 +231,6 @@ def test_normalize_function_names_leaves_literals_and_aliases_alone() -> None:
 
 
 def test_normalize_function_names_leaves_dot_qualified_names_alone() -> None:
-    # `analytics.FLOOR` names a parameterized view, not the built-in FLOOR:
-    # rewriting it to `analytics.floor` would merge two different views.
     assert normalize_function_names("analytics.FLOOR(x = 1)", TEST_REGISTRY) == (
         "analytics.FLOOR(x = 1)"
     )

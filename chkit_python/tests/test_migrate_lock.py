@@ -1,8 +1,3 @@
-"""The migrate lock (#716), against a fake server that keeps the claim rows.
-
-Port of the TS ``commands/migrate/lock.test.ts``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -64,7 +59,6 @@ def _unquote(value: str) -> str:
 
 
 def _format_version(ms: float) -> str:
-    """A version as ClickHouse's toString(DateTime64(3)) prints it."""
     return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
@@ -88,14 +82,10 @@ class Row:
 class FakeServer:
     rows: list[Row] = field(default_factory=list)
     clock: float = datetime(2026, 11, 11, 8, tzinfo=UTC).timestamp() * 1000
-    # Names of the claims a read leaves out, as a lagging replica would.
     hidden: set[str] = field(default_factory=set)
-    # Names of the claims whose writes the server drops.
     dropped: set[str] = field(default_factory=set)
-    # When set, the next read fails, after calling it.
     fail_next_read: Callable[[], None] | None = None
-    # Decides each heartbeat write by its beat: "hold" fails the request but
-    # keeps the row in ``held``, for the test to commit later.
+    # "hold" fails the request but keeps the row in ``held``, for the test to commit later.
     on_beat: Callable[[int], str] | None = None
     held: list[Row] = field(default_factory=list)
 
@@ -134,7 +124,6 @@ class FakeServer:
             if row.name in self.hidden:
                 continue
             seen = latest.get(row.name)
-            # argMax by (version, beat), as the claim read does.
             if seen is None or (row.version, _beat_of(row)) >= (seen.version, _beat_of(seen)):
                 latest[row.name] = row
         rows = [
@@ -259,7 +248,6 @@ def test_a_claim_past_the_lease_whose_version_moves_while_watched_still_holds_th
     server = FakeServer()
     _other_claim(server, LOCK_TIMINGS.lease_ms + 10_000)
 
-    # The holder renews while this run watches, on a replica whose clock is behind.
     def renew(_ms: float) -> None:
         server.rows.append(
             Row(
@@ -285,7 +273,6 @@ def test_a_claim_past_the_lease_whose_heartbeat_writes_the_same_version_still_ho
 
     server.rows.append(Row(name=OTHER, version=version, holder=beat(1)))
 
-    # The next heartbeat lands on a replica whose clock gives it the same version.
     def renew(_ms: float) -> None:
         server.rows.append(Row(name=OTHER, version=version, holder=beat(2)))
 
@@ -409,7 +396,6 @@ def test_a_heartbeat_renews_the_claim_with_a_newer_version_and_keeps_the_lock_he
     clock.now = 50_000
     _wait_for(lambda: lock._confirmed_at == 50_000)
     versions = [row.version for row in server.claims_of(f"{LOCK_ROW_PREFIX}run-1")]
-    # The server clock stands still: each heartbeat still writes a newer version.
     assert versions[1] == versions[0] + 1
     clock.now = 50_000 + LOCK_TIMINGS.valid_ms
     lock.assert_held()
@@ -447,7 +433,6 @@ def test_a_failed_read_of_a_heartbeat_is_tried_again_and_counts_from_its_send_ti
 
     server.fail_next_read = fail
     clock.now = 10_000
-    # Only the failed read moves the clock to 20 000.
     _wait_for(lambda: lock._confirmed_at == 20_000)
     assert 1_000 in sleeps
     clock.now = 20_000 + LOCK_TIMINGS.valid_ms
@@ -458,7 +443,6 @@ def test_a_failed_read_of_a_heartbeat_is_tried_again_and_counts_from_its_send_ti
 def test_a_heartbeat_whose_request_fails_and_does_not_read_back_stops_the_run() -> None:
     server = FakeServer()
     name = f"{LOCK_ROW_PREFIX}run-1"
-    # Beat 1 loses its connection; the server may still commit it later.
     server.on_beat = lambda beat: "hold" if beat == 1 else "write"
     lock = _acquire(server, _deps(Clock(), [], heartbeat_ms=1))
     _wait_for(lambda: _is_lost(lock))
@@ -468,7 +452,6 @@ def test_a_heartbeat_whose_request_fails_and_does_not_read_back_stops_the_run() 
     ):
         lock.assert_held()
     assert len(server.held) == 1
-    # No heartbeat after it.
     assert len(server.claims_of(name)) == 1
     server.on_beat = None
     lock.release()
@@ -478,7 +461,6 @@ def test_a_heartbeat_sent_after_the_claim_lapsed_does_not_renew_it() -> None:
     server = FakeServer()
     clock = Clock()
     lock = _acquire(server, _deps(clock, [], heartbeat_ms=20))
-    # The process was paused past the validity: another run may hold the lock now.
     clock.now = LOCK_TIMINGS.valid_ms + 1
     time.sleep(0.06)
     assert len(server.claims_of(f"{LOCK_ROW_PREFIX}run-1")) == 1
@@ -505,7 +487,7 @@ def test_a_claim_another_run_released_is_lost_at_the_next_heartbeat() -> None:
     lock.release()
 
 
-# The TS port writes and reads the same rows, so a TS and a chkit-py run exclude each other.
+# A TypeScript run and a Python run exclude each other only through the same rows.
 def test_claims_are_journal_rows_the_migration_reads_skip() -> None:
     columns = (
         "INSERT INTO `app`._chkit_migrations "

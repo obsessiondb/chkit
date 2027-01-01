@@ -1,11 +1,3 @@
-"""``migrate --apply`` prints the same text as TS (#486, point 3).
-
-For each migration TS prints the optional ``-- log:`` line and ``Applied:
-<file>``, nothing else (``packages/cli/src/commands/migrate/output.ts``). The
-whole stdout of a two-migration run is pinned, and ``--json`` keeps stdout to
-one JSON document.
-"""
-
 from __future__ import annotations
 
 import json

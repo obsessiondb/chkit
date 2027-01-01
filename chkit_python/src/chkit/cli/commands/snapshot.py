@@ -1,15 +1,3 @@
-"""`chkit snapshot rebuild` — rewrite snapshot.json from the schema definitions.
-
-1:1 port of ``packages/cli/src/commands/snapshot/{command,rebuild}.ts``.
-Definitions are loaded, passed through the plugin hooks, validated and written
-exactly as ``chkit generate`` does; no migration is planned or written. Meant
-for a snapshot.json left with merge conflict markers by two branches that each
-ran ``generate``.
-
-Flags: ``--dryrun``, ``--json``, ``--config``, plus ``--force-shared-engines``
-/ ``--no-shared-engines`` for the ObsessionDB hook. ``--table`` is rejected.
-"""
-
 from __future__ import annotations
 
 import os
@@ -58,7 +46,7 @@ SNAPSHOT_HELP = (
 
 
 class SnapshotCommandError(RuntimeError):
-    """A usage or rebuild failure, reported like the TS top-level error handler."""
+    pass
 
 
 def run(  # noqa: PLR0917 - typer maps each option to a parameter
@@ -100,7 +88,6 @@ def run(  # noqa: PLR0917 - typer maps each option to a parameter
             [p for p in config.plugins if isinstance(p, ChxPlugin)]
         )
         resolved_config_path = str(config_path or "clickhouse.config.py")
-        # As in TS, every hook gets the flags that were passed, keyed by long name.
         hook_flags = passed_flags(
             {
                 "--config": str(config_path) if config_path is not None else None,
@@ -110,7 +97,6 @@ def run(  # noqa: PLR0917 - typer maps each option to a parameter
                 "--no-shared-engines": no_shared_engines,
             }
         )
-        # As in TS, on_init and get_context run, though rebuild sends no SQL.
         executor = resolve_plugin_executor(
             plugin_runtime,
             config,
@@ -147,7 +133,6 @@ def run_snapshot_rebuild(
     flags: dict[str, Any],
     plugin_runtime: PluginRuntime,
 ) -> int:
-    """Rewrite snapshot.json from the schema definitions; returns the exit code."""
     meta_dir = Path(os.path.abspath(config.meta_dir))
     snapshot_file = meta_dir / "snapshot.json"
     index_granularity = configured_index_granularity(config)
@@ -160,10 +145,7 @@ def run_snapshot_rebuild(
         json_mode=json_mode,
         plugin_runtime=plugin_runtime,
     )
-    # A hook may return definitions that are not canonical. The snapshot always
-    # stores canonical definitions, so canonicalize once and validate, compare,
-    # count and write that same list. A table that a keep-mode cutover retained
-    # is declared in the snapshot only, so the rebuild keeps it, as `generate` does.
+    # A hook may return definitions that are not canonical.
     previous_definitions = _read_previous_definitions(meta_dir, index_granularity)
     definitions = carry_retained_definitions(
         previous_definitions=previous_definitions,
@@ -171,7 +153,6 @@ def run_snapshot_rebuild(
         drop_retained=[],
     )
 
-    # Same validation and error contract as `chkit generate`.
     issues = [
         *validate_definitions(definitions),
         *validate_quoted_whitespace_changes(previous_definitions, definitions),
@@ -192,7 +173,6 @@ def run_snapshot_rebuild(
 
     previous = _describe_previous_snapshot(snapshot_file, definitions, index_granularity)
     up_to_date = previous.status == "parsed" and previous.change_count == 0
-    # An unchanged snapshot is left alone, so a rebuild never churns `generatedAt`.
     written = not dryrun and not up_to_date
     if written:
         write_snapshot(
@@ -213,10 +193,9 @@ def run_snapshot_rebuild(
 
 
 def _read_previous_definitions(meta_dir: Path, index_granularity: int) -> list[SchemaDefinition]:
-    """The definitions of the current snapshot, or none when it is missing or unreadable."""
     try:
         snapshot = read_snapshot(meta_dir, index_granularity=index_granularity)
-    except Exception:  # an unreadable snapshot is what rebuild repairs
+    except Exception:
         return []
     return list(snapshot.definitions) if snapshot is not None else []
 
@@ -256,9 +235,7 @@ def _describe_previous_snapshot(
     parsed: ParsedSnapshotDocument
     try:
         parsed = parse_snapshot_document(raw, index_granularity=index_granularity)
-    except Exception:  # any shape error means "not a chkit snapshot"
-        # Valid JSON whose entries cannot be read as chkit definitions. The rebuild
-        # replaces it anyway; it just cannot be compared.
+    except Exception:
         return PreviousSnapshotReport(status="unreadable", reason="invalid_shape")
 
     if isinstance(parsed, UnreadableSnapshotDocument):
@@ -273,8 +250,6 @@ def _describe_previous_snapshot(
 
 
 def _report_error(error: Exception, *, json_mode: bool) -> None:
-    """TS top-level catch: the message on stderr, plus a JSON error envelope on
-    stdout under ``--json``."""
     message = str(error) or type(error).__name__
     typer.echo(message, err=True)
     if json_mode:

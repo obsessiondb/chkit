@@ -1,6 +1,3 @@
-"""A plugin command that declares ``--table`` gets the resolved table scope,
-as in the TS CLI (#565): the selector is matched against the schema's tables."""
-
 from __future__ import annotations
 
 import json
@@ -94,7 +91,6 @@ def test_a_declared_table_flag_resolves_against_the_schema() -> None:
 
 @pytest.mark.usefixtures("project")
 def test_a_table_flag_before_the_names_moves_behind_them() -> None:
-    # As in TS, a leading --table is never read as the plugin or command name.
     for args in (
         ["--table", "app.users", "probe", "show"],
         ["-t=app.users", "probe", "show"],
@@ -104,13 +100,11 @@ def test_a_table_flag_before_the_names_moves_behind_them() -> None:
         assert result.exit_code == 0, (args, result.output)
         assert json.loads(result.stdout)["matchedTables"] == ["app.users"], args
 
-    # Without a value it does not take the next flag as its value.
     _reset_for_testing()
     missing = CliRunner().invoke(app, ["plugin", "--table", "--json", "probe", "show"])
     assert missing.exit_code == 1, missing.output
     assert json.loads(missing.stdout)["error"] == "Missing value for --table"
 
-    # A command that does not declare it rejects it.
     other = CliRunner().invoke(app, ["plugin", "--table", "app.users", "probe", "other"])
     assert other.exit_code == 1, other.output
     assert "Unknown flag: --table" in ANSI_STYLE.sub("", other.output)

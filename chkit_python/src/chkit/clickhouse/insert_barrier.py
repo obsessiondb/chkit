@@ -1,18 +1,4 @@
-"""Wait for the INSERTs that were running when a migration step started.
-
-Port of ``packages/clickhouse/src/insert-barrier.ts``.
-
-An INSERT builds its pipeline, including the materialized views it feeds,
-when it starts. After a mirror view is created, the INSERTs that were already
-running do not write to it. Every one of them is listed in
-``system.processes`` until it ends, so once the ids listed after the view
-existed on every replica are gone, every INSERT without the mirror has
-committed. No clock is involved: the first read only has to happen after the
-view exists, which is why a resumed run can simply read again.
-
-On a target with several replicas ``system.processes`` is read through
-``clusterAllReplicas``, because an INSERT runs on the replica that received it.
-"""
+"""An INSERT picks its views when it starts, so running ones do not write to a new mirror view."""
 
 from __future__ import annotations
 
@@ -45,12 +31,6 @@ def wait_for_insert_barrier(
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Run ``sql`` (a SELECT over ``system.processes`` returning ``query_id``)
-    once, then again until none of the query ids of the first run is listed.
-    ``settings`` (``migrate --setting``) are sent with each read of ``sql``.
-
-    Returns how many INSERTs it waited for.
-    """
     emit = log or (lambda _line: None)
     fanout = resolve_replica_fanout(client, cluster)
     query = sql
@@ -77,7 +57,7 @@ def wait_for_insert_barrier(
         if not remaining:
             return len(initial)
         elapsed = now() - started
-        elapsed_s = int(js_math_round(elapsed))  # TS: Math.round, a .5 tie rounds up
+        elapsed_s = int(js_math_round(elapsed))
         if elapsed >= timeout_seconds:
             one = len(remaining) == 1
             listed = ", ".join(remaining[:_MAX_LISTED_IDS]) + (

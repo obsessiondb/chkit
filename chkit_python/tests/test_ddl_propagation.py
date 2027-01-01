@@ -1,9 +1,3 @@
-"""Tests for `chkit.clickhouse.ddl_propagation`.
-
-Uses a fake client that returns scripted responses on each ``query()`` call
-and a fake clock (``propagation_clock``) so the retry loop runs at zero cost.
-"""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -28,7 +22,6 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.usefixtures("single_replica", "propagation_clock")
 
-# Checks before a wait gives up: 0.5 s apart until the 30 s deadline (#719).
 CHECKS = 60
 
 
@@ -38,8 +31,6 @@ class _FakeResult:
 
 
 class _ScriptedClient:
-    """Returns a sequence of canned results, one per query() call."""
-
     def __init__(self, responses: list[list[dict[str, Any]]]) -> None:
         self._responses = list(responses)
         self.queries: list[str] = []
@@ -51,9 +42,6 @@ class _ScriptedClient:
         return _FakeResult(self._responses.pop(0))
 
 
-# ---------- wait_for_table ----------
-
-
 def test_wait_for_table_returns_when_present() -> None:
     client = _ScriptedClient([[{"x": 1}]])
     wait_for_table(client, "db", "t")
@@ -62,7 +50,6 @@ def test_wait_for_table_returns_when_present() -> None:
 
 
 def test_wait_for_table_retries_until_visible() -> None:
-    # First two attempts return empty (not yet visible), third succeeds.
     client = _ScriptedClient([[], [], [{"x": 1}]])
     wait_for_table(client, "db", "t")
     assert len(client.queries) == 3
@@ -75,14 +62,10 @@ def test_wait_for_table_raises_after_max_attempts() -> None:
 
 
 def test_wait_for_table_escapes_quotes_and_backslashes() -> None:
-    # Names are escaped as ClickHouse string literals, matching TS (#231).
     client = _ScriptedClient([[{"x": 1}]])
     wait_for_table(client, "db'name", "t\\'name")
     assert "database = 'db\\'name'" in client.queries[0]
     assert "name = 't\\\\\\'name'" in client.queries[0]
-
-
-# ---------- wait_for_view ----------
 
 
 def test_wait_for_view_requires_view_engine_filter() -> None:
@@ -97,17 +80,11 @@ def test_wait_for_view_raises_when_never_visible() -> None:
         wait_for_view(client, "db", "v")
 
 
-# ---------- wait_for_column ----------
-
-
 def test_wait_for_column_uses_system_columns_query() -> None:
     client = _ScriptedClient([[{"x": 1}]])
     wait_for_column(client, "db", "t", "c")
     assert "system.columns" in client.queries[0]
     assert "name = 'c'" in client.queries[0]
-
-
-# ---------- wait_for_table_absent ----------
 
 
 def test_wait_for_table_absent_returns_when_already_gone() -> None:
@@ -126,9 +103,6 @@ def test_wait_for_table_absent_raises_when_still_present() -> None:
     client = _ScriptedClient([[{"x": 1}] for _ in range(CHECKS)])
     with pytest.raises(RuntimeError, match="still present"):
         wait_for_table_absent(client, "db", "t")
-
-
-# ---------- wait_for_ddl_propagation dispatcher ----------
 
 
 def test_wait_for_dictionary_reads_the_catalog_not_the_loader() -> None:
@@ -202,11 +176,6 @@ def test_dispatch_malformed_key_returns_immediately() -> None:
     assert client.queries == []
 
 
-# ---------- retry budget (#578, #719) ----------
-# Checks 0.5 s apart until a 30 s deadline, no delay after the last: 60 checks.
-# ddl-propagation.test.ts pins the same.
-
-
 def test_table_that_never_appears_is_checked_60_times(propagation_clock: PropagationClock) -> None:
     client = _ScriptedClient([[] for _ in range(100)])
     with pytest.raises(RuntimeError, match=r"waitForTable: db\.events not yet visible"):
@@ -247,8 +216,6 @@ def test_dropped_table_still_listed_fails_after_30_seconds(propagation_clock: Pr
 
 
 class _FailingClient:
-    """Raises ``error`` from every catalog query; counts the checks."""
-
     def __init__(self, error: Exception) -> None:
         self.error = error
         self.checks = 0
@@ -256,11 +223,6 @@ class _FailingClient:
     def query(self, sql: str) -> _FakeResult:
         self.checks += 1
         raise self.error
-
-
-# p-retry gives up at once on a TypeError that is not a fetch network failure:
-# a bug in the check, not lag. TypeError and AttributeError are the Python
-# equivalents. ddl-propagation.test.ts pins the same (#627).
 
 
 @pytest.mark.parametrize(

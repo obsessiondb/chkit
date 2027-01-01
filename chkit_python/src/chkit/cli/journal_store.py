@@ -1,23 +1,3 @@
-"""ClickHouse-backed journal store for applied migrations.
-
-Mirrors the TypeScript ``createJournalStore`` (``runtime/journal-store.ts``).
-The journal lives in a ClickHouse table named ``_chkit_migrations`` (override
-via the ``CHKIT_JOURNAL_TABLE`` env var). The schema matches the TS version
-column-for-column so reading the same table from either implementation works.
-
-This Python port focuses on the synchronous, applied-only subset:
-
-- the first write creates ``_chkit_migrations`` if missing; reads never write.
-- ``read_journal`` returns the applied entries sorted by name.
-- ``append_entry`` inserts a single applied row.
-- ``find_checksum_mismatches`` compares journaled checksums against disk.
-
-The per-operation, partially-applied tracking from TS (``operations`` tuple,
-``migration_completed`` flag) is not modelled here — we always insert with
-``migration_completed = true``. This matches the "synchronous apply, no async
-ALTERs" path that the TS code takes when async tracking is disabled.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -73,8 +53,6 @@ _INSERT_RACE_BASE_DELAY_MS = 150
 
 
 class OperationState(BaseModel):
-    """Per-statement state recorded in the journal's ``operations`` tuple column."""
-
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
     operation_index: int = Field(..., alias="operationIndex")
@@ -85,45 +63,29 @@ class OperationState(BaseModel):
     started_at: str = Field(..., alias="startedAt")
     finished_at: str | None = Field(..., alias="finishedAt")
     last_error: str = Field(..., alias="lastError")
-    # The ``statement_fingerprint`` of the statement this record is about, so a
-    # resume can tell it is still that statement (#599). Empty when it was not
-    # recorded: an older chkit wrote the row, or the journal has no column for
-    # it. Never part of a report.
+    # Empty when an older chkit wrote the row.
     fingerprint: str = Field(..., exclude=True)
-    # Whether this async record names a query id that only this attempt was
-    # submitted under, recorded before its submit (#767). Only that write sets
-    # it; every other write carries it as a read returned it. On a failed
-    # record it also means the server recorded the failure. A write stores it
-    # in the fingerprint (FENCED_FINGERPRINT_PREFIX), never on a completed
-    # record, so a journal without the fingerprint column never has it. Never
-    # part of a report.
+    # Set only by the write before a submit: the query id names this attempt alone.
     attempt_fenced: bool = Field(default=False, alias="attemptFenced", exclude=True)
 
 
-# The prefix of the stored fingerprint of a fenced started or failed record (#767).
-# Releases from #599 on compare a started record's fingerprint with the
-# statement's before they resume, so an earlier release stops with
-# statement_split_changed instead of running before-retry SQL without
-# recording the attempt failed first. A read strips it again.
+# Changes the fingerprint, so an older release refuses to resume the record.
 FENCED_FINGERPRINT_PREFIX: Final[str] = "fenced-attempt;"
 
 
 def stored_fingerprint(op: OperationState) -> str:
-    """The fingerprint a write stores for ``op`` (#767)."""
     if op.status != "completed" and op.attempt_fenced:
         return f"{FENCED_FINGERPRINT_PREFIX}{op.fingerprint}"
     return op.fingerprint
 
 
 def read_stored_fingerprint(stored: str) -> tuple[str, bool]:
-    """The fingerprint a read finds stored, and whether it was fenced (#767)."""
     if stored.startswith(FENCED_FINGERPRINT_PREFIX):
         return stored[len(FENCED_FINGERPRINT_PREFIX) :], True
     return stored, False
 
 
 def operation_as_stored(op: OperationState, fingerprints: bool) -> OperationState:
-    """``op`` as a read returns it after a write with or without the fingerprint column (#767)."""
     if not fingerprints:
         return op.model_copy(update={"attempt_fenced": False})
     fingerprint, fenced = read_stored_fingerprint(stored_fingerprint(op))
@@ -131,8 +93,6 @@ def operation_as_stored(op: OperationState, fingerprints: bool) -> OperationStat
 
 
 class MigrationRowState(BaseModel):
-    """Full row state for one migration in the ``_chkit_migrations`` table."""
-
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
     name: str
@@ -158,10 +118,7 @@ _OPERATIONS_TUPLE_TYPE: Final[str] = (
     "))"
 )
 
-# The ``operations`` tuple with its times as strings. A DateTime64 that
-# toJSONString renders follows the user's date_time_output_format
-# ('1794350634.552' with 'unix_timestamp'), while a CAST to String always
-# gives 'YYYY-MM-DD HH:MM:SS.mmm' (#672).
+# toJSONString renders DateTime64 by date_time_output_format; a CAST to String does not.
 _OPERATIONS_READ_TYPE: Final[str] = (
     "Array(Tuple("
     "operation_index Int32, "
@@ -176,18 +133,12 @@ _OPERATIONS_READ_TYPE: Final[str] = (
 )
 _OPERATIONS_SELECT: Final[str] = f"toJSONString(CAST(operations, '{_OPERATIONS_READ_TYPE}'))"
 
-# One fingerprint per entry of ``operations``, in the same order (#599). A
-# separate column, so the ``operations`` type older releases write stays the
-# same. Older releases name their INSERT columns, so a row they write gets
-# ``[]`` here: a fingerprint is only ever read from a row whose writer recorded
-# it for that very record.
+# Not part of ``operations``, whose type older releases write; their rows get ``[]`` here.
 _FINGERPRINTS_COLUMN: Final[str] = "operation_fingerprints"
 _FINGERPRINTS_COLUMN_DEFINITION: Final[str] = f"{_FINGERPRINTS_COLUMN} Array(String) DEFAULT []"
 
 
 class EveryCopyRead(BaseModel):
-    """A statement's record read from every copy of the journal (#767)."""
-
     covered: bool
     op: OperationState | None
 
@@ -196,16 +147,10 @@ def every_copy_read(
     rows: list[dict[str, Any]],
     find_op: Callable[[Any, Any], OperationState | None],
 ) -> EveryCopyRead:
-    """Whether one read's per-replica rows cover the journal's replica set (#767).
-
-    A row without a replica name, or a member no row names, leaves the read
-    uncovered; otherwise the newest record among them is the record.
-    """
     if not rows or any(not isinstance(row["replica"], str) or row["replica"] == "" for row in rows):
         return EveryCopyRead(covered=False, op=None)
     read = {row["replica"] for row in rows}
-    # Each server answers once: a duplicate reply (one server listed twice, or
-    # two that share a name) leaves the read uncovered.
+    # A duplicate reply: one server is listed twice, or two share a name.
     if len(read) != len(rows):
         return EveryCopyRead(covered=False, op=None)
     member_lists = [_decode_members(row["members"]) for row in rows]
@@ -224,7 +169,6 @@ def every_copy_read(
 
 
 def _decode_members(value: Any) -> list[str] | None:
-    """A JSON array of non-empty strings, or None when it is anything else."""
     if not isinstance(value, str):
         return None
     try:
@@ -263,7 +207,6 @@ def _escape_sql_string(value: str) -> str:
 
 
 def _row_version(applied_at: str) -> datetime:
-    """The ``ReplacingMergeTree(applied_at)`` version: UTC, millisecond precision."""
     parsed = datetime.fromisoformat(applied_at.strip().replace(" ", "T"))
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(UTC).replace(tzinfo=None)
@@ -271,7 +214,6 @@ def _row_version(applied_at: str) -> datetime:
 
 
 def _parse_bool(value: Any) -> bool:
-    """Normalize a ClickHouse Bool / 0|1 / "true"|"false" / true|false to Python bool."""
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -294,8 +236,7 @@ def _parse_json_list(value: Any) -> list[Any]:
 
 
 def _parse_fingerprints(value: Any, operation_count: int) -> list[str]:
-    """The fingerprints count only when there is one per operation: a row an
-    older release wrote has ``[]``, and its operations then have none."""
+    # A row an older release wrote has ``[]``.
     decoded = _parse_json_list(value)
     if len(decoded) != operation_count or not all(isinstance(item, str) for item in decoded):
         return []
@@ -303,7 +244,6 @@ def _parse_fingerprints(value: Any, operation_count: int) -> list[str]:
 
 
 def _parse_operations(value: Any, fingerprints_value: Any = None) -> list[OperationState]:
-    """Decode the ``toJSONString(operations)`` cell into OperationState objects."""
     decoded = _parse_json_list(value)
     fingerprints = _parse_fingerprints(fingerprints_value, len(decoded))
     out: list[OperationState] = []
@@ -360,8 +300,6 @@ def _fingerprints_array_literal(operations: list[OperationState]) -> str:
     return f"[{','.join(quoted)}]"
 
 
-# ClickHouse errors by code and name: clickhouse-connect gives both in the
-# message. Same as TS ``isClickHouseError``.
 _UNKNOWN_TABLE = (60, "UNKNOWN_TABLE")
 _UNKNOWN_IDENTIFIER = (47, "UNKNOWN_IDENTIFIER")
 _READONLY = (164, "READONLY")
@@ -375,8 +313,6 @@ def _is_clickhouse_error(error: BaseException, kind: tuple[int, str]) -> bool:
 
 
 def _fingerprint_column_warning(table: str, error: BaseException) -> str:
-    """The one line a run prints when it cannot add the fingerprint column, so
-    a user without ALTER on the journal knows the SQL check of --retry is off."""
     lines = clickhouse_error_message(error).split("\n")
     reason = js_trim(lines[0]).removesuffix(".")
     return (
@@ -394,15 +330,6 @@ def _is_retryable_insert_race(error: BaseException) -> bool:
 
 
 class JournalStore:
-    """Imperative wrapper over the ``_chkit_migrations`` table.
-
-    Pass ``cluster`` to opt into cluster mode: DDL statements this store emits
-    are stamped with ``ON CLUSTER '<name>'`` and the journal itself is
-    stored in a ``ReplicatedReplacingMergeTree`` engine on a no-``{shard}``
-    Keeper path (one cluster-wide replication group). Leave ``cluster`` unset
-    for single-node, ClickHouse Cloud, or ObsessionDB.
-    """
-
     __slots__ = (
         "_bootstrapped",
         "_client",
@@ -431,28 +358,14 @@ class JournalStore:
         self._on_cluster: str = on_cluster_clause(cluster)
         self._bootstrapped: bool = False
         self._database_missing: bool = False
-        # The database exists but the journal does not: reads see no rows, and
-        # the first write creates it.
         self._table_missing: bool = False
-        # Whether the journal has the operation_fingerprints column (#599). It
-        # is False only once chkit saw that the column is missing, in a journal
-        # an older release created: this run then reads and writes it as that
-        # release does. Any other failure to tell stops the run instead, so
-        # fingerprints that were recorded are never read as missing.
+        # False only once the column was seen missing: recorded fingerprints must not be lost.
         self._fingerprint_column: bool = False
         self._fingerprint_column_added: bool = False
-        # The user may not read system.columns; the column is then read from
-        # the journal's definition in system.tables.
         self._columns_unreadable: bool = False
-        # currentDatabase(), once it answered.
         self._database_name_read: str | None = None
-        # Read-your-writes: the last row version this store wrote per migration.
         self._last_written: dict[str, MigrationRowState] = {}
-        # The newest applied_at version per migration that this store read or
-        # wrote. Each write takes a newer one (#672): ReplacingMergeTree keeps
-        # the newest version and the replicated read either row of a tie, so a
-        # write stamped by a clock that stalls, steps back or runs behind the
-        # writer of the version it read would otherwise be lost.
+        # Each write takes a newer version: ReplacingMergeTree can drop a row that ties.
         self._newest_version: dict[str, datetime] = {}
 
     def _query(self, statement: str, settings: dict[str, Any] | None = None) -> QueryResult:
@@ -467,21 +380,9 @@ class JournalStore:
         return self._table
 
     def _create_table_sql(self, database: str) -> str:
-        # In cluster mode the journal must be consistent across every node, so
-        # it uses a replicated engine with a no-``{shard}`` Keeper path (one
-        # cluster-wide replication group) created ``ON CLUSTER``. ``{uuid}`` is
-        # minted once per CREATE and propagated to all nodes, so a dropped
-        # journal's stale Keeper entries can never collide with a recreate
-        # (REPLICA_ALREADY_EXISTS). The replica id is ``{shard}_{replica}``
-        # rather than bare ``{replica}``: because the path omits ``{shard}``,
-        # all nodes across all shards share it, so the replica name must be
-        # unique cluster-wide — per-shard ``{replica}`` naming (the common
-        # multi-shard layout) would otherwise collide. The read path already
-        # uses SYNC REPLICA + FINAL + sequential consistency. Single-node/Cloud
-        # keeps the plain engine. The table is named in its database: the client
-        # retries a statement that fails with UNKNOWN_DATABASE without the
-        # database, which would otherwise create the journal in the server's
-        # default database (#493).
+        # ``{uuid}``: a recreated journal must not collide with stale Keeper entries.
+        # The path omits ``{shard}``, so the replica name must be unique across shards.
+        # Named in its database: the client's retry without one would use the default database.
         engine = (
             "ReplicatedReplacingMergeTree("
             "'/clickhouse/tables/{uuid}/chkit_journal', "
@@ -505,11 +406,7 @@ class JournalStore:
         )
 
     def _ensure_table(self, *, create: bool) -> None:
-        """Make sure the journal can be read or, with ``create``, written.
-
-        Only a write creates the journal or adds the columns an old one lacks,
-        so status, check and migrate (plan) run as a read-only user (#402).
-        """
+        # Only a write creates or upgrades the journal, so read-only users can run status.
         if self._bootstrapped or (self._table_missing and not create):
             return
         try:
@@ -522,8 +419,7 @@ class JournalStore:
                 self._bootstrapped = True
                 return
             if _is_clickhouse_error(exc, _UNKNOWN_IDENTIFIER):
-                # The journal predates per-operation tracking. Every replica
-                # must have it before its ALTERs run (#700).
+                # Every replica must have the table before its ALTERs run.
                 self._wait_for_every_replica()
                 self._ensure_schema_upgraded()
                 self._fingerprint_column = self._detect_fingerprint_column()
@@ -540,8 +436,6 @@ class JournalStore:
                 self._table_missing = True
                 return
         else:
-            # Only the probe's own error is read above: a failure of the
-            # waits after it stops the run (#700).
             self._wait_for_every_replica()
             self._fingerprint_column = self._detect_fingerprint_column()
             self._bootstrapped = True
@@ -555,13 +449,7 @@ class JournalStore:
         self._table_missing = False
 
     def _while_database_propagates(self, what: str, run: Callable[[], _T]) -> _T:
-        """Run ``run``, retrying it while it reaches a replica without the database.
-
-        The probe found the database, so UNKNOWN_DATABASE here means the
-        request reached a replica that has not applied ``CREATE DATABASE`` yet
-        (#493): retry until it has. A database that never arrives stops the
-        run, so the state being written is never dropped.
-        """
+        # UNKNOWN_DATABASE here means a replica has not applied CREATE DATABASE yet.
         for attempt in range(1, MAX_RETRIES + 2):
             try:
                 return run()
@@ -569,8 +457,7 @@ class JournalStore:
                 if not is_unknown_database_error(exc):
                     raise
                 if attempt > MAX_RETRIES:
-                    # The server's message is left out, so the error never
-                    # reads as a missing database itself; it stays the cause.
+                    # Without the server's message: it would read as a missing database.
                     msg = (
                         f"Cannot {what}: its database is still missing on the replica "
                         f"that received the request after {attempt} attempts. Re-run "
@@ -592,7 +479,6 @@ class JournalStore:
         )
 
     def _database_name(self) -> str:
-        """currentDatabase(), read once it answers."""
         if self._database_name_read is None:
             self._database_name_read = self._while_database_propagates(
                 f"read the database of {self._table}", self._current_database
@@ -600,23 +486,11 @@ class JournalStore:
         return self._database_name_read
 
     def _qualified_table(self) -> str:
-        """The journal as ``database.table``.
-
-        The client retries a statement that fails with UNKNOWN_DATABASE
-        without the database, so every journal INSERT and ALTER names it, or
-        one that reaches a replica without the database would write a journal
-        in the server's default database (#700).
-        """
+        # The client retries UNKNOWN_DATABASE without the database, so statements must name it.
         return f"{quote_identifier(self._database_name())}.{self._table}"
 
     def _replica_fanout(self) -> ReplicaFanout | None:
-        """The replicas to wait for.
-
-        A probe that fails for another reason than a missing cluster or a
-        user that cannot query it stops the run, rather than skip the waits
-        that keep journal writes off a replica without the journal (#700).
-        """
-        # Explicit recovery supplies attested UUID coverage, including one server.
+        # Any other probe failure must stop the run, not skip the waits.
         if self._fanout_override is not None:
             return self._fanout_override if self._fanout_override.replicas > 1 else None
         return self._while_database_propagates(
@@ -625,8 +499,7 @@ class JournalStore:
         )
 
     def _exists_on_another_replica(self) -> bool:
-        # On a multi-replica target, the replica that answered the probe may
-        # not have applied another process's CREATE yet.
+        # The replica that answered may not have applied another process's CREATE yet.
         fanout = self._replica_fanout()
         if fanout is None:
             return False
@@ -637,12 +510,7 @@ class JournalStore:
         return bool(rows) and int(rows[0]["replicas"]) > 0
 
     def _wait_for_every_replica(self) -> None:
-        """Wait until every replica has the journal table (#265).
-
-        A multi-replica target reads the journal from every replica, which
-        fails while one of them does not have the table yet, e.g. right after
-        the CREATE above or another process's. A single replica needs no wait.
-        """
+        # Reads cover every replica and fail while one has no journal table.
         if self._replica_fanout() is None:
             return
         wait_for_table(self._client, self._database_name(), self._table, cluster=self._cluster)
@@ -652,13 +520,7 @@ class JournalStore:
         return str(rows[0].get("database", "default")) if rows else "default"
 
     def _detect_fingerprint_column(self) -> bool:
-        """Whether the journal has the fingerprint column.
-
-        Only a server that says the column is missing makes it False; any
-        other error stops the run. On several replicas, the column counts when
-        any replica has it (one that lags may not yet), and then every replica
-        must get it, because reads and writes name it.
-        """
+        # A replica can lag, so the column counts when any replica has it.
         fanout = self._replica_fanout()
         if fanout is None:
             try:
@@ -696,16 +558,7 @@ class JournalStore:
         return True
 
     def _replicas_with_fingerprint_column(self, fanout: ReplicaFanout) -> tuple[int, int]:
-        """How many replicas list the journal, and how many define the column.
-
-        Read from each replica's CREATE statement in system.tables, for a user
-        that cannot read system.columns (#402): it answers per replica, as
-        system.columns does. A probe through the journal itself cannot,
-        because a remote query takes its columns from one replica, and
-        ``hasColumnInTable`` is folded into a constant on the replica that runs
-        the query. The CREATE statement is read whatever identifier quoting the
-        user's settings choose; one chkit cannot read stops the run.
-        """
+        # A remote query takes its columns from one replica; hasColumnInTable is constant-folded.
         rows = self._query(
             "SELECT hostName() AS replica, create_table_query FROM "
             f"{all_replicas(fanout, 'system.tables')} "
@@ -729,13 +582,7 @@ class JournalStore:
         return len(replicas), len(with_column)
 
     def _detect_fingerprint_column_from_tables(self, fanout: ReplicaFanout) -> bool:
-        """``_detect_fingerprint_column`` without system.columns.
-
-        The column is missing only when every replica lists the journal
-        without it; when a replica does not list the journal, chkit cannot
-        tell, and stops rather than read recorded fingerprints as missing. A
-        column some replicas have is waited for.
-        """
+        # Stop when a replica lists no journal: recorded fingerprints must not read as missing.
         replicas, with_column = self._replicas_with_fingerprint_column(fanout)
         if with_column > 0:
             self._wait_for_fingerprint_column_in_tables(fanout)
@@ -761,7 +608,6 @@ class JournalStore:
         raise RuntimeError(msg)
 
     def _wait_for_fingerprint_column(self, fanout: ReplicaFanout) -> None:
-        """Wait until every replica has the fingerprint column, after this run added it."""
         if self._columns_unreadable:
             self._wait_for_fingerprint_column_in_tables(fanout)
             return
@@ -774,11 +620,7 @@ class JournalStore:
         )
 
     def _ensure_fingerprint_column(self) -> None:
-        """Add the fingerprint column to a journal an older release created.
-
-        On the first write of a run. A user that cannot ALTER the journal
-        still migrates, without fingerprints, as before (#599).
-        """
+        # A user who cannot ALTER the journal still migrates, without fingerprints.
         if self._fingerprint_column or self._fingerprint_column_added:
             return
         self._fingerprint_column_added = True
@@ -801,10 +643,6 @@ class JournalStore:
         self._fingerprint_column = True
 
     def _ensure_schema_upgraded(self) -> None:
-        # Old journal tables predate per-operation tracking. Add the columns
-        # idempotently. ``ADD COLUMN IF NOT EXISTS`` is a metadata-only op.
-        # In cluster mode both ALTERs carry ``ON CLUSTER '<name>'`` so every
-        # replica converges on the new column set in the same DDL round-trip.
         try:
             self._client.execute(
                 f"ALTER TABLE {self._qualified_table()}{self._on_cluster} "
@@ -819,7 +657,6 @@ class JournalStore:
                 f"ADD COLUMN IF NOT EXISTS {_FINGERPRINTS_COLUMN_DEFINITION}"
             )
         except Exception as exc:
-            # A read-only user cannot run the ALTER (#402). Same message as TS.
             raise RuntimeError(
                 f"The journal table {self._table} predates per-operation tracking and needs "
                 "its new columns added. Run chkit once as a user that can ALTER it "
@@ -827,15 +664,7 @@ class JournalStore:
             ) from exc
 
     def _journal_rows(self, where: str, *, limit: str = "") -> list[dict[str, Any]]:
-        """The rows to read the journal from.
-
-        A single replica reads the table with FINAL. With several replicas
-        (#265), the replica a read lands on may not have the latest version
-        yet, while the replica that ran an INSERT always has it: read every
-        replica and keep the newest version per migration. Each write stamps
-        ``applied_at`` in milliseconds as the row version, which is what
-        ``ReplacingMergeTree(applied_at)`` keeps too.
-        """
+        # A replica can lag, but the one that ran an INSERT has it: read all, keep the newest.
         fingerprints = self._fingerprint_column
         fanout = self._replica_fanout()
         fingerprint_select = f"toJSONString({_FINGERPRINTS_COLUMN})"
@@ -853,12 +682,10 @@ class JournalStore:
                     f"{sql} SETTINGS select_sequential_consistency = 1"
                 ).rows
             except Exception as exc:
-                # A readonly = 1 user cannot change any setting (#402). It only
-                # reads, so there is no write of its own to wait for.
+                # A readonly = 1 user cannot change any setting.
                 if not _is_clickhouse_error(exc, _READONLY):
                     raise
                 return self._query(sql).rows
-        # The fingerprints come from the same row version as the operations.
         latest = f", latest.6 AS {_FINGERPRINTS_COLUMN}" if fingerprints else ""
         versioned = f", {fingerprint_select}" if fingerprints else ""
         return self._query(
@@ -872,21 +699,14 @@ class JournalStore:
         ).rows
 
     def _try_sync_replica(self) -> None:
-        # Non-replicated/single-node setups don't support SYSTEM SYNC REPLICA.
+        # A server without replication does not support SYSTEM SYNC REPLICA.
         with contextlib.suppress(Exception):
             self._client.execute(f"SYSTEM SYNC REPLICA {self._table}")
 
     def read_journal(
         self, *, project_files: list[str] | None = None
     ) -> MigrationJournal:
-        """Return applied entries. When ``project_files`` is set, scopes the WHERE.
-
-        Multiple chkit projects can share one ``_chkit_migrations`` table on a
-        managed ObsessionDB tenant. Without scoping, every project sees every
-        project's rows — which surfaced as the stale "Applied: 2 / Pending: 0"
-        bug. Pass the list of filenames in the project's migrations dir to
-        filter the query to just this project.
-        """
+        # Several projects can share one journal.
         self._ensure_table(create=False)
         if self._database_missing or self._table_missing:
             return MigrationJournal()
@@ -908,11 +728,6 @@ class JournalStore:
         return MigrationJournal(applied=applied)
 
     def lock_target(self) -> tuple[str, str, ReplicaFanout | None] | None:
-        """Where the migrate lock writes its claims (#716).
-
-        The journal (created if missing) as (database, table, replicas); None
-        while the database does not exist.
-        """
         if self._database_missing:
             self._database_missing = False
             self._bootstrapped = False
@@ -922,7 +737,6 @@ class JournalStore:
         return self._database_name(), self._table, self._replica_fanout()
 
     def append_entry(self, entry: MigrationJournalEntry, *, chkit_version: str) -> None:
-        """Flip migration_completed=true; preserve any existing operations[]."""
         existing = self.read_migration_state(entry.name)
         self.write_migration_state(
             MigrationRowState(
@@ -938,13 +752,6 @@ class JournalStore:
     def read_operation_on_every_copy(
         self, migration_name: str, statement_index: int
     ) -> EveryCopyRead:
-        """The statement's record, read in one query from every copy of the journal (#767).
-
-        ``covered`` is false when that read cannot be shown to cover every
-        copy: a replicated journal with a replica the read did not reach, or
-        with replicas it cannot name, or a journal that is not replicated on a
-        target with several replicas or without a declared cluster (#802).
-        """
         self._ensure_table(create=False)
         if self._database_missing or self._table_missing:
             return EveryCopyRead(covered=True, op=None)
@@ -954,10 +761,7 @@ class JournalStore:
             f"AND name = '{self._table}'"
         ).rows
         replicated = not rows or bool(re.match(r"^(Replicated|Shared)", str(rows[0]["engine"])))
-        # A journal that is not replicated is one copy only on a single server,
-        # and only a declared cluster can show that (#802): behind a load
-        # balancer each server lists itself alone in its own clusters, so a
-        # cluster chkit guesses proves nothing about the others.
+        # Behind a load balancer a server can list only itself: trust a declared cluster alone.
         override = self._fanout_override
         declared_cluster = override.cluster if override is not None else self._cluster
         if not replicated and declared_cluster is None:
@@ -966,11 +770,7 @@ class JournalStore:
             f"toJSONString({_FINGERPRINTS_COLUMN})" if self._fingerprint_column else "'[]'"
         )
         name = _escape_sql_string(migration_name)
-        # Each server answers for itself, in the same query that reads its
-        # copy's newest version of the record. (A scalar subquery would run on
-        # the server that receives the query only.) The topology is read fresh
-        # for this read, never from an earlier probe: a cluster that does not
-        # exist, or that the user may not read, fails it.
+        # A scalar subquery would run only on the server that receives the query.
         latest = (
             "(SELECT count() AS present, argMax(tuple(toString(applied_at), "
             f"{_OPERATIONS_SELECT}, {fingerprints}), applied_at) AS latest FROM "
@@ -980,10 +780,6 @@ class JournalStore:
             "j.present AS present, j.latest.1 AS applied_at, j.latest.2 AS operations, "
             "j.latest.3 AS operation_fingerprints"
         )
-        # A replicated journal: every replica in the table's replica set, named
-        # by the set itself, must answer. One that is not replicated is one
-        # copy only on a single server: every server of the cluster answers by
-        # its server UUID, and there must be one.
         per_copy = (
             "SELECT r.replica_name AS replica, toJSONString(mapKeys(r.replica_is_active)) "
             "AS members, "
@@ -994,14 +790,12 @@ class JournalStore:
             f"AS members, {columns} FROM {latest}"
         )
         cluster = declared_cluster if declared_cluster is not None else "default"
-        # Every server of the cluster answers, or the read fails: an
-        # unavailable one is never skipped, and no limit cuts the reply short.
+        # An unavailable server must fail the read, and no limit may cut the reply short.
         copies = self._query(
             "SELECT replica, members, present, applied_at, operations, operation_fingerprints "
             f"FROM clusterAllReplicas('{_escape_sql_string(cluster)}', view({per_copy}))",
             settings={**STRICT_CONTROL_SETTINGS, "skip_unavailable_shards": 0},
         ).rows
-        # Not replicated: exactly one server, named by its UUID.
         if not replicated and (
             len(copies) != 1 or not _SERVER_UUID.match(str(copies[0]["replica"]))
         ):
@@ -1020,11 +814,6 @@ class JournalStore:
         return every_copy_read(copies, find_op)
 
     def stores_attempt_fences(self) -> bool:
-        """Whether the journal stores an async attempt's fence (#767).
-
-        It has, or this run adds, the operation_fingerprints column. A journal
-        not created yet gets it with the table.
-        """
         self._ensure_table(create=False)
         if self._database_missing or self._table_missing:
             return True
@@ -1034,10 +823,7 @@ class JournalStore:
     def read_stored_operation(
         self, migration_name: str, statement_index: int
     ) -> OperationState | None:
-        """One statement's record as the journal's server returns it (#767).
-
-        Without the last write this process made: what an async submit requires.
-        """
+        # Must not use the last write of this process.
         self._ensure_table(create=False)
         if self._database_missing or self._table_missing:
             return None
@@ -1053,7 +839,6 @@ class JournalStore:
         return next((op for op in operations if op.operation_index == statement_index), None)
 
     def read_migration_state(self, migration_name: str) -> MigrationRowState | None:
-        """Return the latest row for ``migration_name`` (including in-progress)."""
         self._ensure_table(create=False)
         if self._database_missing or self._table_missing:
             return None
@@ -1076,10 +861,7 @@ class JournalStore:
                 row.get("operations"), row.get(_FINGERPRINTS_COLUMN)
             ),
         )
-        # Each request can land on a different replica, and SYSTEM SYNC REPLICA
-        # on one request does not make the next one read our write. Never hand a
-        # read-modify-write caller a version older than the one we just wrote,
-        # or its write would drop the progress recorded in between.
+        # A read can land on a lagging replica; writing that version back would lose progress.
         if written is not None and _row_version(state.applied_at) < _row_version(
             written.applied_at
         ):
@@ -1087,10 +869,7 @@ class JournalStore:
         return state
 
     def write_migration_state(self, state: MigrationRowState) -> None:
-        """Upsert one migration row with INSERT race retry (5 x backoff)."""
-        # The release that wrote the state last. migrate checks a state another
-        # release wrote before it resumes it, so the statement positions in a
-        # state this release wrote are always this release's split (#562).
+        # migrate checks the statement positions of a state another release wrote.
         if state.chkit_version != __version__:
             state = state.model_copy(update={"chkit_version": __version__})
         floor = self._newest_version.get(state.name)
@@ -1104,12 +883,11 @@ class JournalStore:
             self._bootstrapped = False
         self._ensure_table(create=True)
         if self._database_missing:
-            # Nothing to journal until the migration creates the database; the
-            # INSERT would otherwise fall back to the server's default database.
+            # The INSERT would fall back to the server's default database.
             return
         self._ensure_fingerprint_column()
         self._insert_state(state, fingerprints=self._fingerprint_column)
-        # As a read returns it, so a fence counts only where it was stored.
+        # As a read returns it: a fence counts only where it was stored.
         self._last_written[state.name] = state.model_copy(
             update={
                 "operations": [
@@ -1133,9 +911,7 @@ class JournalStore:
         sql = (
             f"INSERT INTO {self._qualified_table()} "
             f"(name, applied_at, checksum, chkit_version, "
-            # Acknowledged once written on every transport, never as an
-            # asynchronous insert, so what follows a journal write runs after it
-            # is stored (#767).
+            # Never an asynchronous insert: what follows must run after the row is stored.
             f"migration_completed, operations{fingerprint_column}) SETTINGS async_insert = 0 "
             "VALUES ("
             f"'{_escape_sql_string(state.name)}', "
@@ -1168,7 +944,6 @@ class JournalStore:
 def find_checksum_mismatches_against_disk(
     migrations_dir: Path, journal: MigrationJournal
 ) -> list[ChecksumMismatch]:
-    """Re-exported for command modules; identical to migration_store version."""
     mismatches: list[ChecksumMismatch] = []
     for entry in journal.applied:
         if not entry.checksum:

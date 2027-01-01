@@ -1,9 +1,3 @@
-"""The column definition wait after MODIFY / ADD / RENAME COLUMN (#290).
-
-Port of ``packages/clickhouse/src/alter-column-statement.test.ts`` and
-``packages/clickhouse/src/ddl-propagation.test.ts``.
-"""
-
 from __future__ import annotations
 
 import re
@@ -36,13 +30,6 @@ class _Result:
 
 @dataclass
 class _Target:
-    """``replicas`` replicas behind one endpoint.
-
-    Each poll of a system table answers with the next entry of ``polls`` (the
-    last one repeats); ``formatQuerySingleLine`` answers from ``formatted``, or
-    echoes its input.
-    """
-
     polls: list[list[dict[str, Any]]]
     replicas: int = 2
     formatted: dict[str, str] = field(default_factory=dict[str, str])
@@ -77,9 +64,6 @@ def _row(replica: str, **fields: str) -> dict[str, Any]:
         "compression_codec": "",
     }
     return {"replica": replica, **base, **fields}
-
-
-# ---------- parse_modify_column_intent / parse_rename_column ----------
 
 
 def test_reads_the_default_kind_and_expression_up_to_the_comment_and_codec() -> None:
@@ -145,9 +129,6 @@ def test_parse_rename_column_reads_quoted_and_bare_names() -> None:
     ) == ("a:b", "c`d")
     assert parse_rename_column("ALTER TABLE app.t RENAME COLUMN x TO y") == ("x", "y")
     assert parse_rename_column("RENAME TABLE a TO b") is None
-
-
-# ---------- MODIFY COLUMN waits for the definition it sets ----------
 
 
 def test_keeps_waiting_while_a_replica_still_reports_the_old_default_expression() -> None:
@@ -331,7 +312,6 @@ def test_names_the_replica_and_field_that_still_differ_when_replicas_disagree() 
 
 
 def test_a_column_definition_that_reaches_every_replica_after_15_seconds_passes() -> None:
-    # Checks 0.5 s apart for 30 s, not 21 checks (#719).
     stale = [_row("r1", type="UInt64"), _row("r2")]
     applied = [_row("r1", type="UInt64"), _row("r2", type="UInt64")]
     target = _Target([*([stale] * 30), applied])
@@ -346,13 +326,8 @@ def test_a_column_definition_that_reaches_every_replica_after_15_seconds_passes(
     assert len(target.polled("system.columns")) == 31
 
 
-# ---------- deadline ----------
-
-
 @dataclass
 class _HangingTarget:
-    """Answers the replica count, then holds every poll until ``release`` is set."""
-
     release: threading.Event = field(default_factory=threading.Event)
 
     def query(self, sql: str, settings: object = None) -> _Result:
@@ -389,9 +364,6 @@ def test_a_polling_query_that_never_returns_ends_the_wait_at_the_deadline(
 
 @dataclass
 class _HangsAfterTarget:
-    """Answers ``answered`` polls with replicas that disagree on the type, then
-    holds every poll until ``release`` is set."""
-
     answered: int
     release: threading.Event = field(default_factory=threading.Event)
     _poll: int = 0
@@ -411,8 +383,7 @@ class _HangsAfterTarget:
 def test_a_check_cut_off_by_the_deadline_keeps_the_mismatch_the_checks_before_it_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # On the fake clock checks 1-3 take no time and the sleeps between them
-    # bring the 2 s deadline 0.5 s away, so check 4 hangs for 0.5 s (#750).
+    # On the fake clock, checks 1-3 leave 0.5 s of the deadline, so check 4 hangs that long.
     monkeypatch.setattr("chkit.clickhouse.ddl_propagation.DEFINITION_WAIT_DEADLINE_SECONDS", 2.0)
     target = _HangsAfterTarget(answered=3)
 
@@ -436,8 +407,6 @@ def test_a_check_cut_off_by_the_deadline_keeps_the_mismatch_the_checks_before_it
 
 @dataclass
 class _Concurrent:
-    """A client without a session whose polls hold until ``release`` is set."""
-
     release: threading.Event
     closed: bool = False
 
@@ -451,8 +420,7 @@ class _Concurrent:
 
 @dataclass
 class _SessionTarget:
-    """A session runs one query at a time: a poll that never returns holds it."""
-
+    # A session runs one query at a time: a poll that never returns holds it.
     release: threading.Event = field(default_factory=threading.Event)
     concurrent: list[_Concurrent] = field(default_factory=list[_Concurrent])
     _held: bool = False
@@ -501,9 +469,6 @@ def test_a_check_cut_off_by_the_deadline_leaves_the_session_free_for_the_next_re
     assert [client.closed for client in target.concurrent] == [True]
 
 
-# ---------- other column operations ----------
-
-
 def test_add_column_waits_for_agreement_without_checking_what_the_statement_sets() -> None:
     target = _Target([[_row("r1", comment="old"), _row("r2")], [_row("r1"), _row("r2")]])
 
@@ -545,9 +510,6 @@ def test_rename_column_without_the_statement_splits_a_key_with_one_colon() -> No
     wait_for_ddl_propagation(target, "alter_table_rename_column", "table:app.events:column_rename:x:y")
 
     assert "name IN ('x', 'y')" in target.polled("system.columns")[0]
-
-
-# ---------- tables that only some servers keep ----------
 
 
 def _listed_on(engine: str, *replicas: str) -> list[dict[str, Any]]:
