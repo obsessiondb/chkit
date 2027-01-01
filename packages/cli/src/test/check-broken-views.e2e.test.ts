@@ -500,7 +500,9 @@ test('a view with parameters is broken only by an error that no value of them av
   }
   expect((await verdictOfPage('may_not_read', '', [`SHOW TABLES ON ${database}.*`])).notChecked).toMatchObject([{ reason: 'access_denied' }])
   const old = await verdictOfPage('old', 'allow_experimental_analyzer = 0', [`SELECT, SHOW ON ${database}.*`])
-  expect([...old.broken, ...old.notChecked]).toHaveLength(1)
+  const [effective] = await db.query<{ analyzer: boolean }>("SELECT getSetting('allow_experimental_analyzer') AS analyzer SETTINGS allow_experimental_analyzer = 0")
+  if (effective?.analyzer) expect(old).toMatchObject({ broken: [{ error: expect.stringContaining('day') }], notChecked: [] })
+  else expect(old).toMatchObject({ checked: 0, broken: [], notChecked: [{ reason: 'parameterized' }] })
 }, 60_000)
 
 test('a view stopped by a memory limit is tried again: a working one passes, a broken one is still found', async () => {
