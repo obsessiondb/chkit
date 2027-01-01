@@ -11,8 +11,6 @@ function sqlOf(oldDefs: Parameters<typeof planDiff>[0], newDefs: Parameters<type
   return planDiff(oldDefs, newDefs).operations.map((op) => op.sql)
 }
 
-// Table `t:column:x` with column `a` and table `t` with column `x:column:a`
-// both give the operation key `table:app.t:column:x:column:a` (#801).
 describe('planDiff orders column statements of tables whose keys collide (#801)', () => {
   test('issue repro: the other table does not hide what a changed expression reads', () => {
     const other = appTable('t:column:x', [id, { name: 'a', type: 'UInt64', default: 'fn:id + 0' }])
@@ -32,8 +30,6 @@ describe('planDiff orders column statements of tables whose keys collide (#801)'
   })
 
   test('a statement of the other table does not hide that the cycle-closing MODIFY is last', () => {
-    // `x:column:a` reads `x:column:b`, whose old expression reads it back:
-    // the MODIFY of `x:column:b` must remove that read first (#769).
     const before = [
       appTable('t', [
         id,
@@ -58,10 +54,6 @@ describe('planDiff orders column statements of tables whose keys collide (#801)'
     ])
   })
 
-  // `a` of `t:column:x` and `x:column:a` of `t` both change from String to
-  // UInt64. In `t:column:x`, `b` stops reading `a`, so its MODIFY runs first;
-  // in `t`, `x:column:b` starts reading `x:column:a`, so its MODIFY runs
-  // after. The colliding keys don't mix the two tables' orders (#814).
   test('each table orders its own type change', () => {
     const otherBefore = appTable('t:column:x', [id, { name: 'a', type: 'String' }, { name: 'b', type: 'UInt64', default: 'fn:length(a)' }])
     const otherAfter = appTable('t:column:x', [id, { name: 'a', type: 'UInt64' }, { name: 'b', type: 'UInt64', default: 'fn:0' }])

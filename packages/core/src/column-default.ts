@@ -9,33 +9,17 @@ const STRING_LITERAL_RE = /^'((?:[^'\\]|\\[\s\S]|'')*)'$/
 // Each digit run has one place to go, so a long failing match cannot backtrack.
 const HEREDOC_RE = /^\$([A-Za-z0-9_]*)\$([\s\S]*)\$\1\$$/
 const NUMBER_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
-/**
- * The backslash escapes of a string literal, as ClickHouse 26.3 decodes them
- * (checked with `SELECT hex('\e')` and so on). `\xHH` decodes to a byte, so
- * only ASCII bytes (below 0x80) are decoded. Others, such as `\N` (removed),
- * `\u0041` (`A`) or `\q` (kept as written), are left to text comparison.
- */
+/** Only escapes verified on ClickHouse 26.3; a string with any other escape compares as text. */
 const STRING_ESCAPES: Readonly<Record<string, string>> = {
   n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', '0': '\0', a: '\x07', v: '\v', e: '\x1b',
   '\\': '\\', "'": "'", '"': '"', '`': '`', '/': '/', '=': '=',
 }
 
-/** Legacy spelling of an expression default: `'fn:now()'` ≡ `{ expression: 'now()' }`. */
 export const LEGACY_EXPRESSION_PREFIX = 'fn:'
 
-/**
- * Type families (upper-cased) whose columns a quoted string literal can
- * populate: String and FixedString with their SQL aliases (case-insensitive in
- * ClickHouse), Enum labels, and Dynamic. Verified on ClickHouse 26.3 by
- * creating `c <type> DEFAULT 'now()'` for every family in
- * system.data_type_families (#234). Nullable and LowCardinality wrappers,
- * Variant and SimpleAggregateFunction are resolved structurally.
- */
 const STRING_LITERAL_TYPE_FAMILIES: ReadonlySet<string> = new Set([
   'STRING', 'FIXEDSTRING', 'ENUM', 'ENUM8', 'ENUM16', 'DYNAMIC',
-  // FixedString alias
   'BINARY',
-  // String aliases
   'BINARY LARGE OBJECT', 'BINARY VARYING', 'BLOB', 'BYTEA', 'CHAR', 'CHAR LARGE OBJECT',
   'CHAR VARYING', 'CHARACTER', 'CHARACTER LARGE OBJECT', 'CHARACTER VARYING', 'CLOB',
   'LONGBLOB', 'LONGTEXT', 'MEDIUMBLOB', 'MEDIUMTEXT', 'NATIONAL CHAR', 'NATIONAL CHAR VARYING',
@@ -44,13 +28,7 @@ const STRING_LITERAL_TYPE_FAMILIES: ReadonlySet<string> = new Set([
   'VARBINARY', 'VARCHAR', 'VARCHAR2',
 ])
 
-/**
- * Type families (upper-cased, with their SQL aliases) for which a Nullable
- * column accepts any quoted string default and stores NULL when the text does
- * not parse: numbers, decimals, dates and times, UUID and IP addresses. Bool
- * rejects the text even inside Nullable. Verified on ClickHouse 26.3 by
- * inserting a row into `c Nullable(<type>) DEFAULT 'now()'` for each (#234).
- */
+/** No Bool: ClickHouse rejects unparsable text for it even inside Nullable. */
 const NULL_ON_UNPARSABLE_LITERAL_FAMILIES: ReadonlySet<string> = new Set([
   'INT8', 'INT16', 'INT32', 'INT64', 'INT128', 'INT256',
   'UINT8', 'UINT16', 'UINT32', 'UINT64', 'UINT128', 'UINT256',
@@ -58,23 +36,15 @@ const NULL_ON_UNPARSABLE_LITERAL_FAMILIES: ReadonlySet<string> = new Set([
   'DECIMAL', 'DECIMAL32', 'DECIMAL64', 'DECIMAL128', 'DECIMAL256',
   'DATE', 'DATE32', 'DATETIME', 'DATETIME32', 'DATETIME64', 'TIME', 'TIME64',
   'UUID', 'IPV4', 'IPV6',
-  // Integer aliases
   'BIGINT', 'BIGINT SIGNED', 'BIGINT UNSIGNED', 'BIT', 'BYTE', 'INT', 'INT SIGNED', 'INT UNSIGNED',
   'INT1', 'INT1 SIGNED', 'INT1 UNSIGNED', 'INTEGER', 'INTEGER SIGNED', 'INTEGER UNSIGNED',
   'MEDIUMINT', 'MEDIUMINT SIGNED', 'MEDIUMINT UNSIGNED', 'SET', 'SIGNED', 'SMALLINT',
   'SMALLINT SIGNED', 'SMALLINT UNSIGNED', 'TINYINT', 'TINYINT SIGNED', 'TINYINT UNSIGNED',
   'UNSIGNED', 'YEAR',
-  // Float, Decimal, DateTime and IP aliases
   'DOUBLE', 'DOUBLE PRECISION', 'FLOAT', 'REAL', 'SINGLE', 'DEC', 'FIXED', 'NUMERIC',
   'TIMESTAMP', 'INET4', 'INET6',
 ])
 
-/**
- * Families of NULL_ON_UNPARSABLE_LITERAL_FAMILIES that ClickHouse refuses
- * inside LowCardinality: decimals, DateTime64 and Time64. Verified on
- * ClickHouse 26.3 by creating `c LowCardinality(Nullable(<type>)) EPHEMERAL 'now()'`
- * for each (#234).
- */
 const LOW_CARDINALITY_REJECTED_FAMILIES: ReadonlySet<string> = new Set([
   'DECIMAL', 'DECIMAL32', 'DECIMAL64', 'DECIMAL128', 'DECIMAL256', 'DEC', 'FIXED', 'NUMERIC',
   'DATETIME64', 'TIME64',
@@ -87,14 +57,7 @@ export type ParsedColumnDefault =
   | { kind: 'expression'; sql: string }
   | { kind: 'literal'; value: string | number | boolean }
 
-/**
- * Classifies a column default. `{ expression }` and a legacy `'fn:'` string
- * are SQL expressions, trimmed with their comments kept (an empty `# ` comment
- * at the end is trimmed like whitespace); every other value is a literal.
- * Canonical definitions, which snapshots and plugin hooks see, always use the
- * `fn:` spelling, so read defaults through this function rather than
- * inspecting the raw value.
- */
+/** Canonical definitions spell expressions as `fn:` strings, so read defaults through this function, not from the raw value. */
 export function parseColumnDefault(value: ColumnDefaultValue): ParsedColumnDefault {
   if (isSQLExpression(value)) return { kind: 'expression', sql: trimExpression(value.expression) }
   if (typeof value === 'string' && value.startsWith(LEGACY_EXPRESSION_PREFIX)) {
@@ -103,23 +66,12 @@ export function parseColumnDefault(value: ColumnDefaultValue): ParsedColumnDefau
   return { kind: 'literal', value }
 }
 
-/**
- * Snapshot form of a default: an expression in either spelling becomes the
- * trimmed `fn:` string (`{ expression: ' now() ' }` and `'fn: now()'` both give
- * `'fn:now()'`), so switching spellings plans nothing. Literals are unchanged.
- */
 export function canonicalizeColumnDefault(value: ColumnDefaultValue): string | number | boolean {
   const parsed = parseColumnDefault(value)
   return parsed.kind === 'expression' ? `${LEGACY_EXPRESSION_PREFIX}${parsed.sql}` : parsed.value
 }
 
-/**
- * SQL for a column default, whatever its `defaultKind`. An expression is its
- * SQL without comments: chkit renders it on the column's line, where a `--`
- * comment would swallow the `,`, COMMENT, CODEC or `;` that follows (#234). A
- * string is a quoted literal with quotes and backslashes escaped; numbers and
- * booleans render as written.
- */
+/** Strips comments: a `--` comment would swallow the `,`, COMMENT, CODEC or `;` that follows on the line. */
 export function renderDefault(value: ColumnDefaultValue): string {
   const parsed = parseColumnDefault(value)
   if (parsed.kind === 'expression') return stripSQLComments(parsed.sql)
@@ -127,18 +79,11 @@ export function renderDefault(value: ColumnDefaultValue): string {
   return String(parsed.value)
 }
 
-/**
- * A default that is one number or string literal, by its value: ClickHouse
- * stores a float as `2.` and a string with backslash escapes (`'it\'s'`,
- * `'\n'`), so `generate` and `drift` compare what the literal means (#466).
- * Undefined for any other SQL, and for a string with an escape whose meaning
- * was not verified on ClickHouse, which then compares as text: a phantom
- * change is possible, a missed one is not.
- */
+/** ClickHouse respells literals (`2.`, `'it\'s'`). Undefined when the meaning is not verified: a phantom change is possible, a missed one is not. */
 export function literalDefaultFingerprint(sql: string): string | undefined {
   const text = stripAllWrappingParens(sql.trim())
   if (NUMBER_LITERAL_RE.test(text)) return `number:${settingValueFingerprint(text)}`
-  // A heredoc is its text as written; ClickHouse stores it as a quoted literal.
+  // ClickHouse stores a heredoc as a quoted literal.
   const heredoc = HEREDOC_RE.exec(text)
   if (heredoc && !(heredoc[2] ?? '').includes(`$${heredoc[1]}$`)) return `string:${JSON.stringify(heredoc[2])}`
   const body = STRING_LITERAL_RE.exec(text)?.[1]
@@ -147,7 +92,6 @@ export function literalDefaultFingerprint(sql: string): string | undefined {
   for (let i = 0; i < body.length; i += 1) {
     const char = body[i] ?? ''
     if (char === "'") {
-      // The literal pattern only lets a quote in as `''`.
       value += "'"
       i += 1
       continue
@@ -175,17 +119,12 @@ export function isSQLExpression(value: unknown): value is SQLExpression {
   return typeof value === 'object' && value !== null && 'expression' in value && typeof value.expression === 'string'
 }
 
-/**
- * The type of a column with `nullable: true`. ClickHouse rejects
- * `Nullable(LowCardinality(T))`, so `LowCardinality(T)` becomes
- * `LowCardinality(Nullable(T))`, the form ClickHouse stores.
- */
+/** ClickHouse rejects `Nullable(LowCardinality(T))`. */
 export function nullableColumnType(type: string): string {
   const inner = LOW_CARDINALITY.exec(type)?.[1]
   return inner === undefined ? `Nullable(${type})` : `LowCardinality(Nullable(${inner.trim()}))`
 }
 
-/** Whether a quoted string literal is a valid value of `type`, whatever its Nullable or LowCardinality wrappers. */
 export function columnTypeAcceptsStringLiteral(type: string): boolean {
   const { family, args } = parseTypeFamily(unwrapColumnType(type))
   if (family === 'SIMPLEAGGREGATEFUNCTION') {
@@ -196,24 +135,11 @@ export function columnTypeAcceptsStringLiteral(type: string): boolean {
   return STRING_LITERAL_TYPE_FAMILIES.has(family)
 }
 
-/**
- * Whether ClickHouse accepts any quoted string as a default of the rendered
- * column type `type` and stores NULL when the text does not parse: a Nullable
- * number, decimal, date, time, UUID or IP address. SimpleAggregateFunction
- * defers to its value type, as ClickHouse does.
- */
 export function storesUnparsableLiteralAsNull(type: string): boolean {
   return literalFallsBackToNull(type, false)
 }
 
-/**
- * storesUnparsableLiteralAsNull for an EPHEMERAL default, which ClickHouse
- * reads but never stores, so it skips the checks for stored column types.
- * LowCardinality around a Nullable number, date, time, UUID or IP address
- * then reads NULL too, where a DEFAULT column of that type is refused; a type
- * that LowCardinality rejects (decimals, DateTime64, Time64) still fails.
- * Verified on ClickHouse 26.3 (#234).
- */
+/** ClickHouse never stores an EPHEMERAL default, so it skips the checks for stored column types. */
 export function readsUnparsableEphemeralLiteralAsNull(type: string): boolean {
   const { family, args } = parseTypeFamily(type)
   const [inner] = args
@@ -230,17 +156,11 @@ export function readsUnparsableEphemeralLiteralAsNull(type: string): boolean {
   )
 }
 
-/** Text that starts with a function call, e.g. `now()` or `toDate(ts) + 1`. */
 export function startsWithFunctionCall(value: string): boolean {
   return FUNCTION_CALL_START.test(value.trim())
 }
 
-/**
- * Trims an expression. ClickHouse reads `#` as a comment only before a space
- * or `!`, so trimming the space of an empty `# ` comment at the end would
- * leave a bare `#`, a syntax error. That comment is trimmed with the
- * whitespace instead.
- */
+/** ClickHouse reads `#` as a comment only before a space or `!`, so trimming the space of an empty `# ` would leave a syntax error. */
 export function trimExpression(sql: string): string {
   let end = sql.length
   for (const token of tokenizeSQL(sql).reverse()) {
@@ -250,7 +170,6 @@ export function trimExpression(sql: string): string {
   return sql.slice(0, end).trim()
 }
 
-// Whitespace, and a `#` comment without text.
 function isBlankAtEnd(token: SQLToken): boolean {
   if (token.kind === 'whitespace') return true
   return token.kind === 'line_comment' && /^#\s*$/.test(token.text)
@@ -262,7 +181,7 @@ function literalFallsBackToNull(type: string, insideNullable: boolean): boolean 
     const valueType = args.at(-1)
     return args.length >= 2 && valueType !== undefined && literalFallsBackToNull(valueType, insideNullable)
   }
-  // Nullable(Nullable(...)) and Nullable(LowCardinality(...)) are rejected.
+  // ClickHouse rejects Nullable(Nullable(...)) and Nullable(LowCardinality(...)).
   if (family === 'NULLABLE') {
     const [inner] = args
     return !insideNullable && args.length === 1 && inner !== undefined && literalFallsBackToNull(inner, true)
@@ -270,7 +189,6 @@ function literalFallsBackToNull(type: string, insideNullable: boolean): boolean 
   return insideNullable && NULL_ON_UNPARSABLE_LITERAL_FAMILIES.has(family)
 }
 
-/** Strips outer `Nullable(…)` and `LowCardinality(…)` layers. */
 function unwrapColumnType(type: string): string {
   let base = type.trim()
   for (;;) {
@@ -283,7 +201,6 @@ function unwrapColumnType(type: string): string {
   }
 }
 
-/** `DateTime64(3, 'UTC')` → `{ family: 'DATETIME64', args: ['3', "'UTC'"] }`. The family is upper-cased with whitespace collapsed. */
 function parseTypeFamily(type: string): { family: string; args: string[] } {
   const trimmed = type.trim()
   const open = trimmed.indexOf('(')

@@ -2,12 +2,6 @@ import { describe, expect, test } from 'bun:test'
 
 import { canonicalizeDefinitions, compareCodePoints, table } from './index'
 
-/**
- * #489: the TypeScript side sorted names with `localeCompare` while chkit-py
- * uses Python's default code-point order. The same schema then produced
- * migrations, rename suggestions, canonical snapshots and drift output in a
- * different order depending on which implementation ran.
- */
 describe('compareCodePoints (#489)', () => {
   test('orders `_` after digits, like Python', () => {
     expect(['a1', 'a_b'].sort(compareCodePoints)).toEqual(['a1', 'a_b'])

@@ -2,7 +2,6 @@ import { z } from 'zod'
 
 import { nullableColumnType } from './column-default.js'
 
-/** Type-only brand of a type ClickHouse can't take as a query param, such as a Tuple. */
 export interface ColumnOnly {
   readonly '~columnOnly': true
 }
@@ -35,13 +34,7 @@ const LOW_CARDINALITY_NULLABLE = /^\s*LowCardinality\s*\(\s*Nullable\s*\(/
 const COLUMN_ONLY = /(?:^|[(,]\s*)(Tuple|Nested|Variant|Dynamic|AggregateFunction)\b/
 const DECIMAL = /^-?\d+(\.\d+)?$/
 
-/**
- * ClickHouse types for columns and query params. Each is a Zod schema of the
- * values a param accepts, tagged with its ClickHouse type:
- * `{ name: 'city', type: t.lowCardinality(t.string()) }` or
- * `p('tags', t.array(t.string()))`. Tuple, Nested, Variant, Dynamic and
- * AggregateFunction are column-only.
- */
+/** ClickHouse types for columns and query params. Tuple, Nested, Variant, Dynamic and AggregateFunction are column-only. */
 export const t = {
   string: () => typed(z.string(), 'String'),
   /** At most `length` bytes. */
@@ -77,33 +70,26 @@ export const t = {
   uuid: () => typed(z.uuid(), 'UUID'),
   ipv4: () => typed(z.ipv4(), 'IPv4'),
   ipv6: () => typed(z.ipv6(), 'IPv6'),
-  /** Names and their values: `t.enum8({ view: 1, click: 2 })`. */
   enum8: <const E extends EnumValues>(values: E) => enumType('Enum8', values),
   enum16: <const E extends EnumValues>(values: E) => enumType('Enum16', values),
   json: () => typed(z.json(), 'JSON'),
   array: <T extends z.ZodType>(element: T) => z.array(element),
-  /** Keys are string or number types. */
   map: <K extends z.core.$ZodRecordKey, V extends z.ZodType>(key: K, value: V) => z.record(key, value),
   nullable: <T extends z.ZodType>(type: T) => type.nullable(),
   lowCardinality: <T extends z.ZodType>(type: T): T => typed(type, `LowCardinality(${clickhouseType(type)})`),
-  /** Unnamed `t.tuple([t.string(), t.uint8()])` or named `t.tuple({ name: t.string() })`. */
   tuple: tupleType,
   nested: <S extends z.ZodRawShape>(shape: S) =>
     typed(z.array(z.object(shape)), `Nested(${fields(shape)})`) as z.ZodArray<z.ZodObject<S>> & ColumnOnly,
   variant: <const T extends TupleItems>(...types: T) =>
     typed(z.union(types), `Variant(${types.map(clickhouseType).sort().join(', ')})`) as z.ZodUnion<T> & ColumnOnly,
   dynamic: () => typed(z.unknown(), 'Dynamic') as z.ZodUnknown & ColumnOnly,
-  /** `t.aggregateFunction('uniq', t.string())`; a parametric function as `'quantiles(0.5, 0.9)'`. */
+  /** Pass a parametric function as `'quantiles(0.5, 0.9)'`. */
   aggregateFunction: (fn: string, ...args: z.ZodType[]) =>
     typed(z.unknown(), `AggregateFunction(${[fn, ...args.map(clickhouseType)].join(', ')})`) as z.ZodUnknown & ColumnOnly,
   simpleAggregateFunction: <T extends z.ZodType>(fn: string, type: T): T =>
     typed(type, `SimpleAggregateFunction(${fn}, ${clickhouseType(type)})`),
 }
 
-/**
- * The ClickHouse type of a `t` type or a schema with `.meta({ clickhouse })`,
- * otherwise mapped from the Zod schema.
- */
 export function clickhouseType(schema: z.core.$ZodType): string {
   const explicit = z.globalRegistry.get(schema)?.clickhouse
   if (typeof explicit === 'string') return explicit
@@ -139,7 +125,6 @@ export function clickhouseType(schema: z.core.$ZodType): string {
   throw new Error(`No ClickHouse type for Zod "${def.type}"; use a t type or set one with .meta({ clickhouse: '...' })`)
 }
 
-/** The column-only type that a ClickHouse type is or contains. */
 export function columnOnlyType(type: string): string | undefined {
   return COLUMN_ONLY.exec(type)?.[1]
 }
@@ -182,7 +167,6 @@ function quote(value: string): string {
   return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 }
 
-/** ClickHouse has no Nullable(LowCardinality(T)), so a nullable LowCardinality(T) is LowCardinality(Nullable(T)). */
 function nullable(type: string): string {
   if (type.startsWith('Nullable(') || LOW_CARDINALITY_NULLABLE.test(type)) return type
   if (LOW_CARDINALITY.test(type)) return nullableColumnType(type.trim())

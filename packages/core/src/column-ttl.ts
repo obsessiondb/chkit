@@ -8,7 +8,7 @@ import { stripWrappingParens } from './sql-scan.js'
 
 const TABLE_RULE = /^(?:DELETE|WHERE|GROUP|RECOMPRESS|TO|SET)$/i
 
-/** Why ClickHouse is certain to reject the column's TTL. Everything else is left to the server. */
+/** Reports only what every ClickHouse version rejects; everything else is left to the server. */
 export function columnTTLProblem(def: TableDefinition, column: ColumnDefinition, columns: ReadonlySet<string>): string | undefined {
   if (column.ttl === undefined) return undefined
   const mergeTree = isMergeTreeEngine(def.engine)

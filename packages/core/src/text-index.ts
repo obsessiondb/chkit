@@ -52,7 +52,7 @@ export function renderTextIndexType(index: Params): string {
   return `text(${parts.join(', ')})`
 }
 
-/** Fail explicitly on unknown or malformed parameters rather than losing them on pull. */
+/** Throws on an unknown or malformed parameter rather than losing it on pull. */
 export function parseTextIndexParams(args: string): Params {
   const tokens = textSQLTokens(args)
   let group: string[] = []
@@ -92,7 +92,7 @@ export function parseTextIndexParams(args: string): Params {
 }
 
 export function canonicalizeTextIndex(index: TextSkipIndex): TextSkipIndex {
-  // Parse/render fixes key order as well as SQL formatting for migration snapshots.
+  // Fixes the key order as well as the SQL formatting for migration snapshots.
   const type = renderTextIndexType(index)
   return {
     name: index.name,

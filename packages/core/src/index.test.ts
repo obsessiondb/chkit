@@ -102,10 +102,6 @@ describe('@chkit/core smoke', () => {
     expect(sql).toContain('PROJECTION `p_recent` (SELECT id ORDER BY id DESC LIMIT 10)')
   })
 
-  // ClickHouse rewrites `INDEX (b)` to `INDEX b` and rejects `INDEX a, b`, so
-  // the renderer has to emit exactly the form ClickHouse echoes back or drift
-  // never reads clean. Each expectation here mirrors a form verified against a
-  // live 26.3 instance.
   test('renders index expressions the way ClickHouse normalizes them', () => {
     const renderIndex = (index: string): string => {
       const sql = toCreateSQL(
@@ -134,24 +130,18 @@ describe('@chkit/core smoke', () => {
     expect(renderIndex('(toYYYYMM(ts), a)')).toBe(
       'PROJECTION `p` INDEX (toYYYYMM(ts), a) TYPE basic'
     )
-    // Redundant parens are peeled at every level, including inside a tuple...
     expect(renderIndex('((a, b))')).toBe('PROJECTION `p` INDEX (a, b) TYPE basic')
     expect(renderIndex('(((a,b)))')).toBe('PROJECTION `p` INDEX (a, b) TYPE basic')
     expect(renderIndex('(a, (b))')).toBe('PROJECTION `p` INDEX (a, b) TYPE basic')
     expect(renderIndex('(a), (b)')).toBe('PROJECTION `p` INDEX (a, b) TYPE basic')
-    // ...but a genuine nested tuple is not redundant and survives.
     expect(renderIndex('(a, (b, c))')).toBe('PROJECTION `p` INDEX (a, (b, c)) TYPE basic')
-    // ClickHouse prints a space after every argument separator.
     expect(renderIndex('(concat(a,b), ts)')).toBe(
       'PROJECTION `p` INDEX (concat(a, b), ts) TYPE basic'
     )
     expect(renderIndex('cityHash64(a,b)')).toBe('PROJECTION `p` INDEX cityHash64(a, b) TYPE basic')
-    // A paren inside a quoted identifier is text, not nesting.
     expect(renderIndex('(`weird)name`)')).toBe('PROJECTION `p` INDEX `weird)name` TYPE basic')
   })
 
-  // The index is normalized at canonicalize time and again at render time, so a
-  // form that keeps changing would make every generate re-emit a drop + rebuild.
   test('normalizes index expressions idempotently', () => {
     const inputs = [
       'b',
@@ -189,9 +179,6 @@ describe('@chkit/core smoke', () => {
     expect(planDiff(defs('(id)'), defs('id')).operations).toEqual([])
   })
 
-  // Both keys present satisfies the union, so TypeScript admits it — e.g. when
-  // converting a SELECT projection to index-only and leaving `query` behind.
-  // Without this, the SELECT body is silently discarded.
   test('rejects a projection that sets both query and index', () => {
     const events = table({
       database: 'app',
@@ -294,7 +281,6 @@ describe('@chkit/core smoke', () => {
     })
 
     const sql = toCreateSQL(events)
-    // Plain columns stay backtick-quoted; function expressions are emitted verbatim.
     expect(sql).toContain('PRIMARY KEY (`sso_id`, toStartOfHour(session_end), `session_id`)')
     expect(sql).toContain(
       'ORDER BY (`sso_id`, toStartOfHour(session_end), `session_id`, `session_end`)'
@@ -315,23 +301,17 @@ describe('@chkit/core smoke', () => {
     })
 
     const sql = toCreateSQL(events)
-    // `user-id` is a declared column (not a bare identifier) and must stay
-    // quoted; only the true expression is emitted verbatim.
     expect(sql).toContain('PRIMARY KEY (`user-id`, toStartOfHour(ts))')
     expect(sql).toContain('ORDER BY (`user-id`, toStartOfHour(ts))')
   })
 
   test('table with orderBy but no primaryKey does not crash; PK defaults to orderBy (#19)', () => {
-    // A user can omit primaryKey at runtime (JS, or a `.ts` config without
-    // strict types). ClickHouse derives the PK from ORDER BY, so this must
-    // canonicalize cleanly instead of crashing on `undefined.flatMap`.
     const events = table({
       database: 'app',
       name: 'events',
       columns: [{ name: 'id', type: 'UInt64' }],
       engine: 'MergeTree()',
       orderBy: ['id'],
-      // primaryKey intentionally omitted
     } as Parameters<typeof table>[0])
 
     const [canonical] = canonicalizeDefinitions([events])
@@ -706,7 +686,6 @@ describe('@chkit/core planner v1', () => {
       { name: 'sso_id', type: 'String' },
       { name: 'session_end', type: 'DateTime' },
     ]
-    // As ClickHouse stores and introspects it (normalized spacing).
     const introspected = [
       table({
         database: 'app',
@@ -717,7 +696,6 @@ describe('@chkit/core planner v1', () => {
         orderBy: ['sso_id', 'toStartOfHour(session_end)'],
       }),
     ]
-    // As a user might write the same expression in config.
     const config = [
       table({
         database: 'app',
@@ -738,7 +716,6 @@ describe('@chkit/core planner v1', () => {
       { name: 'user-id', type: 'String' },
       { name: 'ts', type: 'DateTime' },
     ]
-    // As introspected from ClickHouse: identifier backtick-quoted in the key.
     const introspected = [
       table({
         database: 'app',
@@ -749,7 +726,6 @@ describe('@chkit/core planner v1', () => {
         orderBy: ['`user-id`', 'toStartOfHour(ts)'],
       }),
     ]
-    // As written in config: bare column name.
     const config = [
       table({
         database: 'app',
@@ -1423,7 +1399,6 @@ describe('@chkit/core column codec', () => {
       }),
     ]
 
-    // MODIFY COLUMN without a codec keeps the stored one.
     const plan = planDiff(oldDefs, newDefs)
     expect(plan.operations.map((op) => [op.type, op.sql])).toEqual([
       ['alter_table_modify_column', 'ALTER TABLE app.events MODIFY COLUMN `payload` REMOVE CODEC;'],
@@ -1946,12 +1921,10 @@ describe('@chkit/core refreshable materialized views', () => {
     ]
     const plan = planDiff(oldDefs, newDefs)
     const types = plan.operations.map((op) => op.type)
-    // All alter ops come together (rank 1), neither before drops nor after creates.
     const firstAlter = types.indexOf('alter_table_add_column')
     const firstRefresh = types.indexOf('alter_materialized_view_modify_refresh')
     expect(firstAlter).toBeGreaterThanOrEqual(0)
     expect(firstRefresh).toBeGreaterThanOrEqual(0)
-    // No create_* follow the alters
     const lastCreate = Math.max(
       types.lastIndexOf('create_database'),
       types.lastIndexOf('create_table'),

@@ -2,8 +2,7 @@ import { isPlainColumnReference } from './key-clause.js'
 import { unescapeQuoted } from './sql-lexer.js'
 import { findQuoteEnd } from './sql-scan.js'
 
-// ASCII control characters (incl. NUL). ClickHouse cannot round-trip them in a
-// name reliably, and they are never intentional in a schema object name.
+// ClickHouse cannot round-trip control characters in a name reliably.
 function hasControlCharacter(name: string): boolean {
   for (let i = 0; i < name.length; i += 1) {
     const code = name.charCodeAt(i)
@@ -12,19 +11,11 @@ function hasControlCharacter(name: string): boolean {
   return false
 }
 
-/**
- * Wraps a name in backticks, escaping backslashes and backticks so the name can
- * never terminate the quoted identifier early. Matches ClickHouse's own
- * formatting of quoted identifiers.
- */
 export function quoteIdentifier(name: string): string {
   return `\`${name.replace(/\\/g, '\\\\').replace(/`/g, '\\`')}\``
 }
 
-/**
- * Renders a database or object name. Plain identifiers stay bare so generated
- * SQL is unchanged for existing schemas; anything else is quoted and escaped.
- */
+/** Plain identifiers stay bare so generated SQL is unchanged for existing schemas. */
 export function renderIdentifier(name: string): string {
   return isPlainColumnReference(name) ? name : quoteIdentifier(name)
 }
@@ -33,18 +24,12 @@ export function renderQualifiedName(database: string, name: string): string {
   return `${renderIdentifier(database)}.${renderIdentifier(name)}`
 }
 
-/** Returns why a name cannot be used as a ClickHouse identifier, if it can't. */
 export function describeInvalidIdentifier(name: string): string | undefined {
   if (name.length === 0) return 'is empty'
   if (hasControlCharacter(name)) return 'contains a control character'
   return undefined
 }
 
-/**
- * Replaces every backtick-quoted identifier in a SQL fragment with its raw,
- * unescaped name, leaving string literals untouched. Used to compare clauses
- * that ClickHouse re-renders with its own quoting (e.g. key clauses in drift).
- */
 export function unquoteIdentifiers(sql: string): string {
   let out = ''
   let i = 0

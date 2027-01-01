@@ -2,11 +2,8 @@ import { describe, expect, test } from 'bun:test'
 
 import { table, validateDefinitions } from './index.js'
 
-// Each codec on a column of the type, with the issue chkit reports, or
-// undefined when ClickHouse 26.3 accepts it. chkit-py's
-// tests/test_codec_rules.py asserts the same table (#465).
+// chkit-py's tests/test_codec_rules.py asserts the same table.
 const CASES: Array<[string, unknown, [string, string] | undefined]> = [
-  // Unparsed Enum types skip leaf checks; the server validates type syntax.
   ["Enum()", { kind: 'T64' }, undefined],
   ["Enum('a' = 1 2)", { kind: 'Gorilla' }, undefined],
   ['UInt64', [{ kind: 'T64' }, { kind: 'NONE' }], ['codec_none_combined', 'combines NONE with other codecs; NONE must be the only codec']],
@@ -156,7 +153,6 @@ const CASES: Array<[string, unknown, [string, string] | undefined]> = [
   ['UInt64', { kind: 'LZ4HC', level: 4294967297 }, undefined],
   ['UInt64', { kind: 'raw', expression: 'ZSTD(-9007199254740993)' }, ['codec_parameter_invalid', 'codec raw "ZSTD(-9007199254740993)" has invalid arguments for ZSTD']],
   ['Float64', { kind: 'Gorilla', size: true }, ['codec_parameter_invalid', 'codec Gorilla size must be 1, 2, 4 or 8']],
-  // ClickHouse 26.3 server-matrix findings 1, 2, 3, 5 and 8.
   ["SimpleAggregateFunction(sum, UInt64)", [{"kind": "Delta"}, {"kind": "LZ4"}], undefined],
   ["SimpleAggregateFunction(sum, UInt64)", {"kind": "raw", "expression": "Delta, LZ4"}, undefined],
   ["SimpleAggregateFunction(max, DateTime)", [{"kind": "Delta"}, {"kind": "LZ4"}], undefined],
@@ -349,7 +345,6 @@ const CASES: Array<[string, unknown, [string, string] | undefined]> = [
   ["Nullable(Float64)", {"kind": "raw", "expression": "Gorilla, FPC(12, 4)"}, undefined],
   ["Array(Float32)", [{"kind": "Gorilla"}, {"kind": "FPC", "level": 12, "floatSize": 8}], undefined],
   ["Array(Float32)", {"kind": "raw", "expression": "Gorilla, FPC(12, 8)"}, undefined],
-  // ClickHouse 26.3 LowCardinality codec restrictions (typed and raw).
   ["LowCardinality(Float32)", {"kind": "Gorilla"}, ["codec_type_unsupported", "codec Gorilla does not support type LowCardinality(Float32): no float leaf reachable through Nullable, Array or Tuple"]],
   ["LowCardinality(Float32)", {"kind": "raw", "expression": "Gorilla"}, ["codec_type_unsupported", "codec Gorilla does not support type LowCardinality(Float32): no float leaf reachable through Nullable, Array or Tuple"]],
   ["LowCardinality(Float32)", {"kind": "Gorilla", "size": 4}, ["codec_type_unsupported", "codec Gorilla does not support type LowCardinality(Float32): no float leaf reachable through Nullable, Array or Tuple"]],
@@ -388,7 +383,6 @@ const CASES: Array<[string, unknown, [string, string] | undefined]> = [
   ["LowCardinality(String)", {"kind": "raw", "expression": "Delta(4), LZ4"}, undefined],
   ["LowCardinality(String)", {"kind": "ZSTD"}, undefined],
   ["LowCardinality(String)", {"kind": "raw", "expression": "ZSTD"}, undefined],
-  // Parser coverage: unknown siblings and quoted type-like text.
   ["Tuple(JSON, LowCardinality(Float64))", {"kind": "Gorilla"}, ["codec_type_unsupported", "codec Gorilla does not support type Tuple(JSON, LowCardinality(Float64)): no float leaf reachable through Nullable, Array or Tuple"]],
   ["Tuple(JSON, LowCardinality(Float64))", {"kind": "raw", "expression": "Gorilla"}, ["codec_type_unsupported", "codec Gorilla does not support type Tuple(JSON, LowCardinality(Float64)): no float leaf reachable through Nullable, Array or Tuple"]],
   ["Tuple(JSON, LowCardinality(Float64))", {"kind": "FPC"}, ["codec_type_unsupported", "codec FPC does not support type Tuple(JSON, LowCardinality(Float64)): no float leaf reachable through Nullable, Array or Tuple"]],
@@ -397,7 +391,6 @@ const CASES: Array<[string, unknown, [string, string] | undefined]> = [
   ["Tuple(JSON, LowCardinality(Float64))", {"kind": "raw", "expression": "ALP"}, ["codec_type_unsupported", "codec ALP does not support type Tuple(JSON, LowCardinality(Float64)): no float leaf reachable through Nullable, Array or Tuple"]],
   ["Tuple(Enum8('LowCardinality(Float64)' = 1), Float64)", {"kind": "Gorilla"}, undefined],
   ["Tuple(Enum8('LowCardinality(Float64)' = 1), Float64)", {"kind": "raw", "expression": "Gorilla"}, undefined],
-  // ClickHouse 26.3 float-series and type-parser server matrices: 60 inputs.
   ["Tuple(LowCardinality(UInt64), Float64)", {"kind": "raw", "expression": "Gorilla"}, undefined],
   ["Tuple(LowCardinality(Float64), Float64)", {"kind": "raw", "expression": "FPC"}, undefined],
   ["Tuple(LowCardinality(Float64), Float64)", {"kind": "raw", "expression": "ALP"}, undefined],
@@ -458,7 +451,6 @@ const CASES: Array<[string, unknown, [string, string] | undefined]> = [
   ["Tuple(UInt128, UInt64)", {"kind": "raw", "expression": "Delta, LZ4"}, ["codec_type_unsupported", "codec Delta does not support type UInt128 in Tuple(UInt128, UInt64)"]],
   ["UInt128", {"kind": "raw", "expression": "Delta, LZ4"}, ["codec_type_unsupported", "codec Delta does not support type UInt128"]],
   ["FixedString(3)", {"kind": "raw", "expression": "Delta, LZ4"}, ["codec_type_unsupported", "codec Delta does not support type FixedString(3)"]],
-  // Opaque containers, explicit widths and per-leaf checks.
   ["LowCardinality(Float32)", {"kind": "Gorilla"}, ["codec_type_unsupported", "codec Gorilla does not support type LowCardinality(Float32): no float leaf reachable through Nullable, Array or Tuple"]],
   ["LowCardinality(Float32)", {"kind": "FPC"}, ["codec_type_unsupported", "codec FPC does not support type LowCardinality(Float32): no float leaf reachable through Nullable, Array or Tuple"]],
   ["LowCardinality(Float32)", {"kind": "ALP"}, ["codec_type_unsupported", "codec ALP does not support type LowCardinality(Float32): no float leaf reachable through Nullable, Array or Tuple"]],
@@ -472,7 +464,6 @@ const CASES: Array<[string, unknown, [string, string] | undefined]> = [
   ["Tuple(LowCardinality(UInt64), Float64)", {"kind": "raw", "expression": "FPC"}, ["codec_type_unsupported", "codec FPC does not support type UInt64 in Tuple(LowCardinality(UInt64), Float64)"]],
   ["Tuple(LowCardinality(Float64), Float64)", {"kind": "raw", "expression": "Gorilla(8)"}, undefined],
   ["Map(Float64, Float64)", {"kind": "raw", "expression": "Gorilla(8)"}, ["codec_type_unsupported", "codec Gorilla does not support type Map(Float64, Float64): no float leaf reachable through Nullable, Array or Tuple"]],
-  // Opus review: mixed-width codecs, Enum integer literals and explicit Gorilla.
   ["Tuple(Float32, Float64)", [{"kind": "FPC", "level": 12, "floatSize": 4}, {"kind": "DoubleDelta"}], undefined],
   ["Tuple(Float32, Float64)", {"kind": "raw", "expression": "FPC(12, 4), DoubleDelta"}, undefined],
   ["Tuple(Float32, Float64)", [{"kind": "FPC", "level": 12, "floatSize": 4}, {"kind": "DoubleDelta"}, {"kind": "ZSTD"}], undefined],

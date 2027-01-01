@@ -9,7 +9,6 @@ export interface Logger {
   error(message: string, fields?: LogFields): void
 }
 
-/** Return a logger with fixed fields on every record. Bound fields take precedence. */
 export function withLogFields(logger: Logger, fields: LogFields): Logger {
   return {
     debug: (message, extra) => logger.debug(message, { ...extra, ...fields }),

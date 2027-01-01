@@ -14,8 +14,7 @@ type ReplacementTarget =
   | { scope: 'local' | 'cluster'; database?: string; name: string }
   | { scope: 'unsupported'; reason: string }
 
-// Inspect the SQL that will actually run. Plugin rewrites can change the target,
-// and operation keys cannot distinguish dots in database and object names.
+// Reads the SQL that will actually run: plugin rewrites can change the target, and operation keys cannot distinguish dots in names.
 function replacementTarget(sql: string): ReplacementTarget | undefined {
   const tokens = sqlTokens(sql)
   function next(): SQLToken | undefined {

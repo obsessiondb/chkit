@@ -6,12 +6,7 @@ import { normalizeColumn, shapeKey } from './column-shape.js'
 import { diffByName } from './diff-primitives.js'
 import { ChxValidationError, type ColumnDefaultValue, type SchemaDefinition, type TableDefinition } from './model.js'
 
-/**
- * `previous` as it is once the renames have run, for each table with a renamed
- * column that changes in another way too. ClickHouse also rewrites the
- * expressions that read a renamed column. Every other definition is returned
- * as it is.
- */
+/** ClickHouse also rewrites the expressions that read a renamed column. */
 export function renameChangedColumns(
   { previous, next }: ColumnStatementDefinitions,
   renames: readonly ColumnRename[]
@@ -53,7 +48,6 @@ interface ColumnPartRead {
   column: string
   to: string
   reader: string
-  /** The reader under its new name. */
   id: string
 }
 

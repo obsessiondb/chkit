@@ -1,10 +1,3 @@
-/**
- * Runs queries against a live ClickHouse: composition, query_log attribution,
- * every p shorthand's and t type's round trip, the column types a t-typed table
- * gets, the date serialization the API does itself and
- * the lazily resolved client.
- */
-
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createClient } from '@clickhouse/client'
@@ -65,8 +58,7 @@ const catalogName = `${env.database}.${catalog.name}`
 const utc = { clickhouse_settings: { session_timezone: 'UTC' } }
 const moment = new Date('2026-11-07T12:34:56.789Z')
 
-// ObsessionDB DDL and inserts reach every replica eventually: re-read until the
-// expected state appears, then let the caller's expect report the real diff.
+// ObsessionDB DDL and inserts reach every replica eventually.
 async function pollUntil<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
   const deadline = Date.now() + 60_000
   for (;;) {
@@ -80,9 +72,7 @@ async function pollUntil<T>(read: () => Promise<T>, done: (value: T) => boolean)
   }
 }
 
-// A replica that has not applied the CREATE yet rejects an INSERT with
-// UNKNOWN_TABLE, which writes nothing: re-run it until the replica serving it
-// sees the table (runOnceVisible in @chkit/clickhouse/e2e-testkit) (#712).
+// A replica that has not applied the CREATE yet rejects an INSERT with UNKNOWN_TABLE, which writes nothing, so running it again is safe.
 async function runOnceVisible<T>(run: () => Promise<T>): Promise<T> {
   const deadline = Date.now() + 30_000
   for (;;) {
@@ -107,9 +97,7 @@ beforeAll(async () => {
       { city: 'Paris', ts: '2026-11-06 10:00:00', clicks: 7 },
     ],
   }))
-  // A read answers from whichever replica it lands on, and one that has not
-  // loaded the inserted part yet counts no rows. ObsessionDB exposes its
-  // replicas as the `default` cluster: wait until every one counts all three.
+  // ObsessionDB exposes its replicas as the `default` cluster, and one that has not loaded the inserted part yet counts no rows.
   const replicas = (await run`SELECT toUInt32(count(DISTINCT hostName())) AS n FROM clusterAllReplicas('default', system.one)`())[0]?.n
   const countOnEveryReplica = run`
     SELECT hostName() AS replica, toUInt32(count()) AS n FROM clusterAllReplicas('default', ${events}) GROUP BY replica

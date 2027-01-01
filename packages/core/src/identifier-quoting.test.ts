@@ -16,8 +16,6 @@ import { unquoteIdentifiers } from './identifier.js'
 import { normalizeKeyColumns } from './key-clause.js'
 import { validateDefinitions } from './validate.js'
 
-// Names a source catalog (e.g. Postgres, via CDC) can legally contain but that
-// break or change the meaning of unescaped ClickHouse SQL.
 function eventsTable(overrides: Partial<TableDefinition> = {}): TableDefinition {
   return table({
     database: 'app',
@@ -262,7 +260,6 @@ describe('key clauses keep declared column names whole', () => {
   })
 
   test('key entries trim JavaScript whitespace', () => {
-    // chkit-py's test_key_clause_expressions.py asserts the same (#523).
     expect(normalizeKeyColumns(['﻿id\x1c', ' \x85ts﻿ '])).toEqual(['id\x1c', '\x85ts'])
   })
 })

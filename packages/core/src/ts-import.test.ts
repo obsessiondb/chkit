@@ -11,7 +11,6 @@ const TS_FIXTURE = `export const value: number = 42\nexport default { name: 'sam
 
 function makeFixtureDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'chkit-ts-import-'))
-  // A type annotation ensures we exercise TypeScript-specific syntax, not just ESM.
   writeFileSync(join(dir, 'sample.ts'), TS_FIXTURE)
   writeFileSync(join(dir, 'sample.mjs'), `export const value = 7\nexport default { name: 'mjs' }\n`)
   return dir
@@ -33,14 +32,7 @@ describe('importModuleFile', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  // Regression guard for finding #1: plain Node cannot natively import a .ts file
-  // (ERR_UNKNOWN_FILE_EXTENSION). importModuleFile must load it via jiti under Node.
-  //
-  // We transpile ts-import.ts to plain JS and run THAT under Node, rather than
-  // loading the .ts source through jiti — otherwise jiti's transform would also
-  // intercept importModuleFile's own dynamic import() and mask a native-import
-  // regression. The temp dir lives under the repo root so the compiled module's
-  // `import('jiti')` resolves against the workspace node_modules.
+  // Runs a compiled copy: jiti's transform would intercept importModuleFile's own dynamic import(). The temp dir is under the repo root so `import('jiti')` resolves.
   test('loads a .ts module under plain Node (compiled, no jiti wrapper)', () => {
     const repoRoot = resolve(import.meta.dir, '../../..')
     const dir = mkdtempSync(join(repoRoot, '.tmp-node-loader-'))

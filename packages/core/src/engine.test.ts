@@ -93,7 +93,6 @@ describe('engines without sort order', () => {
     expect(normalizeEngine("Distributed('cluster', `app`, \"events_local\")")).toBe(
       "Distributed('cluster', 'app', 'events_local')"
     )
-    // Expressions are not evaluated; currentDatabase() reads back as a literal.
     expect(normalizeEngine('Distributed(cluster, currentDatabase(), t, cityHash64(id))')).toBe(
       "Distributed('cluster', currentDatabase(), 't', cityHash64(id))"
     )

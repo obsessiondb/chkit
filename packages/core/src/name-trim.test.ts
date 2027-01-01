@@ -4,8 +4,7 @@ import { canonicalizeDefinitions } from './canonical.js'
 import { dictionary, materializedView, table, view } from './model.js'
 import { validateDefinitions } from './validate.js'
 
-// Names are trimmed with String.prototype.trim, which strips ﻿ but keeps
-// \x1c-\x1f and \x85. chkit-py's test_name_trim.py asserts the same (#580).
+// chkit-py's test_name_trim.py asserts the same.
 const wrap = (name: string) => `﻿${name}\x85`
 
 describe('names trim JavaScript whitespace', () => {

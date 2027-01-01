@@ -1,7 +1,5 @@
-/** A run of 16 digits and points: a number a double may round has one. */
 const SIXTEEN_DIGITS_RE = /[\d.]{16}/
 
-/** Parses a `JSONEachRow` body, every nonempty line as `parseJsonEachRowLine`. */
 export function parseJsonEachRow<T>(body: string): T[] {
   return body
     .split('\n')
@@ -9,35 +7,21 @@ export function parseJsonEachRow<T>(body: string): T[] {
     .map((line) => parseJsonEachRowLine<T>(line))
 }
 
-/**
- * Parses one `JSONEachRow` line without rounding (#415). A number whose
- * double does not print back to the digits ClickHouse wrote (a 64-bit or
- * wider integer beyond 2^53, a Decimal with more than 15 significant digits)
- * becomes a string of those digits. Every other number, Float64 included, stays a
- * number. This needs no column types: values that read correctly keep their type.
- */
+/** A number that a double would round becomes a string of the digits ClickHouse wrote; every other number stays a number. */
 export function parseJsonEachRowLine<T>(line: string): T {
-  // The reviver makes JSON.parse several times slower. A number with more
-  // than 15 digits needs a run of 16 digits and points, so a line without
-  // one has nothing to restore.
+  // The reviver makes JSON.parse several times slower. Points count too, to catch numbers such as 12345678.9012345678.
   if (!SIXTEEN_DIGITS_RE.test(line)) return JSON.parse(line)
   return JSON.parse(line, (_key, value: unknown, context?: { source?: string }) =>
     typeof value === 'number' ? roundTripNumber(context?.source, value) : value,
   )
 }
 
-/** The number, or the digits ClickHouse wrote when its double prints other digits. */
 export function roundTripNumber(source: string | undefined, value: number): number | string {
-  // Up to 15 significant digits always survive a double (DBL_DIG), and
-  // Node 20 gives the reviver no source text: both keep the number.
+  // Up to 15 significant digits always survive a double, and Node 20 gives the reviver no source text.
   if (source === undefined || source.length <= 15) return value
   return canonicalDecimal(source) === canonicalDecimal(String(value)) ? value : source
 }
 
-/**
- * A JSON number's value as `<sign><significant digits>e<exponent>`, so that
- * `100000000000000000000` and `1e+20`, or `0.10` and `0.1`, compare equal.
- */
 function canonicalDecimal(text: string): string {
   const match = /^(-?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text)
   if (!match) return text

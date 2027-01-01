@@ -7,12 +7,7 @@ import { textExpressionFingerprint, textSQLFingerprint } from './text-index-sql.
 
 const SYNTHETIC_EPHEMERAL_DEFAULT = /^defaultValueOfTypeName\s*\(\s*'(?:[^'\\]|\\.|'')*'\s*\)$/s
 
-/**
- * Compare expression tokens while preserving quoted values and identifier case.
- * SQL the lexer cannot read (e.g. an unterminated quote) falls back to its
- * normalizeStoredSQL form, encoded as a JSON string so it never equals a token
- * list.
- */
+/** SQL the lexer cannot read falls back to a JSON string, which never equals a token list. */
 export function sqlExpressionFingerprint(value: string): string {
   try {
     return textSQLFingerprint(textExpressionFingerprint(value))
@@ -21,32 +16,14 @@ export function sqlExpressionFingerprint(value: string): string {
   }
 }
 
-/**
- * Whether `expression` is the default ClickHouse stores for a bare EPHEMERAL
- * column. ClickHouse synthesizes defaultValueOfTypeName('<type as written>');
- * the literal keeps alias spellings (BIGINT, TEXT) that system.columns.type
- * canonicalizes, so any single string literal counts.
- */
+/** ClickHouse stores defaultValueOfTypeName('<type as written>') for a bare EPHEMERAL column. The literal keeps alias spellings that system.columns.type canonicalizes, so any one counts. */
 export function isSyntheticEphemeralDefault(expression: string): boolean {
   return SYNTHETIC_EPHEMERAL_DEFAULT.test(expression.trim())
 }
 
 /**
- * Legacy one-line form for callers that expect whitespace inside quotes to collapse.
- * Comments are dropped and every run of whitespace becomes one space, inside
- * string literals too. When reading stored SQL, escape the whitespace in
- * quotes before it can collapse. Comments must go before the newlines do: a `--`, `//`,
- * `# ` or `#!` comment ends at its newline, so on a single line it would swallow
- * the rest of the fragment and the `;` the renderer appends after it (#232).
- * Comment syntax is ClickHouse's, from the shared lexer: markers inside string
- * literals, quoted identifiers and heredocs are text, and an unterminated block
- * comment or string is kept as written for ClickHouse to report.
- *
- * A dropped comment leaves one space, so the tokens around it never fuse: a
- * minus, an empty block comment and a minus become `- -`, not a `--` comment.
- * Text without comments or a stray `#` normalizes exactly as a plain
- * whitespace collapse would, and the result is stable: normalizing it again
- * changes nothing.
+ * Collapses whitespace inside string literals too. Comments go first: on a single line, a `--` comment would swallow the rest.
+ * A dropped comment leaves one space, so the tokens around it never fuse into a `--`.
  */
 export function normalizeSQLFragment(value: string, options: { escapeQuotedWhitespace: true }): string
 export function normalizeSQLFragment(value: string): string
@@ -56,7 +33,7 @@ export function normalizeSQLFragment(value: string, options?: { escapeQuotedWhit
     : text.replace(/\s+/g, ' ')).trim()
 }
 
-/** Preserve token bytes. Only drift's text fallback needs the table reader's escaped spelling. */
+/** Only drift's text fallback needs `escapeQuotedWhitespace`. */
 export function normalizeStoredSQL(value: string, options: { escapeQuotedWhitespace: true }): string
 export function normalizeStoredSQL(value: string): string
 export function normalizeStoredSQL(value: string, options?: { escapeQuotedWhitespace: true }): string {
@@ -73,9 +50,7 @@ function normalizeTokens(value: string, render: (text: string) => string): strin
   let afterBareHash = false
   for (const token of tokenizeSQL(value)) {
     if (separatesTokens(token)) {
-      // `#` not followed by a space or `!` is a syntax error in ClickHouse.
-      // A space after it would turn it into a `# ` comment that hides the rest
-      // of the fragment, so keep the error visible with a newline instead.
+      // A space after a stray `#` would turn it into a `# ` comment that hides the rest, so a newline keeps the error visible.
       separator = afterBareHash ? '\n' : ' '
       continue
     }
@@ -87,20 +62,7 @@ function normalizeTokens(value: string, render: (text: string) => string): strin
   return out
 }
 
-/**
- * SQL text without its comments, trimmed. Unlike normalizeSQLFragment, all
- * other text stays as written, including whitespace inside string literals.
- * chkit renders a column default expression on one line of a CREATE or ALTER
- * statement, where a `--` comment would swallow the `,`, `COMMENT`, `CODEC` or
- * `;` after it (#234).
- *
- * A run of whitespace and comments that holds a comment becomes one space, so
- * the tokens around it never fuse, or a newline after a stray `#`, for the
- * reason normalizeSQLFragment gives. A stray `#` at the end is followed by a
- * newline too: the ` COMMENT` or ` CODEC` rendered after it would otherwise
- * turn it into a `# ` comment that hides them. An unterminated block comment
- * or string is kept as written for ClickHouse to report.
- */
+/** Keeps whitespace inside string literals, unlike normalizeSQLFragment. A stray `#` at the end gets a newline, or it would hide the COMMENT or CODEC rendered after it. */
 export function stripSQLComments(value: string): string {
   let out = ''
   let gap = ''
@@ -132,7 +94,6 @@ export function normalizeEngine(engine: string): string {
   return normalized
 }
 
-// Whitespace and closed comments.
 function separatesTokens(token: SQLToken): boolean {
   return token.kind === 'whitespace' || isClosedComment(token)
 }

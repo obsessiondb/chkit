@@ -363,10 +363,6 @@ describe('planDiff dependency order (#231)', () => {
     ])
   })
 
-  // Removing a column's expression is its own operation, with the MODIFY
-  // COLUMN's key, and must run first: ClickHouse would cast the retained 'abc'
-  // to Int64 and fail. `MODIFY COLUMN \`code\` Int64` sorts before `REMOVE`, so
-  // a sort that broke the tie by SQL would swap them.
   test('reordering keeps a column REMOVE right before its MODIFY COLUMN', () => {
     const events = (columns: ColumnDefinition[]) => appTable('events', [{ name: 'id', type: 'UInt64' }, ...columns])
     const plan = planDiff(
@@ -466,9 +462,7 @@ describe('buildDependencyGraph', () => {
     ]
     expect(edgesOf(defs, 'view:app.v1')).toEqual(['dictionary:app.d', 'table:app.j'])
     expect(edgesOf(defs, 'view:app.v2')).toEqual(['dictionary:app.d'])
-    // `app.d` is one qualified name, not the name `app` in the view's database.
     expect(edgesOf(defs, 'view:app.v3')).toEqual(['dictionary:app.d'])
-    // A function call or another database's object is not a name in app.
     expect(edgesOf(defs, 'view:app.v4')).toEqual([])
   })
 
@@ -478,7 +472,6 @@ describe('buildDependencyGraph', () => {
     expect(edges('WITH b AS (SELECT 1 AS id) SELECT * FROM (SELECT id FROM b)')).toEqual([])
     expect(edges('WITH b AS (SELECT 1 AS id) SELECT id FROM b UNION ALL SELECT id FROM b')).toEqual([])
     expect(edges('WITH x AS (SELECT 1 AS id), b AS (SELECT id FROM x) SELECT id FROM b')).toEqual([])
-    // Without RECURSIVE, a CTE body that names its own CTE reads the real object.
     expect(edges('WITH b AS (SELECT id + 1 AS id FROM b) SELECT id FROM b')).toEqual(['view:app.b'])
     expect(
       edges('WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r')
@@ -498,10 +491,8 @@ describe('buildDependencyGraph', () => {
     expect(
       edges('WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r')
     ).toEqual([])
-    // As in the plain form, a non-recursive CTE body that names its own CTE reads the real object.
     expect(edges('WITH b(id) AS (SELECT id FROM b) SELECT id FROM b')).toEqual(['view:app.b'])
     expect(edges('WITH b AS MATERIALIZED (SELECT id FROM b) SELECT id FROM b')).toEqual(['view:app.b'])
-    // `name(args) AS alias` in a WITH list is an expression alias, not a CTE.
     expect(edges('WITH lower(x) AS b SELECT b FROM b')).toEqual(['view:app.b'])
   })
 
@@ -510,7 +501,6 @@ describe('buildDependencyGraph', () => {
     expect(
       edgesOf([w, appView('v', 'SELECT id, count() OVER w AS c FROM w WINDOW w AS (ORDER BY id)')], 'view:app.v')
     ).toEqual(['table:app.w'])
-    // The WITH list ends at its SELECT, so `, w AS (` in the WINDOW clause is not a CTE.
     expect(
       edgesOf(
         [
@@ -583,7 +573,6 @@ describe('orderByDependencies', () => {
   })
 
   test('keeps a 50,000-item dependency cycle in input order without overflowing the stack', () => {
-    // Item i needs i+1 and the last item needs 0: the search walks all 50,000 before it returns.
     const n = 50_000
     const items = Array.from({ length: n }, (_, i) => i)
     expect(orderByDependencies(items, String, (key) => [String((Number(key) + 1) % n)])).toEqual(items)
@@ -717,8 +706,6 @@ describe('planDiff orders the column statements of a table by the columns they r
     ])
   })
 
-  // Sorting only the ADDs and MODIFYs left DROP `c` in its slot, before the
-  // MODIFY of `b`, so `c` was dropped while `b` still read it.
   test('drops a column only after the MODIFY of the column whose old DEFAULT reads it', () => {
     expect(
       sqls(
@@ -811,8 +798,6 @@ describe('planDiff orders the column statements of a table by the columns they r
     ])
   })
 
-  // Reading the lambda parameter `c` as the column `c` ran MODIFY `a` last, so
-  // MODIFY `b` DEFAULT a met the old `a DEFAULT b`: Cyclic alias detected (#768).
   test('a lambda parameter named like a column is not a read', () => {
     expect(
       sqls(
@@ -837,9 +822,6 @@ describe('planDiff orders the column statements of a table by the columns they r
     ])
   })
 
-  // ALTER's check for cyclic defaults counts a lambda parameter named like a
-  // column as a read of it, so MODIFY `a` DEFAULT b first met the old `b`
-  // DEFAULT that declares `a`: Cyclic alias detected (#799).
   test.each([
     'arraySum(arrayMap(a -> 1, [1]))',
     'arraySum(arrayMap((x, a) -> x, [1], [2]))',
@@ -893,8 +875,6 @@ describe('planDiff orders the column statements of a table by the columns they r
     ])
   })
 
-  // ALTER's cycle check reads `w.a` as the column `w.a` or `w`, never `a`, so
-  // the new `b` no longer reads `a` and its MODIFY releases the cycle (#799).
   test('a lambda parameter use does not read the column named by its last part (#799)', () => {
     expect(
       sqls(
@@ -960,8 +940,6 @@ describe('planDiff orders the column statements of a table by the columns they r
     ])
   })
 
-  // `n.a` reads the element `a` of the tuple `n`, not the column `a`; reading
-  // `a` too made a cycle with `a DEFAULT z + 1` that kept the key order.
   test('a dotted run reads only its longest leading column, not a later part', () => {
     expect(
       sqls(
@@ -980,8 +958,6 @@ describe('planDiff orders the column statements of a table by the columns they r
     ])
   })
 
-  // `t.1.a.b` is a path into the tuple `t`; reading its suffix as the column
-  // `a.b` made a cycle with `a.b DEFAULT z + 1` that kept the key order.
   test('a dotted run ends at a tuple element by position', () => {
     expect(
       sqls(
@@ -1112,7 +1088,6 @@ describe('planDiff orders MODIFY read releases and table TTL changes (#769)', ()
     ).toEqual(['ALTER TABLE app.t MODIFY COLUMN `c` UInt64 DEFAULT id;', 'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT b;'])
   })
 
-  // `b` → `a` → `c` → `b` once `a` is added, which runs first.
   test('releases a read that closes a cycle through an added column', () => {
     expect(
       sqls(
@@ -1133,8 +1108,6 @@ describe('planDiff orders MODIFY read releases and table TTL changes (#769)', ()
     ])
   })
 
-  // `y` reads `a` only in the new schema, so `a` → `x` → `y` → `a` never
-  // exists at once: the key order works and stays.
   test('keeps key order when the read back only appears after the release', () => {
     expect(
       sqls(
@@ -1180,8 +1153,6 @@ describe('planDiff orders MODIFY read releases and table TTL changes (#769)', ()
     ])
   })
 
-  // The statements fill the column statement slots: the DROP moves to the
-  // TTL statement's slot, after the setting change.
   test('a DROP held back by the TTL takes a later slot and other statements stay in place', () => {
     expect(
       sqls(
@@ -1202,8 +1173,6 @@ describe('planDiff orders MODIFY read releases and table TTL changes (#769)', ()
     ])
   })
 
-  // The TTL is read like a column expression: the CAST type is no column, so
-  // the DROP of a column named `DateTime` does not wait for the TTL change.
   test('a CAST type in the TTL is not a read of a column with that name', () => {
     expect(
       sqls(
@@ -1280,7 +1249,6 @@ describe('planDiff orders a column type change against the expressions that read
         { name: 'e', type: 'UInt64', default: { expression: '0' } },
       ] : []),
     ])
-    // The cycle repair moves b ahead of a. In the type-change case, d still runs before e.
     const repairedU = [
       'ALTER TABLE app.u MODIFY COLUMN `b` UInt64 DEFAULT id;',
       'ALTER TABLE app.u MODIFY COLUMN `a` UInt64 DEFAULT b;',
@@ -1354,8 +1322,6 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // Moving MODIFY `a` behind `b` must not move it behind `z`, whose new
-  // DEFAULT needs the new type and which ran after it before.
   test('a statement whose old and new DEFAULT both read the column keeps its side of the type change', () => {
     expect(
       sqls(
@@ -1381,8 +1347,6 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // `b` would wait for `a`, `z` for `b`, and `a` already waits for `z`: the
-  // edge the sort already satisfies goes in, the other is left out.
   test('keeps the sorted order when two type-change edges conflict', () => {
     expect(
       sqls(
@@ -1402,8 +1366,6 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // Holding `a` and `b` behind `x` would run `c DEFAULT a` while the old
-  // `a DEFAULT b` and `b DEFAULT c` stand, so the sorted order stays.
   test('keeps the sorted order when the type-change edges would close a cycle of expressions', () => {
     expect(
       sqls(
@@ -1432,8 +1394,6 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // The TTL edges would run `b` first, and the unchanged `c` would then add
-  // two DateTimes: type changes keep their order, so the sorted order stays.
   test('keeps the sorted order when it would reorder two type changes', () => {
     expect(
       sqls(
@@ -1465,8 +1425,6 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // The unchanged `c DEFAULT if(id = 0, a, b)` sees the types of `a` and `b`
-  // in the order their changes run, so that order stays.
   test('type changes keep their order among themselves', () => {
     expect(
       sqls(
@@ -1494,8 +1452,6 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // Each ADD COLUMN appends its column, so moving `a` behind the type change
-  // and past the ADD of `b` would change the table's column order.
   test('keeps the sorted order when it would change the order of the ADD COLUMNs', () => {
     expect(
       sqls(
@@ -1515,8 +1471,6 @@ describe('planDiff orders a column type change against the expressions that read
     ])
   })
 
-  // Moving ADD `n` and ADD `k` behind the type change would run ADD `k`
-  // while `k.x` exists, which ClickHouse skips: ADDs and DROPs keep their order.
   test('keeps the sorted order when it would move an ADD past a DROP', () => {
     expect(
       sqls(
@@ -1554,8 +1508,6 @@ describe('planDiff orders a column type change against the expressions that read
     ).toEqual(['ALTER TABLE app.t MODIFY TTL toDateTime(id) + INTERVAL 1 DAY;', 'ALTER TABLE app.t MODIFY COLUMN `a` UInt64;'])
   })
 
-  // Moving MODIFY `a` behind the TTL change would move it past the ADD INDEX
-  // that sits between them, so the sorted order stays.
   test('keeps the sorted order when a statement would move past another ALTER', () => {
     const indexed = t([{ name: 'a', type: 'UInt64' }], { ttl: 'toDateTime(id) + INTERVAL 1 DAY' })
     expect(
@@ -1584,8 +1536,6 @@ describe('planDiff orders a column type change against the expressions that read
   })
 })
 
-// Each expected read below is what ClickHouse 26.3 reads: a DROP COLUMN of a
-// column it reads is refused (#805).
 describe('columnDefaultReads skips keywords and alias names (#805)', () => {
   const columns = ['and', 'as', 'c', 'else', 'end', 'from', 'id', 'interval', 'is', 'like', 'nan', 'not', 'null', 'NULL', 's', 'then', 'true', 'ts', 'when', 'x']
   const readsOf = (expression: string, extra: string[] = []) => {
@@ -1643,26 +1593,20 @@ describe('columnDefaultReads skips keywords and alias names (#805)', () => {
     ['toUInt64(`not`)', ['not']],
     ['toUInt64(c as c)', ['c']],
     ['(x + 1 as c) * c', ['c', 'x']],
-    // A column named like a prefix keyword may be that keyword: the name after it is still read.
     ['toUInt64(toDateTime(0) + interval end day)', ['end', 'interval']],
     ['arraySum(arrayMap(interval -> toUInt64(toDateTime(0) + interval end day), [1]))', ['end']],
     ["length(extract(interval end day > interval 0 day ? 'a' : 'b', '.'))", ['end', 'interval']],
     ['arraySum(arrayMap(and -> 1 and end, [1]))', ['end']],
     ["arraySum(arrayMap(both -> both not like end, ['x']))", ['end', 'like']],
     ['toUInt8(t.x and end)', ['and', 'end', 'x']],
-    // Unclear positions keep the read: after a lambda parameter, and before a single `=`.
     ['arraySum(arrayMap(i -> i is null, [x]))', ['is', 'x']],
     ['toUInt8(null = 1)', ['null']],
-    // An alias named `case` (`s AS case`) is no CASE keyword.
     ['length(concat(toString(s) AS case, substring(case from then)))', ['from', 's', 'then']],
     ["length(extract(interval from day > interval 0 day ? 'a' : 'b', '.'))", ['from', 'interval']],
   ])('column: %s reads %p', (expression, expected) => {
     expect(readsOf(expression)).toEqual(expected)
   })
 
-  // With a column named `case`, a bare `case` keeps its read: ClickHouse reads
-  // the column wherever CASE does not parse (`INTERVAL case DAY`, `case when`
-  // with the alias `when`), and chkit does not tell the two apart.
   test.each<[string, string[]]>([
     ['case', ['case']],
     ['case + 1', ['case']],
@@ -1810,7 +1754,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
   const sqls = (previous: SchemaDefinition[], next: SchemaDefinition[]) =>
     planDiff(previous, next).operations.map((op) => op.sql)
 
-  // `a DEFAULT b` closes `a` → `b` → `c` → `a`; either `b` or `c` breaks it.
   test('runs the first breaker in key order before the MODIFY that would close the cycle', () => {
     expect(sqls([t([u('a'), u('b', 'c'), u('c', 'a')])], [t([u('a', 'b'), u('b', 'id'), u('c', 'id')])])).toEqual([
       'ALTER TABLE app.t MODIFY COLUMN `b` UInt64 DEFAULT id;',
@@ -1819,8 +1762,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // `a DEFAULT b` and `b DEFAULT c` close `a` → `b` → `c` → `a` together, so
-  // whichever runs second waits for `c` to drop its read of `a`.
   test('removes the breaking DEFAULT before the second of two MODIFYs that close a cycle', () => {
     expect(sqls([t([u('a'), u('b'), u('c', 'a')])], [t([u('a', 'b'), u('b', 'c'), u('c')])])).toEqual([
       'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT b;',
@@ -1830,8 +1771,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // `b` breaks `a` → `d` → `b` → `a` but closes `b` → `d` → `b` itself, so
-  // `d` runs before `b`, and `b` before `a`.
   test('moves another breaker before a breaker that would close a cycle itself', () => {
     expect(
       sqls(
@@ -1845,7 +1784,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // The REMOVE DEFAULT breaks the cycle; the REMOVE COMMENT after it does not.
   test('the breaker is the REMOVE DEFAULT, not the comment removal of the same column', () => {
     expect(
       sqls([t([u('a'), u('b', 'c', { comment: 'x' }), u('c', 'a')])], [t([u('a', 'b'), u('b'), u('c', 'id')])])
@@ -1858,8 +1796,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // `c` reads `a` only until it changes, and `a` reads `b` only after it:
-  // the key order never holds the cycle, so nothing moves.
   test('keeps key order when no statement closes a cycle', () => {
     expect(sqls([t([u('a'), u('b'), u('c', 'a')])], [t([u('a', 'b'), u('b', 'id'), u('c', 'id')])])).toEqual([
       'ALTER TABLE app.t MODIFY COLUMN `a` UInt64 DEFAULT b;',
@@ -1868,9 +1804,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // Each column reads the one before it and changes to read the one two
-  // places ahead, so every MODIFY waits for a breaker. Four times the columns
-  // take about four times the work; a quadratic repair would take sixteen.
   test('repairs a wide table whose every MODIFY closes a cycle with work that grows with its width', () => {
     const name = (i: number) => `c${String(i).padStart(4, '0')}`
     const plan = (count: number) => {
@@ -1886,8 +1819,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(wide.units).toBeLessThanOrEqual(5 * narrow.units)
   })
 
-  // Each expression reads `day` after an INTERVAL. The reads keep it, so the
-  // ADD of `day` runs first.
   test.each([
     "now() + INTERVAL '1 day' > toDateTime(id) AND day",
     'toUInt64(now() + INTERVAL CASE WHEN day THEN 1 ELSE 2 END HOUR)',
@@ -1898,7 +1829,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // `interval.x` reads the column `interval`, so its ADD runs first.
   test('adds a column named interval before the expression that reads it', () => {
     expect(
       sqls([t([])], [t([u('a', 'tuple(interval.x day).1'), { name: 'interval', type: 'Tuple(x UInt64)' }])])
@@ -1908,11 +1838,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // The reads take each INTERVAL unit for a column (`day`, `month`, `hour`),
-  // so these tables seem to close a cycle `a` → `month` → `z` → `a`. A table
-  // with INTERVAL keeps its sorted order: `month` still runs after the ALIAS
-  // that calls `length(month)` on the old String, and `a` changes to String
-  // before the ALIAS `length(a)` is added.
   test('keeps the sorted order of a table whose expression has an INTERVAL', () => {
     expect(
       sqls(
@@ -1971,8 +1896,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
       orderBy: ['id'],
     })
 
-  // `when` inside the CASE is read as a column, so `u` keeps its sorted
-  // order, while `t` is still repaired.
   test('keeps the sorted order of a table whose expression has a CASE and repairs the other table', () => {
     expect(
       sqls(
@@ -1991,7 +1914,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // An alias makes the reads uncertain; the AS of a CAST does not.
   test.each<[string, string[]]>([
     ['identity(id AS v)', ['a', 'b', 'c']],
     ['CAST(id AS UInt64)', ['b', 'a', 'c']],
@@ -2001,10 +1923,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(planDiff([t(before)], [t(after)]).operations.map((op) => op.key.slice('table:app.t:column:'.length))).toEqual(order)
   })
 
-  // `p` and `q` read each other in the new schema, so their ADDs form a
-  // cycle among the prerequisites. ADD `p` replays, then ADD `q` closes
-  // `p` → `q` → `p`, which no statement breaks: the group is replayed back,
-  // `u` keeps its sorted order, and `t` is still repaired.
   test('keeps the sorted order of a table whose cycle no statement breaks and repairs the other table', () => {
     expect(
       sqls([named('t', cycleBefore), named('u', [])], [named('t', cycleAfter), named('u', [u('p', 'q'), u('q', 'p')])])
@@ -2017,7 +1935,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // The column order of a plan, as `table.column` without the database.
   const orderOf = (previous: SchemaDefinition[], next: SchemaDefinition[]) =>
     planDiff(previous, next).operations.map((op) => {
       const at = op.key.lastIndexOf(':column:')
@@ -2025,9 +1942,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     })
   const text = (name: string, expression: string): ColumnDefinition => ({ name, type: 'String', default: { expression } })
 
-  // `a` gets a new DEFAULT; the ALIAS `b` calls `length(a)`. Each expression
-  // for `a` reads `month` or `date` only seemingly, so these tables keep their
-  // sorted order. No column changes its type, so none is ordered by one (#814).
   test.each<[string, string, ColumnDefinition]>([
     ["toString(date '2024-01-01')", 'date', text('date', 'toString(id)')],
     ['toString(arrayMap(`as` -> tuple(id as month).1, [id])[1])', 'month', text('month', 'toString(id)')],
@@ -2041,8 +1955,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ).toEqual(['t.a', 't.b', `t.${name}`, 't.z'])
   })
 
-  // Two reads of `a` close cycles that share columns; each cycle's breakers
-  // count, so the first breaker in key order runs first in both ports.
   test.each<[string, SchemaDefinition[], SchemaDefinition[], string[]]>([
     [
       'cycles through m',
@@ -2060,8 +1972,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(orderOf(previous, next)).toEqual(order)
   })
 
-  // A table named like another table's column keys (`t:column_archive`,
-  // `t:column:other`) is still a table of its own.
   test('a table whose name has :column is a table of its own', () => {
     const archive = 't:column_archive'
     expect(
@@ -2082,8 +1992,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // Old and new reads that form no cycle are not replayed at all: `groups`
-  // sends every `a` and `z` through the `b` chain.
   test.each<[string, (n: number) => [ColumnDefinition[], ColumnDefinition[]]]>([
     [
       'groups',
@@ -2106,14 +2014,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(cycleRepairWork.units).toBe(0)
   })
 
-  // A bare NULL is a literal even when a column is named `null`, so these
-  // tables close no cycle: the ALIAS `b` runs after `a` changes. Only a
-  // quoted `null` reads the column. In the first plan `a` changes its type
-  // and the old DEFAULT of `z` reads it, so `z` changes first (#814). Read as
-  // a column, `null`, whose type changes too, would have to change before
-  // `a`: that reorders the type changes, so the plan would keep its sorted
-  // order. In the second plan no column changes its type, so none is
-  // ordered by one.
   test('a bare NULL is no read of a column named null', () => {
     expect(
       orderOf(
@@ -2132,9 +2032,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ).toEqual(['t.b', 't.a', 't.c'])
   })
 
-  // Table `t:column:other` with column `a` and table `t` with column
-  // `other:column:a` give the same key; the unchanged `t` leaves the other
-  // table's repair alone.
   test('a key that also names an unchanged column of another table keeps the repair', () => {
     const other = 't:column:other'
     expect(
@@ -2142,8 +2039,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ).toEqual([`${other}.b`, `${other}.a`, `${other}.c`])
   })
 
-  // Literals and casts the parser accepts leave the table's repair alone;
-  // a cast it cannot parse, or a subquery, keeps the sorted order.
   test.each<[string, ColumnDefinition, string[]]>([
     ["hex(x'CAFE')", text('extra', "hex(x'CAFE')"), ['t.b', 't.a', 't.c']],
     ["bin(b'0101')", text('extra', "bin(b'0101')"), ['t.b', 't.a', 't.c']],
@@ -2159,11 +2054,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(orderOf([t([...cycleBefore, extra])], [t([...cycleAfter, extra])])).toEqual(order)
   })
 
-  // Each table is replayed on its own with its own budget, so many tables,
-  // tables whose cycles no statement breaks, a prerequisite chain every
-  // breaker check walks, and breakers that read many other columns cost work
-  // that grows with the plan: four times the size takes at most about four
-  // times the work.
   test.each<[string, (tables: number) => [SchemaDefinition[], SchemaDefinition[]]]>([
     [
       'tables whose cycle no statement breaks',
@@ -2240,8 +2130,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(wide).toBeLessThanOrEqual(5 * narrow)
   })
 
-  // A table with breakers that read many other columns still has enough work
-  // to repair all its cycles.
   test('repairs cycles whose breakers read many other columns', () => {
     const extras = Array.from({ length: 30 }, (_, i) => u(`p${String(i).padStart(3, '0')}`))
     const tail = extras.map((column) => ` + ${column.name}`).join('')
@@ -2256,9 +2144,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(order.slice(0, 2)).toEqual(['t.b000', 't.a000'])
   })
 
-  // Every breaker `b_i` waits for the 128 changes of the `p` chain, which do
-  // not wait for `a_i`. The search from `a_i`'s end stops at once, so the
-  // checks do not walk the chain again for each cycle (#829).
   test('repairs cycles whose breakers wait for one long chain of statements', () => {
     const pad = (p: string, i: number) => `${p}${String(i).padStart(4, '0')}`
     const range = Array.from({ length: 128 }, (_, i) => i)
@@ -2278,10 +2163,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(cycleRepairWork.units).toBe(6011)
   })
 
-  // An old schema whose defaults read each other in a cycle (ClickHouse
-  // refuses one) cannot be replayed, so the table keeps its sorted order: a
-  // cycle among unchanged single reads (`c`, `d`) and one the walk meets
-  // again (`b`, `z`).
   test.each<[string, ColumnDefinition[], ColumnDefinition[], string[]]>([
     [
       'unchanged columns',
@@ -2299,10 +2180,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(orderOf([t(before)], [t(after)])).toEqual(order)
   })
 
-  // The unit of `date_add`, `dateDiff` and the like, a bare NOT and a bare
-  // SELECT are not reads even when a column has that name, so these tables
-  // keep their sorted order: the ALIAS `b` runs after `a` changes. `a` keeps
-  // its type, so no type change orders `z` (#814).
   test.each<[string, string, string]>([
     ['date_add', 'toString(date_add(day, if(true, 1, 0), toDateTime(id)))', 'day'],
     ['not', 'toString(not - toInt64(id))', 'not'],
@@ -2315,7 +2192,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ).toEqual(['t.a', 't.b', `t.${name}`, 't.z'])
   })
 
-  // `a` keeps its type, so no type change orders `c` (#814).
   test('a dateDiff unit is no read of a column with that name', () => {
     expect(
       orderOf(
@@ -2330,7 +2206,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(orderOf([t([...cycleBefore, ...extra])], [t([...cycleAfter, ...extra])])).toEqual(['t.a', 't.b', 't.c'])
   })
 
-  // A quoted Tuple element name is part of the type, in both casts.
   test.each(['CAST(tuple(id) AS Tuple(`a-b` UInt64))', 'tuple(id)::Tuple(`a-b` UInt64)'])(
     'an unchanged DEFAULT %s keeps the repair',
     (expression) => {
@@ -2339,18 +2214,12 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     }
   )
 
-  // A deeply nested cast is not parsed, and an unchanged table is not looked at.
   test('a deeply nested cast in an unchanged table plans nothing', () => {
     const nested = `CAST(id AS ${'Array('.repeat(1050)}UInt64${')'.repeat(1050)})`
     const deep = { name: 'deep', type: 'String', default: { expression: nested } }
     expect(planDiff([t([u('a'), deep])], [t([u('a'), deep])]).operations).toEqual([])
   })
 
-  // Column `x:column:a` of `t` and column `a` of `t:column:x` share a key,
-  // but their statements are keyed by column (#801), so no prerequisite links
-  // the two tables. `t:column:x` keeps its sorted order because of its
-  // INTERVAL; `t` is still repaired: `MODIFY y` runs before the MODIFY of
-  // `x:column:a` that would close the cycle through `y` and `z`.
   test('a shared key does not link two tables, so the other table is still repaired', () => {
     const interval = u('k', 'toUInt64(toDateTime(id) + INTERVAL 1 day)')
     const previous = [named('t', [u('x:column:a'), u('y', 'z'), u('z', '`x:column:a`')]), named('t:column:x', [u('b', '1'), interval])]
@@ -2364,12 +2233,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ])
   })
 
-  // A call to a function whose arguments can be units or keywords (in any
-  // case, with any arguments) keeps the sorted order. A bare query or join
-  // word reads its column and a call to one is a function, as ClickHouse 26.3
-  // parses them, so both keep the repair; such a word after an operand does
-  // not, nor does `values` (a VALUES subquery from 26.4). A quoted name is a column read, and other calls, in any case, keep
-  // the repair.
   test.each<[string, ColumnDefinition[], string[]]>([
     ['a bare APPLY', [u('APPLY'), u('extra', 'toUInt64(APPLY)')], ['t.b', 't.a', 't.c']],
     ['a bare JOIN', [u('join'), u('extra', 'toUInt64(join)')], ['t.b', 't.a', 't.c']],
@@ -2396,12 +2259,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(orderOf([t([...cycleBefore, ...extra])], [t([...cycleAfter, ...extra])])).toEqual(order)
   })
 
-  // ALTER's cycle check reads a quoted `true`, `false`, `inf`, `nan` or
-  // `infinity` as a literal, and ClickHouse stores a quoted `not` before an
-  // operand as NOT, so an expression with one keeps the sorted order. A
-  // quoted `null`, and a quoted name of any other keyword, reads its column:
-  // on ClickHouse 26.3, of the 388 one-word `system.keywords`, only `not`,
-  // `true` and `false` escaped ALTER's cycle check in eleven positions.
   test.each<[string, string[]]>([
     ['true', ['t.a', 't.b', 't.c']],
     ['FALSE', ['t.a', 't.b', 't.c']],
@@ -2419,9 +2276,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(orderOf([t([...cycleBefore, ...extra])], [t([...cycleAfter, ...extra])])).toEqual(order)
   })
 
-  // `toUInt64(`true`)` reads no column, so `a` does not read the column
-  // `true`: the table keeps its sorted order, where `b DEFAULT a + 1` runs
-  // after `a` changes. `a` keeps its type, so no type change orders `c` (#814).
   test('a quoted true is no read of a column with that name', () => {
     expect(
       orderOf(
@@ -2431,8 +2285,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ).toEqual(['t.a', 't.b', 't.c', 't.true'])
   })
 
-  // ALTER's cycle check reads a quoted `all` as the column (ClickHouse 26.3
-  // rejects main's order with code 174), so the table is repaired.
   test('a quoted all is a read of the column with that name', () => {
     expect(
       orderOf(
@@ -2442,19 +2294,12 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ).toEqual(['t.aa', 't.ab', 't.a', 't.all'])
   })
 
-  // ClickHouse 26.3 reads a bare `left` as the column: main's order fails
-  // with code 174 when `a DEFAULT left + 1` closes a -> left -> c -> a.
-  // Either `c` or `left` breaks it, so the first in key order, `c`, runs
-  // first.
   test('a bare left on the cycle is a read of its column', () => {
     expect(
       orderOf([t([u('a'), u('c', 'a'), u('left', 'c')])], [t([u('a', 'left + 1'), u('c', 'id'), u('left', 'id')])])
     ).toEqual(['t.c', 't.a', 't.left'])
   })
 
-  // ClickHouse stores `` `not` + 1 `` as `NOT 1`, so `a` does not read the
-  // column `not` and the table keeps its sorted order. `a` keeps its type, so
-  // no type change orders `c` (#814).
   test('a quoted not is no read of a column with that name', () => {
     expect(
       orderOf(
@@ -2464,7 +2309,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     ).toEqual(['t.a', 't.b', 't.c', 't.not'])
   })
 
-  // Every read the replay looks at uses work, also the reads a change keeps.
   test('charges the reads a MODIFY keeps', () => {
     const work = (width: number) => {
       const p = Array.from({ length: width }, (_, i) => `p${String(i).padStart(5, '0')}`)
@@ -2484,12 +2328,7 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
     expect(cycleRepairWork.units).toBeGreaterThan(256)
   })
 
-  // The work and the plan near the edge of the work budget, the same in
-  // chkit-py under every hash seed (test_planner_dependency_order.py). Nine
-  // cycles through one long chain of unchanged defaults are repaired whatever
-  // its length: the walks skip the chain (#829). Cycles through one chain
-  // whose end reads every cycle's column still cost the cycles squared: 50
-  // are repaired, 60 run out of work and keep the sorted order.
+  // chkit-py pins the same work and order (test_planner_dependency_order.py).
   const nineCycles = (chain: number): [ColumnDefinition[], ColumnDefinition[]] => {
     const pad = (p: string, i: number) => p + String(i).padStart(3, '0')
     const k = Array.from({ length: 9 }, (_, i) => i)
@@ -2513,7 +2352,6 @@ describe('planDiff moves a breaker before the MODIFY that closes a temporary cyc
         ...y.map((name) => u(name, 'id')), u('y_c', 'id'), u('y_a', y.join(' + '))],
     ]
   }
-  // `m` cycles `a_i` → `b_i` → `c000` → … → `c029` → `z` → `a_i`.
   const fanIn = (m: number): [ColumnDefinition[], ColumnDefinition[]] => {
     const pad = (p: string, i: number) => p + String(i).padStart(3, '0')
     const k = Array.from({ length: m }, (_, i) => i)

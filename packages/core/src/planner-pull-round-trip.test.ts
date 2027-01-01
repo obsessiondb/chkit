@@ -2,9 +2,6 @@ import { describe, expect, test } from 'bun:test'
 
 import { dictionary, planDiff, table, type ColumnDefaultValue, type TableDefinition } from './index.js'
 
-// What `chkit pull` reads back from ClickHouse must plan nothing against the
-// schema chkit migrated from (#466).
-
 function events(input: { default?: ColumnDefaultValue; settings?: TableDefinition['settings'] }): TableDefinition {
   return table({
     database: 'app',
@@ -109,13 +106,10 @@ describe('@chkit/core planner: pulled schema round trip', () => {
     const withoutAuto = events({ settings: { add_minmax_index_for_numeric_columns: 1 } })
     expect(planDiff([withAuto], [withoutAuto]).operations).toEqual([])
     expect(planDiff([withoutAuto], [withAuto]).operations).toEqual([])
-    // With the settings off, the server allows a user index of that name, so it is compared.
     const userIndex = planDiff([events({})], [{ ...events({}), indexes: [autoIndex] }])
     expect(userIndex.operations.map((op) => op.type)).toEqual(['alter_table_add_index'])
   })
 
-  // chkit renders `INDEX name (expr)`: stock ClickHouse reads `(s)` back as
-  // `s`, ObsessionDB as `(s)`, and a tuple as `a, b` on both (#512).
   describe('skip index expressions compare without their enclosing parentheses', () => {
     const indexed = (expression: string) => ({
       ...events({}),
@@ -192,17 +186,12 @@ describe('@chkit/core planner: pulled schema round trip', () => {
       expect(plan.operations.map((op) => op.type)).toEqual(['alter_table_modify_column'])
     }
     expect(planDiff([events({ default: 1e21 })], [events({ default: { expression: '1e21' } })]).operations).toEqual([])
-    // The forms ClickHouse 26.3 stores: the JS number 2^64 renders 18446744073709552000, which
-    // ClickHouse reads as a Float64 and stores as `18446744073709552000.`; `9007199254740993.` is
-    // stored as the Float64 it reads, `9007199254740992.`.
     expect(planDiff([events({ default: 2 ** 64 })], [events({ default: { expression: '18446744073709552000.' } })]).operations).toEqual([])
     expect(planDiff([events({ default: { expression: '9007199254740993.' } })], [events({ default: { expression: '9007199254740992.' } })]).operations).toEqual([])
-    // An integer and the Float64 spelling of it above 2^53 are different defaults (Codex review).
     expect(planDiff([events({ default: { expression: '9007199254740993.' } })], [events({ default: { expression: '9007199254740993' } })]).operations.map((op) => op.type)).toEqual(['alter_table_modify_column'])
   })
 
   test('a string default with an escape ClickHouse decodes otherwise is a change', () => {
-    // ClickHouse reads '\e' as the ESC byte and drops '\N'; '\q' keeps its backslash.
     const changed: Array<[string, string]> = [
       ["'\\e'", 'e'],
       ["'\\N'", 'N'],
@@ -270,7 +259,6 @@ describe('@chkit/core planner: pulled schema round trip', () => {
     expect(planDiff([stored], [declared]).operations).toEqual([])
     const label = planDiff([typed(["Enum8('a b'=1)"])], [typed(["Enum8('a  b' = 1)"])])
     expect(label.operations.map((op) => op.type)).toEqual(['alter_table_modify_column'])
-    // What chkit writes keeps the declared spelling.
     expect(planDiff([], [declared]).operations.find((op) => op.type === 'create_table')?.sql).toContain('`c0` Decimal(10,2)')
   })
 

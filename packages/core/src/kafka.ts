@@ -4,7 +4,6 @@ export function isKafkaEngine(engine: string): boolean {
   return /^Kafka\s*(?:\(|$)/i.test(engine.trim())
 }
 
-/** Kafka has literal settings; existing engines retain their raw SQL setting contract. */
 export function renderKafkaSetting(value: string | number | boolean): string {
   if (typeof value === 'string') {
     return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`
@@ -12,7 +11,6 @@ export function renderKafkaSetting(value: string | number | boolean): string {
   return typeof value === 'boolean' ? (value ? '1' : '0') : String(value)
 }
 
-/** Decode a ClickHouse literal from SHOW CREATE, without evaluating expressions. */
 export function parseKafkaSetting(value: string): string | number | boolean {
   const trimmed = value.trim()
   if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
@@ -45,7 +43,7 @@ export function parseKafkaSetting(value: string): string | number | boolean {
   if (/^(true|false)$/i.test(trimmed)) return trimmed.toLowerCase() === 'true'
   if (/^-?\d+(?:\.\d+)?$/.test(trimmed) && Number.isSafeInteger(Number(trimmed)))
     return Number(trimmed)
-  // Keep large integers lossless. String comparison handles numeric metadata.
+  // Keep large integers lossless.
   return trimmed
 }
 

@@ -4,7 +4,6 @@ import { assertViewOutputsInTarget } from './index.js'
 
 const column = (name: string, default_type = '') => ({ name, default_type })
 
-// The reads of a view app.mv whose target has the column id, and what each DESCRIBE asked for.
 function server(outputs: string[], ddl: string | undefined) {
   const described: string[] = []
   const query = async (sql: string) => {
